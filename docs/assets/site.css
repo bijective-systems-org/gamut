@@ -34,7 +34,7 @@
   --md-code-bg-color: #161b22;
 }
 
-/* The header and the section tabs under it: no colour band, a hairline below. */
+/* The header and the section tabs under it: no color band, a hairline below. */
 .md-header, .md-tabs {
   box-shadow: none;
 }
@@ -73,7 +73,7 @@
 [data-md-color-scheme="slate"] .md-logo img.gamut-logo--dark { display: block; }
 .md-header__topic:first-child .md-ellipsis { visibility: hidden; }
 
-/* The search box: a quiet field, not a coloured bar. */
+/* The search box: a quiet field, not a colored bar. */
 .md-search__form {
   background-color: var(--md-code-bg-color);
   border: 1px solid var(--gamut-rule);
@@ -83,7 +83,7 @@
   background-color: var(--md-code-bg-color);
 }
 
-/* Headings set firmly in the text colour. */
+/* Headings set firmly in the text color. */
 .md-typeset h1 {
   font-weight: 700;
   letter-spacing: -.02em;

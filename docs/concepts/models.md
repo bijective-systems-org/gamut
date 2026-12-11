@@ -51,7 +51,7 @@ unlike anything the model was fitted on, and the bounds do not say so.
 ## The built-in model
 
 The type `nearest` returns, for each input row, the outputs of the
-closest stored run. It is a baseline ("the closest run we have") and the
+closest stored run. It is a baseline ("the closest run on record") and the
 model every language can evaluate with no other software: its distance
 is defined to the order of each addition, so every implementation gives
 the same answer.

@@ -22,8 +22,9 @@ python bench/figures.py
 
 `shared_mesh.py` reads pressure by default; `--field`, `--row`, `--node`,
 `--region`, `--where` and `--scalar` choose other reads for another study.
-The capsule family on the page is not public; any shared-mesh study gives
-the same comparison.
+The capsule family on the page is not published (it is not the capsule
+aeroheating dataset the README links); any shared-mesh study gives the
+same comparison.
 
 Run one benchmark at a time on an otherwise quiet machine, with the work
 directory on the machine's own disk.
@@ -31,7 +32,7 @@ directory on the machine's own disk.
 ## Scaling
 
 `scaling.py` times Gamut alone as studies grow: run tables to a million
-rows, one shared mesh to 1,000 runs or 100,000 nodes, and a mesh per run.
+rows, one shared mesh to 1000 runs or 100000 nodes, and a mesh per run.
 It writes each study, reads it the common ways and validates it, and saves
 the times as JSON. Run it once for each build of the core you compare.
 

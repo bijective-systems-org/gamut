@@ -44,7 +44,7 @@ from ._validate import validate
 
 def _counted(n: int, one: str, many: str | None = None) -> str:
     """"1 run", "3 runs": a count with its noun agreeing."""
-    return f"{n:,} {one if n == 1 else many or one + 's'}"
+    return f"{n} {one if n == 1 else many or one + 's'}"
 
 EXAMPLE = {
     "writer": "my sweep script",
@@ -223,9 +223,9 @@ def _human(doc: dict) -> str:
     if mesh:
         parts = []
         if "nodes" in mesh:
-            parts.append(f"{mesh['nodes']:,} nodes")
+            parts.append(f"{mesh['nodes']} nodes")
         if "cells" in mesh:
-            parts.append(f"{mesh['cells']:,} cells")
+            parts.append(f"{mesh['cells']} cells")
         what = "a mesh" if mesh["kind"] == "changing" else "geometry"
         parts.append({"fixed": "fixed", "run": f"{what} per run"}.get(
             mesh["per"], f"{what} per {mesh['per'][6:]}" if mesh["per"] else ""))

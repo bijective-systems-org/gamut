@@ -247,7 +247,7 @@ def study_summary(capsule: dict, xfoil: dict) -> str:
            '<desc>Four horizontal bar charts compare formats on two datasets. Dark blue is the triangulated capsule '
            'family; light blue is the XFOIL sweep. Within each dataset every format uses the same mesh. Each bar is '
            'the format\'s size or time divided by Gamut\'s on one thread on the same dataset, on a linear axis from '
-           f'0 to {limit} times; longer bars are cut and labelled with their ratio. Measured values are labelled. '
+           f'0 to {limit} times; longer bars are cut and labeled with their ratio. Measured values are labeled. '
            'Accessible tables and methodology are in the benchmark page.</desc>',
            style, '<rect class="page" width="100%" height="100%"/>',
            '<text class="ink title" x="0" y="20">Size and read time against Gamut</text>']

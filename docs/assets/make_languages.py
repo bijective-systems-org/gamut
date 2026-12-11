@@ -6,8 +6,8 @@ reads and writes a .gamut file through the one C++ core.
 The core exports its C interface only, so every language, C++ included
 (gamut.hpp is a header over gamut.h), reaches it through that interface:
 the strip on the core's edge that each two-way arrow enters. The command
-line is the Python package's. Planned languages are greyed and dashed. The
-file is the Gamut mark (mark.svg, drawn by make_logo.py). The colours and
+line is the Python package's. Planned languages are grayed and dashed. The
+file is the Gamut mark (mark.svg, drawn by make_logo.py). The colors and
 type are those of the README's other figures.
 """
 from __future__ import annotations

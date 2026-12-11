@@ -84,7 +84,7 @@ study.declare_scalar("cp_min", "1");
 study.declare_field("cp", "cell", "1");
 for (const int n : {24, 48, 96}) {
   const Ring g = ring(n, n / 4);
-  std::vector<double> t, r;                       // each cell's centre, in polar coordinates
+  std::vector<double> t, r;                       // each cell's center, in polar coordinates
   for (size_t c = 0; c + 1 < g.cells.offsets.size(); ++c) {
     double x = 0, y = 0;
     for (int64_t k = g.cells.offsets[c]; k < g.cells.offsets[c + 1]; ++k) {
@@ -113,7 +113,7 @@ study.declare_scalar("cp_min", "1")?;
 study.declare_field("cp", "cell", "1")?;
 for n in [24, 48, 96] {
     let g = ring(n, n / 4, 1.0);
-    let (mut t, mut r) = (Vec::new(), Vec::new());   // each cell's centre, in polar coordinates
+    let (mut t, mut r) = (Vec::new(), Vec::new());   // each cell's center, in polar coordinates
     for c in g.cells.offsets.windows(2) {
         let (mut x, mut y) = (0.0, 0.0);
         for &k in &g.cells.connectivity[c[0] as usize..c[1] as usize] {

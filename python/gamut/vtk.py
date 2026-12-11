@@ -496,7 +496,7 @@ def _cell(v: Any) -> str:
 
 def _counted(n: int, noun: str) -> str:
     """"1 run", "3 runs": a count with its noun agreeing."""
-    return f"{n:,} {noun if n == 1 else noun + 's'}"
+    return f"{n} {noun if n == 1 else noun + 's'}"
 
 
 def main(argv: list[str] | None = None) -> int:

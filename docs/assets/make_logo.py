@@ -2,8 +2,8 @@
 
 The mark is two sheets of one mesh, one behind the other: every run of a
 study lies on the same mesh, so a study is a stack of the same meshed sheet.
-The front sheet is in TopoLink's blue and the sheet behind in Bijective
-Systems' light blue; the one behind stops short of the front so the two stay
+The front sheet is in the company blue (#0070DC) and the sheet behind in
+its light blue (#74BFF8); the one behind stops short of the front so the two stay
 apart on light and dark pages alike. The name is set like BIJECTIVE in the
 company's wordmark: a capital G, then AMUT in small capitals, in Inter
 Display (SIL Open Font License), drawn as outlines so no font is needed.
@@ -25,7 +25,7 @@ from fontTools.ttLib import TTFont
 HERE = Path(__file__).resolve().parent
 FRONT, BACK = "#0070DC", "#74BFF8"
 INK, INK_DARK = "#1F2328", "#E6EDF3"
-PLATE = 8.0                   # each logo sits on a plate of its page colour, this much larger
+PLATE = 8.0                   # each logo sits on a plate of its page color, this much larger
 STROKE, GAP = 3.4, 2.6        # line width, and the clearance around the front sheet
 STEPS = 48                    # points along each wavy edge
 
@@ -90,12 +90,12 @@ def main(inter: Path) -> int:
     rest, rest_width = outlines("AMUT", heavy, 36, x0 + g_width + 0.5, baseline, tracking=0.01)
     width = math.ceil(x0 + g_width + 0.5 + rest_width + 2)
     note = "<!-- Drawn by make_logo.py; see its docstring for what the mark means. -->"
-    # Fixed colourings rather than one that follows the system's colour scheme:
+    # Fixed colorings rather than one that follows the system's color scheme:
     # GitHub's theme can differ from the system's, and the README's <picture> follows
     # GitHub's, but a browser can still pick by the system's, and where <picture> is
     # ignored (PyPI, GitHub's mobile app) the README falls back to logo-any.svg. So each
-    # logo sits on a plate of the page colour it is drawn for: invisible on that page,
-    # and on the other the logo still has its own background. (No single grey wordmark
+    # logo sits on a plate of the page color it is drawn for: invisible on that page,
+    # and on the other the logo still has its own background. (No single gray wordmark
     # reads well on both pages; the best is about 4.3:1 on each.)
     plate = PLATE
     for name, ink, ground in (("logo.svg", INK, "#FFFFFF"), ("logo-dark.svg", INK_DARK, "#0D1117"),

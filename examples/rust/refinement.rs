@@ -16,7 +16,7 @@ fn main() -> Result<(), gamut::Error> {
     study.declare_field("cp", "cell", "1")?;
     for n in [24, 48, 96] {
         let g = ring(n, n / 4, 1.0);
-        let (mut t, mut r) = (Vec::new(), Vec::new());   // each cell's centre, in polar coordinates
+        let (mut t, mut r) = (Vec::new(), Vec::new());   // each cell's center, in polar coordinates
         for c in g.cells.offsets.windows(2) {
             let (mut x, mut y) = (0.0, 0.0);
             for &k in &g.cells.connectivity[c[0] as usize..c[1] as usize] {

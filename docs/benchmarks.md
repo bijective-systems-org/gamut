@@ -219,12 +219,14 @@ do not calculate speed ratios between the two runs.
 
 ## The two studies
 
-The capsule family is our own: 44 capsule shapes meshed with one topology
-by a mapping tool, each run at 31 conditions (Mach number, angle of
+The capsule family is a Bijective Systems study: 44 capsule shapes meshed
+with one topology by a mapping tool, each run at 31 conditions (Mach number, angle of
 attack, sideslip), with surface pressure and heating from engineering
 methods (modified Newtonian pressure, laminar heating by Lees' similarity)
 on 6722 nodes. It has many runs, a small mesh, and a geometry per shape.
-It is not public.
+It is not published, and it is not the
+[capsule aeroheating dataset](https://huggingface.co/datasets/bijective/capsule-aeroheating)
+that the README links, a separate study.
 
 AirfRANS is public: 100 runs of the AirfRANS dataset (Bonnet et al.,
 NeurIPS 2022; ODbL), two-dimensional RANS solutions around NACA 4-digit

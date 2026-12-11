@@ -245,7 +245,7 @@ Values are float32 or float64, kept as given.
 ### 4.5 Correspondence and support id
 
 The producer establishes that node k is the same point in every run (a
-morphing tool such as TopoLink, a fixed-topology mesher, a solver on one
+fixed-topology mesher such as TopoLink, a morphing tool, a solver on one
 mesh). The file records the claim structurally: node count and
 connectivity are stored once. It cannot check physical meaning; two
 producers can number one mesh differently. The mesh carries `support_id`,
@@ -384,7 +384,7 @@ file's.
 Type `nearest` returns, for each input row, the outputs of the closest
 stored point. It exists so that model files can be tested in every
 language with no proprietary software, and as a baseline ("the closest run
-we have"). Its numbers (§12):
+on record"). Its numbers (§12):
 
 - `columns`: the input names, in the order their values have in `x`;
 - `widths`: an int64 dataset of shape (columns), one per entry of

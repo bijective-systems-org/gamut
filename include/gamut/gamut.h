@@ -1,5 +1,5 @@
 /* The C interface of the Gamut core: the one surface every binding
- * (Python, MATLAB, Julia) and C or C++ caller uses.  Opaque handles,
+ * (Python, MATLAB, Julia, Rust) and C or C++ caller uses.  Opaque handles,
  * caller-allocated buffers, UTF-8 strings, and an error record on every
  * failure.  No C++ type and no HDF5 identifier crosses it.
  *
@@ -209,7 +209,7 @@ GAMUT_API int gamut_open(const char* path, gamut_file** out, gamut_error* err);
  * text is the same block in every language, the marking whole, with CR and
  * CRLF as LF and U+FFFD in place of invalid UTF-8, control characters but
  * LF and TAB, C1 controls and bidirectional overrides and isolates; path is
- * the path the call was given, sanitised the same way.  The sink is called
+ * the path the call was given, sanitized the same way.  The sink is called
  * after the call's work, outside its lock, on failure too, so it may call
  * Gamut; it must not throw or unwind.  Setting a sink, NULL included,
  * forgets which files were shown.  NULL restores the default, text and a

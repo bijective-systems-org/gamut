@@ -93,7 +93,7 @@ applies to the whole study.
 Units are required on every number. They use the grammar of UDUNITS, as
 netCDF and CF do: `1` for dimensionless, `degree`, `m s-1`, `W m-2`.
 `"cl": "1"` is short for `{"units": "1"}`, in every language. The grammar
-is checked when the file is written, the names are not: a misspelt
+is checked when the file is written, the names are not: a misspelled
 `dgree` is stored as given, and is caught only when a read converts it
 ([units](08-reading-parts.md#units)).
 
@@ -189,7 +189,7 @@ study.close()?;
 
 A result a run does not have is NaN, and so is one it leaves out.
 Parameters and labels are never missing. A category name a label has not
-seen is added to its categories, so a misspelt `"convereged"` becomes a
+seen is added to its categories, so a misspelled `"convereged"` becomes a
 new category rather than an error; `categories("status")` lists them.
 
 Closing the file finishes it: leaving the `with` block in Python or the

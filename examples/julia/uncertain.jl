@@ -30,5 +30,5 @@ GamutFile.open("uncertain.gamut") do study
     println("its derivative with respect to alpha: ", related["derivatives"]["alpha"])
     low = GamutFile.get_scalar(study, related["quantiles"][0.05])
     high = GamutFile.get_scalar(study, related["quantiles"][0.95])
-    @printf("90 %% band at 8 degrees: %.3f to %.3f\n", low[end], high[end])
+    @printf("90%% band at 8 degrees: %.3f to %.3f\n", low[end], high[end])
 end
