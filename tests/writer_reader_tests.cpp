@@ -2357,6 +2357,46 @@ void test_other_filter_is_not_read() {
   std::remove(path.c_str());
 }
 
+// Values the validator cannot read are reported with their object's path
+// (E23, spec section 9.6), and the other objects are still checked.
+void test_validation_goes_on_past_a_damaged_object() {
+  const std::string path = "wr_damaged.gamut";
+  std::remove(path.c_str());
+  {
+    auto w = Writer::create(path, "tests", "", "fixed");
+    Parameter mach = param("mach", "condition", "1");
+    mach.lower = 0.0;
+    mach.upper = 1.0;
+    w->declare_parameter(mach);
+    w->declare_result(scalar("cl", "1"));
+    Result std_cl = scalar("cl_std", "1");
+    std_cl.relation.statistic = "std";
+    std_cl.relation.of = "cl";
+    w->declare_result(std_cl);
+    Batch b;
+    b.runs = 4;
+    b.values["mach"] = f64({2.0, 0.4, 0.5, 0.6});
+    b.values["cl"] = f64({0.1, 0.2, 0.3, 0.4});
+    b.values["cl_std"] = f64({-1.0, 0.01, 0.01, 0.01});
+    w->add_runs(b);
+    w->close();
+  }
+  {
+    // cl's chunk (512 values, 4096 bytes) stored again as gzip of half as
+    // many bytes, as corpus case E23_short_inflate does to row.
+    File f = File::open_write(path);
+    const hid_t d = H5Dopen2(f.get(), "/cl", H5P_DEFAULT);
+    const std::vector<unsigned char> half = zlib_of(2048);
+    const hsize_t at = 0;
+    CHECK(H5Dwrite_chunk(d, H5P_DEFAULT, 0, &at, half.size(), half.data()) >= 0);
+    H5Dclose(d);
+  }
+  std::vector<std::string> found;
+  for (const auto& x : validate_file(path).findings) found.push_back(x.rule + " " + x.path);
+  CHECK((found == std::vector<std::string>{"E23 cl", "W10 cl_std", "W4 mach"}));
+  if (!std::getenv("GAMUT_KEEP")) std::remove(path.c_str());
+}
+
 }  // namespace
 
 // Cumulative instance counts from a hostile file are reported and never
@@ -2434,6 +2474,7 @@ int main(int argc, char** argv) {
       {"chunk_short_inflate", test_compressed_chunks_that_decode_short},
       {"chunk_filters_skipped", test_chunk_with_filters_skipped},
       {"chunk_other_filter", test_other_filter_is_not_read},
+      {"damaged_object", test_validation_goes_on_past_a_damaged_object},
   };
   for (const auto& t : tests) {
     if (std::getenv("GAMUT_TRACE")) std::fprintf(stderr, "== %s\n", t.first);

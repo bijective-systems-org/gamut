@@ -113,14 +113,18 @@ class Validator {
   void add(const std::string& rule, const std::string& path, const std::string& message) {
     report_.findings.push_back({rule, rule[0] == 'E' ? "error" : "warning", path, message});
   }
-  void guarded(const std::string& path, const std::function<void()>& check) {
+  // Runs a check, and reports a failure under `path` (E23 when it names no
+  // rule): false then, and the validator goes on.
+  bool guarded(const std::string& path, const std::function<void()>& check) {
     try {
       check();
+      return true;
     } catch (const Error& e) {
       add(e.rule().empty() ? "E23" : e.rule(), path, e.what());
     } catch (const std::exception& e) {
       add("E23", path, std::string("cannot be read: ") + e.what());
     }
+    return false;
   }
 
   Object object(const std::string& h5, const std::string& concept, const std::string& name);
@@ -818,11 +822,13 @@ void Validator::root_objects() {
       continue;
     }
     const std::int64_t size = static_cast<std::int64_t>(tables_[table].size());
-    each<std::int64_t>(o, [&](std::size_t i, std::int64_t c) {
-      if (c >= 0 && c < size) return true;
-      add("E9", kv.first, "row " + std::to_string(i) + " has code " + std::to_string(c) +
-                          ", outside its table of " + std::to_string(size));
-      return false;
+    guarded(kv.first, [&] {
+      each<std::int64_t>(o, [&](std::size_t i, std::int64_t c) {
+        if (c >= 0 && c < size) return true;
+        add("E9", kv.first, "row " + std::to_string(i) + " has code " + std::to_string(c) +
+                            ", outside its table of " + std::to_string(size));
+        return false;
+      });
     });
   }
   if (status > 1) add("E15", "", "a file has at most one status label");
@@ -1524,6 +1530,8 @@ void Validator::scales() {
 }
 
 void Validator::warnings() {
+  // Each object's values are read under its own path: one that cannot be
+  // read is reported there (spec section 9.6), and the rest are checked.
   // W2 status, W3 non-finite results, W4 bounds, W10 negative std.
   for (const auto& kv : labels_) {
     if (kv.second.text("role") != "status") continue;
@@ -1532,16 +1540,18 @@ void Validator::warnings() {
     const std::vector<std::string>& names = tables_[table];
     std::vector<std::int64_t> by_code(names.size(), 0);
     std::int64_t bad = 0, first = -1;
-    each<std::int64_t>(kv.second, [&](std::size_t r, std::int64_t c) {
-      if (c >= 0 && c < static_cast<std::int64_t>(names.size()) &&
-          names[static_cast<std::size_t>(c)] != "converged") {
-        if (first < 0) first = static_cast<std::int64_t>(r);
-        ++bad;
-        ++by_code[static_cast<std::size_t>(c)];
-      }
-      return true;
+    const bool read = guarded(kv.first, [&] {
+      each<std::int64_t>(kv.second, [&](std::size_t r, std::int64_t c) {
+        if (c >= 0 && c < static_cast<std::int64_t>(names.size()) &&
+            names[static_cast<std::size_t>(c)] != "converged") {
+          if (first < 0) first = static_cast<std::int64_t>(r);
+          ++bad;
+          ++by_code[static_cast<std::size_t>(c)];
+        }
+        return true;
+      });
     });
-    if (bad > 0) {
+    if (read && bad > 0) {
       std::string counts;
       for (std::size_t c = 0; c < names.size(); ++c) {
         if (by_code[c] == 0) continue;
@@ -1560,14 +1570,17 @@ void Validator::warnings() {
     if (!o.text("model").empty()) return;
     std::int64_t bad = 0, first = -1;
     bool negative = false;
-    each<double>(o, [&](std::size_t i, double x) {
-      if (!std::isfinite(x)) {
-        if (first < 0) first = static_cast<std::int64_t>(i);
-        ++bad;
-      }
-      negative = negative || x < 0;
-      return true;
+    const bool read = guarded(o.concept, [&] {
+      each<double>(o, [&](std::size_t i, double x) {
+        if (!std::isfinite(x)) {
+          if (first < 0) first = static_cast<std::int64_t>(i);
+          ++bad;
+        }
+        negative = negative || x < 0;
+        return true;
+      });
     });
+    if (!read) return;
     if (bad > 0) {
       // Where a reader would look: a row, and on a shared mesh the node or
       // cell; a changing mesh's values are stored end to end.
@@ -1583,8 +1596,9 @@ void Validator::warnings() {
       } else if (shape.size() == 1) {
         // A changing mesh: rows' values end to end, each row's start recorded.
         const std::string p = node ? "/mesh/row_node_start" : "/mesh/row_cell_start";
+        std::vector<std::int64_t> starts;
         if (file_->is_dataset(p)) {
-          const auto starts = ints(object(p, "", ""));
+          guarded(p.substr(1), [&] { starts = ints(object(p, p.substr(1), "")); });
           const auto it = std::upper_bound(starts.begin(), starts.end(), static_cast<std::int64_t>(f));
           if (it != starts.begin()) {
             const auto r = static_cast<std::size_t>(it - starts.begin() - 1);
@@ -1605,17 +1619,19 @@ void Validator::warnings() {
     // refuses it. Bounds give W4.
     const auto lo = kv.second.real("lower"), hi = kv.second.real("upper");
     bool missing = false, outside = false;
-    each<double>(kv.second, [&](std::size_t r, double x) {
-      if (std::isnan(x) && !missing) {
-        missing = true;
-        add("E5", kv.first, "row " + std::to_string(r) + " has no value; a parameter is never "
-                            "missing (spec section 3.8)");
-      } else if (lo && hi && !outside && (x < *lo || x > *hi)) {
-        outside = true;
-        add("W4", kv.first, "row " + std::to_string(r) + " is outside the bounds [" +
-                            format_f64(*lo) + ", " + format_f64(*hi) + "]");
-      }
-      return !(missing && (outside || !lo || !hi));
+    guarded(kv.first, [&] {
+      each<double>(kv.second, [&](std::size_t r, double x) {
+        if (std::isnan(x) && !missing) {
+          missing = true;
+          add("E5", kv.first, "row " + std::to_string(r) + " has no value; a parameter is never "
+                              "missing (spec section 3.8)");
+        } else if (lo && hi && !outside && (x < *lo || x > *hi)) {
+          outside = true;
+          add("W4", kv.first, "row " + std::to_string(r) + " is outside the bounds [" +
+                              format_f64(*lo) + ", " + format_f64(*hi) + "]");
+        }
+        return !(missing && (outside || !lo || !hi));
+      });
     });
   }
   for (const auto& kv : arrays_) {
@@ -1625,17 +1641,19 @@ void Validator::warnings() {
         info.shape.size() == 2 && info.shape[1] > 0 ? static_cast<std::size_t>(info.shape[1]) : 1;
     const auto lo = kv.second.real("lower"), hi = kv.second.real("upper");
     bool missing = false, outside = false;
-    each<double>(kv.second, [&](std::size_t i, double x) {
-      const std::string at = "row " + std::to_string(i / width) + ", value " + std::to_string(i % width);
-      if (std::isnan(x) && !missing) {
-        missing = true;
-        add("E5", kv.first, at + " is missing; an array is never missing (spec section 3.8)");
-      } else if (lo && hi && !outside && (x < *lo || x > *hi)) {
-        outside = true;
-        add("W4", kv.first, at + " is outside the bounds [" + format_f64(*lo) + ", " +
-                            format_f64(*hi) + "]");
-      }
-      return !(missing && (outside || !lo || !hi));
+    guarded(kv.first, [&] {
+      each<double>(kv.second, [&](std::size_t i, double x) {
+        const std::string at = "row " + std::to_string(i / width) + ", value " + std::to_string(i % width);
+        if (std::isnan(x) && !missing) {
+          missing = true;
+          add("E5", kv.first, at + " is missing; an array is never missing (spec section 3.8)");
+        } else if (lo && hi && !outside && (x < *lo || x > *hi)) {
+          outside = true;
+          add("W4", kv.first, at + " is outside the bounds [" + format_f64(*lo) + ", " +
+                              format_f64(*hi) + "]");
+        }
+        return !(missing && (outside || !lo || !hi));
+      });
     });
   }
   // W1: a published split dividing a generalisation group or a run.
@@ -1653,9 +1671,11 @@ void Validator::warnings() {
   }
   for (const auto& kv : labels_) {
     if (kv.second.text("role") != "split") continue;
-    const auto split = ints(kv.second);
+    std::vector<std::int64_t> split;
+    if (!guarded(kv.first, [&] { split = ints(kv.second); })) continue;
     for (const auto& u : units) {
-      const auto groups = ints(labels_[u]);
+      std::vector<std::int64_t> groups;
+      if (!guarded(u, [&] { groups = ints(labels_[u]); })) continue;
       std::map<std::int64_t, std::int64_t> side;
       std::set<std::int64_t> divided;
       std::int64_t first = 0;
@@ -1689,8 +1709,12 @@ void Validator::warnings() {
   for (const auto& kv : parameters_) {
     const std::string rg = kv.second.text("run_group");
     if (kv.second.text("role") != "time" || rg.empty() || !labels_.count(rg)) continue;
-    const auto t = floats(kv.second);
-    const auto g = ints(labels_[rg]);
+    std::vector<double> t;
+    std::vector<std::int64_t> g;
+    if (!guarded(kv.first, [&] { t = floats(kv.second); }) ||
+        !guarded(rg, [&] { g = ints(labels_[rg]); })) {
+      continue;
+    }
     std::set<std::pair<std::int64_t, double>> seen;
     for (std::size_t r = 0; r < t.size() && r < g.size(); ++r) {
       if (!seen.insert({g[r], t[r]}).second) {
