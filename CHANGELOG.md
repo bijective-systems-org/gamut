@@ -120,8 +120,9 @@ it (specification §17). The C interface only adds calls.
   close fails; it used to close a second time and could publish runs
   while reporting the failure.
 - The Julia package is named `GamutFile`, after the General registry's
-  convention for file-format packages, and is added from the registry:
-  `Pkg.add(name="GamutFile")`, then `using GamutFile`. Calls are spelled
+  convention for file-format packages, and loads with `using GamutFile`.
+  It was to be added from that registry, which does not hold it yet; it
+  is added from the release's tag (see 2.3.1). Calls are spelled
   `GamutFile.open` and so on; nothing else changes. The format, the files
   and the other languages keep the name `gamut`.
 - `Nearest` takes `x` as points × columns as given, in Python, MATLAB and
@@ -468,6 +469,11 @@ it into an evaluation or a copy, and their writers refuse it.
 
 ## 1.2.0 (2026-10-23)
 
+Security: this release fixes
+[GHSA-7pj7-847p-f2c9](https://github.com/bijective-systems-org/gamut/security/advisories/GHSA-7pj7-847p-f2c9).
+Upgrade if you open, validate or append to files from sources you do not
+control.
+
 A file can no longer make a reader or a writer touch another path. A
 dataset whose values HDF5 keeps outside the file, through external storage
 or as a virtual dataset, passed validation and was read from that other
@@ -489,9 +495,10 @@ checked. A chunk that is not stored whole, or that gzip does not inflate
 to its full size, is refused (E23) on reading and before appending
 rewrites it; HDF5 trusts these sizes, and a crafted chunk made it read past
 its memory and return what lay there, or write past it when appending. A
-filter other than gzip and shuffle is not read (E20). Reading a few
-scattered rows or nodes is several times faster, up to twenty times on a
-million-row table, and other reads and writes take the time they did.
+filter other than gzip and shuffle is not read (E20). In
+`bench/scaling.py`, run on release cores before and after the change
+(#88), reading a few scattered rows took up to twenty times less time,
+every other read the same time or less, and writes the same time.
 Building the core needs HDF5 1.14 or later (every package carries 1.14.6).
 
 MATLAB installs from a toolbox, `Gamut.mltbx`, attached to each release:
@@ -589,7 +596,8 @@ holding more values than the validator reads, 2²⁶, is now reported as
 unchecked (W11) rather than passed over in silence.
 
 Opening a file takes about a third less time (0.81 to 0.51 ms on the
-benchmarks' capsule study): the reader opens each object once, for its
+benchmarks' capsule study, a Release build on an Apple M3, measured
+in #81): the reader opens each object once, for its
 attributes, type and shape together, and leaves the storage settings to the
 validator.
 
