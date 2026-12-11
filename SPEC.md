@@ -533,15 +533,19 @@ values are stored elsewhere (HDF5 external storage or a virtual dataset), is
 an error (E22): such a link is never followed, and such values are never
 read, anywhere in the file. It caps recursion over
 groups and model data at a depth it states (64 recommended), an eager
-read at an element count it states (2³¹ recommended), the category tables
+read at an element count and a byte count it states (2³¹ elements and
+8 GiB recommended), the category tables
 read when a file opens at one budget they share (2²⁴ entries and 256 MiB
 recommended), the arrays of one model's data at one budget they share
 (the eager read's), one chunk decoded (1 GiB recommended; HDF5's own
-limit is 4 GiB), the chunks of one dataset's grid (2⁴⁸ recommended), and
+limit is 4 GiB), the chunks of one dataset's grid (2⁴⁸ recommended),
 the chunks one read touches when its chunks are smaller than §11.4's
 defaults (2²⁰
 recommended: libraries keep state per chunk, so a file of tiny chunks makes
-a small read costly); beyond any it reports E26, and for an object it
+a small read costly), the rows a `where` selection scans (2²⁷
+recommended), the parentheses nested in a `where` selection (64 levels
+recommended), and the label names read at once (2²⁵ rows recommended);
+beyond any it reports E26, and for an object it
 cannot read E23, with the path, and goes on. Every count taken
 from the file is checked against these caps before it sizes a buffer. It
 undoes only the filters §11.2 allows (E20 for another), and each stored
