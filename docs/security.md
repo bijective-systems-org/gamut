@@ -67,8 +67,7 @@ The limits are far above what a study needs: a field of 8 GiB is read a
 part at a time, which any of the reads in the
 [guide](guide/08-reading-parts.md) does. The
 [corpus](https://github.com/bijective-systems-org/gamut/tree/main/corpus)
-holds hostile cases built to cross each limit but two (one chunk decoded,
-and the chunks of one dataset's grid), and the corpus check runs from
+holds hostile cases built to cross each limit, and the corpus check runs from
 Python, Julia, MATLAB and Rust.
 
 Below the limits, validating takes time in proportion to what a file
