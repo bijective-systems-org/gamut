@@ -361,7 +361,7 @@ CodeMaps check_same(const Reader& dst, const Reader& src) {
       differ("the constant " + c.name, c.name);
     }
   }
-  if (d.generalisation_group != s.generalisation_group) differ("their generalisation group", "");
+  if (d.generalisation_group != s.generalisation_group) differ("their generalisation_group", "");
   const Mesh& dm = d.mesh;
   const Mesh& sm = s.mesh;
   if (dm.kind != sm.kind || dm.per != sm.per) differ("their mesh (kind or per)", "mesh");

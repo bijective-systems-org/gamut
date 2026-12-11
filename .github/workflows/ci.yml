@@ -5,7 +5,8 @@ name: ci
 # under the address and undefined-behavior sanitizers; only the C
 # interface leaving the library; the wheel and the Python suite on it
 # (which runs the examples and holds the guide to them); the corpus from
-# Python, Julia and MATLAB; and the core and the wheel on macOS and Windows.
+# Python, Julia, MATLAB and Rust; and the core and the wheel on macOS and
+# Windows.
 # Packages link HDF5 statically, so every job builds the core that way,
 # with tools/build_deps.sh.
 #

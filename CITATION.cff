@@ -23,7 +23,8 @@ abstract: >-
   gradients beside the values they describe, and fitted models in the
   same terms as the data. One C++ core, with Python, MATLAB, Julia, C++, C
   and Rust interfaces, implements the specification, and a shared corpus of
-  valid, broken and hostile files holds every language to it.
+  valid, broken and hostile files holds the Python, MATLAB, Julia and Rust
+  layers to it.
 keywords:
   - simulation data
   - parametric study

@@ -809,7 +809,7 @@ void Writer::set_generalisation_group(const std::string& label) {
   need_open();
   const Label* l = schema_.label(label);
   need(l != nullptr && l->role == "group", "E15",
-       "the generalisation group must name a group label, and \"" + label +
+       "generalisation_group must name a group label, and \"" + label +
            "\" is not one");
   schema_.generalisation_group = label;
   file_->replace_attr("/", "generalisation_group", AttrValue::text(label));
