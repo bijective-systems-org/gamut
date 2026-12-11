@@ -759,13 +759,15 @@ when the file closes. Measured with `bench/append_space.py` in this
 repository (`bench/results/append_space.json`) on 20 float64 columns of
 random values, which compress little: after 3000 appends of one row, the
 file reopened for each, the file this repository's Python library writes
-is 0.58 MB, 0.09 MB of it free space the file tracks, against 0.49 MB for
-the same rows written in one session. The same appends made with h5py to
-datasets of the same chunk shape and filters give 0.50 MB with persistent
-tracking and 32 MB without; in chunks of 32768 entries (⌊T / b⌋ without
-the cap of 512), 0.66 MB and 196 MB. Readers need HDF5 1.10 or later;
-netCDF4, xarray and MATLAB R2026a (HDF5 1.14.4) read such files. Writers
-also buffer appends to whole chunks within a session.
+is 0.51 to 0.90 MB over nine sets of values (median 0.58 MB). Each holds
+0.43 MB of stored chunks and 0.02 to 0.40 MB of free space the file
+tracks. For the first set, the same rows written in one session give 0.49 MB, and
+the same appends made with h5py to datasets of the same chunk shape and
+filters give 0.50 MB with persistent tracking and 32 MB without; in chunks
+of 32768 entries (⌊T / b⌋ without the cap of 512), 0.66 MB and 196 MB.
+Readers need HDF5 1.10 or later; netCDF4, xarray and MATLAB R2026a (HDF5
+1.14.4) read such files. Writers also buffer appends to whole chunks
+within a session.
 
 ### 11.5 Appending
 
@@ -1046,13 +1048,14 @@ Each of these is the simpler of the choices considered.
 13. **Constants may be int64** as well as floating point.
 14. **Persistent free-space management and a 512-entry cap on leading
     chunks**, so a file appended one run at a time, even reopened each
-    time, stays close to the size of the same runs written at once.
-    Measured with `bench/append_space.py`
+    time, reuses the space its rewritten chunks free instead of growing
+    with every append. Measured with `bench/append_space.py`
     (`bench/results/append_space.json`; §11.4): 3000 single-row appends
     of 20 float64 columns of random values, each reopening the file, give
-    0.58 MB, against 0.49 MB written at once; the same appends made with
-    h5py give 0.50 MB with persistent tracking, 0.66 MB with it in chunks
-    of 32768 entries, and 32 MB without it.
+    0.51 to 0.90 MB over nine sets of values, against 0.49 MB written at
+    once for the first set; for that set, the same appends made with h5py
+    give 0.50 MB with persistent tracking, 0.66 MB with it in chunks of
+    32768 entries, and 32 MB without it.
 15. **An array is its own kind of input, with its own role words.** A
     parameter with a second axis would read, to a library that knows only
     parameters, as a parameter of the wrong shape (E5), and every tool that

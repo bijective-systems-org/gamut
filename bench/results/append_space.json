@@ -13,7 +13,7 @@
    "pyvista": "0.49.3",
    "vtk": "9.7.2"
   },
-  "source": "4834cd4",
+  "source": "41a46e0",
   "cpu": "Intel(R) Xeon(R) Processor @ 2.30GHz",
   "memory_bytes": "16868691968",
   "cores": "4"
@@ -27,9 +27,155 @@
   "rows_per_append": 1,
   "columns": 20,
   "dtype": "float64",
-  "values": "uniform random in [0, 1), numpy default_rng(0)",
+  "values": "uniform random in [0, 1), numpy default_rng(seed); seed 0 but for gamut_by_seed",
   "reopened": "for each append"
  },
+ "gamut_by_seed": [
+  {
+   "seed": 0,
+   "bytes": 583492,
+   "chunk_bytes": 427722,
+   "free_bytes": 90568,
+   "chunk_entries": [
+    512
+   ],
+   "free_space": {
+    "strategy": "FSM_AGGR",
+    "persist": true,
+    "threshold": 1
+   },
+   "superblock": 2,
+   "seconds": 31.5
+  },
+  {
+   "seed": 1,
+   "bytes": 520230,
+   "chunk_bytes": 427763,
+   "free_bytes": 28030,
+   "chunk_entries": [
+    512
+   ],
+   "free_space": {
+    "strategy": "FSM_AGGR",
+    "persist": true,
+    "threshold": 1
+   },
+   "superblock": 2,
+   "seconds": 32.3
+  },
+  {
+   "seed": 2,
+   "bytes": 712715,
+   "chunk_bytes": 427803,
+   "free_bytes": 218405,
+   "chunk_entries": [
+    512
+   ],
+   "free_space": {
+    "strategy": "FSM_AGGR",
+    "persist": true,
+    "threshold": 1
+   },
+   "superblock": 2,
+   "seconds": 30.7
+  },
+  {
+   "seed": 3,
+   "bytes": 512871,
+   "chunk_bytes": 427785,
+   "free_bytes": 20802,
+   "chunk_entries": [
+    512
+   ],
+   "free_space": {
+    "strategy": "FSM_AGGR",
+    "persist": true,
+    "threshold": 1
+   },
+   "superblock": 2,
+   "seconds": 38.6
+  },
+  {
+   "seed": 4,
+   "bytes": 802848,
+   "chunk_bytes": 427759,
+   "free_bytes": 307583,
+   "chunk_entries": [
+    512
+   ],
+   "free_space": {
+    "strategy": "FSM_AGGR",
+    "persist": true,
+    "threshold": 1
+   },
+   "superblock": 2,
+   "seconds": 31.2
+  },
+  {
+   "seed": 5,
+   "bytes": 895797,
+   "chunk_bytes": 427730,
+   "free_bytes": 399913,
+   "chunk_entries": [
+    512
+   ],
+   "free_space": {
+    "strategy": "FSM_AGGR",
+    "persist": true,
+    "threshold": 1
+   },
+   "superblock": 2,
+   "seconds": 33.8
+  },
+  {
+   "seed": 6,
+   "bytes": 507697,
+   "chunk_bytes": 427780,
+   "free_bytes": 15642,
+   "chunk_entries": [
+    512
+   ],
+   "free_space": {
+    "strategy": "FSM_AGGR",
+    "persist": true,
+    "threshold": 1
+   },
+   "superblock": 2,
+   "seconds": 33.1
+  },
+  {
+   "seed": 7,
+   "bytes": 575429,
+   "chunk_bytes": 427742,
+   "free_bytes": 82377,
+   "chunk_entries": [
+    512
+   ],
+   "free_space": {
+    "strategy": "FSM_AGGR",
+    "persist": true,
+    "threshold": 1
+   },
+   "superblock": 2,
+   "seconds": 31.8
+  },
+  {
+   "seed": 8,
+   "bytes": 518098,
+   "chunk_bytes": 427704,
+   "free_bytes": 26092,
+   "chunk_entries": [
+    512
+   ],
+   "free_space": {
+    "strategy": "FSM_AGGR",
+    "persist": true,
+    "threshold": 1
+   },
+   "superblock": 2,
+   "seconds": 30.5
+  }
+ ],
  "layout": [
   {
    "datasets": [
@@ -132,7 +278,7 @@
     "threshold": 1
    },
    "superblock": 2,
-   "seconds": 31.4
+   "seconds": 31.5
   },
   "gamut_one_session": {
    "bytes": 490413,
@@ -162,7 +308,7 @@
     "threshold": 1
    },
    "superblock": 0,
-   "seconds": 18.9
+   "seconds": 17.9
   },
   "h5py_persistent": {
    "bytes": 497172,
@@ -177,7 +323,7 @@
     "threshold": 1
    },
    "superblock": 2,
-   "seconds": 18.7
+   "seconds": 17.8
   },
   "h5py_default_32768": {
    "bytes": 195882463,
@@ -192,7 +338,7 @@
     "threshold": 1
    },
    "superblock": 0,
-   "seconds": 72.2
+   "seconds": 75.5
   },
   "h5py_persistent_32768": {
    "bytes": 663615,
@@ -207,7 +353,7 @@
     "threshold": 1
    },
    "superblock": 2,
-   "seconds": 74.4
+   "seconds": 77.2
   }
  }
 }
