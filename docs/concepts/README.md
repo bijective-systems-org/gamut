@@ -28,7 +28,7 @@ polar.gamut: table, 18 runs
   labels      status (status): 17 converged, 1 failed
   results     cd [1], cl [1]
   constants   reference_area = 12.5 m2
-  file        ... KB
+  file        ... kB
 ```
 
 That is the file of [the first example](../guide/01-run-tables.md). Every
@@ -93,7 +93,7 @@ the declarations, and `gamut validate --json` the findings, each with
 its rule. A name carries no definition: what `cp` means is the
 producer's word.
 
-**A field on a shared mesh is one array.** Runs that share a mesh store
+**A field on a shared mesh is one block.** Runs that share a mesh store
 it once, and each field as runs × nodes, so one run, one region of every
 run, or one node across thousands of runs is a single read, and a model
 trains on the array as it is.

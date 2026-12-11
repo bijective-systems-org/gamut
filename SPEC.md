@@ -1,6 +1,6 @@
 # The Gamut file format, version 1
 
-A Gamut file holds one parametric simulation study, or one model fitted
+A Gamut file holds one parametric simulation study, or the models fitted
 to such a study, and says what every number in it is. This document is the
 format's definition: the libraries in this repository implement it, and
 anyone may write another implementation from it.
@@ -16,8 +16,8 @@ rules are errors, `W` rules warnings, which leave the file valid.
 
 ## 1. Purpose
 
-A file holds one parametric simulation study, or one model of such a
-study, and says what every number is: its name, units, role and where it
+A file holds one parametric simulation study, or the models fitted to
+such a study, and says what every number is: its name, units, role and where it
 lives. A study is a set of runs of a simulation over design parameters and
 operating conditions; each run produces single-number results and,
 optionally, fields on a mesh. The format is for sharing studies between

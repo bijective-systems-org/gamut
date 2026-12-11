@@ -291,8 +291,8 @@ def _human(doc: dict) -> str:
     if doc["metadata"].get("trained_on"):
         lines.append(f"  trained on  {doc['metadata']['trained_on']}")
     size = doc["file_bytes"]
-    unit = "KB" if size < 1e6 else ("MB" if size < 1e9 else "GB")
-    scale = 1e3 if unit == "KB" else (1e6 if unit == "MB" else 1e9)
+    unit = "kB" if size < 1e6 else ("MB" if size < 1e9 else "GB")
+    scale = 1e3 if unit == "kB" else (1e6 if unit == "MB" else 1e9)
     lines.append(f"  file        {size / scale:.1f} {unit}")
     return "\n".join(lines)
 

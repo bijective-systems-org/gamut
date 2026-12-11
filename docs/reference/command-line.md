@@ -18,7 +18,7 @@ cylinder.gamut: shared mesh, 9 runs
   parameters  gamma [m2 s-1] 0 to 4
   fields      cp [1] at nodes
   zones       surface: field, wall
-  file        ... KB
+  file        ... kB
 $ gamut validate polar.gamut
 no errors, 3 warnings
   W2 status: 1 row is not converged (1 failed), the first row 17; tools that train on the file skip such rows unless told otherwise

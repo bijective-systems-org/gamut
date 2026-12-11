@@ -14,7 +14,7 @@ lift_model.gamut: model file
   results     cl [1]
   model       fit: example.polynomial reading alpha
   trained on  ...
-  file        ... KB
+  file        ... kB
 ```
 
 That is the quadratic fitted in [the models example](../guide/07-models.md),
