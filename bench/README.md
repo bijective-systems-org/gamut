@@ -2,13 +2,13 @@
 
 The scripts behind [docs/benchmarks.md](../docs/benchmarks.md). Each writes
 a study in every format from the same data, measures each format in a fresh
-process, checks that every format read the same numbers, and saves a JSON
-result with the machine and the versions.
+process, checks that each read's values sum to the same total in every
+format, and saves a JSON result with the machine and the versions.
 
 ```bash
 pip install "bijective-gamut[vtk]" h5py netCDF4 xarray zarr pyarrow
 
-# A study on one mesh (any gamut file with a shared mesh):
+# A study on one mesh (a Gamut file with a shared mesh whose geometry is fixed or per group):
 python bench/shared_mesh.py run STUDY.gamut WORK_DIR bench/results/NAME.json
 
 # A folder of VTK runs on their own meshes; this fetches 100 runs of
@@ -23,8 +23,8 @@ python bench/figures.py
 `shared_mesh.py` reads pressure by default; `--field`, `--row`, `--node`,
 `--region`, `--where` and `--scalar` choose other reads for another study.
 The capsule family on the page is not published (it is not the capsule
-aeroheating dataset the README links); any shared-mesh study gives the
-same comparison.
+aeroheating dataset the README links); any such study can be compared the
+same way.
 
 Run one benchmark at a time on an otherwise quiet machine, with the work
 directory on the machine's own disk.
@@ -44,16 +44,17 @@ python bench/scaling.py WORK_DIR bench/results/scaling-NAME.json
 
 ## Native simulation formats
 
-`study_formats.py` adds native Exodus II and CGNS result files, official
-PhysicsNeMo-Mesh serialization, and a matched h5py read of the Gamut file
-itself. It measures scalar node fields on a shared topology with one cell
-type. Every geometry has one native file containing all its runs, with a
-CSV/schema companion counted in its size. The complete ordered fields,
-meshes and run tables must match before timing. These are benchmark layouts,
-not new converter products.
+`study_formats.py` measures Exodus II and CGNS result files written by
+their own C libraries, PhysicsNeMo-Mesh files written by `Mesh.save`, and
+an h5py read of the Gamut file itself. It takes scalar node fields on a
+shared topology with one cell type. Each geometry is one file holding all
+its runs, with the run table beside it in `runs.csv` and `schema.json`,
+counted in its size. Every copy is read back whole and must match the
+source before any read is timed.
 
-Use an isolated environment with numpy, pandas, h5py, Gamut and, for PMSH,
-nvidia-physicsnemo and its dependencies. Native libraries are explicit:
+Use an environment of its own with numpy, pandas, h5py, Gamut and, for
+PhysicsNeMo-Mesh, nvidia-physicsnemo and its dependencies. The native
+libraries are named explicitly:
 
 ```bash
 export CGNS_LIBRARY=/path/to/libcgns
@@ -66,27 +67,32 @@ python bench/study_formats.py run naca4412.gamut WORK_DIR bench/results/xfoil_na
   --where 'alpha > 5 and reynolds > 1000000'
 ```
 
-Library names/extensions depend on the platform. The bindings also accept
-VTK's prefixed native libraries. The ABI values must match those libraries;
-they are not inferred from a filename. `Mesh.save/load` is used unchanged,
-on CPU; reads consume the tensors rather than timing mapping handles alone.
-PMSH requires simplices and cannot preserve the capsule's quads natively.
-For the unchanged quadrilateral capsule study, select
+Library names and extensions depend on the platform; the bindings also
+take the libraries VTK ships with a `vtk` prefix. `CGNS_INDEX_BYTES` and
+`EXODUS_API_VERSION` must match those libraries; nothing infers them from
+a file name.
+PhysicsNeMo-Mesh is written and read with `Mesh.save` and `Mesh.load` on
+the CPU, and each read sums the tensors it gets, so that their data is
+read and not only mapped. PhysicsNeMo-Mesh stores simplices only: for a
+study of quadrilaterals, such as the capsule family, select
 `--formats gamut gamut_threads exodus exodus_gzip cgns h5py`.
 
-The separate converted case uses two triangles per quad, with unchanged
-nodes and nodal results. Prepare it once and run every peer on that input:
+To bring PhysicsNeMo-Mesh into such a study, split each quadrilateral into
+two triangles, keeping the nodes and nodal results, and run every format
+on the result:
 
 ```bash
 python bench/triangulate_quads.py capsule.gamut capsule-triangles.gamut > preparation.json
 python bench/study_formats.py run capsule-triangles.gamut WORK_DIR bench/results/capsule_tri_native.json
 ```
 
-The preparation receipt records both hashes and the split order. No solver
-is rerun; the new connectivity need not describe the same nonplanar surface.
-Only the common benchmark payload is copied, with no cell results. Keep
-the original quad and converted triangle measurements separate.
+The preparation record holds both files' hashes and the split order. Keep
+the quadrilateral and triangle results in separate files;
+[what the measurements cover](../docs/benchmarks.md#what-these-measurements-cover)
+says what the split changes.
 
-Do not add newly measured rows to an older result file. Run all selected
-peers together, keep input/source hashes and package versions, and regenerate
+Do not add newly measured rows to an older result file. Run all the
+selected formats together, keep the input and source hashes and the
+package versions, set the day of the run in `MEASURED` in
+`bench/figures.py` (a result file holds no date), and regenerate
 `docs/benchmarks.md` and its figures with `python bench/figures.py`.
