@@ -137,16 +137,17 @@ For a full study, see the
   <img src="https://raw.githubusercontent.com/bijective-systems-org/gamut/main/docs/assets/bench-study.svg" alt="File size and read times of Exodus II, CGNS and PhysicsNeMo-Mesh relative to Gamut, for a triangulated capsule geometry family and an XFOIL airfoil sweep. Every format uses the same mesh within each dataset." width="760">
 </p>
 
-Measured with Gamut 1.1 on an Apple M3 in October 2026. On the
-triangulated capsule family, Gamut and compressed Exodus occupy about the
-same space, and Gamut is smaller and reads one run faster than
-PhysicsNeMo-Mesh, which writes faster; on the smaller airfoil sweep,
-PhysicsNeMo-Mesh reads faster and Gamut is smaller. PhysicsNeMo-Mesh needs
-triangles, so every format here uses the capsule converted to triangles.
-This capsule family is a separate study from the dataset above and is not
-published. The [benchmarks](https://bijective-systems-org.github.io/gamut/benchmarks.html)
-give the full timings, settings and machine, the original quadrilateral
-results, and the workloads where another approach is faster.
+Measured with Gamut 1.1 on an Apple M3 in October 2026. On the capsule
+family split into triangles, Gamut and compressed Exodus II occupy about
+the same space; Gamut's file is smaller than PhysicsNeMo-Mesh's
+memory-mapped files and reads one run faster, and PhysicsNeMo-Mesh writes
+faster. On the smaller airfoil sweep, PhysicsNeMo-Mesh reads faster and
+Gamut's file is smaller. This capsule family is a separate study from the
+dataset above and is not published. The
+[benchmarks](https://bijective-systems-org.github.io/gamut/benchmarks.html)
+give the full timings, the original quadrilateral results, the workloads
+where another format is faster, and
+[what the measurements cover](https://bijective-systems-org.github.io/gamut/benchmarks.html#what-these-measurements-cover).
 
 ## Install
 
