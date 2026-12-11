@@ -1,5 +1,4 @@
-"""Model files and the plug-in interface (spec section 7, interface
-section 5): model numbers as plain dictionaries, the built-in nearest
+"""Model files and the plug-in interface (spec section 7): model numbers as plain dictionaries, the built-in nearest
 neighbor, model types registered by their owning software, and evaluation
 driven from Python with the core writing the result."""
 

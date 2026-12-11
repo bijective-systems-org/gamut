@@ -297,7 +297,7 @@ void test_shared_fixed() {
 }
 
 void test_shared_per_group_out_of_order() {
-  // R5-1: categories declared up front, runs arriving out of code order.
+  // Categories declared up front, runs arriving out of code order.
   const std::string path = "wr_group.gamut";
   {
     auto w = Writer::create(path, "tests", "shared", "group:member");

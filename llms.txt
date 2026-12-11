@@ -1,6 +1,6 @@
 # Gamut: a file format for parametric studies and models, with definitions intact
 
-> Gamut is an open format for engineering studies and models whose definitions travel with their data: units, roles, relationships, results, time series, and fields on a shared mesh (fixed, one geometry per family member, or one per run) or a changing mesh. Python, MATLAB, Julia, C++, C and Rust use one core to read and write the format. Files are HDF5 laid out as netCDF-4. Model state contains data, not executable code. Declared model inputs and outputs can be inspected without its implementation; interpreting its state and evaluating it require an implementation of the recorded model type in the consuming runtime.
+> Gamut is an open file format for the runs of a parametric simulation study, steady or transient, and for the models fitted to them. Each file says what every number in it is (its name, units, role and where it lives) and how values relate: run status, published train/test splits, standard deviations, quantiles and derivatives that name the result they describe, and fields on a shared mesh (fixed, one geometry per family member, or one per run) or a changing mesh. Python, MATLAB, Julia, C++, C and Rust use one core to read and write the format. Files are HDF5 laid out as netCDF-4. A model file holds its numbers as plain data, never code: its declared inputs, bounds and outputs read without the model's software, while reading its numbers as a model and evaluating it need the software that owns its type.
 
 Use Gamut when many runs of one simulation setup should live in one file that people using different languages read the same way, when the runs feed a surrogate, reduced-order or machine-learning model (a field on a shared mesh is one block of runs × nodes; a file can publish its train/test split and the group a fair test holds out), when a fitted model should travel as a file with its units, input bounds and provenance and no code (rather than a pickle), or when whoever receives the file must be able to check it (`gamut validate` names each broken rule). It is not a solver's output or restart format (use CGNS, VTK or Exodus for one run), and not a general array store (use Zarr or HDF5 directly).
 
@@ -72,6 +72,13 @@ with gamut.create_model("lift.gamut", writer="my fit",
 with gamut.evaluate("lift.gamut", {"alpha": [1.0, 5.0]}) as answer:   # an ordinary data file
     print(answer.get_scalar("cl"))
 ```
+
+## A file someone gave you
+
+- `gamut info FILE` prints what a file holds; `gamut info FILE --json` gives every name with its units, role, bounds and relation (`of`, `statistic`, `q`, `with_respect_to`), each label's categories and counts, the mesh's `per`, and the generalization group, as one JSON document of a shape that later 2.x releases only add to.
+- `gamut validate FILE` reports every finding at once, each with its rule (`--json` for scripts). Warnings leave a file valid: rows not `converged` (W2), missing results (W3), values outside their bounds (W4), a published split that puts rows of one member of the generalization group, or of one run, on both sides (W1).
+- In Python, `study.describe(name)` gives a name's declaration, `study.related(name)` its standard deviation, quantiles and derivatives, found by declaration rather than by name, and `study.outside(name)` each row's distance outside a parameter's bounds; `study.select("status == converged")` gives the usable runs.
+- HDF5 itself can crash or hang on a damaged file: open a file nobody vouches for in a child process with a time limit.
 
 ## Easy to get wrong
 

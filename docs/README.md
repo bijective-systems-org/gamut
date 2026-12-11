@@ -76,8 +76,8 @@ group on both sides (W1)
   to the pages of this documentation, as plain text.
 - `gamut info FILE --json` gives what a file holds, with roles, units,
   bounds and relations, and `gamut validate FILE --json` every finding of
-  validation, each as one JSON document whose shape stays the same across
-  versions ([for scripts](reference/command-line.md#for-scripts)).
+  validation, each as one JSON document whose shape later 2.x releases only
+  add to ([for scripts](reference/command-line.md#for-scripts)).
 - `gamut build DOC.json -o FILE` writes a study from a JSON document of
   declarations and a CSV of runs; `gamut build --example` prints a
   complete document ([building a file](reference/command-line.md#building-a-file)).

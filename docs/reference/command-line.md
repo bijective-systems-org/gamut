@@ -98,7 +98,7 @@ both explained.
 ## For scripts
 
 - `--json` makes any command print one JSON document instead, of a shape
-  that stays the same across versions; `gamut get` still writes its data
+  that later 2.x releases only add to; `gamut get` still writes its data
   to the output file. Every failure under `--json` is one shape,
   `{"problems": [{"rule", "path", "message"}]}`, a misused command
   included; `validate` always prints its findings, a file it cannot

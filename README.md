@@ -89,7 +89,7 @@ and reports every rule it finds broken, not only the first, with the
 warnings a valid file can carry. For scripts and coding agents,
 `gamut info --json` prints a file's names, units, roles, relations, mesh
 and models, and `gamut validate --json` its findings, each as one JSON
-document whose shape stays the same across versions;
+document whose shape later 2.x releases only add to;
 [llms.txt](https://raw.githubusercontent.com/bijective-systems-org/gamut/main/llms.txt)
 gives agents the API patterns and the mistakes that are easy to make.
 
