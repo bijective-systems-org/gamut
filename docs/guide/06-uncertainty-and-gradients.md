@@ -214,6 +214,6 @@ names the producer chose.
 - A gradient over many parameters is one derivative per parameter.
 
 Run it: `python examples/06_uncertainty_gradients.py`, or `uncertain` from
-`examples/matlab`, `examples/julia` and `examples/cpp`
+`examples/matlab`, `examples/julia`, `examples/cpp` and `examples/rust`
 ([installing](../install.md) says how to run each). Next:
 [models](07-models.md).

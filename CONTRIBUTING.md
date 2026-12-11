@@ -64,7 +64,7 @@ julia --project=<an environment with JSON and GamutFile> julia/test/check_corpus
 
 Rust's tests, the corpus from Rust, and the check that `bijective-gamut-sys`
 declares what `gamut.h` does, from `rust/` with the core built in
-`build/` (`_pages.py rust FOLDER` checks the examples' output against
+`build/` (`python ../python/tests/_pages.py rust FOLDER` checks the examples' output against
 their pages, as for MATLAB and Julia):
 
 ```bash
@@ -73,7 +73,7 @@ GAMUT_LIB_DIR=$PWD/../build cargo run --example run_table
 python gamut-sys/generate.py --check
 ```
 
-In MATLAB, from `matlab/`: `build_mex`, then `run_tests`, then
+In MATLAB, from `matlab/`: `build_mex`, then `addpath tests; run_tests`, then
 `corpus='/tmp/corpus'; run('tests/check_corpus.m')`. `run_tests` also
 evaluates the model `examples/07_models.py` writes when the environment
 variable `MODEL_FILES` names the folder that script ran in; the Julia
@@ -97,8 +97,9 @@ be.
 
 ## The documentation site
 
-`docs/` reads on GitHub as it is. `mkdocs build` (with
-`pip install "mkdocs-material==9.6.*"`) turns it into a site whose
+`docs/` reads on GitHub as it is. `mkdocs build --strict` (with
+`pip install "mkdocs-material==9.6.*" "mkdocstrings-python==2.0.*" "ruff==0.17.*"`,
+as `.github/workflows/docs.yml` installs) turns it into a site whose
 examples in several languages are tabs: a `/// tab | Python` ... `///`
 block per language around a fenced block, which on GitHub reads as a line
 of text above the code. Choosing a language in one set of tabs switches

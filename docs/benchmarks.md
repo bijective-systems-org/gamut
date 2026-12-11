@@ -2,7 +2,7 @@
 
 Gamut combines compressed array storage with a defined simulation study:
 inputs, meshes, results, units and run relationships, accessed through the
-same study vocabulary in Python, MATLAB, Julia, C++ and C. These benchmarks
+same study vocabulary in Python, MATLAB, Julia, C++, C and Rust. These benchmarks
 measure the storage and read costs of that choice. The [comparison](comparison.md)
 explains each format's purpose and interoperability; timings alone do not
 measure clarity or language support.
@@ -39,8 +39,8 @@ holds one geometry and all 31 of its runs, avoiding a file per run.
 
 Gamut and compressed Exodus occupy about the same space. Gamut reads a
 whole run and queries this run table faster in these implementations.
-A node across every run is expensive for Gamut's default chunks; the four
-thread read reduces that cost. The matched h5py row makes both the fixed
+A node across every run is expensive for Gamut's default chunks; the
+four-thread read reduces that cost. The matched h5py row makes both the fixed
 interface cost on small reads and similar bulk decoding cost visible.
 PhysicsNeMo-Mesh cannot natively represent this quadrilateral mesh: its
 mesh model requires simplices. Gamut, Exodus and CGNS preserve the quads.

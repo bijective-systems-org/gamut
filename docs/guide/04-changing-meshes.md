@@ -240,6 +240,6 @@ Reads take one run at a time. The lowest cell value approaches the exact
   arrangement VTKHDF uses for meshes that change from step to step.
 
 Run it: `python examples/04_changing_mesh.py`, or `refinement` from
-`examples/matlab`, `examples/julia` and `examples/cpp`
+`examples/matlab`, `examples/julia`, `examples/cpp` and `examples/rust`
 ([installing](../install.md) says how to run each). Next:
 [time series](05-time-series.md).

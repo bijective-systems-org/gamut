@@ -87,7 +87,7 @@ bounds or on one, negative below them, positive above.
 
 ## Notes
 
-- A file written by MATLAB is the same file Python, Julia and C read: the
+- A file written by MATLAB is the same file every other language reads: the
   library underneath is one and the same.
 - MATLAB loads its own HDF5. The toolbox's library carries its own HDF5
   linked in, so the two never meet; a gateway built from a checkout needs

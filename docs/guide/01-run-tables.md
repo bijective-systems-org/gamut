@@ -3,8 +3,8 @@
 The [first sweep](../first-file.md) had one input and one result.
 This sweep writes a new file, `polar.gamut`, with two inputs (Mach number
 and angle of attack) and two results (lift and drag coefficients).
-A `status` label records whether each run converged, so you can find
-failed runs even when they produced no results.
+A `status` label records whether each run converged, so failed runs can
+be found even when they produced no results.
 
 ## Writing
 
@@ -329,6 +329,6 @@ such as the reference area's unit.
   being told.
 
 Run it: `python examples/01_run_table.py`, or `run_table` from
-`examples/matlab`, `examples/julia` and `examples/cpp`
+`examples/matlab`, `examples/julia`, `examples/cpp` and `examples/rust`
 ([installing](../install.md) says how to run each). Next:
 [one mesh](02-one-mesh.md).

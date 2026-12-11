@@ -303,6 +303,6 @@ decompresses only the stored chunks that hold what it asks for.
   runs the file holds.
 
 Run it: `python examples/02_one_mesh.py`, or `one_mesh` from
-`examples/matlab`, `examples/julia` and `examples/cpp`
+`examples/matlab`, `examples/julia`, `examples/cpp` and `examples/rust`
 ([installing](../install.md) says how to run each). Next:
 [geometry families](03-geometry-families.md).

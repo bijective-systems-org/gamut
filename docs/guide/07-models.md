@@ -268,7 +268,7 @@ name it after your project: `mylab.polynomial`.
 `Nearest` answers with the outputs of the closest stored point. The core
 evaluates it, so it gives the same answers in every language with no
 other software: a way to test a model file anywhere, and a fair baseline,
-the closest run you have.
+the closest stored run.
 
 /// tab | Python
 
@@ -365,7 +365,7 @@ A model's input may be a fixed number of values in each row, such as a
 wall temperature at four stations, rather than one number. Such an input
 is an **array**: declared once with its length, one unit for all its
 values and one pair of bounds, and given as rows × length. The values have
-no mesh; their order is yours, value i the same station in every row. Here
+no mesh; their order is the producer's, value i the same station in every row. Here
 the built-in model reads one, so every language evaluates the file:
 
 /// tab | Python
@@ -455,5 +455,5 @@ heating_nearest.gamut: model file
 
 Run it: `python examples/07_models.py`, or `models` from `examples/matlab`;
 then, in the folder where the Python program ran, `nearest` from
-`examples/julia` and `examples/cpp` ([installing](../install.md) says how
+`examples/julia`, `examples/cpp` and `examples/rust` ([installing](../install.md) says how
 to run each). Next: [reading parts](08-reading-parts.md).

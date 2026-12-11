@@ -56,13 +56,13 @@ writes many runs at once from a column per name, an array's as a
 as rows: `gamut::all`, positions such as `{12}`, or
 `gamut::Selection::range(start, stop)`. A field comes back as a
 `gamut::Array<double>`: the values in C order and their shape, with
-`block(run, k)` for one value. `gamut::open(path, "r", 4)` decompresses
+`a(run, k)` for one value. `gamut::open(path, "r", 4)` decompresses
 large reads in four threads.
 
 A call that is refused throws `gamut::Error`, whose `rule()` names the rule
 of the specification (`"E7"`) when one applies and `path()` what it
 concerns. A study closes when it goes out of scope. Call `close()` to
-finish a file you write: it throws if the file cannot be finished (a
+finish a file being written: it throws if the file cannot be finished (a
 shared mesh never set), whereas leaving the scope then discards the file
 silently. `abandon()` gives up on a file on purpose.
 
@@ -99,7 +99,7 @@ column of values for each named input, a value per row. It returns values
 only: it neither checks the inputs against the parameters' bounds nor
 writes a data file.
 
-`evaluate` in Python, MATLAB and Julia is the core's `gamut_evaluation_*`
+`evaluate` in Python, MATLAB, Julia and Rust is the core's `gamut_evaluation_*`
 calls, which a C program can make itself. The core checks the inputs,
 runs the built-in models, asks the caller for the answers of each model
 of another type, and writes the data file; `gamut.h` describes the order
@@ -202,7 +202,7 @@ cp at the top of the cylinder, run by run: -3.00 -2.69 -2.39 -2.10 -1.83 -1.57 -
   paths, as in every language; `gamut_append_marked` states the marking
   the result carries.
 - `gamut_set_marking_notice` gives the notice on opening a marked file to
-  a function of yours, called after the call's work, outside its lock; it
+  a function the caller gives, called after the call's work, outside its lock; it
   must not throw or unwind. NULL restores the default, stderr.
 - Only the `gamut_` functions leave the library. A build with
   `GAMUT_STATIC_HDF5` carries its own HDF5, so a program that also links

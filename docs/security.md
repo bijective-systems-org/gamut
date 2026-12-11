@@ -64,7 +64,7 @@ Each refusal is rule E26, with the path of what was refused. The limits are
 far above what a study needs: a field of 8 GiB is read a part at a time,
 which any of the reads in the [guide](guide/08-reading-parts.md) does. The
 [corpus](https://github.com/bijective-systems-org/gamut/tree/main/corpus) holds hostile files built to cross each limit, and
-every language is tested against them. Below the limits, validating takes
+the corpus check runs from Python, Julia, MATLAB and Rust. Below the limits, validating takes
 time in proportion to what a file declares: a small file that declares two
 billion cells keeps `gamut validate` busy for about a minute before it
 reports what is wrong. To check label codes and missing results,

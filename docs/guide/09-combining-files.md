@@ -197,8 +197,8 @@ identity: its `file_id` and creation time.
   the file closes: a process killed while it appends, by a crash or a
   job's time limit, or a write that fails (a full disk), loses the runs
   of that session and leaves the file as it was, and `append` adds all of
-  a source's runs or none. The copy is a clone, which costs nothing, on
-  filesystems that make them (APFS, Btrfs, XFS); elsewhere it is a
+  a source's runs or none. The copy is a clone, which takes no space until it
+  changes, on filesystems that make them (APFS, Btrfs, XFS with reflink); elsewhere it is a
   full copy, so close the file once per batch of runs rather than once
   per run. One process appends to a file at a time, and only on a
   filesystem with file locks; others can read it meanwhile, and a reader
@@ -224,5 +224,5 @@ identity: its `file_id` and creation time.
   Julia the findings, each with its severity.
 
 Run it: `python examples/09_combining_files.py`, or `combining` from
-`examples/matlab`, `examples/julia` and `examples/cpp`
+`examples/matlab`, `examples/julia`, `examples/cpp` and `examples/rust`
 ([installing](../install.md) says how to run each). Next: [VTK](10-vtk.md).

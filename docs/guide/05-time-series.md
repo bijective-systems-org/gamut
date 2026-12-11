@@ -208,6 +208,6 @@ study's `addons` lists in Python, MATLAB and Julia: `time` here;
 - A single transient run needs no group label.
 
 Run it: `python examples/05_time_series.py`, or `transient` from
-`examples/matlab`, `examples/julia` and `examples/cpp`
+`examples/matlab`, `examples/julia`, `examples/cpp` and `examples/rust`
 ([installing](../install.md) says how to run each). Next:
 [uncertainty and gradients](06-uncertainty-and-gradients.md).

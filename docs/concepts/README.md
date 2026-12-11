@@ -3,7 +3,8 @@
 A Gamut file holds one parametric study, the runs of a simulation over
 its inputs, or one model fitted to such a study. It says what every
 number in it is: its name, its units, its role and where it lives, so a
-reader needs nothing but the file. These pages explain what a file holds
+person or a program can tell each number's units, role and place from
+the file alone. These pages explain what a file holds
 and how it is stored; the
 [specification](../reference/specification.md)
 defines it exactly, rule by rule.
@@ -31,8 +32,9 @@ polar.gamut: table, 18 runs
 ```
 
 That is the file of [the first example](../guide/01-run-tables.md). Every
-row gets an id when it is written, unique in the file and never reused,
-so a run can be traced after it is copied to another file. Units are
+row gets an id when it is written, unique in the file and never reused;
+runs extracted to another file keep their ids, so a run can be traced
+back to the study it came from. Units are
 required on every number. A result a run does not have, as for the
 failed run here, is NaN; parameters, arrays and labels are never missing.
 
@@ -80,5 +82,6 @@ The software that owns a model's type runs it; the built-in nearest-run
 model runs in every language.
 
 **Checked when written.** Every rule is numbered. A writer refuses input
-that would break one, naming the rule, and `gamut validate` reports every
-finding at once ([rules and validation](validation.md)).
+that would break an error rule, naming the rule; what a warning describes,
+such as a failed run, is written as given, and `gamut validate` reports
+every finding at once ([rules and validation](validation.md)).

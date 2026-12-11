@@ -6,9 +6,9 @@ format's definition: the libraries in this repository implement it, and
 anyone may write another implementation from it.
 
 Part I says what a file holds, in plain terms. Part II is the layout on
-disk. Part III is validation and versions. A file that breaks a rule is
-invalid, and the validator names the rule it breaks (§16): `E` rules are
-errors, `W` rules warnings.
+disk. Part III is validation and versions. A file that breaks an `E`
+rule is invalid; the validator names each rule a file breaks (§16): `E`
+rules are errors, `W` rules warnings, which leave the file valid.
 
 ---
 
