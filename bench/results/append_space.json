@@ -1,0 +1,213 @@
+{
+ "case": "append_space",
+ "machine": {
+  "python": "3.13.18",
+  "system": "Linux-6.18.44-fc-v1523-x86_64-with-glibc2.39",
+  "packages": {
+   "gamut": "2.3.2",
+   "numpy": "2.5.5",
+   "h5py": "3.16.0",
+   "netCDF4": "1.7.5.1.post1",
+   "xarray": "2026.12.0",
+   "pandas": "3.1.2",
+   "pyvista": "0.49.3",
+   "vtk": "9.7.2"
+  },
+  "source": "a1dd3cb",
+  "cpu": "Intel(R) Xeon(R) Processor @ 2.30GHz",
+  "memory_bytes": "16868691968",
+  "cores": "4"
+ },
+ "hdf5": {
+  "core": "2.2.0",
+  "h5py": "2.0.0"
+ },
+ "shape": {
+  "appends": 3000,
+  "rows_per_append": 1,
+  "columns": 20,
+  "dtype": "float64",
+  "values": "uniform random in [0, 1), numpy default_rng(0)",
+  "reopened": "for each append"
+ },
+ "layout": [
+  {
+   "datasets": [
+    "c00",
+    "c01",
+    "c02",
+    "c03",
+    "c04",
+    "c05",
+    "c06",
+    "c07",
+    "c08",
+    "c09",
+    "c10",
+    "c11",
+    "c12",
+    "c13",
+    "c14",
+    "c15",
+    "c16",
+    "c17",
+    "c18",
+    "c19"
+   ],
+   "alloc_time": "incremental",
+   "chunks": [
+    512
+   ],
+   "dtype": "<f8",
+   "fill_time": "alloc",
+   "fill_value": "default",
+   "filters": [
+    [
+     2,
+     1,
+     [
+      8
+     ],
+     "shuffle"
+    ],
+    [
+     1,
+     1,
+     [
+      1
+     ],
+     "deflate"
+    ]
+   ],
+   "maxshape": [
+    null
+   ]
+  },
+  {
+   "datasets": [
+    "row"
+   ],
+   "alloc_time": "incremental",
+   "chunks": [
+    512
+   ],
+   "dtype": "<i8",
+   "fill_time": "alloc",
+   "fill_value": "default",
+   "filters": [
+    [
+     2,
+     1,
+     [
+      8
+     ],
+     "shuffle"
+    ],
+    [
+     1,
+     1,
+     [
+      1
+     ],
+     "deflate"
+    ]
+   ],
+   "maxshape": [
+    null
+   ]
+  }
+ ],
+ "raw_bytes": 504000,
+ "files": {
+  "gamut": {
+   "bytes": 583492,
+   "chunk_bytes": 427722,
+   "free_bytes": 90568,
+   "chunk_entries": [
+    512
+   ],
+   "free_space": {
+    "strategy": "FSM_AGGR",
+    "persist": true,
+    "threshold": 1
+   },
+   "superblock": 2,
+   "seconds": 31.4
+  },
+  "gamut_one_session": {
+   "bytes": 490413,
+   "chunk_bytes": 427722,
+   "free_bytes": 406,
+   "chunk_entries": [
+    512
+   ],
+   "free_space": {
+    "strategy": "FSM_AGGR",
+    "persist": true,
+    "threshold": 1
+   },
+   "superblock": 2,
+   "seconds": 0.0
+  },
+  "h5py_default": {
+   "bytes": 32140945,
+   "chunk_bytes": 427722,
+   "free_bytes": 0,
+   "chunk_entries": [
+    512
+   ],
+   "free_space": {
+    "strategy": "FSM_AGGR",
+    "persist": false,
+    "threshold": 1
+   },
+   "superblock": 0,
+   "seconds": 18.9
+  },
+  "h5py_persistent": {
+   "bytes": 497172,
+   "chunk_bytes": 427722,
+   "free_bytes": 15990,
+   "chunk_entries": [
+    512
+   ],
+   "free_space": {
+    "strategy": "FSM_AGGR",
+    "persist": true,
+    "threshold": 1
+   },
+   "superblock": 2,
+   "seconds": 18.7
+  },
+  "h5py_default_32768": {
+   "bytes": 195882463,
+   "chunk_bytes": 449232,
+   "free_bytes": 0,
+   "chunk_entries": [
+    32768
+   ],
+   "free_space": {
+    "strategy": "FSM_AGGR",
+    "persist": false,
+    "threshold": 1
+   },
+   "superblock": 0,
+   "seconds": 72.2
+  },
+  "h5py_persistent_32768": {
+   "bytes": 663615,
+   "chunk_bytes": 449232,
+   "free_bytes": 161229,
+   "chunk_entries": [
+    32768
+   ],
+   "free_space": {
+    "strategy": "FSM_AGGR",
+    "persist": true,
+    "threshold": 1
+   },
+   "superblock": 2,
+   "seconds": 74.4
+  }
+ }
+}

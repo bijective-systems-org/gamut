@@ -42,8 +42,14 @@ Every array that grows with the runs is chunked along that dimension, so
 runs can be appended a batch at a time without rewriting what is there. Chunked arrays are compressed with gzip and shuffle, level 1 by
 default, filters every HDF5 build has, MATLAB's and Julia's included. A file keeps track of
 the space a rewritten chunk leaves free, so a file appended one run at a
-time stays the size of its data: 3000 single-row appends of 20 columns,
-the file reopened for each, give 0.49 MB, against 32 MB without.
+time stays close to the size of the same runs written at once. Measured by
+[`bench/append_space.py`](https://github.com/bijective-systems-org/gamut/blob/main/bench/append_space.py),
+which writes
+[`bench/results/append_space.json`](https://github.com/bijective-systems-org/gamut/blob/main/bench/results/append_space.json):
+3000 appends of one row of 20 float64 columns of random values, the file
+reopened for each, give 0.58 MB, against 0.49 MB for the same rows written
+in one session and 32 MB for the same appends made with h5py to a file
+with the same chunks that does not keep track.
 
 Results and coordinates are stored at the precision they were given,
 float32 or float64, and converted only when asked; parameters are float64,
