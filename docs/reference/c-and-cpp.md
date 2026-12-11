@@ -117,7 +117,9 @@ runs in C, with no wall label, and prints the last line.
   applies), the path of what it concerns, and a message; `gamut_units_valid`
   is the exception, a test that returns 1 when its units parse. No call
   keeps a pointer it was given, except `gamut_set_marking_notice`, which
-  keeps its function and context until it is called again.
+  keeps its function and context until it is called again, and
+  `gamut_evaluation_begin`, whose evaluation keeps the model file handle
+  until `gamut_evaluation_free`.
 - Handles are opaque: `gamut_file` for an open file, `gamut_strings` for a
   list of names.
 - Arrays are the caller's, in C order. Positions count from 0. Each array

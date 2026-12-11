@@ -7,7 +7,9 @@
  * failure, when it fills *err if err is not NULL.  The one exception is
  * gamut_units_valid, a test that returns 1 when its units parse.  No function keeps a
  * pointer the caller passed after it returns, except gamut_set_marking_notice,
- * which keeps its function and context until it is called again.
+ * which keeps its function and context until it is called again, and
+ * gamut_evaluation_begin, whose evaluation keeps the model file handle until
+ * gamut_evaluation_free.
  *
  * Any function may be called from any thread.  Calls that reach a file
  * take turns, one at a time across the process, so threads reading

@@ -1,7 +1,7 @@
 blank_issues_enabled: true
 contact_links:
   - name: The examples
-    url: https://bijective-systems-org.github.io/gamut/guide/README.html
+    url: https://bijective-systems-org.github.io/gamut/guide/index.html
     about: One page per kind of study, each with a program to run.
   - name: The specification
     url: https://bijective-systems-org.github.io/gamut/reference/specification.html
