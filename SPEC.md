@@ -327,7 +327,8 @@ Which data a model was trained on may be recorded in the root attribute
 
 A model has a `type`, naming the software that runs it; `inputs`, the
 public list of what it reads (parameters, arrays, labels, and
-`coordinates`); and
+`coordinates`); optionally `repr`, a one-line description of the model
+for people, free text the format does not interpret; and
 its own numbers, stored as plain data by the codec of §12. The format
 standardizes the interface, never the internals: only the software that
 owns the type interprets the numbers. A file never holds executable code.
@@ -710,8 +711,9 @@ written.
 ### 11.2 Compression
 
 gzip, levels 1 to 9, with or without shuffle; nothing else (E20). Writers
-compress with shuffle and gzip level 1 by default. Every HDF5 build,
-including MATLAB's and Julia's, has these filters.
+compress with shuffle and gzip level 1 by default. HDF5 always has the
+shuffle filter, and has gzip when it is built with zlib, as MATLAB's and
+Julia's are.
 
 ### 11.3 Rounding
 
@@ -960,7 +962,7 @@ Errors make a file invalid; warnings are reported and the file is accepted.
 | W8 | `created` not an ISO 8601 UTC timestamp |
 | W9 | two rows of one run at the same time (decidable with `run_group`) |
 | W10 | a negative `std` |
-| W11 | an array whose values were not checked because it holds more than 2²⁶ (67108864) values, the reference validator's limit |
+| W11 | a dataset whose values were not checked because it holds more than 2²⁶ (67108864) values, the reference validator's limit |
 
 ## 17. Versions and additions
 
