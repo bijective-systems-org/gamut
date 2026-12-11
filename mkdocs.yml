@@ -10,6 +10,8 @@ site_description: An open file format for parametric simulation studies and the 
 repo_url: https://github.com/bijective-systems-org/gamut
 docs_dir: docs
 site_dir: site
+exclude_docs: |               # the scripts that draw the figures stay in the repository, off the site
+  assets/*.py
 use_directory_urls: false     # a page is page.html beside its images, so HTML paths resolve as on GitHub
 
 validation:

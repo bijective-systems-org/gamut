@@ -219,7 +219,7 @@ identity: its `file_id` and creation time.
   off takes on any duty to show the marking: Gamut cannot make anything
   display it, since any HDF5 tool reads the file.
 - `validate` checks a file against the rules of the specification. Each
-  finding has its rule, the path of what it concerns and a message; Python
+  finding has its rule, the path of what it concerns and a message; Python,
   C++ and Rust return a report with `ok`, `errors` and `warnings`, MATLAB and
   Julia the findings, each with its severity.
 
