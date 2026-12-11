@@ -1,13 +1,16 @@
 """The size of a file appended one row at a time, closed and reopened for
 each append.
 
-    python bench/append_space.py WORK_DIR RESULT.json [--rows 3000]
+    python bench/append_space.py WORK_DIR RESULT.json [--rows 3000] [--seeds 9]
 
 A run table of 20 float64 columns (one parameter, 19 scalars) gets ROWS
 appends of one row each, of random values uniform in [0, 1), which gzip
 and shuffle shrink little. Gamut writes it first, each append in a session
 of its own, and then the same rows in one session, the size they take
-written at once. Then h5py makes the same appends to datasets with the
+written at once. The size of an appended file depends on the values (how
+much each rewritten chunk shrinks), so the appended Gamut file is made again
+for each of SEEDS sets of values, seeds 0 to SEEDS - 1, and every size is
+kept; the other files use seed 0. Then h5py makes the same appends to datasets with the
 layout read from Gamut's file: every dataset that grows with the rows (the
 columns and the row ids), with its chunk shape, filters and fill time. The
 h5py files differ only in free-space handling: HDF5's default, which
@@ -164,13 +167,16 @@ def main() -> None:
     ap.add_argument("work")
     ap.add_argument("result")
     ap.add_argument("--rows", type=int, default=3000)
+    ap.add_argument("--seeds", type=int, default=9,
+                    help="sets of random values for the appended Gamut file (seeds 0 to SEEDS - 1)")
     args = ap.parse_args()
     values = np.random.default_rng(0).random((args.rows, len(COLUMNS)))
     result: dict = {"case": "append_space", "machine": hardware(machine()),
                     "hdf5": {"core": core_hdf5(), "h5py": h5py.version.hdf5_version},
                     "shape": {"appends": args.rows, "rows_per_append": 1,
                               "columns": len(COLUMNS), "dtype": "float64",
-                              "values": "uniform random in [0, 1), numpy default_rng(0)",
+                              "values": "uniform random in [0, 1), numpy default_rng(seed); seed 0 "
+                                        "but for gamut_by_seed",
                               "reopened": "for each append"}}
     files: dict = {}
     os.makedirs(args.work, exist_ok=True)
@@ -181,6 +187,14 @@ def main() -> None:
         once = os.path.join(d, "gamut_one_session.gamut")
         files["gamut_one_session"] = describe(once, write_gamut(once, values, reopen=False))
         print("gamut_one_session", json.dumps(files["gamut_one_session"]), flush=True)
+        by_seed = [{"seed": 0, **files["gamut"]}]
+        for seed in range(1, args.seeds):
+            other = np.random.default_rng(seed).random((args.rows, len(COLUMNS)))
+            again = os.path.join(d, f"gamut_seed{seed}.gamut")
+            by_seed.append({"seed": seed, **describe(again, write_gamut(again, other, reopen=True))})
+            print("gamut seed", seed, json.dumps(by_seed[-1]), flush=True)
+            os.remove(again)
+        result["gamut_by_seed"] = by_seed
         with h5py.File(path, "r") as f:
             layout = {name: layout_of(ds) for name, ds in growing(f).items()}
         shared: dict = {}
