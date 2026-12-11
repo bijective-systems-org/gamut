@@ -35,7 +35,7 @@ def solve(gamma):
 
 with gamut.create("cylinder.gamut", writer="example sweep", mesh="shared", per="fixed",
                    coordinates={"units": "m", "axes": 2},
-                   parameters={"gamma": {"units": "m2 s-1", "role": "design"}},
+                   parameters={"gamma": {"units": "m2 s-1", "role": "condition"}},
                    mesh_labels={"surface": {"at": "node", "categories": ["field", "wall"]}},
                    fields={"cp": {"units": "1", "at": "node"}}) as study:
     study.set_mesh(points, cells, labels={"surface": surface})

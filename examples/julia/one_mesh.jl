@@ -26,7 +26,7 @@ solve(gamma) = 1 .- ((cos.(t) .* (1 .- 1 ./ r .^ 2)) .^ 2 .+           # stands 
 
 GamutFile.create("cylinder.gamut"; writer="example sweep", mesh="shared", per="fixed",
               coordinates=(units="m", axes=2),
-              parameters=Dict("gamma" => (units="m2 s-1", role="design")),
+              parameters=Dict("gamma" => (units="m2 s-1", role="condition")),
               mesh_labels=Dict("surface" => (at="node", categories=["field", "wall"])),
               fields=Dict("cp" => (units="1", at="node"))) do study
     GamutFile.set_mesh!(study; points, cells, labels=Dict("surface" => surface))
