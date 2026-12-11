@@ -108,14 +108,38 @@
   color: var(--gamut-ink);
 }
 
-/* Tables: rules, not stripes. */
+/* Tables in the house table style: a rule above, below the head and below
+   the last row, gray alternate rows, light column edges, tabular figures.
+   The light values are the style tokens row (#f3f3f5) and column-rule
+   (#e3e3e6); the tokens have no dark values, so the dark ones follow the
+   site's dark ground. */
 .md-typeset table:not([class]) {
-  border: 1px solid var(--gamut-rule);
+  --gamut-table-row: #f3f3f5;
+  --gamut-table-edge: #e3e3e6;
+  border: 0;
+  border-top: 1px solid var(--gamut-ink);
+  border-bottom: 1px solid var(--gamut-ink);
+  border-radius: 0;
   box-shadow: none;
+  font-variant-numeric: tabular-nums;
+}
+[data-md-color-scheme="slate"] .md-typeset table:not([class]) {
+  --gamut-table-row: #161b22;
+  --gamut-table-edge: #30363d;
 }
 .md-typeset table:not([class]) th {
-  background: var(--md-code-bg-color);
+  background: none;
   font-weight: 600;
+  border-bottom: 1px solid var(--gamut-ink);
+}
+.md-typeset table:not([class]) td {
+  border-top: 0;
+}
+.md-typeset table:not([class]) tbody tr:nth-child(even) {
+  background: var(--gamut-table-row);
+}
+.md-typeset table:not([class]) :is(td, th) + :is(td, th) {
+  border-left: 1px solid var(--gamut-table-edge);
 }
 
 /* The footer: one line of copyright on the page's ground. */
