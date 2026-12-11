@@ -86,10 +86,12 @@ class Study:
     """A study file open to write (from `create`) or to read (from `open`).
 
     Writing: `add_run`, `add_runs`, `set_mesh`, `notes`, `set_private`.
-    Reading: `row_count`, `names`, `describe`, `select`, `get_parameter`,
-    `get_label`, `get_scalar`, `get_constant`, `get_field`, `get_points`,
-    `get_cells`, `get_mesh_label`, `categories`, `table`, `related`,
-    `outside`.
+    Reading: `kind`, `type`, `addons`, `row_count`, `names`, `describe`,
+    `select`, `get_row_ids`, `get_parameter`, `get_array`, `get_label`,
+    `get_label_codes`, `get_scalar`, `get_constant`, `get_field`,
+    `get_points`, `get_cells`, `get_mesh_label`, `categories`, `table`,
+    `related`, `outside`, `notes`, `private_names`, `get_private`,
+    `model_numbers`.
     Rows are positions counted from 0; a `rows` argument takes a position,
     a list of them, a slice, or None for every row.
 
@@ -615,7 +617,8 @@ class Study:
 
     def select(self, where: str) -> np.ndarray:
         """The positions of the rows `where` selects, e.g.
-        "mach > 0.5 and status == converged" (docs/reference/selecting.md)."""
+        "mach > 0.5 and status == converged". The conditions `where` takes:
+        <https://bijective-systems-org.github.io/gamut/reference/selecting.html>."""
         self._need_reader()
         rows = self.row_count
         out = np.empty(rows if 0 < rows <= _lib.MAX_ROWS_SCANNED else 1, dtype=np.int64)

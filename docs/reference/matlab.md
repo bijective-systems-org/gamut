@@ -41,7 +41,7 @@ convention, as in every language, so the node numbers inside
 `connectivity` count from 0. The stored codes of a label or mesh label
 also count from 0 in every language: a zone's code is its place in
 `categories` minus one. A refusal is an error whose identifier names the
-rule, such as `gamut:E16`.
+rule when one applies, such as `gamut:E16`.
 
 ## Reading without the package
 

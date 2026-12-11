@@ -38,7 +38,8 @@ language, so the node numbers inside `connectivity` count from 0, and the
 stored codes of a label or mesh label count from 0 too: a zone's code is
 its place in `categories` minus one. A `do` block finishes the file when
 it ends, and removes it if the block throws and the file cannot be
-finished. A refusal throws a `GamutError` that names the rule.
+finished. A refusal throws a `GamutError` that names the rule when one
+applies.
 
 ## Inputs outside a model's range
 

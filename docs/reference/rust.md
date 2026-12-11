@@ -2,8 +2,9 @@
 
 Rust reads and writes the same files with the same calls, in Rust's
 spelling: a `Study` that owns the open file and closes it when dropped,
-methods that return a `Result` whose error names the rule, slices for
-values, and positions counted from 0. The `bijective-gamut` crate, `gamut`
+methods that return a `Result` whose error names the rule when one
+applies, slices for values, and positions counted from 0. The
+`bijective-gamut` crate, `gamut`
 in code, is a thin layer over `bijective-gamut-sys`, the declarations of
 `gamut.h`, and links the core
 library ([installing](../install.md)). An example written in Rust has a

@@ -67,4 +67,6 @@ layers over that interface; a validator; a command line; VTK conversion.
 
 ## Build and test
 
-[CONTRIBUTING.md](CONTRIBUTING.md) lists every check as CI runs it.
+[CONTRIBUTING.md](CONTRIBUTING.md) lists the checks to run locally;
+`.github/workflows/ci.yml` and `.github/workflows/docs.yml` are the full
+set CI runs.

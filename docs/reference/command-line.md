@@ -30,8 +30,8 @@ no errors, 3 warnings
 names each one it finds broken, within the [limits](../security.md#the-limits)
 of what it reads. Errors make a file invalid; warnings say
 what a reader should know, such as runs that failed. A row in a finding
-is a position in the file, counted from 0 as `select` counts, not a row
-id.
+is a position in the file, counted from 0 as `select` counts in Python
+(MATLAB and Julia count from 1), not a row id.
 
 ## Taking data out
 
