@@ -17,6 +17,11 @@ The file format (`gamut/1`) and the C interface are unchanged.
 - The conformance corpus has a case for E23, which only the core's own
   tests covered: a file in which the row ids' gzip chunk inflates to half
   its size (SPEC §9.6).
+- The conformance corpus has a hostile file for each of the two read
+  limits it had none for, although the security page said it crossed
+  every one: a scalar in one chunk of just over 1 GiB, and a mesh
+  connectivity of 2⁴⁸ + 1 chunks. A read of either is refused with E26
+  before the chunk is decoded or the chunk index read (SPEC §9.6).
 
 ## 2.3.2 (2026-11-26)
 

@@ -1047,6 +1047,41 @@ def hostile_cases(out):
             d.attrs.create(k, v)
         d.dims[0].attach_scale(f["row"])
     cases["hostile_tiny_chunks"] = {"rules": [], "reads": [{"scalar": "cl"}]}
+    # A scalar column in one chunk of 2**27 + 1 values, just over 1 GiB, none
+    # written: reading it, as the validator does, is refused (E26) before a
+    # buffer is sized for the chunk.
+    p = os.path.join(out, "hostile_chunk_huge.gamut")
+    shutil.copy(os.path.join(out, "table.gamut"), p)
+    with h5py.File(p, "r+") as f:
+        attrs = [(k, f["cl"].attrs[k], f["cl"].attrs.get_id(k).dtype)
+                 for k in f["cl"].attrs if k != "DIMENSION_LIST"]
+        n = f["cl"].shape[0]
+        f["cl"].dims[0].detach_scale(f["row"])
+        del f["cl"]
+        d = f.create_dataset("cl", shape=(n,), maxshape=(None,), chunks=((1 << 27) + 1,),
+                             dtype="<f8", compression="gzip", compression_opts=1, shuffle=True)
+        for k, v, t in attrs:
+            d.attrs.create(k, v, dtype=t)
+        d.dims[0].attach_scale(f["row"])
+    cases["hostile_chunk_huge"] = {"rules": ["E26"], "reads": [{"scalar": "cl"}]}
+    # A changing mesh's connectivity declared as 2**48 + 1 one-entry chunks,
+    # 36 of them written. One run's cells are a few entries, under every
+    # other read cap, so reading them reaches the cap on the chunk grid:
+    # refused (E26) before the chunk index is read. The validator does not
+    # walk a connectivity that long (E26).
+    p = os.path.join(out, "hostile_grid_huge.gamut")
+    shutil.copy(os.path.join(out, "changing.gamut"), p)
+    with h5py.File(p, "r+") as f:
+        n = (1 << 48) + 1
+        conn = f["mesh/cell_connectivity"][:]
+        f["mesh/cell_connectivity"].dims[0].detach_scale(f["mesh/index"])
+        del f["mesh/cell_connectivity"]
+        f["mesh/index"].resize((n,))
+        d = f.create_dataset("mesh/cell_connectivity", data=conn, maxshape=(None,), chunks=(1,),
+                             compression="gzip", compression_opts=1, shuffle=True)
+        d.resize((n,))
+        d.dims[0].attach_scale(f["mesh/index"])
+    cases["hostile_grid_huge"] = {"rules": ["E26"], "reads": [{"cells": 0}]}
     # A point cloud whose fixed coordinates claim 2**40 nodes, none written:
     # the support id hashes them, so a checker must refuse before reading.
     p = os.path.join(out, "hostile_points_huge.gamut")
