@@ -29,6 +29,8 @@ same comparison.
 Run one benchmark at a time on an otherwise quiet machine, with the work
 directory on the machine's own disk.
 
+`append_space.py` measures the size of a file appended a row at a time, reopened for each (SPEC.md section 11.4).
+
 ## Scaling
 
 `scaling.py` times Gamut alone as studies grow: run tables to a million
