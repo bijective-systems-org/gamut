@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+The file format (`gamut/1`) and the C interface are unchanged.
+
+- A writer refuses, with E26 and before the batch's first write, label
+  names that would take the category tables past what a reader reads
+  when a file opens: 2²⁴ names or 256 MiB in all (SPEC §9.6). Such a file
+  was written, and then no reader opened it.
+- Finding the code of a label's name no longer scans the label's table.
+  Writing 66000 distinct names in one batch took 28.7 s and takes 0.18 s
+  (the core built for Debug, on Linux).
+- The documentation's home pages say what a file holds, which meshes it
+  takes and what it declares; the command line prints counts without a
+  thousands comma.
+
 ## 2.3.2 (2026-11-26)
 
 The file format (`gamut/1`) and the C interface are unchanged.

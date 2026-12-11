@@ -548,7 +548,9 @@ chunk it reads must come to exactly the chunk's size, stored so or once
 inflated (E23): a chunk of another size would take a library past its
 buffer.
 Opening a file reads structure and attributes only, never field values or
-model data.
+model data. A writer refuses label names that would take the category
+tables past the budget it reads them with (E26), before the batch's first
+write, rather than write a file it cannot open.
 
 ## 10. Layout
 

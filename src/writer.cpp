@@ -8,6 +8,7 @@
 #include <cstring>
 #include <ctime>
 #include <filesystem>
+#include <limits>
 #include <random>
 #include <set>
 
@@ -668,6 +669,7 @@ void Writer::declare_label(const std::string& name, const std::string& role,
     need(seen.insert(c).second, "E9",
          name + ": the category \"" + c + "\" is listed twice", name);
   }
+  check_table_budget({{name, categories}}, name);
   Label l;
   l.name = name;
   l.role = role;
@@ -750,6 +752,7 @@ void Writer::declare_mesh_label(const MeshLabel& m,
     copy.category = m.name;
     need(schema_.tables.count(m.name) == 0, "E8",
          m.name + ": a table of that name already exists", m.name);
+    check_table_budget({{m.name, categories}}, m.name);
     schema_.tables[m.name] = categories;
   }
   schema_.mesh.labels.push_back(copy);
@@ -1229,17 +1232,67 @@ void Writer::append_rows(const std::string& path, const unsigned char* data,
 }
 
 std::int64_t Writer::code_of(const std::string& table, const std::string& name,
-                             std::vector<std::string>* added) const {
-  const auto& entries = schema_.tables.at(table);
-  for (std::size_t i = 0; i < entries.size(); ++i) {
-    if (entries[i] == name) return static_cast<std::int64_t>(i);
-  }
-  for (std::size_t i = 0; i < added->size(); ++i) {
-    if ((*added)[i] == name) return static_cast<std::int64_t>(entries.size() + i);
-  }
+                             std::vector<std::string>* added,
+                             std::unordered_map<std::string, std::int64_t>* added_codes) const {
+  const auto& known = table_codes(table);
+  const auto found = known.find(name);
+  if (found != known.end()) return found->second;
+  const auto fresh = added_codes->find(name);
+  if (fresh != added_codes->end()) return fresh->second;
   need(valid_utf8(name), "E4", table + ": a name is not valid UTF-8", table);
+  const auto code = static_cast<std::int64_t>(schema_.tables.at(table).size() + added->size());
   added->push_back(name);
-  return static_cast<std::int64_t>(entries.size() + added->size() - 1);
+  added_codes->emplace(name, code);
+  return code;
+}
+
+const std::unordered_map<std::string, std::int64_t>& Writer::table_codes(
+    const std::string& table) const {
+  // Tables only grow, so the index is extended by the entries it has not
+  // seen; the first of two equal entries keeps its code, as a scan found it.
+  const auto& entries = schema_.tables.at(table);
+  TableCodes& t = table_codes_[table];
+  if (t.indexed > entries.size()) t = TableCodes();
+  for (; t.indexed < entries.size(); ++t.indexed) {
+    t.codes.emplace(entries[t.indexed], static_cast<std::int64_t>(t.indexed));
+  }
+  return t.codes;
+}
+
+void Writer::check_table_budget(const std::map<std::string, std::vector<std::string>>& more,
+                                const std::string& path) const {
+  const std::size_t most = std::numeric_limits<std::size_t>::max();
+  std::size_t names = 0, bytes = 0;
+  auto count = [&](const std::string& table, const std::vector<std::string>* entries,
+                   const std::vector<std::string>* added) {
+    // A table is stored as fixed-length strings as wide as its longest name
+    // (or as the table already in the file), and read as count x width.
+    std::size_t n = 0, width = 1;
+    for (const std::vector<std::string>* v : {entries, added}) {
+      if (v == nullptr) continue;
+      n += v->size();
+      for (const auto& e : *v) width = std::max(width, e.size());
+    }
+    const std::string h5 = "/categories/" + table;
+    if (file_ && file_->exists(h5)) width = std::max(width, file_->dataset_info(h5, false).type.size);
+    names += n;
+    const std::size_t these = (n != 0 && width > most / n) ? most : n * width;
+    bytes = (these > most - bytes) ? most : bytes + these;
+  };
+  for (const auto& kv : schema_.tables) {
+    const auto it = more.find(kv.first);
+    count(kv.first, &kv.second, it == more.end() ? nullptr : &it->second);
+  }
+  for (const auto& kv : more) {
+    if (schema_.tables.count(kv.first) == 0) count(kv.first, nullptr, &kv.second);
+  }
+  need(names <= kMaxTableEntries && bytes <= kMaxTableBytes, "E26",
+       "the category tables would hold " + std::to_string(names) + " names in " +
+           (bytes == most ? std::string("more bytes than can be counted") : std::to_string(bytes) + " bytes") +
+           ", more than a reader reads when a file opens (" + std::to_string(kMaxTableEntries) +
+           " names, " + std::to_string(kMaxTableBytes) +
+           " bytes, spec section 9.6); use fewer or shorter names",
+       path);
 }
 
 void Writer::grow_table(const std::string& table, const std::vector<std::string>& added) {
@@ -1479,6 +1532,7 @@ std::int64_t Writer::commit(const Batch& batch, bool check_only) {
     }
   }
   std::map<std::string, std::vector<std::string>> added;
+  std::map<std::string, std::unordered_map<std::string, std::int64_t>> added_codes;
   std::map<std::string, std::vector<std::int64_t>> codes;
   for (const auto& l : s.labels) {
     known.insert(l.name);
@@ -1491,7 +1545,9 @@ std::int64_t Writer::commit(const Batch& batch, bool check_only) {
       need(byname->second.size() == N, "E5",
            l.name + ": " + per_run(static_cast<std::int64_t>(byname->second.size()), n, "names"),
            l.name);
-      for (const auto& nm : byname->second) c.push_back(code_of(l.category, nm, &added[l.category]));
+      for (const auto& nm : byname->second) {
+        c.push_back(code_of(l.category, nm, &added[l.category], &added_codes[l.category]));
+      }
     } else {
       need(bycode != batch.values.end(), "E2", l.name + ": every run needs a value", l.name);
       need(bycode->second.count == n, "E5", l.name + ": " + per_run(bycode->second.count, n, "codes"),
@@ -1675,6 +1731,7 @@ std::int64_t Writer::commit(const Batch& batch, bool check_only) {
     }
     throw Error("E2", kv.first + " is given by name but is not a label", kv.first);
   }
+  check_table_budget(added, "/categories");
   if (check_only) return next_id_;   // the guard puts back what was resolved
   // --- write -----------------------------------------------------------------
   if (!datasets_ready_) {

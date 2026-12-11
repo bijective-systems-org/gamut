@@ -415,6 +415,44 @@ void test_refusals() {
   std::remove("wr_bad.gamut");
 }
 
+// The category tables are read when a file opens, under one budget (spec
+// section 9.6). A writer refuses names that would pass it (E26), before the
+// batch's first write, rather than finish a file no reader opens; the refused
+// batch leaves nothing behind and the writer goes on.
+void test_category_table_budget() {
+  const std::string path = "wr_tables.gamut";
+  {
+    auto w = Writer::create(path, "tests", "", "fixed");
+    w->declare_parameter(param("a", "design", "1"));
+    {
+      const std::vector<std::string> wide{std::string(kMaxTableBytes + 1, 'x')};
+      CHECK(rule_of([&] { w->declare_label("too_wide", "categorical", wide); }) == "E26");
+    }
+    w->declare_label("case", "categorical", {"a"});
+    Batch b;
+    b.runs = 1;
+    b.values["a"] = f64({1.0});
+    // Two names as wide as this one pass the budget between them.
+    b.names["case"] = {std::string(kMaxTableBytes / 2 + 1, 'y')};
+    CHECK(rule_of([&] { w->add_runs(b); }) == "E26");
+    b.names["case"] = {"b"};
+    CHECK(w->add_runs(b) == 0);
+    Batch many;
+    many.runs = 3;
+    many.values["a"] = f64({2.0, 3.0, 4.0});
+    many.names["case"] = {"c", "b", "c"};   // a new name, a known one, and the new one again
+    CHECK(w->add_runs(many) == 1);
+    w->close();
+  }
+  auto r = Reader::open(path);
+  CHECK(r->schema().rows == 4);
+  CHECK((r->schema().tables.at("case") == std::vector<std::string>{"a", "b", "c"}));
+  CHECK((read_i64(*r, "case") == std::vector<std::int64_t>{1, 2, 1, 2}));
+  CHECK(r->schema().label("too_wide") == nullptr);
+  r.reset();
+  if (!std::getenv("GAMUT_KEEP")) std::remove(path.c_str());
+}
+
 // The portion marking (spec section 8): a root attribute read as written,
 // absent when not set, kept by extract and write_copy, and accepted by the
 // validator.  HDF5 holds a root attribute in compact storage at the
@@ -2318,6 +2356,7 @@ int main(int argc, char** argv) {
       {"bounds", test_outside_bounds},
       {"arrays", test_arrays_in_a_data_file},
       {"array_rules", test_array_rules},
+      {"table_budget", test_category_table_budget},
       {"array_model", test_array_model_and_evaluation},
       {"bounds_int", test_outside_large_integers},
       {"other_major", test_other_major_version},

@@ -8,6 +8,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "h5.hpp"
@@ -192,8 +193,19 @@ class Writer {
                    std::int64_t rows, DType mem);
   void grow_table(const std::string& table,
                   const std::vector<std::string>& added);
+  // A name's code in `table`, or a new code for it, kept in `added` (and
+  // `added_codes`) until the batch is written.
   std::int64_t code_of(const std::string& table, const std::string& name,
-                       std::vector<std::string>* added) const;
+                       std::vector<std::string>* added,
+                       std::unordered_map<std::string, std::int64_t>* added_codes) const;
+  // A table's codes by name, extended as the table grows, so that finding a
+  // name does not scan the table.
+  const std::unordered_map<std::string, std::int64_t>& table_codes(const std::string& table) const;
+  // The category tables are read when a file opens, under one budget (spec
+  // section 9.6): E26 when they would pass it with `more`, names not yet
+  // written, so that no file is written that cannot be opened.
+  void check_table_budget(const std::map<std::string, std::vector<std::string>>& more,
+                          const std::string& path) const;
   void write_mesh_labels_fixed(const Geometry& g);
   void check_relations() const;
   void write_cf_coordinates();
@@ -209,6 +221,11 @@ class Writer {
   bool model_ = false;
   bool created_ = false;
   bool datasets_ready_ = false;
+  struct TableCodes {
+    std::size_t indexed = 0;
+    std::unordered_map<std::string, std::int64_t> codes;
+  };
+  mutable std::map<std::string, TableCodes> table_codes_;
   std::int64_t next_id_ = 0;
   std::int64_t instances_written_ = 0;   // per-group or per-run geometries on disk
   std::int64_t node_values_ = 0;         // changing mesh: entries in node fields
