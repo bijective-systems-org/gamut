@@ -14,6 +14,9 @@ The file format (`gamut/1`) and the C interface are unchanged.
 - The documentation's home pages say what a file holds, which meshes it
   takes and what it declares; the command line prints counts without a
   thousands comma.
+- The conformance corpus has a case for E23, which only the core's own
+  tests covered: a file in which the row ids' gzip chunk inflates to half
+  its size (SPEC §9.6).
 
 ## 2.3.2 (2026-11-26)
 
@@ -101,9 +104,9 @@ it (specification §17). The C interface only adds calls.
 - The writer refuses a derivative with respect to coordinates along an
   axis the coordinates do not have (E13). It used to write the file, which
   the validator then refused with the same rule.
-- The conformance corpus has a case for every rule of the specification:
-  E24 and W11 had none, and five more clauses of E8, E15 and E20 are
-  covered.
+- The conformance corpus has a case for every rule of the specification
+  but E23, which the core's own tests cover. E24 and W11 had none, and
+  five more clauses of E8, E15 and E20 are covered.
 - Appending is safe against a crash: the runs go to a copy beside the
   file (`<file>.appending-…`, a clone where the filesystem makes one) that
   replaces the file when it closes. A process killed while it appends, or

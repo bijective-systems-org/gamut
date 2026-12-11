@@ -20,6 +20,7 @@ import json
 import os
 import shutil
 import sys
+import zlib
 
 import h5py
 import numpy as np
@@ -748,6 +749,7 @@ RULES = {
     "E21_start": ("changing", "E21", lambda f: f["mesh/row_node_start"].__setitem__(1, 5)),
     "E22_soft": ("table", "E22", lambda f: f.__setitem__("alias", h5py.SoftLink("/cl"))),
     "E22_external": ("table", "E22", lambda f: f.__setitem__("ext", h5py.ExternalLink("x.h5", "/y"))),
+    "E23_short_inflate": ("table", "E23", lambda f: _short_inflate(f, "row")),
     "E24_four_axes": ("shared_fixed", "E24", lambda f: _four_axes(f)),
     "W1_split": ("table", "W1", lambda f: _add_split(f, [0, 1, 0, 0])),
     "W2_status": ("table", "W2", lambda f: f["status"].__setitem__(2, 1)),
@@ -854,6 +856,15 @@ def _second_status(f):
     d.dims[0].attach_scale(f["row"])
     sattr(d, "role", "status")
     sattr(d, "category", "state")
+
+
+def _short_inflate(f, name):
+    # The first chunk stored again as gzip of half as many zero bytes as it
+    # holds, its filters marked applied: a reader refuses a chunk that does
+    # not inflate to its size rather than read past its buffer (§9.6).
+    d = f[name]
+    whole = d.dtype.itemsize * int(np.prod(d.chunks))
+    d.id.write_direct_chunk((0,) * d.ndim, zlib.compress(bytes(whole // 2), 1))
 
 
 def _four_axes(f):
