@@ -949,7 +949,7 @@ Errors make a file invalid; warnings are reported and the file is accepted.
 | E23 | an object the reader cannot read: a chunk index it cannot use, a chunk not stored whole or of another size than the chunk's, stored or decoded, or a filter that fails (§9.6) |
 | E24 | coordinates with other than one to three axes |
 | E25 | on appending, a growable dimension that is fixed: the file is valid and read-only (§11.5); a refusal, never a finding of validation |
-| E26 | a count past a cap §9.6 has a reader or writer state: nesting deeper than its cap, an eager read above its element limit, tables or a model's arrays above the budget they share, a chunk larger than it decodes, a chunk grid larger than it indexes, more chunks than one read may touch, more rows than a selection scans, or `where` nested past its cap |
+| E26 | a count past a cap §9.6 has a reader or writer state: nesting deeper than its cap, an eager read above its element or byte limit, tables or a model's arrays above the budget they share, label names read past their cap, a chunk larger than it decodes, a chunk grid larger than it indexes, more chunks than one read may touch, more rows than a selection scans, or `where` nested past its cap |
 | E27 | on appending, a source whose `portion_marking` is not the destination's (§11.5); a refusal, never a finding of validation |
 
 **Warnings**
