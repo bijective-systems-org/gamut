@@ -1540,5 +1540,14 @@ void File::remove_link(const std::string& path) {
   forget(path);
 }
 
+void File::move_link(const std::string& from, const std::string& to) {
+  need_not_failed();
+  need(H5Lmove(id_.get(), from.c_str(), id_.get(), to.c_str(), H5P_DEFAULT, H5P_DEFAULT) >= 0,
+       "cannot move \"" + from + "\" to \"" + to + "\"");
+  object_index_built_ = false;
+  forget(from);
+  forget(to);
+}
+
 }  // namespace internal
 }  // namespace gamut_core

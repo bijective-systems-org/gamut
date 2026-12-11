@@ -1312,20 +1312,32 @@ void Writer::grow_table(const std::string& table, const std::vector<std::string>
   }
   const std::size_t old = entries.size();
   entries.insert(entries.end(), added.begin(), added.end());
-  f.set_scale_length(scale, entries.size());
-  if (wider) {
-    // A wider string type is a new dataset: detach, delete, recreate,
-    // reattach (spec section 11.5).
-    f.detach_scale(path, scale, 0);
-    f.remove_link(path);
-    f.create_dataset(path, DType::String, width, {entries.size()}, {H5S_UNLIMITED},
-                     table_chunk(width), filters_);
-    f.write_strings(path, 0, entries);
-    f.attach_scale(path, scale, 0);
-  } else {
+  if (!wider) {
+    f.set_scale_length(scale, entries.size());
     f.set_extent(path, {entries.size()});
     f.write_strings(path, old, added);
+    return;
   }
+  // A wider string type is a new dataset (spec section 11.5). It is written
+  // beside the old table and takes its place only once whole, so a failure
+  // leaves the old table. No table's name starts with a dot.
+  const std::string next = "/categories/." + table;
+  bool made = false;
+  try {
+    f.create_dataset(next, DType::String, width, {entries.size()}, {H5S_UNLIMITED},
+                     table_chunk(width), filters_);
+    made = true;
+    f.write_strings(next, 0, entries);
+    f.attach_scale(next, scale, 0);
+  } catch (...) {
+    entries.resize(old);
+    if (made && !f.failed()) f.remove_link(next);
+    throw;
+  }
+  f.set_scale_length(scale, entries.size());
+  f.detach_scale(path, scale, 0);
+  f.remove_link(path);
+  f.move_link(next, path);
 }
 
 void Writer::check_relations() const {

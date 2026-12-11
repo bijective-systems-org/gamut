@@ -453,6 +453,61 @@ void test_category_table_budget() {
   if (!std::getenv("GAMUT_KEEP")) std::remove(path.c_str());
 }
 
+// A name wider than a chunk (spec section 11.4: one entry per chunk) makes
+// the table wider, in a create session and in an append session, and the
+// tables still stay within the budget they are opened with. A wider table
+// that cannot be made leaves the old one.
+void test_names_wider_than_a_chunk() {
+  const std::string path = "wr_long_names.gamut";
+  std::remove(path.c_str());
+  const std::string longer(300000, 'n');
+  auto add = [](Writer& w, const std::vector<std::string>& names) {
+    Batch b;
+    b.runs = static_cast<std::int64_t>(names.size());
+    b.values["a"] = f64(std::vector<double>(names.size(), 1.0));
+    b.names["case"] = names;
+    return w.add_runs(b);
+  };
+  {
+    auto w = Writer::create(path, "tests", "", "fixed");
+    w->declare_parameter(param("a", "design", "1"));
+    w->declare_label("case", "categorical", {});
+    add(*w, {"ok"});
+    add(*w, {longer});
+    add(*w, {"ok"});
+    w->close();
+  }
+  CHECK(validate_file(path).findings.empty());
+  {
+    auto w = Writer::open_append(path);
+    add(*w, {longer + "n"});
+    // At this width 892 more names would pass the budget.
+    std::vector<std::string> many;
+    for (int i = 0; i < 892; ++i) many.push_back(std::to_string(i));
+    CHECK(rule_of([&] { add(*w, many); }) == "E26");
+    w->close();
+  }
+  CHECK(validate_file(path).findings.empty());
+  {
+    // The place the wider table is written to first, taken.
+    File f = File::open_write(path);
+    f.make_group("/categories/.case");
+  }
+  {
+    auto w = Writer::open_append(path);
+    CHECK(rule_of([&] { add(*w, {longer + "nn"}); }) == "error");
+    add(*w, {"ok"});
+    w->close();
+  }
+  const Report rep = validate_file(path);
+  CHECK(rep.findings.size() == 1 && rep.findings[0].rule == "W5");   // the group
+  auto r = Reader::open(path);
+  CHECK((r->schema().tables.at("case") == std::vector<std::string>{"ok", longer, longer + "n"}));
+  CHECK((read_i64(*r, "case") == std::vector<std::int64_t>{0, 1, 0, 2, 0}));
+  r.reset();
+  if (!std::getenv("GAMUT_KEEP")) std::remove(path.c_str());
+}
+
 // The portion marking (spec section 8): a root attribute read as written,
 // absent when not set, kept by extract and write_copy, and accepted by the
 // validator.  HDF5 holds a root attribute in compact storage at the
@@ -2357,6 +2412,7 @@ int main(int argc, char** argv) {
       {"arrays", test_arrays_in_a_data_file},
       {"array_rules", test_array_rules},
       {"table_budget", test_category_table_budget},
+      {"long_names", test_names_wider_than_a_chunk},
       {"array_model", test_array_model_and_evaluation},
       {"bounds_int", test_outside_large_integers},
       {"other_major", test_other_major_version},

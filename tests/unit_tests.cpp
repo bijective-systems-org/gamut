@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 
+#include "chunk.hpp"
 #include "h5.hpp"
 #include "gamut/gamut.h"
 #include "names.hpp"
@@ -96,6 +97,18 @@ void test_names() {
   CHECK(!legal_netcdf_name(" a"));
   CHECK(gamut_core::internal::reserved_name("gamut_x"));
   CHECK(gamut_core::internal::iso8601_utc("2026-10-17T00:00:00Z"));
+}
+
+// The default chunks of spec section 11.4, along a growing leading axis: an
+// entry wider than T is a chunk of its own, with as many axes as the dataset.
+void test_leading_chunk() {
+  using gamut_core::internal::leading_chunk;
+  using Chunk = std::vector<hsize_t>;
+  CHECK(leading_chunk(8, {}) == Chunk({512}));
+  CHECK(leading_chunk(1000, {}) == Chunk({262}));
+  CHECK(leading_chunk(300000, {}) == Chunk({1}));
+  CHECK(leading_chunk(8, {100000}) == Chunk({1, 32768}));
+  CHECK(leading_chunk(8, {100000, 3}) == Chunk({1, 10922, 3}));
 }
 
 void test_capi_basics() {
@@ -446,6 +459,7 @@ int main() {
       {"units", test_units},
       {"sha256", test_sha256_support_id_example},
       {"names", test_names},
+      {"leading_chunk", test_leading_chunk},
       {"capi", test_capi_basics},
       {"h5", test_h5_roundtrip},
       {"existing_file", test_create_preserves_existing_file},
