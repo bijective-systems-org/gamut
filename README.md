@@ -169,9 +169,9 @@ and MATLAB's `ncread` also read it without Gamut.
 |---|---|
 | Python 3.11 or later | `pip install bijective-gamut` |
 | MATLAB R2023b or later | open `Gamut.mltbx` from the [latest release](https://github.com/bijective-systems-org/gamut/releases/latest) |
-| Julia 1.10 or later | `Pkg.add(url="https://github.com/bijective-systems-org/gamut", subdir="julia", rev="v2.3.2")`, with `GAMUT_LIBRARY` at a release's core |
+| Julia 1.10 or later | `Pkg.add(url="https://github.com/bijective-systems-org/gamut", subdir="julia", rev="v2.3.3")`, with `GAMUT_LIBRARY` at a release's core |
 | C++ and C | a release's `gamut-core-<version>-<platform>` archive, or a CMake build and install; then `find_package(gamut)` and include `gamut/gamut.hpp` (C++17) or `gamut/gamut.h` (C) |
-| Rust 1.70 or later | `bijective-gamut = { git = "https://github.com/bijective-systems-org/gamut", tag = "v2.3.2" }`, with `GAMUT_LIB_DIR` at a release's core |
+| Rust 1.70 or later | `bijective-gamut = { git = "https://github.com/bijective-systems-org/gamut", tag = "v2.3.3" }`, with `GAMUT_LIB_DIR` at a release's core |
 
 In Python, install `bijective-gamut`, then `import gamut`; the PyPI project
 named `gamut` is a different package. [Installing](https://bijective-systems-org.github.io/gamut/install.html)

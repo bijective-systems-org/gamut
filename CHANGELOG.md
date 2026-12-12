@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.3.3 (2026-12-12)
 
 The file format (`gamut/1`) and the C interface are unchanged.
 
