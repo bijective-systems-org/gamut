@@ -680,38 +680,54 @@ def create(path: str, *, writer: str, parameters: Mapping[str, Any] | None = Non
            source: str | None = None, portion_marking: str | None = None,
            generalisation_group: str | None = None, compression: bool = True) -> Study:
     """Creates a data file and returns it open to add runs: use it in a
-    `with` block, or call `close()`. Everything the file holds is declared
-    here by name. The destination must not exist; a refused declaration
-    removes only the new file, leaving any existing destination unchanged.
+    `with` block, or call `close()`. `writer` names the program writing
+    it, and everything the file holds is declared here by name. The
+    destination must not exist; a refused declaration removes only the new
+    file, leaving any existing destination unchanged.
 
     - `parameters`: inputs that place a run, as
-      `{"alpha": {"units": "degree", "role": "condition"}}`. Role "design"
-      (the default), "condition" or "time"; optional "lower", "upper".
-      float64 whatever the values given, or `"dtype": "int64"` for whole
-      numbers such as a count or a seed.
+      `{"alpha": {"units": "degree", "role": "condition"}}`, or by their
+      units alone, as `{"alpha": "degree"}`. Role "design" (the default),
+      "condition" or "time"; optional "lower", "upper". float64 whatever
+      the values given, or `"dtype": "int64"` for whole numbers such as a
+      count or a seed. A time parameter names the group label that says
+      which run each row belongs to, as `"run_group": "run"`.
     - `arrays`: inputs with a fixed number of values per run, as
       `{"wall_temperature": {"units": "K", "length": 200, "role": "condition"}}`.
       Role "design" (the default) or "condition"; optional "lower" and
       "upper", which every value lies within; `"dtype": "int64"` for counts.
       A run gives its `length` values in order; many runs, runs x length.
     - `labels`: names rather than numbers, as
-      `{"status": {"role": "status", "categories": ["converged", "failed"]}}`.
-      Role "categorical" (the default), "group", "status" or "split". Only
-      the status "converged" marks a run as usable. A name not yet in
-      "categories" is added to them. `bool` declares a false/true label.
+      `{"status": {"role": "status", "categories": ["converged", "failed"]}}`,
+      or by their role alone, as `{"config": "group"}`. Role "categorical"
+      (the default), "group", "status" or "split". Only the status
+      "converged" marks a run as usable. A name not yet in "categories" is
+      added to them. `bool` declares a false/true label.
     - `scalars`: one number per run, as `{"cl": "1"}` (its units), or a
-      mapping with "units" and a relation ("of" with "statistic" and "q",
-      or "with_respect_to").
+      mapping with "units". One that describes another result, named in
+      "of", adds a relation (spec section 6): "statistic" is "std", or
+      "quantile" with "q" in (0, 1), with an optional "method", one line on
+      how it was obtained; or "with_respect_to" names a parameter.
     - `fields`: one number per node or cell, as
-      `{"p": {"units": "Pa", "at": "node"}}`; needs a mesh.
+      `{"p": {"units": "Pa", "at": "node"}}`, or `{"p": "Pa"}` at nodes;
+      needs a mesh. "at" is "node" (the default) or "cell". A relation as
+      for scalars, or a scalar's derivative with respect to node position:
+      a node field per axis, with `"with_respect_to": "coordinates"` and
+      "axis". A vector is a field per component, each naming the vector and
+      its axis ("x", "y", "z"), as
+      `{"u": {"units": "m s-1", "vector": "velocity", "axis": "x"}}`.
     - `constants`: one number for the whole study, as
-      `{"area": (12.5, "m2")}`.
+      `{"area": (12.5, "m2")}`; an `int` is stored as int64, a NumPy
+      float32 as float32, any other number as float64.
     - `mesh`, `per`: no mesh (a run table); "shared" (one mesh for every
       run) with per "fixed", "run" or `"group:<label>"`; or "changing" (a
       mesh per run) with per "run" or `"group:<label>"`. With a mesh,
-      `coordinates={"units": "m", "axes": 2}`.
+      `coordinates={"units": "m", "axes": 2}`: "axes" 1, 2 or 3 (the
+      default), and an optional "precision".
     - `mesh_labels`: zones or patches, as
-      `{"surface": {"at": "node", "categories": ["field", "wall"]}}`.
+      `{"surface": {"at": "node", "categories": ["field", "wall"]}}`; "at"
+      is "node" or "cell" (the default). Without "categories", a code is
+      its own name.
     - `generalisation_group`: the group label a fair test holds out whole.
     - `title`, `license`, `references`, `source`: describe the file.
     - `portion_marking`: a marking the author set, as free text; `evaluate`
@@ -721,7 +737,16 @@ def create(path: str, *, writer: str, parameters: Mapping[str, Any] | None = Non
       `portion_marking`), the most HDF5 keeps in a file's root (spec
       section 8); a longer one is refused.
     - `precision`, `round_bits`, `compression`: storage; the defaults suit
-      most studies.
+      most studies. `precision` maps a name to its type: "float64" or
+      "int64" for a parameter or an array, "float32" or "float64" for a
+      result, which is otherwise kept as given. `round_bits` maps a float
+      result to the mantissa bits it keeps (spec section 11.3), as
+      `{"p": 12}`. A result may give its own "precision" and "round_bits",
+      and the coordinates their "precision". `compression=False` stores
+      without gzip (by default level 1, with shuffle).
+
+    A "model" and "output" on a result or the coordinates belong to a model
+    file (`create_model`); a data file refuses them (E16).
 
     Units use the UDUNITS grammar: `1`, `degree`, `m s-1`, `W m-2`."""
     axes = _axes(coordinates)        # before the file exists: a refusal leaves none
