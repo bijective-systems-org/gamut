@@ -7,7 +7,6 @@ import ctypes
 import os
 from typing import Any
 
-from . import _lib
 from ._lib import Selection, b, call
 
 
