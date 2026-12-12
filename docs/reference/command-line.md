@@ -87,13 +87,13 @@ appended 2 runs to sweep.gamut
 
 The declarations are those of `gamut.create` ([run tables](../guide/01-run-tables.md)).
 An appended document needs only its `runs`; `gamut append` also takes
-another study file and adds all of its runs. Runs whose portion marking is
-not the file's, from a document's `portion_marking` or another study
-file, are refused (E27) unless `--marking TEXT` states the marking the
-result carries. For fields, the document names
-a mesh file (`.npz`), and each run's line names a `.npy` of its values;
-`gamut build --example` prints a complete document with the layout of
-both explained.
+one or more study files and adds all of their runs, every file's or none.
+Runs whose portion marking is not the file's, from a document's
+`portion_marking` or another study file, are refused (E27) unless
+`--marking TEXT` states the marking the result carries. For fields, the
+document names a mesh file (`.npz`), and each run's line names a `.npy`
+of its values; `gamut build --example` prints a complete document with
+the layout of both explained.
 
 ## For scripts
 
@@ -103,6 +103,17 @@ both explained.
   `{"problems": [{"rule", "path", "message"}]}`, a misused command
   included; `validate` always prints its findings, a file it cannot
   open among them.
+- `gamut info FILE --json` gives `file`, `format`, `kind`, `type`,
+  `addons`, `row_count`, `file_bytes` and `metadata`, the file's own
+  attributes; the lists `parameters`, `arrays`, `labels`, `scalars` and
+  `constants`, an entry per name with its declaration and, where they
+  apply, a parameter's `range` of values and a label's `counts`;
+  `models`, each with its `id`, `type` and `inputs`; and `mesh` when the
+  file has one, with its `kind`, `per`, counts, `node_fields`,
+  `cell_fields` and `mesh_labels`.
+- `gamut validate FILE --json` gives `file`, `ok`, the number of `errors`
+  and of `warnings`, and `findings`, each with its `rule`, `severity`,
+  `path` and `message`.
 - The exit status is 0 on success, 1 when a file or document has errors,
   and 2 for a command used wrongly, such as appending to a valid file that
   cannot grow (E25) or runs marked otherwise (E27).
