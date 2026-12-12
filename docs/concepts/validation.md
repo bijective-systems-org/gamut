@@ -14,11 +14,11 @@ marking is not the file's.
 ## Checked when written
 
 A writer checks its input against the error rules as it goes, and
-refuses what would break one: the call fails, names the rule, and leaves
-the file as it was. What a warning describes, such as a failed run, is
+refuses what would break one: the call fails, names the rule when one
+applies, and leaves the file as it was. What a warning describes, such as a failed run, is
 written as given and reported when the file is validated. A file a Gamut
-library has finished is valid, so problems surface where they are made,
-not when someone else opens the file.
+library has finished is valid, so problems surface while the file is
+written, not when someone else opens it.
 
 ## Checked when received
 

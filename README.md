@@ -24,16 +24,19 @@ libraries for Python, MATLAB, Julia, C++, C and Rust.
 ---
 
 Gamut is an open file format for the runs of a parametric simulation
-study, steady or transient, and for the models fitted to them. Each file
-says what every number in it is (its name, units, role and where it
-lives), so a person or a coding agent reads that from the file rather
-than from filenames and separate notes.
+study (many runs of one setup over a design of parameters), steady or
+transient, and for the models fitted to them. Each file says what every
+quantity in it is (its name, units, role and where it lives), so a person
+or a coding agent reads that from the file rather than from filenames and
+separate notes. The writer refuses a call that would make the file
+invalid, so a mistake surfaces while the file is written, not when someone
+else opens it.
 
 ## What a file holds
 
 | A file holds | Stored as |
 |---|---|
-| [Runs of a parametric study](https://bijective-systems-org.github.io/gamut/guide/01-run-tables.html) | a row per run: parameters (design variables, operating conditions), arrays such as a wall temperature profile, and results, all with units; labels such as the run's status |
+| [Runs of a parametric study](https://bijective-systems-org.github.io/gamut/guide/01-run-tables.html) | a row per run: inputs, as parameters (design variables, operating conditions) and arrays (such as an imposed wall temperature profile), and results, all with units; labels such as the run's status |
 | [Time series](https://bijective-systems-org.github.io/gamut/guide/05-time-series.html) | a row per saved step, with time as a parameter and a group label naming each row's run; runs may differ in length |
 | [Fields](https://bijective-systems-org.github.io/gamut/guide/02-one-mesh.html) | a value per node or per cell in every run, on one of the meshes below; a vector is one field per component, declared as one vector |
 | [Uncertainty and gradients](https://bijective-systems-org.github.io/gamut/guide/06-uncertainty-and-gradients.html) | a standard deviation, quantiles, or a derivative with respect to a parameter or to node position, each a result that names the result it describes |
@@ -64,19 +67,18 @@ and node order, and mesh labels mark zones and boundary patches.
 
 ## What a file declares
 
-Every name is declared before the first run, with its units. A call that
-would make the file invalid is refused, and in every language the refusal
-names the rule (`E7` for units that do not parse), so a person or a coding
-agent writing a file meets the error at the call that made it, not when
-someone else opens the file. What a file then states, and what holds it
-there:
+Every parameter, array, label and result is declared before the first
+run, every quantity with its units. A call that would make the file
+invalid is refused, in every language, naming the rule when one applies
+(`E7` for units that do not parse). What a file then states, and what
+holds it there:
 
 | The file states | Declared and checked by |
 |---|---|
 | the units of every parameter, array, result and constant, and of the coordinates | required; units that are missing or do not parse are refused (E7) |
 | which inputs are design variables, which are operating conditions, and which parameter is time | a role on every parameter and array; Python, MATLAB and Julia write `design` when no role is given |
 | where each field lives, at the nodes or at the cells | declared, never guessed from a field's length; a field of another length is refused (E5) |
-| how values relate: the spread, a quantile or a derivative of a result, the components of a vector, the rows of one transient run | declared, not inferred from names; a relation that names no result, or a spread in other units than its result, is refused (E12, E13, E15) |
+| how values relate: the spread, a quantile or a derivative of a result, the components of a vector, the rows of one transient run | declared, not inferred from names; a relation that names no result, or a spread in other units than its result, is refused (E12), as is a vector whose parts differ in location or units (E13), or a run group that names no group label (E15) |
 | which runs failed, and which results are missing | a `status` label; rows not `converged` are reported (W2), and missing results by row and name (W3) |
 | which runs the producer publishes for training and for testing, and the group a fair test holds out whole | a `split` label and the generalization group; a split that puts rows of one member of that group, or of one run, on both sides is reported (W1) |
 | whether fields compare node by node | the mesh; a changing mesh makes no such claim, and reads across its runs are refused |
@@ -87,8 +89,8 @@ there:
 [numbered rules](https://bijective-systems-org.github.io/gamut/reference/specification.html#16-validation)
 and reports every rule it finds broken, not only the first, with the
 warnings a valid file can carry. For scripts and coding agents,
-`gamut info --json` prints a file's names, units, roles, relations, mesh
-and models, and `gamut validate --json` its findings, each as one JSON
+`gamut info FILE --json` prints a file's names, units, roles, relations,
+mesh and models, and `gamut validate FILE --json` its findings, each as one JSON
 document whose shape later 2.x releases only add to;
 [llms.txt](https://raw.githubusercontent.com/bijective-systems-org/gamut/main/llms.txt)
 gives agents the API patterns and the mistakes that are easy to make.
@@ -140,8 +142,8 @@ For a full study, see the
 Measured with Gamut 1.1 on an Apple M3 in October 2026. On the capsule
 family split into triangles, Gamut and compressed Exodus II occupy about
 the same space; Gamut's file is smaller than PhysicsNeMo-Mesh's
-memory-mapped files and reads one run faster, and PhysicsNeMo-Mesh writes
-faster. On the smaller airfoil sweep, PhysicsNeMo-Mesh reads faster and
+memory-mapped files and reads one run faster, while PhysicsNeMo-Mesh
+writes faster and, on one thread, reads one node across every run faster. On the smaller airfoil sweep, PhysicsNeMo-Mesh reads faster and
 Gamut's file is smaller. This capsule family is a separate study from the
 dataset above and is not published. The
 [benchmarks](https://bijective-systems-org.github.io/gamut/benchmarks.html)
@@ -181,7 +183,7 @@ has the details for each language.
   point in every run comes from whoever made the mesh: a solver run on one
   mesh, a fixed-topology mesher or a morphing tool. The file stores the
   node count and cells once, with a digest of them (`support_id`) that
-  tells whether two files share a mesh, but it cannot check what the nodes
+  tells whether two files share those nodes and cells, but it cannot check what the nodes
   mean: two producers can number one mesh differently.
 - **Validation checks form and consistency, not physical truth.** No rule
   checks that a value is physically right or that a unit suits its
@@ -190,8 +192,9 @@ has the details for each language.
   looks them up.
 - **Gamut does not train models.** A model's declared inputs, bounds and
   outputs read without its software; reading its numbers as a model, and
-  evaluating it, need the software that owns its type, registered in
-  Python or MATLAB. Every language evaluates the built-in nearest model.
+  evaluating it, need the software that owns its type: registered in
+  Python or MATLAB, or run by a C or C++ program that answers the core's
+  evaluation requests. Every language evaluates the built-in nearest model.
   Bounds are a range per input: an input inside every range may still be
   unlike anything the model was fitted on.
 - **Version 1** has no polyhedral cells (export them decomposed), no
