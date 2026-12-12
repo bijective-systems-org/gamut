@@ -21,7 +21,7 @@ on a mesh), all with units. The whole pattern:
 
 Meshes and fields, families of shapes, time series, uncertainty and fitted
 models build on the same calls; the documentation has an example of each,
-in Python, MATLAB, Julia and C++: https://bijective-systems-org.github.io/gamut/
+in Python, MATLAB, Julia, C++ and Rust: https://bijective-systems-org.github.io/gamut/
 
 Every call goes to the shared core (a C library); this package is its
 Python face, with NumPy as its one dependency.
