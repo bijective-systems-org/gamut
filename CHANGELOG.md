@@ -26,8 +26,14 @@ The file format (`gamut/1`) and the C interface are unchanged.
   C1 control or a bidirectional override becomes U+FFFD. `gamut info`
   printed a category name as stored, so one holding `ESC[2J` cleared the
   terminal.
-- The C++ header refuses an open mode other than `"r"` or `"a"` with a
-  message that says what the mode may be.
+- `create_model` refuses a scalar or field declared by its units alone
+  with E16, as the core does, where it raised a bare `ValueError`: every
+  result of a model file names its model and output.
+- Python's `open` and the C++ header refuse an open mode other than `"r"`
+  or `"a"` with a message that says what the mode may be.
+- `gamut info` says when a shared mesh is a point cloud and marks the
+  generalization group's label, and every command-line argument has a
+  line of help.
 - The core compiles without warnings under GCC 13 and Clang 18, and its
   sources also compile as C++20; CI's Linux build treats warnings as
   errors.
