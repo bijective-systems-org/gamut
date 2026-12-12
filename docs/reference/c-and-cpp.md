@@ -121,7 +121,9 @@ runs in C, with no wall label, and prints the last line.
   `gamut_evaluation_begin`, whose evaluation keeps the model file handle
   until `gamut_evaluation_free`.
 - Handles are opaque: `gamut_file` for an open file, `gamut_strings` for a
-  list of names.
+  list of names, `gamut_tree` for a model's numbers, `gamut_evaluation`
+  for an evaluation in progress and `gamut_report` for the findings of a
+  validation.
 - Arrays are the caller's, in C order. Positions count from 0. Each array
   comes with its length, and each array the core fills with its capacity,
   so the core can check them: `gamut_geometry_points` takes the count of
@@ -174,7 +176,12 @@ same way.
 
 `gamut_declare_result` takes every attribute a result can have; an empty
 string leaves a text attribute out, `has_q = 0` the quantile and
-`round_bits = -1` the rounding. The header comments each argument.
+`round_bits = -1` the rounding. The header names the values `where`
+takes; the [specification](specification.md) says what the other
+arguments mean: section 6 for `of`, `statistic`, `q`, `method`,
+`with_respect_to` and a derivative's `axis`, section 4.4 for `vector` and
+a component's `axis`, section 11 for `dtype` and `round_bits`, and
+section 7 for `model` and `output`.
 
 ### Reading
 
