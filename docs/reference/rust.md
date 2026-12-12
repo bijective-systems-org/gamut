@@ -90,7 +90,7 @@ bounds or on one, negative below them, positive above.
   geometry per run in `add_runs` (`add_run_with_geometry` gives one
   run's). `study.handle()` gives the open file to the calls of `gamut.h`
   for the rest, through `bijective-gamut-sys` (`gamut_sys`).
-- `study.set_threads(n)?` decompresses large reads in `n` threads;
-  `gamut::open` takes no thread count.
+- `study.set_threads(n)?` decompresses large field reads in `n` threads,
+  where Python's `gamut.open` takes `threads=n`.
 - The crates carry the version of the core they are made for, and are
   added from the same release tag.
