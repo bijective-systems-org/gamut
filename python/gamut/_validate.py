@@ -23,7 +23,9 @@ class Finding:
 
 @dataclass(frozen=True)
 class Report:
-    """Every finding of one validation."""
+    """Every finding of one validation, as `findings`: a tuple of `Finding`
+    in the order the core reports them. `errors` and `warnings` split them
+    by severity."""
 
     findings: tuple[Finding, ...] = field(default_factory=tuple)
 

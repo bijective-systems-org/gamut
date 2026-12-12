@@ -16,6 +16,8 @@ and a refusal raises `GamutError`, naming the rule when one applies.
 
 ::: gamut.create_model
 
+::: gamut._models.ModelFile.add_model
+
 ## The study
 
 ::: gamut.Study
