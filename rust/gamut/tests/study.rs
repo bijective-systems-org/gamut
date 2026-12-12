@@ -1,6 +1,9 @@
 //! The crate's own behavior over the core: what it converts, what it
 //! refuses before the core, and what reaches the caller as an Error.
+use std::ffi::CString;
+
 use gamut::{quantile_of, std_of, Column, Parameter, Selection};
+use gamut_sys as sys;
 
 // A folder of its own per test, removed at the end.
 struct Folder(std::path::PathBuf);
@@ -221,5 +224,133 @@ fn an_array_is_written_and_read_by_run_and_value() -> Result<(), gamut::Error> {
     let report = gamut::validate(&path)?;
     assert!(report.ok && report.errors.is_empty());
     assert_eq!(report.warnings.iter().map(|x| x.rule.as_str()).collect::<Vec<_>>(), vec!["W4"]);
+    Ok(())
+}
+
+// An int64 parameter takes integers, past 2^53 exactly, and refuses a
+// float64 even when it is whole (E4); a float64 parameter takes an integer
+// it holds exactly and refuses one it would round (E4). A refused run adds
+// nothing, so the first run taken is run 0.
+#[test]
+fn integers_stay_integers() -> Result<(), gamut::Error> {
+    let dir = Folder::new("integers");
+    let path = dir.path("integers.gamut");
+    let (exact, rounds) = ((1i64 << 60) + 1, (1i64 << 53) + 1);
+    let mut s = gamut::create(&path, "tests", "", "")?;
+    s.declare_parameter_with("seed", "design", "1", Parameter::default().int64())?;
+    s.declare_parameter("alpha", "condition", "degree")?;
+    assert_eq!(s.add_run(&[("seed", 2.0.into()), ("alpha", 1.0.into())], &[]).unwrap_err().rule(), "E4");
+    assert_eq!(s.add_run(&[("seed", 2i64.into()), ("alpha", rounds.into())], &[]).unwrap_err().rule(), "E4");
+    assert_eq!(s.add_run(&[("seed", exact.into()), ("alpha", 3i64.into())], &[])?, 0);
+    s.close()?;
+    let f = gamut::open(&path)?;
+    assert_eq!((f.get_parameter::<i64>("seed", ..)?, f.get_parameter::<f64>("alpha", ..)?), (vec![exact], vec![3.0]));
+    Ok(())
+}
+
+// The crate writes float64, and reads what other writers store as it is:
+// float32 values, written here through the handle, read as f32 exactly and
+// widen exactly to f64, and a float64 is not narrowed into them (E4).
+#[test]
+fn a_float32_value_stays_float32() -> Result<(), gamut::Error> {
+    let dir = Folder::new("float32");
+    let path = dir.path("single.gamut");
+    let mut s = gamut::create(&path, "tests", "", "")?;
+    s.declare_parameter("x", "design", "1")?;
+    s.declare_scalar("cd", "1")?;
+    let (x, cd) = (CString::new("x").unwrap(), CString::new("cd").unwrap());
+    let (h, mut first) = (s.handle(), 0);
+    let mut e = sys::gamut_error { rule: [0; 8], path: [0; 512], message: [0; 2048] };
+    unsafe {
+        assert_eq!(sys::gamut_batch_begin(h, 2, &mut e), 0);
+        assert_eq!(sys::gamut_batch_values(h, x.as_ptr(), sys::GAMUT_FLOAT64, [1.0f64, 2.0].as_ptr().cast(), 0, 2,
+                                           &mut e), 0);
+        assert_eq!(sys::gamut_batch_values(h, cd.as_ptr(), sys::GAMUT_FLOAT32, [0.01f32, 0.02].as_ptr().cast(), 0, 2,
+                                           &mut e), 0);
+        assert_eq!(sys::gamut_batch_commit(h, &mut first, &mut e), 0);
+    }
+    assert_eq!(s.add_run(&[("x", 3.0.into()), ("cd", 0.25.into())], &[]).unwrap_err().rule(), "E4");
+    s.close()?;
+    let f = gamut::open(&path)?;
+    assert_eq!(f.describe("cd")?["dtype"], "float32");
+    assert_eq!(f.read::<f32>("cd", .., ..)?.values, [0.01, 0.02]);
+    assert_eq!(f.get_scalar("cd", ..)?, [f64::from(0.01f32), f64::from(0.02f32)]);
+    Ok(())
+}
+
+// Rows chosen in each form a selection takes, read by their ids, which are
+// their positions here, the positions a condition selects among them; an
+// empty selection reads none, as do the positions a condition matching
+// nothing gives. A range past the end or running backward, a position past
+// the end and positions not strictly increasing are refused with no rule:
+// they are the caller's to fix, not the file's.
+#[test]
+fn a_selection_in_every_form() -> Result<(), gamut::Error> {
+    let dir = Folder::new("selections");
+    let path = dir.path("polar.gamut");
+    polar(&path)?;
+    let s = gamut::open(&path)?;
+    assert_eq!(s.get_row_ids(..)?, [0, 1, 2, 3]);
+    assert_eq!(s.get_row_ids(1..3)?, [1, 2]);
+    assert_eq!(s.get_row_ids(3)?, [3]);
+    assert_eq!(s.get_row_ids(vec![0, 3])?, [0, 3]);
+    assert_eq!(s.get_row_ids([0, 2])?, [0, 2]);
+    let matched = s.select("alpha > 1")?;
+    assert_eq!(s.get_row_ids(&matched)?, [1, 2, 3]);
+    assert_eq!(s.get_row_ids(&matched[1..])?, [2, 3]);
+    let unmatched = s.select("alpha > 9")?;
+    for none in [Selection::Range(2, 2), Selection::Range(4, 4), Selection::Positions(vec![]), unmatched.into()] {
+        assert_eq!(s.get_row_ids(none)?, Vec::<i64>::new());
+    }
+    for refused in [Selection::Range(3, 5), Selection::Range(3, 1), 4.into(), vec![2, 1].into(), vec![1, 1].into()] {
+        assert_eq!(s.get_row_ids(refused.clone()).unwrap_err().rule(), "", "{refused:?}");
+    }
+    Ok(())
+}
+
+// An array reads as rows x length whatever chooses its rows and values,
+// one run as one row. Values are counted against the runs: a run given the
+// wrong number, or an array whose values do not fill its shape, is refused
+// (E5).
+#[test]
+fn an_array_is_rows_by_length() -> Result<(), gamut::Error> {
+    let dir = Folder::new("rows-by-length");
+    let path = dir.path("wall.gamut");
+    let mut s = gamut::create(&path, "tests", "", "")?;
+    s.declare_array("wall", "condition", "K", 3)?;
+    s.add_runs(&[("wall", gamut::Array { shape: vec![3, 3], values: (1..=9).map(f64::from).collect() }.into())], &[])?;
+    assert_eq!(s.add_run(&[("wall", vec![1.0, 2.0].into())], &[]).unwrap_err().rule(), "E5");
+    let short = gamut::Array { shape: vec![2, 3], values: vec![1.0; 5] };
+    assert_eq!(s.add_runs(&[("wall", short.into())], &[]).unwrap_err().rule(), "E5");
+    s.close()?;
+    let f = gamut::open(&path)?;
+    assert_eq!(f.get_array::<f64>("wall", 1, ..)?, gamut::Array { shape: vec![1, 3], values: vec![4.0, 5.0, 6.0] });
+    assert_eq!(f.get_array::<f64>("wall", 0..2, ..)?.shape, [2, 3]);
+    let middle = gamut::Array { shape: vec![3, 2], values: vec![2.0, 3.0, 5.0, 6.0, 8.0, 9.0] };
+    assert_eq!(f.get_array::<f64>("wall", .., 1..3)?, middle);
+    assert_eq!(f.get_array::<f64>("wall", vec![0, 2], 2)?, gamut::Array { shape: vec![2, 1], values: vec![3.0, 9.0] });
+    Ok(())
+}
+
+// A label is written by name or by code and read both ways, its codes
+// indexing its table, which grows as names appear when none is declared;
+// a code outside the table is refused (E9). A parameter has no table.
+#[test]
+fn a_label_by_name_and_by_code() -> Result<(), gamut::Error> {
+    let dir = Folder::new("labels");
+    let path = dir.path("cases.gamut");
+    let mut s = gamut::create(&path, "tests", "", "")?;
+    s.declare_parameter("x", "design", "m")?;
+    s.declare_label("case", "categorical", &[])?;
+    s.add_runs(&[("x", vec![1.0, 2.0, 3.0].into()), ("case", vec!["p", "q", "p"].into())], &[])?;
+    s.add_run(&[("x", 4.0.into()), ("case", 1i64.into())], &[])?;
+    assert_eq!(s.add_run(&[("x", 5.0.into()), ("case", 2i64.into())], &[]).unwrap_err().rule(), "E9");
+    s.close()?;
+    let f = gamut::open(&path)?;
+    assert_eq!(f.categories("case")?, ["p", "q"]);
+    assert_eq!(f.get_label("case", ..)?, ["p", "q", "p", "q"]);
+    assert_eq!(f.read::<i64>("case", .., ..)?.values, [0, 1, 0, 1]);
+    assert_eq!(f.select("case == q")?, [1, 3]);
+    assert_eq!(f.categories("x").unwrap_err().rule(), "");
     Ok(())
 }
