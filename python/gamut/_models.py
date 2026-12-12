@@ -379,9 +379,9 @@ def create_model(path: str, *, writer: str, parameters: Mapping[str, Any] | None
                  b(spec.get("model", "")), b(spec.get("output", "")))
 
         for name, value in (scalars or {}).items():
-            declare(name, dict(value), "scalar")
+            declare(name, _spec(value, "units"), "scalar")
         for name, value in (fields or {}).items():
-            spec = dict(value)
+            spec = _spec(value, "units")
             declare(name, spec, spec.get("at", "node"))
         for name, value in (constants or {}).items():
             number, units = value

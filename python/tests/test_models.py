@@ -403,6 +403,20 @@ def test_a_model_file_declares_a_bool_label_as_a_data_file_does(tmp_path):
         assert f.categories("on") == ["false", "true"]
 
 
+@pytest.mark.parametrize("results, path", [({"scalars": {"y": "1"}}, "y"),
+                                           ({"fields": {"p": "Pa"}}, "node_fields/p")])
+def test_a_result_declared_by_its_units_alone_is_refused_in_a_model_file(tmp_path, results, path):
+    # Units alone declare a data file's result; a model file's also names
+    # its model and output, and the core says so.
+    mp = tmp_path / "m.gamut"
+    with pytest.raises(gamut.GamutError, match="names its model and output") as e:
+        gamut.create_model(str(mp), writer="tests", mesh="shared",
+                           coordinates={"units": "m", "axes": 2},
+                           parameters={"x": {"units": "1", "lower": 0.0, "upper": 1.0}}, **results)
+    assert (e.value.rule, e.value.path) == ("E16", path)
+    assert not mp.exists()
+
+
 def test_outside_measures_each_row_against_the_bounds(tmp_path):
     """Zero inside and on a bound, value - lower below, value - upper above,
     NaN for a missing value; a parameter without bounds is refused, not
