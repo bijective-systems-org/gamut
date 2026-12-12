@@ -19,5 +19,5 @@ and shows what it prints.
 | 10 | [VTK](10-vtk.md) | a folder of VTK files to bring in, or to write back out | Python, command line |
 
 The [reference](../reference/command-line.md) has the command line and
-each language's spelling of the same calls; [how it works](../concepts/README.md)
-explains what the files hold and why.
+each language's spelling of the calls, and the calls it lacks;
+[how it works](../concepts/README.md) explains what the files hold and why.
