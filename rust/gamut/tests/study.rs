@@ -2,7 +2,7 @@
 //! refuses before the core, and what reaches the caller as an Error.
 use std::ffi::CString;
 
-use gamut::{quantile_of, std_of, Cells, Column, Geometry, Parameter, Selection};
+use gamut::{derivative_of, quantile_of, std_of, Cells, Column, Geometry, Parameter, Selection};
 use gamut_sys as sys;
 
 // A folder of its own per test, removed at the end.
@@ -498,5 +498,217 @@ fn a_changing_mesh_is_read_one_run_at_a_time() -> Result<(), gamut::Error> {
                    f.get_cells(None).err(), f.get_mesh_label("zone", None).err()] {
         assert_eq!(across.expect("refused").rule(), "");
     }
+    Ok(())
+}
+
+// open_append adds runs whose ids continue the file's, and takes no reads
+// until it is closed. An append abandoned leaves the file as it was; one
+// dropped keeps its runs, as close does.
+#[test]
+fn appending_continues_the_ids() -> Result<(), gamut::Error> {
+    let dir = Folder::new("append");
+    let path = dir.path("table.gamut");
+    let mut s = gamut::create(&path, "tests", "", "")?;
+    s.declare_parameter("x", "design", "m")?;
+    s.add_run(&[("x", 1.0.into())], &[])?;
+    s.close()?;
+    let before = std::fs::read(&path).unwrap();
+    let mut a = gamut::open_append(&path)?;
+    assert_eq!(a.add_run(&[("x", 2.0.into())], &[])?, 1);
+    assert_eq!(a.row_count().unwrap_err().rule(), "");
+    a.abandon(true);
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    {
+        let mut a = gamut::open_append(&path)?;
+        assert_eq!(a.add_runs(&[("x", vec![2.0, 3.0].into())], &[])?, [1, 2]);
+    }
+    let f = gamut::open(&path)?;
+    assert_eq!((f.get_row_ids(..)?, f.get_parameter::<f64>("x", ..)?), (vec![0, 1, 2], vec![1.0, 2.0, 3.0]));
+    Ok(())
+}
+
+// extract writes the runs chosen as a new file, their ids kept (none for an
+// empty selection, and no file for a refused one); write_copy keeps the
+// file's identity. Neither replaces a file.
+#[test]
+fn extract_and_write_copy() -> Result<(), gamut::Error> {
+    let dir = Folder::new("copies");
+    let src = dir.path("polar.gamut");
+    let (some, tail, none, past) = (dir.path("some.gamut"), dir.path("tail.gamut"), dir.path("none.gamut"),
+                                    dir.path("past.gamut"));
+    polar(&src)?;
+    gamut::extract(&src, &some, vec![1, 2])?;
+    gamut::extract(&src, &tail, 2..4)?;
+    gamut::extract(&src, &none, Selection::Positions(vec![]))?;
+    assert_eq!(gamut::extract(&src, &past, 4).unwrap_err().rule(), "");
+    assert!(!std::path::Path::new(&past).exists());
+    let picked = gamut::open(&some)?;
+    assert_eq!(picked.get_row_ids(..)?, [1, 2]);
+    assert_eq!(picked.get_label("status", ..)?, ["converged", "failed"]);
+    assert_eq!(gamut::open(&tail)?.get_row_ids(..)?, [2, 3]);
+    assert_eq!(gamut::open(&none)?.row_count()?, 0);
+    let copy = dir.path("copy.gamut");
+    gamut::write_copy(&src, &copy)?;
+    let (a, b) = (gamut::open(&src)?.describe("")?, gamut::open(&copy)?.describe("")?);
+    assert_eq!((&a["file_id"], &a["created"]), (&b["file_id"], &b["created"]));
+    assert!(gamut::write_copy(&src, &copy).is_err() && gamut::extract(&src, &tail, ..).is_err());
+    Ok(())
+}
+
+// describe gives what the file says about itself and about each name;
+// related gathers what describes a result: its quantiles in increasing q,
+// whatever order the file keeps them in, and its derivatives by what each
+// is taken with respect to. A name the file does not hold is refused.
+#[test]
+fn describe_and_related() -> Result<(), gamut::Error> {
+    let dir = Folder::new("describe");
+    let path = dir.path("related.gamut");
+    let (points, cells) = grid(2, 2);
+    let mut s = gamut::create(&path, "tests", "shared", "fixed")?;
+    s.set_attribute("title", "Wing A polar")?;
+    s.declare_coordinates("m", 2)?;
+    s.declare_parameter("alpha", "condition", "degree")?;
+    s.declare_scalar("cl", "1")?;
+    s.declare_scalar_of("cl_hi", "1", quantile_of("cl", 0.95))?;      // the file keeps cl_hi first
+    s.declare_scalar_of("cl_lo", "1", quantile_of("cl", 0.05))?;
+    s.declare_scalar_of("dcl_dalpha", "degree-1", derivative_of("cl", "alpha"))?;
+    s.declare_field_of("dcl_dx", "node", "m-1", derivative_of("cl", "coordinates").axis("x"))?;
+    s.set_mesh(&points, &cells, &[])?;
+    s.add_run(&[("alpha", 1.0.into()), ("cl", 0.1.into()), ("cl_hi", 0.2.into()), ("cl_lo", 0.0.into()),
+                ("dcl_dalpha", 0.11.into())], &[("dcl_dx", &[0.0; 4])])?;
+    s.close()?;
+    let f = gamut::open(&path)?;
+    let (file, format) = (f.describe("")?, gamut::format());
+    assert_eq!([&file["title"], &file["writer"], &file["format"]], ["Wing A polar", "tests", format.as_str()]);
+    let alpha = f.describe("alpha")?;
+    assert_eq!([&alpha["units"], &alpha["role"]], ["degree", "condition"]);
+    let cl = f.related("cl")?;
+    assert_eq!(cl.quantiles, [(0.05, "cl_lo".to_string()), (0.95, "cl_hi".to_string())]);
+    assert_eq!(cl.quantile(0.95), Some("cl_hi"));
+    let by: Vec<(&str, &str)> = cl.derivatives.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    assert_eq!(by, [("alpha", "dcl_dalpha"), ("coordinates:x", "dcl_dx")]);
+    assert_eq!(f.related("alpha")?, gamut::Related::default());
+    assert_eq!(f.addons()?, ["gradients", "uncertainty"]);
+    assert_eq!(f.describe("nothing").unwrap_err().path(), "nothing");
+    assert_eq!(f.related("nothing").unwrap_err().path(), "nothing");
+    Ok(())
+}
+
+// outside measures the rows chosen against a parameter's bounds, and is
+// refused for a parameter without bounds, a name that is no parameter or
+// array, and a row past the end.
+#[test]
+fn outside_follows_the_rows() -> Result<(), gamut::Error> {
+    let dir = Folder::new("outside");
+    let path = dir.path("polar.gamut");
+    polar(&path)?;                                             // alpha 0, 2, 4, 6 in [0, 4]
+    let f = gamut::open(&path)?;
+    assert_eq!(f.outside("alpha", vec![0, 3])?, [0.0, 2.0]);
+    assert_eq!(f.outside("alpha", 2..4)?, [0.0, 2.0]);
+    assert_eq!(f.outside("alpha", 3)?, [2.0]);
+    assert_eq!(f.outside("alpha", Selection::Positions(vec![]))?, Vec::<f64>::new());
+    for (name, rows) in [("seed", Selection::All), ("cl", Selection::All), ("alpha", Selection::from(4))] {
+        assert_eq!(f.outside(name, rows).unwrap_err().rule(), "", "{name}");
+    }
+    Ok(())
+}
+
+// validate's report: findings that leave a file valid are its warnings,
+// each with its rule and the name it concerns, and the file is ok; a file
+// that is not a Gamut file, or no file at all, is an error, and not ok.
+#[test]
+fn validate_reports_errors_and_warnings() -> Result<(), gamut::Error> {
+    let dir = Folder::new("validate");
+    let (path, damaged, missing) = (dir.path("polar.gamut"), dir.path("damaged.gamut"), dir.path("missing.gamut"));
+    polar(&path)?;
+    let report = gamut::validate(&path)?;
+    assert!(report.ok && report.errors.is_empty());
+    let found: Vec<(&str, &str, &str)> =
+        report.warnings.iter().map(|w| (w.rule.as_str(), w.severity.as_str(), w.path.as_str())).collect();
+    // A failed run, a missing cl, an alpha past its bound.
+    assert_eq!(found, [("W2", "warning", "status"), ("W3", "warning", "cl"), ("W4", "warning", "alpha")]);
+    std::fs::write(&damaged, "not a Gamut file").unwrap();
+    for path in [&damaged, &missing] {
+        let report = gamut::validate(path)?;
+        let found: Vec<(&str, &str)> = report.errors.iter().map(|e| (e.rule.as_str(), e.severity.as_str())).collect();
+        assert_eq!((report.ok, found), (false, vec![("E1", "error")]));
+    }
+    Ok(())
+}
+
+// A refusal carries the core's rule and the path of what it concerns, and
+// reads as the rule and then the message, or as the message alone when no
+// rule applies. A refused create leaves no file.
+#[test]
+fn an_error_carries_its_rule_and_path() {
+    let dir = Folder::new("errors");
+    let mut s = gamut::create(&dir.path("table.gamut"), "tests", "", "").unwrap();
+    let units = s.declare_parameter("x", "design", "m//s").unwrap_err();
+    assert_eq!((units.rule(), units.path()), ("E7", "x"));
+    assert_eq!(units.to_string(), format!("E7: {}", units.message()));
+    let role = s.declare_parameter("x", "nothing", "m").unwrap_err();
+    assert_eq!((role.rule(), role.to_string()), ("", role.message().to_string()));
+    s.declare_scalar("y", "m").unwrap();
+    assert_eq!(s.declare_parameter("y", "design", "m").unwrap_err().rule(), "E8");      // a name used twice
+    assert_eq!(s.declare_parameter("row", "design", "1").unwrap_err().rule(), "E8");    // a reserved name
+    assert_eq!(s.declare_scalar_of("y_q", "m", quantile_of("y", 1.5)).unwrap_err().rule(), "E12");
+    let reversed = Parameter::default().bounds(1.0, 0.0);
+    assert_eq!(s.declare_parameter_with("z", "design", "m", reversed).unwrap_err().rule(), "E16");
+    s.abandon(true);
+    let mesh = dir.path("mesh.gamut");
+    assert_eq!(gamut::create(&mesh, "tests", "shared", "").err().unwrap().rule(), "E6");    // no per
+    assert!(!std::path::Path::new(&mesh).exists());
+    let mut m = gamut::create(&mesh, "tests", "shared", "fixed").unwrap();
+    assert_eq!(m.declare_coordinates("m", 4).unwrap_err().rule(), "E24");
+    m.abandon(true);
+}
+
+// A study is used as it was opened: a writer takes no reads, and once
+// closed it takes nothing, though closing it again does nothing. A writer
+// dropped while its close would be refused is discarded, its file removed.
+#[test]
+fn a_study_is_used_as_it_was_opened() {
+    let dir = Folder::new("modes");
+    let (path, mesh) = (dir.path("table.gamut"), dir.path("mesh.gamut"));
+    let mut w = gamut::create(&path, "tests", "", "").unwrap();
+    w.declare_parameter("x", "design", "1").unwrap();
+    w.add_run(&[("x", 1.0.into())], &[]).unwrap();
+    assert_eq!(w.get_parameter::<f64>("x", ..).unwrap_err().rule(), "");
+    w.close().unwrap();
+    w.close().unwrap();
+    assert!(w.add_run(&[("x", 2.0.into())], &[]).is_err() && w.row_count().is_err());
+    assert_eq!(gamut::open(&path).unwrap().row_count().unwrap(), 1);
+    let mut m = gamut::create(&mesh, "tests", "shared", "fixed").unwrap();
+    m.declare_coordinates("m", 2).unwrap();
+    drop(m);                                                   // its mesh never set
+    assert!(!std::path::Path::new(&mesh).exists());
+}
+
+// The notice comes once per file. open_append, which reads a file before
+// it opens it to append, shows it once; extract and write_copy keep the
+// marking, and the copy write_copy makes is the same file, already shown.
+#[test]
+fn a_marked_file_shows_the_notice_once() -> Result<(), gamut::Error> {
+    let _turn = SINK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let dir = Folder::new("noticed");
+    let (marked, part, copy) = (dir.path("marked.gamut"), dir.path("part.gamut"), dir.path("copy.gamut"));
+    let mut s = gamut::create(&marked, "tests", "", "")?;
+    s.set_attribute("portion_marking", "PLACEHOLDER-A")?;
+    s.declare_parameter("x", "design", "1")?;
+    s.add_run(&[("x", 1.0.into())], &[])?;
+    s.close()?;
+    let shown = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let into = shown.clone();
+    gamut::set_marking_notice(Some(Box::new(move |path, _| into.lock().unwrap().push(path.to_string()))));
+    let mut a = gamut::open_append(&marked)?;
+    a.add_run(&[("x", 2.0.into())], &[])?;
+    a.close()?;
+    gamut::extract(&marked, &part, 1)?;
+    gamut::write_copy(&marked, &copy)?;
+    for path in [&part, &copy] {
+        assert_eq!(gamut::open(path)?.describe("")?["portion_marking"], "PLACEHOLDER-A");
+    }
+    gamut::set_marking_notice(None);
+    assert_eq!(*shown.lock().unwrap(), [marked, part]);
     Ok(())
 }
