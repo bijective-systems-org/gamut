@@ -113,18 +113,27 @@ class Validator {
   void add(const std::string& rule, const std::string& path, const std::string& message) {
     report_.findings.push_back({rule, rule[0] == 'E' ? "error" : "warning", path, message});
   }
-  // Runs a check, and reports a failure under `path` (E23 when it names no
-  // rule): false then, and the validator goes on.
+  // Runs a check, and reports a failure under the path of the object that
+  // failed, or else `path` (E23 when it names no rule): false then, and the
+  // validator goes on.
   bool guarded(const std::string& path, const std::function<void()>& check) {
     try {
       check();
       return true;
     } catch (const Error& e) {
-      add(e.rule().empty() ? "E23" : e.rule(), path, e.what());
+      add_once(e.rule().empty() ? "E23" : e.rule(), e.path().empty() ? path : e.path(), e.what());
     } catch (const std::exception& e) {
-      add("E23", path, std::string("cannot be read: ") + e.what());
+      add_once("E23", path, std::string("cannot be read: ") + e.what());
     }
     return false;
+  }
+  // A fault met again (an object read twice, a filter check_storage already
+  // reported) is reported once.
+  void add_once(const std::string& rule, const std::string& path, const std::string& message) {
+    for (const auto& f : report_.findings) {
+      if (f.rule == rule && f.path == path) return;
+    }
+    add(rule, path, message);
   }
 
   Object object(const std::string& h5, const std::string& concept, const std::string& name);
@@ -363,7 +372,7 @@ void Validator::unchecked(const std::string& concept) {
 template <class T, class F>
 void Validator::each(const Object& o, F f) {
   const std::size_t n = elements(o.info.shape, kMaxCheckElements);
-  if (n > kMaxCheckElements) unchecked(o.concept.empty() ? o.h5 : o.concept);
+  if (n > kMaxCheckElements) unchecked(o.concept);
   if (n > kMaxCheckElements || n == 0 || o.info.shape.empty()) return;
   const std::size_t stride = n / static_cast<std::size_t>(o.info.shape[0]);
   // Small blocks also bound what HDF5 keeps per chunk touched.
@@ -385,7 +394,7 @@ void Validator::each(const Object& o, F f) {
 std::vector<std::int64_t> Validator::ints(const Object& o) {
   const std::size_t n = elements(o.info.shape, kMaxCheckElements);
   if (n > kMaxCheckElements) {
-    unchecked(o.concept.empty() ? o.h5 : o.concept);
+    unchecked(o.concept);
     return {};
   }
   std::vector<std::int64_t> out(n);
@@ -396,7 +405,7 @@ std::vector<std::int64_t> Validator::ints(const Object& o) {
 std::vector<double> Validator::floats(const Object& o) {
   const std::size_t n = elements(o.info.shape, kMaxCheckElements);
   if (n > kMaxCheckElements) {
-    unchecked(o.concept.empty() ? o.h5 : o.concept);
+    unchecked(o.concept);
     return {};
   }
   std::vector<double> out(n);
@@ -563,8 +572,8 @@ void Validator::walk_links() {
     const Group here = todo.back();
     todo.pop_back();
     if (here.depth > kMaxGroupDepth) {
-      add("E26", here.path, "nested deeper than this reader walks (" +
-                            std::to_string(kMaxGroupDepth) + ")");
+      add("E26", concept_path(here.path), "nested deeper than this reader walks (" +
+                                              std::to_string(kMaxGroupDepth) + ")");
       continue;
     }
     for (const Member& m : file_->members(here.path)) {
@@ -578,10 +587,10 @@ void Validator::walk_links() {
       }
       if (m.is_dataset) {
         // One dataset that cannot be opened is reported, and the walk goes on.
-        guarded(child, [&] {
+        guarded(concept_path(child), [&] {
           const std::string outside = file_->stored_outside(child);
           if (!outside.empty()) {
-            add("E22", child, outside);
+            add("E22", concept_path(child), outside);
             stored_outside_ = true;
           }
         });

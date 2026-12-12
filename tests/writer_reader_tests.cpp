@@ -2358,7 +2358,8 @@ void test_other_filter_is_not_read() {
 }
 
 // Values the validator cannot read are reported with their object's path
-// (E23, spec section 9.6), and the other objects are still checked.
+// (E23, spec section 9.6), once however often they are read, and the other
+// objects are still checked. A reader's error names the object the same way.
 void test_validation_goes_on_past_a_damaged_object() {
   const std::string path = "wr_damaged.gamut";
   std::remove(path.c_str());
@@ -2368,6 +2369,7 @@ void test_validation_goes_on_past_a_damaged_object() {
     mach.lower = 0.0;
     mach.upper = 1.0;
     w->declare_parameter(mach);
+    w->declare_label("status", "status", {"converged", "failed"});
     w->declare_result(scalar("cl", "1"));
     Result std_cl = scalar("cl_std", "1");
     std_cl.relation.statistic = "std";
@@ -2376,24 +2378,37 @@ void test_validation_goes_on_past_a_damaged_object() {
     Batch b;
     b.runs = 4;
     b.values["mach"] = f64({2.0, 0.4, 0.5, 0.6});
+    b.names["status"] = {"converged", "failed", "converged", "converged"};
     b.values["cl"] = f64({0.1, 0.2, 0.3, 0.4});
     b.values["cl_std"] = f64({-1.0, 0.01, 0.01, 0.01});
     w->add_runs(b);
     w->close();
   }
   {
-    // cl's chunk (512 values, 4096 bytes) stored again as gzip of half as
-    // many bytes, as corpus case E23_short_inflate does to row.
+    // The first chunk of cl (512 float64 values) and of status (512 int32
+    // codes) stored again as gzip of half as many bytes, as corpus case
+    // E23_short_inflate does to row.
     File f = File::open_write(path);
-    const hid_t d = H5Dopen2(f.get(), "/cl", H5P_DEFAULT);
-    const std::vector<unsigned char> half = zlib_of(2048);
-    const hsize_t at = 0;
-    CHECK(H5Dwrite_chunk(d, H5P_DEFAULT, 0, &at, half.size(), half.data()) >= 0);
-    H5Dclose(d);
+    for (const auto& damaged : {std::make_pair("/cl", 2048), std::make_pair("/status", 1024)}) {
+      const hid_t d = H5Dopen2(f.get(), damaged.first, H5P_DEFAULT);
+      const std::vector<unsigned char> half = zlib_of(static_cast<std::size_t>(damaged.second));
+      const hsize_t at = 0;
+      CHECK(H5Dwrite_chunk(d, H5P_DEFAULT, 0, &at, half.size(), half.data()) >= 0);
+      H5Dclose(d);
+    }
   }
+  // status is read for its codes and again for W2.
   std::vector<std::string> found;
   for (const auto& x : validate_file(path).findings) found.push_back(x.rule + " " + x.path);
-  CHECK((found == std::vector<std::string>{"E23 cl", "W10 cl_std", "W4 mach"}));
+  CHECK((found == std::vector<std::string>{"E23 status", "E23 cl", "W10 cl_std", "W4 mach"}));
+  std::string rule, at;
+  try {
+    read_f64(*Reader::open(path), "cl");
+  } catch (const gamut_core::Error& e) {
+    rule = e.rule();
+    at = e.path();
+  }
+  CHECK(rule == "E23" && at == "cl");
   if (!std::getenv("GAMUT_KEEP")) std::remove(path.c_str());
 }
 

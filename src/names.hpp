@@ -41,6 +41,12 @@ std::string array_role_of(const std::string& word);
 // The dimension scale of an array's values: "/gamut_<name>_d1".
 std::string array_scale(const std::string& name);
 
+// The concept path of the object at the HDF5 path `h5` (section 10), as
+// errors and findings name it: "/cl" is "cl", "/mesh/node_fields/p"
+// "node_fields/p", "/mesh/cell_types" "cells/types", "/mesh/row_instance"
+// "mesh/row_instance". A path without a leading "/" is returned as given.
+std::string concept_path(const std::string& h5);
+
 // HDF5 and netCDF attributes that carry the layout, not the study.
 extern const std::set<std::string> kMachinery;
 

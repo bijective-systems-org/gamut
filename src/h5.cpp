@@ -667,7 +667,7 @@ Id File::open_dataset(const std::string& path) const {
   // is checked once per open file.
   if (inside_.count(path) == 0) {
     const std::string outside = outside_storage(dset.get(), path);
-    if (!outside.empty()) throw Error("E22", outside, path);
+    if (!outside.empty()) throw Error("E22", outside, concept_path(path));
     inside_.insert(path);
   }
   return dset;
@@ -693,7 +693,7 @@ std::pair<std::vector<RawAttr>, DsetInfo> File::inspect(const std::string& path)
   DsetInfo info;
   if (H5Iget_type(object.get()) == H5I_DATASET) {
     const std::string outside = outside_storage(object.get(), path);
-    if (!outside.empty()) throw Error("E22", outside, path);
+    if (!outside.empty()) throw Error("E22", outside, concept_path(path));
     inside_.insert(path);
     info.is_dataset = true;
     with_shape(object.get(), info);
@@ -912,7 +912,7 @@ void check_chunks_touched(const std::string& path, const DsetInfo& info,
     throw Error("E26", "\"" + path + "\": the read touches more than " +
                            std::to_string(kMaxChunksRead) + " chunks smaller than the default "
                            "layout; read fewer rows, or rewrite the file with the default "
-                           "chunks (write_copy)", path);
+                           "chunks (write_copy)", concept_path(path));
   }
 }
 
@@ -1449,7 +1449,7 @@ void File::detach_scale(const std::string& dataset, const std::string& scale,
   Id space(H5Dget_space(d.get()));
   if (!dimension_list_ok(d.get(), H5Sget_simple_extent_ndims(space.get()))) {
     throw Error("E19", "\"" + dataset + "\": its DIMENSION_LIST is not a list of dimension scales",
-                dataset);
+                concept_path(dataset));
   }
   need(H5DSdetach_scale(d.get(), s.get(), axis) >= 0,
        "cannot detach \"" + scale + "\" from \"" + dataset + "\"");

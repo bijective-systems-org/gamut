@@ -25,6 +25,21 @@ std::string array_role_of(const std::string& word) {
 }
 
 std::string array_scale(const std::string& name) { return "/gamut_" + name + "_d1"; }
+
+std::string concept_path(const std::string& h5) {
+  if (h5.empty() || h5[0] != '/') return h5;
+  static const std::string mesh = "/mesh/";
+  if (h5.compare(0, mesh.size(), mesh) != 0) return h5.substr(1);
+  const std::string inside = h5.substr(mesh.size());
+  if (inside == "coordinates") return inside;
+  if (inside == "cell_types" || inside == "cell_offsets" || inside == "cell_connectivity") {
+    return "cells/" + inside.substr(5);
+  }
+  for (const char* group : {"node_fields/", "cell_fields/", "node_labels/", "cell_labels/"}) {
+    if (inside.compare(0, std::strlen(group), group) == 0) return inside;
+  }
+  return h5.substr(1);
+}
 const std::set<std::string> kMachinery = {
     "CLASS", "NAME", "DIMENSION_LIST", "REFERENCE_LIST", "DIMENSION_LABELS",
     "_Netcdf4Dimid", "_Netcdf4Coordinates", "_nc3_strict", "_NCProperties"};

@@ -99,6 +99,22 @@ void test_names() {
   CHECK(gamut_core::internal::iso8601_utc("2026-10-17T00:00:00Z"));
 }
 
+// Errors and findings name an object by its concept path, never by where
+// HDF5 keeps it (spec section 10).
+void test_concept_paths() {
+  using gamut_core::internal::concept_path;
+  CHECK(concept_path("/cl") == "cl");
+  CHECK(concept_path("/categories/status") == "categories/status");
+  CHECK(concept_path("/mesh/node_fields/p") == "node_fields/p");
+  CHECK(concept_path("/mesh/cell_labels/zone") == "cell_labels/zone");
+  CHECK(concept_path("/mesh/coordinates") == "coordinates");
+  CHECK(concept_path("/mesh/cell_connectivity") == "cells/connectivity");
+  CHECK(concept_path("/mesh/row_instance") == "mesh/row_instance");
+  CHECK(concept_path("/models/fit/x") == "models/fit/x");
+  CHECK(concept_path("node_fields/p") == "node_fields/p");
+  CHECK(concept_path("").empty());
+}
+
 // The default chunks of spec section 11.4, along a growing leading axis: an
 // entry wider than T is a chunk of its own, with as many axes as the dataset.
 void test_leading_chunk() {
@@ -460,6 +476,7 @@ int main() {
       {"sha256", test_sha256_support_id_example},
       {"names", test_names},
       {"leading_chunk", test_leading_chunk},
+      {"concept_paths", test_concept_paths},
       {"capi", test_capi_basics},
       {"h5", test_h5_roundtrip},
       {"existing_file", test_create_preserves_existing_file},
