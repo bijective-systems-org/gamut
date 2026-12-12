@@ -85,12 +85,6 @@ std::unique_ptr<Writer> begin_evaluation(const Reader& model, const std::string&
 
 namespace {
 
-std::string number(double v) {
-  char b[32];
-  std::snprintf(b, sizeof b, "%g", v);
-  return b;
-}
-
 // q as text that reads back as the same double.
 std::string exact(double v) {
   char b[40];
@@ -290,8 +284,8 @@ void Evaluation::ready() {
     if (rows == 0) return;
     std::string what = std::to_string(rows) + " of " + std::to_string(rows_) + " rows";
     if (width > 1) what += " (" + std::to_string(values) + (values == 1 ? " value)" : " values)");
-    warnings_.push_back("W4: " + name + " is outside the model's domain [" + number(*lower) + ", " +
-                        number(*upper) + "] in " + what);
+    warnings_.push_back("W4: " + name + " is outside the model's domain [" + format_f64(*lower) + ", " +
+                        format_f64(*upper) + "] in " + what);
   };
   for (const auto& p : s.parameters) outside(p.name, p.lower, p.upper, 1);
   for (const auto& a : s.arrays) outside(a.name, a.lower, a.upper, a.length);
