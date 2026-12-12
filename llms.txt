@@ -11,6 +11,7 @@ Install: `pip install bijective-gamut`, then `import gamut` (Python 3.11 or late
 - [PyPI distribution: bijective-gamut](https://pypi.org/project/bijective-gamut/): install `bijective-gamut`, import `gamut`, command line `gamut`. The PyPI project named `gamut` is a different package. Through 2.0.0 the package was named `gamut-format`; both install the same `gamut` module, so to move an environment run `pip uninstall gamut-format`, then `pip install bijective-gamut`, never both installed at once.
 - [Canonical repository](https://github.com/bijective-systems-org/gamut): maintained by Bijective Systems.
 - [Documentation index](https://raw.githubusercontent.com/bijective-systems-org/gamut/main/docs/README.md): installation, guide and reference.
+- This file, at the documentation site's root: <https://bijective-systems-org.github.io/gamut/llms.txt>, copied from the top of the repository.
 - [Specification](https://raw.githubusercontent.com/bijective-systems-org/gamut/main/SPEC.md): authoritative file layout and validation rules. The format version `gamut/1` is separate from the package version.
 - [Python API](https://raw.githubusercontent.com/bijective-systems-org/gamut/main/python/gamut/__init__.py) and [C API](https://raw.githubusercontent.com/bijective-systems-org/gamut/main/include/gamut/gamut.h): supported public interfaces; Python docstrings are also available through `help(gamut)`.
 - [Citation metadata](https://raw.githubusercontent.com/bijective-systems-org/gamut/main/CITATION.cff): software identity and release citation.
