@@ -97,5 +97,9 @@ bounds or on one, negative below them, positive above.
   caller; only Python's reads convert, through pint.
 - Keep names, table entries and labels to ASCII if MATLAB will read the
   file; the format allows any UTF-8.
+- No MATLAB call matches Python's `get_label_codes`, reading
+  `study.notes` (`setNote` writes notes) or the private records
+  (`set_private`, `get_private`, `private_names`), and `table()` takes no
+  names or rows.
 
 Next: [Julia](julia.md).

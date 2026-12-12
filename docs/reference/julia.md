@@ -72,5 +72,8 @@ bounds or on one, negative below them, positive above.
   neighbor; models of other types are registered in Python or MATLAB.
 - `GamutFile.library_path()` names the core library in use, set by
   `GAMUT_LIBRARY`.
+- No Julia call matches reading Python's `study.notes` (`set_note!`
+  writes notes) or the private records (`set_private`, `get_private`,
+  `private_names`).
 
 Next: [C++ and C](c-and-cpp.md).

@@ -41,7 +41,7 @@ Each language spells the calls its own way, and counts positions its own
 way: from 0 in Python, C++, C and Rust, from 1 in MATLAB and Julia. The codes
 stored for a label or mesh label count from 0 in every language, since
 they are part of the file. The [reference](../reference/matlab.md) gives
-each language's spelling of the same calls.
+each language's spelling of the calls, and the calls it lacks.
 
 Some conveniences live in one language. Python converts units on reads
 and writes (through pint), takes and gives pandas tables, imports and

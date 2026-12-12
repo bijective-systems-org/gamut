@@ -82,7 +82,15 @@ bounds or on one, negative below them, positive above.
 - Rust evaluates model files whose models are the built-in nearest
   neighbor; models of other types are registered in Python or MATLAB.
   The crate writes data files, not model files.
-- `study.handle()` gives the open file to the calls of `gamut.h` the
-  crate does not cover, through `bijective-gamut-sys` (`gamut_sys`).
+- Not in the crate: `table` (each column is read by name),
+  `model_numbers`, a call for a label's codes
+  (`study.read::<i64>(name, rows, ..)` reads them), the notes, the private
+  records, writing an int64 constant, a field's `vector` or a result's
+  `method`, the storage options (precision, rounding, compression), and a
+  geometry per run in `add_runs` (`add_run_with_geometry` gives one
+  run's). `study.handle()` gives the open file to the calls of `gamut.h`
+  for the rest, through `bijective-gamut-sys` (`gamut_sys`).
+- `study.set_threads(n)?` decompresses large reads in `n` threads;
+  `gamut::open` takes no thread count.
 - The crates carry the version of the core they are made for, and are
   added from the same release tag.

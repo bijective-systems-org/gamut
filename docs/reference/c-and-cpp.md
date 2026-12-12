@@ -34,8 +34,14 @@ evaluates a model fitted in Python. Without CMake, one builds as
 | `gamut.append`, `extract`, `write_copy`, `validate` | `gamut::append`, `extract`, `write_copy`, `validate` |
 | `gamut.set_marking_notice(show)` | `gamut::set_marking_notice(function)`, empty for stderr |
 
-Model files, notes and private records are written and read through
-`gamut.h`; `study.handle()` gives the open file to pass to it.
+Not in `gamut.hpp`: `kind`, `addons`, `table` (each column is read by
+name), `model_numbers`, a call for a label's codes
+(`study.read<int64_t>(name, rows, gamut::all)` reads them), the notes,
+the private records, model files, writing an int64 constant, a field's
+`vector` or a result's `method`, the storage options (precision,
+rounding, compression), and a geometry per run in `add_runs` (`add_run`
+takes one run's). `study.handle()` gives the open file to the calls of
+`gamut.h` for the rest.
 
 ### Conventions
 
