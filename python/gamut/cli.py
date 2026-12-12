@@ -39,6 +39,7 @@ from ._study import create, open as open_file
 from ._files import append as gamut_append, extract as gamut_extract
 from . import _notice
 from ._notice import set_marking_notice
+from ._notice import shown as _text
 from ._validate import validate
 
 
@@ -93,7 +94,7 @@ def _emit(args: argparse.Namespace, doc: dict, text: str) -> None:
         # A redirected Windows stream may not represent the file's name.
         # Reporting a completed write must not turn success into a failure.
         encoding = getattr(sys.stdout, "encoding", None) or "utf-8"
-        text = text.encode(encoding, "backslashreplace").decode(encoding)
+        text = _text(text).encode(encoding, "backslashreplace").decode(encoding)
         print(text)
 
 
@@ -651,7 +652,7 @@ def _report_problems(args: argparse.Namespace, problems: list[tuple[str, str]]) 
     if args.json:
         print(_problems_json([("", k, m) for k, m in problems]))
     else:
-        print(f"{_counted(len(problems), 'problem')}:\n" + "\n".join(f"  {k}: {m}" for k, m in problems),
+        print(_text(f"{_counted(len(problems), 'problem')}:\n" + "\n".join(f"  {k}: {m}" for k, m in problems)),
               file=sys.stderr)
     return 1
 
@@ -1001,7 +1002,7 @@ def main(argv: list[str] | None = None) -> int:
         if _Parser.wants_json:
             print(_problems_json([(e.rule, e.path, e.message)]))
         else:
-            print(f"error: {e}", file=sys.stderr)
+            print(_text(f"error: {e}"), file=sys.stderr)
         # E25 is a valid file this command cannot grow, and E27 rows it may not
         # add as they are: the command's, as a usage error is.
         return 2 if isinstance(e, _Usage) or e.rule in ("E25", "E27") else 1
@@ -1011,7 +1012,7 @@ def main(argv: list[str] | None = None) -> int:
         if _Parser.wants_json:
             print(_problems_json([("", where, message)]))
         else:
-            print(f"error: {message}", file=sys.stderr)
+            print(_text(f"error: {message}"), file=sys.stderr)
         return 2
     finally:
         if _notice._show is not shown:

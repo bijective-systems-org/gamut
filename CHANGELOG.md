@@ -21,6 +21,11 @@ The file format (`gamut/1`) and the C interface are unchanged.
   the shortest text that gives back the same number: a bound of 0.3 is
   `0.3`, not `2.99999999999999989e-01`, and 2⁵³ is `9007199254740992`,
   not `9.0072e+15`.
+- The command lines show every text that comes from a file or a
+  document as the core shows a portion marking: a control character, a
+  C1 control or a bidirectional override becomes U+FFFD. `gamut info`
+  printed a category name as stored, so one holding `ESC[2J` cleared the
+  terminal.
 - The C++ header refuses an open mode other than `"r"` or `"a"` with a
   message that says what the mode may be.
 - The core compiles without warnings under GCC 13 and Clang 18, and its

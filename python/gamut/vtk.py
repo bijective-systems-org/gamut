@@ -60,6 +60,7 @@ import pandas as pd
 import pyvista as pv
 
 import gamut
+from gamut._notice import shown as _text
 
 VTK_SUFFIXES = (".vtu", ".vtp", ".vtk")
 PARAMETER_ROLES = {"design", "condition", "time"}
@@ -537,7 +538,7 @@ def main(argv: list[str] | None = None) -> int:
         else:
             print(f"{_counted(len(problems), 'problem')}:", file=sys.stderr)
             for p in problems:
-                print(f"  {p}", file=sys.stderr)
+                print(_text(f"  {p}"), file=sys.stderr)
         return 1
     finally:
         if gamut._notice._show is not shown:
@@ -545,19 +546,19 @@ def main(argv: list[str] | None = None) -> int:
     if a.json:
         print(json.dumps(report, indent=1))
     elif "templates" in report:
-        print("wrote " + " and ".join(report["templates"]) + "; " + report["next"])
+        print(_text("wrote " + " and ".join(report["templates"]) + "; " + report["next"]))
     elif a.command == "import":
         geometry = {"fixed": "one fixed geometry", "per run": "a geometry per run"}.get(
             report["geometry"], report["geometry"])
-        print(f"{report['file']}: {_counted(report['rows'], 'run')}, {geometry}, "
-              f"{_counted(len(report['fields']), 'field')}, "
-              f"{_counted(len(report['mesh_labels']), 'mesh label')}")
+        print(_text(f"{report['file']}: {_counted(report['rows'], 'run')}, {geometry}, "
+                    f"{_counted(len(report['fields']), 'field')}, "
+                    f"{_counted(len(report['mesh_labels']), 'mesh label')}"))
         for line in report["notes"] + [f"left out (not in the CSV): {f}" for f in report["left_out"]]:
-            print(f"  {line}")
+            print(_text(f"  {line}"))
         for line in report["findings"]:
-            print(f"  {line}")
+            print(_text(f"  {line}"))
     else:
-        print(f"{report['folder']}: {_counted(len(report['files']), 'file')}, parameters.csv, fields.csv")
+        print(_text(f"{report['folder']}: {_counted(len(report['files']), 'file')}, parameters.csv, fields.csv"))
     if "templates" in report:
         return 2
     return 0 if report.get("ok") else 1

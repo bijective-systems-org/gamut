@@ -556,3 +556,35 @@ def test_arrays_are_built_appended_described_and_read(tmp_path, capsys):
     (tmp_path / "bad.json").write_text(json.dumps(doc))
     code, out, err = run(capsys, "build", str(tmp_path / "bad.json"), "-o", str(tmp_path / "b.gamut"))
     assert code != 0 and "arrays.wall.length" in out + err
+
+
+HOSTILE = "a\x1b[2Jb\x9bc\u202ed\re\x07f"   # clear screen, C1 CSI, RLO, CR, BEL
+
+
+def test_info_shows_a_files_text_as_the_core_shows_a_marking(tmp_path, capsys):
+    """A category name is a file's free text: it cannot clear or move the
+    terminal, or reorder what is shown (docs/security.md)."""
+    path = tmp_path / "hostile.gamut"
+    with gamut.create(str(path), writer="tests", parameters={"mach": "1"}, labels={"case": {}},
+                      scalars={"cl": "1"}) as s:
+        s.add_runs({"mach": [0.3], "case": [HOSTILE], "cl": [0.1]})
+    code, out, _ = run(capsys, "info", str(path))
+    assert code == 0
+    assert "case (categorical): 1 a\ufffd[2Jb\ufffdc\ufffdd\ne\ufffdf" in out
+    assert not any(c in out for c in "\x1b\x9b\u202e\r\x07")
+
+
+@pytest.mark.parametrize("marking", [HOSTILE, "x\r\ny\rz", "\x01\x7f\x85\u2066\u2069\t\n", "plain"])
+def test_the_command_lines_show_text_as_the_core_composes_a_marking(tmp_path, marking):
+    path = tmp_path / "marked.gamut"
+    with gamut.create(str(path), writer="tests", parameters={"mach": "1"}, scalars={"cl": "1"},
+                      portion_marking=marking) as s:
+        s.add_runs({"mach": [0.3], "cl": [0.1]})
+    notices = []
+    gamut.set_marking_notice(lambda p, text: notices.append(text))
+    try:
+        gamut.open(str(path)).close()
+    finally:
+        gamut.set_marking_notice(True)
+    core = notices[0].split("---- portion marking ----\n", 1)[1].rsplit("\n---- end of portion marking ----", 1)[0]
+    assert gamut._notice.shown(marking).rstrip("\n") == core.rstrip("\n")

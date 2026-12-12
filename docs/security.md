@@ -34,7 +34,9 @@ each byte that is not UTF-8, each control character but the line feed and
 the tab, each C1 control and each bidirectional override or isolate
 becomes U+FFFD, so a crafted marking cannot move or clear a terminal,
 reorder what is shown, or break a decoder; `gamut info` shows it the same
-way. The notice is a courtesy, not a control: a program can route it or
+way, and the command lines show every other text from a file (a category
+name, a model's `repr`, a message that quotes one) as the same rule
+makes it. The notice is a courtesy, not a control: a program can route it or
 turn it off, and any HDF5 tool reads the file without it, so a program
 that turns it off takes on any duty to show the marking. Appending keeps
 the destination's marking and refuses runs marked otherwise unless the
