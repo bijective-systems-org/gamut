@@ -19,6 +19,7 @@ import re
 HERE = os.path.dirname(os.path.abspath(__file__))
 with open(os.path.join(HERE, "fonts", "inter-variable.woff2"), "rb") as font:
     INTER_FONT = base64.b64encode(font.read()).decode("ascii")
+# GitHub's Primer grays, not the house tokens: the README shows the figure on GitHub's light and dark pages.
 THEMES = {
     "light": dict(page="#FFFFFF", ink="#1F2328", soft="#59636E", rule="#D0D7DE",
                   band="#EEF6FE", edge="#74BFF8", arrow="#0070DC"),
