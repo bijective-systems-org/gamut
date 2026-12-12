@@ -24,7 +24,8 @@ folder with `julia --project=<checkout>/julia <checkout>/examples/julia/run_tabl
 | `study.row_count`, `study.type` | `study.row_count`, `study.type` |
 | `study.related("cl")` | `GamutFile.related(study, "cl")` |
 | `study.model_numbers("fit")` | `GamutFile.model_numbers(study, "fit")` |
-| `gamut.append`, `extract`, `write_copy`, `validate` | `GamutFile.append!`, `extract`, `write_copy`, `validate` |
+| `gamut.append`, `extract`, `write_copy` | `GamutFile.append!`, `extract`, `write_copy` |
+| `gamut.validate(path)` | `GamutFile.validate(path)`: a vector of `Finding`s, not a report with `ok`; the file is valid when none has severity `"error"` |
 | `gamut.set_marking_notice(show)` | `GamutFile.set_marking_notice(show)`: `true` logs with `@info` |
 
 ## Conventions

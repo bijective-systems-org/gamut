@@ -1002,7 +1002,7 @@ struct Finding
     message::String
 end
 
-"""    GamutFile.validate(path)    the findings of spec section 16 (empty when the file is valid)."""
+"""    GamutFile.validate(path)    every finding of spec section 16, errors and warnings, as a vector of `Finding`s (rule, severity, path, message); the file is valid when none has severity "error"."""
 function validate(path::AbstractString)
     out = Ref{Ptr{Cvoid}}(C_NULL)
     @mes gamut_validate (Cstring, Ref{Ptr{Cvoid}}) cs(path) out

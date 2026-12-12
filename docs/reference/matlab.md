@@ -23,7 +23,8 @@ An example written in MATLAB has a MATLAB tab, quoted from a program in
 | `gamut.register_model_type(cls)` | `gamut.registerModelType(className)` |
 | `study.related("cl")` | `study.related('cl')`: a struct, its quantiles and derivatives as `containers.Map` |
 | `study.model_numbers("fit")` | `study.modelNumbers('fit')`: a struct |
-| `gamut.append`, `extract`, `write_copy`, `validate` | `gamut.append`, `extract`, `writeCopy`, `validate` |
+| `gamut.append`, `extract`, `write_copy` | `gamut.append`, `extract`, `writeCopy` |
+| `gamut.validate(path)` | `gamut.validate(path)`: a struct array of findings, not a report with `ok`; the file is valid when none has severity `'error'` |
 | `gamut.set_marking_notice(False)` | `warning('off', 'gamut:marking')` |
 
 `help gamut.Study` describes the study object, and `methods(study)` lists
