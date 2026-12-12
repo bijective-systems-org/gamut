@@ -808,8 +808,10 @@ it, and the rows are appended whatever the two files carried. A stated
 marking is checked, and the markings compared, before the destination is
 opened to write. Rows from elsewhere that state a marking (a document) meet
 the same rule. A fixed-length string dataset whose
-new values need a wider width is recreated: its scale is detached, the
-dataset deleted, recreated and the scale reattached.
+new values need a wider width is recreated: the wider dataset is written
+under another name with its scale attached, then the old one is detached
+and deleted and the new one takes its name, so a failure leaves the old
+one.
 
 ## 12. Model data codec
 

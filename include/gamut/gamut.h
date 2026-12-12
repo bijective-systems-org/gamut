@@ -37,7 +37,9 @@ extern "C" {
 #endif
 
 /* An error: the rule of spec section 16 when one applies ("E7"), a
- * concept path ("node_fields/p") when one applies, and a message. */
+ * concept path ("node_fields/p") when one applies, and a message.  A soft
+ * or external link, which is not an object, is named by its HDF5 path
+ * ("/alias", E22). */
 typedef struct {
   char rule[8];
   char path[512];

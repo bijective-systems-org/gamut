@@ -98,7 +98,8 @@ end
     GamutError(rule, message, path)
 
 The one error: `rule` is the spec's rule id ("E7") or empty, `path` a
-concept path (`node_fields/p`) or empty, `message` what went wrong.
+concept path (`node_fields/p`) or empty (a soft or external link, which is
+not an object, by its HDF5 path), `message` what went wrong.
 """
 struct GamutError <: Exception
     rule::String
