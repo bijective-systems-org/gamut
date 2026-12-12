@@ -133,21 +133,24 @@ def register_model_type(cls: type) -> type:
 
     The class has (SPEC.md section 7.3):
 
-    type         its name in files; name it after your project:
-                 "mylab.polynomial".
-    load(numbers)  a classmethod: the model from the dictionary `save`
-                 returned.
-    save()       the model's numbers: a dictionary of numbers, text,
-                 booleans, NumPy arrays of booleans, int32, int64 or
-                 float64, and dictionaries of those.
-    call(inputs, wanted)  inputs maps each input the model reads to an
-                 array with a value per row. wanted lists what to return,
-                 each item one of (output, "values"), (output, "std"),
-                 (output, "quantile", q) or (output, "derivative", name).
-                 Returns {output: {"values": ..., "std": ...,
-                 "quantiles": {q: ...}, "derivatives": {name: ...}}} with
-                 what was wanted: a value per row for a scalar, rows x
-                 nodes (or cells) for a field."""
+    - `type`: its name in files; name it after your project, as
+      `"mylab.polynomial"`.
+    - `load(numbers)`: a classmethod, the model from the dictionary `save`
+      returned.
+    - `save()`: the model's numbers, a dictionary of numbers, text,
+      booleans, NumPy arrays of booleans, int32, int64 or float64, and
+      dictionaries of those.
+    - `call(inputs, wanted)`: `inputs` maps each input the model reads to
+      an array whose first axis is the row (rows x length for an array,
+      rows x nodes x axes for coordinates). `wanted` lists what to return,
+      each item one of `(output, "values")`, `(output, "std")`,
+      `(output, "quantile", q)` or `(output, "derivative", name)`. It
+      returns a dictionary keyed by output, each entry holding what was
+      wanted: `{"values": ..., "std": ..., "quantiles": {q: ...}, "derivatives": {name: ...}}`.
+      Values are a value per row for a scalar and rows x nodes (or cells)
+      for a field; a std, a quantile or a derivative has the shape of its
+      values, except a scalar's derivative with respect to "coordinates",
+      rows x nodes x axes."""
     name = getattr(cls, "type", None)
     if not isinstance(name, str) or not name:
         raise GamutError("", "a model type has a class attribute `type`, its name")
