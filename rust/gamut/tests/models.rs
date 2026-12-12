@@ -1,7 +1,7 @@
-//! evaluate over model files: the core runs the built-in nearest model,
-//! refuses a type not built in, and takes inputs exactly or not at all.
-//! The crate writes no model file, so each is written here through gamut.h,
-//! as another language's package writes one.
+//! evaluate over model files: the core runs the built-in nearest model, a
+//! type not built in is refused, and inputs are taken exactly or not at
+//! all. The crate writes no model file, so each is written here through
+//! gamut.h, as another language's package writes one.
 use std::ffi::{CStr, CString};
 use std::os::raw::{c_char, c_int};
 use std::path::Path;
@@ -123,17 +123,20 @@ fn the_built_in_model_is_evaluated() -> Result<(), gamut::Error> {
     Ok(())
 }
 
-// A model of a type the core does not run is refused, since its software
-// is not registered in Rust, and the answer it would have made is not left
-// behind. The model file itself reads and breaks no rule, so the refusal
-// names none.
+// A model of a type the core does not run is refused with the type's name,
+// since its software is not registered in Rust, and with no rule, since
+// the file breaks none; the answer it would have made is not left behind.
+// The model file itself reads. (Only the name tells this refusal from the
+// core's when a model leaves its outputs unanswered, so no path here holds
+// it.)
 #[test]
 fn a_type_not_built_in_is_refused() -> Result<(), gamut::Error> {
-    let dir = Folder::new("linear");
-    let (path, out) = (dir.path("linear.gamut"), dir.path("answer.gamut"));
+    let dir = Folder::new("not-built-in");
+    let (path, out) = (dir.path("model.gamut"), dir.path("answer.gamut"));
     write_model(&path, "linear", None, |tree| put(tree, "slope", sys::GAMUT_FLOAT64, &[2.0], &[1]));
     let inputs = [("mach", Column::from(vec![0.5])), ("wall", wall(&[300.0, 300.0]))];
-    assert_eq!(gamut::evaluate(&path, &inputs, &out).err().unwrap().rule(), "");
+    let refused = gamut::evaluate(&path, &inputs, &out).err().unwrap();
+    assert!(refused.rule().is_empty() && refused.message().contains("linear"), "{refused}");
     assert!(!Path::new(&out).exists());
     assert_eq!(gamut::open(&path)?.describe("models/fit")?["type"], "linear");
     assert!(gamut::validate(&path)?.ok);

@@ -436,10 +436,11 @@ fn points_that_come_with_each_run() -> Result<(), gamut::Error> {
     Ok(())
 }
 
-// A geometry per group member, given with the member by name and never by
-// code (E2), once per member; each row reads its member's points. A study
-// from open_append knows the group and the axes from the file, so a new
-// member's geometry is taken there too.
+// A geometry per group member: it comes with the member's first run, the
+// member given by name, never by code (E2), and each row reads its
+// member's points. A study from open_append knows the group and the axes
+// from the file, so it takes a new member's geometry too, and refuses a
+// new member without one (E2).
 #[test]
 fn a_geometry_belongs_to_its_member() -> Result<(), gamut::Error> {
     let dir = Folder::new("family");
