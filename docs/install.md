@@ -80,12 +80,13 @@ from MATLAB's. `matlab.addons.uninstall('Gamut')` removes it.
 To read a file only, MATLAB needs nothing installed: its own `ncread`
 reads every array ([reading without the package](reference/matlab.md#reading-without-the-package)).
 
-**Compiling the gateway.** For an earlier MATLAB or an Intel Mac, compile
-the gateway yourself. The package is the `matlab` folder of a checkout,
-and its gateway is compiled once against a core library with HDF5 linked
-in: a release's `gamut-core-<version>-<platform>` archive, or the Python
-wheel's, which `python -c "import gamut; print(gamut.library_path())"`
-prints. Then, in MATLAB, from the checkout:
+**Compiling the gateway.** For an Intel Mac, or a MATLAB before R2023b,
+compile the gateway yourself; neither is tested. The package is the
+`matlab` folder of a checkout, and its gateway is compiled once against a
+core library with HDF5 linked in: a release's
+`gamut-core-<version>-<platform>` archive, or the Python wheel's, which
+`python -c "import gamut; print(gamut.library_path())"` prints. Then, in
+MATLAB, from the checkout:
 
 ```matlab
 cd matlab
