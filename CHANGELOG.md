@@ -4,6 +4,30 @@
 
 The file format (`gamut/1`) and the C interface are unchanged.
 
+- A label name longer than 256 KiB no longer breaks the file. Its table
+  could not be made, and a table that already held names was deleted
+  first, so the file was left without it (E9) and its earlier names were
+  lost. Such a table is now made, and a wider table is written beside
+  the old one and takes its place only once whole (SPEC §11.5).
+- Validation reports an object whose values cannot be read under that
+  object's path (E23, or the error's own rule, such as E26) and goes on
+  to check the rest; it stopped at the first such object and reported it
+  under the file. A fault met twice is reported once.
+- An error's path is the object's concept path (`cl`, `cells/types`)
+  wherever the core names an object; the chunk reader and a few
+  refusals gave its HDF5 path (`/cl`). A soft or external link, which is
+  not an object, keeps its HDF5 path (E22).
+- Numbers in findings, in evaluation's warnings and in `describe` read as
+  the shortest text that gives back the same number: a bound of 0.3 is
+  `0.3`, not `2.99999999999999989e-01`, and 2⁵³ is `9007199254740992`,
+  not `9.0072e+15`.
+- The C++ header refuses an open mode other than `"r"` or `"a"` with a
+  message that says what the mode may be.
+- The core compiles without warnings under GCC 13 and Clang 18, and its
+  sources also compile as C++20; CI's Linux build treats warnings as
+  errors.
+- The Python package is marked as typed (PEP 561), so type checkers read
+  its annotations.
 - A writer refuses, with E26 and before the batch's first write, label
   names that would take the category tables past what a reader reads
   when a file opens: 2²⁴ names or 256 MiB in all (SPEC §9.6). Such a file
@@ -12,8 +36,9 @@ The file format (`gamut/1`) and the C interface are unchanged.
   Writing 66000 distinct names in one batch took 28.7 s and takes 0.18 s
   (the core built for Debug, on Linux).
 - The documentation's home pages say what a file holds, which meshes it
-  takes and what it declares; the command line prints counts without a
-  thousands comma.
+  takes and what it declares, and the references name the calls each
+  language lacks; the command line prints counts without a thousands
+  comma, and kB for thousands of bytes.
 - The conformance corpus has a case for E23, which only the core's own
   tests covered: a file in which the row ids' gzip chunk inflates to half
   its size (SPEC §9.6).
