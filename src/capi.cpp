@@ -1241,7 +1241,7 @@ int gamut_tree_keys(const gamut_tree* t, const char* key, gamut_strings** out, g
     const gamut_core::internal::Dict* d = &tree_of(t);
     if (!str(key).empty()) {
       const auto& v = value_at(t, key);
-      need(v.kind() == gamut_core::internal::Value::Kind::Dict, "\"" + str(key) + "\" is not a dictionary");
+      need(v.kind() == gamut_core::internal::Value::Kind::Dictionary, "\"" + str(key) + "\" is not a dictionary");
       d = &v.as_dict();
     }
     std::vector<std::string> keys;

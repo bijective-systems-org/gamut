@@ -117,6 +117,16 @@ void test_format_f64() {
   }
 }
 
+// Paths given as UTF-8 reach the filesystem and come back as given, in
+// C++17 and C++20 alike.
+void test_utf8_paths() {
+  using gamut_core::internal::utf8_path;
+  using gamut_core::internal::utf8_string;
+  const std::string name = "\xce\x94p wing \xc3\xa9.gamut";   // "Δp wing é.gamut"
+  CHECK(utf8_string(utf8_path(name)) == name);
+  CHECK(utf8_string(utf8_path("runs/" + name).filename()) == name);
+}
+
 // Errors and findings name an object by its concept path, never by where
 // HDF5 keeps it (spec section 10).
 void test_concept_paths() {
@@ -496,6 +506,7 @@ int main() {
       {"leading_chunk", test_leading_chunk},
       {"concept_paths", test_concept_paths},
       {"format_f64", test_format_f64},
+      {"utf8_paths", test_utf8_paths},
       {"capi", test_capi_basics},
       {"h5", test_h5_roundtrip},
       {"existing_file", test_create_preserves_existing_file},

@@ -285,7 +285,7 @@ bool Id::close() {
 
 std::string removed(const std::string& path) {
   std::error_code ec;
-  const std::filesystem::path file = std::filesystem::u8path(path);
+  const std::filesystem::path file = utf8_path(path);
   std::filesystem::remove(file, ec);
   if (!ec && !std::filesystem::exists(file, ec) && !ec) {
     return "the incomplete \"" + path + "\" was removed";
@@ -413,7 +413,7 @@ namespace {
 // HDF5 says only that the open failed; a missing file is the usual reason.
 std::string cannot_open(const std::string& path, const std::string& as) {
   std::error_code ec;
-  if (!std::filesystem::exists(std::filesystem::u8path(path), ec) && !ec)
+  if (!std::filesystem::exists(utf8_path(path), ec) && !ec)
     return "there is no file \"" + path + "\"";
   return "cannot open \"" + path + "\" " + as;
 }
@@ -424,7 +424,7 @@ std::string cannot_open(const std::string& path, const std::string& as) {
 // the file and not write to it.
 void create_exclusively(const std::string& path) {
 #if defined(_WIN32)
-  const int fd = ::_wopen(std::filesystem::u8path(path).wstring().c_str(),
+  const int fd = ::_wopen(utf8_path(path).wstring().c_str(),
                           _O_WRONLY | _O_CREAT | _O_EXCL | _O_BINARY, _S_IREAD | _S_IWRITE);
 #else
   const int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0666);

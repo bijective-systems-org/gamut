@@ -62,6 +62,7 @@ jobs:
       - name: The core and its tests
         run: |
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug -DGAMUT_STATIC_HDF5=ON \
+                -DCMAKE_COMPILE_WARNING_AS_ERROR=ON \
                 -DHDF5_ROOT="$RUNNER_TEMP/deps" -DZLIB_ROOT="$RUNNER_TEMP/deps"
           cmake --build build -j2
           ./build/core_unit_tests

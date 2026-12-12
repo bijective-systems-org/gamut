@@ -374,7 +374,7 @@ std::unique_ptr<Writer> Writer::create(const std::string& path,
   std::unique_ptr<Writer> w(new Writer());
   // The whole path now: the file made here is the one removed if it cannot
   // be finished, wherever the program's current folder is by then.
-  w->path_ = std::filesystem::absolute(std::filesystem::u8path(path)).u8string();
+  w->path_ = utf8_string(std::filesystem::absolute(utf8_path(path)));
   w->file_.reset(new File(File::create(w->path_)));
   w->created_ = true;
   Schema& s = w->schema_;

@@ -211,6 +211,19 @@ std::string basename(const std::string& path) {
   return at == std::string::npos ? path : path.substr(at + 1);
 }
 
+std::filesystem::path utf8_path(const std::string& s) {
+#if defined(__cpp_char8_t)
+  return std::filesystem::path(std::u8string(s.begin(), s.end()));
+#else
+  return std::filesystem::u8path(s);
+#endif
+}
+
+std::string utf8_string(const std::filesystem::path& p) {
+  const auto s = p.u8string();   // a std::u8string from C++20
+  return std::string(s.begin(), s.end());
+}
+
 std::vector<std::string> split_spaces(const std::string& s) {
   std::vector<std::string> out;
   std::size_t at = 0;

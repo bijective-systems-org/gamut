@@ -4,6 +4,7 @@
 #define GAMUT_CORE_NAMES_HPP
 
 #include <cstdint>
+#include <filesystem>
 #include <set>
 #include <string>
 #include <vector>
@@ -72,6 +73,11 @@ std::string format_f64(double v);
 std::string format_i64(std::int64_t v);
 
 std::string basename(const std::string& path);
+
+// A UTF-8 path as the filesystem takes it, and back: std::filesystem's own
+// conversions (u8path, u8string) change their types in C++20.
+std::filesystem::path utf8_path(const std::string& s);
+std::string utf8_string(const std::filesystem::path& p);
 
 // Splits a space-separated attribute value (spec section 9.2).
 std::vector<std::string> split_spaces(const std::string& s);
