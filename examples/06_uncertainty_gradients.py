@@ -3,7 +3,7 @@
 Each run stores a lift coefficient with its standard deviation and two
 quantiles (from an ensemble), and its derivative with respect to angle of
 attack (from an adjoint). Each statistic names the result it describes, so
-a reader finds them without naming conventions. The MATLAB, Julia and C++
+a reader finds them without naming conventions. The MATLAB, Julia, C++ and Rust
 examples uncertain are the same program and print the same lines.
 """
 import numpy as np

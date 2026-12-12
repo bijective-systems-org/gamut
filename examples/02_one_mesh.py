@@ -4,7 +4,7 @@ added, then read.
 Flow past a cylinder with circulation (potential flow): every run uses the
 same mesh, so node k is the same point in every run, and a field reads as
 one block of runs x nodes. A region, or one node across every run, reads
-without touching the rest. The MATLAB, Julia and C++ examples of this name
+without touching the rest. The MATLAB, Julia, C++ and Rust examples of this name
 are the same program and print the same lines.
 """
 import numpy as np
