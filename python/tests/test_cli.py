@@ -512,6 +512,20 @@ def test_marked_files_and_documents_meet_the_append_rule(tmp_path, capsys):
         assert f.describe()["portion_marking"] == "PLACEHOLDER-D" and f.row_count == 4
 
 
+def test_info_names_a_point_cloud_and_marks_the_generalization_group(tmp_path, capsys):
+    p = str(tmp_path / "cloud.gamut")
+    with gamut.create(p, writer="t", mesh="shared", per="fixed", coordinates={"units": "m", "axes": 2},
+                      labels={"shape": "group", "split": "split"}, fields={"p": "Pa"},
+                      generalisation_group="shape") as s:
+        s.set_mesh(np.stack([np.arange(1500.0), np.zeros(1500)], axis=1))
+        s.add_runs({"shape": ["a", "b"], "split": ["train", "test"]}, fields={"p": np.zeros((2, 1500))})
+    code, out, _ = run(capsys, "info", p)
+    assert code == 0
+    assert "  mesh        1500 nodes, point cloud, fixed" in out
+    assert "  labels      shape (group; generalization group): 1 a, 1 b" in out
+    assert "  labels      split (split): 1 train, 1 test" in out
+
+
 def test_arrays_are_built_appended_described_and_read(tmp_path, capsys):
     """An array in a build document: a column naming each run's .npy, as a
     field does; info shows it on its own line; get writes it runs x length."""

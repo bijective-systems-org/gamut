@@ -225,7 +225,7 @@ def _human(doc: dict) -> str:
         if "nodes" in mesh:
             parts.append(f"{mesh['nodes']} nodes")
         if "cells" in mesh:
-            parts.append(f"{mesh['cells']} cells")
+            parts.append(f"{mesh['cells']} cells" if mesh["cells"] else "point cloud")
         what = "a mesh" if mesh["kind"] == "changing" else "geometry"
         parts.append({"fixed": "fixed", "run": f"{what} per run"}.get(
             mesh["per"], f"{what} per {mesh['per'][6:]}" if mesh["per"] else ""))
@@ -244,6 +244,7 @@ def _human(doc: dict) -> str:
             r = "" if not rng else f" {rng[0]:g}" if rng[0] == rng[1] else f" {rng[0]:g} to {rng[1]:g}"
             items.append(f"{a['name']} [{a['units']}] ({_counted(a['length'], 'value')}){r}")
         lines.append("  arrays      " + ", ".join(items))
+    held_out = doc["metadata"].get("generalisation_group")
     for l in doc["labels"]:
         counts = {c: n for c, n in (l.get("counts") or {}).items() if n}
         names = list(counts) if counts else l["categories"]
@@ -257,7 +258,8 @@ def _human(doc: dict) -> str:
             what = ", ".join(f"{n} {c}" for c, n in counts.items())
         else:
             what = ", ".join(names)
-        lines.append(f"  labels      {l['name']} ({l['role']}): {what}")
+        role = l["role"] + ("; generalization group" if l["name"] == held_out else "")
+        lines.append(f"  labels      {l['name']} ({role}): {what}")
     plain = [s for s in doc["scalars"] if not s.get("of")]
     if plain:
         lines.append("  results     " + ", ".join(f"{s['name']} [{s['units']}]" for s in plain))
