@@ -38,10 +38,10 @@ Not in `gamut.hpp`: `kind`, `addons`, `table` (each column is read by
 name), `model_numbers`, a call for a label's codes
 (`study.read<int64_t>(name, rows, gamut::all)` reads them), the notes,
 the private records, model files, writing an int64 constant, a field's
-`vector` or a result's `method`, the storage options (precision,
-rounding, compression), and a geometry per run in `add_runs` (`add_run`
-takes one run's). `study.handle()` gives the open file to the calls of
-`gamut.h` for the rest.
+`vector` or a result's `method`, the storage options (`precision`,
+`round_bits`, `compression`), and a geometry per run in `add_runs`
+(`add_run` takes one run's). `study.handle()` gives the open file to the
+calls of `gamut.h` for the rest.
 
 ### Conventions
 

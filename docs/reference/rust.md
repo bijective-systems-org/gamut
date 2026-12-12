@@ -86,10 +86,11 @@ bounds or on one, negative below them, positive above.
   `model_numbers`, a call for a label's codes
   (`study.read::<i64>(name, rows, ..)` reads them), the notes, the private
   records, writing an int64 constant, a field's `vector` or a result's
-  `method`, the storage options (precision, rounding, compression), and a
-  geometry per run in `add_runs` (`add_run_with_geometry` gives one
-  run's). `study.handle()` gives the open file to the calls of `gamut.h`
-  for the rest, through `bijective-gamut-sys` (`gamut_sys`).
+  `method`, the storage options (`precision`, `round_bits`,
+  `compression`), and a geometry per run in `add_runs`
+  (`add_run_with_geometry` gives one run's). `study.handle()` gives the
+  open file to the calls of `gamut.h` for the rest, through
+  `bijective-gamut-sys` (`gamut_sys`).
 - `study.set_threads(n)?` decompresses large field reads in `n` threads,
   where Python's `gamut.open` takes `threads=n`.
 - The crates carry the version of the core they are made for, and are
