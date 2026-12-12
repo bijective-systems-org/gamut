@@ -9,8 +9,9 @@ in code, is a thin layer over `bijective-gamut-sys`, the declarations of
 `gamut.h`, and links the core
 library ([installing](../install.md)). An example written in Rust has a
 Rust tab, quoted from a program in `examples/rust`; the
-[examples](../guide/README.md) say which are. Run one from `rust/` in a
-checkout with `cargo run --example run_table`.
+[examples](../guide/README.md) say which are. Run one from a working
+folder, with the core built in the checkout's `build/`, as
+`GAMUT_LIB_DIR=<checkout>/build cargo run --manifest-path <checkout>/rust/Cargo.toml --example run_table`.
 
 ## The same calls
 

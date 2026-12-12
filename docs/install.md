@@ -178,8 +178,10 @@ each release's `gamut-core-<version>-<platform>` archive; `GAMUT_LIB_DIR`
 is its `lib/` folder. A program finds the library when it
 runs through the library path (`LD_LIBRARY_PATH` on Linux,
 `DYLD_LIBRARY_PATH` on macOS, `PATH` with the archive's `bin/` on Windows)
-or an rpath. From a checkout, `cargo test` and
-`cargo run --example run_table` in `rust/` find it without either.
+or an rpath. In a checkout, `GAMUT_LIB_DIR=$PWD/../build cargo test` in
+`rust/` runs the tests against a core built in `build/`; on Linux and
+macOS the tests and examples carry an rpath to `GAMUT_LIB_DIR`, so they
+need no library path.
 
 ///
 
