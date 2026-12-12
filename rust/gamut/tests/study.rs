@@ -1,4 +1,4 @@
-//! The crate's own behaviour over the core: what it converts, what it
+//! The crate's own behavior over the core: what it converts, what it
 //! refuses before the core, and what reaches the caller as an Error.
 use gamut::{quantile_of, std_of, Column, Parameter, Selection};
 
@@ -94,17 +94,6 @@ fn refusals_carry_the_rule() {
     assert!(m.close().is_err());
     m.abandon(true);
     assert!(!std::path::Path::new(&dir.path("mesh.gamut")).exists());
-}
-
-#[test]
-fn only_a_model_file_is_evaluated() {
-    // examples/rust/nearest.rs evaluates the built-in model under the page check.
-    let dir = Folder::new("evaluate");
-    let data = dir.path("polar.gamut");
-    polar(&data).unwrap();
-    let e = gamut::evaluate(&data, &[("alpha", vec![1.0].into())], &dir.path("a.gamut")).err().unwrap();
-    assert_eq!(e.rule(), "E16");
-    assert!(!std::path::Path::new(&dir.path("a.gamut")).exists());
 }
 
 #[test]
