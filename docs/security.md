@@ -94,7 +94,7 @@ measures this: it damages every valid file of the
 zeroed, from a fixed seed), then validates each copy and makes every read
 on it, each in a child process given 20 s and 1024 MiB.
 
-Measured on 11 December 2026 with Gamut 2.3.2 and HDF5 2.2.0 linked in, on
+Measured on 12 December 2026 with Gamut 2.3.3 and HDF5 2.2.0 linked in, on
 the 2100 copies of the corpus's 15 valid files, with the core built with
 a release's options and again under the address and undefined-behavior
 sanitizers; both runs are kept in

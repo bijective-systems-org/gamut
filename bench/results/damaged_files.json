@@ -13,7 +13,7 @@
    "pyvista": "0.49.3",
    "vtk": "9.7.2"
   },
-  "source": "d3d5ba2",
+  "source": "1ede136",
   "cpu": "Intel(R) Xeon(R) Processor @ 2.30GHz",
   "memory_bytes": "16868691968",
   "cores": "4"
@@ -21,8 +21,8 @@
  "hdf5": {
   "core": "2.2.0"
  },
- "source_and_release": "The core's reading and validating code at the source commit is that of the v2.3.2 tag: since the tag the core changed only in its writer (label names past the open budget), one message of copy.cpp and comments.",
- "date": "2026-12-11",
+ "source_and_release": "The core's code at the source commit is that of the 2.3.3 release commit, which changes only its version string.",
+ "date": "2026-12-12",
  "script": "tools/damaged_files.py",
  "recorded": "Each run's printed lines, in output as printed (the work directory written WORK), with the machine as bench/common.py's machine() records it and the processor, memory and cores as bench/append_space.py adds them on Linux. The core was built from the source commit for each run.",
  "corpus": {
@@ -51,8 +51,8 @@
    "label": "release",
    "build": "Release, with the HDF5 and zlib of tools/build_deps.sh linked in, with the options tools/build_core.sh gives; compiled with GCC 13.3.0 on this machine, not in the manylinux_2_28 image a release is built in",
    "hdf5_in_core": "2.2.0",
-   "started": "2026-12-11T21:47:35Z",
-   "seconds": 276.3,
+   "started": "2026-12-12T00:58:42Z",
+   "seconds": 250.0,
    "command": "python tools/damaged_files.py CORPUS --copies 140 --jobs 4 --work WORK --timeout 20 --memory 1024",
    "exit_code": 1,
    "copies_per_file": 140,
@@ -84,8 +84,8 @@
    "label": "sanitizers",
    "build": "Debug, with the address and undefined-behavior sanitizers (GAMUT_SANITIZE=ON) and the HDF5 and zlib of tools/build_deps.sh linked in, compiled with GCC 13.3.0; run with ASAN_OPTIONS=detect_leaks=0:allocator_may_return_null=1",
    "hdf5_in_core": "2.2.0",
-   "started": "2026-12-11T21:57:23Z",
-   "seconds": 580.3,
+   "started": "2026-12-12T01:02:52Z",
+   "seconds": 366.0,
    "command": "python tools/damaged_files.py CORPUS --copies 140 --jobs 4 --work WORK --timeout 20 --memory 1024",
    "exit_code": 1,
    "copies_per_file": 140,
