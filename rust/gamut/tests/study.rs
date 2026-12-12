@@ -2,7 +2,7 @@
 //! refuses before the core, and what reaches the caller as an Error.
 use std::ffi::CString;
 
-use gamut::{quantile_of, std_of, Column, Parameter, Selection};
+use gamut::{quantile_of, std_of, Cells, Column, Geometry, Parameter, Selection};
 use gamut_sys as sys;
 
 // A folder of its own per test, removed at the end.
@@ -40,6 +40,28 @@ fn polar(path: &str) -> Result<(), gamut::Error> {
                  ("cl", vec![0.0, 0.22, f64::NAN, 0.66].into()), ("cl_std", vec![0.01; 4].into()),
                  ("cl_p95", vec![0.1; 4].into())], &[])?;
     s.close()
+}
+
+// An nx x ny grid of nodes in the plane, numbered along x first, and its
+// quadrilaterals (VTK type 9).
+fn grid(nx: i64, ny: i64) -> (Vec<f64>, Cells) {
+    let mut points = Vec::new();
+    for j in 0..ny {
+        for i in 0..nx {
+            points.extend([i as f64, j as f64]);
+        }
+    }
+    let mut cells = Cells::default();
+    for j in 0..ny - 1 {
+        for i in 0..nx - 1 {
+            let a = j * nx + i;
+            cells.types.push(9);
+            cells.offsets.push(cells.connectivity.len() as i64);
+            cells.connectivity.extend([a, a + 1, a + nx + 1, a + nx]);
+        }
+    }
+    cells.offsets.push(cells.connectivity.len() as i64);
+    (points, cells)
 }
 
 #[test]
@@ -352,5 +374,129 @@ fn a_label_by_name_and_by_code() -> Result<(), gamut::Error> {
     assert_eq!(f.read::<i64>("case", .., ..)?.values, [0, 1, 0, 1]);
     assert_eq!(f.select("case == q")?, [1, 3]);
     assert_eq!(f.categories("x").unwrap_err().rule(), "");
+    Ok(())
+}
+
+// A field on one mesh reads as rows x nodes under any selection of either,
+// and alike in several threads; a run's field of the wrong length is
+// refused (E5). The mesh's points, cells and labels read without a row.
+#[test]
+fn a_field_on_one_mesh() -> Result<(), gamut::Error> {
+    let dir = Folder::new("one-mesh");
+    let path = dir.path("sweep.gamut");
+    let (points, cells) = grid(3, 2);
+    let mut s = gamut::create(&path, "tests", "shared", "fixed")?;
+    s.declare_coordinates("m", 2)?;
+    s.declare_parameter("k", "design", "1")?;
+    s.declare_field("p", "node", "Pa")?;
+    s.declare_mesh_label("zone", "cell", &["inlet", "wall"])?;
+    s.set_mesh(&points, &cells, &[("zone", &[0, 1])])?;
+    let p: Vec<f64> = (0..18).map(f64::from).collect();       // 3 runs x 6 nodes
+    s.add_runs(&[("k", vec![1.0, 2.0, 3.0].into())], &[("p", &p)])?;
+    assert_eq!(s.add_run(&[("k", 4.0.into())], &[("p", &[0.0; 5])]).unwrap_err().rule(), "E5");
+    s.close()?;
+    let f = gamut::open(&path)?;
+    assert_eq!(f.get_field("p", .., ..)?, gamut::Array { shape: vec![3, 6], values: p });
+    assert_eq!(f.get_field("p", 1..3, vec![0, 5])?.values, [6.0, 11.0, 12.0, 17.0]);
+    assert_eq!(f.get_field("p", 2, ..)?.shape, [1, 6]);
+    assert_eq!(f.get_field("p", 1, Selection::Positions(vec![]))?.shape, [1, 0]);
+    let serial = f.get_field("p", 1..3, 2..5)?;
+    f.set_threads(4)?;
+    assert_eq!(f.get_field("p", 1..3, 2..5)?, serial);
+    assert_eq!(f.get_points(None)?, gamut::Array { shape: vec![6, 2], values: points });
+    assert_eq!((f.get_cells(None)?, f.get_mesh_label("zone", None)?), (cells, vec![0, 1]));
+    assert_eq!(f.categories("zone")?, ["inlet", "wall"]);
+    Ok(())
+}
+
+// A mesh whose points come with each run: a run's points are read by its
+// row and not without one, and a run without them is refused (E2); its
+// fields read across runs, as on any shared mesh.
+#[test]
+fn points_that_come_with_each_run() -> Result<(), gamut::Error> {
+    let dir = Folder::new("per-run");
+    let path = dir.path("moving.gamut");
+    let (points, cells) = grid(2, 2);
+    let moved: Vec<f64> = points.iter().map(|v| v + 0.5).collect();
+    let mut s = gamut::create(&path, "tests", "shared", "run")?;
+    s.declare_coordinates("m", 2)?;
+    s.declare_parameter("t", "design", "s")?;
+    s.declare_field("p", "node", "Pa")?;
+    s.set_mesh_nodes(4, &cells, &[])?;
+    for (t, at) in [(0.0, &points), (1.0, &moved)] {
+        s.add_run_with_geometry(&[("t", t.into())], &[("p", &[t; 4])], &Geometry { points: at, ..Default::default() })?;
+    }
+    assert_eq!(s.add_run(&[("t", 2.0.into())], &[("p", &[2.0; 4])]).unwrap_err().rule(), "E2");
+    s.close()?;
+    let f = gamut::open(&path)?;
+    assert_eq!(f.get_points(Some(1))?, gamut::Array { shape: vec![4, 2], values: moved });
+    assert_eq!(f.get_points(None).unwrap_err().rule(), "");
+    assert_eq!(f.get_field("p", .., ..)?.values, [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]);
+    assert_eq!(f.get_cells(None)?, cells);
+    Ok(())
+}
+
+// A geometry per group member, given with the member by name and never by
+// code (E2), once per member; each row reads its member's points. A study
+// from open_append knows the group and the axes from the file, so a new
+// member's geometry is taken there too.
+#[test]
+fn a_geometry_belongs_to_its_member() -> Result<(), gamut::Error> {
+    let dir = Folder::new("family");
+    let path = dir.path("family.gamut");
+    let (small, cells) = grid(2, 2);
+    let large: Vec<f64> = small.iter().map(|v| 3.0 * v).collect();
+    let mut s = gamut::create(&path, "tests", "shared", "group:member")?;
+    s.declare_coordinates("m", 2)?;
+    s.declare_label("member", "group", &["a", "b"])?;
+    s.declare_parameter("mach", "condition", "1")?;
+    s.set_mesh_nodes(4, &cells, &[])?;
+    let at_small = Geometry { points: &small, ..Default::default() };
+    let by_code = s.add_run_with_geometry(&[("member", 0i64.into()), ("mach", 0.5.into())], &[], &at_small);
+    assert_eq!(by_code.unwrap_err().rule(), "E2");
+    s.add_run_with_geometry(&[("member", "a".into()), ("mach", 0.5.into())], &[], &at_small)?;
+    s.add_run(&[("member", "a".into()), ("mach", 0.6.into())], &[])?;
+    s.close()?;
+    let mut s = gamut::open_append(&path)?;
+    assert_eq!(s.add_run(&[("member", "b".into()), ("mach", 0.5.into())], &[]).unwrap_err().rule(), "E2");
+    s.add_run_with_geometry(&[("member", "b".into()), ("mach", 0.5.into())], &[],
+                            &Geometry { points: &large, ..Default::default() })?;
+    s.close()?;
+    let f = gamut::open(&path)?;
+    assert_eq!((f.get_points(Some(1))?.values, f.get_points(Some(2))?.values), (small, large));
+    Ok(())
+}
+
+// A changing mesh, each run with its own points, cells and mesh labels,
+// whose codes pass as given: a field, the points, the cells and the labels
+// are read one run at a time, and a selection across runs is refused, as is
+// a run without its geometry (E2).
+#[test]
+fn a_changing_mesh_is_read_one_run_at_a_time() -> Result<(), gamut::Error> {
+    let dir = Folder::new("changing");
+    let path = dir.path("remeshed.gamut");
+    let ((fine, fine_cells), (coarse, coarse_cells)) = (grid(4, 4), grid(2, 2));
+    let mut s = gamut::create(&path, "tests", "changing", "run")?;
+    s.declare_coordinates("m", 2)?;
+    s.declare_parameter("r", "design", "m")?;
+    s.declare_field("p", "node", "Pa")?;
+    s.declare_mesh_label("zone", "cell", &[])?;
+    let p: Vec<f64> = (0..16).map(f64::from).collect();
+    s.add_run_with_geometry(&[("r", 1.0.into())], &[("p", &p)],
+                            &Geometry { points: &fine, cells: Some(&fine_cells), labels: &[("zone", &[0; 9])] })?;
+    let widest = i64::from(i32::MAX);
+    s.add_run_with_geometry(&[("r", 2.0.into())], &[("p", &[100.0, 101.0, 102.0, 103.0])],
+                            &Geometry { points: &coarse, cells: Some(&coarse_cells), labels: &[("zone", &[widest])] })?;
+    assert_eq!(s.add_run(&[("r", 3.0.into())], &[("p", &[0.0; 4])]).unwrap_err().rule(), "E2");
+    s.close()?;
+    let f = gamut::open(&path)?;
+    assert_eq!(f.get_field("p", 1, ..)?.values, [100.0, 101.0, 102.0, 103.0]);
+    assert_eq!(f.get_field("p", 1, vec![0, 3])?.values, [100.0, 103.0]);
+    assert_eq!(f.get_points(Some(0))?.shape, [16, 2]);
+    assert_eq!((f.get_cells(Some(1))?, f.get_mesh_label("zone", Some(1))?), (coarse_cells, vec![widest]));
+    for across in [f.get_field("p", .., ..).err(), f.get_field("p", 0..2, ..).err(), f.get_points(None).err(),
+                   f.get_cells(None).err(), f.get_mesh_label("zone", None).err()] {
+        assert_eq!(across.expect("refused").rule(), "");
+    }
     Ok(())
 }
