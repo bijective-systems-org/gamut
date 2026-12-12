@@ -952,38 +952,42 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-marking-notice", action="store_true",
                         help="do not print a marked file's portion marking on stderr when it opens")
     sub = parser.add_subparsers(dest="command", required=True)
+    as_json = "print one JSON document in place of the text"
     p = sub.add_parser("info", help="describe a file")
-    p.add_argument("file")
-    p.add_argument("--json", action="store_true")
+    p.add_argument("file", help="a data or model file (.gamut)")
+    p.add_argument("--json", action="store_true", help=as_json)
     p.set_defaults(func=cmd_info)
     p = sub.add_parser("validate", help="report every rule a file breaks")
-    p.add_argument("file")
-    p.add_argument("--json", action="store_true")
+    p.add_argument("file", help="a data or model file (.gamut)")
+    p.add_argument("--json", action="store_true", help=as_json)
     p.set_defaults(func=cmd_validate)
     p = sub.add_parser("build", help="build a file from a JSON document")
-    p.add_argument("document", nargs="?")
-    p.add_argument("-o", "--output")
+    p.add_argument("document", nargs="?",
+                   help="the JSON document declaring the file and naming its runs' CSV")
+    p.add_argument("-o", "--output", help="the study file to write (.gamut), which must not exist")
     p.add_argument("--example", action="store_true", help="print a filled-in document")
-    p.add_argument("--json", action="store_true")
+    p.add_argument("--json", action="store_true", help=as_json)
     p.set_defaults(func=cmd_build)
     p = sub.add_parser("append", help="add runs to a file, from a JSON document or every row "
                                       "of other study files (.gamut), all of them or none")
-    p.add_argument("file")
+    p.add_argument("file", help="the study file to add runs to")
     p.add_argument("document", nargs="+", metavar="document",
                    help="a JSON document, or one or more study files (.gamut)")
-    p.add_argument("--marking", help="the portion marking the result carries, whatever the two did")
-    p.add_argument("--json", action="store_true")
+    p.add_argument("--marking", help="the portion marking the result carries, whatever the "
+                                     "file and its sources carried")
+    p.add_argument("--json", action="store_true", help=as_json)
     p.set_defaults(func=cmd_append)
     p = sub.add_parser("get", help="write selected data to a file")
-    p.add_argument("file")
+    p.add_argument("file", help="the study file to read")
     p.add_argument("names", nargs="*", help="what to write; none for a smaller study file")
-    p.add_argument("--where")
+    p.add_argument("--where", help='the runs that meet a condition: "status == converged"')
     p.add_argument("--rows", help="a:b or i,j,k")
     p.add_argument("--zone", help="LABEL=NAME: the nodes or cells of one zone")
-    p.add_argument("-o", "--output", required=True)
+    p.add_argument("-o", "--output", required=True,
+                   help="the file to write: .csv, .npy or .npz, or .gamut for a smaller study file")
     p.add_argument("--force", action="store_true",
                    help="replace an existing .csv, .npy or .npz output (a .gamut one is never replaced)")
-    p.add_argument("--json", action="store_true")
+    p.add_argument("--json", action="store_true", help=as_json)
     p.set_defaults(func=cmd_get)
     shown = _notice._show
     try:

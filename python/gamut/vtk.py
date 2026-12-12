@@ -505,17 +505,20 @@ def main(argv: list[str] | None = None) -> int:
                     help="do not print a marked file's portion marking on stderr when it opens")
     sub = ap.add_subparsers(dest="command", required=True)
     imp = sub.add_parser("import", help="a folder of VTK runs to one study file")
-    imp.add_argument("folder")
-    imp.add_argument("-o", "--output", default=None)
-    imp.add_argument("--parameters")
-    imp.add_argument("--fields")
+    imp.add_argument("folder", help="the folder of runs, a .vtu, .vtp or .vtk file per run")
+    imp.add_argument("-o", "--output", default=None,
+                     help="the study file to write (default: the folder's name with .gamut)")
+    imp.add_argument("--parameters", help="the runs' table (default: parameters.csv in the folder)")
+    imp.add_argument("--fields", help="the units of the arrays and coordinates (default: "
+                                      "fields.csv in the folder)")
     imp.add_argument("--skip", default="", help="arrays to leave out, comma separated")
-    imp.add_argument("--round-bits", type=int)
-    imp.add_argument("--json", action="store_true")
+    imp.add_argument("--round-bits", type=int,
+                     help="the mantissa bits each field keeps (default: every bit)")
+    imp.add_argument("--json", action="store_true", help="print the report as one JSON document")
     exp = sub.add_parser("export", help="a study file to one .vtu per run")
-    exp.add_argument("study")
-    exp.add_argument("folder")
-    exp.add_argument("--json", action="store_true")
+    exp.add_argument("study", help="the study file to write out (.gamut)")
+    exp.add_argument("folder", help="where the .vtu files, parameters.csv and fields.csv go")
+    exp.add_argument("--json", action="store_true", help="print the report as one JSON document")
     a = ap.parse_args(argv)
     shown = gamut._notice._show
     if a.no_marking_notice:
