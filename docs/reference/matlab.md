@@ -37,8 +37,11 @@ scalar in units of 1, `struct('alpha', struct('units', 'degree', 'role',
 'condition'))` for a parameter. `select` returns positions counted from 1,
 and every read takes them as `'rows'`: left out, or `':'`, is every row,
 and `[]` is none, so the rows of a `select` that matched nothing read
-nothing. Cells are a cell array `{types, offsets, connectivity}` in VTK's
-convention, as in every language, so the node numbers inside
+nothing. `getRowIds(rows)` takes them as its argument instead, and
+`getPoints(row)`, `getCells(row)` and `getMeshLabel(name, row)` take one
+row the same way. Cells are given as a cell array `{types, offsets,
+connectivity}`, and `getCells` returns the three as separate outputs, in
+VTK's convention, as in every language, so the node numbers inside
 `connectivity` count from 0. The stored codes of a label or mesh label
 also count from 0 in every language: a zone's code is its place in
 `categories` minus one. A refusal is an error whose identifier names the
