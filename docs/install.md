@@ -161,8 +161,9 @@ release's cores and the Python wheels are built that way.
 
 /// tab | Rust
 
-Rust 1.70 or later. Add the crate from this repository, at the release
-that matches the core it links, and point the build at a core library:
+Rust 1.70 or later builds the crates. Add the crate from this
+repository, at the release that matches the core it links, and point the
+build at a core library:
 
 ```toml
 [dependencies]
@@ -181,7 +182,8 @@ runs through the library path (`LD_LIBRARY_PATH` on Linux,
 or an rpath. In a checkout, `GAMUT_LIB_DIR=$PWD/../build cargo test` in
 `rust/` runs the tests against a core built in `build/`; on Linux and
 macOS the tests and examples carry an rpath to `GAMUT_LIB_DIR`, so they
-need no library path.
+need no library path. The tests and examples need a newer stable Rust
+than 1.70, since a dependency of theirs does.
 
 ///
 
