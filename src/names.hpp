@@ -66,7 +66,8 @@ bool embedded_nul(const std::string& s);
 // An ISO 8601 UTC timestamp, which W8 asks `created` to be.
 bool iso8601_utc(const std::string& s);
 
-// "%.17e", and "nan", "inf", "-inf".
+// The shortest of 15, 16 and 17 significant digits that reads back as v
+// ("0.3", "200", "1e-07"), and "nan", "inf", "-inf".
 std::string format_f64(double v);
 std::string format_i64(std::int64_t v);
 

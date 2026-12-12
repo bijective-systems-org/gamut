@@ -3,6 +3,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <functional>
 #include <string>
@@ -97,6 +98,23 @@ void test_names() {
   CHECK(!legal_netcdf_name(" a"));
   CHECK(gamut_core::internal::reserved_name("gamut_x"));
   CHECK(gamut_core::internal::iso8601_utc("2026-10-17T00:00:00Z"));
+}
+
+// Numbers in findings and descriptions: the fewest digits that read back
+// as the same double.
+void test_format_f64() {
+  using gamut_core::internal::format_f64;
+  CHECK(format_f64(0.3) == "0.3");
+  CHECK(format_f64(200.0) == "200");
+  CHECK(format_f64(-0.025) == "-0.025");
+  CHECK(format_f64(1e-7) == "1e-07");
+  CHECK(format_f64(0.1 + 0.2) == "0.30000000000000004");
+  CHECK(format_f64(2.0 / 3.0) == "0.6666666666666666");
+  CHECK(format_f64(std::nan("")) == "nan");
+  CHECK(format_f64(-HUGE_VAL) == "-inf");
+  for (const double v : {0.1, 1.0 / 3.0, 6.02214076e23, 4.9e-324, 1.7976931348623157e308}) {
+    CHECK(std::strtod(format_f64(v).c_str(), nullptr) == v);
+  }
 }
 
 // Errors and findings name an object by its concept path, never by where
@@ -477,6 +495,7 @@ int main() {
       {"names", test_names},
       {"leading_chunk", test_leading_chunk},
       {"concept_paths", test_concept_paths},
+      {"format_f64", test_format_f64},
       {"capi", test_capi_basics},
       {"h5", test_h5_roundtrip},
       {"existing_file", test_create_preserves_existing_file},

@@ -3,6 +3,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 namespace gamut_core {
@@ -188,8 +189,13 @@ bool iso8601_utc(const std::string& s) {
 std::string format_f64(double v) {
   if (std::isnan(v)) return "nan";
   if (std::isinf(v)) return v > 0 ? "inf" : "-inf";
+  // 17 significant digits always read back as v; fewer read better when
+  // they do (0.3, not 2.99999999999999989e-01).
   char buffer[64];
-  std::snprintf(buffer, sizeof(buffer), "%.17e", v);
+  for (const int digits : {15, 16, 17}) {
+    std::snprintf(buffer, sizeof(buffer), "%.*g", digits, v);
+    if (std::strtod(buffer, nullptr) == v) break;
+  }
   return std::string(buffer);
 }
 
