@@ -831,4 +831,4 @@ def open(path: str, mode: str = "r", threads: int = 1) -> Study:  # noqa: A001
         study._group = per[6:] if per.startswith("group:") else None
         study._declared_units = declared
         return study
-    raise GamutError("", f"mode {mode!r} is 'r' or 'a'")
+    raise GamutError("", f"mode is 'r' or 'a', not {mode!r}")
