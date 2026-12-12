@@ -165,7 +165,7 @@ void test_shared_fixed_and_append() {
   {
     auto s = gamut::create("shared.gamut", "header tests", "shared", "fixed");
     s.declare_coordinates("m", 2);
-    s.declare_parameter("gamma", "design", "m2 s-1");
+    s.declare_parameter("gamma", "condition", "m2 s-1");
     s.declare_mesh_label("surface", "node", {"field", "wall"});
     s.declare_field("p", "node", "Pa");
     s.declare_field("q", "cell", "W m-2");
