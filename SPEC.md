@@ -800,6 +800,10 @@ several files can be appended in one session, one file after another: the
 result is that of appending them one by one, and the file gets all of them
 or none.
 
+The destination and every source must have the same `evaluated_from`
+value, byte for byte. An absent or empty value means no model file is
+named. If one file names a model file, all must name that same file (§7.4).
+
 Rows appended from a file whose `portion_marking` is not empty and not,
 byte for byte, the destination's are refused (E27). Rows from an unmarked
 file take the destination's marking. The caller may instead state the

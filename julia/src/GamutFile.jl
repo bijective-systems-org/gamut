@@ -935,7 +935,8 @@ end
 Adds the rows of `src` to `dst` and returns how many: new ids
 continuing dst's, tables merged by name. Both need the same declarations
 (bounds may differ), the same mesh, and one geometry for a group member
-found in both; everything is checked before the first row is written. A
+found in both. If either names a model file in `evaluated_from`, both must
+name the same one. Everything is checked before the first row is written. A
 marked `src` whose portion marking is not dst's is refused (E27);
 `marking` states the marking the result carries, which dst then carries,
 whatever the two files did.

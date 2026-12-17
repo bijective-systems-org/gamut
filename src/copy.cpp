@@ -295,6 +295,10 @@ CodeMaps check_same(const Reader& dst, const Reader& src) {
   CodeMaps maps;
   const Schema& d = dst.schema();
   const Schema& s = src.schema();
+  need(d.evaluated_from == s.evaluated_from, "",
+       "the files differ in evaluated_from. If one file names a model file, all must name "
+       "the same one",
+       "evaluated_from");
   auto differ = [](const std::string& what, const std::string& path) {
     throw Error("", "the files differ in " + what + "; append joins files with the same "
                     "declarations",

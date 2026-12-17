@@ -154,6 +154,10 @@ Category tables merge by name, so a status `failed` in one file is
 `failed` in the other whatever its code. A group member found in both
 files must have the same geometry in both.
 
+Predictions carry the model file's id in `evaluated_from`. If any file
+names a model file, all of them must name the same one, including the
+destination. Keep predictions from different models in separate files.
+
 A file may carry a portion marking, its author's free text about who may
 see it (`portion_marking` when it is created). Appending keeps the
 destination's: runs from an unmarked file take it, and runs from a file

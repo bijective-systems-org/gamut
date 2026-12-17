@@ -16,6 +16,7 @@ namespace internal {
 // The rows of `src` added to `dst`, with new ids continuing
 // dst's; tables merge by name. Both need the same declarations (bounds may
 // differ), the same mesh and, for members in both, the same geometry.
+// If either names a model file in evaluated_from, both must name the same one.
 // Everything is checked before the first row is written. Returns the rows
 // added.  A marked source whose marking is not dst's is refused (E27)
 // unless `marking` states the result's, which dst then carries (spec

@@ -5,8 +5,9 @@ function n = append(dst, src, varargin)
 %   n = gamut.append(dst, {src1, src2, ...})
 %   The rows get new ids continuing dst's; category tables merge by name.
 %   Both files need the same declarations (bounds may differ), the same
-%   mesh, and one geometry for a group member found in both.  Everything
-%   is checked before the first row is written.  A marked src whose
+%   mesh, and one geometry for a group member found in both.  If either
+%   names a model file in evaluated_from, both must name the same one.
+%   Everything is checked before the first row is written.  A marked src whose
 %   portion marking is not dst's is refused (gamut:E27); 'Marking' states
 %   the marking the result carries, which dst then carries, whatever the
 %   two files did.

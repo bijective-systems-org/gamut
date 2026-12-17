@@ -1629,9 +1629,10 @@ void test_append_sessions() {
 // Many sources in one session (append_files): the result of appending
 // them one by one, one copy of the destination, all or none, and an error
 // that names its source.
-void xy_table(const std::string& path, std::vector<double> xs) {
+void xy_table(const std::string& path, std::vector<double> xs, const std::string& model = "") {
   std::remove(path.c_str());
   auto w = Writer::create(path, "tests", "", "fixed");
+  if (!model.empty()) w->set_attribute("evaluated_from", model);
   w->declare_parameter(param("x", "design", "1"));
   w->declare_result(scalar("y", "1"));
   for (const double x : xs) add_xy(*w, x);
@@ -1906,6 +1907,34 @@ int child_main(int argc, char** argv) {
   return 8;
 }
 #endif
+
+void test_append_predictions() {
+  const std::string dst = "am_answers.gamut", same = "am_same.gamut";
+  const std::string other = "am_other.gamut", plain = "am_plain.gamut";
+  xy_table(dst, {1}, "a");
+  xy_table(same, {2}, "a");
+  xy_table(other, {3}, "b");
+  xy_table(plain, {4});
+  const auto copies = AppendSession::copies_made();
+  const std::string answers = file_bytes(dst), study = file_bytes(plain);
+  const std::string error = refusal([&] { append_files(dst, {same, other}, "PLACEHOLDER"); });
+  CHECK(error.find("source 2 of 2") != std::string::npos &&
+        error.find("evaluated_from") != std::string::npos);
+  CHECK(refusal([&] { append_file(dst, plain); }).find("evaluated_from") != std::string::npos);
+  CHECK(refusal([&] { append_file(plain, dst); }).find("evaluated_from") != std::string::npos);
+  CHECK(AppendSession::copies_made() == copies);
+  CHECK(file_bytes(dst) == answers && file_bytes(plain) == study);
+
+  CHECK(append_file(dst, same) == 1);
+  {
+    auto r = Reader::open(dst);
+    CHECK(r->schema().evaluated_from == "a");
+    CHECK(read_f64(*r, "x", Selection::all()) == std::vector<double>({1, 2}));
+  }
+  if (!std::getenv("GAMUT_KEEP")) {
+    for (const auto& path : {dst, same, other, plain}) std::remove(path.c_str());
+  }
+}
 
 void test_append_many() {
   xy_table("am_dst.gamut", {1, 2});
@@ -2478,6 +2507,7 @@ int main(int argc, char** argv) {
       {"outside", test_values_stored_outside},
       {"growable", test_append_needs_growable_columns},
       {"append_sessions", test_append_sessions},
+      {"append_predictions", test_append_predictions},
       {"append_many", test_append_many},
 #if !defined(_WIN32)
       {"no_room", test_write_without_room},
