@@ -18,7 +18,7 @@ cylinder.gamut: shared mesh, 9 runs
   parameters  gamma [m2 s-1] 0 to 4
   fields      cp [1] at nodes
   zones       surface: field, wall
-  file        ... KB
+  file        ... kB
 $ gamut validate polar.gamut
 no errors, 3 warnings
   W2 status: 1 row is not converged (1 failed), the first row 17; tools that train on the file skip such rows unless told otherwise
@@ -30,8 +30,8 @@ no errors, 3 warnings
 names each one it finds broken, within the [limits](../security.md#the-limits)
 of what it reads. Errors make a file invalid; warnings say
 what a reader should know, such as runs that failed. A row in a finding
-is a position in the file, counted from 0 as `select` counts, not a row
-id.
+is a position in the file, counted from 0 as `select` counts in Python
+(MATLAB and Julia count from 1), not a row id.
 
 ## Taking data out
 
@@ -87,22 +87,33 @@ appended 2 runs to sweep.gamut
 
 The declarations are those of `gamut.create` ([run tables](../guide/01-run-tables.md)).
 An appended document needs only its `runs`; `gamut append` also takes
-another study file and adds all of its runs. Runs whose portion marking is
-not the file's, from a document's `portion_marking` or another study
-file, are refused (E27) unless `--marking TEXT` states the marking the
-result carries. For fields, the document names
-a mesh file (`.npz`), and each run's line names a `.npy` of its values;
-`gamut build --example` prints a complete document with the layout of
-both explained.
+one or more study files and adds all of their runs, every file's or none.
+Runs whose portion marking is not the file's, from a document's
+`portion_marking` or another study file, are refused (E27) unless
+`--marking TEXT` states the marking the result carries. For fields, the
+document names a mesh file (`.npz`), and each run's line names a `.npy`
+of its values; `gamut build --example` prints a complete document with
+the layout of both explained.
 
 ## For scripts
 
 - `--json` makes any command print one JSON document instead, of a shape
-  that stays the same across versions; `gamut get` still writes its data
+  that later 2.x releases only add to; `gamut get` still writes its data
   to the output file. Every failure under `--json` is one shape,
   `{"problems": [{"rule", "path", "message"}]}`, a misused command
   included; `validate` always prints its findings, a file it cannot
   open among them.
+- `gamut info FILE --json` gives `file`, `format`, `kind`, `type`,
+  `addons`, `row_count`, `file_bytes` and `metadata`, the file's own
+  attributes; the lists `parameters`, `arrays`, `labels`, `scalars` and
+  `constants`, an entry per name with its declaration and, where they
+  apply, a parameter's `range` of values and a label's `counts`;
+  `models`, each with its `id`, `type` and `inputs`; and `mesh` when the
+  file has one, with its `kind`, `per`, counts, `node_fields`,
+  `cell_fields` and `mesh_labels`.
+- `gamut validate FILE --json` gives `file`, `ok`, the number of `errors`
+  and of `warnings`, and `findings`, each with its `rule`, `severity`,
+  `path` and `message`.
 - The exit status is 0 on success, 1 when a file or document has errors,
   and 2 for a command used wrongly, such as appending to a valid file that
   cannot grow (E25) or runs marked otherwise (E27).

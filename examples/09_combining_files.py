@@ -3,8 +3,8 @@
 `append` adds one file's runs to another (the same declarations; category
 names merged); `extract` keeps chosen runs as a new file, their ids kept;
 `write_copy` rewrites a file with the default layout, keeping its identity.
-The MATLAB, Julia and C++ examples combining are the same program and print
-the same lines.
+The MATLAB, Julia, C++ and Rust examples combining are the same program and
+print the same lines.
 """
 import gamut
 

@@ -89,7 +89,7 @@ Nearest nearest_from(const Dict& numbers) {
   need(m.points >= 1, "E17", "nearest: a model holds at least one point");
   m.x = as_doubles(*x, "x");
   const Value* outputs = find_path(numbers, "outputs");
-  need(outputs != nullptr && outputs->kind() == Value::Kind::Dict, "E17",
+  need(outputs != nullptr && outputs->kind() == Value::Kind::Dictionary, "E17",
        "nearest: outputs is a dictionary of arrays");
   for (const auto& kv : outputs->as_dict()) {
     need(kv.second.kind() == Value::Kind::Numbers && !kv.second.shape().empty() &&

@@ -28,14 +28,13 @@ name: publish
 # when the release is not written yet; it holds the only other permission,
 # to write this repository's releases.
 #
-# `julia` then asks the General registry's bot (JuliaRegistrator, a GitHub
-# App installed on this repository) to register the Julia package,
+# `julia`, off until GamutFile's first registration (General pull request
+# 176172) is merged, then asks the General registry's bot (JuliaRegistrator,
+# a GitHub App installed on this repository) to register the Julia package,
 # `GamutFile`, in `julia/` at the tagged commit. The tag comes first, so no TagBot is
-# needed. conda-forge, MATLAB File Exchange and Zenodo need no job here:
-# conda-forge's bot opens a version update from PyPI on the feedstock, which
-# merges itself once its tests pass (`bot: automerge` in the feedstock's
-# conda-forge.yml), and File Exchange and Zenodo act when the draft release
-# is published, after the toolbox is attached.
+# needed. MATLAB File Exchange and Zenodo need no job here: they act when
+# the draft release is published, after the toolbox is attached. conda-forge
+# has no Gamut package yet.
 #
 # A pull request that changes the packaging, or a manual run, builds and
 # tests the wheels, the sdist, the cores and the toolbox and uploads
@@ -168,7 +167,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: The core with its headers, CMake package and licences
+      - name: The core with its headers, CMake package and licenses
         env:
           MACOSX_DEPLOYMENT_TARGET: '11.0'
         run: |
@@ -297,7 +296,7 @@ jobs:
     if: github.event_name == 'push' && github.ref_type == 'tag'
     # After toolbox-test too, so every MATLAB in the run has finished before
     # this job waits for the environment's approval: a hosted MATLAB that
-    # started during that wait got no licence in the 1.2.0 and 1.3.0 tag
+    # started during that wait got no license in the 1.2.0 and 1.3.0 tag
     # runs. A toolbox that fails its test holds the upload as well.
     needs: [conformance, wheels, sdist, toolbox-test]
     runs-on: ubuntu-24.04

@@ -2,7 +2,7 @@
 %   A model file holds no runs and no code: its parameters carry the range
 %   the model was fitted on, each result names the model and output that
 %   computes it, and the model's own numbers are plain data. The model here
-%   is a quadratic of a type of our own, Polynomial, whose MATLAB class is
+%   is a quadratic of a type this example defines, Polynomial, whose MATLAB class is
 %   beside this file. examples/07_models.py is the same program in Python
 %   and prints the same lines.
 

@@ -22,7 +22,7 @@
    "torch": "2.13.0"
   },
   "source": "5233f4d",
-  "host_observation": "CPU, RAM and core count measured on the same host after the run; benchmark subprocess sysctl access was sandbox-blocked. Other metadata recorded by the runner."
+  "host_observation": "cpu, memory_bytes and cores were read on the same machine after the run; the benchmark process could not read them. The rest was recorded by the runner."
  },
  "shape": {
   "runs": 1364,
@@ -277,9 +277,9 @@
   "where": "mach > 20 and alpha > 0"
  },
  "native": {
-  "CGNS_LIBRARY": "/opt/anaconda3/envs/myenv/lib/libvtkcgns-9.5.dylib",
+  "CGNS_LIBRARY": "libvtkcgns-9.5.dylib",
   "CGNS_INDEX_BYTES": "8",
-  "EXODUS_LIBRARY": "/opt/anaconda3/envs/myenv/lib/libvtkexodusII-9.5.dylib",
+  "EXODUS_LIBRARY": "libvtkexodusII-9.5.dylib",
   "EXODUS_API_VERSION": "904"
  },
  "preparation": {

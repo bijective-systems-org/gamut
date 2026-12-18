@@ -154,6 +154,10 @@ Category tables merge by name, so a status `failed` in one file is
 `failed` in the other whatever its code. A group member found in both
 files must have the same geometry in both.
 
+Predictions carry the model file's id in `evaluated_from`. If any file
+names a model file, all of them must name the same one, including the
+destination. Keep predictions from different models in separate files.
+
 A file may carry a portion marking, its author's free text about who may
 see it (`portion_marking` when it is created). Appending keeps the
 destination's: runs from an unmarked file take it, and runs from a file
@@ -197,8 +201,8 @@ identity: its `file_id` and creation time.
   the file closes: a process killed while it appends, by a crash or a
   job's time limit, or a write that fails (a full disk), loses the runs
   of that session and leaves the file as it was, and `append` adds all of
-  a source's runs or none. The copy is a clone, which costs nothing, on
-  filesystems that make them (APFS, Btrfs, XFS); elsewhere it is a
+  a source's runs or none. The copy is a clone, which takes no space until it
+  changes, on filesystems that make them (APFS, Btrfs, XFS with reflink); elsewhere it is a
   full copy, so close the file once per batch of runs rather than once
   per run. One process appends to a file at a time, and only on a
   filesystem with file locks; others can read it meanwhile, and a reader
@@ -219,10 +223,10 @@ identity: its `file_id` and creation time.
   off takes on any duty to show the marking: Gamut cannot make anything
   display it, since any HDF5 tool reads the file.
 - `validate` checks a file against the rules of the specification. Each
-  finding has its rule, the path of what it concerns and a message; Python
+  finding has its rule, the path of what it concerns and a message; Python,
   C++ and Rust return a report with `ok`, `errors` and `warnings`, MATLAB and
   Julia the findings, each with its severity.
 
 Run it: `python examples/09_combining_files.py`, or `combining` from
-`examples/matlab`, `examples/julia` and `examples/cpp`
+`examples/matlab`, `examples/julia`, `examples/cpp` and `examples/rust`
 ([installing](../install.md) says how to run each). Next: [VTK](10-vtk.md).

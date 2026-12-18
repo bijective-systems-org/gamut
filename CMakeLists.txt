@@ -1,9 +1,9 @@
 cmake_minimum_required(VERSION 3.16)
-project(gamut VERSION 2.3.2 LANGUAGES C CXX)
+project(gamut VERSION 2.3.3 LANGUAGES C CXX)
 
 # The shared core of spec version 1: one C++ library behind a plain C
-# interface (include/gamut/gamut.h).  Python, MATLAB and Julia bind to
-# that interface; nothing else is exported.
+# interface (include/gamut/gamut.h).  Python, MATLAB, Julia, Rust and
+# the C++ header (gamut.hpp) use that interface; nothing else is exported.
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -30,7 +30,7 @@ if(GAMUT_STATIC_HDF5)
 endif()
 
 # No multiply and add may fuse into one rounding step: the built-in
-# nearest-neighbour model must give bit-identical distances everywhere.
+# nearest-neighbor model must give bit-identical distances everywhere.
 if(MSVC)
   set(GAMUT_WARNINGS /W4 /permissive-)
   set(GAMUT_FP_FLAGS /fp:precise)

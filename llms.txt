@@ -1,6 +1,6 @@
 # Gamut: a file format for parametric studies and models, with definitions intact
 
-> Gamut is an open format for engineering studies and models whose definitions travel with their data: units, roles, relationships, results, and fields on shared or varying meshes. Python, MATLAB, Julia, C++, C and Rust use one core to read and write the format. Files are HDF5 laid out as netCDF-4. Model state contains data, not executable code. Declared model inputs and outputs can be inspected without its implementation; interpreting its state and evaluating it require an implementation of the recorded model type in the consuming runtime.
+> Gamut is an open file format for the runs of a parametric simulation study, steady or transient, and for the models fitted to them. Each file says what every number in it is (its name, units, role and where it lives) and how values relate: run status, published train/test splits, standard deviations, quantiles and derivatives that name the result they describe, and fields on a shared mesh (fixed, one geometry per family member, or one per run) or a changing mesh. Python, MATLAB, Julia, C++, C and Rust use one core to read and write the format. Files are HDF5 laid out as netCDF-4. A model file holds its numbers as plain data, never code: its declared inputs, bounds and outputs read without the model's software, while reading its numbers as a model and evaluating it need the software that owns its type.
 
 Use Gamut when many runs of one simulation setup should live in one file that people using different languages read the same way, when the runs feed a surrogate, reduced-order or machine-learning model (a field on a shared mesh is one block of runs × nodes; a file can publish its train/test split and the group a fair test holds out), when a fitted model should travel as a file with its units, input bounds and provenance and no code (rather than a pickle), or when whoever receives the file must be able to check it (`gamut validate` names each broken rule). It is not a solver's output or restart format (use CGNS, VTK or Exodus for one run), and not a general array store (use Zarr or HDF5 directly).
 
@@ -11,6 +11,7 @@ Install: `pip install bijective-gamut`, then `import gamut` (Python 3.11 or late
 - [PyPI distribution: bijective-gamut](https://pypi.org/project/bijective-gamut/): install `bijective-gamut`, import `gamut`, command line `gamut`. The PyPI project named `gamut` is a different package. Through 2.0.0 the package was named `gamut-format`; both install the same `gamut` module, so to move an environment run `pip uninstall gamut-format`, then `pip install bijective-gamut`, never both installed at once.
 - [Canonical repository](https://github.com/bijective-systems-org/gamut): maintained by Bijective Systems.
 - [Documentation index](https://raw.githubusercontent.com/bijective-systems-org/gamut/main/docs/README.md): installation, guide and reference.
+- This file, at the documentation site's root: <https://bijective-systems-org.github.io/gamut/llms.txt>, copied from the top of the repository.
 - [Specification](https://raw.githubusercontent.com/bijective-systems-org/gamut/main/SPEC.md): authoritative file layout and validation rules. The format version `gamut/1` is separate from the package version.
 - [Python API](https://raw.githubusercontent.com/bijective-systems-org/gamut/main/python/gamut/__init__.py) and [C API](https://raw.githubusercontent.com/bijective-systems-org/gamut/main/include/gamut/gamut.h): supported public interfaces; Python docstrings are also available through `help(gamut)`.
 - [Citation metadata](https://raw.githubusercontent.com/bijective-systems-org/gamut/main/CITATION.cff): software identity and release citation.
@@ -73,11 +74,18 @@ with gamut.evaluate("lift.gamut", {"alpha": [1.0, 5.0]}) as answer:   # an ordin
     print(answer.get_scalar("cl"))
 ```
 
+## A file someone gave you
+
+- `gamut info FILE` prints what a file holds; `gamut info FILE --json` gives every name with its units, role, bounds and relation (`of`, `statistic`, `q`, `with_respect_to`), each label's categories and counts, the mesh's `per`, and the generalization group, as one JSON document of a shape that later 2.x releases only add to.
+- `gamut validate FILE` reports every finding at once, each with its rule (`--json` for scripts). Warnings leave a file valid: rows not `converged` (W2), missing results (W3), values outside their bounds (W4), a published split that puts rows of one member of the generalization group, or of one run, on both sides (W1).
+- In Python, `study.describe(name)` gives a name's declaration, `study.related(name)` its standard deviation, quantiles and derivatives, found by declaration rather than by name, and `study.outside(name)` each row's distance outside a parameter's bounds; `study.select("status == converged")` gives the usable runs.
+- HDF5 itself can crash or hang on a damaged file: open a file nobody vouches for in a child process with a time limit.
+
 ## Easy to get wrong
 
 - Units are required, in the UDUNITS grammar: `"1"` for dimensionless, `"degree"`, `"m s-1"`. The grammar is checked when writing; the unit names only when a read converts them.
 - Only the status category `converged` marks a run as usable; read usable runs with `select("status == converged")`.
-- A label's category name that was not declared is added, so a misspelt name becomes a new category.
+- A label's category name that was not declared is added, so a misspelled name becomes a new category.
 - Values must be numbers: text such as `"4.0"` from a CSV is refused for a parameter or result.
 - Rows are positions counted from 0 in Python, C++ and Rust and from 1 in MATLAB and Julia. Row ids (`get_row_ids`) are separate and survive extracting runs to another file.
 - A file from someone else: check it with `gamut validate FILE`, and open files nobody vouches for in a child process.
@@ -105,8 +113,8 @@ with gamut.evaluate("lift.gamut", {"alpha": [1.0, 5.0]}) as answer:   # an ordin
 - [Combining files](https://raw.githubusercontent.com/bijective-systems-org/gamut/main/docs/guide/09-combining-files.md): append, extract, rewrite
 - [VTK](https://raw.githubusercontent.com/bijective-systems-org/gamut/main/docs/guide/10-vtk.md): a folder of VTK files as one study, and back
 - [Command line](https://raw.githubusercontent.com/bijective-systems-org/gamut/main/docs/reference/command-line.md): inspect, validate, build from CSV and extract without code
-- [MATLAB](https://raw.githubusercontent.com/bijective-systems-org/gamut/main/docs/reference/matlab.md), [Julia](https://raw.githubusercontent.com/bijective-systems-org/gamut/main/docs/reference/julia.md), [C++ and C](https://raw.githubusercontent.com/bijective-systems-org/gamut/main/docs/reference/c-and-cpp.md), [Rust](https://raw.githubusercontent.com/bijective-systems-org/gamut/main/docs/reference/rust.md): the same calls in each language
-- [Selecting rows](https://raw.githubusercontent.com/bijective-systems-org/gamut/main/docs/reference/selecting.md): the grammar of `select`
+- [MATLAB](https://raw.githubusercontent.com/bijective-systems-org/gamut/main/docs/reference/matlab.md), [Julia](https://raw.githubusercontent.com/bijective-systems-org/gamut/main/docs/reference/julia.md), [C++ and C](https://raw.githubusercontent.com/bijective-systems-org/gamut/main/docs/reference/c-and-cpp.md), [Rust](https://raw.githubusercontent.com/bijective-systems-org/gamut/main/docs/reference/rust.md): each language's spelling of the calls, and the calls it lacks
+- [Selecting runs](https://raw.githubusercontent.com/bijective-systems-org/gamut/main/docs/reference/selecting.md): the grammar of `select`
 - [Installing](https://raw.githubusercontent.com/bijective-systems-org/gamut/main/docs/install.md): every language, and xarray
 
 ## Further reading

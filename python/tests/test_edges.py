@@ -603,6 +603,16 @@ def test_a_refused_threads_value_leaves_the_file_closed(tmp_path):
         assert f.row_count == 2
 
 
+def test_an_open_mode_other_than_r_or_a_is_refused_by_name(tmp_path):
+    p = str(tmp_path / "t.gamut")
+    with gamut.create(p, writer="w", parameters={"x": "m"}) as s:
+        s.add_run({"x": 1.0})
+    with pytest.raises(gamut.GamutError, match="mode is 'r' or 'a', not 'w'"):
+        gamut.open(p, mode="w")
+    with gamut.open(p) as f:
+        assert f.row_count == 1
+
+
 def test_a_member_repeated_with_equal_points_in_another_dtype_is_accepted(tmp_path):
     pts, cells = grid(2, 2)
     with gamut.create(str(tmp_path / "fam.gamut"), writer="t", mesh="shared", per="group:member",

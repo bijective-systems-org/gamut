@@ -69,7 +69,7 @@ int main(void) {
   gamut_file* f = NULL;
   CHECK(gamut_create("cylinder.gamut", "example sweep", "shared", "fixed", &f, &err));
   CHECK(gamut_declare_coordinates(f, "m", GAMUT_FLOAT64, 2, "", "", &err));
-  CHECK(gamut_declare_parameter(f, "gamma", "design", "m2 s-1", GAMUT_FLOAT64, 0, 0, 0, "", &err));
+  CHECK(gamut_declare_parameter(f, "gamma", "condition", "m2 s-1", GAMUT_FLOAT64, 0, 0, 0, "", &err));
   CHECK(gamut_declare_result(f, "cp", "node", "1", GAMUT_FLOAT64, "", "", 0, 0, "", "", "", "", -1,
                            "", "", &err));
   CHECK(gamut_geometry_begin(f, &err));

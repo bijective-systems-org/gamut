@@ -272,6 +272,6 @@ cylinders as circulation grows.
   instead, and fields no longer compare node by node.
 
 Run it: `python examples/03_geometry_family.py`, or `family` from
-`examples/matlab`, `examples/julia` and `examples/cpp`
+`examples/matlab`, `examples/julia`, `examples/cpp` and `examples/rust`
 ([installing](../install.md) says how to run each). Next:
 [changing meshes](04-changing-meshes.md).

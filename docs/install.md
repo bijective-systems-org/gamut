@@ -3,20 +3,9 @@
 Gamut is published by Bijective Systems as
 [`bijective-gamut` on PyPI](https://pypi.org/project/bijective-gamut/):
 install `bijective-gamut`, then `import gamut`; the command line is `gamut`.
-The PyPI project named `gamut` is a different package.
-
-Through 2.0.0 the package was named `gamut-format`. Both names install the
-same `gamut` module, so an environment that has `gamut-format` moves by
-removing it first:
-
-```bash
-pip uninstall gamut-format
-pip install bijective-gamut
-```
-
-Installed beside `gamut-format`, or by upgrading it, `bijective-gamut`
-loses its files when `gamut-format` is removed;
-`pip install --force-reinstall --no-deps bijective-gamut` puts them back.
+The PyPI project named `gamut` is a different package. Through 2.0.0 the
+package was named `gamut-format`; an environment that has it moves as
+[moving from gamut-format](#moving-from-gamut-format) says.
 
 Every language uses the same core library, written in C++. The Python
 wheels and the MATLAB toolbox carry it with HDF5 linked inside, so it
@@ -91,12 +80,13 @@ from MATLAB's. `matlab.addons.uninstall('Gamut')` removes it.
 To read a file only, MATLAB needs nothing installed: its own `ncread`
 reads every array ([reading without the package](reference/matlab.md#reading-without-the-package)).
 
-**Compiling the gateway.** For an earlier MATLAB or an Intel Mac, compile
-the gateway yourself. The package is the `matlab` folder of a checkout,
-and its gateway is compiled once against a core library with HDF5 linked
-in: a release's `gamut-core-<version>-<platform>` archive, or the Python
-wheel's, which `python -c "import gamut; print(gamut.library_path())"`
-prints. Then, in MATLAB, from the checkout:
+**Compiling the gateway.** For an Intel Mac, or a MATLAB before R2023b,
+compile the gateway yourself; neither is tested. The package is the
+`matlab` folder of a checkout, and its gateway is compiled once against a
+core library with HDF5 linked in: a release's
+`gamut-core-<version>-<platform>` archive, or the Python wheel's, which
+`python -c "import gamut; print(gamut.library_path())"` prints. Then, in
+MATLAB, from the checkout:
 
 ```matlab
 cd matlab
@@ -118,7 +108,7 @@ core it calls, and point it at a core library:
 
 ```julia
 using Pkg
-Pkg.add(url="https://github.com/bijective-systems-org/gamut", subdir="julia", rev="v2.3.2")
+Pkg.add(url="https://github.com/bijective-systems-org/gamut", subdir="julia", rev="v2.3.3")
 ENV["GAMUT_LIBRARY"] = "/path/to/libgamut.dylib"   # .so on Linux, gamut.dll on Windows
 using GamutFile
 GamutFile.version()
@@ -136,8 +126,23 @@ top of the checkout.
 
 /// tab | C++
 
-The core builds with CMake 3.16 or later, a C++17 compiler and HDF5 1.14
-or later:
+Each [release](https://github.com/bijective-systems-org/gamut/releases/latest)
+carries the core with HDF5 linked in, as `gamut-core-<version>-<platform>`
+for Linux (x86_64), macOS (arm64 and x86_64) and Windows (x86_64).
+Unpacked, it holds the library in `lib/` (`bin/` on Windows), the C++
+header `include/gamut/gamut.hpp` (C++17), the C header
+`include/gamut/gamut.h`, a CMake package in `lib/cmake/gamut`, and the
+licenses of HDF5 and zlib. A CMake project finds it when configured with
+`-DCMAKE_PREFIX_PATH=/path/to/gamut-core-<version>-<platform>`; the
+package accepts any 2.x core:
+
+```cmake
+find_package(gamut 2.0 REQUIRED)
+target_link_libraries(my_tool PRIVATE gamut::gamut)
+```
+
+**Building the core.** The core builds with CMake 3.16 or later, a C++17
+compiler and HDF5 1.14 or later:
 
 ```bash
 cmake -S . -B build -DHDF5_ROOT=/path/to/hdf5
@@ -145,32 +150,25 @@ cmake --build build
 cmake --install build --prefix /usr/local
 ```
 
-Installing it puts the library, the C++ header `include/gamut/gamut.hpp`
-(C++17), the C header `include/gamut/gamut.h` and a CMake package in the
-prefix, which accepts any 2.x core:
-
-```cmake
-find_package(gamut 2.0 REQUIRED)
-target_link_libraries(my_tool PRIVATE gamut::gamut)
-```
-
-On Linux, a core linked to a shared HDF5 can bind to another copy of HDF5
-in the same process (h5py's, MATLAB's, a solver's) and crash. If your
-program may load one, link HDF5 into the library with
+Installing it puts the same library, headers and CMake package in the
+prefix. On Linux, a core linked to a shared HDF5 can bind to another copy
+of HDF5 in the same process (h5py's, MATLAB's, a solver's) and crash. If
+your program may load one, link HDF5 into the library with
 `bash tools/build_deps.sh deps`, then configure with
 `-DGAMUT_STATIC_HDF5=ON -DHDF5_ROOT=$PWD/deps -DZLIB_ROOT=$PWD/deps`; the
-Python wheels are built that way.
+release's cores and the Python wheels are built that way.
 
 ///
 
 /// tab | Rust
 
-Rust 1.70 or later. Add the crate from this repository, at the release
-that matches the core it links, and point the build at a core library:
+Rust 1.70 or later builds the crates. Add the crate from this
+repository, at the release that matches the core it links, and point the
+build at a core library:
 
 ```toml
 [dependencies]
-bijective-gamut = { git = "https://github.com/bijective-systems-org/gamut", tag = "v2.3.2" }
+bijective-gamut = { git = "https://github.com/bijective-systems-org/gamut", tag = "v2.3.3" }
 ```
 
 ```bash
@@ -182,7 +180,25 @@ each release's `gamut-core-<version>-<platform>` archive; `GAMUT_LIB_DIR`
 is its `lib/` folder. A program finds the library when it
 runs through the library path (`LD_LIBRARY_PATH` on Linux,
 `DYLD_LIBRARY_PATH` on macOS, `PATH` with the archive's `bin/` on Windows)
-or an rpath. From a checkout, `cargo test` and
-`cargo run --example run_table` in `rust/` find it without either.
+or an rpath. In a checkout, `GAMUT_LIB_DIR=$PWD/../build cargo test` in
+`rust/` runs the tests against a core built in `build/`; on Linux and
+macOS the tests and examples carry an rpath to `GAMUT_LIB_DIR`, so they
+need no library path. The tests and examples need a newer stable Rust
+than 1.70, since a dependency of theirs does.
 
 ///
+
+## Moving from gamut-format
+
+Through 2.0.0 the package was named `gamut-format`. Both names install the
+same `gamut` module, so an environment that has `gamut-format` moves by
+removing it first:
+
+```bash
+pip uninstall gamut-format
+pip install bijective-gamut
+```
+
+Installed beside `gamut-format`, or by upgrading it, `bijective-gamut`
+loses its files when `gamut-format` is removed;
+`pip install --force-reinstall --no-deps bijective-gamut` puts them back.

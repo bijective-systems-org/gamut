@@ -3,8 +3,8 @@
 The [first sweep](../first-file.md) had one input and one result.
 This sweep writes a new file, `polar.gamut`, with two inputs (Mach number
 and angle of attack) and two results (lift and drag coefficients).
-A `status` label records whether each run converged, so you can find
-failed runs even when they produced no results.
+A `status` label records whether each run converged, so failed runs can
+be found even when they produced no results.
 
 ## Writing
 
@@ -93,7 +93,7 @@ applies to the whole study.
 Units are required on every number. They use the grammar of UDUNITS, as
 netCDF and CF do: `1` for dimensionless, `degree`, `m s-1`, `W m-2`.
 `"cl": "1"` is short for `{"units": "1"}`, in every language. The grammar
-is checked when the file is written, the names are not: a misspelt
+is checked when the file is written, the names are not: a misspelled
 `dgree` is stored as given, and is caught only when a read converts it
 ([units](08-reading-parts.md#units)).
 
@@ -189,7 +189,7 @@ study.close()?;
 
 A result a run does not have is NaN, and so is one it leaves out.
 Parameters and labels are never missing. A category name a label has not
-seen is added to its categories, so a misspelt `"convereged"` becomes a
+seen is added to its categories, so a misspelled `"convereged"` becomes a
 new category rather than an error; `categories("status")` lists them.
 
 Closing the file finishes it: leaving the `with` block in Python or the
@@ -329,6 +329,6 @@ such as the reference area's unit.
   being told.
 
 Run it: `python examples/01_run_table.py`, or `run_table` from
-`examples/matlab`, `examples/julia` and `examples/cpp`
+`examples/matlab`, `examples/julia`, `examples/cpp` and `examples/rust`
 ([installing](../install.md) says how to run each). Next:
 [one mesh](02-one-mesh.md).

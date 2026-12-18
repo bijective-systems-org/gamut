@@ -66,7 +66,7 @@ struct gamut_tree {
 
 namespace {
 
-const char kVersion[] = "2.3.2";
+const char kVersion[] = "2.3.3";
 const char kFormat[] = "gamut/1";
 
 // HDF5 keeps process-wide state and may be built without its thread-safety
@@ -1241,7 +1241,7 @@ int gamut_tree_keys(const gamut_tree* t, const char* key, gamut_strings** out, g
     const gamut_core::internal::Dict* d = &tree_of(t);
     if (!str(key).empty()) {
       const auto& v = value_at(t, key);
-      need(v.kind() == gamut_core::internal::Value::Kind::Dict, "\"" + str(key) + "\" is not a dictionary");
+      need(v.kind() == gamut_core::internal::Value::Kind::Dictionary, "\"" + str(key) + "\" is not a dictionary");
       d = &v.as_dict();
     }
     std::vector<std::string> keys;

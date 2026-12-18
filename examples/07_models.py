@@ -5,7 +5,7 @@ model was fitted on, each result names the model and output that computes
 it, and the model's own numbers are plain data. Evaluating it on new inputs
 gives an ordinary data file.
 
-The model here is a quadratic of a type of our own, `Polynomial`.
+The model here is a quadratic of a type this example defines, `Polynomial`.
 examples/matlab/models.m is the same program in MATLAB, with a MATLAB class
 of the same type, and prints the same lines; examples/matlab/evaluate_model.m
 evaluates the file this program writes. The built-in

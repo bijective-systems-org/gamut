@@ -19,7 +19,6 @@ julia/Manifest.toml
 
 # Files the tests and benchmarks write
 *.gamut
-!docs/**/*.gamut
 bench/results/raw/
 
 .DS_Store

@@ -253,6 +253,13 @@ class File {
   std::string object_key(const std::string& path) const;
 
   std::vector<RawAttr> attributes(const std::string& path) const;
+  // Each attribute of `path` in turn, for a copy, with whether the writer
+  // writes it back as it is (write_attr, write_raw_string_attr): a scalar
+  // int64 or float64, little-endian, or a fixed-length NUL-padded UTF-8
+  // string of at most kMaxAttributeBytes. Only such an attribute is read;
+  // any other is given unread.
+  void each_attribute(const std::string& path,
+                      const std::function<void(const RawAttr&, bool exact)>& each) const;
   // `scales = false` skips the dimension-scale lookups, for reads.
   DsetInfo dataset_info(const std::string& path, bool scales = true) const;
   // Only the type and the shape (with maxshape): what opening a file needs,
@@ -323,6 +330,9 @@ class File {
 
   std::string dataset_link_name(hid_t object) const;
   void remove_link(const std::string& path);
+  // Renames the link `from` to `to`, where nothing is linked yet. The
+  // object keeps its attached scales, which refer to it, not to a name.
+  void move_link(const std::string& from, const std::string& to);
 
  private:
   void build_object_index() const;

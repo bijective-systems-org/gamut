@@ -4,6 +4,7 @@
 #define GAMUT_CORE_READER_HPP
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <utility>
@@ -67,6 +68,15 @@ class Reader {
   std::vector<std::pair<std::string, AttrValue>> notes() const;
   std::vector<std::string> private_names() const;
   std::vector<unsigned char> private_record(const std::string& name) const;
+  // /private for a copy, parents before children: `object` gets each group
+  // (`record` false) and record of bytes, then `attribute` each of its
+  // attributes, one at a time; nothing is kept. With `read` false the
+  // records' bytes are not read: a walk that only checks, before a copy is
+  // made. Either way it refuses, naming it, a part a copy cannot write back
+  // as it is, and a record larger than a read takes (E26).
+  void walk_private(bool read,
+                    const std::function<void(const std::string&, bool record, const std::vector<unsigned char>&)>& object,
+                    const std::function<void(const std::string&, const RawAttr&)>& attribute) const;
   // Worker threads for reading fields (1: serial through HDF5).
   void set_threads(int n) { threads_ = n < 1 ? 1 : n; }
 

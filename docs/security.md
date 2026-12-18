@@ -10,7 +10,7 @@ about the rest.
 Opening a file reads its groups and attributes, never field values or
 model data; values are read when asked for. Every count taken from a file
 is checked against a limit before a buffer is sized, so a file that claims
-a billion rows cannot make a reader allocate for them. A soft or external
+ten billion rows cannot make a reader allocate for them. A soft or external
 link in a file is an error (E22) and is never followed, and so is a
 dataset whose values HDF5 would fetch from elsewhere (external storage, a
 virtual dataset): a file cannot make a reader or a writer open another
@@ -34,7 +34,9 @@ each byte that is not UTF-8, each control character but the line feed and
 the tab, each C1 control and each bidirectional override or isolate
 becomes U+FFFD, so a crafted marking cannot move or clear a terminal,
 reorder what is shown, or break a decoder; `gamut info` shows it the same
-way. The notice is a courtesy, not a control: a program can route it or
+way, and the command lines show every other text from a file (a category
+name, a model's `repr`, a message that quotes one) as the same rule
+makes it. The notice is a courtesy, not a control: a program can route it or
 turn it off, and any HDF5 tool reads the file without it, so a program
 that turns it off takes on any duty to show the marking. Appending keeps
 the destination's marking and refuses runs marked otherwise unless the
@@ -49,7 +51,7 @@ path of what it concerns.
 
 | A reader refuses | Above |
 |---|---|
-| a read of one array into memory | 2³⁰ values (8 GiB at 8 bytes a value) |
+| one read into memory | 2³⁰ values (8 GiB at 8 bytes a value) |
 | a read touching small chunks | 2²⁰ chunks |
 | one chunk, decoded | 1 GiB |
 | the chunks of one dataset's grid | 2⁴⁸ chunks |
@@ -60,38 +62,47 @@ path of what it concerns.
 | groups nested inside each other | 64 levels |
 | parentheses nested in a `where` selection | 64 levels |
 
-Each refusal is rule E26, with the path of what was refused. The limits are
-far above what a study needs: a field of 8 GiB is read a part at a time,
-which any of the reads in the [guide](guide/08-reading-parts.md) does. The
-[corpus](https://github.com/bijective-systems-org/gamut/tree/main/corpus) holds hostile files built to cross each limit, and
-every language is tested against them. Below the limits, validating takes
-time in proportion to what a file declares: a small file that declares two
-billion cells keeps `gamut validate` busy for about a minute before it
-reports what is wrong. To check label codes and missing results,
-`gamut validate` reads every value of an array of up to 2²⁶ values (about
-67 million); in a larger array it checks the structure only, and reports
-the array as unchecked (W11).
+Each refusal is rule E26, with the path of what was refused. A
+fixed-length string attribute of more than 16 MiB is not refused but left
+unread, and `gamut validate` reports it when the format defines it (E3).
+The limits are far above what a study needs: a field of 8 GiB is read a
+part at a time, which any of the reads in the
+[guide](guide/08-reading-parts.md) does. The
+[corpus](https://github.com/bijective-systems-org/gamut/tree/main/corpus)
+holds hostile cases built to cross each limit, and the corpus check runs from
+Python, Julia, MATLAB and Rust.
+
+Below the limits, validating takes time in proportion to what a file
+declares, so a small file that declares large datasets without storing
+their values can keep `gamut validate` busy before it reports what is
+wrong. To check values, such as label codes and missing results,
+`gamut validate` reads every value of a dataset of up to 2²⁶ values
+(about 67 million); in a larger one it checks the structure only, and
+reports the dataset as unchecked (W11). The exceptions are a mesh's cells
+and the coordinates of a point cloud whose `per` is `fixed`, read up to
+2³¹ values to check them and the support id; more is reported as E26.
 
 ## What it does not protect against
 
 The HDF5 library reads a file's own bookkeeping before any code of this
 repository sees it, and a damaged or crafted file can make HDF5 itself
-fault or spin. `tools/damaged_files.py` measures this: it damages every
-valid file of the [corpus](https://github.com/bijective-systems-org/gamut/tree/main/corpus) 140 ways (truncated, with single
-bits flipped, or with runs of bytes zeroed), then validates each copy and
-makes every read on it, each in a child process.
+fault or spin.
+[`tools/damaged_files.py`](https://github.com/bijective-systems-org/gamut/blob/main/tools/damaged_files.py)
+measures this: it damages every valid file of the
+[corpus](https://github.com/bijective-systems-org/gamut/tree/main/corpus)
+140 ways (truncated, with single bits flipped, or with runs of bytes
+zeroed, from a fixed seed), then validates each copy and makes every read
+on it, each in a child process given 20 s and 1024 MiB.
 
-Measured on 23 October 2026 with the core built as the packages are (HDF5
-1.14.6 linked in), and again under the address and undefined-behavior
-sanitizers: all 840 copies were answered by rule, and every read of them
-returned or was refused. Runs with more copies find the rare one HDF5
-itself cannot meet: in 4200 copies under the sanitizers, seven crashed and
-three hung, each inside HDF5's own code, most while reading a file's
-dimension-scale attributes. Such a hang has been reported to the HDF Group.
-Measured again on 25 November 2026 with HDF5 2.2.0 linked in, on 2100
-copies of 15 files: every read returned or was refused, and validation hung
-on one copy, inside HDF5's read of a dimension-scale attribute. The core
-with 1.14.6 hangs on the same copy.
+Measured on 12 December 2026 with Gamut 2.3.3 and HDF5 2.2.0 linked in, on
+the 2100 copies of the corpus's 15 valid files, with the core built with
+a release's options and again under the address and undefined-behavior
+sanitizers; both runs are kept in
+[`bench/results/damaged_files.json`](https://github.com/bijective-systems-org/gamut/blob/main/bench/results/damaged_files.json).
+In both runs no copy crashed (the sanitizers reported no error), every
+read of every copy returned or was refused, and validation answered 2099
+copies by rule and hung on one, inside HDF5, with HDF5 1.14.6 as with
+2.2.0.
 
 So for a file nobody vouches for, a separate process is the protection.
 Check it with `gamut validate FILE` (or `gamut info`) in a child process

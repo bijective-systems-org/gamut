@@ -285,7 +285,7 @@ bool Id::close() {
 
 std::string removed(const std::string& path) {
   std::error_code ec;
-  const std::filesystem::path file = std::filesystem::u8path(path);
+  const std::filesystem::path file = utf8_path(path);
   std::filesystem::remove(file, ec);
   if (!ec && !std::filesystem::exists(file, ec) && !ec) {
     return "the incomplete \"" + path + "\" was removed";
@@ -413,7 +413,7 @@ namespace {
 // HDF5 says only that the open failed; a missing file is the usual reason.
 std::string cannot_open(const std::string& path, const std::string& as) {
   std::error_code ec;
-  if (!std::filesystem::exists(std::filesystem::u8path(path), ec) && !ec)
+  if (!std::filesystem::exists(utf8_path(path), ec) && !ec)
     return "there is no file \"" + path + "\"";
   return "cannot open \"" + path + "\" " + as;
 }
@@ -424,7 +424,7 @@ std::string cannot_open(const std::string& path, const std::string& as) {
 // the file and not write to it.
 void create_exclusively(const std::string& path) {
 #if defined(_WIN32)
-  const int fd = ::_wopen(std::filesystem::u8path(path).wstring().c_str(),
+  const int fd = ::_wopen(utf8_path(path).wstring().c_str(),
                           _O_WRONLY | _O_CREAT | _O_EXCL | _O_BINARY, _S_IREAD | _S_IWRITE);
 #else
   const int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0666);
@@ -641,6 +641,44 @@ std::vector<RawAttr> File::attributes(const std::string& path) const {
   return attributes_of(open_object(id_.get(), path, &failed_).get());
 }
 
+void File::each_attribute(const std::string& path,
+                          const std::function<void(const RawAttr&, bool exact)>& each) const {
+  Id object = open_object(id_.get(), path, &failed_);
+  std::vector<std::string> names;
+  hsize_t at = 0;
+  H5Aiterate2(object.get(), H5_INDEX_NAME, H5_ITER_INC, &at, collect_attr_name, &names);
+  for (const std::string& name : names) {
+    Id attr(H5Aopen(object.get(), name.c_str(), H5P_DEFAULT));
+    need(attr.valid(), "cannot open the attribute \"" + name + "\" of " + path);
+    RawAttr a;
+    a.name = name;
+    Id type(H5Aget_type(attr.get()));
+    Id space(H5Aget_space(attr.get()));
+    a.type = type_of(type.get(), space.get());
+    // By its type alone, before anything is read.
+    const bool text = a.type.klass == H5T_STRING && !a.type.variable_length &&
+                      a.type.size <= kMaxAttributeBytes &&
+                      H5Tequal(type.get(), string_type(a.type.size).get()) > 0;
+    const bool exact = a.type.scalar_dataspace &&
+                       (text || H5Tequal(type.get(), H5T_STD_I64LE) > 0 || H5Tequal(type.get(), H5T_IEEE_F64LE) > 0);
+    if (exact && text) {
+      std::string bytes(a.type.size, '\0');
+      need(H5Aread(attr.get(), type.get(), &bytes[0]) >= 0, "cannot read the attribute \"" + name + "\" of " + path);
+      a.raw_bytes = bytes;
+      a.value = AttrValue::text(strip_nul(a.raw_bytes));
+    } else if (exact && a.type.klass == H5T_INTEGER) {
+      std::int64_t v = 0;
+      need(H5Aread(attr.get(), H5T_NATIVE_INT64, &v) >= 0, "cannot read the attribute \"" + name + "\" of " + path);
+      a.value = AttrValue::integer(v);
+    } else if (exact) {
+      double v = 0.0;
+      need(H5Aread(attr.get(), H5T_NATIVE_DOUBLE, &v) >= 0, "cannot read the attribute \"" + name + "\" of " + path);
+      a.value = AttrValue::real(v);
+    }
+    each(a, exact);
+  }
+}
+
 
 namespace {
 
@@ -667,7 +705,7 @@ Id File::open_dataset(const std::string& path) const {
   // is checked once per open file.
   if (inside_.count(path) == 0) {
     const std::string outside = outside_storage(dset.get(), path);
-    if (!outside.empty()) throw Error("E22", outside, path);
+    if (!outside.empty()) throw Error("E22", outside, concept_path(path));
     inside_.insert(path);
   }
   return dset;
@@ -693,7 +731,7 @@ std::pair<std::vector<RawAttr>, DsetInfo> File::inspect(const std::string& path)
   DsetInfo info;
   if (H5Iget_type(object.get()) == H5I_DATASET) {
     const std::string outside = outside_storage(object.get(), path);
-    if (!outside.empty()) throw Error("E22", outside, path);
+    if (!outside.empty()) throw Error("E22", outside, concept_path(path));
     inside_.insert(path);
     info.is_dataset = true;
     with_shape(object.get(), info);
@@ -912,7 +950,7 @@ void check_chunks_touched(const std::string& path, const DsetInfo& info,
     throw Error("E26", "\"" + path + "\": the read touches more than " +
                            std::to_string(kMaxChunksRead) + " chunks smaller than the default "
                            "layout; read fewer rows, or rewrite the file with the default "
-                           "chunks (write_copy)", path);
+                           "chunks (write_copy)", concept_path(path));
   }
 }
 
@@ -1449,7 +1487,7 @@ void File::detach_scale(const std::string& dataset, const std::string& scale,
   Id space(H5Dget_space(d.get()));
   if (!dimension_list_ok(d.get(), H5Sget_simple_extent_ndims(space.get()))) {
     throw Error("E19", "\"" + dataset + "\": its DIMENSION_LIST is not a list of dimension scales",
-                dataset);
+                concept_path(dataset));
   }
   need(H5DSdetach_scale(d.get(), s.get(), axis) >= 0,
        "cannot detach \"" + scale + "\" from \"" + dataset + "\"");
@@ -1538,6 +1576,15 @@ void File::remove_link(const std::string& path) {
        "cannot remove \"" + path + "\"");
   object_index_built_ = false;
   forget(path);
+}
+
+void File::move_link(const std::string& from, const std::string& to) {
+  need_not_failed();
+  need(H5Lmove(id_.get(), from.c_str(), id_.get(), to.c_str(), H5P_DEFAULT, H5P_DEFAULT) >= 0,
+       "cannot move \"" + from + "\" to \"" + to + "\"");
+  object_index_built_ = false;
+  forget(from);
+  forget(to);
 }
 
 }  // namespace internal

@@ -26,7 +26,7 @@ cylinder.gamut: shared mesh, 9 runs
   parameters  gamma [m2 s-1] 0 to 4
   fields      cp [1] at nodes
   zones       surface: field, wall
-  file        ... KB
+  file        ... kB
 ```
 
 The connectivity and the mesh labels never change in a shared mesh. The
@@ -40,8 +40,8 @@ as `per`:
 | `run` | one geometry per run | a mesh that deforms with every run |
 
 That node k is the same point in every run is the producer's claim: a
-solver run on one mesh, a fixed-topology mesher, or a morphing tool such
-as TopoLink establishes it. The file records it structurally, by storing
+solver run on one mesh, a fixed-topology mesher such as TopoLink, or a
+morphing tool establishes it. The file records it structurally, by storing
 the node count and connectivity once, and identifies the mesh by a digest
 of them (and of the coordinates, for a point cloud whose coordinates are
 fixed), its `support_id`, so a model and the study it predicts, or two

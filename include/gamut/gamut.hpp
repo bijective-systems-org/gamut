@@ -681,7 +681,7 @@ inline Study open(const std::string& path, const std::string& mode, int threads)
     if (threads != 1) s.set_threads(threads);
     return s;
   }
-  if (mode != "a") throw Error("", "mode \"" + mode + "\" is \"r\" or \"a\"");
+  if (mode != "a") throw Error("", "mode is \"r\" or \"a\", not \"" + mode + "\"");
   std::string per;
   int axes = 3;
   {

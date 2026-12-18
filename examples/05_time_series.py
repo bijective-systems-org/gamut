@@ -2,7 +2,7 @@
 
 Two transient runs, each saved at many time steps. Time is a parameter with
 the role `time`, and a group label says which run each step belongs to, so
-tools keep a run's steps together. The MATLAB, Julia and C++ examples
+tools keep a run's steps together. The MATLAB, Julia, C++ and Rust examples
 transient are the same program and print the same lines.
 """
 import numpy as np

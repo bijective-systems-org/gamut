@@ -275,9 +275,9 @@
   "where": "alpha > 5 and reynolds > 1000000"
  },
  "native": {
-  "CGNS_LIBRARY": "/opt/anaconda3/envs/myenv/lib/libvtkcgns-9.5.dylib",
+  "CGNS_LIBRARY": "libvtkcgns-9.5.dylib",
   "CGNS_INDEX_BYTES": "8",
-  "EXODUS_LIBRARY": "/opt/anaconda3/envs/myenv/lib/libvtkexodusII-9.5.dylib",
+  "EXODUS_LIBRARY": "libvtkexodusII-9.5.dylib",
   "EXODUS_API_VERSION": "904"
  },
  "input_sha256": "6dab1e65c6fbfbfa4a5bf229571f27467ea4046db846f1b5191c7004f5632933",

@@ -69,7 +69,7 @@ Value Value::strings(std::vector<std::int64_t> shape, std::vector<std::string> i
 
 Value Value::dict(Dict d) {
   Value x;
-  x.kind_ = Kind::Dict;
+  x.kind_ = Kind::Dictionary;
   x.dict_ = std::make_shared<Dict>(std::move(d));
   return x;
 }
@@ -109,7 +109,7 @@ const Value* find_path(const Dict& root, const std::string& path) {
     const auto it = d->find(parts[i]);
     if (it == d->end()) return nullptr;
     if (i + 1 == parts.size()) return &it->second;
-    if (it->second.kind() != Value::Kind::Dict) {
+    if (it->second.kind() != Value::Kind::Dictionary) {
       throw Error("", "\"" + parts[i] + "\" in " + path + " is not a dictionary");
     }
     d = &it->second.as_dict();
@@ -124,7 +124,7 @@ void set_path(Dict& root, const std::string& path, Value v) {
   for (std::size_t i = 0; i + 1 < parts.size(); ++i) {
     auto it = d->find(parts[i]);
     if (it == d->end()) it = d->emplace(parts[i], Value::dict(Dict())).first;
-    if (it->second.kind() != Value::Kind::Dict) {
+    if (it->second.kind() != Value::Kind::Dictionary) {
       throw Error("", "\"" + parts[i] + "\" in " + path + " is not a dictionary");
     }
     d = &it->second.as_dict();

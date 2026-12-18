@@ -23,7 +23,8 @@ An example written in MATLAB has a MATLAB tab, quoted from a program in
 | `gamut.register_model_type(cls)` | `gamut.registerModelType(className)` |
 | `study.related("cl")` | `study.related('cl')`: a struct, its quantiles and derivatives as `containers.Map` |
 | `study.model_numbers("fit")` | `study.modelNumbers('fit')`: a struct |
-| `gamut.append`, `extract`, `write_copy`, `validate` | `gamut.append`, `extract`, `writeCopy`, `validate` |
+| `gamut.append`, `extract`, `write_copy` | `gamut.append`, `extract`, `writeCopy` |
+| `gamut.validate(path)` | `gamut.validate(path)`: a struct array of findings, not a report with `ok`; the file is valid when none has severity `'error'` |
 | `gamut.set_marking_notice(False)` | `warning('off', 'gamut:marking')` |
 
 `help gamut.Study` describes the study object, and `methods(study)` lists
@@ -36,12 +37,15 @@ scalar in units of 1, `struct('alpha', struct('units', 'degree', 'role',
 'condition'))` for a parameter. `select` returns positions counted from 1,
 and every read takes them as `'rows'`: left out, or `':'`, is every row,
 and `[]` is none, so the rows of a `select` that matched nothing read
-nothing. Cells are a cell array `{types, offsets, connectivity}` in VTK's
-convention, as in every language, so the node numbers inside
+nothing. `getRowIds(rows)` takes them as its argument instead, and
+`getPoints(row)`, `getCells(row)` and `getMeshLabel(name, row)` take one
+row the same way. Cells are given as a cell array `{types, offsets,
+connectivity}`, and `getCells` returns the three as separate outputs, in
+VTK's convention, as in every language, so the node numbers inside
 `connectivity` count from 0. The stored codes of a label or mesh label
 also count from 0 in every language: a zone's code is its place in
 `categories` minus one. A refusal is an error whose identifier names the
-rule, such as `gamut:E16`.
+rule when one applies, such as `gamut:E16`.
 
 ## Reading without the package
 
@@ -87,7 +91,7 @@ bounds or on one, negative below them, positive above.
 
 ## Notes
 
-- A file written by MATLAB is the same file Python, Julia and C read: the
+- A file written by MATLAB is the same file every other language reads: the
   library underneath is one and the same.
 - MATLAB loads its own HDF5. The toolbox's library carries its own HDF5
   linked in, so the two never meet; a gateway built from a checkout needs
@@ -97,5 +101,9 @@ bounds or on one, negative below them, positive above.
   caller; only Python's reads convert, through pint.
 - Keep names, table entries and labels to ASCII if MATLAB will read the
   file; the format allows any UTF-8.
+- No MATLAB call matches Python's `get_label_codes`, reading
+  `study.notes` (`setNote` writes notes) or the private records
+  (`set_private`, `get_private`, `private_names`), and `table()` takes no
+  names or rows.
 
 Next: [Julia](julia.md).

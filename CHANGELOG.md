@@ -1,5 +1,64 @@
 # Changelog
 
+## 2.3.3 (2026-12-12)
+
+The file format (`gamut/1`) and the C interface are unchanged.
+
+- A label name longer than 256 KiB no longer breaks the file. Its table
+  could not be made, and a table that already held names was deleted
+  first, so the file was left without it (E9) and its earlier names were
+  lost. Such a table is now made, and a wider table is written beside
+  the old one and takes its place only once whole (SPEC §11.5).
+- Validation reports an object whose values cannot be read under that
+  object's path (E23, or the error's own rule, such as E26) and goes on
+  to check the rest; it stopped at the first such object and reported it
+  under the file. A fault met twice is reported once.
+- An error's path is the object's concept path (`cl`, `cells/types`)
+  wherever the core names an object; the chunk reader and a few
+  refusals gave its HDF5 path (`/cl`). A soft or external link, which is
+  not an object, keeps its HDF5 path (E22).
+- Numbers in findings, in evaluation's warnings and in `describe` read as
+  the shortest text that gives back the same number: a bound of 0.3 is
+  `0.3`, not `2.99999999999999989e-01`, and 2⁵³ is `9007199254740992`,
+  not `9.0072e+15`.
+- The command lines show every text that comes from a file or a
+  document as the core shows a portion marking: a control character, a
+  C1 control or a bidirectional override becomes U+FFFD. `gamut info`
+  printed a category name as stored, so one holding `ESC[2J` cleared the
+  terminal.
+- `create_model` refuses a scalar or field declared by its units alone
+  with E16, as the core does, where it raised a bare `ValueError`: every
+  result of a model file names its model and output.
+- Python's `open` and the C++ header refuse an open mode other than `"r"`
+  or `"a"` with a message that says what the mode may be.
+- `gamut info` says when a shared mesh is a point cloud and marks the
+  generalization group's label, and every command-line argument has a
+  line of help.
+- The core compiles without warnings under GCC 13 and Clang 18, and its
+  sources also compile as C++20; CI's Linux build treats warnings as
+  errors.
+- The Python package is marked as typed (PEP 561), so type checkers read
+  its annotations.
+- A writer refuses, with E26 and before the batch's first write, label
+  names that would take the category tables past what a reader reads
+  when a file opens: 2²⁴ names or 256 MiB in all (SPEC §9.6). Such a file
+  was written, and then no reader opened it.
+- Finding the code of a label's name no longer scans the label's table.
+  Writing 66000 distinct names in one batch took 28.7 s and takes 0.18 s
+  (the core built for Debug, on Linux).
+- The documentation's home pages say what a file holds, which meshes it
+  takes and what it declares, and the references name the calls each
+  language lacks; the command line prints counts without a thousands
+  comma, and kB for thousands of bytes.
+- The conformance corpus has a case for E23, which only the core's own
+  tests covered: a file in which the row ids' gzip chunk inflates to half
+  its size (SPEC §9.6).
+- The conformance corpus has a hostile file for each of the two read
+  limits it had none for, although the security page said it crossed
+  every one: a scalar in one chunk of just over 1 GiB, and a mesh
+  connectivity of 2⁴⁸ + 1 chunks. A read of either is refused with E26
+  before the chunk is decoded or the chunk index read (SPEC §9.6).
+
 ## 2.3.2 (2026-11-26)
 
 The file format (`gamut/1`) and the C interface are unchanged.
@@ -39,7 +98,7 @@ The file format (`gamut/1`) and the C interface are unchanged.
   written as before, because Gamut sets HDF5's format bounds itself: Gamut
   2.3.0 and other readers on HDF5 1.14 read them, and this release reads
   theirs. Building HDF5 with `tools/build_deps.sh` now needs CMake 3.26 or
-  later. `licenses/hdf5.txt` is HDF5 2.2.0's licence, which carries the
+  later. `licenses/hdf5.txt` is HDF5 2.2.0's license, which carries the
   Lawrence Berkeley and Lawrence Livermore notices itself, so
   `licenses/hdf5-lbnl.txt` is gone.
 - Julia: GamutFile is not yet in Julia's General registry, as the 2.3.0
@@ -86,9 +145,9 @@ it (specification §17). The C interface only adds calls.
 - The writer refuses a derivative with respect to coordinates along an
   axis the coordinates do not have (E13). It used to write the file, which
   the validator then refused with the same rule.
-- The conformance corpus has a case for every rule of the specification:
-  E24 and W11 had none, and five more clauses of E8, E15 and E20 are
-  covered.
+- The conformance corpus has a case for every rule of the specification
+  but E23, which the core's own tests cover. E24 and W11 had none, and
+  five more clauses of E8, E15 and E20 are covered.
 - Appending is safe against a crash: the runs go to a copy beside the
   file (`<file>.appending-…`, a clone where the filesystem makes one) that
   replaces the file when it closes. A process killed while it appends, or
@@ -102,8 +161,9 @@ it (specification §17). The C interface only adds calls.
   close fails; it used to close a second time and could publish runs
   while reporting the failure.
 - The Julia package is named `GamutFile`, after the General registry's
-  convention for file-format packages, and is added from the registry:
-  `Pkg.add(name="GamutFile")`, then `using GamutFile`. Calls are spelled
+  convention for file-format packages, and loads with `using GamutFile`.
+  It was to be added from that registry, which does not hold it yet; it
+  is added from the release's tag (see 2.3.1). Calls are spelled
   `GamutFile.open` and so on; nothing else changes. The format, the files
   and the other languages keep the name `gamut`.
 - `Nearest` takes `x` as points × columns as given, in Python, MATLAB and
@@ -450,6 +510,11 @@ it into an evaluation or a copy, and their writers refuse it.
 
 ## 1.2.0 (2026-10-23)
 
+Security: this release fixes
+[GHSA-7pj7-847p-f2c9](https://github.com/bijective-systems-org/gamut/security/advisories/GHSA-7pj7-847p-f2c9).
+Upgrade if you open, validate or append to files from sources you do not
+control.
+
 A file can no longer make a reader or a writer touch another path. A
 dataset whose values HDF5 keeps outside the file, through external storage
 or as a virtual dataset, passed validation and was read from that other
@@ -471,9 +536,10 @@ checked. A chunk that is not stored whole, or that gzip does not inflate
 to its full size, is refused (E23) on reading and before appending
 rewrites it; HDF5 trusts these sizes, and a crafted chunk made it read past
 its memory and return what lay there, or write past it when appending. A
-filter other than gzip and shuffle is not read (E20). Reading a few
-scattered rows or nodes is several times faster, up to twenty times on a
-million-row table, and other reads and writes take the time they did.
+filter other than gzip and shuffle is not read (E20). In
+`bench/scaling.py`, run on release cores before and after the change
+(#88), reading a few scattered rows took up to twenty times less time,
+every other read the same time or less, and writes the same time.
 Building the core needs HDF5 1.14 or later (every package carries 1.14.6).
 
 MATLAB installs from a toolbox, `Gamut.mltbx`, attached to each release:
@@ -571,7 +637,8 @@ holding more values than the validator reads, 2²⁶, is now reported as
 unchecked (W11) rather than passed over in silence.
 
 Opening a file takes about a third less time (0.81 to 0.51 ms on the
-benchmarks' capsule study): the reader opens each object once, for its
+benchmarks' capsule study, a Release build on an Apple M3, measured
+in #81): the reader opens each object once, for its
 attributes, type and shape together, and leaves the storage settings to the
 validator.
 

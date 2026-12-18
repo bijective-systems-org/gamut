@@ -27,7 +27,8 @@ body:
       label: Within version 1, or a new version
       description: >-
         Additive within gamut/1 (SPEC.md section 17: a reader that does
-        not know it reports W5 and goes on), or a new major version.
+        not know it ignores it and goes on, and the validator reports
+        W5), or a new major version.
     validations:
       required: true
   - type: textarea

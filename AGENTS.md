@@ -15,7 +15,7 @@ layers over that interface; a validator; a command line; VTK conversion.
 | Path | Holds |
 |---|---|
 | `SPEC.md` | the format: meaning, layout, validation rules (E1-E27, W1-W11), versions |
-| `corpus/` | valid, rule-breaking and hostile files (`generate.py`) and their expected outcomes, checked from every language (`check.py`, `julia/test/check_corpus.jl`, `matlab/tests/check_corpus.m`) |
+| `corpus/` | valid, rule-breaking and hostile files (`generate.py`) and their expected outcomes, checked from Python, Julia, MATLAB and Rust (`check.py`, `julia/test/check_corpus.jl`, `matlab/tests/check_corpus.m`, `rust/gamut/tests/corpus.rs`) |
 | `include/gamut/gamut.h` | the C interface, the only surface any language uses |
 | `include/gamut/gamut.hpp` | the C++ layer, header-only over `gamut.h`; tested by `tests/header_tests.cpp` against the shared library |
 | `src/` | the core: writer, reader, validator, selector, copies, units grammar |
@@ -59,7 +59,7 @@ layers over that interface; a validator; a command line; VTK conversion.
 - **HDF5 linked in.** Packages link HDF5 statically and export only the
   `gamut_*` symbols: on Linux a core linked to a shared HDF5 crashes beside a
   second HDF5 in the process (h5py's, MATLAB's).
-- **Versions.** The package version (`2.3.2`) is not the format version
+- **Versions.** The package version (`2.3.3`) is not the format version
   (`gamut/1`); a reader refuses another major format version.
 - **Documentation is tested.** Guide and README code blocks are lines of the
   examples and output blocks what they print; benchmark numbers come from
@@ -67,4 +67,6 @@ layers over that interface; a validator; a command line; VTK conversion.
 
 ## Build and test
 
-[CONTRIBUTING.md](CONTRIBUTING.md) lists every check as CI runs it.
+[CONTRIBUTING.md](CONTRIBUTING.md) lists the checks to run locally;
+`.github/workflows/ci.yml` and `.github/workflows/docs.yml` are the full
+set CI runs.

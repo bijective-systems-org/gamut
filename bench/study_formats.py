@@ -243,8 +243,10 @@ def main():
                   "input_sha256": hashlib.sha256(Path(args.study).read_bytes()).hexdigest(),
                   "formats": {}, "reads": {k: getattr(args, k) for k in
                   ("field", "scalar", "row", "node", "region", "where")},
-                  "native": {k: os.environ.get(k) for k in ("CGNS_LIBRARY", "CGNS_INDEX_BYTES",
-                              "EXODUS_LIBRARY", "EXODUS_API_VERSION")}}
+                  "native": {k: (os.path.basename(v) if v and k.endswith("_LIBRARY") else v)
+                             for k in ("CGNS_LIBRARY", "CGNS_INDEX_BYTES",
+                                       "EXODUS_LIBRARY", "EXODUS_API_VERSION")
+                             for v in [os.environ.get(k)]}}
         for name in ("nvidia-physicsnemo", "tensordict", "torch"):
             try:
                 result["machine"]["packages"][name] = metadata.version(name)

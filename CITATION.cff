@@ -3,10 +3,10 @@ message: >-
   If you use Gamut in published work, please cite it as below, and
   name the format version your files declare (the root attribute
   `format`, for example "gamut/1").
-title: "Gamut: an open file format for simulation studies"
+title: "Gamut: an open file format for parametric simulation studies and the models fitted to them"
 type: software
-version: 2.3.2
-date-released: 2026-11-26
+version: 2.3.3
+date-released: 2026-12-12
 authors:
   - name: "Bijective Systems"
 repository-code: "https://github.com/bijective-systems-org/gamut"
@@ -17,12 +17,14 @@ abstract: >-
   simulation study and the models fitted to it. One HDF5 file, laid
   out as a valid netCDF-4 file, holds the run table (parameters with
   roles, labels, statuses, splits and scalar results, every number with
-  its units), the mesh the fields live on, the fields themselves as one
+  its units), time series as a row per saved step, the mesh the fields
+  live on, the fields themselves as one
   block of runs by nodes when the runs share a mesh, uncertainty and
   gradients beside the values they describe, and fitted models in the
-  same terms as the data. One C++ core, with Python, MATLAB, Julia, C and
-  Rust interfaces, implements the specification, and a shared corpus of
-  valid, broken and hostile files holds every language to it.
+  same terms as the data. One C++ core, with Python, MATLAB, Julia, C++, C
+  and Rust interfaces, implements the specification, and a shared corpus of
+  valid, broken and hostile files holds the Python, MATLAB, Julia and Rust
+  layers to it.
 keywords:
   - simulation data
   - parametric study
@@ -32,3 +34,5 @@ keywords:
   - mesh
   - scientific machine learning
   - uncertainty quantification
+  - file format
+  - time series

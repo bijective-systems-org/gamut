@@ -34,8 +34,14 @@ evaluates a model fitted in Python. Without CMake, one builds as
 | `gamut.append`, `extract`, `write_copy`, `validate` | `gamut::append`, `extract`, `write_copy`, `validate` |
 | `gamut.set_marking_notice(show)` | `gamut::set_marking_notice(function)`, empty for stderr |
 
-Model files, notes and private records are written and read through
-`gamut.h`; `study.handle()` gives the open file to pass to it.
+Not in `gamut.hpp`: `kind`, `addons`, `table` (each column is read by
+name), `model_numbers`, a call for a label's codes
+(`study.read<int64_t>(name, rows, gamut::all)` reads them), the notes,
+the private records, model files, writing an int64 constant, a field's
+`vector` or a result's `method`, the storage options (`precision`,
+`round_bits`, `compression`), and a geometry per run in `add_runs`
+(`add_run` takes one run's). `study.handle()` gives the open file to the
+calls of `gamut.h` for the rest.
 
 ### Conventions
 
@@ -56,13 +62,13 @@ writes many runs at once from a column per name, an array's as a
 as rows: `gamut::all`, positions such as `{12}`, or
 `gamut::Selection::range(start, stop)`. A field comes back as a
 `gamut::Array<double>`: the values in C order and their shape, with
-`block(run, k)` for one value. `gamut::open(path, "r", 4)` decompresses
+`a(run, k)` for one value. `gamut::open(path, "r", 4)` decompresses
 large reads in four threads.
 
 A call that is refused throws `gamut::Error`, whose `rule()` names the rule
 of the specification (`"E7"`) when one applies and `path()` what it
 concerns. A study closes when it goes out of scope. Call `close()` to
-finish a file you write: it throws if the file cannot be finished (a
+finish a file being written: it throws if the file cannot be finished (a
 shared mesh never set), whereas leaving the scope then discards the file
 silently. `abandon()` gives up on a file on purpose.
 
@@ -99,7 +105,7 @@ column of values for each named input, a value per row. It returns values
 only: it neither checks the inputs against the parameters' bounds nor
 writes a data file.
 
-`evaluate` in Python, MATLAB and Julia is the core's `gamut_evaluation_*`
+`evaluate` in Python, MATLAB, Julia and Rust is the core's `gamut_evaluation_*`
 calls, which a C program can make itself. The core checks the inputs,
 runs the built-in models, asks the caller for the answers of each model
 of another type, and writes the data file; `gamut.h` describes the order
@@ -112,11 +118,18 @@ runs in C, with no wall label, and prints the last line.
 
 ### The conventions
 
-- Every call returns 0, or returns nonzero and fills a `gamut_error` with the
-  rule of the specification it concerns (when one applies), the path of
-  what it concerns, and a message. No call keeps a pointer it was given.
+- Every call that returns `int` returns 0, or returns nonzero and fills a
+  `gamut_error` with the rule of the specification it concerns (when one
+  applies), the path of what it concerns, and a message; `gamut_units_valid`
+  is the exception, a test that returns 1 when its units parse. No call
+  keeps a pointer it was given, except `gamut_set_marking_notice`, which
+  keeps its function and context until it is called again, and
+  `gamut_evaluation_begin`, whose evaluation keeps the model file handle
+  until `gamut_evaluation_free`.
 - Handles are opaque: `gamut_file` for an open file, `gamut_strings` for a
-  list of names.
+  list of names, `gamut_tree` for a model's numbers, `gamut_evaluation`
+  for an evaluation in progress and `gamut_report` for the findings of a
+  validation.
 - Arrays are the caller's, in C order. Positions count from 0. Each array
   comes with its length, and each array the core fills with its capacity,
   so the core can check them: `gamut_geometry_points` takes the count of
@@ -143,7 +156,7 @@ runs is staged and committed all or nothing:
 ```c
 CHECK(gamut_create("cylinder.gamut", "example sweep", "shared", "fixed", &f, &err));
 CHECK(gamut_declare_coordinates(f, "m", GAMUT_FLOAT64, 2, "", "", &err));
-CHECK(gamut_declare_parameter(f, "gamma", "design", "m2 s-1", GAMUT_FLOAT64, 0, 0, 0, "", &err));
+CHECK(gamut_declare_parameter(f, "gamma", "condition", "m2 s-1", GAMUT_FLOAT64, 0, 0, 0, "", &err));
 CHECK(gamut_declare_result(f, "cp", "node", "1", GAMUT_FLOAT64, "", "", 0, 0, "", "", "", "", -1,
                          "", "", &err));
 CHECK(gamut_geometry_begin(f, &err));
@@ -169,7 +182,12 @@ same way.
 
 `gamut_declare_result` takes every attribute a result can have; an empty
 string leaves a text attribute out, `has_q = 0` the quantile and
-`round_bits = -1` the rounding. The header comments each argument.
+`round_bits = -1` the rounding. The header names the values `where`
+takes; the [specification](specification.md) says what the other
+arguments mean: section 6 for `of`, `statistic`, `q`, `method`,
+`with_respect_to` and a derivative's `axis`, section 4.4 for `vector` and
+a component's `axis`, section 11 for `dtype` and `round_bits`, and
+section 7 for `model` and `output`.
 
 ### Reading
 
@@ -202,7 +220,7 @@ cp at the top of the cylinder, run by run: -3.00 -2.69 -2.39 -2.10 -1.83 -1.57 -
   paths, as in every language; `gamut_append_marked` states the marking
   the result carries.
 - `gamut_set_marking_notice` gives the notice on opening a marked file to
-  a function of yours, called after the call's work, outside its lock; it
+  a function the caller gives, called after the call's work, outside its lock; it
   must not throw or unwind. NULL restores the default, stderr.
 - Only the `gamut_` functions leave the library. A build with
   `GAMUT_STATIC_HDF5` carries its own HDF5, so a program that also links

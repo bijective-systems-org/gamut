@@ -152,6 +152,6 @@ return the stored units, and the programs above convert them.
   read until it is asked for.
 
 Run it: `python examples/08_selecting_parts.py`, or `parts` from
-`examples/matlab`, `examples/julia` and `examples/cpp`
+`examples/matlab`, `examples/julia`, `examples/cpp` and `examples/rust`
 ([installing](../install.md) says how to run each). Next:
 [combining files](09-combining-files.md).

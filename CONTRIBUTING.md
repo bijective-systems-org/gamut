@@ -31,13 +31,38 @@ The specification, the corpus and the core change together.
 
 The core needs CMake 3.16 or later, a C++17 compiler and HDF5 1.14 or
 later (or `tools/build_deps.sh`, which needs CMake 3.26 or later, and
-`-DGAMUT_STATIC_HDF5=ON`, as in [installing](docs/install.md)). From the top of a checkout:
+`-DGAMUT_STATIC_HDF5=ON`, as in [installing](docs/install.md)). CI builds
+with the HDF5 2.2.0 that `tools/build_deps.sh` builds. From the top of a checkout:
 
 ```bash
 cmake -S . -B build -DHDF5_ROOT=/path/to/hdf5
 cmake --build build -j2
 ./build/core_unit_tests && ./build/core_writer_reader_tests
 (cd build && ./header_tests)
+```
+
+CI also runs the three programs built with the address and
+undefined-behavior sanitizers, and on Linux checks that only the C
+interface leaves the library: the `nm` line prints nothing. (CI first
+lowers `vm.mmap_rnd_bits` to 28, since its kernel's default stops ASan.)
+
+```bash
+cmake -S . -B build-asan -DCMAKE_BUILD_TYPE=Debug -DGAMUT_SANITIZE=ON -DHDF5_ROOT=/path/to/hdf5
+cmake --build build-asan -j2
+./build-asan/core_unit_tests && ./build-asan/core_writer_reader_tests
+(cd build-asan && ./header_tests)
+nm -D --defined-only build/libgamut.so | awk '{print $3}' | grep -v '^gamut_'
+```
+
+On Linux, `tests/two_hdf5_linux.sh` builds HDF5 2.2.0 and the core
+twice, linked to a shared HDF5 and with HDF5 linked in, and runs the
+Python suite and the corpus with another HDF5 in the process (h5py's, or
+one preloaded as a host program such as MATLAB holds one); it passes when
+the core with HDF5 linked in does. Its first lines list what it needs,
+and CI runs it on pushes to `main`:
+
+```bash
+WORK=/tmp/two-hdf5 PYTHON=python3 bash tests/two_hdf5_linux.sh
 ```
 
 Python finds the core in `build/` when run from the checkout:
@@ -62,18 +87,20 @@ GAMUT_LIBRARY=build/libgamut.so python corpus/check.py /tmp/corpus
 julia --project=<an environment with JSON and GamutFile> julia/test/check_corpus.jl /tmp/corpus
 ```
 
-Rust's tests, the corpus from Rust, and the check that `bijective-gamut-sys`
-declares what `gamut.h` does, from `rust/` with the core built in
-`build/` (`_pages.py rust FOLDER` checks the examples' output against
-their pages, as for MATLAB and Julia):
+Rust's tests, the corpus from Rust, clippy, and the check that
+`bijective-gamut-sys` declares what `gamut.h` does, from `rust/` with the
+core built in `build/` (`python ../python/tests/_pages.py rust FOLDER`
+checks the examples' output against their pages, as for MATLAB and
+Julia):
 
 ```bash
 GAMUT_LIB_DIR=$PWD/../build GAMUT_CORPUS=/tmp/corpus cargo test
+GAMUT_LIB_DIR=$PWD/../build cargo clippy --all-targets -- -D warnings
 GAMUT_LIB_DIR=$PWD/../build cargo run --example run_table
 python gamut-sys/generate.py --check
 ```
 
-In MATLAB, from `matlab/`: `build_mex`, then `run_tests`, then
+In MATLAB, from `matlab/`: `build_mex`, then `addpath tests; run_tests`, then
 `corpus='/tmp/corpus'; run('tests/check_corpus.m')`. `run_tests` also
 evaluates the model `examples/07_models.py` writes when the environment
 variable `MODEL_FILES` names the folder that script ran in; the Julia
@@ -97,8 +124,9 @@ be.
 
 ## The documentation site
 
-`docs/` reads on GitHub as it is. `mkdocs build` (with
-`pip install "mkdocs-material==9.6.*"`) turns it into a site whose
+`docs/` reads on GitHub as it is. `mkdocs build --strict` (with
+`pip install "mkdocs-material==9.6.*" "mkdocstrings-python==2.0.*" "ruff==0.17.*"`,
+as `.github/workflows/docs.yml` installs) turns it into a site whose
 examples in several languages are tabs: a `/// tab | Python` ... `///`
 block per language around a fenced block, which on GitHub reads as a line
 of text above the code. Choosing a language in one set of tabs switches

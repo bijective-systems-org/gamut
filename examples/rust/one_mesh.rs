@@ -38,7 +38,7 @@ fn main() -> Result<(), gamut::Error> {
 
     let mut study = gamut::create("cylinder.gamut", "example sweep", "shared", "fixed")?;
     study.declare_coordinates("m", 2)?;
-    study.declare_parameter("gamma", "design", "m2 s-1")?;
+    study.declare_parameter("gamma", "condition", "m2 s-1")?;
     study.declare_mesh_label("surface", "node", &["field", "wall"])?;
     study.declare_field("cp", "node", "1")?;
     study.set_mesh(&points, &cells, &[("surface", &surface)])?;

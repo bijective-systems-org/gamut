@@ -11,6 +11,13 @@ std::string result_path(const Result& r) {
   return r.name;
 }
 
+std::int64_t values_per_row(const std::string& where, std::int64_t nodes, std::int64_t cells, int axes) {
+  if (where == "node") return nodes;
+  if (where == "cell") return cells;
+  if (where == "coordinates") return nodes * axes;
+  return 1;
+}
+
 std::string mesh_label_path(const MeshLabel& m) {
   return (m.where == "node" ? "node_labels/" : "cell_labels/") + m.name;
 }

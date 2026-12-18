@@ -4,8 +4,8 @@ build-backend = "scikit_build_core.build"
 
 [project]
 name = "bijective-gamut"
-version = "2.3.2"
-description = "Gamut by Bijective Systems: an open file format for parametric simulation studies and fitted models"
+version = "2.3.3"
+description = "Gamut by Bijective Systems: an open file format for parametric simulation studies and the models fitted to them"
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE", "licenses/*.txt"]
@@ -14,7 +14,8 @@ requires-python = ">=3.11"
 dependencies = ["numpy>=1.26"]
 keywords = ["simulation", "parametric study", "design of experiments", "CFD", "FEA", "HDF5",
             "netCDF", "xarray", "surrogate model", "reduced-order model", "machine learning",
-            "dataset", "MATLAB", "Julia"]
+            "dataset", "file format", "time series", "mesh", "uncertainty quantification",
+            "MATLAB", "Julia", "Rust", "C++"]
 classifiers = [
     "Development Status :: 5 - Production/Stable",
     "Intended Audience :: Science/Research",
@@ -26,6 +27,7 @@ classifiers = [
     "Topic :: Scientific/Engineering",
     "Topic :: Scientific/Engineering :: Physics",
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Typing :: Typed",
 ]
 
 [project.optional-dependencies]

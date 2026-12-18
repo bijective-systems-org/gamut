@@ -1,5 +1,4 @@
-"""Model files and the plug-in interface (spec section 7, interface
-section 5): model numbers as plain dictionaries, the built-in nearest
+"""Model files and the plug-in interface (spec section 7): model numbers as plain dictionaries, the built-in nearest
 neighbor, model types registered by their owning software, and evaluation
 driven from Python with the core writing the result."""
 
@@ -134,21 +133,24 @@ def register_model_type(cls: type) -> type:
 
     The class has (SPEC.md section 7.3):
 
-    type         its name in files; name it after your project:
-                 "mylab.polynomial".
-    load(numbers)  a classmethod: the model from the dictionary `save`
-                 returned.
-    save()       the model's numbers: a dictionary of numbers, text,
-                 booleans, NumPy arrays of booleans, int32, int64 or
-                 float64, and dictionaries of those.
-    call(inputs, wanted)  inputs maps each input the model reads to an
-                 array with a value per row. wanted lists what to return,
-                 each item one of (output, "values"), (output, "std"),
-                 (output, "quantile", q) or (output, "derivative", name).
-                 Returns {output: {"values": ..., "std": ...,
-                 "quantiles": {q: ...}, "derivatives": {name: ...}}} with
-                 what was wanted: a value per row for a scalar, rows x
-                 nodes (or cells) for a field."""
+    - `type`: its name in files; name it after your project, as
+      `"mylab.polynomial"`.
+    - `load(numbers)`: a classmethod, the model from the dictionary `save`
+      returned.
+    - `save()`: the model's numbers, a dictionary of numbers, text,
+      booleans, NumPy arrays of booleans, int32, int64 or float64, and
+      dictionaries of those.
+    - `call(inputs, wanted)`: `inputs` maps each input the model reads to
+      an array whose first axis is the row (rows x length for an array,
+      rows x nodes x axes for coordinates). `wanted` lists what to return,
+      each item one of `(output, "values")`, `(output, "std")`,
+      `(output, "quantile", q)` or `(output, "derivative", name)`. It
+      returns a dictionary keyed by output, each entry holding what was
+      wanted: `{"values": ..., "std": ..., "quantiles": {q: ...}, "derivatives": {name: ...}}`.
+      Values are a value per row for a scalar and rows x nodes (or cells)
+      for a field; a std, a quantile or a derivative has the shape of its
+      values, except a scalar's derivative with respect to "coordinates",
+      rows x nodes x axes."""
     name = getattr(cls, "type", None)
     if not isinstance(name, str) or not name:
         raise GamutError("", "a model type has a class attribute `type`, its name")
@@ -380,9 +382,9 @@ def create_model(path: str, *, writer: str, parameters: Mapping[str, Any] | None
                  b(spec.get("model", "")), b(spec.get("output", "")))
 
         for name, value in (scalars or {}).items():
-            declare(name, dict(value), "scalar")
+            declare(name, _spec(value, "units"), "scalar")
         for name, value in (fields or {}).items():
-            spec = dict(value)
+            spec = _spec(value, "units")
             declare(name, spec, spec.get("at", "node"))
         for name, value in (constants or {}).items():
             number, units = value

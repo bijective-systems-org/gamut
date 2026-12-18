@@ -20,6 +20,7 @@ import json
 import os
 import shutil
 import sys
+import zlib
 
 import h5py
 import numpy as np
@@ -748,6 +749,7 @@ RULES = {
     "E21_start": ("changing", "E21", lambda f: f["mesh/row_node_start"].__setitem__(1, 5)),
     "E22_soft": ("table", "E22", lambda f: f.__setitem__("alias", h5py.SoftLink("/cl"))),
     "E22_external": ("table", "E22", lambda f: f.__setitem__("ext", h5py.ExternalLink("x.h5", "/y"))),
+    "E23_short_inflate": ("table", "E23", lambda f: _short_inflate(f, "row")),
     "E24_four_axes": ("shared_fixed", "E24", lambda f: _four_axes(f)),
     "W1_split": ("table", "W1", lambda f: _add_split(f, [0, 1, 0, 0])),
     "W2_status": ("table", "W2", lambda f: f["status"].__setitem__(2, 1)),
@@ -854,6 +856,15 @@ def _second_status(f):
     d.dims[0].attach_scale(f["row"])
     sattr(d, "role", "status")
     sattr(d, "category", "state")
+
+
+def _short_inflate(f, name):
+    # The first chunk stored again as gzip of half as many zero bytes as it
+    # holds, its filters marked applied: a reader refuses a chunk that does
+    # not inflate to its size rather than read past its buffer (§9.6).
+    d = f[name]
+    whole = d.dtype.itemsize * int(np.prod(d.chunks))
+    d.id.write_direct_chunk((0,) * d.ndim, zlib.compress(bytes(whole // 2), 1))
 
 
 def _four_axes(f):
@@ -1036,6 +1047,41 @@ def hostile_cases(out):
             d.attrs.create(k, v)
         d.dims[0].attach_scale(f["row"])
     cases["hostile_tiny_chunks"] = {"rules": [], "reads": [{"scalar": "cl"}]}
+    # A scalar column in one chunk of 2**27 + 1 values, just over 1 GiB, none
+    # written: reading it, as the validator does, is refused (E26) before a
+    # buffer is sized for the chunk.
+    p = os.path.join(out, "hostile_chunk_huge.gamut")
+    shutil.copy(os.path.join(out, "table.gamut"), p)
+    with h5py.File(p, "r+") as f:
+        attrs = [(k, f["cl"].attrs[k], f["cl"].attrs.get_id(k).dtype)
+                 for k in f["cl"].attrs if k != "DIMENSION_LIST"]
+        n = f["cl"].shape[0]
+        f["cl"].dims[0].detach_scale(f["row"])
+        del f["cl"]
+        d = f.create_dataset("cl", shape=(n,), maxshape=(None,), chunks=((1 << 27) + 1,),
+                             dtype="<f8", compression="gzip", compression_opts=1, shuffle=True)
+        for k, v, t in attrs:
+            d.attrs.create(k, v, dtype=t)
+        d.dims[0].attach_scale(f["row"])
+    cases["hostile_chunk_huge"] = {"rules": ["E26"], "reads": [{"scalar": "cl"}]}
+    # A changing mesh's connectivity declared as 2**48 + 1 one-entry chunks,
+    # 36 of them written. One run's cells are a few entries, under every
+    # other read cap, so reading them reaches the cap on the chunk grid:
+    # refused (E26) before the chunk index is read. The validator does not
+    # walk a connectivity that long (E26).
+    p = os.path.join(out, "hostile_grid_huge.gamut")
+    shutil.copy(os.path.join(out, "changing.gamut"), p)
+    with h5py.File(p, "r+") as f:
+        n = (1 << 48) + 1
+        conn = f["mesh/cell_connectivity"][:]
+        f["mesh/cell_connectivity"].dims[0].detach_scale(f["mesh/index"])
+        del f["mesh/cell_connectivity"]
+        f["mesh/index"].resize((n,))
+        d = f.create_dataset("mesh/cell_connectivity", data=conn, maxshape=(None,), chunks=(1,),
+                             compression="gzip", compression_opts=1, shuffle=True)
+        d.resize((n,))
+        d.dims[0].attach_scale(f["mesh/index"])
+    cases["hostile_grid_huge"] = {"rules": ["E26"], "reads": [{"cells": 0}]}
     # A point cloud whose fixed coordinates claim 2**40 nodes, none written:
     # the support id hashes them, so a checker must refuse before reading.
     p = os.path.join(out, "hostile_points_huge.gamut")

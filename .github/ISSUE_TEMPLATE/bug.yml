@@ -10,6 +10,7 @@ body:
         - Python
         - MATLAB
         - Julia
+        - Rust
         - The core (C or C++)
         - The command line or VTK conversion
         - The specification or the corpus

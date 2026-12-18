@@ -193,7 +193,7 @@ $ gamut info first.gamut
 first.gamut: table, 3 runs
   parameters  alpha [degree] 0 to 4
   results     cl [1]
-  file        ... KB
+  file        ... kB
 $ gamut validate first.gamut
 no errors, no warnings
 ```

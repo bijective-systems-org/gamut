@@ -1,12 +1,15 @@
 /* The C interface of the Gamut core: the one surface every binding
- * (Python, MATLAB, Julia) and C or C++ caller uses.  Opaque handles,
+ * (Python, MATLAB, Julia, Rust) and C or C++ caller uses.  Opaque handles,
  * caller-allocated buffers, UTF-8 strings, and an error record on every
  * failure.  No C++ type and no HDF5 identifier crosses it.
  *
  * Every function returning int returns 0 on success and nonzero on
  * failure, when it fills *err if err is not NULL.  The one exception is
  * gamut_units_valid, a test that returns 1 when its units parse.  No function keeps a
- * pointer the caller passed after it returns.
+ * pointer the caller passed after it returns, except gamut_set_marking_notice,
+ * which keeps its function and context until it is called again, and
+ * gamut_evaluation_begin, whose evaluation keeps the model file handle until
+ * gamut_evaluation_free.
  *
  * Any function may be called from any thread.  Calls that reach a file
  * take turns, one at a time across the process, so threads reading
@@ -34,7 +37,9 @@ extern "C" {
 #endif
 
 /* An error: the rule of spec section 16 when one applies ("E7"), a
- * concept path ("node_fields/p") when one applies, and a message. */
+ * concept path ("node_fields/p") when one applies, and a message.  A soft
+ * or external link, which is not an object, is named by its HDF5 path
+ * ("/alias", E22). */
 typedef struct {
   char rule[8];
   char path[512];
@@ -63,7 +68,7 @@ typedef struct {
   int64_t count;
 } gamut_sel;
 
-/* The library's version ("2.3.2") and the format string it writes
+/* The library's version ("2.3.3") and the format string it writes
  * ("gamut/1").  Static strings; never freed. */
 GAMUT_API const char* gamut_version(void);
 GAMUT_API const char* gamut_format(void);
@@ -209,7 +214,7 @@ GAMUT_API int gamut_open(const char* path, gamut_file** out, gamut_error* err);
  * text is the same block in every language, the marking whole, with CR and
  * CRLF as LF and U+FFFD in place of invalid UTF-8, control characters but
  * LF and TAB, C1 controls and bidirectional overrides and isolates; path is
- * the path the call was given, sanitised the same way.  The sink is called
+ * the path the call was given, sanitized the same way.  The sink is called
  * after the call's work, outside its lock, on failure too, so it may call
  * Gamut; it must not throw or unwind.  Setting a sink, NULL included,
  * forgets which files were shown.  NULL restores the default, text and a
@@ -406,9 +411,15 @@ GAMUT_API void gamut_evaluation_free(gamut_evaluation* ev);
  * first and checks everything before the first row is written.
  * gamut_append adds src's rows to dst in place (new ids continuing dst's,
  * tables merged by name); both need the same declarations, mesh and
- * member geometry.  gamut_extract writes the selected rows of src as a new
+ * member geometry.  If either names a model file in evaluated_from,
+ * both must name the same one.
+ * gamut_extract writes the selected rows of src as a new
  * file, ids kept, tables whole.  gamut_write_copy rewrites src as dst with
- * the default layout, keeping its identity (file_id, created). */
+ * the default layout, keeping its identity (file_id, created).  Both carry
+ * /private whole: its groups, its records of bytes and their attributes.  A
+ * part of it they cannot write back as it is (another kind of dataset or
+ * link, an object linked twice, an attribute other than a scalar int64,
+ * float64 or fixed-length string) is refused before the new file is made. */
 GAMUT_API int gamut_append(const char* dst_path, const char* src_path, int64_t* rows_added,
                        gamut_error* err);
 /* gamut_append, and the result's portion marking (spec section 11.5).

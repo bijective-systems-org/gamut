@@ -27,7 +27,7 @@ const int kMaxDictDepth = 64;
 
 class Value {
  public:
-  enum class Kind { Null, Bool, Int, Float, Str, Numbers, Strings, Dict };
+  enum class Kind { Null, Bool, Int, Float, Str, Numbers, Strings, Dictionary };
 
   Value() = default;
   static Value null() { return Value(); }

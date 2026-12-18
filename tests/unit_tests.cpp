@@ -3,11 +3,13 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <functional>
 #include <string>
 #include <vector>
 
+#include "chunk.hpp"
 #include "h5.hpp"
 #include "gamut/gamut.h"
 #include "names.hpp"
@@ -96,6 +98,61 @@ void test_names() {
   CHECK(!legal_netcdf_name(" a"));
   CHECK(gamut_core::internal::reserved_name("gamut_x"));
   CHECK(gamut_core::internal::iso8601_utc("2026-10-17T00:00:00Z"));
+}
+
+// Numbers in findings and descriptions: the fewest digits that read back
+// as the same double.
+void test_format_f64() {
+  using gamut_core::internal::format_f64;
+  CHECK(format_f64(0.3) == "0.3");
+  CHECK(format_f64(200.0) == "200");
+  CHECK(format_f64(-0.025) == "-0.025");
+  CHECK(format_f64(1e-7) == "1e-07");
+  CHECK(format_f64(0.1 + 0.2) == "0.30000000000000004");
+  CHECK(format_f64(2.0 / 3.0) == "0.6666666666666666");
+  CHECK(format_f64(std::nan("")) == "nan");
+  CHECK(format_f64(-HUGE_VAL) == "-inf");
+  for (const double v : {0.1, 1.0 / 3.0, 6.02214076e23, 4.9e-324, 1.7976931348623157e308}) {
+    CHECK(std::strtod(format_f64(v).c_str(), nullptr) == v);
+  }
+}
+
+// Paths given as UTF-8 reach the filesystem and come back as given, in
+// C++17 and C++20 alike.
+void test_utf8_paths() {
+  using gamut_core::internal::utf8_path;
+  using gamut_core::internal::utf8_string;
+  const std::string name = "\xce\x94p wing \xc3\xa9.gamut";   // "Δp wing é.gamut"
+  CHECK(utf8_string(utf8_path(name)) == name);
+  CHECK(utf8_string(utf8_path("runs/" + name).filename()) == name);
+}
+
+// Errors and findings name an object by its concept path, never by where
+// HDF5 keeps it (spec section 10).
+void test_concept_paths() {
+  using gamut_core::internal::concept_path;
+  CHECK(concept_path("/cl") == "cl");
+  CHECK(concept_path("/categories/status") == "categories/status");
+  CHECK(concept_path("/mesh/node_fields/p") == "node_fields/p");
+  CHECK(concept_path("/mesh/cell_labels/zone") == "cell_labels/zone");
+  CHECK(concept_path("/mesh/coordinates") == "coordinates");
+  CHECK(concept_path("/mesh/cell_connectivity") == "cells/connectivity");
+  CHECK(concept_path("/mesh/row_instance") == "mesh/row_instance");
+  CHECK(concept_path("/models/fit/x") == "models/fit/x");
+  CHECK(concept_path("node_fields/p") == "node_fields/p");
+  CHECK(concept_path("").empty());
+}
+
+// The default chunks of spec section 11.4, along a growing leading axis: an
+// entry wider than T is a chunk of its own, with as many axes as the dataset.
+void test_leading_chunk() {
+  using gamut_core::internal::leading_chunk;
+  using Chunk = std::vector<hsize_t>;
+  CHECK(leading_chunk(8, {}) == Chunk({512}));
+  CHECK(leading_chunk(1000, {}) == Chunk({262}));
+  CHECK(leading_chunk(300000, {}) == Chunk({1}));
+  CHECK(leading_chunk(8, {100000}) == Chunk({1, 32768}));
+  CHECK(leading_chunk(8, {100000, 3}) == Chunk({1, 10922, 3}));
 }
 
 void test_capi_basics() {
@@ -446,6 +503,10 @@ int main() {
       {"units", test_units},
       {"sha256", test_sha256_support_id_example},
       {"names", test_names},
+      {"leading_chunk", test_leading_chunk},
+      {"concept_paths", test_concept_paths},
+      {"format_f64", test_format_f64},
+      {"utf8_paths", test_utf8_paths},
       {"capi", test_capi_basics},
       {"h5", test_h5_roundtrip},
       {"existing_file", test_create_preserves_existing_file},

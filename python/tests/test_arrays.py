@@ -219,4 +219,4 @@ def test_a_registered_model_reads_an_int64_array_exactly(tmp_path):
             assert r.get_array("plies").tolist() == [[1, 2], [3, big]]
             np.testing.assert_array_equal(r.get_scalar("total")[0], 3.0)
     assert [str(w.message) for w in caught] == \
-        ["W4: plies is outside the model's domain [0, 9.0072e+15] in 1 of 2 rows (1 value)"]
+        ["W4: plies is outside the model's domain [0, 9007199254740992] in 1 of 2 rows (1 value)"]

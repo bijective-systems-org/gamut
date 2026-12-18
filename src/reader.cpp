@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <functional>
 #include <limits>
 #include <set>
 
@@ -138,7 +139,7 @@ Schema load_schema(const File& f, const std::string& path) {
     bytes_left -= s.tables[m.name].size() * f.dataset_info(p, false).type.size;
     for (const std::string& entry : s.tables[m.name]) {
       need(entry.find('\0') == std::string::npos && valid_utf8(entry), "E4",
-           p + ": a category name is not valid UTF-8 or holds a NUL", p);
+           p + ": a category name is not valid UTF-8 or holds a NUL", concept_path(p));
     }
   }
   for (const Member& m : f.members("/")) {
@@ -451,7 +452,7 @@ std::pair<std::int64_t, std::int64_t> Reader::span(const std::string& cumulative
 
 std::vector<std::int64_t> Reader::row_instances(const Selection& runs) const {
   const std::int64_t n = runs.count(schema_.rows, "rows");
-  std::vector<std::int64_t> out(checked_count("/mesh/row_instance", 8, {n}));
+  std::vector<std::int64_t> out(checked_count("mesh/row_instance", 8, {n}));
   if (n > 0) file_->read("/mesh/row_instance", DType::Int64, {runs}, out.data(), out.size() * 8);
   return out;
 }
@@ -764,6 +765,56 @@ std::vector<unsigned char> Reader::private_record(const std::string& name) const
   std::vector<unsigned char> out(checked_count(path, 1, {static_cast<std::int64_t>(info.shape[0])}));
   if (!out.empty()) file_->read(path, DType::UInt8, {}, out.data(), out.size());
   return out;
+}
+
+void Reader::walk_private(bool read,
+                          const std::function<void(const std::string&, bool, const std::vector<unsigned char>&)>& object,
+                          const std::function<void(const std::string&, const RawAttr&)>& attribute) const {
+  if (!file_->is_group("/private")) return;
+  auto refuse = [](const std::string& name, const std::string& why) {
+    throw Error("", "the private record \"" + name + "\" cannot be copied as it is (" + why +
+                        "); nothing is written",
+                name);
+  };
+  // Groups and records of bytes, each with attributes the writer writes back
+  // as they are: anything else would come back changed or not at all.
+  auto attributes = [&](const std::string& name, const std::string& path) {
+    file_->each_attribute(path, [&](const RawAttr& a, bool exact) {
+      if (!exact) refuse(name, "its attribute " + a.name + " is not a scalar int64, float64 or fixed-length string");
+      if (attribute) attribute(name, a);
+    });
+  };
+  const std::vector<unsigned char> none;
+  std::function<void(const std::string&, int)> walk = [&](const std::string& below, int depth) {
+    const std::string path = below.empty() ? "/private" : "/private/" + below;
+    if (object) object(below, false, none);
+    attributes(below, path);
+    for (const Member& m : file_->members(path)) {
+      const std::string name = below.empty() ? m.name : below + "/" + m.name;
+      if (m.kind != LinkKind::Hard) refuse(name, std::string("it is ") + link_kind_name(m.kind));
+      if (m.links != 1) refuse(name, "more than one link reaches it");
+      need(legal_netcdf_name(m.name) && !reserved_name(m.name), "E8",
+           "the private record \"" + name + "\" is not a legal name; " + std::string(kLegalName), name);
+      if (m.is_group) {
+        if (depth + 1 >= kMaxGroupDepth) refuse(name, "it is nested deeper than this reader walks");
+        walk(name, depth + 1);
+        continue;
+      }
+      const std::string child = path + "/" + m.name;
+      if (!m.is_dataset) refuse(name, "it is not a group or bytes stored in the file");
+      DType t;
+      const DsetInfo info = file_->dataset_info(child, false);
+      if (!info.is_dataset || info.shape.size() != 1 || !dtype_of(info.type, &t) || t != DType::UInt8 ||
+          !file_->stored_outside(child).empty()) {
+        refuse(name, "it is not a group or bytes stored in the file");
+      }
+      // The count a read would take, checked whether or not this walk reads.
+      checked_count(child, 1, {static_cast<std::int64_t>(info.shape[0])});
+      if (object) object(name, true, read ? private_record(name) : none);
+      attributes(name, child);
+    }
+  };
+  walk("", 0);
 }
 
 Dict Reader::model_numbers(const std::string& id) const {

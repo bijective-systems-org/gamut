@@ -165,7 +165,7 @@ void test_shared_fixed_and_append() {
   {
     auto s = gamut::create("shared.gamut", "header tests", "shared", "fixed");
     s.declare_coordinates("m", 2);
-    s.declare_parameter("gamma", "design", "m2 s-1");
+    s.declare_parameter("gamma", "condition", "m2 s-1");
     s.declare_mesh_label("surface", "node", {"field", "wall"});
     s.declare_field("p", "node", "Pa");
     s.declare_field("q", "cell", "W m-2");
@@ -259,6 +259,13 @@ void test_copies_and_errors() {
   CHECK(gamut::open("many.gamut").get_row_ids().size() == 6);
   CHECK(refused([] { gamut::open("no such file.gamut"); }) != "");
   CHECK(refused([] { gamut::open("table.gamut", "w"); }) == "error");
+  std::string mode;
+  try {
+    gamut::open("table.gamut", "w");
+  } catch (const gamut::Error& e) {
+    mode = e.what();
+  }
+  CHECK(mode == "mode is \"r\" or \"a\", not \"w\"");
   CHECK(refused([] {
           auto s = gamut::create("bad.gamut", "header tests");
           s.declare_parameter("speed", "condition", "m//s");

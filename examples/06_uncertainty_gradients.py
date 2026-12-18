@@ -3,7 +3,7 @@
 Each run stores a lift coefficient with its standard deviation and two
 quantiles (from an ensemble), and its derivative with respect to angle of
 attack (from an adjoint). Each statistic names the result it describes, so
-a reader finds them without naming conventions. The MATLAB, Julia and C++
+a reader finds them without naming conventions. The MATLAB, Julia, C++ and Rust
 examples uncertain are the same program and print the same lines.
 """
 import numpy as np
@@ -32,4 +32,4 @@ with gamut.open("uncertain.gamut") as study:
     print("its derivative with respect to alpha:", related["derivatives"]["alpha"])
     low = study.get_scalar(related["quantiles"][0.05])
     high = study.get_scalar(related["quantiles"][0.95])
-    print(f"90 % band at 8 degrees: {low[-1]:.3f} to {high[-1]:.3f}")
+    print(f"90% band at 8 degrees: {low[-1]:.3f} to {high[-1]:.3f}")

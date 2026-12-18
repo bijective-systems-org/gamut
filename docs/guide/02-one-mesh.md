@@ -23,7 +23,7 @@ The example writes eight runs and appends the ninth.
 ```python
 with gamut.create("cylinder.gamut", writer="example sweep", mesh="shared", per="fixed",
                    coordinates={"units": "m", "axes": 2},
-                   parameters={"gamma": {"units": "m2 s-1", "role": "design"}},
+                   parameters={"gamma": {"units": "m2 s-1", "role": "condition"}},
                    mesh_labels={"surface": {"at": "node", "categories": ["field", "wall"]}},
                    fields={"cp": {"units": "1", "at": "node"}}) as study:
     study.set_mesh(points, cells, labels={"surface": surface})
@@ -38,7 +38,7 @@ with gamut.create("cylinder.gamut", writer="example sweep", mesh="shared", per="
 ```matlab
 study = gamut.create('cylinder.gamut', 'writer', 'example sweep', 'mesh', 'shared', 'per', 'fixed', ...
     'coordinates', struct('units', 'm', 'axes', 2), ...
-    'parameters', struct('gamma', struct('units', 'm2 s-1', 'role', 'design')), ...
+    'parameters', struct('gamma', struct('units', 'm2 s-1', 'role', 'condition')), ...
     'meshLabels', struct('surface', struct('at', 'node', 'categories', {{'field', 'wall'}})), ...
     'fields', struct('cp', struct('units', '1', 'at', 'node')));
 study.setMesh(points, cells, struct('surface', surface));
@@ -55,7 +55,7 @@ study.close();
 ```julia
 GamutFile.create("cylinder.gamut"; writer="example sweep", mesh="shared", per="fixed",
               coordinates=(units="m", axes=2),
-              parameters=Dict("gamma" => (units="m2 s-1", role="design")),
+              parameters=Dict("gamma" => (units="m2 s-1", role="condition")),
               mesh_labels=Dict("surface" => (at="node", categories=["field", "wall"])),
               fields=Dict("cp" => (units="1", at="node"))) do study
     GamutFile.set_mesh!(study; points, cells, labels=Dict("surface" => surface))
@@ -72,7 +72,7 @@ end
 ```cpp
 auto study = gamut::create("cylinder.gamut", "example sweep", "shared", "fixed");
 study.declare_coordinates("m", 2);
-study.declare_parameter("gamma", "design", "m2 s-1");
+study.declare_parameter("gamma", "condition", "m2 s-1");
 study.declare_mesh_label("surface", "node", {"field", "wall"});
 study.declare_field("cp", "node", "1");
 study.set_mesh(points, cells, {{"surface", surface}});
@@ -88,7 +88,7 @@ study.close();
 ```rust
 let mut study = gamut::create("cylinder.gamut", "example sweep", "shared", "fixed")?;
 study.declare_coordinates("m", 2)?;
-study.declare_parameter("gamma", "design", "m2 s-1")?;
+study.declare_parameter("gamma", "condition", "m2 s-1")?;
 study.declare_mesh_label("surface", "node", &["field", "wall"])?;
 study.declare_field("cp", "node", "1")?;
 study.set_mesh(&points, &cells, &[("surface", &surface)])?;
@@ -303,6 +303,6 @@ decompresses only the stored chunks that hold what it asks for.
   runs the file holds.
 
 Run it: `python examples/02_one_mesh.py`, or `one_mesh` from
-`examples/matlab`, `examples/julia` and `examples/cpp`
+`examples/matlab`, `examples/julia`, `examples/cpp` and `examples/rust`
 ([installing](../install.md) says how to run each). Next:
 [geometry families](03-geometry-families.md).

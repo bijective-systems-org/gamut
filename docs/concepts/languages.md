@@ -23,8 +23,9 @@ interface, C++ included:
 ## What that means
 
 A file written in one language is read the same in every other, value for
-value, because one library reads it. A refusal is the same everywhere: the
-core decides it, and every language reports the rule it names (`E7` for
+value, because one library reads it. Refusals come from the core, apart
+from a few argument checks a layer makes before the call, and every
+language reports the rule a refusal names (`E7` for
 units that do not parse), as `GamutError.rule` in Python and Julia, the
 error identifier `gamut:E7` in MATLAB, `gamut::Error::rule()` in C++ and
 Rust, and the `gamut_error` filled by every C call. A condition passed to `select`
@@ -40,10 +41,10 @@ Each language spells the calls its own way, and counts positions its own
 way: from 0 in Python, C++, C and Rust, from 1 in MATLAB and Julia. The codes
 stored for a label or mesh label count from 0 in every language, since
 they are part of the file. The [reference](../reference/matlab.md) gives
-each language's spelling of the same calls.
+each language's spelling of the calls, and the calls it lacks.
 
 Some conveniences live in one language. Python converts units on reads
 and writes (through pint), takes and gives pandas tables, imports and
-exports VTK, and provides the `gamut` command line. Model types of your
-own are registered in Python or MATLAB; Julia, C++, C and Rust evaluate
+exports VTK, and provides the `gamut` command line. Model types other
+than the built-in one are registered in Python or MATLAB; Julia, C++, C and Rust evaluate
 the built-in model.

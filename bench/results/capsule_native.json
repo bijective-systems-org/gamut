@@ -242,9 +242,9 @@
   "where": "mach > 20 and alpha > 0"
  },
  "native": {
-  "CGNS_LIBRARY": "/opt/anaconda3/envs/myenv/lib/libvtkcgns-9.5.dylib",
+  "CGNS_LIBRARY": "libvtkcgns-9.5.dylib",
   "CGNS_INDEX_BYTES": "8",
-  "EXODUS_LIBRARY": "/opt/anaconda3/envs/myenv/lib/libvtkexodusII-9.5.dylib",
+  "EXODUS_LIBRARY": "libvtkexodusII-9.5.dylib",
   "EXODUS_API_VERSION": "904"
  },
  "input_sha256": "c4757c98d126a0d0bb45e830473bc38d2654a3e1b89be45133bda4f2c3869696",

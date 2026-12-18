@@ -516,7 +516,7 @@ def cmd_run(args) -> None:
         results["formats"][fmt] = {**written, **measured}
         print(fmt, json.dumps({k: v.get("median_s", v) if isinstance(v, dict) else v
                                for k, v in results["formats"][fmt].items()}), flush=True)
-    # Every format read the same numbers.
+    # Every format's reads sum to the same totals; the values are not compared one by one.
     for read in ("one_run", "one_node", "region", "query"):
         sums = {f: r[read]["checksum"] for f, r in results["formats"].items() if read in r}
         first = next(iter(sums.values()))

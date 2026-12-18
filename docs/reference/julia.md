@@ -24,7 +24,8 @@ folder with `julia --project=<checkout>/julia <checkout>/examples/julia/run_tabl
 | `study.row_count`, `study.type` | `study.row_count`, `study.type` |
 | `study.related("cl")` | `GamutFile.related(study, "cl")` |
 | `study.model_numbers("fit")` | `GamutFile.model_numbers(study, "fit")` |
-| `gamut.append`, `extract`, `write_copy`, `validate` | `GamutFile.append!`, `extract`, `write_copy`, `validate` |
+| `gamut.append`, `extract`, `write_copy` | `GamutFile.append!`, `extract`, `write_copy` |
+| `gamut.validate(path)` | `GamutFile.validate(path)`: a vector of `Finding`s, not a report with `ok`; the file is valid when none has severity `"error"` |
 | `gamut.set_marking_notice(show)` | `GamutFile.set_marking_notice(show)`: `true` logs with `@info` |
 
 ## Conventions
@@ -38,7 +39,8 @@ language, so the node numbers inside `connectivity` count from 0, and the
 stored codes of a label or mesh label count from 0 too: a zone's code is
 its place in `categories` minus one. A `do` block finishes the file when
 it ends, and removes it if the block throws and the file cannot be
-finished. A refusal throws a `GamutError` that names the rule.
+finished. A refusal throws a `GamutError` that names the rule when one
+applies.
 
 ## Inputs outside a model's range
 
@@ -71,5 +73,8 @@ bounds or on one, negative below them, positive above.
   neighbor; models of other types are registered in Python or MATLAB.
 - `GamutFile.library_path()` names the core library in use, set by
   `GAMUT_LIBRARY`.
+- No Julia call matches reading Python's `study.notes` (`set_note!`
+  writes notes) or the private records (`set_private`, `get_private`,
+  `private_names`).
 
 Next: [C++ and C](c-and-cpp.md).

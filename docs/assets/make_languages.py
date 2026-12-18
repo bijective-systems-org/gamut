@@ -6,8 +6,8 @@ reads and writes a .gamut file through the one C++ core.
 The core exports its C interface only, so every language, C++ included
 (gamut.hpp is a header over gamut.h), reaches it through that interface:
 the strip on the core's edge that each two-way arrow enters. The command
-line is the Python package's. Planned languages are greyed and dashed. The
-file is the Gamut mark (mark.svg, drawn by make_logo.py). The colours and
+line is the Python package's. Planned languages are grayed and dashed. The
+file is the Gamut mark (mark.svg, drawn by make_logo.py). The colors and
 type are those of the README's other figures.
 """
 from __future__ import annotations
@@ -19,6 +19,7 @@ import re
 HERE = os.path.dirname(os.path.abspath(__file__))
 with open(os.path.join(HERE, "fonts", "inter-variable.woff2"), "rb") as font:
     INTER_FONT = base64.b64encode(font.read()).decode("ascii")
+# GitHub's Primer grays, not the house tokens: the README shows the figure on GitHub's light and dark pages.
 THEMES = {
     "light": dict(page="#FFFFFF", ink="#1F2328", soft="#59636E", rule="#D0D7DE",
                   band="#EEF6FE", edge="#74BFF8", arrow="#0070DC"),

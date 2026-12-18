@@ -79,7 +79,7 @@ std::string shown_text(const std::string& s) {
   while (i < s.size()) {
     if (s[i] == '\r') {
       out += '\n';
-      i += i + 1 < s.size() && s[i + 1] == '\n' ? 2 : 1;
+      i += i + 1 < s.size() && s[i + 1] == '\n' ? std::size_t{2} : std::size_t{1};
       continue;
     }
     const auto cp = decode(s, i);

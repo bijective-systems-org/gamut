@@ -2,14 +2,16 @@
 
 Rust reads and writes the same files with the same calls, in Rust's
 spelling: a `Study` that owns the open file and closes it when dropped,
-methods that return a `Result` whose error names the rule, slices for
-values, and positions counted from 0. The `bijective-gamut` crate, `gamut`
+methods that return a `Result` whose error names the rule when one
+applies, slices for values, and positions counted from 0. The
+`bijective-gamut` crate, `gamut`
 in code, is a thin layer over `bijective-gamut-sys`, the declarations of
 `gamut.h`, and links the core
 library ([installing](../install.md)). An example written in Rust has a
 Rust tab, quoted from a program in `examples/rust`; the
-[examples](../guide/README.md) say which are. Run one from `rust/` in a
-checkout with `cargo run --example run_table`.
+[examples](../guide/README.md) say which are. Run one from a working
+folder, with the core built in the checkout's `build/`, as
+`GAMUT_LIB_DIR=<checkout>/build cargo run --manifest-path <checkout>/rust/Cargo.toml --example run_table`.
 
 ## The same calls
 
@@ -80,7 +82,16 @@ bounds or on one, negative below them, positive above.
 - Rust evaluates model files whose models are the built-in nearest
   neighbor; models of other types are registered in Python or MATLAB.
   The crate writes data files, not model files.
-- `study.handle()` gives the open file to the calls of `gamut.h` the
-  crate does not cover, through `bijective-gamut-sys` (`gamut_sys`).
+- Not in the crate: `table` (each column is read by name),
+  `model_numbers`, a call for a label's codes
+  (`study.read::<i64>(name, rows, ..)` reads them), the notes, the private
+  records, writing an int64 constant, a field's `vector` or a result's
+  `method`, the storage options (`precision`, `round_bits`,
+  `compression`), and a geometry per run in `add_runs`
+  (`add_run_with_geometry` gives one run's). `study.handle()` gives the
+  open file to the calls of `gamut.h` for the rest, through
+  `bijective-gamut-sys` (`gamut_sys`).
+- `study.set_threads(n)?` decompresses large field reads in `n` threads,
+  where Python's `gamut.open` takes `threads=n`.
 - The crates carry the version of the core they are made for, and are
   added from the same release tag.

@@ -16,6 +16,7 @@
 #include "h5.hpp"
 #include "nearest.hpp"
 #include "names.hpp"
+#include "schema.hpp"
 #include "sha256.hpp"
 #include "types.hpp"
 #include "units.hpp"
@@ -78,7 +79,7 @@ std::string where_word(const std::string& prefix) {
 // One dataset or served object, as the validator sees it.
 struct Object {
   std::string h5;          // HDF5 path
-  std::string concept;     // concept path for findings
+  std::string path;        // concept path, for findings
   std::string name;
   DsetInfo info;
   std::vector<RawAttr> attrs;
@@ -113,19 +114,32 @@ class Validator {
   void add(const std::string& rule, const std::string& path, const std::string& message) {
     report_.findings.push_back({rule, rule[0] == 'E' ? "error" : "warning", path, message});
   }
-  void guarded(const std::string& path, const std::function<void()>& check) {
+  // Runs a check, and reports a failure under the path of the object that
+  // failed, or else `path` (E23 when it names no rule): false then, and the
+  // validator goes on.
+  bool guarded(const std::string& path, const std::function<void()>& check) {
     try {
       check();
+      return true;
     } catch (const Error& e) {
-      add(e.rule().empty() ? "E23" : e.rule(), path, e.what());
+      add_once(e.rule().empty() ? "E23" : e.rule(), e.path().empty() ? path : e.path(), e.what());
     } catch (const std::exception& e) {
-      add("E23", path, std::string("cannot be read: ") + e.what());
+      add_once("E23", path, std::string("cannot be read: ") + e.what());
     }
+    return false;
+  }
+  // A fault met again (an object read twice, a filter check_storage already
+  // reported) is reported once.
+  void add_once(const std::string& rule, const std::string& path, const std::string& message) {
+    for (const auto& f : report_.findings) {
+      if (f.rule == rule && f.path == path) return;
+    }
+    add(rule, path, message);
   }
 
-  Object object(const std::string& h5, const std::string& concept, const std::string& name);
+  Object object(const std::string& h5, const std::string& path, const std::string& name);
   void check_attrs(const Object& o, const AttrSpec& spec);
-  void check_name(const std::string& name, const std::string& concept, bool root);
+  void check_name(const std::string& name, const std::string& path, bool root);
   bool check_dims(const Object& o, const std::vector<std::string>& dims,
                   const std::vector<std::string>& scale_paths);
   void check_storage(const Object& o, bool leading_class, const std::vector<bool>& growable);
@@ -134,7 +148,7 @@ class Validator {
   std::vector<double> floats(const Object& o);
   // W11, once per object: it holds more than kMaxCheckElements values, so
   // the checks that read its values do not run.
-  void unchecked(const std::string& concept);
+  void unchecked(const std::string& path);
   // Every element of `o` in blocks along its first axis, with its flat
   // index: memory stays bounded whatever the file declares. Skipped above
   // the checker's element cap, as ints() and floats(), and reported (W11).
@@ -175,11 +189,11 @@ class Validator {
   std::vector<std::string> scale_paths_seen_;
 };
 
-Object Validator::object(const std::string& h5, const std::string& concept,
+Object Validator::object(const std::string& h5, const std::string& path,
                          const std::string& name) {
   Object o;
   o.h5 = h5;
-  o.concept = concept;
+  o.path = path;
   o.name = name;
   o.info = file_->dataset_info(h5);
   o.attrs = file_->attributes(h5);
@@ -191,13 +205,13 @@ void Validator::check_attrs(const Object& o, const AttrSpec& spec) {
     if (kMachinery.count(a.name)) continue;
     const auto it = spec.find(a.name);
     if (it == spec.end()) {
-      add("W5", o.concept, "the attribute " + a.name + " is not defined by this version; it is "
-                           "ignored");
+      add("W5", o.path, "the attribute " + a.name + " is not defined by this version; it is "
+                        "ignored");
       continue;
     }
     if (a.too_large) {
-      add("E3", o.concept, a.name + " declares more elements than a reader will read; it must "
-                           "be a scalar");
+      add("E3", o.path, a.name + " declares more elements than a reader will read; it must "
+                        "be a scalar");
       continue;
     }
     bool good = false;
@@ -217,41 +231,41 @@ void Validator::check_attrs(const Object& o, const AttrSpec& spec) {
       const char* want = it->second == Kind::S   ? "a fixed-length UTF-8 string"
                          : it->second == Kind::F ? "a float64"
                                                  : "an integer";
-      add("E3", o.concept, a.name + " must be stored as " + want + " with a scalar dataspace "
-                           "(spec section 9.2)");
+      add("E3", o.path, a.name + " must be stored as " + want + " with a scalar dataspace "
+                        "(spec section 9.2)");
     }
   }
 }
 
-void Validator::check_name(const std::string& name, const std::string& concept, bool root) {
+void Validator::check_name(const std::string& name, const std::string& path, bool root) {
   if (!legal_netcdf_name(name)) {
-    add("E8", concept, "\"" + name + "\" is not a legal name; " + std::string(kLegalName));
+    add("E8", path, "\"" + name + "\" is not a legal name; " + std::string(kLegalName));
   } else if (reserved_name(name)) {
-    add("E8", concept, "\"" + name + "\" takes the reserved prefix gamut_");
+    add("E8", path, "\"" + name + "\" takes the reserved prefix gamut_");
   } else if (root && reserved_root_name(name)) {
-    add("E8", concept, "\"" + name + "\" is a reserved name at the root (spec section 9.3)");
+    add("E8", path, "\"" + name + "\" is a reserved name at the root (spec section 9.3)");
   }
   if (!used_names_.insert(name).second) {
-    add("E8", concept, "the name \"" + name + "\" is used twice; names are unique in a file "
-                       "(spec section 4.4)");
+    add("E8", path, "the name \"" + name + "\" is used twice; names are unique in a file "
+                    "(spec section 4.4)");
   }
 }
 
 void Validator::check_units(const Object& o, bool required) {
   const std::string units = o.text("units");
   if (units.empty()) {
-    if (required) add("E7", o.concept, "units are required; give a UDUNITS string such as Pa or 1");
+    if (required) add("E7", o.path, "units are required; give a UDUNITS string such as Pa or 1");
   } else if (!units_parse(units)) {
-    add("E7", o.concept, "the units \"" + units + "\" do not parse by the grammar of spec "
-                         "section 13");
+    add("E7", o.path, "the units \"" + units + "\" do not parse by the grammar of spec "
+                      "section 13");
   }
 }
 
 bool Validator::check_dims(const Object& o, const std::vector<std::string>& dims,
                            const std::vector<std::string>& scale_paths) {
   if (o.info.shape.size() != dims.size()) {
-    add("E5", o.concept, "has " + std::to_string(o.info.shape.size()) + " axes and spec section "
-                         "10 gives it " + std::to_string(dims.size()));
+    add("E5", o.path, "has " + std::to_string(o.info.shape.size()) + " axes and spec section "
+                      "10 gives it " + std::to_string(dims.size()));
     return false;
   }
   for (std::size_t a = 0; a < dims.size(); ++a) {
@@ -261,33 +275,33 @@ bool Validator::check_dims(const Object& o, const std::vector<std::string>& dims
     if (mesh_kind_ == "shared" && dims[a] == "node") want = n_nodes_;
     if (mesh_kind_ == "shared" && dims[a] == "cell") want = n_cells_;
     if (want >= 0 && static_cast<std::int64_t>(o.info.shape[a]) != want) {
-      add("E5", o.concept, "axis " + std::to_string(a) + " (" + dims[a] + ") has " +
-                           std::to_string(o.info.shape[a]) + " entries and needs " +
-                           std::to_string(want));
+      add("E5", o.path, "axis " + std::to_string(a) + " (" + dims[a] + ") has " +
+                        std::to_string(o.info.shape[a]) + " entries and needs " +
+                        std::to_string(want));
     }
     const auto& attached = o.info.scales.size() > a ? o.info.scales[a] : std::vector<std::string>();
     if (attached.size() != 1) {
-      add("E19", o.concept, "axis " + std::to_string(a) + " needs exactly one dimension scale, "
-                            "named " + dims[a] + ", and has " + std::to_string(attached.size()));
+      add("E19", o.path, "axis " + std::to_string(a) + " needs exactly one dimension scale, "
+                         "named " + dims[a] + ", and has " + std::to_string(attached.size()));
       continue;
     }
     if (attached[0] != dims[a]) {
-      add("E19", o.concept, "axis " + std::to_string(a) + " is attached to " + attached[0] +
-                            " and should be " + dims[a]);
+      add("E19", o.path, "axis " + std::to_string(a) + " is attached to " + attached[0] +
+                         " and should be " + dims[a]);
       continue;
     }
     // The scale §10 names, not another of its name elsewhere in the file.
     if (o.info.scale_keys.size() > a && o.info.scale_keys[a].size() == 1 &&
         o.info.scale_keys[a][0] != file_->object_key(scale_paths[a])) {
-      add("E19", o.concept, "axis " + std::to_string(a) + " is attached to a scale named " +
-                            dims[a] + " that is not " + scale_paths[a].substr(1));
+      add("E19", o.path, "axis " + std::to_string(a) + " is attached to a scale named " +
+                         dims[a] + " that is not " + scale_paths[a].substr(1));
       continue;
     }
     const DsetInfo s = file_->dataset_info(scale_paths[a], false);
     if (s.is_dataset && s.shape.size() == 1 && s.shape[0] != o.info.shape[a]) {
-      add("E19", o.concept, "axis " + std::to_string(a) + " has " + std::to_string(o.info.shape[a]) +
-                            " entries and its scale " + dims[a] + " says " +
-                            std::to_string(s.shape[0]));
+      add("E19", o.path, "axis " + std::to_string(a) + " has " + std::to_string(o.info.shape[a]) +
+                         " entries and its scale " + dims[a] + " says " +
+                         std::to_string(s.shape[0]));
     }
   }
   return true;
@@ -302,25 +316,25 @@ void Validator::check_storage(const Object& o, bool leading_class,
     any_unlimited = any_unlimited || unlimited;
     const bool may = a < growable.size() && growable[a];
     if (unlimited && !may) {
-      add("E19", o.concept, "axis " + std::to_string(a) + " is unlimited and spec section 10 "
-                            "does not let it grow");
+      add("E19", o.path, "axis " + std::to_string(a) + " is unlimited and spec section 10 "
+                         "does not let it grow");
     }
   }
   if (any_unlimited && !i.chunked) {
-    add("E20", o.concept, "a dataset with a growable axis must be chunked");
+    add("E20", o.path, "a dataset with a growable axis must be chunked");
   }
   for (const auto& flt : i.filters) {
     const bool ok = flt.first == H5Z_FILTER_SHUFFLE ||
                     (flt.first == H5Z_FILTER_DEFLATE && !flt.second.empty() &&
                      flt.second[0] >= 1 && flt.second[0] <= 9);
     if (!ok) {
-      add("E20", o.concept, "uses filter " + std::to_string(flt.first) + "; only gzip (levels 1 "
-                            "to 9) and shuffle are allowed (spec section 11.2)");
+      add("E20", o.path, "uses filter " + std::to_string(flt.first) + "; only gzip (levels 1 "
+                         "to 9) and shuffle are allowed (spec section 11.2)");
     }
   }
   if (i.has_fill_value_set || o.has("_FillValue")) {
-    add("E20", o.concept, "sets a fill value; every element is written and no fill value is "
-                          "declared (spec section 11.1)");
+    add("E20", o.path, "sets a fill value; every element is written and no fill value is "
+                       "declared (spec section 11.1)");
   }
   if (i.chunked && !i.shape.empty()) {
     const std::size_t item = i.type.size == 0 ? 1 : i.type.size;
@@ -330,8 +344,8 @@ void Validator::check_storage(const Object& o, bool leading_class,
     // Only the leading axis is compared for size; trailing axes must not
     // exceed the default either.
     if (chunk_larger_than_default(i.chunk, dflt)) {
-      add("W6", o.concept, "its chunks are larger than the default of spec section 11.4, which "
-                           "makes partial reads slower; rewriting the file restores it");
+      add("W6", o.path, "its chunks are larger than the default of spec section 11.4, which "
+                        "makes partial reads slower; rewriting the file restores it");
     }
   }
 }
@@ -350,16 +364,16 @@ std::size_t elements(const std::vector<hsize_t>& shape, std::size_t cap) {
 
 }  // namespace
 
-void Validator::unchecked(const std::string& concept) {
-  if (!unchecked_.insert(concept).second) return;
-  add("W11", concept, "holds more than " + std::to_string(kMaxCheckElements) +
-                          " values, the validator's limit, so its values were not checked");
+void Validator::unchecked(const std::string& path) {
+  if (!unchecked_.insert(path).second) return;
+  add("W11", path, "holds more than " + std::to_string(kMaxCheckElements) +
+                       " values, the validator's limit, so its values were not checked");
 }
 
 template <class T, class F>
 void Validator::each(const Object& o, F f) {
   const std::size_t n = elements(o.info.shape, kMaxCheckElements);
-  if (n > kMaxCheckElements) unchecked(o.concept.empty() ? o.h5 : o.concept);
+  if (n > kMaxCheckElements) unchecked(o.path);
   if (n > kMaxCheckElements || n == 0 || o.info.shape.empty()) return;
   const std::size_t stride = n / static_cast<std::size_t>(o.info.shape[0]);
   // Small blocks also bound what HDF5 keeps per chunk touched.
@@ -381,7 +395,7 @@ void Validator::each(const Object& o, F f) {
 std::vector<std::int64_t> Validator::ints(const Object& o) {
   const std::size_t n = elements(o.info.shape, kMaxCheckElements);
   if (n > kMaxCheckElements) {
-    unchecked(o.concept.empty() ? o.h5 : o.concept);
+    unchecked(o.path);
     return {};
   }
   std::vector<std::int64_t> out(n);
@@ -392,7 +406,7 @@ std::vector<std::int64_t> Validator::ints(const Object& o) {
 std::vector<double> Validator::floats(const Object& o) {
   const std::size_t n = elements(o.info.shape, kMaxCheckElements);
   if (n > kMaxCheckElements) {
-    unchecked(o.concept.empty() ? o.h5 : o.concept);
+    unchecked(o.path);
     return {};
   }
   std::vector<double> out(n);
@@ -413,8 +427,8 @@ bool Validator::check_cells(const Object& t, const Object& o, const Object& c,
   for (const Object* x : {&t, &o, &c}) {
     if (x->info.shape.size() != 1) return false;   // check_dims reports the shape
     if (x->info.shape[0] > kMaxDatasetElements) {
-      add("E26", x->concept, "holds " + std::to_string(x->info.shape[0]) + " entries, more than the " +
-                                 std::to_string(kMaxDatasetElements) + " a checker reads");
+      add("E26", x->path, "holds " + std::to_string(x->info.shape[0]) + " entries, more than the " +
+                              std::to_string(kMaxDatasetElements) + " a checker reads");
       return false;
     }
   }
@@ -517,7 +531,7 @@ bool Validator::check_cells(const Object& t, const Object& o, const Object& c,
 void Validator::root_attrs() {
   Object root;
   root.h5 = "/";
-  root.concept = "";
+  root.path = "";
   root.attrs = file_->attributes("/");
   check_attrs(root, kRootAttrs);
   const std::string format = root.text("format");
@@ -559,8 +573,8 @@ void Validator::walk_links() {
     const Group here = todo.back();
     todo.pop_back();
     if (here.depth > kMaxGroupDepth) {
-      add("E26", here.path, "nested deeper than this reader walks (" +
-                            std::to_string(kMaxGroupDepth) + ")");
+      add("E26", concept_path(here.path), "nested deeper than this reader walks (" +
+                                              std::to_string(kMaxGroupDepth) + ")");
       continue;
     }
     for (const Member& m : file_->members(here.path)) {
@@ -574,10 +588,10 @@ void Validator::walk_links() {
       }
       if (m.is_dataset) {
         // One dataset that cannot be opened is reported, and the walk goes on.
-        guarded(child, [&] {
+        guarded(concept_path(child), [&] {
           const std::string outside = file_->stored_outside(child);
           if (!outside.empty()) {
-            add("E22", child, outside);
+            add("E22", concept_path(child), outside);
             stored_outside_ = true;
           }
         });
@@ -603,23 +617,23 @@ void Validator::tables() {
   std::size_t entries_left = kMaxTableEntries, bytes_left = kMaxTableBytes;
   for (const Member& m : file_->members("/categories")) {
     if (m.kind != LinkKind::Hard) continue;
-    const std::string concept = "categories/" + m.name;
-    guarded(concept, [&] {
+    const std::string path = "categories/" + m.name;
+    guarded(path, [&] {
       if (!m.is_dataset) {
-        add("W5", concept, "is not a table and is ignored");
+        add("W5", path, "is not a table and is ignored");
         return;
       }
-      Object o = object("/categories/" + m.name, concept, m.name);
+      Object o = object("/categories/" + m.name, path, m.name);
       if (!legal_netcdf_name(m.name) || reserved_name(m.name)) {
-        add("E8", concept, "\"" + m.name + "\" is not a legal table name");
+        add("E8", path, "\"" + m.name + "\" is not a legal table name");
       }
       check_attrs(o, kNone);
       if (o.info.type.klass != H5T_STRING || o.info.type.variable_length) {
-        add("E4", concept, "a category table is a fixed-length UTF-8 string dataset");
+        add("E4", path, "a category table is a fixed-length UTF-8 string dataset");
         return;
       }
       if (o.info.type.cset != H5T_CSET_UTF8 || o.info.type.strpad != H5T_STR_NULLPAD) {
-        add("E4", concept, "a category table is UTF-8 and NUL-padded");
+        add("E4", path, "a category table is UTF-8 and NUL-padded");
       }
       check_dims(o, {"category_" + m.name}, {"/category_" + m.name});
       check_storage(o, true, {true});
@@ -631,18 +645,18 @@ void Validator::tables() {
       bool repeated = false, invalid = false;
       for (const auto& e : entries) {
         if (!valid_utf8(e) && !invalid) {
-          add("E4", concept, "an entry is not valid UTF-8");
+          add("E4", path, "an entry is not valid UTF-8");
           invalid = true;
         }
         if (!seen.insert(e).second && !repeated) {   // once a table, not once a repeat
-          add("E9", concept, "the entry \"" + e + "\" is listed twice");
+          add("E9", path, "the entry \"" + e + "\" is listed twice");
           repeated = true;
         }
         longest = std::max(longest, e.size());
       }
       if (o.info.type.size > longest) {
-        add("W7", concept, "its strings are " + std::to_string(o.info.type.size) +
-                           " bytes wide and the longest entry needs " + std::to_string(longest));
+        add("W7", path, "its strings are " + std::to_string(o.info.type.size) +
+                        " bytes wide and the longest entry needs " + std::to_string(longest));
       }
       tables_[m.name] = entries;
     });
@@ -818,11 +832,13 @@ void Validator::root_objects() {
       continue;
     }
     const std::int64_t size = static_cast<std::int64_t>(tables_[table].size());
-    each<std::int64_t>(o, [&](std::size_t i, std::int64_t c) {
-      if (c >= 0 && c < size) return true;
-      add("E9", kv.first, "row " + std::to_string(i) + " has code " + std::to_string(c) +
-                          ", outside its table of " + std::to_string(size));
-      return false;
+    guarded(kv.first, [&] {
+      each<std::int64_t>(o, [&](std::size_t i, std::int64_t c) {
+        if (c >= 0 && c < size) return true;
+        add("E9", kv.first, "row " + std::to_string(i) + " has code " + std::to_string(c) +
+                            ", outside its table of " + std::to_string(size));
+        return false;
+      });
     });
   }
   if (status > 1) add("E15", "", "a file has at most one status label");
@@ -852,7 +868,7 @@ void Validator::mesh() {
   }
   Object m;
   m.h5 = "/mesh";
-  m.concept = "mesh";
+  m.path = "mesh";
   m.attrs = file_->attributes("/mesh");
   check_attrs(m, kMeshAttrs);
   mesh_kind_ = m.text("kind");
@@ -976,27 +992,27 @@ void Validator::mesh() {
   for (const char* prefix : {"node_labels", "cell_labels"}) {
     for (const Member& mm : file_->members(std::string("/mesh/") + prefix)) {
       if (mm.kind != LinkKind::Hard) continue;
-      const std::string concept = std::string(prefix) + "/" + mm.name;
-      guarded(concept, [&] {
-        Object o = object(std::string("/mesh/") + prefix + "/" + mm.name, concept, mm.name);
-        check_name(mm.name, concept, false);
+      const std::string path = std::string(prefix) + "/" + mm.name;
+      guarded(path, [&] {
+        Object o = object(std::string("/mesh/") + prefix + "/" + mm.name, path, mm.name);
+        check_name(mm.name, path, false);
         check_attrs(o, kMeshLabelAttrs);
         DType d;
         if (!dtype_of(o.info.type, &d) || (d != DType::Int32 && d != DType::Int64)) {
-          add("E4", concept, "a mesh label is int32 or int64");
+          add("E4", path, "a mesh label is int32 or int64");
         }
         const std::string w = where_word(prefix);
-        if (w == "cell" && !cells) add("E5", concept, "a mesh without cells has no cell labels");
+        if (w == "cell" && !cells) add("E5", path, "a mesh without cells has no cell labels");
         if (check_dims(o, {w}, {"/mesh/" + w})) check_storage(o, false, {!shared});
         const std::string table = o.text("category");
         if (!table.empty()) {
           if (!tables_.count(table)) {
-            add("E9", concept, "category names no table");
+            add("E9", path, "category names no table");
           } else {
             const std::int64_t size = static_cast<std::int64_t>(tables_[table].size());
             for (const auto v : ints(o)) {
               if (v < 0 || v >= size) {
-                add("E9", concept, "a code is outside its table");
+                add("E9", path, "a code is outside its table");
                 break;
               }
             }
@@ -1010,23 +1026,23 @@ void Validator::mesh() {
   for (const char* prefix : {"node_fields", "cell_fields"}) {
     for (const Member& mm : file_->members(std::string("/mesh/") + prefix)) {
       if (mm.kind != LinkKind::Hard) continue;
-      const std::string concept = std::string(prefix) + "/" + mm.name;
-      guarded(concept, [&] {
+      const std::string path = std::string(prefix) + "/" + mm.name;
+      guarded(path, [&] {
         if (!mm.is_dataset) {
-          add("E5", concept, "a field is a dataset (a served field is a zero-length one)");
+          add("E5", path, "a field is a dataset (a served field is a zero-length one)");
           return;
         }
-        Object o = object(std::string("/mesh/") + prefix + "/" + mm.name, concept, mm.name);
-        check_name(mm.name, concept, false);
+        Object o = object(std::string("/mesh/") + prefix + "/" + mm.name, path, mm.name);
+        check_name(mm.name, path, false);
         check_attrs(o, kResultAttrs);
-        if (o.has("role")) add("W5", concept, "a field carries no role; it is ignored");
+        if (o.has("role")) add("W5", path, "a field carries no role; it is ignored");
         DType d;
         if (!dtype_of(o.info.type, &d) || (d != DType::Float32 && d != DType::Float64)) {
-          add("E4", concept, "a field is float32 or float64");
+          add("E4", path, "a field is float32 or float64");
         }
         check_units(o, true);
         const std::string w = where_word(prefix);
-        if (w == "cell" && !cells) add("E5", concept, "a mesh without cells has no cell fields");
+        if (w == "cell" && !cells) add("E5", path, "a mesh without cells has no cell fields");
         if (shared) {
           if (check_dims(o, {"row", w}, {"/row", "/mesh/" + w})) check_storage(o, true, {true, false});
         } else {
@@ -1258,8 +1274,8 @@ void Validator::models() {
     for (const auto* group : {&scalars_, &fields_}) {
       for (const auto& kv : *group) {
         if (kv.second.has("model")) {
-          add("E16", kv.second.concept, "a data file stores its results; model belongs to model "
-                                        "files");
+          add("E16", kv.second.path, "a data file stores its results; model belongs to model "
+                                     "files");
         }
       }
     }
@@ -1273,10 +1289,10 @@ void Validator::models() {
   }
   for (const Member& m : file_->members("/models")) {
     if (m.kind != LinkKind::Hard || !m.is_group) continue;
-    const std::string concept = "models/" + m.name;
+    const std::string path = "models/" + m.name;
     Object o;
     o.h5 = "/models/" + m.name;
-    o.concept = concept;
+    o.path = path;
     o.attrs = file_->attributes(o.h5);
     std::vector<RawAttr> named;
     for (const auto& a : o.attrs) {
@@ -1285,13 +1301,13 @@ void Validator::models() {
     Object only = o;
     only.attrs = named;
     check_attrs(only, kModelAttrs);
-    if (o.text("type").empty()) add("E17", concept, "a model needs its type");
-    if (!o.has("inputs")) add("E17", concept, "a model lists its inputs");
+    if (o.text("type").empty()) add("E17", path, "a model needs its type");
+    if (!o.has("inputs")) add("E17", path, "a model lists its inputs");
     const auto inputs = split_spaces(o.text("inputs"));
     for (const auto& in : inputs) {
       if (in != "coordinates" && !parameters_.count(in) && !arrays_.count(in) && !labels_.count(in)) {
-        add("E17", concept, "the input \"" + in + "\" is not a parameter, an array, a label or "
-                            "coordinates");
+        add("E17", path, "the input \"" + in + "\" is not a parameter, an array, a label or "
+                         "coordinates");
       }
     }
     model_ids_.insert(m.name);
@@ -1339,14 +1355,14 @@ void Validator::models() {
         }
       }
     };
-    guarded(concept, [&] { model_scales(o.h5, 0); });
-    guarded(concept, [&] {
+    guarded(path, [&] { model_scales(o.h5, 0); });
+    guarded(path, [&] {
       const Dict numbers = read_dict_group(*file_, o.h5, true);
       if (o.text("type") != "nearest") return;
       const Nearest nm = nearest_from(numbers);
       if (std::set<std::string>(nm.columns.begin(), nm.columns.end()) !=
           std::set<std::string>(inputs.begin(), inputs.end())) {
-        add("E17", concept, "a nearest model's columns are exactly its inputs");
+        add("E17", path, "a nearest model's columns are exactly its inputs");
       }
       for (std::size_t j = 0; j < nm.columns.size(); ++j) {
         const std::string& c = nm.columns[j];
@@ -1354,7 +1370,7 @@ void Validator::models() {
         const bool array = it == parameters_.end();
         if (array) it = arrays_.find(c);
         if (it == arrays_.end()) {
-          add("E17", concept, "a nearest model reads parameters and arrays only (" + c + ")");
+          add("E17", path, "a nearest model reads parameters and arrays only (" + c + ")");
           continue;
         }
         const DsetInfo& info = it->second.info;
@@ -1362,15 +1378,38 @@ void Validator::models() {
                                    : info.shape.size() == 2 ? static_cast<std::int64_t>(info.shape[1])
                                                             : -1;
         if (nm.widths[j] != width) {
-          add("E17", concept, "a nearest model's width for " + c + " is " +
-                              std::to_string(nm.widths[j]) + ", and " + c +
-                              (array ? " has " + std::to_string(width) + " values"
-                                     : " is a parameter, of width 1"));
+          add("E17", path, "a nearest model's width for " + c + " is " +
+                           std::to_string(nm.widths[j]) + ", and " + c +
+                           (array ? " has " + std::to_string(width) + " values"
+                                  : " is a parameter, of width 1"));
         }
         const auto lo = it->second.real("lower"), hi = it->second.real("upper");
         if (!lo || !hi || *lo != nm.lower[j] || *hi != nm.upper[j]) {
-          add("E17", concept, "a nearest model's bounds equal its inputs' bounds (" + c + ")");
+          add("E17", path, "a nearest model's bounds equal its inputs' bounds (" + c + ")");
         }
+      }
+      // Each output evaluation reads, for a result the model serves or for
+      // coordinates it computes, with as many values per point as evaluation
+      // asks per row.
+      auto reads = [&](const std::string& output, std::int64_t want, const std::string& by) {
+        if (output.empty()) return;   // reported with the result
+        if (nm.outputs.count(output) == 0) {
+          add("E17", path, "a nearest model has no output " + output + ", which " + by + " reads");
+        } else if (const std::int64_t have = nearest_output_size(nm, output); have != want) {
+          add("E17", path, "a nearest model's output " + output + " has " + std::to_string(have) +
+                           " values per point, and " + by + " reads " + std::to_string(want));
+        }
+      };
+      for (const auto* group : {&scalars_, &fields_}) {
+        for (const auto& kv : *group) {
+          const Object& r = kv.second;
+          if (r.text("model") != m.name) continue;
+          const std::string where = group == &scalars_ ? "scalar" : where_word(r.h5.substr(sizeof("/mesh/") - 1));
+          reads(r.text("output"), values_per_row(where, n_nodes_, n_cells_, axes_), r.path);
+        }
+      }
+      if (coordinate_model_ == m.name) {
+        reads(coordinate_output_, values_per_row("coordinates", n_nodes_, n_cells_, axes_), "coordinates");
       }
     });
   }
@@ -1391,11 +1430,11 @@ void Validator::models() {
       const Object& o = kv.second;
       const std::string model = o.text("model");
       if (model.empty()) {
-        add("E16", o.concept, "every result of a model file names the model that computes it");
+        add("E16", o.path, "every result of a model file names the model that computes it");
       } else if (!model_ids_.count(model)) {
-        add("E17", o.concept, "names the model \"" + model + "\", which does not exist");
+        add("E17", o.path, "names the model \"" + model + "\", which does not exist");
       } else if (o.text("output").empty()) {
-        add("E17", o.concept, "a served result names its model's output");
+        add("E17", o.path, "a served result names its model's output");
       }
     }
   }
@@ -1409,90 +1448,90 @@ void Validator::relations_and_vectors() {
   for (const auto& kv : results) {
     const Object& o = *kv.second;
     const std::string of = o.text("of"), stat = o.text("statistic"), wrt = o.text("with_respect_to");
-    const bool is_field = o.concept.find('/') != std::string::npos;
-    const std::string loc = is_field ? where_word(o.concept) : "scalar";
+    const bool is_field = o.path.find('/') != std::string::npos;
+    const std::string loc = is_field ? where_word(o.path) : "scalar";
     // A statistic this version does not define: read as a plain result, so its
     // relation is not checked, but its vector and axis still are.
     const bool plain = !stat.empty() && stat != "std" && stat != "quantile";
     if (plain) {
-      add("W5", o.concept, "the statistic \"" + stat + "\" is not defined by this version; the "
-                           "result is read as a plain result");
+      add("W5", o.path, "the statistic \"" + stat + "\" is not defined by this version; the "
+                        "result is read as a plain result");
     }
     if (!plain) {
-      if (o.has("q") && stat != "quantile") add("E12", o.concept, "q belongs to a quantile");
+      if (o.has("q") && stat != "quantile") add("E12", o.path, "q belongs to a quantile");
       if (stat == "quantile") {
         const auto q = o.real("q");
-        if (!q || !(*q > 0.0 && *q < 1.0)) add("E12", o.concept, "a quantile needs q in (0, 1)");
+        if (!q || !(*q > 0.0 && *q < 1.0)) add("E12", o.path, "a quantile needs q in (0, 1)");
       }
       if (!stat.empty() && !wrt.empty()) {
-        add("E12", o.concept, "a result is a statistic or a derivative, not both");
+        add("E12", o.path, "a result is a statistic or a derivative, not both");
       }
       if ((!stat.empty() || !wrt.empty()) && of.empty()) {
-        add("E12", o.concept, "a relation names its result in of");
+        add("E12", o.path, "a relation names its result in of");
       }
       if (!of.empty() && stat.empty() && wrt.empty()) {
-        add("E12", o.concept, "of needs a statistic or with_respect_to");
+        add("E12", o.path, "of needs a statistic or with_respect_to");
       }
       if (!of.empty()) {
         const auto t = results.find(of);
         if (t == results.end()) {
-          add("E12", o.concept, "of names \"" + of + "\", which is not a result");
+          add("E12", o.path, "of names \"" + of + "\", which is not a result");
         } else {
           const Object& target = *t->second;
           if (!target.text("statistic").empty() || !target.text("with_respect_to").empty()) {
-            add("E12", o.concept, "of names a relation");
+            add("E12", o.path, "of names a relation");
           }
-          const bool target_field = target.concept.find('/') != std::string::npos;
-          const std::string tloc = target_field ? where_word(target.concept) : "scalar";
+          const bool target_field = target.path.find('/') != std::string::npos;
+          const std::string tloc = target_field ? where_word(target.path) : "scalar";
           if (wrt == "coordinates") {
             if (!(loc == "node" && tloc == "scalar")) {
-              add("E12", o.concept, "a derivative with respect to node position is a node field whose "
-                                    "of is a scalar");
+              add("E12", o.path, "a derivative with respect to node position is a node field whose "
+                                 "of is a scalar");
             }
           } else if (tloc != loc) {
-            add("E12", o.concept, "a relation has the location of its of");
+            add("E12", o.path, "a relation has the location of its of");
           }
           if ((stat == "std" || stat == "quantile") && target.text("units") != o.text("units")) {
-            add("E12", o.concept, "a " + stat + " has the units of its result");
+            add("E12", o.path, "a " + stat + " has the units of its result");
           }
         }
       }
       if (!wrt.empty() && wrt != "coordinates" && !parameters_.count(wrt)) {
-        add("E12", o.concept, "with_respect_to names \"" + wrt + "\", which is not a parameter" +
-                              std::string(arrays_.count(wrt) ? " (it is an array)" : ""));
+        add("E12", o.path, "with_respect_to names \"" + wrt + "\", which is not a parameter" +
+                           std::string(arrays_.count(wrt) ? " (it is an array)" : ""));
       }
       if (wrt == "coordinates" && o.text("axis").empty()) {
-        add("E12", o.concept, "a derivative with respect to coordinates names its axis");
+        add("E12", o.path, "a derivative with respect to coordinates names its axis");
       }
     }
     const std::string vec = o.text("vector"), axis = o.text("axis");
     if (!vec.empty()) {
-      if (!is_field) add("E13", o.concept, "scalars do not declare vectors");
+      if (!is_field) add("E13", o.path, "scalars do not declare vectors");
       vectors[vec].push_back(&o);
     } else if (!axis.empty() && wrt != "coordinates") {
-      add("E13", o.concept, "axis without vector on a field that is not a derivative");
+      add("E13", o.path, "axis without vector on a field that is not a derivative");
     }
     if (!axis.empty() && axis != "x" && axis != "y" && axis != "z") {
-      add("E13", o.concept, "axis is x, y or z");
+      add("E13", o.path, "axis is x, y or z");
     } else if (wrt == "coordinates" && axes_ > 0 && !axis.empty() &&
                (axis == "z" ? 2 : axis == "y" ? 1 : 0) >= axes_) {
-      add("E13", o.concept, "axis " + axis + " is not among the coordinates' axes");
+      add("E13", o.path, "axis " + axis + " is not among the coordinates' axes");
     }
   }
   for (const auto& kv : vectors) {
     std::set<std::string> axes;
     for (const Object* o : kv.second) {
-      if (where_word(o->concept) != where_word(kv.second[0]->concept) ||
+      if (where_word(o->path) != where_word(kv.second[0]->path) ||
           o->text("units") != kv.second[0]->text("units")) {
-        add("E13", o->concept, "the fields of vector " + kv.first + " differ in location or units");
+        add("E13", o->path, "the fields of vector " + kv.first + " differ in location or units");
       }
       if (!axes.insert(o->text("axis")).second) {
-        add("E13", o->concept, "two fields of vector " + kv.first + " claim axis " + o->text("axis"));
+        add("E13", o->path, "two fields of vector " + kv.first + " claim axis " + o->text("axis"));
       }
       const std::string a = o->text("axis");
       const int index = a == "x" ? 0 : (a == "y" ? 1 : 2);
       if (axes_ > 0 && index >= axes_) {
-        add("E13", o->concept, "axis " + a + " is not among the coordinates' axes");
+        add("E13", o->path, "axis " + a + " is not among the coordinates' axes");
       }
     }
   }
@@ -1524,6 +1563,8 @@ void Validator::scales() {
 }
 
 void Validator::warnings() {
+  // Each object's values are read under its own path: one that cannot be
+  // read is reported there (spec section 9.6), and the rest are checked.
   // W2 status, W3 non-finite results, W4 bounds, W10 negative std.
   for (const auto& kv : labels_) {
     if (kv.second.text("role") != "status") continue;
@@ -1532,16 +1573,18 @@ void Validator::warnings() {
     const std::vector<std::string>& names = tables_[table];
     std::vector<std::int64_t> by_code(names.size(), 0);
     std::int64_t bad = 0, first = -1;
-    each<std::int64_t>(kv.second, [&](std::size_t r, std::int64_t c) {
-      if (c >= 0 && c < static_cast<std::int64_t>(names.size()) &&
-          names[static_cast<std::size_t>(c)] != "converged") {
-        if (first < 0) first = static_cast<std::int64_t>(r);
-        ++bad;
-        ++by_code[static_cast<std::size_t>(c)];
-      }
-      return true;
+    const bool read = guarded(kv.first, [&] {
+      each<std::int64_t>(kv.second, [&](std::size_t r, std::int64_t c) {
+        if (c >= 0 && c < static_cast<std::int64_t>(names.size()) &&
+            names[static_cast<std::size_t>(c)] != "converged") {
+          if (first < 0) first = static_cast<std::int64_t>(r);
+          ++bad;
+          ++by_code[static_cast<std::size_t>(c)];
+        }
+        return true;
+      });
     });
-    if (bad > 0) {
+    if (read && bad > 0) {
       std::string counts;
       for (std::size_t c = 0; c < names.size(); ++c) {
         if (by_code[c] == 0) continue;
@@ -1560,14 +1603,17 @@ void Validator::warnings() {
     if (!o.text("model").empty()) return;
     std::int64_t bad = 0, first = -1;
     bool negative = false;
-    each<double>(o, [&](std::size_t i, double x) {
-      if (!std::isfinite(x)) {
-        if (first < 0) first = static_cast<std::int64_t>(i);
-        ++bad;
-      }
-      negative = negative || x < 0;
-      return true;
+    const bool read = guarded(o.path, [&] {
+      each<double>(o, [&](std::size_t i, double x) {
+        if (!std::isfinite(x)) {
+          if (first < 0) first = static_cast<std::int64_t>(i);
+          ++bad;
+        }
+        negative = negative || x < 0;
+        return true;
+      });
     });
+    if (!read) return;
     if (bad > 0) {
       // Where a reader would look: a row, and on a shared mesh the node or
       // cell; a changing mesh's values are stored end to end.
@@ -1583,8 +1629,9 @@ void Validator::warnings() {
       } else if (shape.size() == 1) {
         // A changing mesh: rows' values end to end, each row's start recorded.
         const std::string p = node ? "/mesh/row_node_start" : "/mesh/row_cell_start";
+        std::vector<std::int64_t> starts;
         if (file_->is_dataset(p)) {
-          const auto starts = ints(object(p, "", ""));
+          guarded(p.substr(1), [&] { starts = ints(object(p, p.substr(1), "")); });
           const auto it = std::upper_bound(starts.begin(), starts.end(), static_cast<std::int64_t>(f));
           if (it != starts.begin()) {
             const auto r = static_cast<std::size_t>(it - starts.begin() - 1);
@@ -1593,10 +1640,10 @@ void Validator::warnings() {
           }
         }
       }
-      add("W3", o.concept, counted(bad, "value is", "values are") + " missing or not finite, the "
-                           "first at " + at);
+      add("W3", o.path, counted(bad, "value is", "values are") + " missing or not finite, the "
+                        "first at " + at);
     }
-    if (o.text("statistic") == "std" && negative) add("W10", o.concept, "a std is never negative");
+    if (o.text("statistic") == "std" && negative) add("W10", o.path, "a std is never negative");
   };
   for (const auto& kv : scalars_) nonfinite(kv.second, true);
   for (const auto& kv : fields_) nonfinite(kv.second, false);
@@ -1605,17 +1652,19 @@ void Validator::warnings() {
     // refuses it. Bounds give W4.
     const auto lo = kv.second.real("lower"), hi = kv.second.real("upper");
     bool missing = false, outside = false;
-    each<double>(kv.second, [&](std::size_t r, double x) {
-      if (std::isnan(x) && !missing) {
-        missing = true;
-        add("E5", kv.first, "row " + std::to_string(r) + " has no value; a parameter is never "
-                            "missing (spec section 3.8)");
-      } else if (lo && hi && !outside && (x < *lo || x > *hi)) {
-        outside = true;
-        add("W4", kv.first, "row " + std::to_string(r) + " is outside the bounds [" +
-                            format_f64(*lo) + ", " + format_f64(*hi) + "]");
-      }
-      return !(missing && (outside || !lo || !hi));
+    guarded(kv.first, [&] {
+      each<double>(kv.second, [&](std::size_t r, double x) {
+        if (std::isnan(x) && !missing) {
+          missing = true;
+          add("E5", kv.first, "row " + std::to_string(r) + " has no value; a parameter is never "
+                              "missing (spec section 3.8)");
+        } else if (lo && hi && !outside && (x < *lo || x > *hi)) {
+          outside = true;
+          add("W4", kv.first, "row " + std::to_string(r) + " is outside the bounds [" +
+                              format_f64(*lo) + ", " + format_f64(*hi) + "]");
+        }
+        return !(missing && (outside || !lo || !hi));
+      });
     });
   }
   for (const auto& kv : arrays_) {
@@ -1625,17 +1674,19 @@ void Validator::warnings() {
         info.shape.size() == 2 && info.shape[1] > 0 ? static_cast<std::size_t>(info.shape[1]) : 1;
     const auto lo = kv.second.real("lower"), hi = kv.second.real("upper");
     bool missing = false, outside = false;
-    each<double>(kv.second, [&](std::size_t i, double x) {
-      const std::string at = "row " + std::to_string(i / width) + ", value " + std::to_string(i % width);
-      if (std::isnan(x) && !missing) {
-        missing = true;
-        add("E5", kv.first, at + " is missing; an array is never missing (spec section 3.8)");
-      } else if (lo && hi && !outside && (x < *lo || x > *hi)) {
-        outside = true;
-        add("W4", kv.first, at + " is outside the bounds [" + format_f64(*lo) + ", " +
-                            format_f64(*hi) + "]");
-      }
-      return !(missing && (outside || !lo || !hi));
+    guarded(kv.first, [&] {
+      each<double>(kv.second, [&](std::size_t i, double x) {
+        const std::string at = "row " + std::to_string(i / width) + ", value " + std::to_string(i % width);
+        if (std::isnan(x) && !missing) {
+          missing = true;
+          add("E5", kv.first, at + " is missing; an array is never missing (spec section 3.8)");
+        } else if (lo && hi && !outside && (x < *lo || x > *hi)) {
+          outside = true;
+          add("W4", kv.first, at + " is outside the bounds [" + format_f64(*lo) + ", " +
+                              format_f64(*hi) + "]");
+        }
+        return !(missing && (outside || !lo || !hi));
+      });
     });
   }
   // W1: a published split dividing a generalisation group or a run.
@@ -1653,9 +1704,11 @@ void Validator::warnings() {
   }
   for (const auto& kv : labels_) {
     if (kv.second.text("role") != "split") continue;
-    const auto split = ints(kv.second);
+    std::vector<std::int64_t> split;
+    if (!guarded(kv.first, [&] { split = ints(kv.second); })) continue;
     for (const auto& u : units) {
-      const auto groups = ints(labels_[u]);
+      std::vector<std::int64_t> groups;
+      if (!guarded(u, [&] { groups = ints(labels_[u]); })) continue;
       std::map<std::int64_t, std::int64_t> side;
       std::set<std::int64_t> divided;
       std::int64_t first = 0;
@@ -1689,8 +1742,12 @@ void Validator::warnings() {
   for (const auto& kv : parameters_) {
     const std::string rg = kv.second.text("run_group");
     if (kv.second.text("role") != "time" || rg.empty() || !labels_.count(rg)) continue;
-    const auto t = floats(kv.second);
-    const auto g = ints(labels_[rg]);
+    std::vector<double> t;
+    std::vector<std::int64_t> g;
+    if (!guarded(kv.first, [&] { t = floats(kv.second); }) ||
+        !guarded(rg, [&] { g = ints(labels_[rg]); })) {
+      continue;
+    }
     std::set<std::pair<std::int64_t, double>> seen;
     for (std::size_t r = 0; r < t.size() && r < g.size(); ++r) {
       if (!seen.insert({g[r], t[r]}).second) {

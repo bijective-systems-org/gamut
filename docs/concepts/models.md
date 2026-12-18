@@ -14,7 +14,7 @@ lift_model.gamut: model file
   results     cl [1]
   model       fit: example.polynomial reading alpha
   trained on  ...
-  file        ... KB
+  file        ... kB
 ```
 
 That is the quadratic fitted in [the models example](../guide/07-models.md),
@@ -51,7 +51,7 @@ unlike anything the model was fitted on, and the bounds do not say so.
 ## The built-in model
 
 The type `nearest` returns, for each input row, the outputs of the
-closest stored run. It is a baseline ("the closest run we have") and the
+closest stored point. It is a baseline ("the closest run on record") and the
 model every language can evaluate with no other software: its distance
 is defined to the order of each addition, so every implementation gives
 the same answer.

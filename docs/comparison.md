@@ -15,15 +15,16 @@ is a storage baseline, not another simulation standard.
 
 | Format | Built for | Keep it when | With Gamut |
 |---|---|---|---|
-| VTK files (`.vtu`, `.vtp`, [VTKHDF](https://docs.vtk.org/en/latest/vtk_file_formats/vtkhdf_file_format/vtkhdf_specifications.html)) | one mesh and its data, for visualization; VTKHDF adds time steps | you are looking at results in ParaView or VisIt | `gamut-vtk` turns a folder of runs into one study, and a study back into a folder ([VTK](guide/10-vtk.md)); cells use VTK's codes and node order |
+| VTK files (`.vtu`, `.vtp`, [VTKHDF](https://docs.vtk.org/en/latest/vtk_file_formats/vtkhdf_file_format/vtkhdf_specifications.html)) | one mesh and its data, for visualization; VTKHDF adds time steps | results are viewed in ParaView or VisIt | `gamut-vtk` turns a folder of runs into one study, and a study back into a folder ([VTK](guide/10-vtk.md)); cells use VTK's codes and node order |
 | [CGNS](https://cgns.org/) | CFD solutions: zones, boundary conditions, solver state | a solver reads or restarts from it | write each run's results from the solver, or convert its output; zones and patches become mesh labels |
-| [Exodus II](https://sandialabs.github.io/seacas-docs/html/index.html) | finite-element meshes, blocks, sets and results through time, built on netCDF | your finite-element tools need its model and ecosystem | retain native results; collect runs, their design/condition inputs and their study relationships in Gamut |
-| [PhysicsNeMo-Mesh (`.pmsh`)](https://docs.nvidia.com/physicsnemo/latest/user-guide/mesh/using_mesh.html#serialization) | simplicial meshes with tensor fields, stored as memory-mapped tensors for PhysicsNeMo/PyTorch workflows | mesh processing and training happen in that ecosystem | Gamut holds the study and its run relationships; a training pipeline can materialize the arrays or meshes it needs |
-| [CAE OpenUSD](https://github.com/NVIDIA-Omniverse/cae-openusd-plugins) | exposing scientific/engineering data through OpenUSD schemas and on-demand readers | your workflow composes or visualizes simulation assets through USD | the current plugins retain native files as the source of truth; a Gamut adapter would be a separate integration, not an existing feature |
-| netCDF with [CF](https://cfconventions.org/) and [UGRID](https://ugrid-conventions.github.io/ugrid-conventions/) | geoscience data, with conventions for grids, meshes and time | you share with climate and ocean tools | a Gamut file is a netCDF-4 file: netCDF tools and xarray read it as it is; Gamut adds what a study means, such as runs, roles, statuses and relations |
+| [Exodus II](https://sandialabs.github.io/seacas-docs/html/index.html) | finite-element meshes, blocks, sets and results through time, built on netCDF | the finite-element tools in use need its model and ecosystem | retain native results; collect runs, their design and condition inputs and their study relationships in Gamut |
+| [PhysicsNeMo-Mesh (`.pmsh`)](https://docs.nvidia.com/physicsnemo/latest/user-guide/mesh/using_mesh.html#serialization) | simplicial meshes with tensor fields, stored as memory-mapped tensors for PhysicsNeMo and PyTorch workflows | mesh processing and training happen in that ecosystem | Gamut holds the study and its run relationships; a training pipeline can materialize the arrays or meshes it needs |
+| [CAE OpenUSD](https://github.com/NVIDIA-Omniverse/cae-openusd-plugins) | exposing scientific and engineering data through OpenUSD schemas and on-demand readers | the workflow composes or visualizes simulation assets through USD | the current plugins retain native files as the source of truth; a Gamut adapter would be a separate integration, not an existing feature |
+| netCDF with [CF](https://cfconventions.org/) and [UGRID](https://ugrid-conventions.github.io/ugrid-conventions/) | geoscience data, with conventions for grids, meshes and time | the data goes to climate and ocean tools | a Gamut file is a netCDF-4 file: netCDF tools and xarray read it as it is; Gamut adds what a study means, such as runs, roles, statuses and relations |
 | [Zarr](https://zarr.dev/) | chunked arrays in object storage, read by many workers at once | reads go over the network to a cluster | a Gamut file is one local file; copy it, or extract the part a job needs |
 | Parquet or CSV | tables | the study has no fields and the meaning lives elsewhere | the run table carries units, roles and statuses; `gamut get study.gamut mach cl -o table.csv` exports columns |
-| Dataset packages for machine learning ([PLAID](https://plaid-lib.readthedocs.io/), [The Well](https://polymathic-ai.org/the_well/)) | benchmark datasets with loaders and fixed splits | the benchmark's loader is what you need | a study keeps its published splits and its unit of generalization, and a fitted model is a file of the same shape |
+| [PLAID](https://plaid-lib.readthedocs.io/) | a data model for machine learning on physics simulations: each sample a CGNS tree per time step (meshes, fields and global values), and a problem definition naming the input and output features and the train and test splits; stored as CGNS files, Zarr or Hugging Face datasets | training reads PLAID samples, or the data is published as a PLAID dataset | no converter exists; a conversion makes each sample a run, on a changing mesh unless the samples share one, declares the units of every value and the role of every input, and keeps the train and test splits as a `split` label |
+| Dataset packages for machine learning, such as [The Well](https://polymathic-ai.org/the_well/) | benchmark datasets with loaders and fixed splits | the benchmark's own loader is what is needed | a study keeps its published splits and its unit of generalization, and a fitted model is a file of the same shape |
 
 The [benchmarks](benchmarks.md) measure size and read speed against
 several of these on real studies.
@@ -34,14 +35,18 @@ several of these on real studies.
 |---|---|---|
 | Preserve the capsule's quadrilateral cells | Yes, directly | No; convert the quads to triangles |
 | Cell model | VTK cell types, including quads and hexahedra ([specification](reference/specification.md)) | Simplices: points, segments, triangles, tetrahedra and higher-dimensional equivalents ([NVIDIA's data model](https://docs.nvidia.com/physicsnemo/latest/user-guide/mesh/using_mesh.html)) |
-| Run relationships in these benchmarks | Defined in the study file | Supplied by the benchmark's CSV/schema companions |
+| Run relationships in these benchmarks | Defined in the study file | Supplied by `runs.csv` and `schema.json` beside the mesh files |
 
-The quad limitation matters when preserving a solver mesh. Triangulating
-for PMSH changes its connectivity, and a nonplanar quad need not describe
-the same surface after splitting. The [capsule conversion benchmark](benchmarks.md#the-capsule-with-triangulated-connectivity)
-uses the same transformed mesh for every peer; it does not establish native
-quad support or recompute the solver results. PhysicsNeMo-Mesh's mesh
-processing and PyTorch operations serve a different part of the workflow.
+The quad limitation matters when preserving a solver mesh: triangulating
+for PhysicsNeMo-Mesh changes its connectivity. The
+[capsule benchmark](benchmarks.md#the-capsule-with-triangulated-connectivity)
+measures every format's size and speed on the same triangulated mesh,
+PhysicsNeMo-Mesh's files as `Mesh.save` writes them, memory-mapped and
+uncompressed; its Zarr writer, `physicsnemo.mesh.io.to_zarr`, compresses
+with zstd and was not measured. The benchmarks page says
+[what these measurements cover](benchmarks.md#what-these-measurements-cover).
+PhysicsNeMo-Mesh's mesh processing and PyTorch operations serve a
+different part of the workflow.
 
 Exodus and CGNS already supply scientific data models and established
 language interfaces. Gamut's particular focus is the study across runs:
@@ -56,7 +61,7 @@ HDF5, netCDF-4 and Zarr can store the arrays behind a study. A team choosing
 its own layout also chooses how to represent units, inputs, statuses, run
 relationships and geometry identity, and maintains the code interpreting
 those choices. Gamut publishes those conventions and implements the study
-operations. Generic HDF5/netCDF tools can still inspect its public layout.
+operations. Generic HDF5 and netCDF tools can still inspect its public layout.
 
 A custom layout can be faster for a particular access pattern. The
 benchmark's matched h5py baseline reads Gamut's actual datasets, with the
@@ -87,8 +92,8 @@ Version 1 leaves out polyhedral cells (export them decomposed), declared
 tensors (store their components) and fields as model inputs. The
 [specification](reference/specification.md#18-additions-planned-within-version-1) lists
 what is planned within version 1. Unit conversion on reads is Python's
-alone, through pint; MATLAB, Julia and C return values in the units they
-were stored in.
+alone, through pint; MATLAB, Julia, C, C++ and Rust return values in the
+units they were stored in.
 
 ## Moving between them
 

@@ -4,6 +4,7 @@
 #define GAMUT_CORE_NAMES_HPP
 
 #include <cstdint>
+#include <filesystem>
 #include <set>
 #include <string>
 #include <vector>
@@ -41,6 +42,12 @@ std::string array_role_of(const std::string& word);
 // The dimension scale of an array's values: "/gamut_<name>_d1".
 std::string array_scale(const std::string& name);
 
+// The concept path of the object at the HDF5 path `h5` (section 10), as
+// errors and findings name it: "/cl" is "cl", "/mesh/node_fields/p"
+// "node_fields/p", "/mesh/cell_types" "cells/types", "/mesh/row_instance"
+// "mesh/row_instance". A path without a leading "/" is returned as given.
+std::string concept_path(const std::string& h5);
+
 // HDF5 and netCDF attributes that carry the layout, not the study.
 extern const std::set<std::string> kMachinery;
 
@@ -60,11 +67,17 @@ bool embedded_nul(const std::string& s);
 // An ISO 8601 UTC timestamp, which W8 asks `created` to be.
 bool iso8601_utc(const std::string& s);
 
-// "%.17e", and "nan", "inf", "-inf".
+// The shortest of 15, 16 and 17 significant digits that reads back as v
+// ("0.3", "200", "1e-07"), and "nan", "inf", "-inf".
 std::string format_f64(double v);
 std::string format_i64(std::int64_t v);
 
 std::string basename(const std::string& path);
+
+// A UTF-8 path as the filesystem takes it, and back: std::filesystem's own
+// conversions (u8path, u8string) change their types in C++20.
+std::filesystem::path utf8_path(const std::string& s);
+std::string utf8_string(const std::filesystem::path& p);
 
 // Splits a space-separated attribute value (spec section 9.2).
 std::vector<std::string> split_spaces(const std::string& s);

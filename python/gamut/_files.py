@@ -7,7 +7,6 @@ import ctypes
 import os
 from typing import Any
 
-from . import _lib
 from ._lib import Selection, b, call
 
 
@@ -19,7 +18,8 @@ def append(dst: str, src: Any, marking: str | None = None) -> int:
     """Adds the rows of `src` to `dst` and returns how many. The rows get
     new ids continuing dst's; category tables merge by name. Both files
     need the same declarations (bounds may differ), the same mesh, and one
-    geometry for a group member found in both. A marked `src` whose
+    geometry for a group member found in both. If either names a model
+    file in `evaluated_from`, both must name the same one. A marked `src` whose
     portion marking is not dst's is refused (E27); `marking` states the
     marking the result carries, which dst then carries, whatever the two
     files did.
@@ -54,5 +54,7 @@ def extract(src: str, dst: str, rows: Any) -> None:
 def write_copy(src: str, dst: str) -> None:
     """Rewrites `src` as `dst` with the default layout (chunks and
     compression), as for a file another writer chunked finely; the copy
-    keeps the file's identity (file_id, created). The destination must not exist."""
+    keeps the file's identity (file_id, created) and all of `/private`, or
+    refuses before writing anything a part of it that it cannot write back
+    as it is. The destination must not exist."""
     call("gamut_write_copy", _path(src), _path(dst))

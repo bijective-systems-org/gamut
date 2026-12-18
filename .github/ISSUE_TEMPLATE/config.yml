@@ -1,8 +1,11 @@
 blank_issues_enabled: true
 contact_links:
-  - name: The guide
-    url: https://github.com/bijective-systems-org/gamut/blob/main/docs/guide/README.md
-    about: One page per concept, each with a script you can run.
+  - name: The examples
+    url: https://bijective-systems-org.github.io/gamut/guide/index.html
+    about: One page per kind of study, each with a program to run.
   - name: The specification
-    url: https://github.com/bijective-systems-org/gamut/blob/main/SPEC.md
+    url: https://bijective-systems-org.github.io/gamut/reference/specification.html
     about: The reference, by section.
+  - name: Questions
+    url: https://github.com/bijective-systems-org/gamut/discussions
+    about: Ask how to store or read a study.

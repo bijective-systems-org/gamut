@@ -1,14 +1,14 @@
 # The Gamut file format, version 1
 
-A Gamut file holds one parametric simulation study, or one model fitted
+A Gamut file holds one parametric simulation study, or the models fitted
 to such a study, and says what every number in it is. This document is the
 format's definition: the libraries in this repository implement it, and
 anyone may write another implementation from it.
 
 Part I says what a file holds, in plain terms. Part II is the layout on
-disk. Part III is validation and versions. A file that breaks a rule is
-invalid, and the validator names the rule it breaks (§16): `E` rules are
-errors, `W` rules warnings.
+disk. Part III is validation and versions. A file that breaks an `E`
+rule is invalid; the validator names each rule a file breaks (§16): `E`
+rules are errors, `W` rules warnings, which leave the file valid.
 
 ---
 
@@ -16,8 +16,8 @@ errors, `W` rules warnings.
 
 ## 1. Purpose
 
-A file holds one parametric simulation study, or one model of such a
-study, and says what every number is: its name, units, role and where it
+A file holds one parametric simulation study, or the models fitted to
+such a study, and says what every number is: its name, units, role and where it
 lives. A study is a set of runs of a simulation over design parameters and
 operating conditions; each run produces single-number results and,
 optionally, fields on a mesh. The format is for sharing studies between
@@ -245,7 +245,7 @@ Values are float32 or float64, kept as given.
 ### 4.5 Correspondence and support id
 
 The producer establishes that node k is the same point in every run (a
-morphing tool such as TopoLink, a fixed-topology mesher, a solver on one
+fixed-topology mesher such as TopoLink, a morphing tool, a solver on one
 mesh). The file records the claim structurally: node count and
 connectivity are stored once. It cannot check physical meaning; two
 producers can number one mesh differently. The mesh carries `support_id`,
@@ -327,7 +327,8 @@ Which data a model was trained on may be recorded in the root attribute
 
 A model has a `type`, naming the software that runs it; `inputs`, the
 public list of what it reads (parameters, arrays, labels, and
-`coordinates`); and
+`coordinates`); optionally `repr`, a one-line description of the model
+for people, free text the format does not interpret; and
 its own numbers, stored as plain data by the codec of §12. The format
 standardizes the interface, never the internals: only the software that
 owns the type interprets the numbers. A file never holds executable code.
@@ -384,7 +385,7 @@ file's.
 Type `nearest` returns, for each input row, the outputs of the closest
 stored point. It exists so that model files can be tested in every
 language with no proprietary software, and as a baseline ("the closest run
-we have"). Its numbers (§12):
+on record"). Its numbers (§12):
 
 - `columns`: the input names, in the order their values have in `x`;
 - `widths`: an int64 dataset of shape (columns), one per entry of
@@ -532,15 +533,19 @@ values are stored elsewhere (HDF5 external storage or a virtual dataset), is
 an error (E22): such a link is never followed, and such values are never
 read, anywhere in the file. It caps recursion over
 groups and model data at a depth it states (64 recommended), an eager
-read at an element count it states (2³¹ recommended), the category tables
+read at an element count and a byte count it states (2³¹ elements and
+8 GiB recommended), the category tables
 read when a file opens at one budget they share (2²⁴ entries and 256 MiB
 recommended), the arrays of one model's data at one budget they share
 (the eager read's), one chunk decoded (1 GiB recommended; HDF5's own
-limit is 4 GiB), the chunks of one dataset's grid (2⁴⁸ recommended), and
+limit is 4 GiB), the chunks of one dataset's grid (2⁴⁸ recommended),
 the chunks one read touches when its chunks are smaller than §11.4's
 defaults (2²⁰
 recommended: libraries keep state per chunk, so a file of tiny chunks makes
-a small read costly); beyond any it reports E26, and for an object it
+a small read costly), the rows a `where` selection scans (2²⁷
+recommended), the parentheses nested in a `where` selection (64 levels
+recommended), and the label names read at once (2²⁵ rows recommended);
+beyond any it reports E26, and for an object it
 cannot read E23, with the path, and goes on. Every count taken
 from the file is checked against these caps before it sizes a buffer. It
 undoes only the filters §11.2 allows (E20 for another), and each stored
@@ -548,7 +553,9 @@ chunk it reads must come to exactly the chunk's size, stored so or once
 inflated (E23): a chunk of another size would take a library past its
 buffer.
 Opening a file reads structure and attributes only, never field values or
-model data.
+model data. A writer refuses label names that would take the category
+tables past the budget it reads them with (E26), before the batch's first
+write, rather than write a file it cannot open.
 
 ## 10. Layout
 
@@ -708,8 +715,9 @@ written.
 ### 11.2 Compression
 
 gzip, levels 1 to 9, with or without shuffle; nothing else (E20). Writers
-compress with shuffle and gzip level 1 by default. Every HDF5 build,
-including MATLAB's and Julia's, has these filters.
+compress with shuffle and gzip level 1 by default. HDF5 always has the
+shuffle filter, and has gzip when it is built with zlib, as MATLAB's and
+Julia's are.
 
 ### 11.3 Rounding
 
@@ -747,11 +755,19 @@ A writer creates files with HDF5's persistent free-space management
 (strategy `FSM_AGGR`, persisting, threshold 1) and library version bounds
 from the earliest to 1.10, which that needs. A compressed chunk rewritten
 larger leaves its old space free, and without tracking that space is lost
-when the file closes. Measured (20 float64 columns, 3000 appends of one
-row, the file reopened for each): 32 MB without, 0.49 MB with, the size of
-the data; chunks of 32768 entries without it reached 196 MB. Readers need
-HDF5 1.10 or later; netCDF4, xarray and MATLAB R2026a (HDF5 1.14.4) read
-such files. Writers also buffer appends to whole chunks within a session.
+when the file closes. Measured with `bench/append_space.py` in this
+repository (`bench/results/append_space.json`) on 20 float64 columns of
+random values, which compress little: after 3000 appends of one row, the
+file reopened for each, the file this repository's Python library writes
+is 0.51 to 0.90 MB over nine sets of values (median 0.58 MB). Each holds
+0.43 MB of stored chunks and 0.02 to 0.40 MB of free space the file
+tracks. For the first set, the same rows written in one session give 0.49 MB, and
+the same appends made with h5py to datasets of the same chunk shape and
+filters give 0.50 MB with persistent tracking and 32 MB without; in chunks
+of 32768 entries (⌊T / b⌋ without the cap of 512), 0.66 MB and 196 MB.
+Readers need HDF5 1.10 or later; netCDF4, xarray and MATLAB R2026a (HDF5
+1.14.4) read such files. Writers also buffer appends to whole chunks
+within a session.
 
 ### 11.5 Appending
 
@@ -784,6 +800,10 @@ several files can be appended in one session, one file after another: the
 result is that of appending them one by one, and the file gets all of them
 or none.
 
+The destination and every source must have the same `evaluated_from`
+value, byte for byte. An absent or empty value means no model file is
+named. If one file names a model file, all must name that same file (§7.4).
+
 Rows appended from a file whose `portion_marking` is not empty and not,
 byte for byte, the destination's are refused (E27). Rows from an unmarked
 file take the destination's marking. The caller may instead state the
@@ -792,8 +812,10 @@ it, and the rows are appended whatever the two files carried. A stated
 marking is checked, and the markings compared, before the destination is
 opened to write. Rows from elsewhere that state a marking (a document) meet
 the same rule. A fixed-length string dataset whose
-new values need a wider width is recreated: its scale is detached, the
-dataset deleted, recreated and the scale reattached.
+new values need a wider width is recreated: the wider dataset is written
+under another name with its scale attached, then the old one is detached
+and deleted and the new one takes its name, so a failure leaves the old
+one.
 
 ## 12. Model data codec
 
@@ -935,7 +957,7 @@ Errors make a file invalid; warnings are reported and the file is accepted.
 | E23 | an object the reader cannot read: a chunk index it cannot use, a chunk not stored whole or of another size than the chunk's, stored or decoded, or a filter that fails (§9.6) |
 | E24 | coordinates with other than one to three axes |
 | E25 | on appending, a growable dimension that is fixed: the file is valid and read-only (§11.5); a refusal, never a finding of validation |
-| E26 | a count past a cap §9.6 has a reader or writer state: nesting deeper than its cap, an eager read above its element limit, tables or a model's arrays above the budget they share, a chunk larger than it decodes, a chunk grid larger than it indexes, more chunks than one read may touch, more rows than a selection scans, or `where` nested past its cap |
+| E26 | a count past a cap §9.6 has a reader or writer state: nesting deeper than its cap, an eager read above its element or byte limit, tables or a model's arrays above the budget they share, label names read past their cap, a chunk larger than it decodes, a chunk grid larger than it indexes, more chunks than one read may touch, more rows than a selection scans, or `where` nested past its cap |
 | E27 | on appending, a source whose `portion_marking` is not the destination's (§11.5); a refusal, never a finding of validation |
 
 **Warnings**
@@ -952,7 +974,7 @@ Errors make a file invalid; warnings are reported and the file is accepted.
 | W8 | `created` not an ISO 8601 UTC timestamp |
 | W9 | two rows of one run at the same time (decidable with `run_group`) |
 | W10 | a negative `std` |
-| W11 | an array whose values were not checked because it holds more than 2²⁶ (67108864) values, the reference validator's limit |
+| W11 | a dataset whose values were not checked because it holds more than 2²⁶ (67108864) values, the reference validator's limit |
 
 ## 17. Versions and additions
 
@@ -1032,9 +1054,14 @@ Each of these is the simpler of the choices considered.
 13. **Constants may be int64** as well as floating point.
 14. **Persistent free-space management and a 512-entry cap on leading
     chunks**, so a file appended one run at a time, even reopened each
-    time, stays the size of its data (measured: 20 columns and 3000
-    single-row appends, each reopening the file, give 0.49 MB, against
-    32 MB without).
+    time, reuses the space its rewritten chunks free instead of growing
+    with every append. Measured with `bench/append_space.py`
+    (`bench/results/append_space.json`; §11.4): 3000 single-row appends
+    of 20 float64 columns of random values, each reopening the file, give
+    0.51 to 0.90 MB over nine sets of values, against 0.49 MB written at
+    once for the first set; for that set, the same appends made with h5py
+    give 0.50 MB with persistent tracking, 0.66 MB with it in chunks of
+    32768 entries, and 32 MB without it.
 15. **An array is its own kind of input, with its own role words.** A
     parameter with a second axis would read, to a library that knows only
     parameters, as a parameter of the wrong shape (E5), and every tool that

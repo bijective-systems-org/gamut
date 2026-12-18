@@ -167,7 +167,7 @@ void check_dict(const Dict& d, bool top_level, int depth, const std::string& whe
         }
       }
     }
-    if (v.kind() == Value::Kind::Dict) check_dict(v.as_dict(), false, depth + 1, where + "/" + key);
+    if (v.kind() == Value::Kind::Dictionary) check_dict(v.as_dict(), false, depth + 1, where + "/" + key);
   }
 }
 
@@ -238,7 +238,7 @@ void write_dict_group(File& f, const std::string& path, const Dict& d, bool top_
         }
         break;
       }
-      case Value::Kind::Dict:
+      case Value::Kind::Dictionary:
         f.make_group(child);
         write_dict_group(f, child, v.as_dict(), false, depth + 1);
         break;

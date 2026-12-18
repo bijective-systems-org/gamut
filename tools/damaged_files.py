@@ -12,17 +12,27 @@ checked twice, each time in a child process: `gamut validate --json`, then
 a reader that opens it and makes every read on every name (names,
 describe, each get_ call with all rows and with row 0, categories, notes,
 private records, model numbers, select on a parameter and a label,
-table(), points and cells of row 0, evaluate for a model file, and the
-fields again through the threaded reader).
+table(), points and cells of row 0 and of every row, evaluate for a model
+file, and the fields again through the threaded reader).
 
 Prints, for validating and for reading, how many copies were answered (a
 report by rule, or every read returned or refused with GamutError),
 crashed (ended by a signal, or a sanitizer report), hung (over the
-timeout), escaped (ended otherwise, or a read raised anything but
-GamutError, which is a defect of the language layer) or oversized (stopped
-above the memory given a child: a damaged extent that stays within the
-read limits), and each copy that was not answered, kept in the work
-directory. Set GAMUT_LIBRARY to measure a particular build of the core.
+timeout, 20 s by default), escaped (ended otherwise, or a read raised
+anything but GamutError, which is a defect of the language layer) or
+oversized (stopped above the memory given a child, 1024 MiB by default: a
+damaged extent that stays within the read limits), and each copy that was
+not answered, kept in the work directory. Set GAMUT_LIBRARY to measure a
+particular build of the core. A core built with GAMUT_SANITIZE=ON needs
+the sanitizer's runtime loaded before Python, with libstdc++ for its C++
+exceptions, and leak reports off, as Python does not free everything at
+exit; the runs kept were made so:
+
+    LD_PRELOAD="$(gcc -print-file-name=libasan.so) $(gcc -print-file-name=libstdc++.so.6)" \\
+    ASAN_OPTIONS=detect_leaks=0:allocator_may_return_null=1 python tools/damaged_files.py ...
+
+bench/results/damaged_files.json keeps the runs docs/security.md cites,
+with the machine and versions.
 """
 
 from __future__ import annotations

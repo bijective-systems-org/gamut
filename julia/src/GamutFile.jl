@@ -98,7 +98,8 @@ end
     GamutError(rule, message, path)
 
 The one error: `rule` is the spec's rule id ("E7") or empty, `path` a
-concept path (`node_fields/p`) or empty, `message` what went wrong.
+concept path (`node_fields/p`) or empty (a soft or external link, which is
+not an object, by its HDF5 path), `message` what went wrong.
 """
 struct GamutError <: Exception
     rule::String
@@ -934,7 +935,8 @@ end
 Adds the rows of `src` to `dst` and returns how many: new ids
 continuing dst's, tables merged by name. Both need the same declarations
 (bounds may differ), the same mesh, and one geometry for a group member
-found in both; everything is checked before the first row is written. A
+found in both. If either names a model file in `evaluated_from`, both must
+name the same one. Everything is checked before the first row is written. A
 marked `src` whose portion marking is not dst's is refused (E27);
 `marking` states the marking the result carries, which dst then carries,
 whatever the two files did.
@@ -1001,7 +1003,7 @@ struct Finding
     message::String
 end
 
-"""    GamutFile.validate(path)    the findings of spec section 16 (empty when the file is valid)."""
+"""    GamutFile.validate(path)    every finding of spec section 16, errors and warnings, as a vector of `Finding`s (rule, severity, path, message); the file is valid when none has severity "error"."""
 function validate(path::AbstractString)
     out = Ref{Ptr{Cvoid}}(C_NULL)
     @mes gamut_validate (Cstring, Ref{Ptr{Cvoid}}) cs(path) out
