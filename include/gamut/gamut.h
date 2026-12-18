@@ -415,7 +415,11 @@ GAMUT_API void gamut_evaluation_free(gamut_evaluation* ev);
  * both must name the same one.
  * gamut_extract writes the selected rows of src as a new
  * file, ids kept, tables whole.  gamut_write_copy rewrites src as dst with
- * the default layout, keeping its identity (file_id, created). */
+ * the default layout, keeping its identity (file_id, created).  Both carry
+ * /private whole: its groups, its records of bytes and their attributes.  A
+ * part of it they cannot write back as it is (another kind of dataset or
+ * link, an object linked twice, an attribute other than a scalar int64,
+ * float64 or fixed-length string) is refused before the new file is made. */
 GAMUT_API int gamut_append(const char* dst_path, const char* src_path, int64_t* rows_added,
                        gamut_error* err);
 /* gamut_append, and the result's portion marking (spec section 11.5).

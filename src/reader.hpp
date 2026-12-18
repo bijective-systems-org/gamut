@@ -67,6 +67,9 @@ class Reader {
   std::vector<std::pair<std::string, AttrValue>> notes() const;
   std::vector<std::string> private_names() const;
   std::vector<unsigned char> private_record(const std::string& name) const;
+  // All of /private, read for a copy to write back as it is; refuses, before
+  // anything is written, a part it would change or leave out.
+  std::vector<PrivateEntry> private_tree() const;
   // Worker threads for reading fields (1: serial through HDF5).
   void set_threads(int n) { threads_ = n < 1 ? 1 : n; }
 

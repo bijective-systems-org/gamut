@@ -16,6 +16,7 @@
 #include "h5.hpp"
 #include "nearest.hpp"
 #include "names.hpp"
+#include "schema.hpp"
 #include "sha256.hpp"
 #include "types.hpp"
 #include "units.hpp"
@@ -1386,6 +1387,29 @@ void Validator::models() {
         if (!lo || !hi || *lo != nm.lower[j] || *hi != nm.upper[j]) {
           add("E17", path, "a nearest model's bounds equal its inputs' bounds (" + c + ")");
         }
+      }
+      // Each output evaluation reads, for a result the model serves or for
+      // coordinates it computes, with as many values per point as evaluation
+      // asks per row.
+      auto reads = [&](const std::string& output, std::int64_t want, const std::string& by) {
+        if (output.empty()) return;   // reported with the result
+        if (nm.outputs.count(output) == 0) {
+          add("E17", path, "a nearest model has no output " + output + ", which " + by + " reads");
+        } else if (const std::int64_t have = nearest_output_size(nm, output); have != want) {
+          add("E17", path, "a nearest model's output " + output + " has " + std::to_string(have) +
+                           " values per point, and " + by + " reads " + std::to_string(want));
+        }
+      };
+      for (const auto* group : {&scalars_, &fields_}) {
+        for (const auto& kv : *group) {
+          const Object& r = kv.second;
+          if (r.text("model") != m.name) continue;
+          const std::string where = group == &scalars_ ? "scalar" : where_word(r.h5.substr(sizeof("/mesh/") - 1));
+          reads(r.text("output"), values_per_row(where, n_nodes_, n_cells_, axes_), r.path);
+        }
+      }
+      if (coordinate_model_ == m.name) {
+        reads(coordinate_output_, values_per_row("coordinates", n_nodes_, n_cells_, axes_), "coordinates");
       }
     });
   }

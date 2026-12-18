@@ -126,6 +126,9 @@ class Writer {
   void set_note(const std::string& key, const AttrValue& value);
   // A producer's own record under /private, bytes no reader interprets.
   void set_private(const std::string& name, const std::vector<unsigned char>& bytes);
+  // /private as Reader::private_tree read it: its groups, records and their
+  // attributes, parents first.
+  void set_private_tree(const std::vector<PrivateEntry>& tree);
 
   // A shared mesh: its cells, its fixed mesh labels and, when per is
   // fixed, its coordinates.  When the coordinates change, `points` is
@@ -161,6 +164,8 @@ class Writer {
   void abandon(bool remove);
 
  private:
+  // A record of `bytes` at `path`, in place of any there.
+  void put_private(const std::string& path, const std::vector<unsigned char>& bytes);
   Writer() = default;
   struct Pending;
   static std::unique_ptr<Pending> make_pending(const std::string& path, DType t,

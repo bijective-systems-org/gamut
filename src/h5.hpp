@@ -118,6 +118,19 @@ struct RawAttr {
   AttrValue value;
   std::string raw_bytes;   // a string attribute's stored bytes
   bool too_large = false;  // declared more elements than this build reads
+  // Read whole and of a type the writer writes back as it is (write_attr,
+  // write_raw_string_attr): a scalar int64 or float64, little-endian, or a
+  // fixed-length NUL-padded UTF-8 string.
+  bool exact = false;
+};
+
+// A group or a record of bytes under /private, as a copy carries it: its path
+// below /private ("" for /private itself), its bytes and its attributes.
+struct PrivateEntry {
+  std::string path;
+  bool group = false;
+  std::vector<unsigned char> bytes;
+  std::vector<RawAttr> attributes;
 };
 
 struct DsetInfo {

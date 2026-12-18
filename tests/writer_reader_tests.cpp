@@ -2445,6 +2445,288 @@ void test_validation_goes_on_past_a_damaged_object() {
   if (!std::getenv("GAMUT_KEEP")) std::remove(path.c_str());
 }
 
+
+// What evaluating a model file makes of it: "" when it evaluates, else the
+// rule of the refusal.
+std::string evaluation_rule(const std::string& model, const std::string& out) {
+  std::remove(out.c_str());
+  const std::string rule = rule_of([&] {
+    auto r = Reader::open(model);
+    Evaluation ev(*r, 2, out);
+    ev.values("mach", f64({0.2, 0.9}));
+    ev.ready();
+    ev.finish();
+  });
+  std::remove(out.c_str());
+  return rule;
+}
+
+// A nearest model of `mach` with two points; `outputs` gives each output's
+// shape, first axis the points.
+Nearest two_point_nearest(const std::map<std::string, std::vector<std::int64_t>>& outputs) {
+  Nearest nm;
+  nm.columns = {"mach"};
+  nm.widths = {1};
+  nm.lower = {0.0};
+  nm.upper = {1.0};
+  nm.points = 2;
+  nm.values = 1;
+  nm.x = {0.0, 1.0};
+  for (const auto& kv : outputs) {
+    std::int64_t n = 1;
+    for (const auto d : kv.second) n *= d;
+    nm.outputs[kv.first] = Value::numbers(DType::Float64, kv.second,
+                                          std::vector<unsigned char>(static_cast<std::size_t>(n) * 8, 0));
+  }
+  return nm;
+}
+
+// Validation and evaluation agree on a nearest model's outputs: one with
+// another number of values per point than evaluation reads, or none, is E17
+// in both, for a scalar, a field and computed coordinates; the matching
+// shapes validate and evaluate.
+void test_nearest_output_widths() {
+  const std::string path = "wr_nn_widths.gamut", out = "wr_nn_widths_eval.gamut";
+  Parameter mach = param("mach", "condition", "1");
+  mach.lower = 0.0;
+  mach.upper = 1.0;
+  auto scalar_model = [&](const std::vector<std::int64_t>& shape, const std::string& output) {
+    std::remove(path.c_str());
+    auto w = Writer::create_model(path, "tests", "", "fixed");
+    w->declare_parameter(mach);
+    Result q = scalar("q", "1");
+    q.model = "nn";
+    q.output = output;
+    w->declare_result(q);
+    w->add_model("nn", "nearest", {"mach"}, nearest_numbers(two_point_nearest({{"q", shape}})), "");
+    w->close();
+  };
+  auto field_model = [&](std::int64_t per_point) {
+    std::remove(path.c_str());
+    auto w = Writer::create_model(path, "tests", "shared", "fixed");
+    w->declare_parameter(mach);
+    w->declare_coordinates("m", DType::Float64, 2);
+    Result p = field("p", "node", "Pa");
+    p.model = "nn";
+    p.output = "p";
+    w->declare_result(p);
+    w->set_mesh(grid(2, 2));   // 4 nodes
+    w->add_model("nn", "nearest", {"mach"}, nearest_numbers(two_point_nearest({{"p", {2, per_point}}})), "");
+    w->close();
+  };
+  auto coordinate_model = [&](std::int64_t per_point) {
+    std::remove(path.c_str());
+    auto w = Writer::create_model(path, "tests", "shared", "run");
+    w->declare_parameter(mach);
+    w->declare_coordinates("m", DType::Float64, 2, "nn", "xy");
+    Result q = scalar("q", "1");
+    q.model = "nn";
+    q.output = "q";
+    w->declare_result(q);
+    Geometry g = grid(2, 2);   // 4 nodes of 2 axes, computed per run
+    g.points = Column();
+    w->set_mesh(g);
+    w->add_model("nn", "nearest", {"mach"},
+                 nearest_numbers(two_point_nearest({{"q", {2}}, {"xy", {2, per_point}}})), "");
+    w->close();
+  };
+  auto agree = [&](bool valid) {
+    const Report rep = validate_file(path);
+    const std::string evaluated = evaluation_rule(path, out);
+    if (valid) {
+      CHECK(rep.errors() == 0);
+      CHECK(evaluated.empty());
+    } else {
+      CHECK(has_rule(rep, "E17", "models/nn"));
+      CHECK(evaluated == "E17");
+    }
+    if (valid != (rep.errors() == 0)) {
+      for (const auto& line : rules_of(rep)) std::fprintf(stderr, "  %s\n", line.c_str());
+    }
+  };
+  // One scalar and two points: (2) is one value per point, (2, 2) two.
+  scalar_model({2}, "q");
+  agree(true);
+  scalar_model({2, 2}, "q");
+  agree(false);
+  scalar_model({2}, "lift");   // no output of that name
+  agree(false);
+  field_model(4);
+  agree(true);
+  field_model(5);
+  agree(false);
+  coordinate_model(8);
+  agree(true);
+  coordinate_model(6);
+  agree(false);
+  if (!std::getenv("GAMUT_KEEP")) std::remove(path.c_str());
+}
+
+// What a refusal says, "" when there is none.
+template <class F>
+std::string message_of(F f) {
+  try {
+    f();
+  } catch (const gamut_core::Error& e) {
+    return e.what();
+  }
+  return std::string();
+}
+
+// /private as text: each group and dataset under it, with every attribute's
+// stored class, size and value, and a dataset's bytes.
+std::string private_text(const std::string& path) {
+  const File f = File::open_read(path);
+  std::string out;
+  auto attributes = [&](const std::string& p) {
+    for (const RawAttr& a : f.attributes(p)) {
+      out += "  @" + a.name + " class " + std::to_string(static_cast<int>(a.type.klass)) + " size " +
+             std::to_string(a.type.size) + " scalar " + std::to_string(a.type.scalar_dataspace) + " = " +
+             (a.type.klass == H5T_STRING ? a.raw_bytes
+              : a.value.kind() == AttrValue::Kind::Float ? std::to_string(a.value.as_float())
+                                                         : std::to_string(a.value.as_int())) +
+             "\n";
+    }
+  };
+  std::function<void(const std::string&)> walk = [&](const std::string& g) {
+    out += g + "/\n";
+    attributes(g);
+    for (const Member& m : f.members(g)) {
+      const std::string p = g + "/" + m.name;
+      if (m.kind != LinkKind::Hard) {
+        out += p + " " + link_kind_name(m.kind) + "\n";
+      } else if (m.is_group) {
+        walk(p);
+      } else {
+        const DsetInfo i = f.dataset_info(p, false);
+        std::vector<unsigned char> b(i.shape.size() == 1 ? static_cast<std::size_t>(i.shape[0]) : 0);
+        if (!b.empty()) f.read(p, DType::UInt8, {}, b.data(), b.size());
+        out += p + " =";
+        for (const unsigned c : b) out += " " + std::to_string(c);
+        out += "\n";
+        attributes(p);
+      }
+    }
+  };
+  if (f.is_group("/private")) walk("/private");
+  return out;
+}
+
+// A small data file whose /private holds a record of bytes with attributes
+// inside a nested group, an attribute on the group, and a flat record.
+void private_file(const std::string& path) {
+  xy_table(path, {1.0, 2.0});
+  File f = File::open_write(path);
+  f.make_group("/private/campaign/settings");
+  const std::vector<unsigned char> bytes = {7, 0, 255};
+  f.create_dataset("/private/campaign/settings/mesh", DType::UInt8, 0, {3}, {}, {}, {});
+  f.write("/private/campaign/settings/mesh", DType::UInt8, {0}, {3}, bytes.data());
+  f.write_attr("/private/campaign", "revision", AttrValue::integer(7));
+  f.write_attr("/private/campaign/settings/mesh", "tolerance", AttrValue::real(0.25));
+  f.write_raw_string_attr("/private/campaign/settings/mesh", "solver", "SU2 8.1");
+  f.create_dataset("/private/flat", DType::UInt8, 0, {2}, {}, {}, {});
+  f.write("/private/flat", DType::UInt8, {0}, {2}, bytes.data());
+  f.close();
+}
+
+// A copy carries /private whole, or refuses before the new file is made,
+// leaving the source and an existing destination as they were. A file whose
+// private records are all flat bytes copies as before.
+void test_copy_keeps_private_records() {
+  const std::string src = "wr_private_src.gamut", copy = "wr_private_copy.gamut";
+  const std::string nowhere = "wr_no_such_folder/copy.gamut";   // a copy made first would fail here
+  std::remove(copy.c_str());
+  // The flat control: records set_private wrote, no attributes.
+  xy_table(src, {1.0});
+  {
+    auto w = Writer::open_append(src);
+    w->set_private("notes", {1, 2, 3});
+    w->close();
+  }
+  write_copy_file(src, copy);
+  CHECK(!private_text(src).empty() && private_text(copy) == private_text(src));
+  std::remove(copy.c_str());
+  // A record with attributes in a nested group.
+  private_file(src);
+  CHECK(validate_file(src).errors() == 0);
+  const std::string before = file_bytes(src);
+  write_copy_file(src, copy);
+  CHECK(private_text(copy) == private_text(src));
+  if (private_text(copy) != private_text(src)) {
+    std::fprintf(stderr, "source:\n%scopy:\n%s", private_text(src).c_str(), private_text(copy).c_str());
+  }
+  CHECK(validate_file(copy).errors() == 0);
+  CHECK(file_bytes(src) == before);
+  // An existing destination is never replaced.
+  {
+    std::ofstream(copy, std::ios::binary | std::ios::trunc) << "keep";
+  }
+  CHECK(!rule_of([&] { write_copy_file(src, copy); }).empty());
+  CHECK(file_bytes(copy) == "keep");
+  std::remove(copy.c_str());
+  // What a copy cannot write back as it is: refused before anything is made,
+  // so the refusal is not the missing folder's.
+  auto refused_first = [&](const std::function<void(File&)>& spoil) {
+    private_file(src);
+    {
+      File f = File::open_write(src);
+      spoil(f);
+      f.close();
+    }
+    CHECK(validate_file(src).errors() == 0);
+    const std::string was = file_bytes(src);
+    const std::string why = message_of([&] { write_copy_file(src, nowhere); });
+    CHECK(why.find("cannot be copied as it is") != std::string::npos);
+    if (why.find("cannot be copied as it is") == std::string::npos) std::fprintf(stderr, "  %s\n", why.c_str());
+    CHECK(file_bytes(src) == was);
+  };
+  refused_first([](File& f) {   // numbers, not bytes, in the nested group
+    const double v[2] = {1.5, 2.5};
+    f.create_dataset("/private/campaign/table", DType::Float64, 0, {2}, {}, {}, {});
+    f.write("/private/campaign/table", DType::Float64, {0}, {2}, v);
+  });
+  refused_first([](File& f) {   // an int32 attribute
+    hid_t record = H5Oopen(f.get(), "/private/campaign/settings/mesh", H5P_DEFAULT);
+    hid_t space = H5Screate(H5S_SCALAR);
+    hid_t attr = H5Acreate2(record, "count", H5T_STD_I32LE, space, H5P_DEFAULT, H5P_DEFAULT);
+    const std::int32_t n = 3;
+    H5Awrite(attr, H5T_NATIVE_INT32, &n);
+    H5Aclose(attr);
+    H5Sclose(space);
+    H5Oclose(record);
+  });
+  refused_first([](File& f) {   // a soft link
+    H5Lcreate_soft("/private/campaign", f.get(), "/private/alias", H5P_DEFAULT, H5P_DEFAULT);
+  });
+  if (!std::getenv("GAMUT_KEEP")) {
+    for (const auto& p : {src, copy}) std::remove(p.c_str());
+  }
+}
+
+// What this library does not know, a copy leaves out (spec section 17): a
+// group of a later addition, reported W5, is not in the copy, which is valid.
+void test_copy_leaves_out_unknown_additions() {
+  const std::string src = "wr_addition_src.gamut", copy = "wr_addition_copy.gamut";
+  std::remove(copy.c_str());
+  xy_table(src, {1.0, 2.0});
+  {
+    File f = File::open_write(src);
+    f.make_group("/later_addition");
+    const std::vector<unsigned char> bytes = {1, 2};
+    f.create_dataset("/later_addition/values", DType::UInt8, 0, {2}, {}, {}, {});
+    f.write("/later_addition/values", DType::UInt8, {0}, {2}, bytes.data());
+    f.close();
+  }
+  const Report rep = validate_file(src);
+  CHECK(rep.errors() == 0 && has_rule(rep, "W5", "later_addition"));
+  write_copy_file(src, copy);
+  CHECK(!File::open_read(copy).exists("/later_addition"));
+  CHECK(validate_file(copy).errors() == 0);
+  if (!std::getenv("GAMUT_KEEP")) {
+    for (const auto& p : {src, copy}) std::remove(p.c_str());
+  }
+}
+
 }  // namespace
 
 // Cumulative instance counts from a hostile file are reported and never
@@ -2524,6 +2806,9 @@ int main(int argc, char** argv) {
       {"chunk_filters_skipped", test_chunk_with_filters_skipped},
       {"chunk_other_filter", test_other_filter_is_not_read},
       {"damaged_object", test_validation_goes_on_past_a_damaged_object},
+      {"nearest_widths", test_nearest_output_widths},
+      {"copy_private", test_copy_keeps_private_records},
+      {"copy_unknown", test_copy_leaves_out_unknown_additions},
   };
   for (const auto& t : tests) {
     if (std::getenv("GAMUT_TRACE")) std::fprintf(stderr, "== %s\n", t.first);

@@ -217,12 +217,14 @@ void copy_rows(const Reader& src, Writer& w, const std::vector<std::int64_t>& ro
 }
 
 // Every declaration of `src` on a new file, with its tables whole (so codes
-// keep their meaning), its notes and private records, its mesh and models.
+// keep their meaning), its notes, all of /private, its mesh and models.
 std::unique_ptr<Writer> declare_like(const Reader& src, const std::string& dst) {
   const Schema& s = src.schema();
   const Mesh& m = s.mesh;
   const bool model = s.kind == "model";
   const std::string per = m.kind.empty() ? "fixed" : m.per;
+  // Read, and refused if need be, before the new file is made.
+  const std::vector<PrivateEntry> records = src.private_tree();
   std::unique_ptr<Writer> w = model ? Writer::create_model(dst, s.writer, m.kind, per)
                                     : Writer::create(dst, s.writer, m.kind, per);
   try {
@@ -250,7 +252,7 @@ std::unique_ptr<Writer> declare_like(const Reader& src, const std::string& dst) 
     for (const auto& c : s.constants) w->set_constant(c);
     if (!s.generalisation_group.empty()) w->set_generalisation_group(s.generalisation_group);
     for (const auto& kv : src.notes()) w->set_note(kv.first, kv.second);
-    for (const auto& name : src.private_names()) w->set_private(name, src.private_record(name));
+    w->set_private_tree(records);
     if (m.kind == "shared") {
       const Selection all = Selection::all();
       Geometry g;

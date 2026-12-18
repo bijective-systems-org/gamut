@@ -339,11 +339,12 @@ void Evaluation::ready() {
       } else {
         q.kind = "values";
       }
-      ask(r.model, q, r.where == "scalar" ? 1 : r.where == "node" ? s.mesh.n_nodes : s.mesh.n_cells);
+      ask(r.model, q, values_per_row(r.where, s.mesh.n_nodes, s.mesh.n_cells, s.mesh.axes));
     }
   }
   if (!s.mesh.coordinate_model.empty()) {
-    ask(s.mesh.coordinate_model, Request{s.mesh.coordinate_output, "values", ""}, s.mesh.n_nodes * s.mesh.axes);
+    ask(s.mesh.coordinate_model, Request{s.mesh.coordinate_output, "values", ""},
+        values_per_row("coordinates", s.mesh.n_nodes, s.mesh.n_cells, s.mesh.axes));
   }
   // Each model can read what it reads; the built-in ones run here.
   for (const auto& id : order_) {

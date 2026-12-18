@@ -593,6 +593,7 @@ std::vector<RawAttr> attributes_of(hid_t object_id) {
     const bool readable = points == 1;
     if (points > 1) a.too_large = true;
 
+    bool read = false;
     if (a.type.klass == H5T_STRING && readable) {
       if (a.type.variable_length) {
         std::vector<char*> values(points, nullptr);
@@ -611,12 +612,14 @@ std::vector<RawAttr> attributes_of(hid_t object_id) {
         std::string bytes(a.type.size * points, '\0');
         if (!bytes.empty() && H5Aread(attr.get(), type.get(), &bytes[0]) >= 0) {
           a.raw_bytes = bytes.substr(0, a.type.size);
+          read = true;
         }
       }
       a.value = AttrValue::text(strip_nul(a.raw_bytes));
     } else if (a.type.klass == H5T_INTEGER && readable) {
       std::vector<std::int64_t> values(points, 0);
       if (H5Aread(attr.get(), H5T_NATIVE_INT64, values.data()) >= 0) {
+        read = true;
         if (a.type.size == 1 && a.type.is_signed) {
           a.value = AttrValue::boolean(values[0] != 0);
         } else {
@@ -626,9 +629,13 @@ std::vector<RawAttr> attributes_of(hid_t object_id) {
     } else if (a.type.klass == H5T_FLOAT && readable) {
       std::vector<double> values(points, 0.0);
       if (H5Aread(attr.get(), H5T_NATIVE_DOUBLE, values.data()) >= 0) {
+        read = true;
         a.value = AttrValue::real(values[0]);
       }
     }
+    a.exact = read && a.type.scalar_dataspace &&
+              (H5Tequal(type.get(), H5T_STD_I64LE) > 0 || H5Tequal(type.get(), H5T_IEEE_F64LE) > 0 ||
+               (a.type.klass == H5T_STRING && H5Tequal(type.get(), string_type(a.type.size).get()) > 0));
     out.push_back(a);
   }
   return out;

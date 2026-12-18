@@ -591,11 +591,33 @@ void Writer::set_private(const std::string& name, const std::vector<unsigned cha
        "the private record \"" + name + "\" is not a legal name; " + std::string(kLegalName),
        name);
   file_->make_group("/private");
-  const std::string path = "/private/" + name;
+  put_private("/private/" + name, bytes);
+}
+
+void Writer::put_private(const std::string& path, const std::vector<unsigned char>& bytes) {
   if (file_->exists(path)) file_->remove_link(path);
   const hsize_t n = static_cast<hsize_t>(bytes.size());
   file_->create_dataset(path, DType::UInt8, 0, {n}, {}, {}, {});
   if (n > 0) file_->write(path, DType::UInt8, {0}, {n}, bytes.data());
+}
+
+void Writer::set_private_tree(const std::vector<PrivateEntry>& tree) {
+  need_open();
+  for (const PrivateEntry& e : tree) {
+    const std::string path = e.path.empty() ? "/private" : "/private/" + e.path;
+    if (e.group) {
+      file_->make_group(path);
+    } else {
+      put_private(path, e.bytes);
+    }
+    for (const RawAttr& a : e.attributes) {
+      if (a.type.klass == H5T_STRING) {
+        file_->write_raw_string_attr(path, a.name, a.raw_bytes);
+      } else {
+        file_->write_attr(path, a.name, a.value);
+      }
+    }
+  }
 }
 
 void Writer::declare_parameter(const Parameter& p) {

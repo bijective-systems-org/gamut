@@ -150,6 +150,12 @@ struct Schema {
 std::string result_path(const Result& r);
 std::string mesh_label_path(const MeshLabel& m);
 
+// The values per row a model computes: one for a scalar result, the mesh's
+// nodes or cells for a field (`where` "node" or "cell"), nodes times axes for
+// coordinates (`where` "coordinates"). Evaluation asks a model for as many,
+// and validation holds a nearest model's outputs to them.
+std::int64_t values_per_row(const std::string& where, std::int64_t nodes, std::int64_t cells, int axes);
+
 }  // namespace internal
 }  // namespace gamut_core
 

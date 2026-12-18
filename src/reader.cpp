@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <functional>
 #include <limits>
 #include <set>
 
@@ -763,6 +764,60 @@ std::vector<unsigned char> Reader::private_record(const std::string& name) const
        "the private record \"" + name + "\" is not bytes written by this library");
   std::vector<unsigned char> out(checked_count(path, 1, {static_cast<std::int64_t>(info.shape[0])}));
   if (!out.empty()) file_->read(path, DType::UInt8, {}, out.data(), out.size());
+  return out;
+}
+
+std::vector<PrivateEntry> Reader::private_tree() const {
+  std::vector<PrivateEntry> out;
+  if (!file_->is_group("/private")) return out;
+  auto refuse = [](const std::string& name, const std::string& why) {
+    throw Error("", "the private record \"" + name + "\" cannot be copied as it is (" + why +
+                        "); nothing is written",
+                name);
+  };
+  // Groups and records of bytes, each with attributes the writer writes back
+  // as they are: anything else would come back changed or not at all.
+  auto attributes_of = [&](const std::string& name, const std::string& path) {
+    std::vector<RawAttr> attrs = file_->attributes(path);
+    for (const RawAttr& a : attrs) {
+      if (!a.exact) refuse(name, "its attribute " + a.name + " is not a scalar int64, float64 or fixed-length string");
+    }
+    return attrs;
+  };
+  std::function<void(const std::string&, int)> walk = [&](const std::string& below, int depth) {
+    const std::string path = below.empty() ? "/private" : "/private/" + below;
+    PrivateEntry group;
+    group.path = below;
+    group.group = true;
+    group.attributes = attributes_of(below, path);
+    out.push_back(std::move(group));
+    for (const Member& m : file_->members(path)) {
+      const std::string name = below.empty() ? m.name : below + "/" + m.name;
+      if (m.kind != LinkKind::Hard) refuse(name, std::string("it is ") + link_kind_name(m.kind));
+      if (m.links != 1) refuse(name, "more than one link reaches it");
+      need(legal_netcdf_name(m.name) && !reserved_name(m.name), "E8",
+           "the private record \"" + name + "\" is not a legal name; " + std::string(kLegalName), name);
+      if (m.is_group) {
+        if (depth + 1 >= kMaxGroupDepth) refuse(name, "it is nested deeper than this reader walks");
+        walk(name, depth + 1);
+        continue;
+      }
+      const std::string child = path + "/" + m.name;
+      if (!m.is_dataset) refuse(name, "it is not a group or bytes stored in the file");
+      DType t;
+      const DsetInfo info = file_->dataset_info(child, false);
+      if (!info.is_dataset || info.shape.size() != 1 || !dtype_of(info.type, &t) || t != DType::UInt8 ||
+          !file_->stored_outside(child).empty()) {
+        refuse(name, "it is not a group or bytes stored in the file");
+      }
+      PrivateEntry record;
+      record.path = name;
+      record.attributes = attributes_of(name, child);
+      record.bytes = private_record(name);
+      out.push_back(std::move(record));
+    }
+  };
+  walk("", 0);
   return out;
 }
 
