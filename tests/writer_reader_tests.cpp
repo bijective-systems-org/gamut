@@ -2703,6 +2703,55 @@ void test_copy_keeps_private_records() {
   }
 }
 
+// A copy's walk of /private keeps nothing: checking reads no record, and the
+// copy is handed each group, record and attribute in turn, each record with
+// its own bytes only. A record larger than a read takes is refused (E26)
+// before the copy is made, its bytes neither stored nor allocated.
+void test_private_copy_is_bounded() {
+  const std::string src = "wr_private_bounded.gamut";
+  private_file(src);
+  {
+    auto r = Reader::open(src);
+    int records = 0;
+    std::size_t read = 0;
+    r->walk_private(false,
+                    [&](const std::string&, bool record, const std::vector<unsigned char>& bytes) {
+                      records += record ? 1 : 0;
+                      read += bytes.size();
+                    },
+                    {});
+    CHECK(records == 2 && read == 0);
+    std::vector<std::string> seen;
+    r->walk_private(
+        true,
+        [&](const std::string& below, bool record, const std::vector<unsigned char>& bytes) {
+          seen.push_back(below + (record ? " " + std::to_string(bytes.size()) + " bytes" : " group"));
+        },
+        [&](const std::string& below, const RawAttr& a) { seen.push_back(below + " @" + a.name); });
+    CHECK(seen == std::vector<std::string>({" group", "campaign group", "campaign @revision",
+                                            "campaign/settings group", "campaign/settings/mesh 3 bytes",
+                                            "campaign/settings/mesh @solver",
+                                            "campaign/settings/mesh @tolerance", "flat 2 bytes"}));
+  }
+  {
+    // One element more than a read takes, declared and never written.
+    File f = File::open_write(src);
+    const hsize_t dims[1] = {(hsize_t(1) << 31) + 1}, most[1] = {H5S_UNLIMITED}, chunk[1] = {1 << 20};
+    hid_t space = H5Screate_simple(1, dims, most);
+    hid_t dcpl = H5Pcreate(H5P_DATASET_CREATE);
+    H5Pset_chunk(dcpl, 1, chunk);
+    hid_t d = H5Dcreate2(f.get(), "/private/huge", H5T_STD_U8LE, space, H5P_DEFAULT, dcpl, H5P_DEFAULT);
+    CHECK(d >= 0);
+    H5Dclose(d);
+    H5Pclose(dcpl);
+    H5Sclose(space);
+    f.close();
+  }
+  CHECK(validate_file(src).errors() == 0);
+  CHECK(rule_of([&] { write_copy_file(src, "wr_no_such_folder/copy.gamut"); }) == "E26");
+  if (!std::getenv("GAMUT_KEEP")) std::remove(src.c_str());
+}
+
 // What this library does not know, a copy leaves out (spec section 17): a
 // group of a later addition, reported W5, is not in the copy, which is valid.
 void test_copy_leaves_out_unknown_additions() {
@@ -2808,6 +2857,7 @@ int main(int argc, char** argv) {
       {"damaged_object", test_validation_goes_on_past_a_damaged_object},
       {"nearest_widths", test_nearest_output_widths},
       {"copy_private", test_copy_keeps_private_records},
+      {"copy_bounded", test_private_copy_is_bounded},
       {"copy_unknown", test_copy_leaves_out_unknown_additions},
   };
   for (const auto& t : tests) {

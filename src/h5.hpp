@@ -118,19 +118,6 @@ struct RawAttr {
   AttrValue value;
   std::string raw_bytes;   // a string attribute's stored bytes
   bool too_large = false;  // declared more elements than this build reads
-  // Read whole and of a type the writer writes back as it is (write_attr,
-  // write_raw_string_attr): a scalar int64 or float64, little-endian, or a
-  // fixed-length NUL-padded UTF-8 string.
-  bool exact = false;
-};
-
-// A group or a record of bytes under /private, as a copy carries it: its path
-// below /private ("" for /private itself), its bytes and its attributes.
-struct PrivateEntry {
-  std::string path;
-  bool group = false;
-  std::vector<unsigned char> bytes;
-  std::vector<RawAttr> attributes;
 };
 
 struct DsetInfo {
@@ -266,6 +253,13 @@ class File {
   std::string object_key(const std::string& path) const;
 
   std::vector<RawAttr> attributes(const std::string& path) const;
+  // Each attribute of `path` in turn, for a copy, with whether the writer
+  // writes it back as it is (write_attr, write_raw_string_attr): a scalar
+  // int64 or float64, little-endian, or a fixed-length NUL-padded UTF-8
+  // string of at most kMaxAttributeBytes. Only such an attribute is read;
+  // any other is given unread.
+  void each_attribute(const std::string& path,
+                      const std::function<void(const RawAttr&, bool exact)>& each) const;
   // `scales = false` skips the dimension-scale lookups, for reads.
   DsetInfo dataset_info(const std::string& path, bool scales = true) const;
   // Only the type and the shape (with maxshape): what opening a file needs,

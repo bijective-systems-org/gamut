@@ -593,7 +593,6 @@ std::vector<RawAttr> attributes_of(hid_t object_id) {
     const bool readable = points == 1;
     if (points > 1) a.too_large = true;
 
-    bool read = false;
     if (a.type.klass == H5T_STRING && readable) {
       if (a.type.variable_length) {
         std::vector<char*> values(points, nullptr);
@@ -612,14 +611,12 @@ std::vector<RawAttr> attributes_of(hid_t object_id) {
         std::string bytes(a.type.size * points, '\0');
         if (!bytes.empty() && H5Aread(attr.get(), type.get(), &bytes[0]) >= 0) {
           a.raw_bytes = bytes.substr(0, a.type.size);
-          read = true;
         }
       }
       a.value = AttrValue::text(strip_nul(a.raw_bytes));
     } else if (a.type.klass == H5T_INTEGER && readable) {
       std::vector<std::int64_t> values(points, 0);
       if (H5Aread(attr.get(), H5T_NATIVE_INT64, values.data()) >= 0) {
-        read = true;
         if (a.type.size == 1 && a.type.is_signed) {
           a.value = AttrValue::boolean(values[0] != 0);
         } else {
@@ -629,13 +626,9 @@ std::vector<RawAttr> attributes_of(hid_t object_id) {
     } else if (a.type.klass == H5T_FLOAT && readable) {
       std::vector<double> values(points, 0.0);
       if (H5Aread(attr.get(), H5T_NATIVE_DOUBLE, values.data()) >= 0) {
-        read = true;
         a.value = AttrValue::real(values[0]);
       }
     }
-    a.exact = read && a.type.scalar_dataspace &&
-              (H5Tequal(type.get(), H5T_STD_I64LE) > 0 || H5Tequal(type.get(), H5T_IEEE_F64LE) > 0 ||
-               (a.type.klass == H5T_STRING && H5Tequal(type.get(), string_type(a.type.size).get()) > 0));
     out.push_back(a);
   }
   return out;
@@ -646,6 +639,44 @@ std::vector<RawAttr> attributes_of(hid_t object_id) {
 std::vector<RawAttr> File::attributes(const std::string& path) const {
   if (link_kind(path) != LinkKind::Hard) return {};
   return attributes_of(open_object(id_.get(), path, &failed_).get());
+}
+
+void File::each_attribute(const std::string& path,
+                          const std::function<void(const RawAttr&, bool exact)>& each) const {
+  Id object = open_object(id_.get(), path, &failed_);
+  std::vector<std::string> names;
+  hsize_t at = 0;
+  H5Aiterate2(object.get(), H5_INDEX_NAME, H5_ITER_INC, &at, collect_attr_name, &names);
+  for (const std::string& name : names) {
+    Id attr(H5Aopen(object.get(), name.c_str(), H5P_DEFAULT));
+    need(attr.valid(), "cannot open the attribute \"" + name + "\" of " + path);
+    RawAttr a;
+    a.name = name;
+    Id type(H5Aget_type(attr.get()));
+    Id space(H5Aget_space(attr.get()));
+    a.type = type_of(type.get(), space.get());
+    // By its type alone, before anything is read.
+    const bool text = a.type.klass == H5T_STRING && !a.type.variable_length &&
+                      a.type.size <= kMaxAttributeBytes &&
+                      H5Tequal(type.get(), string_type(a.type.size).get()) > 0;
+    const bool exact = a.type.scalar_dataspace &&
+                       (text || H5Tequal(type.get(), H5T_STD_I64LE) > 0 || H5Tequal(type.get(), H5T_IEEE_F64LE) > 0);
+    if (exact && text) {
+      std::string bytes(a.type.size, '\0');
+      need(H5Aread(attr.get(), type.get(), &bytes[0]) >= 0, "cannot read the attribute \"" + name + "\" of " + path);
+      a.raw_bytes = bytes;
+      a.value = AttrValue::text(strip_nul(a.raw_bytes));
+    } else if (exact && a.type.klass == H5T_INTEGER) {
+      std::int64_t v = 0;
+      need(H5Aread(attr.get(), H5T_NATIVE_INT64, &v) >= 0, "cannot read the attribute \"" + name + "\" of " + path);
+      a.value = AttrValue::integer(v);
+    } else if (exact) {
+      double v = 0.0;
+      need(H5Aread(attr.get(), H5T_NATIVE_DOUBLE, &v) >= 0, "cannot read the attribute \"" + name + "\" of " + path);
+      a.value = AttrValue::real(v);
+    }
+    each(a, exact);
+  }
 }
 
 

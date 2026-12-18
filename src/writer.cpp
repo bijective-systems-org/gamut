@@ -601,22 +601,24 @@ void Writer::put_private(const std::string& path, const std::vector<unsigned cha
   if (n > 0) file_->write(path, DType::UInt8, {0}, {n}, bytes.data());
 }
 
-void Writer::set_private_tree(const std::vector<PrivateEntry>& tree) {
+void Writer::copy_private_object(const std::string& below, bool record,
+                                 const std::vector<unsigned char>& bytes) {
   need_open();
-  for (const PrivateEntry& e : tree) {
-    const std::string path = e.path.empty() ? "/private" : "/private/" + e.path;
-    if (e.group) {
-      file_->make_group(path);
-    } else {
-      put_private(path, e.bytes);
-    }
-    for (const RawAttr& a : e.attributes) {
-      if (a.type.klass == H5T_STRING) {
-        file_->write_raw_string_attr(path, a.name, a.raw_bytes);
-      } else {
-        file_->write_attr(path, a.name, a.value);
-      }
-    }
+  const std::string path = below.empty() ? "/private" : "/private/" + below;
+  if (record) {
+    put_private(path, bytes);
+  } else {
+    file_->make_group(path);
+  }
+}
+
+void Writer::copy_private_attribute(const std::string& below, const RawAttr& a) {
+  need_open();
+  const std::string path = below.empty() ? "/private" : "/private/" + below;
+  if (a.type.klass == H5T_STRING) {
+    file_->write_raw_string_attr(path, a.name, a.raw_bytes);
+  } else {
+    file_->write_attr(path, a.name, a.value);
   }
 }
 

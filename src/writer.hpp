@@ -126,9 +126,10 @@ class Writer {
   void set_note(const std::string& key, const AttrValue& value);
   // A producer's own record under /private, bytes no reader interprets.
   void set_private(const std::string& name, const std::vector<unsigned char>& bytes);
-  // /private as Reader::private_tree read it: its groups, records and their
-  // attributes, parents first.
-  void set_private_tree(const std::vector<PrivateEntry>& tree);
+  // A copy's /private, as Reader::walk_private gives it: the group or record
+  // of bytes at `below` (below /private), then each of its attributes.
+  void copy_private_object(const std::string& below, bool record, const std::vector<unsigned char>& bytes);
+  void copy_private_attribute(const std::string& below, const RawAttr& a);
 
   // A shared mesh: its cells, its fixed mesh labels and, when per is
   // fixed, its coordinates.  When the coordinates change, `points` is

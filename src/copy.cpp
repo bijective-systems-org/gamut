@@ -223,8 +223,9 @@ std::unique_ptr<Writer> declare_like(const Reader& src, const std::string& dst) 
   const Mesh& m = s.mesh;
   const bool model = s.kind == "model";
   const std::string per = m.kind.empty() ? "fixed" : m.per;
-  // Read, and refused if need be, before the new file is made.
-  const std::vector<PrivateEntry> records = src.private_tree();
+  // /private is checked whole before the new file is made, and copied after
+  // a record at a time.
+  src.walk_private(false, {}, {});
   std::unique_ptr<Writer> w = model ? Writer::create_model(dst, s.writer, m.kind, per)
                                     : Writer::create(dst, s.writer, m.kind, per);
   try {
@@ -252,7 +253,12 @@ std::unique_ptr<Writer> declare_like(const Reader& src, const std::string& dst) 
     for (const auto& c : s.constants) w->set_constant(c);
     if (!s.generalisation_group.empty()) w->set_generalisation_group(s.generalisation_group);
     for (const auto& kv : src.notes()) w->set_note(kv.first, kv.second);
-    w->set_private_tree(records);
+    src.walk_private(
+        true,
+        [&](const std::string& below, bool record, const std::vector<unsigned char>& bytes) {
+          w->copy_private_object(below, record, bytes);
+        },
+        [&](const std::string& below, const RawAttr& a) { w->copy_private_attribute(below, a); });
     if (m.kind == "shared") {
       const Selection all = Selection::all();
       Geometry g;

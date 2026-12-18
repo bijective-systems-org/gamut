@@ -767,9 +767,10 @@ std::vector<unsigned char> Reader::private_record(const std::string& name) const
   return out;
 }
 
-std::vector<PrivateEntry> Reader::private_tree() const {
-  std::vector<PrivateEntry> out;
-  if (!file_->is_group("/private")) return out;
+void Reader::walk_private(bool read,
+                          const std::function<void(const std::string&, bool, const std::vector<unsigned char>&)>& object,
+                          const std::function<void(const std::string&, const RawAttr&)>& attribute) const {
+  if (!file_->is_group("/private")) return;
   auto refuse = [](const std::string& name, const std::string& why) {
     throw Error("", "the private record \"" + name + "\" cannot be copied as it is (" + why +
                         "); nothing is written",
@@ -777,20 +778,17 @@ std::vector<PrivateEntry> Reader::private_tree() const {
   };
   // Groups and records of bytes, each with attributes the writer writes back
   // as they are: anything else would come back changed or not at all.
-  auto attributes_of = [&](const std::string& name, const std::string& path) {
-    std::vector<RawAttr> attrs = file_->attributes(path);
-    for (const RawAttr& a : attrs) {
-      if (!a.exact) refuse(name, "its attribute " + a.name + " is not a scalar int64, float64 or fixed-length string");
-    }
-    return attrs;
+  auto attributes = [&](const std::string& name, const std::string& path) {
+    file_->each_attribute(path, [&](const RawAttr& a, bool exact) {
+      if (!exact) refuse(name, "its attribute " + a.name + " is not a scalar int64, float64 or fixed-length string");
+      if (attribute) attribute(name, a);
+    });
   };
+  const std::vector<unsigned char> none;
   std::function<void(const std::string&, int)> walk = [&](const std::string& below, int depth) {
     const std::string path = below.empty() ? "/private" : "/private/" + below;
-    PrivateEntry group;
-    group.path = below;
-    group.group = true;
-    group.attributes = attributes_of(below, path);
-    out.push_back(std::move(group));
+    if (object) object(below, false, none);
+    attributes(below, path);
     for (const Member& m : file_->members(path)) {
       const std::string name = below.empty() ? m.name : below + "/" + m.name;
       if (m.kind != LinkKind::Hard) refuse(name, std::string("it is ") + link_kind_name(m.kind));
@@ -810,15 +808,13 @@ std::vector<PrivateEntry> Reader::private_tree() const {
           !file_->stored_outside(child).empty()) {
         refuse(name, "it is not a group or bytes stored in the file");
       }
-      PrivateEntry record;
-      record.path = name;
-      record.attributes = attributes_of(name, child);
-      record.bytes = private_record(name);
-      out.push_back(std::move(record));
+      // The count a read would take, checked whether or not this walk reads.
+      checked_count(child, 1, {static_cast<std::int64_t>(info.shape[0])});
+      if (object) object(name, true, read ? private_record(name) : none);
+      attributes(name, child);
     }
   };
   walk("", 0);
-  return out;
 }
 
 Dict Reader::model_numbers(const std::string& id) const {
