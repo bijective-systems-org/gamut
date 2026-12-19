@@ -219,6 +219,19 @@ Study compose_revision(const Study& base, const Study& batch, std::int64_t revis
   check_annotation(base, batch);
   check_new_rows(base, batch);
 
+  // Until a revision remaps catalogs by instance ID and sites by ID within
+  // each instance, a changing support on either side is refused, never
+  // composed as a fixed one.
+  for (const Study* in : {&base, &batch}) {
+    for (const Support& s : in->supports) {
+      const std::string path = support_path(s.name);
+      const char* side = in == &base ? "base" : "batch";
+      need(!s.changing(), "R3",
+           path + " is a changing support in the " + side +
+               "; this draft does not revise changing supports",
+           path);
+    }
+  }
   same_names(base.supports, batch.supports, support_path, "support");
   same_names(base.axes, batch.axes, axis_path, "axis");
   same_names(base.quantities, batch.quantities, quantity_path, "quantity");

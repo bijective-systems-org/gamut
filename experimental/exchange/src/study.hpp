@@ -7,6 +7,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <optional>
 #include <set>
 #include <string>
@@ -70,13 +71,37 @@ struct Metadata {
   std::optional<std::string> marking;
 };
 
-// A fixed point set: site i has site_ids[i] and the point
-// (points[2 i], points[2 i + 1]).
+enum class SupportKind { Fixed, Changing };
+
+// Sites with int64 IDs and points: site i has site_ids[i] and the point
+// (points[2 i], points[2 i + 1]), all in `units`.
+//
+// A fixed support is one point set, the same for every row; its IDs are
+// unique and the four vectors below are empty.
+//
+// A changing support is a catalog of point sets, its instances, and a
+// choice of one per row. Instance k has the ID instance_ids[k], unique and
+// nonnegative, and the sites [geometry[k], geometry[k + 1]) of site_ids and
+// points in catalog order: at least one, their IDs unique within the
+// instance and free to recur in another. `geometry` has instances + 1
+// entries, 0 first, strictly increasing, the site count last. Row r selects
+// the instance at the zero-based position selectors[r]; an instance may be
+// selected by many rows or by none. `row_offsets` has rows + 1 entries, 0
+// then the cumulative site counts of the selected instances: the one row
+// segmentation of every quantity on the support. Sites of two instances,
+// like sites of two supports, are never related by ID, position or count.
 struct Support {
   std::string name;
   std::string units;
   std::vector<std::int64_t> site_ids;
   std::vector<double> points;
+  SupportKind kind = SupportKind::Fixed;
+  std::vector<std::int64_t> instance_ids;  // changing only
+  std::vector<std::int64_t> geometry;      // changing only
+  std::vector<std::int64_t> selectors;     // changing only
+  std::vector<std::int64_t> row_offsets;   // changing only
+
+  bool changing() const { return kind == SupportKind::Changing; }
 };
 
 enum class AxisKind { Coordinates, Labels };
@@ -106,6 +131,10 @@ enum class Association { Row, Node };
 // then the fixed axes `axes` names, each a different axis of the study.
 // The values in C order, the last axis fastest. With no fixed axes, a row
 // quantity holds one value per row and a node one per row and site.
+// On a changing support the sites are those its row selects: rows, then
+// each row's sites, then the fixed axes, stored packed as
+// [sampled sites, A1, ..., Ak], row r's sites at the support's
+// [row_offsets[r], row_offsets[r + 1]).
 //
 // `reasons` is the one authority on which values are missing: empty when
 // every value is present, the only form an all-present quantity has;
@@ -192,7 +221,9 @@ class ExtentProduct {
   bool zero_ = false;
 };
 
-enum class DimensionRole { Row, Sites, Axis };
+// Samples: the sites of a changing support that the rows select, each
+// row's in row order, the packed first dimension of a quantity on it.
+enum class DimensionRole { Row, Sites, Axis, Samples };
 
 // One dimension of a quantity: what it is, its name ("row", the support's
 // or the axis's) and its extent.
@@ -204,7 +235,8 @@ struct Dimension {
 
 // A quantity's dimensions in order, resolved against its study: row, the
 // sites of its support for a node quantity, then its fixed axes; and their
-// product. Exact when size.fits().
+// product. Exact when size.fits(). On a changing support the rows and
+// sites are one Samples dimension, so the shape is [samples, A1, ...].
 struct QuantityShape {
   std::vector<Dimension> dims;
   ExtentProduct size;
@@ -214,12 +246,93 @@ struct QuantityShape {
   ExtentProduct trailing(std::size_t from) const;
 };
 
+// The counts of a changing support, from which its bytes and its
+// quantities' shapes are decided before any of its vectors is copied:
+// catalog instances and flattened sites, rows, and sampled sites (the last
+// row offset).
+struct ChangingCounts {
+  std::uint64_t instances = 0;
+  std::uint64_t sites = 0;
+  std::uint64_t rows = 0;
+  std::uint64_t samples = 0;
+};
+
+// Prospective counts of changing supports by name, in place of what the
+// study's own supports hold: what a builder or a revision would make.
+using ChangingPlan = std::map<std::string, ChangingCounts>;
+
+// The counts `s`, a changing support, holds. Its last row offset is read
+// only when present and nonnegative (X13 otherwise).
+ChangingCounts changing_counts(const Support& s);
+// Counts any valid changing support can have, decided from the counts
+// alone: at most kMaxSites sites and so instances, at least one site per
+// instance, at most kMaxRows rows and kMaxValues sampled sites (X11); an
+// empty catalog only without rows, no sampled site without rows, and per
+// row from one sampled site to the most one instance can hold (X13).
+void check_changing_counts(const ChangingCounts& c, const std::string& path);
+
 // The shape of `q` in `study`, with `rows` rows, a count that may be
 // prospective. Throws X3 for a support or axis the study does not hold;
-// nothing else is checked.
+// nothing else is checked. On a changing support the sampled sites are
+// decided by the support's own selectors, so `rows` is the number it
+// selects for, or the call is refused with no rule: a prospective count
+// needs the support's prospective counts (`plan`).
 QuantityShape shape_of(const Study& study, const Quantity& q, std::uint64_t rows);
+QuantityShape shape_of(const Study& study, const Quantity& q, std::uint64_t rows,
+                       const ChangingPlan& plan);
 // With the study's own rows.
 QuantityShape shape_of(const Study& study, const Quantity& q);
+
+// Whether `q` is a node quantity on a changing support of `study`.
+bool on_changing_support(const Study& study, const Quantity& q);
+// Refuses, with no rule, a description that holds for fixed supports only
+// (`what`, as messages call it) of a changing support, or of a quantity on
+// one: its sites are not one set, nor its values [rows, sites, ...].
+void check_fixed(const Support& s, const std::string& what);
+void check_fixed(const Study& study, const Quantity& q, const std::string& what);
+
+// --- changing supports ---------------------------------------------------
+// The sites [first, first + count) of a catalog, or the sampled sites of a
+// row.
+struct Segment {
+  std::uint64_t first = 0;
+  std::uint64_t count = 0;
+};
+
+// The catalog sites of instance `k` of the changing support `s`, valid.
+Segment instance_sites(const Support& s, std::size_t k);
+
+// The row offsets of `selectors`, positions in the catalog `geometry`
+// (valid, as check_support decides): 0, then each row's instance's site
+// count added. Refused before allocating: more than kMaxRows rows or
+// kMaxValues sampled sites (X11), a selector outside the catalog (X13).
+std::vector<std::int64_t> derive_row_offsets(const std::vector<std::int64_t>& geometry,
+                                             const std::vector<std::int64_t>& selectors,
+                                             const std::string& path);
+
+// A changing support of the catalog `instance_ids`, `geometry`, `site_ids`
+// and `points`, rows selecting from it by `selectors`, its row offsets
+// derived; decided whole as check_support and check_support_rows decide.
+Support changing_support(std::string name, std::string units,
+                         std::vector<std::int64_t> instance_ids,
+                         std::vector<std::int64_t> geometry, std::vector<std::int64_t> site_ids,
+                         std::vector<double> points, std::vector<std::int64_t> selectors);
+
+// The rows `row_ids`, in the caller's order and each once, of the changing
+// support `support`: their positions, the catalog position and ID of each
+// one's instance, and the offsets of their sites in a block of any of the
+// support's quantities over the same rows (rows + 1 entries, 0 first). Its
+// sites are instance_sites(s, instances[k]). Throws, with no rule, for a
+// support that is not a changing support of `study` and as select_block
+// does for the rows.
+struct SupportSelection {
+  std::vector<std::size_t> rows;
+  std::vector<std::size_t> instances;
+  std::vector<std::int64_t> instance_ids;
+  std::vector<std::int64_t> row_offsets;
+};
+SupportSelection select_support(const Study& study, const std::string& support,
+                                const std::vector<std::int64_t>& row_ids);
 
 // --- selection ---------------------------------------------------------
 // For each row ID, in the caller's order, its position among the rows of
@@ -241,11 +354,20 @@ struct Span {
 // quantity's dimensions in order with their selected extents; on the row
 // dimension the positions `rows`, on any other `start` onward. `stride` is
 // the source's, in values.
+//
+// On a changing support (`packed`) the first dimension is Samples: the
+// whole site segment of each selected row, `segments` in the rows' order,
+// its extent their total. A segment is never split: no span selects
+// within it. `whole_tail` says every fixed axis is taken whole, so a
+// segment is one contiguous run.
 struct Block {
   QuantityShape shape;
   std::vector<std::size_t> rows;
   std::vector<std::uint64_t> start;
   std::vector<std::uint64_t> stride;
+  bool packed = false;
+  bool whole_tail = false;
+  std::vector<Segment> segments;
 
   // Calls run(from, n) for each contiguous run of n source values starting
   // at value `from`, in the block's C order; never for an empty block.
@@ -258,29 +380,45 @@ struct Block {
 // empty list of rows is an empty block of the same rank. Throws, with no
 // rule, for a repeated or unknown row ID, a span of the row dimension, of a
 // dimension `q` lacks or of one named twice, and a span reaching outside its
-// dimension.
+// dimension. On a changing support the rows are still chosen by ID, each
+// with its whole site segment: a span of the Samples dimension is refused.
 Block select_block(const Study& study, const Quantity& q, const std::vector<std::int64_t>& row_ids,
                    const std::vector<Span>& spans);
 
 template <class Run>
 void Block::each_run(Run run) const {
   if (shape.size.values() == 0) return;
-  // Runs along the last dimension; a quantity of rows alone runs per row.
-  const std::size_t rank = shape.dims.size();
-  const std::size_t outer = rank == 1 ? 1 : rank - 1;
-  const std::uint64_t length = rank == 1 ? 1 : shape.dims[rank - 1].extent;
-  const std::uint64_t tail = rank == 1 ? 0 : start[rank - 1];
+  // The first dimension holds one position per dense row, or a range
+  // per row on a changing support. Both take the same trailing spans.
+  const std::size_t n = packed ? segments.size() : rows.size();
+  const std::uint64_t width = stride[0];
+  const std::size_t last = shape.dims.size() - 1;
+  const std::uint64_t length = shape.dims[last].extent;
   std::array<std::uint64_t, 2 + kMaxQuantityAxes> at{};
-  for (;;) {
-    std::uint64_t from = rows[static_cast<std::size_t>(at[0])] * stride[0] + tail;
-    for (std::size_t d = 1; d < outer; ++d) from += (start[d] + at[d]) * stride[d];
-    run(static_cast<std::size_t>(from), static_cast<std::size_t>(length));
-    std::size_t d = outer;
-    for (;;) {
-      if (d == 0) return;
-      --d;
-      if (++at[d] < shape.dims[d].extent) break;
-      at[d] = 0;
+  for (std::size_t r = 0; r < n; ++r) {
+    const Segment g = packed ? segments[r] : Segment{rows[r], 1};
+    if (whole_tail) {
+      run(static_cast<std::size_t>(g.first * width), static_cast<std::size_t>(g.count * width));
+      continue;
+    }
+    // At least one trailing dimension is sliced, so last >= 1.
+    for (std::uint64_t i = g.first; i < g.first + g.count; ++i) {
+      // The axes between the sites and the last count like an odometer
+      // and are all back at 0 when it rolls over.
+      bool more = true;
+      while (more) {
+        std::uint64_t from = i * width + start[last];
+        for (std::size_t d = 1; d < last; ++d) from += (start[d] + at[d]) * stride[d];
+        run(static_cast<std::size_t>(from), static_cast<std::size_t>(length));
+        more = false;
+        for (std::size_t d = last - 1; d >= 1; --d) {
+          if (++at[d] < shape.dims[d].extent) {
+            more = true;
+            break;
+          }
+          at[d] = 0;
+        }
+      }
     }
   }
 }
@@ -306,7 +444,16 @@ void check_distinct_sources(const std::string& model_id, std::int64_t model_revi
 void check_attribution(const Study& study);
 void check_rows(const std::vector<std::int64_t>& rows);
 void check_site_counts(std::size_t sites, std::size_t coordinates, const std::string& path);
+// A support apart from its rows: name, units, points and site IDs; for a
+// changing one also its counts, instance IDs and geometry, checked before
+// anything is indexed by them (X13 for the geometry). A fixed support holds
+// none of the changing vectors (X2).
 void check_support(const Support& s);
+// The parts of a changing support that depend on the rows, for a study of
+// `rows` rows: one selector per row, each a position in the catalog, and
+// row offsets equal entry by entry to those the selectors derive (X13),
+// at most kMaxValues sampled sites (X11). Nothing for a fixed support.
+void check_support_rows(const Support& s, std::size_t rows);
 void check_axis(const Axis& a);
 // Everything of `q` but its values, which are not read: its name, units,
 // support and fixed axes, and its shape within the limits (X11). Returns
@@ -337,8 +484,15 @@ void check_unused(const Study& study, const std::string& name, const std::string
 // values, which are not read. A reason plane adds a byte per value: the
 // quantities `masked` names will carry one, and in the first form those
 // that carry one in `study`.
+// A changing support's quantities take their sampled sites from its own
+// selectors, so `rows` other than what it selects for is refused (no rule)
+// unless `plan` gives its prospective counts, which then replace its own:
+// each names a changing support of `study`, holds `rows` rows and passes
+// check_changing_counts.
 void check_row_limits(const Study& study, std::uint64_t rows);
 void check_row_limits(const Study& study, std::uint64_t rows, const std::set<std::string>& masked);
+void check_row_limits(const Study& study, std::uint64_t rows, const std::set<std::string>& masked,
+                      const ChangingPlan& plan);
 
 // The numeric datasets a builder adds beside rows and quantities, by the
 // elements they count: a support's sites (an ID and a point each), an
@@ -353,6 +507,10 @@ enum class Piece { Support, Axis, Correspondence };
 // QuantitySupply for a quantity, every builder keeps a study within the
 // limit.
 void check_bytes_with(const Study& study, Piece piece, std::uint64_t n);
+// The same for one more changing support of the counts `c`, which pass
+// check_changing_counts first: its instance IDs, sites (an ID and a point
+// each), geometry, selectors and row offsets, 8 bytes per int64.
+void check_bytes_with(const Study& study, const ChangingCounts& c, const std::string& path);
 void validate(const Study& study);
 
 // --- supplying a quantity (SPEC.md 2.8) ------------------------------

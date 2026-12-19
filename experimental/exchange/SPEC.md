@@ -11,10 +11,10 @@ open `gamut/1` files.
 A study: zero or more rows (cases), each identified by an int64 row ID,
 with:
 
-- **supports**: zero or more named, fixed sets of zero or more sites. Each
-  site has an int64 site ID, unique within its support, and a point, two
-  float64 coordinates (x, y). The points of a support share one units
-  string.
+- **supports** give the sites for a field. A fixed support has the same
+  sites in every row. A changing support selects one set of sites per row
+  from a catalog (section 2.9). Each site has an int64 ID and two float64
+  coordinates (x, y). A support has one unit string for all its points.
 - **axes**: zero or more named, fixed axes, independent of rows and
   supports (section 2.5). A *coordinate axis* is a numeric coordinate
   space: zero or more unique float64 coordinates in the producer's order,
@@ -24,7 +24,8 @@ with:
   units string. A *scalar* quantity has axes `[row]`, one value per row; an
   *array* quantity has axes `[row, A1, ..., Ak]`, k >= 1, without a
   support; a *node* quantity has axes `[row, S, A1, ..., Ak]`, k >= 0, `S`
-  the sites of one support. `A1` to `Ak` are its *fixed axes*, different
+  the sites of one support in that row. Section 2.9 gives the packed
+  shape when those sites can change. `A1` to `Ak` are its *fixed axes*, different
   axes of the study in the producer's order. Values are in C order, the
   last axis fastest. Without fixed axes a node quantity has one value per
   row and site. With no rows, or with an axis or support of extent 0, a
@@ -67,7 +68,8 @@ lists of names in one attribute (section 3).
 
 - Row IDs: int64, nonnegative, unique. They are never converted to
   floating point; IDs above 2^53 round-trip exactly.
-- Site IDs: int64, nonnegative, unique within their support.
+- Site IDs are nonnegative int64, unique within a fixed support or within
+  one instance of a changing support. A fixed support may have no sites.
 - Points, axis coordinates, present quantity values: float64, finite, and
   not equal to 9.969209968386869e+36 (`0x1.ep+122`).
 
@@ -82,7 +84,7 @@ carries its reason (section 2.6).
   existing axes, at most 8, none twice. It holds the product of all its
   extents (rows, sites, fixed axes) as values, and the product of its
   nonzero extents is at most 2^28 (section 5).
-- A correspondence names two different existing supports and holds 1 or
+- A correspondence names two different existing fixed supports and holds 1 or
   more pairs; every ID exists in its support, and no ID appears twice on
   the same side (the claim is a partial one-to-one map).
 
@@ -174,8 +176,9 @@ file and changes nothing written.
 - Rows are selected by exact row ID, in the caller's order, each once; an
   ID the study does not hold, or one given twice, is refused. Rows are
   never selected by position, and an empty list selects no rows.
-- Each other dimension, named as the quantity's shape names it (the
-  support's or the axis's name), is restricted to the positions
+- A block takes whole rows of a changing support (section 2.9). Its
+  sample dimension cannot take a span. A fixed support or fixed axis,
+  identified by name, can be restricted to the positions
   `[start, start + count)`, `0 <= start <= start + count <= extent`, or is
   taken whole when no span names it. A span of the rows, of a dimension
   the quantity lacks, or a second span of one dimension is refused. Spans
@@ -218,6 +221,59 @@ the only permitted operations are writing a block, finishing, discarding
 the pending quantity (`gamut_exchange_discard_quantity`) or releasing
 the builder. A rejected block leaves the previous values, reasons and
 next position intact. Correct it and retry at the same position.
+
+### 2.9 Changing supports
+
+This section describes the in-memory core. The file, C interface and
+revision paths currently refuse changing supports.
+
+One observation can combine fields on different point sets. Each
+changing support has a catalog of **instances**. An instance is one
+ordered set of sites. A row selects one instance per changing support.
+Fields on that support share its sites and order within the row.
+
+Four int64 vectors describe the layout.
+
+| Vector | Length | Meaning |
+|---|---:|---|
+| Instance IDs | M | Unique nonnegative IDs in this support, in catalog order |
+| Geometry offsets | M + 1 | Boundaries in the concatenated site ID and point arrays |
+| Selectors | N | Catalog positions for the N rows, zero based |
+| Row offsets | N + 1 | Boundaries in the samples of every field on this support |
+
+Both offset vectors start at zero and count sites. Instance `i` contains
+the sites from `geometry[i]` up to but excluding `geometry[i + 1]`.
+Every instance has at least one site. The final geometry offset equals
+the stored site count. Catalogs can contain unused instances. Only a study
+without rows can have an empty catalog.
+
+Every selector must index the catalog. For row `r`, let `i = selector[r]`.
+The builder computes the following equality and the reader checks it for
+**every row**, including repeated uses of one instance.
+
+```text
+offsets[r + 1] - offsets[r] = geometry[i + 1] - geometry[i]
+```
+
+For example, both fields below have seven samples. The third row reuses
+the geometry of the first row and carries its own measurements.
+
+| Support | Geometry offsets | Selectors | Row offsets |
+|---|---|---|---|
+| Wall | 0, 2, 5 | 0, 1, 0 | 0, 2, 5, 7 |
+| Probes | 0, 3, 4 | 0, 1, 0 | 0, 3, 4, 7 |
+
+A node field and its reasons have packed shape `[samples, A1, ..., Ak]`.
+The first extent is the final row offset. The remaining axes are fixed.
+Row `r` occupies samples `[offsets[r], offsets[r + 1])` in its instance's
+site order. A block packs the selected rows in request order. Its offsets
+start again at zero. An empty request returns zero samples and retains
+the trailing axes. A span on a trailing axis leaves the offsets unchanged.
+
+A selector is a position. The **instance ID** identifies the geometry.
+A site ID has meaning within that instance alone. To verify an expected
+geometry, check the instance ID and any required points. A different
+instance of the same length can meet every structural rule.
 
 ## 3. HDF5 layout
 
@@ -293,16 +349,17 @@ message.
 |---|---|
 | X1 | not HDF5; no `gamut_draft` marker; a marker other than `gamut-draft/2` |
 | X2 | unknown or unexpected content: attribute, member, group, link, `gamut_kind`, an object reached by more than one link, a missing required object; a label axis without `gamut_labels`, or with units or coordinates; an empty `gamut_axes`; a scalar quantity with `gamut_axes`, or an array quantity without it; a reason plane of no quantity, or not marked `"reasons"` |
-| X3 | an illegal, reserved, too long or duplicate name; an illegal, empty or too long label; a reference to a name that does not exist, including a fixed axis that is not an axis; a quantity using one axis twice |
+| X3 | an illegal, reserved, too long or duplicate name; an illegal, empty or too long label; a correspondence on a changing support, a reference to a name that does not exist, including a fixed axis that is not an axis; a quantity using one axis twice |
 | X4 | a dataset or attribute not of its exact type |
 | X5 | a wrong rank or extent, a value array or reason plane whose length does not match its axes, a block reaching past its quantity or a quantity finished short (section 2.8), a label axis whose labels and positions differ in number, a resizable, chunked, compact, filtered or external dataset, a nonempty value dataset whose storage is not allocated |
 | X6 | a missing, extra, mislabeled or wrong dimension scale, including a quantity or its reason plane attached to another support or axis than the quantity declares, or to its declared axes in another order |
-| X7 | negative or duplicate row or site IDs; duplicate coordinates of an axis or labels of an axis; label axis positions other than 0 to n - 1 in order; correspondence IDs absent from their support or repeated on one side; a correspondence of a support with itself or with no pairs |
+| X7 | negative or duplicate row, instance or local site IDs; duplicate coordinates of an axis or labels of an axis; label axis positions other than 0 to n - 1 in order; correspondence IDs absent from their support or repeated on one side; a correspondence of a support with itself or with no pairs |
 | X8 | a nonfinite number, or one equal to the netCDF float64 default fill value, other than a missing quantity value |
 | X9 | a missing units string, or one that does not parse |
 | X10 | metadata outside section 2.3 |
 | X11 | a count above the limits of section 5; a caller's string longer than 65536 bytes |
 | X12 | a reason code other than 0 to 3; a missing value that is not NaN; a reason plane with no missing value |
+| X13 | invalid geometry offsets, instance selection or row offsets (section 2.9) |
 
 ## 5. Limits of this prototype
 
@@ -313,7 +370,9 @@ sizes a buffer. Names, units and metadata have the lengths of sections
 | Limit | Value |
 |---|---|
 | rows | 2^24 |
-| sites per support | 2^24 |
+| stored sites per support, across all instances | 2^24 |
+| instances per changing support | 2^24 |
+| sampled sites per changing support | 2^28 |
 | supports, correspondences, axes | 64 each |
 | coordinates per coordinate axis | 2^24 |
 | labels per label axis | 256, each 1 to 64 bytes |
@@ -329,9 +388,9 @@ A quantity has at most 10 axes. Its nonzero extents are multiplied with a
 check at every step, so no count overflows whatever their number and
 order. An extent of 0 leaves the quantity without values but bounds
 nothing: the same nonzero product is refused wherever the 0 stands. The
-rows are one extent among the others, so the bound decides a quantity's
-shape before any rows exist, and a revision cannot grow a study into one
-too large to hold. A builder decides the shape before it reads any value,
+row count is one extent of a dense quantity. For a changing support the
+packed sample count replaces the row and site extents. The bound also
+applies when there are no rows. A builder decides the shape before it reads any value,
 and a revision decides the shape with its added rows before it builds
 anything.
 
@@ -347,6 +406,7 @@ A builder keeps a study within the byte limit after every call. Setting
 the rows or adding a support, axis or correspondence checks the caller's
 counts before copying arrays. Count 8 bytes per row ID, 24 per site (an
 ID and a point), 8 per coordinate or label position and 16 per pair.
+The four vectors of section 2.9 count 8 bytes per entry.
 New rows replace the old ones in the count. The builder checks a
 quantity's shape at declaration and checks the total again when adding
 the quantity to the study (section 2.8). A refusal leaves the study
@@ -470,7 +530,7 @@ and how, is the producer's business; the file does not say.
 - **identity**: `file_id` and `revision` (both required), optionally
   `parent_revision`, `note` and `marking`, as section 2.3. The revision
   numbers the model's own lineage; it is not the operator's version.
-- **two supports**, as section 2.2: the input's and the output's, under
+- **two fixed supports**, as section 2.2: the input's and the output's, under
   different names.
 - **the operator**, by its versioned identity. This draft defines one,
   `affine/1`; any other is refused by name (M2), never interpreted.
@@ -523,7 +583,7 @@ numbers are used as stored: no scaling, unit conversion or reordering.
 |---|---|
 | M1 | a model file read as a study; a study file read as a model |
 | M2 | an operator other than `affine/1` |
-| M3 | not exactly two supports; both ports on one support; a port quantity missing from the layout, not a node quantity there, or with fixed axes; input and output the same quantity |
+| M3 | a changing port support; not exactly two supports; both ports on one support; a port quantity missing from the layout, not a node quantity there, or with fixed axes; input and output the same quantity |
 | M4 | stated extents other than the output's and the input's site counts; a weight or bias count that does not match them; a support with no sites |
 | M5 | a model without `file_id` and `revision` |
 
@@ -551,7 +611,7 @@ verifies the supports' geometry, units and site IDs itself.
   refused. The query may have
   the model's `file_id` at another revision: that is another artifact,
   and the draft does not forbid it.
-- The input support is found by name. It has the model's units, the
+- The input support is fixed and found by name. It has the model's units, the
   model's site IDs in the model's order, and the model's points, exactly.
   A query listing the same sites in another order is refused: this draft
   does not realign sites. Supports are never matched by size (P2).

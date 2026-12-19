@@ -1,0 +1,697 @@
+// Changing supports of the gamut-draft/2 coupled study, in memory: a
+// catalog of point sets, each row selecting one, and quantities on it
+// packed as [sampled sites, A1, ..., Ak]. Shapes, supply, row and support
+// selection and every structural refusal are decided in the core; the paths
+// that do not handle changing supports yet (correspondences, models,
+// predictions, revisions, the file layout) refuse them, however much their
+// IDs or counts look like a fixed support's.
+#include <algorithm>
+#include <cstdint>
+#include <cstdio>
+#include <filesystem>
+#include <limits>
+#include <set>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "model.hpp"
+#include "publish.hpp"
+#include "revision.hpp"
+#include "scratch_dir.hpp"
+#include "study.hpp"
+#include "types.hpp"
+
+namespace {
+
+namespace ex = gamut_core::exchange;
+
+int g_failures = 0;
+int g_checks = 0;
+
+#define CHECK(cond)                                                         \
+  do {                                                                      \
+    ++g_checks;                                                             \
+    if (!(cond)) {                                                          \
+      ++g_failures;                                                         \
+      std::fprintf(stderr, "%s:%d: CHECK failed: %s\n", __FILE__, __LINE__, \
+                   #cond);                                                  \
+    }                                                                       \
+  } while (0)
+
+using Ids = std::vector<std::int64_t>;
+using Positions = std::vector<std::size_t>;
+using Codes = std::vector<std::uint8_t>;
+
+const double kNan = std::numeric_limits<double>::quiet_NaN();
+// An instance ID above 2^53, kept exact.
+const std::int64_t kBig = (std::int64_t(1) << 53) + 1;
+const std::uint64_t k24 = std::uint64_t(1) << 24;
+
+const gamut_test::ScratchDir* g_dir = nullptr;
+
+// "ok", the rule of the refusal, or "error" for one without a rule.
+template <class F>
+std::string outcome(F f) {
+  try {
+    f();
+    return "ok";
+  } catch (const gamut_core::Error& e) {
+    return e.rule().empty() ? std::string("error") : e.rule();
+  }
+}
+
+// --- the example ---------------------------------------------------------------
+// "mesh": instance 7 with sites 1 and 2, instance kBig with sites 1, 2 and 3
+// (the same local IDs, even at the same points, relate nothing), instance 3
+// with site 5, which no row selects. Rows 10, 11, 12 select 7, kBig, 7:
+// sampled sites [2, 3, 2].
+ex::Support mesh(const Ids& selectors = {0, 1, 0}) {
+  return ex::changing_support("mesh", "m", {7, kBig, 3}, {0, 2, 5, 6}, {1, 2, 1, 2, 3, 5},
+                              {0, 0, 1, 0, 0, 0, 1, 0, 0.5, 1, 2, 2}, selectors);
+}
+
+// "probe": another support's instance 7, with sites 1 to 3, and instance 9
+// with site 4. Rows select 7, 9, 7: sampled sites [3, 1, 3].
+ex::Support probe() {
+  return ex::changing_support("probe", "mm", {7, 9}, {0, 3, 4}, {1, 2, 3, 4},
+                              {0, 0, 0, 1, 0, 2, 5, 5}, {0, 1, 0});
+}
+
+ex::Support fixed(const std::string& name, const Ids& ids, const std::vector<double>& points) {
+  ex::Support s;
+  s.name = name;
+  s.units = "m";
+  s.site_ids = ids;
+  s.points = points;
+  return s;
+}
+
+ex::Axis coordinates(const std::string& name, const std::string& units,
+                     const std::vector<double>& values) {
+  ex::Axis a;
+  a.name = name;
+  a.units = units;
+  a.coordinates = values;
+  return a;
+}
+
+ex::Axis labels(const std::string& name, const std::vector<std::string>& values) {
+  ex::Axis a;
+  a.name = name;
+  a.kind = ex::AxisKind::Labels;
+  a.labels = values;
+  return a;
+}
+
+ex::Quantity declared(const std::string& name, const std::string& units,
+                      const std::string& support, const std::vector<std::string>& axes) {
+  ex::Quantity q;
+  q.name = name;
+  q.units = units;
+  q.association = support.empty() ? ex::Association::Row : ex::Association::Node;
+  q.support = support;
+  q.axes = axes;
+  return q;
+}
+
+std::vector<double> ramp(std::size_t n) {
+  std::vector<double> out;
+  for (std::size_t k = 0; k < n; ++k) out.push_back(0.5 + static_cast<double>(k));
+  return out;
+}
+
+// Supplies `q` through the common path in blocks of `block` values, which
+// cross row and site boundaries.
+void supply(ex::Study& study, ex::Quantity q, const std::vector<double>& values,
+            const Codes& reasons, std::size_t block) {
+  ex::QuantitySupply s(study, std::move(q));
+  CHECK(s.expected() == values.size());
+  for (std::size_t at = 0; at < values.size(); at += block) {
+    const std::size_t n = std::min(block, values.size() - at);
+    const std::size_t codes = reasons.empty() ? 0 : n;
+    s.check_block(static_cast<std::int64_t>(at), n, codes);
+    s.append(values.data() + at, n, reasons.empty() ? nullptr : reasons.data() + at);
+  }
+  s.add_to(study);
+}
+
+// Rows 10, 11, 12; "mesh" and "probe" changing, "wall" fixed; t on mesh,
+// u on mesh by freq with one missing value, p on probe by freq and the
+// singleton "one", w on probe by freq and pair, z on mesh by the empty
+// axis "none", h on wall.
+ex::Study example() {
+  ex::Study s;
+  s.rows = {10, 11, 12};
+  s.supports = {mesh(), probe(), fixed("wall", {1, 2}, {0, 0, 1, 0})};
+  s.axes = {coordinates("freq", "Hz", {1, 2}), labels("one", {"x"}),
+            labels("pair", {"a", "b", "c"}), coordinates("none", "s", {})};
+  supply(s, declared("t", "K", "mesh", {}), ramp(7), {}, 3);
+  std::vector<double> u = ramp(14);
+  Codes codes(14, ex::kPresent);
+  u[7] = kNan;  // sampled site 3, frequency 1: row 11's second site
+  codes[7] = ex::kFailed;
+  supply(s, declared("u", "Pa", "mesh", {"freq"}), u, codes, 4);
+  supply(s, declared("p", "Pa", "probe", {"freq", "one"}), ramp(14), {}, 5);
+  supply(s, declared("w", "Pa", "probe", {"freq", "pair"}), ramp(42), {}, 11);
+  supply(s, declared("z", "Pa", "mesh", {"none"}), {}, {}, 1);
+  supply(s, declared("h", "m", "wall", {}), ramp(6), {}, 6);
+  ex::validate(s);
+  return s;
+}
+
+bool is(const ex::Dimension& d, ex::DimensionRole role, const std::string& name,
+        std::uint64_t extent) {
+  return d.role == role && d.name == name && d.extent == extent;
+}
+
+std::vector<ex::Dimension> dims_of(const ex::Study& s, const char* name) {
+  return ex::shape_of(s, *s.find_quantity(name)).dims;
+}
+
+bool same_counts(const ex::ChangingCounts& c, std::uint64_t instances, std::uint64_t sites,
+                 std::uint64_t rows, std::uint64_t samples) {
+  return c.instances == instances && c.sites == sites && c.rows == rows && c.samples == samples;
+}
+
+// --- shapes and supply ------------------------------------------------------------
+
+void test_shapes() {
+  const ex::Study s = example();
+  using R = ex::DimensionRole;
+  std::vector<ex::Dimension> d = dims_of(s, "t");
+  CHECK(d.size() == 1 && is(d[0], R::Samples, "mesh", 7));
+  d = dims_of(s, "u");
+  CHECK(d.size() == 2 && is(d[0], R::Samples, "mesh", 7) && is(d[1], R::Axis, "freq", 2));
+  d = dims_of(s, "p");
+  CHECK(d.size() == 3 && is(d[0], R::Samples, "probe", 7) && is(d[1], R::Axis, "freq", 2) &&
+        is(d[2], R::Axis, "one", 1));
+  const ex::QuantityShape z = ex::shape_of(s, *s.find_quantity("z"));
+  CHECK(z.dims.size() == 2 && is(z.dims[0], R::Samples, "mesh", 7) &&
+        is(z.dims[1], R::Axis, "none", 0));
+  CHECK(z.size.values() == 0 && z.size.nonzero() == 7);
+  // A fixed support's quantity keeps [row, sites].
+  d = dims_of(s, "h");
+  CHECK(d.size() == 2 && is(d[0], R::Row, "row", 3) && is(d[1], R::Sites, "wall", 2));
+
+  CHECK(s.find_quantity("u")->values.size() == 14 && s.find_quantity("u")->reasons.size() == 14);
+  CHECK(s.find_quantity("w")->values.size() == 42);
+  CHECK(same_counts(ex::changing_counts(*s.find_support("mesh")), 3, 6, 3, 7));
+  CHECK(same_counts(ex::changing_counts(*s.find_support("probe")), 2, 4, 3, 7));
+  CHECK((s.find_support("mesh")->row_offsets == Ids{0, 2, 5, 7}));
+  CHECK((s.find_support("probe")->row_offsets == Ids{0, 3, 4, 7}));
+  CHECK(s.find_support("mesh")->instance_ids[1] == kBig);
+  CHECK(ex::on_changing_support(s, *s.find_quantity("u")));
+  CHECK(!ex::on_changing_support(s, *s.find_quantity("h")));
+
+  // One instance selected by every row has a fixed support's IDs and
+  // counts, and is still packed: [4], never [2, 2].
+  ex::Study one;
+  one.rows = {10, 11};
+  one.supports = {ex::changing_support("in", "m", {7}, {0, 2}, {1, 2}, {0, 0, 1, 0}, {0, 0})};
+  one.quantities = {declared("x", "K", "in", {})};
+  one.quantities[0].values = ramp(4);
+  CHECK(outcome([&] { ex::validate(one); }) == "ok");
+  d = dims_of(one, "x");
+  CHECK(d.size() == 1 && is(d[0], R::Samples, "in", 4));
+}
+
+void test_supply() {
+  ex::Study s = example();
+  ex::QuantitySupply u(s, declared("u2", "Pa", "mesh", {"freq"}));
+  CHECK(u.expected() == 14);
+  CHECK(outcome([&] { u.check_whole(13, 0); }) == "X5");
+  CHECK(outcome([&] { u.check_block(0, 15, 0); }) == "X5");
+  CHECK(outcome([&] { u.check_whole(14, 14); }) == "ok");
+  // Every field of a support shares its segmentation, whatever its axes.
+  ex::QuantitySupply w(s, declared("w2", "Pa", "mesh", {"pair", "freq"}));
+  CHECK(w.expected() == 7 * 3 * 2);
+  ex::QuantitySupply e(s, declared("e2", "Pa", "mesh", {"none", "freq"}));
+  CHECK(e.expected() == 0);
+  CHECK(outcome([&] { e.add_to(s); }) == "ok");
+  CHECK(outcome([&] { ex::validate(s); }) == "ok");
+
+  // Rows no longer matching the selectors: refused, never re-shaped.
+  ex::Study more = example();
+  more.rows.push_back(13);
+  CHECK(outcome([&] { ex::validate(more); }) == "X13");
+  CHECK(outcome([&] {
+          const ex::QuantitySupply v(more, declared("v", "K", "mesh", {}));
+          static_cast<void>(v);
+        }) == "error");
+  CHECK(outcome([&] { ex::check_row_limits(more, 4); }) == "error");
+}
+
+// --- selection ---------------------------------------------------------------------
+
+void test_select_support() {
+  const ex::Study s = example();
+  const ex::Support& m = *s.find_support("mesh");
+  ex::SupportSelection a = ex::select_support(s, "mesh", {12, 10});
+  CHECK((a.rows == Positions{2, 0}));
+  CHECK((a.instances == Positions{0, 0}));
+  CHECK((a.instance_ids == Ids{7, 7}));
+  CHECK((a.row_offsets == Ids{0, 2, 4}));
+
+  a = ex::select_support(s, "mesh", {11});
+  CHECK((a.instance_ids == Ids{kBig}));
+  CHECK((a.row_offsets == Ids{0, 3}));
+  const ex::Segment sites = ex::instance_sites(m, a.instances[0]);
+  CHECK(sites.first == 2 && sites.count == 3);
+  const Ids local(m.site_ids.begin() + 2, m.site_ids.begin() + 5);
+  CHECK((local == Ids{1, 2, 3}));
+  CHECK(m.points[2 * 4] == 0.5 && m.points[2 * 4 + 1] == 1);
+
+  a = ex::select_support(s, "mesh", {});
+  CHECK(a.rows.empty() && a.instance_ids.empty() && (a.row_offsets == Ids{0}));
+
+  // No row selects mesh's instance 3, which stays in the catalog.
+  a = ex::select_support(s, "mesh", {10, 11, 12});
+  CHECK((a.instances == Positions{0, 1, 0}));
+  CHECK((a.row_offsets == m.row_offsets));
+  CHECK(ex::instance_sites(m, 2).count == 1);
+
+  // probe's instance 7 is not mesh's: another support, other sites.
+  const ex::Support& p = *s.find_support("probe");
+  ex::SupportSelection b = ex::select_support(s, "probe", {11, 10, 12});
+  CHECK((b.instance_ids == Ids{9, 7, 7}));
+  CHECK((b.row_offsets == Ids{0, 1, 4, 7}));
+  CHECK(ex::instance_sites(p, 0).count == 3 && ex::instance_sites(m, 0).count == 2);
+
+  CHECK(outcome([&] { ex::select_support(s, "wall", {10}); }) == "error");
+  CHECK(outcome([&] { ex::select_support(s, "none", {10}); }) == "error");
+  CHECK(outcome([&] { ex::select_support(s, "mesh", {10, 10}); }) == "error");
+  CHECK(outcome([&] { ex::select_support(s, "mesh", {13}); }) == "error");
+  CHECK(outcome([&] { ex::instance_sites(m, 3); }) == "error");
+  const auto outside = std::numeric_limits<std::size_t>::max();
+  CHECK(outcome([&] { ex::instance_sites(m, outside); }) == "error");
+}
+
+// The source positions a block covers, in its order.
+Positions covered(const ex::Block& b, std::size_t* runs = nullptr) {
+  Positions out;
+  std::size_t n_runs = 0;
+  b.each_run([&](std::size_t from, std::size_t n) {
+    ++n_runs;
+    for (std::size_t k = 0; k < n; ++k) out.push_back(from + k);
+  });
+  if (runs != nullptr) *runs = n_runs;
+  return out;
+}
+
+using Spans = std::vector<std::pair<std::uint64_t, std::uint64_t>>;  // start, count
+
+void reference_axes(std::uint64_t at, std::size_t d, const std::vector<std::uint64_t>& extents,
+                    const Spans& spans, Positions& out) {
+  if (d == extents.size()) {
+    out.push_back(static_cast<std::size_t>(at));
+    return;
+  }
+  for (std::uint64_t c = spans[d].first; c < spans[d].first + spans[d].second; ++c) {
+    reference_axes(at * extents[d] + c, d + 1, extents, spans, out);
+  }
+}
+
+// What a block of the segments `rows` covers, written out position by
+// position: each sampled site of each row, then each fixed axis in C order.
+Positions reference(const std::vector<ex::Segment>& rows,
+                    const std::vector<std::uint64_t>& extents, const Spans& spans) {
+  Positions out;
+  for (const ex::Segment& g : rows) {
+    for (std::uint64_t i = g.first; i < g.first + g.count; ++i) {
+      reference_axes(i, 0, extents, spans, out);
+    }
+  }
+  return out;
+}
+
+std::vector<std::uint64_t> extents_of(const ex::Block& b) {
+  std::vector<std::uint64_t> out;
+  for (const ex::Dimension& d : b.shape.dims) out.push_back(d.extent);
+  return out;
+}
+
+void test_blocks() {
+  const ex::Study s = example();
+  const ex::Quantity& t = *s.find_quantity("t");
+  const ex::Quantity& u = *s.find_quantity("u");
+  const ex::Quantity& p = *s.find_quantity("p");
+  const ex::Quantity& w = *s.find_quantity("w");
+  const ex::Quantity& z = *s.find_quantity("z");
+  using U = std::vector<std::uint64_t>;
+
+  // Reordered rows, each with its whole segment: one run per row.
+  std::size_t runs = 0;
+  ex::Block b = ex::select_block(s, u, {12, 11}, {});
+  CHECK(b.packed && b.whole_tail && b.shape.dims[0].role == ex::DimensionRole::Samples);
+  CHECK((extents_of(b) == U{5, 2}));
+  const Positions both = covered(b, &runs);
+  CHECK(both == reference({{5, 2}, {2, 3}}, {2}, {{0, 2}}));
+  CHECK(runs == 2);
+  std::size_t missing = 0;
+  for (const std::size_t k : both) {
+    if (u.reasons[k] != ex::kPresent) ++missing;
+  }
+  CHECK(missing == 1);
+  // The block's segments are the support selection's offsets, and every
+  // field of the support has them.
+  const ex::SupportSelection sel = ex::select_support(s, "mesh", {12, 11});
+  Ids offsets{0};
+  for (const ex::Segment& g : b.segments) {
+    offsets.push_back(offsets.back() + static_cast<std::int64_t>(g.count));
+  }
+  CHECK(offsets == sel.row_offsets);
+  CHECK(ex::select_block(s, t, {12, 11}, {}).shape.dims[0].extent == 5);
+
+  // A singleton row and a span of the frequencies.
+  b = ex::select_block(s, u, {11}, {{"freq", 1, 1}});
+  CHECK((extents_of(b) == U{3, 1}) && !b.whole_tail);
+  CHECK((covered(b) == Positions{5, 7, 9}));
+
+  // No rows: an empty block keeping the trailing shape.
+  b = ex::select_block(s, u, {}, {});
+  CHECK((extents_of(b) == U{0, 2}) && b.shape.size.values() == 0 && covered(b).empty());
+
+  b = ex::select_block(s, u, {10, 11, 12}, {});
+  CHECK(covered(b) == reference({{0, 7}}, {2}, {{0, 2}}));
+
+  // A singleton fixed axis, taken whole, beside a spanned one.
+  b = ex::select_block(s, p, {12, 10}, {{"freq", 1, 1}});
+  CHECK((extents_of(b) == U{6, 1, 1}));
+  CHECK(covered(b) == reference({{4, 3}, {0, 3}}, {2, 1}, {{1, 1}, {0, 1}}));
+  b = ex::select_block(s, p, {11}, {{"one", 0, 0}});
+  CHECK((extents_of(b) == U{1, 2, 0}) && covered(b).empty());
+
+  // The last axis spanned within two axes: runs per site and frequency.
+  b = ex::select_block(s, w, {11, 10}, {{"pair", 1, 2}});
+  CHECK((extents_of(b) == U{4, 2, 2}));
+  CHECK(covered(b, &runs) == reference({{3, 1}, {0, 3}}, {2, 3}, {{0, 2}, {1, 2}}));
+  CHECK(runs == 8);
+  b = ex::select_block(s, w, {12}, {{"freq", 1, 1}, {"pair", 0, 3}});
+  CHECK(b.whole_tail == false);
+  CHECK(covered(b) == reference({{4, 3}}, {2, 3}, {{1, 1}, {0, 3}}));
+  b = ex::select_block(s, w, {10}, {{"freq", 0, 0}});
+  CHECK((extents_of(b) == U{3, 0, 3}) && covered(b).empty());
+  b = ex::select_block(s, z, {10, 11}, {});
+  CHECK((extents_of(b) == U{5, 0}) && covered(b).empty());
+
+  // A site segment is never split, and rows are chosen by ID only.
+  CHECK(outcome([&] { ex::select_block(s, u, {10}, {{"mesh", 0, 1}}); }) == "error");
+  CHECK(outcome([&] { ex::select_block(s, u, {10}, {{"mesh", 0, 2}}); }) == "error");
+  CHECK(outcome([&] { ex::select_block(s, u, {10}, {{"row", 0, 1}}); }) == "error");
+  CHECK(outcome([&] { ex::select_block(s, u, {10, 10}, {}); }) == "error");
+  CHECK(outcome([&] { ex::select_block(s, u, {13}, {}); }) == "error");
+  CHECK(outcome([&] { ex::select_block(s, u, {10}, {{"freq", 0, 3}}); }) == "error");
+
+  // A fixed support's block is as before.
+  b = ex::select_block(s, *s.find_quantity("h"), {11}, {});
+  CHECK(!b.packed && (extents_of(b) == U{1, 2}) && (covered(b) == Positions{2, 3}));
+}
+
+// --- structure ----------------------------------------------------------------------
+
+std::string decided(const ex::Support& s, std::size_t rows = 3) {
+  return outcome([&] {
+    ex::check_support(s);
+    ex::check_support_rows(s, rows);
+  });
+}
+
+void test_structure() {
+  const ex::Support good = mesh();
+  CHECK(decided(good) == "ok");
+  const auto with = [&](void (*edit)(ex::Support&)) {
+    ex::Support s = good;
+    edit(s);
+    return decided(s);
+  };
+  // Geometry.
+  CHECK(with([](ex::Support& s) { s.geometry = {0, 2, 6}; }) == "X13");
+  CHECK(with([](ex::Support& s) { s.geometry = {1, 2, 5, 6}; }) == "X13");
+  CHECK(with([](ex::Support& s) { s.geometry = {0, 2, 2, 6}; }) == "X13");
+  CHECK(with([](ex::Support& s) { s.geometry = {0, 5, 2, 6}; }) == "X13");
+  CHECK(with([](ex::Support& s) { s.geometry = {0, 7, 8, 6}; }) == "X13");
+  CHECK(with([](ex::Support& s) { s.geometry = {0, 1, 2, 5}; }) == "X13");
+  CHECK(with([](ex::Support& s) { s.geometry = {0, -1, 5, 6}; }) == "X13");
+  CHECK(with([](ex::Support& s) { s.geometry.clear(); }) == "X13");
+  // Selectors.
+  CHECK(with([](ex::Support& s) { s.selectors = {0, -1, 0}; }) == "X13");
+  CHECK(with([](ex::Support& s) { s.selectors = {0, 3, 0}; }) == "X13");
+  CHECK(with([](ex::Support& s) { s.selectors = {0, kBig, 0}; }) == "X13");
+  CHECK(with([](ex::Support& s) { s.selectors = {0, 1}; }) == "X13");
+  // Row offsets, every entry.
+  CHECK(with([](ex::Support& s) { s.row_offsets = {0, 2, 5}; }) == "X13");
+  CHECK(with([](ex::Support& s) { s.row_offsets = {1, 3, 6, 8}; }) == "X13");
+  CHECK(with([](ex::Support& s) { s.row_offsets = {0, 2, 4, 7}; }) == "X13");
+  CHECK(with([](ex::Support& s) { s.row_offsets = {0, 2, 5, 8}; }) == "X13");
+  CHECK(with([](ex::Support& s) { s.row_offsets = {0, -1, 5, 7}; }) == "X13");
+  CHECK(with([](ex::Support& s) { s.row_offsets.clear(); }) == "X13");
+  // IDs: instances unique, sites unique within each instance only.
+  CHECK(with([](ex::Support& s) { s.instance_ids = {-1, kBig, 3}; }) == "X7");
+  CHECK(with([](ex::Support& s) { s.instance_ids = {7, 7, 3}; }) == "X7");
+  CHECK(with([](ex::Support& s) { s.site_ids = {1, 1, 1, 2, 3, 5}; }) == "X7");
+  CHECK(with([](ex::Support& s) { s.site_ids = {1, 2, 1, 3, 3, 5}; }) == "X7");
+  CHECK(with([](ex::Support& s) { s.site_ids = {1, 2, 1, 2, 3, -5}; }) == "X7");
+  // Points, and a fixed support holding changing parts.
+  CHECK(with([](ex::Support& s) { s.points.pop_back(); }) == "X5");
+  CHECK(with([](ex::Support& s) { s.points[3] = kNan; }) == "X8");
+  CHECK(with([](ex::Support& s) { s.kind = ex::SupportKind::Fixed; }) == "X2");
+  CHECK(decided(good, 2) == "X13");
+  ex::Support plain = fixed("wall", {1, 2}, {0, 0, 1, 0});
+  plain.selectors = {0};
+  CHECK(decided(plain) == "X2");
+
+  // Built from the catalog and selectors: refused before indexing.
+  CHECK(outcome([] { mesh({0, 3, 0}); }) == "X13");
+  CHECK(outcome([] { mesh({0, -1}); }) == "X13");
+  CHECK(outcome([] { ex::changing_support("e", "m", {}, {0}, {}, {}, {0}); }) == "X13");
+  CHECK(outcome([] {
+          ex::changing_support("e", "m", {7}, {0, 1, 2}, {1, 2}, {0, 0, 1, 0}, {0});
+        }) == "X13");
+  CHECK(outcome([] { ex::derive_row_offsets({0, 2}, {0, 1}, "support/e"); }) == "X13");
+  CHECK((ex::derive_row_offsets({0, 2, 5}, {1, 1, 0}, "support/e") == Ids{0, 3, 6, 8}));
+
+  // Two instances of equal size: swapping the selections keeps every
+  // offset and changes which instance, and so which sites, each row has.
+  const std::vector<double> points = {0, 0, 1, 0, 5, 5, 6, 5};
+  const ex::Support a = ex::changing_support("pair", "m", {7, 8}, {0, 2, 4}, {1, 2, 1, 2},
+                                             points, {0, 1, 0});
+  const ex::Support b = ex::changing_support("pair", "m", {7, 8}, {0, 2, 4}, {1, 2, 1, 2},
+                                             points, {1, 0, 1});
+  CHECK(a.row_offsets == b.row_offsets && a.selectors != b.selectors);
+  ex::Study sa;
+  sa.rows = {10, 11, 12};
+  sa.supports = {a};
+  ex::Study sb = sa;
+  sb.supports = {b};
+  CHECK((ex::select_support(sa, "pair", {10}).instance_ids == Ids{7}));
+  CHECK((ex::select_support(sb, "pair", {10}).instance_ids == Ids{8}));
+  // Renumbering the catalog keeps every offset too, and is another study.
+  ex::Study sc = sa;
+  sc.supports[0].instance_ids = {8, 7};
+  CHECK(outcome([&] { ex::validate(sc); }) == "ok");
+  CHECK((ex::select_support(sc, "pair", {10}).instance_ids == Ids{8}));
+
+  // Empty catalog only without rows; unselected instances without rows.
+  const ex::Support empty = ex::changing_support("e", "m", {}, {0}, {}, {}, {});
+  CHECK((empty.row_offsets == Ids{0}) && same_counts(ex::changing_counts(empty), 0, 0, 0, 0));
+  CHECK(decided(empty, 0) == "ok" && decided(empty, 1) == "X13");
+  CHECK(same_counts(ex::changing_counts(mesh({})), 3, 6, 0, 0));
+}
+
+void test_zero_rows() {
+  ex::Study s;
+  s.supports = {ex::changing_support("e", "m", {}, {0}, {}, {}, {}), mesh({})};
+  s.axes = {coordinates("freq", "Hz", {1, 2}), labels("one", {"x"})};
+  supply(s, declared("q", "Pa", "e", {"freq", "one"}), {}, {}, 1);
+  supply(s, declared("r", "Pa", "mesh", {"freq"}), {}, {}, 1);
+  CHECK(outcome([&] { ex::validate(s); }) == "ok");
+  const ex::QuantityShape q = ex::shape_of(s, *s.find_quantity("q"));
+  CHECK(q.dims.size() == 3 && q.dims[0].extent == 0 && q.size.values() == 0 &&
+        q.size.nonzero() == 2);
+  const ex::Block b = ex::select_block(s, *s.find_quantity("q"), {}, {{"freq", 1, 1}});
+  CHECK(b.shape.dims.size() == 3 && b.shape.dims[0].extent == 0 && b.shape.dims[1].extent == 1 &&
+        b.shape.dims[2].extent == 1 && covered(b).empty());
+  CHECK((ex::select_support(s, "e", {}).row_offsets == Ids{0}));
+  CHECK((ex::select_support(s, "mesh", {}).row_offsets == Ids{0}));
+}
+
+// --- counts and bytes ------------------------------------------------------------
+
+std::string counts(std::uint64_t instances, std::uint64_t sites, std::uint64_t rows,
+                   std::uint64_t samples) {
+  return outcome(
+      [&] { ex::check_changing_counts({instances, sites, rows, samples}, "support/c"); });
+}
+
+void test_counts() {
+  CHECK(counts(3, 6, 3, 7) == "ok");
+  CHECK(counts(0, 0, 0, 0) == "ok");
+  CHECK(counts(k24, k24, 0, 0) == "ok");
+  CHECK(counts(k24 + 1, k24 + 1, 0, 0) == "X11");
+  CHECK(counts(1, k24 + 1, 0, 0) == "X11");
+  CHECK(counts(4, 3, 0, 0) == "X13");
+  CHECK(counts(1, 1, ex::kMaxRows + 1, ex::kMaxRows + 1) == "X11");
+  CHECK(counts(1, k24, 16, ex::kMaxValues + 1) == "X11");
+  CHECK(counts(1, k24, 16, ex::kMaxValues) == "ok");
+  CHECK(counts(0, 0, 1, 1) == "X13");
+  CHECK(counts(1, 2, 0, 1) == "X13");
+  CHECK(counts(2, 4, 3, 2) == "X13");
+  CHECK(counts(2, 4, 3, 10) == "X13");
+  CHECK(counts(2, 4, 3, 9) == "ok");
+
+  const ex::Study s = example();
+  CHECK(outcome([&] { ex::check_bytes_with(s, {1, 1, 3, 3}, "support/c"); }) == "ok");
+  CHECK(outcome([&] { ex::check_bytes_with(s, {1, 1, 2, 2}, "support/c"); }) == "X13");
+  CHECK(outcome([&] { ex::check_bytes_with(s, {1, 1, 4, 3}, "support/c"); }) == "X13");
+
+  // Prospective rows need every changing support's prospective counts.
+  CHECK(outcome([&] { ex::check_row_limits(s, 3); }) == "ok");
+  CHECK(outcome([&] { ex::check_row_limits(s, 8); }) == "error");
+  const std::set<std::string> masked = {"u"};
+  ex::ChangingPlan plan = {{"mesh", {1, k24, 8, 1 << 20}}};
+  CHECK(outcome([&] { ex::check_row_limits(s, 8, masked, plan); }) == "error");
+  plan["probe"] = {1, 1, 8, 8};
+  CHECK(outcome([&] { ex::check_row_limits(s, 8, masked, plan); }) == "ok");
+  CHECK(outcome([&] { ex::check_row_limits(s, 9, masked, plan); }) == "error");
+  // u, masked, by freq: 2^28 values of 9 bytes pass the byte limit; 2^29
+  // values pass the value limit.
+  plan["mesh"] = {1, k24, 8, std::uint64_t(1) << 27};
+  CHECK(outcome([&] { ex::check_row_limits(s, 8, masked, plan); }) == "X11");
+  plan["mesh"] = {1, k24, 16, std::uint64_t(1) << 28};
+  plan["probe"] = {1, 1, 16, 16};
+  CHECK(outcome([&] { ex::check_row_limits(s, 16, masked, plan); }) == "X11");
+  ex::ChangingPlan bad = {{"wall", {1, 1, 3, 3}}};
+  CHECK(outcome([&] { ex::check_row_limits(s, 3, masked, bad); }) == "error");
+  bad = {{"mesh", {4, 3, 3, 3}}};
+  CHECK(outcome([&] { ex::check_row_limits(s, 3, masked, bad); }) == "X13");
+
+  // The byte count holds every int64 vector of each changing support: 8 per
+  // row ID, and per support 8 per instance ID, 8 per geometry offset, 24
+  // per site, 8 per selector and 8 per row offset. Three supports at 2^24
+  // instances and sites, rows of one site each: 56 R + 120 x 2^24 + 48.
+  ex::Study three;
+  three.rows = {10, 11, 12};
+  for (const char* name : {"a", "b", "c"}) {
+    ex::Support m = mesh();
+    m.name = name;
+    three.supports.push_back(m);
+  }
+  const std::uint64_t fits = (ex::kMaxTotalBytes - 120 * k24 - 48) / 56;
+  const auto at = [&](std::uint64_t rows) {
+    ex::ChangingPlan p;
+    for (const char* name : {"a", "b", "c"}) p[name] = {k24, k24, rows, rows};
+    return outcome([&] { ex::check_row_limits(three, rows, {}, p); });
+  };
+  CHECK(at(fits) == "ok");
+  CHECK(at(fits + 1) == "X11");
+}
+
+// --- paths that hold fixed supports only ----------------------------------------
+
+// A layout of two fixed supports, "in" (sites 1 and 2) and "out" (site 3),
+// and the model from x on in to y on out.
+ex::Model fixed_model() {
+  ex::Study layout;
+  layout.supports = {fixed("in", {1, 2}, {0, 0, 1, 0}), fixed("out", {3}, {9, 9})};
+  layout.quantities = {declared("x", "K", "in", {}), declared("y", "K", "out", {})};
+  ex::Model m = ex::model_ports(layout, "x", "y");
+  m.metadata.file_id = "model";
+  m.metadata.revision = 1;
+  m.weights = {1, 1};
+  m.bias = {0.5};
+  return m;
+}
+
+// A query of row 10 holding x on "in", fixed or, with the same site IDs,
+// points and value count, changing.
+ex::Study query(bool changing) {
+  ex::Study q;
+  q.metadata.file_id = "query";
+  q.metadata.revision = 1;
+  q.rows = {10};
+  q.supports = {changing ? ex::changing_support("in", "m", {7}, {0, 2}, {1, 2}, {0, 0, 1, 0}, {0})
+                         : fixed("in", {1, 2}, {0, 0, 1, 0})};
+  q.quantities = {declared("x", "K", "in", {})};
+  q.quantities[0].values = {1, 2};
+  return q;
+}
+
+void test_fixed_only() {
+  const ex::Study s = example();
+  // Correspondences: equal IDs never relate a changing support's sites.
+  ex::Correspondence c;
+  c.name = "same";
+  c.from = "wall";
+  c.to = "mesh";
+  c.from_sites = {1, 2};
+  c.to_sites = {1, 2};
+  CHECK(outcome([&] { ex::check_correspondence(s, c); }) == "X3");
+  ex::Study with = s;
+  with.correspondences = {c};
+  CHECK(outcome([&] { ex::validate(with); }) == "X3");
+  c.from = "mesh";
+  c.to = "probe";
+  CHECK(outcome([&] { ex::check_correspondence(s, c); }) == "X3");
+
+  // Models and predictions.
+  CHECK(outcome([&] { ex::model_ports(s, "t", "h"); }) == "M3");
+  CHECK(outcome([&] { ex::model_ports(s, "h", "t"); }) == "M3");
+  const ex::Model m = fixed_model();
+  CHECK(outcome([&] { ex::validate_model(m); }) == "ok");
+  ex::Model changed = m;
+  changed.supports[0] =
+      ex::changing_support("in", "m", {7}, {0, 2}, {1, 2}, {0, 0, 1, 0}, {});
+  CHECK(outcome([&] { ex::validate_model(changed); }) == "M3");
+  CHECK(outcome([&] { ex::predict(m, query(false), {10}, "result", 1); }) == "ok");
+  CHECK(outcome([&] { ex::predict(m, query(true), {10}, "result", 1); }) == "P2");
+
+  // Revisions, until they remap catalogs.
+  ex::Study base = example();
+  base.metadata.file_id = "study";
+  base.metadata.revision = 1;
+  ex::Study batch = example();
+  batch.rows = {20, 21, 22};
+  CHECK(outcome([&] { ex::validate(batch); }) == "ok");
+  CHECK(outcome([&] { ex::compose_revision(base, batch, 2); }) == "R3");
+  ex::Study plain_base;
+  plain_base.metadata = base.metadata;
+  plain_base.rows = {10};
+  plain_base.supports = {fixed("wall", {1, 2}, {0, 0, 1, 0})};
+  ex::Study plain_batch = plain_base;
+  plain_batch.metadata = ex::Metadata();
+  plain_batch.rows = {20};
+  CHECK(outcome([&] { ex::compose_revision(plain_base, plain_batch, 2); }) == "ok");
+  plain_batch.supports.push_back(mesh({0}));
+  CHECK(outcome([&] { ex::validate(plain_batch); }) == "ok");
+  CHECK(outcome([&] { ex::compose_revision(plain_base, plain_batch, 2); }) == "R3");
+
+  // The file layout has no place for one yet: nothing is written.
+  const std::string path = g_dir->file("changing.nc");
+  CHECK(outcome([&] { ex::publish_study(s, path, nullptr, 0); }) == "error");
+  CHECK(!std::filesystem::exists(path));
+  CHECK(std::filesystem::is_empty(g_dir->path()));
+
+  // Descriptions of fixed supports refuse a changing one.
+  CHECK(outcome([&] { ex::check_fixed(*s.find_support("mesh"), "it"); }) == "error");
+  CHECK(outcome([&] { ex::check_fixed(*s.find_support("wall"), "it"); }) == "ok");
+  CHECK(outcome([&] { ex::check_fixed(s, *s.find_quantity("u"), "it"); }) == "error");
+  CHECK(outcome([&] { ex::check_fixed(s, *s.find_quantity("h"), "it"); }) == "ok");
+}
+
+}  // namespace
+
+int main() {
+  const gamut_test::ScratchDir dir("exchange_changing_files");
+  g_dir = &dir;
+  test_shapes();
+  test_supply();
+  test_select_support();
+  test_blocks();
+  test_structure();
+  test_zero_rows();
+  test_counts();
+  test_fixed_only();
+  std::printf("exchange_changing_tests: %d checks, %d failures\n", g_checks, g_failures);
+  return g_failures == 0 ? 0 : 1;
+}

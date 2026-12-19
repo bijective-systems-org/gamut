@@ -68,6 +68,9 @@ const Quantity& input_of(const Model& m, const Study& query) {
        "the query has no support " + quoted(p.support) +
            ", the model's input support; supports are matched by name",
        sp);
+  // Decided before any ID or count is compared, which could match.
+  need(!got->changing(), "P2",
+       sp + " is a changing support in the query; the model's input support is fixed", sp);
   need(got->units == want.units, "P2",
        sp + " is in " + quoted(got->units) + " in the query and " + quoted(want.units) +
            " in the model",
@@ -158,6 +161,10 @@ void validate_model(const Model& m) {
        kOperatorPath);
   std::set<std::string> names;
   for (const Support& s : m.supports) {
+    need(!s.changing(), "M3",
+         support_path(s.name) + " is a changing support; " + quoted(kAffineOperator) +
+             " maps between fixed supports",
+         support_path(s.name));
     check_support(s);
     need(names.insert(s.name).second, "X3", quoted(s.name) + " names more than one support",
          support_path(s.name));
@@ -207,6 +214,11 @@ Model model_ports(const Study& layout, const std::string& input, const std::stri
          "the layout has no quantity " + quoted(name) + " for the operator's " + end, path);
     need(q->association == Association::Node, "M3",
          quantity_path(name) + " is on no support; a port is a node quantity on a support",
+         path);
+    // Even when its sites have the IDs and count of a fixed one.
+    need(!layout.find_support(q->support)->changing(), "M3",
+         quantity_path(name) + " is on the changing support " + quoted(q->support) + "; " +
+             quoted(kAffineOperator) + " maps between fixed supports",
          path);
     // Even one of length 1: an axis is part of what a value means.
     need(q->axes.empty(), "M3",

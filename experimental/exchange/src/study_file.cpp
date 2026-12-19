@@ -1093,6 +1093,9 @@ void write_new(const std::string& path, Layout layout) {
 
 void write_fresh(const Study& study, const std::string& path) {
   validate(study);
+  // Its catalog, selectors and offsets have no layout yet; written as a
+  // fixed support it would read back as one.
+  for (const Support& s : study.supports) check_fixed(s, "the file layout of this build");
   write_new(path, [&](File& f) { write_layout(f, study); });
 }
 
