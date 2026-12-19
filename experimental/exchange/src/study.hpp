@@ -305,6 +305,7 @@ void check_distinct_sources(const std::string& model_id, std::int64_t model_revi
 // one.
 void check_attribution(const Study& study);
 void check_rows(const std::vector<std::int64_t>& rows);
+void check_site_counts(std::size_t sites, std::size_t coordinates, const std::string& path);
 void check_support(const Support& s);
 void check_axis(const Axis& a);
 // Everything of `q` but its values, which are not read: its name, units,
@@ -338,6 +339,20 @@ void check_unused(const Study& study, const std::string& name, const std::string
 // that carry one in `study`.
 void check_row_limits(const Study& study, std::uint64_t rows);
 void check_row_limits(const Study& study, std::uint64_t rows, const std::set<std::string>& masked);
+
+// The numeric datasets a builder adds beside rows and quantities, by the
+// elements they count: a support's sites (an ID and a point each), an
+// axis's positions (a coordinate, or the position of a label) and a
+// correspondence's pairs (two IDs).
+enum class Piece { Support, Axis, Correspondence };
+
+// The bytes read in total (SPEC.md section 5) once `study` holds one more
+// `piece` of `n` elements: refused (X11) above the limit. Only counts are
+// read and any count is safe, so a builder decides before it copies the
+// piece's arrays. With check_row_limits for replacing the rows and
+// QuantitySupply for a quantity, every builder keeps a study within the
+// limit.
+void check_bytes_with(const Study& study, Piece piece, std::uint64_t n);
 void validate(const Study& study);
 
 // --- supplying a quantity (SPEC.md 2.8) ------------------------------
@@ -349,7 +364,10 @@ void validate(const Study& study);
 // appended is present. The first
 // missing value checks those bytes again with a plane (X11) before the
 // plane is allocated. Every refusal leaves it as it was. The study it was
-// declared against does not change until add_to.
+// declared against does not change until add_to, which decides the
+// quantity again against the study it joins: another supply completed
+// since may have taken its name, the last place for a quantity or the
+// bytes it counted on.
 class QuantitySupply {
  public:
   // `q` is declared and holds no values or reasons.
@@ -372,12 +390,19 @@ class QuantitySupply {
   // Only a count check_whole or check_block accepted is appended (X5).
   void append(const double* values, std::size_t n, const std::uint8_t* reasons);
   // Adds the quantity to `study` once every value is written (X5), decided
-  // whole as validation decides every quantity. A refusal, or a list that
-  // cannot grow, leaves the quantity here.
+  // whole as validation decides every quantity, with its name still free
+  // (X3), room for one more quantity and for its bytes, a plane included
+  // (X11), in `study` as it is now. A refusal, or a list that cannot grow,
+  // leaves the quantity here and `study` unchanged.
   void add_to(Study& study);
 
  private:
   void check_room(std::size_t n) const;
+  // q_ against `study` as it is now: its name free, its declaration, room
+  // for one more quantity and the bytes with its values, a plane when it has
+  // one. Returns the values its shape holds; `others` is set to the bytes
+  // the study holds without it.
+  std::uint64_t check_joins(const Study& study, std::uint64_t& others) const;
 
   Quantity q_;
   std::string path_;

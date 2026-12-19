@@ -102,8 +102,11 @@ GAMUT_API void gamut_exchange_release(gamut_exchange* s);
 
 /* --- Building ------------------------------------------------------------
  * Each piece is checked as it is added, by the validation that writing and
- * reading use; a refused piece leaves the study as it was.  A study read
- * from a file is refused, with no rule; a prediction is refused (P7). */
+ * reading use; a refused piece leaves the study as it was.  The numeric
+ * byte limit (X11, SPEC.md section 5) applies at each step.  The builder
+ * checks counts before copying arrays and counts replacement rows in
+ * place of the old rows.  A study read from a file is refused, with no
+ * rule.  A prediction is refused (P7). */
 
 /* key: "file_id" (1 to 255 bytes), "note" or "marking" (1 to 65496 bytes
  * each); value NULL removes it. */

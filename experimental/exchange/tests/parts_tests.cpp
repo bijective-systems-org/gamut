@@ -554,6 +554,134 @@ void test_late_plane() {
   CHECK(study.quantities.size() == 2 && study.quantities.back().reasons.empty());
 }
 
+ex::Axis coordinate_axis(const char* name, std::size_t n) {
+  ex::Axis a;
+  a.name = name;
+  a.units = "m";
+  a.coordinates = positions(n);
+  return a;
+}
+
+// One row, axes a and b of 16382 positions, and a quantity on [row, a, b]
+// declared without values. The budget counts its shape, so with the row
+// and the axes the study holds 8 x 16383^2 bytes, 262136 below 2^31,
+// without allocating them.
+const std::uint64_t kBulkBytes = std::uint64_t(8) * 16383 * 16383;
+
+ex::Study bulk() {
+  ex::Study study;
+  study.rows = {1};
+  for (const char* name : {"a", "b"}) study.axes.push_back(coordinate_axis(name, 16382));
+  ex::Quantity declared;
+  declared.name = "declared";
+  declared.units = "1";
+  declared.axes = {"a", "b"};
+  study.quantities.push_back(declared);
+  return study;
+}
+
+// Every value of `supply`, all present, as the one-shot builder gives them.
+void fill(ex::QuantitySupply& supply, const std::vector<double>& values) {
+  supply.check_whole(values.size(), 0);
+  supply.append(values.data(), values.size(), nullptr);
+}
+
+ex::Quantity scalar(const std::string& name) {
+  ex::Quantity q;
+  q.name = name;
+  q.units = "Pa";
+  return q;
+}
+
+// The bytes read in total bound adding a support, an axis of either kind or
+// a correspondence, decided from its count before any array is copied: a
+// site is 24 bytes (an ID and a point), an axis position 8 (a coordinate, or
+// a label's position, whatever its text), a pair 16 (two IDs). Each at its
+// boundary and one past it, and at a full study; no count wraps. The rows
+// are decided in place of the study's own, never added to them.
+void test_builder_bytes() {
+  ex::Study study = bulk();
+  CHECK(ex::kMaxTotalBytes - kBulkBytes == 262136);
+  // A coordinate axis of 32667 positions leaves 800 bytes.
+  study.axes.push_back(coordinate_axis("pad", 32667));
+  const auto with = [&](ex::Piece piece, std::uint64_t n) {
+    return rule_of([&] { ex::check_bytes_with(study, piece, n); });
+  };
+  CHECK(with(ex::Piece::Support, 33) == "ok");
+  CHECK(with(ex::Piece::Support, 34) == "X11");
+  CHECK(with(ex::Piece::Axis, 100) == "ok");
+  CHECK(with(ex::Piece::Axis, 101) == "X11");
+  CHECK(with(ex::Piece::Correspondence, 50) == "ok");
+  CHECK(with(ex::Piece::Correspondence, 51) == "X11");
+  const std::uint64_t top = std::numeric_limits<std::uint64_t>::max();
+  for (const ex::Piece piece : {ex::Piece::Support, ex::Piece::Axis, ex::Piece::Correspondence}) {
+    CHECK(with(piece, top) == "X11");
+  }
+  std::string said;
+  try {
+    ex::check_bytes_with(study, ex::Piece::Axis, 101);
+  } catch (const gamut_core::Error& e) {
+    said = e.what();
+  }
+  CHECK(said.find("bytes of values; 101 axis positions") != std::string::npos);
+
+  // Exactly full: an empty piece still fits, one element does not.
+  study.axes.back().coordinates = positions(32767);
+  for (const ex::Piece piece : {ex::Piece::Support, ex::Piece::Axis, ex::Piece::Correspondence}) {
+    CHECK(with(piece, 0) == "ok");
+    CHECK(with(piece, 1) == "X11");
+  }
+
+  // Holding three rows, the study is decided with the one that replaces
+  // them, not four; with two, the declared quantity alone doubles.
+  ex::Study rows = bulk();
+  rows.rows = {1, 2, 3};
+  CHECK(rule_of([&] { ex::check_row_limits(rows, 1); }) == "ok");
+  CHECK(rule_of([&] { ex::check_row_limits(rows, 2); }) == "X11");
+}
+
+// Supplies declared against one study through the internal API: once one
+// is added, another is decided against the study as it is now. A name the
+// first took, the last place for a quantity, or the bytes the first spent
+// refuse it, and leave the study and the refused supply as they were.
+void test_stale_supply() {
+  ex::Study named;
+  named.rows = {1, 2};
+  const std::vector<double> two = {1, 2};
+  ex::QuantitySupply first(named, scalar("q"));
+  ex::QuantitySupply again(named, scalar("q"));
+  CHECK(rule_of([&] { fill(first, two); first.add_to(named); }) == "ok");
+  CHECK(rule_of([&] { fill(again, two); again.add_to(named); }) == "X3");
+  CHECK(named.quantities.size() == 1 && again.written() == 2);
+
+  // No rows, so no quantity holds values.
+  ex::Study crowded;
+  for (std::size_t k = 0; k + 1 < ex::kMaxQuantities; ++k) {
+    crowded.quantities.push_back(scalar("q" + std::to_string(k)));
+  }
+  ex::QuantitySupply last(crowded, scalar("last"));
+  ex::QuantitySupply over(crowded, scalar("over"));
+  CHECK(rule_of([&] { last.add_to(crowded); }) == "ok");
+  CHECK(rule_of([&] { over.add_to(crowded); }) == "X11");
+  CHECK(crowded.quantities.size() == ex::kMaxQuantities);
+
+  // An axis c of 16000 positions leaves 134136 bytes: room for one [row, c]
+  // of 128000, not two.
+  ex::Study spent = bulk();
+  spent.axes.push_back(coordinate_axis("c", 16000));
+  ex::Quantity p = scalar("p");
+  p.axes = {"c"};
+  ex::Quantity r = scalar("r");
+  r.axes = {"c"};
+  ex::QuantitySupply on_p(spent, p);
+  ex::QuantitySupply on_r(spent, r);
+  const std::vector<double> ones(16000, 1);
+  CHECK(rule_of([&] { fill(on_p, ones); on_p.add_to(spent); }) == "ok");
+  CHECK(rule_of([&] { fill(on_r, ones); }) == "ok");
+  CHECK(rule_of([&] { on_r.add_to(spent); }) == "X11");
+  CHECK(spent.quantities.size() == 2 && on_r.written() == 16000);
+}
+
 }  // namespace
 
 int main() {
@@ -567,6 +695,8 @@ int main() {
   test_zero_extent();
   test_byte_preflight();
   test_late_plane();
+  test_builder_bytes();
+  test_stale_supply();
   std::printf("exchange_parts_tests: %d checks, %d failures\n", g_checks, g_failures);
   return g_failures == 0 ? 0 : 1;
 }

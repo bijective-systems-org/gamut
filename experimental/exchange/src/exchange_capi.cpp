@@ -37,6 +37,14 @@ void room(std::size_t have, std::size_t most, const char* what) {
   }
 }
 
+// A caller's count of the elements of a piece the study is to hold, checked
+// against `most`, then against the bytes the study would hold with them
+// (ex::check_bytes_with), before any array of the piece is copied.
+void piece_room(const ex::Study& study, ex::Piece piece, int64_t n, std::size_t most,
+                const char* what) {
+  ex::check_bytes_with(study, piece, count_in(n, most, what));
+}
+
 template <class T>
 const T& at_index(const std::vector<T>& items, int64_t index, const char* what) {
   need(index >= 0 && static_cast<std::uint64_t>(index) < items.size(),
@@ -130,8 +138,13 @@ std::vector<ex::Span> spans_in(const gamut_exchange_span* spans, int64_t n) {
   return out;
 }
 
-void add_axis_to(ex::Study& study, ex::Axis a) {
+// Room for one more axis of n positions, decided before they are copied.
+void axis_room(const ex::Study& study, int64_t n, std::size_t most, const char* what) {
   room(study.axes.size(), ex::kMaxAxes, "axes");
+  piece_room(study, ex::Piece::Axis, n, most, what);
+}
+
+void add_axis_to(ex::Study& study, ex::Axis a) {
   ex::check_unused(study, a.name, ex::axis_path(a.name));
   ex::check_axis(a);
   study.axes.push_back(std::move(a));
@@ -215,6 +228,8 @@ int gamut_exchange_set_rows(gamut_exchange* s, const int64_t* ids, int64_t n, ga
     clear(err);
     ex::Study& study = buildable(s);
     need(study.quantities.empty(), "the rows are set before any quantity is added");
+    // The new rows replace the old in the bytes read in total.
+    ex::check_row_limits(study, count_in(n, ex::kMaxRows, "row IDs"));
     std::vector<std::int64_t> rows = array_in(ids, n, ex::kMaxRows, "row IDs");
     ex::check_rows(rows);
     study.rows = std::move(rows);
@@ -234,6 +249,10 @@ int gamut_exchange_add_support(gamut_exchange* s, const char* name, const char* 
     ex::Support sup;
     sup.name = text_in(name, kMaxInputBytes, "the name");
     sup.units = text_in(units, kMaxInputBytes, "the units");
+    const auto count = count_in(n_sites, ex::kMaxSites, "site IDs");
+    ex::check_site_counts(count, count_in(n_point_values, 2 * ex::kMaxSites, "coordinates"),
+                          ex::support_path(sup.name));
+    ex::check_bytes_with(study, ex::Piece::Support, count);
     sup.site_ids = array_in(site_ids, n_sites, ex::kMaxSites, "site IDs");
     sup.points = array_in(points, n_point_values, 2 * ex::kMaxSites, "coordinates");
     ex::check_unused(study, sup.name, ex::support_path(sup.name));
@@ -355,6 +374,7 @@ int gamut_exchange_add_coordinate_axis(gamut_exchange* s, const char* name, cons
     ex::Axis a;
     a.name = text_in(name, kMaxInputBytes, "the name");
     a.units = text_in(units, kMaxInputBytes, "the units");
+    axis_room(study, n, ex::kMaxAxisLength, "coordinates");
     a.coordinates = array_in(coordinates, n, ex::kMaxAxisLength, "coordinates");
     add_axis_to(study, std::move(a));
     return 0;
@@ -371,6 +391,7 @@ int gamut_exchange_add_label_axis(gamut_exchange* s, const char* name, const cha
     ex::Axis a;
     a.name = text_in(name, kMaxInputBytes, "the name");
     a.kind = ex::AxisKind::Labels;
+    axis_room(study, n, ex::kMaxLabels, "labels");
     a.labels = names_in(labels, n, ex::kMaxLabels, "labels");
     add_axis_to(study, std::move(a));
     return 0;
@@ -391,6 +412,7 @@ int gamut_exchange_add_correspondence(gamut_exchange* s, const char* name,
     c.name = text_in(name, kMaxInputBytes, "the name");
     c.from = text_in(from_support, kMaxInputBytes, "the from support");
     c.to = text_in(to_support, kMaxInputBytes, "the to support");
+    piece_room(study, ex::Piece::Correspondence, n_pairs, ex::kMaxSites, "from site IDs");
     c.from_sites = array_in(from_sites, n_pairs, ex::kMaxSites, "from site IDs");
     c.to_sites = array_in(to_sites, n_pairs, ex::kMaxSites, "to site IDs");
     ex::check_unused(study, c.name, ex::correspondence_path(c.name));

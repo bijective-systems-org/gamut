@@ -84,29 +84,54 @@ void check_size(const QuantityShape& shape, const std::string& path) {
        path);
 }
 
+// The bytes of one element of each numeric dataset (SPEC.md section 5): a
+// row ID; a site's ID and point; an axis position, a float64 coordinate or
+// the int64 position of a label; a correspondence's pair of IDs.
+const std::uint64_t kRowBytes = 8;
+const std::uint64_t kSiteBytes = 24;
+const std::uint64_t kPositionBytes = 8;
+const std::uint64_t kPairBytes = 16;
+
 // The bytes of a quantity's `values` values, and of a byte of reason per
 // value when it is `masked`.
 std::uint64_t quantity_bytes(std::uint64_t values, bool masked) {
   return std::uint64_t(masked ? 9 : 8) * values;
 }
 
-// What reading the study back with `rows` rows would allocate; a quantity
-// `masked` holds also has a byte of reason per value. Every term is within
-// its own limit when this runs, so the sum, with one quantity more, is
-// below 2^42: 8 x 2^24 + 64 x 24 x 2^24 + 64 x 8 x 2^24 + 1024 x 9 x 2^28
+// What reading the study back with `rows` rows would allocate, the rows
+// counted in place of the study's own; a quantity `masked` holds also has a
+// byte of reason per value. The one count of the bytes read in total that
+// the builders, a revision and validation decide. Every term is within its
+// own limit when this runs, so the sum, with one quantity more, is below
+// 2^42: 8 x 2^24 + 64 x 24 x 2^24 + 64 x 8 x 2^24 + 1024 x 9 x 2^28
 // + 64 x 16 x 2^24.
 template <class Masked>
 std::uint64_t total_bytes(const Study& study, std::uint64_t rows, Masked masked) {
-  std::uint64_t bytes = 8 * rows;
-  for (const Support& s : study.supports) bytes += 24 * std::uint64_t(s.site_ids.size());
-  for (const Axis& a : study.axes) bytes += 8 * std::uint64_t(a.size());
+  std::uint64_t bytes = kRowBytes * rows;
+  for (const Support& s : study.supports) bytes += kSiteBytes * std::uint64_t(s.site_ids.size());
+  for (const Axis& a : study.axes) bytes += kPositionBytes * std::uint64_t(a.size());
   for (const Quantity& q : study.quantities) {
     bytes += quantity_bytes(shape_of(study, q, rows).size.values(), masked(q));
   }
   for (const Correspondence& c : study.correspondences) {
-    bytes += 16 * std::uint64_t(c.from_sites.size());
+    bytes += kPairBytes * std::uint64_t(c.from_sites.size());
   }
   return bytes;
+}
+
+// The bytes of one element of `piece`, and what its elements are called.
+struct PieceBytes {
+  std::uint64_t unit;
+  const char* elements;
+};
+
+PieceBytes piece_bytes(Piece piece) {
+  switch (piece) {
+    case Piece::Support: return {kSiteBytes, "sites"};
+    case Piece::Axis: return {kPositionBytes, "axis positions"};
+    case Piece::Correspondence: break;
+  }
+  return {kPairBytes, "pairs"};
 }
 
 // The cap on the bytes read in total.
@@ -419,18 +444,22 @@ void check_rows(const std::vector<std::int64_t>& rows) {
        "row");
 }
 
+void check_site_counts(std::size_t sites, std::size_t coordinates, const std::string& path) {
+  need(sites <= kMaxSites, "X11",
+       path + " has " + std::to_string(sites) + " sites; this draft reads at most " +
+           std::to_string(kMaxSites),
+       path);
+  need(coordinates == 2 * sites, "X5",
+       path + " has " + std::to_string(sites) + " sites and " +
+           std::to_string(coordinates) + " coordinates; each site has 2",
+       path);
+}
+
 void check_support(const Support& s) {
   const std::string path = support_path(s.name);
   check_name(s.name, path);
   check_units(s.units, path);
-  need(s.site_ids.size() <= kMaxSites, "X11",
-       path + " has " + std::to_string(s.site_ids.size()) + " sites; this draft reads at most " +
-           std::to_string(kMaxSites),
-       path);
-  need(s.points.size() == 2 * s.site_ids.size(), "X5",
-       path + " has " + std::to_string(s.site_ids.size()) + " sites and " +
-           std::to_string(s.points.size()) + " coordinates; each site has 2",
-       path);
+  check_site_counts(s.site_ids.size(), s.points.size(), path);
   check_numbers(s.points, "coordinate", path);
   check_nonnegative(s.site_ids, path + ": site ID", path);
   const auto twice = repeated(s.site_ids);
@@ -654,13 +683,34 @@ void check_row_limits(const Study& study, std::uint64_t rows, const std::set<std
   check_total_bytes(study, rows, [&](const Quantity& q) { return masked.count(q.name) == 1; });
 }
 
+// Decided by division, never by multiplying the count, so no count
+// overflows.
+void check_bytes_with(const Study& study, Piece piece, std::uint64_t n) {
+  const std::uint64_t held = total_bytes(study, study.rows.size(), has_reasons);
+  const PieceBytes each = piece_bytes(piece);
+  check_bytes(held);
+  need(n <= (kMaxTotalBytes - held) / each.unit, "X11",
+       "the study holds " + std::to_string(held) + " bytes of values; " + std::to_string(n) +
+           " " + each.elements + " of " + std::to_string(each.unit) +
+           " bytes each would take it past the " + std::to_string(kMaxTotalBytes) +
+           " this draft reads",
+       "");
+}
+
 QuantitySupply::QuantitySupply(const Study& study, Quantity q)
     : q_(std::move(q)), path_(quantity_path(q_.name)) {
-  check_unused(study, q_.name, path_);
   // check_quantity_shape bounds it by kMaxValues.
-  expected_ = static_cast<std::size_t>(check_quantity_shape(study, q_).size.values());
-  others_ = total_bytes(study, study.rows.size(), has_reasons);
-  check_bytes(others_ + quantity_bytes(expected_, false));
+  expected_ = static_cast<std::size_t>(check_joins(study, others_));
+}
+
+std::uint64_t QuantitySupply::check_joins(const Study& study, std::uint64_t& others) const {
+  check_unused(study, q_.name, path_);
+  check_count(study.quantities.size() + 1, kMaxQuantities, "quantities");
+  const std::uint64_t values = check_quantity_shape(study, q_).size.values();
+  const std::uint64_t held = total_bytes(study, study.rows.size(), has_reasons);
+  check_bytes(held + quantity_bytes(values, has_reasons(q_)));
+  others = held;
+  return values;
 }
 
 void QuantitySupply::check_room(std::size_t n) const {
@@ -734,7 +784,12 @@ void QuantitySupply::add_to(Study& study) {
                     std::to_string(written()),
                 path_);
   }
-  check_quantity(study, q_);
+  // Decided against `study` as it is now, not as it was at the declaration,
+  // and as check_quantity decides a quantity: the shape again, then the
+  // values against it.
+  std::uint64_t others = 0;
+  check_count_of(written(), check_joins(study, others), path_);
+  check_values(q_, path_);
   // Moving a quantity does not throw, so a push_back that fails to grow
   // the list leaves it here, unmoved.
   static_assert(std::is_nothrow_move_constructible<Quantity>::value,

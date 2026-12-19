@@ -343,6 +343,15 @@ and metadata strings are bounded by their own lengths and are not counted. Peak 
 the limit, since the library, HDF5 and the caller's copies each hold
 buffers of their own.
 
+A builder keeps a study within the byte limit after every call. Setting
+the rows or adding a support, axis or correspondence checks the caller's
+counts before copying arrays. Count 8 bytes per row ID, 24 per site (an
+ID and a point), 8 per coordinate or label position and 16 per pair.
+New rows replace the old ones in the count. The builder checks a
+quantity's shape at declaration and checks the total again when adding
+the quantity to the study (section 2.8). A refusal leaves the study
+unchanged (X11).
+
 A file is written whole and read whole: there is no partial read, append
 in place, compression or chunking, and the only interface is C. A new
 revision is a new file (section 6), and so is a prediction (section 8).
