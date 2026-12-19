@@ -29,7 +29,7 @@ DIRECTION = ["axial", "lateral"]
 DRIVE = np.array([[12.50, 4.00],
                   [15.00, 6.25]])
 # response in mm, [row, frequency, direction]. Row 11 at 20 Hz lateral is
-# withheld. Row 42 at 20 Hz lateral is a measured zero.
+# withheld. Row 42 at 20 Hz lateral has a recorded zero.
 RESPONSE = np.array([[[0.42, 0.18], [1.36, np.nan], [0.21, 0.07]],
                      [[0.51, 0.22], [1.64, 0.00], [0.26, 0.09]]])
 REASONS = np.zeros(RESPONSE.shape, dtype=np.uint8)
@@ -146,7 +146,7 @@ def select(study) -> None:
             print(f"  row {int(row_id)}: no value, {REASON_NAMES[int(code)]} (code {int(code)})")
     check(values[0, 0, 0] == 0.0 and reasons[0, 0, 0] == PRESENT
           and np.isnan(values[1, 0, 0]) and reasons[1, 0, 0] == WITHHELD,
-          "row 42 is a measured 0.00 mm, row 11 is withheld")
+          "row 42 records 0.00 mm, row 11 is withheld")
 
 
 def main() -> None:

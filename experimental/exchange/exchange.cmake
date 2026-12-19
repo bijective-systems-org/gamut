@@ -49,6 +49,7 @@ if(GAMUT_BUILD_TESTS)
   gamut_exchange_test(exchange_revision_tests revision_tests.cpp)
   gamut_exchange_test(exchange_model_tests model_tests.cpp)
   gamut_exchange_test(exchange_missing_tests missing_tests.cpp)
+  gamut_exchange_test(exchange_parts_tests parts_tests.cpp)
 
   # The Python examples (README.md beside this file) and the glue's own
   # test, run when Python 3.11 or later with NumPy is found; no other test

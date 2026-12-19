@@ -84,7 +84,8 @@ labels. The example uses those positions to request one value per row.
 
 The result keeps all three dimensions. Check the reason code before
 using a number. Code 0 means present, 1 means not observed, 2 means
-failed and 3 means withheld. The example also tries a response with one
+failed and 3 means withheld. A present value can come from a measurement,
+a simulation or another source. The example also tries a response with one
 frequency missing from its shape. The Python interface rejects that array.
 
 Add `--out vibration-out` to keep `vibration-out/vibration.nc`.
@@ -207,6 +208,14 @@ A model is evaluated only for rows whose inputs are all present.
 Each named span restricts one other dimension by position. Omitted
 dimensions are read in full. The core loads the study into memory before
 copying a block.
+
+**Writing in blocks.** A C producer can supply a quantity a few values
+at a time. Begin with its shape, write consecutive blocks and finish
+after the last value. If a block fails, correct it and retry at the same
+position. The study cannot be published with a quantity pending.
+The core still holds the complete array in memory.
+[Supplying a quantity in parts](SPEC.md#28-supplying-a-quantity-in-parts)
+gives the calls and the coverage checks.
 
 **Adding rows.** A revision combines a base study with a batch, an
 anonymous study holding only the new rows. The batch has no `file_id`,
