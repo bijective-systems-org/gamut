@@ -80,6 +80,15 @@ enum {
   GAMUT_EXCHANGE_AXIS_DIMENSION = 3
 };
 
+/* Why a quantity's value is missing, one uint8 code per value
+ * (SPEC.md 2.6).  A missing value is NaN; a present one is finite. */
+enum {
+  GAMUT_EXCHANGE_PRESENT = 0,
+  GAMUT_EXCHANGE_NOT_OBSERVED = 1,
+  GAMUT_EXCHANGE_FAILED = 2,
+  GAMUT_EXCHANGE_WITHHELD = 3
+};
+
 typedef struct gamut_exchange gamut_exchange;
 
 /* The draft's wire marker, "gamut-draft/2".  A static string. */
@@ -117,7 +126,9 @@ GAMUT_API int gamut_exchange_add_support(gamut_exchange* s, const char* name, co
                                          const double* points, int64_t n_point_values,
                                          gamut_error* err);
 /* support NULL or "": a scalar quantity, one value per row.  Otherwise a
- * node quantity on that support, rows x sites values in C order. */
+ * node quantity on that support, rows x sites values in C order.  Every
+ * value is present; a quantity missing values is added with
+ * gamut_exchange_add_quantity_with_reasons. */
 GAMUT_API int gamut_exchange_add_quantity(gamut_exchange* s, const char* name, const char* units,
                                           const char* support, const double* values,
                                           int64_t n_values, gamut_error* err);
@@ -146,6 +157,16 @@ GAMUT_API int gamut_exchange_add_quantity_on_axes(gamut_exchange* s, const char*
                                                   const char* const* axes, int64_t n_axes,
                                                   const double* values, int64_t n_values,
                                                   gamut_error* err);
+/* gamut_exchange_add_quantity_on_axes with a reason code per value:
+ * reasons[k] is a GAMUT_EXCHANGE_* code for values[k].  n_reasons is 0
+ * or n_values, checked before either array is read.  A missing value is NaN
+ * (X12); a present one is finite and not netCDF's default double fill
+ * value (X8).  With n_reasons 0, or every code GAMUT_EXCHANGE_PRESENT,
+ * every value is present and the quantity holds no reasons. */
+GAMUT_API int gamut_exchange_add_quantity_with_reasons(
+    gamut_exchange* s, const char* name, const char* units, const char* support,
+    const char* const* axes, int64_t n_axes, const double* values, int64_t n_values,
+    const uint8_t* reasons, int64_t n_reasons, gamut_error* err);
 /* Pair k claims that site from_sites[k] of from_support is site to_sites[k]
  * of to_support. */
 GAMUT_API int gamut_exchange_add_correspondence(gamut_exchange* s, const char* name,
@@ -211,9 +232,23 @@ GAMUT_API int gamut_exchange_quantity(const gamut_exchange* s, int64_t index, ch
                                       size_t name_size, char* units, size_t units_size,
                                       char* support, size_t support_size, int64_t* n_values,
                                       gamut_error* err);
-/* The values of any quantity, in C order. */
+/* The values of any quantity whose values are all present, in C order.  A
+ * quantity missing a value fails, so its NaNs are never read as numbers;
+ * gamut_exchange_quantity_values_with_reasons reads it. */
 GAMUT_API int gamut_exchange_quantity_values(const gamut_exchange* s, int64_t index,
                                              double* values, int64_t capacity, gamut_error* err);
+/* The values of any quantity with their reason codes, both in C order and
+ * each needing the quantity's n_values: a missing value is NaN beside its
+ * nonzero code; a quantity with every value present gives every code 0.
+ * *n_missing is the number of missing values.  values may be NULL, and
+ * reasons may be NULL unless reading values with missing entries.
+ * Nothing is written unless both requested arrays fit. */
+GAMUT_API int gamut_exchange_quantity_values_with_reasons(const gamut_exchange* s, int64_t index,
+                                                          double* values,
+                                                          int64_t values_capacity,
+                                                          uint8_t* reasons,
+                                                          int64_t reasons_capacity,
+                                                          int64_t* n_missing, gamut_error* err);
 /* Any quantity: support is "" when it has no sites; *rank is its number of
  * dimensions (rows, sites if any, fixed axes), at most 10; *n_values the
  * product of their extents. */
@@ -344,7 +379,8 @@ GAMUT_API int gamut_exchange_model_coefficients(const gamut_exchange_model* m, d
  * an input: it is deliberately ignored, never compared, and has no implied
  * correspondence to the model's output.  A consumer comparing the two
  * verifies the supports' geometry, units and site IDs itself.  Each row is a row of
- * query, requested once.  result_id is neither the model's nor the query's
+ * query, requested once, whose input values are all present (P8); rows not
+ * requested may miss values.  The prediction misses none.  result_id is neither the model's nor the query's
  * file_id.  Every predicted value is finite.  Nothing is written unless
  * all of this holds; the file is published as every new file is (see New
  * files above).  The path is never replaced, but nothing else is

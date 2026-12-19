@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -52,6 +53,14 @@ const char kNameSeparator = '/';
 const std::size_t kMaxLabelsBytes = kMaxLabels * (kMaxLabelBytes + 1);
 const std::size_t kMaxAxesBytes = kMaxQuantityAxes * (kMaxNameBytes + 1);
 
+// Why a quantity's value is missing (SPEC.md 2.6), one code per value. 0 is
+// present; every other code is missing, and its value is NaN.
+const std::uint8_t kPresent = 0;
+const std::uint8_t kNotObserved = 1;
+const std::uint8_t kFailed = 2;
+const std::uint8_t kWithheld = 3;
+const std::uint8_t kMaxReason = kWithheld;
+
 struct Metadata {
   std::optional<std::string> file_id;
   std::optional<std::int64_t> revision;
@@ -96,6 +105,12 @@ enum class Association { Row, Node };
 // then the fixed axes `axes` names, each a different axis of the study.
 // The values in C order, the last axis fastest. With no fixed axes, a row
 // quantity holds one value per row and a node one per row and site.
+//
+// `reasons` is the one authority on which values are missing: empty when
+// every value is present, the only form an all-present quantity has;
+// otherwise one code per value, in the same order, at least one of them
+// missing. A missing value is NaN and a present one finite; neither is ever
+// inferred from the other.
 struct Quantity {
   std::string name;
   std::string units;
@@ -103,6 +118,7 @@ struct Quantity {
   std::string support;
   std::vector<std::string> axes;
   std::vector<double> values;
+  std::vector<std::uint8_t> reasons;
 };
 
 // Pair k claims that site from_sites[k] of support `from` is site
@@ -232,6 +248,14 @@ void check_axis(const Axis& a);
 QuantityShape check_quantity_shape(const Study& study, const Quantity& q);
 // `n` values are what `shape` holds (X5).
 void check_value_count(const QuantityShape& shape, std::uint64_t n, const std::string& path);
+// The values of `q` against its reasons (SPEC.md 2.6): without reasons every
+// value is present (X8); with them, one code of 0 to 3 per value, each
+// present value finite and not the fill value (X8), each missing one NaN
+// and at least one missing (X12).
+void check_values(const Quantity& q, const std::string& path);
+// Clears a reason plane in which every value is present: the one form of
+// an all-present quantity.
+void drop_if_all_present(std::vector<std::uint8_t>& reasons);
 void check_quantity(const Study& study, const Quantity& q);
 void check_correspondence(const Study& study, const Correspondence& c);
 // `name` is legal and names nothing in `study` yet.
@@ -242,8 +266,11 @@ void check_unused(const Study& study, const std::string& name, const std::string
 // a study not yet built would hold, refused before anything is sized for
 // it. Each quantity's nonzero extents, the rows among them, are bounded
 // even where another extent is 0. `study` is valid apart from its rows and
-// values, which are not read.
+// values, which are not read. A reason plane adds a byte per value: the
+// quantities `masked` names will carry one, and in the first form those
+// that carry one in `study`.
 void check_row_limits(const Study& study, std::uint64_t rows);
+void check_row_limits(const Study& study, std::uint64_t rows, const std::set<std::string>& masked);
 void validate(const Study& study);
 
 // --- the file (SPEC.md section 3) ------------------------------------

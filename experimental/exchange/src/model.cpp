@@ -127,6 +127,25 @@ std::vector<std::size_t> row_indexes(const Study& query, const std::vector<std::
   return out;
 }
 
+// Every input value of the requested rows is present: a row with a missing
+// one is refused, never evaluated in part. Rows not requested may miss
+// values.
+void check_present(const Quantity& x, const Support& s, const std::vector<std::size_t>& at,
+                   const std::vector<std::int64_t>& rows) {
+  if (x.reasons.empty()) return;
+  const std::size_t n = s.site_ids.size();
+  for (std::size_t r = 0; r < at.size(); ++r) {
+    for (std::size_t i = 0; i < n; ++i) {
+      if (x.reasons[at[r] * n + i] == kPresent) continue;
+      throw Error("P8",
+                  "the input for row ID " + format_i64(rows[r]) + " at site ID " +
+                      format_i64(s.site_ids[i]) + " of " + quoted(s.name) +
+                      " is missing; a prediction is made from present inputs only",
+                  quantity_path(x.name));
+    }
+  }
+}
+
 }  // namespace
 
 const Support* Model::find_support(const std::string& name) const {
@@ -265,6 +284,7 @@ Study predict(const Model& m, const Study& query, const std::vector<std::int64_t
        "file_id");
   const Quantity& x = input_of(m, query);
   const std::vector<std::size_t> at = row_indexes(query, rows);
+  check_present(x, m.input_support(), at, rows);
 
   // The result's schema, its size decided from the counts before any value
   // is held for it.

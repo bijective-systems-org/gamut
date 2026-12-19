@@ -953,11 +953,13 @@ std::vector<std::string> builders_on(gamut_exchange* s, gamut_error* last) {
   keep(gamut_exchange_add_coordinate_axis(s, "axis_d", "s", v, 3, &err));
   keep(gamut_exchange_add_label_axis(s, "labels_d", &label, 1, &err));
   keep(gamut_exchange_add_quantity_on_axes(s, "scalar_e", "N", nullptr, nullptr, 0, v, 3, &err));
+  keep(gamut_exchange_add_quantity_with_reasons(s, "scalar_f", "N", nullptr, nullptr, 0,
+                                                 v, 3, nullptr, 0, &err));
   return got;
 }
 
 // One entry per builder exercised by builders_on.
-const std::size_t kBuilders = 10;
+const std::size_t kBuilders = 11;
 
 // A study read from a file is a read-only snapshot: no builder changes it,
 // so it is never written again, edited, under the identity it was read

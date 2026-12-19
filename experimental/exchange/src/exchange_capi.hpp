@@ -74,12 +74,19 @@ inline void text_out(const std::string& v, char* out, std::size_t size, const ch
   out[v.size()] = '\0';
 }
 
+// Fails, with no rule, unless `capacity` holds `n` elements of an output
+// the caller asked for (out not NULL).
+inline void fits(const void* out, int64_t capacity, std::size_t n, const char* what) {
+  if (out == nullptr) return;
+  need(capacity >= 0 && static_cast<std::uint64_t>(capacity) >= n,
+       std::string(what) + " need room for " + std::to_string(n) +
+           " values and the buffer holds " + std::to_string(capacity));
+}
+
 template <class T>
 void array_out(const std::vector<T>& v, T* out, int64_t capacity, const char* what) {
   if (out == nullptr) return;
-  need(capacity >= 0 && static_cast<std::uint64_t>(capacity) >= v.size(),
-       std::string(what) + " need room for " + std::to_string(v.size()) +
-           " values and the buffer holds " + std::to_string(capacity));
+  fits(out, capacity, v.size(), what);
   if (!v.empty()) std::memcpy(out, v.data(), v.size() * sizeof(T));
 }
 

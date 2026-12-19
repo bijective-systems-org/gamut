@@ -63,9 +63,11 @@ std::vector<std::string> names_in(const char* const* names, int64_t n, std::size
 }
 
 // One quantity, of any shape, checked against the study it joins. Its shape
-// and the caller's count are decided before any value is read.
+// and the caller's counts are decided before any value or reason is read;
+// reasons that leave every value present are none.
 void add_quantity_to(ex::Study& study, const char* name, const char* units, const char* support,
-                     std::vector<std::string> axes, const double* values, int64_t n_values) {
+                     std::vector<std::string> axes, const double* values, int64_t n_values,
+                     const std::uint8_t* reasons = nullptr, int64_t n_reasons = 0) {
   room(study.quantities.size(), ex::kMaxQuantities, "quantities");
   ex::Quantity q;
   q.name = text_in(name, kMaxInputBytes, "the name");
@@ -76,10 +78,28 @@ void add_quantity_to(ex::Study& study, const char* name, const char* units, cons
   const std::string path = ex::quantity_path(q.name);
   ex::check_unused(study, q.name, path);
   const ex::QuantityShape shape = ex::check_quantity_shape(study, q);
-  ex::check_value_count(shape, count_in(n_values, ex::kMaxValues, "values"), path);
+  const std::size_t n = count_in(n_values, ex::kMaxValues, "values");
+  ex::check_value_count(shape, n, path);
+  const std::size_t n_codes = count_in(n_reasons, ex::kMaxValues, "reason codes");
+  if (n_codes != 0 && n_codes != n) {
+    throw Error("X5",
+                path + ": " + std::to_string(n_codes) + " reason codes are given for " +
+                    std::to_string(n) + " values; there is one per value",
+                path);
+  }
   q.values = array_in(values, n_values, ex::kMaxValues, "values");
-  ex::check_numbers(q.values, "value", path);
+  q.reasons = array_in(reasons, n_reasons, ex::kMaxValues, "reason codes");
+  ex::drop_if_all_present(q.reasons);
+  ex::check_values(q, path);
   study.quantities.push_back(std::move(q));
+}
+
+std::size_t missing_in(const ex::Quantity& q) {
+  std::size_t n = 0;
+  for (const std::uint8_t code : q.reasons) {
+    if (code != ex::kPresent) ++n;
+  }
+  return n;
 }
 
 void add_axis_to(ex::Study& study, ex::Axis a) {
@@ -218,6 +238,24 @@ int gamut_exchange_add_quantity_on_axes(gamut_exchange* s, const char* name, con
     ex::Study& study = buildable(s);
     add_quantity_to(study, name, units, support,
                     names_in(axes, n_axes, ex::kMaxQuantityAxes, "axes"), values, n_values);
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_add_quantity_with_reasons(gamut_exchange* s, const char* name,
+                                             const char* units, const char* support,
+                                             const char* const* axes, int64_t n_axes,
+                                             const double* values, int64_t n_values,
+                                             const uint8_t* reasons, int64_t n_reasons,
+                                             gamut_error* err) {
+  try {
+    clear(err);
+    ex::Study& study = buildable(s);
+    add_quantity_to(study, name, units, support,
+                    names_in(axes, n_axes, ex::kMaxQuantityAxes, "axes"), values, n_values,
+                    reasons, n_reasons);
     return 0;
   } catch (...) {
     return fail(err);
@@ -562,7 +600,37 @@ int gamut_exchange_quantity_values(const gamut_exchange* s, int64_t index, doubl
   try {
     clear(err);
     const ex::Quantity& q = at_index(study_of(s).quantities, index, "quantity");
+    // A caller unaware of missing values would take their NaNs for numbers.
+    need(q.reasons.empty(), "\"" + q.name + "\" is missing " + std::to_string(missing_in(q)) +
+                                " values; gamut_exchange_quantity_values_with_reasons reads "
+                                "them with their reasons");
     array_out(q.values, values, capacity, "the values");
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_quantity_values_with_reasons(const gamut_exchange* s, int64_t index,
+                                                double* values, int64_t values_capacity,
+                                                uint8_t* reasons, int64_t reasons_capacity,
+                                                int64_t* n_missing, gamut_error* err) {
+  try {
+    clear(err);
+    const ex::Quantity& q = at_index(study_of(s).quantities, index, "quantity");
+    const std::size_t missing = missing_in(q);
+    need(values == nullptr || reasons != nullptr || missing == 0,
+         "\"" + q.name + "\" is missing " + std::to_string(missing) +
+             " values; its values are read with their reasons");
+    fits(values, values_capacity, q.values.size(), "the values");
+    fits(reasons, reasons_capacity, q.values.size(), "the reason codes");
+    put(n_missing, count_of(missing));
+    array_out(q.values, values, values_capacity, "the values");
+    if (reasons != nullptr && q.reasons.empty()) {
+      std::memset(reasons, ex::kPresent, q.values.size());
+    } else {
+      array_out(q.reasons, reasons, reasons_capacity, "the reason codes");
+    }
     return 0;
   } catch (...) {
     return fail(err);

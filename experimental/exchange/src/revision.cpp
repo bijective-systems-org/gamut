@@ -186,6 +186,26 @@ void same_correspondence(const Correspondence& base, const Correspondence& batch
        path + " claims other pairs in the batch than in the base", path);
 }
 
+// Appends the batch's `in`, `rows` rows of `sites` blocks of `block`
+// elements each, taking block order[i] at site i: the base's site order.
+// An empty `order` appends `in` as it is.
+template <class T>
+void append_rows(std::vector<T>& out, const std::vector<T>& in, std::size_t rows,
+                 const std::vector<std::size_t>& order, std::size_t block) {
+  out.reserve(out.size() + in.size());
+  if (order.empty() || in.empty()) {
+    out.insert(out.end(), in.begin(), in.end());
+    return;
+  }
+  const std::size_t sites = order.size();
+  for (std::size_t r = 0; r < rows; ++r) {
+    for (const std::size_t k : order) {
+      const auto from = in.begin() + static_cast<std::ptrdiff_t>((r * sites + k) * block);
+      out.insert(out.end(), from, from + static_cast<std::ptrdiff_t>(block));
+    }
+  }
+}
+
 }  // namespace
 
 Study compose_revision(const Study& base, const Study& batch, std::int64_t revision) {
@@ -211,35 +231,44 @@ Study compose_revision(const Study& base, const Study& batch, std::int64_t revis
   for (const Correspondence& c : base.correspondences) {
     same_correspondence(c, *batch.find_correspondence(c.name));
   }
-  for (const Quantity& q : base.quantities) same_quantity(q, *batch.find_quantity(q.name));
+  // A quantity missing a value in either input has a reason plane in the
+  // revision; one complete in both has none.
+  std::set<std::string> masked;
+  for (const Quantity& q : base.quantities) {
+    const Quantity& in = *batch.find_quantity(q.name);
+    same_quantity(q, in);
+    if (!q.reasons.empty() || !in.reasons.empty()) masked.insert(q.name);
+  }
   // The two share every support, quantity and correspondence now, so the
   // revision is the base's schema with both row counts, each at most
   // kMaxRows: decided before it is built.
-  check_row_limits(base, std::uint64_t(base.rows.size()) + std::uint64_t(batch.rows.size()));
+  check_row_limits(base, std::uint64_t(base.rows.size()) + std::uint64_t(batch.rows.size()),
+                   masked);
 
   Study next = base;
   next.metadata.revision = revision;
   next.metadata.parent_revision = *base.metadata.revision;
   next.rows.insert(next.rows.end(), batch.rows.begin(), batch.rows.end());
+  const std::vector<std::size_t> as_is;
   for (Quantity& q : next.quantities) {
     const Quantity& in = *batch.find_quantity(q.name);
-    // Only nonempty site blocks need a permutation.
-    if (q.association == Association::Row || in.values.empty()) {
-      q.values.insert(q.values.end(), in.values.begin(), in.values.end());
-      continue;
-    }
     // The batch's values in the base's site order, each site with its whole
-    // block of fixed-axis values, which the two inputs lay out alike. The
-    // shapes are within the limits, so the block is exact and nonzero.
-    const std::vector<std::size_t>& order = orders.at(q.support);
-    const std::size_t sites = order.size();
+    // block of fixed-axis values, which the two inputs lay out alike; a row
+    // quantity as it is. The shapes are within the limits, so the block is
+    // exact, and nonzero wherever there are values.
+    const std::vector<std::size_t>& order =
+        q.association == Association::Node ? orders.at(q.support) : as_is;
     const std::size_t block = static_cast<std::size_t>(shape_of(base, q).trailing(2).values());
-    q.values.reserve(q.values.size() + in.values.size());
-    for (std::size_t r = 0; r < batch.rows.size(); ++r) {
-      for (const std::size_t k : order) {
-        const auto from = in.values.begin() + static_cast<std::ptrdiff_t>((r * sites + k) * block);
-        q.values.insert(q.values.end(), from, from + static_cast<std::ptrdiff_t>(block));
-      }
+    // The reasons move with their values, block by block. The side without
+    // a plane is all present: zeros, made only when the other side has one.
+    const bool with_reasons = masked.count(q.name) == 1;
+    if (with_reasons && q.reasons.empty()) q.reasons.assign(q.values.size(), kPresent);
+    append_rows(q.values, in.values, batch.rows.size(), order, block);
+    if (!with_reasons) continue;
+    if (in.reasons.empty()) {
+      q.reasons.resize(q.values.size(), kPresent);
+    } else {
+      append_rows(q.reasons, in.reasons, batch.rows.size(), order, block);
     }
   }
   validate(next);

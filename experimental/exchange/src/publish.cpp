@@ -4,6 +4,7 @@
 #include "publish.hpp"
 
 #include <cerrno>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <exception>
@@ -75,9 +76,23 @@ bool same_axis(const Axis& a, const Axis& b) {
          a.labels == b.labels;
 }
 
+// The same reasons, and each value the same: a present one equal, a missing
+// one NaN on both sides, which == alone would never call the same.
+bool same_numbers(const Quantity& a, const Quantity& b) {
+  if (a.reasons != b.reasons || a.values.size() != b.values.size()) return false;
+  for (std::size_t i = 0; i < a.values.size(); ++i) {
+    const bool missing = !a.reasons.empty() && a.reasons[i] != kPresent;
+    if (missing ? !(std::isnan(a.values[i]) && std::isnan(b.values[i]))
+                : a.values[i] != b.values[i]) {
+      return false;
+    }
+  }
+  return true;
+}
+
 bool same_values(const Quantity& a, const Quantity& b) {
   return a.units == b.units && a.association == b.association && a.support == b.support &&
-         a.axes == b.axes && a.values == b.values;
+         a.axes == b.axes && same_numbers(a, b);
 }
 
 bool same_pairs(const Correspondence& a, const Correspondence& b) {

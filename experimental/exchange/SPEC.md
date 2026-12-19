@@ -40,7 +40,8 @@ with:
 - **attribution** (only in a prediction, section 8): what made the study.
 
 Nothing in the format gives a name a meaning; every name is the producer's.
-Every value is present: the draft has no missing values.
+A quantity value may be missing, with its reason (section 2.6); every other
+number is present.
 
 A draft file holds a study or a model (section 7), never both. The root
 attribute `gamut_content` tells them apart: absent in a study, `"model"` in
@@ -67,13 +68,14 @@ lists of names in one attribute (section 3).
 - Row IDs: int64, nonnegative, unique. They are never converted to
   floating point; IDs above 2^53 round-trip exactly.
 - Site IDs: int64, nonnegative, unique within their support.
-- Points, axis coordinates, quantity values: float64, finite, and not
-  equal to 9.969209968386869e+36 (`0x1.ep+122`).
+- Points, axis coordinates, present quantity values: float64, finite, and
+  not equal to 9.969209968386869e+36 (`0x1.ep+122`).
 
 netCDF tools read a value equal to the netCDF default fill value of its
 type as missing. Nonnegative IDs never equal the int64 default
 (-9223372036854775806), and the float64 default is refused, so no stored
-value reads as missing.
+value reads as missing by accident. A missing quantity value is NaN and
+carries its reason (section 2.6).
 - Units: 1 to 255 bytes, parsing by the units grammar of `gamut/1`
   section 13 (`1` for dimensionless).
 - A node quantity names an existing support. A quantity's fixed axes are
@@ -127,6 +129,42 @@ so two occurrences of the same space (a matrix over one component set, for
 instance) need two axes. Any number of quantities share an axis, and an
 axis no quantity uses is allowed.
 
+### 2.6 Missing values
+
+Any quantity, with or without a support or fixed axes, may miss values. Its
+optional *reason plane* holds one uint8 code per value, on exactly the
+quantity's dimensions in the same order, so code k qualifies value k:
+
+| Code | Meaning |
+|---|---|
+| 0 | present |
+| 1 | not observed |
+| 2 | failed |
+| 3 | withheld |
+
+- No plane means every value is present. A plane holds at least one
+  nonzero code: an all-present quantity has one form, without a plane, so
+  the reader refuses both an empty plane and one containing only zeros
+  (X12). A builder given only zeros omits the plane.
+- The plane is the one authority on which values are missing. A present
+  value is as section 2.2 says (X8); a missing value is NaN, of any payload
+  (X12); an infinity is never valid. A NaN with code 0, or with no plane,
+  is refused, never read as missing (X8); a nonzero code beside a number is
+  refused (X12). Values and reasons that disagree are refused, so neither
+  is silently dropped.
+- Any other code, including 255 (netCDF's default fill value for ubyte),
+  is refused (X12).
+- A code says why a value is missing and nothing more: the draft defines no
+  conversion, substitution or policy for missing values, and a row has no
+  state of its own.
+
+A file without planes is laid out exactly as before this section, and reads
+the same. A reader that does not know planes refuses one as unknown content
+(X2), never reading the quantity as complete. Through the C interface the
+values of a quantity missing any are read only with their reasons
+(`gamut_exchange_quantity_values_with_reasons`); the call that reads values
+alone refuses it.
+
 ## 3. HDF5 layout
 
 The file is HDF5 laid out as netCDF-4. Every object is a dataset linked
@@ -144,6 +182,7 @@ dimensions live in the root, as one namespace.
 | `Q` (scalar quantity) | float64 `[row]` | `gamut_kind` = `"scalar"`, `units` |
 | `Q` (array quantity) | float64 `[row, A1, ..., Ak]`, k >= 1 | `gamut_kind` = `"array"`, `units`, `gamut_axes` = `"A1/.../Ak"` |
 | `Q` (node quantity) | float64 `[row, S, A1, ..., Ak]` | `gamut_kind` = `"node"`, `units`, `gamut_support` = `"S"`; `gamut_axes` = `"A1/.../Ak"` when k >= 1 |
+| `gamut_reason_Q` (only when `Q` misses a value) | uint8, the axes of `Q` in its order | `gamut_kind` = `"reasons"` |
 | `C` (each correspondence) | int64 `[gamut_pairs_C, gamut_end]`: column 0 IDs in `A`, column 1 IDs in `B` | `gamut_kind` = `"correspondence"`, `gamut_from` = `"A"`, `gamut_to` = `"B"` |
 | `gamut_xy` | dimension without variable, length 2; present when there is a support | |
 | `gamut_end` | dimension without variable, length 2; present when there is a correspondence | |
@@ -151,7 +190,8 @@ dimensions live in the root, as one namespace.
 
 - String attributes are scalar, fixed-length, UTF-8, NUL-padded; integer
   attributes are scalar little-endian int64. Values are little-endian
-  int64 or IEEE float64, exactly; no other type is converted.
+  int64 or IEEE float64, and reason codes uint8, exactly; no other type is
+  converted.
 - A coordinate variable is a dimension scale whose `NAME` is its link name.
   A dimension without variable is a dimension scale whose `NAME` begins
   `This is a netCDF dimension but not a netCDF variable.`, as netCDF-C
@@ -162,7 +202,10 @@ dimensions live in the root, as one namespace.
   fixed axis the scale of the axis `gamut_axes` declares at that place:
   two supports or two axes of equal size are not interchangeable, and a
   declaration and attachments that disagree, even in order alone, are
-  refused.
+  refused. A reason plane is decided the same way, against its quantity's
+  declaration: the same extents and the same scales in the same order.
+- A dataset `gamut_reason_X` is a reason plane only when `X` is a quantity;
+  one beside any other name or none is unknown (X2).
 - A list attribute (`gamut_labels`, `gamut_axes`) joins legal names with
   `/`, which no name holds, so it reads back as exactly one list. A label
   axis with no labels has `gamut_labels` = `""`; a quantity without fixed
@@ -195,16 +238,17 @@ message.
 | Rule | Refused |
 |---|---|
 | X1 | not HDF5; no `gamut_draft` marker; a marker other than `gamut-draft/2` |
-| X2 | unknown or unexpected content: attribute, member, group, link, `gamut_kind`, an object reached by more than one link, a missing required object; a label axis without `gamut_labels`, or with units or coordinates; an empty `gamut_axes`; a scalar quantity with `gamut_axes`, or an array quantity without it |
+| X2 | unknown or unexpected content: attribute, member, group, link, `gamut_kind`, an object reached by more than one link, a missing required object; a label axis without `gamut_labels`, or with units or coordinates; an empty `gamut_axes`; a scalar quantity with `gamut_axes`, or an array quantity without it; a reason plane of no quantity, or not marked `"reasons"` |
 | X3 | an illegal, reserved, too long or duplicate name; an illegal, empty or too long label; a reference to a name that does not exist, including a fixed axis that is not an axis; a quantity using one axis twice |
 | X4 | a dataset or attribute not of its exact type |
-| X5 | a wrong rank or extent, a value array whose length does not match its axes, a label axis whose labels and positions differ in number, a resizable, chunked, compact, filtered or external dataset, a nonempty value dataset whose storage is not allocated |
-| X6 | a missing, extra, mislabeled or wrong dimension scale, including a quantity attached to another support or axis than it declares, or to its declared axes in another order |
+| X5 | a wrong rank or extent, a value array or reason plane whose length does not match its axes, a label axis whose labels and positions differ in number, a resizable, chunked, compact, filtered or external dataset, a nonempty value dataset whose storage is not allocated |
+| X6 | a missing, extra, mislabeled or wrong dimension scale, including a quantity or its reason plane attached to another support or axis than the quantity declares, or to its declared axes in another order |
 | X7 | negative or duplicate row or site IDs; duplicate coordinates of an axis or labels of an axis; label axis positions other than 0 to n - 1 in order; correspondence IDs absent from their support or repeated on one side; a correspondence of a support with itself or with no pairs |
-| X8 | a nonfinite number, or one equal to the netCDF float64 default fill value |
+| X8 | a nonfinite number, or one equal to the netCDF float64 default fill value, other than a missing quantity value |
 | X9 | a missing units string, or one that does not parse |
 | X10 | metadata outside section 2.3 |
 | X11 | a count above the limits of section 5; a caller's string longer than 65536 bytes |
+| X12 | a reason code other than 0 to 3; a missing value that is not NaN; a reason plane with no missing value |
 
 ## 5. Limits of this prototype
 
@@ -237,8 +281,10 @@ too large to hold. A builder decides the shape before it reads any value,
 and a revision decides the shape with its added rows before it builds
 anything.
 
-The byte limit counts the IDs, points, axis coordinates and positions, and
-values of the file's datasets and nothing else: attributes, names, labels
+The byte limit counts the IDs, points, axis coordinates and positions,
+values and reason codes (one byte each) of the file's datasets and nothing
+else; it is decided before a study is written, before a revision is built
+and as a file is read: attributes, names, labels
 and metadata strings are bounded by their own lengths and are not counted. Peak process memory is higher than
 the limit, since the library, HDF5 and the caller's copies each hold
 buffers of their own.
@@ -271,6 +317,11 @@ nothing more.
 - Quantities: the base's values, then the batch's for its rows. A node
   quantity's batch values are taken by site ID into the base's site order,
   each site with its whole block of fixed-axis values.
+- Reasons: a quantity missing a value in either input has a plane, the
+  base's codes then the batch's, moved block by block with their values;
+  the input without a plane contributes zeros. A quantity complete in both
+  inputs has none. The inputs need not agree on which quantities miss
+  values.
 
 A new row may hold exactly the values of an existing one: rows are told
 apart by ID, never by value.
@@ -307,7 +358,9 @@ revision, model or prediction.
 2. Create a file exclusively beside the destination. Its name adds
    `.staging-` and eight hexadecimal digits, so allow room for 17 more
    bytes. Read the file back and compare the content, including the
-   metadata, supports, axes, each quantity's axes and values. For a model, compare the operator,
+   metadata, supports, axes, each quantity's axes, reasons and values,
+   a missing value as missing on both sides (NaN on each, never compared
+   as a number). For a model, compare the operator,
    ports, weights and bias as well.
 3. Flush the file. Publish it in one step that refuses an occupied path.
    This uses a hard link on POSIX and a move without replacement and with
@@ -444,6 +497,10 @@ verifies the supports' geometry, units and site IDs itself.
   the file checks the whole study. Evaluation uses only the input.
 - The requested rows are one or more row IDs of the query, each requested
   once; the result holds them in the caller's order (P3).
+- Every input value of a requested row is present (P8), decided before
+  anything is computed: evaluation never uses incomplete data. A row not
+  requested may miss values, and any other quantity of the query, the
+  output's namesake included, may too; neither stops the evaluation.
 - The query's marking is the model's: both absent, or byte for byte equal
   (P4).
 
@@ -456,7 +513,8 @@ verifies the supports' geometry, units and site IDs itself.
 - Supports: the model's two.
 - Quantities: the input, the query's values for the requested rows; the
   output, computed by 7.2. Every computed value is finite and not the
-  netCDF float64 default fill value (P6).
+  netCDF float64 default fill value (P6). Neither has a reason plane: a
+  prediction misses no value.
 - Attribution, root attributes: `gamut_operator` (the model's operator),
   `gamut_model_id` and `gamut_model_revision`, `gamut_query_id` and
   `gamut_query_revision`, `gamut_input` and `gamut_output` (the two
@@ -470,15 +528,15 @@ evaluation (P1, path `attribution`).
 
 A study with an attribution holds exactly its two supports and two
 quantities, the input and the output, node quantities without fixed axes
-on different supports, no axis or correspondence, and its own `file_id`
+or reason planes on different supports, no axis or correspondence, and its own `file_id`
 and `revision` without a parent (P7). The builders refuse to change it and a revision refuses to extend it
 (P7); it may be inspected and written to a new file unchanged. Part of an
 attribution without the rest is refused (X2).
 
 ### 8.3 Publication
 
-The evaluator checks the request, identities and result size before
-allocating the result's field arrays. It checks each computed value as
+The evaluator checks the request, identities, the requested inputs'
+presence and result size before allocating the result's field arrays. It checks each computed value as
 it goes (P6). Only a complete result proceeds to publication under
 section 6.3. Neither input changes.
 
@@ -492,4 +550,5 @@ section 6.3. Neither input changes.
 | P4 | a query whose marking is not the model's |
 | P5 | a result `file_id` that is the model's or the query's |
 | P6 | a computed value that is not finite or equals the netCDF float64 default fill value |
-| P7 | a builder call on a prediction; a prediction as the base or batch of a revision; an attribution that does not fit its study |
+| P7 | a builder call on a prediction; a prediction as the base or batch of a revision; an attribution that does not fit its study, including a quantity of a prediction with a reason plane |
+| P8 | a requested row whose input misses a value |

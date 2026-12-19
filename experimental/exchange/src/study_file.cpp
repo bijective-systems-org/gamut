@@ -65,6 +65,8 @@ const char kXyDim[] = "gamut_xy";
 const char kEndDim[] = "gamut_end";
 const char kPointsPrefix[] = "gamut_points_";
 const char kPairsPrefix[] = "gamut_pairs_";
+// A quantity's reason plane, present only when a value is missing.
+const char kReasonPrefix[] = "gamut_reason_";
 // How netCDF-C names a dimension that has no coordinate variable.
 const char kDimensionPhrase[] = "This is a netCDF dimension but not a netCDF variable.";
 
@@ -78,6 +80,7 @@ const char kScalarKind[] = "scalar";
 const char kArrayKind[] = "array";
 const char kNodeKind[] = "node";
 const char kCorrespondenceKind[] = "correspondence";
+const char kReasonsKind[] = "reasons";
 const char kWeightsKind[] = "weights";
 const char kBiasKind[] = "bias";
 
@@ -97,6 +100,7 @@ std::string quoted(const std::string& s) { return "\"" + s + "\""; }
 std::string at_root(const std::string& name) { return "/" + name; }
 std::string points_of(const std::string& support) { return kPointsPrefix + support; }
 std::string pairs_of(const std::string& correspondence) { return kPairsPrefix + correspondence; }
+std::string reasons_of(const std::string& quantity) { return kReasonPrefix + quantity; }
 bool starts_with(const std::string& s, const std::string& prefix) {
   return s.compare(0, prefix.size(), prefix) == 0;
 }
@@ -223,6 +227,13 @@ void write_layout(File& f, const Study& s) {
     }
     f.write_attr(path, kUnitsAttr, text(q.units));
     if (!q.axes.empty()) f.write_attr(path, kAxesAttr, text(join_names(q.axes)));
+    // The reasons on the same dimensions and scales; none when every value
+    // is present.
+    if (!q.reasons.empty()) {
+      const std::string plane = reasons_of(q.name);
+      write_array(f, plane, DType::UInt8, shape, q.reasons.data(), scales);
+      f.write_attr(at_root(plane), kKindAttr, text(kReasonsKind));
+    }
   }
 
   if (!s.correspondences.empty()) f.make_scale(at_root(kEndDim), 2, false);
@@ -337,6 +348,12 @@ class Reader {
                  const std::vector<RawAttr>& raw);
   Quantity read_quantity(const std::string& name, const std::string& kind,
                          const std::vector<RawAttr>& raw, const Study& study);
+  // The reason plane of the quantity `name`, on its dimensions `scales` of
+  // extents `want`.
+  std::vector<std::uint8_t> read_reasons(const std::string& name,
+                                         const std::vector<std::string>& scales,
+                                         const std::vector<hsize_t>& want,
+                                         const std::string& subject);
   Correspondence read_correspondence(const std::string& name, const std::vector<RawAttr>& raw);
 
   File f_;
@@ -411,10 +428,11 @@ DsetInfo Reader::values(const std::string& name, hid_t type, std::size_t rank,
     Id dset(H5Dopen2(f_.get(), path.c_str(), H5P_DEFAULT));
     need(dset.valid(), "X2", "cannot open " + quoted(name), subject);
     Id stored(H5Dget_type(dset.get()));
+    const char* want = type == H5T_STD_I64LE  ? "little-endian int64"
+                       : type == H5T_STD_U8LE ? "uint8"
+                                              : "little-endian IEEE float64";
     need(stored.valid() && H5Tequal(stored.get(), type) > 0, "X4",
-         quoted(name) + " is not " +
-             (type == H5T_STD_I64LE ? "little-endian int64" : "little-endian IEEE float64"),
-         subject);
+         quoted(name) + " is not " + want, subject);
     Id dcpl(H5Dget_create_plist(dset.get()));
     need(dcpl.valid(), "X5", "cannot read how " + quoted(name) + " is stored", subject);
     layout = H5Pget_layout(dcpl.get());
@@ -714,7 +732,34 @@ Quantity Reader::read_quantity(const std::string& name, const std::string& kind,
   need(units != attrs.end(), "X9", subject + " has no units", subject);
   q.units = units->second.as_text();
   q.values = read_all<double>(name, info, DType::Float64, subject);
+  // A plane is the quantity's only when it is the one its name gives; any
+  // other stays unclaimed and is refused as unknown.
+  if (unclaimed_.count(reasons_of(name)) == 1) {
+    q.reasons = read_reasons(name, scales, want, subject);
+  }
   return q;
+}
+
+std::vector<std::uint8_t> Reader::read_reasons(const std::string& name,
+                                               const std::vector<std::string>& scales,
+                                               const std::vector<hsize_t>& want,
+                                               const std::string& subject) {
+  const std::string plane = reasons_of(name);
+  claim(plane, subject);
+  const Attrs attrs = attributes(plane, {{kKindAttr, AttrKind::Text}}, subject);
+  const auto kind = attrs.find(kKindAttr);
+  need(kind != attrs.end() && kind->second.as_text() == kReasonsKind, "X2",
+       quoted(plane) + " is not marked as the reasons of " + quoted(name), subject);
+  // Decided as the values are, by the shared shape and scale by scale.
+  const DsetInfo info = values(plane, H5T_STD_U8LE, want.size(), subject);
+  need(info.shape == want, "X5", quoted(plane) + " does not have the shape of " + quoted(name),
+       subject);
+  check_axes(info, scales, subject);
+  // In memory an empty vector means there was no plane. Reject an
+  // explicitly empty plane before that distinction disappears.
+  auto reasons = read_all<std::uint8_t>(plane, info, DType::UInt8, subject);
+  need(!reasons.empty(), "X12", subject + " has an empty reason plane", subject);
+  return reasons;
 }
 
 Correspondence Reader::read_correspondence(const std::string& name,

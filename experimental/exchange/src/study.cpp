@@ -82,14 +82,18 @@ void check_size(const QuantityShape& shape, const std::string& path) {
 }
 
 // What reading the study back with `rows` rows would allocate, against the
-// cap. Every term is within its own limit when this runs, so the sum is
-// below 2^42: 8 x 2^24 + 64 x 24 x 2^24 + 64 x 8 x 2^24 + 1024 x 8 x 2^28
-// + 64 x 16 x 2^24.
-void check_total_bytes(const Study& study, std::uint64_t rows) {
+// cap; a quantity `masked` holds also has a byte of reason per value. Every
+// term is within its own limit when this runs, so the sum is below 2^42:
+// 8 x 2^24 + 64 x 24 x 2^24 + 64 x 8 x 2^24 + 1024 x 9 x 2^28 + 64 x 16 x
+// 2^24.
+template <class Masked>
+void check_total_bytes(const Study& study, std::uint64_t rows, Masked masked) {
   std::uint64_t bytes = 8 * rows;
   for (const Support& s : study.supports) bytes += 24 * std::uint64_t(s.site_ids.size());
   for (const Axis& a : study.axes) bytes += 8 * std::uint64_t(a.size());
-  for (const Quantity& q : study.quantities) bytes += 8 * shape_of(study, q, rows).size.values();
+  for (const Quantity& q : study.quantities) {
+    bytes += std::uint64_t(masked(q) ? 9 : 8) * shape_of(study, q, rows).size.values();
+  }
   for (const Correspondence& c : study.correspondences) {
     bytes += 16 * std::uint64_t(c.from_sites.size());
   }
@@ -97,6 +101,17 @@ void check_total_bytes(const Study& study, std::uint64_t rows) {
        "the study holds " + std::to_string(bytes) + " bytes of values; this draft reads at most " +
            std::to_string(kMaxTotalBytes),
        "");
+}
+
+bool has_reasons(const Quantity& q) { return !q.reasons.empty(); }
+
+const char* reason_name(std::uint8_t code) {
+  switch (code) {
+    case kNotObserved: return "not observed";
+    case kFailed: return "failed";
+    case kWithheld: return "withheld";
+    default: return "unknown";
+  }
 }
 
 }  // namespace
@@ -297,6 +312,8 @@ void check_attribution(const Study& study) {
        "the input and the output are node quantities without fixed axes on two different "
        "supports",
        path);
+  need(in->reasons.empty() && out->reasons.empty(), "P7",
+       "a prediction is made from present inputs only and holds no missing value", path);
 }
 
 void check_rows(const std::vector<std::int64_t>& rows) {
@@ -401,10 +418,59 @@ void check_value_count(const QuantityShape& shape, std::uint64_t n, const std::s
        path);
 }
 
+void check_values(const Quantity& q, const std::string& path) {
+  if (q.reasons.empty()) {
+    check_numbers(q.values, "value", path);
+    return;
+  }
+  need(q.reasons.size() == q.values.size(), "X5",
+       path + " has " + std::to_string(q.reasons.size()) + " reason codes for " +
+           std::to_string(q.values.size()) + " values; a reason plane has its quantity's shape",
+       path);
+  bool missing = false;
+  for (std::size_t i = 0; i < q.values.size(); ++i) {
+    const std::uint8_t code = q.reasons[i];
+    const double v = q.values[i];
+    if (code == kPresent) {
+      if (std::isfinite(v) && v != kNetcdfFillDouble) continue;
+      throw Error("X8",
+                  path + ": value " + std::to_string(i) + " is present and is " + format_f64(v) +
+                      "; every present value is finite and not the netCDF default fill value " +
+                      format_f64(kNetcdfFillDouble),
+                  path);
+    }
+    if (code > kMaxReason) {
+      throw Error("X12",
+                  path + ": value " + std::to_string(i) + " has the reason code " +
+                      std::to_string(code) +
+                      "; a code is 0 (present), 1 (not observed), 2 (failed) or 3 (withheld)",
+                  path);
+    }
+    if (!std::isnan(v)) {
+      throw Error("X12",
+                  path + ": value " + std::to_string(i) + " is missing (" + reason_name(code) +
+                      ") and holds " + format_f64(v) + "; a missing value is NaN",
+                  path);
+    }
+    missing = true;
+  }
+  need(missing, "X12",
+       path + " has a reason plane in which every value is present; an all-present quantity "
+              "has none",
+       path);
+}
+
+void drop_if_all_present(std::vector<std::uint8_t>& reasons) {
+  for (const std::uint8_t code : reasons) {
+    if (code != kPresent) return;
+  }
+  std::vector<std::uint8_t>().swap(reasons);
+}
+
 void check_quantity(const Study& study, const Quantity& q) {
   const std::string path = quantity_path(q.name);
   check_value_count(check_quantity_shape(study, q), q.values.size(), path);
-  check_numbers(q.values, "value", path);
+  check_values(q, path);
 }
 
 void check_correspondence(const Study& study, const Correspondence& c) {
@@ -480,16 +546,24 @@ void validate(const Study& study) {
   }
   // Each quantity now holds exactly what its axes need, so this counts
   // what reading the study back would allocate.
-  check_total_bytes(study, study.rows.size());
+  check_total_bytes(study, study.rows.size(), has_reasons);
   check_attribution(study);
 }
 
 void check_row_limits(const Study& study, std::uint64_t rows) {
+  std::set<std::string> masked;
+  for (const Quantity& q : study.quantities) {
+    if (has_reasons(q)) masked.insert(q.name);
+  }
+  check_row_limits(study, rows, masked);
+}
+
+void check_row_limits(const Study& study, std::uint64_t rows, const std::set<std::string>& masked) {
   check_count(rows, kMaxRows, "rows");
   for (const Quantity& q : study.quantities) {
     check_size(shape_of(study, q, rows), quantity_path(q.name));
   }
-  check_total_bytes(study, rows);
+  check_total_bytes(study, rows, [&](const Quantity& q) { return masked.count(q.name) == 1; });
 }
 
 }  // namespace exchange
