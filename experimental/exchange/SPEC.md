@@ -136,7 +136,7 @@ message.
 | X2 | unknown or unexpected content: attribute, member, group, link, `gamut_kind`, an object reached by more than one link, a missing required object |
 | X3 | an illegal, reserved, too long or duplicate name; a reference to a name that does not exist |
 | X4 | a dataset or attribute not of its exact type |
-| X5 | a wrong rank or extent, a value array whose length does not match its axes, a resizable, chunked, filtered or external dataset, a nonempty value dataset whose storage is not allocated |
+| X5 | a wrong rank or extent, a value array whose length does not match its axes, a resizable, chunked, compact, filtered or external dataset, a nonempty value dataset whose storage is not allocated |
 | X6 | a missing, extra, mislabeled or wrong dimension scale, including a quantity attached to another support than it declares |
 | X7 | negative or duplicate row or site IDs; correspondence IDs absent from their support or repeated on one side; a correspondence of a support with itself or with no pairs |
 | X8 | a nonfinite number, or one equal to the netCDF float64 default fill value |

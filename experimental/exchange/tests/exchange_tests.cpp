@@ -16,6 +16,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include <hdf5.h>
@@ -426,13 +427,15 @@ std::string broken(const std::string& source, const std::string& name,
 }
 
 // What opening `path` gives: "ok", or the rule of its refusal; `where`
-// receives the refusal's path.
-std::string opened(const std::string& path, std::string* where = nullptr) {
+// receives the refusal's path and `message` its message.
+std::string opened(const std::string& path, std::string* where = nullptr,
+                   std::string* message = nullptr) {
   gamut_error err;
   gamut_exchange* s = nullptr;
   const int status = gamut_exchange_open(path.c_str(), &s, &err);
   gamut_exchange_release(s);
   if (where != nullptr) *where = status == 0 ? std::string() : std::string(err.path);
+  if (message != nullptr) *message = status == 0 ? std::string() : std::string(err.message);
   return outcome(status, err);
 }
 
@@ -557,6 +560,117 @@ H5D_space_status_t space_status(const std::string& path, const char* name) {
   return status;
 }
 
+// An axis of a dataset attached to a dimension scale.
+struct Use {
+  const char* dataset;
+  unsigned axis;
+};
+
+// Rebuilds the dataset `name` as `layout` with its type, shape and values;
+// its axes attached again to `scales`; when `scale` is given, again the
+// dimension scale of that name, with the axes `users` attached to it; and
+// the string attributes `attrs`. Rebuilt contiguous, a dataset of the
+// fixture's file reads as before.
+bool rebuild(hid_t f, const char* name, H5D_layout_t layout, const std::vector<const char*>& scales,
+             const char* scale, const std::vector<Use>& users,
+             const std::vector<std::pair<const char*, std::string>>& attrs) {
+  const hid_t d = H5Dopen2(f, name, H5P_DEFAULT);
+  if (d < 0) return false;
+  const hid_t type = H5Dget_type(d);
+  const hid_t space = H5Dget_space(d);
+  const hssize_t n = H5Sget_simple_extent_npoints(space);
+  bool ok = type >= 0 && space >= 0 && n >= 0;
+  std::vector<unsigned char> data(ok ? static_cast<std::size_t>(n) * H5Tget_size(type) : 0);
+  ok = ok && H5Dread(d, type, H5S_ALL, H5S_ALL, H5P_DEFAULT, data.data()) >= 0;
+  for (std::size_t axis = 0; ok && axis < scales.size(); ++axis) {
+    const hid_t s = H5Dopen2(f, scales[axis], H5P_DEFAULT);
+    ok = s >= 0 && H5DSdetach_scale(d, s, static_cast<unsigned>(axis)) >= 0;
+    if (s >= 0) H5Dclose(s);
+  }
+  for (const Use& u : users) {
+    const hid_t user = ok ? H5Dopen2(f, u.dataset, H5P_DEFAULT) : -1;
+    ok = user >= 0 && H5DSdetach_scale(user, d, u.axis) >= 0;
+    if (user >= 0) H5Dclose(user);
+  }
+  H5Dclose(d);
+  ok = ok && H5Ldelete(f, name, H5P_DEFAULT) >= 0;
+
+  const hid_t dcpl = H5Pcreate(H5P_DATASET_CREATE);
+  ok = ok && H5Pset_layout(dcpl, layout) >= 0;
+  const hid_t made = ok ? H5Dcreate2(f, name, type, space, H5P_DEFAULT, dcpl, H5P_DEFAULT) : -1;
+  ok = made >= 0 && H5Dwrite(made, type, H5S_ALL, H5S_ALL, H5P_DEFAULT, data.data()) >= 0;
+  if (ok && scale != nullptr) ok = H5DSset_scale(made, scale) >= 0;
+  for (const Use& u : users) {
+    const hid_t user = ok ? H5Dopen2(f, u.dataset, H5P_DEFAULT) : -1;
+    ok = user >= 0 && H5DSattach_scale(user, made, u.axis) >= 0;
+    if (user >= 0) H5Dclose(user);
+  }
+  for (std::size_t axis = 0; ok && axis < scales.size(); ++axis) {
+    const hid_t s = H5Dopen2(f, scales[axis], H5P_DEFAULT);
+    ok = s >= 0 && H5DSattach_scale(made, s, static_cast<unsigned>(axis)) >= 0;
+    if (s >= 0) H5Dclose(s);
+  }
+  if (made >= 0) H5Dclose(made);
+  H5Pclose(dcpl);
+  if (space >= 0) H5Sclose(space);
+  if (type >= 0) H5Tclose(type);
+  for (const auto& a : attrs) ok = ok && text_attr(f, name, a.first, a.second);
+  return ok;
+}
+
+// The storage layout HDF5 gives the dataset `name` of the file at `path`.
+H5D_layout_t layout_of(const std::string& path, const char* name) {
+  H5D_layout_t layout = H5D_LAYOUT_ERROR;
+  const hid_t f = H5Fopen(path.c_str(), H5F_ACC_RDONLY, H5P_DEFAULT);
+  const hid_t d = f >= 0 ? H5Dopen2(f, name, H5P_DEFAULT) : -1;
+  const hid_t dcpl = d >= 0 ? H5Dget_create_plist(d) : -1;
+  if (dcpl >= 0) layout = H5Pget_layout(dcpl);
+  if (dcpl >= 0) H5Pclose(dcpl);
+  if (d >= 0) H5Dclose(d);
+  if (f >= 0) H5Fclose(f);
+  return layout;
+}
+
+// X5: value datasets are contiguous. Compact storage is neither chunked nor
+// filtered and keeps its values in the file, yet is not contiguous: it is
+// refused for a quantity and for a coordinate variable alike, and the same
+// datasets rebuilt contiguous read as before.
+void test_compact_storage(const std::string& good) {
+  const auto field = [](H5D_layout_t layout) {
+    return [layout](hid_t f) {
+      return rebuild(f, "/field_a", layout, {"/row", "/support_a"}, nullptr, {},
+                     {{"gamut_kind", "node"}, {"units", "K"}, {"gamut_support", "support_a"}});
+    };
+  };
+  const auto sites = [](H5D_layout_t layout) {
+    return [layout](hid_t f) {
+      return rebuild(f, "/support_b", layout, {}, "support_b", {{"/gamut_points_support_b", 0}},
+                     {{"gamut_kind", "support"}});
+    };
+  };
+  std::string where;
+  std::string message;
+
+  const std::string field_control = broken(good, "contiguous_field.nc", field(H5D_CONTIGUOUS));
+  CHECK(layout_of(field_control, "/field_a") == H5D_CONTIGUOUS);
+  CHECK(opened(field_control) == "ok");
+  const std::string field_compact = broken(good, "compact_field.nc", field(H5D_COMPACT));
+  CHECK(layout_of(field_compact, "/field_a") == H5D_COMPACT);
+  CHECK(space_status(field_compact, "/field_a") == H5D_SPACE_STATUS_ALLOCATED);
+  CHECK(opened(field_compact, &where, &message) == "X5");
+  CHECK(where == "quantity/field_a");
+  CHECK(message.find("compact storage") != std::string::npos);
+
+  const std::string sites_control = broken(good, "contiguous_sites.nc", sites(H5D_CONTIGUOUS));
+  CHECK(layout_of(sites_control, "/support_b") == H5D_CONTIGUOUS);
+  CHECK(opened(sites_control) == "ok");
+  const std::string sites_compact = broken(good, "compact_sites.nc", sites(H5D_COMPACT));
+  CHECK(layout_of(sites_compact, "/support_b") == H5D_COMPACT);
+  CHECK(opened(sites_compact, &where, &message) == "X5");
+  CHECK(where == "support/support_b");
+  CHECK(message.find("compact storage") != std::string::npos);
+}
+
 void test_file_rules() {
   Study s = fixture();
   gamut_error err;
@@ -611,6 +725,7 @@ void test_file_rules() {
   CHECK(opened(broken(good, "long.nc", [](hid_t f) {
           return replace_scalar(f, "/scalar_b", H5T_IEEE_F64LE, 4, false);
         })) == "X5");
+  test_compact_storage(good);
 
   // X5: a value dataset never written has no storage, and HDF5 would read
   // it as zeros. Zeros written, or filled in as the storage is allocated,

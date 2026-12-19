@@ -93,6 +93,15 @@ bool starts_with(const std::string& s, const std::string& prefix) {
   return s.compare(0, prefix.size(), prefix) == 0;
 }
 hsize_t extent(std::size_t n) { return static_cast<hsize_t>(n); }
+std::string layout_name(H5D_layout_t layout) {
+  switch (layout) {
+    case H5D_COMPACT: return "compact";
+    case H5D_CONTIGUOUS: return "contiguous";
+    case H5D_CHUNKED: return "chunked";
+    case H5D_VIRTUAL: return "virtual";
+    default: return "unknown";
+  }
+}
 AttrValue text(const std::string& s) { return AttrValue::text(s); }
 
 // --- writing -------------------------------------------------------------
@@ -354,6 +363,7 @@ DsetInfo Reader::values(const std::string& name, hid_t type, std::size_t rank,
   const std::string path = at_root(name);
   const std::string outside = f_.stored_outside(path);
   need(outside.empty(), "X5", outside, subject);
+  H5D_layout_t layout = H5D_LAYOUT_ERROR;
   {
     Id dset(H5Dopen2(f_.get(), path.c_str(), H5P_DEFAULT));
     need(dset.valid(), "X2", "cannot open " + quoted(name), subject);
@@ -362,6 +372,9 @@ DsetInfo Reader::values(const std::string& name, hid_t type, std::size_t rank,
          quoted(name) + " is not " +
              (type == H5T_STD_I64LE ? "little-endian int64" : "little-endian IEEE float64"),
          subject);
+    Id dcpl(H5Dget_create_plist(dset.get()));
+    need(dcpl.valid(), "X5", "cannot read how " + quoted(name) + " is stored", subject);
+    layout = H5Pget_layout(dcpl.get());
   }
   const DsetInfo info = f_.dataset_info(path);
   need(info.shape.size() == rank, "X5",
@@ -370,8 +383,13 @@ DsetInfo Reader::values(const std::string& name, hid_t type, std::size_t rank,
        subject);
   need(info.maxshape == info.shape, "X5", quoted(name) + " is resizable; datasets are fixed",
        subject);
-  need(!info.chunked && info.filters.empty(), "X5",
-       quoted(name) + " is chunked or filtered; datasets are contiguous", subject);
+  // The layout itself, not the absence of chunks: compact storage is
+  // neither chunked nor contiguous.
+  need(layout == H5D_CONTIGUOUS, "X5",
+       quoted(name) + " has " + layout_name(layout) + " storage; datasets are contiguous",
+       subject);
+  need(info.filters.empty(), "X5", quoted(name) + " is filtered; datasets are unfiltered",
+       subject);
   return info;
 }
 
