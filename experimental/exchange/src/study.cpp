@@ -4,7 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
-#include <map>
+#include <numeric>
 #include <set>
 #include <type_traits>
 #include <utility>
@@ -259,24 +259,35 @@ QuantityShape shape_of(const Study& study, const Quantity& q) {
 
 std::vector<std::size_t> row_positions(const Study& study, const std::vector<std::int64_t>& ids,
                                        const char* rule, const std::string& whose) {
-  // Index the request so a short selection needs no table of every row.
-  std::map<std::int64_t, std::size_t> pending;
-  for (std::size_t i = 0; i < ids.size(); ++i) {
-    if (!pending.emplace(ids[i], i).second) {
-      throw Error(rule, "row ID " + format_i64(ids[i]) + " is requested more than once", "row");
+  // Sort positions into the request. Both scratch and result are flat,
+  // proportional to the requested rows, even for a full permutation.
+  std::vector<std::size_t> index(ids.size());
+  std::iota(index.begin(), index.end(), std::size_t{0});
+  std::sort(index.begin(), index.end(),
+            [&](std::size_t a, std::size_t b) { return ids[a] < ids[b]; });
+  for (std::size_t i = 1; i < index.size(); ++i) {
+    if (ids[index[i - 1]] == ids[index[i]]) {
+      throw Error(rule, "row ID " + format_i64(ids[index[i]]) + " is requested more than once",
+                  "row");
     }
   }
-  std::vector<std::size_t> out(ids.size());
-  for (std::size_t r = 0; r < study.rows.size() && !pending.empty(); ++r) {
-    const auto found = pending.find(study.rows[r]);
-    if (found == pending.end()) continue;
-    out[found->second] = r;
-    pending.erase(found);
+  const std::size_t missing = study.rows.size();
+  std::vector<std::size_t> out(ids.size(), missing);
+  std::size_t left = ids.size();
+  for (std::size_t r = 0; r < study.rows.size() && left != 0; ++r) {
+    const auto id = study.rows[r];
+    const auto found = std::lower_bound(index.begin(), index.end(), id,
+                                        [&](std::size_t i, std::int64_t v) { return ids[i] < v; });
+    if (found == index.end() || ids[*found] != id) continue;
+    out[*found] = r;
+    --left;
   }
-  if (!pending.empty()) {
-    throw Error(rule, "row ID " + format_i64(pending.begin()->first) +
-                          " is not a row of " + whose,
-                "row");
+  if (left != 0) {
+    for (std::size_t i : index) {
+      if (out[i] == missing) {
+        throw Error(rule, "row ID " + format_i64(ids[i]) + " is not a row of " + whose, "row");
+      }
+    }
   }
   return out;
 }
