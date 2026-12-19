@@ -929,6 +929,129 @@ void test_many_values() {
   CHECK(std::strstr(err.message, "value 999999 ") != nullptr);
 }
 
+// The outcome of every builder on `s`; "error" for each when `s` is
+// read-only.
+std::vector<std::string> builders_on(gamut_exchange* s, gamut_error* last) {
+  gamut_error err;
+  const int64_t id = 99;
+  const double v[3] = {1, 2, 3};
+  std::vector<std::string> got;
+  const auto keep = [&](int status) {
+    got.push_back(outcome(status, err));
+    if (last != nullptr) *last = err;
+  };
+  keep(gamut_exchange_set_text(s, "note", "edited", &err));
+  keep(gamut_exchange_set_text(s, "file_id", "fixture-study", &err));
+  keep(gamut_exchange_set_revision(s, 3, 1, 2, &err));
+  keep(gamut_exchange_set_rows(s, &id, 1, &err));
+  keep(gamut_exchange_add_support(s, "support_c", "m", &id, 1, v, 2, &err));
+  keep(gamut_exchange_add_quantity(s, "scalar_d", "N", nullptr, v, 3, &err));
+  keep(gamut_exchange_add_correspondence(s, "b_to_a", "support_b", "support_a", kTo.data(),
+                                         kFrom.data(), count(kTo.size()), &err));
+  return got;
+}
+
+// A study read from a file is a read-only snapshot: no builder changes it,
+// so it is never written again, edited, under the identity it was read
+// with. It is inspected, written again unchanged, and used as a base, a
+// batch, a model's layout and a query. A study being built stays
+// changeable after it is written.
+void test_opened_read_only() {
+  gamut_error err;
+  Study s = fixture();
+  const std::string path = file("snapshot.nc");
+  CHECK(gamut_exchange_create(s.get(), path.c_str(), &err) == 0);
+  CHECK(gamut_exchange_set_text(s.get(), "note", "still building", &err) == 0);
+
+  gamut_exchange* raw = nullptr;
+  CHECK(gamut_exchange_open(path.c_str(), &raw, &err) == 0);
+  Study read = adopt(raw);
+  if (read == nullptr) return;
+  gamut_error last;
+  CHECK(builders_on(read.get(), &last) == std::vector<std::string>(7, "error"));
+  CHECK(std::strstr(last.message, "read from a file") != nullptr);
+  CHECK(last.path[0] == '\0');
+  check_fixture(read.get());
+
+  // Written again, exactly.
+  const std::string copy = file("snapshot_copy.nc");
+  CHECK(gamut_exchange_create(read.get(), copy.c_str(), &err) == 0);
+  raw = nullptr;
+  CHECK(gamut_exchange_open(copy.c_str(), &raw, &err) == 0);
+  Study reread = adopt(raw);
+  if (reread != nullptr) check_fixture(reread.get());
+
+  // A batch of one row, built, written and read back, revises the snapshot.
+  raw = nullptr;
+  CHECK(gamut_exchange_new(&raw, &err) == 0);
+  Study batch = adopt(raw);
+  const int64_t row = 4;
+  CHECK(gamut_exchange_set_text(batch.get(), "marking", "public", &err) == 0);
+  CHECK(gamut_exchange_set_rows(batch.get(), &row, 1, &err) == 0);
+  CHECK(gamut_exchange_add_support(batch.get(), "support_a", "m", kSitesA.data(),
+                                   count(kSitesA.size()), kPointsA.data(),
+                                   count(kPointsA.size()), &err) == 0);
+  CHECK(gamut_exchange_add_support(batch.get(), "support_b", "m", kSitesB.data(),
+                                   count(kSitesB.size()), kPointsB.data(),
+                                   count(kPointsB.size()), &err) == 0);
+  for (const QuantitySpec& q : kQuantities) {
+    const std::vector<double> one(q.values.end() - (q.support[0] == '\0' ? 1 : 4),
+                                  q.values.end());
+    CHECK(gamut_exchange_add_quantity(batch.get(), q.name, q.units, q.support, one.data(),
+                                      count(one.size()), &err) == 0);
+  }
+  CHECK(gamut_exchange_add_correspondence(batch.get(), "a_to_b", "support_a", "support_b",
+                                          kFrom.data(), kTo.data(), count(kFrom.size()),
+                                          &err) == 0);
+  const std::string batch_path = file("snapshot_batch.nc");
+  CHECK(gamut_exchange_create(batch.get(), batch_path.c_str(), &err) == 0);
+  raw = nullptr;
+  CHECK(gamut_exchange_open(batch_path.c_str(), &raw, &err) == 0);
+  Study read_batch = adopt(raw);
+  if (read_batch == nullptr) return;
+  CHECK(builders_on(read_batch.get(), nullptr) == std::vector<std::string>(7, "error"));
+  int64_t appended = -1;
+  const std::string revised = file("snapshot_r3.nc");
+  CHECK(gamut_exchange_create_revision(read.get(), read_batch.get(), 3, revised.c_str(),
+                                       &appended, &err) == 0);
+  CHECK(appended == 1);
+  raw = nullptr;
+  CHECK(gamut_exchange_open(revised.c_str(), &raw, &err) == 0);
+  Study next = adopt(raw);
+  int has_revision = 0, has_parent = 0;
+  int64_t revision = 0, parent = 0;
+  CHECK(next != nullptr && gamut_exchange_get_revision(next.get(), &has_revision, &revision,
+                                                       &has_parent, &parent, &err) == 0);
+  CHECK(has_revision == 1 && revision == 3 && has_parent == 1 && parent == 2);
+
+  // A layout read from a file makes a model, which the snapshot is a query
+  // for.
+  Study layout = fixture();
+  const std::vector<double> field_b(12, 1.0);
+  CHECK(gamut_exchange_add_quantity(layout.get(), "field_b", "K", "support_b", field_b.data(),
+                                    count(field_b.size()), &err) == 0);
+  const std::string layout_path = file("snapshot_layout.nc");
+  CHECK(gamut_exchange_create(layout.get(), layout_path.c_str(), &err) == 0);
+  raw = nullptr;
+  CHECK(gamut_exchange_open(layout_path.c_str(), &raw, &err) == 0);
+  Study read_layout = adopt(raw);
+  if (read_layout == nullptr) return;
+  const std::vector<double> weights(16, 0.25);
+  const std::vector<double> bias(4, 1.0);
+  const std::string model_path = file("snapshot_model.nc");
+  CHECK(gamut_exchange_create_model(read_layout.get(), "field_a", "field_b", "fixture-model", 1,
+                                    4, 4, weights.data(), count(weights.size()), bias.data(),
+                                    count(bias.size()), model_path.c_str(), &err) == 0);
+  gamut_exchange_model* model = nullptr;
+  CHECK(gamut_exchange_open_model(model_path.c_str(), &model, &err) == 0);
+  const int64_t rows[1] = {3};
+  CHECK(model != nullptr &&
+        gamut_exchange_evaluate(model, read.get(), rows, 1, "fixture-forecast", 1,
+                                file("snapshot_forecast.nc").c_str(), &err) == 0);
+  gamut_exchange_model_release(model);
+  check_fixture(read.get());
+}
+
 // Opening a file takes the core's one HDF5 lock: while it is held, an open
 // in another thread waits.
 void test_shared_lock() {
@@ -968,6 +1091,7 @@ int main() {
   test_text_limits();
   test_empty_support();
   test_many_values();
+  test_opened_read_only();
   test_shared_lock();
   std::printf("exchange_tests: %d checks, %d failures\n", g_checks, g_failures);
   return g_failures == 0 ? 0 : 1;

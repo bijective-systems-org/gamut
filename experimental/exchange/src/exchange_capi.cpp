@@ -200,6 +200,7 @@ int gamut_exchange_open(const char* path, gamut_exchange** out, gamut_error* err
     *out = nullptr;
     auto handle = std::make_unique<gamut_exchange>();
     handle->study = ex::read_study(text_in(path, kMaxPathBytes, "the path"));
+    handle->opened = true;
     *out = handle.release();
     return 0;
   } catch (...) {

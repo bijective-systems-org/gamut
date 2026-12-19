@@ -14,8 +14,11 @@
 #include "study.hpp"
 #include "types.hpp"
 
+// A study handle. `opened` marks one read by gamut_exchange_open: a snapshot
+// of a file, whose content belongs to the file_id and revision it carries.
 struct gamut_exchange {
   gamut_core::exchange::Study study;
+  bool opened = false;
 };
 
 namespace gamut_core {
@@ -97,8 +100,10 @@ inline const Study& study_of(const gamut_exchange* s) {
   return s->study;
 }
 
-// A study a builder may change: one that declares no prediction, whose
-// content is fixed by the attribution it carries (SPEC.md section 8).
+// A study a builder may change: one made by gamut_exchange_new, never one
+// read from a file, and never a prediction, whose content is fixed by the
+// attribution it carries (SPEC.md section 8). A prediction is refused by P7
+// however it was obtained.
 inline Study& buildable(gamut_exchange* s) {
   Study& study = study_of(s);
   if (study.attribution) {
@@ -107,6 +112,10 @@ inline Study& buildable(gamut_exchange* s) {
                 "attribution and are not changed by a builder",
                 "attribution");
   }
+  need(!s->opened,
+       "the study was read from a file and is not changed by a builder; it may be inspected, "
+       "written again unchanged, or used as a base, batch, query or layout, and a new revision "
+       "is made with gamut_exchange_create_revision");
   return study;
 }
 

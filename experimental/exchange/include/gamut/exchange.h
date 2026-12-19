@@ -17,12 +17,22 @@
  * fit fails.  An output pointer may be NULL to skip that output.  Input
  * strings are UTF-8 and NUL-terminated within the draft's limits.
  *
- * A handle is an in-memory study.  Building one and reading one from a
- * file give the same thing; either may be inspected, extended and written
- * to a new file.  A handle is used by one thread at a time.  Creating and
- * opening files take turns with every call of gamut.h that reaches HDF5.
- * A prediction (gamut_exchange_evaluate) is a study that is inspected and
- * copied, never extended.
+ * A handle is an in-memory study.  One made by gamut_exchange_new is built
+ * with the builders.  One read by gamut_exchange_open is a snapshot of its
+ * file and is read-only: the builders refuse it, so it cannot be edited and
+ * written again under the file_id and revision it was read with.  It may be
+ * inspected, written to a new file unchanged, and used as a base, batch,
+ * query or model layout; new rows make a new revision
+ * (gamut_exchange_create_revision).  A prediction (gamut_exchange_evaluate)
+ * is never extended, however it was obtained.  A handle is used by one
+ * thread at a time.  Creating and opening files take turns with every call
+ * of gamut.h that reaches HDF5.
+ *
+ * Identity.  A file_id and revision identify one artifact by the
+ * producers' convention only.  The library refuses collisions it can see
+ * locally (an occupied path, the pairs compared within one call) and keeps
+ * no registry: it does not check global identity.  Whoever declares an
+ * identity on a new study, or a model, is responsible for it.
  */
 #ifndef GAMUT_EXCHANGE_H
 #define GAMUT_EXCHANGE_H
@@ -58,7 +68,8 @@ GAMUT_API void gamut_exchange_release(gamut_exchange* s);
 
 /* --- Building ------------------------------------------------------------
  * Each piece is checked as it is added, by the validation that writing and
- * reading use; a refused piece leaves the study as it was. */
+ * reading use; a refused piece leaves the study as it was.  A study read
+ * from a file is refused, with no rule; a prediction is refused (P7). */
 
 /* key: "file_id" (1 to 255 bytes), "note" or "marking" (1 to 65496 bytes
  * each); value NULL removes it. */
@@ -180,7 +191,8 @@ GAMUT_API const char* gamut_exchange_affine_operator(void);
  * output as node quantities on two different supports; the model takes
  * both supports whole, the two quantities' units and layout's marking, and
  * none of its rows, values or note.  model_id (1 to 255 bytes) and
- * revision (>= 1) are the model's identity.  n_outputs and n_inputs are
+ * revision (>= 1) are the model's identity; no parent revision is set.
+ * n_outputs and n_inputs are
  * the site counts of the output's and the input's supports, in that order;
  * weights holds n_weights = n_outputs x n_inputs values, row o for output
  * site o; bias holds n_bias = n_outputs.  Every number is finite and not
@@ -238,12 +250,16 @@ GAMUT_API int gamut_exchange_model_coefficients(const gamut_exchange_model* m, d
  * attribution is the evaluator's claim, which no reader verifies.
  *
  * query has a file_id and a revision, and the pair is not the model's (P1):
- * a file_id and revision name one artifact.  The model's file_id at another
- * revision is allowed.  The query holds the model's input support
- * by name, in the same units, with the same site IDs in the same order at
- * the same points (a query listing them in another order is refused, not
- * realigned), and the input quantity by name, a node quantity on it in the
- * port's units.  Nothing else of query is read.  Each row is a row of
+ * by convention a file_id and revision name one artifact.  The model's
+ * file_id at another revision is allowed.  The query holds the model's
+ * input support by name, in the same units, with the same site IDs in the
+ * same order at the same points (a query listing them in another order is
+ * refused, not realigned), and the input quantity by name, a node quantity
+ * on it in the port's units.  Nothing else of query is read.  Data in the
+ * query that looks like the output, even under the output's name, is not
+ * an input: it is deliberately ignored, never compared, and has no implied
+ * correspondence to the model's output.  A consumer comparing the two
+ * verifies the supports' geometry, units and site IDs itself.  Each row is a row of
  * query, requested once.  result_id is neither the model's nor the query's
  * file_id.  Every predicted value is finite.  Nothing is written unless
  * all of this holds; the file is published as gamut_exchange_create_revision

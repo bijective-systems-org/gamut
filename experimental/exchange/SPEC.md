@@ -82,6 +82,21 @@ value reads as missing.
   1.14 writes and reopens as root attributes beside the others. An absent
   value is absent, never an empty string.
 
+### 2.4 Identity
+
+A `file_id` and revision identify one artifact by the producers'
+convention only. The library refuses the collisions it can see locally (an
+occupied path, the pairs it compares within one call, P1 and P5) and keeps
+no registry, so it does not check global identity. Whoever declares an
+identity on a new study or model is responsible for it.
+
+A study read from a file is a snapshot of that file, and its handle is
+read-only: the builders refuse it, with no rule, so it is not edited and
+written again under the identity it was read with. It may be inspected,
+written to a new file unchanged, and used as a revision's base or batch, a
+query, or a model's layout. A study made empty and built stays changeable
+until it is released.
+
 ## 3. HDF5 layout
 
 The file is HDF5 laid out as netCDF-4. Every object is a dataset linked
@@ -157,9 +172,15 @@ sizes a buffer. Names, units and metadata have the lengths of sections
 | supports, correspondences | 64 each |
 | quantities | 1024 |
 | values per array | 2^28 |
-| bytes read in total | 2^31 |
+| bytes of numeric values read in total | 2^31 |
 | root links | 4096 |
 | attributes per object | 16 |
+
+The byte limit counts the IDs, points and values of the file's datasets
+and nothing else: attributes, names and metadata strings are bounded by
+their own lengths and are not counted. Peak process memory is higher than
+the limit, since the library, HDF5 and the caller's copies each hold
+buffers of their own.
 
 A file is written whole and read whole: there is no partial read, append
 in place, compression or chunking, and the only interface is C. A new
@@ -278,7 +299,8 @@ two support names. Each support has at least one site.
 
 `gamut_exchange_create_model` takes the supports and the ports' units from
 a *layout* study holding both quantities as node quantities, and the
-layout's marking; it takes none of the layout's rows, values or note. The
+layout's marking; it takes none of the layout's rows, values or note, and
+sets no `parent_revision`. The
 caller states the extents as `n_outputs` x `n_inputs`; they must be the
 output's and the input's site counts, in that order (M4), and are checked
 before either array is read.
@@ -328,11 +350,16 @@ called; opening or inspecting a model evaluates nothing.
 ### 8.1 Matching the query
 
 The model reads from the query its input quantity and nothing else, even
-when the query also holds the output quantity.
+when the query also holds the output quantity. Data in the query that
+looks like the output, under the output's name or not, is not an input:
+it is deliberately ignored, never compared, and has no implied
+correspondence to the model's output. A consumer comparing the two
+verifies the supports' geometry, units and site IDs itself.
 
 - The query has a `file_id` and a `revision`, and the pair is not the
-  model's (P1, path `file_id`). A `file_id` and revision name one
-  artifact, so a model and a study cannot share both. The query may have
+  model's (P1, path `file_id`). By convention a `file_id` and revision
+  name one artifact (section 2.4), so a model and a study given both are
+  refused. The query may have
   the model's `file_id` at another revision: that is another artifact,
   and the draft does not forbid it.
 - The input support is found by name. It has the model's units, the
