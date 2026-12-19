@@ -6,6 +6,8 @@
 #include <cmath>
 #include <map>
 #include <set>
+#include <type_traits>
+#include <utility>
 
 #include "names.hpp"
 #include "types.hpp"
@@ -82,26 +84,56 @@ void check_size(const QuantityShape& shape, const std::string& path) {
        path);
 }
 
-// What reading the study back with `rows` rows would allocate, against the
-// cap; a quantity `masked` holds also has a byte of reason per value. Every
-// term is within its own limit when this runs, so the sum is below 2^42:
-// 8 x 2^24 + 64 x 24 x 2^24 + 64 x 8 x 2^24 + 1024 x 9 x 2^28 + 64 x 16 x
-// 2^24.
+// The bytes of a quantity's `values` values, and of a byte of reason per
+// value when it is `masked`.
+std::uint64_t quantity_bytes(std::uint64_t values, bool masked) {
+  return std::uint64_t(masked ? 9 : 8) * values;
+}
+
+// What reading the study back with `rows` rows would allocate; a quantity
+// `masked` holds also has a byte of reason per value. Every term is within
+// its own limit when this runs, so the sum, with one quantity more, is
+// below 2^42: 8 x 2^24 + 64 x 24 x 2^24 + 64 x 8 x 2^24 + 1024 x 9 x 2^28
+// + 64 x 16 x 2^24.
 template <class Masked>
-void check_total_bytes(const Study& study, std::uint64_t rows, Masked masked) {
+std::uint64_t total_bytes(const Study& study, std::uint64_t rows, Masked masked) {
   std::uint64_t bytes = 8 * rows;
   for (const Support& s : study.supports) bytes += 24 * std::uint64_t(s.site_ids.size());
   for (const Axis& a : study.axes) bytes += 8 * std::uint64_t(a.size());
   for (const Quantity& q : study.quantities) {
-    bytes += std::uint64_t(masked(q) ? 9 : 8) * shape_of(study, q, rows).size.values();
+    bytes += quantity_bytes(shape_of(study, q, rows).size.values(), masked(q));
   }
   for (const Correspondence& c : study.correspondences) {
     bytes += 16 * std::uint64_t(c.from_sites.size());
   }
+  return bytes;
+}
+
+// The cap on the bytes read in total.
+void check_bytes(std::uint64_t bytes) {
   need(bytes <= kMaxTotalBytes, "X11",
        "the study holds " + std::to_string(bytes) + " bytes of values; this draft reads at most " +
            std::to_string(kMaxTotalBytes),
        "");
+}
+
+template <class Masked>
+void check_total_bytes(const Study& study, std::uint64_t rows, Masked masked) {
+  check_bytes(total_bytes(study, rows, masked));
+}
+
+void check_count_of(std::uint64_t n, std::uint64_t want, const std::string& path) {
+  need(n == want, "X5",
+       path + " holds " + std::to_string(n) + " values and its axes need " + std::to_string(want),
+       path);
+}
+
+// Reason codes for n values: none, or one per value.
+void check_reason_count(std::size_t n_codes, std::size_t n, const std::string& path) {
+  need(n_codes == 0 || n_codes == n, "X5",
+       path + ": " + std::to_string(n_codes) + " reason codes are given for " +
+           std::to_string(n) + " values; there is one per value",
+       path);
 }
 
 bool has_reasons(const Quantity& q) { return !q.reasons.empty(); }
@@ -475,10 +507,7 @@ QuantityShape check_quantity_shape(const Study& study, const Quantity& q) {
 }
 
 void check_value_count(const QuantityShape& shape, std::uint64_t n, const std::string& path) {
-  need(n == shape.size.values(), "X5",
-       path + " holds " + std::to_string(n) + " values and its axes need " +
-           std::to_string(shape.size.values()),
-       path);
+  check_count_of(n, shape.size.values(), path);
 }
 
 void check_values(const Quantity& q, const std::string& path) {
@@ -492,30 +521,8 @@ void check_values(const Quantity& q, const std::string& path) {
        path);
   bool missing = false;
   for (std::size_t i = 0; i < q.values.size(); ++i) {
-    const std::uint8_t code = q.reasons[i];
-    const double v = q.values[i];
-    if (code == kPresent) {
-      if (std::isfinite(v) && v != kNetcdfFillDouble) continue;
-      throw Error("X8",
-                  path + ": value " + std::to_string(i) + " is present and is " + format_f64(v) +
-                      "; every present value is finite and not the netCDF default fill value " +
-                      format_f64(kNetcdfFillDouble),
-                  path);
-    }
-    if (code > kMaxReason) {
-      throw Error("X12",
-                  path + ": value " + std::to_string(i) + " has the reason code " +
-                      std::to_string(code) +
-                      "; a code is 0 (present), 1 (not observed), 2 (failed) or 3 (withheld)",
-                  path);
-    }
-    if (!std::isnan(v)) {
-      throw Error("X12",
-                  path + ": value " + std::to_string(i) + " is missing (" + reason_name(code) +
-                      ") and holds " + format_f64(v) + "; a missing value is NaN",
-                  path);
-    }
-    missing = true;
+    check_value(q.values[i], q.reasons[i], i, path);
+    missing = missing || q.reasons[i] != kPresent;
   }
   need(missing, "X12",
        path + " has a reason plane in which every value is present; an all-present quantity "
@@ -523,11 +530,29 @@ void check_values(const Quantity& q, const std::string& path) {
        path);
 }
 
-void drop_if_all_present(std::vector<std::uint8_t>& reasons) {
-  for (const std::uint8_t code : reasons) {
-    if (code != kPresent) return;
+void check_value(double v, std::uint8_t code, std::uint64_t index, const std::string& path) {
+  if (code == kPresent) {
+    if (std::isfinite(v) && v != kNetcdfFillDouble) return;
+    throw Error("X8",
+                path + ": value " + std::to_string(index) + " is present and is " +
+                    format_f64(v) +
+                    "; every present value is finite and not the netCDF default fill value " +
+                    format_f64(kNetcdfFillDouble),
+                path);
   }
-  std::vector<std::uint8_t>().swap(reasons);
+  if (code > kMaxReason) {
+    throw Error("X12",
+                path + ": value " + std::to_string(index) + " has the reason code " +
+                    std::to_string(code) +
+                    "; a code is 0 (present), 1 (not observed), 2 (failed) or 3 (withheld)",
+                path);
+  }
+  if (!std::isnan(v)) {
+    throw Error("X12",
+                path + ": value " + std::to_string(index) + " is missing (" + reason_name(code) +
+                    ") and holds " + format_f64(v) + "; a missing value is NaN",
+                path);
+  }
 }
 
 void check_quantity(const Study& study, const Quantity& q) {
@@ -627,6 +652,94 @@ void check_row_limits(const Study& study, std::uint64_t rows, const std::set<std
     check_size(shape_of(study, q, rows), quantity_path(q.name));
   }
   check_total_bytes(study, rows, [&](const Quantity& q) { return masked.count(q.name) == 1; });
+}
+
+QuantitySupply::QuantitySupply(const Study& study, Quantity q)
+    : q_(std::move(q)), path_(quantity_path(q_.name)) {
+  check_unused(study, q_.name, path_);
+  // check_quantity_shape bounds it by kMaxValues.
+  expected_ = static_cast<std::size_t>(check_quantity_shape(study, q_).size.values());
+  others_ = total_bytes(study, study.rows.size(), has_reasons);
+  check_bytes(others_ + quantity_bytes(expected_, false));
+}
+
+void QuantitySupply::check_room(std::size_t n) const {
+  const std::size_t at = written();
+  // at <= expected_, and both are at most kMaxValues.
+  if (n > expected_ - at) {
+    throw Error("X5",
+                path_ + ": values " + std::to_string(at) + " to " + std::to_string(at + n - 1) +
+                    " reach past its " + std::to_string(expected_) + " values",
+                path_);
+  }
+}
+
+void QuantitySupply::check_whole(std::size_t n, std::size_t n_codes) const {
+  check_count_of(n, expected_, path_);
+  check_reason_count(n_codes, n, path_);
+}
+
+void QuantitySupply::check_block(std::int64_t first, std::size_t n, std::size_t n_codes) const {
+  const std::size_t at = written();
+  if (first < 0 || static_cast<std::uint64_t>(first) != at) {
+    throw Error("", "the values of " + quoted(q_.name) +
+                        " are written in order; the next block begins at value " +
+                        std::to_string(at) + ", not " + std::to_string(first));
+  }
+  if (n == 0) throw Error("", "a block holds at least one value");
+  check_room(n);
+  check_reason_count(n_codes, n, path_);
+}
+
+void QuantitySupply::append(const double* values, std::size_t n, const std::uint8_t* reasons) {
+  if (n == 0) return;
+  check_room(n);
+  // Each value is decided at its place in the whole quantity, read where
+  // the caller holds it, before anything changes.
+  const std::size_t at = written();
+  bool missing = false;
+  for (std::size_t k = 0; k < n; ++k) {
+    const std::uint8_t code = reasons == nullptr ? kPresent : reasons[k];
+    check_value(values[k], code, at + k, path_);
+    missing = missing || code != kPresent;
+  }
+  // The first missing value starts the plane, a code of 0 for each value
+  // before it, once the study can hold it; explicit zeros alone never do.
+  const bool start = missing && q_.reasons.empty();
+  std::vector<std::uint8_t> started;
+  if (start) {
+    check_bytes(others_ + quantity_bytes(expected_, true));
+    started.reserve(expected_);
+    started.assign(at, kPresent);
+  }
+  // Delay the reservation until the first block and its counts have
+  // passed. After this point neither vector needs to allocate.
+  if (at == 0) q_.values.reserve(expected_);
+  if (start) q_.reasons.swap(started);
+  q_.values.insert(q_.values.end(), values, values + n);
+  // Starting a plane in the first block has no prefix of present codes.
+  if (!start && q_.reasons.empty()) return;
+  if (reasons == nullptr) {
+    q_.reasons.insert(q_.reasons.end(), n, kPresent);
+  } else {
+    q_.reasons.insert(q_.reasons.end(), reasons, reasons + n);
+  }
+}
+
+void QuantitySupply::add_to(Study& study) {
+  if (written() != expected_) {
+    throw Error("X5",
+                path_ + ": " + std::to_string(written()) + " of its " +
+                    std::to_string(expected_) + " values are written; the next is value " +
+                    std::to_string(written()),
+                path_);
+  }
+  check_quantity(study, q_);
+  // Moving a quantity does not throw, so a push_back that fails to grow
+  // the list leaves it here, unmoved.
+  static_assert(std::is_nothrow_move_constructible<Quantity>::value,
+                "a supplied quantity moves into its study without throwing");
+  study.quantities.push_back(std::move(q_));
 }
 
 }  // namespace exchange

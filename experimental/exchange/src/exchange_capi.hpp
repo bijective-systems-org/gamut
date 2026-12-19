@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -16,9 +17,12 @@
 
 // A study handle. `opened` marks one read by gamut_exchange_open: a snapshot
 // of a file, whose content belongs to the file_id and revision it carries.
+// While `pending` holds a quantity supplied in parts, the study is reached
+// only through the calls that write, finish or discard it.
 struct gamut_exchange {
   gamut_core::exchange::Study study;
   bool opened = false;
+  std::optional<gamut_core::exchange::QuantitySupply> pending;
 };
 
 namespace gamut_core {
@@ -104,14 +108,33 @@ inline std::size_t message_size(const gamut_error* err) {
   return err != nullptr ? sizeof err->message : 0;
 }
 
-inline Study& study_of(gamut_exchange* s) {
+// Every call but those of a pending quantity reaches a study through
+// study_of, so none reads, changes, publishes or evaluates one whose
+// quantity is half written.
+inline const Study& settled(const gamut_exchange* s) {
   need(s != nullptr, "the study is NULL");
+  if (s->pending) {
+    throw Error("", "quantity \"" + s->pending->quantity().name +
+                        "\" is being written in parts; the study is not used until "
+                        "gamut_exchange_finish_quantity adds it or "
+                        "gamut_exchange_discard_quantity drops it");
+  }
   return s->study;
 }
 
-inline const Study& study_of(const gamut_exchange* s) {
-  need(s != nullptr, "the study is NULL");
+inline Study& study_of(gamut_exchange* s) {
+  settled(s);
   return s->study;
+}
+
+inline const Study& study_of(const gamut_exchange* s) { return settled(s); }
+
+// The quantity being written in parts.
+inline QuantitySupply& pending_of(gamut_exchange* s) {
+  need(s != nullptr, "the study is NULL");
+  need(s->pending.has_value(),
+       "no quantity is being written in parts; gamut_exchange_begin_quantity starts one");
+  return *s->pending;
 }
 
 // A study a builder may change: one made by gamut_exchange_new, never one

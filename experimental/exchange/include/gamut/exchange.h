@@ -167,6 +167,45 @@ GAMUT_API int gamut_exchange_add_quantity_with_reasons(
     gamut_exchange* s, const char* name, const char* units, const char* support,
     const char* const* axes, int64_t n_axes, const double* values, int64_t n_values,
     const uint8_t* reasons, int64_t n_reasons, gamut_error* err);
+/* --- Supplying a quantity in parts (SPEC.md section 2.8) -------------------
+ * A quantity may be supplied in consecutive blocks instead of one array, so
+ * the producer need not assemble a copy of the whole.  The study holds its
+ * values in memory exactly as gamut_exchange_add_quantity_with_reasons
+ * would; nothing reaches a file before the study is written whole.
+ *
+ * gamut_exchange_begin_quantity declares it, checked as
+ * gamut_exchange_add_quantity_with_reasons checks a declaration, and sets
+ * *n_values to the number of values its dimensions hold, possibly 0.  It
+ * is then pending: one per study, never readable.  Until
+ * gamut_exchange_finish_quantity adds it or gamut_exchange_discard_quantity
+ * drops it, every other call on the study fails with no rule and writes no
+ * output: the study is not read, built, published, revised, or used as a
+ * layout or query.  Releasing the study drops it too.
+ *
+ * gamut_exchange_write_values appends values [first, first + n_values) of
+ * the whole quantity in C order, the last dimension fastest, regardless of
+ * where rows begin.  first is the number of values written so far, and
+ * the block holds 1 or more values and ends at or before *n_values.
+ * reasons is NULL with n_reasons 0 for values all present, or holds one
+ * code per value, as gamut_exchange_add_quantity_with_reasons takes them.
+ * Every count and value is checked before anything changes.  A refused
+ * block changes nothing, so the same or a corrected block may follow.
+ *
+ * gamut_exchange_finish_quantity adds the quantity once all *n_values
+ * values are written, and fails, leaving it pending, otherwise (X5).  The
+ * pending quantity is added only by this call. */
+GAMUT_API int gamut_exchange_begin_quantity(gamut_exchange* s, const char* name,
+                                            const char* units, const char* support,
+                                            const char* const* axes, int64_t n_axes,
+                                            int64_t* n_values, gamut_error* err);
+GAMUT_API int gamut_exchange_write_values(gamut_exchange* s, int64_t first, const double* values,
+                                          int64_t n_values, const uint8_t* reasons,
+                                          int64_t n_reasons, gamut_error* err);
+GAMUT_API int gamut_exchange_finish_quantity(gamut_exchange* s, gamut_error* err);
+/* Drops the pending quantity; the study is as it was before
+ * gamut_exchange_begin_quantity.  Fails when none is pending. */
+GAMUT_API int gamut_exchange_discard_quantity(gamut_exchange* s, gamut_error* err);
+
 /* Pair k claims that site from_sites[k] of from_support is site to_sites[k]
  * of to_support. */
 GAMUT_API int gamut_exchange_add_correspondence(gamut_exchange* s, const char* name,

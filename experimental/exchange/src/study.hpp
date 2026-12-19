@@ -318,9 +318,11 @@ void check_value_count(const QuantityShape& shape, std::uint64_t n, const std::s
 // present value finite and not the fill value (X8), each missing one NaN
 // and at least one missing (X12).
 void check_values(const Quantity& q, const std::string& path);
-// Clears a reason plane in which every value is present: the one form of
-// an all-present quantity.
-void drop_if_all_present(std::vector<std::uint8_t>& reasons);
+// Value `index` of a quantity, `v`, against its reason code, the rule
+// check_values applies to each value of a quantity with reasons: present
+// (0) and finite and not the fill value (X8), or missing (1 to 3) and NaN;
+// any other code is refused (X12).
+void check_value(double v, std::uint8_t code, std::uint64_t index, const std::string& path);
 void check_quantity(const Study& study, const Quantity& q);
 void check_correspondence(const Study& study, const Correspondence& c);
 // `name` is legal and names nothing in `study` yet.
@@ -337,6 +339,52 @@ void check_unused(const Study& study, const std::string& name, const std::string
 void check_row_limits(const Study& study, std::uint64_t rows);
 void check_row_limits(const Study& study, std::uint64_t rows, const std::set<std::string>& masked);
 void validate(const Study& study);
+
+// --- supplying a quantity (SPEC.md 2.8) ------------------------------
+// A new quantity filled in C order, whole or in consecutive blocks: the one
+// path by which a builder adds a quantity's values. Declaring it checks all
+// but its values against the study it joins, then the numeric bytes the
+// study would hold with it (X11). The first accepted block reserves
+// space for the declared values. Reasons stay empty while every value
+// appended is present. The first
+// missing value checks those bytes again with a plane (X11) before the
+// plane is allocated. Every refusal leaves it as it was. The study it was
+// declared against does not change until add_to.
+class QuantitySupply {
+ public:
+  // `q` is declared and holds no values or reasons.
+  QuantitySupply(const Study& study, Quantity q);
+
+  const Quantity& quantity() const { return q_; }
+  std::size_t expected() const { return expected_; }
+  std::size_t written() const { return q_.values.size(); }
+
+  // Every value at once, `n` of them with `n_codes` codes, decided before
+  // either is read: n is what the shape holds, n_codes 0 or n (X5).
+  void check_whole(std::size_t n, std::size_t n_codes) const;
+  // A block of `n` values at `first` with `n_codes` codes, decided before
+  // either is read: `first` is the count written and n is at least 1 (no
+  // rule), the block ends within the count declared and n_codes is 0 or n
+  // (X5).
+  void check_block(std::int64_t first, std::size_t n, std::size_t n_codes) const;
+  // Appends `n` values, each with its code in `reasons`, or present when
+  // `reasons` is null, each decided at its place in the whole (X8, X12).
+  // Only a count check_whole or check_block accepted is appended (X5).
+  void append(const double* values, std::size_t n, const std::uint8_t* reasons);
+  // Adds the quantity to `study` once every value is written (X5), decided
+  // whole as validation decides every quantity. A refusal, or a list that
+  // cannot grow, leaves the quantity here.
+  void add_to(Study& study);
+
+ private:
+  void check_room(std::size_t n) const;
+
+  Quantity q_;
+  std::string path_;
+  std::size_t expected_ = 0;
+  // The numeric bytes the study holds without this quantity.
+  std::uint64_t others_ = 0;
+};
 
 // --- the file (SPEC.md section 3) ------------------------------------
 // Writes a validated study straight to a file created exclusively at

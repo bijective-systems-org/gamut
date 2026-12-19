@@ -62,12 +62,10 @@ std::vector<std::string> names_in(const char* const* names, int64_t n, std::size
   return out;
 }
 
-// One quantity, of any shape, checked against the study it joins. Its shape
-// and the caller's counts are decided before any value or reason is read;
-// reasons that leave every value present are none.
-void add_quantity_to(ex::Study& study, const char* name, const char* units, const char* support,
-                     std::vector<std::string> axes, const double* values, int64_t n_values,
-                     const std::uint8_t* reasons = nullptr, int64_t n_reasons = 0) {
+// A new quantity from the caller's strings, declared to the study it joins
+// (ex::QuantitySupply). No value is read.
+ex::QuantitySupply declare_quantity(const ex::Study& study, const char* name, const char* units,
+                                    const char* support, std::vector<std::string> axes) {
   room(study.quantities.size(), ex::kMaxQuantities, "quantities");
   ex::Quantity q;
   q.name = text_in(name, kMaxInputBytes, "the name");
@@ -75,23 +73,28 @@ void add_quantity_to(ex::Study& study, const char* name, const char* units, cons
   q.support = text_in(support, kMaxInputBytes, "the support");
   q.association = q.support.empty() ? ex::Association::Row : ex::Association::Node;
   q.axes = std::move(axes);
-  const std::string path = ex::quantity_path(q.name);
-  ex::check_unused(study, q.name, path);
-  const ex::QuantityShape shape = ex::check_quantity_shape(study, q);
+  return ex::QuantitySupply(study, std::move(q));
+}
+
+// The caller's values and codes, each pointer checked only when its count,
+// already decided, reads from it.
+void check_pointers(const void* values, std::size_t n, const void* reasons, std::size_t n_codes) {
+  need(n == 0 || values != nullptr, "the pointer to the values is NULL");
+  need(n_codes == 0 || reasons != nullptr, "the pointer to the reason codes is NULL");
+}
+
+// One quantity, of any shape, supplied whole. Its shape and the caller's
+// counts are decided before any value or reason is read.
+void add_quantity_to(ex::Study& study, const char* name, const char* units, const char* support,
+                     std::vector<std::string> axes, const double* values, int64_t n_values,
+                     const std::uint8_t* reasons = nullptr, int64_t n_reasons = 0) {
+  ex::QuantitySupply supply = declare_quantity(study, name, units, support, std::move(axes));
   const std::size_t n = count_in(n_values, ex::kMaxValues, "values");
-  ex::check_value_count(shape, n, path);
   const std::size_t n_codes = count_in(n_reasons, ex::kMaxValues, "reason codes");
-  if (n_codes != 0 && n_codes != n) {
-    throw Error("X5",
-                path + ": " + std::to_string(n_codes) + " reason codes are given for " +
-                    std::to_string(n) + " values; there is one per value",
-                path);
-  }
-  q.values = array_in(values, n_values, ex::kMaxValues, "values");
-  q.reasons = array_in(reasons, n_reasons, ex::kMaxValues, "reason codes");
-  ex::drop_if_all_present(q.reasons);
-  ex::check_values(q, path);
-  study.quantities.push_back(std::move(q));
+  supply.check_whole(n, n_codes);
+  check_pointers(values, n, reasons, n_codes);
+  supply.append(values, n, n_codes == 0 ? nullptr : reasons);
+  supply.add_to(study);
 }
 
 std::size_t missing_in(const ex::Quantity& q) {
@@ -281,6 +284,63 @@ int gamut_exchange_add_quantity_with_reasons(gamut_exchange* s, const char* name
     add_quantity_to(study, name, units, support,
                     names_in(axes, n_axes, ex::kMaxQuantityAxes, "axes"), values, n_values,
                     reasons, n_reasons);
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_begin_quantity(gamut_exchange* s, const char* name, const char* units,
+                                  const char* support, const char* const* axes, int64_t n_axes,
+                                  int64_t* n_values, gamut_error* err) {
+  try {
+    clear(err);
+    const ex::Study& study = buildable(s);
+    ex::QuantitySupply supply = declare_quantity(
+        study, name, units, support, names_in(axes, n_axes, ex::kMaxQuantityAxes, "axes"));
+    const std::size_t expected = supply.expected();
+    s->pending.emplace(std::move(supply));
+    put(n_values, count_of(expected));
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_write_values(gamut_exchange* s, int64_t first, const double* values,
+                                int64_t n_values, const uint8_t* reasons, int64_t n_reasons,
+                                gamut_error* err) {
+  try {
+    clear(err);
+    ex::QuantitySupply& p = pending_of(s);
+    const std::size_t n = count_in(n_values, ex::kMaxValues, "values");
+    const std::size_t n_codes = count_in(n_reasons, ex::kMaxValues, "reason codes");
+    p.check_block(first, n, n_codes);
+    check_pointers(values, n, reasons, n_codes);
+    p.append(values, n, n_codes == 0 ? nullptr : reasons);
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_finish_quantity(gamut_exchange* s, gamut_error* err) {
+  try {
+    clear(err);
+    ex::QuantitySupply& supply = pending_of(s);
+    supply.add_to(s->study);
+    s->pending.reset();
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_discard_quantity(gamut_exchange* s, gamut_error* err) {
+  try {
+    clear(err);
+    pending_of(s);
+    s->pending.reset();
     return 0;
   } catch (...) {
     return fail(err);

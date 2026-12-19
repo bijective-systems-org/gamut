@@ -190,6 +190,35 @@ file and changes nothing written.
 - A refused selection, or an output too small for the block, writes no
   output. The shape can be read alone to size the outputs.
 
+### 2.8 Supplying a quantity in parts
+
+A producer can supply a quantity in consecutive blocks. The core holds
+the result in memory and publishes the same file layout as a single
+array write. The file carries no evidence about the order or completeness
+of the producer's calls.
+
+1. `gamut_exchange_begin_quantity` checks the name, units, support, axes
+   and shape, then returns the number of values required. The study's
+   numeric byte limit includes those values (X11).
+2. `gamut_exchange_write_values` supplies `[first, first + n)` in C order.
+   A block may cross row or site boundaries. It starts at the number of
+   values already accepted and contains at least one value. Gaps, overlaps
+   and empty blocks are call errors. Writing past the end or giving a
+   reason count other than 0 or `n` fails with X5.
+3. Each value and reason must agree (X8, X12). A block without reasons
+   declares every value present. The first missing value requires a
+   reason plane for the whole quantity, including earlier blocks.
+   The core checks the byte limit again before allocating it (X11).
+4. `gamut_exchange_finish_quantity` adds the quantity only when the number
+   of values supplied equals the declared count. A short write fails
+   with X5. An empty quantity needs no blocks.
+
+The builder accepts one pending quantity at a time. Until it finishes,
+the only permitted operations are writing a block, finishing, discarding
+the pending quantity (`gamut_exchange_discard_quantity`) or releasing
+the builder. A rejected block leaves the previous values, reasons and
+next position intact. Correct it and retry at the same position.
+
 ## 3. HDF5 layout
 
 The file is HDF5 laid out as netCDF-4. Every object is a dataset linked
@@ -266,7 +295,7 @@ message.
 | X2 | unknown or unexpected content: attribute, member, group, link, `gamut_kind`, an object reached by more than one link, a missing required object; a label axis without `gamut_labels`, or with units or coordinates; an empty `gamut_axes`; a scalar quantity with `gamut_axes`, or an array quantity without it; a reason plane of no quantity, or not marked `"reasons"` |
 | X3 | an illegal, reserved, too long or duplicate name; an illegal, empty or too long label; a reference to a name that does not exist, including a fixed axis that is not an axis; a quantity using one axis twice |
 | X4 | a dataset or attribute not of its exact type |
-| X5 | a wrong rank or extent, a value array or reason plane whose length does not match its axes, a label axis whose labels and positions differ in number, a resizable, chunked, compact, filtered or external dataset, a nonempty value dataset whose storage is not allocated |
+| X5 | a wrong rank or extent, a value array or reason plane whose length does not match its axes, a block reaching past its quantity or a quantity finished short (section 2.8), a label axis whose labels and positions differ in number, a resizable, chunked, compact, filtered or external dataset, a nonempty value dataset whose storage is not allocated |
 | X6 | a missing, extra, mislabeled or wrong dimension scale, including a quantity or its reason plane attached to another support or axis than the quantity declares, or to its declared axes in another order |
 | X7 | negative or duplicate row or site IDs; duplicate coordinates of an axis or labels of an axis; label axis positions other than 0 to n - 1 in order; correspondence IDs absent from their support or repeated on one side; a correspondence of a support with itself or with no pairs |
 | X8 | a nonfinite number, or one equal to the netCDF float64 default fill value, other than a missing quantity value |
