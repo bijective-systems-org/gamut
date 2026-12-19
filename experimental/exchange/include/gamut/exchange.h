@@ -28,6 +28,19 @@
  * thread at a time.  Creating and opening files take turns with every call
  * of gamut.h that reaches HDF5.
  *
+ * New files.  gamut_exchange_create, _create_revision, _create_model and
+ * _evaluate share one procedure (SPEC.md section 6.3).  On a supported
+ * local filesystem the library checks the content, stages the file beside
+ * path, reads it back, compares it and flushes it.  Publication takes path
+ * in one step that never replaces an existing file.  Until that step the
+ * call can fail without publishing.  After it, the call returns 0.  When
+ * err is supplied, check err->message even on success.  It is empty or
+ * carries a cleanup notice beginning "published; " with no rule.
+ *
+ * A killed writer can leave an incomplete file or a second name for the
+ * published file under "<path>.staging-*".  Check the destination before
+ * retrying.  There is no guarantee for network filesystems or power loss.
+ *
  * Identity.  A file_id and revision identify one artifact by the
  * producers' convention only.  The library refuses collisions it can see
  * locally (an occupied path, the pairs compared within one call) and keeps
@@ -105,8 +118,8 @@ GAMUT_API int gamut_exchange_add_correspondence(gamut_exchange* s, const char* n
 
 /* --- Files ---------------------------------------------------------------- */
 
-/* Writes the study to a new file at path; an existing file is never
- * replaced, and an incomplete file is removed. */
+/* Publishes the study as a new file at path (see New files above).  A
+ * success may report in err->message what could not be tidied away. */
 GAMUT_API int gamut_exchange_create(const gamut_exchange* s, const char* path, gamut_error* err);
 /* Reads a whole file, checked against the draft, into a new study. */
 GAMUT_API int gamut_exchange_open(const char* path, gamut_exchange** out, gamut_error* err);
@@ -118,11 +131,9 @@ GAMUT_API int gamut_exchange_open(const char* path, gamut_exchange** out, gamut_
  * `revision`; batch has no file_id, revision, parent_revision or note, the
  * marking of base, rows none of which base has, and exactly the supports,
  * quantities and correspondences of base (rules R1 to R4).  Neither study
- * changes.  An existing file is never replaced, and on failure nothing is
- * left at path.  On success *appended, when not NULL, is the number of
- * rows batch added; it is not set otherwise.  A success whose staged copy
- * could not be tidied away afterwards still returns 0, and fills
- * err->message (with no rule) with what is left. */
+ * changes.  The file is published as every new file is (see New files
+ * above).  On success *appended, when not NULL, is the number of rows
+ * batch added; it is not set otherwise. */
 GAMUT_API int gamut_exchange_create_revision(const gamut_exchange* base,
                                              const gamut_exchange* batch, int64_t revision,
                                              const char* path, int64_t* appended,
@@ -196,8 +207,8 @@ GAMUT_API const char* gamut_exchange_affine_operator(void);
  * the site counts of the output's and the input's supports, in that order;
  * weights holds n_weights = n_outputs x n_inputs values, row o for output
  * site o; bias holds n_bias = n_outputs.  Every number is finite and not
- * netCDF's default double fill value.  An existing file is never replaced,
- * and an incomplete file is removed. */
+ * netCDF's default double fill value.  The file is published as every new
+ * file is (see New files above). */
 GAMUT_API int gamut_exchange_create_model(const gamut_exchange* layout, const char* input,
                                           const char* output, const char* model_id,
                                           int64_t revision, int64_t n_outputs, int64_t n_inputs,
@@ -262,12 +273,10 @@ GAMUT_API int gamut_exchange_model_coefficients(const gamut_exchange_model* m, d
  * verifies the supports' geometry, units and site IDs itself.  Each row is a row of
  * query, requested once.  result_id is neither the model's nor the query's
  * file_id.  Every predicted value is finite.  Nothing is written unless
- * all of this holds; the file is published as gamut_exchange_create_revision
- * publishes, and a success may report in err->message what could not be
- * tidied away.  The path is never replaced, but nothing else is
+ * all of this holds; the file is published as every new file is (see New
+ * files above).  The path is never replaced, but nothing else is
  * deduplicated: the same result_id and revision may be written at another
- * path.  Publication assumes a local filesystem; on a network filesystem a
- * failure may leave the file published.  A prediction read back is not
+ * path.  A prediction read back is not
  * changed by the builders, nor revised (P7); one whose attribution names
  * the same file_id and revision for model and query is refused (P1). */
 GAMUT_API int gamut_exchange_evaluate(const gamut_exchange_model* m, const gamut_exchange* query,

@@ -55,9 +55,9 @@ Model model_ports(const Study& layout, const std::string& input, const std::stri
 // the output's and the input's supports, in that order (M4).
 void check_extents(const Model& m, std::int64_t n_outputs, std::int64_t n_inputs);
 
-// Writes a validated model to a new file; an existing file is never
-// replaced, and a file left incomplete by a failure is removed.
-void write_model(const Model& m, const std::string& path);
+// Writes a validated model as write_fresh writes a study: the staging step
+// of publication only (publish.hpp).
+void write_fresh(const Model& m, const std::string& path);
 // Reads a whole model file, checking its layout, then validates the model.
 Model read_model(const std::string& path);
 

@@ -221,7 +221,7 @@ int main(int argc, char** argv) {
    * one after publication. */
   status = 3;
   if (err.message[0] != '\0') {
-    fputs("evaluate_model: published; the library also reports: ", stderr);
+    fputs("evaluate_model: library notice: ", stderr);
     put_text(stderr, err.message);
     fputc('\n', stderr);
   }

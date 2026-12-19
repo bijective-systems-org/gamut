@@ -9,6 +9,7 @@ target_sources(gamut_core_objects PRIVATE
   ${GAMUT_EXCHANGE_DIR}/src/study.cpp
   ${GAMUT_EXCHANGE_DIR}/src/study_file.cpp
   ${GAMUT_EXCHANGE_DIR}/src/revision.cpp
+  ${GAMUT_EXCHANGE_DIR}/src/publish.cpp
   ${GAMUT_EXCHANGE_DIR}/src/model.cpp
   ${GAMUT_EXCHANGE_DIR}/src/exchange_capi.cpp
   ${GAMUT_EXCHANGE_DIR}/src/model_capi.cpp
@@ -42,9 +43,9 @@ if(GAMUT_BUILD_TESTS)
   add_test(NAME exchange_tests COMMAND exchange_tests
            WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 
-  # New revisions through the C interface, and the two internal seams no
-  # C call can reach cheaply: the size preflight and the tidying after
-  # publication.
+  # New revisions, and the publication of every new file, through the C
+  # interface; and the two internal seams no C call can reach cheaply: the
+  # size preflight and the tidying after publication.
   add_executable(exchange_revision_tests ${GAMUT_EXCHANGE_DIR}/tests/revision_tests.cpp
                  $<TARGET_OBJECTS:gamut_core_objects>)
   target_include_directories(exchange_revision_tests PRIVATE

@@ -267,7 +267,7 @@ struct ModelArgs {
 };
 
 // What creating a model from `layout` at the new file `name` gives; a
-// refusal leaves nothing at the path.
+// refusal leaves nothing at the path, a success reports nothing left over.
 std::string create_model(const gamut_exchange* layout, const ModelArgs& a, const std::string& name,
                          std::string* where = nullptr) {
   const std::string path = file(name);
@@ -275,7 +275,11 @@ std::string create_model(const gamut_exchange* layout, const ModelArgs& a, const
   const int status = gamut_exchange_create_model(
       layout, a.input, a.output, a.id, a.revision, a.n_outputs, a.n_inputs, a.weights.data(),
       count(a.weights.size()), a.bias.data(), count(a.bias.size()), path.c_str(), &err);
-  if (status != 0) CHECK(!exists(path));
+  if (status == 0) {
+    CHECK(err.message[0] == '\0');
+  } else {
+    CHECK(!exists(path));
+  }
   if (where != nullptr) *where = err.path;
   return outcome(status, err);
 }

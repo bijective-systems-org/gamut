@@ -159,14 +159,16 @@ model's input sites in the model's order (rule P2).
 **Units.** The core checks the syntax and compares unit strings exactly.
 The application owns any conversion, including the new values and units.
 
-**Adding rows.** On a supported local filesystem, the core stages the
-revision, reads it back and flushes it before publishing it at a new
-path. The C call returns zero for success and reports the added row
-count through an output argument. The Python example returns that count
-and any cleanup notice. A notice after publication leaves the file in
-place. If an interruption hides the outcome, inspect the destination
-before retrying. See [publication guarantees](SPEC.md#63-publication)
-for filesystem limits.
+**Writing files.** The core stages every new study, revision, model and
+prediction beside its destination. It reads the file back, checks it and
+flushes it before publishing it in one step on a supported local filesystem.
+An existing destination stays intact.
+
+The C call returns zero on success. A revision also reports the added row
+count. Check for a cleanup notice even on success. The Python examples
+return and print these notices. If a process stops mid-write, a staging
+file may remain. Inspect the destination before retrying.
+[Publication guarantees](SPEC.md#63-publication) gives the filesystem limits.
 
 **Declarations and evidence.** Names, units, correspondences and a
 prediction's attribution are the producer's declarations. Structural checks

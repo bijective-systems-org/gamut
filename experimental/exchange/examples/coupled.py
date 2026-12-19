@@ -70,6 +70,13 @@ def check(ok: bool, what: str) -> None:
     print(f"  ok: {what}")
 
 
+def notify(notice: str) -> None:
+    """Prints what the library reports after a successful publication: what
+    it could not tidy away. The file is published either way."""
+    if notice:
+        print(f"  library notice: {safe(notice)}")
+
+
 def build(lib: Library, cases: np.ndarray, left: np.ndarray, right: np.ndarray):
     """A study of the given cases, without identity, listing each support's
     sites in the given order."""
@@ -126,7 +133,7 @@ def main() -> None:
         with build(lib, FIT, every_site, every_site) as study:
             study.set_text("file_id", STUDY_ID)
             study.set_revision(1)
-            study.create(at("study-r1.nc"))
+            notify(study.create(at("study-r1.nc")))
 
         with lib.open_study(at("study-r1.nc")) as base:
             print("2. model.nc: affine T_left -> T_right, fitted to those seven cases")
@@ -136,16 +143,17 @@ def main() -> None:
             m, _, rank, _ = np.linalg.lstsq(t_left - 300.0, t_right - 300.0, rcond=1e-7)
             weights = np.ascontiguousarray(m.T)  # stored [output site, input site]
             bias = 300.0 - weights @ np.full(SITE_IDS.size, 300.0)
-            base.create_model("T_left", "T_right", MODEL_ID, 1, weights, bias, at("model.nc"))
+            notice = base.create_model("T_left", "T_right", MODEL_ID, 1, weights, bias,
+                                       at("model.nc"))
             check(rank == 4, f"{weights.shape[0]} x {weights.shape[1]} weights, centered input rank 4")
+            notify(notice)
 
             print("3. study-r2.nc: three new cases, each support's sites reordered")
             left, right = rng.permutation(SITE_IDS.size), rng.permutation(SITE_IDS.size)
             with build(lib, NEW, left, right) as batch:
                 appended, notice = base.create_revision(batch, 2, at("study-r2.nc"))
         check(appended == 3, "revision 2 published, 3 rows added")
-        if notice:
-            print(f"  published; the library also reports: {safe(notice)}")
+        notify(notice)
 
         print("4. revision 2 read back")
         with lib.open_study(at("study-r2.nc")) as study:
@@ -207,7 +215,7 @@ def main() -> None:
             celsius.add_support("left", "m", SITE_IDS, LEFT)
             celsius.add_quantity("T_left", "degC", temperature(np.array([9]), LEFT, 2.0) - 273.15,
                                  "left")
-            celsius.create(at("query-degC.nc"))
+            notify(celsius.create(at("query-degC.nc")))
         run = evaluate(program, folder, "model.nc", "query-degC.nc", "refused.nc", RESULT_ID,
                        "1", "85")
         reason = (run.stderr.strip().splitlines() or [""])[-1]

@@ -915,14 +915,14 @@ void write_new(const std::string& path, Layout layout) {
 
 }  // namespace
 
-void write_study(const Study& study, const std::string& path) {
+void write_fresh(const Study& study, const std::string& path) {
   validate(study);
   write_new(path, [&](File& f) { write_layout(f, study); });
 }
 
 Study read_study(const std::string& path) { return Reader(path).read(); }
 
-void write_model(const Model& m, const std::string& path) {
+void write_fresh(const Model& m, const std::string& path) {
   validate_model(m);
   write_new(path, [&](File& f) { write_model_layout(f, m); });
 }

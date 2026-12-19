@@ -144,9 +144,10 @@ void check_row_limits(const Study& study, std::uint64_t rows);
 void validate(const Study& study);
 
 // --- the file (SPEC.md section 3) ------------------------------------
-// Writes a validated study to a new file; an existing file is never
-// replaced, and a file left incomplete by a failure is removed.
-void write_study(const Study& study, const std::string& path);
+// Writes a validated study straight to a file created exclusively at
+// `path`; a file left incomplete by a failure is removed. The staging step
+// of publication only: a public write goes through publish.hpp.
+void write_fresh(const Study& study, const std::string& path);
 // Reads a whole file, checking its layout, then validates the study.
 Study read_study(const std::string& path);
 

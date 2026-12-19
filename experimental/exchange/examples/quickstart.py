@@ -46,8 +46,10 @@ def main() -> None:
             study.set_revision(1)
             study.set_rows(rows)
             study.add_quantity("inlet_pressure", "kPa", pressure)
-            study.create(path)
+            notice = study.create(path)
         print(f"wrote observations.nc ({lib.format})")
+        if notice:
+            print(f"  library notice: {safe(notice)}")
 
         with lib.open_study(path) as study:
             file_id, (revision, _) = study.text("file_id"), study.revision()

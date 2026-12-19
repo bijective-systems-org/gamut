@@ -236,26 +236,33 @@ grow with the rows (rows, values per quantity, bytes in total) are decided
 for the revision from the two inputs' counts before it is built, and a
 revision over them is refused (X11) without sizing anything for it.
 
-The revision is then written to a fresh name beside the path, read back and
-compared with what was written, flushed, and given the path in one step
-that fails when the path exists (a hard link; on Windows, a move that
-replaces nothing, with write-through). An existing file is never replaced,
-and until that step a failure leaves nothing at the path and removes the
-staged file. The added row count is reported only after it, and never by a
-failed call.
+All four operations use the same local publication procedure for a study,
+revision, model or prediction.
 
-After it the revision is published, and the call succeeds: nothing after
-the step can fail the call. On systems other than Windows the staged name is
-then removed and the folder flushed; a staged name that cannot be removed (a
-second name of the published file) or a folder that cannot be flushed is
-reported, cut to the length of the error message, in the message of the
-successful call, with no rule.
+1. Check the arguments and content before writing. Check for an existing
+   destination. A concurrent writer can still take that path later.
+2. Create a file exclusively beside the destination. Its name adds
+   `.staging-` and eight hexadecimal digits, so allow room for 17 more
+   bytes. Read the file back and compare the content, including the
+   metadata, supports and values. For a model, compare the operator,
+   ports, weights and bias as well.
+3. Flush the file. Publish it in one step that refuses an occupied path.
+   This uses a hard link on POSIX and a move without replacement and with
+   write-through on Windows.
+4. On POSIX remove the staging name and flush the containing directory.
 
-Calling again with the same path is refused as an existing file: a second
-file is never published at an occupied path. That is all the step
-guarantees. There is no global deduplication and no registry of
-identities: the same `file_id` and revision may be written at another path,
-and nothing finds or refuses it there.
+Before step 3 succeeds, a failure publishes nothing from this call. The
+writer attempts to remove its own incomplete copy. After publication the
+call returns success, even if step 4 fails. A revision reports its added
+row count only on success. A cleanup failure leaves a notice in the
+success message beginning with `published;` and no rule. The notice may
+be shortened to fit the message buffer.
+
+An interruption can leave an unpublished, incomplete file under the staging
+name or a second name for an already published file. The library does no
+automatic recovery. Inspect the destination before retrying. A second call
+cannot replace the file at an occupied path. The same `file_id` and revision
+can still be declared at another path.
 
 This prototype publishes to a local filesystem. On a network filesystem
 the step may fail after it took effect, or report success for a link
@@ -303,7 +310,8 @@ layout's marking; it takes none of the layout's rows, values or note, and
 sets no `parent_revision`. The
 caller states the extents as `n_outputs` x `n_inputs`; they must be the
 output's and the input's site counts, in that order (M4), and are checked
-before either array is read.
+before either array is read. The model file is published as section 6.3
+describes.
 
 | Object | Type and axes | Attributes |
 |---|---|---|
@@ -405,7 +413,7 @@ attribution without the rest is refused (X2).
 
 Everything of 8.1 and 8.2 is decided, and the result's size checked
 against section 5 from its counts, before any value is held for it. The
-result is then published as a revision is (section 6.3): staged, read back
+result is then published as every new file is (section 6.3): staged, read back
 and compared, flushed, and given the path in one step that never replaces
 an existing file, with the guarantees and limits of 6.3. A refusal leaves
 nothing at the path. Neither input changes.

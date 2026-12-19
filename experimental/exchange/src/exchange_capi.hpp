@@ -90,6 +90,13 @@ void put(T* out, T value) {
 
 inline int64_t count_of(std::size_t n) { return static_cast<int64_t>(n); }
 
+// Where a successful publication reports what it could not tidy: the error
+// record's message, or nowhere without a record.
+inline char* message_of(gamut_error* err) { return err != nullptr ? err->message : nullptr; }
+inline std::size_t message_size(const gamut_error* err) {
+  return err != nullptr ? sizeof err->message : 0;
+}
+
 inline Study& study_of(gamut_exchange* s) {
   need(s != nullptr, "the study is NULL");
   return s->study;

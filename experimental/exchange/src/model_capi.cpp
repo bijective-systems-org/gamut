@@ -10,7 +10,7 @@
 #include "exchange_capi.hpp"
 #include "gamut/exchange.h"
 #include "model.hpp"
-#include "revision.hpp"
+#include "publish.hpp"
 #include "study.hpp"
 #include "types.hpp"
 
@@ -77,7 +77,9 @@ int gamut_exchange_create_model(const gamut_exchange* layout, const char* input,
     }
     m.weights = array_in(weights, n_weights, ex::kMaxValues, "weights");
     m.bias = array_in(bias, n_bias, ex::kMaxSites, "bias values");
-    ex::write_model(m, target);
+    // Published as a study is; once published nothing here throws, and what
+    // was left untidied goes into the cleared message.
+    ex::publish_model(m, target, message_of(err), message_size(err));
     return 0;
   } catch (...) {
     return fail(err);
@@ -206,11 +208,9 @@ int gamut_exchange_evaluate(const gamut_exchange_model* m, const gamut_exchange*
     const ex::Study result =
         ex::predict(model, q, ids, text_in(result_id, kMaxInputBytes, "the result_id"),
                     result_revision);
-    // Staged, read back, compared and published as a revision is; once
-    // published nothing here throws, and what was left untidied goes into
-    // the cleared message.
-    ex::publish_revision(result, target, err != nullptr ? err->message : nullptr,
-                         err != nullptr ? sizeof err->message : 0);
+    // Published as every new file is; once published nothing here throws,
+    // and what was left untidied goes into the cleared message.
+    ex::publish_study(result, target, message_of(err), message_size(err));
     return 0;
   } catch (...) {
     return fail(err);

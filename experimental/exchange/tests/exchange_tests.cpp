@@ -214,6 +214,7 @@ void test_roundtrip() {
   gamut_error err;
   const std::string path = file("fixture.nc");
   CHECK(gamut_exchange_create(s.get(), path.c_str(), &err) == 0);
+  CHECK(err.message[0] == '\0');   // nothing left over to report
   gamut_exchange* raw = nullptr;
   CHECK(gamut_exchange_open(path.c_str(), &raw, &err) == 0);
   Study read = adopt(raw);

@@ -14,6 +14,7 @@
 
 #include "capi_common.hpp"
 #include "exchange_capi.hpp"
+#include "publish.hpp"
 #include "revision.hpp"
 #include "study.hpp"
 #include "types.hpp"
@@ -185,7 +186,10 @@ int gamut_exchange_create(const gamut_exchange* s, const char* path, gamut_error
     const Lock lock(hdf5_mutex());
     clear(err);
     const ex::Study& study = study_of(s);
-    ex::write_study(study, text_in(path, kMaxPathBytes, "the path"));
+    // Once published, nothing here throws: what was left untidied goes
+    // straight into the cleared message.
+    ex::publish_study(study, text_in(path, kMaxPathBytes, "the path"), message_of(err),
+                      message_size(err));
     return 0;
   } catch (...) {
     return fail(err);
@@ -220,8 +224,7 @@ int gamut_exchange_create_revision(const gamut_exchange* base, const gamut_excha
     const ex::Study next = ex::compose_revision(study_of(base), rows, revision);
     // Once published, nothing here throws: what was left untidied goes
     // straight into the cleared message, and the count is set last.
-    ex::publish_revision(next, target, err != nullptr ? err->message : nullptr,
-                         err != nullptr ? sizeof err->message : 0);
+    ex::publish_study(next, target, message_of(err), message_size(err));
     put(appended, count_of(rows.rows.size()));
     return 0;
   } catch (...) {

@@ -1,9 +1,10 @@
 // New revisions of gamut-draft/2 studies through the C interface
 // (experimental/exchange/SPEC.md section 6): a base and a batch compose into
 // a new file, and a batch that does not compose is refused with its rule and
-// leaves nothing behind. Two internal seams are checked directly: the size
-// preflight, at limits no test can afford to allocate, and the tidying after
-// publication, whose failures no C call can cause on demand.
+// leaves nothing behind. New studies and models are published the same way
+// (section 6.3), refusals included. Two internal seams are checked directly:
+// the size preflight, at limits no test can afford to allocate, and the
+// tidying after publication, whose failures no C call can cause on demand.
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -14,11 +15,12 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <system_error>
 #include <utility>
 #include <vector>
 
 #include "gamut/exchange.h"
-#include "revision.hpp"
+#include "publish.hpp"
 #include "scratch_dir.hpp"
 #include "study.hpp"
 #include "types.hpp"
@@ -540,6 +542,177 @@ void test_publish_once() {
   }
 }
 
+// --- new studies and models -------------------------------------------------------
+
+using Model = std::unique_ptr<gamut_exchange_model, void (*)(gamut_exchange_model*)>;
+
+const std::vector<double> kWeights = {0.5, -1, 2, 0.25, 3, -0.75, 1.5, 4, -2};
+const std::vector<double> kBias = {10, 20, 30};
+
+// A model from temp on left to flux on right, three sites each.
+int create_model_at(const gamut_exchange* layout, const std::string& path, gamut_error* err,
+                    const std::vector<double>& weights = kWeights) {
+  return gamut_exchange_create_model(layout, "temp", "flux", "conductance", 1, 3, 3,
+                                     weights.data(), count(weights.size()), kBias.data(),
+                                     count(kBias.size()), path.c_str(), err);
+}
+
+Model open_model(const std::string& path) {
+  gamut_error err;
+  gamut_exchange_model* raw = nullptr;
+  CHECK(gamut_exchange_open_model(path.c_str(), &raw, &err) == 0);
+  return Model(raw, gamut_exchange_model_release);
+}
+
+// The model at `path` is the one create_model_at writes with `weights`.
+void check_model(const std::string& path, const std::vector<double>& weights = kWeights) {
+  const Model m = open_model(path);
+  if (m == nullptr) return;
+  gamut_error err;
+  std::vector<double> w(weights.size()), b(kBias.size());
+  CHECK(gamut_exchange_model_coefficients(m.get(), w.data(), count(w.size()), b.data(),
+                                          count(b.size()), &err) == 0);
+  CHECK(w == weights && b == kBias);
+  char quantity[GAMUT_EXCHANGE_NAME_SIZE];
+  char support[GAMUT_EXCHANGE_NAME_SIZE];
+  CHECK(gamut_exchange_model_port(m.get(), GAMUT_EXCHANGE_OUTPUT, quantity, sizeof quantity,
+                                  nullptr, 0, support, sizeof support, nullptr, 0, nullptr,
+                                  &err) == 0);
+  CHECK(std::string(quantity) == "flux" && std::string(support) == "right");
+}
+
+std::string contents(const std::string& path) {
+  std::ifstream in(path, std::ios::binary);
+  return std::string(std::istreambuf_iterator<char>(in), {});
+}
+
+// A failure before publication: no rule, nothing at the path, and a
+// message that says so.
+void check_unpublished(int status, const gamut_error& err, const std::string& path) {
+  CHECK(outcome(status, err) == "error");
+  CHECK(!std::filesystem::exists(path));
+  CHECK(std::strstr(err.message, "nothing was published at") != nullptr);
+}
+
+// A success reports nothing left over and leaves one name, the path.
+void check_published(int status, const gamut_error& err, const std::string& path) {
+  CHECK(status == 0);
+  CHECK(err.message[0] == '\0');
+#if !defined(_WIN32)
+  std::error_code ec;
+  CHECK(std::filesystem::hard_link_count(path, ec) == 1 && !ec);
+#else
+  CHECK(std::filesystem::exists(path));
+#endif
+}
+
+// The filesystem takes `fits` and refuses `over` as a name: a name of 250
+// bytes is publishable in place, its staging name 17 bytes longer is not.
+bool names_end_between(const std::string& fits, const std::string& over) {
+  std::error_code ec;
+  const bool fits_ok = static_cast<bool>(std::ofstream(fits));
+  std::filesystem::remove(fits, ec);
+  const bool over_ok = static_cast<bool>(std::ofstream(over));
+  std::filesystem::remove(over, ec);
+  return fits_ok && !over_ok;
+}
+
+// gamut_exchange_create and gamut_exchange_create_model publish as a
+// revision does: staged beside the path, never written in place.
+void test_new_files() {
+  const Study study = build(base_spec());
+  gamut_error err;
+
+  // Controls: published, nothing reported, one name; read back exactly.
+  const std::string study_path = file("new_study.nc");
+  std::memset(err.message, 'x', sizeof err.message);
+  check_published(gamut_exchange_create(study.get(), study_path.c_str(), &err), err, study_path);
+  const Study first = open_study(study_path);
+  if (first != nullptr) CHECK(rows_of(first.get()) == std::vector<int64_t>({7, kBig}));
+  const std::string model_path = file("new_model.nc");
+  std::memset(err.message, 'x', sizeof err.message);
+  check_published(create_model_at(study.get(), model_path, &err), err, model_path);
+  check_model(model_path);
+  CHECK(gamut_exchange_create(study.get(), file("no_record.nc").c_str(), nullptr) == 0);
+  CHECK(create_model_at(study.get(), file("no_record_model.nc"), nullptr) == 0);
+
+  // No clobber: other content at a published path is refused and the file
+  // is as first written.
+  Spec other = base_spec();
+  other.rows = {40};
+  const std::vector<double> other_weights(9, 1.0);
+  CHECK(outcome(gamut_exchange_create(build(other).get(), study_path.c_str(), &err), err) ==
+        "error");
+  CHECK(std::strstr(err.message, "never replaced") != nullptr);
+  const Study kept = open_study(study_path);
+  if (kept != nullptr) CHECK(rows_of(kept.get()) == std::vector<int64_t>({7, kBig}));
+  CHECK(outcome(create_model_at(study.get(), model_path, &err, other_weights), err) == "error");
+  check_model(model_path);
+
+  // The content's own rules decide before the path: a NaN weight is X8 even
+  // at an occupied path, which keeps what it held.
+  const std::string taken = file("taken_by_text.nc");
+  std::ofstream(taken) << "keep";
+  std::vector<double> nan_weights = kWeights;
+  nan_weights[4] = std::numeric_limits<double>::quiet_NaN();
+  CHECK(outcome(create_model_at(study.get(), taken, &err, nan_weights), err) == "X8");
+  CHECK(outcome(gamut_exchange_create(study.get(), taken.c_str(), &err), err) == "error");
+  CHECK(contents(taken) == "keep");
+
+  // A partial file a killed writer left under a staging name is not the
+  // path, does not stop a new file there, and is left alone.
+  const std::string after = file("after_crash.nc");
+  const std::string orphan = after + ".staging-0badf00d";
+  std::ofstream(orphan, std::ios::binary) << "\x89HDF\r\n partial";
+  check_published(gamut_exchange_create(study.get(), after.c_str(), &err), err, after);
+  CHECK(contents(orphan) == "\x89HDF\r\n partial");
+  const std::string after_model = file("after_crash_model.nc");
+  const std::string model_orphan = after_model + ".staging-0badf00d";
+  std::ofstream(model_orphan, std::ios::binary) << "partial";
+  check_published(create_model_at(study.get(), after_model, &err), err, after_model);
+  CHECK(contents(model_orphan) == "partial");
+  std::filesystem::remove(orphan);
+  std::filesystem::remove(model_orphan);
+
+  // Staging refused: the path is a name the filesystem takes, so a write in
+  // place would succeed there; its staging name is too long, so publication
+  // fails first and nothing is left at the path or beside it.
+  const std::string prefix(247, 'n');
+  if (names_end_between(file(std::string(250, 'p')), file(std::string(267, 'q')))) {
+    const std::string long_study = file(prefix + ".nc");
+    check_unpublished(gamut_exchange_create(study.get(), long_study.c_str(), &err), err,
+                      long_study);
+    const std::string long_model = file(prefix + "_m");
+    check_unpublished(create_model_at(study.get(), long_model, &err), err, long_model);
+    for (const auto& entry : std::filesystem::directory_iterator(g_dir->path())) {
+      CHECK(entry.path().filename().string().compare(0, prefix.size(), prefix) != 0);
+    }
+  } else {
+    std::printf("exchange_revision_tests: name limits differ here; staging refusal not run\n");
+  }
+
+#if !defined(_WIN32)
+  // Publication refused after staging: a dangling link occupies the path,
+  // which a check for an existing file does not see and the one step that
+  // takes the path does. The staged copy is removed; the link is untouched.
+  for (const bool model : {false, true}) {
+    const std::string occupied = file(model ? "dangling_model.nc" : "dangling.nc");
+    const std::string nowhere = file("nowhere.nc");
+    std::error_code ec;
+    std::filesystem::create_symlink(nowhere, occupied, ec);
+    if (ec) continue;
+    const int status = model ? create_model_at(study.get(), occupied, &err)
+                             : gamut_exchange_create(study.get(), occupied.c_str(), &err);
+    CHECK(outcome(status, err) == "error");
+    CHECK(std::strstr(err.message, "never replaced; nothing was published at") != nullptr);
+    CHECK(std::strstr(err.message, "was removed") != nullptr);
+    CHECK(std::filesystem::is_symlink(std::filesystem::symlink_status(occupied)));
+    CHECK(!std::filesystem::exists(nowhere));
+    std::filesystem::remove(occupied);
+  }
+#endif
+}
+
 // --- internal seams -------------------------------------------------------------
 
 namespace ex = gamut_core::exchange;
@@ -626,6 +799,7 @@ void test_tidy() {
   std::memset(note, 'x', sizeof note);
   ex::tidy_published(staged.c_str(), folder.c_str(), note, sizeof note);
   const std::string full = note;
+  CHECK(full.compare(0, 11, "published; ") == 0);
   CHECK(full.find("\"" + staged + "\" could not be removed") != std::string::npos);
   CHECK(full.find("\"" + folder + "\" could not be written to disk") != std::string::npos);
 
@@ -665,6 +839,7 @@ int main() {
   test_empty();
   test_refusals();
   test_publish_once();
+  test_new_files();
   test_row_limits();
 #if !defined(_WIN32)
   test_tidy();

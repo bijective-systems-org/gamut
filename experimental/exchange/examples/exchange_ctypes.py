@@ -244,8 +244,12 @@ class Study:
 
     # Files
 
-    def create(self, path: str | os.PathLike[str]) -> None:
-        self._call("gamut_exchange_create", _path(path))
+    def create(self, path: str | os.PathLike[str]) -> str:
+        """Publishes this study at a new path. Returns the library's notice
+        after publication ("" when it has none); a failure raises and
+        publishes nothing."""
+        err = self._call("gamut_exchange_create", _path(path))
+        return err.message.decode("utf-8", "replace")
 
     def create_revision(self, batch: Study, revision: int,
                         path: str | os.PathLike[str]) -> tuple[int, str]:
@@ -260,15 +264,18 @@ class Study:
 
     def create_model(self, input: str, output: str, model_id: str, revision: int,
                      weights: np.ndarray, bias: np.ndarray,
-                     path: str | os.PathLike[str]) -> None:
-        """Writes a model taking this study's supports, the two quantities'
-        units and its marking. weights is [output site, input site]."""
+                     path: str | os.PathLike[str]) -> str:
+        """Publishes a model taking this study's supports, the two
+        quantities' units and its marking. weights is [output site, input
+        site]. Returns the notice after publication, as create does."""
         _array(weights, np.float64, 2, "weights")
         _array(bias, np.float64, 1, "bias")
         n_outputs, n_inputs = weights.shape
-        self._call("gamut_exchange_create_model", _text(input, "input"), _text(output, "output"),
-                   _text(model_id, "model_id"), _int64(revision, "revision"), n_outputs,
-                   n_inputs, _f64p(weights), weights.size, _f64p(bias), bias.size, _path(path))
+        err = self._call("gamut_exchange_create_model", _text(input, "input"),
+                         _text(output, "output"), _text(model_id, "model_id"),
+                         _int64(revision, "revision"), n_outputs, n_inputs, _f64p(weights),
+                         weights.size, _f64p(bias), bias.size, _path(path))
+        return err.message.decode("utf-8", "replace")
 
     # Inspecting
 
