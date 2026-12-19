@@ -13,11 +13,10 @@
 namespace gamut_core {
 namespace exchange {
 
-// Writes the content to a new file at `path`. It is validated first, so its
-// own rules decide before the path does; then it is written under a fresh
-// name beside `path`, read back and compared, flushed, and given `path` in
-// one step that never replaces an existing file. Before that step a failure
-// throws, says that nothing was published, and leaves nothing at `path`.
+// After argument checks, validate the content before checking for an
+// occupied destination. Write beside `path`, read back, compare and flush.
+// One step takes `path` without replacing an existing file. Before that
+// step a failure throws and publishes nothing from this call.
 // After it the file is published and nothing throws or allocates: what
 // could not be tidied (the staged name, the folder's flush) is written to
 // `note`, at most `size` bytes with its NUL, and `note` is empty when there

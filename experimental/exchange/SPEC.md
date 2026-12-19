@@ -411,12 +411,10 @@ attribution without the rest is refused (X2).
 
 ### 8.3 Publication
 
-Everything of 8.1 and 8.2 is decided, and the result's size checked
-against section 5 from its counts, before any value is held for it. The
-result is then published as every new file is (section 6.3): staged, read back
-and compared, flushed, and given the path in one step that never replaces
-an existing file, with the guarantees and limits of 6.3. A refusal leaves
-nothing at the path. Neither input changes.
+The evaluator checks the request, identities and result size before
+allocating the result's field arrays. It checks each computed value as
+it goes (P6). Only a complete result proceeds to publication under
+section 6.3. Neither input changes.
 
 ### 8.4 Rules
 

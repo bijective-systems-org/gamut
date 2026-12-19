@@ -13,7 +13,6 @@
 #include <system_error>
 #include <vector>
 
-#include "h5.hpp"
 #include "types.hpp"
 
 #if defined(_WIN32)
@@ -122,18 +121,19 @@ Error exists_error(const std::string& path) {
                        "; an existing file is never replaced");
 }
 
-std::string hex8() {
-  std::random_device rd;
+std::string hex8(unsigned value) {
   char out[9];
-  std::snprintf(out, sizeof out, "%08x", static_cast<unsigned>(rd()));
+  std::snprintf(out, sizeof out, "%08x", value);
   return out;
 }
 
 // A name beside `path` that nothing holds yet. Creating the file there is
 // exclusive too, so a name taken meanwhile is refused, never reused.
 std::string staging_name(const std::string& path) {
-  for (int attempt = 0; attempt < 16; ++attempt) {
-    const std::string candidate = path + kStagingSuffix + hex8();
+  // Even a repeatable random_device must not try the same orphan 16 times.
+  const unsigned first = std::random_device{}();
+  for (unsigned attempt = 0; attempt < 16; ++attempt) {
+    const std::string candidate = path + kStagingSuffix + hex8(first + attempt);
     std::error_code ec;
     const bool taken = fs::exists(fs::u8path(candidate), ec);
     if (ec) {
@@ -145,17 +145,23 @@ std::string staging_name(const std::string& path) {
 }
 
 // What a failure before publication adds to its message.
-std::string unpublished(const std::string& what, const std::string& path,
-                        const std::string& staged) {
-  std::string out = what + "; nothing was published at " + quote_path(path);
-  if (!staged.empty()) out += "; " + internal::removed(staged);
+std::string unpublished(const char* what, const std::string& path, const fs::path& staged) {
+  // A failed read-back can be a failed allocation. Try cleanup before
+  // constructing the diagnostic, using the path prepared before writing.
+  std::error_code ec;
+  const bool removed = !staged.empty() && fs::remove(staged, ec);
+  std::string out = std::string(what) + "; nothing was published at " + quote_path(path);
+  if (!staged.empty()) {
+    out += "; the incomplete " + quote_path(staged.u8string());
+    out += removed ? " was removed" : " could not be removed";
+  }
   return out;
 }
 
 // Runs `step`, work before publication. A failure keeps its rule and path
 // and says that nothing was published; `staged`, when given, is removed.
 template <class Step>
-void before_publication(const std::string& path, const std::string& staged, Step step) {
+void before_publication(const std::string& path, const fs::path& staged, Step step) {
   try {
     step();
   } catch (const Error& e) {
@@ -239,14 +245,16 @@ void publish(const Content& content, const std::string& path, char* note, std::s
   need(!path.empty(), "", "the path is empty", "");
   std::string staged;
   std::string folder;
-  before_publication(path, std::string(), [&] {
+  fs::path staged_file;
+  before_publication(path, {}, [&] {
     std::error_code ec;
     if (fs::exists(fs::u8path(path), ec)) throw exists_error(path);
     staged = staging_name(path);
+    staged_file = fs::u8path(staged);
     folder = folder_of(path);        // sized now, not once published
     write_fresh(content, staged);    // exclusive; removes what it leaves incomplete
   });
-  before_publication(path, staged, [&] {
+  before_publication(path, staged_file, [&] {
     need(same(read_back(content, staged), content), "",
          "the staged " + quote_path(staged) + " did not read back as it was written", "");
     flush_staged(staged);
