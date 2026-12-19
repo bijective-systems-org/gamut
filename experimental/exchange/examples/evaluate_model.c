@@ -12,7 +12,8 @@
  * put_text, which never passes a control byte on.
  *
  * Exit status: 0 published and read back; 1 not published; 2 a usage error;
- * 3 published, but the prediction could not be read back. */
+ * 3 published, but the prediction could not be read back or has no
+ * attribution. */
 #include <errno.h>
 #include <inttypes.h>
 #include <stdio.h>
@@ -233,31 +234,34 @@ int main(int argc, char** argv) {
     report("published, but cannot read the prediction back", &err);
     goto done;
   }
+  if (!present) {
+    fputs("evaluate_model: published, but the result read back has no attribution, "
+          "so it is not the expected prediction\n", stderr);
+    goto done;
+  }
+  if (gamut_exchange_find(result, GAMUT_EXCHANGE_QUANTITIES, output, &found, &err) != 0 ||
+      gamut_exchange_quantity(result, found, NULL, 0, units, sizeof units, support,
+                              sizeof support, NULL, &err) != 0) {
+    report("published, but cannot read the prediction back", &err);
+    goto done;
+  }
   fputs("wrote ", stdout);
   put_text(stdout, argv[3]);
   fputs(": study ", stdout);
   put_text(stdout, argv[4]);
   printf(" revision %" PRId64 ", %" PRId64 " rows\n", result_revision, n_predicted);
-  if (present) {
-    if (gamut_exchange_find(result, GAMUT_EXCHANGE_QUANTITIES, output, &found, &err) != 0 ||
-        gamut_exchange_quantity(result, found, NULL, 0, units, sizeof units, support,
-                                sizeof support, NULL, &err) != 0) {
-      report("published, but cannot read the prediction back", &err);
-      goto done;
-    }
-    fputs("  output ", stdout);
-    put_text(stdout, output);
-    fputs(" [", stdout);
-    put_text(stdout, units);
-    fputs("] on support ", stdout);
-    put_text(stdout, support);
-    /* The attribution is the evaluator's claim; no reader verifies it. */
-    fputs("\n  claims model ", stdout);
-    put_text(stdout, model_id);
-    printf(" revision %" PRId64 "\n  claims query ", model_revision);
-    put_text(stdout, query_id);
-    printf(" revision %" PRId64 "\n", query_revision);
-  }
+  fputs("  output ", stdout);
+  put_text(stdout, output);
+  fputs(" [", stdout);
+  put_text(stdout, units);
+  fputs("] on support ", stdout);
+  put_text(stdout, support);
+  /* The attribution is the evaluator's claim; no reader verifies it. */
+  fputs("\n  claims model ", stdout);
+  put_text(stdout, model_id);
+  printf(" revision %" PRId64 "\n  claims query ", model_revision);
+  put_text(stdout, query_id);
+  printf(" revision %" PRId64 "\n", query_revision);
   status = 0;
 
 done:

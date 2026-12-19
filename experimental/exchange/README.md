@@ -9,7 +9,7 @@ belong.
   value per row. A node quantity has one value per row and site on a
   named support. Every quantity carries units.
 - A **support** has a fixed set of sites, each with an integer ID and
-  an (x, y) position. Row IDs and site IDs are signed 64-bit integers.
+  an (x, y) position. Row IDs and site IDs are nonnegative int64 values.
 - A **model** stores the numbers for an affine map from a field on one
   support to a field on another. Evaluating it writes a new study.
   Adding rows also writes a new file. Neither operation replaces a file.
@@ -81,9 +81,12 @@ reading against the original locations.
 
 The rank describes the seven training inputs after subtracting 300 K.
 The [C program](examples/evaluate_model.c) evaluates rows 85, 42 and 11
-in that order. Python reads the prediction and compares every temperature
-with the formula. A second query supplies degrees Celsius. The model
-expects kelvin, so the evaluator refuses the query with rule P2.
+in that order. Python first inspects what the prediction declares. It then
+assesses it. The output support must have the right grid's units, its
+site IDs in order and its points before any temperature is compared with
+the formula. Matching dimensions are not enough, since both supports have
+117 sites. A second query supplies degrees Celsius. The model expects
+kelvin, so the evaluator refuses the query with rule P2.
 
 ```text
   ok: all 351 values within 1e-7 K of the exact field
@@ -91,18 +94,18 @@ expects kelvin, so the evaluator refuses the query with rule P2.
 ```
 
 Add `--out coupled-out` to keep the files. The C program then runs on them
-directly.
+directly, here for the held-out rows 11 and 85.
 
 ```bash
 build/exchange_evaluate_model coupled-out/model.nc coupled-out/study-r2.nc \
-  coupled-out/rows-11-6.nc rows-11-6 1 11 6
+  coupled-out/rows-11-85.nc rows-11-85 1 11 85
 ```
 
 Its arguments are the model, the query, a new result path, the result's
 `file_id` and revision, and one or more row IDs. It exits 0 when the
 prediction is published and read back, 1 when nothing is published, 2 on
 a usage error, and 3 when the prediction is published but cannot be read
-back.
+back or lacks its attribution. With exit 3 it prints no result.
 
 Both examples, and a test of the glue ([glue_test.py](examples/glue_test.py)),
 run as tests when CMake finds Python 3.11 or later with NumPy.
@@ -129,7 +132,7 @@ alternative solvers when the quantities and supports agree. Each row
 must have every quantity. Use separate studies for different layouts
 and state explicitly how to join them.
 
-**IDs.** Row IDs are exact int64 values, also above 2^53. A revision never
+**IDs.** Row IDs are exact nonnegative int64 values, also above 2^53. A revision never
 renumbers them, and rows are told apart by ID, never by their values. Site
 IDs are unique within their support and mean nothing across supports. Only
 a correspondence in the file relates sites of two supports.
@@ -148,9 +151,10 @@ and folds the 300 K centering back into the bias itself.
 **Grouped inputs.** A revision combines a base study with a batch, an
 anonymous study holding only the new rows. The batch has no `file_id`,
 revision or note. It carries the base's marking, supports and quantities,
-and may list each support's sites in any order, matched by site
-ID. Evaluation does not realign. A query must list the model's input sites
-in the model's order (rule P2).
+and correspondences identical to the base's, pair for pair. It may list
+each support's sites, and each correspondence's pairs, in any order,
+matched by site ID. Evaluation does not realign. A query must list the
+model's input sites in the model's order (rule P2).
 
 **Units.** The core checks the syntax and compares unit strings exactly.
 The application owns any conversion, including the new values and units.
@@ -167,8 +171,12 @@ for filesystem limits.
 **Declarations and evidence.** Names, units, correspondences and a
 prediction's attribution are the producer's declarations. Structural checks
 cannot establish the truth of those claims. A model does not
-record which rows trained it. The checks in `coupled.py` are evidence for
-this manufactured case only.
+record which rows trained it. A query may also hold data that looks like
+the model's output. Evaluation ignores it, and nothing validates it or
+relates it to the prediction. Inspection reads what a file declares.
+Assessment compares values with an independent reference, after checking
+the support's geometry, units and ordered site IDs. The checks in
+`coupled.py` are evidence for this manufactured case only.
 
 **Markings.** A marking is free text set by the producer. It is carried
 byte for byte into revisions, models and predictions. The batch must match

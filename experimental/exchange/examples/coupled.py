@@ -87,6 +87,19 @@ def build(lib: Library, cases: np.ndarray, left: np.ndarray, right: np.ndarray):
     return study
 
 
+def on_grid(study, quantity: str, support: str, points: np.ndarray) -> np.ndarray:
+    """The values of `quantity` after checking that it is in K on `support`,
+    whose units, site IDs in order and points are those of the intended grid.
+    Only then do its columns line up with `points`."""
+    units, on, values = study.quantity(quantity)
+    ok = units == "K" and on == support
+    if ok:
+        s_units, ids, xy = study.support(support)
+        ok = s_units == "m" and np.array_equal(ids, SITE_IDS) and np.array_equal(xy, points)
+    check(ok, f"{quantity} in K on {support}, sites 10 to 126 in order at the grid's points")
+    return values
+
+
 def evaluate(program: str, folder: str, *args: str) -> subprocess.CompletedProcess[str]:
     """Runs the C example in `folder`, without a shell."""
     return subprocess.run([program, *args], cwd=folder, stdin=subprocess.DEVNULL,
@@ -150,6 +163,8 @@ def main() -> None:
                          and np.array_equal(values, temperature(np.arange(10), points, k)))
             check(same, "site IDs, points and both fields unchanged, by site ID")
 
+        # study-r2.nc also holds T_right. Evaluation ignores it, and nothing
+        # compares it with the prediction.
         query = ["85", "42", "11"]
         print(f"5. exchange_evaluate_model for rows {', '.join(query)}")
         run = evaluate(program, folder, "model.nc", "study-r2.nc", "prediction.nc", RESULT_ID,
@@ -163,25 +178,27 @@ def main() -> None:
         if run.stderr:
             print(run.stderr.rstrip())
 
-        print("6. prediction.nc read back")
         cases = np.array([CASE[int(r)] for r in query])
         with lib.open_study(at("prediction.nc")) as result:
+            print("6. prediction.nc inspected, what it declares")
             check(np.array_equal(result.rows(), ROW_IDS[cases]), "rows in the requested order")
             check(result.text("file_id") == RESULT_ID and result.revision() == (1, None)
                   and result.text("marking") == MARKING, "own identity, no parent, marking")
             check(result.attribution() == {
                 "operator": "affine/1", "model": (MODEL_ID, 1), "query": (STUDY_ID, 2),
                 "input": "T_left", "output": "T_right"}, "attribution, as claimed")
-            _, _, given = result.quantity("T_left")
-            units, on, values = result.quantity("T_right")
+
+            # Both supports have 117 sites, so matching dimensions prove nothing.
+            print("7. prediction.nc assessed against the intended grids and the formula")
+            given = on_grid(result, "T_left", "left", LEFT)
+            values = on_grid(result, "T_right", "right", RIGHT)
             check(np.array_equal(given, temperature(cases, LEFT, 2.0)), "input values copied")
-            check(units == "K" and on == "right" and values.shape == (3, SITE_IDS.size),
-                  "output T_right in K on right, 3 x 117")
             exact = temperature(cases, RIGHT, 5.0)
-            check(np.allclose(values, exact, rtol=0.0, atol=1e-7),
+            check(values.shape == exact.shape
+                  and np.allclose(values, exact, rtol=0.0, atol=1e-7),
                   f"all {values.size} values within 1e-7 K of the exact field")
 
-        print("7. a query in degC is refused, not converted")
+        print("8. a query in degC is refused, not converted")
         with lib.new_study() as celsius:
             celsius.set_text("file_id", CELSIUS_ID)
             celsius.set_revision(1)
