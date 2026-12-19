@@ -5,7 +5,8 @@
 // changing supports (correspondences, models, predictions) refuse them,
 // however much their IDs or counts look like a fixed support's; revisions
 // remap their catalogs by instance ID (revision_tests.cpp). The file layout round-trips them and refuses broken copies,
-// edited with plain HDF5 calls. The C interface, last, is checked apart.
+// edited with plain HDF5 calls. The C interface, last, is checked apart: a
+// changing quantity's values leave only with its own rows' segmentation.
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -369,7 +370,7 @@ void test_blocks() {
   for (const ex::Segment& g : b.segments) {
     offsets.push_back(offsets.back() + static_cast<std::int64_t>(g.count));
   }
-  CHECK(offsets == sel.row_offsets);
+  CHECK(offsets == sel.row_offsets && b.instance_ids == sel.instance_ids);
   CHECK(ex::select_block(s, t, {12, 11}, {}).shape.dims[0].extent == 5);
 
   // A singleton row and a span of the frequencies.
@@ -697,6 +698,11 @@ void test_fixed_only() {
   CHECK(outcome([&] { ex::check_fixed(*s.find_support("wall"), "it"); }) == "ok");
   CHECK(outcome([&] { ex::check_fixed(s, *s.find_quantity("u"), "it"); }) == "error");
   CHECK(outcome([&] { ex::check_fixed(s, *s.find_quantity("h"), "it"); }) == "ok");
+  // A changing quantity is read against its own support only.
+  CHECK(outcome([&] { ex::check_changing(s, *s.find_quantity("u"), "mesh"); }) == "ok");
+  CHECK(outcome([&] { ex::check_changing(s, *s.find_quantity("t"), "probe"); }) == "error");
+  CHECK(outcome([&] { ex::check_changing(s, *s.find_quantity("h"), "wall"); }) == "error");
+  CHECK(outcome([&] { ex::check_changing(s, *s.find_quantity("u"), ""); }) == "error");
 }
 
 // --- the file layout -------------------------------------------------------------
@@ -958,18 +964,37 @@ int add_mesh(gamut_exchange* s, gamut_error* err, const Ids& selectors = kSelect
                                              selectors.data(), n_of(selectors.size()), err);
 }
 
-// Rows 10, 11, 12; mesh; the fixed wall; u on mesh by freq, value 7
-// missing; t on mesh, supplied in two blocks.
+// The values of p, seven samples on probe.
+std::vector<double> probe_values() {
+  std::vector<double> out = ramp(7);
+  for (double& v : out) v += 100;
+  return out;
+}
+
+// Rows 10, 11, 12; mesh; probe, whose rows also select seven sites in all,
+// split 3, 1, 3 where mesh's are split 2, 3, 2; the fixed wall; u on mesh by
+// freq, value 7 missing; t on mesh, supplied in two blocks; p on probe; h
+// on wall.
 Handle c_study() {
   Handle s = handle();
   gamut_error err;
   const Ids rows = {10, 11, 12};
   CHECK(gamut_exchange_set_rows(s.get(), rows.data(), 3, &err) == 0);
   CHECK(add_mesh(s.get(), &err) == 0);
+  const Ids probe_ids = {7, 9}, probe_geometry = {0, 3, 4}, probe_sites = {1, 2, 3, 4};
+  const std::vector<double> probe_points = {0, 0, 0, 1, 0, 2, 5, 5};
+  CHECK(gamut_exchange_add_changing_support(s.get(), "probe", "mm", probe_ids.data(), 2,
+                                            probe_geometry.data(), 3, probe_sites.data(), 4,
+                                            probe_points.data(), 8, kSelectors.data(), 3,
+                                            &err) == 0);
+  const std::vector<double> p = probe_values();
+  CHECK(gamut_exchange_add_quantity(s.get(), "p", "Pa", "probe", p.data(), 7, &err) == 0);
   const Ids wall = {1, 2};
   const std::vector<double> points = {0, 0, 1, 0};
   CHECK(gamut_exchange_add_support(s.get(), "wall", "m", wall.data(), 2, points.data(), 4, &err) ==
         0);
+  const std::vector<double> h = ramp(6);
+  CHECK(gamut_exchange_add_quantity(s.get(), "h", "m", "wall", h.data(), 6, &err) == 0);
   const std::vector<double> freq = {1, 2};
   CHECK(gamut_exchange_add_coordinate_axis(s.get(), "freq", "Hz", freq.data(), 2, &err) == 0);
   const char* axes[] = {"freq"};
@@ -994,6 +1019,42 @@ std::int64_t index_of(const gamut_exchange* s, int what, const char* name) {
   std::int64_t at = -1;
   CHECK(gamut_exchange_find(s, what, name, &at, &err) == 0);
   return at;
+}
+
+// A whole changing block of `rank` dimensions over `rows`, its outputs
+// sized from a first call that reads the shape alone.
+struct Segmented {
+  int status = -1;
+  Ids extents;
+  std::vector<double> values;
+  Codes reasons;
+  Ids instance_ids;
+  Ids row_offsets;
+  std::int64_t n_values = -1;
+  std::int64_t missing = -1;
+};
+
+Segmented segmented(const gamut_exchange* s, std::int64_t q, const char* support,
+                    const Ids& rows, std::size_t rank) {
+  gamut_error err;
+  Segmented out;
+  out.extents.assign(rank, -7);
+  const std::int64_t n = n_of(rows.size());
+  if (gamut_exchange_changing_block(s, q, support, rows.data(), n, nullptr, 0, out.extents.data(),
+                                    n_of(rank), nullptr, 0, nullptr, 0, nullptr, 0, nullptr, 0,
+                                    &out.n_values, nullptr, &err) != 0) {
+    return out;
+  }
+  const auto values = static_cast<std::size_t>(out.n_values);
+  out.values.assign(values, -7.0);
+  out.reasons.assign(values, 9);
+  out.instance_ids.assign(rows.size(), -7);
+  out.row_offsets.assign(rows.size() + 1, -7);
+  out.status = gamut_exchange_changing_block(
+      s, q, support, rows.data(), n, nullptr, 0, out.extents.data(), n_of(rank),
+      out.values.data(), out.n_values, out.reasons.data(), out.n_values, out.instance_ids.data(), n,
+      out.row_offsets.data(), n + 1, &out.n_values, &out.missing, &err);
+  return out;
 }
 
 void test_c_roundtrip() {
@@ -1052,15 +1113,18 @@ void test_c_roundtrip() {
   CHECK(role == GAMUT_EXCHANGE_AXIS_DIMENSION && std::string(name) == "freq" && extent == 2);
 
   // Row 12's samples 5 and 6 (values 10 to 13), then row 11's 2 to 4
-  // (values 4 to 9, value 7 missing), each with both frequencies.
-  Ids extents(2);
+  // (values 4 to 9, value 7 missing), each with both frequencies, and the
+  // segmentation of those rows: the support selection's.
+  Ids extents(2), block_ids(2), block_offsets(3);
   std::vector<double> values(10);
   Codes reasons(10);
   std::int64_t missing = -1;
-  CHECK(gamut_exchange_quantity_block(s.get(), u, rows.data(), 2, nullptr, 0, extents.data(), 2,
-                                      values.data(), 10, reasons.data(), 10, &n_values, &missing,
-                                      &err) == 0);
+  CHECK(gamut_exchange_changing_block(s.get(), u, "mesh", rows.data(), 2, nullptr, 0,
+                                      extents.data(), 2, values.data(), 10, reasons.data(), 10,
+                                      block_ids.data(), 2, block_offsets.data(), 3, &n_values,
+                                      &missing, &err) == 0);
   CHECK((extents == Ids{5, 2}) && n_values == 10 && missing == 1);
+  CHECK(block_ids == chosen && block_offsets == offsets && block_offsets[2] == extents[0]);
   const std::vector<double> all = ramp(14);
   bool same = true;
   for (std::size_t k = 0; k < 10; ++k) {
@@ -1069,15 +1133,20 @@ void test_c_roundtrip() {
                               : values[k] == all[from] && reasons[k] == ex::kPresent);
   }
   CHECK(same);
+  // A span of a fixed axis leaves the offsets; the segmentation alone.
   const gamut_exchange_span freq_span = {"freq", 1, 1};
-  CHECK(gamut_exchange_quantity_block(s.get(), u, rows.data(), 2, &freq_span, 1, extents.data(), 2,
-                                      nullptr, 0, nullptr, 0, &n_values, &missing, &err) == 0);
-  CHECK((extents == Ids{5, 1}) && n_values == 5 && missing == 1);
+  block_offsets.assign(3, -7);
+  CHECK(gamut_exchange_changing_block(s.get(), u, "mesh", rows.data(), 2, &freq_span, 1,
+                                      extents.data(), 2, nullptr, 0, nullptr, 0, nullptr, 0,
+                                      block_offsets.data(), 3, &n_values, &missing, &err) == 0);
+  CHECK((extents == Ids{5, 1}) && n_values == 5 && missing == 1 && block_offsets == offsets);
 
+  // t whole: every row, the offsets the support's own.
   const std::int64_t t = index_of(s.get(), GAMUT_EXCHANGE_QUANTITIES, "t");
-  std::vector<double> whole(7);
-  CHECK(gamut_exchange_quantity_values(s.get(), t, whole.data(), 7, &err) == 0);
-  CHECK(whole == ramp(7));
+  const Segmented whole = segmented(s.get(), t, "mesh", {10, 11, 12}, 1);
+  CHECK(whole.status == 0 && whole.values == ramp(7) && (whole.extents == Ids{7}));
+  CHECK((whole.instance_ids == Ids{7, kBig, 7}) && (whole.row_offsets == Ids{0, 2, 5, 7}));
+  CHECK(whole.missing == 0 && whole.reasons == Codes(7, ex::kPresent));
 
   // No rows: an unused catalog, an empty one, and a quantity of no values.
   Handle zero = handle();
@@ -1141,7 +1210,7 @@ void test_c_misuse() {
                                                       &err),
                   err) == "X7");
   CHECK(c_outcome(add_mesh(s.get(), &err, kSelectors, "wall"), err) == "X3");
-  CHECK(supports() == 2);
+  CHECK(supports() == 3);
   CHECK(c_outcome(gamut_exchange_set_rows(s.get(), kSelectors.data(), 3, &err), err) == "error");
 
   // The fixed descriptions refuse a changing support or quantity; the
@@ -1174,10 +1243,38 @@ void test_c_misuse() {
                                                    nullptr, 0, nullptr, &err),
                   err) == "error");
   const gamut_exchange_span sites_span = {"mesh", 0, 1};
-  CHECK(c_outcome(gamut_exchange_quantity_block(s.get(), u, rows.data(), 1, &sites_span, 1,
-                                                nullptr, 0, nullptr, 0, nullptr, 0, nullptr,
-                                                nullptr, &err),
+  CHECK(c_outcome(gamut_exchange_changing_block(s.get(), u, "mesh", rows.data(), 1, &sites_span,
+                                                1, nullptr, 0, nullptr, 0, nullptr, 0, nullptr, 0,
+                                                nullptr, 0, &n, nullptr, &err),
                   err) == "error");
+  // The calls without row boundaries refuse a changing quantity, naming the
+  // one with them; that one refuses a quantity of fixed sites, which they
+  // still read.
+  const std::int64_t h = index_of(s.get(), GAMUT_EXCHANGE_QUANTITIES, "h");
+  const auto names_changing_block = [&] {
+    return std::strstr(err.message, "gamut_exchange_changing_block") != nullptr;
+  };
+  CHECK(c_outcome(gamut_exchange_quantity_block(s.get(), u, rows.data(), 1, nullptr, 0, nullptr,
+                                                0, nullptr, 0, nullptr, 0, &n, nullptr, &err),
+                  err) == "error");
+  CHECK(names_changing_block());
+  CHECK(c_outcome(gamut_exchange_quantity_values(s.get(), t, nullptr, 0, &err), err) == "error");
+  CHECK(names_changing_block());
+  CHECK(c_outcome(gamut_exchange_quantity_values_with_reasons(s.get(), u, nullptr, 0, nullptr, 0,
+                                                              &n, &err),
+                  err) == "error");
+  CHECK(names_changing_block());
+  CHECK(c_outcome(gamut_exchange_changing_block(s.get(), h, "wall", rows.data(), 1, nullptr, 0,
+                                                nullptr, 0, nullptr, 0, nullptr, 0, nullptr, 0,
+                                                nullptr, 0, &n, nullptr, &err),
+                  err) == "error");
+  std::vector<double> h_row(2);
+  CHECK(gamut_exchange_quantity_block(s.get(), h, rows.data(), 1, nullptr, 0, nullptr, 0,
+                                      h_row.data(), 2, nullptr, 0, &n, nullptr, &err) == 0);
+  CHECK(n == 2 && (h_row == std::vector<double>{0.5, 1.5}));
+  std::vector<double> h_all(6);
+  CHECK(gamut_exchange_quantity_values(s.get(), h, h_all.data(), 6, &err) == 0 &&
+        h_all == ramp(6));
   // Correspondences relate fixed supports only.
   const Ids one = {1};
   CHECK(c_outcome(gamut_exchange_add_correspondence(s.get(), "pairs", "wall", "mesh", one.data(),
@@ -1244,20 +1341,101 @@ void test_c_sentinels() {
                   err) == "error");
   CHECK(chosen == Ids(2, kUnset) && offsets == Ids(3, kUnset) && total == kUnset);
 
+  // Every refusal of a block, whatever output or input it concerns, leaves
+  // every output, counts and extents included, as it was.
   Ids extents(2, kUnset);
-  std::vector<double> values(9, -7.0);
+  std::vector<double> values(10, -7.0);
   Codes reasons(10, 9);
   std::int64_t missing = kUnset;
+  const auto block = [&](const char* support, std::int64_t values_capacity,
+                         std::int64_t* ids, std::int64_t ids_capacity, std::int64_t* row_offsets,
+                         std::int64_t offsets_capacity, std::uint8_t* codes) {
+    return c_outcome(gamut_exchange_changing_block(
+                         s.get(), u, support, rows.data(), 2, nullptr, 0, extents.data(), 2,
+                         values.data(), values_capacity, codes, 10, ids, ids_capacity, row_offsets,
+                         offsets_capacity, &n_values, &missing, &err),
+                     err);
+  };
+  CHECK(block("mesh", 9, chosen.data(), 2, offsets.data(), 3, reasons.data()) == "error");
+  // Another support of the same seven samples, a fixed one, none.
+  CHECK(block("probe", 10, chosen.data(), 2, offsets.data(), 3, reasons.data()) == "error");
+  CHECK(block("wall", 10, chosen.data(), 2, offsets.data(), 3, reasons.data()) == "error");
+  CHECK(block("", 10, chosen.data(), 2, offsets.data(), 3, reasons.data()) == "error");
+  CHECK(block(nullptr, 10, chosen.data(), 2, offsets.data(), 3, reasons.data()) == "error");
+  // Values without their segmentation, or with too little room for it.
+  CHECK(block("mesh", 10, chosen.data(), 2, nullptr, 0, reasons.data()) == "error");
+  CHECK(block("mesh", 10, nullptr, 0, offsets.data(), 3, reasons.data()) == "error");
+  CHECK(block("mesh", 10, chosen.data(), 1, offsets.data(), 3, reasons.data()) == "error");
+  CHECK(block("mesh", 10, chosen.data(), 2, offsets.data(), 2, reasons.data()) == "error");
+  // A missing value read without its reason.
+  CHECK(block("mesh", 10, chosen.data(), 2, offsets.data(), 3, nullptr) == "error");
   CHECK(c_outcome(gamut_exchange_quantity_block(s.get(), u, rows.data(), 2, nullptr, 0,
-                                                extents.data(), 2, values.data(), 9,
+                                                extents.data(), 2, values.data(), 10,
                                                 reasons.data(), 10, &n_values, &missing, &err),
                   err) == "error");
   CHECK(extents == Ids(2, kUnset) && n_values == kUnset && missing == kUnset);
+  CHECK(values == std::vector<double>(10, -7.0) && reasons == Codes(10, 9));
+  CHECK(chosen == Ids(2, kUnset) && offsets == Ids(3, kUnset));
+
+  // An empty selection keeps the trailing shape and gives the offsets {0};
+  // it needs no instance IDs, and copies nothing.
+  Ids first(1, kUnset);
+  CHECK(gamut_exchange_changing_block(s.get(), u, "mesh", nullptr, 0, nullptr, 0, extents.data(),
+                                      2, values.data(), 10, reasons.data(), 10, nullptr, 0,
+                                      first.data(), 1, &n_values, &missing, &err) == 0);
+  CHECK((extents == Ids{0, 2}) && n_values == 0 && missing == 0 && (first == Ids{0}));
   CHECK(values[0] == -7.0 && reasons[0] == 9);
-  // An empty selection keeps the trailing shape.
-  CHECK(gamut_exchange_quantity_block(s.get(), u, nullptr, 0, nullptr, 0, extents.data(), 2,
-                                      nullptr, 0, nullptr, 0, &n_values, &missing, &err) == 0);
-  CHECK((extents == Ids{0, 2}) && n_values == 0 && missing == 0);
+
+  // A late text buffer too small leaves an axis's earlier outputs.
+  const std::int64_t freq = index_of(s.get(), GAMUT_EXCHANGE_AXES, "freq");
+  int axis_kind = -7;
+  std::int64_t length = kUnset;
+  CHECK(c_outcome(gamut_exchange_axis(s.get(), freq, name, sizeof name, &axis_kind, small, 2,
+                                      &length, &err),
+                  err) == "error");
+  CHECK(untouched() && axis_kind == -7 && length == kUnset);
+}
+
+// Two fields of seven samples each, on supports whose rows split them
+// differently: each block brings the offsets and instance IDs of its own
+// support's rows, in the request's order, and is refused against the other.
+void test_c_two_supports() {
+  Handle s = c_study();
+  const std::int64_t t = index_of(s.get(), GAMUT_EXCHANGE_QUANTITIES, "t");
+  const std::int64_t p = index_of(s.get(), GAMUT_EXCHANGE_QUANTITIES, "p");
+  const std::int64_t u = index_of(s.get(), GAMUT_EXCHANGE_QUANTITIES, "u");
+  const std::vector<double> tv = ramp(7);
+  const std::vector<double> pv = probe_values();
+
+  Segmented a = segmented(s.get(), t, "mesh", {10, 11, 12}, 1);
+  Segmented b = segmented(s.get(), p, "probe", {10, 11, 12}, 1);
+  CHECK(a.status == 0 && b.status == 0 && a.extents == b.extents && (a.extents == Ids{7}));
+  CHECK((a.row_offsets == Ids{0, 2, 5, 7}) && (b.row_offsets == Ids{0, 3, 4, 7}));
+  CHECK((a.instance_ids == Ids{7, kBig, 7}) && (b.instance_ids == Ids{7, 9, 7}));
+  CHECK(a.values == tv && b.values == pv);
+
+  // A permuted request: each block packs its rows in that order.
+  a = segmented(s.get(), t, "mesh", {12, 10, 11}, 1);
+  b = segmented(s.get(), p, "probe", {12, 10, 11}, 1);
+  CHECK((a.row_offsets == Ids{0, 2, 4, 7}) && (b.row_offsets == Ids{0, 3, 6, 7}));
+  CHECK((a.instance_ids == Ids{7, 7, kBig}) && (b.instance_ids == Ids{7, 7, 9}));
+  CHECK((a.values == std::vector<double>{tv[5], tv[6], tv[0], tv[1], tv[2], tv[3], tv[4]}));
+  CHECK((b.values == std::vector<double>{pv[4], pv[5], pv[6], pv[0], pv[1], pv[2], pv[3]}));
+
+  // Each field against the other's support of the same counts: refused.
+  CHECK(segmented(s.get(), t, "probe", {10, 11, 12}, 1).status != 0);
+  CHECK(segmented(s.get(), p, "mesh", {10, 11, 12}, 1).status != 0);
+
+  // Missing codes come with the values, at their place in the block.
+  const Segmented m = segmented(s.get(), u, "mesh", {11}, 2);
+  CHECK(m.status == 0 && (m.extents == Ids{3, 2}) && m.missing == 1);
+  CHECK((m.row_offsets == Ids{0, 3}) && (m.instance_ids == Ids{kBig}));
+  CHECK(std::isnan(m.values[3]) && m.reasons[3] == ex::kFailed && m.values[2] == 6.5);
+
+  // An empty request: offsets {0}, the trailing axes kept.
+  const Segmented e = segmented(s.get(), u, "mesh", {}, 2);
+  CHECK(e.status == 0 && (e.extents == Ids{0, 2}) && (e.row_offsets == Ids{0}));
+  CHECK(e.instance_ids.empty() && e.values.empty() && e.missing == 0);
 }
 
 }  // namespace
@@ -1279,6 +1457,7 @@ int main() {
   test_c_roundtrip();
   test_c_misuse();
   test_c_sentinels();
+  test_c_two_supports();
   std::printf("exchange_changing_tests: %d checks, %d failures\n", g_checks, g_failures);
   return g_failures == 0 ? 0 : 1;
 }

@@ -171,17 +171,21 @@ an **instance**. The example asks for rows 42 and 11, in that order.
   ok: revision 1: row 42, wall site 2 at (0.5, 0) reads 310.50 K
 ```
 
-Follow [`by_row`](examples/moving.py) to read a field. Pass the same row
-IDs to the first two calls.
+Read a field together with its row boundaries. This call checks that
+`T_wall` belongs to `wall`. Positions count sites, starting at zero.
 
-1. `selection(support, rows)` returns each row's instance ID and the row
-   offsets, starting at 0. Row `k` owns samples `offsets[k]` up to but
-   excluding `offsets[k + 1]`.
-2. `block(field, rows)` returns the field's samples for those rows in
-   the same order.
-3. `catalog(support)` returns the instance IDs, geometry offsets, site IDs
-   and points. Find the row's instance by its ID and take its sites. The
-   sites line up with the row's samples.
+```python
+rows = np.array([42, 11], dtype=np.int64)
+wall = study.changing_block("T_wall", "wall", rows)
+start, stop = wall.row_offsets[:2]
+temperatures = wall.values[start:stop]  # 310.0, 310.5, 311.0 K
+```
+
+The first row in this request occupies samples 0 through 2. Its
+instance ID is `wall.instance_ids[0]`. To locate a particular site,
+find that instance in `study.catalog("wall")` as
+[`by_row`](examples/moving.py) does. The values and their reasons
+follow site order within the instance.
 
 Each box shows the row ID at one position in the stored field.
 
@@ -277,9 +281,9 @@ A model is evaluated only for rows whose inputs are all present.
 **Blocks.** A block read selects rows by exact ID in the caller's order.
 Each named span restricts one other dimension by position. Omitted
 dimensions are read in full. On a changing support a block takes whole
-rows, packed in the requested order, and the support's selection for the
-same rows gives their offsets. The core loads the study into memory before
-copying a block.
+rows in the requested order. The same read returns the field values,
+missing reasons, instance IDs and row offsets. The core loads the study
+into memory before copying a block.
 
 **Writing in blocks.** A C producer can supply a quantity a few values
 at a time. Begin with its shape, write consecutive blocks and finish

@@ -345,11 +345,10 @@ GAMUT_API int gamut_exchange_support_catalog(const gamut_exchange* s, int64_t in
  * each once; n_rows 0 selects none.  instance_ids (capacity >= n_rows)
  * receives the ID of the instance each row selects, whose sites are that
  * instance's in the catalog.  row_offsets (capacity >= n_rows + 1)
- * receives 0, then each row's sampled sites added: row k occupies samples
- * [row_offsets[k], row_offsets[k + 1]) of a block over the same rows of
- * every quantity on the support (gamut_exchange_quantity_block), whatever
- * its fixed axes or spans.  *n_samples is the last offset.  A fixed support
- * fails. */
+ * receives 0, then each row's sampled sites added.  *n_samples is the last
+ * offset.  A fixed support fails.  This describes geometry only, and
+ * serves supports that hold no quantity: values are split by the offsets
+ * gamut_exchange_changing_block returns with them, never by these. */
 GAMUT_API int gamut_exchange_support_selection(const gamut_exchange* s, int64_t index,
                                                const int64_t* row_ids, int64_t n_rows,
                                                int64_t* instance_ids, int64_t ids_capacity,
@@ -363,9 +362,12 @@ GAMUT_API int gamut_exchange_quantity(const gamut_exchange* s, int64_t index, ch
                                       size_t name_size, char* units, size_t units_size,
                                       char* support, size_t support_size, int64_t* n_values,
                                       gamut_error* err);
-/* The values of any quantity whose values are all present, in C order.  A
+/* The values of a quantity whose values are all present, in C order.  A
  * quantity missing a value fails, so its NaNs are never read as numbers;
- * gamut_exchange_quantity_values_with_reasons reads it. */
+ * gamut_exchange_quantity_values_with_reasons reads it.  This call and
+ * gamut_exchange_quantity_values_with_reasons fail for a quantity on a
+ * changing support, whose samples gamut_exchange_changing_block returns
+ * with their row boundaries. */
 GAMUT_API int gamut_exchange_quantity_values(const gamut_exchange* s, int64_t index,
                                              double* values, int64_t capacity, gamut_error* err);
 /* The values of any quantity with their reason codes, both in C order and
@@ -405,18 +407,13 @@ typedef struct gamut_exchange_span {
   int64_t count;
 } gamut_exchange_span;
 
-/* A block of any quantity copied from the study in memory, with its reason
- * codes.  Its rows are those whose IDs row_ids holds, in that order, each
- * once.  n_rows 0 selects none.  Supply at most one span per non-row
- * dimension, in any order.  Omitted dimensions are read in full.  The
- * block keeps the quantity's rank and dimension order, even for empty
- * and singleton selections.
- *
- * On a changing support each selected row brings all its sampled sites, in
- * the rows' order, so the first extent is their total and
- * gamut_exchange_support_selection gives each row's offsets.  The sample
- * dimension takes no span; a span of a fixed axis leaves the offsets as
- * they are.
+/* A block of a quantity of fixed sites copied from the study in memory,
+ * with its reason codes.  Its rows are those whose IDs row_ids holds, in
+ * that order, each once.  n_rows 0 selects none.  Supply at most one span
+ * per non-row dimension, in any order.  Omitted dimensions are read in
+ * full.  The block keeps the quantity's rank and dimension order, even for
+ * empty and singleton selections.  A quantity on a changing support fails;
+ * gamut_exchange_changing_block reads it.
  *
  * extents receives one entry per dimension.  Obtain the rank from
  * gamut_exchange_quantity_info.  *n_values is the product of the extents.
@@ -434,6 +431,38 @@ GAMUT_API int gamut_exchange_quantity_block(const gamut_exchange* s, int64_t ind
                                             uint8_t* reasons, int64_t reasons_capacity,
                                             int64_t* n_values, int64_t* n_missing,
                                             gamut_error* err);
+/* A block of a quantity on a changing support, with the segmentation of
+ * its own rows.  The arguments and outputs are gamut_exchange_quantity_block's,
+ * with support after index and instance_ids and row_offsets after reasons.
+ *
+ * support names the changing support the caller expects the quantity on;
+ * another support, even one of identical counts, a fixed support or none
+ * (NULL or "") fails before anything is read or written.  Each selected
+ * row brings all its sampled sites, in the request's order, so extents[0]
+ * is their total; the sample dimension takes no span, and a span of a
+ * fixed axis leaves the offsets as they are.
+ *
+ * instance_ids (capacity >= n_rows) receives the ID of the instance each
+ * requested row selects; row_offsets (capacity >= n_rows + 1) receives 0
+ * and then each row's sampled sites added, so row k occupies positions
+ * [row_offsets[k], row_offsets[k + 1]) of the sample dimension and
+ * row_offsets[n_rows] == extents[0].  Both come from the selection that
+ * copies the values, never from another call.  Requesting values or
+ * reasons requires row_offsets and, when n_rows > 0, instance_ids.
+ * For the shape alone pass NULL for values, reasons, instance_ids and
+ * row_offsets. For the row boundaries and IDs alone supply row_offsets
+ * and instance_ids and pass NULL for values and reasons. With n_rows 0
+ * the offsets are {0} and extents[0] is 0. The trailing axes remain.
+ *
+ * Values need their reasons when the block misses any.  Every count,
+ * capacity and pointer is decided before any output, counts and extents
+ * included, is written; a failure writes none. */
+GAMUT_API int gamut_exchange_changing_block(
+    const gamut_exchange* s, int64_t index, const char* support, const int64_t* row_ids,
+    int64_t n_rows, const gamut_exchange_span* spans, int64_t n_spans, int64_t* extents,
+    int64_t extents_capacity, double* values, int64_t values_capacity, uint8_t* reasons,
+    int64_t reasons_capacity, int64_t* instance_ids, int64_t ids_capacity, int64_t* row_offsets,
+    int64_t offsets_capacity, int64_t* n_values, int64_t* n_missing, gamut_error* err);
 /* A fixed axis: kind is GAMUT_EXCHANGE_COORDINATES or _LABELS; units are ""
  * for a label axis; *length is its number of positions. */
 GAMUT_API int gamut_exchange_axis(const gamut_exchange* s, int64_t index, char* name,

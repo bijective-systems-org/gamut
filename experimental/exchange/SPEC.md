@@ -162,16 +162,17 @@ quantity's dimensions in the same order, so code k qualifies value k:
 
 A file without planes is laid out exactly as before this section, and reads
 the same. A reader that does not know planes refuses one as unknown content
-(X2), never reading the quantity as complete. Through the C interface the
-values of a quantity missing any are read only with their reasons
-(`gamut_exchange_quantity_values_with_reasons`); the call that reads values
-alone refuses it.
+(X2), never reading the quantity as complete. In C, a read that includes
+missing values requires a reason buffer. Use
+`gamut_exchange_quantity_values_with_reasons` for a whole dense quantity
+or a block read (section 2.7) for a selection.
 
 ### 2.7 Reading blocks
 
 A reader may copy an ordered block of any quantity from a study in memory,
-opened or built (`gamut_exchange_quantity_block`). It reads nothing from a
-file and changes nothing written.
+opened or built. Use `gamut_exchange_quantity_block` for dense quantities
+and `gamut_exchange_changing_block` for fields on changing supports. The
+two calls follow the same selection rules. Neither call reads from disk.
 
 - Rows are selected by exact row ID, in the caller's order, each once; an
   ID the study does not hold, or one given twice, is refused. Rows are
@@ -276,12 +277,21 @@ instance of the same length can meet every structural rule.
 The C builder sets the rows before adding any changing support and keeps
 those rows thereafter. Use `gamut_exchange_support_info` to distinguish
 a fixed support from a changing one. For a changing support, read the
-instances and their sites with `gamut_exchange_support_catalog`. Pass
-the same row IDs to `gamut_exchange_support_selection` and
-`gamut_exchange_quantity_block`. The former returns the selected
-instance IDs and row offsets. Use those offsets to split the latter's
-sample dimension. A quantity on a changing support always reports
+instances and their sites with `gamut_exchange_support_catalog`.
+A quantity on a changing support always reports
 `GAMUT_EXCHANGE_SAMPLE_DIMENSION` first, even for equal lengths.
+Read it with `gamut_exchange_changing_block`. Give the field, expected
+support name and ordered row IDs. The core checks the association and
+uses the same selection for the values, reasons, instance IDs and row
+offsets. Supply space for one instance ID per requested row and one
+more offset than rows when copying values or reasons. An empty request
+has a single offset of zero. The last offset equals the first extent
+in samples. As for a dense block, the caller may ask for sizes alone.
+
+The dense block and whole-value calls refuse fields on changing supports.
+Use `gamut_exchange_support_selection` to inspect geometry independently,
+including a support with no fields. For a field, always use the offsets
+returned with its values.
 
 ## 3. HDF5 layout
 

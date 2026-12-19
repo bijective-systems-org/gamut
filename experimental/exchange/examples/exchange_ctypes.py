@@ -21,6 +21,7 @@ from __future__ import annotations
 import ctypes as C
 import os
 import sys
+from typing import NamedTuple
 
 import numpy as np
 
@@ -51,6 +52,15 @@ _SP = C.POINTER(C.c_char_p)
 _INTP = C.POINTER(C.c_int)
 _SZ = C.c_size_t
 _SZP = C.POINTER(C.c_size_t)
+
+
+class ChangingBlock(NamedTuple):
+    """Samples in request order. A row's slice applies to both arrays."""
+
+    values: np.ndarray
+    reasons: np.ndarray
+    instance_ids: np.ndarray
+    row_offsets: np.ndarray
 
 
 class _Error(C.Structure):
@@ -103,6 +113,9 @@ _SIGNATURES = {
         C.c_int, [_H, _I64, _BUF, _SZ, _BUF, _SZ, _BUF, _SZ, _I64P, _I64P, _ERR]),
     "gamut_exchange_quantity_dimension": (
         C.c_int, [_H, _I64, _I64, _INTP, _BUF, _SZ, _I64P, _ERR]),
+    "gamut_exchange_changing_block": (
+        C.c_int, [_H, _I64, _S, _I64P, _I64, _SPANP, _I64, _I64P, _I64, _F64P, _I64,
+                  _U8P, _I64, _I64P, _I64, _I64P, _I64, _I64P, _I64P, _ERR]),
     "gamut_exchange_quantity_block": (
         C.c_int, [_H, _I64, _I64P, _I64, _SPANP, _I64, _I64P, _I64, _F64P, _I64, _U8P, _I64,
                   _I64P, _I64P, _ERR]),
@@ -488,10 +501,8 @@ class Study:
         return units, ids, geometry, site_ids, points
 
     def selection(self, name: str, rows: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        """(instance IDs, row offsets) of a changing support for the rows with
-        these IDs, in this order: row k selects instance_ids[k] and occupies
-        samples [offsets[k], offsets[k + 1]) of block() over the same rows. A
-        fixed support is refused."""
+        """Inspect geometry by row, even for a support without fields.
+        For a field, changing_block() returns its own IDs and offsets."""
         _array(rows, np.int64, 1, "row IDs")
         i = self._find(SUPPORTS, name)
         ids = np.empty(rows.size, dtype=np.int64)
@@ -538,13 +549,18 @@ class Study:
 
     def block(self, name: str, rows: np.ndarray,
               spans: dict[str, tuple[int, int]] | None = None) -> tuple[np.ndarray, np.ndarray]:
-        """A block of any quantity, copied from this study in memory: the rows
-        with these IDs in this order, and for each dimension named in spans,
-        positions [start, start + count). Returns (values, reason codes),
-        both with the quantity's rank and dimension order. A missing value
-        is NaN beside its nonzero code. On a changing support the first
-        dimension packs the rows' samples in this order, split by
-        selection() over the same rows; it takes no span."""
+        """Dense values and reason codes in the requested row order.
+        Each span gives (start, count) along a named dimension."""
+        return self._read_block(name, None, rows, spans)
+
+    def changing_block(self, name: str, support: str, rows: np.ndarray,
+                       spans: dict[str, tuple[int, int]] | None = None) -> ChangingBlock:
+        """Read one field on the expected support. Row k occupies samples
+        [row_offsets[k], row_offsets[k+1]) in instance_ids[k] site order.
+        Spans select only the fixed axes after the sample dimension."""
+        return self._read_block(name, _text(support, "support"), rows, spans)
+
+    def _read_block(self, name, support, rows, spans):
         _array(rows, np.int64, 1, "row IDs")
         i = self._find(QUANTITIES, name)
         rank = _I64()
@@ -563,18 +579,30 @@ class Study:
                           _int64(count, f"{d} count")))
         span_array = (_Span * len(items))(*(_Span(*item) for item in items)) if items else None
         extents = np.empty(rank.value, dtype=np.int64)
-        n = _I64()
-        # The shape first, to size the outputs, then the values and codes.
-        self._call("gamut_exchange_quantity_block", i, _i64p(rows), rows.size, span_array,
-                   len(items), _i64p(extents), extents.size, None, 0, None, 0, C.byref(n),
-                   None)
-        values = np.empty(n.value, dtype=np.float64)
-        reasons = np.empty(n.value, dtype=np.uint8)
-        self._call("gamut_exchange_quantity_block", i, _i64p(rows), rows.size, span_array,
-                   len(items), _i64p(extents), extents.size, _f64p(values), values.size,
-                   _u8p(reasons), reasons.size, None, None)
+        # Ask for dimensions before allocating either value plane.
+        dense = support is None
+        if dense:
+            reader = "gamut_exchange_quantity_block"
+            prefix = (i,)
+        else:
+            reader = "gamut_exchange_changing_block"
+            prefix = (i, support)
+        args = (*prefix, _i64p(rows), rows.size, span_array, len(items),
+                _i64p(extents), extents.size)
+        sizes = () if dense else (None, 0, None, 0)
+        self._call(reader, *args, None, 0, None, 0, *sizes, None, None)
         shape = tuple(int(e) for e in extents)
-        return values.reshape(shape), reasons.reshape(shape)
+        values = np.empty(shape, dtype=np.float64)
+        reasons = np.empty(shape, dtype=np.uint8)
+        output = (_f64p(values), values.size, _u8p(reasons), reasons.size)
+        if dense:
+            self._call(reader, *args, *output, None, None)
+            return values, reasons
+        ids = np.empty(rows.size, dtype=np.int64)
+        offsets = np.empty(rows.size + 1, dtype=np.int64)
+        self._call(reader, *args, *output, _i64p(ids), ids.size, _i64p(offsets), offsets.size,
+                   None, None)
+        return ChangingBlock(values, reasons, ids, offsets)
 
     def support(self, name: str) -> tuple[str, np.ndarray, np.ndarray]:
         """(units, site IDs, points [sites, 2]) of a fixed support. A
@@ -590,8 +618,8 @@ class Study:
 
     def quantity(self, name: str) -> tuple[str, str | None, np.ndarray]:
         """(units, support or None, values [rows] or [rows, sites]) of a
-        quantity without fixed axes on no support or a fixed one. The
-        library refuses any other; describe() and block() read it."""
+        scalar or a field with no trailing axes on a fixed support.
+        Use describe() and the corresponding block read for other shapes."""
         i = self._find(QUANTITIES, name)
         units, support = C.create_string_buffer(NAME_SIZE), C.create_string_buffer(NAME_SIZE)
         n = _I64()

@@ -279,17 +279,22 @@ def changing(lib: Library) -> None:
         chosen, offsets = study.selection("mesh", wanted)
         check(np.array_equal(chosen, [3, 7]) and np.array_equal(offsets, [0, 3, 5]),
               "selection in the requested order, offsets from 0")
-        values, reasons = study.block("u", wanted)
+        block = study.changing_block("u", "mesh", wanted)
+        check(np.array_equal(block.instance_ids, chosen)
+              and np.array_equal(block.row_offsets, offsets),
+              "one block gives the values and the instances they belong to")
+        values, reasons = block.values, block.reasons
         check(values.shape == (5, 2) and reasons.shape == (5, 2)
               and np.array_equal(values, np.concatenate([u[2:5], u[0:2]]), equal_nan=True)
               and np.array_equal(reasons, np.concatenate([codes[2:5], codes[0:2]])),
               "a block packs the selected rows' samples in request order")
-        values, _ = study.block("u", wanted, {"f": (1, 1)})
-        check(values.shape == (5, 1), "a span of a fixed axis keeps the samples")
+        block = study.changing_block("u", "mesh", wanted, {"f": (1, 1)})
+        check(block.values.shape == (5, 1) and np.array_equal(block.row_offsets, offsets),
+              "a span of a fixed axis keeps the samples")
         none = np.array([], dtype=np.int64)
-        chosen, offsets = study.selection("mesh", none)
-        values, _ = study.block("u", none)
-        check(chosen.size == 0 and np.array_equal(offsets, [0]) and values.shape == (0, 2),
+        block = study.changing_block("u", "mesh", none)
+        check(block.instance_ids.size == 0 and np.array_equal(block.row_offsets, [0])
+              and block.values.shape == (0, 2),
               "no rows: no samples, the axis kept")
 
         rows = np.array([10], dtype=np.int64)
@@ -301,7 +306,12 @@ def changing(lib: Library) -> None:
              lambda: study.selection("mesh", np.array([10, 10], dtype=np.int64)),
              ExchangeError),
             ("a fixed support", lambda: study.selection("probe", rows), ExchangeError),
-            ("a span of the samples", lambda: study.block("u", rows, {"mesh": (0, 1)}),
+            ("a dense read of a changing field", lambda: study.block("u", rows), ExchangeError),
+            ("the wrong support", lambda: study.changing_block("u", "probe", rows),
+             ExchangeError),
+            ("a fixed field", lambda: study.changing_block("v", "probe", rows), ExchangeError),
+            ("a span of the samples",
+             lambda: study.changing_block("u", "mesh", rows, {"mesh": (0, 1)}),
              ExchangeError),
         ]
         for what, action, kind in cases:

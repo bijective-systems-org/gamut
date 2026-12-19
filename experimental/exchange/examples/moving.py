@@ -97,18 +97,19 @@ def build(study, rows, wall, t_wall, probes, p_probes) -> None:
 def by_row(study, support: str, rows: np.ndarray) -> list[tuple]:
     """For each requested row, in the requested order: (row ID, instance ID,
     site IDs, points, values, reason codes) of the support's field."""
-    field, _ = FIELDS[support]
-    chosen, offsets = study.selection(support, rows)
-    values, reasons = study.block(field, rows)
+    field, expected_units = FIELDS[support]
+    if study.describe(field)[0] != expected_units:
+        raise ValueError(f"{field} must be in {expected_units}")
+    block = study.changing_block(field, support, rows)
     _, instance_ids, geometry, site_ids, points = study.catalog(support)
     position = {int(ident): i for i, ident in enumerate(instance_ids)}
     out = []
-    for k, (row_id, instance) in enumerate(zip(rows, chosen, strict=True)):
+    for k, (row_id, instance) in enumerate(zip(rows, block.instance_ids, strict=True)):
         at = position[int(instance)]
         sites = slice(geometry[at], geometry[at + 1])
-        samples = slice(offsets[k], offsets[k + 1])
+        samples = slice(block.row_offsets[k], block.row_offsets[k + 1])
         out.append((int(row_id), int(instance), site_ids[sites], points[sites],
-                    values[samples], reasons[samples]))
+                    block.values[samples], block.reasons[samples]))
     return out
 
 
@@ -175,16 +176,17 @@ def read_back(study) -> None:
     rows = study.rows()
     for support, want_offsets, want_ids in (("wall", [0, 2, 5, 7], [7, 3, 7]),
                                             ("probes", [0, 3, 4, 7], [4, 9, 4])):
-        chosen, offsets = study.selection(support, rows)
+        field, _ = FIELDS[support]
+        block = study.changing_block(field, support, rows)
+        chosen, offsets = block.instance_ids, block.row_offsets
         labels = np.repeat(rows, np.diff(offsets))
         print(f"  {support} samples by row: {' '.join(str(int(r)) for r in labels)}")
         check(np.array_equal(offsets, want_offsets) and np.array_equal(chosen, want_ids),
               f"{support} row offsets {' '.join(str(int(o)) for o in offsets)}, "
               f"instances {' '.join(str(int(i)) for i in chosen)}")
-    t_wall, t_reasons = study.block("T_wall", rows)
-    p_probes, p_reasons = study.block("p_probes", rows)
-    check(np.array_equal(t_wall, T_WALL) and np.array_equal(p_probes, P_PROBES)
-          and not t_reasons.any() and not p_reasons.any(), "every value read back exactly")
+        expected = T_WALL if support == "wall" else P_PROBES
+        check(np.array_equal(block.values, expected) and not block.reasons.any(),
+              f"every {support} value read back exactly")
 
 
 def query(study, wanted: np.ndarray) -> dict[str, list[tuple]]:

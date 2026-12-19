@@ -190,6 +190,70 @@ const ex::Quantity& quantity_at(const gamut_exchange* s, int64_t index) {
   return at_index(study_of(s).quantities, index, "quantity");
 }
 
+// The caller's outputs of a block, shared by every block call.
+struct BlockOut {
+  int64_t* extents;
+  int64_t extents_capacity;
+  double* values;
+  int64_t values_capacity;
+  uint8_t* reasons;
+  int64_t reasons_capacity;
+  int64_t* n_values;
+  int64_t* n_missing;
+};
+
+struct BlockCount {
+  std::size_t values = 0;
+  std::size_t missing = 0;
+};
+
+// Every requested output of `block` decided before any is written.
+BlockCount check_block_out(const ex::Quantity& q, const ex::Block& block, const BlockOut& o) {
+  BlockCount c;
+  // Within the quantity's own values, so within kMaxValues.
+  c.values = static_cast<std::size_t>(block.shape.size.values());
+  if (!q.reasons.empty() &&
+      (o.n_missing != nullptr || (o.values != nullptr && o.reasons == nullptr))) {
+    block.each_run([&](std::size_t from, std::size_t run) {
+      for (std::size_t k = from; k < from + run; ++k) {
+        if (q.reasons[k] != ex::kPresent) ++c.missing;
+      }
+    });
+  }
+  coupled(q, o.values, o.reasons, c.missing);
+  fits(o.extents, o.extents_capacity, block.shape.dims.size(), "the extents");
+  fits(o.values, o.values_capacity, c.values, "the values");
+  fits(o.reasons, o.reasons_capacity, c.values, "the reason codes");
+  return c;
+}
+
+// Writes what check_block_out decided; nothing here throws.
+void write_block(const ex::Quantity& q, const ex::Block& block, const BlockCount& c,
+                 const BlockOut& o) {
+  if (o.extents != nullptr) {
+    for (std::size_t d = 0; d < block.shape.dims.size(); ++d) {
+      o.extents[d] = static_cast<int64_t>(block.shape.dims[d].extent);
+    }
+  }
+  put(o.n_values, count_of(c.values));
+  put(o.n_missing, count_of(c.missing));
+  if (o.values == nullptr && o.reasons == nullptr) return;
+  std::size_t to = 0;
+  block.each_run([&](std::size_t from, std::size_t run) {
+    if (o.values != nullptr) {
+      std::memcpy(o.values + to, q.values.data() + from, run * sizeof(double));
+    }
+    if (o.reasons != nullptr) {
+      if (q.reasons.empty()) {
+        std::memset(o.reasons + to, ex::kPresent, run);
+      } else {
+        std::memcpy(o.reasons + to, q.reasons.data() + from, run);
+      }
+    }
+    to += run;
+  });
+}
+
 const ex::Axis& axis_of(const gamut_exchange* s, int64_t index, ex::AxisKind kind) {
   const ex::Axis& a = at_index(study_of(s).axes, index, "axis");
   need(a.kind == kind, "\"" + a.name + "\" is a " +
@@ -814,47 +878,57 @@ int gamut_exchange_quantity_block(const gamut_exchange* s, int64_t index, const 
   try {
     clear(err);
     const ex::Study& study = study_of(s);
-    const ex::Quantity& q = quantity_at(s, index);
+    const ex::Quantity& q = fixed_quantity_at(s, index, "gamut_exchange_quantity_block");
     const ex::Block block =
         ex::select_block(study, q, array_in(row_ids, n_rows, ex::kMaxRows, "row IDs"),
                          spans_in(spans, n_spans));
-    std::vector<int64_t> shape;
-    for (const ex::Dimension& d : block.shape.dims) {
-      shape.push_back(static_cast<int64_t>(d.extent));
-    }
-    // Within the quantity's own values, so within kMaxValues.
-    const std::size_t n = static_cast<std::size_t>(block.shape.size.values());
-    std::size_t missing = 0;
-    if (!q.reasons.empty() && (n_missing != nullptr || (values != nullptr && reasons == nullptr))) {
-      block.each_run([&](std::size_t from, std::size_t run) {
-        for (std::size_t k = from; k < from + run; ++k) {
-          if (q.reasons[k] != ex::kPresent) ++missing;
-        }
-      });
-    }
-    coupled(q, values, reasons, missing);
-    fits(extents, extents_capacity, shape.size(), "the extents");
-    fits(values, values_capacity, n, "the values");
-    fits(reasons, reasons_capacity, n, "the reason codes");
+    const BlockOut o{extents, extents_capacity, values,   values_capacity,
+                     reasons, reasons_capacity, n_values, n_missing};
+    write_block(q, block, check_block_out(q, block, o), o);
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
 
-    array_out(shape, extents, extents_capacity, "the extents");
-    put(n_values, count_of(n));
-    put(n_missing, count_of(missing));
-    if (values == nullptr && reasons == nullptr) return 0;
-    std::size_t to = 0;
-    block.each_run([&](std::size_t from, std::size_t run) {
-      if (values != nullptr) {
-        std::memcpy(values + to, q.values.data() + from, run * sizeof(double));
+int gamut_exchange_changing_block(const gamut_exchange* s, int64_t index, const char* support,
+                                  const int64_t* row_ids, int64_t n_rows,
+                                  const gamut_exchange_span* spans, int64_t n_spans,
+                                  int64_t* extents, int64_t extents_capacity, double* values,
+                                  int64_t values_capacity, uint8_t* reasons,
+                                  int64_t reasons_capacity, int64_t* instance_ids,
+                                  int64_t ids_capacity, int64_t* row_offsets,
+                                  int64_t offsets_capacity, int64_t* n_values,
+                                  int64_t* n_missing, gamut_error* err) {
+  try {
+    clear(err);
+    const ex::Study& study = study_of(s);
+    const ex::Quantity& q = quantity_at(s, index);
+    ex::check_changing(study, q, text_in(support, kMaxInputBytes, "the support"));
+    const std::size_t n = count_in(n_rows, ex::kMaxRows, "row IDs");
+    // Samples leave only with the boundaries of the rows they were read for.
+    need((values == nullptr && reasons == nullptr) ||
+             (row_offsets != nullptr && (n == 0 || instance_ids != nullptr)),
+         "values and reason codes of \"" + q.name +
+             "\" are returned only with the row offsets and instance IDs of the same rows");
+    fits(instance_ids, ids_capacity, n, "the instance IDs");
+    fits(row_offsets, offsets_capacity, n + 1, "the row offsets");
+    const ex::Block block =
+        ex::select_block(study, q, array_in(row_ids, n_rows, ex::kMaxRows, "row IDs"),
+                         spans_in(spans, n_spans));
+    const BlockOut o{extents, extents_capacity, values,   values_capacity,
+                     reasons, reasons_capacity, n_values, n_missing};
+    write_block(q, block, check_block_out(q, block, o), o);
+    // The offsets and IDs of the block's own segments, in its row order.
+    array_out(block.instance_ids, instance_ids, ids_capacity, "the instance IDs");
+    if (row_offsets != nullptr) {
+      int64_t at = 0;
+      row_offsets[0] = 0;
+      for (std::size_t k = 0; k < block.segments.size(); ++k) {
+        at += static_cast<int64_t>(block.segments[k].count);
+        row_offsets[k + 1] = at;
       }
-      if (reasons != nullptr) {
-        if (q.reasons.empty()) {
-          std::memset(reasons + to, ex::kPresent, run);
-        } else {
-          std::memcpy(reasons + to, q.reasons.data() + from, run);
-        }
-      }
-      to += run;
-    });
+    }
     return 0;
   } catch (...) {
     return fail(err);
@@ -867,6 +941,8 @@ int gamut_exchange_axis(const gamut_exchange* s, int64_t index, char* name, size
   try {
     clear(err);
     const ex::Axis& a = at_index(study_of(s).axes, index, "axis");
+    text_fits(a.name, name, name_size, "the name");
+    text_fits(a.units, units, units_size, "the units");
     text_out(a.name, name, name_size, "the name");
     text_out(a.units, units, units_size, "the units");
     put(kind, a.kind == ex::AxisKind::Coordinates ? int(GAMUT_EXCHANGE_COORDINATES)
@@ -911,7 +987,7 @@ int gamut_exchange_quantity_values(const gamut_exchange* s, int64_t index, doubl
                                    int64_t capacity, gamut_error* err) {
   try {
     clear(err);
-    const ex::Quantity& q = quantity_at(s, index);
+    const ex::Quantity& q = fixed_quantity_at(s, index, "gamut_exchange_quantity_values");
     // A caller unaware of missing values would take their NaNs for numbers.
     need(q.reasons.empty(), "\"" + q.name + "\" is missing " + std::to_string(missing_in(q)) +
                                 " values; gamut_exchange_quantity_values_with_reasons reads "
@@ -929,7 +1005,8 @@ int gamut_exchange_quantity_values_with_reasons(const gamut_exchange* s, int64_t
                                                 int64_t* n_missing, gamut_error* err) {
   try {
     clear(err);
-    const ex::Quantity& q = quantity_at(s, index);
+    const ex::Quantity& q =
+        fixed_quantity_at(s, index, "gamut_exchange_quantity_values_with_reasons");
     const std::size_t missing = missing_in(q);
     coupled(q, values, reasons, missing);
     fits(values, values_capacity, q.values.size(), "the values");
@@ -955,6 +1032,9 @@ int gamut_exchange_correspondence(const gamut_exchange* s, int64_t index, char* 
     clear(err);
     const ex::Correspondence& c =
         at_index(study_of(s).correspondences, index, "correspondence");
+    text_fits(c.name, name, name_size, "the name");
+    text_fits(c.from, from_support, from_size, "the from support");
+    text_fits(c.to, to_support, to_size, "the to support");
     text_out(c.name, name, name_size, "the name");
     text_out(c.from, from_support, from_size, "the from support");
     text_out(c.to, to_support, to_size, "the to support");

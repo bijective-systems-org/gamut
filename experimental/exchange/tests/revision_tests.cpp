@@ -1496,10 +1496,19 @@ void test_changing_c() {
   CHECK(gamut_exchange_support_selection(next.get(), index, rows.data(), 4, chosen.data(), 4,
                                          offsets.data(), 5, &total, &err) == 0);
   CHECK((chosen == Ids{7, kBig, 4, kBig}) && (offsets == Ids{0, 2, 5, 6, 9}) && total == 9);
-  CHECK(array_of(next.get(), "t") == picked({{10, 7, {1, 2}},
-                                             {11, kBig, {1, 2, 3}},
-                                             {20, 4, {8}},
-                                             {21, kBig, {1, 2, 3}}}));
+  // The field's own block carries the same segmentation.
+  int64_t t = -1, extent = -1, n_values = -1;
+  CHECK(gamut_exchange_find(next.get(), GAMUT_EXCHANGE_QUANTITIES, "t", &t, &err) == 0);
+  std::vector<double> values(9);
+  Ids block_ids(4), block_offsets(5);
+  CHECK(gamut_exchange_changing_block(next.get(), t, "mesh", rows.data(), 4, nullptr, 0, &extent,
+                                      1, values.data(), 9, nullptr, 0, block_ids.data(), 4,
+                                      block_offsets.data(), 5, &n_values, nullptr, &err) == 0);
+  CHECK(extent == 9 && n_values == 9 && block_ids == chosen && block_offsets == offsets);
+  CHECK(values == picked({{10, 7, {1, 2}},
+                          {11, kBig, {1, 2, 3}},
+                          {20, 4, {8}},
+                          {21, kBig, {1, 2, 3}}}));
 }
 
 #if !defined(_WIN32)

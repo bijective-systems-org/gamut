@@ -308,6 +308,9 @@ bool on_changing_support(const Study& study, const Quantity& q);
 // one: its sites are not one set, nor its values [rows, sites, ...].
 void check_fixed(const Support& s, const std::string& what);
 void check_fixed(const Study& study, const Quantity& q, const std::string& what);
+// The field must belong to the requested changing support, even if
+// another support has the same sample count.
+void check_changing(const Study& study, const Quantity& q, const std::string& support);
 
 // --- changing supports ---------------------------------------------------
 // The sites [first, first + count) of a catalog, or the sampled sites of a
@@ -377,7 +380,9 @@ struct Span {
 // whole site segment of each selected row, `segments` in the rows' order,
 // its extent their total. A segment is never split: no span selects
 // within it. `whole_tail` says every fixed axis is taken whole, so a
-// segment is one contiguous run.
+// segment is one contiguous run. `instance_ids` holds the ID of the
+// instance each selected row selects, beside its segment: the one
+// selection from which a block's row offsets and geometry are reported.
 struct Block {
   QuantityShape shape;
   std::vector<std::size_t> rows;
@@ -386,6 +391,7 @@ struct Block {
   bool packed = false;
   bool whole_tail = false;
   std::vector<Segment> segments;
+  std::vector<std::int64_t> instance_ids;
 
   // Calls run(from, n) for each contiguous run of n source values starting
   // at value `from`, in the block's C order; never for an empty block.
@@ -399,7 +405,8 @@ struct Block {
 // rule, for a repeated or unknown row ID, a span of the row dimension, of a
 // dimension `q` lacks or of one named twice, and a span reaching outside its
 // dimension. On a changing support the rows are still chosen by ID, each
-// with its whole site segment: a span of the Samples dimension is refused.
+// with its whole site segment, checked against the instance it selects
+// (X13): a span of the Samples dimension is refused.
 Block select_block(const Study& study, const Quantity& q, const std::vector<std::int64_t>& row_ids,
                    const std::vector<Span>& spans);
 

@@ -382,6 +382,34 @@ const Support& changing_named(const Study& study, const std::string& name) {
   return *s;
 }
 
+// The changing support `name`, selecting one instance for each of the
+// study's rows from a catalog of matching geometry (X13 otherwise).
+const Support& selecting(const Study& study, const std::string& name) {
+  const Support& s = changing_named(study, name);
+  const std::string path = support_path(s.name);
+  need(s.selectors.size() == study.rows.size() &&
+           s.geometry.size() == s.instance_ids.size() + 1,
+       "X13", path + " does not select one instance for each of the study's rows", path);
+  return s;
+}
+
+// The sampled sites of the row at position `r` of `s` (as `selecting`
+// returns it), checked against the instance it selects (X13), whose
+// catalog position is set in `instance`.
+Segment selected_segment(const Support& s, std::size_t r, std::size_t& instance,
+                         const std::string& path) {
+  const std::uint64_t sites = selected_sites(s.geometry, s.selectors, r, path);
+  const Segment g = row_segment(s, r);
+  if (g.count != sites) {
+    throw Error("X13",
+                path + ": the row offsets disagree with the instance selected at row position " +
+                    count_text(r),
+                path);
+  }
+  instance = static_cast<std::size_t>(s.selectors[r]);
+  return g;
+}
+
 }  // namespace
 
 const Support* Study::find_support(const std::string& name) const {
@@ -495,8 +523,18 @@ void check_fixed(const Support& s, const std::string& what) {
 void check_fixed(const Study& study, const Quantity& q, const std::string& what) {
   need(!on_changing_support(study, q), "",
        quoted(q.name) + " is on the changing support " + quoted(q.support) +
-           ", its values packed by its rows' sites; " + what +
-           " describes a quantity of fixed sites only",
+           "; " + what + " requires fixed sites. Use gamut_exchange_changing_block for " +
+           "the samples and each row's instance ID and offsets",
+       "");
+}
+
+void check_changing(const Study& study, const Quantity& q, const std::string& support) {
+  need(on_changing_support(study, q), "",
+       quoted(q.name) + " is not on a changing support; gamut_exchange_quantity_block reads it",
+       "");
+  need(q.support == support, "",
+       quoted(q.name) + " is on the changing support " + quoted(q.support) + ", not " +
+           quoted(support) + "; its samples are split only by its own support's rows",
        "");
 }
 
@@ -553,12 +591,8 @@ Support changing_support(std::string name, std::string units,
 
 SupportSelection select_support(const Study& study, const std::string& support,
                                 const std::vector<std::int64_t>& row_ids) {
-  const Support& s = changing_named(study, support);
+  const Support& s = selecting(study, support);
   const std::string path = support_path(s.name);
-  need(s.selectors.size() == study.rows.size() &&
-           s.geometry.size() == s.instance_ids.size() + 1,
-       "X13",
-       path + " does not select one instance for each of the study's rows", path);
   SupportSelection out;
   out.rows = row_positions(study, row_ids, "", "the study");
   out.instances.reserve(out.rows.size());
@@ -567,19 +601,11 @@ SupportSelection select_support(const Study& study, const std::string& support,
   out.row_offsets.push_back(0);
   std::uint64_t at = 0;
   for (const std::size_t r : out.rows) {
-    const std::uint64_t sites = selected_sites(s.geometry, s.selectors, r, path);
-    const Segment g = row_segment(s, r);
-    if (g.count != sites) {
-      throw Error("X13",
-                  path + ": the row offsets disagree with the instance selected at row position " +
-                      count_text(r),
-                  path);
-    }
-    const auto k = static_cast<std::size_t>(s.selectors[r]);
+    std::size_t k = 0;
+    // Within the support's own sampled sites, each row taken once.
+    at += selected_segment(s, r, k, path).count;
     out.instances.push_back(k);
     out.instance_ids.push_back(s.instance_ids[k]);
-    // Within the support's own sampled sites, each row taken once.
-    at += g.count;
     out.row_offsets.push_back(static_cast<std::int64_t>(at));
   }
   return out;
@@ -661,12 +687,16 @@ Block select_block(const Study& study, const Quantity& q, const std::vector<std:
   if (whole.dims[0].role == DimensionRole::Samples) {
     // Each row's whole segment, in the caller's order: the selected
     // sampled sites are at most the support's, each row taken once.
-    const Support& s = changing_named(study, q.support);
+    const Support& s = selecting(study, q.support);
+    const std::string path = support_path(s.name);
     b.packed = true;
     b.segments.reserve(positions.size());
+    b.instance_ids.reserve(positions.size());
     std::uint64_t samples = 0;
     for (const std::size_t r : positions) {
-      b.segments.push_back(row_segment(s, r));
+      std::size_t k = 0;
+      b.segments.push_back(selected_segment(s, r, k, path));
+      b.instance_ids.push_back(s.instance_ids[k]);
       samples += b.segments.back().count;
     }
     b.shape.dims[0].extent = samples;
