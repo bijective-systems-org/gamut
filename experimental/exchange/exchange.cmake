@@ -65,6 +65,13 @@ if(GAMUT_BUILD_TESTS)
     add_test(NAME exchange_example_coupled
              COMMAND ${Python3_EXECUTABLE} ${GAMUT_EXCHANGE_DIR}/examples/coupled.py
                      $<TARGET_FILE:gamut> $<TARGET_FILE:exchange_evaluate_model>)
+    add_test(NAME exchange_example_vibration
+             COMMAND ${Python3_EXECUTABLE} ${GAMUT_EXCHANGE_DIR}/examples/vibration.py
+                     $<TARGET_FILE:gamut>)
+    # Its checks do not rely on assert, so they also hold with -O.
+    add_test(NAME exchange_example_vibration_optimized
+             COMMAND ${Python3_EXECUTABLE} -O ${GAMUT_EXCHANGE_DIR}/examples/vibration.py
+                     $<TARGET_FILE:gamut>)
     add_test(NAME exchange_example_glue
              COMMAND ${Python3_EXECUTABLE} ${GAMUT_EXCHANGE_DIR}/examples/glue_test.py
                      $<TARGET_FILE:gamut>)

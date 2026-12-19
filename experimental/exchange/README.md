@@ -5,11 +5,16 @@ A temperature on the left conductor and one on the right share a case
 ID. Each field names its own **support**, the points where its values
 belong.
 
-- A **study** has one row per observation. A scalar quantity has one
-  value per row. A node quantity has one value per row and site on a
-  named support. Every quantity carries units.
+- A **study** has one row per observation. Each quantity has the rows as
+  its first dimension. The sites of one support may follow, then any
+  fixed axes. Every quantity carries units.
 - A **support** has a fixed set of sites, each with an integer ID and
   an (x, y) position. Row IDs and site IDs are nonnegative int64 values.
+- A **fixed axis** is a named list of numeric coordinates with units, such
+  as frequencies, or of labels, such as directions. It keeps the
+  producer's order.
+- Any quantity value may be **missing**. It is then NaN, and a reason code
+  says why.
 - A **model** stores the numbers for an affine map from a field on one
   support to a field on another. Evaluating it writes a new study.
   Adding rows also writes a new file. Neither operation replaces a file.
@@ -49,6 +54,42 @@ read back exactly
 The file goes to a temporary directory that is removed afterwards. With
 `--out DIR` it is kept in `DIR`, a new directory the example creates. An
 existing directory is refused.
+
+## Fixed axes and missing values
+
+```bash
+python3 experimental/exchange/examples/vibration.py build/libgamut.dylib
+```
+
+[vibration.py](examples/vibration.py) writes a synthetic bench study
+without a mesh. Each row holds a drive force in N along two directions
+and the displacement in mm at three frequencies.
+
+| Quantity | Dimensions in file order | Shape |
+|---|---|---|
+| `drive` | row, direction | 2 × 2 |
+| `response` | row, frequency, direction | 2 × 3 × 2 |
+
+**What was the lateral displacement at 20 Hz for rows 42 and 11?**
+Find 20 in the frequency coordinates and `lateral` in the direction
+labels. The example uses those positions to request one value per row.
+
+![At 20 Hz, the lateral displacement is withheld for row 11 and zero for row 42. The result shows row 42 first.](selection.png)
+
+```text
+  ok: block shape (2, 1, 1), rows in the requested order
+  row 42: 0.00 mm, present
+  row 11: no value, withheld (code 3)
+```
+
+The result keeps all three dimensions. Check the reason code before
+using a number. Code 0 means present, 1 means not observed, 2 means
+failed and 3 means withheld. The example also tries a response with one
+frequency missing from its shape. The Python interface rejects that array.
+
+Add `--out vibration-out` to keep `vibration-out/vibration.nc`.
+The file contains the coordinates, labels, units and missing reasons
+needed to repeat the query.
 
 ## Two coupled supports
 
@@ -107,8 +148,10 @@ prediction is published and read back, 1 when nothing is published, 2 on
 a usage error, and 3 when the prediction is published but cannot be read
 back or lacks its attribution. With exit 3 it prints no result.
 
-Both examples, and a test of the glue ([glue_test.py](examples/glue_test.py)),
+The three examples, and a test of the glue ([glue_test.py](examples/glue_test.py)),
 run as tests when CMake finds Python 3.11 or later with NumPy.
+`vibration.py` also runs under `python -O`, since its checks do not use
+`assert`.
 
 ```bash
 (cd build && ctest -R exchange_)
@@ -137,21 +180,39 @@ renumbers them, and rows are told apart by ID, never by their values. Site
 IDs are unique within their support and mean nothing across supports. Only
 a correspondence in the file relates sites of two supports.
 
-**Axes.** Points are `[site, 2]` as (x, y), a node quantity is
-`[row, site]` in C order, weights are `[output site, input site]` and the
-bias is `[output site]`. The Python glue accepts only plain
-`numpy.ndarray` arrays of native int64 or float64, C-contiguous and of
-exactly those shapes, and never converts, flattens or broadcasts them. The
-glue rejects array subclasses because reading a masked array's raw
-buffer would silently discard its mask. Shape cannot catch everything. Both
-supports here have 117 sites, so transposed weights would have the right
-shape. `coupled.py` transposes the least-squares result into stored order
-and folds the 300 K centering back into the bias itself.
+**Axes.** Points are `[site, 2]` as (x, y). A quantity is `[row]`, then
+`[site]` when it has a support, then its fixed axes in declared order, all
+in C order. Reason codes have exactly the shape of their values. Weights
+are `[output site, input site]` and the bias is `[output site]`. The
+Python glue accepts only plain `numpy.ndarray` arrays of native int64,
+float64 or uint8 codes. Each must be C-contiguous and of exactly the shape
+the core reports. The glue never converts, flattens or broadcasts them.
+It rejects array subclasses because reading a masked array's raw buffer
+would silently discard its mask. Reason codes go in their own array
+instead. Shape cannot catch everything. Both supports in `coupled.py`
+have 117 sites, so transposed weights would have the right shape. Two
+fixed axes of equal length can hide a similar mistake in the numbers.
+The reader checks declared axes against stored scales. A producer that
+transposes the values alone can still write a plausible answer.
+`coupled.py` transposes the least-squares result into stored order and
+folds the 300 K centering back into the bias itself.
 
-**Grouped inputs.** A revision combines a base study with a batch, an
+**Missing values.** A missing value is NaN beside a nonzero reason code.
+The core refuses NaN with code 0 and a number with a nonzero code, so
+neither array is silently dropped. A code says why a value is missing and
+nothing more. The draft does not fill, interpolate or skip missing values.
+A model is evaluated only for rows whose inputs are all present.
+
+**Blocks.** A block read selects rows by exact ID in the caller's order.
+Each named span restricts one other dimension by position. Omitted
+dimensions are read in full. The core loads the study into memory before
+copying a block.
+
+**Adding rows.** A revision combines a base study with a batch, an
 anonymous study holding only the new rows. The batch has no `file_id`,
-revision or note. It carries the base's marking, supports and quantities,
-and correspondences identical to the base's, pair for pair. It may list
+revision or note. It carries the base's marking, supports, quantities and
+correspondences. Fixed axes must match in name, kind, units and order,
+including every coordinate or label. It may list
 each support's sites, and each correspondence's pairs, in any order,
 matched by site ID. Evaluation does not realign. A query must list the
 model's input sites in the model's order (rule P2).
@@ -199,10 +260,10 @@ on a damaged file, so keep to small, trusted files.
 
 Only the C interface and the local glue in [examples/](examples) exist.
 There is no Python package, other language layer, command line, validator
-or VTK conversion for the draft. It has no meshes or cells, missing
-values, partial reads, compression, appending in place, unit conversion,
-site realignment in evaluation, operators beyond `affine/1`, or reading of
-`gamut/1` files. For what version 1 offers, see the
+or VTK conversion for the draft. It has no meshes or cells, partial reads
+from disk, compression, appending in place, unit conversion, filling of
+missing values, models over fixed axes, site realignment in evaluation,
+operators beyond `affine/1`, or reading of `gamut/1` files. For what version 1 offers, see the
 [specification](../../SPEC.md), [meshes](../../docs/concepts/meshes.md),
 [models](../../docs/guide/07-models.md),
 [reading parts](../../docs/guide/08-reading-parts.md) and
@@ -215,5 +276,7 @@ site realignment in evaluation, operators beyond `affine/1`, or reading of
 - [examples/evaluate_model.c](examples/evaluate_model.c), the C program
 - [examples/exchange_ctypes.py](examples/exchange_ctypes.py), the glue, and
   [examples/glue_test.py](examples/glue_test.py), its test
-- [examples/quickstart.py](examples/quickstart.py) and
-  [examples/coupled.py](examples/coupled.py)
+- [examples/quickstart.py](examples/quickstart.py),
+  [examples/vibration.py](examples/vibration.py) and
+  [examples/coupled.py](examples/coupled.py), listed in
+  [examples/README.md](examples/README.md)
