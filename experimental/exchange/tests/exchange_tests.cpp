@@ -936,6 +936,7 @@ std::vector<std::string> builders_on(gamut_exchange* s, gamut_error* last) {
   gamut_error err;
   const int64_t id = 99;
   const double v[3] = {1, 2, 3};
+  const char* label = "x";
   std::vector<std::string> got;
   const auto keep = [&](int status) {
     got.push_back(outcome(status, err));
@@ -949,8 +950,14 @@ std::vector<std::string> builders_on(gamut_exchange* s, gamut_error* last) {
   keep(gamut_exchange_add_quantity(s, "scalar_d", "N", nullptr, v, 3, &err));
   keep(gamut_exchange_add_correspondence(s, "b_to_a", "support_b", "support_a", kTo.data(),
                                          kFrom.data(), count(kTo.size()), &err));
+  keep(gamut_exchange_add_coordinate_axis(s, "axis_d", "s", v, 3, &err));
+  keep(gamut_exchange_add_label_axis(s, "labels_d", &label, 1, &err));
+  keep(gamut_exchange_add_quantity_on_axes(s, "scalar_e", "N", nullptr, nullptr, 0, v, 3, &err));
   return got;
 }
+
+// One entry per builder exercised by builders_on.
+const std::size_t kBuilders = 10;
 
 // A study read from a file is a read-only snapshot: no builder changes it,
 // so it is never written again, edited, under the identity it was read
@@ -969,7 +976,7 @@ void test_opened_read_only() {
   Study read = adopt(raw);
   if (read == nullptr) return;
   gamut_error last;
-  CHECK(builders_on(read.get(), &last) == std::vector<std::string>(7, "error"));
+  CHECK(builders_on(read.get(), &last) == std::vector<std::string>(kBuilders, "error"));
   CHECK(std::strstr(last.message, "read from a file") != nullptr);
   CHECK(last.path[0] == '\0');
   check_fixture(read.get());
@@ -1010,7 +1017,7 @@ void test_opened_read_only() {
   CHECK(gamut_exchange_open(batch_path.c_str(), &raw, &err) == 0);
   Study read_batch = adopt(raw);
   if (read_batch == nullptr) return;
-  CHECK(builders_on(read_batch.get(), nullptr) == std::vector<std::string>(7, "error"));
+  CHECK(builders_on(read_batch.get(), nullptr) == std::vector<std::string>(kBuilders, "error"));
   int64_t appended = -1;
   const std::string revised = file("snapshot_r3.nc");
   CHECK(gamut_exchange_create_revision(read.get(), read_batch.get(), 3, revised.c_str(),
@@ -1079,6 +1086,564 @@ void test_shared_lock() {
   CHECK(finished && succeeded);
 }
 
+// --- fixed axes ---------------------------------------------------------------
+// A support of two sites; freq, a coordinate axis, and component, a label
+// axis, both of three positions, so only their identity tells them apart;
+// one, an axis of one label; never, a coordinate axis of none; unused, a
+// label axis of none that no quantity uses. Coordinates and labels are not
+// sorted: the producer's order is kept.
+
+const std::vector<int64_t> kAxisRows = {5, 6};
+const std::vector<int64_t> kMeshSites = {20, 21};
+const std::vector<double> kMeshPoints = {0, 0, 1, 0};
+const std::vector<double> kFreq = {30, 10, 20};
+const std::vector<const char*> kComponents = {"z", "x", "y"};
+
+double as_double(std::size_t n) { return static_cast<double>(n); }
+
+// [row, mesh, component, freq] in C order; each value spells its indices.
+std::vector<double> stress_values(std::size_t rows) {
+  std::vector<double> out;
+  for (std::size_t r = 0; r < rows; ++r) {
+    for (std::size_t s = 0; s < kMeshSites.size(); ++s) {
+      for (std::size_t c = 0; c < kComponents.size(); ++c) {
+        for (std::size_t f = 0; f < kFreq.size(); ++f) {
+          out.push_back(1000 * as_double(r) + 100 * as_double(s) + 10 * as_double(c) +
+                        as_double(f));
+        }
+      }
+    }
+  }
+  return out;
+}
+
+// [row, freq] in C order.
+std::vector<double> spectrum_values(std::size_t rows) {
+  std::vector<double> out;
+  for (std::size_t r = 0; r < rows; ++r) {
+    for (std::size_t f = 0; f < kFreq.size(); ++f) out.push_back(10 * as_double(r) + as_double(f));
+  }
+  return out;
+}
+
+// One value per row: first, first + 1, ...
+std::vector<double> per_row(std::size_t rows, double first) {
+  std::vector<double> out;
+  for (std::size_t r = 0; r < rows; ++r) out.push_back(first + as_double(r));
+  return out;
+}
+
+int add_on_axes(gamut_exchange* s, const char* name, const char* units, const char* support,
+                const std::vector<const char*>& axes, const std::vector<double>& values,
+                gamut_error* err) {
+  return gamut_exchange_add_quantity_on_axes(s, name, units, support, axes.data(),
+                                             count(axes.size()), values.data(),
+                                             count(values.size()), err);
+}
+
+Study axis_fixture(const std::vector<int64_t>& rows) {
+  gamut_error err;
+  gamut_exchange* raw = nullptr;
+  CHECK(gamut_exchange_new(&raw, &err) == 0);
+  Study s = adopt(raw);
+  const std::size_t n = rows.size();
+  const char* only = "only";
+  CHECK(gamut_exchange_set_rows(s.get(), rows.data(), count(n), &err) == 0);
+  CHECK(gamut_exchange_add_support(s.get(), "mesh", "m", kMeshSites.data(), 2, kMeshPoints.data(),
+                                   4, &err) == 0);
+  CHECK(gamut_exchange_add_coordinate_axis(s.get(), "freq", "Hz", kFreq.data(), 3, &err) == 0);
+  CHECK(gamut_exchange_add_label_axis(s.get(), "component", kComponents.data(), 3, &err) == 0);
+  CHECK(gamut_exchange_add_label_axis(s.get(), "one", &only, 1, &err) == 0);
+  CHECK(gamut_exchange_add_coordinate_axis(s.get(), "never", "s", nullptr, 0, &err) == 0);
+  CHECK(gamut_exchange_add_label_axis(s.get(), "unused", nullptr, 0, &err) == 0);
+  CHECK(add_on_axes(s.get(), "plain", "1", nullptr, {}, per_row(n, 0.5), &err) == 0);
+  CHECK(add_on_axes(s.get(), "spectrum", "Pa", nullptr, {"freq"}, spectrum_values(n), &err) == 0);
+  CHECK(add_on_axes(s.get(), "stress", "Pa", "mesh", {"component", "freq"}, stress_values(n),
+                    &err) == 0);
+  CHECK(add_on_axes(s.get(), "single", "K", nullptr, {"one"}, per_row(n, 0.25), &err) == 0);
+  CHECK(add_on_axes(s.get(), "nothing", "K", "mesh", {"never"}, {}, &err) == 0);
+  return s;
+}
+
+int64_t axis_index(const gamut_exchange* s, const char* name, int expected_kind,
+                   const char* units, std::size_t length) {
+  gamut_error err;
+  int64_t index = -1, n = -1;
+  int kind = 0;
+  char got_units[GAMUT_EXCHANGE_NAME_SIZE];
+  CHECK(gamut_exchange_find(s, GAMUT_EXCHANGE_AXES, name, &index, &err) == 0);
+  CHECK(gamut_exchange_axis(s, index, nullptr, 0, &kind, got_units, sizeof got_units, &n, &err) ==
+        0);
+  CHECK(kind == expected_kind && std::string(got_units) == units && n == count(length));
+  return index;
+}
+
+void check_coordinate_axis(const gamut_exchange* s, const char* name, const char* units,
+                           const std::vector<double>& coordinates) {
+  gamut_error err;
+  const int64_t index =
+      axis_index(s, name, GAMUT_EXCHANGE_COORDINATES, units, coordinates.size());
+  std::vector<double> got(coordinates.size());
+  CHECK(gamut_exchange_axis_coordinates(s, index, got.data(), count(got.size()), &err) == 0);
+  CHECK(got == coordinates);
+  CHECK(outcome(gamut_exchange_axis_label(s, index, 0, nullptr, 0, nullptr, &err), err) ==
+        "error");
+}
+
+void check_label_axis(const gamut_exchange* s, const char* name,
+                      const std::vector<const char*>& labels) {
+  gamut_error err;
+  const int64_t index = axis_index(s, name, GAMUT_EXCHANGE_LABELS, "", labels.size());
+  for (std::size_t k = 0; k < labels.size(); ++k) {
+    char label[GAMUT_EXCHANGE_NAME_SIZE];
+    std::size_t length = 0;
+    CHECK(gamut_exchange_axis_label(s, index, count(k), label, sizeof label, &length, &err) == 0);
+    CHECK(std::string(label) == labels[k] && length == std::strlen(labels[k]));
+  }
+  CHECK(outcome(gamut_exchange_axis_label(s, index, count(labels.size()), nullptr, 0, nullptr,
+                                          &err), err) == "error");
+  CHECK(outcome(gamut_exchange_axis_coordinates(s, index, nullptr, 0, &err), err) == "error");
+}
+
+struct Dim {
+  int role;
+  std::string name;
+  int64_t extent;
+};
+
+const int kRowDim = GAMUT_EXCHANGE_ROW_DIMENSION;
+const int kSiteDim = GAMUT_EXCHANGE_SITE_DIMENSION;
+const int kAxisDim = GAMUT_EXCHANGE_AXIS_DIMENSION;
+
+// The quantity `name` has the support `support`, exactly the dimensions
+// `dims`, in order, and the values `values`.
+void check_shape(const gamut_exchange* s, const char* name, const char* support,
+                 const std::vector<Dim>& dims, const std::vector<double>& values) {
+  gamut_error err;
+  int64_t index = -1, rank = -1, n = -1;
+  char got_support[GAMUT_EXCHANGE_NAME_SIZE];
+  CHECK(gamut_exchange_find(s, GAMUT_EXCHANGE_QUANTITIES, name, &index, &err) == 0);
+  CHECK(gamut_exchange_quantity_info(s, index, nullptr, 0, nullptr, 0, got_support,
+                                     sizeof got_support, &rank, &n, &err) == 0);
+  CHECK(std::string(got_support) == support);
+  CHECK(rank == count(dims.size()) && n == count(values.size()));
+  for (std::size_t d = 0; d < dims.size(); ++d) {
+    int role = 0;
+    int64_t extent = -1;
+    char dim[GAMUT_EXCHANGE_NAME_SIZE];
+    CHECK(gamut_exchange_quantity_dimension(s, index, count(d), &role, dim, sizeof dim, &extent,
+                                            &err) == 0);
+    CHECK(role == dims[d].role && dims[d].name == dim && extent == dims[d].extent);
+  }
+  CHECK(outcome(gamut_exchange_quantity_dimension(s, index, rank, nullptr, nullptr, 0, nullptr,
+                                                  &err), err) == "error");
+  std::vector<double> got(values.size());
+  CHECK(gamut_exchange_quantity_values(s, index, got.data(), count(got.size()), &err) == 0);
+  CHECK(got == values);
+}
+
+void check_axis_fixture(const gamut_exchange* s, std::size_t rows) {
+  gamut_error err;
+  int64_t n = -1;
+  CHECK(gamut_exchange_count(s, GAMUT_EXCHANGE_AXES, &n, &err) == 0 && n == 5);
+  check_coordinate_axis(s, "freq", "Hz", kFreq);
+  check_label_axis(s, "component", kComponents);
+  check_label_axis(s, "one", {"only"});
+  check_coordinate_axis(s, "never", "s", {});
+  check_label_axis(s, "unused", {});
+
+  const int64_t r = count(rows);
+  check_shape(s, "plain", "", {{kRowDim, "row", r}}, per_row(rows, 0.5));
+  check_shape(s, "spectrum", "", {{kRowDim, "row", r}, {kAxisDim, "freq", 3}},
+              spectrum_values(rows));
+  check_shape(s, "stress", "mesh",
+              {{kRowDim, "row", r}, {kSiteDim, "mesh", 2}, {kAxisDim, "component", 3},
+               {kAxisDim, "freq", 3}},
+              stress_values(rows));
+  check_shape(s, "single", "", {{kRowDim, "row", r}, {kAxisDim, "one", 1}}, per_row(rows, 0.25));
+  check_shape(s, "nothing", "mesh",
+              {{kRowDim, "row", r}, {kSiteDim, "mesh", 2}, {kAxisDim, "never", 0}}, {});
+
+  // The scalar and node call describes a quantity without fixed axes and
+  // refuses every other, even one whose axes have one position or none.
+  int64_t index = -1;
+  CHECK(gamut_exchange_find(s, GAMUT_EXCHANGE_QUANTITIES, "plain", &index, &err) == 0);
+  CHECK(gamut_exchange_quantity(s, index, nullptr, 0, nullptr, 0, nullptr, 0, &n, &err) == 0);
+  CHECK(n == r);
+  for (const char* other : {"spectrum", "stress", "single", "nothing"}) {
+    CHECK(gamut_exchange_find(s, GAMUT_EXCHANGE_QUANTITIES, other, &index, &err) == 0);
+    CHECK(outcome(gamut_exchange_quantity(s, index, nullptr, 0, nullptr, 0, nullptr, 0, &n, &err),
+                  err) == "error");
+  }
+}
+
+// A string attribute as stored, without its padding; "(absent)" without one.
+std::string stored_text(hid_t f, const char* object, const char* name) {
+  if (H5Aexists_by_name(f, object, name, H5P_DEFAULT) <= 0) return "(absent)";
+  const hid_t a = H5Aopen_by_name(f, object, name, H5P_DEFAULT, H5P_DEFAULT);
+  const hid_t type = a >= 0 ? H5Aget_type(a) : -1;
+  std::string out(type >= 0 ? H5Tget_size(type) : 0, '\0');
+  const bool ok = type >= 0 && H5Aread(a, type, &out[0]) >= 0;
+  if (type >= 0) H5Tclose(type);
+  if (a >= 0) H5Aclose(a);
+  return ok ? std::string(out.c_str()) : std::string("(unreadable)");
+}
+
+// The extents of the dataset `name`.
+std::vector<hsize_t> extents_of(hid_t f, const char* name) {
+  const hid_t d = H5Dopen2(f, name, H5P_DEFAULT);
+  const hid_t space = d >= 0 ? H5Dget_space(d) : -1;
+  const int rank = space >= 0 ? H5Sget_simple_extent_ndims(space) : 0;
+  std::vector<hsize_t> out(rank > 0 ? static_cast<std::size_t>(rank) : 0);
+  if (rank > 0) H5Sget_simple_extent_dims(space, out.data(), nullptr);
+  if (space >= 0) H5Sclose(space);
+  if (d >= 0) H5Dclose(d);
+  return out;
+}
+
+// Built, written, read and written again, with rows and with none: every
+// axis, position, rank and extent the same, including those of 1 and 0.
+void test_axes_roundtrip() {
+  gamut_error err;
+  for (const std::vector<int64_t>& rows : {kAxisRows, std::vector<int64_t>()}) {
+    const std::string tag = rows.empty() ? "no_rows" : "rows";
+    Study s = axis_fixture(rows);
+    check_axis_fixture(s.get(), rows.size());
+    const std::string path = file("axes_" + tag + ".nc");
+    CHECK(gamut_exchange_create(s.get(), path.c_str(), &err) == 0);
+    gamut_exchange* raw = nullptr;
+    CHECK(gamut_exchange_open(path.c_str(), &raw, &err) == 0);
+    Study read = adopt(raw);
+    if (read == nullptr) continue;
+    check_axis_fixture(read.get(), rows.size());
+    const std::string again = file("axes_" + tag + "_again.nc");
+    CHECK(gamut_exchange_create(read.get(), again.c_str(), &err) == 0);
+    raw = nullptr;
+    CHECK(gamut_exchange_open(again.c_str(), &raw, &err) == 0);
+    Study reread = adopt(raw);
+    if (reread != nullptr) check_axis_fixture(reread.get(), rows.size());
+  }
+
+  // On disk: each axis a coordinate variable in the producer's order, with
+  // its units or its labels; the fixed axes declared in order on the
+  // quantities that have them, and only there.
+  const hid_t f = H5Fopen(file("axes_rows.nc").c_str(), H5F_ACC_RDONLY, H5P_DEFAULT);
+  CHECK(f >= 0);
+  if (f < 0) return;
+  CHECK(stored_text(f, "/freq", "gamut_kind") == "coordinates");
+  CHECK(stored_text(f, "/freq", "units") == "Hz");
+  CHECK(stored_text(f, "/component", "gamut_kind") == "labels");
+  CHECK(stored_text(f, "/component", "gamut_labels") == "z/x/y");
+  CHECK(stored_text(f, "/component", "units") == "(absent)");
+  CHECK(stored_text(f, "/unused", "gamut_labels").empty());
+  CHECK(stored_text(f, "/stress", "gamut_axes") == "component/freq");
+  CHECK(stored_text(f, "/plain", "gamut_axes") == "(absent)");
+  // A scalar has one value per row; a row quantity with fixed axes is an
+  // array, even on one axis of length 1.
+  CHECK(stored_text(f, "/plain", "gamut_kind") == "scalar");
+  CHECK(stored_text(f, "/spectrum", "gamut_kind") == "array");
+  CHECK(stored_text(f, "/single", "gamut_kind") == "array");
+  CHECK(stored_text(f, "/stress", "gamut_kind") == "node");
+  CHECK(stored_text(f, "/nothing", "gamut_kind") == "node");
+  CHECK(extents_of(f, "/stress") == std::vector<hsize_t>({2, 2, 3, 3}));
+  CHECK(extents_of(f, "/single") == std::vector<hsize_t>({2, 1}));
+  CHECK(extents_of(f, "/nothing") == std::vector<hsize_t>({2, 2, 0}));
+  std::vector<double> freq(3);
+  const hid_t d = H5Dopen2(f, "/freq", H5P_DEFAULT);
+  CHECK(d >= 0 && H5DSis_scale(d) > 0);
+  CHECK(d >= 0 && H5Dread(d, H5T_NATIVE_DOUBLE, H5S_ALL, H5S_ALL, H5P_DEFAULT, freq.data()) >= 0);
+  CHECK(freq == kFreq);
+  if (d >= 0) H5Dclose(d);
+  H5Fclose(f);
+}
+
+void test_axis_rules() {
+  Study s = axis_fixture(kAxisRows);
+  gamut_error err;
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  const double inf = std::numeric_limits<double>::infinity();
+  const auto coordinates = [&](const char* name, const char* units, std::vector<double> c) {
+    return outcome(gamut_exchange_add_coordinate_axis(s.get(), name, units, c.data(),
+                                                      count(c.size()), &err), err);
+  };
+  const auto labels = [&](const char* name, std::vector<const char*> l) {
+    return outcome(gamut_exchange_add_label_axis(s.get(), name, l.data(), count(l.size()), &err),
+                   err);
+  };
+  const auto on_axes = [&](const char* support, std::vector<const char*> axes, std::size_t n) {
+    return outcome(add_on_axes(s.get(), "q", "1", support, axes, std::vector<double>(n, 1.0), &err),
+                   err);
+  };
+
+  // Coordinates: finite, unique as numbers, with units; a name of their own.
+  CHECK(coordinates("a", "s", {1, 2, 1}) == "X7");
+  CHECK(std::string(err.path) == "axis/a");
+  CHECK(coordinates("a", "s", {0.0, -0.0}) == "X7");
+  CHECK(coordinates("a", "s", {1, nan}) == "X8");
+  CHECK(coordinates("a", "s", {1, -inf}) == "X8");
+  CHECK(coordinates("a", "s", {kNcFillDouble}) == "X8");
+  CHECK(coordinates("a", "", {1}) == "X9");
+  CHECK(coordinates("a", nullptr, {1}) == "X9");
+  CHECK(coordinates("a", "m//s", {1}) == "X9");
+  CHECK(coordinates("mesh", "s", {1}) == "X3");
+  CHECK(coordinates("stress", "s", {1}) == "X3");
+  CHECK(coordinates("freq", "s", {1}) == "X3");
+  CHECK(coordinates("row", "s", {1}) == "X3");
+  CHECK(coordinates("gamut_a", "s", {1}) == "X3");
+  CHECK(coordinates("a/b", "s", {1}) == "X3");
+  // The count is checked before the one coordinate given is read past.
+  const double one = 1;
+  CHECK(outcome(gamut_exchange_add_coordinate_axis(s.get(), "huge", "s", &one, int64_t(1) << 40,
+                                                   &err), err) == "X11");
+
+  // Labels: unique legal names of 1 to 64 bytes, so never holding '/'; a
+  // label names no object, so row and gamut_ are labels.
+  const std::string longest(64, 'k');
+  const std::string over(65, 'k');
+  CHECK(labels("l", {"x", "y", "x"}) == "X7");
+  CHECK(std::string(err.path) == "axis/l");
+  CHECK(labels("l", {"x", "y/z"}) == "X3");
+  CHECK(labels("l", {"x", ""}) == "X3");
+  CHECK(labels("l", {"two words"}) == "X3");
+  CHECK(labels("l", {over.c_str()}) == "X3");
+  CHECK(labels("l", {"x", nullptr}) == "error");
+  CHECK(outcome(gamut_exchange_add_label_axis(s.get(), "l", nullptr, 2, &err), err) == "error");
+  CHECK(outcome(gamut_exchange_add_label_axis(s.get(), "l", kComponents.data(), 257, &err), err) ==
+        "X11");
+  CHECK(labels("l", {longest.c_str(), "row", "gamut_x", "1"}) == "ok");
+
+  // Fixed axes: axes of the study, each once, with a value for every
+  // position; a support is not an axis.
+  CHECK(on_axes(nullptr, {"nowhere"}, 2) == "X3");
+  CHECK(std::string(err.path) == "quantity/q");
+  CHECK(on_axes(nullptr, {"mesh"}, 4) == "X3");
+  CHECK(on_axes("mesh", {"freq", "freq"}, 36) == "X3");
+  CHECK(on_axes(nullptr, {"freq", "component"}, 17) == "X5");
+  CHECK(on_axes("mesh", {"freq"}, 11) == "X5");
+  CHECK(on_axes(nullptr, {"freq", nullptr}, 18) == "error");
+  std::vector<double> with_nan(6, 1.0);
+  with_nan[5] = nan;
+  CHECK(outcome(add_on_axes(s.get(), "q", "1", nullptr, {"freq"}, with_nan, &err), err) == "X8");
+
+  // Every refusal left the study as it was, with the one axis accepted.
+  int64_t n = -1;
+  CHECK(gamut_exchange_count(s.get(), GAMUT_EXCHANGE_AXES, &n, &err) == 0 && n == 6);
+  CHECK(gamut_exchange_count(s.get(), GAMUT_EXCHANGE_QUANTITIES, &n, &err) == 0 && n == 5);
+
+  // Counts: 64 axes and not 65; 8 fixed axes on a quantity and not 9.
+  gamut_exchange* raw = nullptr;
+  CHECK(gamut_exchange_new(&raw, &err) == 0);
+  Study t = adopt(raw);
+  const int64_t row = 0;
+  CHECK(gamut_exchange_set_rows(t.get(), &row, 1, &err) == 0);
+  std::vector<std::string> names;
+  for (std::size_t k = 0; k < 64; ++k) names.push_back("a" + std::to_string(k));
+  for (const std::string& name : names) {
+    CHECK(gamut_exchange_add_coordinate_axis(t.get(), name.c_str(), "1", &one, 1, &err) == 0);
+  }
+  CHECK(outcome(gamut_exchange_add_coordinate_axis(t.get(), "a64", "1", &one, 1, &err), err) ==
+        "X11");
+  std::vector<const char*> nine;
+  for (std::size_t k = 0; k < 9; ++k) nine.push_back(names[k].c_str());
+  const std::vector<const char*> eight(nine.begin(), nine.end() - 1);
+  CHECK(add_on_axes(t.get(), "eight", "1", nullptr, eight, {1.0}, &err) == 0);
+  CHECK(outcome(add_on_axes(t.get(), "nine", "1", nullptr, nine, {1.0}, &err), err) == "X11");
+
+  // The nonzero extents are bounded with no rows: three axes of 2^10
+  // positions make 2^30, refused though the quantity holds no values, and an
+  // axis with no positions, early or late, hides none of it.
+  raw = nullptr;
+  CHECK(gamut_exchange_new(&raw, &err) == 0);
+  Study u = adopt(raw);
+  std::vector<double> kilo(1024);
+  for (std::size_t k = 0; k < kilo.size(); ++k) kilo[k] = as_double(k);
+  for (const char* name : {"k0", "k1", "k2"}) {
+    CHECK(gamut_exchange_add_coordinate_axis(u.get(), name, "1", kilo.data(), 1024, &err) == 0);
+  }
+  CHECK(gamut_exchange_add_coordinate_axis(u.get(), "none", "1", nullptr, 0, &err) == 0);
+  CHECK(outcome(add_on_axes(u.get(), "cube", "1", nullptr, {"k0", "k1", "k2"}, {}, &err), err) ==
+        "X11");
+  CHECK(std::string(err.path) == "quantity/cube");
+  CHECK(outcome(add_on_axes(u.get(), "hollow", "1", nullptr, {"k0", "k1", "k2", "none"}, {}, &err),
+                err) == "X11");
+  CHECK(outcome(add_on_axes(u.get(), "hollow", "1", nullptr, {"none", "k0", "k1", "k2"}, {}, &err),
+                err) == "X11");
+  CHECK(add_on_axes(u.get(), "square", "1", nullptr, {"k0", "k1"}, {}, &err) == 0);
+  CHECK(add_on_axes(u.get(), "flat", "1", nullptr, {"none", "k0", "k1"}, {}, &err) == 0);
+}
+
+// The rows count among the nonzero extents. With one row, axes of 2^14 + 1
+// and 2^14 and an empty one, early or late, are refused as they are added,
+// before any value is read; 2^14 x 2^14 fits exactly, writes and reads
+// back, and the same with two rows does not.
+void test_hidden_by_zero() {
+  gamut_error err;
+  const std::size_t side = std::size_t(1) << 14;
+  std::vector<double> positions(side + 1);
+  for (std::size_t k = 0; k < positions.size(); ++k) positions[k] = as_double(k);
+  const auto study = [&](const std::vector<int64_t>& rows) {
+    gamut_exchange* raw = nullptr;
+    CHECK(gamut_exchange_new(&raw, &err) == 0);
+    Study s = adopt(raw);
+    CHECK(gamut_exchange_set_rows(s.get(), rows.data(), count(rows.size()), &err) == 0);
+    CHECK(gamut_exchange_add_coordinate_axis(s.get(), "over", "1", positions.data(),
+                                             count(side + 1), &err) == 0);
+    CHECK(gamut_exchange_add_coordinate_axis(s.get(), "side", "1", positions.data(), count(side),
+                                             &err) == 0);
+    CHECK(gamut_exchange_add_coordinate_axis(s.get(), "again", "1", positions.data(),
+                                             count(side), &err) == 0);
+    CHECK(gamut_exchange_add_coordinate_axis(s.get(), "none", "1", nullptr, 0, &err) == 0);
+    return s;
+  };
+  const double never_read = 0;
+  const auto add = [&](gamut_exchange* s, const std::vector<const char*>& axes) {
+    // A count of 0 with a pointer the call must not need.
+    return outcome(gamut_exchange_add_quantity_on_axes(s, "q", "1", nullptr, axes.data(),
+                                                       count(axes.size()), &never_read, 0, &err),
+                   err);
+  };
+
+  Study one = study({0});
+  CHECK(add(one.get(), {"over", "side", "none"}) == "X11");
+  CHECK(std::string(err.path) == "quantity/q");
+  CHECK(add(one.get(), {"none", "over", "side"}) == "X11");
+  CHECK(add(one.get(), {"over", "none", "side"}) == "X11");
+  int64_t n = -1;
+  CHECK(gamut_exchange_count(one.get(), GAMUT_EXCHANGE_QUANTITIES, &n, &err) == 0 && n == 0);
+  CHECK(add(one.get(), {"none", "side", "again"}) == "ok");
+  const std::string path = file("hidden_by_zero.nc");
+  CHECK(gamut_exchange_create(one.get(), path.c_str(), &err) == 0);
+  CHECK(opened(path) == "ok");
+
+  Study two = study({0, 1});
+  CHECK(add(two.get(), {"side", "again", "none"}) == "X11");
+  CHECK(add(two.get(), {"none", "side", "again"}) == "X11");
+}
+
+void test_axis_file_rules() {
+  Study s = axis_fixture(kAxisRows);
+  gamut_error err;
+  const std::string good = file("axes_source.nc");
+  CHECK(gamut_exchange_create(s.get(), good.c_str(), &err) == 0);
+  std::string where;
+  CHECK(opened(broken(good, "axes_copy.nc", [](hid_t) { return true; })) == "ok");
+
+  // X6: component and freq both have three positions. Swapping the
+  // attachments, or the declaration alone, keeps every extent and is
+  // refused by the identity of the scales.
+  CHECK(opened(broken(good, "swapped_axes.nc", [](hid_t f) {
+          return reattach(f, "/stress", "/component", "/freq", 2) &&
+                 reattach(f, "/stress", "/freq", "/component", 3);
+        }), &where) == "X6");
+  CHECK(where == "quantity/stress");
+  CHECK(opened(broken(good, "swapped_declaration.nc", [](hid_t f) {
+          return text_attr(f, "/stress", "gamut_axes", "freq/component");
+        }), &where) == "X6");
+  CHECK(where == "quantity/stress");
+  CHECK(opened(broken(good, "spectrum_on_component.nc", [](hid_t f) {
+          return reattach(f, "/spectrum", "/freq", "/component", 1);
+        }), &where) == "X6");
+  CHECK(where == "quantity/spectrum");
+
+  // The declaration: axes that exist, each once, matching the rank.
+  CHECK(opened(broken(good, "unknown_axis.nc", [](hid_t f) {
+          return text_attr(f, "/stress", "gamut_axes", "component/nowhere");
+        }), &where) == "X3");
+  CHECK(where == "quantity/stress");
+  CHECK(opened(broken(good, "axis_twice.nc", [](hid_t f) {
+          return text_attr(f, "/stress", "gamut_axes", "freq/freq") &&
+                 reattach(f, "/stress", "/component", "/freq", 2);
+        }), &where) == "X3");
+  CHECK(where == "quantity/stress");
+  CHECK(opened(broken(good, "empty_declaration.nc", [](hid_t f) {
+          return text_attr(f, "/stress", "gamut_axes", "");
+        })) == "X2");
+  CHECK(opened(broken(good, "undeclared.nc", [](hid_t f) {
+          return H5Adelete_by_name(f, "/stress", "gamut_axes", H5P_DEFAULT) >= 0;
+        })) == "X5");
+
+  // The kind and the declaration agree: a scalar declares no fixed axes, an
+  // array one or more.
+  CHECK(opened(broken(good, "declared_on_plain.nc", [](hid_t f) {
+          return text_attr(f, "/plain", "gamut_axes", "freq");
+        }), &where) == "X2");
+  CHECK(where == "quantity/plain");
+  CHECK(opened(broken(good, "array_undeclared.nc", [](hid_t f) {
+          return H5Adelete_by_name(f, "/spectrum", "gamut_axes", H5P_DEFAULT) >= 0;
+        }), &where) == "X2");
+  CHECK(where == "quantity/spectrum");
+  CHECK(opened(broken(good, "array_as_scalar.nc", [](hid_t f) {
+          return text_attr(f, "/spectrum", "gamut_kind", "scalar");
+        }), &where) == "X2");
+  CHECK(where == "quantity/spectrum");
+  CHECK(opened(broken(good, "scalar_as_array.nc", [](hid_t f) {
+          return text_attr(f, "/plain", "gamut_kind", "array");
+        }), &where) == "X2");
+  CHECK(where == "quantity/plain");
+
+  // The positions: coordinates unique and finite, label positions 0 to
+  // n - 1 in order.
+  const double thirty = 30;
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  const int64_t five = 5;
+  CHECK(opened(broken(good, "repeated_coordinate.nc", [&](hid_t f) {
+          return poke(f, "/freq", 2, H5T_NATIVE_DOUBLE, &thirty);
+        }), &where) == "X7");
+  CHECK(where == "axis/freq");
+  CHECK(opened(broken(good, "nan_coordinate.nc", [&](hid_t f) {
+          return poke(f, "/freq", 1, H5T_NATIVE_DOUBLE, &nan);
+        }), &where) == "X8");
+  CHECK(where == "axis/freq");
+  CHECK(opened(broken(good, "label_position.nc", [&](hid_t f) {
+          return poke(f, "/component", 1, H5T_NATIVE_INT64, &five);
+        }), &where) == "X7");
+  CHECK(where == "axis/component");
+
+  // The labels: one per position, each legal, none twice, always present.
+  const auto labels_as = [&](const char* name, const char* object, const std::string& joined) {
+    return opened(broken(good, name, [&](hid_t f) {
+                    return text_attr(f, object, "gamut_labels", joined);
+                  }), &where);
+  };
+  CHECK(labels_as("fewer_labels.nc", "/component", "z/x") == "X5");
+  CHECK(where == "axis/component");
+  CHECK(labels_as("trailing_separator.nc", "/component", "z/x/y/") == "X5");
+  CHECK(labels_as("no_label_for_one.nc", "/one", "") == "X5");
+  CHECK(labels_as("empty_label.nc", "/component", "z//y") == "X3");
+  CHECK(labels_as("repeated_label.nc", "/component", "z/x/z") == "X7");
+  CHECK(labels_as("label_for_unused.nc", "/unused", "a") == "X5");
+  CHECK(opened(broken(good, "no_labels.nc", [](hid_t f) {
+          return H5Adelete_by_name(f, "/component", "gamut_labels", H5P_DEFAULT) >= 0;
+        }), &where) == "X2");
+  CHECK(where == "axis/component");
+
+  // Units on a coordinate axis, never on a label axis; the kind decides the
+  // type, so positions are not coordinates.
+  CHECK(opened(broken(good, "no_axis_units.nc", [](hid_t f) {
+          return H5Adelete_by_name(f, "/freq", "units", H5P_DEFAULT) >= 0;
+        }), &where) == "X9");
+  CHECK(where == "axis/freq");
+  CHECK(opened(broken(good, "bad_axis_units.nc", [](hid_t f) {
+          return text_attr(f, "/freq", "units", "m//s");
+        })) == "X9");
+  CHECK(opened(broken(good, "units_on_labels.nc", [](hid_t f) {
+          return text_attr(f, "/component", "units", "1");
+        }), &where) == "X2");
+  CHECK(opened(broken(good, "labels_on_coordinates.nc", [](hid_t f) {
+          return text_attr(f, "/freq", "gamut_labels", "a/b/c");
+        })) == "X2");
+  CHECK(opened(broken(good, "positions_as_coordinates.nc", [](hid_t f) {
+          return H5Adelete_by_name(f, "/component", "gamut_labels", H5P_DEFAULT) >= 0 &&
+                 text_attr(f, "/component", "gamut_kind", "coordinates") &&
+                 text_attr(f, "/component", "units", "1");
+        }), &where) == "X4");
+  CHECK(where == "axis/component");
+  CHECK(opened(broken(good, "mislabeled_axis.nc", [](hid_t f) {
+          return text_attr(f, "/freq", "NAME", "frequency");
+        }), &where) == "X6");
+  CHECK(where == "axis/freq");
+}
+
 }  // namespace
 
 int main() {
@@ -1094,6 +1659,10 @@ int main() {
   test_many_values();
   test_opened_read_only();
   test_shared_lock();
+  test_axes_roundtrip();
+  test_axis_rules();
+  test_hidden_by_zero();
+  test_axis_file_rules();
   std::printf("exchange_tests: %d checks, %d failures\n", g_checks, g_failures);
   return g_failures == 0 ? 0 : 1;
 }

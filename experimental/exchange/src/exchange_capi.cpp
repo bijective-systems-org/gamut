@@ -45,6 +45,67 @@ const T& at_index(const std::vector<T>& items, int64_t index, const char* what) 
   return items[static_cast<std::size_t>(index)];
 }
 
+// A caller's array of n strings, the count checked against `most` before
+// any is read, and each string as text_in reads it.
+std::vector<std::string> names_in(const char* const* names, int64_t n, std::size_t most,
+                                  const char* what) {
+  const std::size_t count = count_in(n, most, what);
+  std::vector<std::string> out;
+  if (count == 0) return out;
+  need(names != nullptr, std::string("the pointer to the ") + what + " is NULL");
+  out.reserve(count);
+  for (std::size_t k = 0; k < count; ++k) {
+    need(names[k] != nullptr, std::string("entry ") + std::to_string(k) + " of the " + what +
+                                  " is NULL");
+    out.push_back(text_in(names[k], kMaxInputBytes, what));
+  }
+  return out;
+}
+
+// One quantity, of any shape, checked against the study it joins. Its shape
+// and the caller's count are decided before any value is read.
+void add_quantity_to(ex::Study& study, const char* name, const char* units, const char* support,
+                     std::vector<std::string> axes, const double* values, int64_t n_values) {
+  room(study.quantities.size(), ex::kMaxQuantities, "quantities");
+  ex::Quantity q;
+  q.name = text_in(name, kMaxInputBytes, "the name");
+  q.units = text_in(units, kMaxInputBytes, "the units");
+  q.support = text_in(support, kMaxInputBytes, "the support");
+  q.association = q.support.empty() ? ex::Association::Row : ex::Association::Node;
+  q.axes = std::move(axes);
+  const std::string path = ex::quantity_path(q.name);
+  ex::check_unused(study, q.name, path);
+  const ex::QuantityShape shape = ex::check_quantity_shape(study, q);
+  ex::check_value_count(shape, count_in(n_values, ex::kMaxValues, "values"), path);
+  q.values = array_in(values, n_values, ex::kMaxValues, "values");
+  ex::check_numbers(q.values, "value", path);
+  study.quantities.push_back(std::move(q));
+}
+
+void add_axis_to(ex::Study& study, ex::Axis a) {
+  room(study.axes.size(), ex::kMaxAxes, "axes");
+  ex::check_unused(study, a.name, ex::axis_path(a.name));
+  ex::check_axis(a);
+  study.axes.push_back(std::move(a));
+}
+
+int role_of(ex::DimensionRole role) {
+  switch (role) {
+    case ex::DimensionRole::Row: return GAMUT_EXCHANGE_ROW_DIMENSION;
+    case ex::DimensionRole::Sites: return GAMUT_EXCHANGE_SITE_DIMENSION;
+    case ex::DimensionRole::Axis: break;
+  }
+  return GAMUT_EXCHANGE_AXIS_DIMENSION;
+}
+
+const ex::Axis& axis_of(const gamut_exchange* s, int64_t index, ex::AxisKind kind) {
+  const ex::Axis& a = at_index(study_of(s).axes, index, "axis");
+  need(a.kind == kind, "\"" + a.name + "\" is a " +
+                           (a.kind == ex::AxisKind::Coordinates ? "coordinate" : "label") +
+                           " axis");
+  return a;
+}
+
 }  // namespace
 
 extern "C" {
@@ -141,17 +202,54 @@ int gamut_exchange_add_quantity(gamut_exchange* s, const char* name, const char*
                                 gamut_error* err) {
   try {
     clear(err);
+    add_quantity_to(buildable(s), name, units, support, {}, values, n_values);
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_add_quantity_on_axes(gamut_exchange* s, const char* name, const char* units,
+                                        const char* support, const char* const* axes,
+                                        int64_t n_axes, const double* values, int64_t n_values,
+                                        gamut_error* err) {
+  try {
+    clear(err);
     ex::Study& study = buildable(s);
-    room(study.quantities.size(), ex::kMaxQuantities, "quantities");
-    ex::Quantity q;
-    q.name = text_in(name, kMaxInputBytes, "the name");
-    q.units = text_in(units, kMaxInputBytes, "the units");
-    q.support = text_in(support, kMaxInputBytes, "the support");
-    q.association = q.support.empty() ? ex::Association::Row : ex::Association::Node;
-    q.values = array_in(values, n_values, ex::kMaxValues, "values");
-    ex::check_unused(study, q.name, ex::quantity_path(q.name));
-    ex::check_quantity(study, q);
-    study.quantities.push_back(std::move(q));
+    add_quantity_to(study, name, units, support,
+                    names_in(axes, n_axes, ex::kMaxQuantityAxes, "axes"), values, n_values);
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_add_coordinate_axis(gamut_exchange* s, const char* name, const char* units,
+                                       const double* coordinates, int64_t n, gamut_error* err) {
+  try {
+    clear(err);
+    ex::Study& study = buildable(s);
+    ex::Axis a;
+    a.name = text_in(name, kMaxInputBytes, "the name");
+    a.units = text_in(units, kMaxInputBytes, "the units");
+    a.coordinates = array_in(coordinates, n, ex::kMaxAxisLength, "coordinates");
+    add_axis_to(study, std::move(a));
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_add_label_axis(gamut_exchange* s, const char* name, const char* const* labels,
+                                  int64_t n, gamut_error* err) {
+  try {
+    clear(err);
+    ex::Study& study = buildable(s);
+    ex::Axis a;
+    a.name = text_in(name, kMaxInputBytes, "the name");
+    a.kind = ex::AxisKind::Labels;
+    a.labels = names_in(labels, n, ex::kMaxLabels, "labels");
+    add_axis_to(study, std::move(a));
     return 0;
   } catch (...) {
     return fail(err);
@@ -240,6 +338,7 @@ int gamut_exchange_count(const gamut_exchange* s, int what, int64_t* n, gamut_er
       case GAMUT_EXCHANGE_SUPPORTS: put(n, count_of(study.supports.size())); break;
       case GAMUT_EXCHANGE_QUANTITIES: put(n, count_of(study.quantities.size())); break;
       case GAMUT_EXCHANGE_CORRESPONDENCES: put(n, count_of(study.correspondences.size())); break;
+      case GAMUT_EXCHANGE_AXES: put(n, count_of(study.axes.size())); break;
       default: throw Error("", "collection " + std::to_string(what) + " is unknown");
     }
     return 0;
@@ -269,6 +368,7 @@ int gamut_exchange_find(const gamut_exchange* s, int what, const char* name, int
       case GAMUT_EXCHANGE_CORRESPONDENCES:
         search(study.correspondences, "correspondence");
         break;
+      case GAMUT_EXCHANGE_AXES: search(study.axes, "axis"); break;
       default: throw Error("", "collection " + std::to_string(what) + " is unknown");
     }
     return 0;
@@ -355,10 +455,102 @@ int gamut_exchange_quantity(const gamut_exchange* s, int64_t index, char* name, 
   try {
     clear(err);
     const ex::Quantity& q = at_index(study_of(s).quantities, index, "quantity");
+    // Its values would read as a scalar or node quantity's, so it is never
+    // described as one.
+    need(q.axes.empty(), "\"" + q.name +
+                             "\" has fixed axes; gamut_exchange_quantity_info and "
+                             "gamut_exchange_quantity_dimension describe it");
     text_out(q.name, name, name_size, "the name");
     text_out(q.units, units, units_size, "the units");
     text_out(q.support, support, support_size, "the support");
     put(n_values, count_of(q.values.size()));
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_quantity_info(const gamut_exchange* s, int64_t index, char* name,
+                                 size_t name_size, char* units, size_t units_size, char* support,
+                                 size_t support_size, int64_t* rank, int64_t* n_values,
+                                 gamut_error* err) {
+  try {
+    clear(err);
+    const ex::Study& study = study_of(s);
+    const ex::Quantity& q = at_index(study.quantities, index, "quantity");
+    text_out(q.name, name, name_size, "the name");
+    text_out(q.units, units, units_size, "the units");
+    text_out(q.support, support, support_size, "the support");
+    put(rank, count_of(ex::shape_of(study, q).dims.size()));
+    put(n_values, count_of(q.values.size()));
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_quantity_dimension(const gamut_exchange* s, int64_t index, int64_t d,
+                                      int* role, char* name, size_t name_size, int64_t* extent,
+                                      gamut_error* err) {
+  try {
+    clear(err);
+    const ex::Study& study = study_of(s);
+    const ex::Quantity& q = at_index(study.quantities, index, "quantity");
+    const ex::QuantityShape shape = ex::shape_of(study, q);
+    const std::vector<ex::Dimension>& dims = shape.dims;
+    need(d >= 0 && static_cast<std::uint64_t>(d) < dims.size(),
+         "there is no dimension " + std::to_string(d) + "; \"" + q.name + "\" has " +
+             std::to_string(dims.size()));
+    const ex::Dimension& at = dims[static_cast<std::size_t>(d)];
+    text_out(at.name, name, name_size, "the name");
+    put(role, role_of(at.role));
+    put(extent, static_cast<int64_t>(at.extent));
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_axis(const gamut_exchange* s, int64_t index, char* name, size_t name_size,
+                        int* kind, char* units, size_t units_size, int64_t* length,
+                        gamut_error* err) {
+  try {
+    clear(err);
+    const ex::Axis& a = at_index(study_of(s).axes, index, "axis");
+    text_out(a.name, name, name_size, "the name");
+    text_out(a.units, units, units_size, "the units");
+    put(kind, a.kind == ex::AxisKind::Coordinates ? int(GAMUT_EXCHANGE_COORDINATES)
+                                                  : int(GAMUT_EXCHANGE_LABELS));
+    put(length, count_of(a.size()));
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_axis_coordinates(const gamut_exchange* s, int64_t index, double* coordinates,
+                                    int64_t capacity, gamut_error* err) {
+  try {
+    clear(err);
+    const ex::Axis& a = axis_of(s, index, ex::AxisKind::Coordinates);
+    array_out(a.coordinates, coordinates, capacity, "the coordinates");
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_axis_label(const gamut_exchange* s, int64_t index, int64_t position,
+                              char* label, size_t label_size, size_t* length, gamut_error* err) {
+  try {
+    clear(err);
+    const ex::Axis& a = axis_of(s, index, ex::AxisKind::Labels);
+    need(position >= 0 && static_cast<std::uint64_t>(position) < a.labels.size(),
+         "there is no label " + std::to_string(position) + "; \"" + a.name + "\" has " +
+             std::to_string(a.labels.size()));
+    const std::string& v = a.labels[static_cast<std::size_t>(position)];
+    put(length, v.size());
+    text_out(v, label, label_size, "the label");
     return 0;
   } catch (...) {
     return fail(err);

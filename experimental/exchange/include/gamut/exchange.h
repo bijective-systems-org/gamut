@@ -65,7 +65,19 @@ extern "C" {
 enum {
   GAMUT_EXCHANGE_SUPPORTS = 1,
   GAMUT_EXCHANGE_QUANTITIES = 2,
-  GAMUT_EXCHANGE_CORRESPONDENCES = 3
+  GAMUT_EXCHANGE_CORRESPONDENCES = 3,
+  GAMUT_EXCHANGE_AXES = 4
+};
+
+/* The kinds of a fixed axis, for gamut_exchange_axis. */
+enum { GAMUT_EXCHANGE_COORDINATES = 1, GAMUT_EXCHANGE_LABELS = 2 };
+
+/* What a dimension of a quantity is, for gamut_exchange_quantity_dimension:
+ * the rows, the sites of its support, or a fixed axis. */
+enum {
+  GAMUT_EXCHANGE_ROW_DIMENSION = 1,
+  GAMUT_EXCHANGE_SITE_DIMENSION = 2,
+  GAMUT_EXCHANGE_AXIS_DIMENSION = 3
 };
 
 typedef struct gamut_exchange gamut_exchange;
@@ -109,6 +121,31 @@ GAMUT_API int gamut_exchange_add_support(gamut_exchange* s, const char* name, co
 GAMUT_API int gamut_exchange_add_quantity(gamut_exchange* s, const char* name, const char* units,
                                           const char* support, const double* values,
                                           int64_t n_values, gamut_error* err);
+/* A fixed numeric axis of n coordinates, possibly none, independent of rows
+ * and supports: finite, unique, not netCDF's default double fill value,
+ * kept in the caller's order; units are the coordinates'.  At most 2^24
+ * coordinates, and 64 axes per study. */
+GAMUT_API int gamut_exchange_add_coordinate_axis(gamut_exchange* s, const char* name,
+                                                 const char* units, const double* coordinates,
+                                                 int64_t n, gamut_error* err);
+/* A fixed labeled axis of n labels, possibly none, kept in the caller's
+ * order: unique, each 1 to 64 bytes and a legal name (so never holding
+ * '/').  At most 256 labels.  A label axis has no units. */
+GAMUT_API int gamut_exchange_add_label_axis(gamut_exchange* s, const char* name,
+                                            const char* const* labels, int64_t n,
+                                            gamut_error* err);
+/* A quantity with fixed axes.  Its dimensions are the rows; when support is
+ * neither NULL nor "", that support's sites; then axes[0] to
+ * axes[n_axes - 1], at most 8 different axes of the study.  values holds
+ * the product of their extents in C order, the last dimension fastest;
+ * the product of the nonzero extents is at most 2^28, even when another
+ * extent is 0.  Without a support it is an array quantity.  With n_axes 0
+ * this is gamut_exchange_add_quantity. */
+GAMUT_API int gamut_exchange_add_quantity_on_axes(gamut_exchange* s, const char* name,
+                                                  const char* units, const char* support,
+                                                  const char* const* axes, int64_t n_axes,
+                                                  const double* values, int64_t n_values,
+                                                  gamut_error* err);
 /* Pair k claims that site from_sites[k] of from_support is site to_sites[k]
  * of to_support. */
 GAMUT_API int gamut_exchange_add_correspondence(gamut_exchange* s, const char* name,
@@ -167,13 +204,46 @@ GAMUT_API int gamut_exchange_support_sites(const gamut_exchange* s, int64_t inde
                                            int64_t* site_ids, int64_t ids_capacity,
                                            double* points, int64_t points_capacity,
                                            gamut_error* err);
-/* support is "" for a scalar quantity. */
+/* support is "" for a scalar quantity.  A quantity with fixed axes fails,
+ * so it is never taken for a scalar or node quantity; it is described by
+ * gamut_exchange_quantity_info. */
 GAMUT_API int gamut_exchange_quantity(const gamut_exchange* s, int64_t index, char* name,
                                       size_t name_size, char* units, size_t units_size,
                                       char* support, size_t support_size, int64_t* n_values,
                                       gamut_error* err);
+/* The values of any quantity, in C order. */
 GAMUT_API int gamut_exchange_quantity_values(const gamut_exchange* s, int64_t index,
                                              double* values, int64_t capacity, gamut_error* err);
+/* Any quantity: support is "" when it has no sites; *rank is its number of
+ * dimensions (rows, sites if any, fixed axes), at most 10; *n_values the
+ * product of their extents. */
+GAMUT_API int gamut_exchange_quantity_info(const gamut_exchange* s, int64_t index, char* name,
+                                           size_t name_size, char* units, size_t units_size,
+                                           char* support, size_t support_size, int64_t* rank,
+                                           int64_t* n_values, gamut_error* err);
+/* Dimension d of a quantity, 0 <= d < rank: what it is (a
+ * GAMUT_EXCHANGE_*_DIMENSION), its name ("row", the support's or the
+ * axis's) and its extent. */
+GAMUT_API int gamut_exchange_quantity_dimension(const gamut_exchange* s, int64_t index,
+                                                int64_t d, int* role, char* name,
+                                                size_t name_size, int64_t* extent,
+                                                gamut_error* err);
+/* A fixed axis: kind is GAMUT_EXCHANGE_COORDINATES or _LABELS; units are ""
+ * for a label axis; *length is its number of positions. */
+GAMUT_API int gamut_exchange_axis(const gamut_exchange* s, int64_t index, char* name,
+                                  size_t name_size, int* kind, char* units, size_t units_size,
+                                  int64_t* length, gamut_error* err);
+/* A coordinate axis's coordinates in order; capacity >= length.  A label
+ * axis fails. */
+GAMUT_API int gamut_exchange_axis_coordinates(const gamut_exchange* s, int64_t index,
+                                              double* coordinates, int64_t capacity,
+                                              gamut_error* err);
+/* The label at `position` of a label axis; GAMUT_EXCHANGE_NAME_SIZE bytes
+ * hold any.  *length is its length in bytes without the NUL.  A coordinate
+ * axis fails. */
+GAMUT_API int gamut_exchange_axis_label(const gamut_exchange* s, int64_t index, int64_t position,
+                                        char* label, size_t label_size, size_t* length,
+                                        gamut_error* err);
 GAMUT_API int gamut_exchange_correspondence(const gamut_exchange* s, int64_t index, char* name,
                                             size_t name_size, char* from_support,
                                             size_t from_size, char* to_support, size_t to_size,
@@ -199,7 +269,9 @@ typedef struct gamut_exchange_model gamut_exchange_model;
 GAMUT_API const char* gamut_exchange_affine_operator(void);
 
 /* Writes a new model file at path.  layout is a study holding input and
- * output as node quantities on two different supports; the model takes
+ * output as node quantities without fixed axes on two different supports
+ * (a quantity with any fixed axis, even of length 1, is refused); its other
+ * axes and quantities do not matter.  The model takes
  * both supports whole, the two quantities' units and layout's marking, and
  * none of its rows, values or note.  model_id (1 to 255 bytes) and
  * revision (>= 1) are the model's identity; no parent revision is set.
@@ -266,7 +338,8 @@ GAMUT_API int gamut_exchange_model_coefficients(const gamut_exchange_model* m, d
  * input support by name, in the same units, with the same site IDs in the
  * same order at the same points (a query listing them in another order is
  * refused, not realigned), and the input quantity by name, a node quantity
- * on it in the port's units.  Nothing else of query is read.  Data in the
+ * on it without fixed axes in the port's units.  Nothing else of query is
+ * read.  Data in the
  * query that looks like the output, even under the output's name, is not
  * an input: it is deliberately ignored, never compared, and has no implied
  * correspondence to the model's output.  A consumer comparing the two

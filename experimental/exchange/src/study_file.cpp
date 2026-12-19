@@ -31,6 +31,10 @@ const char kMarkerAttr[] = "gamut_draft";
 const char kKindAttr[] = "gamut_kind";
 const char kUnitsAttr[] = "units";
 const char kSupportAttr[] = "gamut_support";
+// A quantity's fixed axes and a label axis's labels, each a list joined by
+// kNameSeparator.
+const char kAxesAttr[] = "gamut_axes";
+const char kLabelsAttr[] = "gamut_labels";
 const char kFromAttr[] = "gamut_from";
 const char kToAttr[] = "gamut_to";
 const char kFileIdAttr[] = "file_id";
@@ -67,7 +71,11 @@ const char kDimensionPhrase[] = "This is a netCDF dimension but not a netCDF var
 // The values of gamut_kind.
 const char kSupportKind[] = "support";
 const char kPointsKind[] = "points";
+const char kCoordinatesKind[] = "coordinates";
+const char kLabelsKind[] = "labels";
+// A row quantity without fixed axes, one with them, a node quantity.
 const char kScalarKind[] = "scalar";
+const char kArrayKind[] = "array";
 const char kNodeKind[] = "node";
 const char kCorrespondenceKind[] = "correspondence";
 const char kWeightsKind[] = "weights";
@@ -106,13 +114,24 @@ AttrValue text(const std::string& s) { return AttrValue::text(s); }
 
 // --- writing -------------------------------------------------------------
 
-// A coordinate variable: the dimension `name` and its int64 IDs.
-void write_coordinate(File& f, const std::string& name, const std::vector<std::int64_t>& ids) {
+// A coordinate variable: the dimension `name` and its n values.
+void write_coordinate(File& f, const std::string& name, DType dtype, std::size_t n,
+                      const void* data) {
   const std::string path = at_root(name);
-  const hsize_t n = extent(ids.size());
-  f.create_dataset(path, DType::Int64, 0, {n}, {}, {}, {}, true);
-  f.write(path, DType::Int64, {0}, {n}, ids.data());
+  f.create_dataset(path, dtype, 0, {extent(n)}, {}, {}, {}, true);
+  f.write(path, dtype, {0}, {extent(n)}, data);
   f.mark_coordinate_scale(path, name);
+}
+
+void write_coordinate(File& f, const std::string& name, const std::vector<std::int64_t>& ids) {
+  write_coordinate(f, name, DType::Int64, ids.size(), ids.data());
+}
+
+// 0, 1, ..., n - 1: the coordinate variable of a label axis.
+std::vector<std::int64_t> positions(std::size_t n) {
+  std::vector<std::int64_t> out(n);
+  for (std::size_t k = 0; k < n; ++k) out[k] = static_cast<std::int64_t>(k);
+  return out;
 }
 
 // A contiguous dataset of `shape`, written whole, axis k attached to the
@@ -151,6 +170,23 @@ void write_supports(File& f, const std::vector<Support>& supports) {
   }
 }
 
+// Each axis a coordinate variable: its float64 coordinates with their
+// units, or its positions with its labels.
+void write_axes(File& f, const std::vector<Axis>& axes) {
+  for (const Axis& a : axes) {
+    const std::string path = at_root(a.name);
+    if (a.kind == AxisKind::Coordinates) {
+      write_coordinate(f, a.name, DType::Float64, a.coordinates.size(), a.coordinates.data());
+      f.write_attr(path, kKindAttr, text(kCoordinatesKind));
+      f.write_attr(path, kUnitsAttr, text(a.units));
+    } else {
+      write_coordinate(f, a.name, positions(a.labels.size()));
+      f.write_attr(path, kKindAttr, text(kLabelsKind));
+      f.write_attr(path, kLabelsAttr, text(join_names(a.labels)));
+    }
+  }
+}
+
 void write_attribution(File& f, const Attribution& a) {
   f.write_attr("/", kOperatorAttr, text(a.op));
   f.write_attr("/", kModelIdAttr, text(a.model_id));
@@ -166,22 +202,27 @@ void write_layout(File& f, const Study& s) {
   if (s.attribution) write_attribution(f, *s.attribution);
 
   write_coordinate(f, kRow, s.rows);
-  const hsize_t rows = extent(s.rows.size());
 
   write_supports(f, s.supports);
+  write_axes(f, s.axes);
 
   for (const Quantity& q : s.quantities) {
     const std::string path = at_root(q.name);
-    if (q.association == Association::Row) {
-      write_array(f, q.name, DType::Float64, {rows}, q.values.data(), {kRow});
-      f.write_attr(path, kKindAttr, text(kScalarKind));
-    } else {
-      const hsize_t sites = extent(s.find_support(q.support)->site_ids.size());
-      write_array(f, q.name, DType::Float64, {rows, sites}, q.values.data(), {kRow, q.support});
+    std::vector<hsize_t> shape;
+    std::vector<std::string> scales;
+    for (const Dimension& d : shape_of(s, q).dims) {
+      shape.push_back(static_cast<hsize_t>(d.extent));
+      scales.push_back(d.name);
+    }
+    write_array(f, q.name, DType::Float64, shape, q.values.data(), scales);
+    if (q.association == Association::Node) {
       f.write_attr(path, kKindAttr, text(kNodeKind));
       f.write_attr(path, kSupportAttr, text(q.support));
+    } else {
+      f.write_attr(path, kKindAttr, text(q.axes.empty() ? kScalarKind : kArrayKind));
     }
     f.write_attr(path, kUnitsAttr, text(q.units));
+    if (!q.axes.empty()) f.write_attr(path, kAxesAttr, text(join_names(q.axes)));
   }
 
   if (!s.correspondences.empty()) f.make_scale(at_root(kEndDim), 2, false);
@@ -292,6 +333,8 @@ class Reader {
   Metadata read_metadata(const Attrs& root) const;
   std::vector<std::int64_t> read_rows();
   Support read_support(const std::string& name, const std::vector<RawAttr>& raw);
+  Axis read_axis(const std::string& name, const std::string& kind,
+                 const std::vector<RawAttr>& raw);
   Quantity read_quantity(const std::string& name, const std::string& kind,
                          const std::vector<RawAttr>& raw, const Study& study);
   Correspondence read_correspondence(const std::string& name, const std::vector<RawAttr>& raw);
@@ -446,14 +489,14 @@ void Reader::check_axes(const DsetInfo& info, const std::vector<std::string>& sc
 template <class T>
 std::vector<T> Reader::read_all(const std::string& name, const DsetInfo& info, DType dtype,
                                 const std::string& subject) {
-  std::size_t n = 1;
-  for (const hsize_t e : info.shape) {
-    need(e <= kMaxValues && (e == 0 || n <= kMaxValues / static_cast<std::size_t>(e)), "X11",
-         quoted(name) + " holds more than " + std::to_string(kMaxValues) +
-             " values, more than this draft reads",
-         subject);
-    n *= static_cast<std::size_t>(e);
-  }
+  // Bounded as a quantity is: an extent of 0 hides no oversized product.
+  ExtentProduct size;
+  for (const hsize_t e : info.shape) size.multiply(e);
+  need(size.fits(), "X11",
+       quoted(name) + ": its nonzero extents multiply to more than " +
+           std::to_string(kMaxValues) + ", the most values this draft reads",
+       subject);
+  const std::size_t n = static_cast<std::size_t>(size.values());
   const std::size_t bytes = n * sizeof(T);
   need(bytes <= kMaxTotalBytes - bytes_, "X11",
        "the file holds more than " + std::to_string(kMaxTotalBytes) +
@@ -547,42 +590,126 @@ Support Reader::read_support(const std::string& name, const std::vector<RawAttr>
   return s;
 }
 
+Axis Reader::read_axis(const std::string& name, const std::string& kind,
+                       const std::vector<RawAttr>& raw) {
+  const std::string subject = axis_path(name);
+  Axis a;
+  a.name = name;
+  if (kind == kCoordinatesKind) {
+    const Attrs attrs =
+        checked(raw, {{kKindAttr, AttrKind::Text}, {kUnitsAttr, AttrKind::Text}}, subject);
+    const auto units = attrs.find(kUnitsAttr);
+    need(units != attrs.end(), "X9", subject + " has no units", subject);
+    a.units = units->second.as_text();
+    const DsetInfo info = values(name, H5T_IEEE_F64LE, 1, subject);
+    check_coordinate(name, info, attrs, subject);
+    need(info.shape[0] <= kMaxAxisLength, "X11",
+         subject + " has " + std::to_string(info.shape[0]) +
+             " coordinates; this draft reads at most " + std::to_string(kMaxAxisLength),
+         subject);
+    a.coordinates = read_all<double>(name, info, DType::Float64, subject);
+    return a;
+  }
+  a.kind = AxisKind::Labels;
+  const Attrs attrs =
+      checked(raw, {{kKindAttr, AttrKind::Text}, {kLabelsAttr, AttrKind::Text}}, subject);
+  const auto labels = attrs.find(kLabelsAttr);
+  need(labels != attrs.end(), "X2", subject + " is a label axis and has no " + kLabelsAttr,
+       subject);
+  const DsetInfo info = values(name, H5T_STD_I64LE, 1, subject);
+  check_coordinate(name, info, attrs, subject);
+  const hsize_t n = info.shape[0];
+  need(n <= kMaxLabels, "X11",
+       subject + " has " + std::to_string(n) + " positions; a label axis has at most " +
+           std::to_string(kMaxLabels),
+       subject);
+  const std::string joined = labels->second.as_text();
+  need(joined.size() <= kMaxLabelsBytes, "X11",
+       subject + ": " + kLabelsAttr + " is longer than " + std::to_string(kMaxLabelsBytes) +
+           " bytes",
+       subject);
+  a.labels = split_names(joined);
+  need(a.labels.size() == n, "X5",
+       subject + " has " + std::to_string(n) + " positions and " +
+           std::to_string(a.labels.size()) + " labels",
+       subject);
+  const std::vector<std::int64_t> at = read_all<std::int64_t>(name, info, DType::Int64, subject);
+  for (std::size_t k = 0; k < at.size(); ++k) {
+    if (at[k] == static_cast<std::int64_t>(k)) continue;
+    throw Error("X7",
+                subject + ": position " + std::to_string(k) + " holds " +
+                    internal::format_i64(at[k]) +
+                    "; a label axis numbers its positions from 0 in order",
+                subject);
+  }
+  return a;
+}
+
 Quantity Reader::read_quantity(const std::string& name, const std::string& kind,
                                const std::vector<RawAttr>& raw, const Study& study) {
   const std::string subject = quantity_path(name);
   Quantity q;
   q.name = name;
   Attrs attrs;
-  DsetInfo info;
-  const hsize_t rows = extent(study.rows.size());
-  if (kind == kScalarKind) {
-    attrs = checked(raw, {{kKindAttr, AttrKind::Text}, {kUnitsAttr, AttrKind::Text}}, subject);
-    info = values(name, H5T_IEEE_F64LE, 1, subject);
-    need(info.shape[0] == rows, "X5",
-         subject + " has " + std::to_string(info.shape[0]) + " values for " +
-             std::to_string(rows) + " rows",
-         subject);
-    check_axes(info, {kRow}, subject);
-  } else {
+  if (kind == kNodeKind) {
     q.association = Association::Node;
     attrs = checked(raw, {{kKindAttr, AttrKind::Text}, {kUnitsAttr, AttrKind::Text},
-                          {kSupportAttr, AttrKind::Text}},
+                          {kSupportAttr, AttrKind::Text}, {kAxesAttr, AttrKind::Text}},
                     subject);
     const auto support = attrs.find(kSupportAttr);
     need(support != attrs.end(), "X2", subject + " is a node quantity and names no support",
          subject);
     q.support = support->second.as_text();
-    const Support* s = study.find_support(q.support);
-    need(s != nullptr, "X3",
-         subject + " is defined on " + quoted(q.support) + ", which is not a support", subject);
-    info = values(name, H5T_IEEE_F64LE, 2, subject);
-    const hsize_t sites = extent(s->site_ids.size());
-    need(info.shape[0] == rows && info.shape[1] == sites, "X5",
-         subject + " is not rows x sites (" + std::to_string(rows) + " x " +
-             std::to_string(sites) + ") of " + quoted(q.support),
+  } else {
+    attrs = checked(raw, {{kKindAttr, AttrKind::Text}, {kUnitsAttr, AttrKind::Text},
+                          {kAxesAttr, AttrKind::Text}},
+                    subject);
+    // The kind says whether a row quantity has fixed axes: a scalar has
+    // none, an array one or more.
+    const bool declared = attrs.count(kAxesAttr) == 1;
+    need(kind != kScalarKind || !declared, "X2",
+         subject + " is a scalar quantity and declares " + kAxesAttr +
+             "; a row quantity with fixed axes is an array",
          subject);
-    check_axes(info, {kRow, q.support}, subject);
+    need(kind != kArrayKind || declared, "X2",
+         subject + " is an array quantity and declares no " + kAxesAttr +
+             "; a row quantity without fixed axes is a scalar",
+         subject);
   }
+  const auto axes = attrs.find(kAxesAttr);
+  if (axes != attrs.end()) {
+    const std::string joined = axes->second.as_text();
+    need(!joined.empty(), "X2",
+         subject + ": " + kAxesAttr + " is empty; a quantity without fixed axes has none",
+         subject);
+    need(joined.size() <= kMaxAxesBytes, "X11",
+         subject + ": " + kAxesAttr + " is longer than " + std::to_string(kMaxAxesBytes) +
+             " bytes",
+         subject);
+    q.axes = split_names(joined);
+    need(q.axes.size() <= kMaxQuantityAxes, "X11",
+         subject + " has " + std::to_string(q.axes.size()) +
+             " fixed axes; this draft reads at most " + std::to_string(kMaxQuantityAxes),
+         subject);
+  }
+  // The dimensions the quantity declares, in order, each with its scale and
+  // its extent; every one is then decided by the scale attached to it.
+  std::vector<std::string> scales;
+  std::vector<hsize_t> want;
+  for (const Dimension& d : shape_of(study, q).dims) {
+    scales.push_back(d.name);
+    want.push_back(static_cast<hsize_t>(d.extent));
+  }
+  const DsetInfo info = values(name, H5T_IEEE_F64LE, want.size(), subject);
+  if (info.shape != want) {
+    std::string axes_text, extents_text;
+    for (std::size_t k = 0; k < want.size(); ++k) {
+      axes_text += (k == 0 ? "" : " x ") + scales[k];
+      extents_text += (k == 0 ? "" : " x ") + std::to_string(want[k]);
+    }
+    throw Error("X5", subject + " is not " + axes_text + " (" + extents_text + ")", subject);
+  }
+  check_axes(info, scales, subject);
   const auto units = attrs.find(kUnitsAttr);
   need(units != attrs.end(), "X9", subject + " has no units", subject);
   q.units = units->second.as_text();
@@ -757,11 +884,13 @@ Study Reader::read() {
 
   study.rows = read_rows();
 
-  std::vector<Named> supports, quantities, correspondences;
+  std::vector<Named> supports, axes, quantities, correspondences;
   for (Named& n : named_objects()) {
     if (n.kind == kSupportKind) {
       supports.push_back(std::move(n));
-    } else if (n.kind == kScalarKind || n.kind == kNodeKind) {
+    } else if (n.kind == kCoordinatesKind || n.kind == kLabelsKind) {
+      axes.push_back(std::move(n));
+    } else if (n.kind == kScalarKind || n.kind == kArrayKind || n.kind == kNodeKind) {
       quantities.push_back(std::move(n));
     } else if (n.kind == kCorrespondenceKind) {
       correspondences.push_back(std::move(n));
@@ -770,12 +899,14 @@ Study Reader::read() {
                             ", which this draft does not define in a study", n.name);
     }
   }
-  need(supports.size() <= kMaxSupports && quantities.size() <= kMaxQuantities &&
-           correspondences.size() <= kMaxCorrespondences,
-       "X11", "the file holds more supports, quantities or correspondences than this draft reads",
+  need(supports.size() <= kMaxSupports && axes.size() <= kMaxAxes &&
+           quantities.size() <= kMaxQuantities && correspondences.size() <= kMaxCorrespondences,
+       "X11",
+       "the file holds more supports, axes, quantities or correspondences than this draft reads",
        "");
 
   study.supports = read_supports(supports);
+  for (const Named& a : axes) study.axes.push_back(read_axis(a.name, a.kind, a.raw));
   for (const Named& q : quantities) {
     study.quantities.push_back(read_quantity(q.name, q.kind, q.raw, study));
   }
