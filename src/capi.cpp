@@ -15,6 +15,7 @@
 #include <string>
 #include <vector>
 
+#include "capi_common.hpp"
 #include "copy.hpp"
 #include "evaluate.hpp"
 #include "h5.hpp"
@@ -38,6 +39,16 @@ using gamut_core::internal::Geometry;
 using gamut_core::internal::Reader;
 using gamut_core::internal::Schema;
 using gamut_core::internal::Writer;
+using gamut_core::internal::clear;
+using gamut_core::internal::fail;
+using gamut_core::internal::hdf5_mutex;
+using gamut_core::internal::Lock;
+
+// The library's one HDF5 lock (capi_common.hpp).
+std::recursive_mutex& gamut_core::internal::hdf5_mutex() {
+  static std::recursive_mutex* m = new std::recursive_mutex();
+  return *m;
+}
 
 struct gamut_file {
   std::unique_ptr<Writer> writer;
@@ -68,52 +79,6 @@ namespace {
 
 const char kVersion[] = "2.3.2";
 const char kFormat[] = "gamut/1";
-
-// HDF5 keeps process-wide state and may be built without its thread-safety
-// option, so two handles are not independent: every call that reaches a
-// file holds this lock, and calls from several threads take turns.  Never
-// destroyed, so a handle closed during process exit still finds it.
-std::recursive_mutex& hdf5_mutex() {
-  static std::recursive_mutex* m = new std::recursive_mutex();
-  return *m;
-}
-
-// The lock, taken by every call that reaches HDF5; on the way in it turns
-// off HDF5's error printing on this thread (quiet_hdf5).
-struct Lock {
-  explicit Lock(std::recursive_mutex& m) : guard(m) { gamut_core::internal::quiet_hdf5(); }
-  std::lock_guard<std::recursive_mutex> guard;
-};
-
-void copy_into(char* dst, std::size_t size, const std::string& src) {
-  if (size == 0) return;
-  const std::size_t n = src.size() < size - 1 ? src.size() : size - 1;
-  std::memcpy(dst, src.data(), n);
-  dst[n] = '\0';
-}
-
-int fail(gamut_error* err) {
-  if (err == nullptr) return 1;
-  std::memset(err, 0, sizeof *err);
-  try {
-    throw;
-  } catch (const Error& e) {
-    copy_into(err->rule, sizeof err->rule, e.rule());
-    copy_into(err->path, sizeof err->path, e.path());
-    copy_into(err->message, sizeof err->message, e.what());
-  } catch (const std::bad_alloc&) {
-    copy_into(err->message, sizeof err->message, "out of memory");
-  } catch (const std::exception& e) {
-    copy_into(err->message, sizeof err->message, e.what());
-  } catch (...) {
-    copy_into(err->message, sizeof err->message, "unknown failure");
-  }
-  return 1;
-}
-
-void clear(gamut_error* err) {
-  if (err != nullptr) std::memset(err, 0, sizeof *err);
-}
 
 std::string str(const char* s) { return s == nullptr ? std::string() : std::string(s); }
 
