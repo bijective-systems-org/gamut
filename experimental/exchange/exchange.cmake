@@ -28,50 +28,27 @@ endif()
 target_link_libraries(exchange_evaluate_model PRIVATE gamut)
 
 if(GAMUT_BUILD_TESTS)
-  # Linked to the core's objects, as the core's own tests are, so the files
-  # it breaks with plain HDF5 calls and the core share one HDF5, and it can
-  # hold the core's HDF5 lock.
-  add_executable(exchange_tests ${GAMUT_EXCHANGE_DIR}/tests/exchange_tests.cpp
-                 $<TARGET_OBJECTS:gamut_core_objects>)
-  target_include_directories(exchange_tests PRIVATE
-    ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src ${GAMUT_EXCHANGE_DIR}/include
-    ${HDF5_INCLUDE_DIRS})
-  target_compile_definitions(exchange_tests PRIVATE ${HDF5_DEFINITIONS} ${GAMUT_OWN_HDF5})
-  target_compile_options(exchange_tests PRIVATE ${GAMUT_WARNINGS} ${GAMUT_SANITIZER_FLAGS})
-  target_link_libraries(exchange_tests PRIVATE ${HDF5_HL_LIBRARIES} ${HDF5_C_LIBRARIES}
-                        ZLIB::ZLIB Threads::Threads)
-  add_test(NAME exchange_tests COMMAND exchange_tests
-           WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+  # The tests share the core's HDF5 instance so they can also check the
+  # stored layout directly and hold the same lock while editing fixtures.
+  function(gamut_exchange_test target source)
+    add_executable(${target} ${GAMUT_EXCHANGE_DIR}/tests/${source}
+                   $<TARGET_OBJECTS:gamut_core_objects>)
+    target_include_directories(${target} PRIVATE
+      ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src
+      ${GAMUT_EXCHANGE_DIR}/include ${GAMUT_EXCHANGE_DIR}/src ${HDF5_INCLUDE_DIRS})
+    target_compile_definitions(${target} PRIVATE ${HDF5_DEFINITIONS} ${GAMUT_OWN_HDF5})
+    target_compile_options(${target} PRIVATE ${GAMUT_WARNINGS} ${GAMUT_FP_FLAGS}
+                           ${GAMUT_SANITIZER_FLAGS})
+    target_link_libraries(${target} PRIVATE ${HDF5_HL_LIBRARIES} ${HDF5_C_LIBRARIES}
+                          ZLIB::ZLIB Threads::Threads)
+    add_test(NAME ${target} COMMAND ${target}
+             WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+  endfunction()
 
-  # New revisions, and the publication of every new file, through the C
-  # interface; and the two internal seams no C call can reach cheaply: the
-  # size preflight and the tidying after publication.
-  add_executable(exchange_revision_tests ${GAMUT_EXCHANGE_DIR}/tests/revision_tests.cpp
-                 $<TARGET_OBJECTS:gamut_core_objects>)
-  target_include_directories(exchange_revision_tests PRIVATE
-    ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src ${GAMUT_EXCHANGE_DIR}/include
-    ${GAMUT_EXCHANGE_DIR}/src)
-  target_compile_options(exchange_revision_tests PRIVATE ${GAMUT_WARNINGS}
-                         ${GAMUT_SANITIZER_FLAGS})
-  target_link_libraries(exchange_revision_tests PRIVATE ${HDF5_HL_LIBRARIES}
-                        ${HDF5_C_LIBRARIES} ZLIB::ZLIB Threads::Threads)
-  add_test(NAME exchange_revision_tests COMMAND exchange_revision_tests
-           WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
-
-  # Models and predictions through the C interface; files broken with plain
-  # HDF5 calls, so linked to the core's objects as exchange_tests is.
-  add_executable(exchange_model_tests ${GAMUT_EXCHANGE_DIR}/tests/model_tests.cpp
-                 $<TARGET_OBJECTS:gamut_core_objects>)
-  target_include_directories(exchange_model_tests PRIVATE
-    ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src ${GAMUT_EXCHANGE_DIR}/include
-    ${HDF5_INCLUDE_DIRS})
-  target_compile_definitions(exchange_model_tests PRIVATE ${HDF5_DEFINITIONS} ${GAMUT_OWN_HDF5})
-  target_compile_options(exchange_model_tests PRIVATE ${GAMUT_WARNINGS} ${GAMUT_FP_FLAGS}
-                         ${GAMUT_SANITIZER_FLAGS})
-  target_link_libraries(exchange_model_tests PRIVATE ${HDF5_HL_LIBRARIES} ${HDF5_C_LIBRARIES}
-                        ZLIB::ZLIB Threads::Threads)
-  add_test(NAME exchange_model_tests COMMAND exchange_model_tests
-           WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+  gamut_exchange_test(exchange_tests exchange_tests.cpp)
+  gamut_exchange_test(exchange_revision_tests revision_tests.cpp)
+  gamut_exchange_test(exchange_model_tests model_tests.cpp)
+  gamut_exchange_test(exchange_missing_tests missing_tests.cpp)
 
   # The Python examples (README.md beside this file) and the glue's own
   # test, run when Python 3.11 or later with NumPy is found; no other test
