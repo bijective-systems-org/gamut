@@ -96,6 +96,8 @@ struct Spec {
   const char* input_units = "K";
   const char* input_support = "left";   // "": a scalar
   bool with_flux = false;               // a second quantity on left
+  bool input_on_axis = false;           // temp_left with a fixed axis of one label
+  bool with_axes = false;               // an axis, and quantities on it, beside the ports
   double answer = -1;                   // every value of temp_right
 };
 
@@ -145,11 +147,34 @@ Study build(const Spec& spec) {
     const std::string on = spec.input_support;
     const std::vector<int64_t> none;
     const std::vector<int64_t>& sites = on.empty() ? none : (on == "left" ? spec.left : spec.right);
-    add_quantity(s.get(), "temp_left", spec.input_units, spec.input_support,
-                 values(spec.rows, sites, temp));
+    const std::vector<double> v = values(spec.rows, sites, temp);
+    if (spec.input_on_axis) {
+      // The same values, each now at the one position of an axis.
+      const char* label = "x";
+      const char* axis = "component";
+      CHECK(gamut_exchange_add_label_axis(s.get(), axis, &label, 1, &err) == 0);
+      CHECK(gamut_exchange_add_quantity_on_axes(s.get(), "temp_left", spec.input_units,
+                                                spec.input_support, &axis, 1, v.data(),
+                                                count(v.size()), &err) == 0);
+    } else {
+      add_quantity(s.get(), "temp_left", spec.input_units, spec.input_support, v);
+    }
   }
   if (spec.with_flux) {
     add_quantity(s.get(), "flux_left", "W", "left", values(spec.rows, spec.left, temp));
+  }
+  if (spec.with_axes) {
+    const std::vector<double> freq = {1, 2};
+    const char* axis = "freq";
+    CHECK(gamut_exchange_add_coordinate_axis(s.get(), axis, "Hz", freq.data(), 2, &err) == 0);
+    const std::vector<double> spectrum(2 * spec.rows.size(), 0.5);
+    CHECK(gamut_exchange_add_quantity_on_axes(s.get(), "spectrum", "Pa", nullptr, &axis, 1,
+                                              spectrum.data(), count(spectrum.size()),
+                                              &err) == 0);
+    const std::vector<double> vector_right(2 * spec.rows.size() * spec.right.size(), 1.5);
+    CHECK(gamut_exchange_add_quantity_on_axes(s.get(), "temp_vector", "K", "right", &axis, 1,
+                                              vector_right.data(), count(vector_right.size()),
+                                              &err) == 0);
   }
   add_quantity(s.get(), "temp_right", "K", "right",
                std::vector<double>(spec.rows.size() * spec.right.size(), spec.answer));
@@ -417,6 +442,22 @@ bool reattach(hid_t f, const char* dataset, const char* from, const char* to, un
   if (a >= 0) H5Dclose(a);
   if (d >= 0) H5Dclose(d);
   return ok;
+}
+
+// A coordinate axis `name` of one coordinate, laid out as the library lays
+// one out.
+bool add_axis(hid_t f, const char* name) {
+  const hsize_t one = 1;
+  const double value = 0;
+  const hid_t space = H5Screate_simple(1, &one, nullptr);
+  const hid_t d = H5Dcreate2(f, name, H5T_IEEE_F64LE, space, H5P_DEFAULT, H5P_DEFAULT,
+                             H5P_DEFAULT);
+  const bool ok = d >= 0 &&
+                  H5Dwrite(d, H5T_NATIVE_DOUBLE, H5S_ALL, H5S_ALL, H5P_DEFAULT, &value) >= 0 &&
+                  H5DSset_scale(d, name) >= 0;
+  if (d >= 0) H5Dclose(d);
+  H5Sclose(space);
+  return ok && text_attr(f, name, "gamut_kind", "coordinates") && text_attr(f, name, "units", "1");
 }
 
 // Writes a whole float64 dataset.
@@ -971,6 +1012,57 @@ void test_distinct_sources() {
                             })) == "ok");
 }
 
+// affine/1 maps one value per row and site: a port with a fixed axis is
+// refused even when the axis has one position, in the layout and in the
+// query. Axes and quantities on them elsewhere change nothing, and a
+// prediction holds no axis.
+void test_fixed_axes() {
+  std::string where;
+  Spec on_axis;
+  on_axis.input_on_axis = true;
+  CHECK(create_model(build(on_axis).get(), ModelArgs(), "input_on_axis.nc", &where) == "M3");
+  CHECK(where == "operator/input");
+  Spec with_axes;
+  with_axes.with_axes = true;
+  const Study layout = build(with_axes);
+  ModelArgs vector_output;
+  vector_output.output = "temp_vector";
+  CHECK(create_model(layout.get(), vector_output, "output_on_axis.nc", &where) == "M3");
+  CHECK(where == "operator/output");
+  CHECK(create_model(layout.get(), ModelArgs(), "beside_axes.nc") == "ok");
+  const Model m = open_model(file("beside_axes.nc"));
+  if (m == nullptr) return;
+
+  Spec q = query_spec();
+  q.input_on_axis = true;
+  CHECK(evaluate(m.get(), build(q).get(), {10, 11}, "forecast", 1, "query_on_axis.nc", &where) ==
+        "P2");
+  CHECK(where == "quantity/temp_left");
+  q = query_spec();
+  q.with_axes = true;
+  CHECK(evaluate(m.get(), build(q).get(), {10, 11}, "forecast", 1, "query_with_axes.nc") == "ok");
+  const Study result = open_study(file("query_with_axes.nc"));
+  if (result == nullptr) return;
+  const ModelArgs args;
+  CHECK(members(result.get(), GAMUT_EXCHANGE_AXES) == 0);
+  CHECK(values_of(result.get(), "temp_right") ==
+        predicted({10, 11}, {1, 2, 3}, args.weights, args.bias));
+
+  // The prediction stays closed: no builder adds an axis, and a file given
+  // one no longer fits its attribution.
+  gamut_error err;
+  const double coordinate = 1;
+  const char* label = "x";
+  CHECK(outcome(gamut_exchange_add_coordinate_axis(result.get(), "extra", "1", &coordinate, 1,
+                                                   &err), err) == "P7");
+  CHECK(outcome(gamut_exchange_add_label_axis(result.get(), "extra", &label, 1, &err), err) ==
+        "P7");
+  CHECK(opened_study(broken(file("query_with_axes.nc"), "prediction_with_axis.nc",
+                            [](hid_t f) { return add_axis(f, "extra"); }),
+                     &where) == "P7");
+  CHECK(where == "attribution");
+}
+
 // No refusal or success left a staged copy behind.
 void test_nothing_staged() {
   for (const auto& entry : std::filesystem::directory_iterator(g_dir->path())) {
@@ -990,6 +1082,7 @@ int main() {
   test_evaluate();
   test_evaluate_refusals();
   test_distinct_sources();
+  test_fixed_axes();
   test_nothing_staged();
   std::printf("exchange_model_tests: %d checks, %d failures\n", g_checks, g_failures);
   return g_failures == 0 ? 0 : 1;

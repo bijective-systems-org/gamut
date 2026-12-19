@@ -274,16 +274,16 @@ std::vector<int64_t> joined(std::vector<int64_t> a, const std::vector<int64_t>& 
 // new file `name` gives: "ok", or the rule of the refusal. A refusal leaves
 // nothing at the path and does not set the count; a success sets it to the
 // batch's rows and reports nothing left over.
-std::string revise(const gamut_exchange* base, const Spec& spec, const std::string& name,
-                   int64_t revision = 4, std::string* where = nullptr) {
-  const Study batch = build(spec);
+std::string revise_with(const gamut_exchange* base, const gamut_exchange* batch,
+                        std::size_t batch_rows, const std::string& name, int64_t revision,
+                        std::string* where) {
   const std::string path = file(name);
   gamut_error err;
   int64_t appended = -1;
-  const int status = gamut_exchange_create_revision(base, batch.get(), revision, path.c_str(),
-                                                    &appended, &err);
+  const int status =
+      gamut_exchange_create_revision(base, batch, revision, path.c_str(), &appended, &err);
   if (status == 0) {
-    CHECK(appended == count(spec.rows.size()));
+    CHECK(appended == count(batch_rows));
     CHECK(err.message[0] == '\0');
   } else {
     CHECK(appended == -1);
@@ -291,6 +291,11 @@ std::string revise(const gamut_exchange* base, const Spec& spec, const std::stri
   }
   if (where != nullptr) *where = err.path;
   return outcome(status, err);
+}
+
+std::string revise(const gamut_exchange* base, const Spec& spec, const std::string& name,
+                   int64_t revision = 4, std::string* where = nullptr) {
+  return revise_with(base, build(spec).get(), spec.rows.size(), name, revision, where);
 }
 
 void test_compose() {
@@ -518,6 +523,200 @@ void test_refusals() {
     CHECK(outcome(gamut_exchange_create_revision(base.get(), batch.get(), 4, nullptr, &appended,
                                                  &err), err) == "error");
   }
+}
+
+// --- fixed axes -------------------------------------------------------------------
+// stress, a node quantity on left with two fixed axes after the sites, and
+// spectrum, an array on one fixed axis. A value depends on the row, the site
+// ID and its positions alone, so a batch listing the sites in another order
+// shows whether each site's whole block moved with it.
+
+struct AxisSpec {
+  const char* file_id = nullptr;
+  int64_t revision = 0;
+  std::vector<int64_t> rows;
+  std::vector<int64_t> left = {1, 2, 3};
+  std::vector<double> freq = {30, 10};
+  const char* freq_units = "Hz";
+  std::vector<const char*> components = {"x", "y", "z"};
+  bool components_as_coordinates = false;
+  std::vector<const char*> stress_axes = {"component", "freq"};
+  bool with_unused = false;   // a label axis no quantity uses
+  // An axis of no positions, before the others on a node quantity and after
+  // them on a row quantity: neither holds a value.
+  bool with_hollow = false;
+};
+
+AxisSpec axis_base() {
+  AxisSpec s;
+  s.file_id = "axes";
+  s.revision = 1;
+  s.rows = {7, kBig};
+  return s;
+}
+
+// Two new rows; left listed in another order.
+AxisSpec axis_batch() {
+  AxisSpec s;
+  s.rows = {11, 12};
+  s.left = {3, 1, 2};
+  return s;
+}
+
+double stress_at(int64_t row, int64_t site, std::size_t i, std::size_t j) {
+  return 1000 * as_double(row % 1000) + 10 * as_double(site) + static_cast<double>(i) +
+         0.125 * static_cast<double>(j);
+}
+
+// rows x sites x n x m values in C order.
+std::vector<double> stress_values(const std::vector<int64_t>& rows,
+                                  const std::vector<int64_t>& sites, std::size_t n,
+                                  std::size_t m) {
+  std::vector<double> out;
+  for (const int64_t r : rows) {
+    for (const int64_t s : sites) {
+      for (std::size_t i = 0; i < n; ++i) {
+        for (std::size_t j = 0; j < m; ++j) out.push_back(stress_at(r, s, i, j));
+      }
+    }
+  }
+  return out;
+}
+
+Study axis_study(const AxisSpec& spec) {
+  gamut_error err;
+  gamut_exchange* raw = nullptr;
+  CHECK(gamut_exchange_new(&raw, &err) == 0);
+  Study s(raw, gamut_exchange_release);
+  if (spec.file_id) CHECK(gamut_exchange_set_text(s.get(), "file_id", spec.file_id, &err) == 0);
+  if (spec.revision) CHECK(gamut_exchange_set_revision(s.get(), spec.revision, 0, 0, &err) == 0);
+  CHECK(gamut_exchange_set_text(s.get(), "marking", "internal", &err) == 0);
+  CHECK(gamut_exchange_set_rows(s.get(), spec.rows.data(), count(spec.rows.size()), &err) == 0);
+  add_support(s.get(), "left", "m", spec.left, kLeft, false);
+  CHECK(gamut_exchange_add_coordinate_axis(s.get(), "freq", spec.freq_units, spec.freq.data(),
+                                           count(spec.freq.size()), &err) == 0);
+  if (spec.components_as_coordinates) {
+    const std::vector<double> c = {1, 2, 3};
+    CHECK(gamut_exchange_add_coordinate_axis(s.get(), "component", "1", c.data(), 3, &err) == 0);
+  } else {
+    CHECK(gamut_exchange_add_label_axis(s.get(), "component", spec.components.data(),
+                                        count(spec.components.size()), &err) == 0);
+  }
+  if (spec.with_unused) {
+    const char* label = "a";
+    CHECK(gamut_exchange_add_label_axis(s.get(), "unused", &label, 1, &err) == 0);
+  }
+  const std::vector<double> stress = stress_values(spec.rows, spec.left, 3, spec.freq.size());
+  CHECK(gamut_exchange_add_quantity_on_axes(s.get(), "stress", "Pa", "left",
+                                            spec.stress_axes.data(),
+                                            count(spec.stress_axes.size()), stress.data(),
+                                            count(stress.size()), &err) == 0);
+  const char* freq = "freq";
+  const std::vector<double> spectrum = stress_values(spec.rows, {0}, 1, spec.freq.size());
+  CHECK(gamut_exchange_add_quantity_on_axes(s.get(), "spectrum", "Pa", nullptr, &freq, 1,
+                                            spectrum.data(), count(spectrum.size()),
+                                            &err) == 0);
+  if (spec.with_hollow) {
+    CHECK(gamut_exchange_add_coordinate_axis(s.get(), "never", "s", nullptr, 0, &err) == 0);
+    const char* early[] = {"never", "component"};
+    const char* late[] = {"freq", "never"};
+    CHECK(gamut_exchange_add_quantity_on_axes(s.get(), "hollow", "Pa", "left", early, 2, nullptr,
+                                              0, &err) == 0);
+    CHECK(gamut_exchange_add_quantity_on_axes(s.get(), "late", "Pa", nullptr, late, 2, nullptr, 0,
+                                              &err) == 0);
+  }
+  return s;
+}
+
+// The values of a quantity of any shape.
+std::vector<double> array_of(const gamut_exchange* s, const char* name) {
+  gamut_error err;
+  int64_t index = -1, n = 0;
+  CHECK(gamut_exchange_find(s, GAMUT_EXCHANGE_QUANTITIES, name, &index, &err) == 0);
+  CHECK(gamut_exchange_quantity_info(s, index, nullptr, 0, nullptr, 0, nullptr, 0, nullptr, &n,
+                                     &err) == 0);
+  std::vector<double> v(size_of(n));
+  CHECK(gamut_exchange_quantity_values(s, index, v.data(), n, &err) == 0);
+  return v;
+}
+
+std::string revise_axes(const gamut_exchange* base, const AxisSpec& spec, const std::string& name,
+                        std::string* where = nullptr) {
+  return revise_with(base, axis_study(spec).get(), spec.rows.size(), name, 2, where);
+}
+
+void test_axes_revision() {
+  gamut_error err;
+  const std::string base_path = file("axes_base.nc");
+  CHECK(gamut_exchange_create(axis_study(axis_base()).get(), base_path.c_str(), &err) == 0);
+  const Study base = open_study(base_path);
+  if (base == nullptr) return;
+
+  // The batch's blocks taken whole, site by site, into the base's order;
+  // the axes as the base has them.
+  CHECK(revise_axes(base.get(), axis_batch(), "axes_revision.nc") == "ok");
+  const Study next = open_study(file("axes_revision.nc"));
+  if (next == nullptr) return;
+  const std::vector<int64_t> rows = {7, kBig, 11, 12};
+  CHECK(rows_of(next.get()) == rows);
+  CHECK(sites_of(next.get(), "left") == std::vector<int64_t>({1, 2, 3}));
+  CHECK(array_of(next.get(), "stress") == stress_values(rows, {1, 2, 3}, 3, 2));
+  CHECK(array_of(next.get(), "spectrum") == stress_values(rows, {0}, 1, 2));
+  int64_t index = -1;
+  std::vector<double> freq(2);
+  CHECK(gamut_exchange_find(next.get(), GAMUT_EXCHANGE_AXES, "freq", &index, &err) == 0);
+  CHECK(gamut_exchange_axis_coordinates(next.get(), index, freq.data(), 2, &err) == 0);
+  CHECK(freq == std::vector<double>({30, 10}));
+
+  // R3: every axis exactly the base's, position by position; never
+  // realigned, though the batch holds the same positions.
+  std::string where;
+  AxisSpec s = axis_batch();
+  s.freq = {10, 30};
+  CHECK(revise_axes(base.get(), s, "freq_reordered.nc", &where) == "R3");
+  CHECK(where == "axis/freq");
+  s.freq = {30, 11};
+  CHECK(revise_axes(base.get(), s, "freq_moved.nc") == "R3");
+  s = axis_batch();
+  s.freq_units = "kHz";
+  CHECK(revise_axes(base.get(), s, "freq_units.nc", &where) == "R3");
+  CHECK(where == "axis/freq");
+  s = axis_batch();
+  s.components = {"y", "x", "z"};
+  CHECK(revise_axes(base.get(), s, "labels_reordered.nc", &where) == "R3");
+  CHECK(where == "axis/component");
+  s = axis_batch();
+  s.components_as_coordinates = true;
+  CHECK(revise_axes(base.get(), s, "labels_as_coordinates.nc", &where) == "R3");
+  CHECK(where == "axis/component");
+
+  // R3: a quantity's fixed axes in the base's order; axes in both inputs.
+  s = axis_batch();
+  s.stress_axes = {"freq", "component"};
+  CHECK(revise_axes(base.get(), s, "axes_swapped.nc", &where) == "R3");
+  CHECK(where == "quantity/stress");
+  s = axis_batch();
+  s.with_unused = true;
+  CHECK(revise_axes(base.get(), s, "extra_axis.nc", &where) == "R3");
+  CHECK(where == "axis/unused");
+  AxisSpec unused = axis_base();
+  unused.with_unused = true;
+  CHECK(revise_axes(axis_study(unused).get(), axis_batch(), "missing_axis.nc", &where) == "R3");
+  CHECK(where == "axis/unused");
+
+  // An axis of no positions, early or late: the revision takes the rows and
+  // still holds no value for those quantities, whatever their rank.
+  AxisSpec hollow_base = axis_base();
+  hollow_base.with_hollow = true;
+  AxisSpec hollow_batch = axis_batch();
+  hollow_batch.with_hollow = true;
+  CHECK(revise_axes(axis_study(hollow_base).get(), hollow_batch, "hollow_revision.nc") == "ok");
+  const Study hollow = open_study(file("hollow_revision.nc"));
+  if (hollow == nullptr) return;
+  CHECK(rows_of(hollow.get()) == rows);
+  CHECK(array_of(hollow.get(), "stress") == stress_values(rows, {1, 2, 3}, 3, 2));
+  CHECK(array_of(hollow.get(), "hollow").empty());
+  CHECK(array_of(hollow.get(), "late").empty());
 }
 
 // A success sets the count with or without an error record; a retry at the
@@ -911,6 +1110,7 @@ int main() {
   test_compose();
   test_empty();
   test_refusals();
+  test_axes_revision();
   test_publish_once();
   test_new_files();
   test_row_limits();
