@@ -6,6 +6,7 @@
 
 #include <hdf5.h>
 
+#include <algorithm>
 #include <initializer_list>
 #include <map>
 #include <set>
@@ -67,12 +68,30 @@ const char kPointsPrefix[] = "gamut_points_";
 const char kPairsPrefix[] = "gamut_pairs_";
 // A quantity's reason plane, present only when a value is missing.
 const char kReasonPrefix[] = "gamut_reason_";
+// A changing support S (SPEC.md 2.9): its catalog's site IDs, geometry
+// offsets, a selector per row and the row offsets its quantities share;
+// the dimensions of its stored sites, of its geometry and of the sites its
+// rows select; and the row offsets' dimension, rows + 1, which every
+// changing support shares.
+const char kIdsPrefix[] = "gamut_ids_";
+const char kGeometryPrefix[] = "gamut_geometry_";
+const char kSelectorPrefix[] = "gamut_selector_";
+const char kOffsetsPrefix[] = "gamut_offsets_";
+const char kSitesPrefix[] = "gamut_sites_";
+const char kBoundaryPrefix[] = "gamut_boundary_";
+const char kSamplesPrefix[] = "gamut_samples_";
+const char kRowBoundaryDim[] = "gamut_row_boundary";
 // How netCDF-C names a dimension that has no coordinate variable.
 const char kDimensionPhrase[] = "This is a netCDF dimension but not a netCDF variable.";
 
 // The values of gamut_kind.
 const char kSupportKind[] = "support";
 const char kPointsKind[] = "points";
+const char kChangingKind[] = "changing";
+const char kIdsKind[] = "ids";
+const char kGeometryKind[] = "geometry";
+const char kSelectorKind[] = "selector";
+const char kOffsetsKind[] = "offsets";
 const char kCoordinatesKind[] = "coordinates";
 const char kLabelsKind[] = "labels";
 // A row quantity without fixed axes, one with them, a node quantity.
@@ -101,6 +120,29 @@ std::string at_root(const std::string& name) { return "/" + name; }
 std::string points_of(const std::string& support) { return kPointsPrefix + support; }
 std::string pairs_of(const std::string& correspondence) { return kPairsPrefix + correspondence; }
 std::string reasons_of(const std::string& quantity) { return kReasonPrefix + quantity; }
+std::string ids_of(const std::string& support) { return kIdsPrefix + support; }
+std::string geometry_of(const std::string& support) { return kGeometryPrefix + support; }
+std::string selector_of(const std::string& support) { return kSelectorPrefix + support; }
+std::string offsets_of(const std::string& support) { return kOffsetsPrefix + support; }
+std::string sites_of(const std::string& support) { return kSitesPrefix + support; }
+std::string boundary_of(const std::string& support) { return kBoundaryPrefix + support; }
+std::string samples_of(const std::string& support) { return kSamplesPrefix + support; }
+// The dimension scale of a quantity's dimension: its own name, or for the
+// sites a changing support's rows select, that support's samples dimension.
+std::string scale_of(const Dimension& d) {
+  return d.role == DimensionRole::Samples ? samples_of(d.name) : d.name;
+}
+bool any_changing(const std::vector<Support>& supports) {
+  return std::any_of(supports.begin(), supports.end(),
+                     [](const Support& s) { return s.changing(); });
+}
+std::string extents_text(const std::vector<hsize_t>& extents) {
+  std::string out;
+  for (std::size_t k = 0; k < extents.size(); ++k) {
+    out += (k == 0 ? "" : " x ") + std::to_string(extents[k]);
+  }
+  return out;
+}
 bool starts_with(const std::string& s, const std::string& prefix) {
   return s.compare(0, prefix.size(), prefix) == 0;
 }
@@ -160,9 +202,47 @@ void write_root(File& f, const Metadata& m) {
   if (m.marking) f.write_attr("/", kMarkingAttr, text(*m.marking));
 }
 
+// A dataset of the layout of a changing support, marked with its kind.
+void write_part(File& f, const std::string& name, const char* kind, DType dtype,
+                const std::vector<hsize_t>& shape, const void* data,
+                const std::vector<std::string>& scales) {
+  write_array(f, name, dtype, shape, data, scales);
+  f.write_attr(at_root(name), kKindAttr, text(kind));
+}
+
+// A changing support: its instance IDs as its coordinate variable; its
+// catalog's site IDs and points on its sites dimension and its geometry on
+// its boundary dimension; a selector per row; the row offsets on the shared
+// row boundary dimension. Its quantities lie on its samples dimension.
+void write_changing(File& f, const Support& s) {
+  write_coordinate(f, s.name, s.instance_ids);
+  f.write_attr(at_root(s.name), kKindAttr, text(kChangingKind));
+  const std::string sites = sites_of(s.name);
+  const std::string boundary = boundary_of(s.name);
+  const hsize_t n_sites = extent(s.site_ids.size());
+  f.make_scale(at_root(sites), n_sites, false);
+  f.make_scale(at_root(boundary), extent(s.geometry.size()), false);
+  f.make_scale(at_root(samples_of(s.name)), static_cast<hsize_t>(s.row_offsets.back()), false);
+  write_part(f, ids_of(s.name), kIdsKind, DType::Int64, {n_sites}, s.site_ids.data(), {sites});
+  const std::string points = points_of(s.name);
+  write_part(f, points, kPointsKind, DType::Float64, {n_sites, 2}, s.points.data(),
+             {sites, kXyDim});
+  f.write_attr(at_root(points), kUnitsAttr, text(s.units));
+  write_part(f, geometry_of(s.name), kGeometryKind, DType::Int64, {extent(s.geometry.size())},
+             s.geometry.data(), {boundary});
+  write_part(f, selector_of(s.name), kSelectorKind, DType::Int64, {extent(s.selectors.size())},
+             s.selectors.data(), {kRow});
+  write_part(f, offsets_of(s.name), kOffsetsKind, DType::Int64, {extent(s.row_offsets.size())},
+             s.row_offsets.data(), {kRowBoundaryDim});
+}
+
 void write_supports(File& f, const std::vector<Support>& supports) {
   if (!supports.empty()) f.make_scale(at_root(kXyDim), 2, false);
   for (const Support& sup : supports) {
+    if (sup.changing()) {
+      write_changing(f, sup);
+      continue;
+    }
     write_coordinate(f, sup.name, sup.site_ids);
     f.write_attr(at_root(sup.name), kKindAttr, text(kSupportKind));
     // The units belong to the coordinates, not to the site IDs.
@@ -206,6 +286,9 @@ void write_layout(File& f, const Study& s) {
   if (s.attribution) write_attribution(f, *s.attribution);
 
   write_coordinate(f, kRow, s.rows);
+  if (any_changing(s.supports)) {
+    f.make_scale(at_root(kRowBoundaryDim), extent(s.rows.size() + 1), false);
+  }
 
   write_supports(f, s.supports);
   write_axes(f, s.axes);
@@ -216,7 +299,7 @@ void write_layout(File& f, const Study& s) {
     std::vector<std::string> scales;
     for (const Dimension& d : shape_of(s, q).dims) {
       shape.push_back(static_cast<hsize_t>(d.extent));
-      scales.push_back(d.name);
+      scales.push_back(scale_of(d));
     }
     write_array(f, q.name, DType::Float64, shape, q.values.data(), scales);
     if (q.association == Association::Node) {
@@ -313,7 +396,9 @@ class Reader {
   Attrs read_root(Content want);
   // The members not named by the layout, each with its gamut_kind, claimed.
   std::vector<Named> named_objects();
-  std::vector<Support> read_supports(const std::vector<Named>& supports);
+  // Fixed and changing supports, in the order given; a changing one selects
+  // an instance for each of `rows` rows.
+  std::vector<Support> read_supports(const std::vector<Named>& supports, std::size_t rows);
   std::optional<Attribution> read_attribution(const Attrs& root) const;
   void read_operator(Model& m);
 
@@ -335,6 +420,17 @@ class Reader {
   void check_coordinate(const std::string& name, const DsetInfo& info, const Attrs& attrs,
                         const std::string& subject) const;
   void check_dimension(const std::string& name, hsize_t length, const std::string& subject) const;
+  // A dimension without variable, as check_dimension decides it, of the
+  // length `*length`, or of any length when it is null; returns the length.
+  hsize_t dimension(const std::string& name, const hsize_t* length,
+                    const std::string& subject) const;
+  // A dataset of a changing support's layout: claimed, marked `kind`, with
+  // no other attribute but its units when `units` is not null (X9 when
+  // absent), of exactly `type`, stored as values() requires, of the extents
+  // `want`, each axis attached to the scale `scales` names. Nothing is read.
+  DsetInfo layout_part(const std::string& name, const char* kind, hid_t type,
+                       const std::vector<std::string>& scales, const std::vector<hsize_t>& want,
+                       const std::string& subject, std::string* units = nullptr);
   void check_axes(const DsetInfo& info, const std::vector<std::string>& scales,
                   const std::string& subject) const;
   template <class T>
@@ -344,6 +440,8 @@ class Reader {
   Metadata read_metadata(const Attrs& root) const;
   std::vector<std::int64_t> read_rows();
   Support read_support(const std::string& name, const std::vector<RawAttr>& raw);
+  Support read_changing_support(const std::string& name, const std::vector<RawAttr>& raw,
+                                std::size_t rows);
   Axis read_axis(const std::string& name, const std::string& kind,
                  const std::vector<RawAttr>& raw);
   Quantity read_quantity(const std::string& name, const std::string& kind,
@@ -469,20 +567,58 @@ void Reader::check_coordinate(const std::string& name, const DsetInfo& info, con
 
 void Reader::check_dimension(const std::string& name, hsize_t length,
                              const std::string& subject) const {
+  dimension(name, &length, subject);
+}
+
+hsize_t Reader::dimension(const std::string& name, const hsize_t* length,
+                          const std::string& subject) const {
   const std::string path = at_root(name);
   const std::string outside = f_.stored_outside(path);
   need(outside.empty(), "X5", outside, subject);
   const Attrs attrs = attributes(name, {}, subject);
   const DsetInfo info = f_.dataset_info(path);
   need(info.is_scale, "X6", quoted(name) + " is not a dimension scale", subject);
-  need(info.shape.size() == 1 && info.shape[0] == length, "X5",
-       "the dimension " + quoted(name) + " is not of length " + std::to_string(length), subject);
+  const bool one_axis = info.shape.size() == 1;
+  if (!one_axis || (length != nullptr && info.shape[0] != *length)) {
+    throw Error("X5",
+                "the dimension " + quoted(name) +
+                    (length == nullptr ? std::string(" is not one-dimensional")
+                                       : " is not of length " + std::to_string(*length)),
+                subject);
+  }
   const auto label = attrs.find("NAME");
   need(label != attrs.end() && starts_with(label->second.as_text(), kDimensionPhrase), "X6",
        "the dimension " + quoted(name) + " is not labeled as a dimension without a variable",
        subject);
   need(attrs.count("DIMENSION_LIST") == 0, "X6",
        quoted(name) + " is a dimension scale with scales of its own", subject);
+  return info.shape[0];
+}
+
+DsetInfo Reader::layout_part(const std::string& name, const char* kind, hid_t type,
+                             const std::vector<std::string>& scales,
+                             const std::vector<hsize_t>& want, const std::string& subject,
+                             std::string* units) {
+  claim(name, subject);
+  const Attrs attrs =
+      units == nullptr
+          ? attributes(name, {{kKindAttr, AttrKind::Text}}, subject)
+          : attributes(name, {{kKindAttr, AttrKind::Text}, {kUnitsAttr, AttrKind::Text}}, subject);
+  const auto marked = attrs.find(kKindAttr);
+  need(marked != attrs.end() && marked->second.as_text() == kind, "X2",
+       quoted(name) + " is not marked " + quoted(kind) + " of " + subject, subject);
+  if (units != nullptr) {
+    const auto at = attrs.find(kUnitsAttr);
+    need(at != attrs.end(), "X9", subject + ": " + quoted(name) + " has no units", subject);
+    *units = at->second.as_text();
+  }
+  const DsetInfo info = values(name, type, want.size(), subject);
+  need(info.shape == want, "X5",
+       quoted(name) + " is " + extents_text(info.shape) + " and its dimensions are " +
+           extents_text(want),
+       subject);
+  check_axes(info, scales, subject);
+  return info;
 }
 
 void Reader::check_axes(const DsetInfo& info, const std::vector<std::string>& scales,
@@ -608,6 +744,70 @@ Support Reader::read_support(const std::string& name, const std::vector<RawAttr>
   return s;
 }
 
+Support Reader::read_changing_support(const std::string& name, const std::vector<RawAttr>& raw,
+                                      std::size_t rows) {
+  const std::string subject = support_path(name);
+  const Attrs attrs = checked(raw, {{kKindAttr, AttrKind::Text}}, subject);
+  // Every part is claimed and decided by its attributes, type, rank,
+  // storage, extents and scales, and the lengths by the core, before any
+  // vector is read. Each dataset's length is its dimension's (X5); how the
+  // lengths relate is the core's (X11, X13).
+  const DsetInfo info = values(name, H5T_STD_I64LE, 1, subject);
+  check_coordinate(name, info, attrs, subject);
+  const hsize_t instances = info.shape[0];
+  need(instances <= kMaxSites, "X11",
+       subject + " has " + std::to_string(instances) + " instances; this draft reads at most " +
+           std::to_string(kMaxSites),
+       subject);
+  const std::string sites = sites_of(name);
+  const std::string boundary = boundary_of(name);
+  const std::string samples = samples_of(name);
+  claim(sites, subject);
+  claim(boundary, subject);
+  claim(samples, subject);
+  const hsize_t n_sites = dimension(sites, nullptr, subject);
+  const hsize_t n_geometry = dimension(boundary, nullptr, subject);
+  const hsize_t n_samples = dimension(samples, nullptr, subject);
+  const hsize_t n_rows = extent(rows);
+
+  const std::string ids = ids_of(name);
+  const DsetInfo ids_info =
+      layout_part(ids, kIdsKind, H5T_STD_I64LE, {sites}, {n_sites}, subject);
+  Support s;
+  s.name = name;
+  s.kind = SupportKind::Changing;
+  const std::string points = points_of(name);
+  const DsetInfo point_info = layout_part(points, kPointsKind, H5T_IEEE_F64LE, {sites, kXyDim},
+                                          {n_sites, 2}, subject, &s.units);
+  const std::string geometry = geometry_of(name);
+  const DsetInfo geometry_info =
+      layout_part(geometry, kGeometryKind, H5T_STD_I64LE, {boundary}, {n_geometry}, subject);
+  const std::string selector = selector_of(name);
+  const DsetInfo selector_info =
+      layout_part(selector, kSelectorKind, H5T_STD_I64LE, {kRow}, {n_rows}, subject);
+  const std::string offsets = offsets_of(name);
+  const DsetInfo offsets_info = layout_part(offsets, kOffsetsKind, H5T_STD_I64LE,
+                                            {kRowBoundaryDim}, {n_rows + 1}, subject);
+  check_catalog_counts({instances, n_geometry, n_sites, n_rows}, subject);
+
+  s.instance_ids = read_all<std::int64_t>(name, info, DType::Int64, subject);
+  s.site_ids = read_all<std::int64_t>(ids, ids_info, DType::Int64, subject);
+  s.points = read_all<double>(points, point_info, DType::Float64, subject);
+  s.geometry = read_all<std::int64_t>(geometry, geometry_info, DType::Int64, subject);
+  s.selectors = read_all<std::int64_t>(selector, selector_info, DType::Int64, subject);
+  s.row_offsets = read_all<std::int64_t>(offsets, offsets_info, DType::Int64, subject);
+  // The catalog before the selectors index it; every row offset against
+  // the one the selectors derive. Its quantities' shapes depend on them.
+  check_support(s);
+  check_support_rows(s, rows);
+  const auto selected = static_cast<std::uint64_t>(s.row_offsets.back());
+  need(n_samples == selected, "X5",
+       "the dimension " + quoted(samples) + " is of length " + std::to_string(n_samples) +
+           " and the rows of " + subject + " select " + std::to_string(selected) + " sites",
+       subject);
+  return s;
+}
+
 Axis Reader::read_axis(const std::string& name, const std::string& kind,
                        const std::vector<RawAttr>& raw) {
   const std::string subject = axis_path(name);
@@ -711,11 +911,13 @@ Quantity Reader::read_quantity(const std::string& name, const std::string& kind,
          subject);
   }
   // The dimensions the quantity declares, in order, each with its scale and
-  // its extent; every one is then decided by the scale attached to it.
+  // its extent; every one is then decided by the scale attached to it. On a
+  // changing support the first is the support's samples dimension, whose
+  // extent its verified row offsets give.
   std::vector<std::string> scales;
   std::vector<hsize_t> want;
   for (const Dimension& d : shape_of(study, q).dims) {
-    scales.push_back(d.name);
+    scales.push_back(scale_of(d));
     want.push_back(static_cast<hsize_t>(d.extent));
   }
   const DsetInfo info = values(name, H5T_IEEE_F64LE, want.size(), subject);
@@ -892,12 +1094,21 @@ std::vector<Named> Reader::named_objects() {
   return out;
 }
 
-std::vector<Support> Reader::read_supports(const std::vector<Named>& supports) {
+std::vector<Support> Reader::read_supports(const std::vector<Named>& supports, std::size_t rows) {
   std::vector<Support> out;
   if (supports.empty()) return out;
   claim(kXyDim, "the supports");
   check_dimension(kXyDim, 2, "the supports");
-  for (const Named& s : supports) out.push_back(read_support(s.name, s.raw));
+  const bool changing = std::any_of(supports.begin(), supports.end(),
+                                    [](const Named& s) { return s.kind == kChangingKind; });
+  if (changing) {
+    claim(kRowBoundaryDim, "the changing supports");
+    check_dimension(kRowBoundaryDim, extent(rows + 1), "the changing supports");
+  }
+  for (const Named& s : supports) {
+    out.push_back(s.kind == kChangingKind ? read_changing_support(s.name, s.raw, rows)
+                                          : read_support(s.name, s.raw));
+  }
   return out;
 }
 
@@ -931,7 +1142,7 @@ Study Reader::read() {
 
   std::vector<Named> supports, axes, quantities, correspondences;
   for (Named& n : named_objects()) {
-    if (n.kind == kSupportKind) {
+    if (n.kind == kSupportKind || n.kind == kChangingKind) {
       supports.push_back(std::move(n));
     } else if (n.kind == kCoordinatesKind || n.kind == kLabelsKind) {
       axes.push_back(std::move(n));
@@ -950,7 +1161,7 @@ Study Reader::read() {
        "the file holds more supports, axes, quantities or correspondences than this draft reads",
        "");
 
-  study.supports = read_supports(supports);
+  study.supports = read_supports(supports, study.rows.size());
   for (const Named& a : axes) study.axes.push_back(read_axis(a.name, a.kind, a.raw));
   for (const Named& q : quantities) {
     study.quantities.push_back(read_quantity(q.name, q.kind, q.raw, study));
@@ -1052,7 +1263,8 @@ Model Reader::read_model() {
   }
   need(supports.size() <= kMaxSupports, "X11",
        "the file holds more supports than this draft reads", "");
-  m.supports = read_supports(supports);
+  // A model has no rows, and only fixed supports reach here.
+  m.supports = read_supports(supports, 0);
   read_operator(m);
 
   need(unclaimed_.empty(), "X2",
@@ -1093,9 +1305,6 @@ void write_new(const std::string& path, Layout layout) {
 
 void write_fresh(const Study& study, const std::string& path) {
   validate(study);
-  // Its catalog, selectors and offsets have no layout yet; written as a
-  // fixed support it would read back as one.
-  for (const Support& s : study.supports) check_fixed(s, "the file layout of this build");
   write_new(path, [&](File& f) { write_layout(f, study); });
 }
 

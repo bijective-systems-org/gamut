@@ -1,19 +1,27 @@
-// Changing supports of the gamut-draft/2 coupled study, in memory: a
-// catalog of point sets, each row selecting one, and quantities on it
-// packed as [sampled sites, A1, ..., Ak]. Shapes, supply, row and support
-// selection and every structural refusal are decided in the core; the paths
-// that do not handle changing supports yet (correspondences, models,
-// predictions, revisions, the file layout) refuse them, however much their
-// IDs or counts look like a fixed support's.
+// Changing supports of the gamut-draft/2 coupled study: a catalog of point
+// sets, each row selecting one, and quantities on it packed as [sampled
+// sites, A1, ..., Ak]. Shapes, supply, row and support selection and every
+// structural refusal are decided in the core; the paths that do not handle
+// changing supports (correspondences, models, predictions, revisions)
+// refuse them, however much their IDs or counts look like a fixed
+// support's. The file layout round-trips them and refuses broken copies,
+// edited with plain HDF5 calls.
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
+#include <functional>
 #include <limits>
+#include <memory>
 #include <set>
 #include <string>
 #include <utility>
 #include <vector>
+
+#include <hdf5.h>
+#include <hdf5_hl.h>
 
 #include "model.hpp"
 #include "publish.hpp"
@@ -499,12 +507,19 @@ void test_structure() {
   CHECK(same_counts(ex::changing_counts(mesh({})), 3, 6, 0, 0));
 }
 
-void test_zero_rows() {
+// No rows: "e" with an empty catalog, "mesh" with one no row selects; q on
+// e by freq and one, r on mesh by freq.
+ex::Study zero_rows() {
   ex::Study s;
   s.supports = {ex::changing_support("e", "m", {}, {0}, {}, {}, {}), mesh({})};
   s.axes = {coordinates("freq", "Hz", {1, 2}), labels("one", {"x"})};
   supply(s, declared("q", "Pa", "e", {"freq", "one"}), {}, {}, 1);
   supply(s, declared("r", "Pa", "mesh", {"freq"}), {}, {}, 1);
+  return s;
+}
+
+void test_zero_rows() {
+  const ex::Study s = zero_rows();
   CHECK(outcome([&] { ex::validate(s); }) == "ok");
   const ex::QuantityShape q = ex::shape_of(s, *s.find_quantity("q"));
   CHECK(q.dims.size() == 3 && q.dims[0].extent == 0 && q.size.values() == 0 &&
@@ -666,17 +681,230 @@ void test_fixed_only() {
   CHECK(outcome([&] { ex::validate(plain_batch); }) == "ok");
   CHECK(outcome([&] { ex::compose_revision(plain_base, plain_batch, 2); }) == "R3");
 
-  // The file layout has no place for one yet: nothing is written.
-  const std::string path = g_dir->file("changing.nc");
-  CHECK(outcome([&] { ex::publish_study(s, path, nullptr, 0); }) == "error");
-  CHECK(!std::filesystem::exists(path));
-  CHECK(std::filesystem::is_empty(g_dir->path()));
-
   // Descriptions of fixed supports refuse a changing one.
   CHECK(outcome([&] { ex::check_fixed(*s.find_support("mesh"), "it"); }) == "error");
   CHECK(outcome([&] { ex::check_fixed(*s.find_support("wall"), "it"); }) == "ok");
   CHECK(outcome([&] { ex::check_fixed(s, *s.find_quantity("u"), "it"); }) == "error");
   CHECK(outcome([&] { ex::check_fixed(s, *s.find_quantity("h"), "it"); }) == "ok");
+}
+
+// --- the file layout -------------------------------------------------------------
+
+std::string published(const ex::Study& s, const std::string& name) {
+  const std::string path = g_dir->file(name);
+  CHECK(outcome([&] { ex::publish_study(s, path, nullptr, 0); }) == "ok");
+  return path;
+}
+
+std::string read_outcome(const std::string& path) {
+  return outcome([&] { ex::read_study(path); });
+}
+
+// A copy of `source` at `name`, changed by `edit` on the copy open to write.
+std::string broken(const std::string& source, const std::string& name,
+                   const std::function<bool(hid_t)>& edit) {
+  const std::string path = g_dir->file(name);
+  std::filesystem::copy_file(source, path, std::filesystem::copy_options::overwrite_existing);
+  const hid_t f = H5Fopen(path.c_str(), H5F_ACC_RDWR, H5P_DEFAULT);
+  bool ok = f >= 0 && edit(f);
+  if (f >= 0) ok = H5Fclose(f) >= 0 && ok;
+  CHECK(ok);
+  return path;
+}
+
+// A scalar UTF-8 string attribute, replacing any of that name.
+bool text_attr(hid_t f, const char* object, const char* name, const std::string& value) {
+  const hid_t obj = H5Oopen(f, object, H5P_DEFAULT);
+  if (obj < 0) return false;
+  if (H5Aexists(obj, name) > 0) H5Adelete(obj, name);
+  const hid_t type = H5Tcopy(H5T_C_S1);
+  H5Tset_size(type, value.size());
+  H5Tset_strpad(type, H5T_STR_NULLPAD);
+  H5Tset_cset(type, H5T_CSET_UTF8);
+  const hid_t space = H5Screate(H5S_SCALAR);
+  const hid_t attr = H5Acreate2(obj, name, type, space, H5P_DEFAULT, H5P_DEFAULT);
+  const bool ok = attr >= 0 && H5Awrite(attr, type, value.data()) >= 0;
+  if (attr >= 0) H5Aclose(attr);
+  H5Sclose(space);
+  H5Tclose(type);
+  H5Oclose(obj);
+  return ok;
+}
+
+std::string text_of(hid_t f, const char* object, const char* name) {
+  const hid_t a = H5Aopen_by_name(f, object, name, H5P_DEFAULT, H5P_DEFAULT);
+  const hid_t type = a >= 0 ? H5Aget_type(a) : -1;
+  std::string out(type >= 0 ? H5Tget_size(type) : 0, '\0');
+  const bool ok = type >= 0 && H5Aread(a, type, &out[0]) >= 0;
+  if (type >= 0) H5Tclose(type);
+  if (a >= 0) H5Aclose(a);
+  return ok ? out.substr(0, out.find('\0')) : std::string("(unreadable)");
+}
+
+// Writes `value` at position `at` of a one-dimensional int64 dataset.
+bool poke(hid_t f, const char* name, hsize_t at, std::int64_t value) {
+  const hid_t d = H5Dopen2(f, name, H5P_DEFAULT);
+  if (d < 0) return false;
+  const hid_t space = H5Dget_space(d);
+  const hsize_t one = 1;
+  const hid_t memspace = H5Screate_simple(1, &one, nullptr);
+  const bool ok = H5Sselect_hyperslab(space, H5S_SELECT_SET, &at, nullptr, &one, nullptr) >= 0 &&
+                  H5Dwrite(d, H5T_NATIVE_INT64, memspace, space, H5P_DEFAULT, &value) >= 0;
+  H5Sclose(memspace);
+  H5Sclose(space);
+  H5Dclose(d);
+  return ok;
+}
+
+// Moves axis `axis` of `dataset` from the dimension scale `from` to `to`.
+bool reattach(hid_t f, const char* dataset, const char* from, const char* to, unsigned axis) {
+  const hid_t d = H5Dopen2(f, dataset, H5P_DEFAULT);
+  const hid_t a = H5Dopen2(f, from, H5P_DEFAULT);
+  const hid_t b = H5Dopen2(f, to, H5P_DEFAULT);
+  const bool ok = d >= 0 && a >= 0 && b >= 0 && H5DSdetach_scale(d, a, axis) >= 0 &&
+                  H5DSattach_scale(d, b, axis) >= 0;
+  if (b >= 0) H5Dclose(b);
+  if (a >= 0) H5Dclose(a);
+  if (d >= 0) H5Dclose(d);
+  return ok;
+}
+
+hsize_t length_of(hid_t f, const char* name) {
+  const hid_t d = H5Dopen2(f, name, H5P_DEFAULT);
+  const hid_t space = d >= 0 ? H5Dget_space(d) : -1;
+  hsize_t n = 0;
+  const bool ok = space >= 0 && H5Sget_simple_extent_ndims(space) == 1 &&
+                  H5Sget_simple_extent_dims(space, &n, nullptr) == 1;
+  if (space >= 0) H5Sclose(space);
+  if (d >= 0) H5Dclose(d);
+  return ok ? n : hsize_t(-1);
+}
+
+void test_file_roundtrip() {
+  const ex::Study s = example();
+  const std::string path = published(s, "changing.nc");
+  ex::Study back;
+  CHECK(outcome([&] { back = ex::read_study(path); }) == "ok");
+  const ex::Support* m = back.find_support("mesh");
+  CHECK(m != nullptr && m->changing());
+  if (m == nullptr) return;
+  CHECK((m->instance_ids == Ids{7, kBig, 3}) && (m->geometry == Ids{0, 2, 5, 6}));
+  CHECK((m->site_ids == Ids{1, 2, 1, 2, 3, 5}) && (m->selectors == Ids{0, 1, 0}));
+  CHECK((m->row_offsets == Ids{0, 2, 5, 7}) && m->units == "m");
+  CHECK(m->points == s.find_support("mesh")->points);
+  const ex::Support* wall = back.find_support("wall");
+  CHECK(wall != nullptr && !wall->changing());
+  using R = ex::DimensionRole;
+  const std::vector<ex::Dimension> w = dims_of(back, "w");
+  CHECK(w.size() == 3 && is(w[0], R::Samples, "probe", 7) && is(w[1], R::Axis, "freq", 2) &&
+        is(w[2], R::Axis, "pair", 3));
+  CHECK(back.find_quantity("u") != nullptr);
+  if (!back.find_quantity("u")) return;
+  const ex::Quantity& u = *back.find_quantity("u");
+  CHECK(u.reasons == s.find_quantity("u")->reasons && std::isnan(u.values[7]) &&
+        u.values[6] == 6.5);
+  CHECK(back.find_quantity("z")->values.empty() && dims_of(back, "z")[1].extent == 0);
+  CHECK(dims_of(back, "h")[0].role == R::Row);
+  CHECK((ex::select_support(back, "mesh", {12, 11}).row_offsets == Ids{0, 2, 5}));
+
+  // Each support's own dimensions; one row boundary for both; none for the
+  // fixed support.
+  const hid_t f = H5Fopen(path.c_str(), H5F_ACC_RDONLY, H5P_DEFAULT);
+  CHECK(f >= 0);
+  if (f >= 0) {
+    CHECK(length_of(f, "/mesh") == 3 && length_of(f, "/gamut_sites_mesh") == 6);
+    CHECK(length_of(f, "/gamut_boundary_mesh") == 4 && length_of(f, "/gamut_row_boundary") == 4);
+    CHECK(length_of(f, "/gamut_samples_mesh") == 7 && length_of(f, "/gamut_samples_probe") == 7);
+    CHECK(text_of(f, "/mesh", "gamut_kind") == "changing");
+    CHECK(text_of(f, "/gamut_selector_probe", "gamut_kind") == "selector");
+    CHECK(text_of(f, "/u", "gamut_kind") == "node");
+    CHECK(text_of(f, "/u", "gamut_support") == "mesh");
+    CHECK(H5Lexists(f, "/gamut_ids_wall", H5P_DEFAULT) == 0);
+    CHECK(text_of(f, "/", "gamut_draft") == "gamut-draft/2");
+    H5Fclose(f);
+  }
+
+  // No rows: an empty catalog and an unused one.
+  const std::string none = published(zero_rows(), "zero_rows.nc");
+  ex::Study z;
+  CHECK(outcome([&] { z = ex::read_study(none); }) == "ok");
+  const ex::Support* e = z.find_support("e");
+  CHECK(e != nullptr && e->changing() && e->instance_ids.empty() && (e->row_offsets == Ids{0}));
+  const ex::Support* unused = z.find_support("mesh");
+  CHECK(unused->instance_ids.size() == 3 && unused->selectors.empty());
+  const std::vector<ex::Dimension> q = dims_of(z, "q");
+  CHECK(q.size() == 3 && q[0].extent == 0 && q[1].extent == 2 && q[2].extent == 1);
+  CHECK(read_outcome(broken(none, "zero_geometry.nc", [](hid_t g) {
+          return poke(g, "/gamut_geometry_e", 0, 1);
+        })) == "X13");
+}
+
+void test_file_mutations() {
+  const std::string good = published(example(), "good.nc");
+  CHECK(read_outcome(good) == "ok");
+  int copies = 0;
+  const auto after = [&](const std::function<bool(hid_t)>& edit) {
+    return read_outcome(broken(good, "broken" + std::to_string(copies++) + ".nc", edit));
+  };
+  // Kinds and attributes: a changing support is never read as a fixed one.
+  CHECK(after([](hid_t f) { return text_attr(f, "/mesh", "gamut_kind", "support"); }) == "X5");
+  CHECK(after([](hid_t f) { return text_attr(f, "/mesh", "gamut_kind", "catalog"); }) == "X2");
+  CHECK(after([](hid_t f) {
+          return text_attr(f, "/gamut_geometry_mesh", "gamut_kind", "offsets");
+        }) == "X2");
+  CHECK(after([](hid_t f) { return text_attr(f, "/gamut_geometry_mesh", "units", "m"); }) ==
+        "X2");
+  CHECK(after([](hid_t f) {
+          return H5Adelete_by_name(f, "/gamut_points_mesh", "units", H5P_DEFAULT) >= 0;
+        }) == "X9");
+  CHECK(after([](hid_t f) { return H5Ldelete(f, "/gamut_offsets_mesh", H5P_DEFAULT) >= 0; }) ==
+        "X2");
+  CHECK(after([](hid_t f) {
+          // A fixed support with a changing support's part.
+          const hsize_t n = 2;
+          const hid_t space = H5Screate_simple(1, &n, nullptr);
+          const hid_t d = H5Dcreate2(f, "/gamut_selector_wall", H5T_STD_I64LE, space, H5P_DEFAULT,
+                                     H5P_DEFAULT, H5P_DEFAULT);
+          H5Sclose(space);
+          return d >= 0 && H5Dclose(d) >= 0;
+        }) == "X2");
+
+  // Structure, every entry, the unused instance included.
+  CHECK(after([](hid_t f) { return poke(f, "/gamut_geometry_mesh", 2, 6); }) == "X13");
+  CHECK(after([](hid_t f) { return poke(f, "/gamut_geometry_mesh", 3, 7); }) == "X13");
+  CHECK(after([](hid_t f) { return poke(f, "/gamut_selector_mesh", 1, 3); }) == "X13");
+  CHECK(after([](hid_t f) { return poke(f, "/gamut_selector_mesh", 1, -1); }) == "X13");
+  CHECK(after([](hid_t f) { return poke(f, "/gamut_selector_mesh", 1, 2); }) == "X13");
+  CHECK(after([](hid_t f) { return poke(f, "/gamut_offsets_mesh", 2, 4); }) == "X13");
+  CHECK(after([](hid_t f) { return poke(f, "/gamut_offsets_mesh", 0, 1); }) == "X13");
+  CHECK(after([](hid_t f) { return poke(f, "/gamut_offsets_probe", 3, 8); }) == "X13");
+  // IDs: instances unique, sites unique within an instance only.
+  CHECK(after([](hid_t f) { return poke(f, "/mesh", 1, 7); }) == "X7");
+  CHECK(after([](hid_t f) { return poke(f, "/mesh", 0, -1); }) == "X7");
+  CHECK(after([](hid_t f) { return poke(f, "/gamut_ids_mesh", 1, 1); }) == "X7");
+  CHECK(after([](hid_t f) { return poke(f, "/gamut_ids_mesh", 2, 5); }) == "ok");
+
+  // Scales by object identity, never by length: the samples of two
+  // supports, the row boundary and a geometry, the rows and a catalog are
+  // each of one length here.
+  CHECK(after([](hid_t f) {
+          return reattach(f, "/u", "/gamut_samples_mesh", "/gamut_samples_probe", 0);
+        }) == "X6");
+  CHECK(after([](hid_t f) {
+          return reattach(f, "/gamut_reason_u", "/gamut_samples_mesh", "/gamut_samples_probe", 0);
+        }) == "X6");
+  CHECK(after([](hid_t f) {
+          return reattach(f, "/gamut_offsets_mesh", "/gamut_row_boundary", "/gamut_boundary_mesh",
+                          0);
+        }) == "X6");
+  CHECK(after([](hid_t f) {
+          return reattach(f, "/gamut_geometry_mesh", "/gamut_boundary_mesh", "/gamut_row_boundary",
+                          0);
+        }) == "X6");
+  CHECK(after([](hid_t f) { return reattach(f, "/gamut_selector_mesh", "/row", "/mesh", 0); }) ==
+        "X6");
+  CHECK(after([](hid_t f) { return text_attr(f, "/u", "gamut_support", "probe"); }) == "X6");
+  CHECK(after([](hid_t f) { return text_attr(f, "/u", "gamut_support", "wall"); }) == "X5");
 }
 
 }  // namespace
@@ -692,6 +920,8 @@ int main() {
   test_zero_rows();
   test_counts();
   test_fixed_only();
+  test_file_roundtrip();
+  test_file_mutations();
   std::printf("exchange_changing_tests: %d checks, %d failures\n", g_checks, g_failures);
   return g_failures == 0 ? 0 : 1;
 }

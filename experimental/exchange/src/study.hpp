@@ -271,6 +271,24 @@ ChangingCounts changing_counts(const Support& s);
 // row from one sampled site to the most one instance can hold (X13).
 void check_changing_counts(const ChangingCounts& c, const std::string& path);
 
+// The lengths of a changing support's vectors as a builder's caller or a
+// file states them, before any is read: instance IDs, geometry offsets,
+// sites (an ID and a point each) and selectors, one per row. The sampled
+// sites follow from the vectors, so they are decided once these are read
+// (check_support_rows); nothing here stands in for them.
+struct CatalogCounts {
+  std::uint64_t instances = 0;
+  std::uint64_t geometry = 0;
+  std::uint64_t sites = 0;
+  std::uint64_t selectors = 0;
+};
+
+// Lengths any valid changing support can have, decided from the lengths
+// alone: at most kMaxSites sites and so instances, at most kMaxRows
+// selectors (X11); one geometry offset more than instances, at least one
+// site per instance, an empty catalog only without selectors (X13).
+void check_catalog_counts(const CatalogCounts& c, const std::string& path);
+
 // The shape of `q` in `study`, with `rows` rows, a count that may be
 // prospective. Throws X3 for a support or axis the study does not hold;
 // nothing else is checked. On a changing support the sampled sites are
@@ -511,6 +529,11 @@ void check_bytes_with(const Study& study, Piece piece, std::uint64_t n);
 // check_changing_counts first: its instance IDs, sites (an ID and a point
 // each), geometry, selectors and row offsets, 8 bytes per int64.
 void check_bytes_with(const Study& study, const ChangingCounts& c, const std::string& path);
+// The same from the lengths `c` alone, before any vector is copied: they
+// pass check_catalog_counts and select for the study's rows (X13), and the
+// support's instance IDs, geometry, sites, selectors and the row offsets
+// they derive fit the limit (X11).
+void check_catalog_bytes_with(const Study& study, const CatalogCounts& c, const std::string& path);
 void validate(const Study& study);
 
 // --- supplying a quantity (SPEC.md 2.8) ------------------------------

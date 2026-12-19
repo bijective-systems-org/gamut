@@ -224,8 +224,8 @@ next position intact. Correct it and retry at the same position.
 
 ### 2.9 Changing supports
 
-This section describes the in-memory core. The file, C interface and
-revision paths currently refuse changing supports.
+A file can store changing supports. The C accessors and revisions
+currently require fixed supports.
 
 One observation can combine fields on different point sets. Each
 changing support has a catalog of **instances**. An instance is one
@@ -248,8 +248,9 @@ the stored site count. Catalogs can contain unused instances. Only a study
 without rows can have an empty catalog.
 
 Every selector must index the catalog. For row `r`, let `i = selector[r]`.
-The builder computes the following equality and the reader checks it for
-**every row**, including repeated uses of one instance.
+The builder derives each row offset from the preceding one. The reader
+checks the following equality for **every row**, including repeated uses
+of one instance.
 
 ```text
 offsets[r + 1] - offsets[r] = geometry[i + 1] - geometry[i]
@@ -285,18 +286,39 @@ dimensions live in the root, as one namespace.
 |---|---|---|
 | `/` | | `gamut_draft` = `"gamut-draft/2"`; optional `file_id`, `revision`, `parent_revision`, `note`, `marking`; in a prediction, the attribution of section 8.2 |
 | `row` | int64 `[row]`, coordinate variable: the row IDs | |
-| `S` (each support) | int64 `[S]`, coordinate variable: the site IDs | `gamut_kind` = `"support"` |
+| `S` (fixed support) | int64 `[S]`, coordinate variable: the site IDs | `gamut_kind` = `"support"` |
 | `gamut_points_S` | float64 `[S, gamut_xy]` | `gamut_kind` = `"points"`, `units` (of the coordinates) |
 | `A` (coordinate axis) | float64 `[A]`, coordinate variable: the coordinates | `gamut_kind` = `"coordinates"`, `units` |
 | `A` (label axis) | int64 `[A]`, coordinate variable: the positions 0 to n - 1 | `gamut_kind` = `"labels"`, `gamut_labels` = the labels joined by `/` |
 | `Q` (scalar quantity) | float64 `[row]` | `gamut_kind` = `"scalar"`, `units` |
 | `Q` (array quantity) | float64 `[row, A1, ..., Ak]`, k >= 1 | `gamut_kind` = `"array"`, `units`, `gamut_axes` = `"A1/.../Ak"` |
-| `Q` (node quantity) | float64 `[row, S, A1, ..., Ak]` | `gamut_kind` = `"node"`, `units`, `gamut_support` = `"S"`; `gamut_axes` = `"A1/.../Ak"` when k >= 1 |
+| `Q` (node quantity on a fixed support) | float64 `[row, S, A1, ..., Ak]` | `gamut_kind` = `"node"`, `units`, `gamut_support` = `"S"`; `gamut_axes` = `"A1/.../Ak"` when k >= 1 |
 | `gamut_reason_Q` (only when `Q` misses a value) | uint8, the axes of `Q` in its order | `gamut_kind` = `"reasons"` |
 | `C` (each correspondence) | int64 `[gamut_pairs_C, gamut_end]`: column 0 IDs in `A`, column 1 IDs in `B` | `gamut_kind` = `"correspondence"`, `gamut_from` = `"A"`, `gamut_to` = `"B"` |
 | `gamut_xy` | dimension without variable, length 2; present when there is a support | |
 | `gamut_end` | dimension without variable, length 2; present when there is a correspondence | |
 | `gamut_pairs_C` | dimension without variable, length = pairs of `C` | |
+
+For a changing support `S`, replace the fixed support, point and node
+entries above with these entries. The node field and its optional reasons
+keep the same attributes. Names ending in `_S` use the support name in
+place of `S`.
+
+| Object | Type and axes | Attributes |
+|---|---|---|
+| `S` | int64 `[S]`, coordinate variable of instance IDs | `gamut_kind` = `"changing"` |
+| `gamut_ids_S` | int64 `[gamut_sites_S]` | `gamut_kind` = `"ids"` |
+| `gamut_points_S` | float64 `[gamut_sites_S, gamut_xy]` | `gamut_kind` = `"points"`, `units` |
+| `gamut_geometry_S` | int64 `[gamut_boundary_S]` | `gamut_kind` = `"geometry"` |
+| `gamut_selector_S` | int64 `[row]` | `gamut_kind` = `"selector"` |
+| `gamut_offsets_S` | int64 `[gamut_row_boundary]` | `gamut_kind` = `"offsets"` |
+| `Q` | float64 `[gamut_samples_S, A1, ..., Ak]` | as for a node quantity above |
+
+Each changing support defines three dimensions without variables.
+`gamut_sites_S` counts stored sites, `gamut_boundary_S` counts instances
+plus one and `gamut_samples_S` counts sampled sites. If any support
+changes, define one shared dimension without a variable,
+`gamut_row_boundary`, of length rows plus one.
 
 - String attributes are scalar, fixed-length, UTF-8, NUL-padded; integer
   attributes are scalar little-endian int64. Values are little-endian
@@ -308,9 +330,10 @@ dimensions live in the root, as one namespace.
   writes it.
 - Every axis of every other dataset has exactly one dimension scale
   attached, and it is the one in the table, by object identity. A node
-  quantity's second axis must be its declared support's scale, and each
-  fixed axis the scale of the axis `gamut_axes` declares at that place:
-  two supports or two axes of equal size are not interchangeable, and a
+  quantity must use its support's scale in second position for fixed
+  sites or its sample scale in first position for changing sites. Each
+  fixed axis must use the scale named at that position in `gamut_axes`.
+  Two supports or two axes of equal size are not interchangeable, and a
   declaration and attachments that disagree, even in order alone, are
   refused. A reason plane is decided the same way, against its quantity's
   declaration: the same extents and the same scales in the same order.

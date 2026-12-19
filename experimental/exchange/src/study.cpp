@@ -101,11 +101,15 @@ std::uint64_t quantity_bytes(std::uint64_t values, bool masked) {
   return std::uint64_t(masked ? 9 : 8) * values;
 }
 
-// The bytes of a changing support of counts `c`, within their limits: its
-// instance IDs and geometry, its sites, its selectors and row offsets.
+// The bytes of a changing support of `instances` instances, `sites` sites
+// and `rows` rows, within their limits: its instance IDs and geometry, its
+// sites, its selectors and row offsets.
+std::uint64_t catalog_bytes(std::uint64_t instances, std::uint64_t sites, std::uint64_t rows) {
+  return kInt64Bytes * (2 * instances + 1) + kSiteBytes * sites + kInt64Bytes * (2 * rows + 1);
+}
+
 std::uint64_t changing_bytes(const ChangingCounts& c) {
-  return kInt64Bytes * (2 * c.instances + 1) + kSiteBytes * c.sites +
-         kInt64Bytes * (2 * c.rows + 1);
+  return catalog_bytes(c.instances, c.sites, c.rows);
 }
 
 // The counts of the changing support `s` holding `rows` rows: the plan's
@@ -332,6 +336,45 @@ Segment row_segment(const Support& s, std::size_t r) {
   return {static_cast<std::uint64_t>(o[r]), static_cast<std::uint64_t>(o[r + 1] - o[r])};
 }
 
+// The counts of a changing support apart from its sampled sites: at most
+// kMaxSites sites and so instances, at least one site per instance, at most
+// kMaxRows rows, and an empty catalog only without rows.
+void check_catalog_size(std::uint64_t instances, std::uint64_t sites, std::uint64_t rows,
+                        const std::string& path) {
+  need(sites <= kMaxSites && instances <= kMaxSites, "X11",
+       path + " has " + count_text(instances) + " instances of " + count_text(sites) +
+           " sites in all; this draft reads at most " + count_text(kMaxSites) + " sites",
+       path);
+  need(instances <= sites, "X13",
+       path + " has " + count_text(instances) + " instances and " + count_text(sites) +
+           " sites; each instance holds at least one",
+       path);
+  check_count(rows, kMaxRows, "rows");
+  need(rows == 0 || instances > 0, "X13",
+       path + " has an empty catalog and " + count_text(rows) +
+           " rows; each row selects an instance",
+       path);
+}
+
+// Room in `study` for one more changing support of those counts, selecting
+// for the study's rows: its bytes within the limit (X11).
+void check_changing_room(const Study& study, std::uint64_t instances, std::uint64_t sites,
+                         std::uint64_t rows, const std::string& path) {
+  need(rows == study.rows.size(), "X13",
+       path + " selects instances for " + count_text(rows) + " rows and the study has " +
+           count_text(study.rows.size()),
+       path);
+  const std::uint64_t held = total_bytes(study, study.rows.size(), has_reasons);
+  check_bytes(held);
+  // Within its limits the support's bytes are below 2^32: no overflow.
+  const std::uint64_t more = catalog_bytes(instances, sites, rows);
+  need(more <= kMaxTotalBytes - held, "X11",
+       "the study holds " + std::to_string(held) + " bytes of values; " + path + " of " +
+           std::to_string(more) + " bytes would take it past the " +
+           std::to_string(kMaxTotalBytes) + " this draft reads",
+       path);
+}
+
 const Support& changing_named(const Study& study, const std::string& name) {
   const Support* s = study.find_support(name);
   need(s != nullptr && s->changing(), "",
@@ -411,20 +454,8 @@ ChangingCounts changing_counts(const Support& s) {
 }
 
 void check_changing_counts(const ChangingCounts& c, const std::string& path) {
-  need(c.sites <= kMaxSites && c.instances <= kMaxSites, "X11",
-       path + " has " + count_text(c.instances) + " instances of " + count_text(c.sites) +
-           " sites in all; this draft reads at most " + count_text(kMaxSites) + " sites",
-       path);
-  need(c.instances <= c.sites, "X13",
-       path + " has " + count_text(c.instances) + " instances and " + count_text(c.sites) +
-           " sites; each instance holds at least one",
-       path);
-  check_count(c.rows, kMaxRows, "rows");
+  check_catalog_size(c.instances, c.sites, c.rows, path);
   check_samples(c.samples, path);
-  need(c.rows == 0 || c.instances > 0, "X13",
-       path + " has an empty catalog and " + count_text(c.rows) +
-           " rows; each row selects an instance",
-       path);
   // Each row selects one instance, of at least one site and at most the
   // sites the others leave: all within 2^48, so nothing overflows.
   const std::uint64_t largest = c.instances == 0 ? 0 : c.sites - c.instances + 1;
@@ -1106,19 +1137,20 @@ void check_bytes_with(const Study& study, Piece piece, std::uint64_t n) {
 
 void check_bytes_with(const Study& study, const ChangingCounts& c, const std::string& path) {
   check_changing_counts(c, path);
-  need(c.rows == study.rows.size(), "X13",
-       path + " selects instances for " + count_text(c.rows) + " rows and the study has " +
-           count_text(study.rows.size()),
+  check_changing_room(study, c.instances, c.sites, c.rows, path);
+}
+
+void check_catalog_counts(const CatalogCounts& c, const std::string& path) {
+  check_catalog_size(c.instances, c.sites, c.selectors, path);
+  need(c.geometry == c.instances + 1, "X13",
+       path + " has " + count_text(c.geometry) + " geometry offsets for " +
+           count_text(c.instances) + " instances; it has one more than its instances",
        path);
-  const std::uint64_t held = total_bytes(study, study.rows.size(), has_reasons);
-  check_bytes(held);
-  // Within its limits the support's bytes are below 2^32: no overflow.
-  const std::uint64_t more = changing_bytes(c);
-  need(more <= kMaxTotalBytes - held, "X11",
-       "the study holds " + std::to_string(held) + " bytes of values; " + path + " of " +
-           std::to_string(more) + " bytes would take it past the " +
-           std::to_string(kMaxTotalBytes) + " this draft reads",
-       path);
+}
+
+void check_catalog_bytes_with(const Study& study, const CatalogCounts& c, const std::string& path) {
+  check_catalog_counts(c, path);
+  check_changing_room(study, c.instances, c.sites, c.selectors, path);
 }
 
 QuantitySupply::QuantitySupply(const Study& study, Quantity q)
