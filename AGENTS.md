@@ -28,6 +28,7 @@ layers over that interface; a validator; a command line; VTK conversion.
 | `bench/` | benchmark scripts and results; `bench/figures.py` writes the page's tables and figures |
 | `tools/` | `build_deps.sh` (static zlib and HDF5), `build_core.sh` (the core as a release carries it), `damaged_files.py` |
 | `licenses/` | the licenses of HDF5 and zlib, which packages link in and carry |
+| [experimental/exchange/](experimental/exchange/README.md) | the opt-in coupled-study draft, its own [specification](experimental/exchange/SPEC.md), C interface, examples and tests |
 
 ## Who owns what
 
@@ -40,6 +41,11 @@ layers over that interface; a validator; a command line; VTK conversion.
 | Which rows train a model, how a model computes, file lineage | the producing or consuming tool, never Gamut |
 
 ## Boundaries worth knowing before an edit
+
+The released format is `gamut/1`. Build the separate draft with
+`-DGAMUT_EXPERIMENTAL_EXCHANGE=ON`. Its examples check that the memory
+they pass to C represents the caller's arrays faithfully. The core checks
+what those arrays mean in a file.
 
 - **One implementation.** A rule lives in the core. A language layer that
   checks or computes something the core should is a defect.
