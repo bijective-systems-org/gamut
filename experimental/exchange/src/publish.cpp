@@ -70,9 +70,14 @@ bool same_support(const Support& a, const Support& b) {
   return a.units == b.units && a.site_ids == b.site_ids && a.points == b.points;
 }
 
+bool same_axis(const Axis& a, const Axis& b) {
+  return a.kind == b.kind && a.units == b.units && a.coordinates == b.coordinates &&
+         a.labels == b.labels;
+}
+
 bool same_values(const Quantity& a, const Quantity& b) {
   return a.units == b.units && a.association == b.association && a.support == b.support &&
-         a.values == b.values;
+         a.axes == b.axes && a.values == b.values;
 }
 
 bool same_pairs(const Correspondence& a, const Correspondence& b) {
@@ -94,6 +99,7 @@ Model read_back(const Model&, const std::string& path) { return read_model(path)
 bool same(const Study& a, const Study& b) {
   return same_metadata(a.metadata, b.metadata) && a.attribution == b.attribution &&
          a.rows == b.rows && same_members(a.supports, b.supports, same_support) &&
+         same_members(a.axes, b.axes, same_axis) &&
          same_members(a.quantities, b.quantities, same_values) &&
          same_members(a.correspondences, b.correspondences, same_pairs);
 }

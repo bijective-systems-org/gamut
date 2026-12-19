@@ -97,6 +97,10 @@ const Quantity& input_of(const Model& m, const Study& query) {
        "the query has no quantity " + quoted(p.quantity) + ", the model's input", qp);
   need(q->association == Association::Node && q->support == p.support, "P2",
        qp + " is not a node quantity on " + quoted(p.support) + " in the query", qp);
+  need(q->axes.empty(), "P2",
+       qp + " has fixed axes in the query; the input of " + quoted(kAffineOperator) +
+           " has one value per row and site",
+       qp);
   need(q->units == p.units, "P2",
        qp + " is in " + quoted(q->units) + " in the query and " + quoted(p.units) +
            " at the model's input",
@@ -197,7 +201,12 @@ Model model_ports(const Study& layout, const std::string& input, const std::stri
     need(q != nullptr, "M3",
          "the layout has no quantity " + quoted(name) + " for the operator's " + end, path);
     need(q->association == Association::Node, "M3",
-         quantity_path(name) + " is a scalar quantity; a port is a node quantity on a support",
+         quantity_path(name) + " is on no support; a port is a node quantity on a support",
+         path);
+    // Even one of length 1: an axis is part of what a value means.
+    need(q->axes.empty(), "M3",
+         quantity_path(name) + " has fixed axes; a port of " + quoted(kAffineOperator) +
+             " has one value per row and site",
          path);
     return Port{q->name, q->units, q->support};
   };

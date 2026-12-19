@@ -127,9 +127,28 @@ std::vector<std::size_t> site_order(const Support& base, const Support& batch) {
   return order;
 }
 
+// The same axis exactly: its kind, units, and every coordinate or label at
+// the same position. Axes are never realigned.
+void same_axis(const Axis& base, const Axis& batch) {
+  const std::string path = axis_path(base.name);
+  need(batch.kind == base.kind, "R3",
+       path + " is a coordinate axis in one input and a label axis in the other", path);
+  need(batch.units == base.units, "R3",
+       path + " is in " + quoted(base.units) + " in the base and " + quoted(batch.units) +
+           " in the batch",
+       path);
+  need(batch.coordinates == base.coordinates && batch.labels == base.labels, "R3",
+       path + " has other positions in the batch than in the base, or the same in another "
+              "order; this draft does not realign axes",
+       path);
+}
+
 std::string described(const Quantity& q) {
-  return q.association == Association::Scalar ? std::string("a scalar quantity")
-                                              : "a node quantity on " + quoted(q.support);
+  std::string out = q.association == Association::Node
+                        ? "a node quantity on " + quoted(q.support)
+                        : std::string(q.axes.empty() ? "a scalar quantity" : "an array quantity");
+  if (!q.axes.empty()) out += " with the fixed axes " + quoted(join_names(q.axes));
+  return out;
 }
 
 void same_quantity(const Quantity& base, const Quantity& batch) {
@@ -138,7 +157,9 @@ void same_quantity(const Quantity& base, const Quantity& batch) {
        path + " is in " + quoted(base.units) + " in the base and " + quoted(batch.units) +
            " in the batch",
        path);
-  need(batch.association == base.association && batch.support == base.support, "R3",
+  need(batch.association == base.association && batch.support == base.support &&
+           batch.axes == base.axes,
+       "R3",
        path + " is " + described(base) + " in the base and " + described(batch) + " in the batch",
        path);
 }
@@ -179,12 +200,14 @@ Study compose_revision(const Study& base, const Study& batch, std::int64_t revis
   check_new_rows(base, batch);
 
   same_names(base.supports, batch.supports, support_path, "support");
+  same_names(base.axes, batch.axes, axis_path, "axis");
   same_names(base.quantities, batch.quantities, quantity_path, "quantity");
   same_names(base.correspondences, batch.correspondences, correspondence_path, "correspondence");
   std::map<std::string, std::vector<std::size_t>> orders;
   for (const Support& s : base.supports) {
     orders[s.name] = site_order(s, *batch.find_support(s.name));
   }
+  for (const Axis& a : base.axes) same_axis(a, *batch.find_axis(a.name));
   for (const Correspondence& c : base.correspondences) {
     same_correspondence(c, *batch.find_correspondence(c.name));
   }
@@ -200,16 +223,23 @@ Study compose_revision(const Study& base, const Study& batch, std::int64_t revis
   next.rows.insert(next.rows.end(), batch.rows.begin(), batch.rows.end());
   for (Quantity& q : next.quantities) {
     const Quantity& in = *batch.find_quantity(q.name);
-    if (q.association == Association::Scalar) {
+    // Only nonempty site blocks need a permutation.
+    if (q.association == Association::Row || in.values.empty()) {
       q.values.insert(q.values.end(), in.values.begin(), in.values.end());
       continue;
     }
-    // The batch's values in the base's site order.
+    // The batch's values in the base's site order, each site with its whole
+    // block of fixed-axis values, which the two inputs lay out alike. The
+    // shapes are within the limits, so the block is exact and nonzero.
     const std::vector<std::size_t>& order = orders.at(q.support);
     const std::size_t sites = order.size();
+    const std::size_t block = static_cast<std::size_t>(shape_of(base, q).trailing(2).values());
     q.values.reserve(q.values.size() + in.values.size());
     for (std::size_t r = 0; r < batch.rows.size(); ++r) {
-      for (const std::size_t k : order) q.values.push_back(in.values[r * sites + k]);
+      for (const std::size_t k : order) {
+        const auto from = in.values.begin() + static_cast<std::ptrdiff_t>((r * sites + k) * block);
+        q.values.insert(q.values.end(), from, from + static_cast<std::ptrdiff_t>(block));
+      }
     }
   }
   validate(next);

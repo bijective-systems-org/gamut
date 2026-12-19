@@ -789,6 +789,79 @@ void test_row_limits() {
   CHECK(where.empty());
 }
 
+ex::Axis coordinate_axis(const std::string& name, std::size_t n) {
+  ex::Axis a;
+  a.name = name;
+  a.units = "1";
+  a.coordinates.reserve(n);
+  for (std::size_t i = 0; i < n; ++i) a.coordinates.push_back(static_cast<double>(i));
+  return a;
+}
+
+// Fixed axes multiply into a quantity's values per row, with a check at
+// every step, and bound it even with no rows.
+void test_axis_limits() {
+  // Two axes of 2^10: 2^20 values a row. At 2^8 rows the array is full and
+  // the total over; one row fewer fits; one more, the array is refused.
+  ex::Study square;
+  for (const char* name : {"k0", "k1", "k2"}) square.axes.push_back(coordinate_axis(name, 1024));
+  ex::Quantity q = scalar_quantity("square");
+  q.axes = {"k0", "k1"};
+  square.quantities.push_back(q);
+  std::string where;
+  CHECK(limits(square, 255) == "ok");
+  where = "unset";
+  CHECK(limits(square, 256, &where) == "X11");
+  CHECK(where.empty());
+  CHECK(limits(square, 257, &where) == "X11");
+  CHECK(where == "quantity/square");
+
+  // Three: 2^30 a row, refused with no rows at all.
+  square.quantities[0].axes = {"k0", "k1", "k2"};
+  where = "unset";
+  CHECK(limits(square, 0, &where) == "X11");
+  CHECK(where == "quantity/square");
+
+  // Eight axes of 2^14 multiply to 2^112, far past 64 bits: refused, never
+  // wrapped. An empty axis among them, first or last, leaves 2^98 nonzero:
+  // still refused, though nothing would be held.
+  ex::Study wide;
+  ex::Quantity w = scalar_quantity("wide");
+  for (std::size_t k = 0; k < ex::kMaxQuantityAxes; ++k) {
+    const std::string name = "w" + std::to_string(k);
+    wide.axes.push_back(coordinate_axis(name, std::size_t(1) << 14));
+    w.axes.push_back(name);
+  }
+  wide.quantities.push_back(w);
+  CHECK(limits(wide, 0, &where) == "X11");
+  CHECK(where == "quantity/wide");
+  CHECK(limits(wide, 1, &where) == "X11");
+  for (const std::size_t empty_at : {std::size_t(0), ex::kMaxQuantityAxes - 1}) {
+    ex::Study hollow = wide;
+    hollow.axes[empty_at].coordinates.clear();
+    where = "unset";
+    CHECK(limits(hollow, 1, &where) == "X11");
+    CHECK(where == "quantity/wide");
+  }
+
+  // The rows are an extent like any other: 2^14 x 2^14 with an empty axis
+  // early or late fits with no rows and one, and not with two.
+  for (const bool early : {true, false}) {
+    ex::Study zero;
+    zero.axes = {coordinate_axis("a", std::size_t(1) << 14),
+                 coordinate_axis("b", std::size_t(1) << 14), coordinate_axis("none", 0)};
+    ex::Quantity z = scalar_quantity("zero");
+    z.axes = early ? std::vector<std::string>{"none", "a", "b"}
+                   : std::vector<std::string>{"a", "b", "none"};
+    zero.quantities.push_back(z);
+    CHECK(limits(zero, 0) == "ok");
+    CHECK(limits(zero, 1) == "ok");
+    where = "unset";
+    CHECK(limits(zero, 2, &where) == "X11");
+    CHECK(where == "quantity/zero");
+  }
+}
+
 #if !defined(_WIN32)
 // The tidying after publication reports what failed in the buffer it is
 // given, cut short and terminated, and needs no buffer at all.
@@ -841,6 +914,7 @@ int main() {
   test_publish_once();
   test_new_files();
   test_row_limits();
+  test_axis_limits();
 #if !defined(_WIN32)
   test_tidy();
 #endif

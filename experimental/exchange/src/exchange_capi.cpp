@@ -147,7 +147,7 @@ int gamut_exchange_add_quantity(gamut_exchange* s, const char* name, const char*
     q.name = text_in(name, kMaxInputBytes, "the name");
     q.units = text_in(units, kMaxInputBytes, "the units");
     q.support = text_in(support, kMaxInputBytes, "the support");
-    q.association = q.support.empty() ? ex::Association::Scalar : ex::Association::Node;
+    q.association = q.support.empty() ? ex::Association::Row : ex::Association::Node;
     q.values = array_in(values, n_values, ex::kMaxValues, "values");
     ex::check_unused(study, q.name, ex::quantity_path(q.name));
     ex::check_quantity(study, q);

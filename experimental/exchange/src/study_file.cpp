@@ -172,7 +172,7 @@ void write_layout(File& f, const Study& s) {
 
   for (const Quantity& q : s.quantities) {
     const std::string path = at_root(q.name);
-    if (q.association == Association::Scalar) {
+    if (q.association == Association::Row) {
       write_array(f, q.name, DType::Float64, {rows}, q.values.data(), {kRow});
       f.write_attr(path, kKindAttr, text(kScalarKind));
     } else {

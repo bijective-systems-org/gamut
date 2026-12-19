@@ -15,11 +15,20 @@ with:
   site has an int64 site ID, unique within its support, and a point, two
   float64 coordinates (x, y). The points of a support share one units
   string.
+- **axes**: zero or more named, fixed axes, independent of rows and
+  supports (section 2.5). A *coordinate axis* is a numeric coordinate
+  space: zero or more unique float64 coordinates in the producer's order,
+  with one units string. A *label axis* is a labeled component space: zero
+  or more unique names in the producer's order, without units.
 - **quantities**: zero or more named arrays of float64 values, each with a
-  units string. A *scalar* quantity has one value per row (axes `[row]`);
-  a *node* quantity has one value per row and site of one support (axes
-  `[row, support]`, C order). With no rows, or on a support with no sites,
-  a quantity holds no values.
+  units string. A *scalar* quantity has axes `[row]`, one value per row; an
+  *array* quantity has axes `[row, A1, ..., Ak]`, k >= 1, without a
+  support; a *node* quantity has axes `[row, S, A1, ..., Ak]`, k >= 0, `S`
+  the sites of one support. `A1` to `Ak` are its *fixed axes*, different
+  axes of the study in the producer's order. Values are in C order, the
+  last axis fastest. Without fixed axes a node quantity has one value per
+  row and site. With no rows, or with an axis or support of extent 0, a
+  quantity holds no values and keeps its rank.
 - **correspondences**: zero or more named, explicit claims that site `a` of
   support `A` is the same site as site `b` of support `B`, given as one or
   more pairs of site IDs. Equal site IDs in two supports mean nothing by
@@ -47,18 +56,19 @@ have written.
 
 ### 2.1 Names
 
-Supports, quantities and correspondences share one namespace with each
-other and with `row`. A name is 1 to 128 bytes, a legal netCDF name in the
-sense of `gamut/1` section 9.3, does not begin with `gamut_` (reserved for
-layout), and is not `row`.
+Supports, axes, quantities and correspondences share one namespace with
+each other and with `row`. A name is 1 to 128 bytes, a legal netCDF name in
+the sense of `gamut/1` section 9.3, does not begin with `gamut_` (reserved
+for layout), and is not `row`. A legal name never holds `/`, which joins
+lists of names in one attribute (section 3).
 
 ### 2.2 Values
 
 - Row IDs: int64, nonnegative, unique. They are never converted to
   floating point; IDs above 2^53 round-trip exactly.
 - Site IDs: int64, nonnegative, unique within their support.
-- Points, quantity values: float64, finite, and not equal to
-  9.969209968386869e+36 (`0x1.ep+122`).
+- Points, axis coordinates, quantity values: float64, finite, and not
+  equal to 9.969209968386869e+36 (`0x1.ep+122`).
 
 netCDF tools read a value equal to the netCDF default fill value of its
 type as missing. Nonnegative IDs never equal the int64 default
@@ -66,8 +76,10 @@ type as missing. Nonnegative IDs never equal the int64 default
 value reads as missing.
 - Units: 1 to 255 bytes, parsing by the units grammar of `gamut/1`
   section 13 (`1` for dimensionless).
-- A node quantity names an existing support and holds rows x sites values;
-  a scalar quantity holds one value per row.
+- A node quantity names an existing support. A quantity's fixed axes are
+  existing axes, at most 8, none twice. It holds the product of all its
+  extents (rows, sites, fixed axes) as values, and the product of its
+  nonzero extents is at most 2^28 (section 5).
 - A correspondence names two different existing supports and holds 1 or
   more pairs; every ID exists in its support, and no ID appears twice on
   the same side (the claim is a partial one-to-one map).
@@ -97,6 +109,24 @@ written to a new file unchanged, and used as a revision's base or batch, a
 query, or a model's layout. A study made empty and built stays changeable
 until it is released.
 
+### 2.5 Fixed axes
+
+An axis is one named space of positions, numbered from 0 in the
+producer's order. It means what its kind and positions say, never what its
+length suggests: two axes of the same length are different axes, and an
+axis of length 1 is still an axis.
+
+- A coordinate axis has 0 to 2^24 coordinates, float64 as section 2.2,
+  unique (0 and -0 are equal), and units as section 2.2.
+- A label axis has 0 to 256 labels, unique, each 1 to 64 bytes and a legal
+  name as section 2.1 (it may begin `gamut_` or be `row`: a label names no
+  object). It has no units.
+
+A quantity's axes are identified by name; it cannot use one axis twice,
+so two occurrences of the same space (a matrix over one component set, for
+instance) need two axes. Any number of quantities share an axis, and an
+axis no quantity uses is allowed.
+
 ## 3. HDF5 layout
 
 The file is HDF5 laid out as netCDF-4. Every object is a dataset linked
@@ -109,8 +139,11 @@ dimensions live in the root, as one namespace.
 | `row` | int64 `[row]`, coordinate variable: the row IDs | |
 | `S` (each support) | int64 `[S]`, coordinate variable: the site IDs | `gamut_kind` = `"support"` |
 | `gamut_points_S` | float64 `[S, gamut_xy]` | `gamut_kind` = `"points"`, `units` (of the coordinates) |
+| `A` (coordinate axis) | float64 `[A]`, coordinate variable: the coordinates | `gamut_kind` = `"coordinates"`, `units` |
+| `A` (label axis) | int64 `[A]`, coordinate variable: the positions 0 to n - 1 | `gamut_kind` = `"labels"`, `gamut_labels` = the labels joined by `/` |
 | `Q` (scalar quantity) | float64 `[row]` | `gamut_kind` = `"scalar"`, `units` |
-| `Q` (node quantity) | float64 `[row, S]` | `gamut_kind` = `"node"`, `units`, `gamut_support` = `"S"` |
+| `Q` (array quantity) | float64 `[row, A1, ..., Ak]`, k >= 1 | `gamut_kind` = `"array"`, `units`, `gamut_axes` = `"A1/.../Ak"` |
+| `Q` (node quantity) | float64 `[row, S, A1, ..., Ak]` | `gamut_kind` = `"node"`, `units`, `gamut_support` = `"S"`; `gamut_axes` = `"A1/.../Ak"` when k >= 1 |
 | `C` (each correspondence) | int64 `[gamut_pairs_C, gamut_end]`: column 0 IDs in `A`, column 1 IDs in `B` | `gamut_kind` = `"correspondence"`, `gamut_from` = `"A"`, `gamut_to` = `"B"` |
 | `gamut_xy` | dimension without variable, length 2; present when there is a support | |
 | `gamut_end` | dimension without variable, length 2; present when there is a correspondence | |
@@ -125,8 +158,21 @@ dimensions live in the root, as one namespace.
   writes it.
 - Every axis of every other dataset has exactly one dimension scale
   attached, and it is the one in the table, by object identity. A node
-  quantity's second axis must be its declared support's scale: two
-  supports of equal size are not interchangeable.
+  quantity's second axis must be its declared support's scale, and each
+  fixed axis the scale of the axis `gamut_axes` declares at that place:
+  two supports or two axes of equal size are not interchangeable, and a
+  declaration and attachments that disagree, even in order alone, are
+  refused.
+- A list attribute (`gamut_labels`, `gamut_axes`) joins legal names with
+  `/`, which no name holds, so it reads back as exactly one list. A label
+  axis with no labels has `gamut_labels` = `""`; a quantity without fixed
+  axes has no `gamut_axes`, never an empty one. A scalar quantity never
+  has `gamut_axes` and an array quantity always has it. The positions of a label
+  axis are stored so that netCDF tools see an ordinary coordinate
+  variable; the reader checks them.
+- A netCDF reader can report a zero-length dimension as unlimited. The
+  draft stores a fixed snapshot even in that case. Updates create a new
+  file (section 6).
 - Value datasets are contiguous, unfiltered, fixed in size, and keep their
   values in the file. A value dataset with one or more elements has its
   storage allocated (`H5Dget_space_status` gives allocated); HDF5 would
@@ -136,8 +182,9 @@ dimensions live in the root, as one namespace.
 - Allowed HDF5 and netCDF machinery attributes: `CLASS`, `NAME`,
   `REFERENCE_LIST`, `DIMENSION_LIST`, `_NCProperties`. Any other attribute,
   member, link kind or `gamut_kind` is unknown and refused.
-- Supports, quantities and correspondences read back in byte order of
-  their names; the writer takes them in any order.
+- Supports, axes, quantities and correspondences read back in byte order
+  of their names; the writer takes them in any order. A quantity's fixed
+  axes, an axis's positions and a support's sites keep their order.
 
 ## 4. Rules
 
@@ -148,12 +195,12 @@ message.
 | Rule | Refused |
 |---|---|
 | X1 | not HDF5; no `gamut_draft` marker; a marker other than `gamut-draft/2` |
-| X2 | unknown or unexpected content: attribute, member, group, link, `gamut_kind`, an object reached by more than one link, a missing required object |
-| X3 | an illegal, reserved, too long or duplicate name; a reference to a name that does not exist |
+| X2 | unknown or unexpected content: attribute, member, group, link, `gamut_kind`, an object reached by more than one link, a missing required object; a label axis without `gamut_labels`, or with units or coordinates; an empty `gamut_axes`; a scalar quantity with `gamut_axes`, or an array quantity without it |
+| X3 | an illegal, reserved, too long or duplicate name; an illegal, empty or too long label; a reference to a name that does not exist, including a fixed axis that is not an axis; a quantity using one axis twice |
 | X4 | a dataset or attribute not of its exact type |
-| X5 | a wrong rank or extent, a value array whose length does not match its axes, a resizable, chunked, compact, filtered or external dataset, a nonempty value dataset whose storage is not allocated |
-| X6 | a missing, extra, mislabeled or wrong dimension scale, including a quantity attached to another support than it declares |
-| X7 | negative or duplicate row or site IDs; correspondence IDs absent from their support or repeated on one side; a correspondence of a support with itself or with no pairs |
+| X5 | a wrong rank or extent, a value array whose length does not match its axes, a label axis whose labels and positions differ in number, a resizable, chunked, compact, filtered or external dataset, a nonempty value dataset whose storage is not allocated |
+| X6 | a missing, extra, mislabeled or wrong dimension scale, including a quantity attached to another support or axis than it declares, or to its declared axes in another order |
+| X7 | negative or duplicate row or site IDs; duplicate coordinates of an axis or labels of an axis; label axis positions other than 0 to n - 1 in order; correspondence IDs absent from their support or repeated on one side; a correspondence of a support with itself or with no pairs |
 | X8 | a nonfinite number, or one equal to the netCDF float64 default fill value |
 | X9 | a missing units string, or one that does not parse |
 | X10 | metadata outside section 2.3 |
@@ -169,16 +216,30 @@ sizes a buffer. Names, units and metadata have the lengths of sections
 |---|---|
 | rows | 2^24 |
 | sites per support | 2^24 |
-| supports, correspondences | 64 each |
+| supports, correspondences, axes | 64 each |
+| coordinates per coordinate axis | 2^24 |
+| labels per label axis | 256, each 1 to 64 bytes |
+| fixed axes per quantity | 8 |
 | quantities | 1024 |
 | values per array | 2^28 |
+| product of an array's nonzero extents (for a quantity rows, sites and fixed axes) | 2^28, even when another extent is 0 |
 | bytes of numeric values read in total | 2^31 |
 | root links | 4096 |
 | attributes per object | 16 |
 
-The byte limit counts the IDs, points and values of the file's datasets
-and nothing else: attributes, names and metadata strings are bounded by
-their own lengths and are not counted. Peak process memory is higher than
+A quantity has at most 10 axes. Its nonzero extents are multiplied with a
+check at every step, so no count overflows whatever their number and
+order. An extent of 0 leaves the quantity without values but bounds
+nothing: the same nonzero product is refused wherever the 0 stands. The
+rows are one extent among the others, so the bound decides a quantity's
+shape before any rows exist, and a revision cannot grow a study into one
+too large to hold. A builder decides the shape before it reads any value,
+and a revision decides the shape with its added rows before it builds
+anything.
+
+The byte limit counts the IDs, points, axis coordinates and positions, and
+values of the file's datasets and nothing else: attributes, names, labels
+and metadata strings are bounded by their own lengths and are not counted. Peak process memory is higher than
 the limit, since the library, HDF5 and the caller's copies each hold
 buffers of their own.
 
@@ -206,9 +267,10 @@ nothing more.
   `parent_revision` = the base's revision.
 - Rows: the base's row IDs in their order, then the batch's in theirs.
   IDs are never renumbered, so a row keeps its ID through the lineage.
-- Supports and correspondences: the base's, unchanged.
+- Supports, axes and correspondences: the base's, unchanged.
 - Quantities: the base's values, then the batch's for its rows. A node
-  quantity's batch values are taken by site ID into the base's site order.
+  quantity's batch values are taken by site ID into the base's site order,
+  each site with its whole block of fixed-axis values.
 
 A new row may hold exactly the values of an existing one: rows are told
 apart by ID, never by value.
@@ -221,12 +283,13 @@ Each input is first a valid study (section 2), and so is the result.
 |---|---|
 | R1 | a base without `file_id` and `revision`; `r` not greater than the base's revision; a batch with an identity (`file_id`, and so any `revision` or `parent_revision`), even the base's own |
 | R2 | a batch whose marking is not the base's (both absent, or byte for byte equal); a batch with a note, which the revision would drop |
-| R3 | a support, quantity or correspondence in one input and not the other; a support with other units, a site ID missing or extra, or a site at another point; a quantity with other units, another association, or on another support; a correspondence between other supports, in the other direction, or with another set of pairs of site IDs |
+| R3 | a support, axis, quantity or correspondence in one input and not the other; a support with other units, a site ID missing or extra, or a site at another point; an axis of the other kind, with other units, or with other coordinates or labels, or the same in another order; a quantity with other units, another association, on another support, or with other fixed axes or the same in another order; a correspondence between other supports, in the other direction, or with another set of pairs of site IDs |
 | R4 | a batch with no rows; a batch row ID that is a row of the base |
 
 The batch may list a support's sites, and a correspondence's pairs, in any
 order: they are matched by site ID within each support, and pairs by their
-two IDs. Supports of equal size are never matched by position. A duplicate
+two IDs. Supports of equal size are never matched by position. Axes are
+never realigned: each is the base's exactly, position by position. A duplicate
 row or site ID within the batch is refused as it is built (X7).
 
 ### 6.3 Publication
@@ -244,7 +307,7 @@ revision, model or prediction.
 2. Create a file exclusively beside the destination. Its name adds
    `.staging-` and eight hexadecimal digits, so allow room for 17 more
    bytes. Read the file back and compare the content, including the
-   metadata, supports and values. For a model, compare the operator,
+   metadata, supports, axes, each quantity's axes and values. For a model, compare the operator,
    ports, weights and bias as well.
 3. Flush the file. Publish it in one step that refuses an occupied path.
    This uses a hard link on POSIX and a move without replacement and with
@@ -296,7 +359,7 @@ and how, is the producer's business; the file does not say.
 - **the operator**, by its versioned identity. This draft defines one,
   `affine/1`; any other is refused by name (M2), never interpreted.
 - **two ports**, ordered: the *input* and the *output*. Each names a node
-  quantity, its units, and the support it lives on.
+  quantity without fixed axes, its units, and the support it lives on.
 - **weights**: float64 `[output site, input site]`, axes by the two
   supports' scales, in their site order.
 - **bias**: float64 `[output site]`.
@@ -305,9 +368,11 @@ Port quantity names follow section 2.1 and share one namespace with the
 two support names. Each support has at least one site.
 
 `gamut_exchange_create_model` takes the supports and the ports' units from
-a *layout* study holding both quantities as node quantities, and the
-layout's marking; it takes none of the layout's rows, values or note, and
-sets no `parent_revision`. The
+a *layout* study holding both quantities as node quantities without fixed
+axes, and the layout's marking; it takes none of the layout's rows,
+values, axes, other quantities or note, and sets no `parent_revision`.
+A port quantity with a fixed axis, even one of length 1, is refused (M3):
+`affine/1` maps one value per site. The
 caller states the extents as `n_outputs` x `n_inputs`; they must be the
 output's and the input's site counts, in that order (M4), and are checked
 before either array is read. The model file is published as section 6.3
@@ -324,7 +389,7 @@ The rules of section 3 hold. Each axis is decided by the scale attached to
 it, by object identity: weights whose axes are attached to the two
 supports the other way round are refused (X6) even when both supports have
 the same size, as are ports whose declared supports disagree with the
-axes. A model has no `row`, quantity or correspondence.
+axes. A model has no `row`, axis, quantity or correspondence.
 
 ### 7.2 The operator `affine/1`
 
@@ -342,7 +407,7 @@ numbers are used as stored: no scaling, unit conversion or reordering.
 |---|---|
 | M1 | a model file read as a study; a study file read as a model |
 | M2 | an operator other than `affine/1` |
-| M3 | not exactly two supports; both ports on one support; a port quantity missing from the layout or not a node quantity there; input and output the same quantity |
+| M3 | not exactly two supports; both ports on one support; a port quantity missing from the layout, not a node quantity there, or with fixed axes; input and output the same quantity |
 | M4 | stated extents other than the output's and the input's site counts; a weight or bias count that does not match them; a support with no sites |
 | M5 | a model without `file_id` and `revision` |
 
@@ -374,8 +439,9 @@ verifies the supports' geometry, units and site IDs itself.
   model's site IDs in the model's order, and the model's points, exactly.
   A query listing the same sites in another order is refused: this draft
   does not realign sites. Supports are never matched by size (P2).
-- The input quantity is found by name: a node quantity on that support in
-  the port's units (P2).
+- The input is a node quantity with the declared name, support and units
+  (P2). An extra axis, even one of length 1, changes the input. Opening
+  the file checks the whole study. Evaluation uses only the input.
 - The requested rows are one or more row IDs of the query, each requested
   once; the result holds them in the caller's order (P3).
 - The query's marking is the model's: both absent, or byte for byte equal
@@ -403,9 +469,9 @@ query's `file_id` and revision are two pairs, as 8.1 requires before
 evaluation (P1, path `attribution`).
 
 A study with an attribution holds exactly its two supports and two
-quantities, the input and the output on different supports, no
-correspondence, and its own `file_id` and `revision` without a parent
-(P7). The builders refuse to change it and a revision refuses to extend it
+quantities, the input and the output, node quantities without fixed axes
+on different supports, no axis or correspondence, and its own `file_id`
+and `revision` without a parent (P7). The builders refuse to change it and a revision refuses to extend it
 (P7); it may be inspected and written to a new file unchanged. Part of an
 attribution without the rest is refused (X2).
 
@@ -421,7 +487,7 @@ section 6.3. Neither input changes.
 | Rule | Refused |
 |---|---|
 | P1 | a query without `file_id` and `revision`; a query whose `file_id` and `revision` are both the model's; an attribution naming the same `file_id` and revision for the model and the query |
-| P2 | a query without the input support by name, or with it in other units, with other site IDs, the same ones in another order, or a site at another point; without the input quantity, or with it not a node quantity on that support, or in other units |
+| P2 | a query without the input support by name, or with it in other units, with other site IDs, the same ones in another order, or a site at another point; without the input quantity, or with it not a node quantity on that support, with fixed axes, or in other units |
 | P3 | no rows requested; a row requested twice; a row the query does not hold |
 | P4 | a query whose marking is not the model's |
 | P5 | a result `file_id` that is the model's or the query's |

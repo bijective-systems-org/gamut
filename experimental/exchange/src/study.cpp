@@ -71,29 +71,25 @@ const T* find_named(const std::vector<T>& items, const std::string& name) {
   return nullptr;
 }
 
-// The values `q` holds with `rows` rows: one per row, or one per row and
-// site of its support. rows <= kMaxRows and sites <= kMaxSites (2^24 each)
-// are checked first, so the product, at most 2^48, cannot overflow.
-std::uint64_t values_needed(const Study& study, const Quantity& q, std::uint64_t rows) {
-  if (q.association == Association::Scalar) return rows;
-  const Support* s = study.find_support(q.support);
-  return rows * std::uint64_t(s == nullptr ? 0 : s->site_ids.size());
-}
-
-void check_values(std::uint64_t expected, const std::string& path) {
-  need(expected <= kMaxValues, "X11",
-       path + " would hold " + std::to_string(expected) + " values; this draft reads at most " +
-           std::to_string(kMaxValues),
+// The nonzero extents of a quantity, the rows among them, multiply to at
+// most kMaxValues, so an extent of 0 hides no oversized shape and a
+// revision cannot grow one.
+void check_size(const QuantityShape& shape, const std::string& path) {
+  need(shape.size.fits(), "X11",
+       path + ": its nonzero extents (rows, sites, fixed axes) multiply to more than " +
+           std::to_string(kMaxValues) + ", the most values this draft reads",
        path);
 }
 
 // What reading the study back with `rows` rows would allocate, against the
 // cap. Every term is within its own limit when this runs, so the sum is
-// below 2^42: 8 x 2^24 + 64 x 24 x 2^24 + 1024 x 8 x 2^28 + 64 x 16 x 2^24.
+// below 2^42: 8 x 2^24 + 64 x 24 x 2^24 + 64 x 8 x 2^24 + 1024 x 8 x 2^28
+// + 64 x 16 x 2^24.
 void check_total_bytes(const Study& study, std::uint64_t rows) {
   std::uint64_t bytes = 8 * rows;
   for (const Support& s : study.supports) bytes += 24 * std::uint64_t(s.site_ids.size());
-  for (const Quantity& q : study.quantities) bytes += 8 * values_needed(study, q, rows);
+  for (const Axis& a : study.axes) bytes += 8 * std::uint64_t(a.size());
+  for (const Quantity& q : study.quantities) bytes += 8 * shape_of(study, q, rows).size.values();
   for (const Correspondence& c : study.correspondences) {
     bytes += 16 * std::uint64_t(c.from_sites.size());
   }
@@ -109,6 +105,8 @@ const Support* Study::find_support(const std::string& name) const {
   return find_named(supports, name);
 }
 
+const Axis* Study::find_axis(const std::string& name) const { return find_named(axes, name); }
+
 const Quantity* Study::find_quantity(const std::string& name) const {
   return find_named(quantities, name);
 }
@@ -118,8 +116,73 @@ const Correspondence* Study::find_correspondence(const std::string& name) const 
 }
 
 std::string support_path(const std::string& name) { return "support/" + name; }
+std::string axis_path(const std::string& name) { return "axis/" + name; }
 std::string quantity_path(const std::string& name) { return "quantity/" + name; }
 std::string correspondence_path(const std::string& name) { return "correspondence/" + name; }
+
+std::string join_names(const std::vector<std::string>& names) {
+  std::string out;
+  for (std::size_t k = 0; k < names.size(); ++k) {
+    if (k > 0) out += kNameSeparator;
+    out += names[k];
+  }
+  return out;
+}
+
+std::vector<std::string> split_names(const std::string& joined) {
+  std::vector<std::string> out;
+  if (joined.empty()) return out;
+  std::size_t from = 0;
+  for (;;) {
+    const std::size_t at = joined.find(kNameSeparator, from);
+    out.push_back(joined.substr(from, at == std::string::npos ? std::string::npos : at - from));
+    if (at == std::string::npos) return out;
+    from = at + 1;
+  }
+}
+
+void ExtentProduct::multiply(std::uint64_t extent) {
+  if (extent == 0) {
+    zero_ = true;
+    return;
+  }
+  const std::uint64_t over = std::uint64_t(kMaxValues) + 1;
+  // nonzero_ <= over / extent, so the product is at most over.
+  nonzero_ = nonzero_ > over / extent ? over : nonzero_ * extent;
+}
+
+ExtentProduct QuantityShape::trailing(std::size_t from) const {
+  ExtentProduct p;
+  for (std::size_t d = from; d < dims.size(); ++d) p.multiply(dims[d].extent);
+  return p;
+}
+
+QuantityShape shape_of(const Study& study, const Quantity& q, std::uint64_t rows) {
+  const std::string path = quantity_path(q.name);
+  QuantityShape shape;
+  shape.dims.reserve(2 + q.axes.size());
+  shape.dims.push_back({DimensionRole::Row, "row", rows});
+  if (q.association == Association::Node) {
+    const Support* s = study.find_support(q.support);
+    need(s != nullptr, "X3",
+         path + " is defined on the support " + quoted(q.support) +
+             ", which the study does not hold",
+         path);
+    shape.dims.push_back({DimensionRole::Sites, q.support, s->site_ids.size()});
+  }
+  for (const std::string& name : q.axes) {
+    const Axis* a = study.find_axis(name);
+    need(a != nullptr, "X3",
+         path + " has the axis " + quoted(name) + ", which is not an axis of the study", path);
+    shape.dims.push_back({DimensionRole::Axis, name, a->size()});
+  }
+  for (const Dimension& d : shape.dims) shape.size.multiply(d.extent);
+  return shape;
+}
+
+QuantityShape shape_of(const Study& study, const Quantity& q) {
+  return shape_of(study, q, study.rows.size());
+}
 
 bool operator==(const Attribution& a, const Attribution& b) {
   return a.op == b.op && a.model_id == b.model_id && a.model_revision == b.model_revision &&
@@ -219,7 +282,7 @@ void check_attribution(const Study& study) {
            " is the model's or the query's; a prediction is a new study",
        "file_id");
   need(study.supports.size() == 2 && study.quantities.size() == 2 &&
-           study.correspondences.empty(),
+           study.correspondences.empty() && study.axes.empty(),
        "P7",
        "a prediction holds its two supports and its two quantities and nothing else", path);
   const Quantity* in = study.find_quantity(a.input);
@@ -229,8 +292,11 @@ void check_attribution(const Study& study) {
            " are not two quantities of the prediction",
        path);
   need(in->association == Association::Node && out->association == Association::Node &&
-           in->support != out->support,
-       "P7", "the input and the output are node quantities on two different supports", path);
+           in->axes.empty() && out->axes.empty() && in->support != out->support,
+       "P7",
+       "the input and the output are node quantities without fixed axes on two different "
+       "supports",
+       path);
 }
 
 void check_rows(const std::vector<std::int64_t>& rows) {
@@ -260,24 +326,84 @@ void check_support(const Support& s) {
        twice ? path + ": site ID " + format_i64(*twice) + " appears more than once" : "", path);
 }
 
-void check_quantity(const Study& study, const Quantity& q) {
+void check_axis(const Axis& a) {
+  const std::string path = axis_path(a.name);
+  check_name(a.name, path);
+  if (a.kind == AxisKind::Coordinates) {
+    check_units(a.units, path);
+    need(a.labels.empty(), "X2", path + " is a coordinate axis and has no labels", path);
+    need(a.coordinates.size() <= kMaxAxisLength, "X11",
+         path + " has " + std::to_string(a.coordinates.size()) +
+             " coordinates; this draft reads at most " + std::to_string(kMaxAxisLength),
+         path);
+    check_numbers(a.coordinates, "coordinate", path);
+    // Equal coordinates are one position, however they are spelled: 0 and
+    // -0 compare equal.
+    std::vector<double> order = a.coordinates;
+    std::sort(order.begin(), order.end());
+    const auto twice = std::adjacent_find(order.begin(), order.end());
+    need(twice == order.end(), "X7",
+         twice == order.end()
+             ? std::string()
+             : path + ": coordinate " + format_f64(*twice) + " appears more than once",
+         path);
+    return;
+  }
+  need(a.units.empty() && a.coordinates.empty(), "X2",
+       path + " is a label axis; it has labels, and neither coordinates nor units", path);
+  need(a.labels.size() <= kMaxLabels, "X11",
+       path + " has " + std::to_string(a.labels.size()) + " labels; this draft reads at most " +
+           std::to_string(kMaxLabels),
+       path);
+  for (const std::string& label : a.labels) {
+    need(!label.empty() && label.size() <= kMaxLabelBytes, "X3",
+         path + ": a label is 1 to " + std::to_string(kMaxLabelBytes) + " bytes", path);
+    need(internal::legal_netcdf_name(label), "X3",
+         path + ": " + quoted(label) + " is not a legal label; " + internal::kLegalName, path);
+  }
+  std::vector<std::string> order = a.labels;
+  std::sort(order.begin(), order.end());
+  const auto twice = std::adjacent_find(order.begin(), order.end());
+  need(twice == order.end(), "X7",
+       twice == order.end() ? std::string()
+                            : path + ": the label " + quoted(*twice) + " appears more than once",
+       path);
+}
+
+QuantityShape check_quantity_shape(const Study& study, const Quantity& q) {
   const std::string path = quantity_path(q.name);
   check_name(q.name, path);
   check_units(q.units, path);
-  if (q.association == Association::Scalar) {
-    need(q.support.empty(), "X3", path + " is a scalar quantity and names no support", path);
-  } else {
-    need(study.find_support(q.support) != nullptr, "X3",
-         path + " is defined on the support " + quoted(q.support) +
-             ", which the study does not hold",
+  if (q.association == Association::Row) {
+    need(q.support.empty(), "X3", path + " belongs to the rows alone and names no support",
          path);
   }
-  const std::uint64_t expected = values_needed(study, q, study.rows.size());
-  check_values(expected, path);
-  need(q.values.size() == expected, "X5",
-       path + " holds " + std::to_string(q.values.size()) + " values and its axes need " +
-           std::to_string(expected),
+  need(q.axes.size() <= kMaxQuantityAxes, "X11",
+       path + " has " + std::to_string(q.axes.size()) +
+           " fixed axes; this draft reads at most " + std::to_string(kMaxQuantityAxes),
        path);
+  std::set<std::string> seen;
+  for (const std::string& axis : q.axes) {
+    need(seen.insert(axis).second, "X3",
+         path + " has the axis " + quoted(axis) +
+             " more than once; the fixed axes of a quantity are different axes",
+         path);
+  }
+  QuantityShape shape = shape_of(study, q);
+  check_size(shape, path);
+  return shape;
+}
+
+void check_value_count(const QuantityShape& shape, std::uint64_t n, const std::string& path) {
+  need(n == shape.size.values(), "X5",
+       path + " holds " + std::to_string(n) + " values and its axes need " +
+           std::to_string(shape.size.values()),
+       path);
+}
+
+void check_quantity(const Study& study, const Quantity& q) {
+  const std::string path = quantity_path(q.name);
+  check_value_count(check_quantity_shape(study, q), q.values.size(), path);
   check_numbers(q.values, "value", path);
 }
 
@@ -318,26 +444,31 @@ void check_correspondence(const Study& study, const Correspondence& c) {
 
 void check_unused(const Study& study, const std::string& name, const std::string& path) {
   check_name(name, path);
-  need(study.find_support(name) == nullptr && study.find_quantity(name) == nullptr &&
-           study.find_correspondence(name) == nullptr,
-       "X3", quoted(name) + " already names a support, quantity or correspondence", path);
+  need(study.find_support(name) == nullptr && study.find_axis(name) == nullptr &&
+           study.find_quantity(name) == nullptr && study.find_correspondence(name) == nullptr,
+       "X3", quoted(name) + " already names a support, axis, quantity or correspondence", path);
 }
 
 void validate(const Study& study) {
   check_metadata(study.metadata);
   check_rows(study.rows);
   check_count(study.supports.size(), kMaxSupports, "supports");
+  check_count(study.axes.size(), kMaxAxes, "axes");
   check_count(study.quantities.size(), kMaxQuantities, "quantities");
   check_count(study.correspondences.size(), kMaxCorrespondences, "correspondences");
 
   std::set<std::string> names;
   const auto claim = [&](const std::string& name, const std::string& path) {
     need(names.insert(name).second, "X3",
-         quoted(name) + " names more than one support, quantity or correspondence", path);
+         quoted(name) + " names more than one support, axis, quantity or correspondence", path);
   };
   for (const Support& s : study.supports) {
     check_support(s);
     claim(s.name, support_path(s.name));
+  }
+  for (const Axis& a : study.axes) {
+    check_axis(a);
+    claim(a.name, axis_path(a.name));
   }
   for (const Quantity& q : study.quantities) {
     check_quantity(study, q);
@@ -356,7 +487,7 @@ void validate(const Study& study) {
 void check_row_limits(const Study& study, std::uint64_t rows) {
   check_count(rows, kMaxRows, "rows");
   for (const Quantity& q : study.quantities) {
-    check_values(values_needed(study, q, rows), quantity_path(q.name));
+    check_size(shape_of(study, q, rows), quantity_path(q.name));
   }
   check_total_bytes(study, rows);
 }

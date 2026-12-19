@@ -36,6 +36,21 @@ const std::size_t kMaxValues = std::size_t(1) << 28;
 const std::size_t kMaxTotalBytes = std::size_t(1) << 31;
 const std::size_t kMaxRootLinks = 4096;
 const std::size_t kMaxAttributes = 16;
+// Fixed axes (SPEC.md 2.5): how many a study holds, the positions of a
+// coordinate axis, the labels of a label axis and their lengths, and the
+// fixed axes of one quantity.
+const std::size_t kMaxAxes = 64;
+const std::size_t kMaxAxisLength = std::size_t(1) << 24;
+const std::size_t kMaxLabels = 256;
+const std::size_t kMaxLabelBytes = 64;
+const std::size_t kMaxQuantityAxes = 8;
+
+// Joins the names of a list in one attribute. No legal name holds it, so
+// the list of nonempty names a string encodes is unique.
+const char kNameSeparator = '/';
+// The longest joined lists: of labels, and of a quantity's axis names.
+const std::size_t kMaxLabelsBytes = kMaxLabels * (kMaxLabelBytes + 1);
+const std::size_t kMaxAxesBytes = kMaxQuantityAxes * (kMaxNameBytes + 1);
 
 struct Metadata {
   std::optional<std::string> file_id;
@@ -54,14 +69,39 @@ struct Support {
   std::vector<double> points;
 };
 
-enum class Association { Scalar, Node };
+enum class AxisKind { Coordinates, Labels };
 
-// Scalar: one value per row. Node: rows x sites of `support`, C order.
+// A fixed axis, independent of rows and supports: a numeric coordinate
+// space (finite, unique float64 coordinates with units) or a labeled
+// component space (unique names, no units). Position k is coordinates[k]
+// or labels[k], in the producer's order, which is kept.
+struct Axis {
+  std::string name;
+  AxisKind kind = AxisKind::Coordinates;
+  std::string units;                  // coordinates only
+  std::vector<double> coordinates;    // coordinates only
+  std::vector<std::string> labels;    // labels only
+
+  std::size_t size() const {
+    return kind == AxisKind::Coordinates ? coordinates.size() : labels.size();
+  }
+};
+
+// What a quantity's values belong to besides its fixed axes: each row, or
+// each row and site of a support. On the wire a row quantity without fixed
+// axes is a "scalar", one with them an "array"; a node quantity is a "node".
+enum class Association { Row, Node };
+
+// Its axes, in order: row; for a node quantity, the sites of `support`;
+// then the fixed axes `axes` names, each a different axis of the study.
+// The values in C order, the last axis fastest. With no fixed axes, a row
+// quantity holds one value per row and a node one per row and site.
 struct Quantity {
   std::string name;
   std::string units;
-  Association association = Association::Scalar;
+  Association association = Association::Row;
   std::string support;
+  std::vector<std::string> axes;
   std::vector<double> values;
 };
 
@@ -95,20 +135,74 @@ struct Study {
   Metadata metadata;
   std::vector<std::int64_t> rows;
   std::vector<Support> supports;
+  std::vector<Axis> axes;
   std::vector<Quantity> quantities;
   std::vector<Correspondence> correspondences;
   // Present only in a prediction; it fixes the study's content.
   std::optional<Attribution> attribution;
 
   const Support* find_support(const std::string& name) const;
+  const Axis* find_axis(const std::string& name) const;
   const Quantity* find_quantity(const std::string& name) const;
   const Correspondence* find_correspondence(const std::string& name) const;
 };
 
 // The paths refusals carry: "support/<name>" and so on.
 std::string support_path(const std::string& name);
+std::string axis_path(const std::string& name);
 std::string quantity_path(const std::string& name);
 std::string correspondence_path(const std::string& name);
+
+// A list of names as one string, joined by kNameSeparator, and back. An
+// empty list is the empty string; split_names keeps empty names, which
+// validation refuses.
+std::string join_names(const std::vector<std::string>& names);
+std::vector<std::string> split_names(const std::string& joined);
+
+// A product of extents as SPEC.md section 5 bounds it: the product of the
+// nonzero extents, given as kMaxValues + 1 once it is above kMaxValues, so
+// it never overflows whatever their number and order; and the values they
+// hold, that product, or 0 when any extent is 0.
+class ExtentProduct {
+ public:
+  void multiply(std::uint64_t extent);
+  std::uint64_t nonzero() const { return nonzero_; }
+  bool fits() const { return nonzero_ <= kMaxValues; }
+  std::uint64_t values() const { return zero_ ? 0 : nonzero_; }
+
+ private:
+  std::uint64_t nonzero_ = 1;
+  bool zero_ = false;
+};
+
+enum class DimensionRole { Row, Sites, Axis };
+
+// One dimension of a quantity: what it is, its name ("row", the support's
+// or the axis's) and its extent.
+struct Dimension {
+  DimensionRole role;
+  std::string name;
+  std::uint64_t extent;
+};
+
+// A quantity's dimensions in order, resolved against its study: row, the
+// sites of its support for a node quantity, then its fixed axes; and their
+// product. Exact when size.fits().
+struct QuantityShape {
+  std::vector<Dimension> dims;
+  ExtentProduct size;
+
+  // The product of the extents of dims[from] onward: what one position of
+  // the dimensions before `from` holds.
+  ExtentProduct trailing(std::size_t from) const;
+};
+
+// The shape of `q` in `study`, with `rows` rows, a count that may be
+// prospective. Throws X3 for a support or axis the study does not hold;
+// nothing else is checked.
+QuantityShape shape_of(const Study& study, const Quantity& q, std::uint64_t rows);
+// With the study's own rows.
+QuantityShape shape_of(const Study& study, const Quantity& q);
 
 // --- validation (SPEC.md section 2) ----------------------------------
 // Each throws gamut_core::Error with an X rule. The parts check one piece
@@ -131,15 +225,24 @@ void check_distinct_sources(const std::string& model_id, std::int64_t model_revi
 void check_attribution(const Study& study);
 void check_rows(const std::vector<std::int64_t>& rows);
 void check_support(const Support& s);
+void check_axis(const Axis& a);
+// Everything of `q` but its values, which are not read: its name, units,
+// support and fixed axes, and its shape within the limits (X11). Returns
+// the shape, so a builder decides the values it takes before it reads them.
+QuantityShape check_quantity_shape(const Study& study, const Quantity& q);
+// `n` values are what `shape` holds (X5).
+void check_value_count(const QuantityShape& shape, std::uint64_t n, const std::string& path);
 void check_quantity(const Study& study, const Quantity& q);
 void check_correspondence(const Study& study, const Correspondence& c);
 // `name` is legal and names nothing in `study` yet.
 void check_unused(const Study& study, const std::string& name, const std::string& path);
 // The limits of section 5 that grow with the rows (rows, values per
-// quantity, bytes read in total) for `study`'s supports, quantities and
-// correspondences holding `rows` rows, decided from counts alone: what a
-// study not yet built would hold, refused before anything is sized for it.
-// `study` is valid apart from its rows and values, which are not read.
+// quantity, bytes read in total) for `study`'s supports, axes, quantities
+// and correspondences holding `rows` rows, decided from counts alone: what
+// a study not yet built would hold, refused before anything is sized for
+// it. Each quantity's nonzero extents, the rows among them, are bounded
+// even where another extent is 0. `study` is valid apart from its rows and
+// values, which are not read.
 void check_row_limits(const Study& study, std::uint64_t rows);
 void validate(const Study& study);
 
