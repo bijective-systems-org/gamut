@@ -17,6 +17,9 @@ endif()
 
 option(GAMUT_BUILD_TESTS "Build the core's unit tests" ON)
 option(GAMUT_SANITIZE "Build with the address and undefined sanitizers" OFF)
+# The experimental gamut-draft/2 exchange slice (experimental/exchange/);
+# off, the build is unchanged.
+option(GAMUT_EXPERIMENTAL_EXCHANGE "Build the experimental gamut-draft/2 exchange slice" OFF)
 # A process may hold another HDF5 (h5py's, MATLAB's).  Where symbols share
 # one namespace (Linux), a core linked to a shared HDF5 can bind to the
 # other copy; linked statically, with only gamut_* exported, it cannot.
@@ -148,6 +151,10 @@ if(GAMUT_BUILD_TESTS)
   target_compile_options(header_tests PRIVATE ${GAMUT_WARNINGS} ${GAMUT_SANITIZER_FLAGS})
   target_link_libraries(header_tests PRIVATE gamut Threads::Threads)
   add_test(NAME header_tests COMMAND header_tests WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+endif()
+
+if(GAMUT_EXPERIMENTAL_EXCHANGE)
+  include(experimental/exchange/exchange.cmake)
 endif()
 
 # Installing.  A Python wheel (scikit-build-core) takes the library alone,

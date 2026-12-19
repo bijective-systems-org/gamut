@@ -1,0 +1,30 @@
+# The experimental gamut-draft/2 exchange slice (SPEC.md beside this file),
+# included by the top-level CMakeLists.txt when GAMUT_EXPERIMENTAL_EXCHANGE
+# is on. Its sources join the core's objects, so the shared library carries
+# its gamut_exchange_* functions; its header is not installed.
+
+set(GAMUT_EXCHANGE_DIR ${CMAKE_CURRENT_LIST_DIR})
+
+target_sources(gamut_core_objects PRIVATE
+  ${GAMUT_EXCHANGE_DIR}/src/study.cpp
+  ${GAMUT_EXCHANGE_DIR}/src/study_file.cpp
+  ${GAMUT_EXCHANGE_DIR}/src/exchange_capi.cpp
+)
+target_include_directories(gamut_core_objects PRIVATE ${GAMUT_EXCHANGE_DIR}/include)
+
+if(GAMUT_BUILD_TESTS)
+  # Linked to the core's objects, as the core's own tests are, so the files
+  # it breaks with plain HDF5 calls and the core share one HDF5, and it can
+  # hold the core's HDF5 lock.
+  add_executable(exchange_tests ${GAMUT_EXCHANGE_DIR}/tests/exchange_tests.cpp
+                 $<TARGET_OBJECTS:gamut_core_objects>)
+  target_include_directories(exchange_tests PRIVATE
+    ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src ${GAMUT_EXCHANGE_DIR}/include
+    ${HDF5_INCLUDE_DIRS})
+  target_compile_definitions(exchange_tests PRIVATE ${HDF5_DEFINITIONS} ${GAMUT_OWN_HDF5})
+  target_compile_options(exchange_tests PRIVATE ${GAMUT_WARNINGS} ${GAMUT_SANITIZER_FLAGS})
+  target_link_libraries(exchange_tests PRIVATE ${HDF5_HL_LIBRARIES} ${HDF5_C_LIBRARIES}
+                        ZLIB::ZLIB Threads::Threads)
+  add_test(NAME exchange_tests COMMAND exchange_tests
+           WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+endif()
