@@ -74,6 +74,12 @@ if(GAMUT_BUILD_TESTS)
     add_test(NAME exchange_example_vibration_optimized
              COMMAND ${Python3_EXECUTABLE} -O ${GAMUT_EXCHANGE_DIR}/examples/vibration.py
                      $<TARGET_FILE:gamut>)
+    add_test(NAME exchange_example_moving
+             COMMAND ${Python3_EXECUTABLE} ${GAMUT_EXCHANGE_DIR}/examples/moving.py
+                     $<TARGET_FILE:gamut>)
+    add_test(NAME exchange_example_moving_optimized
+             COMMAND ${Python3_EXECUTABLE} -O ${GAMUT_EXCHANGE_DIR}/examples/moving.py
+                     $<TARGET_FILE:gamut>)
     add_test(NAME exchange_example_glue
              COMMAND ${Python3_EXECUTABLE} ${GAMUT_EXCHANGE_DIR}/examples/glue_test.py
                      $<TARGET_FILE:gamut>)

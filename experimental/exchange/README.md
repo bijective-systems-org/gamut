@@ -5,18 +5,19 @@ A temperature on the left conductor and one on the right share a case
 ID. Each field names its own **support**, the points where its values
 belong.
 
-- A **study** has one row per observation. Each quantity has the rows as
-  its first dimension. The sites of one support may follow, then any
-  fixed axes. Every quantity carries units.
-- A **support** has a fixed set of sites, each with an integer ID and
-  an (x, y) position. Row IDs and site IDs are nonnegative int64 values.
+- A **study** has one row per observation. Each **quantity** gives a
+  scalar, an array or a field for each row and carries its own units.
+- A **support** holds sites, each with an integer ID and an (x, y)
+  position. A fixed support has the same sites in every row. A changing
+  support has a catalog of site sets, its instances, and each row selects
+  one. Row, instance and site IDs are nonnegative int64 values.
 - A **fixed axis** is a named list of numeric coordinates with units, such
   as frequencies, or of labels, such as directions. It keeps the
   producer's order.
 - Any quantity value may be **missing**. It is then NaN, and a reason code
   says why.
-- A **model** stores the numbers for an affine map from a field on one
-  support to a field on another. Evaluating it writes a new study.
+- A **model** stores an affine map between two fields on fixed
+  supports. Evaluating it writes a new study.
   Adding rows also writes a new file. Neither operation replaces a file.
 
 This opt-in prototype reads small, trusted files on a local filesystem.
@@ -149,10 +150,77 @@ prediction is published and read back, 1 when nothing is published, 2 on
 a usage error, and 3 when the prediction is published but cannot be read
 back or lacks its attribution. With exit 3 it prints no result.
 
-The three examples, and a test of the glue ([glue_test.py](examples/glue_test.py)),
+## Changing supports
+
+**Which wall and probe samples belong to row 42?**
+
+```bash
+python3 experimental/exchange/examples/moving.py build/libgamut.dylib
+```
+
+[moving.py](examples/moving.py) writes a synthetic study, `moving-r1.nc`,
+with rows 11, 42 and 85. Each row selects one set of wall sites for
+temperature in K and one set of probes for pressure in kPa. Each set is
+an **instance**. The example asks for rows 42 and 11, in that order.
+
+```text
+  wall row 42: instance 3, sites 1 2 3, T_wall 310.00 310.50 311.00 K
+  wall row 11: instance 7, sites 1 2, T_wall 300.00 301.00 K
+  probes row 42: instance 9, sites 20, p_probes 99.50 kPa
+  probes row 11: instance 4, sites 10 11 12, p_probes 101.00 101.50 102.00 kPa
+  ok: revision 1: row 42, wall site 2 at (0.5, 0) reads 310.50 K
+```
+
+Follow [`by_row`](examples/moving.py) to read a field. Pass the same row
+IDs to the first two calls.
+
+1. `selection(support, rows)` returns each row's instance ID and the row
+   offsets, starting at 0. Row `k` owns samples `offsets[k]` up to but
+   excluding `offsets[k + 1]`.
+2. `block(field, rows)` returns the field's samples for those rows in
+   the same order.
+3. `catalog(support)` returns the instance IDs, geometry offsets, site IDs
+   and points. Find the row's instance by its ID and take its sites. The
+   sites line up with the row's samples.
+
+Each box shows the row ID at one position in the stored field.
+
+![Each field drawn as seven boxes labeled by the row each sample belongs to: the wall reads 11, 11, 42, 42, 42, 85, 85 and the probes 11, 11, 11, 42, 85, 85, 85, with the boxes of row 42 highlighted.](changing.png)
+
+| Support | Instance IDs | Geometry offsets | Selectors | Row offsets |
+|---|---|---|---|---|
+| `wall` | 7, 3 | 0, 2, 5 | 0, 1, 0 | 0, 2, 5, 7 |
+| `probes` | 4, 9 | 0, 3, 4 | 0, 1, 0 | 0, 3, 4, 7 |
+
+The **selector** is a catalog position, starting at zero. Position 1
+selects instance 3 of `wall` and instance 9 of `probes`. Row 85 reuses
+the geometry of row 11 and has its own values. Geometry offsets locate
+sites in the catalog. Row offsets locate values in the field. Check
+the instance ID and point when comparing a site across observations.
+
+The example then adds row 97 as revision 2, `moving-r2.nc`. Its batch
+lists a new wall instance 5 beside instance 3, and the probe instances in
+the other order with the sites of instance 4 listed as 12, 10, 11. The
+revision keeps the base's catalog order and appends instance 5. It finds
+each batch selector's instance by ID and moves values with their site IDs.
+
+```text
+  ok: catalogs wall 7 3 5 and probes 4 9, the base's order kept
+  probes row 97: instance 4, sites 10 11 12, p_probes 97.00 97.50 98.00 kPa
+  ok: row 97, probes site 12 at (0.8, 0.5) reads 98.00 kPa
+```
+
+Rows 42 and 11 then read back as in revision 1. Add `--out moving-out`
+to keep `moving-r1.nc` and `moving-r2.nc` in `moving-out`. A changing
+support has no correspondences, models or predictions, and its sample
+dimension takes no span.
+
+## Running the examples as tests
+
+The four Python examples, and a test of the glue ([glue_test.py](examples/glue_test.py)),
 run as tests when CMake finds Python 3.11 or later with NumPy.
-`vibration.py` also runs under `python -O`, since its checks do not use
-`assert`.
+`vibration.py` and `moving.py` also run under `python -O`, since their
+checks do not use `assert`.
 
 ```bash
 (cd build && ctest -R exchange_)
@@ -178,13 +246,15 @@ and state explicitly how to join them.
 
 **IDs.** Row IDs are exact nonnegative int64 values, also above 2^53. A revision never
 renumbers them, and rows are told apart by ID, never by their values. Site
-IDs are unique within their support and mean nothing across supports. Only
-a correspondence in the file relates sites of two supports.
+IDs are unique within a fixed support or one instance of a changing
+support, and mean nothing across supports or instances. Only a
+correspondence in the file relates sites of two fixed supports.
 
 **Axes.** Points are `[site, 2]` as (x, y). A quantity is `[row]`, then
-`[site]` when it has a support, then its fixed axes in declared order, all
-in C order. Reason codes have exactly the shape of their values. Weights
-are `[output site, input site]` and the bias is `[output site]`. The
+`[site]` when it has a fixed support, then its fixed axes in declared
+order, all in C order. On a changing support one `[sample]` dimension
+replaces `[row, site]`. Reason codes have exactly the shape of their
+values. Weights are `[output site, input site]` and the bias is `[output site]`. The
 Python glue accepts only plain `numpy.ndarray` arrays of native int64,
 float64 or uint8 codes. Each must be C-contiguous and of exactly the shape
 the core reports. The glue never converts, flattens or broadcasts them.
@@ -206,7 +276,9 @@ A model is evaluated only for rows whose inputs are all present.
 
 **Blocks.** A block read selects rows by exact ID in the caller's order.
 Each named span restricts one other dimension by position. Omitted
-dimensions are read in full. The core loads the study into memory before
+dimensions are read in full. On a changing support a block takes whole
+rows, packed in the requested order, and the support's selection for the
+same rows gives their offsets. The core loads the study into memory before
 copying a block.
 
 **Writing in blocks.** A C producer can supply a quantity a few values
@@ -221,10 +293,11 @@ gives the calls and the coverage checks.
 anonymous study holding only the new rows. The batch has no `file_id`,
 revision or note. It carries the base's marking, supports, quantities and
 correspondences. Fixed axes must match in name, kind, units and order,
-including every coordinate or label. It may list
-each support's sites, and each correspondence's pairs, in any order,
-matched by site ID. Evaluation does not realign. A query must list the
-model's input sites in the model's order (rule P2).
+including every coordinate or label. The batch may list
+sites and correspondence pairs in any order. The core matches site IDs. A changing support keeps the base's catalog and
+appends the batch's new instances. An instance in both must have the same
+sites at the same points. Evaluation requires the model's input sites
+in the model's order (rule P2).
 
 **Units.** The core checks the syntax and compares unit strings exactly.
 The application owns any conversion, including the new values and units.
@@ -271,7 +344,8 @@ Only the C interface and the local glue in [examples/](examples) exist.
 There is no Python package, other language layer, command line, validator
 or VTK conversion for the draft. It has no meshes or cells, partial reads
 from disk, compression, appending in place, unit conversion, filling of
-missing values, models over fixed axes, site realignment in evaluation,
+missing values, models over fixed axes or changing supports,
+correspondences of changing supports, site realignment in evaluation,
 operators beyond `affine/1`, or reading of `gamut/1` files. For what version 1 offers, see the
 [specification](../../SPEC.md), [meshes](../../docs/concepts/meshes.md),
 [models](../../docs/guide/07-models.md),
@@ -286,6 +360,7 @@ operators beyond `affine/1`, or reading of `gamut/1` files. For what version 1 o
 - [examples/exchange_ctypes.py](examples/exchange_ctypes.py), the glue, and
   [examples/glue_test.py](examples/glue_test.py), its test
 - [examples/quickstart.py](examples/quickstart.py),
-  [examples/vibration.py](examples/vibration.py) and
-  [examples/coupled.py](examples/coupled.py), listed in
+  [examples/vibration.py](examples/vibration.py),
+  [examples/coupled.py](examples/coupled.py) and
+  [examples/moving.py](examples/moving.py), listed in
   [examples/README.md](examples/README.md)
