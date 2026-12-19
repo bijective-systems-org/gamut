@@ -333,7 +333,7 @@ Segment row_segment(const Support& s, std::size_t r) {
                     "; they are 0, then the cumulative site counts of the selected instances",
                 path);
   }
-  return {static_cast<std::uint64_t>(o[r]), static_cast<std::uint64_t>(o[r + 1] - o[r])};
+  return {static_cast<std::size_t>(o[r]), static_cast<std::size_t>(o[r + 1] - o[r])};
 }
 
 // The counts of a changing support apart from its sampled sites: at most
@@ -501,10 +501,11 @@ void check_fixed(const Study& study, const Quantity& q, const std::string& what)
 }
 
 Segment instance_sites(const Support& s, std::size_t k) {
-  need(s.changing() && !s.geometry.empty() && k < s.geometry.size() - 1, "",
-       quoted(s.name) + " has no instance at position " + count_text(k), "");
-  return {static_cast<std::uint64_t>(s.geometry[k]),
-          static_cast<std::uint64_t>(s.geometry[k + 1] - s.geometry[k])};
+  if (!s.changing() || s.geometry.empty() || k >= s.geometry.size() - 1) {
+    throw Error("", quoted(s.name) + " has no instance at position " + count_text(k), "");
+  }
+  return {static_cast<std::size_t>(s.geometry[k]),
+          static_cast<std::size_t>(s.geometry[k + 1] - s.geometry[k])};
 }
 
 std::vector<std::int64_t> derive_row_offsets(const std::vector<std::int64_t>& geometry,

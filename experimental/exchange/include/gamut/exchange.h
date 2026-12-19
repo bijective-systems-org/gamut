@@ -150,7 +150,7 @@ GAMUT_API int gamut_exchange_add_support(gamut_exchange* s, const char* name, co
  * meaning within its instance alone.  Equal lengths or IDs never relate two
  * instances or two supports, and a changing support is never read as a
  * fixed one: the calls that describe fixed supports refuse it, and it has
- * no correspondences, models or predictions.  A revision refuses it (R3).
+ * no correspondences, models or predictions.
  * gamut_exchange_support_info, _support_catalog and _support_selection
  * write no output unless the request is valid and every requested output
  * fits.
@@ -277,9 +277,13 @@ GAMUT_API int gamut_exchange_open(const char* path, gamut_exchange** out, gamut_
  * and then batch's, under base's file_id, note and marking, with base's
  * revision as its parent.  base has a file_id and a revision below
  * `revision`; batch has no file_id, revision, parent_revision or note, the
- * marking of base, rows none of which base has, and exactly the supports,
- * quantities and correspondences of base (rules R1 to R4).  Neither study
- * changes.  The file is published as every new file is (see New files
+ * marking of base, new row IDs, and the same supports, axes, quantities
+ * and correspondences (rules R1 to R4).  For changing supports the
+ * revision keeps the base catalog and appends new instances in batch
+ * catalog order.  Match shared instances by ID and their sites by local
+ * ID.  Each site must have the same point in both files.  Its values
+ * and reasons follow the resulting site order.  Neither input changes.
+ * The file is published as every new file is (see New files
  * above).  On success *appended, when not NULL, is the number of rows
  * batch added; it is not set otherwise. */
 GAMUT_API int gamut_exchange_create_revision(const gamut_exchange* base,

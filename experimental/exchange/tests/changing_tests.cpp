@@ -2,9 +2,9 @@
 // sets, each row selecting one, and quantities on it packed as [sampled
 // sites, A1, ..., Ak]. Shapes, supply, row and support selection and every
 // structural refusal are decided in the core; the paths that do not handle
-// changing supports (correspondences, models, predictions, revisions)
-// refuse them, however much their IDs or counts look like a fixed
-// support's. The file layout round-trips them and refuses broken copies,
+// changing supports (correspondences, models, predictions) refuse them,
+// however much their IDs or counts look like a fixed support's; revisions
+// remap their catalogs by instance ID (revision_tests.cpp). The file layout round-trips them and refuses broken copies,
 // edited with plain HDF5 calls. The C interface, last, is checked apart.
 #include <algorithm>
 #include <cmath>
@@ -662,14 +662,24 @@ void test_fixed_only() {
   CHECK(outcome([&] { ex::predict(m, query(false), {10}, "result", 1); }) == "ok");
   CHECK(outcome([&] { ex::predict(m, query(true), {10}, "result", 1); }) == "P2");
 
-  // Revisions, until they remap catalogs.
+  // Revisions remap two compatible catalogs by instance ID: the same catalog
+  // twice is the base's, its selections taken by both inputs' rows. A
+  // support in one input only is still refused.
   ex::Study base = example();
   base.metadata.file_id = "study";
   base.metadata.revision = 1;
   ex::Study batch = example();
   batch.rows = {20, 21, 22};
   CHECK(outcome([&] { ex::validate(batch); }) == "ok");
-  CHECK(outcome([&] { ex::compose_revision(base, batch, 2); }) == "R3");
+  ex::Study revised;
+  CHECK(outcome([&] { revised = ex::compose_revision(base, batch, 2); }) == "ok");
+  const ex::Support* revised_mesh = revised.find_support("mesh");
+  CHECK(revised_mesh != nullptr && revised_mesh->changing());
+  if (revised_mesh != nullptr) {
+    CHECK(revised_mesh->instance_ids == base.find_support("mesh")->instance_ids);
+    CHECK((revised_mesh->selectors == Ids{0, 1, 0, 0, 1, 0}));
+    CHECK((revised_mesh->row_offsets == Ids{0, 2, 5, 7, 9, 12, 14}));
+  }
   ex::Study plain_base;
   plain_base.metadata = base.metadata;
   plain_base.rows = {10};

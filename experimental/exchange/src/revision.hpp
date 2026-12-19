@@ -13,7 +13,10 @@ namespace gamut_core {
 namespace exchange {
 
 // The study revision `revision` holds: base's rows, then batch's, under
-// base's identity, note and marking, with base.revision as its parent.
+// base's identity, note and marking, with base.revision as its parent. A
+// changing support's catalog is the base's, then the batch's instances the
+// base lacks in the batch's order; an instance in both has the same sites by
+// ID, and the batch's selections are translated by instance ID.
 // Throws gamut_core::Error (an R or X rule) when the two do not compose;
 // the combined counts are checked against the limits before anything is
 // sized for them. Neither input changes.

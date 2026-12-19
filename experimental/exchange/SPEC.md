@@ -224,8 +224,6 @@ next position intact. Correct it and retry at the same position.
 
 ### 2.9 Changing supports
 
-Revisions currently require fixed supports.
-
 One observation can combine fields on different point sets. Each
 changing support has a catalog of **instances**. An instance is one
 ordered set of sites. A row selects one instance per changing support.
@@ -468,10 +466,18 @@ nothing more.
   `parent_revision` = the base's revision.
 - Rows: the base's row IDs in their order, then the batch's in theirs.
   IDs are never renumbered, so a row keeps its ID through the lineage.
-- Supports, axes and correspondences: the base's, unchanged.
+- Fixed supports, axes and correspondences stay as in the base.
+- A changing support keeps the base's catalog in order. Append each new
+  instance once, in batch catalog order, including unused instances. For
+  a shared instance ID, require the same sites and points by local site
+  ID. Keep the base's site order for shared instances and the batch's
+  order for new ones. Never combine distinct IDs by matching points.
+- Keep each base selector and resolve each batch selector by instance
+  ID in the combined catalog. Recompute row offsets in the combined row
+  order.
 - Quantities: the base's values, then the batch's for its rows. A node
-  quantity's batch values are taken by site ID into the base's site order,
-  each site with its whole block of fixed-axis values.
+  quantity's batch values follow the resulting site order for each row.
+  Move each site with its whole block of fixed-axis values.
 - Reasons: a quantity missing a value in either input has a plane, the
   base's codes then the batch's, moved block by block with their values;
   the input without a plane contributes zeros. A quantity complete in both
@@ -489,19 +495,20 @@ Each input is first a valid study (section 2), and so is the result.
 |---|---|
 | R1 | a base without `file_id` and `revision`; `r` not greater than the base's revision; a batch with an identity (`file_id`, and so any `revision` or `parent_revision`), even the base's own |
 | R2 | a batch whose marking is not the base's (both absent, or byte for byte equal); a batch with a note, which the revision would drop |
-| R3 | a support, axis, quantity or correspondence in one input and not the other; a support with other units, a site ID missing or extra, or a site at another point; an axis of the other kind, with other units, or with other coordinates or labels, or the same in another order; a quantity with other units, another association, on another support, or with other fixed axes or the same in another order; a correspondence between other supports, in the other direction, or with another set of pairs of site IDs |
+| R3 | a support, axis, quantity or correspondence in one input and not the other; a support of another kind or with other units, a fixed support or a shared instance with a site ID missing or extra or a site at another point; an axis of the other kind, with other units, or with other coordinates or labels, or the same in another order; a quantity with other units, another association, on another support, or with other fixed axes or the same in another order; a correspondence between other supports, in the other direction, or with another set of pairs of site IDs |
 | R4 | a batch with no rows; a batch row ID that is a row of the base |
 
 The batch may list a support's sites, and a correspondence's pairs, in any
-order: they are matched by site ID within each support, and pairs by their
-two IDs. Supports of equal size are never matched by position. Axes are
+order. Match sites by ID within each fixed support or shared instance
+and pairs by their two IDs. Supports of equal size are never matched by position. Axes are
 never realigned: each is the base's exactly, position by position. A duplicate
 row or site ID within the batch is refused as it is built (X7).
 
 ### 6.3 Publication
 
 Nothing is written unless the inputs compose. The limits of section 5 that
-grow with the rows (rows, values per quantity, bytes in total) are decided
+grow with the union (catalogs, sites, rows, samples, values and bytes)
+are checked
 for the revision from the two inputs' counts before it is built, and a
 revision over them is refused (X11) without sizing anything for it.
 

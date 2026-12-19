@@ -313,8 +313,8 @@ void check_fixed(const Study& study, const Quantity& q, const std::string& what)
 // The sites [first, first + count) of a catalog, or the sampled sites of a
 // row.
 struct Segment {
-  std::uint64_t first = 0;
-  std::uint64_t count = 0;
+  std::size_t first = 0;
+  std::size_t count = 0;
 };
 
 // The catalog sites of instance `k` of the changing support `s`, valid.
