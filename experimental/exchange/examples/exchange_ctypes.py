@@ -3,12 +3,15 @@
 
 It converts types and nothing more: every rule is the library's. Arrays
 cross as they are, never converted or flattened: IDs as int64, numbers as
-float64, native byte order, C-contiguous, plain numpy.ndarray (never a
-subclass such as a masked array); points as sites x 2, a node
-quantity as rows x sites, model weights as output sites x input sites.
-Anything else is refused before a call. The library is loaded from the path
-the caller gives, and handles are released explicitly, by release() or a
-with block.
+float64, reason codes as uint8, native byte order, C-contiguous, plain
+numpy.ndarray (never a subclass such as a masked array); points as sites x
+2, a quantity as rows, then the support's sites if it has one, then its
+fixed axes in declared order, its reason codes in exactly the same shape,
+model weights as output sites x input sites. Shapes are compared with the
+extents the library reports, so an array of the right size but another
+shape is refused. Anything else is refused before a call. The library is
+loaded from the path the caller gives, and handles are released
+explicitly, by release() or a with block.
 """
 
 from __future__ import annotations
@@ -24,7 +27,13 @@ if sys.version_info < (3, 11):
 
 NAME_SIZE = 256  # GAMUT_EXCHANGE_NAME_SIZE
 TEXT_SIZE = 65536  # GAMUT_EXCHANGE_TEXT_SIZE
-SUPPORTS, QUANTITIES = 1, 2  # GAMUT_EXCHANGE_SUPPORTS, _QUANTITIES
+SUPPORTS, QUANTITIES, AXES = 1, 2, 4  # GAMUT_EXCHANGE_SUPPORTS, _QUANTITIES, _AXES
+# GAMUT_EXCHANGE_PRESENT, _NOT_OBSERVED, _FAILED, _WITHHELD
+PRESENT, NOT_OBSERVED, FAILED, WITHHELD = 0, 1, 2, 3
+REASON_NAMES = {PRESENT: "present", NOT_OBSERVED: "not observed", FAILED: "failed",
+                WITHHELD: "withheld"}
+_AXIS_KINDS = {1: "coordinates", 2: "labels"}  # GAMUT_EXCHANGE_COORDINATES, _LABELS
+_ROLES = {1: "row", 2: "sites", 3: "axis"}  # GAMUT_EXCHANGE_*_DIMENSION
 
 _H = C.c_void_p
 _HP = C.POINTER(C.c_void_p)
@@ -33,6 +42,8 @@ _BUF = C.POINTER(C.c_char)
 _I64 = C.c_int64
 _I64P = C.POINTER(C.c_int64)
 _F64P = C.POINTER(C.c_double)
+_U8P = C.POINTER(C.c_uint8)
+_SP = C.POINTER(C.c_char_p)
 _INTP = C.POINTER(C.c_int)
 _SZ = C.c_size_t
 _SZP = C.POINTER(C.c_size_t)
@@ -42,7 +53,12 @@ class _Error(C.Structure):
     _fields_ = [("rule", C.c_char * 8), ("path", C.c_char * 512), ("message", C.c_char * 2048)]
 
 
+class _Span(C.Structure):  # gamut_exchange_span
+    _fields_ = [("dimension", C.c_char_p), ("start", C.c_int64), ("count", C.c_int64)]
+
+
 _ERR = C.POINTER(_Error)
+_SPANP = C.POINTER(_Span)
 
 _SIGNATURES = {
     "gamut_exchange_format": (_S, []),
@@ -53,6 +69,10 @@ _SIGNATURES = {
     "gamut_exchange_set_rows": (C.c_int, [_H, _I64P, _I64, _ERR]),
     "gamut_exchange_add_support": (C.c_int, [_H, _S, _S, _I64P, _I64, _F64P, _I64, _ERR]),
     "gamut_exchange_add_quantity": (C.c_int, [_H, _S, _S, _S, _F64P, _I64, _ERR]),
+    "gamut_exchange_add_coordinate_axis": (C.c_int, [_H, _S, _S, _F64P, _I64, _ERR]),
+    "gamut_exchange_add_label_axis": (C.c_int, [_H, _S, _SP, _I64, _ERR]),
+    "gamut_exchange_add_quantity_with_reasons": (
+        C.c_int, [_H, _S, _S, _S, _SP, _I64, _F64P, _I64, _U8P, _I64, _ERR]),
     "gamut_exchange_create": (C.c_int, [_H, _S, _ERR]),
     "gamut_exchange_open": (C.c_int, [_S, _HP, _ERR]),
     "gamut_exchange_create_revision": (C.c_int, [_H, _H, _I64, _S, _I64P, _ERR]),
@@ -66,6 +86,16 @@ _SIGNATURES = {
     "gamut_exchange_quantity": (
         C.c_int, [_H, _I64, _BUF, _SZ, _BUF, _SZ, _BUF, _SZ, _I64P, _ERR]),
     "gamut_exchange_quantity_values": (C.c_int, [_H, _I64, _F64P, _I64, _ERR]),
+    "gamut_exchange_quantity_info": (
+        C.c_int, [_H, _I64, _BUF, _SZ, _BUF, _SZ, _BUF, _SZ, _I64P, _I64P, _ERR]),
+    "gamut_exchange_quantity_dimension": (
+        C.c_int, [_H, _I64, _I64, _INTP, _BUF, _SZ, _I64P, _ERR]),
+    "gamut_exchange_quantity_block": (
+        C.c_int, [_H, _I64, _I64P, _I64, _SPANP, _I64, _I64P, _I64, _F64P, _I64, _U8P, _I64,
+                  _I64P, _I64P, _ERR]),
+    "gamut_exchange_axis": (C.c_int, [_H, _I64, _BUF, _SZ, _INTP, _BUF, _SZ, _I64P, _ERR]),
+    "gamut_exchange_axis_coordinates": (C.c_int, [_H, _I64, _F64P, _I64, _ERR]),
+    "gamut_exchange_axis_label": (C.c_int, [_H, _I64, _I64, _BUF, _SZ, _SZP, _ERR]),
     "gamut_exchange_create_model": (
         C.c_int, [_H, _S, _S, _S, _I64, _I64, _I64, _F64P, _I64, _F64P, _I64, _S, _ERR]),
     "gamut_exchange_get_attribution": (
@@ -123,8 +153,8 @@ def _array(a: np.ndarray, dtype: type, ndim: int, what: str) -> np.ndarray:
     # such as a masked array's mask, which would be dropped silently.
     if type(a) is not np.ndarray:
         raise TypeError(f"{what}: a plain numpy.ndarray is required, not "
-                        f"{type(a).__module__}.{type(a).__name__} (the draft has no "
-                        "masked or missing values)")
+                        f"{type(a).__module__}.{type(a).__name__} (a mask would be "
+                        "dropped, give reason codes as their own uint8 array)")
     if a.dtype != np.dtype(dtype):
         raise TypeError(f"{what}: dtype {a.dtype} given, native {np.dtype(dtype)} required "
                         "(nothing is converted)")
@@ -141,6 +171,22 @@ def _i64p(a: np.ndarray):
 
 def _f64p(a: np.ndarray):
     return a.ctypes.data_as(_F64P)
+
+
+def _u8p(a: np.ndarray):
+    return a.ctypes.data_as(_U8P)
+
+
+def _names(values, what: str) -> list[bytes]:
+    # Preserve order, and require the same axes for encoding and shape checks.
+    if type(values) not in (list, tuple):
+        raise TypeError(f"{what}: supply an ordered list or tuple of names")
+    return [_text(v, what) for v in values]
+
+
+def _strings(encoded: list[bytes]):
+    """A const char* const* array, or NULL when empty."""
+    return (C.c_char_p * len(encoded))(*encoded) if encoded else None
 
 
 class Library:
@@ -242,6 +288,46 @@ class Study:
                    None if support is None else _text(support, "support"),
                    _f64p(values), values.size)
 
+    def add_coordinate_axis(self, name: str, units: str, coordinates: np.ndarray) -> None:
+        """A fixed numeric axis, its coordinates kept in the given order."""
+        _array(coordinates, np.float64, 1, f"{name} coordinates")
+        self._call("gamut_exchange_add_coordinate_axis", _text(name, "name"),
+                   _text(units, "units"), _f64p(coordinates), coordinates.size)
+
+    def add_label_axis(self, name: str, labels: list[str] | tuple[str, ...]) -> None:
+        """A fixed labeled axis, its labels kept in the given order."""
+        encoded = _names(labels, f"{name} labels")
+        self._call("gamut_exchange_add_label_axis", _text(name, "name"), _strings(encoded),
+                   len(encoded))
+
+    def add_quantity_on_axes(self, name: str, units: str, values: np.ndarray,
+                             axes: list[str] | tuple[str, ...], support: str | None = None,
+                             reasons: np.ndarray | None = None) -> None:
+        """A quantity with fixed axes: values [rows, axes...] or, on a support,
+        [rows, sites, axes...], C order. reasons, when given, is uint8 of the
+        same shape, a reason code per value. None means every value is
+        present. The library decides whether values and codes agree."""
+        encoded = _names(axes, f"{name} axes")
+        dims = ["row"] + ([] if support is None else [support]) + list(axes)
+        want = (self.row_count(),)
+        if support is not None:
+            want += (self._site_count(support),)
+        want += tuple(self._axis_length(a) for a in axes)
+        _array(values, np.float64, len(want), name)
+        if values.shape != want:
+            raise ValueError(f"{name}: shape {values.shape} given, {want} required for "
+                             f"{', '.join(dims)} (nothing is reshaped)")
+        if reasons is not None:
+            _array(reasons, np.uint8, len(want), f"{name} reasons")
+            if reasons.shape != values.shape:
+                raise ValueError(f"{name} reasons: shape {reasons.shape} given, the values' "
+                                 f"{values.shape} required")
+        self._call("gamut_exchange_add_quantity_with_reasons", _text(name, "name"),
+                   _text(units, "units"), None if support is None else _text(support, "support"),
+                   _strings(encoded), len(encoded), _f64p(values), values.size,
+                   None if reasons is None else _u8p(reasons),
+                   0 if reasons is None else reasons.size)
+
     # Files
 
     def create(self, path: str | os.PathLike[str]) -> str:
@@ -304,14 +390,18 @@ class Study:
         return ids
 
     def names(self, what: int) -> list[str]:
-        """The names of the supports (SUPPORTS) or quantities (QUANTITIES)."""
+        """The names of the supports (SUPPORTS), quantities (QUANTITIES) or
+        fixed axes (AXES)."""
+        fn, rest = {
+            SUPPORTS: ("gamut_exchange_support", [None, 0, None]),
+            QUANTITIES: ("gamut_exchange_quantity_info", [None, 0, None, 0, None, None]),
+            AXES: ("gamut_exchange_axis", [None, None, 0, None]),
+        }[what]
         n = _I64()
         self._call("gamut_exchange_count", what, C.byref(n))
-        fn = "gamut_exchange_support" if what == SUPPORTS else "gamut_exchange_quantity"
         out = []
         for i in range(n.value):
             name = C.create_string_buffer(NAME_SIZE)
-            rest = [None, 0, None] if what == SUPPORTS else [None, 0, None, 0, None]
             self._call(fn, i, name, NAME_SIZE, *rest)
             out.append(name.value.decode("utf-8"))
         return out
@@ -326,6 +416,85 @@ class Study:
         self._call("gamut_exchange_support", self._find(SUPPORTS, support), None, 0, None, 0,
                    C.byref(n))
         return n.value
+
+    def _axis_length(self, axis: str) -> int:
+        n = _I64()
+        self._call("gamut_exchange_axis", self._find(AXES, axis), None, 0, None, None, 0,
+                   C.byref(n))
+        return n.value
+
+    def axis(self, name: str) -> tuple[str, str, np.ndarray | list[str]]:
+        """("coordinates", units, float64 coordinates) or ("labels", "",
+        labels), each in the producer's order."""
+        i = self._find(AXES, name)
+        kind, units, n = C.c_int(), C.create_string_buffer(NAME_SIZE), _I64()
+        self._call("gamut_exchange_axis", i, None, 0, C.byref(kind), units, NAME_SIZE,
+                   C.byref(n))
+        kind_name = _AXIS_KINDS[kind.value]
+        if kind_name == "coordinates":
+            positions = np.empty(n.value, dtype=np.float64)
+            self._call("gamut_exchange_axis_coordinates", i, _f64p(positions), positions.size)
+        else:
+            positions, label, length = [], C.create_string_buffer(NAME_SIZE), _SZ()
+            for k in range(n.value):
+                self._call("gamut_exchange_axis_label", i, k, label, NAME_SIZE, C.byref(length))
+                positions.append(label.raw[: length.value].decode("utf-8"))
+        return kind_name, units.value.decode("utf-8"), positions
+
+    def describe(self, name: str) -> tuple[str, str | None, list[tuple[str, str, int]]]:
+        """(units, support or None, dimensions) of any quantity. Each
+        dimension is (role, name, extent), role "row", "sites" or "axis",
+        in stored order."""
+        i = self._find(QUANTITIES, name)
+        units, support = C.create_string_buffer(NAME_SIZE), C.create_string_buffer(NAME_SIZE)
+        rank = _I64()
+        self._call("gamut_exchange_quantity_info", i, None, 0, units, NAME_SIZE, support,
+                   NAME_SIZE, C.byref(rank), None)
+        dims = []
+        for d in range(rank.value):
+            role, dim, extent = C.c_int(), C.create_string_buffer(NAME_SIZE), _I64()
+            self._call("gamut_exchange_quantity_dimension", i, d, C.byref(role), dim,
+                       NAME_SIZE, C.byref(extent))
+            dims.append((_ROLES[role.value], dim.value.decode("utf-8"), extent.value))
+        return units.value.decode("utf-8"), support.value.decode("utf-8") or None, dims
+
+    def block(self, name: str, rows: np.ndarray,
+              spans: dict[str, tuple[int, int]] | None = None) -> tuple[np.ndarray, np.ndarray]:
+        """A block of any quantity, copied from this study in memory: the rows
+        with these IDs in this order, and for each dimension named in spans,
+        positions [start, start + count). Returns (values, reason codes),
+        both with the quantity's rank and dimension order. A missing value
+        is NaN beside its nonzero code."""
+        _array(rows, np.int64, 1, "row IDs")
+        i = self._find(QUANTITIES, name)
+        rank = _I64()
+        self._call("gamut_exchange_quantity_info", i, None, 0, None, 0, None, 0,
+                   C.byref(rank), None)
+        if spans is None:
+            spans = {}
+        if type(spans) is not dict:
+            raise TypeError("spans must be a dictionary keyed by dimension")
+        items = []
+        for d, pair in spans.items():
+            if type(pair) not in (list, tuple) or len(pair) != 2:
+                raise TypeError(f"{d}: supply a (start, count) pair")
+            start, count = pair
+            items.append((_text(d, "dimension"), _int64(start, f"{d} start"),
+                          _int64(count, f"{d} count")))
+        span_array = (_Span * len(items))(*(_Span(*item) for item in items)) if items else None
+        extents = np.empty(rank.value, dtype=np.int64)
+        n = _I64()
+        # The shape first, to size the outputs, then the values and codes.
+        self._call("gamut_exchange_quantity_block", i, _i64p(rows), rows.size, span_array,
+                   len(items), _i64p(extents), extents.size, None, 0, None, 0, C.byref(n),
+                   None)
+        values = np.empty(n.value, dtype=np.float64)
+        reasons = np.empty(n.value, dtype=np.uint8)
+        self._call("gamut_exchange_quantity_block", i, _i64p(rows), rows.size, span_array,
+                   len(items), _i64p(extents), extents.size, _f64p(values), values.size,
+                   _u8p(reasons), reasons.size, None, None)
+        shape = tuple(int(e) for e in extents)
+        return values.reshape(shape), reasons.reshape(shape)
 
     def support(self, name: str) -> tuple[str, np.ndarray, np.ndarray]:
         """(units, site IDs, points [sites, 2])."""
