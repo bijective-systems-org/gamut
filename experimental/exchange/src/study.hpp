@@ -105,6 +105,12 @@ void check_quantity(const Study& study, const Quantity& q);
 void check_correspondence(const Study& study, const Correspondence& c);
 // `name` is legal and names nothing in `study` yet.
 void check_unused(const Study& study, const std::string& name, const std::string& path);
+// The limits of section 5 that grow with the rows (rows, values per
+// quantity, bytes read in total) for `study`'s supports, quantities and
+// correspondences holding `rows` rows, decided from counts alone: what a
+// study not yet built would hold, refused before anything is sized for it.
+// `study` is valid apart from its rows and values, which are not read.
+void check_row_limits(const Study& study, std::uint64_t rows);
 void validate(const Study& study);
 
 // --- the file (SPEC.md section 3) ------------------------------------

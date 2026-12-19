@@ -71,7 +71,7 @@ void check_text(const std::optional<std::string>& value, const char* key, std::s
        key);
 }
 
-void check_count(std::size_t n, std::size_t most, const std::string& what) {
+void check_count(std::uint64_t n, std::size_t most, const std::string& what) {
   need(n <= most, "X11",
        "the study holds " + std::to_string(n) + " " + what + "; this draft reads at most " +
            std::to_string(most),
@@ -84,6 +84,38 @@ const T* find_named(const std::vector<T>& items, const std::string& name) {
     if (item.name == name) return &item;
   }
   return nullptr;
+}
+
+// The values `q` holds with `rows` rows: one per row, or one per row and
+// site of its support. rows <= kMaxRows and sites <= kMaxSites (2^24 each)
+// are checked first, so the product, at most 2^48, cannot overflow.
+std::uint64_t values_needed(const Study& study, const Quantity& q, std::uint64_t rows) {
+  if (q.association == Association::Scalar) return rows;
+  const Support* s = study.find_support(q.support);
+  return rows * std::uint64_t(s == nullptr ? 0 : s->site_ids.size());
+}
+
+void check_values(std::uint64_t expected, const std::string& path) {
+  need(expected <= kMaxValues, "X11",
+       path + " would hold " + std::to_string(expected) + " values; this draft reads at most " +
+           std::to_string(kMaxValues),
+       path);
+}
+
+// What reading the study back with `rows` rows would allocate, against the
+// cap. Every term is within its own limit when this runs, so the sum is
+// below 2^42: 8 x 2^24 + 64 x 24 x 2^24 + 1024 x 8 x 2^28 + 64 x 16 x 2^24.
+void check_total_bytes(const Study& study, std::uint64_t rows) {
+  std::uint64_t bytes = 8 * rows;
+  for (const Support& s : study.supports) bytes += 24 * std::uint64_t(s.site_ids.size());
+  for (const Quantity& q : study.quantities) bytes += 8 * values_needed(study, q, rows);
+  for (const Correspondence& c : study.correspondences) {
+    bytes += 16 * std::uint64_t(c.from_sites.size());
+  }
+  need(bytes <= kMaxTotalBytes, "X11",
+       "the study holds " + std::to_string(bytes) + " bytes of values; this draft reads at most " +
+           std::to_string(kMaxTotalBytes),
+       "");
 }
 
 }  // namespace
@@ -175,19 +207,16 @@ void check_quantity(const Study& study, const Quantity& q) {
   const std::string path = quantity_path(q.name);
   check_name(q.name, path);
   check_units(q.units, path);
-  std::uint64_t expected = study.rows.size();
   if (q.association == Association::Scalar) {
     need(q.support.empty(), "X3", path + " is a scalar quantity and names no support", path);
   } else {
-    const Support* s = study.find_support(q.support);
-    need(s != nullptr, "X3", path + " is defined on the support " + quoted(q.support) +
-                                 ", which the study does not hold", path);
-    expected *= s->site_ids.size();
+    need(study.find_support(q.support) != nullptr, "X3",
+         path + " is defined on the support " + quoted(q.support) +
+             ", which the study does not hold",
+         path);
   }
-  need(expected <= kMaxValues, "X11",
-       path + " would hold " + std::to_string(expected) + " values; this draft reads at most " +
-           std::to_string(kMaxValues),
-       path);
+  const std::uint64_t expected = values_needed(study, q, study.rows.size());
+  check_values(expected, path);
   need(q.values.size() == expected, "X5",
        path + " holds " + std::to_string(q.values.size()) + " values and its axes need " +
            std::to_string(expected),
@@ -249,27 +278,29 @@ void validate(const Study& study) {
     need(names.insert(name).second, "X3",
          quoted(name) + " names more than one support, quantity or correspondence", path);
   };
-  // What reading the study back would allocate, against the same cap.
-  std::uint64_t bytes = 8 * std::uint64_t(study.rows.size());
   for (const Support& s : study.supports) {
     check_support(s);
     claim(s.name, support_path(s.name));
-    bytes += 24 * std::uint64_t(s.site_ids.size());
   }
   for (const Quantity& q : study.quantities) {
     check_quantity(study, q);
     claim(q.name, quantity_path(q.name));
-    bytes += 8 * std::uint64_t(q.values.size());
   }
   for (const Correspondence& c : study.correspondences) {
     check_correspondence(study, c);
     claim(c.name, correspondence_path(c.name));
-    bytes += 16 * std::uint64_t(c.from_sites.size());
   }
-  need(bytes <= kMaxTotalBytes, "X11",
-       "the study holds " + std::to_string(bytes) + " bytes of values; this draft reads at most " +
-           std::to_string(kMaxTotalBytes),
-       "");
+  // Each quantity now holds exactly what its axes need, so this counts
+  // what reading the study back would allocate.
+  check_total_bytes(study, study.rows.size());
+}
+
+void check_row_limits(const Study& study, std::uint64_t rows) {
+  check_count(rows, kMaxRows, "rows");
+  for (const Quantity& q : study.quantities) {
+    check_values(values_needed(study, q, rows), quantity_path(q.name));
+  }
+  check_total_bytes(study, rows);
 }
 
 }  // namespace exchange
