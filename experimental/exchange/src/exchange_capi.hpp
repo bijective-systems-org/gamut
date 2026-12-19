@@ -1,0 +1,126 @@
+// What the C functions of gamut/exchange.h share at their boundary: the
+// study handle, and the checks of the caller's strings, arrays and buffers.
+// Internal.
+#ifndef GAMUT_EXCHANGE_CAPI_HPP
+#define GAMUT_EXCHANGE_CAPI_HPP
+
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <string>
+#include <vector>
+
+#include "gamut/exchange.h"
+#include "study.hpp"
+#include "types.hpp"
+
+struct gamut_exchange {
+  gamut_core::exchange::Study study;
+};
+
+namespace gamut_core {
+namespace exchange {
+namespace capi {
+
+// Longest input strings read, a path and any other; longer ones are
+// refused before they are copied, shorter ones by the draft's own limits.
+const std::size_t kMaxInputBytes = std::size_t(1) << 16;
+const std::size_t kMaxPathBytes = std::size_t(1) << 15;
+
+inline void need(bool ok, const std::string& message) {
+  if (!ok) throw Error("", message);
+}
+
+// A caller's string, NULL as empty, read no further than `most` bytes: a
+// longer one is refused before it is copied.
+inline std::string text_in(const char* s, std::size_t most, const char* what) {
+  if (s == nullptr) return std::string();
+  std::size_t n = 0;
+  while (n <= most && s[n] != '\0') ++n;
+  if (n > most) {
+    throw Error("X11", std::string(what) + " is longer than " + std::to_string(most) + " bytes");
+  }
+  return std::string(s, n);
+}
+
+// A caller's count, checked against `most` before anything is read.
+inline std::size_t count_in(int64_t n, std::size_t most, const char* what) {
+  need(n >= 0, std::string("a negative count of ") + what);
+  if (static_cast<std::uint64_t>(n) > most) {
+    throw Error("X11", std::to_string(n) + " " + what + " are more than this draft takes (" +
+                           std::to_string(most) + ")");
+  }
+  return static_cast<std::size_t>(n);
+}
+
+// A caller's array of `n` elements, checked against `most` before it is
+// read.
+template <class T>
+std::vector<T> array_in(const T* p, int64_t n, std::size_t most, const char* what) {
+  const std::size_t count = count_in(n, most, what);
+  if (count == 0) return std::vector<T>();
+  need(p != nullptr, std::string("the pointer to the ") + what + " is NULL");
+  return std::vector<T>(p, p + count);
+}
+
+inline void text_out(const std::string& v, char* out, std::size_t size, const char* what) {
+  if (out == nullptr) return;
+  need(size > v.size(), std::string(what) + " needs a buffer of " + std::to_string(v.size() + 1) +
+                            " bytes and was given " + std::to_string(size));
+  std::memcpy(out, v.data(), v.size());
+  out[v.size()] = '\0';
+}
+
+template <class T>
+void array_out(const std::vector<T>& v, T* out, int64_t capacity, const char* what) {
+  if (out == nullptr) return;
+  need(capacity >= 0 && static_cast<std::uint64_t>(capacity) >= v.size(),
+       std::string(what) + " need room for " + std::to_string(v.size()) +
+           " values and the buffer holds " + std::to_string(capacity));
+  if (!v.empty()) std::memcpy(out, v.data(), v.size() * sizeof(T));
+}
+
+template <class T>
+void put(T* out, T value) {
+  if (out != nullptr) *out = value;
+}
+
+inline int64_t count_of(std::size_t n) { return static_cast<int64_t>(n); }
+
+inline Study& study_of(gamut_exchange* s) {
+  need(s != nullptr, "the study is NULL");
+  return s->study;
+}
+
+inline const Study& study_of(const gamut_exchange* s) {
+  need(s != nullptr, "the study is NULL");
+  return s->study;
+}
+
+// A study a builder may change: one that declares no prediction, whose
+// content is fixed by the attribution it carries (SPEC.md section 8).
+inline Study& buildable(gamut_exchange* s) {
+  Study& study = study_of(s);
+  if (study.attribution) {
+    throw Error("P7",
+                "the study is a prediction; its rows, quantities and identity are fixed by its "
+                "attribution and are not changed by a builder",
+                "attribution");
+  }
+  return study;
+}
+
+// The metadata string a key names.
+template <class M>
+auto text_slot(M& m, const std::string& key) -> decltype(&m.file_id) {
+  if (key == "file_id") return &m.file_id;
+  if (key == "note") return &m.note;
+  if (key == "marking") return &m.marking;
+  throw Error("", "\"" + key + "\" is not a metadata key; the keys are file_id, note and marking");
+}
+
+}  // namespace capi
+}  // namespace exchange
+}  // namespace gamut_core
+
+#endif  // GAMUT_EXCHANGE_CAPI_HPP

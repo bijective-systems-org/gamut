@@ -1,0 +1,247 @@
+// The C interface of gamut-draft/2 models and predictions
+// (gamut/exchange.h): each function checks the caller's counts and buffers,
+// catches every exception at the boundary and turns it into a gamut_error.
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "capi_common.hpp"
+#include "exchange_capi.hpp"
+#include "gamut/exchange.h"
+#include "model.hpp"
+#include "revision.hpp"
+#include "study.hpp"
+#include "types.hpp"
+
+using gamut_core::Error;
+namespace ex = gamut_core::exchange;
+
+struct gamut_exchange_model {
+  ex::Model model;
+};
+
+namespace {
+
+using gamut_core::internal::clear;
+using gamut_core::internal::fail;
+using gamut_core::internal::hdf5_mutex;
+using gamut_core::internal::Lock;
+using namespace gamut_core::exchange::capi;
+
+const ex::Model& model_of(const gamut_exchange_model* m) {
+  need(m != nullptr, "the model is NULL");
+  return m->model;
+}
+
+const ex::Port& port_of(const ex::Model& m, int which) {
+  switch (which) {
+    case GAMUT_EXCHANGE_INPUT: return m.input;
+    case GAMUT_EXCHANGE_OUTPUT: return m.output;
+    default:
+      throw Error("", "port " + std::to_string(which) +
+                          " is unknown; it is GAMUT_EXCHANGE_INPUT or GAMUT_EXCHANGE_OUTPUT");
+  }
+}
+
+}  // namespace
+
+extern "C" {
+
+const char* gamut_exchange_affine_operator(void) { return ex::kAffineOperator; }
+
+int gamut_exchange_create_model(const gamut_exchange* layout, const char* input,
+                                const char* output, const char* model_id, int64_t revision,
+                                int64_t n_outputs, int64_t n_inputs, const double* weights,
+                                int64_t n_weights, const double* bias, int64_t n_bias,
+                                const char* path, gamut_error* err) {
+  try {
+    const Lock lock(hdf5_mutex());
+    clear(err);
+    const std::string target = text_in(path, kMaxPathBytes, "the path");
+    need(!target.empty(), "the path is empty");
+    ex::Model m = ex::model_ports(study_of(layout), text_in(input, kMaxInputBytes, "the input"),
+                                  text_in(output, kMaxInputBytes, "the output"));
+    if (model_id != nullptr) m.metadata.file_id = text_in(model_id, kMaxInputBytes, "the model_id");
+    m.metadata.revision = revision;
+    // The stated extents are the supports' site counts, each at most 2^24,
+    // so their product cannot overflow; both arrays are read only after.
+    ex::check_extents(m, n_outputs, n_inputs);
+    if (n_weights != n_outputs * n_inputs || n_bias != n_outputs) {
+      throw Error("M4",
+                  std::to_string(n_weights) + " weights and " + std::to_string(n_bias) +
+                      " bias values are given for " + std::to_string(n_outputs) + " x " +
+                      std::to_string(n_inputs) + "; the operator needs " +
+                      std::to_string(n_outputs * n_inputs) + " and " + std::to_string(n_outputs),
+                  "operator");
+    }
+    m.weights = array_in(weights, n_weights, ex::kMaxValues, "weights");
+    m.bias = array_in(bias, n_bias, ex::kMaxSites, "bias values");
+    ex::write_model(m, target);
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_open_model(const char* path, gamut_exchange_model** out, gamut_error* err) {
+  try {
+    const Lock lock(hdf5_mutex());
+    clear(err);
+    need(out != nullptr, "out is NULL");
+    *out = nullptr;
+    auto handle = std::make_unique<gamut_exchange_model>();
+    handle->model = ex::read_model(text_in(path, kMaxPathBytes, "the path"));
+    *out = handle.release();
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+void gamut_exchange_model_release(gamut_exchange_model* m) { delete m; }
+
+int gamut_exchange_model_operator(const gamut_exchange_model* m, char* op, size_t op_size,
+                                  gamut_error* err) {
+  try {
+    clear(err);
+    text_out(model_of(m).op, op, op_size, "the operator");
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_model_get_text(const gamut_exchange_model* m, const char* key, char* value,
+                                  size_t size, size_t* length, int* present, gamut_error* err) {
+  try {
+    clear(err);
+    const auto* slot =
+        text_slot(model_of(m).metadata, text_in(key, ex::kMaxNameBytes, "the key"));
+    const std::string v = slot->has_value() ? **slot : std::string();
+    put(present, slot->has_value() ? 1 : 0);
+    put(length, v.size());
+    if (slot->has_value()) text_out(v, value, size, "the value");
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_model_get_revision(const gamut_exchange_model* m, int64_t* revision,
+                                      int* has_parent, int64_t* parent_revision,
+                                      gamut_error* err) {
+  try {
+    clear(err);
+    const ex::Metadata& md = model_of(m).metadata;
+    put(revision, md.revision.value_or(0));
+    put(has_parent, md.parent_revision ? 1 : 0);
+    put(parent_revision, md.parent_revision.value_or(0));
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_model_port(const gamut_exchange_model* m, int which, char* quantity,
+                              size_t quantity_size, char* units, size_t units_size, char* support,
+                              size_t support_size, char* support_units, size_t support_units_size,
+                              int64_t* n_sites, gamut_error* err) {
+  try {
+    clear(err);
+    const ex::Model& model = model_of(m);
+    const ex::Port& p = port_of(model, which);
+    const ex::Support& s = *model.find_support(p.support);
+    text_out(p.quantity, quantity, quantity_size, "the quantity");
+    text_out(p.units, units, units_size, "the units");
+    text_out(p.support, support, support_size, "the support");
+    text_out(s.units, support_units, support_units_size, "the support's units");
+    put(n_sites, count_of(s.site_ids.size()));
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_model_port_sites(const gamut_exchange_model* m, int which, int64_t* site_ids,
+                                    int64_t ids_capacity, double* points,
+                                    int64_t points_capacity, gamut_error* err) {
+  try {
+    clear(err);
+    const ex::Model& model = model_of(m);
+    const ex::Support& s = *model.find_support(port_of(model, which).support);
+    array_out(s.site_ids, site_ids, ids_capacity, "the site IDs");
+    array_out(s.points, points, points_capacity, "the coordinates");
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_model_coefficients(const gamut_exchange_model* m, double* weights,
+                                      int64_t weights_capacity, double* bias,
+                                      int64_t bias_capacity, gamut_error* err) {
+  try {
+    clear(err);
+    const ex::Model& model = model_of(m);
+    array_out(model.weights, weights, weights_capacity, "the weights");
+    array_out(model.bias, bias, bias_capacity, "the bias values");
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_evaluate(const gamut_exchange_model* m, const gamut_exchange* query,
+                            const int64_t* rows, int64_t n_rows, const char* result_id,
+                            int64_t result_revision, const char* path, gamut_error* err) {
+  try {
+    const Lock lock(hdf5_mutex());
+    clear(err);
+    const std::string target = text_in(path, kMaxPathBytes, "the path");
+    need(!target.empty(), "the path is empty");
+    const ex::Model& model = model_of(m);
+    const ex::Study& q = study_of(query);
+    const std::vector<int64_t> ids = array_in(rows, n_rows, ex::kMaxRows, "row IDs");
+    const ex::Study result =
+        ex::predict(model, q, ids, text_in(result_id, kMaxInputBytes, "the result_id"),
+                    result_revision);
+    // Staged, read back, compared and published as a revision is; once
+    // published nothing here throws, and what was left untidied goes into
+    // the cleared message.
+    ex::publish_revision(result, target, err != nullptr ? err->message : nullptr,
+                         err != nullptr ? sizeof err->message : 0);
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_get_attribution(const gamut_exchange* s, int* present, char* op,
+                                   size_t op_size, char* model_id, size_t model_id_size,
+                                   int64_t* model_revision, char* query_id, size_t query_id_size,
+                                   int64_t* query_revision, char* input, size_t input_size,
+                                   char* output, size_t output_size, gamut_error* err) {
+  try {
+    clear(err);
+    const ex::Study& study = study_of(s);
+    if (!study.attribution) {
+      put(present, 0);
+      return 0;
+    }
+    const ex::Attribution& a = *study.attribution;
+    text_out(a.op, op, op_size, "the operator");
+    text_out(a.model_id, model_id, model_id_size, "the model's file_id");
+    put(model_revision, a.model_revision);
+    text_out(a.query_id, query_id, query_id_size, "the query's file_id");
+    put(query_revision, a.query_revision);
+    text_out(a.input, input, input_size, "the input");
+    text_out(a.output, output, output_size, "the output");
+    put(present, 1);
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+}  // extern "C"

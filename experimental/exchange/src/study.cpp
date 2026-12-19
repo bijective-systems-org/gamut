@@ -39,21 +39,6 @@ std::vector<std::int64_t> sorted(std::vector<std::int64_t> ids) {
   return ids;
 }
 
-// Every number is finite and not netCDF's default fill value. The message
-// is built only for the value refused.
-void check_numbers(const std::vector<double>& values, const std::string& what,
-                   const std::string& path) {
-  for (std::size_t i = 0; i < values.size(); ++i) {
-    const double v = values[i];
-    if (std::isfinite(v) && v != kNetcdfFillDouble) continue;
-    throw Error("X8",
-                path + ": " + what + " " + std::to_string(i) + " is " + format_f64(v) +
-                    "; every value is finite and not the netCDF default fill value " +
-                    format_f64(kNetcdfFillDouble),
-                path);
-  }
-}
-
 // Row and site IDs are nonnegative, so none is netCDF's default int64 fill
 // value, which is negative.
 void check_nonnegative(const std::vector<std::int64_t>& ids, const std::string& what,
@@ -136,6 +121,26 @@ std::string support_path(const std::string& name) { return "support/" + name; }
 std::string quantity_path(const std::string& name) { return "quantity/" + name; }
 std::string correspondence_path(const std::string& name) { return "correspondence/" + name; }
 
+bool operator==(const Attribution& a, const Attribution& b) {
+  return a.op == b.op && a.model_id == b.model_id && a.model_revision == b.model_revision &&
+         a.query_id == b.query_id && a.query_revision == b.query_revision &&
+         a.input == b.input && a.output == b.output;
+}
+
+// The message is built only for the value refused.
+void check_numbers(const std::vector<double>& values, const std::string& what,
+                   const std::string& path) {
+  for (std::size_t i = 0; i < values.size(); ++i) {
+    const double v = values[i];
+    if (std::isfinite(v) && v != kNetcdfFillDouble) continue;
+    throw Error("X8",
+                path + ": " + what + " " + std::to_string(i) + " is " + format_f64(v) +
+                    "; every value is finite and not the netCDF default fill value " +
+                    format_f64(kNetcdfFillDouble),
+                path);
+  }
+}
+
 void check_name(const std::string& name, const std::string& path) {
   need(!name.empty() && name.size() <= kMaxNameBytes, "X3",
        "a name is 1 to " + std::to_string(kMaxNameBytes) + " bytes", path);
@@ -174,6 +179,58 @@ void check_metadata(const Metadata& m) {
              format_i64(*m.revision - 1) + ")",
          "parent_revision");
   }
+}
+
+void check_distinct_sources(const std::string& model_id, std::int64_t model_revision,
+                            const std::string& query_id, std::int64_t query_revision,
+                            const std::string& path) {
+  need(model_id != query_id || model_revision != query_revision, "P1",
+       "the model and the query are both " + quoted(model_id) + " revision " +
+           format_i64(model_revision) +
+           "; a file_id and revision name one artifact, so a model and its query differ in one "
+           "or the other",
+       path);
+}
+
+// The shape a prediction has: its own identity, no parent, the two supports
+// and the two quantities it names, the input on one support and the output
+// on the other, and nothing else. The values are not recomputed.
+void check_attribution(const Study& study) {
+  if (!study.attribution) return;
+  const Attribution& a = *study.attribution;
+  const std::string path = "attribution";
+  const auto identity = [&](const std::string& id, const char* what) {
+    need(!id.empty() && id.size() <= kMaxFileIdBytes && internal::valid_utf8(id), "P7",
+         std::string(what) + " is 1 to " + std::to_string(kMaxFileIdBytes) +
+             " bytes of UTF-8 without NUL",
+         path);
+  };
+  identity(a.op, "the operator");
+  identity(a.model_id, "the model's file_id");
+  identity(a.query_id, "the query's file_id");
+  need(a.model_revision >= 1 && a.query_revision >= 1, "P7",
+       "the model's and the query's revisions are 1 or more", path);
+  check_distinct_sources(a.model_id, a.model_revision, a.query_id, a.query_revision, path);
+  const Metadata& m = study.metadata;
+  need(m.file_id && m.revision && !m.parent_revision, "P7",
+       "a prediction has a file_id and revision of its own and no parent revision", path);
+  need(*m.file_id != a.model_id && *m.file_id != a.query_id, "P5",
+       "the prediction's file_id " + quoted(*m.file_id) +
+           " is the model's or the query's; a prediction is a new study",
+       "file_id");
+  need(study.supports.size() == 2 && study.quantities.size() == 2 &&
+           study.correspondences.empty(),
+       "P7",
+       "a prediction holds its two supports and its two quantities and nothing else", path);
+  const Quantity* in = study.find_quantity(a.input);
+  const Quantity* out = study.find_quantity(a.output);
+  need(in != nullptr && out != nullptr && in != out, "P7",
+       "the input " + quoted(a.input) + " and the output " + quoted(a.output) +
+           " are not two quantities of the prediction",
+       path);
+  need(in->association == Association::Node && out->association == Association::Node &&
+           in->support != out->support,
+       "P7", "the input and the output are node quantities on two different supports", path);
 }
 
 void check_rows(const std::vector<std::int64_t>& rows) {
@@ -293,6 +350,7 @@ void validate(const Study& study) {
   // Each quantity now holds exactly what its axes need, so this counts
   // what reading the study back would allocate.
   check_total_bytes(study, study.rows.size());
+  check_attribution(study);
 }
 
 void check_row_limits(const Study& study, std::uint64_t rows) {

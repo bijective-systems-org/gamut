@@ -220,7 +220,7 @@ bool same_study(const Study& a, const Study& b) {
   const Metadata& n = b.metadata;
   return m.file_id == n.file_id && m.revision == n.revision &&
          m.parent_revision == n.parent_revision && m.note == n.note && m.marking == n.marking &&
-         a.rows == b.rows && same_members(a.supports, b.supports, same_support) &&
+         a.attribution == b.attribution && a.rows == b.rows && same_members(a.supports, b.supports, same_support) &&
          same_members(a.quantities, b.quantities, same_values) &&
          same_members(a.correspondences, b.correspondences, same_pairs);
 }
@@ -360,6 +360,10 @@ void tidy_published(const char* staged, const char* folder, char* note,
 Study compose_revision(const Study& base, const Study& batch, std::int64_t revision) {
   validate(base);
   validate(batch);
+  // A prediction's rows are those it was made for (SPEC.md section 8).
+  need(!base.attribution && !batch.attribution, "P7",
+       "a prediction is not revised; its rows and quantities are fixed by its attribution",
+       "attribution");
   check_lineage(base, batch, revision);
   check_annotation(base, batch);
   check_new_rows(base, batch);

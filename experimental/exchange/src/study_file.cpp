@@ -1,6 +1,7 @@
-// The HDF5 mapping of a gamut-draft/2 study (SPEC.md section 3): the
-// writer, and a reader that checks every object of the layout before it
-// hands the study to the same validation the writer uses.
+// The HDF5 mapping of gamut-draft/2 files (SPEC.md sections 3 and 7.1): a
+// study or a model, each with its writer, and one reader that checks every
+// object of the layout before it hands the study or model to the same
+// validation its writer uses.
 #include "study.hpp"
 
 #include <hdf5.h>
@@ -11,6 +12,7 @@
 #include <utility>
 
 #include "h5.hpp"
+#include "model.hpp"
 #include "names.hpp"
 #include "types.hpp"
 
@@ -36,6 +38,24 @@ const char kRevisionAttr[] = "revision";
 const char kParentAttr[] = "parent_revision";
 const char kNoteAttr[] = "note";
 const char kMarkingAttr[] = "marking";
+// What a file holds: absent for a study, kModelContent for a model.
+const char kContentAttr[] = "gamut_content";
+const char kModelContent[] = "model";
+// A prediction's attribution at the root of its study; the operator and
+// the two ports also on a model's weights.
+const char kOperatorAttr[] = "gamut_operator";
+const char kModelIdAttr[] = "gamut_model_id";
+const char kModelRevisionAttr[] = "gamut_model_revision";
+const char kQueryIdAttr[] = "gamut_query_id";
+const char kQueryRevisionAttr[] = "gamut_query_revision";
+const char kInputAttr[] = "gamut_input";
+const char kOutputAttr[] = "gamut_output";
+const char kInputUnitsAttr[] = "gamut_input_units";
+const char kInputSupportAttr[] = "gamut_input_support";
+const char kOutputUnitsAttr[] = "gamut_output_units";
+const char kOutputSupportAttr[] = "gamut_output_support";
+const char kWeights[] = "gamut_weights";
+const char kBias[] = "gamut_bias";
 const char kRow[] = "row";
 const char kXyDim[] = "gamut_xy";
 const char kEndDim[] = "gamut_end";
@@ -50,6 +70,12 @@ const char kPointsKind[] = "points";
 const char kScalarKind[] = "scalar";
 const char kNodeKind[] = "node";
 const char kCorrespondenceKind[] = "correspondence";
+const char kWeightsKind[] = "weights";
+const char kBiasKind[] = "bias";
+
+// The paths a model's refusals carry.
+const char kWeightsPath[] = "operator/weights";
+const char kBiasPath[] = "operator/bias";
 
 // HDF5 and netCDF attributes that carry the layout, not the study.
 const std::set<std::string> kMachinery = {"CLASS", "NAME", "REFERENCE_LIST", "DIMENSION_LIST",
@@ -92,20 +118,19 @@ void write_array(File& f, const std::string& name, DType dtype, const std::vecto
   }
 }
 
-void write_layout(File& f, const Study& s) {
-  const Metadata& m = s.metadata;
+// The marker and the metadata, which a study and a model share.
+void write_root(File& f, const Metadata& m) {
   f.write_attr("/", kMarkerAttr, text(kDraftFormat));
   if (m.file_id) f.write_attr("/", kFileIdAttr, text(*m.file_id));
   if (m.revision) f.write_attr("/", kRevisionAttr, AttrValue::integer(*m.revision));
   if (m.parent_revision) f.write_attr("/", kParentAttr, AttrValue::integer(*m.parent_revision));
   if (m.note) f.write_attr("/", kNoteAttr, text(*m.note));
   if (m.marking) f.write_attr("/", kMarkingAttr, text(*m.marking));
+}
 
-  write_coordinate(f, kRow, s.rows);
-  const hsize_t rows = extent(s.rows.size());
-
-  if (!s.supports.empty()) f.make_scale(at_root(kXyDim), 2, false);
-  for (const Support& sup : s.supports) {
+void write_supports(File& f, const std::vector<Support>& supports) {
+  if (!supports.empty()) f.make_scale(at_root(kXyDim), 2, false);
+  for (const Support& sup : supports) {
     write_coordinate(f, sup.name, sup.site_ids);
     f.write_attr(at_root(sup.name), kKindAttr, text(kSupportKind));
     // The units belong to the coordinates, not to the site IDs.
@@ -115,6 +140,26 @@ void write_layout(File& f, const Study& s) {
     f.write_attr(at_root(points), kKindAttr, text(kPointsKind));
     f.write_attr(at_root(points), kUnitsAttr, text(sup.units));
   }
+}
+
+void write_attribution(File& f, const Attribution& a) {
+  f.write_attr("/", kOperatorAttr, text(a.op));
+  f.write_attr("/", kModelIdAttr, text(a.model_id));
+  f.write_attr("/", kModelRevisionAttr, AttrValue::integer(a.model_revision));
+  f.write_attr("/", kQueryIdAttr, text(a.query_id));
+  f.write_attr("/", kQueryRevisionAttr, AttrValue::integer(a.query_revision));
+  f.write_attr("/", kInputAttr, text(a.input));
+  f.write_attr("/", kOutputAttr, text(a.output));
+}
+
+void write_layout(File& f, const Study& s) {
+  write_root(f, s.metadata);
+  if (s.attribution) write_attribution(f, *s.attribution);
+
+  write_coordinate(f, kRow, s.rows);
+  const hsize_t rows = extent(s.rows.size());
+
+  write_supports(f, s.supports);
 
   for (const Quantity& q : s.quantities) {
     const std::string path = at_root(q.name);
@@ -148,6 +193,32 @@ void write_layout(File& f, const Study& s) {
   }
 }
 
+// A model: no rows; its two supports; the weights, axes [output support,
+// input support] by scale, carrying the operator and both ports; the bias
+// on the output support.
+void write_model_layout(File& f, const Model& m) {
+  write_root(f, m.metadata);
+  f.write_attr("/", kContentAttr, text(kModelContent));
+  write_supports(f, m.supports);
+
+  const hsize_t n_out = extent(m.output_support().site_ids.size());
+  const hsize_t n_in = extent(m.input_support().site_ids.size());
+  write_array(f, kWeights, DType::Float64, {n_out, n_in}, m.weights.data(),
+              {m.output.support, m.input.support});
+  const std::string weights = at_root(kWeights);
+  f.write_attr(weights, kKindAttr, text(kWeightsKind));
+  f.write_attr(weights, kOperatorAttr, text(m.op));
+  f.write_attr(weights, kInputAttr, text(m.input.quantity));
+  f.write_attr(weights, kInputUnitsAttr, text(m.input.units));
+  f.write_attr(weights, kInputSupportAttr, text(m.input.support));
+  f.write_attr(weights, kOutputAttr, text(m.output.quantity));
+  f.write_attr(weights, kOutputUnitsAttr, text(m.output.units));
+  f.write_attr(weights, kOutputSupportAttr, text(m.output.support));
+
+  write_array(f, kBias, DType::Float64, {n_out}, m.bias.data(), {m.output.support});
+  f.write_attr(at_root(kBias), kKindAttr, text(kBiasKind));
+}
+
 // --- reading -------------------------------------------------------------
 
 enum class AttrKind { Text, Int };
@@ -157,13 +228,33 @@ struct AttrRule {
 };
 using Attrs = std::map<std::string, AttrValue>;
 
+enum class Content { Study, Model };
+
+// A root member that is not the layout's, with its gamut_kind.
+struct Named {
+  std::string name;
+  std::string kind;
+  std::vector<RawAttr> raw;
+};
+
 class Reader {
  public:
   explicit Reader(const std::string& path) : f_(open(path)) {}
   Study read();
+  Model read_model();
 
  private:
   static File open(const std::string& path);
+
+  // The marker (X1), then what the file holds (M1), then the root
+  // attributes that content allows; lists the root members, each a dataset
+  // linked once.
+  Attrs read_root(Content want);
+  // The members not named by the layout, each with its gamut_kind, claimed.
+  std::vector<Named> named_objects();
+  std::vector<Support> read_supports(const std::vector<Named>& supports);
+  std::optional<Attribution> read_attribution(const Attrs& root) const;
+  void read_operator(Model& m);
 
   std::vector<RawAttr> raw_attributes(const std::string& name, const std::string& subject) const;
   // The draft attributes in `rules`, each of its exact type, and the
@@ -515,7 +606,7 @@ Correspondence Reader::read_correspondence(const std::string& name,
   return c;
 }
 
-Study Reader::read() {
+Attrs Reader::read_root(Content want) {
   // The marker first: a file without it is not a draft file at all (X1),
   // whatever else it holds.
   need(H5Aexists_by_name(f_.get(), "/", kMarkerAttr, H5P_DEFAULT) > 0, "X1",
@@ -523,20 +614,51 @@ Study Reader::read() {
            " file",
        "");
   const std::vector<RawAttr> root_raw = raw_attributes("/", "the file");
-  const Attrs root = checked(root_raw,
-                             {{kMarkerAttr, AttrKind::Text},
-                              {kFileIdAttr, AttrKind::Text},
-                              {kRevisionAttr, AttrKind::Int},
-                              {kParentAttr, AttrKind::Int},
-                              {kNoteAttr, AttrKind::Text},
-                              {kMarkingAttr, AttrKind::Text}},
-                             "the file");
+  // What the file holds decides which attributes its root may carry.
+  bool is_model = false;
+  for (const RawAttr& a : root_raw) {
+    if (a.name != kContentAttr) continue;
+    need(!a.too_large && internal::is_spec_string(a.type), "X4",
+         std::string("the file: the attribute ") + kContentAttr +
+             " is not a scalar fixed-length UTF-8 string",
+         "the file");
+    need(a.value.as_text() == kModelContent, "X2",
+         std::string("the file holds ") + quoted(a.value.as_text()) + "; " + kContentAttr +
+             " is " + quoted(kModelContent) + " or absent",
+         "the file");
+    is_model = true;
+  }
+  const Attrs root = is_model ? checked(root_raw,
+                                        {{kMarkerAttr, AttrKind::Text},
+                                         {kContentAttr, AttrKind::Text},
+                                         {kFileIdAttr, AttrKind::Text},
+                                         {kRevisionAttr, AttrKind::Int},
+                                         {kParentAttr, AttrKind::Int},
+                                         {kNoteAttr, AttrKind::Text},
+                                         {kMarkingAttr, AttrKind::Text}},
+                                        "the file")
+                              : checked(root_raw,
+                                        {{kMarkerAttr, AttrKind::Text},
+                                         {kFileIdAttr, AttrKind::Text},
+                                         {kRevisionAttr, AttrKind::Int},
+                                         {kParentAttr, AttrKind::Int},
+                                         {kNoteAttr, AttrKind::Text},
+                                         {kMarkingAttr, AttrKind::Text},
+                                         {kOperatorAttr, AttrKind::Text},
+                                         {kModelIdAttr, AttrKind::Text},
+                                         {kModelRevisionAttr, AttrKind::Int},
+                                         {kQueryIdAttr, AttrKind::Text},
+                                         {kQueryRevisionAttr, AttrKind::Int},
+                                         {kInputAttr, AttrKind::Text},
+                                         {kOutputAttr, AttrKind::Text}},
+                                        "the file");
   const std::string format = root.at(kMarkerAttr).as_text();
   need(format == kDraftFormat, "X1",
        "the file is " + quoted(format) + "; this reader reads " + kDraftFormat + " only", "");
-
-  Study study;
-  study.metadata = read_metadata(root);
+  need(!is_model || want == Content::Model, "M1",
+       "the file holds a model, not a study; it is opened as a model", "the file");
+  need(is_model || want == Content::Study, "M1",
+       "the file holds a study, not a model; it is opened as a study", "the file");
 
   // Every root member is a dataset linked once; each must be accounted for.
   H5G_info_t group;
@@ -554,58 +676,97 @@ Study Reader::read() {
     need(m.links == 1, "X2", quoted(m.name) + " is reached by more than one link", "");
     unclaimed_.insert(m.name);
   }
+  return root;
+}
 
-  study.rows = read_rows();
-
-  // The named objects, by kind; their names come back in byte order.
-  std::vector<std::pair<std::string, std::vector<RawAttr>>> supports, quantities, correspondences;
-  std::map<std::string, std::string> quantity_kinds;
+std::vector<Named> Reader::named_objects() {
+  // Their names come back in byte order.
+  std::vector<Named> out;
   const std::set<std::string> members = unclaimed_;
   for (const std::string& name : members) {
-    if (internal::reserved_name(name)) continue;   // layout, claimed below
+    if (internal::reserved_name(name)) continue;   // layout, claimed by its owner
     check_name(name, name);
-    std::vector<RawAttr> raw = raw_attributes(name, quoted(name));
-    std::string kind;
-    for (const RawAttr& a : raw) {
+    Named n;
+    n.name = name;
+    n.raw = raw_attributes(name, quoted(name));
+    for (const RawAttr& a : n.raw) {
       if (a.name != kKindAttr) continue;
       need(!a.too_large && internal::is_spec_string(a.type), "X4",
            quoted(name) + ": the attribute " + kKindAttr + " is not a scalar UTF-8 string", name);
-      kind = a.value.as_text();
+      n.kind = a.value.as_text();
     }
-    need(!kind.empty(), "X2", quoted(name) + " has no " + kKindAttr, name);
-    if (kind == kSupportKind) {
-      supports.emplace_back(name, std::move(raw));
-    } else if (kind == kScalarKind || kind == kNodeKind) {
-      quantity_kinds[name] = kind;
-      quantities.emplace_back(name, std::move(raw));
-    } else if (kind == kCorrespondenceKind) {
-      correspondences.emplace_back(name, std::move(raw));
-    } else {
-      throw Error("X2", quoted(name) + " is of the kind " + quoted(kind) +
-                            ", which this draft does not define", name);
-    }
+    need(!n.kind.empty(), "X2", quoted(name) + " has no " + kKindAttr, name);
     claim(name, name);
+    out.push_back(std::move(n));
+  }
+  return out;
+}
+
+std::vector<Support> Reader::read_supports(const std::vector<Named>& supports) {
+  std::vector<Support> out;
+  if (supports.empty()) return out;
+  claim(kXyDim, "the supports");
+  check_dimension(kXyDim, 2, "the supports");
+  for (const Named& s : supports) out.push_back(read_support(s.name, s.raw));
+  return out;
+}
+
+std::optional<Attribution> Reader::read_attribution(const Attrs& root) const {
+  const char* const keys[] = {kOperatorAttr,      kModelIdAttr, kModelRevisionAttr, kQueryIdAttr,
+                              kQueryRevisionAttr, kInputAttr,   kOutputAttr};
+  std::size_t present = 0;
+  for (const char* key : keys) present += root.count(key);
+  if (present == 0) return std::nullopt;
+  need(present == sizeof keys / sizeof keys[0], "X2",
+       "the file carries part of a prediction's attribution; it carries all of it or none",
+       "attribution");
+  Attribution a;
+  a.op = root.at(kOperatorAttr).as_text();
+  a.model_id = root.at(kModelIdAttr).as_text();
+  a.model_revision = root.at(kModelRevisionAttr).as_int();
+  a.query_id = root.at(kQueryIdAttr).as_text();
+  a.query_revision = root.at(kQueryRevisionAttr).as_int();
+  a.input = root.at(kInputAttr).as_text();
+  a.output = root.at(kOutputAttr).as_text();
+  return a;
+}
+
+Study Reader::read() {
+  const Attrs root = read_root(Content::Study);
+  Study study;
+  study.metadata = read_metadata(root);
+  study.attribution = read_attribution(root);
+
+  study.rows = read_rows();
+
+  std::vector<Named> supports, quantities, correspondences;
+  for (Named& n : named_objects()) {
+    if (n.kind == kSupportKind) {
+      supports.push_back(std::move(n));
+    } else if (n.kind == kScalarKind || n.kind == kNodeKind) {
+      quantities.push_back(std::move(n));
+    } else if (n.kind == kCorrespondenceKind) {
+      correspondences.push_back(std::move(n));
+    } else {
+      throw Error("X2", quoted(n.name) + " is of the kind " + quoted(n.kind) +
+                            ", which this draft does not define in a study", n.name);
+    }
   }
   need(supports.size() <= kMaxSupports && quantities.size() <= kMaxQuantities &&
            correspondences.size() <= kMaxCorrespondences,
        "X11", "the file holds more supports, quantities or correspondences than this draft reads",
        "");
 
-  if (!supports.empty()) {
-    claim(kXyDim, "the supports");
-    check_dimension(kXyDim, 2, "the supports");
-  }
-  for (const auto& s : supports) study.supports.push_back(read_support(s.first, s.second));
-  for (const auto& q : quantities) {
-    study.quantities.push_back(
-        read_quantity(q.first, quantity_kinds.at(q.first), q.second, study));
+  study.supports = read_supports(supports);
+  for (const Named& q : quantities) {
+    study.quantities.push_back(read_quantity(q.name, q.kind, q.raw, study));
   }
   if (!correspondences.empty()) {
     claim(kEndDim, "the correspondences");
     check_dimension(kEndDim, 2, "the correspondences");
   }
-  for (const auto& c : correspondences) {
-    study.correspondences.push_back(read_correspondence(c.first, c.second));
+  for (const Named& c : correspondences) {
+    study.correspondences.push_back(read_correspondence(c.name, c.raw));
   }
 
   need(unclaimed_.empty(), "X2",
@@ -617,19 +778,109 @@ Study Reader::read() {
   return study;
 }
 
-}  // namespace
+void Reader::read_operator(Model& m) {
+  const std::string subject = kWeightsPath;
+  claim(kWeights, subject);
+  const Attrs attrs = attributes(kWeights,
+                                 {{kKindAttr, AttrKind::Text},
+                                  {kOperatorAttr, AttrKind::Text},
+                                  {kInputAttr, AttrKind::Text},
+                                  {kInputUnitsAttr, AttrKind::Text},
+                                  {kInputSupportAttr, AttrKind::Text},
+                                  {kOutputAttr, AttrKind::Text},
+                                  {kOutputUnitsAttr, AttrKind::Text},
+                                  {kOutputSupportAttr, AttrKind::Text}},
+                                 subject);
+  const auto text_of = [&](const char* key) {
+    const auto at = attrs.find(key);
+    need(at != attrs.end(), "X2", subject + " has no " + key, subject);
+    return at->second.as_text();
+  };
+  need(text_of(kKindAttr) == kWeightsKind, "X2",
+       quoted(kWeights) + " is not marked as the weights of the operator", subject);
+  // The operator by name, before any number is interpreted by it.
+  m.op = text_of(kOperatorAttr);
+  need(m.op == kAffineOperator, "M2",
+       "the operator " + quoted(m.op) + " is not one this draft evaluates; it evaluates " +
+           quoted(kAffineOperator) + " only",
+       "operator");
+  m.input = Port{text_of(kInputAttr), text_of(kInputUnitsAttr), text_of(kInputSupportAttr)};
+  m.output = Port{text_of(kOutputAttr), text_of(kOutputUnitsAttr), text_of(kOutputSupportAttr)};
+  const Support* in = m.find_support(m.input.support);
+  const Support* out = m.find_support(m.output.support);
+  need(in != nullptr && out != nullptr, "X3",
+       "the operator's ports name a support the model does not hold", "operator");
+  need(in != out, "M3",
+       "the input and the output are both on " + quoted(m.input.support) +
+           "; the operator maps between two distinct supports",
+       "operator");
+  const hsize_t n_out = extent(out->site_ids.size());
+  const hsize_t n_in = extent(in->site_ids.size());
 
-void write_study(const Study& study, const std::string& path) {
-  validate(study);
+  // Each axis is decided by the scale attached to it, never by its length:
+  // two supports of equal size are not interchangeable.
+  const DsetInfo info = values(kWeights, H5T_IEEE_F64LE, 2, subject);
+  need(info.shape[0] == n_out && info.shape[1] == n_in, "X5",
+       subject + " is not [output site, input site] (" + std::to_string(n_out) + " x " +
+           std::to_string(n_in) + ")",
+       subject);
+  check_axes(info, {m.output.support, m.input.support}, subject);
+  m.weights = read_all<double>(kWeights, info, DType::Float64, subject);
+
+  const std::string bias_subject = kBiasPath;
+  claim(kBias, bias_subject);
+  const Attrs bias_attrs = attributes(kBias, {{kKindAttr, AttrKind::Text}}, bias_subject);
+  const auto kind = bias_attrs.find(kKindAttr);
+  need(kind != bias_attrs.end() && kind->second.as_text() == kBiasKind, "X2",
+       quoted(kBias) + " is not marked as the bias of the operator", bias_subject);
+  const DsetInfo bias_info = values(kBias, H5T_IEEE_F64LE, 1, bias_subject);
+  need(bias_info.shape[0] == n_out, "X5",
+       bias_subject + " does not have one value per output site (" + std::to_string(n_out) + ")",
+       bias_subject);
+  check_axes(bias_info, {m.output.support}, bias_subject);
+  m.bias = read_all<double>(kBias, bias_info, DType::Float64, bias_subject);
+}
+
+Model Reader::read_model() {
+  const Attrs root = read_root(Content::Model);
+  Model m;
+  m.metadata = read_metadata(root);
+
+  // A model names only its supports; its operator is layout. It has no
+  // rows, quantities or correspondences.
+  std::vector<Named> supports;
+  for (Named& n : named_objects()) {
+    need(n.kind == kSupportKind, "X2",
+         quoted(n.name) + " is of the kind " + quoted(n.kind) +
+             "; a model holds its supports and its operator only",
+         n.name);
+    supports.push_back(std::move(n));
+  }
+  need(supports.size() <= kMaxSupports, "X11",
+       "the file holds more supports than this draft reads", "");
+  m.supports = read_supports(supports);
+  read_operator(m);
+
+  need(unclaimed_.empty(), "X2",
+       unclaimed_.empty() ? std::string()
+                          : "the file holds " + quoted(*unclaimed_.begin()) +
+                                ", which a model does not hold",
+       "");
+  validate_model(m);
+  return m;
+}
+
+// Runs `layout` on a file created exclusively at `path`: an existing file
+// is refused and never touched again, and what a failure leaves is removed.
+template <class Layout>
+void write_new(const std::string& path, Layout layout) {
   std::string rule;
   std::string message;
   std::string where;
   {
-    // Created exclusively: an existing file is refused here and never
-    // touched again.
     File f = File::create(path);
     try {
-      write_layout(f, study);
+      layout(f);
       f.close();
       return;
     } catch (const Error& e) {
@@ -644,7 +895,21 @@ void write_study(const Study& study, const std::string& path) {
   throw Error(rule, message + "; " + internal::removed(path), where);
 }
 
+}  // namespace
+
+void write_study(const Study& study, const std::string& path) {
+  validate(study);
+  write_new(path, [&](File& f) { write_layout(f, study); });
+}
+
 Study read_study(const std::string& path) { return Reader(path).read(); }
+
+void write_model(const Model& m, const std::string& path) {
+  validate_model(m);
+  write_new(path, [&](File& f) { write_model_layout(f, m); });
+}
+
+Model read_model(const std::string& path) { return Reader(path).read_model(); }
 
 }  // namespace exchange
 }  // namespace gamut_core

@@ -75,12 +75,30 @@ struct Correspondence {
   std::vector<std::int64_t> to_sites;
 };
 
+// What a predicted study declares about its making (SPEC.md section 8):
+// the operator, the revisions of the model and of the query it names, the
+// quantity taken from the query and the one computed. Claims a reader
+// records, never verifies.
+struct Attribution {
+  std::string op;
+  std::string model_id;
+  std::int64_t model_revision = 0;
+  std::string query_id;
+  std::int64_t query_revision = 0;
+  std::string input;
+  std::string output;
+};
+
+bool operator==(const Attribution& a, const Attribution& b);
+
 struct Study {
   Metadata metadata;
   std::vector<std::int64_t> rows;
   std::vector<Support> supports;
   std::vector<Quantity> quantities;
   std::vector<Correspondence> correspondences;
+  // Present only in a prediction; it fixes the study's content.
+  std::optional<Attribution> attribution;
 
   const Support* find_support(const std::string& name) const;
   const Quantity* find_quantity(const std::string& name) const;
@@ -98,7 +116,19 @@ std::string correspondence_path(const std::string& name);
 // validate decides a whole study, before every write and after every read.
 void check_name(const std::string& name, const std::string& path);
 void check_units(const std::string& units, const std::string& path);
+// Every number is finite and not netCDF's default fill value (X8).
+void check_numbers(const std::vector<double>& values, const std::string& what,
+                   const std::string& path);
 void check_metadata(const Metadata& m);
+// A model and a query are two artifacts: a file_id and revision name one,
+// so the pairs differ. The same file_id at another revision is another
+// artifact and is allowed. Throws P1 with `path` otherwise.
+void check_distinct_sources(const std::string& model_id, std::int64_t model_revision,
+                            const std::string& query_id, std::int64_t query_revision,
+                            const std::string& path);
+// A prediction's attribution fits its study (P1, P5, P7); nothing without
+// one.
+void check_attribution(const Study& study);
 void check_rows(const std::vector<std::int64_t>& rows);
 void check_support(const Support& s);
 void check_quantity(const Study& study, const Quantity& q);

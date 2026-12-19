@@ -1,20 +1,23 @@
 # gamut-draft/2: coupled-study exchange (draft)
 
-Status: experimental, opt-in (`GAMUT_EXPERIMENTAL_EXCHANGE`). The marker
-`gamut-draft/2` is disposable. This is not the `gamut/1` format and will not
-become it unchanged: a later draft may change any part of it, and no reader
-of `gamut/1` opens these files, nor the other way round.
+Status: experimental, opt-in (`GAMUT_EXPERIMENTAL_EXCHANGE`), with the
+disposable wire marker `gamut-draft/2`. It is not the `gamut/1` format and
+will not become it unchanged: a later draft may change any part of it. A
+`gamut/1` reader does not open these files, and a draft reader does not
+open `gamut/1` files.
 
 ## 1. What a file holds
 
-A study of zero or more rows (cases), each identified by an integer, with:
+A study: zero or more rows (cases), each identified by an int64 row ID,
+with:
 
-- **supports**: zero or more named, fixed point sets of zero or more sites.
-  Each site has an integer site ID, unique within its support, and a 2D
-  point. A support has a units string for its coordinates.
-- **quantities**: zero or more named float64 arrays with a units string.
-  A *scalar* quantity has one value per row (axes `[row]`); a *node*
-  quantity has one value per row and site of one support (axes
+- **supports**: zero or more named, fixed sets of zero or more sites. Each
+  site has an int64 site ID, unique within its support, and a point, two
+  float64 coordinates (x, y). The points of a support share one units
+  string.
+- **quantities**: zero or more named arrays of float64 values, each with a
+  units string. A *scalar* quantity has one value per row (axes `[row]`);
+  a *node* quantity has one value per row and site of one support (axes
   `[row, support]`, C order). With no rows, or on a support with no sites,
   a quantity holds no values.
 - **correspondences**: zero or more named, explicit claims that site `a` of
@@ -22,11 +25,18 @@ A study of zero or more rows (cases), each identified by an integer, with:
   more pairs of site IDs. Equal site IDs in two supports mean nothing by
   themselves: only a correspondence relates sites, and only within one
   file.
-- **metadata** (all optional): a file ID, a revision, the direct parent
-  revision this file derives from, a note, and a whole-file marking.
+- **metadata** (all optional): a `file_id`, a `revision`, the
+  `parent_revision` this file derives from directly, a `note`, and a
+  whole-file `marking`.
+- **attribution** (only in a prediction, section 8): what made the study.
 
 Nothing in the format gives a name a meaning; every name is the producer's.
 Every value is present: the draft has no missing values.
+
+A draft file holds a study or a model (section 7), never both. The root
+attribute `gamut_content` tells them apart: absent in a study, `"model"` in
+a model. A study read as a model, or a model read as a study, is refused
+(M1).
 
 ## 2. In-memory model and validation
 
@@ -80,7 +90,7 @@ dimensions live in the root, as one namespace.
 
 | Object | Type and axes | Attributes |
 |---|---|---|
-| `/` | | `gamut_draft` = `"gamut-draft/2"`; optional `file_id`, `revision`, `parent_revision`, `note`, `marking` |
+| `/` | | `gamut_draft` = `"gamut-draft/2"`; optional `file_id`, `revision`, `parent_revision`, `note`, `marking`; in a prediction, the attribution of section 8.2 |
 | `row` | int64 `[row]`, coordinate variable: the row IDs | |
 | `S` (each support) | int64 `[S]`, coordinate variable: the site IDs | `gamut_kind` = `"support"` |
 | `gamut_points_S` | float64 `[S, gamut_xy]` | `gamut_kind` = `"points"`, `units` (of the coordinates) |
@@ -116,8 +126,9 @@ dimensions live in the root, as one namespace.
 
 ## 4. Rules
 
-A refusal carries one of these identifiers (or of section 6), the path of
-what it refuses (`quantity/p`, `support/inlet`, `row`) and a message.
+A refusal carries one of these identifiers (or of sections 6 to 8), the
+path of what it refuses (`quantity/p`, `support/inlet`, `row`) and a
+message.
 
 | Rule | Refused |
 |---|---|
@@ -152,7 +163,9 @@ sizes a buffer. Names, units and metadata have the lengths of sections
 
 A file is written whole and read whole: there is no partial read, append
 in place, compression or chunking, and the only interface is C. A new
-revision is a new file (section 6). Every call that
+revision is a new file (section 6), and so is a prediction (section 8).
+A model is held to the same limits: its weights are one value array, and
+its supports, weights and bias count toward the bytes read in total. Every call that
 reaches HDF5 holds the library's one HDF5 lock, shared with the `gamut_*`
 calls of `gamut.h`. HDF5 itself can hang on a damaged file; as for
 `gamut/1`, the defense is a process boundary.
@@ -215,8 +228,19 @@ the step can fail the call. On systems other than Windows the staged name is
 then removed and the folder flushed; a staged name that cannot be removed (a
 second name of the published file) or a folder that cannot be flushed is
 reported, cut to the length of the error message, in the message of the
-successful call, with no rule. Calling the same path again is refused as an
-existing file, so a revision is never published twice.
+successful call, with no rule.
+
+Calling again with the same path is refused as an existing file: a second
+file is never published at an occupied path. That is all the step
+guarantees. There is no global deduplication and no registry of
+identities: the same `file_id` and revision may be written at another path,
+and nothing finds or refuses it there.
+
+This prototype publishes to a local filesystem. On a network filesystem
+the step may fail after it took effect, or report success for a link
+the server did not keep, so after a failure the path may or may not hold
+the file; a caller must look before it retries. The draft makes no promise
+for such filesystems.
 
 "Flushed" means the file, and then the folder, were passed to `fsync`
 (`FlushFileBuffers` and write-through on Windows) without an error. That
@@ -224,3 +248,149 @@ asks the system to write them to its storage; whether they survive a crash
 or power loss depends on the system, the filesystem and the device, and the
 draft promises nothing beyond it. Publishing needs a filesystem with hard
 links on systems other than Windows. Neither input changes.
+
+A prediction (section 8) has no parent and its rows are fixed; neither a
+base nor a batch may be one (P7).
+
+## 7. Models
+
+A model file holds one numeric operator between two distinct supports, as
+plain numbers: no code, no rows, no training values. Which rows trained it,
+and how, is the producer's business; the file does not say.
+
+### 7.1 What a model holds
+
+- **identity**: `file_id` and `revision` (both required), optionally
+  `parent_revision`, `note` and `marking`, as section 2.3. The revision
+  numbers the model's own lineage; it is not the operator's version.
+- **two supports**, as section 2.2: the input's and the output's, under
+  different names.
+- **the operator**, by its versioned identity. This draft defines one,
+  `affine/1`; any other is refused by name (M2), never interpreted.
+- **two ports**, ordered: the *input* and the *output*. Each names a node
+  quantity, its units, and the support it lives on.
+- **weights**: float64 `[output site, input site]`, axes by the two
+  supports' scales, in their site order.
+- **bias**: float64 `[output site]`.
+
+Port quantity names follow section 2.1 and share one namespace with the
+two support names. Each support has at least one site.
+
+`gamut_exchange_create_model` takes the supports and the ports' units from
+a *layout* study holding both quantities as node quantities, and the
+layout's marking; it takes none of the layout's rows, values or note. The
+caller states the extents as `n_outputs` x `n_inputs`; they must be the
+output's and the input's site counts, in that order (M4), and are checked
+before either array is read.
+
+| Object | Type and axes | Attributes |
+|---|---|---|
+| `/` | | `gamut_draft`, `gamut_content` = `"model"`, `file_id`, `revision`; optional `parent_revision`, `note`, `marking` |
+| `S`, `gamut_points_S`, `gamut_xy` | as section 3 | as section 3 |
+| `gamut_weights` | float64 `[O, I]`, `O` the output support's scale, `I` the input's | `gamut_kind` = `"weights"`, `gamut_operator`, `gamut_input`, `gamut_input_units`, `gamut_input_support`, `gamut_output`, `gamut_output_units`, `gamut_output_support` |
+| `gamut_bias` | float64 `[O]` | `gamut_kind` = `"bias"` |
+
+The rules of section 3 hold. Each axis is decided by the scale attached to
+it, by object identity: weights whose axes are attached to the two
+supports the other way round are refused (X6) even when both supports have
+the same size, as are ports whose declared supports disagree with the
+axes. A model has no `row`, quantity or correspondence.
+
+### 7.2 The operator `affine/1`
+
+For one row with input values `x[i]`, in the input support's site order:
+
+    y[o] = bias[o] + w[o, 0] x[0] + w[o, 1] x[1] + ... + w[o, n-1] x[n-1]
+
+evaluated in IEEE float64 from left to right starting from the bias, one
+rounding per multiplication and per addition (no fused multiply-add). The
+numbers are used as stored: no scaling, unit conversion or reordering.
+
+### 7.3 Rules
+
+| Rule | Refused |
+|---|---|
+| M1 | a model file read as a study; a study file read as a model |
+| M2 | an operator other than `affine/1` |
+| M3 | not exactly two supports; both ports on one support; a port quantity missing from the layout or not a node quantity there; input and output the same quantity |
+| M4 | stated extents other than the output's and the input's site counts; a weight or bias count that does not match them; a support with no sites |
+| M5 | a model without `file_id` and `revision` |
+
+Names, units, numbers, shapes, scales and limits are refused by their X
+rules.
+
+## 8. Predictions
+
+`gamut_exchange_evaluate` evaluates a model for rows of a *query* study
+and writes the result, a new study, to a new file. It runs only when
+called; opening or inspecting a model evaluates nothing.
+
+### 8.1 Matching the query
+
+The model reads from the query its input quantity and nothing else, even
+when the query also holds the output quantity.
+
+- The query has a `file_id` and a `revision`, and the pair is not the
+  model's (P1, path `file_id`). A `file_id` and revision name one
+  artifact, so a model and a study cannot share both. The query may have
+  the model's `file_id` at another revision: that is another artifact,
+  and the draft does not forbid it.
+- The input support is found by name. It has the model's units, the
+  model's site IDs in the model's order, and the model's points, exactly.
+  A query listing the same sites in another order is refused: this draft
+  does not realign sites. Supports are never matched by size (P2).
+- The input quantity is found by name: a node quantity on that support in
+  the port's units (P2).
+- The requested rows are one or more row IDs of the query, each requested
+  once; the result holds them in the caller's order (P3).
+- The query's marking is the model's: both absent, or byte for byte equal
+  (P4).
+
+### 8.2 The prediction
+
+- Metadata: `file_id` and `revision` as the caller gives them, neither
+  `file_id` the model's nor the query's (P5); no parent; the marking of
+  8.1; no note.
+- Rows: the requested IDs, in order.
+- Supports: the model's two.
+- Quantities: the input, the query's values for the requested rows; the
+  output, computed by 7.2. Every computed value is finite and not the
+  netCDF float64 default fill value (P6).
+- Attribution, root attributes: `gamut_operator` (the model's operator),
+  `gamut_model_id` and `gamut_model_revision`, `gamut_query_id` and
+  `gamut_query_revision`, `gamut_input` and `gamut_output` (the two
+  quantity names). Strings as section 3; revisions int64 >= 1.
+
+The attribution records what the evaluator asserts. A reader checks that
+it fits its study, not that it is true: it does not open the model or the
+query, nor recompute any value. It does check that the model's and the
+query's `file_id` and revision are two pairs, as 8.1 requires before
+evaluation (P1, path `attribution`).
+
+A study with an attribution holds exactly its two supports and two
+quantities, the input and the output on different supports, no
+correspondence, and its own `file_id` and `revision` without a parent
+(P7). The builders refuse to change it and a revision refuses to extend it
+(P7); it may be inspected and written to a new file unchanged. Part of an
+attribution without the rest is refused (X2).
+
+### 8.3 Publication
+
+Everything of 8.1 and 8.2 is decided, and the result's size checked
+against section 5 from its counts, before any value is held for it. The
+result is then published as a revision is (section 6.3): staged, read back
+and compared, flushed, and given the path in one step that never replaces
+an existing file, with the guarantees and limits of 6.3. A refusal leaves
+nothing at the path. Neither input changes.
+
+### 8.4 Rules
+
+| Rule | Refused |
+|---|---|
+| P1 | a query without `file_id` and `revision`; a query whose `file_id` and `revision` are both the model's; an attribution naming the same `file_id` and revision for the model and the query |
+| P2 | a query without the input support by name, or with it in other units, with other site IDs, the same ones in another order, or a site at another point; without the input quantity, or with it not a node quantity on that support, or in other units |
+| P3 | no rows requested; a row requested twice; a row the query does not hold |
+| P4 | a query whose marking is not the model's |
+| P5 | a result `file_id` that is the model's or the query's |
+| P6 | a computed value that is not finite or equals the netCDF float64 default fill value |
+| P7 | a builder call on a prediction; a prediction as the base or batch of a revision; an attribution that does not fit its study |

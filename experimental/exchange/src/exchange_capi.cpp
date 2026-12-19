@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "capi_common.hpp"
+#include "exchange_capi.hpp"
 #include "revision.hpp"
 #include "study.hpp"
 #include "types.hpp"
@@ -20,85 +21,13 @@
 using gamut_core::Error;
 namespace ex = gamut_core::exchange;
 
-struct gamut_exchange {
-  ex::Study study;
-};
-
 namespace {
 
 using gamut_core::internal::clear;
 using gamut_core::internal::fail;
 using gamut_core::internal::hdf5_mutex;
 using gamut_core::internal::Lock;
-
-// Longest input strings read, a path and any other; longer ones are
-// refused before they are copied, shorter ones by the draft's own limits.
-const std::size_t kMaxInputBytes = std::size_t(1) << 16;
-const std::size_t kMaxPathBytes = std::size_t(1) << 15;
-
-void need(bool ok, const std::string& message) {
-  if (!ok) throw Error("", message);
-}
-
-// A caller's string, NULL as empty, read no further than `most` bytes: a
-// longer one is refused before it is copied.
-std::string text_in(const char* s, std::size_t most, const char* what) {
-  if (s == nullptr) return std::string();
-  std::size_t n = 0;
-  while (n <= most && s[n] != '\0') ++n;
-  if (n > most) {
-    throw Error("X11", std::string(what) + " is longer than " + std::to_string(most) + " bytes");
-  }
-  return std::string(s, n);
-}
-
-// A caller's array of `n` elements, checked against `most` before it is
-// read.
-template <class T>
-std::vector<T> array_in(const T* p, int64_t n, std::size_t most, const char* what) {
-  need(n >= 0, std::string("a negative count of ") + what);
-  if (static_cast<std::uint64_t>(n) > most) {
-    throw Error("X11", std::to_string(n) + " " + what + " are more than this draft takes (" +
-                           std::to_string(most) + ")");
-  }
-  if (n == 0) return std::vector<T>();
-  need(p != nullptr, std::string("the pointer to the ") + what + " is NULL");
-  return std::vector<T>(p, p + static_cast<std::size_t>(n));
-}
-
-void text_out(const std::string& v, char* out, std::size_t size, const char* what) {
-  if (out == nullptr) return;
-  need(size > v.size(), std::string(what) + " needs a buffer of " + std::to_string(v.size() + 1) +
-                            " bytes and was given " + std::to_string(size));
-  std::memcpy(out, v.data(), v.size());
-  out[v.size()] = '\0';
-}
-
-template <class T>
-void array_out(const std::vector<T>& v, T* out, int64_t capacity, const char* what) {
-  if (out == nullptr) return;
-  need(capacity >= 0 && static_cast<std::uint64_t>(capacity) >= v.size(),
-       std::string(what) + " need room for " + std::to_string(v.size()) +
-           " values and the buffer holds " + std::to_string(capacity));
-  if (!v.empty()) std::memcpy(out, v.data(), v.size() * sizeof(T));
-}
-
-template <class T>
-void put(T* out, T value) {
-  if (out != nullptr) *out = value;
-}
-
-int64_t count_of(std::size_t n) { return static_cast<int64_t>(n); }
-
-ex::Study& study_of(gamut_exchange* s) {
-  need(s != nullptr, "the study is NULL");
-  return s->study;
-}
-
-const ex::Study& study_of(const gamut_exchange* s) {
-  need(s != nullptr, "the study is NULL");
-  return s->study;
-}
+using namespace gamut_core::exchange::capi;
 
 void room(std::size_t have, std::size_t most, const char* what) {
   if (have >= most) {
@@ -113,15 +42,6 @@ const T& at_index(const std::vector<T>& items, int64_t index, const char* what) 
        std::string("there is no ") + what + " " + std::to_string(index) + "; the study has " +
            std::to_string(items.size()));
   return items[static_cast<std::size_t>(index)];
-}
-
-// The metadata string a key names.
-template <class M>
-auto text_slot(M& m, const std::string& key) -> decltype(&m.file_id) {
-  if (key == "file_id") return &m.file_id;
-  if (key == "note") return &m.note;
-  if (key == "marking") return &m.marking;
-  throw Error("", "\"" + key + "\" is not a metadata key; the keys are file_id, note and marking");
 }
 
 }  // namespace
@@ -147,7 +67,7 @@ int gamut_exchange_set_text(gamut_exchange* s, const char* key, const char* valu
                             gamut_error* err) {
   try {
     clear(err);
-    ex::Study& study = study_of(s);
+    ex::Study& study = buildable(s);
     ex::Metadata next = study.metadata;
     auto* slot = text_slot(next, text_in(key, ex::kMaxNameBytes, "the key"));
     if (value == nullptr) {
@@ -167,7 +87,7 @@ int gamut_exchange_set_revision(gamut_exchange* s, int64_t revision, int has_par
                                 int64_t parent_revision, gamut_error* err) {
   try {
     clear(err);
-    ex::Study& study = study_of(s);
+    ex::Study& study = buildable(s);
     ex::Metadata next = study.metadata;
     next.revision = revision;
     next.parent_revision = has_parent != 0 ? std::optional<std::int64_t>(parent_revision)
@@ -183,7 +103,7 @@ int gamut_exchange_set_revision(gamut_exchange* s, int64_t revision, int has_par
 int gamut_exchange_set_rows(gamut_exchange* s, const int64_t* ids, int64_t n, gamut_error* err) {
   try {
     clear(err);
-    ex::Study& study = study_of(s);
+    ex::Study& study = buildable(s);
     need(study.quantities.empty(), "the rows are set before any quantity is added");
     std::vector<std::int64_t> rows = array_in(ids, n, ex::kMaxRows, "row IDs");
     ex::check_rows(rows);
@@ -199,7 +119,7 @@ int gamut_exchange_add_support(gamut_exchange* s, const char* name, const char* 
                                int64_t n_point_values, gamut_error* err) {
   try {
     clear(err);
-    ex::Study& study = study_of(s);
+    ex::Study& study = buildable(s);
     room(study.supports.size(), ex::kMaxSupports, "supports");
     ex::Support sup;
     sup.name = text_in(name, kMaxInputBytes, "the name");
@@ -220,7 +140,7 @@ int gamut_exchange_add_quantity(gamut_exchange* s, const char* name, const char*
                                 gamut_error* err) {
   try {
     clear(err);
-    ex::Study& study = study_of(s);
+    ex::Study& study = buildable(s);
     room(study.quantities.size(), ex::kMaxQuantities, "quantities");
     ex::Quantity q;
     q.name = text_in(name, kMaxInputBytes, "the name");
@@ -243,7 +163,7 @@ int gamut_exchange_add_correspondence(gamut_exchange* s, const char* name,
                                       int64_t n_pairs, gamut_error* err) {
   try {
     clear(err);
-    ex::Study& study = study_of(s);
+    ex::Study& study = buildable(s);
     room(study.correspondences.size(), ex::kMaxCorrespondences, "correspondences");
     ex::Correspondence c;
     c.name = text_in(name, kMaxInputBytes, "the name");
