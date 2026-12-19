@@ -73,12 +73,20 @@ enum {
 enum { GAMUT_EXCHANGE_COORDINATES = 1, GAMUT_EXCHANGE_LABELS = 2 };
 
 /* What a dimension of a quantity is, for gamut_exchange_quantity_dimension:
- * the rows, the sites of its support, or a fixed axis. */
+ * the rows, the sites of its fixed support, a fixed axis, or the sampled
+ * sites of its changing support: each row's selected sites in row order,
+ * one packed dimension in place of the rows and sites (see Changing
+ * supports below). */
 enum {
   GAMUT_EXCHANGE_ROW_DIMENSION = 1,
   GAMUT_EXCHANGE_SITE_DIMENSION = 2,
-  GAMUT_EXCHANGE_AXIS_DIMENSION = 3
+  GAMUT_EXCHANGE_AXIS_DIMENSION = 3,
+  GAMUT_EXCHANGE_SAMPLE_DIMENSION = 4
 };
+
+/* What a support is, for gamut_exchange_support_info: one set of sites for
+ * every row, or a catalog of point sets from which each row selects one. */
+enum { GAMUT_EXCHANGE_FIXED_SUPPORT = 1, GAMUT_EXCHANGE_CHANGING_SUPPORT = 2 };
 
 /* Why a quantity's value is missing, one uint8 code per value
  * (SPEC.md 2.6).  A missing value is NaN; a present one is finite. */
@@ -116,7 +124,8 @@ GAMUT_API int gamut_exchange_set_text(gamut_exchange* s, const char* key, const 
  * direct parent revision this study derives from (1 <= parent < revision). */
 GAMUT_API int gamut_exchange_set_revision(gamut_exchange* s, int64_t revision, int has_parent,
                                           int64_t parent_revision, gamut_error* err);
-/* The row IDs, nonnegative and unique; set before any quantity is added. */
+/* The row IDs, nonnegative and unique; set before any quantity or changing
+ * support is added, and not replaced afterwards. */
 GAMUT_API int gamut_exchange_set_rows(gamut_exchange* s, const int64_t* ids, int64_t n,
                                       gamut_error* err);
 /* A support of n_sites sites, possibly none: nonnegative unique site IDs,
@@ -128,10 +137,48 @@ GAMUT_API int gamut_exchange_add_support(gamut_exchange* s, const char* name, co
                                          const int64_t* site_ids, int64_t n_sites,
                                          const double* points, int64_t n_point_values,
                                          gamut_error* err);
+/* --- Changing supports (SPEC.md section 2.9) -------------------------------
+ * A changing support is a catalog of point sets, its instances, from which
+ * each row selects one.  A node quantity on it holds, for each row in row
+ * order, the sites its instance holds in catalog order, then its fixed
+ * axes: the packed shape [samples, A1, ..., Ak], the first dimension a
+ * GAMUT_EXCHANGE_SAMPLE_DIMENSION named after the support, of extent the
+ * sites selected over all rows (n_samples), the last axis fastest.  Every
+ * quantity on one support shares its row segmentation, whatever its fixed
+ * axes; distinct supports vary independently.  A selector is a position in
+ * the catalog; the instance ID identifies the geometry, and a site ID has
+ * meaning within its instance alone.  Equal lengths or IDs never relate two
+ * instances or two supports, and a changing support is never read as a
+ * fixed one: the calls that describe fixed supports refuse it, and it has
+ * no correspondences, models or predictions.  A revision refuses it (R3).
+ * gamut_exchange_support_info, _support_catalog and _support_selection
+ * write no output unless the request is valid and every requested output
+ * fits.
+ *
+ * gamut_exchange_add_changing_support adds one once the rows are set.  Its
+ * catalog: n_instances unique nonnegative instance IDs in catalog order;
+ * n_geometry = n_instances + 1 offsets, 0 first, strictly increasing to
+ * n_sites, instance k holding the sites [geometry[k], geometry[k + 1]), at
+ * least one; site_ids and points (n_point_values = 2 x n_sites, (x, y) per
+ * site, in units) concatenated in catalog order, the site IDs nonnegative
+ * and unique within each instance and free to recur in another.  An
+ * instance may be selected by no row; an empty catalog needs zero rows.
+ * selectors holds one zero-based catalog position per row (n_selectors =
+ * the number of rows), repeats allowed.  The row offsets, rows + 1 entries
+ * from 0, are derived: row r's sites are samples [offsets[r], offsets[r +
+ * 1]).  At most 2^24 stored sites (so instances) and 2^28 sampled sites.
+ * Every count, and the bytes the four int64 vectors and the sites add
+ * (X11), is checked before any array is read; structure is refused with
+ * X13, IDs with X7. */
+GAMUT_API int gamut_exchange_add_changing_support(
+    gamut_exchange* s, const char* name, const char* units, const int64_t* instance_ids,
+    int64_t n_instances, const int64_t* geometry, int64_t n_geometry, const int64_t* site_ids,
+    int64_t n_sites, const double* points, int64_t n_point_values, const int64_t* selectors,
+    int64_t n_selectors, gamut_error* err);
 /* support NULL or "": a scalar quantity, one value per row.  Otherwise a
- * node quantity on that support, rows x sites values in C order.  Every
- * value is present; a quantity missing values is added with
- * gamut_exchange_add_quantity_with_reasons. */
+ * node quantity on that support, rows x sites values in C order, or on a
+ * changing support n_samples values.  Every value is present; a quantity
+ * missing values is added with gamut_exchange_add_quantity_with_reasons. */
 GAMUT_API int gamut_exchange_add_quantity(gamut_exchange* s, const char* name, const char* units,
                                           const char* support, const double* values,
                                           int64_t n_values, gamut_error* err);
@@ -149,7 +196,8 @@ GAMUT_API int gamut_exchange_add_label_axis(gamut_exchange* s, const char* name,
                                             const char* const* labels, int64_t n,
                                             gamut_error* err);
 /* A quantity with fixed axes.  Its dimensions are the rows; when support is
- * neither NULL nor "", that support's sites; then axes[0] to
+ * neither NULL nor "", that support's sites (for a changing support, the
+ * one sampled-site dimension in place of both); then axes[0] to
  * axes[n_axes - 1], at most 8 different axes of the study.  values holds
  * the product of their extents in C order, the last dimension fastest;
  * the product of the nonzero extents is at most 2^28, even when another
@@ -259,16 +307,53 @@ GAMUT_API int gamut_exchange_get_revision(const gamut_exchange* s, int* has_revi
 /* *n is the number of rows; ids, when not NULL, needs capacity >= *n. */
 GAMUT_API int gamut_exchange_rows(const gamut_exchange* s, int64_t* ids, int64_t capacity,
                                   int64_t* n, gamut_error* err);
+/* A fixed support.  A changing support fails, so its catalog is never taken
+ * for one set of sites; gamut_exchange_support_info describes any support. */
 GAMUT_API int gamut_exchange_support(const gamut_exchange* s, int64_t index, char* name,
                                      size_t name_size, char* units, size_t units_size,
                                      int64_t* n_sites, gamut_error* err);
-/* site_ids needs n_sites, points 2 x n_sites. */
+/* A fixed support's sites: site_ids needs n_sites, points 2 x n_sites.  A
+ * changing support fails; gamut_exchange_support_catalog reads it. */
 GAMUT_API int gamut_exchange_support_sites(const gamut_exchange* s, int64_t index,
                                            int64_t* site_ids, int64_t ids_capacity,
                                            double* points, int64_t points_capacity,
                                            gamut_error* err);
-/* support is "" for a scalar quantity.  A quantity with fixed axes fails,
- * so it is never taken for a scalar or node quantity; it is described by
+/* Any support: *kind is GAMUT_EXCHANGE_FIXED_SUPPORT or _CHANGING_SUPPORT;
+ * *n_sites its stored sites, a fixed support's or all of a changing
+ * support's catalog.  For a changing support *n_instances is the catalog's
+ * length and *n_samples the sites its rows select in total, the first
+ * extent of each of its quantities; both are 0 for a fixed support. */
+GAMUT_API int gamut_exchange_support_info(const gamut_exchange* s, int64_t index, char* name,
+                                          size_t name_size, char* units, size_t units_size,
+                                          int* kind, int64_t* n_instances, int64_t* n_sites,
+                                          int64_t* n_samples, gamut_error* err);
+/* A changing support's catalog, as gamut_exchange_add_changing_support takes
+ * it: instance_ids needs n_instances, geometry n_instances + 1, site_ids
+ * n_sites and points 2 x n_sites (gamut_exchange_support_info).  A fixed
+ * support fails. */
+GAMUT_API int gamut_exchange_support_catalog(const gamut_exchange* s, int64_t index,
+                                             int64_t* instance_ids, int64_t instances_capacity,
+                                             int64_t* geometry, int64_t geometry_capacity,
+                                             int64_t* site_ids, int64_t sites_capacity,
+                                             double* points, int64_t points_capacity,
+                                             gamut_error* err);
+/* The rows of a changing support whose IDs row_ids holds, in that order,
+ * each once; n_rows 0 selects none.  instance_ids (capacity >= n_rows)
+ * receives the ID of the instance each row selects, whose sites are that
+ * instance's in the catalog.  row_offsets (capacity >= n_rows + 1)
+ * receives 0, then each row's sampled sites added: row k occupies samples
+ * [row_offsets[k], row_offsets[k + 1]) of a block over the same rows of
+ * every quantity on the support (gamut_exchange_quantity_block), whatever
+ * its fixed axes or spans.  *n_samples is the last offset.  A fixed support
+ * fails. */
+GAMUT_API int gamut_exchange_support_selection(const gamut_exchange* s, int64_t index,
+                                               const int64_t* row_ids, int64_t n_rows,
+                                               int64_t* instance_ids, int64_t ids_capacity,
+                                               int64_t* row_offsets, int64_t offsets_capacity,
+                                               int64_t* n_samples, gamut_error* err);
+/* support is "" for a scalar quantity.  A quantity with fixed axes, or on a
+ * changing support, fails, so it is never taken for a scalar or node
+ * quantity of [rows, sites]; it is described by
  * gamut_exchange_quantity_info. */
 GAMUT_API int gamut_exchange_quantity(const gamut_exchange* s, int64_t index, char* name,
                                       size_t name_size, char* units, size_t units_size,
@@ -292,15 +377,17 @@ GAMUT_API int gamut_exchange_quantity_values_with_reasons(const gamut_exchange* 
                                                           int64_t reasons_capacity,
                                                           int64_t* n_missing, gamut_error* err);
 /* Any quantity: support is "" when it has no sites; *rank is its number of
- * dimensions (rows, sites if any, fixed axes), at most 10; *n_values the
- * product of their extents. */
+ * dimensions (rows, sites if any, fixed axes; on a changing support its
+ * sampled sites and fixed axes), at most 10; *n_values the product of their
+ * extents. */
 GAMUT_API int gamut_exchange_quantity_info(const gamut_exchange* s, int64_t index, char* name,
                                            size_t name_size, char* units, size_t units_size,
                                            char* support, size_t support_size, int64_t* rank,
                                            int64_t* n_values, gamut_error* err);
 /* Dimension d of a quantity, 0 <= d < rank: what it is (a
  * GAMUT_EXCHANGE_*_DIMENSION), its name ("row", the support's or the
- * axis's) and its extent. */
+ * axis's) and its extent.  On a changing support dimension 0 is a
+ * GAMUT_EXCHANGE_SAMPLE_DIMENSION of extent n_samples. */
 GAMUT_API int gamut_exchange_quantity_dimension(const gamut_exchange* s, int64_t index,
                                                 int64_t d, int* role, char* name,
                                                 size_t name_size, int64_t* extent,
@@ -320,6 +407,12 @@ typedef struct gamut_exchange_span {
  * dimension, in any order.  Omitted dimensions are read in full.  The
  * block keeps the quantity's rank and dimension order, even for empty
  * and singleton selections.
+ *
+ * On a changing support each selected row brings all its sampled sites, in
+ * the rows' order, so the first extent is their total and
+ * gamut_exchange_support_selection gives each row's offsets.  The sample
+ * dimension takes no span; a span of a fixed axis leaves the offsets as
+ * they are.
  *
  * extents receives one entry per dimension.  Obtain the rank from
  * gamut_exchange_quantity_info.  *n_values is the product of the extents.

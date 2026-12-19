@@ -224,8 +224,7 @@ next position intact. Correct it and retry at the same position.
 
 ### 2.9 Changing supports
 
-A file can store changing supports. The C accessors and revisions
-currently require fixed supports.
+Revisions currently require fixed supports.
 
 One observation can combine fields on different point sets. Each
 changing support has a catalog of **instances**. An instance is one
@@ -275,6 +274,16 @@ A selector is a position. The **instance ID** identifies the geometry.
 A site ID has meaning within that instance alone. To verify an expected
 geometry, check the instance ID and any required points. A different
 instance of the same length can meet every structural rule.
+
+The C builder sets the rows before adding any changing support and keeps
+those rows thereafter. Use `gamut_exchange_support_info` to distinguish
+a fixed support from a changing one. For a changing support, read the
+instances and their sites with `gamut_exchange_support_catalog`. Pass
+the same row IDs to `gamut_exchange_support_selection` and
+`gamut_exchange_quantity_block`. The former returns the selected
+instance IDs and row offsets. Use those offsets to split the latter's
+sample dimension. A quantity on a changing support always reports
+`GAMUT_EXCHANGE_SAMPLE_DIMENSION` first, even for equal lengths.
 
 ## 3. HDF5 layout
 

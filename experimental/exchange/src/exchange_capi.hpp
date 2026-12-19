@@ -70,10 +70,18 @@ std::vector<T> array_in(const T* p, int64_t n, std::size_t most, const char* wha
   return std::vector<T>(p, p + count);
 }
 
-inline void text_out(const std::string& v, char* out, std::size_t size, const char* what) {
+// Fails, with no rule, unless `size` bytes hold `v` and its NUL for an
+// output the caller asked for (out not NULL). Writes nothing, so a call
+// decides every output before it writes any.
+inline void text_fits(const std::string& v, const char* out, std::size_t size, const char* what) {
   if (out == nullptr) return;
   need(size > v.size(), std::string(what) + " needs a buffer of " + std::to_string(v.size() + 1) +
                             " bytes and was given " + std::to_string(size));
+}
+
+inline void text_out(const std::string& v, char* out, std::size_t size, const char* what) {
+  if (out == nullptr) return;
+  text_fits(v, out, size, what);
   std::memcpy(out, v.data(), v.size());
   out[v.size()] = '\0';
 }

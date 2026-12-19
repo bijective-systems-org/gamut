@@ -493,6 +493,8 @@ void check_quantity(const Study& study, const Quantity& q);
 void check_correspondence(const Study& study, const Correspondence& c);
 // `name` is legal and names nothing in `study` yet.
 void check_unused(const Study& study, const std::string& name, const std::string& path);
+// Replacing row IDs is safe only before anything refers to their positions.
+void check_replacement_rows(const Study& study, std::uint64_t rows);
 // The limits of section 5 that grow with the rows (rows, values per
 // quantity, bytes read in total) for `study`'s supports, axes, quantities
 // and correspondences holding `rows` rows, decided from counts alone: what

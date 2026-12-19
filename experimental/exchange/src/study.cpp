@@ -1090,6 +1090,18 @@ void validate(const Study& study) {
   check_attribution(study);
 }
 
+void check_replacement_rows(const Study& study, std::uint64_t rows) {
+  need(study.quantities.empty(), "", "set the rows before adding any quantities", "row");
+  for (const Support& s : study.supports) {
+    if (s.changing()) {
+      throw Error("", "set the rows before adding " + quoted(s.name) +
+                          ", which selects an instance for each row",
+                  "row");
+    }
+  }
+  check_row_limits(study, rows);
+}
+
 void check_row_limits(const Study& study, std::uint64_t rows) {
   std::set<std::string> masked;
   for (const Quantity& q : study.quantities) {
