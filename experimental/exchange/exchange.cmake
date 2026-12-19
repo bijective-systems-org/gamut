@@ -15,6 +15,17 @@ target_sources(gamut_core_objects PRIVATE
 )
 target_include_directories(gamut_core_objects PRIVATE ${GAMUT_EXCHANGE_DIR}/include)
 
+# A C program evaluating a model file for rows of a query file, linked to
+# the shared library as any program using it is. Built, never installed.
+add_executable(exchange_evaluate_model ${GAMUT_EXCHANGE_DIR}/examples/evaluate_model.c)
+target_include_directories(exchange_evaluate_model PRIVATE ${GAMUT_EXCHANGE_DIR}/include)
+if(MSVC)
+  target_compile_options(exchange_evaluate_model PRIVATE /W4)
+else()
+  target_compile_options(exchange_evaluate_model PRIVATE ${GAMUT_WARNINGS})
+endif()
+target_link_libraries(exchange_evaluate_model PRIVATE gamut)
+
 if(GAMUT_BUILD_TESTS)
   # Linked to the core's objects, as the core's own tests are, so the files
   # it breaks with plain HDF5 calls and the core share one HDF5, and it can
