@@ -71,4 +71,26 @@ if(GAMUT_BUILD_TESTS)
                         ZLIB::ZLIB Threads::Threads)
   add_test(NAME exchange_model_tests COMMAND exchange_model_tests
            WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+
+  # The Python examples (README.md beside this file) and the glue's own
+  # test, run when Python 3.11 or later with NumPy is found; no other test
+  # needs Python.
+  find_package(Python3 3.11 COMPONENTS Interpreter QUIET)
+  if(Python3_FOUND)
+    execute_process(COMMAND ${Python3_EXECUTABLE} -c "import numpy"
+                    RESULT_VARIABLE GAMUT_EXCHANGE_NUMPY OUTPUT_QUIET ERROR_QUIET)
+  endif()
+  if(Python3_FOUND AND GAMUT_EXCHANGE_NUMPY EQUAL 0)
+    add_test(NAME exchange_example_quickstart
+             COMMAND ${Python3_EXECUTABLE} ${GAMUT_EXCHANGE_DIR}/examples/quickstart.py
+                     $<TARGET_FILE:gamut>)
+    add_test(NAME exchange_example_coupled
+             COMMAND ${Python3_EXECUTABLE} ${GAMUT_EXCHANGE_DIR}/examples/coupled.py
+                     $<TARGET_FILE:gamut> $<TARGET_FILE:exchange_evaluate_model>)
+    add_test(NAME exchange_example_glue
+             COMMAND ${Python3_EXECUTABLE} ${GAMUT_EXCHANGE_DIR}/examples/glue_test.py
+                     $<TARGET_FILE:gamut>)
+  else()
+    message(STATUS "exchange: Python 3.11+ with NumPy not found; Python examples not tested")
+  endif()
 endif()
