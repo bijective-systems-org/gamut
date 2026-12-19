@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <map>
 #include <set>
 
 #include "names.hpp"
@@ -197,6 +198,68 @@ QuantityShape shape_of(const Study& study, const Quantity& q, std::uint64_t rows
 
 QuantityShape shape_of(const Study& study, const Quantity& q) {
   return shape_of(study, q, study.rows.size());
+}
+
+std::vector<std::size_t> row_positions(const Study& study, const std::vector<std::int64_t>& ids,
+                                       const char* rule, const std::string& whose) {
+  // Index the request so a short selection needs no table of every row.
+  std::map<std::int64_t, std::size_t> pending;
+  for (std::size_t i = 0; i < ids.size(); ++i) {
+    if (!pending.emplace(ids[i], i).second) {
+      throw Error(rule, "row ID " + format_i64(ids[i]) + " is requested more than once", "row");
+    }
+  }
+  std::vector<std::size_t> out(ids.size());
+  for (std::size_t r = 0; r < study.rows.size() && !pending.empty(); ++r) {
+    const auto found = pending.find(study.rows[r]);
+    if (found == pending.end()) continue;
+    out[found->second] = r;
+    pending.erase(found);
+  }
+  if (!pending.empty()) {
+    throw Error(rule, "row ID " + format_i64(pending.begin()->first) +
+                          " is not a row of " + whose,
+                "row");
+  }
+  return out;
+}
+
+Block select_block(const Study& study, const Quantity& q, const std::vector<std::int64_t>& row_ids,
+                   const std::vector<Span>& spans) {
+  const QuantityShape whole = shape_of(study, q);
+  const std::size_t rank = whole.dims.size();
+  Block b;
+  b.shape.dims = whole.dims;
+  b.start.assign(rank, 0);
+  // Exact whenever the block holds a value: every extent is then nonzero
+  // and their product is the quantity's, within kMaxValues.
+  for (std::size_t d = 0; d < rank; ++d) b.stride.push_back(whole.trailing(d + 1).values());
+  std::vector<bool> given(rank, false);
+  for (const Span& s : spans) {
+    std::size_t d = 0;
+    while (d < rank && whole.dims[d].name != s.dimension) ++d;
+    need(d < rank, "", quoted(q.name) + " has no dimension " + quoted(s.dimension), "");
+    const Dimension& dim = whole.dims[d];
+    need(dim.role != DimensionRole::Row, "",
+         "rows are selected by their IDs, never by a span of positions", "");
+    need(!given[d], "", "the dimension " + quoted(dim.name) + " is spanned more than once", "");
+    need(s.start >= 0 && s.count >= 0, "",
+         "the span of " + quoted(dim.name) + " has a negative start or count", "");
+    const std::uint64_t start = static_cast<std::uint64_t>(s.start);
+    const std::uint64_t count = static_cast<std::uint64_t>(s.count);
+    need(start <= dim.extent && count <= dim.extent - start, "",
+         "the span of " + format_i64(s.count) + " positions from position " +
+             format_i64(s.start) + " passes the extent " + std::to_string(dim.extent) + " of " +
+             quoted(dim.name),
+         "");
+    given[d] = true;
+    b.start[d] = start;
+    b.shape.dims[d].extent = count;
+  }
+  b.rows = row_positions(study, row_ids, "", "the study");
+  b.shape.dims[0].extent = b.rows.size();
+  for (const Dimension& d : b.shape.dims) b.shape.size.multiply(d.extent);
+  return b;
 }
 
 bool operator==(const Attribution& a, const Attribution& b) {

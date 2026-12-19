@@ -5,7 +5,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <map>
 #include <set>
 
 #include "names.hpp"
@@ -111,20 +110,7 @@ const Quantity& input_of(const Model& m, const Study& query) {
 // For each requested row, in the caller's order, its index in the query.
 std::vector<std::size_t> row_indexes(const Study& query, const std::vector<std::int64_t>& rows) {
   need(!rows.empty(), "P3", "no rows are requested; a prediction is made for one or more", "row");
-  std::map<std::int64_t, std::size_t> at;
-  for (std::size_t r = 0; r < query.rows.size(); ++r) at.emplace(query.rows[r], r);
-  std::set<std::int64_t> seen;
-  std::vector<std::size_t> out;
-  out.reserve(rows.size());
-  for (const std::int64_t id : rows) {
-    need(seen.insert(id).second, "P3",
-         "row ID " + format_i64(id) + " is requested more than once", "row");
-    const auto found = at.find(id);
-    need(found != at.end(), "P3", "row ID " + format_i64(id) + " is not a row of the query",
-         "row");
-    out.push_back(found->second);
-  }
-  return out;
+  return row_positions(query, rows, "P3", "the query");
 }
 
 // Every input value of the requested rows is present: a row with a missing

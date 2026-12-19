@@ -263,6 +263,38 @@ GAMUT_API int gamut_exchange_quantity_dimension(const gamut_exchange* s, int64_t
                                                 int64_t d, int* role, char* name,
                                                 size_t name_size, int64_t* extent,
                                                 gamut_error* err);
+
+/* Positions [start, start + count) of the non-row dimension named
+ * `dimension`, as gamut_exchange_quantity_dimension names it. */
+typedef struct gamut_exchange_span {
+  const char* dimension;
+  int64_t start;
+  int64_t count;
+} gamut_exchange_span;
+
+/* A block of any quantity copied from the study in memory, with its reason
+ * codes.  Its rows are those whose IDs row_ids holds, in that order, each
+ * once.  n_rows 0 selects none.  Supply at most one span per non-row
+ * dimension, in any order.  Omitted dimensions are read in full.  The
+ * block keeps the quantity's rank and dimension order, even for empty
+ * and singleton selections.
+ *
+ * extents receives one entry per dimension.  Obtain the rank from
+ * gamut_exchange_quantity_info.  *n_values is the product of the extents.
+ * *n_missing counts missing values in the block.  values and reasons are
+ * in C order.  Outputs may be NULL except that reading values requires
+ * a reason buffer if the block contains missing entries.  Pass NULL for
+ * both arrays to get the shape before allocating them.
+ * Nothing is written unless the selection is valid and every requested
+ * output fits. */
+GAMUT_API int gamut_exchange_quantity_block(const gamut_exchange* s, int64_t index,
+                                            const int64_t* row_ids, int64_t n_rows,
+                                            const gamut_exchange_span* spans, int64_t n_spans,
+                                            int64_t* extents, int64_t extents_capacity,
+                                            double* values, int64_t values_capacity,
+                                            uint8_t* reasons, int64_t reasons_capacity,
+                                            int64_t* n_values, int64_t* n_missing,
+                                            gamut_error* err);
 /* A fixed axis: kind is GAMUT_EXCHANGE_COORDINATES or _LABELS; units are ""
  * for a label axis; *length is its number of positions. */
 GAMUT_API int gamut_exchange_axis(const gamut_exchange* s, int64_t index, char* name,

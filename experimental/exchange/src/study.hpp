@@ -4,6 +4,7 @@
 #ifndef GAMUT_EXCHANGE_STUDY_HPP
 #define GAMUT_EXCHANGE_STUDY_HPP
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -219,6 +220,70 @@ struct QuantityShape {
 QuantityShape shape_of(const Study& study, const Quantity& q, std::uint64_t rows);
 // With the study's own rows.
 QuantityShape shape_of(const Study& study, const Quantity& q);
+
+// --- selection ---------------------------------------------------------
+// For each row ID, in the caller's order, its position among the rows of
+// `study`. Throws `rule`, with the path "row", for an ID given twice or not
+// a row of the study, which messages call `whose`. Rows are never taken by
+// position.
+std::vector<std::size_t> row_positions(const Study& study, const std::vector<std::int64_t>& ids,
+                                       const char* rule, const std::string& whose);
+
+// The positions [start, start + count) of the dimension `dimension`, named
+// as a quantity's shape names it.
+struct Span {
+  std::string dimension;
+  std::int64_t start = 0;
+  std::int64_t count = 0;
+};
+
+// An ordered block of a quantity, read from its values in memory: the
+// quantity's dimensions in order with their selected extents; on the row
+// dimension the positions `rows`, on any other `start` onward. `stride` is
+// the source's, in values.
+struct Block {
+  QuantityShape shape;
+  std::vector<std::size_t> rows;
+  std::vector<std::uint64_t> start;
+  std::vector<std::uint64_t> stride;
+
+  // Calls run(from, n) for each contiguous run of n source values starting
+  // at value `from`, in the block's C order; never for an empty block.
+  template <class Run>
+  void each_run(Run run) const;
+};
+
+// The block of `q` in `study` holding the rows `row_ids` in that order, and
+// on each other dimension the span `spans` names for it, or all of it. An
+// empty list of rows is an empty block of the same rank. Throws, with no
+// rule, for a repeated or unknown row ID, a span of the row dimension, of a
+// dimension `q` lacks or of one named twice, and a span reaching outside its
+// dimension.
+Block select_block(const Study& study, const Quantity& q, const std::vector<std::int64_t>& row_ids,
+                   const std::vector<Span>& spans);
+
+template <class Run>
+void Block::each_run(Run run) const {
+  if (shape.size.values() == 0) return;
+  // Runs along the last dimension; a quantity of rows alone runs per row.
+  const std::size_t rank = shape.dims.size();
+  const std::size_t outer = rank == 1 ? 1 : rank - 1;
+  const std::uint64_t length = rank == 1 ? 1 : shape.dims[rank - 1].extent;
+  const std::uint64_t tail = rank == 1 ? 0 : start[rank - 1];
+  std::array<std::uint64_t, 2 + kMaxQuantityAxes> at{};
+  for (;;) {
+    std::uint64_t from = rows[static_cast<std::size_t>(at[0])] * stride[0] + tail;
+    for (std::size_t d = 1; d < outer; ++d) from += (start[d] + at[d]) * stride[d];
+    run(static_cast<std::size_t>(from), static_cast<std::size_t>(length));
+    std::size_t d = outer;
+    for (;;) {
+      if (d == 0) return;
+      --d;
+      if (++at[d] < shape.dims[d].extent) break;
+      at[d] = 0;
+    }
+  }
+}
 
 // --- validation (SPEC.md section 2) ----------------------------------
 // Each throws gamut_core::Error with an X rule. The parts check one piece

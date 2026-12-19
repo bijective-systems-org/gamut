@@ -4,8 +4,10 @@
 // coupled to their values; values and reasons that disagree are refused, in
 // memory and on the wire; revisions take the union of the inputs' planes
 // with the batch's blocks in the base's site order; and evaluation refuses
-// a requested row whose input misses a value, and no other. Files are
-// broken with plain HDF5 calls, as exchange_tests does.
+// a requested row whose input misses a value, and no other. Block reads
+// select rows by ID and spans of the other dimensions, keeping values and
+// reasons together and refusing a bad selection without writing anything.
+// Files are broken with plain HDF5 calls, as exchange_tests does.
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -858,6 +860,229 @@ void test_evaluate() {
         })) == "P7");
 }
 
+// --- blocks ---------------------------------------------------------------------
+// Rows whose IDs no double holds exactly; stress on [row, mesh, component,
+// freq], 3 x 3 x 2 x 4, value k = 1000 + k in C order; spectrum on [row,
+// freq]; load, one value per row.
+
+const int64_t kBig = (int64_t(1) << 53) + 1;
+const int64_t kTop = std::numeric_limits<int64_t>::max();
+const std::vector<int64_t> kBlockRows = {kBig, 7, kTop};
+const std::vector<int64_t> kBlockSites = {40, 41, 42};
+const std::vector<double> kBlockPoints = {0, 0, 1, 0, 0, 1};
+const std::vector<double> kBlockFreq = {5, 1, 3, 2};
+const std::vector<const char*> kXY = {"x", "y"};
+const Values kBlockStress = with_holes(72, 1000, {{3, GAMUT_EXCHANGE_WITHHELD},
+                                                  {22, GAMUT_EXCHANGE_FAILED},
+                                                  {57, GAMUT_EXCHANGE_NOT_OBSERVED}});
+const Values kBlockSpectrum = with_holes(12, 1, {{0, GAMUT_EXCHANGE_FAILED}});
+const std::vector<double> kLoad = {0.25, 0.5, 0.75};
+
+using Spans = std::vector<gamut_exchange_span>;
+
+Study block_fixture() {
+  gamut_error err;
+  Study s = fresh();
+  CHECK(gamut_exchange_set_rows(s.get(), kBlockRows.data(), 3, &err) == 0);
+  CHECK(gamut_exchange_add_support(s.get(), "mesh", "m", kBlockSites.data(), 3,
+                                   kBlockPoints.data(), 6, &err) == 0);
+  CHECK(gamut_exchange_add_coordinate_axis(s.get(), "freq", "Hz", kBlockFreq.data(), 4, &err) ==
+        0);
+  CHECK(gamut_exchange_add_label_axis(s.get(), "component", kXY.data(), 2, &err) == 0);
+  CHECK(add_with_reasons(s.get(), "stress", "Pa", "mesh", {"component", "freq"},
+                         kBlockStress.values, kBlockStress.reasons, &err) == 0);
+  CHECK(add_with_reasons(s.get(), "spectrum", "Pa", nullptr, {"freq"}, kBlockSpectrum.values,
+                         kBlockSpectrum.reasons, &err) == 0);
+  CHECK(gamut_exchange_add_quantity(s.get(), "load", "N", nullptr, kLoad.data(), 3, &err) == 0);
+  return s;
+}
+
+struct BlockRead {
+  std::vector<int64_t> extents;
+  Data data;
+};
+
+// A block as a C caller reads it: the rank, then the size with no buffers,
+// then the block into buffers of exactly that size.
+BlockRead block(const gamut_exchange* s, const char* name, const std::vector<int64_t>& rows,
+                const Spans& spans) {
+  gamut_error err;
+  const int64_t index = quantity_index(s, name);
+  int64_t rank = 0;
+  int64_t n = -1;
+  int64_t missing = -1;
+  CHECK(gamut_exchange_quantity_info(s, index, nullptr, 0, nullptr, 0, nullptr, 0, &rank, nullptr,
+                                     &err) == 0);
+  CHECK(gamut_exchange_quantity_block(s, index, rows.data(), count(rows.size()), spans.data(),
+                                      count(spans.size()), nullptr, 0, nullptr, 0, nullptr, 0, &n,
+                                      &missing, &err) == 0);
+  BlockRead out;
+  out.extents.assign(size_of(rank), -1);
+  out.data.values.assign(size_of(n), -1.0);
+  out.data.reasons.assign(size_of(n), 9);
+  int64_t again = -1;
+  CHECK(gamut_exchange_quantity_block(s, index, rows.data(), count(rows.size()), spans.data(),
+                                      count(spans.size()), out.extents.data(), rank,
+                                      out.data.values.data(), n, out.data.reasons.data(), n,
+                                      &again, &out.data.missing, &err) == 0);
+  CHECK(again == n && out.data.missing == missing);
+  return out;
+}
+
+// The values of `whole` at `flats`, in that order.
+Values pick(const Values& whole, const std::vector<std::size_t>& flats) {
+  Values out;
+  for (const std::size_t k : flats) {
+    out.values.push_back(whole.values[k]);
+    out.reasons.push_back(whole.reasons[k]);
+  }
+  return out;
+}
+
+std::size_t stress_at(std::size_t r, std::size_t m, std::size_t c, std::size_t f) {
+  return ((r * 3 + m) * 2 + c) * 4 + f;
+}
+
+void check_blocks(const gamut_exchange* s) {
+  // Mixed selectors on a site tensor: rows by ID in the caller's order,
+  // spans named in neither dimension order, component whole.
+  const BlockRead mixed = block(s, "stress", {kTop, kBig}, {{"freq", 1, 2}, {"mesh", 1, 2}});
+  CHECK(mixed.extents == (std::vector<int64_t>{2, 2, 2, 2}));
+  std::vector<std::size_t> flats;
+  for (const std::size_t r : std::vector<std::size_t>{2, 0}) {
+    for (std::size_t m = 1; m < 3; ++m) {
+      for (std::size_t c = 0; c < 2; ++c) {
+        for (std::size_t f = 1; f < 3; ++f) flats.push_back(stress_at(r, m, c, f));
+      }
+    }
+  }
+  CHECK(same(mixed.data, pick(kBlockStress, flats)) && mixed.data.missing == 2);
+
+  // Every row in the study's order and no span is the whole quantity.
+  const BlockRead whole = block(s, "stress", kBlockRows, {});
+  CHECK(whole.extents == (std::vector<int64_t>{3, 3, 2, 4}));
+  CHECK(same(whole.data, kBlockStress));
+
+  // Singletons keep the rank.
+  const BlockRead one = block(s, "stress", {7}, {{"component", 1, 1}, {"mesh", 2, 1},
+                                                 {"freq", 0, 1}});
+  CHECK(one.extents == (std::vector<int64_t>{1, 1, 1, 1}));
+  CHECK(same(one.data, pick(kBlockStress, {stress_at(1, 2, 1, 0)})));
+
+  // Off the mesh: an array quantity and a scalar one.
+  const BlockRead spectrum = block(s, "spectrum", {kTop, kBig}, {{"freq", 1, 3}});
+  CHECK(spectrum.extents == (std::vector<int64_t>{2, 3}));
+  CHECK(same(spectrum.data, pick(kBlockSpectrum, {9, 10, 11, 1, 2, 3})));
+  const BlockRead load = block(s, "load", {kTop, 7}, {});
+  CHECK(load.extents == (std::vector<int64_t>{2}));
+  CHECK(same(load.data, Values{{0.75, 0.5}, Codes(2, 0)}));
+
+  // Empty selections keep the rank and the other extents.
+  const BlockRead no_rows = block(s, "stress", {}, {});
+  CHECK(no_rows.extents == (std::vector<int64_t>{0, 3, 2, 4}) && no_rows.data.values.empty());
+  CHECK(no_rows.data.missing == 0);
+  const BlockRead no_freq = block(s, "stress", kBlockRows, {{"freq", 4, 0}});
+  CHECK(no_freq.extents == (std::vector<int64_t>{3, 3, 2, 0}) && no_freq.data.missing == 0);
+
+  // Values alone are read where the block misses none, whatever the
+  // quantity misses elsewhere; an empty block writes nothing.
+  gamut_error err;
+  const int64_t spectrum_index = quantity_index(s, "spectrum");
+  const gamut_exchange_span last = {"freq", 3, 1};
+  double value = -1;
+  int64_t missing = -1;
+  CHECK(gamut_exchange_quantity_block(s, spectrum_index, &kBlockRows[1], 1, &last, 1, nullptr, 0,
+                                      &value, 1, nullptr, 0, nullptr, &missing, &err) == 0);
+  CHECK(value == kBlockSpectrum.values[7] && missing == 0);
+  int64_t n = -1;
+  value = -1;
+  CHECK(gamut_exchange_quantity_block(s, quantity_index(s, "stress"), nullptr, 0, nullptr, 0,
+                                      nullptr, 0, &value, 0, nullptr, 0, &n, nullptr, &err) == 0);
+  CHECK(n == 0 && value == -1);
+}
+
+void check_block_refusals(const gamut_exchange* s) {
+  const int64_t stress = quantity_index(s, "stress");
+  // Every output starts as a sentinel and, on a refusal, stays one.
+  // reasons_room < 0 passes no reason buffer.
+  const auto attempt = [&](int64_t index, const int64_t* rows, int64_t n_rows,
+                           const gamut_exchange_span* spans, int64_t n_spans,
+                           int64_t extents_room, int64_t values_room, int64_t reasons_room) {
+    gamut_error err;
+    std::vector<int64_t> extents(4, -7);
+    std::vector<double> values(72, -7.0);
+    Codes reasons(72, 9);
+    int64_t n = -7;
+    int64_t missing = -7;
+    const int status = gamut_exchange_quantity_block(
+        s, index, rows, n_rows, spans, n_spans, extents.data(), extents_room, values.data(),
+        values_room, reasons_room < 0 ? nullptr : reasons.data(), reasons_room, &n, &missing,
+        &err);
+    CHECK(status == 0 || (extents == std::vector<int64_t>(4, -7) &&
+                          values == std::vector<double>(72, -7.0) && reasons == Codes(72, 9) &&
+                          n == -7 && missing == -7));
+    return outcome(status, err);
+  };
+  const auto select = [&](const std::vector<int64_t>& rows, const Spans& spans) {
+    return attempt(stress, rows.data(), count(rows.size()), spans.data(), count(spans.size()), 4,
+                   72, 72);
+  };
+  CHECK(select(kBlockRows, {}) == "ok");
+
+  // Rows: by exact ID, each once. kBig - 1 is kBig as a double.
+  CHECK(select({7, 7}, {}) == "error");
+  CHECK(select({8}, {}) == "error");
+  CHECK(select({kBig - 1}, {}) == "error");
+  CHECK(select({kTop, 0}, {}) == "error");
+
+  // Spans: of a dimension the quantity has, once, never the rows, within it.
+  CHECK(select({7}, {{"row", 0, 1}}) == "error");
+  CHECK(select({7}, {{"nowhere", 0, 1}}) == "error");
+  CHECK(select({7}, {{"stress", 0, 1}}) == "error");
+  CHECK(select({7}, {{"freq", 0, 1}, {"freq", 1, 1}}) == "error");
+  CHECK(select({7}, {{"freq", -1, 1}}) == "error");
+  CHECK(select({7}, {{"freq", 0, -1}}) == "error");
+  CHECK(select({7}, {{"freq", 5, 0}}) == "error");
+  CHECK(select({7}, {{"freq", 3, 2}}) == "error");
+  CHECK(select({7}, {{"freq", 1, kTop}}) == "error");
+  CHECK(select({7}, {{"freq", kTop, 1}}) == "error");
+
+  // Counts and pointers, checked before anything is read: the one span
+  // given here is never read past.
+  const gamut_exchange_span freq = {"freq", 0, 1};
+  const gamut_exchange_span unnamed = {nullptr, 0, 1};
+  CHECK(attempt(stress, kBlockRows.data(), -1, nullptr, 0, 4, 72, 72) == "error");
+  CHECK(attempt(stress, nullptr, 1, nullptr, 0, 4, 72, 72) == "error");
+  CHECK(attempt(stress, nullptr, 0, nullptr, 1, 4, 72, 72) == "error");
+  CHECK(attempt(stress, nullptr, 0, &unnamed, 1, 4, 72, 72) == "error");
+  CHECK(attempt(stress, nullptr, 0, &freq, 10, 4, 72, 72) == "X11");
+  CHECK(attempt(99, nullptr, 0, nullptr, 0, 4, 72, 72) == "error");
+
+  // Buffers: every requested output fits, or none is written.
+  CHECK(attempt(stress, kBlockRows.data(), 3, nullptr, 0, 3, 72, 72) == "error");
+  CHECK(attempt(stress, kBlockRows.data(), 3, nullptr, 0, 4, 71, 72) == "error");
+  CHECK(attempt(stress, kBlockRows.data(), 3, nullptr, 0, 4, 72, 71) == "error");
+  CHECK(attempt(stress, kBlockRows.data(), 3, nullptr, 0, 4, -1, 72) == "error");
+
+  // Values missing in the block are never read without their reasons.
+  const Spans hole = {{"mesh", 1, 1}, {"component", 0, 1}, {"freq", 1, 1}};
+  CHECK(attempt(stress, &kTop, 1, hole.data(), 3, 4, 72, -1) == "error");
+  CHECK(attempt(stress, &kTop, 1, hole.data(), 3, 4, 72, 72) == "ok");
+}
+
+void test_blocks() {
+  gamut_error err;
+  Study built = block_fixture();
+  check_blocks(built.get());
+  check_block_refusals(built.get());
+  const std::string path = file("blocks.nc");
+  CHECK(gamut_exchange_create(built.get(), path.c_str(), &err) == 0);
+  const Study read = open_study(path);
+  if (read == nullptr) return;
+  check_blocks(read.get());
+  check_block_refusals(read.get());
+}
+
 }  // namespace
 
 int main() {
@@ -871,6 +1096,7 @@ int main() {
   test_append();
   test_reason_bytes();
   test_evaluate();
+  test_blocks();
   std::printf("exchange_missing_tests: %d checks, %d failures\n", g_checks, g_failures);
   return g_failures == 0 ? 0 : 1;
 }

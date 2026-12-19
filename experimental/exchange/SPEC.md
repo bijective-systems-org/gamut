@@ -165,6 +165,31 @@ values of a quantity missing any are read only with their reasons
 (`gamut_exchange_quantity_values_with_reasons`); the call that reads values
 alone refuses it.
 
+### 2.7 Reading blocks
+
+A reader may copy an ordered block of any quantity from a study in memory,
+opened or built (`gamut_exchange_quantity_block`). It reads nothing from a
+file and changes nothing written.
+
+- Rows are selected by exact row ID, in the caller's order, each once; an
+  ID the study does not hold, or one given twice, is refused. Rows are
+  never selected by position, and an empty list selects no rows.
+- Each other dimension, named as the quantity's shape names it (the
+  support's or the axis's name), is restricted to the positions
+  `[start, start + count)`, `0 <= start <= start + count <= extent`, or is
+  taken whole when no span names it. A span of the rows, of a dimension
+  the quantity lacks, or a second span of one dimension is refused. Spans
+  may be supplied in any order. Their names identify the dimensions.
+- Positions follow the producer's order (section 2.5). To select a
+  frequency or component, read its coordinates or labels and pass the
+  corresponding position.
+- The block has the quantity's rank and dimension order, its extents those
+  selected, possibly 1 or 0. Its values and their reason codes are those of
+  the quantity at the selected positions, in C order; values are read
+  without codes only when the block misses none (section 2.6).
+- A refused selection, or an output too small for the block, writes no
+  output. The shape can be read alone to size the outputs.
+
 ## 3. HDF5 layout
 
 The file is HDF5 laid out as netCDF-4. Every object is a dataset linked
