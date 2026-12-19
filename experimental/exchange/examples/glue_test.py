@@ -1,8 +1,10 @@
 """The glue refuses arrays it cannot carry faithfully, before any call: a
 masked array would cross as its raw numbers, its mask dropped, and an array
 of the right size but another shape, order or dtype would be read as
-something else. What the arrays mean is left to the library, which refuses
-values and reason codes that disagree, bad units and unknown row IDs.
+something else. On a changing support the values are packed [samples,
+axes...], never [rows, sites]. What the arrays mean is left to the library,
+which refuses values and reason codes that disagree, bad units, unknown row
+IDs and inconsistent catalogs.
 
     python3 glue_test.py LIBRARY
 
@@ -15,8 +17,8 @@ import sys
 
 import numpy as np
 
-from exchange_ctypes import (AXES, PRESENT, QUANTITIES, WITHHELD, ExchangeError, Library,
-                             Study)
+from exchange_ctypes import (AXES, PRESENT, QUANTITIES, SUPPORTS, WITHHELD, ExchangeError,
+                             Library, Study)
 
 
 def check(ok: bool, what: str) -> None:
@@ -181,6 +183,131 @@ def blocks(lib: Library) -> None:
             check(type(refusal(action)) is kind, f"block refused: {what}")
 
 
+def changing(lib: Library) -> None:
+    """Rows 10, 11, 12; a fixed support probe; a changing support mesh whose
+    instances 7 (2 sites) and 3 (3 sites) the rows select as 7, 3, 7, so 7
+    samples with row offsets 0, 2, 5, 7; a coordinate axis f of length 2."""
+    ids = np.array([7, 3], dtype=np.int64)
+    geometry = np.array([0, 2, 5], dtype=np.int64)
+    sites = np.array([1, 2, 1, 2, 3], dtype=np.int64)
+    points = np.array([[0.0, 0.0], [1.0, 0.0], [0.0, 0.0], [0.5, 0.0], [1.0, 0.0]])
+    selectors = np.array([0, 1, 0], dtype=np.int64)
+    u = np.arange(14, dtype=np.float64).reshape(7, 2)
+    u[3, 1] = np.nan
+    codes = np.zeros((7, 2), dtype=np.uint8)
+    codes[3, 1] = WITHHELD
+
+    with lib.new_study() as study:
+        study.set_rows(np.array([10, 11, 12], dtype=np.int64))
+        study.add_support("probe", "m", np.array([4, 9], dtype=np.int64),
+                          np.array([[0.0, 1.0], [1.0, 1.0]]))
+        study.add_coordinate_axis("f", "Hz", np.array([1.0, 2.0]))
+
+        def add(i=ids, g=geometry, s=sites, p=points, k=selectors):
+            return refusal(lambda: study.add_changing_support("mesh", "m", i, g, s, p, k))
+
+        cases = [
+            ("transposed points", add(p=np.ascontiguousarray(points.T)), ValueError),
+            ("flattened points", add(p=points.ravel()), ValueError),
+            ("float32 points", add(p=points.astype(np.float32)), TypeError),
+            ("int32 geometry", add(g=geometry.astype(np.int32)), TypeError),
+            ("selectors as a list", add(k=[0, 1, 0]), TypeError),
+            ("masked selectors", add(k=np.ma.array(selectors, mask=[0, 1, 0])), TypeError),
+            ("strided site IDs", add(s=np.repeat(sites, 2)[::2]), ValueError),
+            ("instance IDs as a column", add(i=ids.reshape(2, 1).copy()), ValueError),
+        ]
+        for what, e, kind in cases:
+            check(type(e) is kind, f"changing support refused by the glue: {what}")
+        e = add(g=np.array([1, 2, 5], dtype=np.int64))
+        check(isinstance(e, ExchangeError) and e.rule == "X13",
+              "the library refuses geometry not starting at 0")
+        e = add(k=selectors[:2].copy())
+        check(isinstance(e, ExchangeError) and e.rule == "X13",
+              "the library refuses one selector short")
+        check(study.names(SUPPORTS) == ["probe"], "nothing was added")
+
+        study.add_changing_support("mesh", "m", ids, geometry, sites, points, selectors)
+        check(sorted(study.names(SUPPORTS)) == ["mesh", "probe"],
+              "supports enumerated whatever their kind")
+        check(study.support_info("mesh") == ("changing", "m", 2, 5, 7)
+              and study.support_info("probe") == ("fixed", "m", 0, 2, 0),
+              "kind and counts from support_info")
+        units, got_ids, got_geometry, got_sites, got_points = study.catalog("mesh")
+        check(units == "m" and np.array_equal(got_ids, ids)
+              and np.array_equal(got_geometry, geometry) and np.array_equal(got_sites, sites)
+              and np.array_equal(got_points, points) and got_points.shape == (5, 2),
+              "the catalog reads back in catalog order")
+        check(isinstance(refusal(lambda: study.support("mesh")), ExchangeError)
+              and isinstance(refusal(lambda: study.catalog("probe")), ExchangeError),
+              "a changing support is never read as a fixed one, nor the reverse")
+
+        def put(values, axes=("f",), reasons=None):
+            return refusal(lambda: study.add_quantity_on_axes("u", "K", values, axes,
+                                                              support="mesh", reasons=reasons))
+
+        padded = np.full((3, 3, 2), np.nan)
+        cases = [
+            ("rows x sites, padded", put(padded), ValueError),
+            ("samples and axis transposed", put(np.ascontiguousarray(u.T)), ValueError),
+            ("samples and axis flattened", put(u.ravel()), ValueError),
+            ("an extra unit axis", put(u.reshape(7, 1, 2).copy()), ValueError),
+            ("Fortran order", put(np.asfortranarray(u)), ValueError),
+            ("masked values", put(np.ma.array(u, mask=codes != 0), reasons=codes), TypeError),
+            ("int64 reasons", put(u, reasons=codes.astype(np.int64)), TypeError),
+            ("transposed reasons", put(u, reasons=np.ascontiguousarray(codes.T)), ValueError),
+            ("rows x sites without axes",
+             refusal(lambda: study.add_quantity("t", "K", np.zeros((3, 2)), "mesh")),
+             ValueError),
+            ("a column of samples",
+             refusal(lambda: study.add_quantity("t", "K", np.zeros((7, 1)), "mesh")),
+             ValueError),
+        ]
+        for what, e, kind in cases:
+            check(type(e) is kind, f"changing quantity refused by the glue: {what}")
+        check(study.names(QUANTITIES) == [], "nothing was added")
+
+        study.add_quantity("t", "K", np.arange(7, dtype=np.float64), "mesh")
+        study.add_quantity_on_axes("u", "K", u, ["f"], support="mesh", reasons=codes)
+        study.add_quantity("v", "K", np.zeros((3, 2)), "probe")
+        check(study.describe("u") == ("K", "mesh", [("samples", "mesh", 7), ("axis", "f", 2)])
+              and study.describe("t") == ("K", "mesh", [("samples", "mesh", 7)])
+              and study.describe("v") == ("K", "probe", [("row", "row", 3),
+                                                          ("sites", "probe", 2)]),
+              "packed and fixed shapes described")
+
+        wanted = np.array([11, 10], dtype=np.int64)
+        chosen, offsets = study.selection("mesh", wanted)
+        check(np.array_equal(chosen, [3, 7]) and np.array_equal(offsets, [0, 3, 5]),
+              "selection in the requested order, offsets from 0")
+        values, reasons = study.block("u", wanted)
+        check(values.shape == (5, 2) and reasons.shape == (5, 2)
+              and np.array_equal(values, np.concatenate([u[2:5], u[0:2]]), equal_nan=True)
+              and np.array_equal(reasons, np.concatenate([codes[2:5], codes[0:2]])),
+              "a block packs the selected rows' samples in request order")
+        values, _ = study.block("u", wanted, {"f": (1, 1)})
+        check(values.shape == (5, 1), "a span of a fixed axis keeps the samples")
+        none = np.array([], dtype=np.int64)
+        chosen, offsets = study.selection("mesh", none)
+        values, _ = study.block("u", none)
+        check(chosen.size == 0 and np.array_equal(offsets, [0]) and values.shape == (0, 2),
+              "no rows: no samples, the axis kept")
+
+        rows = np.array([10], dtype=np.int64)
+        cases = [
+            ("row IDs as a list", lambda: study.selection("mesh", [10]), TypeError),
+            ("row IDs as int32", lambda: study.selection("mesh", rows.astype(np.int32)),
+             TypeError),
+            ("a repeated row ID",
+             lambda: study.selection("mesh", np.array([10, 10], dtype=np.int64)),
+             ExchangeError),
+            ("a fixed support", lambda: study.selection("probe", rows), ExchangeError),
+            ("a span of the samples", lambda: study.block("u", rows, {"mesh": (0, 1)}),
+             ExchangeError),
+        ]
+        for what, action, kind in cases:
+            check(type(refusal(action)) is kind, f"selection refused: {what}")
+
+
 def main() -> None:
     if len(sys.argv) != 2:
         raise SystemExit("usage: python3 glue_test.py LIBRARY")
@@ -188,6 +315,7 @@ def main() -> None:
     scalar_and_node(lib)
     shapes_and_proxies(lib)
     blocks(lib)
+    changing(lib)
     print("all checks passed")
 
 
