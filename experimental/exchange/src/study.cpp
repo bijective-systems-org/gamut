@@ -1,0 +1,276 @@
+// The validation of a gamut-draft/2 study (SPEC.md section 2), shared by
+// the builder, the writer and the reader.
+#include "study.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <set>
+
+#include "names.hpp"
+#include "types.hpp"
+#include "units.hpp"
+
+namespace gamut_core {
+namespace exchange {
+
+const char kDraftFormat[] = "gamut-draft/2";
+
+namespace {
+
+using internal::format_f64;
+using internal::format_i64;
+
+void need(bool ok, const char* rule, const std::string& message, const std::string& path) {
+  if (!ok) throw Error(rule, message, path);
+}
+
+std::string quoted(const std::string& s) { return "\"" + s + "\""; }
+
+// The first ID that appears more than once, if any.
+std::optional<std::int64_t> repeated(std::vector<std::int64_t> ids) {
+  std::sort(ids.begin(), ids.end());
+  const auto at = std::adjacent_find(ids.begin(), ids.end());
+  if (at == ids.end()) return std::nullopt;
+  return *at;
+}
+
+std::vector<std::int64_t> sorted(std::vector<std::int64_t> ids) {
+  std::sort(ids.begin(), ids.end());
+  return ids;
+}
+
+// Every number is finite and not netCDF's default fill value. The message
+// is built only for the value refused.
+void check_numbers(const std::vector<double>& values, const std::string& what,
+                   const std::string& path) {
+  for (std::size_t i = 0; i < values.size(); ++i) {
+    const double v = values[i];
+    if (std::isfinite(v) && v != kNetcdfFillDouble) continue;
+    throw Error("X8",
+                path + ": " + what + " " + std::to_string(i) + " is " + format_f64(v) +
+                    "; every value is finite and not the netCDF default fill value " +
+                    format_f64(kNetcdfFillDouble),
+                path);
+  }
+}
+
+// Row and site IDs are nonnegative, so none is netCDF's default int64 fill
+// value, which is negative.
+void check_nonnegative(const std::vector<std::int64_t>& ids, const std::string& what,
+                       const std::string& path) {
+  for (const std::int64_t id : ids) {
+    if (id >= 0) continue;
+    throw Error("X7", what + " " + format_i64(id) + " is negative; IDs are nonnegative", path);
+  }
+}
+
+void check_text(const std::optional<std::string>& value, const char* key, std::size_t most) {
+  if (!value) return;
+  need(!value->empty() && value->size() <= most && internal::valid_utf8(*value), "X10",
+       std::string(key) + " is 1 to " + std::to_string(most) + " bytes of UTF-8 without NUL",
+       key);
+}
+
+void check_count(std::size_t n, std::size_t most, const std::string& what) {
+  need(n <= most, "X11",
+       "the study holds " + std::to_string(n) + " " + what + "; this draft reads at most " +
+           std::to_string(most),
+       "");
+}
+
+template <class T>
+const T* find_named(const std::vector<T>& items, const std::string& name) {
+  for (const T& item : items) {
+    if (item.name == name) return &item;
+  }
+  return nullptr;
+}
+
+}  // namespace
+
+const Support* Study::find_support(const std::string& name) const {
+  return find_named(supports, name);
+}
+
+const Quantity* Study::find_quantity(const std::string& name) const {
+  return find_named(quantities, name);
+}
+
+const Correspondence* Study::find_correspondence(const std::string& name) const {
+  return find_named(correspondences, name);
+}
+
+std::string support_path(const std::string& name) { return "support/" + name; }
+std::string quantity_path(const std::string& name) { return "quantity/" + name; }
+std::string correspondence_path(const std::string& name) { return "correspondence/" + name; }
+
+void check_name(const std::string& name, const std::string& path) {
+  need(!name.empty() && name.size() <= kMaxNameBytes, "X3",
+       "a name is 1 to " + std::to_string(kMaxNameBytes) + " bytes", path);
+  need(internal::legal_netcdf_name(name), "X3",
+       quoted(name) + " is not a legal name; " + internal::kLegalName, path);
+  need(!internal::reserved_name(name) && name != "row", "X3",
+       quoted(name) + " is reserved: row and names beginning gamut_ belong to the layout",
+       path);
+}
+
+void check_units(const std::string& units, const std::string& path) {
+  need(!units.empty(), "X9", path + " has no units; every support and quantity has them", path);
+  need(units.size() <= kMaxUnitsBytes, "X9",
+       path + ": units are at most " + std::to_string(kMaxUnitsBytes) + " bytes", path);
+  need(units_parse(units), "X9",
+       path + ": the units " + quoted(units) +
+           " do not parse by the grammar of gamut/1 section 13 (1 for dimensionless)",
+       path);
+}
+
+void check_metadata(const Metadata& m) {
+  check_text(m.file_id, "file_id", kMaxFileIdBytes);
+  check_text(m.note, "note", kMaxTextBytes);
+  check_text(m.marking, "marking", kMaxTextBytes);
+  if (m.revision) {
+    need(*m.revision >= 1, "X10", "revision " + format_i64(*m.revision) + " is below 1",
+         "revision");
+    need(m.file_id.has_value(), "X10", "a revision needs the file_id it is a revision of",
+         "revision");
+  }
+  if (m.parent_revision) {
+    need(m.revision.has_value(), "X10", "a parent_revision needs the file's own revision",
+         "parent_revision");
+    need(*m.parent_revision >= 1 && *m.parent_revision < *m.revision, "X10",
+         "parent_revision " + format_i64(*m.parent_revision) + " is not in 1 to revision - 1 (" +
+             format_i64(*m.revision - 1) + ")",
+         "parent_revision");
+  }
+}
+
+void check_rows(const std::vector<std::int64_t>& rows) {
+  check_count(rows.size(), kMaxRows, "rows");
+  check_nonnegative(rows, "row ID", "row");
+  const auto twice = repeated(rows);
+  need(!twice, "X7", twice ? "row ID " + format_i64(*twice) + " appears more than once" : "",
+       "row");
+}
+
+void check_support(const Support& s) {
+  const std::string path = support_path(s.name);
+  check_name(s.name, path);
+  check_units(s.units, path);
+  need(s.site_ids.size() <= kMaxSites, "X11",
+       path + " has " + std::to_string(s.site_ids.size()) + " sites; this draft reads at most " +
+           std::to_string(kMaxSites),
+       path);
+  need(s.points.size() == 2 * s.site_ids.size(), "X5",
+       path + " has " + std::to_string(s.site_ids.size()) + " sites and " +
+           std::to_string(s.points.size()) + " coordinates; each site has 2",
+       path);
+  check_numbers(s.points, "coordinate", path);
+  check_nonnegative(s.site_ids, path + ": site ID", path);
+  const auto twice = repeated(s.site_ids);
+  need(!twice, "X7",
+       twice ? path + ": site ID " + format_i64(*twice) + " appears more than once" : "", path);
+}
+
+void check_quantity(const Study& study, const Quantity& q) {
+  const std::string path = quantity_path(q.name);
+  check_name(q.name, path);
+  check_units(q.units, path);
+  std::uint64_t expected = study.rows.size();
+  if (q.association == Association::Scalar) {
+    need(q.support.empty(), "X3", path + " is a scalar quantity and names no support", path);
+  } else {
+    const Support* s = study.find_support(q.support);
+    need(s != nullptr, "X3", path + " is defined on the support " + quoted(q.support) +
+                                 ", which the study does not hold", path);
+    expected *= s->site_ids.size();
+  }
+  need(expected <= kMaxValues, "X11",
+       path + " would hold " + std::to_string(expected) + " values; this draft reads at most " +
+           std::to_string(kMaxValues),
+       path);
+  need(q.values.size() == expected, "X5",
+       path + " holds " + std::to_string(q.values.size()) + " values and its axes need " +
+           std::to_string(expected),
+       path);
+  check_numbers(q.values, "value", path);
+}
+
+void check_correspondence(const Study& study, const Correspondence& c) {
+  const std::string path = correspondence_path(c.name);
+  check_name(c.name, path);
+  const Support* from = study.find_support(c.from);
+  const Support* to = study.find_support(c.to);
+  need(from != nullptr, "X3", path + " is from " + quoted(c.from) + ", which is not a support",
+       path);
+  need(to != nullptr, "X3", path + " is to " + quoted(c.to) + ", which is not a support", path);
+  need(c.from != c.to, "X7", path + " relates " + quoted(c.from) + " to itself", path);
+  need(c.from_sites.size() == c.to_sites.size(), "X5",
+       path + " has " + std::to_string(c.from_sites.size()) + " sites on one side and " +
+           std::to_string(c.to_sites.size()) + " on the other",
+       path);
+  need(!c.from_sites.empty(), "X7", path + " has no pairs", path);
+  need(c.from_sites.size() <= kMaxSites, "X11", path + " has more pairs than this draft reads",
+       path);
+  const auto check_side = [&](const std::vector<std::int64_t>& ids, const Support& s) {
+    const std::vector<std::int64_t> known = sorted(s.site_ids);
+    for (const std::int64_t id : ids) {
+      if (std::binary_search(known.begin(), known.end(), id)) continue;
+      throw Error("X7",
+                  path + ": site ID " + format_i64(id) + " is not a site of " + quoted(s.name),
+                  path);
+    }
+    const auto twice = repeated(ids);
+    need(!twice, "X7",
+         twice ? path + ": site ID " + format_i64(*twice) + " of " + quoted(s.name) +
+                     " is paired more than once"
+               : "",
+         path);
+  };
+  check_side(c.from_sites, *from);
+  check_side(c.to_sites, *to);
+}
+
+void check_unused(const Study& study, const std::string& name, const std::string& path) {
+  check_name(name, path);
+  need(study.find_support(name) == nullptr && study.find_quantity(name) == nullptr &&
+           study.find_correspondence(name) == nullptr,
+       "X3", quoted(name) + " already names a support, quantity or correspondence", path);
+}
+
+void validate(const Study& study) {
+  check_metadata(study.metadata);
+  check_rows(study.rows);
+  check_count(study.supports.size(), kMaxSupports, "supports");
+  check_count(study.quantities.size(), kMaxQuantities, "quantities");
+  check_count(study.correspondences.size(), kMaxCorrespondences, "correspondences");
+
+  std::set<std::string> names;
+  const auto claim = [&](const std::string& name, const std::string& path) {
+    need(names.insert(name).second, "X3",
+         quoted(name) + " names more than one support, quantity or correspondence", path);
+  };
+  // What reading the study back would allocate, against the same cap.
+  std::uint64_t bytes = 8 * std::uint64_t(study.rows.size());
+  for (const Support& s : study.supports) {
+    check_support(s);
+    claim(s.name, support_path(s.name));
+    bytes += 24 * std::uint64_t(s.site_ids.size());
+  }
+  for (const Quantity& q : study.quantities) {
+    check_quantity(study, q);
+    claim(q.name, quantity_path(q.name));
+    bytes += 8 * std::uint64_t(q.values.size());
+  }
+  for (const Correspondence& c : study.correspondences) {
+    check_correspondence(study, c);
+    claim(c.name, correspondence_path(c.name));
+    bytes += 16 * std::uint64_t(c.from_sites.size());
+  }
+  need(bytes <= kMaxTotalBytes, "X11",
+       "the study holds " + std::to_string(bytes) + " bytes of values; this draft reads at most " +
+           std::to_string(kMaxTotalBytes),
+       "");
+}
+
+}  // namespace exchange
+}  // namespace gamut_core
