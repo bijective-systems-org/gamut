@@ -1,0 +1,675 @@
+// New revisions of gamut-draft/2 studies through the C interface
+// (experimental/exchange/SPEC.md section 6): a base and a batch compose into
+// a new file, and a batch that does not compose is refused with its rule and
+// leaves nothing behind. Two internal seams are checked directly: the size
+// preflight, at limits no test can afford to allocate, and the tidying after
+// publication, whose failures no C call can cause on demand.
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <limits>
+#include <map>
+#include <memory>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "gamut/exchange.h"
+#include "revision.hpp"
+#include "scratch_dir.hpp"
+#include "study.hpp"
+#include "types.hpp"
+
+namespace {
+
+int g_failures = 0;
+int g_checks = 0;
+
+#define CHECK(cond)                                                         \
+  do {                                                                      \
+    ++g_checks;                                                             \
+    if (!(cond)) {                                                          \
+      ++g_failures;                                                         \
+      std::fprintf(stderr, "%s:%d: CHECK failed: %s\n", __FILE__, __LINE__, \
+                   #cond);                                                  \
+    }                                                                       \
+  } while (0)
+
+using Study = std::unique_ptr<gamut_exchange, void (*)(gamut_exchange*)>;
+using Pairs = std::vector<std::pair<int64_t, int64_t>>;
+
+std::string outcome(int status, const gamut_error& err) {
+  if (status == 0) return "ok";
+  return err.rule[0] == '\0' ? std::string("error") : std::string(err.rule);
+}
+
+// This run's own directory, set by main.
+const gamut_test::ScratchDir* g_dir = nullptr;
+
+std::string file(const std::string& name) { return g_dir->file(name); }
+
+int64_t count(std::size_t n) { return static_cast<int64_t>(n); }
+std::size_t size_of(int64_t n) { return static_cast<std::size_t>(n); }
+
+const int64_t kBig = (int64_t(1) << 53) + 1;
+
+// --- building studies -------------------------------------------------------
+// Two supports of three sites each, so only their site IDs tell them apart;
+// the points by site ID. A row's measurements depend on its ID (or the ID it
+// is measured as) and the site alone, so values can be checked site by site
+// in any order.
+
+using Table = std::map<int64_t, std::pair<double, double>>;
+const Table kLeft = {{1, {0, 0}}, {2, {1, 0}}, {3, {0, 1}}};
+const Table kRight = {{4, {5, 0}}, {5, {6, 0}}, {6, {5, 1}}};
+
+double as_double(int64_t v) { return static_cast<double>(v); }
+double load(int64_t row, int64_t) { return 1.5 * as_double(row % 1000); }
+double temp(int64_t row, int64_t site) {
+  return 300 + as_double(row % 1000) + 0.25 * as_double(site);
+}
+double flux(int64_t row, int64_t site) { return -2 * as_double(row % 1000) + as_double(site); }
+
+// rows x sites values in C order; no sites gives one value per row.
+std::vector<double> values(const std::vector<int64_t>& rows, const std::vector<int64_t>& sites,
+                           double (*f)(int64_t, int64_t)) {
+  std::vector<double> out;
+  for (const int64_t r : rows) {
+    if (sites.empty()) out.push_back(f(r, 0));
+    for (const int64_t s : sites) out.push_back(f(r, s));
+  }
+  return out;
+}
+
+// A study; by default a batch of the base's schema with no rows.
+struct Spec {
+  const char* file_id = nullptr;
+  int64_t revision = 0;   // 0: none
+  int64_t parent = 0;     // 0: none
+  const char* note = nullptr;
+  const char* marking = "internal";
+  std::vector<int64_t> rows;
+  std::vector<int64_t> measured_as;   // empty: each row as itself
+  std::vector<int64_t> left = {1, 2, 3};
+  std::vector<int64_t> right = {4, 5, 6};
+  const char* left_units = "m";
+  bool moved = false;                 // the first site of left moves
+  const char* temp_units = "K";
+  const char* temp_support = "left";  // "": a scalar
+  bool with_flux = true;
+  bool with_extra = false;
+  bool with_pairs = true;
+  const char* pairs_from = "left";
+  const char* pairs_to = "right";
+  Pairs pairs = {{1, 6}, {2, 5}, {3, 4}};
+};
+
+Spec base_spec() {
+  Spec s;
+  s.file_id = "lineage";
+  s.revision = 3;
+  s.parent = 2;
+  s.note = "base note";
+  s.rows = {7, kBig};
+  return s;
+}
+
+// Two new rows; both supports and the claim listed in other orders than the
+// base's, each its own way.
+Spec batch_spec() {
+  Spec s;
+  s.rows = {11, 12};
+  s.left = {3, 1, 2};
+  s.right = {5, 6, 4};
+  s.pairs = {{3, 4}, {1, 6}, {2, 5}};
+  return s;
+}
+
+void add_support(gamut_exchange* s, const char* name, const char* units,
+                 const std::vector<int64_t>& sites, const Table& table, bool moved) {
+  std::vector<double> points;
+  for (const int64_t id : sites) {
+    const auto at = table.find(id);
+    const std::pair<double, double> p = at == table.end() ? std::make_pair(100 + as_double(id), 0.0)
+                                                          : at->second;
+    points.push_back(p.first);
+    points.push_back(p.second);
+  }
+  if (moved && !points.empty()) points[0] += 0.5;
+  gamut_error err;
+  CHECK(gamut_exchange_add_support(s, name, units, sites.data(), count(sites.size()),
+                                   points.data(), count(points.size()), &err) == 0);
+}
+
+void add_quantity(gamut_exchange* s, const char* name, const char* units, const char* support,
+                  const std::vector<double>& v) {
+  gamut_error err;
+  CHECK(gamut_exchange_add_quantity(s, name, units, support, v.data(), count(v.size()), &err) ==
+        0);
+}
+
+Study build(const Spec& spec) {
+  gamut_error err;
+  gamut_exchange* raw = nullptr;
+  CHECK(gamut_exchange_new(&raw, &err) == 0);
+  Study s(raw, gamut_exchange_release);
+  if (spec.file_id) CHECK(gamut_exchange_set_text(s.get(), "file_id", spec.file_id, &err) == 0);
+  if (spec.revision) {
+    CHECK(gamut_exchange_set_revision(s.get(), spec.revision, spec.parent != 0, spec.parent,
+                                      &err) == 0);
+  }
+  if (spec.note) CHECK(gamut_exchange_set_text(s.get(), "note", spec.note, &err) == 0);
+  if (spec.marking) CHECK(gamut_exchange_set_text(s.get(), "marking", spec.marking, &err) == 0);
+  CHECK(gamut_exchange_set_rows(s.get(), spec.rows.data(), count(spec.rows.size()), &err) == 0);
+  add_support(s.get(), "left", spec.left_units, spec.left, kLeft, spec.moved);
+  add_support(s.get(), "right", "m", spec.right, kRight, false);
+
+  const std::vector<int64_t>& rows = spec.measured_as.empty() ? spec.rows : spec.measured_as;
+  add_quantity(s.get(), "load", "N", nullptr, values(rows, {}, load));
+  const std::string on = spec.temp_support;
+  const std::vector<int64_t> none;
+  const std::vector<int64_t>& temp_sites =
+      on.empty() ? none : (on == "left" ? spec.left : spec.right);
+  add_quantity(s.get(), "temp", spec.temp_units, spec.temp_support,
+               values(rows, temp_sites, temp));
+  if (spec.with_flux) add_quantity(s.get(), "flux", "W", "right", values(rows, spec.right, flux));
+  if (spec.with_extra) add_quantity(s.get(), "extra", "1", nullptr, values(rows, {}, load));
+  if (spec.with_pairs) {
+    std::vector<int64_t> from, to;
+    for (const auto& p : spec.pairs) {
+      from.push_back(p.first);
+      to.push_back(p.second);
+    }
+    CHECK(gamut_exchange_add_correspondence(s.get(), "left_right", spec.pairs_from, spec.pairs_to,
+                                            from.data(), to.data(), count(from.size()),
+                                            &err) == 0);
+  }
+  return s;
+}
+
+Study open_study(const std::string& path) {
+  gamut_error err;
+  gamut_exchange* raw = nullptr;
+  CHECK(gamut_exchange_open(path.c_str(), &raw, &err) == 0);
+  return Study(raw, gamut_exchange_release);
+}
+
+// --- inspecting ---------------------------------------------------------------
+
+std::vector<int64_t> rows_of(const gamut_exchange* s) {
+  gamut_error err;
+  int64_t n = 0;
+  CHECK(gamut_exchange_rows(s, nullptr, 0, &n, &err) == 0);
+  std::vector<int64_t> ids(size_of(n));
+  CHECK(gamut_exchange_rows(s, ids.data(), n, &n, &err) == 0);
+  return ids;
+}
+
+std::vector<int64_t> sites_of(const gamut_exchange* s, const char* name,
+                              std::vector<double>* points = nullptr) {
+  gamut_error err;
+  int64_t index = -1, n = 0;
+  CHECK(gamut_exchange_find(s, GAMUT_EXCHANGE_SUPPORTS, name, &index, &err) == 0);
+  CHECK(gamut_exchange_support(s, index, nullptr, 0, nullptr, 0, &n, &err) == 0);
+  std::vector<int64_t> ids(size_of(n));
+  std::vector<double> xy(2 * size_of(n));
+  CHECK(gamut_exchange_support_sites(s, index, ids.data(), n, xy.data(), 2 * n, &err) == 0);
+  if (points != nullptr) *points = xy;
+  return ids;
+}
+
+std::vector<double> values_of(const gamut_exchange* s, const char* name) {
+  gamut_error err;
+  int64_t index = -1, n = 0;
+  CHECK(gamut_exchange_find(s, GAMUT_EXCHANGE_QUANTITIES, name, &index, &err) == 0);
+  CHECK(gamut_exchange_quantity(s, index, nullptr, 0, nullptr, 0, nullptr, 0, &n, &err) == 0);
+  std::vector<double> v(size_of(n));
+  CHECK(gamut_exchange_quantity_values(s, index, v.data(), n, &err) == 0);
+  return v;
+}
+
+Pairs pairs_of(const gamut_exchange* s, const char* name) {
+  gamut_error err;
+  int64_t index = -1, n = 0;
+  CHECK(gamut_exchange_find(s, GAMUT_EXCHANGE_CORRESPONDENCES, name, &index, &err) == 0);
+  CHECK(gamut_exchange_correspondence(s, index, nullptr, 0, nullptr, 0, nullptr, 0, &n, &err) ==
+        0);
+  std::vector<int64_t> from(size_of(n)), to(size_of(n));
+  CHECK(gamut_exchange_correspondence_pairs(s, index, from.data(), to.data(), n, &err) == 0);
+  Pairs out;
+  for (std::size_t k = 0; k < from.size(); ++k) out.emplace_back(from[k], to[k]);
+  return out;
+}
+
+std::string text_of(const gamut_exchange* s, const char* key) {
+  gamut_error err;
+  std::vector<char> text(GAMUT_EXCHANGE_TEXT_SIZE);
+  int present = 0;
+  CHECK(gamut_exchange_get_text(s, key, text.data(), text.size(), nullptr, &present, &err) == 0);
+  return present ? std::string(text.data()) : std::string("(absent)");
+}
+
+std::pair<int64_t, int64_t> revision_of(const gamut_exchange* s) {
+  gamut_error err;
+  int has_revision = 0, has_parent = 0;
+  int64_t revision = 0, parent = 0;
+  CHECK(gamut_exchange_get_revision(s, &has_revision, &revision, &has_parent, &parent, &err) ==
+        0);
+  return {has_revision ? revision : 0, has_parent ? parent : 0};
+}
+
+std::vector<int64_t> joined(std::vector<int64_t> a, const std::vector<int64_t>& b) {
+  a.insert(a.end(), b.begin(), b.end());
+  return a;
+}
+
+// --- revising -------------------------------------------------------------------
+
+// What creating revision `revision` of `base` from the batch `spec` at the
+// new file `name` gives: "ok", or the rule of the refusal. A refusal leaves
+// nothing at the path and does not set the count; a success sets it to the
+// batch's rows and reports nothing left over.
+std::string revise(const gamut_exchange* base, const Spec& spec, const std::string& name,
+                   int64_t revision = 4, std::string* where = nullptr) {
+  const Study batch = build(spec);
+  const std::string path = file(name);
+  gamut_error err;
+  int64_t appended = -1;
+  const int status = gamut_exchange_create_revision(base, batch.get(), revision, path.c_str(),
+                                                    &appended, &err);
+  if (status == 0) {
+    CHECK(appended == count(spec.rows.size()));
+    CHECK(err.message[0] == '\0');
+  } else {
+    CHECK(appended == -1);
+    CHECK(!std::filesystem::exists(path));
+  }
+  if (where != nullptr) *where = err.path;
+  return outcome(status, err);
+}
+
+void test_compose() {
+  gamut_error err;
+  const std::string base_path = file("base.nc");
+  CHECK(gamut_exchange_create(build(base_spec()).get(), base_path.c_str(), &err) == 0);
+  const Study base = open_study(base_path);
+  if (base == nullptr) return;
+
+  const Spec spec = batch_spec();
+  const Study batch = build(spec);
+  const std::string path = file("revision_4.nc");
+  int64_t appended = -1;
+  CHECK(gamut_exchange_create_revision(base.get(), batch.get(), 4, path.c_str(), &appended,
+                                       &err) == 0);
+  CHECK(appended == 2);
+  const Study next = open_study(path);
+  if (next == nullptr) return;
+
+  // The base's identity, note and marking; the base as parent.
+  CHECK(text_of(next.get(), "file_id") == "lineage");
+  CHECK(revision_of(next.get()) == std::make_pair(int64_t(4), int64_t(3)));
+  CHECK(text_of(next.get(), "note") == "base note");
+  CHECK(text_of(next.get(), "marking") == "internal");
+
+  // The base's rows, IDs exact, then the batch's.
+  const std::vector<int64_t> rows = {7, kBig, 11, 12};
+  CHECK(rows_of(next.get()) == rows);
+
+  // Supports and the claim as the base has them; the batch's values moved
+  // into the base's site order, each support by its own site IDs.
+  std::vector<double> points;
+  CHECK(sites_of(next.get(), "left", &points) == std::vector<int64_t>({1, 2, 3}));
+  CHECK(points == std::vector<double>({0, 0, 1, 0, 0, 1}));
+  CHECK(sites_of(next.get(), "right", &points) == std::vector<int64_t>({4, 5, 6}));
+  CHECK(points == std::vector<double>({5, 0, 6, 0, 5, 1}));
+  CHECK(values_of(next.get(), "load") == values(rows, {}, load));
+  CHECK(values_of(next.get(), "temp") == values(rows, {1, 2, 3}, temp));
+  CHECK(values_of(next.get(), "flux") == values(rows, {4, 5, 6}, flux));
+  CHECK(pairs_of(next.get(), "left_right") == Pairs({{1, 6}, {2, 5}, {3, 4}}));
+
+  // Neither input changed, nor the base's file.
+  CHECK(rows_of(base.get()) == std::vector<int64_t>({7, kBig}));
+  CHECK(revision_of(base.get()) == std::make_pair(int64_t(3), int64_t(2)));
+  CHECK(rows_of(batch.get()) == spec.rows);
+  CHECK(sites_of(batch.get(), "left") == spec.left);
+  CHECK(text_of(batch.get(), "file_id") == "(absent)");
+  const Study reread = open_study(base_path);
+  if (reread != nullptr) CHECK(rows_of(reread.get()) == std::vector<int64_t>({7, kBig}));
+
+  // A revision is a base in turn.
+  Spec more;
+  more.rows = {13};
+  CHECK(revise(next.get(), more, "revision_5.nc", 5) == "ok");
+  const Study fifth = open_study(file("revision_5.nc"));
+  if (fifth != nullptr) {
+    CHECK(revision_of(fifth.get()) == std::make_pair(int64_t(5), int64_t(4)));
+    CHECK(rows_of(fifth.get()) == joined(rows, {13}));
+  }
+  // A later revision need not be the next one.
+  CHECK(revise(base.get(), more, "revision_9.nc", 9) == "ok");
+
+  // A new observation measuring exactly what a base row did is a new row.
+  Spec same;
+  same.rows = {20};
+  same.measured_as = {7};
+  CHECK(revise(base.get(), same, "same_values.nc") == "ok");
+  const Study repeated = open_study(file("same_values.nc"));
+  if (repeated != nullptr) {
+    const std::vector<double> temps = values_of(repeated.get(), "temp");
+    CHECK(rows_of(repeated.get()) == std::vector<int64_t>({7, kBig, 20}));
+    CHECK(temps.size() == 9 && std::vector<double>(temps.begin(), temps.begin() + 3) ==
+                                   std::vector<double>(temps.begin() + 6, temps.end()));
+  }
+}
+
+// An empty base takes rows; an empty batch is refused (R4), and nothing is
+// written.
+void test_empty() {
+  Spec empty_base = base_spec();
+  empty_base.rows = {};
+  const Study base = build(empty_base);
+  CHECK(revise(base.get(), batch_spec(), "from_empty.nc") == "ok");
+  const Study next = open_study(file("from_empty.nc"));
+  if (next != nullptr) {
+    CHECK(rows_of(next.get()) == std::vector<int64_t>({11, 12}));
+    CHECK(values_of(next.get(), "temp") == values({11, 12}, {1, 2, 3}, temp));
+  }
+  std::string where;
+  CHECK(revise(base.get(), Spec(), "empty_onto_empty.nc", 4, &where) == "R4");
+  CHECK(where == "row");
+  const Study full = build(base_spec());
+  CHECK(revise(full.get(), Spec(), "empty_batch.nc") == "R4");
+}
+
+void test_refusals() {
+  const Study base = build(base_spec());
+  std::string where;
+
+  // R1: lineage. A later revision of an identified base, from a batch with
+  // no identity of its own, the same or another.
+  CHECK(revise(base.get(), batch_spec(), "same_revision.nc", 3, &where) == "R1");
+  CHECK(where == "revision");
+  CHECK(revise(base.get(), batch_spec(), "earlier_revision.nc", 2) == "R1");
+  Spec anonymous = base_spec();
+  anonymous.file_id = nullptr;
+  anonymous.revision = 0;
+  CHECK(revise(build(anonymous).get(), batch_spec(), "anonymous_base.nc") == "R1");
+  Spec unrevised = base_spec();
+  unrevised.revision = 0;
+  CHECK(revise(build(unrevised).get(), batch_spec(), "unrevised_base.nc") == "R1");
+  Spec named = batch_spec();
+  named.file_id = "lineage";
+  CHECK(revise(base.get(), named, "same_id_batch.nc", 4, &where) == "R1");
+  CHECK(where == "file_id");
+  named.file_id = "elsewhere";
+  CHECK(revise(base.get(), named, "other_id_batch.nc") == "R1");
+  {
+    gamut_error err;
+    const std::string path = file("itself.nc");
+    CHECK(outcome(gamut_exchange_create_revision(base.get(), base.get(), 4, path.c_str(), nullptr,
+                                                 &err), err) == "R1");
+  }
+
+  // R2: the base's marking, and no note of the batch's to lose.
+  Spec marking = batch_spec();
+  marking.marking = "restricted";
+  CHECK(revise(base.get(), marking, "other_marking.nc", 4, &where) == "R2");
+  CHECK(where == "marking");
+  marking.marking = nullptr;
+  CHECK(revise(base.get(), marking, "unmarked_batch.nc") == "R2");
+  Spec unmarked = base_spec();
+  unmarked.marking = nullptr;
+  const Study unmarked_base = build(unmarked);
+  CHECK(revise(unmarked_base.get(), batch_spec(), "marked_batch.nc") == "R2");
+  CHECK(revise(unmarked_base.get(), marking, "both_unmarked.nc") == "ok");
+  Spec noted = batch_spec();
+  noted.note = "batch note";
+  CHECK(revise(base.get(), noted, "batch_note.nc", 4, &where) == "R2");
+  CHECK(where == "note");
+
+  // R4: new rows only. (A row twice within the batch never builds: X7.)
+  Spec rows = batch_spec();
+  rows.rows = {30, 7};
+  CHECK(revise(base.get(), rows, "row_again.nc", 4, &where) == "R4");
+  CHECK(where == "row");
+  rows.rows = {kBig};
+  CHECK(revise(base.get(), rows, "big_row_again.nc") == "R4");
+
+  // R3: supports by site ID: units, points, missing and extra sites.
+  Spec s = batch_spec();
+  s.left_units = "mm";
+  CHECK(revise(base.get(), s, "support_units.nc", 4, &where) == "R3");
+  CHECK(where == "support/left");
+  s = batch_spec();
+  s.moved = true;
+  CHECK(revise(base.get(), s, "moved_point.nc", 4, &where) == "R3");
+  CHECK(where == "support/left");
+  s = batch_spec();
+  s.left = {3, 1};
+  s.pairs = {{3, 4}, {1, 6}};
+  CHECK(revise(base.get(), s, "missing_site.nc", 4, &where) == "R3");
+  CHECK(where == "support/left");
+  s = batch_spec();
+  s.left = {3, 1, 2, 9};
+  CHECK(revise(base.get(), s, "extra_site.nc", 4, &where) == "R3");
+  CHECK(where == "support/left");
+  // Same size, other site IDs: the base's sites are not there.
+  s.left = {7, 8, 9};
+  s.pairs = {{7, 4}, {8, 5}, {9, 6}};
+  CHECK(revise(base.get(), s, "other_sites.nc", 4, &where) == "R3");
+  CHECK(where == "support/left");
+
+  // R3: quantities: units, association, support, missing, unknown. The two
+  // supports have the same size, so only the name tells temp's apart.
+  s = batch_spec();
+  s.temp_units = "W";
+  CHECK(revise(base.get(), s, "quantity_units.nc", 4, &where) == "R3");
+  CHECK(where == "quantity/temp");
+  s = batch_spec();
+  s.temp_support = "";
+  CHECK(revise(base.get(), s, "now_scalar.nc") == "R3");
+  s.temp_support = "right";
+  CHECK(revise(base.get(), s, "other_support.nc", 4, &where) == "R3");
+  CHECK(where == "quantity/temp");
+  s = batch_spec();
+  s.with_flux = false;
+  CHECK(revise(base.get(), s, "missing_quantity.nc", 4, &where) == "R3");
+  CHECK(where == "quantity/flux");
+  s = batch_spec();
+  s.with_extra = true;
+  CHECK(revise(base.get(), s, "unknown_quantity.nc", 4, &where) == "R3");
+  CHECK(where == "quantity/extra");
+
+  // R3: the claim, by its pairs of site IDs: as many pairs over the same
+  // IDs pairing others; fewer; the other way round; none.
+  s = batch_spec();
+  s.pairs = {{3, 5}, {1, 6}, {2, 4}};
+  CHECK(revise(base.get(), s, "other_pairs.nc", 4, &where) == "R3");
+  CHECK(where == "correspondence/left_right");
+  s.pairs = {{1, 6}, {2, 5}};
+  CHECK(revise(base.get(), s, "fewer_pairs.nc") == "R3");
+  s.pairs = {{6, 1}, {5, 2}, {4, 3}};
+  s.pairs_from = "right";
+  s.pairs_to = "left";
+  CHECK(revise(base.get(), s, "reversed_pairs.nc") == "R3");
+  s = batch_spec();
+  s.with_pairs = false;
+  CHECK(revise(base.get(), s, "missing_pairs.nc") == "R3");
+
+  // An existing file is never replaced; NULL is refused.
+  {
+    const std::string path = file("taken.nc");
+    std::ofstream(path) << "keep";
+    const Study batch = build(batch_spec());
+    gamut_error err;
+    int64_t appended = -1;
+    CHECK(outcome(gamut_exchange_create_revision(base.get(), batch.get(), 4, path.c_str(),
+                                                 &appended, &err), err) == "error");
+    CHECK(appended == -1);
+    std::ifstream in(path);
+    CHECK(std::string(std::istreambuf_iterator<char>(in), {}) == "keep");
+    CHECK(outcome(gamut_exchange_create_revision(nullptr, batch.get(), 4, file("null.nc").c_str(),
+                                                 &appended, &err), err) == "error");
+    CHECK(outcome(gamut_exchange_create_revision(base.get(), batch.get(), 4, nullptr, &appended,
+                                                 &err), err) == "error");
+  }
+}
+
+// A success sets the count with or without an error record; a retry at the
+// published path is refused, sets nothing and leaves the revision as it was.
+void test_publish_once() {
+  const Study base = build(base_spec());
+  const Study batch = build(batch_spec());
+  const std::string path = file("published_once.nc");
+  int64_t appended = -1;
+  CHECK(gamut_exchange_create_revision(base.get(), batch.get(), 4, path.c_str(), &appended,
+                                       nullptr) == 0);
+  CHECK(appended == 2);
+
+  gamut_error err;
+  appended = -1;
+  CHECK(outcome(gamut_exchange_create_revision(base.get(), batch.get(), 4, path.c_str(),
+                                               &appended, &err), err) == "error");
+  CHECK(appended == -1);
+  const Study published = open_study(path);
+  if (published != nullptr) {
+    CHECK(rows_of(published.get()) == std::vector<int64_t>({7, kBig, 11, 12}));
+  }
+}
+
+// --- internal seams -------------------------------------------------------------
+
+namespace ex = gamut_core::exchange;
+
+// What check_row_limits makes of `shape` holding `rows` rows: "ok", or the
+// rule of the refusal, its path in `where`.
+std::string limits(const ex::Study& shape, std::uint64_t rows, std::string* where = nullptr) {
+  try {
+    ex::check_row_limits(shape, rows);
+    return "ok";
+  } catch (const gamut_core::Error& e) {
+    if (where != nullptr) *where = e.path();
+    return e.rule();
+  }
+}
+
+ex::Quantity scalar_quantity(const std::string& name) {
+  ex::Quantity q;
+  q.name = name;
+  q.units = "1";
+  return q;
+}
+
+// Each limit at its boundary and one past it. The shapes hold sites but no
+// rows or values, so nothing near the limits is allocated.
+void test_row_limits() {
+  const ex::Study empty;
+  CHECK(limits(empty, ex::kMaxRows) == "ok");
+  CHECK(limits(empty, ex::kMaxRows + 1) == "X11");
+  CHECK(limits(empty, std::numeric_limits<std::uint64_t>::max()) == "X11");
+
+  // A node quantity on 32 sites: each row costs 8 bytes of row ID and 256 of
+  // values, the 32 site IDs 24 bytes each. The total cap binds first, below
+  // the 2^23 rows at which the array alone holds kMaxValues (2^31 bytes).
+  ex::Study node;
+  ex::Support mesh;
+  mesh.name = "mesh";
+  mesh.units = "m";
+  mesh.site_ids.resize(32);
+  node.supports.push_back(mesh);
+  ex::Quantity heat;
+  heat.name = "temp";
+  heat.units = "K";
+  heat.association = ex::Association::Node;
+  heat.support = "mesh";
+  node.quantities.push_back(heat);
+  const std::uint64_t fits = (ex::kMaxTotalBytes - 32 * 24) / (8 * 33);
+  const std::uint64_t full = ex::kMaxValues / 32;
+  std::string where;
+  CHECK(limits(node, fits) == "ok");
+  where = "unset";
+  CHECK(limits(node, fits + 1, &where) == "X11");
+  CHECK(where.empty());
+
+  // At full rows the array is within its own limit but the total is over;
+  // one more row and the array itself is refused, by its path.
+  where = "unset";
+  CHECK(limits(node, full, &where) == "X11");
+  CHECK(where.empty());
+  where = "unset";
+  CHECK(limits(node, full + 1, &where) == "X11");
+  CHECK(where == "quantity/temp");
+
+  // Bytes in total: at 2^24 rows, the row IDs and 15 scalar quantities are
+  // 16 arrays of 2^27 bytes, 2^31 exactly; a 16th quantity is over.
+  ex::Study scalars;
+  for (int k = 0; k < 15; ++k) {
+    scalars.quantities.push_back(scalar_quantity("q" + std::to_string(k)));
+  }
+  CHECK(limits(scalars, ex::kMaxRows) == "ok");
+  scalars.quantities.push_back(scalar_quantity("q15"));
+  where = "unset";
+  CHECK(limits(scalars, ex::kMaxRows, &where) == "X11");
+  CHECK(where.empty());
+}
+
+#if !defined(_WIN32)
+// The tidying after publication reports what failed in the buffer it is
+// given, cut short and terminated, and needs no buffer at all.
+void test_tidy() {
+  const std::string staged = file("never_staged.nc");
+  const std::string folder = file("no_such_folder");
+  char note[2048];
+  std::memset(note, 'x', sizeof note);
+  ex::tidy_published(staged.c_str(), folder.c_str(), note, sizeof note);
+  const std::string full = note;
+  CHECK(full.find("\"" + staged + "\" could not be removed") != std::string::npos);
+  CHECK(full.find("\"" + folder + "\" could not be written to disk") != std::string::npos);
+
+  char tiny[8];
+  std::memset(tiny, 'x', sizeof tiny);
+  ex::tidy_published(staged.c_str(), folder.c_str(), tiny, sizeof tiny);
+  CHECK(std::strlen(tiny) == sizeof tiny - 1 && full.compare(0, sizeof tiny - 1, tiny) == 0);
+  char one = 'x';
+  ex::tidy_published(staged.c_str(), folder.c_str(), &one, 1);
+  CHECK(one == '\0');
+  ex::tidy_published(staged.c_str(), folder.c_str(), nullptr, 0);
+
+  // Both steps succeed: the staged name is gone and the note empty.
+  const std::string real = file("staged_name");
+  std::ofstream(real) << "x";
+  std::memset(note, 'x', sizeof note);
+  ex::tidy_published(real.c_str(), g_dir->path().string().c_str(), note, sizeof note);
+  CHECK(note[0] == '\0');
+  CHECK(!std::filesystem::exists(real));
+}
+#endif
+
+// No refusal or success left a staged copy behind.
+void test_nothing_staged() {
+  for (const auto& entry : std::filesystem::directory_iterator(g_dir->path())) {
+    const std::string name = entry.path().filename().string();
+    CHECK(name.find(".staging-") == std::string::npos);
+  }
+}
+
+}  // namespace
+
+int main() {
+  const gamut_test::ScratchDir dir("exchange_revision_files");
+  g_dir = &dir;
+  test_compose();
+  test_empty();
+  test_refusals();
+  test_publish_once();
+  test_row_limits();
+#if !defined(_WIN32)
+  test_tidy();
+#endif
+  test_nothing_staged();
+  std::printf("exchange_revision_tests: %d checks, %d failures\n", g_checks, g_failures);
+  return g_failures == 0 ? 0 : 1;
+}

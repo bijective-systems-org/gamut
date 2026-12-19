@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "capi_common.hpp"
+#include "revision.hpp"
 #include "study.hpp"
 #include "types.hpp"
 
@@ -280,6 +281,27 @@ int gamut_exchange_open(const char* path, gamut_exchange** out, gamut_error* err
     auto handle = std::make_unique<gamut_exchange>();
     handle->study = ex::read_study(text_in(path, kMaxPathBytes, "the path"));
     *out = handle.release();
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_create_revision(const gamut_exchange* base, const gamut_exchange* batch,
+                                   int64_t revision, const char* path, int64_t* appended,
+                                   gamut_error* err) {
+  try {
+    const Lock lock(hdf5_mutex());
+    clear(err);
+    const std::string target = text_in(path, kMaxPathBytes, "the path");
+    need(!target.empty(), "the path is empty");
+    const ex::Study& rows = study_of(batch);
+    const ex::Study next = ex::compose_revision(study_of(base), rows, revision);
+    // Once published, nothing here throws: what was left untidied goes
+    // straight into the cleared message, and the count is set last.
+    ex::publish_revision(next, target, err != nullptr ? err->message : nullptr,
+                         err != nullptr ? sizeof err->message : 0);
+    put(appended, count_of(rows.rows.size()));
     return 0;
   } catch (...) {
     return fail(err);

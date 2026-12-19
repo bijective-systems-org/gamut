@@ -116,8 +116,8 @@ dimensions live in the root, as one namespace.
 
 ## 4. Rules
 
-A refusal carries one of these identifiers, the path of what it refuses
-(`quantity/p`, `support/inlet`, `row`) and a message.
+A refusal carries one of these identifiers (or of section 6), the path of
+what it refuses (`quantity/p`, `support/inlet`, `row`) and a message.
 
 | Rule | Refused |
 |---|---|
@@ -150,8 +150,77 @@ sizes a buffer. Names, units and metadata have the lengths of sections
 | root links | 4096 |
 | attributes per object | 16 |
 
-A file is written whole and read whole: there is no partial read, append,
-compression or chunking, and the only interface is C. Every call that
+A file is written whole and read whole: there is no partial read, append
+in place, compression or chunking, and the only interface is C. A new
+revision is a new file (section 6). Every call that
 reaches HDF5 holds the library's one HDF5 lock, shared with the `gamut_*`
 calls of `gamut.h`. HDF5 itself can hang on a damaged file; as for
 `gamut/1`, the defense is a process boundary.
+
+## 6. Revisions
+
+A revision adds rows to a study by writing a new file
+(`gamut_exchange_create_revision`). It composes a **base**, an identified
+study, and a **batch**, a study of the new rows built without an identity,
+into revision `r` of the base's lineage. The draft keeps no log of
+revisions: each file names its own revision and its direct parent, and
+nothing more.
+
+### 6.1 The revision
+
+- Metadata: the base's `file_id`, note and marking; `revision` = `r`;
+  `parent_revision` = the base's revision.
+- Rows: the base's row IDs in their order, then the batch's in theirs.
+  IDs are never renumbered, so a row keeps its ID through the lineage.
+- Supports and correspondences: the base's, unchanged.
+- Quantities: the base's values, then the batch's for its rows. A node
+  quantity's batch values are taken by site ID into the base's site order.
+
+A new row may hold exactly the values of an existing one: rows are told
+apart by ID, never by value.
+
+### 6.2 Rules
+
+Each input is first a valid study (section 2), and so is the result.
+
+| Rule | Refused |
+|---|---|
+| R1 | a base without `file_id` and `revision`; `r` not greater than the base's revision; a batch with an identity (`file_id`, and so any `revision` or `parent_revision`), even the base's own |
+| R2 | a batch whose marking is not the base's (both absent, or byte for byte equal); a batch with a note, which the revision would drop |
+| R3 | a support, quantity or correspondence in one input and not the other; a support with other units, a site ID missing or extra, or a site at another point; a quantity with other units, another association, or on another support; a correspondence between other supports, in the other direction, or with another set of pairs of site IDs |
+| R4 | a batch with no rows; a batch row ID that is a row of the base |
+
+The batch may list a support's sites, and a correspondence's pairs, in any
+order: they are matched by site ID within each support, and pairs by their
+two IDs. Supports of equal size are never matched by position. A duplicate
+row or site ID within the batch is refused as it is built (X7).
+
+### 6.3 Publication
+
+Nothing is written unless the inputs compose. The limits of section 5 that
+grow with the rows (rows, values per quantity, bytes in total) are decided
+for the revision from the two inputs' counts before it is built, and a
+revision over them is refused (X11) without sizing anything for it.
+
+The revision is then written to a fresh name beside the path, read back and
+compared with what was written, flushed, and given the path in one step
+that fails when the path exists (a hard link; on Windows, a move that
+replaces nothing, with write-through). An existing file is never replaced,
+and until that step a failure leaves nothing at the path and removes the
+staged file. The added row count is reported only after it, and never by a
+failed call.
+
+After it the revision is published, and the call succeeds: nothing after
+the step can fail the call. On systems other than Windows the staged name is
+then removed and the folder flushed; a staged name that cannot be removed (a
+second name of the published file) or a folder that cannot be flushed is
+reported, cut to the length of the error message, in the message of the
+successful call, with no rule. Calling the same path again is refused as an
+existing file, so a revision is never published twice.
+
+"Flushed" means the file, and then the folder, were passed to `fsync`
+(`FlushFileBuffers` and write-through on Windows) without an error. That
+asks the system to write them to its storage; whether they survive a crash
+or power loss depends on the system, the filesystem and the device, and the
+draft promises nothing beyond it. Publishing needs a filesystem with hard
+links on systems other than Windows. Neither input changes.

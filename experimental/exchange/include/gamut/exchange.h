@@ -97,6 +97,23 @@ GAMUT_API int gamut_exchange_create(const gamut_exchange* s, const char* path, g
 /* Reads a whole file, checked against the draft, into a new study. */
 GAMUT_API int gamut_exchange_open(const char* path, gamut_exchange** out, gamut_error* err);
 
+/* --- Revisions (SPEC.md section 6) ----------------------------------------
+ * Writes to a new file at path revision `revision` of base: base's rows
+ * and then batch's, under base's file_id, note and marking, with base's
+ * revision as its parent.  base has a file_id and a revision below
+ * `revision`; batch has no file_id, revision, parent_revision or note, the
+ * marking of base, rows none of which base has, and exactly the supports,
+ * quantities and correspondences of base (rules R1 to R4).  Neither study
+ * changes.  An existing file is never replaced, and on failure nothing is
+ * left at path.  On success *appended, when not NULL, is the number of
+ * rows batch added; it is not set otherwise.  A success whose staged copy
+ * could not be tidied away afterwards still returns 0, and fills
+ * err->message (with no rule) with what is left. */
+GAMUT_API int gamut_exchange_create_revision(const gamut_exchange* base,
+                                             const gamut_exchange* batch, int64_t revision,
+                                             const char* path, int64_t* appended,
+                                             gamut_error* err);
+
 /* --- Inspecting -----------------------------------------------------------
  * Collections are indexed from 0; a study read from a file lists each in
  * byte order of the names. */

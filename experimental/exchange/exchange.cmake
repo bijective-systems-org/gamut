@@ -8,6 +8,7 @@ set(GAMUT_EXCHANGE_DIR ${CMAKE_CURRENT_LIST_DIR})
 target_sources(gamut_core_objects PRIVATE
   ${GAMUT_EXCHANGE_DIR}/src/study.cpp
   ${GAMUT_EXCHANGE_DIR}/src/study_file.cpp
+  ${GAMUT_EXCHANGE_DIR}/src/revision.cpp
   ${GAMUT_EXCHANGE_DIR}/src/exchange_capi.cpp
 )
 target_include_directories(gamut_core_objects PRIVATE ${GAMUT_EXCHANGE_DIR}/include)
@@ -26,5 +27,20 @@ if(GAMUT_BUILD_TESTS)
   target_link_libraries(exchange_tests PRIVATE ${HDF5_HL_LIBRARIES} ${HDF5_C_LIBRARIES}
                         ZLIB::ZLIB Threads::Threads)
   add_test(NAME exchange_tests COMMAND exchange_tests
+           WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+
+  # New revisions through the C interface, and the two internal seams no
+  # C call can reach cheaply: the size preflight and the tidying after
+  # publication.
+  add_executable(exchange_revision_tests ${GAMUT_EXCHANGE_DIR}/tests/revision_tests.cpp
+                 $<TARGET_OBJECTS:gamut_core_objects>)
+  target_include_directories(exchange_revision_tests PRIVATE
+    ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src ${GAMUT_EXCHANGE_DIR}/include
+    ${GAMUT_EXCHANGE_DIR}/src)
+  target_compile_options(exchange_revision_tests PRIVATE ${GAMUT_WARNINGS}
+                         ${GAMUT_SANITIZER_FLAGS})
+  target_link_libraries(exchange_revision_tests PRIVATE ${HDF5_HL_LIBRARIES}
+                        ${HDF5_C_LIBRARIES} ZLIB::ZLIB Threads::Threads)
+  add_test(NAME exchange_revision_tests COMMAND exchange_revision_tests
            WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 endif()
