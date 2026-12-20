@@ -922,6 +922,8 @@ void check_numbers(const std::vector<double>& values, const std::string& what,
                    const std::string& path);
 // Includes check_keyed_notes.
 void check_metadata(const Metadata& m);
+// Both model layouts require an identity (M5).
+void require_model_identity(const Metadata& m);
 // At most kMaxKeyedNotes notes (X11) of at most kMaxNoteBytes together
 // (X11), both decided before any key or value is judged; each key legal
 // (X3); each text UTF-8 without NUL within its root attribute's length

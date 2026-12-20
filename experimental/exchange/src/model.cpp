@@ -196,8 +196,7 @@ const Support& Model::output_support() const { return *find_support(output.suppo
 
 void validate_model(const Model& m) {
   check_metadata(m.metadata);
-  need(m.metadata.file_id && m.metadata.revision, "M5",
-       "a model has a file_id and a revision: the identity a prediction names", "file_id");
+  require_model_identity(m.metadata);
   check_operator(m.op, "M2", kOperatorPath);
   need(m.supports.size() == 2, "M3",
        "the model holds " + count(m.supports.size()) +

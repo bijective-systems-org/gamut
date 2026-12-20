@@ -1581,6 +1581,10 @@ void check_units(const std::string& units, const std::string& path) {
        path);
 }
 
+void require_model_identity(const Metadata& m) {
+  need(m.file_id && m.revision, "M5", "a model requires a file_id and a revision", "file_id");
+}
+
 void check_metadata(const Metadata& m) {
   check_text(m.file_id, "file_id", kMaxFileIdBytes);
   check_text(m.note, "note", kMaxTextBytes);

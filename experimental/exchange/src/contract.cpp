@@ -39,9 +39,7 @@ bool is_result(const Quantity& q) { return !is_constant(q) && !is_input(q); }
 // then a valid study whose inputs carry their domain, whose labels are
 // categorical and whose axes are each used.
 void check_layout(const Study& s) {
-  const Metadata& m = s.metadata;
-  need(m.file_id && m.revision, "M5",
-       "a contract has a file_id and a revision: the identity that names it", "file_id");
+  require_model_identity(s.metadata);
   need(s.rows.empty(), "M6",
        "the layout holds " + count(s.rows.size()) +
            " rows; a contract declares quantities and holds no observation",
