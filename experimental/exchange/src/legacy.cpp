@@ -378,7 +378,7 @@ class Mapper {
       object = {kPreserved, "the label names in code order"};
       attribute = machinery({"DIMENSION_LIST"});
     } else if (plain && name.compare(0, 9, "category_") == 0 && label_table(name.substr(9))) {
-      object = {kMapped, "the number of categories in the label's dictionary"};
+      object = dimension(n.path, "the number of categories in the label's dictionary");
       attribute = machinery({"CLASS", "NAME", "REFERENCE_LIST"});
     } else if (label) {
       values_.insert(n.path);
@@ -394,7 +394,7 @@ class Mapper {
         return scales(a);
       };
     } else if (plain && array_dimension(n.path)) {
-      object = {kMapped, "a distinct axis of positions for this input"};
+      object = dimension(n.path, "a distinct axis of positions for this input");
       attribute = machinery({"CLASS", "NAME", "REFERENCE_LIST"});
     } else if (param || array || constant || (r && r->where == "scalar")) {
       const bool input = param || array;
@@ -432,13 +432,14 @@ class Mapper {
           return Verdict{kPreserved, "the time input's group label"};
         }
         if (input && (a == "lower" || a == "upper")) {
-          return Verdict{kPreserved, "the input bound in its declared units"};
+          return real_attribute(n.path, a, "the input bound in its declared units");
         }
         if (r && a == "coordinates") return coordinates(n.path);
         if (r) {
           const auto& rel = r->relation;
+          if (a == "q" && rel.q) return real_attribute(n.path, a, "the quantile probability");
           if ((a == "of" && !rel.of.empty()) || (a == "statistic" && !rel.statistic.empty()) ||
-              (a == "q" && rel.q) || (a == "method" && !rel.method.empty()) ||
+              (a == "method" && !rel.method.empty()) ||
               (a == "with_respect_to" && !rel.with_respect_to.empty())) {
             return Verdict{kPreserved, "the result relationship"};
           }
@@ -663,6 +664,38 @@ class Mapper {
       if (path == internal::array_scale(a.name)) return true;
     }
     return false;
+  }
+
+  // The writer recreates bare dimensions without writing their scales.
+  // Treat a scale with data as a coordinate variable we cannot restore.
+  Verdict dimension(const std::string& path, const char* detail) const {
+    Id dset(H5Dopen2(rd_.file().get(), path.c_str(), H5P_DEFAULT));
+    if (!dset.valid()) return {kBlocked, "cannot open the dimension scale"};
+    H5D_space_status_t status = H5D_SPACE_STATUS_ERROR;
+    if (H5Dget_space_status(dset.get(), &status) < 0 ||
+        status != H5D_SPACE_STATUS_NOT_ALLOCATED) {
+      return {kBlocked, "the mapping requires a dimension scale with no stored values"};
+    }
+    Id layout(H5Dget_create_plist(dset.get()));
+    H5D_fill_value_t fill = H5D_FILL_VALUE_ERROR;
+    if (!layout.valid() || H5Pfill_value_defined(layout.get(), &fill) < 0 ||
+        fill == H5D_FILL_VALUE_USER_DEFINED) {
+      return {kBlocked, "cannot restore a dimension scale with a custom fill value"};
+    }
+    return {kMapped, detail};
+  }
+
+  // The source reader may have converted a different eight-byte format.
+  Verdict real_attribute(const std::string& path, const std::string& name,
+                         const char* detail) const {
+    Id attr(H5Aopen_by_name(rd_.file().get(), path.c_str(), name.c_str(), H5P_DEFAULT,
+                            H5P_DEFAULT));
+    if (!attr.valid()) return {kBlocked, "cannot open the numeric attribute"};
+    Id type(H5Aget_type(attr.get()));
+    if (!type.valid() || H5Tequal(type.get(), H5T_IEEE_F64LE) <= 0) {
+      return {kBlocked, "the stored attribute type is not little-endian IEEE float64"};
+    }
+    return {kPreserved, detail};
   }
 
   // A writer regenerates this optional CF list. It cannot restore a

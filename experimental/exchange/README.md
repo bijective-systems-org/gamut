@@ -505,7 +505,9 @@ Each array gets its own index axis, including arrays of length one. The
 axis records position alone. The name `index_1`, `index_2`, … uses the
 first free number in order, skipping names already in the file. The
 optional CF coordinate list on a result must match the list the original
-writer would regenerate.
+writer would regenerate. A scale for array positions or category codes
+must have no stored values or custom fill. Bounds and quantile probabilities
+must use little-endian IEEE float64.
 
 Each row label keeps its code width, category order and role. A time
 input names its run group when one was given. The study retains its

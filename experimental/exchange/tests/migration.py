@@ -200,6 +200,54 @@ def storage_limits(old):
             check(where in refused("inspect", path, code=2), name)
 
 
+def projection_limits(root):
+    # All are readable as gamut/1. A scale can hold more than positions,
+    # and the legacy reader can convert another numeric encoding.
+    for case in ("positions", "categories", "fill", "encoding"):
+        source, draft = root / (case + ".gamut"), root / (case + ".nc")
+        with gamut.create(str(source), writer=WRITER,
+                          parameters={"x": {"units": "m", "lower": 0., "upper": 1.}},
+                          arrays={"wall": {"length": 2, "units": "K"}},
+                          labels={"run": {"role": "group", "categories": ["a", "b"]}},
+                          scalars={"p": "Pa", "low": {"units": "Pa", "statistic": "quantile",
+                                                       "of": "p", "q": 0.1}}) as f:
+            f.add_run({"x": 0.5, "wall": [290., 295.], "run": "a", "p": 2., "low": 1.})
+
+        with h5py.File(source, "r+") as f:
+            if case == "positions":
+                f["gamut_wall_d1"][:] = [10., 20.]
+                expected = {(b"/gamut_wall_d1", b"")}
+            elif case == "categories":
+                f["category_run"][:] = [10., 20.]
+                expected = {(b"/category_run", b"")}
+            elif case == "fill":
+                key = "gamut_wall_d1"
+                dim = f["wall"].dims[1]
+                dim.detach_scale(f[key])
+                del f[key]
+                scale = f.create_dataset(key, (2,), dtype=">f4", fillvalue=-1., track_order=True)
+                scale.make_scale(key)
+                dim.attach_scale(scale)
+                expected = {(b"/gamut_wall_d1", b"")}
+            else:
+                dtype = h5py.h5t.IEEE_F64LE.copy()
+                dtype.set_ebias(1022)
+                space = h5py.h5s.create(h5py.h5s.SCALAR)
+                for name, key in (("x", "lower"), ("x", "upper"), ("low", "q")):
+                    value = np.array(f[name].attrs[key], dtype="<f8")
+                    del f[name].attrs[key]
+                    attr = h5py.h5a.create(f[name].id, key.encode(), dtype, space)
+                    attr.write(value)
+                    attr.close()
+                expected = {(b"/x", b"lower"), (b"/x", b"upper"), (b"/low", b"q")}
+
+        before = stamp(source)
+        status, _ = inspected(source)
+        check(all(status.get(k) == "blocked" for k in expected), f"{case}: {status}")
+        refused("lift", source, draft, NEW_ID, code=2, target=draft)
+        check(stamp(source) == before, f"{case}: source changed")
+
+
 def input_table(root, empty):
     src, draft, copy = (root / n for n in ("inputs.gamut", "inputs.nc", "copy.gamut"))
     # A source named index_1 occupies the first candidate axis name.
@@ -543,6 +591,7 @@ def main():
         with tempfile.TemporaryDirectory(dir=d) as holes:
             missing_results(Path(holes))
             observation_warnings(Path(holes))
+            projection_limits(Path(holes))
         for empty in (True, False):
             with tempfile.TemporaryDirectory(dir=d) as root:
                 input_table(Path(root), empty)
