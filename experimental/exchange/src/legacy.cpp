@@ -45,6 +45,9 @@ const char kMapped[] = "mapped";
 const char kSource[] = "source";
 const char kBlocked[] = "blocked";
 
+// A result's stored BitRound declaration (gamut/1 SPEC.md 9.2 and 11.3).
+const char kRoundAttr[] = "_QuantizeBitRoundNumberOfSignificantBits";
+
 // Links, objects and attributes listed in one inventory: the core's bound
 // on the objects it indexes in a file.
 const std::size_t kMaxEntries = internal::kMaxIndexedObjects;
@@ -427,7 +430,7 @@ std::string other_attribute(const std::string& a) {
       {"model", "names a model that computes the values; models are not mapped"},
       {"output", "names a model output; models are not mapped"},
       {"_QuantizeBitRoundNumberOfSignificantBits",
-       "records that values were rounded; the draft has no record of rounding"},
+       "a BitRound declaration, carried only on a floating result this mapping carries"},
       {"_FillValue", "declares a fill value; the draft holds no fill values"},
       {"_NCProperties", "netCDF provenance, which the draft writer does not carry"},
       {"DIMENSION_LABELS", "netCDF machinery the draft does not carry"},
@@ -587,6 +590,7 @@ class Mapper {
           return real_attribute(n.path, a, "the input bound in its declared units");
         }
         if (r && !field.kind && a == "coordinates") return coordinates(n.path);
+        if (r && a == kRoundAttr) return rounding(*r);
         if (r) {
           const auto& rel = r->relation;
           if (a == "q" && rel.q) return real_attribute(n.path, a, "the quantile probability");
@@ -888,6 +892,7 @@ class Mapper {
       q.relation.q = r.relation.q;
       q.relation.method = r.relation.method;
       q.relation.with_respect_to = r.relation.with_respect_to;
+      if (r.rounding && plan_.round_widths.count(q.name)) q.round_bits = r.rounding->bits;
       study.quantities.push_back(std::move(q));
     }
     for (const auto& c : s_.constants) {
@@ -1330,6 +1335,20 @@ class Mapper {
     return {kPreserved, detail};
   }
 
+  Verdict rounding(const internal::Result& r) {
+    // The core checks the scalar dataspace and exact integer type before
+    // recording a width. Only the original needs that width on restore.
+    if (!r.rounding || !r.rounding->dtype) {
+      return {kBlocked, "requires a signed little-endian int32 or int64 scalar"};
+    }
+    if (!internal::valid_round_bits(r.dtype, r.rounding->bits)) {
+      return {kBlocked, "the count must be 1 to 22 on float32 or 1 to 51 on float64"};
+    }
+    plan_.round_widths.emplace(r.name, *r.rounding->dtype);
+    return {kMapped, "the same fraction count in gamut_round_bits, with the original width "
+                     "retained for restoration"};
+  }
+
   // A per-key verdict keeps the inspection useful even when some other
   // entry blocks the transfer. Keep at most the draft's budget of values.
   Verdict public_notes(const Node& n, std::map<std::string, Verdict>& verdicts) {
@@ -1533,7 +1552,10 @@ LegacyPlan inspect_legacy(const std::string& path) {
   } catch (...) {
     plan.items.push_back({"/", "", kBlocked, "cannot be inspected: the inspection failed"});
   }
-  if (any_blocked(plan)) plan.study.reset();
+  if (any_blocked(plan)) {
+    plan.study.reset();
+    plan.round_widths.clear();
+  }
   return plan;
 }
 

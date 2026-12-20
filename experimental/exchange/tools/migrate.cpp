@@ -159,6 +159,11 @@ void write_legacy(ex::Study study, const ex::LegacyPlan& source, const string& p
         // The component as lifted; no coordinate derivative is restored.
         r.vector = q.component.vector;
         r.axis = q.component.axis;
+        // The study already matches the original. Restore the attribute
+        // width without asking the writer to round the values again.
+        if (q.round_bits) {
+          r.rounding = core::RoundDeclaration{*q.round_bits, source.round_widths.at(q.name)};
+        }
         writer->declare_result(r);
       } else if (q.axes.empty()) {
         writer->declare_parameter(
@@ -248,7 +253,7 @@ int run(int argc, char** argv) {
     auto back = ex::inspect_legacy(staged);
     return back.study && back.file_id == old_id && back.writer == plan.writer &&
            back.created == plan.created && back.support_id == plan.support_id &&
-           ex::same_study(*back.study, expected);
+           back.round_widths == plan.round_widths && ex::same_study(*back.study, expected);
   };
   if (!std::cout.flush()) throw runtime_error("cannot write the migration report");
   ex::publish_checked(lift ? draft : argv[4], note, sizeof(note), write, matches);

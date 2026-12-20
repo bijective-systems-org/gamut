@@ -707,6 +707,42 @@ def point_sets(root):
     refused("lift", other, out, NEW_ID, code=2, target=out)
 
 
+def declared_precision(root):
+    # Another writer may have preserved extra fraction bits. The source
+    # supplies the attribute width again when the study is restored.
+    key = "_QuantizeBitRoundNumberOfSignificantBits"
+    src, draft, copy = (root / ("rounded" + ext) for ext in (".gamut", ".nc", ".copy.gamut"))
+    make(src, precision={"lift": "float32", "drag": "float64"})
+    with h5py.File(src, "r+") as f:
+        for name, count in (("lift", np.int32(2)), ("drag", np.int64(1))):
+            f[name][0] = 1.3125
+            f[name].attrs[key] = count
+    before = stamp(src)
+    status, receipt = succeeds("lift", src, draft, NEW_ID, records=RECEIPT - {"copy_bytes"})
+    succeeds("restore", src, draft, copy, before[1], receipt["draft_bytes"][1], records=RECEIPT)
+    check(stamp(src) == before, "source rounding changed")
+    with h5py.File(src) as a, h5py.File(draft) as b, h5py.File(copy) as c:
+        for name in ("lift", "drag"):
+            check(status[b"/" + name.encode(), key.encode()] == "mapped", "rounding inventory")
+            x, y, z = a[name], b[name], c[name]
+            check(x.attrs[key] == y.attrs["gamut_round_bits"] == z.attrs[key], "bit count")
+            check(key not in y.attrs and y.attrs.get_id("gamut_round_bits").dtype == "<i8",
+                  "draft precision encoding")
+            check(x.attrs.get_id(key).dtype == z.attrs.get_id(key).dtype, "original count width")
+            check(x.dtype == y.dtype == z.dtype, "declared precision changed storage type")
+            check(x[:].tobytes() == y[:].tobytes() == z[:].tobytes(), "stored values rounded")
+    with h5py.File(draft, "r+") as f:
+        f["lift"].attrs.modify("gamut_round_bits", np.int64(3))
+    out = root / "rejected.gamut"
+    refused("restore", src, draft, out, before[1], stamp(draft)[1], target=out)
+    for count in (0, -1, 23, 2**32 + 2):
+        with h5py.File(src, "r+") as f:
+            f["lift"].attrs[key] = np.int64(count)
+        status, _ = inspected(src)
+        check(status[b"/lift", key.encode()] == "blocked", "unsupported count")
+        refused("lift", src, out, NEW_ID, target=out, code=2)
+
+
 def fixed_mesh(root):
     # A shared edge appears once in each direction.
     def write(path, *, labels=False, vector=False):
@@ -732,6 +768,10 @@ def fixed_mesh(root):
 
     src, draft, copy = [root / name for name in ("mesh.gamut", "draft.nc", "copy.gamut")]
     write(src)
+    key = "_QuantizeBitRoundNumberOfSignificantBits"
+    with h5py.File(src, "r+") as f:
+        f["mesh/node_fields/p"].attrs[key] = np.int32(1)
+        f["mesh/cell_fields/force"].attrs[key] = np.int64(2)
     before = stamp(src)
     status, receipt = succeeds("lift", src, draft, NEW_ID, records=RECEIPT - {"copy_bytes"})
     succeeds("restore", src, draft, copy, before[1], receipt["draft_bytes"][1], records=RECEIPT)
@@ -743,6 +783,11 @@ def fixed_mesh(root):
         for part, name in (("coordinates", "gamut_points_mesh"), ("node_fields/p", "p"),
                            ("cell_fields/force", "force"), ("cell_fields/sigma", "sigma")):
             x, y = a["mesh/" + part], b[name]
+            if key in x.attrs:
+                z = c["mesh/" + part]
+                check(x.attrs[key] == y.attrs["gamut_round_bits"] == z.attrs[key], name + " bits")
+                check(x.attrs.get_id(key).dtype == z.attrs.get_id(key).dtype, name + " count type")
+                check(x[:].tobytes() == z[:].tobytes(), name + " rounded again")
             check(y.shape == x.shape and y.dtype == x.dtype, name + " shape or type")
             check(y[:].tobytes() == x[:].tobytes(), name + " values")
             check(y.attrs["units"] == x.attrs["units"], name + " units")
@@ -1101,6 +1146,7 @@ if __name__ == "__main__":
             print("point migration: ok")
         elif group == "cells":
             with tempfile.TemporaryDirectory() as tmp:
+                declared_precision(Path(tmp))
                 fixed_mesh(Path(tmp))
             print("cell migration: ok")
         else:

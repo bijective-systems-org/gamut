@@ -94,6 +94,26 @@ Use `set_notes` to replace the entire collection on a new study.
 A model takes its own notes when created. It inherits the layout's
 distribution statement only.
 
+## How much precision did the solver report?
+
+In [precision.py](examples/precision.py), two sensors give the same
+pressure readings. Only the inlet solver reported rounding the results.
+
+```bash
+python3 experimental/exchange/examples/precision.py build/libgamut.dylib
+```
+
+```text
+inlet (kPa), float64, 2 fraction bits declared
+outlet (kPa), float64, no declaration
+```
+
+Read the storage type from `values.dtype` and the producer's BitRound
+declaration from `study.round_bits(name)`. A missing declaration says
+nothing about the precision of the measurements. On a new study,
+`study.set_round_bits("inlet", 2)` records the solver's statement.
+It leaves every value unchanged. Pass `None` to clear the statement.
+
 ## Find the last observation in the test run
 
 The last row in a file need not be the last observation. In
@@ -641,6 +661,13 @@ precision, even in an empty table. A legacy result NaN means missing.
 The draft carries that NaN with code 4 because the old format gives no
 per-value cause. A run marked `failed` keeps its label, including any
 other results the run did produce.
+
+A result can also carry a [BitRound declaration](SPEC.md#256-declared-precision).
+The migration reads `_QuantizeBitRoundNumberOfSignificantBits` as a
+signed scalar, checks the count against the result type and stores it
+as `gamut_round_bits`. Restore uses the original file to recover the
+attribute's int32 or int64 width. Both steps preserve the stored values,
+even when a sample has more fraction bits than the producer declared.
 
 Check the inventory before using the data. A split across a group
 (`W1`), an unconverged run (`W2`), a missing result (`W3`), a value

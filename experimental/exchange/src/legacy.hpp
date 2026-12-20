@@ -23,9 +23,12 @@
 // NUL-padded UTF-8 text of exactly its bytes, one NUL for empty text, as
 // the gamut/1 writer stores them. Another encoding, an empty notes group,
 // a child object or a set beyond the draft's limits blocks migration.
+// A floating result keeps its declared BitRound precision if the count
+// fits its type. The migration never rounds the stored values.
 #ifndef GAMUT_EXCHANGE_LEGACY_HPP
 #define GAMUT_EXCHANGE_LEGACY_HPP
 
+#include <map>
 #include <optional>
 #include <string>
 #include <vector>
@@ -62,11 +65,13 @@ struct LegacyItem {
 // its mesh's digest, empty without a mesh, which gamut/1 validation found
 // equal to the digest of the node count and either the coordinates or, for
 // a mesh with cells, the cells. A gamut/1 writer given the study's support
-// reproduces it.
+// reproduces it. For each BitRound declaration, `round_widths` records
+// the original attribute type (int32 or int64) by quantity name.
 struct LegacyPlan {
   std::vector<LegacyItem> items;
   std::optional<Study> study;
   std::string file_id, writer, created, support_id;
+  std::map<std::string, DType> round_widths;
 };
 
 // Inspects the gamut/1 file at `path` without writing anything. Never throws
