@@ -615,6 +615,27 @@ def point_sets(root):
         path = b"/mesh/" + part.encode()
         check(path in inspected(other)[1], f"{part} content dropped")
         refused("lift", other, out, NEW_ID, code=2, target=out)
+    for per, dtype, expected in [("fixed", "float32", b"/mesh/coordinates"),
+                                 ("run", "float64", b"/mesh")]:
+        other = root / (per + ".gamut")
+        points = np.array([[0., 0.], [1., 1.]], dtype=dtype)
+        with gamut.create(str(other), writer=WRITER, mesh="shared", per=per,
+                          coordinates={"units": "m", "axes": 2, "precision": dtype},
+                          fields={"cp": {"at": "node", "units": "1"}}) as f:
+            if per == "fixed":
+                f.set_mesh(points)
+                f.add_run({}, fields={"cp": [0.5, 1.]})
+            else:
+                f.set_mesh(n_nodes=len(points))
+                for shift in (0., 0.25):
+                    f.add_run({}, points=points + shift, fields={"cp": [0.5, 1.]})
+        with h5py.File(other) as f:
+            check(f["mesh/coordinates"].dtype == np.dtype(dtype), "fixture precision")
+        before = stamp(other)
+        check(expected in inspected(other)[1], "coordinate precision or motion lost")
+        refused("lift", other, out, NEW_ID, code=2, target=out)
+        check(stamp(other) == before, "source points changed")
+
     for name, opts in [("topology", dict(cells=([5], [0, 3], [0, 1, 2]))),
                        ("labels", dict(labels=True))]:
         other = root / (name + ".nc")

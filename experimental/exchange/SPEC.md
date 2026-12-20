@@ -620,7 +620,11 @@ nothing more.
   `parent_revision` = the base's revision.
 - Rows: the base's row IDs in their order, then the batch's in theirs.
   IDs are never renumbered, so a row keeps its ID through the lineage.
-- Fixed supports, axes and correspondences stay as in the base.
+- Fixed supports, axes and correspondences stay as in the base. Compare
+  point coordinates by numeric equality without tolerance. Positive and
+  negative zero locate the same point. Keep the base's bits for existing
+  points and the batch's bits for new ones. Copying a study or restoring
+  a legacy file preserves the stored bits, including the sign of zero.
 - A changing support keeps the base's catalog in order. Append each new
   instance once, in batch catalog order, including unused instances. For
   a shared instance ID, require the same sites and points by local site
@@ -808,7 +812,8 @@ verifies the supports' geometry, units and site IDs itself.
   the model's `file_id` at another revision: that is another artifact,
   and the draft does not forbid it.
 - The input support is fixed and found by name. It has the model's units, the
-  model's site IDs in the model's order, and the model's points, exactly.
+  model's site IDs in the model's order, and the model's points. Compare
+  coordinates as in section 6.1. The result keeps the model's points.
   A query listing the same sites in another order is refused: this draft
   does not realign sites. Supports are never matched by size (P2).
 - The input is a float64 node quantity with the declared name, support and units

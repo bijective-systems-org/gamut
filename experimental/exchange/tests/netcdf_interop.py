@@ -219,7 +219,7 @@ def check_support_revision(lib, folder):
         s.add_support("empty", "m", np.empty(0, dtype="i8"),
                       np.empty((0, 2 if conflict == "empty" else 1)))
         ids = np.array([3, 9], dtype="i8")
-        points = np.array([[1., 0., 5.], [1., 0., 6.]])
+        points = np.array([[1., 0., 5.], [1., 0. if batch else -0., 6.]])
         if batch:
             ids, points = ids[::-1].copy(), points[::-1].copy()
         s.add_support("fixed", "m", ids, points)
@@ -264,6 +264,8 @@ def check_support_revision(lib, folder):
         np.testing.assert_equal(offsets, [0, 2, 3])
         np.testing.assert_equal(ids, [3, 9, 9])
         np.testing.assert_equal(points, [[1., 0., 5.], [1., 0., 6.], [3., 4., 11.]])
+        np.testing.assert_equal(np.signbit(points[1, 1]), True)
+        np.testing.assert_equal(np.signbit(study.support("fixed")[2][1, 1]), True)
         np.testing.assert_equal(study.quantity("pressure")[2], [[3., 9.], [4., 10.]])
         block = study.changing_block("speed", "frame", np.array([11, 12], dtype="i8"))
         np.testing.assert_equal(block.values, [3., 9., 4., 10.])
