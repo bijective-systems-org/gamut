@@ -501,7 +501,8 @@ def check_precision(lib, folder):
             np.testing.assert_equal(err.exception.rule, "X2")
             np.testing.assert_equal(s.round_bits("p"), 51)
             np.testing.assert_equal(s.round_bits("n"), None)
-        for value, error in [(True, TypeError), (1.25, TypeError), (2**64 + 5, ValueError)]:
+        for value, error in [(True, TypeError), (1.25, TypeError), (np.timedelta64(2, "ns"), TypeError),
+                             (2**64 + 5, ValueError)]:
             with np.testing.assert_raises(error):
                 s.set_round_bits("p", value)
         s.set_round_bits("x", 1)

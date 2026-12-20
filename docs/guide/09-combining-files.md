@@ -148,8 +148,12 @@ valid: yes
 
 ### Append
 
-Both files need the same declarations (bounds may differ) and
-the same mesh. Appended runs get new ids that continue the destination's.
+Both files need the same declarations and the same mesh. Bounds and
+rounding settings may differ. Appended runs get new ids that continue
+the destination's. The destination's rounding settings apply only to
+new values. Copying a file or extracting rows preserves each stored
+result and its precision declaration.
+
 Category tables merge by name, so a status `failed` in one file is
 `failed` in the other whatever its code. A group member found in both
 files must have the same geometry in both.

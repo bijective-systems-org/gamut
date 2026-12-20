@@ -189,11 +189,13 @@ def test_as_given_float32_refuses_later_float64(tmp_path):
         assert f.row_count == 2
 
 
-@pytest.mark.parametrize("bits", [2**32 + 10, -2**32 + 3, 4.5, True, [10]])
+@pytest.mark.parametrize("bits", [2**32 + 10, -2**32 + 3, 4.5, True, [10],
+                                  np.ma.array(2, mask=True), np.timedelta64(2, "ns")])
 def test_round_bits_must_reach_the_core_unchanged(tmp_path, bits):
+    path = tmp_path / "b.gamut"
     with pytest.raises(gamut.GamutError, match="round_bits"):
-        gamut.create(str(tmp_path / "b.gamut"), writer="t", scalars={"p": "Pa"},
-                     round_bits={"p": bits})
+        gamut.create(str(path), writer="t", scalars={"p": "Pa"}, round_bits={"p": bits})
+    assert not path.exists()
 
 
 def test_round_bits_checked_against_the_resolved_precision(tmp_path):
@@ -700,7 +702,7 @@ def test_bitround_keeps_the_largest_value_finite(tmp_path, dtype):
     big = np.finfo(dtype).max
     with gamut.create(str(tmp_path / "b.gamut"), writer="t", parameters={"x": "1"},
                       scalars={"y": {"units": "1"}}, precision={"y": dtype},
-                      round_bits={"y": 10}) as s:
+                      round_bits={"y": np.int64(10)}) as s:
         s.add_runs({"x": [1.0, 2.0], "y": np.array([big, -big], dtype=dtype)})
     with gamut.open(str(tmp_path / "b.gamut")) as f:
         y = f.get_scalar("y")

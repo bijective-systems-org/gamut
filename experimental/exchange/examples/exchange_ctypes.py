@@ -252,7 +252,7 @@ def _path(value: str | os.PathLike[str]) -> bytes:
 
 
 def _int64(value: int, what: str) -> int:
-    if isinstance(value, bool) or not isinstance(value, (int, np.integer)):
+    if isinstance(value, (bool, np.timedelta64)) or not isinstance(value, (int, np.integer)):
         raise TypeError(f"{what}: an integer is required, not {type(value).__name__}")
     if not -(2**63) <= int(value) < 2**63:
         raise ValueError(f"{what}: {int(value)} is outside int64")

@@ -744,9 +744,11 @@ def create(path: str, *, writer: str, parameters: Mapping[str, Any] | None = Non
 
         def declare(name: str, spec: dict, where: str) -> None:
             q = spec.get("q")
-            # ctypes silently wraps values outside the C argument's range.
-            bits = _lib.int64_exactly(round_bits.get(name, spec.get("round_bits", -1)),
-                                      f"{name}: round_bits")
+            requested = round_bits.get(name, spec.get("round_bits", -1))
+            # np.asarray discards a mask. ctypes wraps an out-of-range C int.
+            if np.ma.is_masked(requested):
+                raise GamutError("E4", f"{name}: round_bits cannot be masked")
+            bits = _lib.int64_exactly(requested, f"{name}: round_bits")
             if bits.ndim or ctypes.c_int(int(bits)).value != int(bits):
                 raise GamutError("E4", f"{name}: round_bits must be one integer in C int range")
             call("gamut_declare_result", handle, b(name), b(where), b(spec.get("units")),
