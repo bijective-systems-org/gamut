@@ -8,16 +8,16 @@ belong.
 - A **study** has one row per observation. Each **quantity** gives a
   scalar, an array or a field for each row and carries its own units.
 - A **support** holds sites, each with an integer ID and a position in
-  1D, 2D or 3D. A fixed support has the same sites in every row and can
-  connect them into **cells**. A field can give a measurement at each
-  site or on each cell. A changing support has a catalog of site
-  sets, its instances, and each row selects one. Row, instance, site
-  and cell IDs are nonnegative int64 values.
+  1D, 2D or 3D. Choose the kind by asking what changes between rows.
+  **Fixed** keeps sites and positions. **Moving** keeps the sites and
+  lets their positions vary. **Changing** lets the sites themselves
+  vary. Stable sites can form **cells**. A field can give a measurement
+  at each site or on each cell.
 - A **fixed axis** describes positions within a measurement. It can give
   frequencies, direction names or just the number of positions.
 - A **row label** describes a case. For example, a label can identify
   the run a time step belongs to, or the split a producer assigned it.
-- A **mesh label** gives one identifier or category per fixed site or
+- A **mesh label** gives one identifier or category per stable site or
   cell. An inlet can be identified before there are any observations.
 - A **constant** belongs to the whole study. For example, reference
   area has one value, regardless of the number of runs.
@@ -362,6 +362,36 @@ prediction is published and read back, 1 when nothing is published, 2 on
 a usage error, and 3 when the prediction is published but cannot be read
 back or lacks its attribution. With exit 3 it prints no result.
 
+## Moving supports
+
+**Which cases used the bent beam, and how hot was its tip?**
+
+```bash
+python3 experimental/exchange/examples/moving_grid.py build/libgamut.dylib
+```
+
+[moving_grid.py](examples/moving_grid.py) records three cases on
+the same two line cells. Site 20 is always the tip. The beam has
+two shapes, so only two sets of positions are stored.
+
+![The same tip, site 20, reads 312 K and 315 K in bent cases 31 and 84, and 308 K in straight case 52.](beam.png)
+
+To find the tip in row position `r`, read `grid = study.moving_support("beam")`.
+Find site ID 20 in `grid.site_ids` and call its position `tip`.
+The row selects `k = grid.selectors[r]`. Read the height at
+`grid.points[k, tip, 1]` and the temperature at `values[r, tip]`.
+Cases 31 and 84 share a tip height of 0.3 m and have different temperatures.
+
+The catalog lists the bent beam first. The shape dictionary lists
+it second. The group link guarantees that `grid.instance_ids[k]`
+equals the case's shape code. Other supports can have their own
+catalogs and selectors. Without an explicit group link, an instance
+ID has meaning only within its support.
+
+Use a moving support when a site keeps its identity. If a solver
+remeshes and the same local number can name a different site, use
+a changing support for the new point sets.
+
 ## Changing supports
 
 **Which wall and probe samples belong to row 42?**
@@ -470,7 +500,9 @@ when starting Python so it is active before Python opens the library.
 ## Concepts
 
 **Versions.** `gamut-draft/2` and `gamut/1` are separate formats. Neither
-reader opens the other's files. The draft is built only with
+reader opens the other's files. Use the draft library and example
+adapter from the same checkout. Earlier example adapters cannot
+interpret the moving support kind. The draft is built only with
 `GAMUT_EXPERIMENTAL_EXCHANGE=ON`, its header is not installed, and the
 released library, Python package and documentation are unchanged by it. A
 file's `revision` numbers its own lineage. Each application versions
@@ -484,31 +516,33 @@ and state explicitly how to join them.
 
 **IDs.** Row IDs are exact nonnegative int64 values, also above 2^53. A revision never
 renumbers them, and rows are told apart by ID, never by their values. Site
-IDs are unique within a fixed support or one instance of a changing
-support, and mean nothing across supports or instances. Only a
-correspondence in the file relates sites of two fixed supports.
+IDs are unique within a fixed or moving support, or within one
+instance of a changing support. Only an explicit correspondence relates
+sites across supports. Both ends must have stable site IDs.
 
 **Positions.** Pass points as `[sites, dimensions]`, including `[sites, 1]`
-for a line and `[0, 3]` for an empty set in space. Every instance of a
-changing support has the same coordinate count. In C, query
+for a line and `[0, 3]` for an empty set in space. For moving sites
+pass `[instances, sites, dimensions]`. Every instance of one support
+has the same coordinate width. In C, query
 `gamut_exchange_support_dimensions` or `gamut_exchange_model_port_dimensions`
-and use the `_nd` calls to transfer points. The original calls take two
+and use `gamut_exchange_moving_support` for a moving grid or the
+`_nd` calls for other kinds. The original calls take two
 coordinates per site and refuse other counts.
 
 **Axes.** Start with `[row]` for a scalar or array, `[row, site]` for
-a fixed node field, `[row, cell]` for a cell field or `[sample]` for a
+a node field on stable sites, `[row, cell]` for a cell field or `[sample]` for a
 changing node field. Append any fixed axes in declared order. A
 constant has no dimensions.
 
 | Values | Write | Read |
 |---|---|---|
 | Per row | `add_typed_quantity` | `block` |
-| At fixed sites | `add_typed_quantity` with a support | `block` |
+| At fixed or moving sites | `add_typed_quantity` with a support | `block` |
 | At changing sites | `add_typed_quantity` with a support | `changing_block` |
-| On fixed cells | `add_cell_quantity` | `cell_block` |
+| On cells | `add_cell_quantity` | `cell_block` |
 
 These calls keep float32, float64 and int64 values in their stored type.
-The `quantity` shortcut reads float64 scalars and fixed node fields
+The `quantity` shortcut reads float64 scalars and dense node fields
 without trailing axes. Reason codes use uint8 and have the same shape
 as the values. Supply plain native `numpy.ndarray` arrays.
 Each must be C-contiguous and of exactly the shape
@@ -557,9 +591,10 @@ The batch may list sites, cells and correspondence pairs in any order.
 Repeat each mesh label with the same declaration and the same code at
 each site or cell ID. Each cell must have the same type and the same
 sequence of site IDs. Swapping two corners changes the cell and stops
-the revision. A changing support keeps the base's
-catalog and appends the batch's new instances. A shared instance must
-have the same sites at the same points. Model evaluation requires the
+the revision. Moving and changing supports keep the base catalog
+and append new instances in batch order. A shared instance must have
+the same positions by site ID, even if the site order differs.
+A moving support also keeps its group link, if present. Model evaluation requires the
 input sites in the model's order, without cells (rule P2).
 
 **Units.** The core checks the syntax and compares unit strings exactly.
@@ -783,8 +818,8 @@ line, standalone validator or VTK conversion. It reads whole files and
 writes new files. Compression, in-place updates and automatic reading
 of `gamut/1` files are unavailable.
 
-Fields attach to sites or cells. Mesh labels require a fixed support.
-Only fixed supports can have cells or correspondences. Model ports
+Fields attach to sites or cells. Cells, mesh labels and correspondences
+require stable sites on fixed or moving supports. Model ports
 require fixed sites without cells or extra axes. Applications supply
 the model implementation, site alignment, unit conversions and any
 estimates for missing values.
@@ -804,6 +839,7 @@ For what version 1 offers, see the
   [examples/glue_test.py](examples/glue_test.py), its test
 - [examples/quickstart.py](examples/quickstart.py),
   [examples/vibration.py](examples/vibration.py),
-  [examples/coupled.py](examples/coupled.py) and
+  [examples/coupled.py](examples/coupled.py),
+  [examples/moving_grid.py](examples/moving_grid.py) and
   [examples/moving.py](examples/moving.py), listed in
   [examples/README.md](examples/README.md)

@@ -17,6 +17,7 @@ Runnable examples of the `gamut-draft/2` C interface. The
 | [regions.py](regions.py) | find inlet edges and their vertex IDs before the first run |
 | [components.py](components.py) | find the same vector component under two different field names |
 | [coupled.py](coupled.py) | two supports, a revision and a fitted model for the C example |
+| [moving_grid.py](moving_grid.py) | find temperatures at a beam tip across cases that share two shapes |
 | [moving.py](moving.py) | two changing supports, the samples of chosen rows by row ID, and a revision that adds an instance |
 | [evaluate_model.c](evaluate_model.c) | the application that interprets `example.affine/1` and supplies predictions |
 | [exchange_ctypes.py](exchange_ctypes.py) | the ctypes glue the Python examples share |

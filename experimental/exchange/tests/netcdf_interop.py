@@ -521,6 +521,53 @@ def check_precision(lib, folder):
         np.testing.assert_equal("gamut_round_bits" in f["x"].ncattrs(), False)
 
 
+def check_moving(lib, folder):
+    # Independent producer. Every dimension has length two. Row 0
+    # selects catalog position 1, whose instance ID is group code 0.
+    src, copy = folder / "moving.nc", folder / "moving-copy.nc"
+    xyz = np.array([[[-0., 0.], [1., .5]], [[0., 0.], [1., 0.]]])
+    with netCDF4.Dataset(src, "w", clobber=False) as f:
+        f.gamut_draft = "gamut-draft/2"
+        for name in ("row", "beam", "gamut_instances_beam", "gamut_xy"):
+            f.createDimension(name, 2)
+
+        def put(name, dims, values, kind=None, **attrs):
+            var = f.createVariable(name, values.dtype, dims, endian="little")
+            if kind:
+                var.gamut_kind = kind
+            var.setncatts(attrs)
+            var[:] = values
+
+        put("row", ("row",), ROWS)
+        put("beam", ("beam",), SITES, "moving", gamut_group="shape")
+        put("gamut_instances_beam", ("gamut_instances_beam",), np.array([1, 0], "i8"), "instances")
+        put("gamut_points_beam", ("gamut_instances_beam", "beam", "gamut_xy"), xyz, "points",
+            units="m")
+        put("gamut_selector_beam", ("row",), np.array([1, 0], "i8"), "selector")
+        put("shape", ("row",), np.array([0, 1], "i4"), "label", gamut_role="group",
+            gamut_labels="straight/bent")
+        put("force", ("row", "beam"), np.eye(2), "node", units="N", gamut_support="beam")
+
+    with lib.open_study(src) as study:
+        grid = study.moving_support("beam")
+        np.testing.assert_equal(grid.group, "shape")
+        np.testing.assert_equal(grid.points[grid.selectors], xyz[::-1])
+        study.create(copy)
+    with netCDF4.Dataset(copy) as f:
+        np.testing.assert_equal(f["beam"].gamut_group, "shape")
+        np.testing.assert_equal(f["gamut_points_beam"].dimensions,
+                                ("gamut_instances_beam", "beam", "gamut_xy"))
+        np.testing.assert_equal(f["gamut_points_beam"][:].tobytes(), xyz.tobytes())
+        np.testing.assert_equal(f["gamut_selector_beam"][:], [1, 0])
+        np.testing.assert_equal(f["gamut_instances_beam"][:], [1, 0])
+        np.testing.assert_equal(f["force"].dimensions, ("row", "beam"))
+        np.testing.assert_equal(f["force"][:], np.eye(2))
+    check_changes(lib, src, folder / "moving-change.nc",
+                  [("gamut_selector_beam", None, 0, "X13"),
+                   ("beam", "gamut_group", "force", "X3"),
+                   ("gamut_instances_beam", "gamut_kind", "support", "X2")])
+
+
 def check_components(lib, folder):
     # Equally shaped quantities need the same support and ordered axes.
     with lib.new_study() as s:
@@ -941,6 +988,7 @@ if __name__ == "__main__":
         check_support_dimensions(library, Path(folder))
         check_cells(library, Path(folder))
         check_precision(library, Path(folder))
+        check_moving(library, Path(folder))
         check_components(library, Path(folder))
         check_notes(library, Path(folder))
         check_cell_fields(library, Path(folder))

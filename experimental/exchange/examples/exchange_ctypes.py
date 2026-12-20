@@ -38,8 +38,8 @@ REASON_NAMES = {PRESENT: "present", NOT_OBSERVED: "not observed", FAILED: "faile
                 WITHHELD: "withheld", UNSPECIFIED: "unspecified"}
 _AXIS_KINDS = {1: "coordinates", 2: "labels", 3: "index"}
 _ROLES = {1: "row", 2: "sites", 3: "axis", 4: "samples", 5: "cells"}  # GAMUT_EXCHANGE_*_DIMENSION
-# GAMUT_EXCHANGE_FIXED_SUPPORT, _CHANGING_SUPPORT
-_SUPPORT_KINDS = {1: "fixed", 2: "changing"}
+# GAMUT_EXCHANGE_FIXED_SUPPORT, _CHANGING_SUPPORT, _MOVING_SUPPORT
+_SUPPORT_KINDS = {1: "fixed", 2: "changing", 3: "moving"}
 
 _H = C.c_void_p
 _HP = C.POINTER(C.c_void_p)
@@ -53,6 +53,17 @@ _SP = C.POINTER(C.c_char_p)
 _INTP = C.POINTER(C.c_int)
 _SZ = C.c_size_t
 _SZP = C.POINTER(C.c_size_t)
+
+
+class MovingSupport(NamedTuple):
+    """Row r uses points[selectors[r]] and instance_ids[selectors[r]]."""
+
+    units: str
+    instance_ids: np.ndarray
+    site_ids: np.ndarray
+    points: np.ndarray
+    selectors: np.ndarray
+    group: str | None
 
 
 class Cells(NamedTuple):
@@ -164,6 +175,9 @@ _SIGNATURES = {
     "gamut_exchange_add_support_nd": (C.c_int, [_H, _S, _S, _I64, _I64P, _I64, _F64P, _I64, _ERR]),
     "gamut_exchange_set_cells": (
         C.c_int, [_H, _S, _I64P, _I64, _U8P, _I64, _I64P, _I64, _I64P, _I64, _ERR]),
+    "gamut_exchange_add_moving_support": (
+        C.c_int, [_H, _S, _S, _I64, _I64P, _I64, _I64P, _I64, _F64P, _I64, _I64P, _I64,
+                  _S, _ERR]),
     "gamut_exchange_add_changing_support_nd": (
         C.c_int, [_H, _S, _S, _I64, _I64P, _I64, _I64P, _I64, _I64P, _I64, _F64P, _I64, _I64P, _I64,
                   _ERR]),
@@ -187,6 +201,9 @@ _SIGNATURES = {
         C.c_int, [_H, _I64, _I64P, _I64, _U8P, _I64, _I64P, _I64, _I64P, _I64, _ERR]),
     "gamut_exchange_support_info": (
         C.c_int, [_H, _I64, _BUF, _SZ, _BUF, _SZ, _INTP, _I64P, _I64P, _I64P, _ERR]),
+    "gamut_exchange_moving_support": (
+        C.c_int, [_H, _I64, _I64, _I64P, _I64, _I64P, _I64, _F64P, _I64, _I64P, _I64,
+                  _INTP, _BUF, _SZ, _ERR]),
     "gamut_exchange_support_catalog_nd": (
         C.c_int, [_H, _I64, _I64, _I64P, _I64, _I64P, _I64, _I64P, _I64, _F64P, _I64, _ERR]),
     "gamut_exchange_support_selection": (
@@ -342,7 +359,10 @@ class Library:
             raise FileNotFoundError(f"no library at {full}")
         self._dll = C.CDLL(full)
         for name, (restype, argtypes) in _SIGNATURES.items():
-            fn = getattr(self._dll, name)
+            fn = getattr(self._dll, name, None)
+            if fn is None:
+                raise ValueError(f"The library lacks {name}. Build the draft and use the "
+                                 "examples from the same checkout.")
             fn.restype, fn.argtypes = restype, argtypes
         self.format = self._dll.gamut_exchange_format().decode("ascii")
 
@@ -418,9 +438,25 @@ class Study:
         self._call("gamut_exchange_add_support_nd", _text(name, "name"), _text(units, "units"),
                    points.shape[1], _i64p(site_ids), site_ids.size, _f64p(points), points.size)
 
+    def add_moving_support(self, name: str, units: str, instance_ids: np.ndarray,
+                           site_ids: np.ndarray, points: np.ndarray, selectors: np.ndarray,
+                           group: str | None = None) -> None:
+        """Absolute positions [instances, sites, dimensions], one selector per row.
+        With a group, the selected instance ID equals the row's dictionary code."""
+        _array(instance_ids, np.int64, 1, f"{name} instance IDs")
+        _array(site_ids, np.int64, 1, f"{name} site IDs")
+        _array(selectors, np.int64, 1, f"{name} selectors")
+        _array(points, np.float64, 3, f"{name} points")
+        if points.shape[:2] != (instance_ids.size, site_ids.size):
+            raise ValueError(f"{name} points: expected one point per instance and site")
+        self._call("gamut_exchange_add_moving_support", _text(name, "name"), _text(units, "units"),
+                   points.shape[2], _i64p(instance_ids), instance_ids.size,
+                   _i64p(site_ids), site_ids.size, _f64p(points), points.size,
+                   _i64p(selectors), selectors.size, None if group is None else _text(group, "group"))
+
     def set_cells(self, support: str, ids: np.ndarray, types: np.ndarray,
                   offsets: np.ndarray, node_ids: np.ndarray) -> None:
-        """Add ordered cells to a fixed support. Each node ID refers to a site."""
+        """Add ordered cells to a fixed or moving support. Each node ID refers to a site."""
         for a, what in ((ids, "cell IDs"), (offsets, "cell offsets"), (node_ids, "node IDs")):
             _array(a, np.int64, 1, what)
         _array(types, np.uint8, 1, "cell types")
@@ -447,7 +483,7 @@ class Study:
     def add_quantity(self, name: str, units: str, values: np.ndarray,
                      support: str | None = None) -> None:
         """A scalar quantity (values [rows]) or, on a support, a node quantity:
-        values [rows, sites] on a fixed support, [samples] on a changing
+        values [rows, sites] on a fixed or moving support, [samples] on a changing
         one."""
         self._shaped(name, values, self._dimensions(support, []))
         self._call("gamut_exchange_add_quantity", _text(name, "name"), _text(units, "units"),
@@ -557,7 +593,7 @@ class Study:
                              axes: list[str] | tuple[str, ...], support: str | None = None,
                              reasons: np.ndarray | None = None) -> None:
         """A quantity with fixed axes: values [rows, axes...] or, on a support,
-        [rows, sites, axes...] (fixed) or [samples, axes...] (changing), C
+        [rows, sites, axes...] (fixed or moving) or [samples, axes...] (changing), C
         order. reasons, when given, is uint8 of the same shape, a reason code
         per value. None means every value is present. The library decides
         whether values and codes agree."""
@@ -815,13 +851,16 @@ class Study:
 
     def support_info(self, name: str) -> tuple[str, str, int, int, int]:
         """(kind, units, instances, stored sites, samples) of any support:
-        kind "fixed" or "changing"; instances and samples are 0 for a fixed
-        support."""
+        kind "fixed", "moving" or "changing". Only changing supports count
+        packed samples. Fixed supports have zero instances."""
         kind, units = C.c_int(), C.create_string_buffer(NAME_SIZE)
         n_instances, n_sites, n_samples = _I64(), _I64(), _I64()
         self._call("gamut_exchange_support_info", self._find(SUPPORTS, name), None, 0, units,
                    NAME_SIZE, C.byref(kind), C.byref(n_instances), C.byref(n_sites),
                    C.byref(n_samples))
+        if kind.value not in _SUPPORT_KINDS:
+            raise ValueError(f"Unknown support kind {kind.value}. Use the examples from "
+                             "the same checkout as the library.")
         return (_SUPPORT_KINDS[kind.value], units.value.decode("utf-8"), n_instances.value,
                 n_sites.value, n_samples.value)
 
@@ -839,6 +878,24 @@ class Study:
         self._call("gamut_exchange_cells", i, _i64p(ids), ids.size, _u8p(types), types.size,
                    _i64p(offsets), offsets.size, _i64p(nodes), nodes.size)
         return Cells(ids, types, offsets, nodes)
+
+    def moving_support(self, name: str) -> MovingSupport:
+        """Return the position catalog and each row's zero-based catalog position."""
+        i = self._find(SUPPORTS, name)
+        kind, units, n_instances, n_sites, _ = self.support_info(name)
+        # The dimensions of a changing catalog never form a rectangle.
+        if kind != "moving":
+            raise ValueError(f"{name} is a {kind} support")
+        instances = np.empty(n_instances, dtype=np.int64)
+        sites = np.empty(n_sites, dtype=np.int64)
+        points = np.empty((n_instances, n_sites, self._site_dimensions(i)), dtype=np.float64)
+        selectors = np.empty(self.row_count(), dtype=np.int64)
+        present, group = C.c_int(), C.create_string_buffer(NAME_SIZE)
+        self._call("gamut_exchange_moving_support", i, points.shape[2], _i64p(instances),
+                   instances.size, _i64p(sites), sites.size, _f64p(points), points.size,
+                   _i64p(selectors), selectors.size, C.byref(present), group, NAME_SIZE)
+        return MovingSupport(units, instances, sites, points, selectors,
+                             group.value.decode("utf-8") if present.value else None)
 
     def catalog(self, name: str) -> tuple[str, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
         """(units, instance IDs, geometry offsets, site IDs, points [sites, dimensions])
@@ -965,7 +1022,7 @@ class Study:
 
     def support(self, name: str) -> tuple[str, np.ndarray, np.ndarray]:
         """(units, site IDs, points [sites, dimensions]) of a fixed support. A
-        changing support is refused; catalog() reads it."""
+        catalog needs moving_support() or catalog(), depending on its kind."""
         i = self._find(SUPPORTS, name)
         units, n = C.create_string_buffer(NAME_SIZE), _I64()
         self._call("gamut_exchange_support", i, None, 0, units, NAME_SIZE, C.byref(n))
@@ -978,7 +1035,7 @@ class Study:
 
     def quantity(self, name: str) -> tuple[str, str | None, np.ndarray]:
         """(units, support or None, values [rows] or [rows, sites]) of a
-        scalar or a node field with no trailing axes on a fixed support.
+        scalar or a node field with no trailing axes on a fixed or moving support.
         Use describe() and the corresponding block read for other shapes."""
         i = self._find(QUANTITIES, name)
         units, support = C.create_string_buffer(NAME_SIZE), C.create_string_buffer(NAME_SIZE)
