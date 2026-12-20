@@ -11,11 +11,13 @@ belong.
   position. A fixed support has the same sites in every row. A changing
   support has a catalog of site sets, its instances, and each row selects
   one. Row, instance and site IDs are nonnegative int64 values.
-- A **fixed axis** is a named list of numeric coordinates with units, such
-  as frequencies, or of labels, such as directions. It keeps the
-  producer's order.
-- Any quantity value may be **missing**. It is then NaN, and a reason code
-  says why.
+- A **fixed axis** describes positions within a measurement. It can give
+  frequencies, direction names or just the number of positions.
+- A **row label** describes a case. For example, a label can identify
+  the run a time step belongs to, or the split a producer assigned it.
+- A scalar or array can declare an **input** role and bounds. Inputs
+  and integer counts must be complete. A **missing** floating-point
+  result carries a NaN and a reason code.
 - A **model** names two fields on fixed supports and carries an
   application's operator name and data. Anyone can inspect its inputs
   and outputs. The application supplies the predictions.
@@ -57,6 +59,27 @@ read back exactly
 The file goes to a temporary directory that is removed afterwards. With
 `--out DIR` it is kept in `DIR`, a new directory the example creates. An
 existing directory is refused.
+
+## Find the last observation in the test run
+
+The last row in a file need not be the last observation. In
+[runs.py](examples/runs.py), two runs are interleaved and the times
+arrive out of order. The split dictionary puts `test` first. Read the
+category names, check that each run is wholly in one partition, then
+select the latest time in the held-out run.
+
+```bash
+python3 experimental/exchange/examples/runs.py build/libgamut.dylib
+```
+
+```text
+Example study
+Run B, row 8, 1.5 s
+Pressure 94 Pa (float32)
+```
+
+The file supplies the split and group declarations. The example checks
+the partition and chooses a row. Use `--out NEW_DIR` to keep the file.
 
 ## Fixed axes and missing values
 
@@ -444,8 +467,15 @@ Each array gets its own index axis, including arrays of length one. The
 axis records position alone. The name `index_1`, `index_2`, … uses the
 first free number in order, skipping names already in the file. The
 optional CF coordinate list on a result must match the list the original
-writer would regenerate. Labels, time groups, relations, meshes, models,
-unknown attributes and a title still block the operation.
+writer would regenerate.
+
+Each row label keeps its code width, category order and role. A time
+input names its run group when one was given. The study retains its
+generalisation group. Each source dictionary must have its label's
+name and meet the [dictionary limits](SPEC.md#252-row-labels-and-groups).
+For example, a category containing `/` would be ambiguous and blocks
+migration. Relations, meshes, models, unknown attributes and a title
+still block the operation.
 
 For a scalar table the report checks each eligible column even when
 another column or an attribute prevents migration. If the file contains
