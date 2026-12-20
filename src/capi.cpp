@@ -71,10 +71,6 @@ struct gamut_evaluation {
   std::unique_ptr<gamut_core::internal::Evaluation> e;
 };
 
-struct gamut_tree {
-  gamut_core::internal::Dict root;
-};
-
 namespace {
 
 const char kVersion[] = "2.3.2";

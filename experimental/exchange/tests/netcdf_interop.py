@@ -2,6 +2,7 @@
 
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 import tempfile
 
@@ -1068,10 +1069,33 @@ def check_changes(lib, src, dst, changes):
                 raise AssertionError(f"expected {rule} for {name} {attr} = {value}") from e
 
 
+def check_model_inputs(program, path):
+    def run():
+        return subprocess.run([program, path], capture_output=True, text=True)
+
+    result = run()
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "wall takes 3 temperatures per run, each from 280 to 500 K."
+    with netCDF4.Dataset(path) as ds:
+        assert (ds.gamut_content, ds.file_id, ds.revision) == ("model", "duct-model", 1)
+        wall = ds.variables["wall"]
+        assert wall.shape == (0, 3) and wall.units == "K"
+        assert (wall.gamut_lower, wall.gamut_upper) == (280, 500)
+        op = ds.groups["gamut_operators"].groups["cooling"]
+        assert (op.type, op.inputs) == ("example.duct/1", "speed/wall")
+        assert (op.results, op.outputs) == ("heat_flux", "flux")
+        data = op.groups["data"]
+        assert not (data.ncattrs() or data.groups or data.variables)
+    original = path.read_bytes()
+    assert run().returncode == 1 and path.read_bytes() == original
+
+
 if __name__ == "__main__":
     library = Library(sys.argv[1])
     with tempfile.TemporaryDirectory() as folder:
         source = Path(folder) / "source.nc"
+        if len(sys.argv) > 2:
+            check_model_inputs(sys.argv[2], Path(folder) / "duct.nc")
         write(source)
         check_copy(library, source, Path(folder) / "copy.nc")
         check_support_dimensions(library, Path(folder))

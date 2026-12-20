@@ -14,6 +14,11 @@
 #include "gamut/gamut.h"
 #include "h5.hpp"
 #include "types.hpp"
+#include "value.hpp"
+
+struct gamut_tree {
+  gamut_core::internal::Dict root;
+};
 
 namespace gamut_core {
 namespace internal {

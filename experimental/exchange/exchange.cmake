@@ -15,17 +15,20 @@ target_sources(gamut_core_objects PRIVATE
   ${GAMUT_EXCHANGE_DIR}/src/operator_data.cpp
   ${GAMUT_EXCHANGE_DIR}/src/exchange_capi.cpp
   ${GAMUT_EXCHANGE_DIR}/src/model_capi.cpp
+  ${GAMUT_EXCHANGE_DIR}/src/contract_capi.cpp
 )
 target_include_directories(gamut_core_objects PRIVATE ${GAMUT_EXCHANGE_DIR}/include)
 
 if(GAMUT_BUILD_TESTS)
   # The example application owns the model implementation. It is built
   # only for the examples and tests and is never installed.
-  add_executable(exchange_evaluate_model ${GAMUT_EXCHANGE_DIR}/examples/evaluate_model.c)
-  target_include_directories(exchange_evaluate_model PRIVATE ${GAMUT_EXCHANGE_DIR}/include)
-  target_compile_options(exchange_evaluate_model PRIVATE ${GAMUT_WARNINGS} ${GAMUT_FP_FLAGS}
-                         ${GAMUT_SANITIZER_FLAGS})
-  target_link_libraries(exchange_evaluate_model PRIVATE gamut)
+  foreach(example IN ITEMS evaluate_model model_inputs)
+    add_executable(exchange_${example} ${GAMUT_EXCHANGE_DIR}/examples/${example}.c)
+    target_include_directories(exchange_${example} PRIVATE ${GAMUT_EXCHANGE_DIR}/include)
+    target_compile_options(exchange_${example} PRIVATE ${GAMUT_WARNINGS} ${GAMUT_FP_FLAGS}
+                           ${GAMUT_SANITIZER_FLAGS})
+    target_link_libraries(exchange_${example} PRIVATE gamut)
+  endforeach()
 
   # The tests share the core's HDF5 instance so they can also check the
   # stored layout directly and hold the same lock while editing fixtures.
@@ -143,7 +146,7 @@ if(GAMUT_BUILD_TESTS)
     if(GAMUT_EXCHANGE_NETCDF EQUAL 0)
       add_test(NAME exchange_netcdf_interop
                COMMAND ${Python3_EXECUTABLE} ${GAMUT_EXCHANGE_DIR}/tests/netcdf_interop.py
-                       $<TARGET_FILE:gamut>)
+                       $<TARGET_FILE:gamut> $<TARGET_FILE:exchange_model_inputs>)
     else()
       message(STATUS "exchange: h5py or netCDF4 not found; netCDF interchange not tested")
     endif()

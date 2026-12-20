@@ -29,7 +29,8 @@
  * opening files take turns with every call of gamut.h that reaches HDF5.
  *
  * New files.  gamut_exchange_create, _create_revision, _create_model,
- * its variant with notes, and _write_prediction share one procedure
+ * _create_model_with_notes, _create_contract and _write_prediction
+ * share one procedure
  * (SPEC.md section 6.3). On a supported
  * local filesystem the library checks the content, stages the file beside
  * path, reads it back, compares it and flushes it.  Publication takes path
@@ -317,7 +318,7 @@ GAMUT_API int gamut_exchange_add_quantity_with_reasons(
     const uint8_t* reasons, int64_t n_reasons, gamut_error* err);
 /* --- Typed quantities --------------------------------------------------------
  * A quantity's values have one element type, kept exactly: GAMUT_FLOAT64
- * (every call above, and the only type a model port or prediction takes),
+ * (every call above, and the only type a field model or prediction takes),
  * GAMUT_FLOAT32 or GAMUT_INT64, the codes of gamut.h.  No call converts
  * values from one type to another.  The calls that take or give double
  * values (gamut_exchange_add_quantity*, _write_values,
@@ -988,8 +989,55 @@ GAMUT_API int gamut_exchange_correspondence_pairs(const gamut_exchange* s, int64
                                                   int64_t* from_sites, int64_t* to_sites,
                                                   int64_t capacity, gamut_error* err);
 
-/* --- Models (SPEC.md section 7) -------------------------------------------
- * A model file holds data only: two fixed supports, an input and an output
+/* --- Model contracts (SPEC.md section 7) ---------------------------------
+ * Operations bind quantities declared using the same builders as a study.
+ * Each result has one producer. Input order belongs to the operation.
+ * Results and outputs are paired by position; outputs are the keys the
+ * application uses for those results. repr is descriptive text or NULL.
+ * numbers is a data dictionary (gamut.h), never an evaluator. A NULL
+ * dictionary on input means an empty dictionary. */
+typedef struct {
+  const char* name;
+  const char* type;
+  const char* repr;
+  const char* const* inputs;
+  int64_t n_inputs;
+  const char* const* results;
+  const char* const* outputs;
+  int64_t n_outputs;
+  const gamut_tree* numbers;
+} gamut_exchange_operation;
+
+/* layout has zero rows and no identity of its own. Its metadata, including
+ * the marking and notes, belongs to the model. The identity below identifies
+ * the model alone. With has_parent = 0, parent_revision is ignored. */
+typedef struct {
+  const gamut_exchange* layout;
+  const char* file_id;
+  int64_t revision;
+  int has_parent;
+  int64_t parent_revision;
+  const gamut_exchange_operation* operations;
+  int64_t n_operations;
+} gamut_exchange_contract_spec;
+
+typedef struct gamut_exchange_contract gamut_exchange_contract;
+
+GAMUT_API int gamut_exchange_create_contract(const gamut_exchange_contract_spec* spec,
+                                             const char* path, gamut_error* err);
+GAMUT_API int gamut_exchange_open_contract(const char* path, gamut_exchange_contract** out,
+                                           gamut_error* err);
+/* On success *out and everything it points to, including the layout and
+ * trees, belong to c. They are read-only and valid until c is released.
+ * Release only c. Operations and result names are in name order. To copy
+ * the entire model, pass *out unchanged to gamut_exchange_create_contract. */
+GAMUT_API int gamut_exchange_contract_view(const gamut_exchange_contract* c,
+                                           const gamut_exchange_contract_spec** out,
+                                           gamut_error* err);
+GAMUT_API void gamut_exchange_contract_release(gamut_exchange_contract* c);
+
+/* --- Field models (SPEC.md section 7) -------------------------------------
+ * A field model holds data only: two fixed supports, an input and an output
  * port on them, an operator identity and one opaque payload of bytes.  It
  * holds no code and no rows.  The operator is the application's name for
  * what the payload means; the library checks the form of both, never their

@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "contract.hpp"
+#include "gamut/exchange.h"
 #include "model.hpp"
 #include "scratch_dir.hpp"
 #include "study.hpp"
@@ -505,6 +506,42 @@ void test_equality() {
   }
 }
 
+void check_view(const ex::Contract& c, const std::string& path, const std::string& copy) {
+  gamut_error err{};
+  gamut_exchange_contract* handle = nullptr;
+  const gamut_exchange_contract_spec* view = nullptr;
+  CHECK(gamut_exchange_open_contract(path.c_str(), &handle, &err) == 0);
+  CHECK(gamut_exchange_contract_view(handle, &view, &err) == 0);
+  CHECK(view && view->n_operations == 2);
+  if (view && view->n_operations == 2) {
+    CHECK(std::string(view->file_id) == "beam-surrogate" && view->revision == 3);
+    int present = 1;
+    CHECK(gamut_exchange_get_revision(view->layout, &present, nullptr, nullptr, nullptr, &err) == 0);
+    CHECK(!present);
+    const auto& op = view->operations[1];
+    CHECK(std::string(op.name) == "stiffness" && std::string(op.type) == "fem.linear/2");
+    CHECK(op.n_inputs == 3 && std::string(op.inputs[0]) == "span");
+    CHECK(op.n_outputs == 2 && std::string(op.results[1]) == "deflection_std" &&
+          std::string(op.outputs[1]) == "std");
+    int64_t order = 0;
+    CHECK(gamut_tree_scalar(op.numbers, "order", &order, nullptr, &err) == 0 && order == 2);
+
+    // Reject duplicates before a map can silently coalesce them.
+    gamut_exchange_operation ops[] = {op, op};
+    auto bad = *view;
+    bad.operations = ops;
+    CHECK(gamut_exchange_create_contract(&bad, copy.c_str(), &err) != 0);
+    ops[0] = view->operations[0];
+    const char* repeated[] = {"deflection", "deflection"};
+    ops[1].results = repeated;
+    CHECK(gamut_exchange_create_contract(&bad, copy.c_str(), &err) != 0);
+    CHECK(!std::filesystem::exists(copy));
+    CHECK(gamut_exchange_create_contract(view, copy.c_str(), &err) == 0);
+  }
+  gamut_exchange_contract_release(handle);
+  CHECK(std::filesystem::exists(copy) && ex::same_contract(c, ex::read_contract(copy)));
+}
+
 void test_storage() {
   const gamut_test::ScratchDir scratch("exchange_operations");
   const std::string path = scratch.file("model.nc");
@@ -515,6 +552,7 @@ void test_storage() {
   op.numbers["empty"] = Value::numbers(DType::Int64, {0, 3}, {});
   ex::publish_contract(c, path, nullptr, 0);
   CHECK(ex::same_contract(c, ex::read_contract(path)));
+  check_view(c, path, scratch.file("copy.nc"));
   CHECK(outcome([&] { ex::read_study(path); }) == "M1");
   CHECK(outcome([&] { ex::read_model(path); }) == "M6");
   op.type = "other.id";
