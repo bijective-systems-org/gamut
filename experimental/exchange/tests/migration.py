@@ -1,6 +1,6 @@
 """Inspect, lift and restore gamut/1 tables and point sets with exchange_migrate.
 
-python3 migration.py /abs/path/exchange_migrate /abs/path/libgamut.dylib
+python3 migration.py /abs/path/exchange_migrate /abs/path/libgamut.dylib [tables|points]
 """
 
 import hashlib
@@ -643,7 +643,7 @@ def point_sets(root):
         refused("lift", other, out, NEW_ID, code=2, target=out)
 
 
-def main():
+def tables():
     with tempfile.TemporaryDirectory() as tmp:
         d = Path(tmp)
         src, src2, draft, copy = d / "source.nc", d / "other.nc", d / "draft.nc", d / "copy.nc"
@@ -737,8 +737,6 @@ def main():
             refused("lift", path, out, NEW_ID, target=out, code=2)
             check(stamp(path) == kept, f"{tag}: source changed")
         checked = column_checks(d)
-        with tempfile.TemporaryDirectory(dir=d) as clouds:
-            point_sets(Path(clouds))
         with tempfile.TemporaryDirectory(dir=d) as grouped:
             grouped_runs(Path(grouped))
         with tempfile.TemporaryDirectory(dir=d) as holes:
@@ -772,8 +770,17 @@ def main():
         expected |= checked
         check(names == expected, f"left behind: {sorted(names - expected)}; "
                                  f"missing: {sorted(expected - names)}")
-    print("migration: ok")
+    print("table migration: ok")
 
 
 if __name__ == "__main__":
-    main()
+    groups = sys.argv[3:] or ["tables", "points"]
+    for group in groups:
+        if group == "tables":
+            tables()
+        elif group == "points":
+            with tempfile.TemporaryDirectory() as tmp:
+                point_sets(Path(tmp))
+            print("point migration: ok")
+        else:
+            raise SystemExit(__doc__)

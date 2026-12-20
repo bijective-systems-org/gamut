@@ -326,8 +326,9 @@ See [the encodings](SPEC.md#31-reading-a-netcdf-writers-file).
 The Python examples and a test of the glue ([glue_test.py](examples/glue_test.py)),
 run as tests when CMake finds Python 3.11 or later with NumPy.
 `vibration.py` and `moving.py` also run under `python -O`, since their
-checks do not use `assert`. With h5py, CMake also runs
-[the migration checks](tests/migration.py) on temporary files.
+checks do not use `assert`. With h5py, CMake runs the table and point
+[migration checks](tests/migration.py) separately on temporary files.
+Run `ctest -R migration` in the build directory to check both.
 
 ```bash
 (cd build && ctest -R exchange_)
