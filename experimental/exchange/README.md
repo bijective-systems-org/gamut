@@ -68,6 +68,39 @@ The file goes to a temporary directory that is removed afterwards. With
 `--out DIR` it is kept in `DIR`, a new directory the example creates. An
 existing directory is refused.
 
+## Which reader opens this file?
+
+Use [identify.c](examples/identify.c) when a collaborator sends a file.
+The file name and the version of the installed library cannot tell which
+reader to call. Try the study from the quickstart and a model that takes
+three wall temperatures per run. Choose a new directory for the files.
+
+```bash
+python3 experimental/exchange/examples/quickstart.py build/libgamut.dylib --out incoming
+build/exchange_model_inputs incoming/duct.nc
+build/exchange_identify incoming/observations.nc
+build/exchange_identify incoming/duct.nc
+```
+
+The last two commands print
+
+```text
+gamut-draft/2 study or prediction. Use gamut_exchange_open.
+Contents unchecked. Draft marking not shown.
+gamut-draft/2 model contract. Use gamut_exchange_open_contract.
+Contents unchecked. Draft marking not shown.
+```
+
+`gamut_exchange_identify` reads the root declarations. Check the selected
+reader's return value before using the file. A study can declare the
+expected layout and still have a quantity with the wrong shape. For a
+`gamut/1` file, use `gamut_validate` for a full report. If identification
+fails, check the reported rule before asking the sender for a new file.
+For a study, call `gamut_exchange_get_attribution` after opening to check
+whether the producer declared a prediction. Its absence cannot establish
+that the values were measured. A model declaration says nothing about
+which evaluators are installed.
+
 ## Where is the distribution statement?
 
 Read `study.text("marking")` for the producer's whole-file statement.
@@ -91,9 +124,18 @@ Probe 9007199254740993 (blue stripe), gain 0.125
 `study.notes()["marking"]` gives the stripe. These public notes hold
 text, int64 or float64. Keep measurements with units in quantities.
 Use `set_notes` to replace the entire collection on a new study.
-A field model inherits the layout's distribution statement and takes
-its own notes. A model contract keeps all the metadata on its layout,
-including notes. Both have their own model identity.
+The original `gamut/1` notice applies during identification. With draft
+files, open first and read the `marking` key explicitly.
+
+| Draft file | Where to read the distribution statement in C |
+|---|---|
+| Study or prediction | `gamut_exchange_get_text` on the study |
+| Field model | `gamut_exchange_model_get_text` on the model |
+| Model contract | `gamut_exchange_get_text` on `view->layout` |
+
+A field model inherits the layout's statement and takes its own notes.
+A contract keeps the statement and notes on the layout. Its identity
+belongs to the model. Read `view->file_id` and `view->revision`.
 
 ## How much precision did the solver report?
 
@@ -698,7 +740,7 @@ the support's geometry, units and ordered site IDs. The checks in
 **Markings.** A marking is free text set by the producer. It is carried
 byte for byte into revisions, models and predictions. The batch must match
 the base and the query must match the model. The library gives it no meaning.
-The examples print markings as authored notices, never as release
+The coupled study examples print markings as authored notices, never as release
 approval. Names, markings and messages from a file are printed with every
 byte outside printable ASCII, and backslash, shown as `\xNN`.
 

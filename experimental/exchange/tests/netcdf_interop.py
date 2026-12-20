@@ -1097,6 +1097,17 @@ if __name__ == "__main__":
         if len(sys.argv) > 2:
             check_model_inputs(sys.argv[2], Path(folder) / "duct.nc")
         write(source)
+        if len(sys.argv) > 3:
+            for path, kind, reader in [
+                (source, "study or prediction", "gamut_exchange_open"),
+                (Path(folder) / "duct.nc", "model contract", "gamut_exchange_open_contract"),
+            ]:
+                result = subprocess.run([sys.argv[3], path], capture_output=True, text=True)
+                assert result.returncode == 0, result.stderr
+                assert result.stdout.splitlines() == [
+                    f"gamut-draft/2 {kind}. Use {reader}.",
+                    "Contents unchecked. Draft marking not shown.",
+                ]
         check_copy(library, source, Path(folder) / "copy.nc")
         check_support_dimensions(library, Path(folder))
         check_cells(library, Path(folder))
