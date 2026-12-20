@@ -37,7 +37,7 @@ PRESENT, NOT_OBSERVED, FAILED, WITHHELD, UNSPECIFIED = 0, 1, 2, 3, 4
 REASON_NAMES = {PRESENT: "present", NOT_OBSERVED: "not observed", FAILED: "failed",
                 WITHHELD: "withheld", UNSPECIFIED: "unspecified"}
 _AXIS_KINDS = {1: "coordinates", 2: "labels", 3: "index"}
-_ROLES = {1: "row", 2: "sites", 3: "axis", 4: "samples", 5: "cells"}  # GAMUT_EXCHANGE_*_DIMENSION
+_ROLES = {1: "row", 2: "sites", 3: "axis", 4: "samples", 5: "cells", 6: "cell_samples"}
 # GAMUT_EXCHANGE_FIXED_SUPPORT, _CHANGING_SUPPORT, _MOVING_SUPPORT
 _SUPPORT_KINDS = {1: "fixed", 2: "changing", 3: "moving"}
 
@@ -67,6 +67,16 @@ class MovingSupport(NamedTuple):
 
 
 class Cells(NamedTuple):
+    ids: np.ndarray
+    types: np.ndarray
+    offsets: np.ndarray
+    node_ids: np.ndarray
+
+
+class ChangingCells(NamedTuple):
+    """Instance i owns cells [instance_offsets[i], instance_offsets[i + 1])."""
+
+    instance_offsets: np.ndarray
     ids: np.ndarray
     types: np.ndarray
     offsets: np.ndarray
@@ -156,6 +166,9 @@ _SIGNATURES = {
         C.c_int, [_H, _S, _S, _S, _SP, _I64, C.c_int, C.c_void_p, _I64, _U8P, _I64, _ERR]),
     "gamut_exchange_add_cell_quantity": (
         C.c_int, [_H, _S, _S, _S, _SP, _I64, C.c_int, C.c_void_p, _I64, _U8P, _I64, _ERR]),
+    "gamut_exchange_changing_cell_block": (
+        C.c_int, [_H, _I64, _S, _I64P, _I64, _SPANP, _I64, _I64P, _I64, C.c_int, C.c_void_p,
+                  _I64, _U8P, _I64, _I64P, _I64, _I64P, _I64, _I64P, _I64P, _ERR]),
     "gamut_exchange_typed_block": (
         C.c_int, [_H, _I64, _S, _I64P, _I64, _SPANP, _I64, _I64P, _I64, C.c_int, C.c_void_p,
                   _I64, _U8P, _I64, _I64P, _I64, _I64P, _I64, _I64P, _I64P, _ERR]),
@@ -173,14 +186,20 @@ _SIGNATURES = {
     "gamut_exchange_set_revision": (C.c_int, [_H, _I64, C.c_int, _I64, _ERR]),
     "gamut_exchange_set_rows": (C.c_int, [_H, _I64P, _I64, _ERR]),
     "gamut_exchange_add_support_nd": (C.c_int, [_H, _S, _S, _I64, _I64P, _I64, _F64P, _I64, _ERR]),
+    "gamut_exchange_support_group": (C.c_int, [_H, _I64, _INTP, _BUF, _SZ, _ERR]),
+    "gamut_exchange_changing_cell_info": (C.c_int, [_H, _I64, _INTP, _I64P, _I64P, _I64P, _ERR]),
+    "gamut_exchange_changing_cells": (
+        C.c_int, [_H, _I64, _I64P, _I64, _I64P, _I64, _U8P, _I64, _I64P, _I64, _I64P, _I64, _ERR]),
+    "gamut_exchange_set_changing_cells": (
+        C.c_int, [_H, _S, _I64P, _I64, _I64P, _I64, _U8P, _I64, _I64P, _I64, _I64P, _I64, _ERR]),
     "gamut_exchange_set_cells": (
         C.c_int, [_H, _S, _I64P, _I64, _U8P, _I64, _I64P, _I64, _I64P, _I64, _ERR]),
     "gamut_exchange_add_moving_support": (
         C.c_int, [_H, _S, _S, _I64, _I64P, _I64, _I64P, _I64, _F64P, _I64, _I64P, _I64,
                   _S, _ERR]),
-    "gamut_exchange_add_changing_support_nd": (
+    "gamut_exchange_add_changing_support_with_group": (
         C.c_int, [_H, _S, _S, _I64, _I64P, _I64, _I64P, _I64, _I64P, _I64, _F64P, _I64, _I64P, _I64,
-                  _ERR]),
+                  _S, _ERR]),
     "gamut_exchange_add_quantity": (C.c_int, [_H, _S, _S, _S, _F64P, _I64, _ERR]),
     "gamut_exchange_add_coordinate_axis": (C.c_int, [_H, _S, _S, _F64P, _I64, _ERR]),
     "gamut_exchange_add_index_axis": (C.c_int, [_H, _S, _I64, _ERR]),
@@ -457,16 +476,29 @@ class Study:
     def set_cells(self, support: str, ids: np.ndarray, types: np.ndarray,
                   offsets: np.ndarray, node_ids: np.ndarray) -> None:
         """Add ordered cells to a fixed or moving support. Each node ID refers to a site."""
+        self._set_cells(support, ids, types, offsets, node_ids, None)
+
+    def set_changing_cells(self, support: str, instance_offsets: np.ndarray, ids: np.ndarray,
+                           types: np.ndarray, offsets: np.ndarray, node_ids: np.ndarray) -> None:
+        """Cell boundaries by instance, then incidence by local site ID."""
+        _array(instance_offsets, np.int64, 1, "instance offsets")
+        self._set_cells(support, ids, types, offsets, node_ids, instance_offsets)
+
+    def _set_cells(self, support, ids, types, offsets, node_ids, instance_offsets):
         for a, what in ((ids, "cell IDs"), (offsets, "cell offsets"), (node_ids, "node IDs")):
             _array(a, np.int64, 1, what)
         _array(types, np.uint8, 1, "cell types")
-        self._call("gamut_exchange_set_cells", _text(support, "support"), _i64p(ids), ids.size,
+        call, prefix = "gamut_exchange_set_cells", ()
+        if instance_offsets is not None:
+            call = "gamut_exchange_set_changing_cells"
+            prefix = (_i64p(instance_offsets), instance_offsets.size)
+        self._call(call, _text(support, "support"), *prefix, _i64p(ids), ids.size,
                    _u8p(types), types.size, _i64p(offsets), offsets.size,
                    _i64p(node_ids), node_ids.size)
 
     def add_changing_support(self, name: str, units: str, instance_ids: np.ndarray,
                              geometry: np.ndarray, site_ids: np.ndarray, points: np.ndarray,
-                             selectors: np.ndarray) -> None:
+                             selectors: np.ndarray, group: str | None = None) -> None:
         """A changing support, after the rows are set: a catalog of instance
         IDs, geometry offsets into the concatenated site IDs and points
         [sites, dimensions], and one zero-based catalog position per row. The library
@@ -475,10 +507,11 @@ class Study:
                         ("site IDs", site_ids), ("selectors", selectors)):
             _array(a, np.int64, 1, f"{name} {what}")
         _points(name, site_ids, points)
-        self._call("gamut_exchange_add_changing_support_nd", _text(name, "name"),
+        self._call("gamut_exchange_add_changing_support_with_group", _text(name, "name"),
                    _text(units, "units"), points.shape[1], _i64p(instance_ids), instance_ids.size,
                    _i64p(geometry), geometry.size, _i64p(site_ids), site_ids.size,
-                   _f64p(points), points.size, _i64p(selectors), selectors.size)
+                   _f64p(points), points.size, _i64p(selectors), selectors.size,
+                   None if group is None else _text(group, "group"))
 
     def add_quantity(self, name: str, units: str, values: np.ndarray,
                      support: str | None = None) -> None:
@@ -514,7 +547,7 @@ class Study:
 
     def add_cell_quantity(self, name: str, units: str, values: np.ndarray, support: str,
                           axes: tuple[str, ...] = (), reasons: np.ndarray | None = None) -> None:
-        """Values [rows, cells, axes...] in the order of cells(support).ids."""
+        """Values [rows, cells, axes...] or [cell samples, axes...] on changing cells."""
         self._add_values(name, units, values, axes, support, reasons, _dtype_code(name, values),
                          cells=True)
 
@@ -662,7 +695,7 @@ class Study:
 
     def add_mesh_label(self, name: str, support: str, dimension: str, codes: np.ndarray,
                        categories: list[str] | None = None) -> None:
-        """Label fixed "sites" or "cells" in storage order. Omit categories for signed IDs."""
+        """Label stored "sites" or "cells" in catalog order. Omit categories for signed IDs."""
         if dimension not in ("sites", "cells"):
             raise ValueError(f"{name}: dimension must be 'sites' or 'cells'")
         role = next(k for k, v in _ROLES.items() if v == dimension)
@@ -819,7 +852,9 @@ class Study:
         """The one shape decision for values a caller supplies: (role, name,
         extent) per dimension, as describe() reports them, from the counts
         the library holds. axes is the ordered list of names."""
-        if cells:
+        if cells and self.support_info(support)[0] == "changing":
+            dims = [("cell_samples", support, self._changing_counts(support)[3])]
+        elif cells:
             n = _I64()
             self._call("gamut_exchange_cell_counts", self._find(SUPPORTS, support), C.byref(n), None)
             dims = [("row", "row", self.row_count()), ("cells", support, n.value)]
@@ -839,7 +874,7 @@ class Study:
         want = tuple(n for _, _, n in dims)
         _array(values, dtype, len(want), name)
         if values.shape != want:
-            shown = ", ".join(f"{d} {role}" if role in ("sites", "cells", "samples") else d
+            shown = ", ".join(f"{d} {role}" if role in ("sites", "cells", "samples", "cell_samples") else d
                               for role, d, _ in dims)
             raise ValueError(f"{name}: shape {values.shape} given, {want} required for "
                              f"{shown} (nothing is reshaped)")
@@ -864,18 +899,47 @@ class Study:
         return (_SUPPORT_KINDS[kind.value], units.value.decode("utf-8"), n_instances.value,
                 n_sites.value, n_samples.value)
 
+    def support_group(self, name: str) -> str | None:
+        """The row label whose codes identify instances, if declared."""
+        present, group = C.c_int(), C.create_string_buffer(NAME_SIZE)
+        self._call("gamut_exchange_support_group", self._find(SUPPORTS, name),
+                   C.byref(present), group, NAME_SIZE)
+        return group.value.decode("utf-8") if present.value else None
+
+    def _changing_counts(self, name):
+        present, n, refs, samples = C.c_int(), _I64(), _I64(), _I64()
+        self._call("gamut_exchange_changing_cell_info", self._find(SUPPORTS, name),
+                   C.byref(present), C.byref(n), C.byref(refs), C.byref(samples))
+        return bool(present.value), n.value, refs.value, samples.value
+
     def cells(self, name: str) -> Cells | None:
-        """Cell IDs, VTK types, offsets and ordered node IDs, or None for a point set."""
+        """Shared cell IDs, VTK types, offsets and ordered node IDs, or None for a point set."""
         i = self._find(SUPPORTS, name)
         n, refs = _I64(), _I64()
         self._call("gamut_exchange_cell_counts", i, C.byref(n), C.byref(refs))
         if not n.value:
             return None
-        ids = np.empty(n.value, dtype=np.int64)
-        types = np.empty(n.value, dtype=np.uint8)
-        offsets = np.empty(n.value + 1, dtype=np.int64)
-        nodes = np.empty(refs.value, dtype=np.int64)
-        self._call("gamut_exchange_cells", i, _i64p(ids), ids.size, _u8p(types), types.size,
+        return self._cells(i, n.value, refs.value, None)
+
+    def changing_cells(self, name: str) -> ChangingCells | None:
+        """All cells in catalog order. Cell and node IDs are local to each instance."""
+        present, n, refs, _ = self._changing_counts(name)
+        if not present:
+            return None
+        boundaries = np.empty(self.support_info(name)[2] + 1, dtype=np.int64)
+        cells = self._cells(self._find(SUPPORTS, name), n, refs, boundaries)
+        return ChangingCells(boundaries, *cells)
+
+    def _cells(self, i, n, refs, boundaries):
+        ids = np.empty(n, dtype=np.int64)
+        types = np.empty(n, dtype=np.uint8)
+        offsets = np.empty(n + 1, dtype=np.int64)
+        nodes = np.empty(refs, dtype=np.int64)
+        call, prefix = "gamut_exchange_cells", ()
+        if boundaries is not None:
+            call = "gamut_exchange_changing_cells"
+            prefix = (_i64p(boundaries), boundaries.size)
+        self._call(call, i, *prefix, _i64p(ids), ids.size, _u8p(types), types.size,
                    _i64p(offsets), offsets.size, _i64p(nodes), nodes.size)
         return Cells(ids, types, offsets, nodes)
 
@@ -945,7 +1009,7 @@ class Study:
 
     def describe(self, name: str) -> tuple[str, str | None, list[tuple[str, str, int]]]:
         """(units, support or None, dimensions) of any quantity. Each
-        dimension is (role, name, extent), role "row", "sites", "cells", "samples"
+        dimension is (role, name, extent), role "row", "sites", "cells", "samples", "cell_samples"
         (a changing support's, in place of rows and sites) or "axis", in
         stored order."""
         i = self._find(QUANTITIES, name)
@@ -979,7 +1043,13 @@ class Study:
         Spans select only the fixed axes after the sample dimension."""
         return self._read_block(name, _text(support, "support"), rows, spans)
 
-    def _read_block(self, name, support, rows, spans, *, cells=False):
+    def changing_cell_block(self, name: str, support: str, rows: np.ndarray,
+                            spans: dict[str, tuple[int, int]] | None = None) -> ChangingBlock:
+        """Read entire cell segments in request order with their instance IDs and offsets."""
+        return self._read_block(name, _text(support, "support"), rows, spans,
+                                cells=True, packed=True)
+
+    def _read_block(self, name, support, rows, spans, *, cells=False, packed=False):
         _array(rows, np.int64, 1, "row IDs")
         i = self._find(QUANTITIES, name)
         rank = _I64()
@@ -999,9 +1069,11 @@ class Study:
         span_array = (_Span * len(items))(*(_Span(*item) for item in items)) if items else None
         extents = np.empty(rank.value, dtype=np.int64)
         # Ask for dimensions before allocating either value plane.
-        dense = cells or support is None
-        reader = "gamut_exchange_cell_block" if cells else "gamut_exchange_typed_block"
-        tail = (None, None) if cells else (None, 0, None, 0, None, None)
+        dense = (cells and not packed) or support is None
+        reader = "gamut_exchange_typed_block"
+        if cells:
+            reader = "gamut_exchange_changing_cell_block" if packed else "gamut_exchange_cell_block"
+        tail = (None, None) if cells and dense else (None, 0, None, 0, None, None)
         dtype = C.c_int()
         self._call("gamut_exchange_quantity_dtype", i, C.byref(dtype))
         args = (i, support, _i64p(rows), rows.size, span_array, len(items),

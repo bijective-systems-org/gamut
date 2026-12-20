@@ -521,6 +521,95 @@ def check_precision(lib, folder):
         np.testing.assert_equal("gamut_round_bits" in f["x"].ncattrs(), False)
 
 
+def check_local_cells(lib, folder):
+    # Site and cell counts agree everywhere. IDs and order differ, and
+    # the last observation reuses the first one's mesh with a new reading.
+    src, out = folder / "local.nc", folder / "local-copy.nc"
+    high = 2**53 + 1
+    rows = np.array([8, high, 0], dtype="i8")
+    with netCDF4.Dataset(src, "w", clobber=False) as f:
+        f.gamut_draft = "gamut-draft/2"
+        for name, size in (("row", 3), ("rail", 2), ("gamut_x", 1), ("gamut_row_boundary", 4),
+                           ("gamut_boundary_rail", 3), ("gamut_sites_rail", 3),
+                           ("gamut_cells_rail", 3), ("gamut_cell_entry_rail", 3),
+                           ("gamut_cell_boundary_rail", 4), ("gamut_samples_rail", 4),
+                           ("gamut_cell_samples_rail", 4)):
+            f.createDimension(name, size)
+
+        def put(name, dims, values, kind=None, dtype="i8", **attrs):
+            var = f.createVariable(name, dtype, dims, endian="little")
+            if kind:
+                var.gamut_kind = kind
+            var.setncatts(attrs)
+            var[:] = values
+
+        put("row", ("row",), rows)
+        put("rail", ("rail",), [0, 1], "changing", gamut_group="shape")
+        put("shape", ("row",), [1, 0, 1], "label", "i4", gamut_role="group",
+            gamut_labels="pair/single")
+        put("gamut_points_rail", ("gamut_sites_rail", "gamut_x"), [[0.], [2.], [3.]],
+            "points", "f8", units="m")
+        parts = {
+            "geometry": ("gamut_boundary_rail", [0, 2, 3]),
+            "ids": ("gamut_sites_rail", [8, 5, 5]),
+            "selector": ("row", [1, 0, 1]),
+            "offsets": ("gamut_row_boundary", [0, 1, 3, 4]),
+            "cells": ("gamut_cells_rail", [2, high, 2]),
+            "cell_geometry": ("gamut_boundary_rail", [0, 2, 3]),
+            "cell_starts": ("gamut_row_boundary", [0, 1, 3, 4]),
+            "cell_types": ("gamut_cells_rail", [1, 1, 1]),
+            "cell_offsets": ("gamut_cell_boundary_rail", [0, 1, 2, 3]),
+            "cell_nodes": ("gamut_cell_entry_rail", [5, 8, 5]),
+        }
+        for kind, (dim, data) in parts.items():
+            put("gamut_" + kind + "_rail", (dim,), data, kind, "u1" if kind == "cell_types" else "i8")
+        put("tip", ("gamut_sites_rail",), [1, 2, 3], "node_label", "i4", gamut_support="rail")
+        put("zone", ("gamut_cells_rail",), [4, 5, 6], "cell_label", "i4", gamut_support="rail")
+        put("T", ("gamut_samples_rail",), [301, 302, 303, 304], "node", "f8",
+            units="K", gamut_support="rail")
+        put("F", ("gamut_cell_samples_rail",), [7, np.nan, -0., 9], "cell", "f4",
+            units="N", gamut_dtype="float32", gamut_support="rail")
+        put("gamut_reason_F", ("gamut_cell_samples_rail",), [0, 2, 0, 0], "reasons", "u1")
+
+    with lib.open_study(src) as study:
+        cells = study.changing_cells("rail")
+        np.testing.assert_equal(cells.instance_offsets, [0, 2, 3])
+        np.testing.assert_equal(cells.ids, [2, high, 2])
+        np.testing.assert_equal(study.mesh_label("tip").codes, [1, 2, 3])
+        np.testing.assert_equal(study.mesh_label("zone").codes, [4, 5, 6])
+        force = study.changing_cell_block("F", "rail", rows[::-1].copy())
+        np.testing.assert_equal(force.instance_ids, [1, 0, 1])
+        np.testing.assert_equal(force.row_offsets, [0, 1, 3, 4])
+        np.testing.assert_equal(force.values, [9., np.nan, -0., 7.])
+        np.testing.assert_equal(np.signbit(force.values[2]), True)
+        np.testing.assert_equal(force.reasons, [0, 2, 0, 0])
+        for read in (lambda: study.cells("rail"), lambda: study.cell_block("F", "rail", rows),
+                     lambda: study.changing_block("F", "rail", rows),
+                     lambda: study.changing_cell_block("T", "rail", rows)):
+            with np.testing.assert_raises(ExchangeError):
+                read()
+        study.create(out)
+    with netCDF4.Dataset(src) as a, netCDF4.Dataset(out) as b:
+        np.testing.assert_equal(set(a.variables), set(b.variables))
+        for name, v in a.variables.items():
+            np.testing.assert_equal(b[name].dimensions, v.dimensions)
+            np.testing.assert_equal(b[name][:].tobytes(), v[:].tobytes())
+    altered = folder / "misplaced.nc"
+    for name, wrong in (("F", "gamut_samples_rail"), ("gamut_reason_F", "gamut_row_boundary"),
+                        ("tip", "gamut_cells_rail"), ("zone", "gamut_sites_rail"),
+                        ("gamut_cell_geometry_rail", "row"),
+                        ("gamut_cell_starts_rail", "gamut_cell_boundary_rail")):
+        shutil.copyfile(out, altered)
+        with h5py.File(altered, "r+") as f:
+            dim = f[name].dims[0]
+            dim.detach_scale(dim[0])
+            dim.attach_scale(f[wrong])
+        with np.testing.assert_raises(ExchangeError) as err:
+            with lib.open_study(altered):
+                raise AssertionError(name)
+        np.testing.assert_equal(err.exception.rule, "X6")
+
+
 def check_moving(lib, folder):
     # Independent producer. Every dimension has length two. Row 0
     # selects catalog position 1, whose instance ID is group code 0.
@@ -989,6 +1078,7 @@ if __name__ == "__main__":
         check_cells(library, Path(folder))
         check_precision(library, Path(folder))
         check_moving(library, Path(folder))
+        check_local_cells(library, Path(folder))
         check_components(library, Path(folder))
         check_notes(library, Path(folder))
         check_cell_fields(library, Path(folder))

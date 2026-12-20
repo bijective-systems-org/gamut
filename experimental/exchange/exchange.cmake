@@ -98,6 +98,9 @@ if(GAMUT_BUILD_TESTS)
     add_test(NAME exchange_example_moving_grid
              COMMAND ${Python3_EXECUTABLE} ${GAMUT_EXCHANGE_DIR}/examples/moving_grid.py
                      $<TARGET_FILE:gamut>)
+    add_test(NAME exchange_example_remeshing
+             COMMAND ${Python3_EXECUTABLE} ${GAMUT_EXCHANGE_DIR}/examples/remeshing.py
+                     $<TARGET_FILE:gamut>)
     add_test(NAME exchange_example_coupled
              COMMAND ${Python3_EXECUTABLE} ${GAMUT_EXCHANGE_DIR}/examples/coupled.py
                      $<TARGET_FILE:gamut> $<TARGET_FILE:exchange_evaluate_model>)

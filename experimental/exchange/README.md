@@ -11,13 +11,13 @@ belong.
   1D, 2D or 3D. Choose the kind by asking what changes between rows.
   **Fixed** keeps sites and positions. **Moving** keeps the sites and
   lets their positions vary. **Changing** lets the sites themselves
-  vary. Stable sites can form **cells**. A field can give a measurement
+  vary. Sites can form **cells** on any of these supports. A field can give a measurement
   at each site or on each cell.
 - A **fixed axis** describes positions within a measurement. It can give
   frequencies, direction names or just the number of positions.
 - A **row label** describes a case. For example, a label can identify
   the run a time step belongs to, or the split a producer assigned it.
-- A **mesh label** gives one identifier or category per stable site or
+- A **mesh label** gives one identifier or category per stored site or
   cell. An inlet can be identified before there are any observations.
 - A **constant** belongs to the whole study. For example, reference
   area has one value, regardless of the number of runs.
@@ -461,6 +461,38 @@ to keep `moving-r1.nc` and `moving-r2.nc` in `moving-out`. A changing
 support has no correspondences, models or predictions, and its sample
 dimension takes no span.
 
+### Reading cell data after remeshing
+
+**What pressure did each case report in the cell next to the outlet?**
+
+```bash
+python3 experimental/exchange/examples/remeshing.py build/libgamut.dylib
+```
+
+[remeshing.py](examples/remeshing.py) divides a two-metre pipe into one
+or two cells. Node 2 lies at the outlet on the coarse grid and halfway
+along the fine grid. To find the outlet cell, look up the `end` label
+within the grid selected by the case.
+
+| Case | Grid | Cell IDs along pipe | Pressure in kPa |
+|---|---|---|---|
+| 31 | Fine | 4, 9 | 108, **103** |
+| 52 | Coarse | 4 | **101** |
+| 84 | Fine | 4, 9 | 114, **106** |
+
+The catalog stores three cells. Its boundaries `[0, 1, 3]` put the
+coarse grid first. The results contain five measurements. Read them
+with `study.changing_cell_block("pressure", "pipe", rows)`. For
+`rows` in the order 84, 52, 31, the block returns offsets
+`[0, 2, 3, 5]`. Slice the measurements with those offsets. Cases
+84 and 31 reuse the same cells and report 106 and 103 kPa at the outlet.
+
+Use `study.changing_cells("pipe")` to read the cells in catalog order.
+Each instance has its own cell IDs. Its cells refer to node IDs in that
+instance alone. Use the instance ID returned with the field to find
+the correct segment in the catalog. A cell number alone cannot tell
+you which part of the pipe a reading describes.
+
 ## Exchanging a study with netCDF
 
 A netCDF-4 producer can write a draft study directly. See the
@@ -502,7 +534,9 @@ when starting Python so it is active before Python opens the library.
 **Versions.** `gamut-draft/2` and `gamut/1` are separate formats. Neither
 reader opens the other's files. Use the draft library and example
 adapter from the same checkout. Earlier example adapters cannot
-interpret the moving support kind. The draft is built only with
+interpret the moving support kind. Readers predating instance-local
+cells reject changing supports that declare cells, mesh labels or a
+group link. The draft is built only with
 `GAMUT_EXPERIMENTAL_EXCHANGE=ON`, its header is not installed, and the
 released library, Python package and documentation are unchanged by it. A
 file's `revision` numbers its own lineage. Each application versions
@@ -530,8 +564,9 @@ and use `gamut_exchange_moving_support` for a moving grid or the
 coordinates per site and refuse other counts.
 
 **Axes.** Start with `[row]` for a scalar or array, `[row, site]` for
-a node field on stable sites, `[row, cell]` for a cell field or `[sample]` for a
-changing node field. Append any fixed axes in declared order. A
+a node field on stable sites or `[row, cell]` for a field on shared cells.
+Changing supports start with `[sample]` for a node field and
+`[cell_sample]` for a cell field. Append any fixed axes in declared order. A
 constant has no dimensions.
 
 | Values | Write | Read |
@@ -539,7 +574,8 @@ constant has no dimensions.
 | Per row | `add_typed_quantity` | `block` |
 | At fixed or moving sites | `add_typed_quantity` with a support | `block` |
 | At changing sites | `add_typed_quantity` with a support | `changing_block` |
-| On cells | `add_cell_quantity` | `cell_block` |
+| On shared cells | `add_cell_quantity` | `cell_block` |
+| On changing cells | `add_cell_quantity` | `changing_cell_block` |
 
 These calls keep float32, float64 and int64 values in their stored type.
 The `quantity` shortcut reads float64 scalars and dense node fields
@@ -594,7 +630,9 @@ sequence of site IDs. Swapping two corners changes the cell and stops
 the revision. Moving and changing supports keep the base catalog
 and append new instances in batch order. A shared instance must have
 the same positions by site ID, even if the site order differs.
-A moving support also keeps its group link, if present. Model evaluation requires the
+For changing supports, compare cells and mesh labels within each shared
+instance and append the cells and labels of new instances. Both kinds of
+catalog keep their group link, if present. Model evaluation requires the
 input sites in the model's order, without cells (rule P2).
 
 **Units.** The core checks the syntax and compares unit strings exactly.
@@ -826,7 +864,7 @@ line, standalone validator or VTK conversion. It reads whole files and
 writes new files. Compression, in-place updates and automatic reading
 of `gamut/1` files are unavailable.
 
-Fields attach to sites or cells. Cells, mesh labels and correspondences
+Fields and mesh labels attach to sites or cells. Correspondences
 require stable sites on fixed or moving supports. Model ports
 require fixed sites without cells or extra axes. Applications supply
 the model implementation, site alignment, unit conversions and any
@@ -848,6 +886,7 @@ For what version 1 offers, see the
 - [examples/quickstart.py](examples/quickstart.py),
   [examples/vibration.py](examples/vibration.py),
   [examples/coupled.py](examples/coupled.py),
-  [examples/moving_grid.py](examples/moving_grid.py) and
+  [examples/moving_grid.py](examples/moving_grid.py),
+  [examples/remeshing.py](examples/remeshing.py) and
   [examples/moving.py](examples/moving.py), listed in
   [examples/README.md](examples/README.md)
