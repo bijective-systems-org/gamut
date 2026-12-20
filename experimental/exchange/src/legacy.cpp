@@ -66,6 +66,7 @@ std::string absolute(const std::string& where) {
 
 // The HDF5 path of a draft refusal's path.
 std::string draft_path(const std::string& path) {
+  if (path.compare(0, 6, "label/") == 0) return "/" + path.substr(6);
   const std::string quantity = "quantity/";
   if (path.compare(0, quantity.size(), quantity) == 0) return "/" + path.substr(quantity.size());
   return path == "row" ? "/row" : "/";
@@ -274,7 +275,6 @@ std::string other_attribute(const std::string& a) {
       {"license", "discovery metadata, which the draft has no attribute for"},
       {"references", "discovery metadata, which the draft has no attribute for"},
       {"source", "discovery metadata, which the draft has no attribute for"},
-      {"generalisation_group", "names a group label; labels are not mapped"},
       {"trained_on", "model lineage; models are not mapped"},
       {"evaluated_from", "model lineage; models are not mapped"},
       {"of", "part of a relation (uncertainty or derivative); relations are not mapped"},
@@ -333,6 +333,7 @@ class Mapper {
     const std::string name = n.path.substr(1);
     const bool plain = n.path == n.top && n.dataset && n.links == 1;
     const internal::Result* r = plain ? s_.result(name) : nullptr;
+    const auto* label = plain ? s_.label(name) : nullptr;
     const auto* param = plain ? s_.parameter(name) : nullptr;
     const auto* array = plain ? s_.array(name) : nullptr;
     Verdict object{kBlocked, ""};
@@ -346,6 +347,29 @@ class Mapper {
       object = why.empty() ? Verdict{kPreserved, "the row IDs, exact and in order"}
                            : Verdict{kBlocked, why};
       attribute = machinery({"CLASS", "NAME", "REFERENCE_LIST"});
+    } else if (n.path == "/categories" && n.group && n.links == 1 && !s_.tables.empty()) {
+      object = {kMapped, "the dictionaries are stored with their row labels"};
+      attribute = machinery({});
+    } else if (n.top == "/categories" && n.dataset && n.links == 1 &&
+               label_table(n.path.substr(n.top.size() + 1))) {
+      object = {kPreserved, "the label names in code order"};
+      attribute = machinery({"DIMENSION_LIST"});
+    } else if (plain && name.compare(0, 9, "category_") == 0 && label_table(name.substr(9))) {
+      object = {kMapped, "the number of categories in the label's dictionary"};
+      attribute = machinery({"CLASS", "NAME", "REFERENCE_LIST"});
+    } else if (label) {
+      values_.insert(n.path);
+      const hid_t type = label->dtype == DType::Int64 ? H5T_STD_I64LE : H5T_STD_I32LE;
+      std::string why = storage_problem(rd_.file(), n.path, type, rows_ == 0);
+      if (!label_table(name)) why = "the source label needs its own same-named category table";
+      object = why.empty() ? Verdict{kPreserved, "the label codes, in order and at their stored width"}
+                           : Verdict{kBlocked, why};
+      const auto scales = machinery({"DIMENSION_LIST"});
+      attribute = [=](const std::string& a) {
+        if (a == "role") return Verdict{kPreserved, "the label role"};
+        if (a == "category" && label_table(name)) return Verdict{kMapped, "the label's dictionary"};
+        return scales(a);
+      };
     } else if (plain && array_dimension(n.path)) {
       object = {kMapped, "a distinct axis of positions for this input"};
       attribute = machinery({"CLASS", "NAME", "REFERENCE_LIST"});
@@ -376,6 +400,9 @@ class Mapper {
         if (a == "role") {
           return input ? Verdict{kMapped, "the input role and its dimensions"}
                        : Verdict{kMapped, "a scalar result"};
+        }
+        if (param && a == "run_group" && !param->run_group.empty()) {
+          return Verdict{kPreserved, "the time input's group label"};
         }
         if (input && (a == "lower" || a == "upper")) {
           return Verdict{kPreserved, "the input bound in its declared units"};
@@ -425,7 +452,32 @@ class Mapper {
       study.quantities.push_back(std::move(q));
       return study.quantities.back();
     };
-    for (const auto& p : s_.parameters) add_input(p);
+    for (const auto& p : s_.parameters) {
+      auto& q = add_input(p);
+      if (!p.run_group.empty()) q.run_group = p.run_group;
+    }
+    if (!s_.generalisation_group.empty()) study.generalisation_group = s_.generalisation_group;
+    if (s_.labels.size() > kMaxRowLabels) {
+      block("/", "too many row labels for this draft");
+      return unchecked("the study exceeds the draft limits");
+    }
+    for (const auto& l : s_.labels) {
+      if (!label_table(l.name)) continue;
+      RowLabel label;
+      label.name = l.name;
+      label.role = l.role;
+      label.dtype = l.dtype;
+      label.categories = s_.tables.at(l.category);
+      try {
+        check_row_label(label, 0);
+      } catch (const Error& e) {
+        block("/categories/" + l.category, "the label declaration cannot be carried: " +
+                                                    rule_text(e.rule()));
+        block("/" + l.name, "its label declaration is not representable");
+        continue;
+      }
+      study.labels.push_back(std::move(label));
+    }
     // An unlabelled position in one input implies nothing about a
     // position in another, even if both arrays have the same length.
     std::size_t next = 0;
@@ -479,6 +531,18 @@ class Mapper {
         refuse("/row", e);
       }
     }
+    for (auto& label : study.labels) {
+      const std::string at = "/" + label.name;
+      if (!eligible(at)) continue;
+      try {
+        label.codes.resize(n);
+        rd_.read(label.name, all, all, DType::Int64, label.codes.data(), n * sizeof(std::int64_t));
+        check_row_label(label, n);
+      } catch (const Error& e) {
+        refuse(at, e);
+      }
+      if (!keep) std::vector<std::int64_t>().swap(label.codes);
+    }
     for (Quantity& q : study.quantities) {
       const std::string at = "/" + q.name;
       if (!eligible(at)) continue;
@@ -505,6 +569,13 @@ class Mapper {
   }
 
  private:
+  // The version 1 writer gives a label and its dictionary the same name.
+  // Refuse a different association rather than reproducing just its codes.
+  bool label_table(const std::string& name) const {
+    const auto* label = s_.label(name);
+    return label && label->category == name && s_.tables.count(name) != 0;
+  }
+
   bool array_dimension(const std::string& path) const {
     if (path.compare(0, 7, "/gamut_") != 0) return false;
     for (const auto& a : s_.arrays) {
@@ -546,6 +617,9 @@ class Mapper {
   }
 
   Verdict root_attribute(const std::string& a) const {
+    if (a == "generalisation_group" && !s_.generalisation_group.empty()) {
+      return {kPreserved, "the group label for holding out whole groups"};
+    }
     if (a == "format") return {kMapped, "gamut/1; the draft writes its own marker, gamut_draft"};
     if (a == "kind") {
       return s_.kind == "data" ? Verdict{kMapped, "a data file; a draft study has no content "
@@ -580,6 +654,7 @@ class Mapper {
   // Why an object outside the mapping is not carried.
   std::string unsupported(const Node& n, const std::string& name) const {
     if (n.path != n.top) {
+      if (n.top == "/categories") return "the draft requires a separate dictionary per row label";
       return n.top == "/private" ? "inside /private: a producer's record, never interpreted or "
                                    "carried"
                                  : "inside " + n.top + ", which is not mapped";
@@ -587,7 +662,7 @@ class Mapper {
     if (n.links > 1) return "reached by more than one hard link; an aliased object is not carried";
     if (n.group) {
       static const std::map<std::string, const char*> groups = {
-          {"categories", "category tables of labels; labels are not mapped"},
+          {"categories", "a category container with no matching labels"},
           {"mesh", "a mesh and its fields; meshes are not mapped"},
           {"models", "models; models are not mapped"},
           {"notes", "free-form public notes, which the draft does not carry"},
@@ -598,10 +673,9 @@ class Mapper {
       return it != groups.end() ? it->second : "a group gamut/1 does not define; not carried";
     }
     if (!n.dataset) return "neither a group nor a dataset; not carried";
-    if (s_.label(name)) return "a label; labels are not mapped";
     if (s_.constant(name)) return "a constant; constants are not mapped";
     if (name.compare(0, 9, "category_") == 0) {
-      return "the dimension of a category table; labels are not mapped";
+      return "a category dimension without a corresponding row label";
     }
     return "not part of the study: it has no role, or one gamut/1 does not define; not carried";
   }

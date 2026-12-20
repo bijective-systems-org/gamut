@@ -77,6 +77,15 @@ void write_legacy(const ex::Study& study, const ex::LegacyPlan& source, const st
     core::Batch batch;
     batch.runs = static_cast<std::int64_t>(study.rows.size());
     batch.ids = study.rows;
+    for (const auto& l : study.labels) {
+      writer->declare_label(l.name, l.role, l.categories, l.dtype);
+      if (batch.runs) {
+        batch.values.emplace(l.name, core::Column::of(DType::Int64, l.codes.data(), batch.runs));
+      }
+    }
+    if (study.generalisation_group) {
+      writer->set_generalisation_group(*study.generalisation_group);
+    }
     for (const auto& q : study.quantities) {
       const DType type = q.values.dtype();
       if (q.role.empty()) {
@@ -87,7 +96,7 @@ void write_legacy(const ex::Study& study, const ex::LegacyPlan& source, const st
         r.dtype = type;
         writer->declare_result(r);
       } else if (q.axes.empty()) {
-        writer->declare_parameter({q.name, q.role, q.units, type, q.lower, q.upper, ""});
+        writer->declare_parameter({q.name, q.role, q.units, type, q.lower, q.upper, q.run_group.value_or("")});
       } else {
         const auto length = static_cast<std::int64_t>(study.find_axis(q.axes.front())->size());
         writer->declare_array({q.name, q.role, q.units, type, length, q.lower, q.upper});

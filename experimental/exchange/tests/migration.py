@@ -238,6 +238,52 @@ def input_table(root, empty):
         check(status[(b"/index_1", b"coordinates")] == "blocked", "replaced a producer's list")
 
 
+def grouped_runs(root):
+    src, draft, copy = (root / n for n in ("runs.gamut", "runs.nc", "copy.gamut"))
+    # The two runs are interleaved. Code zero is the test split, not train.
+    categories = {"run": ("group", ["b", "a"]), "fold": ("split", ["test", "train"]),
+                  "solver": ("categorical", ["slow", "fast", "unused"]),
+                  "status": ("status", ["converged", "failed"])}
+    with gamut.create(str(src), writer=WRITER, portion_marking=MARKING,
+                      labels={name: {"role": role, "categories": table}
+                              for name, (role, table) in categories.items()},
+                      parameters={"time": {"units": "s", "role": "time", "run_group": "run"}},
+                      generalisation_group="run", scalars={"p": "Pa"}) as f:
+        f.add_runs({"time": [0., 0., 0.5, 0.4], "run": ["a", "b", "a", "b"],
+                    "solver": ["fast", "slow", "fast", "slow"], "status": ["converged"] * 4,
+                    "fold": ["train", "test", "train", "test"], "p": [5., 10., 6., 9.]})
+    before = stamp(src)
+    _, receipt = succeeds("lift", src, draft, NEW_ID,
+                          records={"source_bytes", "legacy", "draft_bytes", "draft_id"})
+    with h5py.File(src) as a, h5py.File(draft) as b:
+        check(text(b.attrs["generalisation_group"]) == "run", "lost holdout group")
+        check(text(b["time"].attrs["gamut_run_group"]) == "run", "lost time group")
+        for name, (role, table) in categories.items():
+            v = b[name]
+            check(text(v.attrs["gamut_kind"]) == "label", "a code is a label")
+            check(text(v.attrs["gamut_role"]) == role, f"wrong role for {name}")
+            check(text(v.attrs["gamut_labels"]).split("/") == table, "reordered categories")
+            check(v.dtype == a[name].dtype and np.array_equal(v[:], a[name][:]), "changed codes")
+    succeeds("restore", src, draft, copy, before[1], receipt["draft_bytes"][1],
+             records={"source_bytes", "legacy", "draft_bytes", "draft_id", "copy_bytes"})
+    with gamut.open(str(src)) as a, gamut.open(str(copy)) as b:
+        check(a.describe() == b.describe() and a.describe("time") == b.describe("time"),
+              "changed root or time declaration")
+        for name in categories:
+            check(a.describe(name) == b.describe(name), "changed label declaration")
+            check(np.array_equal(a.get_label(name), b.get_label(name)), "changed meaning of a code")
+    with h5py.File(draft, "r+") as f:
+        f["fold"].attrs.modify("gamut_labels", b"train/test")
+    changed = root / "changed.gamut"
+    refused("restore", src, draft, changed, before[1], stamp(draft)[1], target=changed)
+    check(stamp(src) == before, "grouped source changed")
+    unsupported = root / "unsupported.gamut"
+    with gamut.create(str(unsupported), writer=WRITER, labels={"kind": "categorical"}) as f:
+        f.add_run({"kind": "a/b"})
+    check(b"/categories/kind" in refused("inspect", unsupported, code=2),
+          "slash in one name cannot become two categories")
+
+
 def main():
     with tempfile.TemporaryDirectory() as tmp:
         d = Path(tmp)
@@ -332,6 +378,8 @@ def main():
             refused("lift", path, out, NEW_ID, target=out, code=2)
             check(stamp(path) == kept, f"{tag}: source changed")
         checked = column_checks(d)
+        with tempfile.TemporaryDirectory(dir=d) as grouped:
+            grouped_runs(Path(grouped))
         for empty in (True, False):
             with tempfile.TemporaryDirectory(dir=d) as root:
                 input_table(Path(root), empty)
