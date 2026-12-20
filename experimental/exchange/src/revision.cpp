@@ -401,6 +401,11 @@ void same_quantity(const Quantity& base, const Quantity& batch) {
        path + " declares another relation in the batch than in the base, or one in only one of "
               "them",
        path);
+  // Likewise its component: the same vector and axis, or none in both.
+  need(batch.component == base.component, "R3",
+       path + " declares another vector component in the batch than in the base, or one in "
+              "only one of them",
+       path);
   // A constant keeps its one value: the batch repeats it exactly.
   need(base.association != Association::Constant || same_bits(base.values, batch.values), "R3",
        path + " is a constant with another value in the batch than in the base; a constant "

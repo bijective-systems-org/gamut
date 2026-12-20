@@ -368,6 +368,24 @@ GAMUT_API int gamut_exchange_quantity_relation(const gamut_exchange* s, int64_t 
                                                char* method, size_t method_size, int* has_q,
                                                double* q, char* with_respect_to,
                                                size_t with_respect_to_size, gamut_error* err);
+
+/* --- Vector components ----------------------------------------------------
+ * A field can name its vector and its component along a coordinate
+ * axis ("x", "y" or "z"). A vector may be incomplete. Its fields
+ * have the same support, site or cell location, ordered axes and units.
+ * The axis must exist on that support and occur only once in the vector.
+ *
+ * Set both strings on an existing field, or pass two NULLs to clear
+ * the pair. An empty string is invalid. On failure nothing changes.
+ * The reader reports *present = 0 and leaves both strings untouched
+ * for a quantity without a component. Otherwise it sets *present = 1
+ * and copies the requested strings if both fit. */
+GAMUT_API int gamut_exchange_set_component(gamut_exchange* s, const char* quantity,
+                                           const char* vector, const char* axis, gamut_error* err);
+GAMUT_API int gamut_exchange_quantity_component(const gamut_exchange* s, int64_t index,
+                                                int* present, char* vector, size_t vector_size,
+                                                char* axis, size_t axis_size, gamut_error* err);
+
 /* --- Input declarations --------------------------------------------------------
  * A quantity may declare that it is an explanatory input of the study: its
  * role is "design", "condition" or "time", optionally with a lower and an

@@ -116,6 +116,10 @@ const Quantity& input_of(const Model& m, const Study& query) {
        qp);
   need(q->relation.empty(), "P2",
        qp + " declares a relation in the query, which a prediction's input does not carry", qp);
+  need(q->component.empty(), "P2",
+       qp + " declares a vector component in the query, which a prediction's input does not "
+            "carry",
+       qp);
   need(q->units == p.units, "P2",
        qp + " is in " + quoted(q->units) + " in the query and " + quoted(p.units) +
            " at the model's input",
@@ -268,6 +272,11 @@ Model model_ports(const Study& layout, const std::string& input, const std::stri
     // Nor a relation: refused, never dropped.
     need(q->relation.empty(), "M3",
          quantity_path(name) + " declares a relation, which a model's port does not carry",
+         path);
+    // Nor a component: a port is one quantity, never part of a vector.
+    need(q->component.empty(), "M3",
+         quantity_path(name) +
+             " declares a vector component, which a model's port does not carry",
          path);
     // A prediction takes and gives float64 values, so a port is float64.
     need(q->values.dtype() == DType::Float64, "M3",

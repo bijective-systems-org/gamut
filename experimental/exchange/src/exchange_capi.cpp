@@ -180,15 +180,13 @@ void add_constant_to(ex::Study& study, const char* name, const char* units, cons
   supply.add_to(study);
 }
 
-// A part of a relation from the caller: NULL declares nothing; "" is
-// refused, never taken for NULL, since the core holds an absent part as
-// empty text.
-std::string relation_part_in(const char* part, const char* what) {
+// An undeclared part is NULL. Reject an explicit empty string before
+// the core's internal representation would make them indistinguishable.
+std::string optional_text_in(const char* part, const char* what) {
   if (part == nullptr) return std::string();
   std::string given = text_in(part, kMaxInputBytes, what);
   if (given.empty()) {
-    throw Error("X2", std::string(what) + " is an empty string; a part a relation does not "
-                                          "declare is NULL");
+    throw Error("X2", std::string(what) + " is empty. Use NULL to omit it");
   }
   return given;
 }
@@ -715,10 +713,10 @@ int gamut_exchange_set_relation(gamut_exchange* s, const char* quantity, const c
     ex::Study& study = buildable(s);
     const std::string name = text_in(quantity, kMaxInputBytes, "the quantity");
     ex::Relation r;
-    r.of = relation_part_in(of, "of");
-    r.statistic = relation_part_in(statistic, "the statistic");
-    r.method = relation_part_in(method, "the method");
-    r.with_respect_to = relation_part_in(with_respect_to, "with_respect_to");
+    r.of = optional_text_in(of, "of");
+    r.statistic = optional_text_in(statistic, "the statistic");
+    r.method = optional_text_in(method, "the method");
+    r.with_respect_to = optional_text_in(with_respect_to, "with_respect_to");
     if (has_q != 0) r.q = q;
     // Every part NULL and no q clears it; anything else is decided whole.
     ex::set_relation(study, name, std::move(r));
@@ -751,6 +749,41 @@ int gamut_exchange_quantity_relation(const gamut_exchange* s, int64_t index, int
     text_out(r.with_respect_to, with_respect_to, with_respect_to_size, "with_respect_to");
     put(has_q, r.q ? 1 : 0);
     if (r.q) put(q, *r.q);
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_set_component(gamut_exchange* s, const char* quantity,
+                                 const char* vector, const char* axis, gamut_error* err) {
+  try {
+    clear(err);
+    ex::Study& study = buildable(s);
+    const std::string name = text_in(quantity, kMaxInputBytes, "the quantity");
+    ex::set_component(study, name, {optional_text_in(vector, "the vector"),
+                                    optional_text_in(axis, "the component axis")});
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_quantity_component(const gamut_exchange* s, int64_t index, int* present,
+                                       char* vector, size_t vector_size, char* axis,
+                                       size_t axis_size, gamut_error* err) {
+  try {
+    clear(err);
+    const ex::Component& c = quantity_at(s, index).component;
+    if (c.empty()) {
+      put(present, 0);
+      return 0;
+    }
+    text_fits(c.vector, vector, vector_size, "the vector");
+    text_fits(c.axis, axis, axis_size, "the component axis");
+    put(present, 1);
+    text_out(c.vector, vector, vector_size, "the vector");
+    text_out(c.axis, axis, axis_size, "the component axis");
     return 0;
   } catch (...) {
     return fail(err);

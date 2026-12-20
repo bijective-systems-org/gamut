@@ -783,6 +783,13 @@ void test_port_dimensions() {
   const Model zero = open_model(file("zero.nc"));
   CHECK(prepare(zero.get(), make(+0., 1).get(), {row}).outcome == "ok");
   CHECK(prepare(m.get(), make(6, 2).get(), {row}).outcome == "P2");
+  // The layout can describe a direction. The port cannot carry it.
+  const Study directed = make(6, 1);
+  CHECK(gamut_exchange_set_component(directed.get(), "flux_right", "heat", "z", &err) == 0);
+  CHECK(create_model(directed.get(), ModelArgs(), "component_output.nc") == "M3");
+  CHECK(create_model(directed.get(), reverse, "component_input.nc") == "M3");
+  CHECK(prepare(reverse_model.get(), directed.get(), {row}).outcome == "P2");
+  CHECK(prepare(m.get(), directed.get(), {row}).outcome == "ok");
   // The model has no connectivity. Neither port can acquire cells.
   const Study meshed = make(6, 1);
   const int64_t edge = 12, offsets[] = {0, 2};
@@ -1157,6 +1164,8 @@ void test_prediction() {
                 err) == "P7");
   CHECK(outcome(gamut_exchange_set_text(result.get(), "file_id", "other", &err), err) == "P7");
   CHECK(outcome(gamut_exchange_set_text(result.get(), "note", "edited", &err), err) == "P7");
+  CHECK(outcome(gamut_exchange_set_component(result.get(), "flux_right", "heat", "x", &err),
+                err) == "P7");
   CHECK(outcome(gamut_exchange_set_revision(result.get(), 5, 0, 0, &err), err) == "P7");
   CHECK(outcome(gamut_exchange_set_rows(result.get(), &id, 1, &err), err) == "P7");
   CHECK(outcome(gamut_exchange_add_support(result.get(), "more", "m", &id, 1, v, 2, &err), err) ==

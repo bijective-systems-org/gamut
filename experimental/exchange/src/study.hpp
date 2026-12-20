@@ -198,7 +198,7 @@ struct Axis {
 // cell in the support's cell order, never per site, centroid or untyped
 // axis. A constant belongs to the study as a whole: one value, never
 // repeated per row, with no dimension at all (rank 0), no support, fixed
-// axes, reasons, input declaration or relation; on the wire a "constant",
+// axes, reasons, input declaration, relation or component; on the wire a "constant",
 // an HDF5 scalar dataset.
 enum class Association { Row, Node, Cell, Constant };
 
@@ -305,6 +305,25 @@ const char kStdStatistic[] = "std";
 const char kQuantileStatistic[] = "quantile";
 const std::size_t kMaxMethodBytes = 255;
 
+// A vector groups fields by name (gamut/1 section 4.4). Its name
+// does not refer to a study object. Each field keeps its own values,
+// reasons and relationships. Absence requires both strings empty.
+struct Component {
+  std::string vector;
+  std::string axis;
+
+  bool empty() const { return vector.empty() && axis.empty(); }
+};
+
+// The same component: both strings equal.
+inline bool operator==(const Component& a, const Component& b) {
+  return a.vector == b.vector && a.axis == b.axis;
+}
+inline bool operator!=(const Component& a, const Component& b) { return !(a == b); }
+
+// The axes a component names, by position among a point's coordinates.
+const char* const kComponentAxes[kMaxDimensions] = {"x", "y", "z"};
+
 // Its axes, in order: row; for a node quantity, the sites of `support`; for
 // a cell quantity, the cells of `support`, a fixed support with cells; then
 // the fixed axes `axes` names, each a different axis of the study.
@@ -339,6 +358,10 @@ const std::size_t kMaxMethodBytes = 255;
 // `relation`, only on a result (a row, node or cell quantity declaring no
 // role), says which other result it describes; check_relation decides it
 // against the study.
+//
+// `component`, only on a node or cell result, says which vector it is a
+// component of and along which axis, independently of `relation`;
+// check_components decides it against the study.
 struct Quantity {
   std::string name;
   std::string units;
@@ -352,6 +375,7 @@ struct Quantity {
   std::optional<double> upper;
   std::optional<std::string> run_group;
   Relation relation;
+  Component component;
 };
 
 // The roles an input declaration names.
@@ -911,6 +935,12 @@ void check_relations(const Study& study);
 // describe a relation. A refusal leaves the study unchanged. Throws, with
 // no rule, for a quantity the study does not hold.
 void set_relation(Study& study, const std::string& quantity, Relation relation);
+// Match vector fields by support, location, axes and units. Include a
+// pending field when checking a block writer before it commits a quantity.
+void check_components(const Study& study, const Quantity* pending = nullptr);
+// An empty pair clears the component. Validate the whole group and
+// leave the old declaration intact on failure.
+void set_component(Study& study, const std::string& quantity, Component component);
 // Adds `l` to `study` once it is decided against it: its name free (X3),
 // room for one more label (X11), check_row_label for the study's rows, not a
 // second status label (X2), and its bytes within the limit (X11). A
@@ -1035,8 +1065,9 @@ class QuantitySupply {
   // Adds the quantity to `study` once every value is written (X5), decided
   // whole as validation decides every quantity, with its name still free
   // (X3), room for one more quantity and for its bytes, a plane included
-  // (X11), in `study` as it is now. A refusal, or a list that cannot grow,
-  // leaves the quantity here and `study` unchanged.
+  // (X11), in `study` as it is now; a component, when it declares one, is
+  // decided with its group (check_components). A refusal, or a list that
+  // cannot grow, leaves the quantity here and `study` unchanged.
   void add_to(Study& study);
 
  private:

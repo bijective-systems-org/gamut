@@ -1183,6 +1183,25 @@ void test_c_roundtrip() {
   CHECK(kind == GAMUT_EXCHANGE_CHANGING_SUPPORT && instances == 0 && sites == 0 && samples == 0);
 }
 
+void test_component_buffers() {
+  Handle s = c_study();
+  gamut_error err;
+  const auto u = index_of(s.get(), GAMUT_EXCHANGE_QUANTITIES, "u");
+  int present = -1;
+  char name[16] = "unset", axis[2] = "-";
+  auto read = [&](size_t capacity) {
+    return gamut_exchange_quantity_component(s.get(), u, &present, name, sizeof(name), axis,
+                                               capacity, &err);
+  };
+  CHECK(read(0) == 0 && present == 0 && std::string(name) == "unset" && axis[0] == '-');
+  CHECK(c_outcome(gamut_exchange_set_component(s.get(), "u", "velocity", "z", &err), err) ==
+        "X3");
+  CHECK(gamut_exchange_set_component(s.get(), "u", "velocity", "y", &err) == 0);
+  CHECK(read(1) != 0 && present == 0 && std::string(name) == "unset" && axis[0] == '-');
+  CHECK(read(sizeof(axis)) == 0 && present == 1 && std::string(name) == "velocity" &&
+        std::string(axis) == "y");
+}
+
 void test_mesh_label_buffers() {
   Handle s = handle();
   auto* raw = s.get();
@@ -1629,6 +1648,7 @@ int main() {
   test_c_roundtrip();
   test_coordinate_counts();
   test_cell_buffers();
+  test_component_buffers();
   test_mesh_label_buffers();
   test_c_misuse();
   test_c_sentinels();

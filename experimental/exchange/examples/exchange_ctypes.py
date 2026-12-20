@@ -122,6 +122,9 @@ _SIGNATURES = {
     "gamut_exchange_add_constant": (C.c_int, [_H, _S, _S, C.c_int, C.c_void_p, _ERR]),
     "gamut_exchange_quantity_typed_values": (
         C.c_int, [_H, _I64, C.c_int, C.c_void_p, _I64, _U8P, _I64, _I64P, _I64P, _ERR]),
+    "gamut_exchange_set_component": (C.c_int, [_H, _S, _S, _S, _ERR]),
+    "gamut_exchange_quantity_component": (
+        C.c_int, [_H, _I64, _INTP, _BUF, _SZ, _BUF, _SZ, _ERR]),
     "gamut_exchange_set_relation": (
         C.c_int, [_H, _S, _S, _S, _S, C.c_int, C.c_double, _S, _ERR]),
     "gamut_exchange_quantity_relation": (
@@ -211,6 +214,10 @@ class ExchangeError(Exception):
         where = (f" [{safe(err.rule)}]" if err.rule else "") + (
             f" at {safe(err.path)}" if err.path else "")
         super().__init__(f"{call}{where}: {safe(err.message)}")
+
+
+def _optional_text(value: str | None, what: str) -> bytes | None:
+    return None if value is None else _text(value, what)
 
 
 def _text(value: str, what: str) -> bytes:
@@ -460,17 +467,30 @@ class Study:
                    1, None, 0, None, None)
         return value
 
+    def set_component(self, name: str, vector: str | None, axis: str | None) -> None:
+        """Name a field's vector and direction. Pass two None values to clear both."""
+        self._call("gamut_exchange_set_component", _text(name, "name"),
+                   _optional_text(vector, "vector"), _optional_text(axis, "axis"))
+
+    def component(self, name: str) -> tuple[str, str] | None:
+        """Return (vector name, axis) if the producer declared both."""
+        vector = C.create_string_buffer(NAME_SIZE)
+        axis = C.create_string_buffer(NAME_SIZE)
+        present = C.c_int()
+        self._call("gamut_exchange_quantity_component", self._find(QUANTITIES, name),
+                   C.byref(present), vector, NAME_SIZE, axis, NAME_SIZE)
+        if not present.value:
+            return None
+        return vector.value.decode("utf-8"), axis.value.decode("utf-8")
+
     def set_relation(self, name: str, of: str | None, *, statistic: str | None = None,
                      q: float | None = None, method: str | None = None,
                      with_respect_to: str | None = None) -> None:
         """Describe a result by name. Pass only of=None to clear a declaration."""
-        def optional(text, key):
-            return None if text is None else _text(text, key)
-
-        self._call("gamut_exchange_set_relation", _text(name, "name"), optional(of, "of"),
-                   optional(statistic, "statistic"), optional(method, "method"),
+        self._call("gamut_exchange_set_relation", _text(name, "name"), _optional_text(of, "of"),
+                   _optional_text(statistic, "statistic"), _optional_text(method, "method"),
                    q is not None, 0. if q is None else q,
-                   optional(with_respect_to, "with_respect_to"))
+                   _optional_text(with_respect_to, "with_respect_to"))
 
     def relation(self, name: str) -> dict[str, str | float] | None:
         """Return only the fields the producer declared."""

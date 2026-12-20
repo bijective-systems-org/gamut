@@ -213,6 +213,31 @@ The declaration records what the result describes. The reader checks
 names, shapes and declarations. It never estimates the statistic,
 differentiates values or infers a relationship from a name.
 
+### 2.5.5 Vector components
+
+A field may declare the vector it belongs to and its direction. For
+example, a solver's `u` and `v` can name the same vector `velocity` and
+the directions `x` and `y`. Each remains an ordinary field. To find a
+component, look up the declaration, independently of field names and
+storage order.
+
+- Give both `gamut_vector` and `gamut_component`, or omit both. The
+  vector name follows section 2.1. It groups fields within the study
+  and does not refer to another object.
+- Only node and cell results may be components. The component is `x`,
+  `y` or `z` for the first, second or third coordinate of that support.
+  The coordinate must exist.
+- Fields of one vector share a support, site or cell association,
+  ordered list of fixed axes and units. Each direction may occur at
+  most once. A vector may have just one component.
+- Each field retains its own numeric type, missing reasons and result
+  relationship. An uncertainty about `v` describes that field. It does
+  not inherit `v`'s vector declaration.
+
+An absent direction says nothing about its value. A missing reading
+of a declared component follows section 2.6. The format performs no
+coordinate transformation or vector arithmetic.
+
 ### 2.6 Missing values
 
 A float32 or float64 result may miss values. An int64 quantity must be
@@ -486,6 +511,9 @@ by any dimension of the same length. Include each of these dimensions
 exactly once if used and omit it otherwise. The names specify the number
 and order of coordinates. They do not prescribe a coordinate frame.
 
+Node and cell quantities may also carry the paired text attributes
+`gamut_vector` and `gamut_component` of section 2.5.5.
+
 For a fixed support `S` with cells, include all six entries below.
 Substitute the support name for the final `S` in each name. Omit them
 all for every other support.
@@ -620,14 +648,14 @@ message.
 | Rule | Refused |
 |---|---|
 | X1 | not HDF5; no `gamut_draft` marker; a marker other than `gamut-draft/2` |
-| X2 | an incomplete or conflicting relationship, unknown or unexpected content: attribute, member, group, link, `gamut_kind`, an object reached by more than one link, a missing required object; an invalid label or input role, a second status label, a run group on an input other than time, or unpaired bounds, an index axis with labels or units, a label axis without `gamut_labels`, or with units or coordinates; an empty `gamut_axes`; a scalar quantity with `gamut_axes`, or an array quantity without it; a reason plane of no quantity, or not marked `"reasons"` |
-| X3 | an invalid method, target or derivative input, or mismatched result associations, axes or supports; a group reference that does not name a group label, an illegal, reserved, too long or duplicate name; an illegal, empty or too long label; a correspondence or mesh label on a changing support, a reference to a name that does not exist, including a fixed axis that is not an axis; a quantity using one axis twice |
+| X2 | an incomplete or conflicting relationship or component, an invalid or repeated direction, a component on a non-field, unknown or unexpected content: attribute, member, group, link, `gamut_kind`, an object reached by more than one link, a missing required object; an invalid label or input role, a second status label, a run group on an input other than time, or unpaired bounds, an index axis with labels or units, a label axis without `gamut_labels`, or with units or coordinates; an empty `gamut_axes`; a scalar quantity with `gamut_axes`, or an array quantity without it; a reason plane of no quantity, or not marked `"reasons"` |
+| X3 | an invalid method, target or derivative input, a direction outside the coordinate dimensions, or mismatched associations, axes or supports in a relationship or vector; a group reference that does not name a group label, an illegal, reserved, too long or duplicate name; an illegal, empty or too long label; a correspondence or mesh label on a changing support, a reference to a name that does not exist, including a fixed axis that is not an axis; a quantity using one axis twice |
 | X4 | a dataset or attribute not of its exact type |
 | X5 | a wrong rank or extent, a value array or reason plane whose length does not match its axes, a block reaching past its quantity or a quantity finished short (section 2.8), a label axis whose labels and positions differ in number, a resizable, chunked, compact, filtered or external dataset, a nonempty value dataset whose storage is not allocated |
 | X6 | a missing, extra, mislabeled or wrong dimension scale, including a quantity or its reason plane attached to another support or axis than the quantity declares, or to its declared axes in another order; inconsistent or incomplete netCDF dimension indices |
 | X7 | a negative standard deviation, a quantile probability outside (0, 1), an empty dictionary or a code outside it, a lower bound greater than the upper bound, negative or duplicate row, instance, local cell or local site IDs; duplicate coordinates of an axis or labels of an axis; index or label axis positions other than 0 to n - 1 in order; correspondence IDs absent from their support or repeated on one side; a correspondence of a support with itself or with no pairs |
 | X8 | a nonfinite number, or one equal to its netCDF default fill value, other than a missing quantity value |
-| X9 | missing or invalid units, or statistic units different from the target |
+| X9 | missing or invalid units, different units within one vector, or statistic units different from the target |
 | X10 | metadata outside section 2.3 |
 | X11 | a count above the limits of section 5; a caller's string longer than 65536 bytes |
 | X12 | a reason code outside 0 to 4; a missing value that is not NaN; a reason plane on an integer, on an input or with no missing value |
@@ -739,7 +767,8 @@ nothing more.
   site or cell ID. Keep the base order without appending codes.
 - Each constant retains one value. Require identical units, type and
   value bits, including the sign of zero. Require identical result
-  relationships, including optional attributes.
+  relationships, including optional attributes. Keep the same vector
+  name and direction on each component in the base and batch (R3).
 - Row-dependent quantities retain the base's values followed by the
   batch's values for its rows. For each row, align node quantities
   by site ID and cell quantities by cell ID independently. Move the
@@ -837,7 +866,8 @@ bytes. A reader needs no evaluator to open a model.
   The file may carry `parent_revision`, `note`, `marking` and descriptive text as in section 2.3.
 - **Ports.** Each port names a quantity, its units and its fixed support.
   The two quantities are distinct float64 node quantities with one value
-  per site. Neither port carries an input role or a result relationship.
+  per site. Neither port carries an input role, a result relationship
+  or a vector component declaration.
   They use different supports. Both supports have at least one site and no cells.
   The four names share the namespace in section 2.1.
 - **Operator.** The application supplies an identifier of 1 to 255 bytes
@@ -883,7 +913,7 @@ the evaluator and checks its input data before use.
 |---|---|
 | M1 | a model read as a study or a study read as a model |
 | M2 | an invalid operator identity |
-| M3 | anything other than two distinct fixed supports without cells, a missing port, a port that is not a node quantity or has extra axes, or both ports naming the same quantity |
+| M3 | anything other than two distinct fixed supports without cells, a missing port, a port that is not a node quantity or has extra axes, a relationship or a vector declaration, or both ports naming the same quantity |
 | M4 | a support with no sites or an empty payload |
 | M5 | a model without `file_id` and `revision` |
 
@@ -918,8 +948,8 @@ verifies the supports' geometry, units and site IDs itself.
   coordinates as in section 6.1. The result keeps the model's points.
   A query listing the same sites in another order is refused: this draft
   does not realign sites. Supports are never matched by size (P2).
-- The input is a float64 node quantity with the declared name, support and units
-  (P2). An extra axis, even one of length 1, changes the input. Opening
+- The input is a float64 node quantity with the declared name, support
+  and units and no relation or vector component declaration (P2). An extra axis, even one of length 1, changes the input. Opening
   the file checks the whole study. Evaluation uses only the input.
 - The requested rows are one or more row IDs of the query, each requested
   once; the result holds them in the caller's order (P3).
@@ -987,7 +1017,7 @@ software produced the values. Neither source file changes.
 | Rule | Refused |
 |---|---|
 | P1 | a query without `file_id` and `revision`; a query whose `file_id` and `revision` are both the model's; an attribution naming the same `file_id` and revision for the model and the query |
-| P2 | a query without the input support by name, or with cells, in other units, with another coordinate count, with other site IDs, the same ones in another order, or a site at another point; without the input quantity, or with it not a node quantity on that support, with fixed axes, or in other units |
+| P2 | a query without the input support by name, or with cells, in other units, with another coordinate count, with other site IDs, the same ones in another order, or a site at another point; without the input quantity, or with it not a node quantity on that support, with fixed axes, a relationship or a vector declaration, or in other units |
 | P3 | no rows requested; a row requested twice; a row the query does not hold |
 | P4 | a query whose marking is not the model's |
 | P5 | a result `file_id` that is the model's or the query's |

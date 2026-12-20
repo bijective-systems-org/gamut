@@ -258,7 +258,14 @@ def check_cells(lib, folder):
                 flux = f.createVariable("flux", "f4", dims, contiguous=True)
                 flux.gamut_kind, flux.gamut_support = "cell", "plate"
                 flux.gamut_dtype, flux.units = "float32", "W m-2"
+                flux.gamut_vector, flux.gamut_component = "heat", "y"
                 flux[:] = FLUX
+                # Same vector and axes, different precision and missingness.
+                across = f.createVariable("across", "f8", dims, contiguous=True)
+                across.gamut_kind, across.gamut_support = "cell", "plate"
+                across.units = "W m-2"
+                across.gamut_vector, across.gamut_component = "heat", "x"
+                across[:] = [[-0., 3.], [4., 5.]]
                 reasons = f.createVariable("gamut_reason_flux", "u1", dims, contiguous=True)
                 reasons.gamut_kind = "reasons"
                 reasons[:] = np.isnan(FLUX)
@@ -287,6 +294,8 @@ def check_cells(lib, folder):
                                     ("plate", "sites", None, np.array([-7, high, 42, 42, 0])))
             np.testing.assert_equal(study.mesh_label("patch"),
                                     ("plate", "cells", ["wall", "outlet", "inlet"], np.array([2, 0])))
+            np.testing.assert_equal(study.component("across"), ("heat", "x"))
+            np.testing.assert_equal(study.component("flux"), ("heat", "y"))
             values, codes = study.cell_block("flux", "plate", ROWS)
             np.testing.assert_equal(values, FLUX)
             np.testing.assert_equal(codes, np.isnan(FLUX))
@@ -313,6 +322,11 @@ def check_cells(lib, folder):
             np.testing.assert_equal(flux.gamut_kind, "cell")
             np.testing.assert_equal(flux.gamut_support, "plate")
             np.testing.assert_equal(flux.dtype, FLUX.dtype)
+            np.testing.assert_equal((flux.gamut_vector, flux.gamut_component), ("heat", "y"))
+            other = f["across"]
+            np.testing.assert_equal((other.gamut_vector, other.gamut_component), ("heat", "x"))
+            np.testing.assert_equal(other.dtype, np.dtype("f8"))
+            np.testing.assert_equal(np.signbit(other[0, 0]), True)
             np.testing.assert_equal(flux[:].tobytes(), FLUX.tobytes())
             np.testing.assert_equal(f["gamut_reason_flux"].dimensions, flux.dimensions)
             np.testing.assert_equal(f["gamut_reason_flux"][:], np.isnan(FLUX))
@@ -322,6 +336,17 @@ def check_cells(lib, folder):
                 np.testing.assert_equal(v.gamut_kind, name)
                 np.testing.assert_equal(v.dtype, data.dtype)
                 np.testing.assert_equal(v[:], data)
+
+    check_changes(lib, dst, folder / "component-invalid.nc", [
+        ("flux", "gamut_vector", None, "X2"),
+        ("flux", "gamut_component", None, "X2"),
+        ("flux", "gamut_component", "", "X2"),
+        ("flux", "gamut_component", "x", "X2"),
+        ("flux", "gamut_component", "z", "X3"),
+        ("flux", "gamut_component", "t", "X2"),
+        ("flux", "units", "W", "X9"),
+        ("patch", "gamut_component", "x", "X2"),
+    ])
 
     for name, i, wrong, rule in (("cells", 1, -1, "X7"), ("cells", 1, high, "X7"),
                                  ("cell_offsets", 0, 1, "X14"), ("cell_offsets", 1, -1, "X14"),
@@ -373,6 +398,41 @@ def check_cells(lib, folder):
         np.testing.assert_equal(study.quantity("p")[2], np.arange(10.).reshape(2, 5))
 
 
+def check_components(lib, folder):
+    # Equally shaped quantities need the same support and ordered axes.
+    with lib.new_study() as s:
+        s.set_rows(ROWS)
+        for name in ("wall", "floor"):
+            s.add_support(name, "m", SITES, np.eye(2))
+        for name in ("band", "time"):
+            s.add_index_axis(name, 2)
+        axis = ("band", "time")
+        for name, support, dims in (("u", "wall", axis), ("v", "wall", axis),
+                                    ("w", "floor", axis), ("d", "wall", axis[::-1])):
+            s.add_quantity_on_axes(name, "m/s", np.ones((2, 2, 2, 2)), dims, support)
+        s.set_component("u", "velocity", "x")
+        s.set_component("v", "velocity", "y")
+        for key, vector, direction in (("v", "velocity", "x"), ("v", "", "y"),
+                                       ("v", None, "y"), ("v", "velocity", None),
+                                       ("v", "velocity", "z")):
+            with np.testing.assert_raises(ExchangeError):
+                s.set_component(key, vector, direction)
+            np.testing.assert_equal(s.component("v"), ("velocity", "y"))
+        s.set_component("v", None, None)
+        np.testing.assert_equal(s.component("v"), None)
+        for key in ("w", "d"):
+            with np.testing.assert_raises(ExchangeError):
+                s.set_component(key, "velocity", "y")
+            np.testing.assert_equal(s.component(key), None)
+        s.set_component("v", "velocity", "y")
+        path = folder / "components.nc"
+        s.create(path)
+    with lib.open_study(path) as study:
+        np.testing.assert_equal(study.component("u"), ("velocity", "x"))
+        np.testing.assert_equal(study.component("v"), ("velocity", "y"))
+        np.testing.assert_equal(study.component("w"), None)
+
+
 def check_cell_fields(lib, folder):
     # Each node and face of this shell has an ID in the other set.
     # Keep independent permutations, including each value's reason code.
@@ -411,6 +471,8 @@ def check_cell_fields(lib, folder):
         s.declare_input("speed", "condition")
         s.add_cell_quantity("flux", "W/m2", flux[k, faces_order][None], "shell",
                             ("band",), reasons[k, faces_order][None])
+        if conflict != "ungrouped":
+            s.set_component("flux", "heat", "x" if conflict == "axis" else "y")
         s.add_cell_quantity("slope", "W s/m3", np.ones((1, 4, 2)), "shell", ("band",))
         s.set_relation("slope", "flux", with_respect_to="speed")
         s.add_cell_quantity("load", "N", np.ones((1, 4)), "shell")
@@ -436,7 +498,8 @@ def check_cell_fields(lib, folder):
         with np.testing.assert_raises(ExchangeError) as err:
             base.add_row_label("zone", "group", ["a"], np.array([0], dtype="i4"))
         np.testing.assert_equal(err.exception.rule, "X3")
-        for conflict in ("field", "absent", "code", "dictionary", "domain", "width", None):
+        for conflict in ("field", "absent", "code", "dictionary", "domain", "width",
+                         "axis", "ungrouped", None):
             with lib.new_study() as batch:
                 fill(batch, 1, [2, 3, 0, 1], [1, 3, 2, 0], conflict)
                 if conflict:
@@ -456,6 +519,8 @@ def check_cell_fields(lib, folder):
         np.testing.assert_equal(study.mesh_label("patch").codes.dtype, patch.dtype)
         np.testing.assert_equal(study.quantity("pressure")[2], pressure)
         np.testing.assert_equal(study.cell_block("hits", "shell", ROWS)[0], counts)
+        np.testing.assert_equal(study.component("flux"), ("heat", "y"))
+        np.testing.assert_equal(study.component("slope"), None)
         np.testing.assert_equal(study.cell_block("flux", "shell", ROWS), (flux, reasons))
         block = study.cell_block("flux", "shell", ROWS[::-1].copy(),
                                  {"shell": (1, 2), "band": (1, 1)})
@@ -647,6 +712,8 @@ def check_conflicts(lib, src, dst):
         row = f["row"].attrs[dim]
         wall = f["wall"].attrs[dim]
     check_changes(lib, src, dst, [
+        ("time", "gamut_vector", "rate", "X2"),
+        ("area", "gamut_component", "x", "X2"),
         ("pressure", coords, [wall, row], "X6"),
         ("gamut_reason_pressure", coords, [wall, row], "X6"),
         ("wall", coords, [row], "X6"),
@@ -738,6 +805,7 @@ if __name__ == "__main__":
         check_copy(library, source, Path(folder) / "copy.nc")
         check_support_dimensions(library, Path(folder))
         check_cells(library, Path(folder))
+        check_components(library, Path(folder))
         check_cell_fields(library, Path(folder))
         check_support_revision(library, Path(folder))
         check_revision(library, Path(folder) / "revision.nc")

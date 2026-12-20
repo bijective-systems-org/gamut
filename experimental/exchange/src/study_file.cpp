@@ -58,6 +58,10 @@ const char kStatisticAttr[] = "gamut_statistic";
 const char kMethodAttr[] = "gamut_method";
 const char kQAttr[] = "gamut_q";
 const char kWithRespectToAttr[] = "gamut_with_respect_to";
+// A field's vector component (gamut/1 section 4.4): the vector it belongs
+// to and the axis it is along, both text, both or neither, never empty.
+const char kVectorAttr[] = "gamut_vector";
+const char kComponentAttr[] = "gamut_component";
 // The study's generalisation group, at the root: the name of a group label.
 const char kGeneralisationGroupAttr[] = "generalisation_group";
 const char kFromAttr[] = "gamut_from";
@@ -520,6 +524,10 @@ void write_layout(File& f, const Study& s) {
     if (!r.method.empty()) f.write_attr(path, kMethodAttr, text(r.method));
     if (r.q) f.write_attr(path, kQAttr, AttrValue::real(*r.q));
     if (!r.with_respect_to.empty()) f.write_attr(path, kWithRespectToAttr, text(r.with_respect_to));
+    // The component as held, on a field only, as validation decided.
+    const Component& c = q.component;
+    if (!c.vector.empty()) f.write_attr(path, kVectorAttr, text(c.vector));
+    if (!c.axis.empty()) f.write_attr(path, kComponentAttr, text(c.axis));
     // The reasons on the same dimensions and scales; none when every value
     // is present.
     if (!q.reasons.empty()) {
@@ -1396,7 +1404,8 @@ Quantity Reader::read_quantity(const std::string& name, const std::string& kind,
                      {kLowerAttr, AttrKind::Float}, {kUpperAttr, AttrKind::Float},
                      {kRunGroupAttr, AttrKind::Text}, {kOfAttr, AttrKind::Text},
                      {kStatisticAttr, AttrKind::Text}, {kMethodAttr, AttrKind::Text},
-                     {kQAttr, AttrKind::Float}, {kWithRespectToAttr, AttrKind::Text}},
+                     {kQAttr, AttrKind::Float}, {kWithRespectToAttr, AttrKind::Text},
+                     {kVectorAttr, AttrKind::Text}, {kComponentAttr, AttrKind::Text}},
                     subject);
     const auto support = attrs.find(kSupportAttr);
     need(support != attrs.end(), "X2",
@@ -1490,10 +1499,9 @@ Quantity Reader::read_quantity(const std::string& name, const std::string& kind,
                 role == attrs.end() ? std::nullopt
                                     : std::optional<std::string>(role->second.as_text()),
                 real(kLowerAttr), real(kUpperAttr));
-  // The relation as stored. Empty text would read as absent, so it is
-  // refused here; what the relation names is decided by validation once
-  // every quantity is read, whatever order they are stored in.
-  const auto relation_text = [&](const char* key) {
+  // Refuse explicit empty text before it could look like an absent part.
+  // Resolve relations and vector groups once all quantities are available.
+  const auto declaration_text = [&](const char* key) {
     const auto at = attrs.find(key);
     if (at == attrs.end()) return std::string();
     const std::string& given = at->second.as_text();
@@ -1502,11 +1510,13 @@ Quantity Reader::read_quantity(const std::string& name, const std::string& kind,
          subject);
     return given;
   };
-  q.relation.of = relation_text(kOfAttr);
-  q.relation.statistic = relation_text(kStatisticAttr);
-  q.relation.method = relation_text(kMethodAttr);
-  q.relation.with_respect_to = relation_text(kWithRespectToAttr);
+  q.relation.of = declaration_text(kOfAttr);
+  q.relation.statistic = declaration_text(kStatisticAttr);
+  q.relation.method = declaration_text(kMethodAttr);
+  q.relation.with_respect_to = declaration_text(kWithRespectToAttr);
   q.relation.q = real(kQAttr);
+  q.component.vector = declaration_text(kVectorAttr);
+  q.component.axis = declaration_text(kComponentAttr);
   return q;
 }
 

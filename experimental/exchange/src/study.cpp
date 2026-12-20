@@ -1258,6 +1258,9 @@ void check_attribution(const Study& study) {
        "a prediction is made from present inputs only and holds no missing value", path);
   need(in->relation.empty() && out->relation.empty(), "P7",
        "a prediction's input and output declare no relation; a model's ports carry none", path);
+  need(in->component.empty() && out->component.empty(), "P7",
+       "a prediction's input and output declare no vector component; a model's ports carry none",
+       path);
 }
 
 void check_rows(const std::vector<std::int64_t>& rows) {
@@ -1646,6 +1649,82 @@ void set_relation(Study& study, const std::string& quantity, Relation relation) 
   }
 }
 
+namespace {
+
+// Validate one declaration before comparing it with the other fields.
+std::size_t component_position(const Study& study, const Quantity& q) {
+  const auto& c = q.component;
+  const std::string path = quantity_path(q.name);
+  need(!c.vector.empty() && !c.axis.empty(), "X2",
+       path + " needs both a vector name and a component axis", path);
+  check_name(c.vector, path);
+  need(q.association == Association::Node || q.association == Association::Cell, "X2",
+       path + " is " + quantity_description(q) + ". Only a node or cell field can be a component",
+       path);
+  std::size_t at = 0;
+  while (at < kMaxDimensions && c.axis != kComponentAxes[at]) ++at;
+  need(at < kMaxDimensions, "X2", path + " needs a component axis of x, y or z", path);
+  const Support* s = study.find_support(q.support);
+  need(s && at < s->dimensions, "X3",
+       path + ": support " + quoted(q.support) + " has no " + quoted(c.axis) + " coordinate",
+       path);
+  return at;
+}
+
+}  // namespace
+
+void check_components(const Study& study, const Quantity* pending) {
+  struct Group {
+    const Quantity* first;
+    std::array<const Quantity*, kMaxDimensions> by_axis;
+  };
+  std::map<std::string, Group> groups;
+  const auto check = [&](const Quantity& q) {
+    const auto& c = q.component;
+    if (c.empty()) return;
+    const std::size_t at = component_position(study, q);
+    Group& g = groups.try_emplace(c.vector, Group{&q, {}}).first->second;
+    const Quantity& first = *g.first;
+    if (first.association != q.association || first.support != q.support || first.axes != q.axes) {
+      throw Error("X3", quoted(q.name) + " and " + quoted(first.name) + " in vector " +
+                            quoted(c.vector) + " must share a support, location and ordered axes",
+                  quantity_path(q.name));
+    }
+    if (first.units != q.units) {
+      throw Error("X9", quoted(q.name) + " and " + quoted(first.name) + " in vector " +
+                            quoted(c.vector) + " must have the same units",
+                  quantity_path(q.name));
+    }
+    if (const auto* other = g.by_axis[at]) {
+      throw Error("X2", quoted(q.name) + " and " + quoted(other->name) + " in vector " +
+                            quoted(c.vector) + " both declare direction " + quoted(c.axis),
+                  quantity_path(q.name));
+    }
+    g.by_axis[at] = &q;
+  };
+  for (const Quantity& q : study.quantities) check(q);
+  if (pending) check(*pending);
+}
+
+void set_component(Study& study, const std::string& quantity, Component component) {
+  need(!study.attribution, "P7",
+       "a prediction holds the quantities its attribution fixes; they declare no vector "
+       "component",
+       "attribution");
+  Quantity& q = quantity_named(study, quantity);
+  // Decided whole, with the rest of its group: swapped in and, refused,
+  // swapped back. Neither swap throws.
+  static_assert(std::is_nothrow_swappable<Component>::value,
+                "a component swaps without throwing");
+  std::swap(q.component, component);
+  try {
+    check_components(study);
+  } catch (...) {
+    std::swap(q.component, component);
+    throw;
+  }
+}
+
 void add_row_label(Study& study, RowLabel l) {
   const std::string path = label_path(l.name);
   check_unused(study, l.name, path);
@@ -1999,6 +2078,8 @@ void validate(const Study& study) {
   // Every quantity is in the study, so each relation is decided against all
   // of them, whatever order they were added or read in.
   check_relations(study);
+  // Likewise each vector's components, in one pass over the quantities.
+  check_components(study);
   // Each quantity and label now holds exactly what its axes need, so this
   // counts what reading the study back would allocate.
   check_total_bytes(study, study.rows.size(), has_reasons);
@@ -2107,6 +2188,7 @@ std::uint64_t QuantitySupply::check_joins(const Study& study, std::uint64_t& oth
   // With the reasons supplied so far: none at the declaration, all of them
   // when it joins the study.
   check_declaration(q_, q_.role, q_.lower, q_.upper);
+  if (!q_.component.empty()) check_components(study, &q_);
   const std::uint64_t held = total_bytes(study, study.rows.size(), has_reasons);
   check_bytes(held + quantity_bytes(values, q_.values.dtype(), has_reasons(q_)));
   others = held;
