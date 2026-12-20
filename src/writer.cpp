@@ -658,8 +658,10 @@ void Writer::declare_array(const Array& a) {
 }
 
 void Writer::declare_label(const std::string& name, const std::string& role,
-                           const std::vector<std::string>& categories) {
+                           const std::vector<std::string>& categories, DType dtype) {
   need_open();
+  need(dtype == DType::Int32 || dtype == DType::Int64, "E4",
+       name + ": label codes must be int32 or int64", name);
   need_no_runs("declaring a label");
   check_new_root_name(name);
   need(kLabelRoles.count(role) == 1, "",
@@ -681,6 +683,7 @@ void Writer::declare_label(const std::string& name, const std::string& role,
   l.name = name;
   l.role = role;
   l.category = name;
+  l.dtype = dtype;
   schema_.labels.push_back(l);
   schema_.tables[name] = categories;
 }

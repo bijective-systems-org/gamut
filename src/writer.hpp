@@ -106,8 +106,9 @@ class Writer {
   void set_attribute(const std::string& name, const std::string& value);
   void declare_parameter(const Parameter& p);
   void declare_array(const Array& a);
+  // New labels use int32. A lossless restoration may need int64 (§10.1).
   void declare_label(const std::string& name, const std::string& role,
-                     const std::vector<std::string>& categories);
+                     const std::vector<std::string>& categories, DType dtype = DType::Int32);
   void declare_result(const Result& r);
   void declare_mesh_label(const MeshLabel& m,
                           const std::vector<std::string>& categories);

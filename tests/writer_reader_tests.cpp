@@ -236,6 +236,29 @@ void test_table_run_at_a_time() {
   if (!std::getenv("GAMUT_KEEP")) std::remove(path.c_str());
 }
 
+void test_label_width() {
+  const std::string path = "wr_label_width.gamut";
+  {
+    auto w = Writer::create(path, "tests", "", "fixed");
+    CHECK(rule_of([&] { w->declare_label("run", "group", {"a"}, DType::Float64); }) == "E4");
+    w->declare_label("run", "group", {"a", "b"}, DType::Int64);
+    w->declare_label("part", "split", {"train", "test"});
+    Batch b;
+    b.runs = 2;
+    b.names["run"] = {"b", "a"};
+    b.names["part"] = {"train", "test"};
+    w->add_runs(b);
+    w->close();
+  }
+  {
+    auto r = Reader::open(path);
+    CHECK(r->schema().label("run")->dtype == DType::Int64);
+    CHECK(r->schema().label("part")->dtype == DType::Int32);
+    CHECK(read_i64(*r, "run") == std::vector<std::int64_t>({1, 0}));
+  }
+  if (!std::getenv("GAMUT_KEEP")) std::remove(path.c_str());
+}
+
 void test_shared_fixed() {
   const std::string path = "wr_shared.gamut";
   {
@@ -2779,6 +2802,7 @@ int main(int argc, char** argv) {
 #endif
   const std::vector<std::pair<const char*, std::function<void()>>> tests = {
       {"table", test_table_run_at_a_time},
+      {"label_width", test_label_width},
       {"last_row_id", test_last_row_id},
       {"rejected_instance_counts", test_rejected_instance_counts_are_not_summed},
       {"shared_fixed", test_shared_fixed},
