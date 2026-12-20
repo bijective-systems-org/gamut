@@ -403,6 +403,8 @@ GAMUT_API int gamut_exchange_quantity_relation(const gamut_exchange* s, int64_t 
  * axis ("x", "y" or "z"). A vector may be incomplete. Its fields
  * have the same support, site or cell location, ordered axes and units.
  * The axis must exist on that support and occur only once in the vector.
+ * A component cannot define a model port (M3) or serve as a prediction
+ * input (P2).
  *
  * Set both strings on an existing field, or pass two NULLs to clear
  * the pair. An empty string is invalid. On failure nothing changes.
@@ -611,11 +613,13 @@ GAMUT_API int gamut_exchange_open(const char* path, gamut_exchange** out, gamut_
 
 /* --- Revisions (SPEC.md section 6) ----------------------------------------
  * Writes to a new file at path revision `revision` of base: base's rows
- * and then batch's, under base's file_id, note, description and marking, with base's
- * revision as its parent.  base has a file_id and a revision below
- * `revision`; batch has no file_id, revision, parent_revision, description or note, the
- * marking of base, new row IDs, and the same supports, axes, quantities
- * (input declarations and run groups included), correspondences, row
+ * and then batch's, with base's file_id, note, keyed notes, description
+ * and marking. The base has a file_id and a revision below `revision`
+ * that becomes the parent. The batch has no file_id, revision or
+ * parent_revision (R1), no description, note or keyed notes and the
+ * same marking as base (R2). Supply new row IDs and the same supports,
+ * axes, quantities (including input declarations, run groups, relationships
+ * and vector components), correspondences, row
  * labels (role, dtype and dictionary in the same order) and
  * generalisation group (rules R1 to R4).  Each row label takes base's
  * codes, then batch's.  Match fixed sites and cells by local ID in

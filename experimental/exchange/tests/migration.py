@@ -880,6 +880,26 @@ def fixed_mesh(root):
     blocked = refused("lift", other, out, NEW_ID, code=2, target=out)
     check(b"/mesh/node_fields/vz" in blocked, "missing direction not reported")
 
+    # A derivative of a scalar with respect to node position uses the
+    # same attribute name. Neither an axis alone nor an added vector
+    # makes a position derivative representable by the draft.
+    derivative = root / "position.gamut"
+    fields = {"dp": {"at": "node", "units": "Pa m-1", "of": "p",
+                     "with_respect_to": "coordinates", "axis": "x"}}
+    with gamut.create(str(derivative), writer=WRITER, mesh="shared", per="fixed",
+                      coordinates={"units": "m", "axes": 2}, scalars={"p": "Pa"},
+                      fields=fields) as s:
+        s.set_mesh(np.array([[0., 1.]]))
+        s.add_run({"p": 2.0}, fields={"dp": [4.]})
+    path = "/mesh/node_fields/dp"
+    for vector in (False, True):
+        if vector:
+            with h5py.File(derivative, "r+") as f:
+                f[path].attrs.create("vector", b"gradient", dtype=h5py.string_dtype("utf-8", 8))
+        check(gamut.validate(str(derivative)).ok, "invalid coordinate derivative fixture")
+        blocked = refused("lift", derivative, out, NEW_ID, code=2, target=out)
+        check(path.encode() in blocked, "coordinate derivative not refused at its field")
+
     # A legal raw code in the legacy file can mean "missing" to netCDF.
     # The draft reserves that value. It must never be silently masked.
     for case in ("fill", "name", "empty"):
