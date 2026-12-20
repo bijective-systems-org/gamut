@@ -542,9 +542,8 @@ std::string other_attribute(const std::string& a) {
       {"axis", "the axis of a coordinate derivative or of a component this mapping does not "
                "carry"},
       {"vector", "a vector component this mapping does not carry"},
-      {"model", "names a model that computes the values; carried only on a scalar result of a "
-                "model file"},
-      {"output", "names a model's output; carried only on a scalar result of a model file"},
+      {"model", "the model name belongs on a result in a model file"},
+      {"output", "the output key belongs on a result in a model file"},
       {"_QuantizeBitRoundNumberOfSignificantBits",
        "a BitRound declaration, carried only on a floating result this mapping carries"},
       {"_FillValue", "declares a fill value; the draft holds no fill values"},
@@ -2210,7 +2209,7 @@ class Mapper {
     return {kPreserved, "the operation's inputs, in the order the model takes them"};
   }
 
-  // A scalar result's `model` or `output` as the gamut/1 writer stores it:
+  // A result's `model` or `output` as the gamut/1 writer stores it:
   // the operation that gives the result, or the operation's key for it.
   Verdict served(const std::string& path, const std::string& a, const internal::Result& r) const {
     std::string text;
