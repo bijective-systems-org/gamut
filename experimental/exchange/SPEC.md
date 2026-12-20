@@ -306,7 +306,7 @@ missing values requires a reason buffer. Choose the native buffer type
 with `gamut_exchange_quantity_dtype`. A request for another type fails
 before writing to the buffer. Use `gamut_exchange_quantity_typed_values`
 for a constant, a whole row quantity or a whole node field on a fixed
-support. Use a block read (section 2.7) for cell fields, changing
+or moving support. Use a block read (section 2.7) for cell fields, changing
 supports and selections.
 
 ### 2.7 Reading blocks
@@ -316,9 +316,9 @@ before choosing a block call. All calls copy from a study in memory.
 
 | Quantity | Call | Support argument |
 |---|---|---|
-| Row or fixed node | `gamut_exchange_typed_block` | NULL |
+| Row or node on a fixed or moving support | `gamut_exchange_typed_block` | NULL |
 | Changing node | `gamut_exchange_typed_block` | Expected support name |
-| Fixed cell | `gamut_exchange_cell_block` | Expected support name |
+| Cell on a fixed or moving support | `gamut_exchange_cell_block` | Expected support name |
 
 The float64 calls `gamut_exchange_quantity_block` for rows and dense
 node fields and `gamut_exchange_changing_block` for changing nodes follow
@@ -328,8 +328,8 @@ the same selection rules.
   ID the study does not hold, or one given twice, is refused. Rows are
   never selected by position, and an empty list selects no rows.
 - A block takes whole rows of a changing support (section 2.9). Its
-  sample dimension cannot take a span. A fixed or moving support or a fixed axis,
-  identified by name, can be restricted to the positions
+  sample dimension cannot take a span. A fixed axis or the site or cell dimension
+  of a fixed or moving support, identified by name, can be restricted to the positions
   `[start, start + count)`, `0 <= start <= start + count <= extent`, or is
   taken whole when no span names it. A span of the rows, of a dimension
   the quantity lacks, or a second span of one dimension is refused. Spans

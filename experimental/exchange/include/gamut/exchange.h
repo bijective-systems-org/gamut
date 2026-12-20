@@ -768,13 +768,13 @@ GAMUT_API int gamut_exchange_quantity(const gamut_exchange* s, int64_t index, ch
                                       size_t name_size, char* units, size_t units_size,
                                       char* support, size_t support_size, int64_t* n_values,
                                       gamut_error* err);
-/* All values of a float64 row or fixed node quantity, in C order. Use
+/* All values of a float64 row or dense node quantity, in C order. Use
  * gamut_exchange_quantity_values_with_reasons if any may be missing.
  * Both calls refuse cell fields and fields on changing supports. Read
  * those with gamut_exchange_cell_block or gamut_exchange_changing_block. */
 GAMUT_API int gamut_exchange_quantity_values(const gamut_exchange* s, int64_t index,
                                              double* values, int64_t capacity, gamut_error* err);
-/* Values and reasons for a float64 row or fixed node quantity, in C order,
+/* Values and reasons for a float64 row or dense node quantity, in C order,
  * each needing the quantity's n_values: a missing value is NaN beside its
  * nonzero code; a quantity with every value present gives every code 0.
  * *n_missing is the number of missing values.  values may be NULL, and
@@ -790,7 +790,7 @@ GAMUT_API int gamut_exchange_quantity_values_with_reasons(const gamut_exchange* 
  * GAMUT_INT64. */
 GAMUT_API int gamut_exchange_quantity_dtype(const gamut_exchange* s, int64_t index, int* dtype,
                                             gamut_error* err);
-/* Values and reasons for a constant, row or fixed node quantity of any
+/* Values and reasons for a constant, row or dense node quantity of any
  * type.  dtype names the type of the caller's values buffer and must be the
  * quantity's own (gamut_exchange_quantity_dtype); another fails, so no value
  * is converted or read as another type.  values receives n_values elements
@@ -832,7 +832,7 @@ typedef struct gamut_exchange_span {
   int64_t count;
 } gamut_exchange_span;
 
-/* A block of a quantity of fixed sites copied from the study in memory,
+/* A block of a row quantity or a node field on fixed or moving sites,
  * with its reason codes.  Its rows are those whose IDs row_ids holds, in
  * that order, each once.  n_rows 0 selects none.  Supply at most one span
  * per non-row dimension, in any order.  Omitted dimensions are read in
