@@ -84,6 +84,14 @@ class _Error(C.Structure):
     _fields_ = [("rule", C.c_char * 8), ("path", C.c_char * 512), ("message", C.c_char * 2048)]
 
 
+class _Note(C.Structure):  # gamut_exchange_note
+    _fields_ = [("key", _S), ("kind", C.c_int), ("text", _S), ("integer", _I64),
+                ("real", C.c_double)]
+
+
+_NOTE_TEXT, _NOTE_INT64, _NOTE_FLOAT64 = 1, 2, 3
+
+
 class _Span(C.Structure):  # gamut_exchange_span
     _fields_ = [("dimension", C.c_char_p), ("start", C.c_int64), ("count", C.c_int64)]
 
@@ -144,6 +152,10 @@ _SIGNATURES = {
     "gamut_exchange_format": (_S, []),
     "gamut_exchange_new": (C.c_int, [_HP, _ERR]),
     "gamut_exchange_release": (None, [_H]),
+    "gamut_exchange_set_notes": (C.c_int, [_H, C.POINTER(_Note), _I64, _ERR]),
+    "gamut_exchange_note_count": (C.c_int, [_H, _I64P, _ERR]),
+    "gamut_exchange_note_at": (
+        C.c_int, [_H, _I64, _BUF, _SZ, _INTP, _BUF, _SZ, _I64P, _F64P, _ERR]),
     "gamut_exchange_set_text": (C.c_int, [_H, _S, _S, _ERR]),
     "gamut_exchange_set_revision": (C.c_int, [_H, _I64, C.c_int, _I64, _ERR]),
     "gamut_exchange_set_rows": (C.c_int, [_H, _I64P, _I64, _ERR]),
@@ -189,6 +201,8 @@ _SIGNATURES = {
     "gamut_exchange_axis_label": (C.c_int, [_H, _I64, _I64, _BUF, _SZ, _SZP, _ERR]),
     "gamut_exchange_create_model": (
         C.c_int, [_H, _S, _S, _S, _I64, _S, _U8P, _I64, _S, _ERR]),
+    "gamut_exchange_create_model_with_notes": (
+        C.c_int, [_H, _S, _S, _S, _I64, _S, _U8P, _I64, C.POINTER(_Note), _I64, _S, _ERR]),
     "gamut_exchange_get_attribution": (
         C.c_int,
         [_H, _INTP, _BUF, _SZ, _BUF, _SZ, _I64P, _BUF, _SZ, _I64P, _BUF, _SZ, _BUF, _SZ, _ERR]),
@@ -241,6 +255,18 @@ def _int64(value: int, what: str) -> int:
     if not -(2**63) <= int(value) < 2**63:
         raise ValueError(f"{what}: {int(value)} is outside int64")
     return int(value)
+
+
+def _notes(entries: dict[str, str | int | float]):
+    def entry(key, value):
+        name = _text(key, "note key")
+        if isinstance(value, str):
+            return _Note(name, _NOTE_TEXT, _text(value, "note text"))
+        if isinstance(value, (float, np.float64)):
+            return _Note(name, _NOTE_FLOAT64, real=value)
+        return _Note(name, _NOTE_INT64, integer=_int64(value, "note"))
+
+    return (_Note * len(entries))(*(entry(k, v) for k, v in entries.items()))
 
 
 def _array(a: np.ndarray, dtype: type, ndim: int, what: str) -> np.ndarray:
@@ -365,6 +391,11 @@ class Study:
         return self._lib.call(name, self.handle, *args)
 
     # Building
+
+    def set_notes(self, entries: dict[str, str | int | float]) -> None:
+        """Replace all public notes. An empty dictionary clears them."""
+        notes = _notes(entries)
+        self._call("gamut_exchange_set_notes", notes, len(notes))
 
     def set_text(self, key: str, value: str | None) -> None:
         self._call("gamut_exchange_set_text", _text(key, "key"),
@@ -646,16 +677,39 @@ class Study:
 
     def create_model(self, input: str, output: str, model_id: str, revision: int,
                      operator: str, payload: np.ndarray,
-                     path: str | os.PathLike[str]) -> str:
-        """Store the application's operator name and bytes with both ports."""
+                     path: str | os.PathLike[str], *,
+                     notes: dict[str, str | int | float] | None = None) -> str:
+        """Store the application's operator, bytes and its own optional notes."""
         _array(payload, np.uint8, 1, "payload")
-        err = self._call("gamut_exchange_create_model", _text(input, "input"),
+        entries = _notes({} if notes is None else notes)
+        err = self._call("gamut_exchange_create_model_with_notes", _text(input, "input"),
                          _text(output, "output"), _text(model_id, "model_id"),
                          _int64(revision, "revision"), _text(operator, "operator"),
-                         _u8p(payload), payload.size, _path(path))
+                         _u8p(payload), payload.size, entries, len(entries), _path(path))
         return err.message.decode("utf-8", "replace")
 
     # Inspecting
+
+    def notes(self) -> dict[str, str | int | float]:
+        """Producer annotations. Read the file's marking separately with text("marking")."""
+        count = _I64()
+        self._call("gamut_exchange_note_count", C.byref(count))
+        key, text = C.create_string_buffer(NAME_SIZE), C.create_string_buffer(TEXT_SIZE)
+        kind, integer, real = C.c_int(), _I64(), C.c_double()
+        result = {}
+        for i in range(count.value):
+            self._call("gamut_exchange_note_at", i, key, NAME_SIZE, C.byref(kind), text,
+                       TEXT_SIZE, C.byref(integer), C.byref(real))
+            if kind.value == _NOTE_TEXT:
+                value = text.value.decode("utf-8")
+            elif kind.value == _NOTE_INT64:
+                value = integer.value
+            elif kind.value == _NOTE_FLOAT64:
+                value = real.value
+            else:
+                raise ValueError(f"unknown public note kind {kind.value}")
+            result[key.value.decode("utf-8")] = value
+        return result
 
     def text(self, key: str) -> str | None:
         buf = C.create_string_buffer(TEXT_SIZE)

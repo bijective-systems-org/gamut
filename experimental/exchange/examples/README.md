@@ -6,6 +6,7 @@ Runnable examples of the `gamut-draft/2` C interface. The
 | File | Shows |
 |---|---|
 | [quickstart.py](quickstart.py) | scalar rows without a support, written and read back |
+| [notes.py](notes.py) | distinguish a file's distribution statement from a marking on a probe |
 | [runs.py](runs.py) | the last observation in a held-out run, using the split, group and time declarations |
 | [limits.py](limits.py) | a quantile selected by its target, compared with a constant in the same units |
 | [vibration.py](vibration.py) | fixed frequency and direction axes, a withheld value, and a block read by row ID, coordinate and label |
@@ -13,6 +14,7 @@ Runnable examples of the `gamut-draft/2` C interface. The
 | [cells.py](cells.py) | look up pressure at each corner of two cells that share an edge |
 | [face_flux.py](face_flux.py) | distinguish a site reading from a face reading with the same ID |
 | [regions.py](regions.py) | find inlet edges and their vertex IDs before the first run |
+| [components.py](components.py) | find the same vector component under two different field names |
 | [coupled.py](coupled.py) | two supports, a revision and a fitted model for the C example |
 | [moving.py](moving.py) | two changing supports, the samples of chosen rows by row ID, and a revision that adds an instance |
 | [evaluate_model.c](evaluate_model.c) | the application that interprets `example.affine/1` and supplies predictions |

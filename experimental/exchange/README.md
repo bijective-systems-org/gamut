@@ -68,6 +68,32 @@ The file goes to a temporary directory that is removed afterwards. With
 `--out DIR` it is kept in `DIR`, a new directory the example creates. An
 existing directory is refused.
 
+## Where is the distribution statement?
+
+Read `study.text("marking")` for the producer's whole-file statement.
+An absent statement tells you nothing about permission to share a file.
+Gamut records the text. Your application decides how to handle the file.
+
+[notes.py](examples/notes.py) records a second kind of marking, the stripe
+on a probe, alongside its serial number and gain.
+
+```bash
+python3 experimental/exchange/examples/notes.py build/libgamut.dylib
+```
+
+```text
+Distribution: Example data for the design team
+Probe replaced before the run.
+Probe 9007199254740993 (blue stripe), gain 0.125
+```
+
+`study.text("note")` gives the sentence about the replacement.
+`study.notes()["marking"]` gives the stripe. These public notes hold
+text, int64 or float64. Keep measurements with units in quantities.
+Use `set_notes` to replace the entire collection on a new study.
+A model takes its own notes when created. It inherits the layout's
+distribution statement only.
+
 ## Find the last observation in the test run
 
 The last row in a file need not be the last observation. In
@@ -500,9 +526,10 @@ gives the calls and the coverage checks.
 
 **Adding rows.** A revision combines a base study with a batch, an
 anonymous study holding only the new rows. The batch has no `file_id`,
-revision, note or descriptive text. Repeat the base's marking, supports,
-quantities, correspondences and generalisation group. Row labels use
-the same declarations and supply codes for the new rows. Fixed axes
+revision, note, keyed notes or descriptive fields. Repeat the base's
+marking, supports, quantities, correspondences and generalisation group.
+Row labels use the same declarations and supply codes for the new rows.
+Fixed axes
 must match in name, kind, units and order, including every coordinate
 or label.
 

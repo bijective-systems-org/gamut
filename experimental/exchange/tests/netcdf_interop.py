@@ -398,6 +398,91 @@ def check_cells(lib, folder):
         np.testing.assert_equal(study.quantity("p")[2], np.arange(10.).reshape(2, 5))
 
 
+def check_notes(lib, folder):
+    # An independent producer. The first two keys also name file metadata.
+    source = folder / "notes.nc"
+    copy = folder / "copy-notes.nc"
+    write(source)
+    expected = {"marking": "indigo  ", "title": "ΔT", "serial": 2**53 + 1, "offset": -0.0}
+    with netCDF4.Dataset(source, "r+") as f:
+        f.gamut_note_marking = b"indigo  "
+        f.gamut_note_title = "ΔT".encode()
+        f.gamut_note_serial = np.int64(expected["serial"])
+        f.gamut_note_offset = np.float64(-0.0)
+    with lib.open_study(source) as study:
+        notes = study.notes()
+        np.testing.assert_equal(notes, expected)
+        np.testing.assert_equal(np.signbit(notes["offset"]), True)
+        np.testing.assert_equal(study.text("marking"), MARKING)
+        with np.testing.assert_raises(ExchangeError):
+            study.set_notes({})
+        study.create(copy)
+    with netCDF4.Dataset(copy) as f:
+        np.testing.assert_equal(f.gamut_note_serial, expected["serial"])
+        np.testing.assert_equal(f.gamut_note_marking, expected["marking"])
+        np.testing.assert_equal(f.gamut_note_title, expected["title"])
+        np.testing.assert_equal(np.signbit(f.gamut_note_offset), True)
+    check_changes(lib, source, folder / "bad-note.nc", [
+        ("/", "gamut_note_offset", np.float32(1.0), "X4"),
+        ("/", "gamut_note_bad", np.bytes_(b"bad\x00key"), "X4"),
+        ("/", "gamut_note_" + "x" * 129, 0, "X3"),
+        ("/", "gamut_note_gamut_x", np.int64(8), "X3"),
+        ("/", "gamut_note_", np.int64(8), "X3"),
+        ("/", "gamut_note_offset", np.array([1.0, 2.0]), "X4"),
+        ("/", "gamut_note_serial", np.uint64(3), "X4"),
+        ("/row", "gamut_note_description", "delta", "X2"),
+    ])
+
+    # Base notes survive. There is no implicit merge of batch notes.
+    with lib.new_study() as base, lib.new_study() as batch:
+        for study, i in ((base, 0), (batch, 1)):
+            study.set_rows(ROWS[i:i + 1])
+            study.add_quantity("p", "Pa", np.array([12.0 + i]))
+        base.set_text("file_id", "notes")
+        base.set_revision(1)
+        base.set_text("note", "keep")
+        base.set_notes({"note": "", "row": 2**63 - 1, "low": -(2**63), "gain": -0.0})
+        batch.set_notes({"extra": ""})
+        out = folder / "more.nc"
+        with np.testing.assert_raises(ExchangeError) as caught:
+            base.create_revision(batch, 2, out)
+        np.testing.assert_equal(caught.exception.rule, "R2")
+        np.testing.assert_equal(out.exists(), False)
+        batch.set_notes({})
+        base.create_revision(batch, 2, out)
+        with lib.open_study(out) as back:
+            np.testing.assert_equal(back.text("note"), "keep")
+            np.testing.assert_equal(back.notes(), base.notes())
+            np.testing.assert_equal(np.signbit(back.notes()["gain"]), True)
+
+    with lib.new_study() as study:
+        study.set_rows(ROWS)
+        study.add_quantity("p", "Pa", np.array([2.0, 4.0]))
+        # 1,024 keys and exactly 4 MiB, counting four bytes per key.
+        full = {f"N{i:03x}": "z" * 4092 for i in range(1024)}
+        study.set_notes(full)
+        for notes in ({"": 1}, {"gamut_a": 1}, {"x": np.inf}, {"x": np.nan},
+                      {"x": -9223372036854775806}, {"x": float.fromhex("0x1.ep+122")},
+                      {"x": "a" * 65489}, {**full, "N000": "z" * 4093}, {**full, "extra": ""}):
+            with np.testing.assert_raises(ExchangeError):
+                study.set_notes(notes)
+        for bad in (True, 2**63, "a\x00b", [1], np.float32(1)):
+            with np.testing.assert_raises((TypeError, ValueError)):
+                study.set_notes({"x": bad})
+        many = folder / "many-notes.nc"
+        study.create(many)
+        with lib.open_study(many) as back:
+            np.testing.assert_equal(back.notes(), full)
+        with netCDF4.Dataset(many) as f:
+            np.testing.assert_equal(f.gamut_note_N3ff, full["N3ff"])
+        # A long key leaves less space for text in the same HDF5 message.
+        limit = {"x": "a" * 65488, "y" * 128: "b" * 65360}
+        study.set_notes(limit)
+        study.create(folder / "long-notes.nc")
+        with lib.open_study(folder / "long-notes.nc") as back:
+            np.testing.assert_equal(back.notes(), limit)
+
+
 def check_components(lib, folder):
     # Equally shaped quantities need the same support and ordered axes.
     with lib.new_study() as s:
@@ -806,6 +891,7 @@ if __name__ == "__main__":
         check_support_dimensions(library, Path(folder))
         check_cells(library, Path(folder))
         check_components(library, Path(folder))
+        check_notes(library, Path(folder))
         check_cell_fields(library, Path(folder))
         check_support_revision(library, Path(folder))
         check_revision(library, Path(folder) / "revision.nc")
