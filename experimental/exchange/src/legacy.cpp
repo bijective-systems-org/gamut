@@ -1519,11 +1519,11 @@ class Mapper {
   // empty catalog only beside a cell field or label, which alone declare
   // them there. It may hold no node, with no instance.
   //
-  // A model file's mesh is never mapped: a contract's layout holds no support.
+  // Migration of a model file maps row quantities and labels only.
   std::string mesh_problem() const {
     if (model_file_) {
-      return "a mesh in a model file; a model contract's quantities lie on no support, so its "
-             "mesh, fields, mesh labels and coordinates are not mapped";
+      return "a mesh in a model file; migration does not map the mesh, fields, mesh labels "
+             "or coordinates of a model";
     }
     const internal::Mesh& m = s_.mesh;
     const File& f = rd_.file();
@@ -2193,7 +2193,7 @@ class Mapper {
     for (const std::string& in : m->inputs) {
       if (!seen.insert(in).second) return {kBlocked, "names one input twice"};
       if (in == "coordinates") {
-        return {kBlocked, "takes the mesh's coordinates, which a model contract does not hold"};
+        return {kBlocked, "takes mesh coordinates as an input, which migration does not map"};
       }
       const internal::Label* l = s_.label(in);
       if (l != nullptr && l->role != kCategoricalRole) {

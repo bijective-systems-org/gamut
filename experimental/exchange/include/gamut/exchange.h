@@ -428,9 +428,9 @@ GAMUT_API int gamut_exchange_add_constant(gamut_exchange* s, const char* name, c
  * leaves the study as it was.  Declaring an input role on a described
  * result, or removing the role of a derivative's with_respect_to, is
  * refused the same way (gamut_exchange_declare_input).  It is a builder,
- * refusing what the builders refuse.  A model port or a prediction's input
- * carrying a relation is refused (M3, P2), never dropped; a revision
- * requires the same relation in base and batch (R3).
+ * refusing what the builders refuse. A relation on a field model port
+ * or a prediction input is refused (M3, P2). A revision requires the
+ * same relation in base and batch (R3).
  *
  * gamut_exchange_quantity_relation describes the relation of quantity
  * `index`: *present is 1 when it has one, when of, statistic, method and
@@ -464,8 +464,8 @@ GAMUT_API int gamut_exchange_quantity_round_bits(const gamut_exchange* s, int64_
  * axis ("x", "y" or "z"). A vector may be incomplete. Its fields
  * have the same support, site or cell location, ordered axes and units.
  * The axis must exist on that support and occur only once in the vector.
- * A component cannot define a model port (M3) or serve as a prediction
- * input (P2).
+ * In a contract, bind the quantity name of each component. A component
+ * cannot define a field model port (M3) or serve as a prediction input (P2).
  *
  * Set both strings on an existing field, or pass two NULLs to clear
  * the pair. An empty string is invalid. On failure nothing changes.

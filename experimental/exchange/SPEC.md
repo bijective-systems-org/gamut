@@ -268,8 +268,10 @@ storage order.
 - Give both `gamut_vector` and `gamut_component`, or omit both. The
   vector name follows section 2.1. It groups fields within the study
   and does not refer to another object.
-- Only node and cell results may be components. The component is `x`,
-  `y` or `z` for the first, second or third coordinate of that support.
+- Only node and cell fields may be components. In a model contract,
+  bind each component by its quantity name as an input or a result
+  (section 7.4). Use `x`, `y` or `z` for the first, second or third
+  coordinate of the support.
   The coordinate must exist.
 - Fields of one vector share a support, site or cell association,
   ordered list of fixed axes and units. Each direction may occur at
@@ -740,6 +742,10 @@ use `[gamut_cells_S]` for every support kind.
   writes it. The scale is one-dimensional, numeric and fixed in length.
   It has no allocated data and no custom fill value. A reader refuses
   either with X6, since writing the dimension again would discard values.
+  The draft writer uses big-endian float32 for this empty scale and
+  appends the length right-justified in ten columns to `NAME`. A reader
+  accepts either byte order and checks only the prefix. The byte order
+  of a scale with no values has no bearing on the variable it indexes.
 - Every axis of every other dataset has exactly one dimension scale
   attached, and it is the one in the table, by object identity. A node
   quantity must use its support's scale in second position for fixed
@@ -1133,7 +1139,12 @@ observation.
 
 The root has the metadata and identity of section 7.1. The presence
 of the group `/gamut_operators` selects this layout. The other members
-follow section 3, including a zero-length `row`. A contract can declare
+follow section 3. Store `row` and the quantities that use it as contiguous
+HDF5 datasets with a fixed row extent of zero. For example, `wall` with
+three stations has current and maximum shape `[0, 3]`. The rules for
+empty arrays inside `data` are different (below).
+
+A contract can declare
 quantities, fixed axes, fixed supports with or without cells, constants
 and categorical row labels. Each support has at least one site. Every
 support and axis is used by a quantity. There are no correspondences,
@@ -1165,8 +1176,9 @@ supports. The middle uses a fixed axis. No mapping between positions
 follows from the extents.
 
 The group has no attributes. It holds 1 to 64 groups, each named for
-one operation. Operation names follow section 2.1 in a namespace of their
-own. Each of these groups has one child group, `data`, and the following
+one operation. Operation names have their own namespace. The naming rules
+of section 2.1 still reserve `row` and the prefix `gamut_`. Each operation
+group has one child group, `data`, and the following
 text attributes, stored as in section 3.
 
 | Attribute | Meaning |
@@ -1189,8 +1201,9 @@ Each `data` group holds a dictionary under the
 specifies that the operation has no stored parameters. No entry at its
 top level may use `type`, `inputs` or `repr`. Child groups hold nested
 dictionaries. Each array has its own dimensions in the same group. The
-dimension on axis *i* of array *A* is `gamut_A_d<i>`, even if another
-dimension has the same length. No dimension has values of its own.
+dimension on zero-based axis *i* of array *A* is `gamut_A_d<i>`. For
+example, a 2 by 2 array `weights` uses `gamut_weights_d0` and
+`gamut_weights_d1` in that order. Neither dimension holds values.
 A dictionary array is unfiltered. A nonempty array is contiguous
 with fixed extents and fully allocated storage. An empty array uses
 chunked storage. Only its zero extents and their dimension scales are

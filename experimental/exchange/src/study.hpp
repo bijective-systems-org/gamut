@@ -416,7 +416,7 @@ const char* const kComponentAxes[kMaxDimensions] = {"x", "y", "z"};
 // role), says which other result it describes; check_relation decides it
 // against the study.
 //
-// `component`, only on a node or cell result, says which vector it is a
+// `component`, only on a node or cell field, says which vector it is a
 // component of and along which axis, independently of `relation`;
 // check_components decides it against the study.
 //
