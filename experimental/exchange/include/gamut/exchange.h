@@ -77,9 +77,7 @@ enum { GAMUT_EXCHANGE_COORDINATES = 1, GAMUT_EXCHANGE_LABELS = 2, GAMUT_EXCHANGE
 
 /* What a dimension of a quantity is, for gamut_exchange_quantity_dimension:
  * rows, sites or cells of a fixed or moving support, a fixed axis, or sampled
- * sites or cells of a changing support, packed in row order,
- * one packed dimension in place of the rows and sites (see Changing
- * supports below). */
+ * sites or cells of a changing support, packed in row order. */
 enum {
   GAMUT_EXCHANGE_ROW_DIMENSION = 1,
   GAMUT_EXCHANGE_SITE_DIMENSION = 2,
@@ -352,8 +350,8 @@ GAMUT_API int gamut_exchange_add_typed_quantity(gamut_exchange* s, const char* n
  * On a changing support use [cell samples, A1, ..., Ak] in row order.
  * Element types, fixed axes, counts and missing reasons follow
  * gamut_exchange_add_typed_quantity. Cell fields are supplied whole.
- * Read their values with gamut_exchange_cell_block. The earlier value
- * and block calls refuse them, even for equal node and cell counts. */
+ * Read shared cells with gamut_exchange_cell_block and changing cells
+ * with gamut_exchange_changing_cell_block. Node calls refuse both. */
 GAMUT_API int gamut_exchange_add_cell_quantity(
     gamut_exchange* s, const char* name, const char* units, const char* support,
     const char* const* axes, int64_t n_axes, int dtype, const void* values, int64_t n_values,
@@ -671,14 +669,12 @@ GAMUT_API int gamut_exchange_open(const char* path, gamut_exchange** out, gamut_
  * any order, keeping the base order.  Each cell must have the same type
  * and ordered site IDs (R3).  Repeat each mesh label with the same
  * declaration and the same code at each site or cell ID (R3).
- * For moving supports repeat the group link, if any. Positions at a
- * shared instance ID must agree by site ID. New instances follow
- * the base catalog in batch order. Selectors follow instance IDs.
- * For changing supports the
- * revision keeps the base catalog and appends new instances in batch
- * catalog order.  Match shared instances by ID and their sites by local
- * ID.  Each site must have the same point in both files.  Its values
- * and reasons follow the resulting site order.  Neither input changes.
+ * Moving and changing supports repeat the group link, if any. Append
+ * new instances in batch order and translate selectors by instance ID.
+ * A shared instance keeps the same positions by site ID. On a changing
+ * support match sites, cells and mesh label codes within each shared
+ * instance. Values and reasons follow the resulting local site or cell
+ * order. See SPEC.md section 6.1. Neither input changes.
  * The file is published as every new file is (see New files
  * above).  On success *appended, when not NULL, is the number of rows
  * batch added; it is not set otherwise. */
@@ -794,8 +790,8 @@ GAMUT_API int gamut_exchange_support_catalog_nd(
  * instance's in the catalog.  row_offsets (capacity >= n_rows + 1)
  * receives 0, then each row's sampled sites added.  *n_samples is the last
  * offset.  A fixed or moving support fails.  This describes geometry only, and
- * serves supports that hold no quantity: values are split by the offsets
- * gamut_exchange_changing_block returns with them, never by these. */
+ * serves supports that hold no quantity. Always split field values by the
+ * offsets returned with them. A cell field has its own offsets. */
 GAMUT_API int gamut_exchange_support_selection(const gamut_exchange* s, int64_t index,
                                                const int64_t* row_ids, int64_t n_rows,
                                                int64_t* instance_ids, int64_t ids_capacity,
@@ -810,8 +806,8 @@ GAMUT_API int gamut_exchange_quantity(const gamut_exchange* s, int64_t index, ch
                                       gamut_error* err);
 /* All values of a float64 row or dense node quantity, in C order. Use
  * gamut_exchange_quantity_values_with_reasons if any may be missing.
- * Both calls refuse cell fields and fields on changing supports. Read
- * those with gamut_exchange_cell_block or gamut_exchange_changing_block. */
+ * Both calls refuse cell fields and fields on changing supports.
+ * See gamut_exchange_quantity_dimension for the block readers. */
 GAMUT_API int gamut_exchange_quantity_values(const gamut_exchange* s, int64_t index,
                                              double* values, int64_t capacity, gamut_error* err);
 /* Values and reasons for a float64 row or dense node quantity, in C order,
@@ -846,19 +842,27 @@ GAMUT_API int gamut_exchange_quantity_typed_values(const gamut_exchange* s, int6
                                                    int64_t reasons_capacity, int64_t* n_values,
                                                    int64_t* n_missing, gamut_error* err);
 /* Any quantity: support is "" for constants and row quantities. *rank
- * counts rows, sites or cells if any, and fixed axes (on a changing support,
- * its sampled sites and fixed axes), at most 10; *n_values the product of their
- * extents.  A constant, and only a constant, has *rank 0 and one value. */
+ * counts the dimensions (at most 10), including all fixed axes. On a
+ * changing support a single sample dimension replaces the row and site
+ * or cell dimensions. *n_values is the product of the extents. Only a
+ * constant has *rank 0 and one value. */
 GAMUT_API int gamut_exchange_quantity_info(const gamut_exchange* s, int64_t index, char* name,
                                            size_t name_size, char* units, size_t units_size,
                                            char* support, size_t support_size, int64_t* rank,
                                            int64_t* n_values, gamut_error* err);
 /* Dimension d of a quantity, 0 <= d < rank: what it is (a
  * GAMUT_EXCHANGE_*_DIMENSION), its name ("row", the support's or the
- * axis's) and its extent. Dimension 1 of a cell field has role
- * GAMUT_EXCHANGE_CELL_DIMENSION and names its support. On a changing
- * support dimension 0 is a GAMUT_EXCHANGE_SAMPLE_DIMENSION of extent
- * n_samples. */
+ * axis's) and its extent. For fields the following dimension names the
+ * support and identifies the reader. Each role has prefix GAMUT_EXCHANGE_.
+ *
+ * Support         Field   d  Role                   Block reader
+ * fixed or moving node    1  SITE_DIMENSION         gamut_exchange_typed_block
+ * fixed or moving cell    1  CELL_DIMENSION         gamut_exchange_cell_block
+ * changing        node    0  SAMPLE_DIMENSION       gamut_exchange_typed_block
+ * changing        cell    0  CELL_SAMPLE_DIMENSION  gamut_exchange_changing_cell_block
+ *
+ * For changing fields, the extent counts the selected sites or cells
+ * across all rows. Pass the support name when reading their blocks. */
 GAMUT_API int gamut_exchange_quantity_dimension(const gamut_exchange* s, int64_t index,
                                                 int64_t d, int* role, char* name,
                                                 size_t name_size, int64_t* extent,
@@ -877,8 +881,8 @@ typedef struct gamut_exchange_span {
  * that order, each once.  n_rows 0 selects none.  Supply at most one span
  * per non-row dimension, in any order.  Omitted dimensions are read in
  * full.  The block keeps the quantity's rank and dimension order, even for
- * empty and singleton selections. Use gamut_exchange_cell_block for cells
- * and gamut_exchange_changing_block for changing supports.
+ * empty and singleton selections. For cells and changing supports see
+ * the reader list at gamut_exchange_quantity_dimension.
  *
  * extents receives one entry per dimension.  Obtain the rank from
  * gamut_exchange_quantity_info.  *n_values is the product of the extents.
@@ -896,7 +900,7 @@ GAMUT_API int gamut_exchange_quantity_block(const gamut_exchange* s, int64_t ind
                                             uint8_t* reasons, int64_t reasons_capacity,
                                             int64_t* n_values, int64_t* n_missing,
                                             gamut_error* err);
-/* A block of a quantity on a changing support, with the segmentation of
+/* A float64 node field on a changing support, with the segmentation of
  * its own rows.  The arguments and outputs are gamut_exchange_quantity_block's,
  * with support after index and instance_ids and row_offsets after reasons.
  *

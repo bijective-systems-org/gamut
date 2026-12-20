@@ -978,7 +978,8 @@ class Study:
 
     def selection(self, name: str, rows: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """Inspect geometry by row, even for a support without fields.
-        For a field, changing_block() returns its own IDs and offsets."""
+        Read changing_block() for nodes or changing_cell_block() for cells.
+        Each field block has its own instance IDs and row offsets."""
         _array(rows, np.int64, 1, "row IDs")
         i = self._find(SUPPORTS, name)
         ids = np.empty(rows.size, dtype=np.int64)

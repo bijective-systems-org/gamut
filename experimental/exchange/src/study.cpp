@@ -1312,11 +1312,14 @@ void check_fixed(const Support& s, const std::string& what) {
 }
 
 void check_fixed(const Study& study, const Quantity& q, const std::string& what) {
-  need(!on_changing_support(study, q), "",
-       quoted(q.name) + " is on the changing support " + quoted(q.support) + "; " + what +
-           " requires the same sites or cells in every row. Use gamut_exchange_changing_block " +
-           "for the samples and each row's instance ID and offsets",
-       "");
+  if (!on_changing_support(study, q)) return;
+  const char* reader = q.association == Association::Cell ? "gamut_exchange_changing_cell_block"
+                       : q.values.dtype() == DType::Float64 ? "gamut_exchange_changing_block"
+                                                           : "gamut_exchange_typed_block";
+  throw Error("", quoted(q.name) + " is on the changing support " + quoted(q.support) + ". " +
+                      what + " requires the same sites or cells in every row. Use " + reader +
+                      " for the samples and each row's instance ID and offsets",
+              "");
 }
 
 void check_changing(const Study& study, const Quantity& q, const std::string& support,

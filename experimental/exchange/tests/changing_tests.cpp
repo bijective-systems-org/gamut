@@ -1936,6 +1936,24 @@ void test_local_cell_buffers() {
   CHECK(bounds[0] == -1 && bounds[1] == -1 && id == -1 && got == -1);
   CHECK(copy(2, 1) == 0);
   CHECK(bounds[0] == 0 && bounds[1] == 1 && id == kBig && got == site);
+  // A rank-one cell field exposes its sample dimension at 0. Calls
+  // that cannot return row offsets point to the matching block reader.
+  const double pressure = 11.;
+  CHECK(gamut_exchange_add_cell_quantity(raw, "pressure", "Pa", "frame", nullptr, 0,
+                                         GAMUT_FLOAT64, &pressure, 1, nullptr, 0, &err) == 0);
+  int role = -1;
+  int64_t rank = -1, size = -1;
+  CHECK(gamut_exchange_quantity_info(raw, 0, nullptr, 0, nullptr, 0, nullptr, 0,
+                                     &rank, &size, &err) == 0);
+  CHECK(rank == 1 && size == 1);
+  CHECK(gamut_exchange_quantity_dimension(raw, 0, 0, &role, nullptr, 0, &size, &err) == 0);
+  CHECK(role == GAMUT_EXCHANGE_CELL_SAMPLE_DIMENSION && size == 1);
+  CHECK(gamut_exchange_quantity_values(raw, 0, nullptr, 0, &err) != 0);
+  CHECK(std::strstr(err.message, "gamut_exchange_changing_cell_block") != nullptr);
+  CHECK(gamut_exchange_cell_block(raw, 0, "frame", &row, 1, nullptr, 0, nullptr, 0,
+                                  GAMUT_FLOAT64, nullptr, 0, nullptr, 0, nullptr, nullptr,
+                                  &err) != 0);
+  CHECK(std::strstr(err.message, "gamut_exchange_changing_cell_block") != nullptr);
 }
 
 void test_moving_buffers() {

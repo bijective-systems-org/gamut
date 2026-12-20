@@ -272,9 +272,9 @@ const ex::Support& changing_support_at(const gamut_exchange* s, int64_t index, c
 const ex::Quantity& fixed_quantity_at(const gamut_exchange* s, int64_t index, const char* call) {
   const ex::Study& study = study_of(s);
   const ex::Quantity& q = at_index(study.quantities, index, "quantity");
+  ex::check_fixed(study, q, call);
   need(q.association != ex::Association::Cell,
        q.name + " is a cell field; use gamut_exchange_cell_block");
-  ex::check_fixed(study, q, call);
   return q;
 }
 
