@@ -344,12 +344,12 @@ See [the encodings](SPEC.md#31-reading-a-netcdf-writers-file).
 
 ## Running the examples as tests
 
-The Python examples and a test of the glue ([glue_test.py](examples/glue_test.py)),
+The Python examples and a test of the glue ([glue_test.py](examples/glue_test.py))
 run as tests when CMake finds Python 3.11 or later with NumPy.
 `vibration.py` and `moving.py` also run under `python -O`, since their
-checks do not use `assert`. With h5py, CMake runs the table and point
-[migration checks](tests/migration.py) separately on temporary files.
-Run `ctest -R migration` in the build directory to check both.
+checks do not use `assert`. With h5py, CMake runs separate
+[migration checks](tests/migration.py) for tables, point sets and meshes
+with cells. Run `ctest -R migration` in the build directory to check all three.
 
 ```bash
 (cd build && ctest -R exchange_)
@@ -430,11 +430,13 @@ gives the calls and the coverage checks.
 anonymous study holding only the new rows. The batch has no `file_id`,
 revision, note or descriptive text. It carries the base's marking, supports, quantities and
 correspondences. Fixed axes must match in name, kind, units and order,
-including every coordinate or label. The batch may list
-sites and correspondence pairs in any order. The core matches site IDs. A changing support keeps the base's catalog and
-appends the batch's new instances. An instance in both must have the same
-sites at the same points. Evaluation requires the model's input sites
-in the model's order (rule P2).
+including every coordinate or label. The batch may list sites, cells
+and correspondence pairs in any order. Each cell must have the same
+type and the same sequence of site IDs. Swapping two corners changes
+the cell and stops the revision. A changing support keeps the base's
+catalog and appends the batch's new instances. A shared instance must
+have the same sites at the same points. Model evaluation requires the
+input sites in the model's order, without cells (rule P2).
 
 **Units.** The core checks the syntax and compares unit strings exactly.
 The application owns any conversion, including the new values and units.
@@ -628,13 +630,17 @@ overwrite an existing file.
 
 The C interface, local glue in [examples/](examples) and test programs
 are experimental. The draft has no installed language packages, command
-line, standalone validator or VTK conversion. It has no cell fields or mesh labels,
-partial reads from disk, compression, appending in place, unit conversion, filling of
-missing values, cells on changing supports, models over fixed axes or
-meshed or changing supports,
-correspondences of changing supports, site realignment in evaluation,
-model implementations or automatic reading of `gamut/1` files. For what
-version 1 offers, see the
+line, standalone validator or VTK conversion. It reads whole files and
+writes new files. Compression, in-place updates and automatic reading
+of `gamut/1` files are unavailable.
+
+Fields attach to sites. The draft has no cell fields or mesh labels.
+Only fixed supports can have cells or correspondences. Model ports
+require fixed sites without cells or extra axes. Applications supply
+the model implementation, site alignment, unit conversions and any
+estimates for missing values.
+
+For what version 1 offers, see the
 [specification](../../SPEC.md), [meshes](../../docs/concepts/meshes.md),
 [models](../../docs/guide/07-models.md),
 [reading parts](../../docs/guide/08-reading-parts.md) and

@@ -26,7 +26,9 @@ def main():
             study.add_support("probes", "m", ids, np.array([[0., 0., 0.], [0., 0., 1.]]))
             study.add_quantity("pressure", "Pa", np.array([[105., 90.]]), "taps")
             study.add_quantity("temperature", "K", np.array([[310., 324.]]), "probes")
-            study.create(path)
+            notice = study.create(path)
+            if notice:
+                print(safe(notice))
 
         with lib.open_study(path) as study:
             unit, support, temperature = study.quantity("temperature")

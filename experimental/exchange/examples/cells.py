@@ -28,7 +28,9 @@ def main():
             study.set_cells("panel", np.array([10, 11], dtype=np.int64),
                             np.array([5, 9], dtype=np.uint8), np.array([0, 3, 7], dtype=np.int64),
                             np.array([20, 50, 30, 10, 20, 30, 40], dtype=np.int64))
-            study.create(path)
+            notice = study.create(path)
+            if notice:
+                print(safe(notice))
 
         with lib.open_study(path) as study:
             unit, support, pressure = study.quantity("pressure")

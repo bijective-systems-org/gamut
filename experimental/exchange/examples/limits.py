@@ -25,7 +25,9 @@ def write(lib, path):
         study.add_quantity("channel_7", "N", np.array([120., 124., 112.]))
         study.set_relation("channel_7", "force", statistic="quantile", q=0.95,
                            method="sample percentile")
-        study.create(path)
+        notice = study.create(path)
+        if notice:
+            print(safe(notice))
 
 
 def check_limit(study):

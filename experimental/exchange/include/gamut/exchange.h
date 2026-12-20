@@ -527,7 +527,9 @@ GAMUT_API int gamut_exchange_open(const char* path, gamut_exchange** out, gamut_
  * (input declarations and run groups included), correspondences, row
  * labels (role, dtype and dictionary in the same order) and
  * generalisation group (rules R1 to R4).  Each row label takes base's
- * codes, then batch's.  For changing supports the
+ * codes, then batch's.  Match fixed sites and cells by local ID in
+ * any order, keeping the base order.  Each cell must have the same type
+ * and ordered site IDs (R3).  For changing supports the
  * revision keeps the base catalog and appends new instances in batch
  * catalog order.  Match shared instances by ID and their sites by local
  * ID.  Each site must have the same point in both files.  Its values
@@ -803,11 +805,11 @@ typedef struct gamut_exchange_model gamut_exchange_model;
 
 /* Writes a new model file at path.  layout is a study holding input and
  * output as float64 node quantities without fixed axes on two different
- * fixed supports, each with at least one site (M4; a quantity with any
- * fixed axis, even of length 1, or of another element type is refused,
- * M3). Its other axes, quantities, row labels and group links do not
- * define the ports. The model takes both supports whole, the two
- * quantities' units and layout's marking, and none of its rows, values or
+ * fixed supports without cells. Each support has at least one site
+ * (M4). A support with cells, a fixed axis even of length 1 or another
+ * element type is refused (M3). Other axes, quantities, row labels and
+ * group links do not define the ports. The model takes both supports
+ * whole, the two quantities' units and layout's marking, but no rows, values or
  * note.  model_id (1 to 255 bytes) and revision (>= 1) are the model's
  * identity; no parent revision is set.  op is 1 to 255 bytes of UTF-8
  * (M2), stored and read back as given; no identity is recognized or
@@ -871,11 +873,11 @@ GAMUT_API int gamut_exchange_model_payload(const gamut_exchange_model* m, uint8_
  * failure).  query has a file_id and a revision, and the pair is not the
  * model's (P1): by convention a file_id and revision name one artifact.
  * The model's file_id at another revision is allowed.  The query holds the
- * model's input support by name, fixed, in the same units, with the same
- * site IDs in the same order at the same points (a query listing them in
- * another order is refused, not realigned), and the input quantity by
- * name, a float64 node quantity on it without fixed axes in the port's
- * units (P2).
+ * model's input support by name, fixed and without cells, in the same
+ * units, with the same site IDs in the same order at the same points.
+ * A query listing them in another order is refused.  The input quantity
+ * has the port's name and units and is a float64 node quantity on that
+ * support without fixed axes (P2).
  * Nothing else of query is read.  Data in the query that looks like the
  * output, even under the output's name, is not an input: it is ignored,
  * never compared, and has no implied correspondence to the model's output.
