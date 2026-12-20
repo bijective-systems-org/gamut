@@ -43,7 +43,7 @@ cmake --build build -j2
 Python finds the core in `build/` when run from the checkout:
 
 ```bash
-pip install numpy pytest h5py pint xarray netCDF4 pyvista pandas
+pip install numpy pytest h5py xarray netCDF4 pyvista pandas
 cd python && python -m pytest -q tests
 ```
 

@@ -162,7 +162,7 @@ jobs:
           PYTHON: python
         run: |
           sudo apt-get install -y -q libhdf5-dev     # the foreign 1.10 the test preloads
-          python -m pip install -q pint xarray netCDF4 pyvista pandas
+          python -m pip install -q xarray netCDF4 pyvista pandas
           bash tests/two_hdf5_linux.sh
 
   # MATLAB on a GitHub-hosted runner is licensed by MathWorks for public

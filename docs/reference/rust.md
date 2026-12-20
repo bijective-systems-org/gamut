@@ -95,9 +95,8 @@ bounds or on one, negative below them, positive above.
 
 ## Notes
 
-- Values arrive in the units they were stored in, which
-  `study.describe(name)?["units"]` names. Converting them is left to the
-  caller; only Python's reads convert, through pint.
+- Read a quantity's units with `study.describe(name)?["units"]`.
+  Values arrive in those units. Convert them in your application if needed.
 - Read stored numeric arrays with `study.model_array` and text with
   `study.model_strings`. In a legacy table, `study.model_strings("fit", "columns")?`
   gives the order of the columns in `x`. The model's `inputs` may list the

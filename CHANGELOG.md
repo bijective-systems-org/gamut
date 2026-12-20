@@ -48,6 +48,19 @@ code expects `double`, convert explicitly with `double(ids)` only when
 all ids are at most 2^53. Above that limit, distinct ids can round to
 the same value.
 
+### Python returns values in their stored units
+
+Python now leaves conversion to the caller, as the other bindings do.
+The file format and unit declarations are unchanged.
+
+- Remove the `units` argument from reads, whether passed by name or
+  position. Check `study.describe(name)["units"]` before converting.
+- Pass numbers or arrays in the declared units to `add_run`. A pair
+  such as `(35000, "ft")` is refused even when the file declares feet.
+  Keep `(number, "units")` when declaring constants in `create`.
+- Install `bijective-gamut` without the retired `units` extra. The
+  package no longer uses Pint.
+
 ## 2.3.2 (2026-11-26)
 
 The file format (`gamut/1`) and the C interface are unchanged.

@@ -37,7 +37,6 @@ library the process loads and restart it after switching builds.
 
 ```bash
 pip install bijective-gamut                 # Python 3.11 or later
-pip install "bijective-gamut[units]"        # with unit conversion on reads and writes (pint)
 pip install "bijective-gamut[vtk]"          # with VTK import and export (pyvista, pandas)
 ```
 

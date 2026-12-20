@@ -79,9 +79,8 @@ bounds or on one, negative below them, positive above.
 
 ## Notes
 
-- Values arrive in the units they were stored in, which
-  `GamutFile.describe(study, name)["units"]` names. Converting them is left
-  to the caller; only Python's reads convert, through pint.
+- Read a quantity's units with `GamutFile.describe(study, name)["units"]`.
+  Values arrive in those units. Convert them in your application if needed.
 - Register a loader with `GamutFile.register_model_type(name, loader)`.
   Gamut calls it with the stored numbers when you ask for predictions.
   To inspect just the numbers, use `GamutFile.model_numbers(study, id)`.

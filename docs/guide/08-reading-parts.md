@@ -129,17 +129,21 @@ codes count from 0 in every language, so a name's code is its place in
 
 ### Units
 
-Values are stored in the units they were written in, which
-`describe(name)` names. In Python, every read takes `units` and converts
-from the stored units; this needs the `units` extra
-(`pip install "bijective-gamut[units]"`, which brings pint), and without it
-a read that asks for other units is refused. MATLAB, Julia, C++ and Rust
-return the stored units, and the programs above convert them.
+Gamut returns each value in its stored units. This example wrote
+`p` in pascals and `speed` in metres per second. The program divides
+pressure by 1000 to display kilopascals and multiplies speed by 3.6 to
+display kilometres per hour.
+
+For a file from someone else, check the declaration first. In Python,
+`study.describe("p")["units"]` gives the pressure unit as written.
+If it differs from what your calculation expects, convert it in your
+application or stop before using the values.
+
+Give `add_run` the numbers in the units you declared. Only a declaration
+pairs a number with its unit, as in `constants={"area": (12.5, "m2")}`.
 
 ## Notes
 
-- In Python, writing converts too: a value given as `(number, "units")`
-  in `add_run` is converted to the declared units before it is stored.
 - Opening a file with four threads (`threads=4` in Python and Julia,
   `'threads', 4` in MATLAB, `gamut::open(path, "r", 4)` in C++,
   `study.set_threads(4)` in Rust)

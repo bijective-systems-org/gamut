@@ -275,26 +275,38 @@ def test_select_where(tmp_path):
                 f.select(bad)
 
 
-def test_notes_private_and_units(tmp_path):
-    pytest.importorskip("pint")
+def test_notes_private_and_units_as_declared(tmp_path):
     p = str(tmp_path / "u.gamut")
     with gamut.create(p, writer="t", parameters={"altitude": "km", "speed": "m s-1"},
-                       scalars={"q": "kPa"}) as s:
+                       labels={"status": {"role": "status", "categories": ["converged"]}},
+                       scalars={"q": "kPa"}, constants={"area": (12.5, "m2")}) as s:
         s.notes["solver"] = "OpenFOAM v2406"
         s.notes["iterations"] = 4000
         s.notes["residual"] = 1.5e-6
         s.set_private("project", b"\x00\x01binary\xff")
-        s.add_run({"altitude": (35000.0, "ft"), "speed": 250.0, "q": (101325.0, "Pa")})
+        s.add_run({"altitude": 10.668, "speed": 250.0, "status": "converged", "q": 101.325})
     with gamut.open(p) as f:
         assert f.notes == {"iterations": 4000, "residual": 1.5e-6, "solver": "OpenFOAM v2406"}
         assert f.private_names() == ["project"]
         assert f.get_private("project") == b"\x00\x01binary\xff"
-        np.testing.assert_allclose(f.get_parameter("altitude"), [10.668])
-        np.testing.assert_allclose(f.get_parameter("altitude", units="ft"), [35000.0])
-        np.testing.assert_allclose(f.get_parameter("speed", units="km h-1"), [900.0])
-        np.testing.assert_allclose(f.get_scalar("q"), [101.325])
-        with pytest.raises(gamut.GamutError, match="convert"):
-            f.get_scalar("q", units="m")
+        assert f.row_count == 1
+        assert [f.describe(n)["units"] for n in ("altitude", "speed", "q", "area")] == \
+            ["km", "m s-1", "kPa", "m2"]
+        assert f.get_parameter("altitude").tolist() == [10.668]
+        assert f.get_parameter("speed").tolist() == [250.0]
+        assert f.get_scalar("q").tolist() == [101.325]
+        assert f.get_label("status", 0) == "converged"
+        assert f.get_constant("area") == 12.5
+        # Both ways of asking for a conversion must fail, even for the same units.
+        for read, args, units in ((f.get_parameter, ("altitude", None), "ft"),
+                                  (f.get_scalar, ("q", None), "kPa"),
+                                  (f.get_constant, ("area",), "cm2"),
+                                  (f.get_points, (None,), "mm"),
+                                  (f.get_field, ("q", None, None, None), "Pa")):
+            with pytest.raises(TypeError):
+                read(*args, units=units)
+            with pytest.raises(TypeError):
+                read(*args, units)
     assert gamut.validate(p).findings == ()
 
 

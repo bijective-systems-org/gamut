@@ -86,9 +86,8 @@ server access, and a very large study is read a part at a time.
 Version 1 leaves out polyhedral cells (export them decomposed), declared
 tensors (store their components) and fields as model inputs. The
 [specification](reference/specification.md#18-additions-planned-within-version-1) lists
-what is planned within version 1. Unit conversion on reads is Python's
-alone, through pint; MATLAB, Julia and C return values in the units they
-were stored in.
+what is planned within version 1. All bindings return values in the
+stored units. Applications handle conversions.
 
 ## Moving between them
 

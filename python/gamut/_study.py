@@ -9,7 +9,7 @@ from typing import Any, Mapping, Sequence
 
 import numpy as np
 
-from . import _lib, _units
+from . import _lib
 from ._lib import GamutError, Selection, b, call
 
 
@@ -106,7 +106,6 @@ class Study:
         self._axes = 3
         self._described: dict[str, dict[str, str]] = {}
         self._rows: int | None = None
-        self._declared_units: dict[str, str] = {}
         if not writing:
             self._mesh_kind = self._info("mesh_kind")
             self._per = self._info("per")
@@ -224,28 +223,21 @@ class Study:
     def add_run(self, values: Mapping[str, Any], *, fields: Mapping[str, Any] | None = None,
                 points: Any = None, cells: Any = None,
                 mesh_labels: Mapping[str, Any] | None = None) -> int:
-        """Adds one run; returns its id.  `values` gives each parameter, label
-        (by name), scalar and array (its values); `fields` one value per node
-        or cell."""
-        columns = {k: [self._given(k, v)] for k, v in values.items()}
+        """Adds one run and returns its id. Give each parameter, scalar
+        and array in its declared units and each label by name. `fields`
+        gives one value per node or cell."""
+        columns = {}
+        for name, value in values.items():
+            # Recognize the old (value, units) syntax before NumPy coerces it.
+            if isinstance(value, tuple) and len(value) == 2 and isinstance(value[1], str):
+                raise GamutError("", f"{name}: pass the value alone in its declared units. "
+                                     "Convert it before calling add_run.", name)
+            columns[name] = [value]
         flds = {k: np.asarray(v).reshape(1, -1) if self._mesh_kind != "changing" else np.asarray(v)
                 for k, v in (fields or {}).items()}
         return self._commit(1, columns, flds, [points] if points is not None else None,
                             [cells] if cells is not None else None,
                             [mesh_labels] if mesh_labels is not None else None)[0]
-
-    def _given(self, name: str, value: Any) -> Any:
-        """A value as (number, units), or an array's as (values, units), is
-        converted to the declared units."""
-        if isinstance(value, tuple) and len(value) == 2 and isinstance(value[1], str):
-            target = self._declared_units.get(name)
-            if target is None:
-                raise GamutError("", f"{name} has no declared units to convert to")
-            if value[1] == target:            # nothing to convert: the core takes it as given
-                return value[0]
-            converted = _units.convert(_lib.float64_exactly(value[0], name), value[1], target)
-            return float(converted) if np.ndim(converted) == 0 else np.asarray(converted, dtype=np.float64)
-        return value
 
     def add_runs(self, columns: Mapping[str, Any], *, fields: Mapping[str, Any] | None = None,
                  points: Sequence[Any] | None = None, cells: Sequence[Any] | None = None,
@@ -432,23 +424,18 @@ class Study:
         extracted to another; not its position."""
         return self._get("row", rows, dtype=np.int64)
 
-    def get_parameter(self, name: str, rows: Any = None, units: str | None = None) -> np.ndarray:
-        """A parameter's value in each row, in `units` if given (which needs
-        the `units` extra, pint)."""
+    def get_parameter(self, name: str, rows: Any = None) -> np.ndarray:
+        """A parameter's value in each row, as stored, in the units
+        `describe(name)` gives."""
         d = self.describe(name)
-        values = self._get(name, rows, dtype=np.int64 if d.get("dtype") == "int64" and units is None
-                           else np.float64)
-        return self._in_units(name, values, units)
+        return self._get(name, rows, dtype=np.int64 if d.get("dtype") == "int64" else np.float64)
 
-    def get_array(self, name: str, rows: Any = None, values: Any = None,
-                  units: str | None = None) -> np.ndarray:
+    def get_array(self, name: str, rows: Any = None, values: Any = None) -> np.ndarray:
         """An array's values in each row, rows x length (one row asked by
-        its position gives its values alone); `values` selects among them,
-        and `units` converts them (which needs the `units` extra, pint)."""
+        its position gives its values alone). `values` selects among them.
+        `describe(name)` gives their stored units."""
         d = self.describe(name)
-        out = self._get(name, rows, values, dtype=np.int64 if d.get("dtype") == "int64" and units is None
-                        else np.float64)
-        return self._in_units(name, out, units)
+        return self._get(name, rows, values, dtype=np.int64 if d.get("dtype") == "int64" else np.float64)
 
     def outside(self, name: str, rows: Any = None) -> np.ndarray:
         """How far each row's value of the parameter `name`, or each value of
@@ -477,16 +464,16 @@ class Study:
         """A label's code in each row; `categories(name)[code]` is its name."""
         return self._get(name, rows, dtype=np.int64)
 
-    def get_scalar(self, name: str, rows: Any = None, units: str | None = None) -> np.ndarray:
+    def get_scalar(self, name: str, rows: Any = None) -> np.ndarray:
         """A scalar result in each row, NaN where a run has none."""
-        return self._in_units(name, self._get(name, rows, dtype=self._result_dtype(name)), units)
+        return self._get(name, rows, dtype=self._result_dtype(name))
 
-    def get_constant(self, name: str, units: str | None = None) -> Any:
+    def get_constant(self, name: str) -> Any:
         """A constant's one value for the whole study."""
         d = self.describe(name)
-        if d.get("dtype") == "int64" and units is None:
+        if d.get("dtype") == "int64":
             return int(self._get(name, dtype=np.int64))
-        return float(self._in_units(name, self._get(name), units))
+        return float(self._get(name))
 
     def get_cells(self, row: int | None = None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """The cells as VTK gives them: a type per cell, offsets (one more
@@ -496,7 +483,7 @@ class Study:
                 self._get("cells/offsets", rows, dtype=np.int64),
                 self._get("cells/connectivity", rows, dtype=np.int64))
 
-    def get_points(self, row: int | None = None, units: str | None = None) -> np.ndarray:
+    def get_points(self, row: int | None = None) -> np.ndarray:
         """Node coordinates, nodes x axes. A geometry that changes with the
         run (per run or per group member) needs the `row`."""
         if row is None and self._per not in ("fixed", ""):
@@ -505,10 +492,9 @@ class Study:
         out = self._get("coordinates", rows, dtype=self._coordinate_dtype(), squeeze_row=False)
         if row is not None and self._mesh_kind == "shared":
             out = out[0]
-        return self._in_units("coordinates", out, units)
+        return out
 
-    def get_field(self, name: str, rows: Any = None, nodes: Any = None, cells: Any = None,
-                  units: str | None = None) -> np.ndarray:
+    def get_field(self, name: str, rows: Any = None, nodes: Any = None, cells: Any = None) -> np.ndarray:
         """A field: runs x nodes (or cells) on a shared mesh, one row's
         values on a changing mesh. `nodes` or `cells` choose sites by
         position, as `rows` chooses rows."""
@@ -528,9 +514,8 @@ class Study:
                                       "reads across rows need a shared mesh")
             rows = list(rows) if one else _one_row(rows)
         # A changing mesh's field has no row axis (one row at a time).
-        return self._in_units(name, self._get(name, rows, sites, dtype=self._result_dtype(name),
-                                              squeeze_row=self._mesh_kind != "changing"),
-                              units)
+        return self._get(name, rows, sites, dtype=self._result_dtype(name),
+                         squeeze_row=self._mesh_kind != "changing")
 
     def get_mesh_label(self, name: str, row: int | None = None) -> np.ndarray:
         """A mesh label's code per node or cell; `categories(name)` names
@@ -606,12 +591,6 @@ class Study:
         out = ctypes.create_string_buffer(max(n.value, 1))
         call("gamut_get_private", self._handle(), b(name), out, n.value, ctypes.byref(n))
         return out.raw[: n.value]
-
-    def _in_units(self, name: str, values: np.ndarray, units: str | None) -> np.ndarray:
-        if units is None:
-            return values
-        have = self.describe(name).get("units", "")
-        return _units.convert(values, have, units)
 
     def select(self, where: str) -> np.ndarray:
         """The positions of the rows `where` selects, e.g.
@@ -730,9 +709,6 @@ def create(path: str, *, writer: str, parameters: Mapping[str, Any] | None = Non
     study._group = per[6:] if per and per.startswith("group:") else None
     study._axes = axes
     try:
-        for group in (parameters, arrays, scalars):
-            for name, value in (group or {}).items():
-                study._declared_units[name] = _spec(value, "units").get("units", "")
         precision = dict(precision or {})
         round_bits = dict(round_bits or {})
         if not compression:
@@ -819,13 +795,10 @@ def open(path: str, mode: str = "r", threads: int = 1) -> Study:  # noqa: A001
     if mode == "a":
         reader = open(path, "r")
         kind, per = reader._mesh_kind, reader._per
-        declared = {n: reader.describe(n).get("units", "")
-                    for n in reader.names("parameters") + reader.names("arrays") + reader.names("scalars")}
         reader.close()
         call("gamut_open_append", b(path), ctypes.byref(handle))
         study = Study(handle, path, writing=True)
         study._mesh_kind, study._per = kind, per
         study._group = per[6:] if per.startswith("group:") else None
-        study._declared_units = declared
         return study
     raise GamutError("", f"mode {mode!r} is 'r' or 'a'")

@@ -29,10 +29,9 @@ classifiers = [
 ]
 
 [project.optional-dependencies]
-units = ["pint>=0.23"]
 vtk = ["pyvista>=0.43", "pandas>=2.0"]
-test = ["pytest>=7", "h5py>=3.10", "pint>=0.23", "xarray>=2023.1", "netCDF4>=1.6",
-        "pyvista>=0.43", "pandas>=2.0"]
+test = ["pytest>=7", "h5py>=3.10", "xarray>=2023.1", "netCDF4>=1.6", "pyvista>=0.43",
+        "pandas>=2.0"]
 
 [project.scripts]
 gamut = "gamut.cli:main"

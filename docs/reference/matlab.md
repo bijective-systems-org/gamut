@@ -96,9 +96,8 @@ bounds or on one, negative below them, positive above.
 - MATLAB loads its own HDF5. The toolbox's library carries its own HDF5
   linked in, so the two never meet; a gateway built from a checkout needs
   such a core too ([installing](../install.md)).
-- Values arrive in the units they were stored in, which
-  `study.describe(name).units` names. Converting them is left to the
-  caller; only Python's reads convert, through pint.
+- Read a quantity's units with `study.describe(name).units`.
+  Values arrive in those units. Convert them in your application if needed.
 - Keep names, table entries and labels to ASCII if MATLAB will read the
   file; the format allows any UTF-8.
 

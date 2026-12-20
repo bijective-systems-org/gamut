@@ -10,7 +10,7 @@
 #   WORK=/tmp/two-hdf5 PYTHON=python3 bash tests/two_hdf5_linux.sh
 #
 # Needs cmake, ninja, a C++17 compiler, the system HDF5 (libhdf5-dev),
-# zlib, curl, and numpy, h5py, pytest, pint, xarray, netCDF4 for PYTHON.
+# zlib, curl, and numpy, h5py, pytest, xarray, netCDF4 for PYTHON.
 # Writes WORK/report.md; exit status 0 when the static build passes every
 # case (the shared build's results are recorded, not required).
 set -uo pipefail

@@ -92,10 +92,10 @@ applies to the whole study.
 
 Units are required on every number. They use the grammar of UDUNITS, as
 netCDF and CF do: `1` for dimensionless, `degree`, `m s-1`, `W m-2`.
-`"cl": "1"` is short for `{"units": "1"}`, in every language. The grammar
-is checked when the file is written, the names are not: a misspelt
-`dgree` is stored as given, and is caught only when a read converts it
-([units](08-reading-parts.md#units)).
+`"cl": "1"` is short for `{"units": "1"}`, in every language. Gamut checks
+the grammar when writing. It has no dictionary of unit names, so a typo
+like `dgree` can pass. [Check the declared units](08-reading-parts.md#units)
+before using a file from someone else.
 
 Each run then gives every parameter, label and scalar by name, a label by
 one of its category names:

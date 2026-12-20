@@ -41,8 +41,9 @@ stored for a label or mesh label count from 0 in every language, since
 they are part of the file. The [reference](../reference/matlab.md) gives
 each language's spelling of the same calls.
 
-Some conveniences live in one language. Python converts units on reads
-and writes (through pint), takes and gives pandas tables, imports and
-exports VTK, and provides the `gamut` command line. Each application supplies its own
+Some conveniences live in one language. Python takes and gives pandas
+tables, imports and exports VTK, and provides the `gamut` command line.
+Every language reads and writes values in the declared units. The
+application handles any conversion and supplies its own
 model code. The core prepares the inputs, checks the returned arrays
 and writes the results. See [models](../guide/07-models.md).

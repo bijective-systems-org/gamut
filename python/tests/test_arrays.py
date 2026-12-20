@@ -96,14 +96,25 @@ def test_array_declarations_are_refused_by_rule(tmp_path):
             pass
 
 
-def test_an_array_converts_its_units_as_a_whole(tmp_path):
-    pytest.importorskip("pint")
+def test_an_array_is_stored_in_its_declared_units_and_never_converted(tmp_path):
     path = str(tmp_path / "a.gamut")
-    with gamut.create(path, writer="t", arrays={"wall": {"units": "K", "length": 2}}) as s:
-        s.add_run({"wall": ([26.85, 126.85], "degC")})
+    with gamut.create(path, writer="t", arrays={"wall": {"units": "K", "length": 2},
+                                                "plies": {"units": "1", "length": 2, "dtype": "int64"}}) as s:
+        for given in (([26.85, 126.85], "degC"), (np.array([300.0, 400.0]), "K")):
+            with pytest.raises(gamut.GamutError, match="wall: pass the value alone"):
+                s.add_run({"plies": [1, 2], "wall": given})
+        # A numeric pair still supplies two values.
+        s.add_run({"wall": (300.0, 400.0), "plies": (2**53 + 1, 3)})
+        s.add_run({"wall": [310.0, 410.0], "plies": np.array([4, 5], dtype=np.int64)})
     with gamut.open(path) as s:
-        np.testing.assert_allclose(s.get_array("wall", 0), [300.0, 400.0])
-        np.testing.assert_allclose(s.get_array("wall", 0, units="degC"), [26.85, 126.85])
+        assert s.row_count == 2 and s.describe("wall")["units"] == "K"
+        np.testing.assert_array_equal(s.get_array("wall"), [[300.0, 400.0], [310.0, 410.0]])
+        plies = s.get_array("plies")
+        assert plies.dtype == np.int64 and plies.tolist() == [[2**53 + 1, 3], [4, 5]]
+        with pytest.raises(TypeError):
+            s.get_array("wall", 0, units="degC")
+        with pytest.raises(TypeError):
+            s.get_array("wall", 0, None, "degC")
 
 
 def test_append_extract_and_copy_keep_arrays(tmp_path):

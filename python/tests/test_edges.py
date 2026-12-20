@@ -1048,22 +1048,34 @@ def test_integers_past_2_53_are_refused_on_every_path_to_a_float64(tmp_path):
         gamut.evaluate(model, {"x": [0.5]}, coordinates=np.array([[[big, 0]]]))
     p = str(tmp_path / "t.gamut")
     with gamut.create(p, writer="t", parameters={"x": {"units": "m"}, "n": {"units": "1", "dtype": "int64"}}) as s:
-        with pytest.raises(gamut.GamutError, match="not exact as a float64"):
-            s.add_run({"x": (big, "m"), "n": 1})
-        s.add_run({"x": (2, "m"), "n": (big, "1")})           # int64 in its own units is exact
+        for given in (big, np.int64(big), np.array(big)):
+            with pytest.raises(gamut.GamutError, match="not exact as a float64") as e:
+                s.add_run({"x": given, "n": 1})
+            assert e.value.rule == "E4"
+        s.add_run({"x": 2, "n": big})                          # an int64 parameter holds it exactly
+        s.add_run({"x": np.int64(3), "n": np.int64(2**63 - 1)})
     with gamut.open(p) as f:
-        assert f.get_parameter("x").tolist() == [2.0]
-        assert f.get_parameter("n").tolist() == [big]
+        assert f.get_parameter("x").tolist() == [2.0, 3.0]
+        n = f.get_parameter("n")
+        assert n.dtype == np.int64 and n.tolist() == [big, 2**63 - 1]
 
 
-def test_an_integer_past_2_53_is_refused_before_a_unit_conversion(tmp_path):
-    pytest.importorskip("pint")
-    with gamut.create(str(tmp_path / "t.gamut"), writer="t", parameters={"x": {"units": "m"}}) as s:
-        with pytest.raises(gamut.GamutError, match="not exact as a float64"):
-            s.add_run({"x": (2**53 + 1, "km")})
-        s.add_run({"x": (2, "km")})
-    with gamut.open(str(tmp_path / "t.gamut")) as f:
-        assert f.get_parameter("x").tolist() == [2000.0]
+def test_add_run_refuses_unit_pairs_before_writing(tmp_path):
+    p = str(tmp_path / "t.gamut")
+    with gamut.create(p, writer="t", parameters={"x": "m"},
+                      labels={"kind": {"categories": ["a", "b"]}}, scalars={"y": "1"}) as s:
+        s.add_run({"x": 2, "kind": "b", "y": 1.0})
+    with gamut.open(p, mode="a") as s:
+        row = {"x": 1.0, "kind": "a", "y": 1.0}
+        for name, pair in (("x", (2, "km")), ("x", (2**53 + 1, "m")), ("y", (1.0, "1"))):
+            with pytest.raises(gamut.GamutError, match="pass the value alone") as e:
+                s.add_run({**row, name: pair})
+            assert e.value.rule == "" and e.value.path == name
+        # A column of two labels still supplies two runs.
+        s.add_runs({"x": (3.0, 4.0), "kind": ("a", "b"), "y": (0.5, 0.25)})
+    with gamut.open(p) as f:
+        assert f.get_parameter("x").tolist() == [2.0, 3.0, 4.0]
+        assert f.get_label("kind").tolist() == ["b", "a", "b"]
 
 
 def test_integer_constants_and_notes_stay_exact_or_are_refused(tmp_path):
