@@ -736,7 +736,7 @@ use `[gamut_cells_S]` for every support kind.
 - A netCDF reader can report a zero-length dimension as unlimited. The
   draft stores a fixed snapshot even in that case. Updates create a new
   file (section 6).
-- Value datasets are contiguous, unfiltered, fixed in size, and keep their
+- Study value datasets are contiguous, unfiltered, fixed in size and keep their
   values in the file. A value dataset with one or more elements has its
   storage allocated (`H5Dget_space_status` gives allocated); HDF5 would
   read one never written as fill values. A contiguous dataset is allocated
@@ -799,10 +799,10 @@ message.
 | X2 | a precision declaration on an ineligible quantity or a count outside its range, an incomplete or conflicting relationship or component, an invalid or repeated direction, a component on a non-field, unknown or unexpected content: attribute, member, group, link, `gamut_kind`, an object reached by more than one link, a missing required object; an invalid label or input role, a second status label, a run group on an input other than time, or unpaired bounds, an index axis with labels or units, a label axis without `gamut_labels`, or with units or coordinates; an empty `gamut_axes`; a scalar quantity with `gamut_axes`, or an array quantity without it; a reason plane of no quantity, or not marked `"reasons"` |
 | X3 | an invalid method, target or derivative input, a direction outside the coordinate dimensions, or mismatched associations, axes or supports in a relationship or vector; a group reference that does not name a group label, an illegal, reserved, too long or duplicate name; an illegal, empty or too long label; a correspondence on a changing support, a reference to a name that does not exist, including a fixed axis that is not an axis; a quantity using one axis twice |
 | X4 | a dataset or attribute not of its exact type |
-| X5 | a wrong rank or extent, a value array or reason plane whose length does not match its axes, a block reaching past its quantity or a quantity finished short (section 2.8), a label axis whose labels and positions differ in number, a resizable, chunked, compact, filtered or external dataset, a nonempty value dataset whose storage is not allocated |
+| X5 | a wrong rank or extent, a value array or reason plane whose length does not match its axes, a block reaching past its quantity or a quantity finished short (section 2.8), a label axis whose labels and positions differ in number, a resizable or chunked value dataset except an empty dictionary array (section 7.4), a compact, filtered or external value dataset, a nonempty value dataset whose storage is not allocated |
 | X6 | a missing, extra, mislabeled or wrong dimension scale, including a quantity or its reason plane attached to another support or axis than the quantity declares, or to its declared axes in another order; inconsistent or incomplete netCDF dimension indices |
-| X7 | a negative standard deviation, a quantile probability outside (0, 1), an empty dictionary or a code outside it, a lower bound greater than the upper bound, negative or duplicate row, instance, local cell or local site IDs; duplicate coordinates of an axis or labels of an axis; index or label axis positions other than 0 to n - 1 in order; correspondence IDs absent from their support or repeated on one side; a correspondence of a support with itself or with no pairs |
-| X8 | a nonfinite number, or one equal to its netCDF default fill value, other than a missing quantity value |
+| X7 | a negative standard deviation, a quantile probability outside (0, 1), an empty label dictionary or a code outside it, a lower bound greater than the upper bound, negative or duplicate row, instance, local cell or local site IDs; duplicate coordinates of an axis or labels of an axis; index or label axis positions other than 0 to n - 1 in order; correspondence IDs absent from their support or repeated on one side; a correspondence of a support with itself or with no pairs |
+| X8 | a nonfinite number or a netCDF default fill value outside the operator data of section 7.4, except a missing quantity value |
 | X9 | missing or invalid units, different units within one vector, or statistic units different from the target |
 | X10 | metadata outside section 2.3 |
 | X11 | a count above the limits of section 5; a caller's string longer than 65536 bytes |
@@ -875,8 +875,10 @@ the quantity to the study (section 2.8). A refusal leaves the study
 unchanged (X11).
 
 A file is written whole and read whole: there is no partial read, append
-in place, compression or chunking, and the only interface is C. A new
-revision is a new file (section 6), and so is a prediction (section 8).
+in place or compression. Among value datasets, only an empty array in
+an operator dictionary uses chunked storage (section 7.4). A dimension
+without a variable can use chunks but holds no data. The interface is C.
+A revision is a new file (section 6), and so is a prediction (section 8).
 A field model's byte vector counts as one value array. Both supports and
 the payload count toward the limit on total bytes. Section 7.4 gives
 the budget for model contracts. Every call that
@@ -1146,7 +1148,11 @@ top level may use `type`, `inputs` or `repr`. Child groups hold nested
 dictionaries. Each array has its own dimensions in the same group. The
 dimension on axis *i* of array *A* is `gamut_A_d<i>`, even if another
 dimension has the same length. No dimension has values of its own.
-Use fixed extents except for zero extents, which are unlimited.
+A dictionary array is unfiltered. A nonempty array is contiguous
+with fixed extents and fully allocated storage. An empty array uses
+chunked storage. Only its zero extents and their dimension scales are
+unlimited. Neither an array nor its scales can declare a custom fill
+value. Only the array's `DIMENSION_LIST` attribute is present.
 
 Dictionary keys have at most 128 bytes. There are at most 64 levels
 including `data`. A key occurs only once per dictionary. A scalar key
@@ -1163,10 +1169,14 @@ of eight. For a string list, pad each item with NUL to the stored width.
 
 A stored array has one to eight axes. The int8 encoding represents a
 boolean for both scalars and arrays. The only legal values are 0 and 1.
-The operator's values have no missing-value convention. When reading
-these arrays through netCDF, disable automatic masking. An integer such
-as −2147483647 in an int32 array is data. The rules for missing
-measurements in section 2.6 apply to study quantities.
+
+The operator's dictionary has no missing-value convention. Preserve
+every numeric bit, including the sign of zero, NaN payloads, infinities
+and values equal to a netCDF default fill value. For example, the
+int32 value −2147483647 is data. Disable automatic masking when reading
+these arrays through netCDF. Only the application can interpret such
+values. The model's declared quantities and bounds still obey X8.
+
 The limit of 2²⁸ values per array applies to the product of nonzero
 extents. Count the stored arrays of all operations together against
 2³¹ bytes, separately from the layout. For string lists count all items

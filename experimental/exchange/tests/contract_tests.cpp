@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <cstring>
+#include <limits>
 #include <string>
 #include <utility>
 #include <vector>
@@ -565,9 +566,22 @@ void test_storage() {
   // A key is a name in the dictionary's own group. Metadata attribute
   // names do not preclude a dataset of the same name.
   op.numbers["NAME"] = packed<std::int32_t>(DType::Int32, {1}, {-2147483647});
+  // These are operator data, not measurements. A copy must retain a
+  // producer's sentinels, including the bits that distinguish two NaNs.
+  std::uint64_t bits = UINT64_C(0x7ff8000000000042);
+  double sentinel;
+  std::memcpy(&sentinel, &bits, sizeof sentinel);
+  op.numbers["sentinel"] = Value::real(sentinel);
+  op.numbers["limits"] = packed<double>(DType::Float64, {3},
+      {sentinel, std::numeric_limits<double>::infinity(), 0x1.ep+122});
   ex::publish_contract(c, path, nullptr, 0);
   CHECK(ex::same_contract(c, ex::read_contract(path)));
   check_view(c, path, scratch.file("copy.nc"));
+  auto other = ex::read_contract(path);
+  ++bits;
+  std::memcpy(&sentinel, &bits, sizeof sentinel);
+  other.operations.at("stiffness").numbers["sentinel"] = Value::real(sentinel);
+  CHECK(!ex::same_contract(c, other));
   CHECK(outcome([&] { ex::read_study(path); }) == "M1");
   CHECK(outcome([&] { ex::read_model(path); }) == "M6");
   op.type = "other.id";

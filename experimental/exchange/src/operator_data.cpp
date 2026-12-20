@@ -116,7 +116,7 @@ void check_scale(const File& f, const std::string& scale, hsize_t length) {
 // The scales of its axes are taken out of `scales`, the group's gamut_
 // members, and its stored bytes added to `bytes`.
 void check_array(const File& f, const std::string& path, const std::string& name,
-                 std::map<std::string, Member>& scales, std::size_t& bytes) {
+                 std::map<std::string, Member>& scales, std::size_t& bytes, bool original) {
   const std::string child = path + "/" + name;
   const DsetInfo info = f.dataset_info(child);   // E22 for values kept elsewhere
   for (const RawAttr& a : all_attributes(f, child)) {
@@ -157,6 +157,16 @@ void check_array(const File& f, const std::string& path, const std::string& name
        child);
   bytes += static_cast<std::size_t>(n * info.type.size);
 
+  // The original codec can store chunks. A draft array uses them
+  // only when a zero extent requires an unlimited dimension.
+  if (!original) {
+    Id layout(H5Dget_create_plist(dset.get()));
+    const auto expected = n ? H5D_CONTIGUOUS : H5D_CHUNKED;
+    need(layout.valid() && H5Pget_layout(layout.get()) == expected &&
+             H5Pget_nfilters(layout.get()) == 0,
+         "X5", quoted(child) + " must be unfiltered and " +
+                   (n ? "contiguous" : "chunked for a zero extent"), child);
+  }
   need(!info.has_fill_value_set, "X5",
        quoted(child) + " has a fill value of its own, which model data does not carry", child);
   H5D_space_status_t status = H5D_SPACE_STATUS_ERROR;
@@ -238,7 +248,7 @@ void check_group(const File& f, const std::string& path, bool top, bool original
       arrays.insert(m.name);
     }
   }
-  for (const std::string& name : arrays) check_array(f, path, name, scales, bytes);
+  for (const std::string& name : arrays) check_array(f, path, name, scales, bytes, original);
   if (!scales.empty()) {
     const std::string extra = path + "/" + scales.begin()->first;
     throw Error("X6", quoted(extra) + " is not the dimension scale of an axis of an array beside it",

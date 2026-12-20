@@ -1323,6 +1323,17 @@ def tables():
 
 
 def model_declarations(root):
+    def chunked_table(group):
+        table = group["table"]
+        values = table[:]
+        scales = [axis[0] for axis in table.dims]
+        for dim, scale in zip(table.dims, scales):
+            dim.detach_scale(scale)
+        del group["table"]
+        copy = group.create_dataset("table", data=values, chunks=values.shape)
+        for dim, scale in zip(copy.dims, scales):
+            dim.attach_scale(scale)
+
     def swap_dimensions(table):
         x, y = table.dims[0][0], table.dims[1][0]
         table.dims[0].detach_scale(x)
@@ -1413,6 +1424,20 @@ def model_declarations(root):
             "inputs", "outputs", "type", "value", "columns", "marking", "bound") else None
         refused("restore", src, altered, out, before[1], prior[1], target=out, message=message)
         check(before == stamp(src) and prior == stamp(altered), f"{key}: changed an input")
+
+    # Repacking an original array is allowed. The draft writer and reader
+    # agree that a nonempty array is contiguous, even inside a dictionary.
+    chunked = root / "chunked.gamut"
+    shutil.copyfile(src, chunked)
+    with h5py.File(chunked, "r+") as f:
+        chunked_table(f["models/second/lookup"])
+    contiguous = root / "contiguous.nc"
+    succeeds("lift", chunked, contiguous, NEW_ID, records=RECEIPT - {"copy_bytes"})
+    with h5py.File(contiguous, "r+") as f:
+        group = f["gamut_operators/second/data/lookup"]
+        check(group["table"].chunks is None, "nonempty draft array is chunked")
+        chunked_table(group)
+    refused("restore", chunked, contiguous, out, stamp(chunked)[1], stamp(contiguous)[1], target=out)
 
     # A model can be valid for the original reader yet not representable
     # in full. Preserve the original even when the output path is occupied.

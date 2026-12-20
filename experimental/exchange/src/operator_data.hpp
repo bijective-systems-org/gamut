@@ -23,7 +23,8 @@ namespace exchange {
 // UTF-8 bytes or the null of section 12 (X4); every array is int8,
 // int32, int64, float64 or one-dimensional fixed-length UTF-8, by H5Tequal
 // (X4), with every value stored, no fill value of its own and only its zero
-// axes growable (X5); each axis carries exactly the dimension without a
+// axes growable. Draft arrays are unfiltered and contiguous, except that
+// an empty array is chunked (X5). Each axis carries the dimension without a
 // variable `gamut_<array>_d<axis>` beside it, by object identity, of the
 // axis's length, attached nowhere else (X6); nothing else is present, no
 // object is reached twice and no name is both an attribute and a member

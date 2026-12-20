@@ -91,8 +91,9 @@ Probe 9007199254740993 (blue stripe), gain 0.125
 `study.notes()["marking"]` gives the stripe. These public notes hold
 text, int64 or float64. Keep measurements with units in quantities.
 Use `set_notes` to replace the entire collection on a new study.
-A model takes its own notes when created. It inherits the layout's
-distribution statement only.
+A field model inherits the layout's distribution statement and takes
+its own notes. A model contract keeps all the metadata on its layout,
+including notes. Both have their own model identity.
 
 ## How much precision did the solver report?
 
