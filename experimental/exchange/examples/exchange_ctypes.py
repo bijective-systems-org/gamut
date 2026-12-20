@@ -5,8 +5,9 @@ It converts types and nothing more: every rule is the library's. Arrays
 cross as they are, never converted or flattened. Use plain native-order,
 C-contiguous numpy.ndarray values. IDs are int64, quantities float32,
 int64 or float64, reason codes uint8. A constant has rank zero. Points
-have shape (sites, 2). Other quantities have rows, sites if any and
-fixed axes in declared order. On a changing support one packed sample
+have shape (sites, dimensions), with one, two or three coordinates per
+site. Other quantities have rows, sites if any and fixed axes in
+declared order. On a changing support one packed sample
 dimension replaces the rows and sites. Reason codes have exactly the
 values' shape. Model data is a vector of bytes. Shapes
 are compared with the extents the library reports, so an array of the
