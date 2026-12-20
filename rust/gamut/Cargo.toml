@@ -40,8 +40,8 @@ name = "uncertain"
 path = "../../examples/rust/uncertain.rs"
 
 [[example]]
-name = "nearest"
-path = "../../examples/rust/nearest.rs"
+name = "models"
+path = "../../examples/rust/models.rs"
 
 [[example]]
 name = "parts"

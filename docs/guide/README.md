@@ -13,7 +13,7 @@ and shows what it prints.
 | 4 | [Changing meshes](04-changing-meshes.md) | a different mesh per run | Python, MATLAB, Julia, C++, Rust |
 | 5 | [Time series](05-time-series.md) | transient runs, a row per saved step | Python, MATLAB, Julia, C++, Rust |
 | 6 | [Uncertainty and gradients](06-uncertainty-and-gradients.md) | a spread, quantiles or a derivative beside a result | Python, MATLAB, Julia, C++, Rust |
-| 7 | [Models](07-models.md) | a fitted model to share and evaluate on new inputs | Python, MATLAB; the built-in model in Julia, C++ and Rust too |
+| 7 | [Models](07-models.md) | a fitted model to share and evaluate on new inputs | Python, MATLAB, Julia, C++, Rust |
 | 8 | [Reading parts](08-reading-parts.md) | more data than memory, regions, other units | Python, MATLAB, Julia, C++, Rust |
 | 9 | [Combining files](09-combining-files.md) | runs from several files, or a subset of one | Python, MATLAB, Julia, C++, Rust |
 | 10 | [VTK](10-vtk.md) | a folder of VTK files to bring in, or to write back out | Python, command line |

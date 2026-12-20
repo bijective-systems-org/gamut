@@ -32,8 +32,7 @@ if(GAMUT_STATIC_HDF5)
   set(CMAKE_MSVC_RUNTIME_LIBRARY MultiThreaded)
 endif()
 
-# No multiply and add may fuse into one rounding step: the built-in
-# nearest-neighbour model must give bit-identical distances everywhere.
+# Keep floating-point rounding consistent across builds.
 if(MSVC)
   set(GAMUT_WARNINGS /W4 /permissive-)
   set(GAMUT_FP_FLAGS /fp:precise)

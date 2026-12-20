@@ -23,6 +23,24 @@ import gamut  # noqa: E402
 from gamut import _lib  # noqa: E402
 
 
+@gamut.register_model_type
+class Echo:
+    """The external evaluator for the test.echo cases."""
+
+    type = "test.echo"
+
+    @classmethod
+    def load(cls, numbers):
+        return cls()
+
+    def save(self):
+        return {}
+
+    def call(self, inputs, wanted):
+        values = inputs["wall"][:, -1] if "wall" in inputs else inputs["alpha"]
+        return {"answer": {"values": values}}
+
+
 def described(f, p: dict) -> str | None:
     """A file-level attribute as `describe` gives it: None when absent."""
     got = f.describe().get(p["describe"])

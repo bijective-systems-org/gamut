@@ -30,7 +30,7 @@ Python face, with NumPy as its one dependency.
 from ._lib import GamutError, format_string as _format, path as _path, version as _version
 from ._study import Study, create, open
 from ._validate import Finding, Report, validate
-from ._models import Nearest, create_model, evaluate, register_model_type
+from ._models import create_model, evaluate, register_model_type
 from ._files import append, extract, write_copy
 from ._notice import set_marking_notice
 
@@ -44,6 +44,6 @@ def library_path() -> str:
     return _path
 
 
-__all__ = ["FORMAT", "Finding", "GamutError", "Nearest", "Report", "Study", "append", "create",
+__all__ = ["FORMAT", "Finding", "GamutError", "Report", "Study", "append", "create",
            "create_model", "evaluate", "extract", "library_path", "open", "register_model_type",
            "set_marking_notice", "validate", "write_copy"]

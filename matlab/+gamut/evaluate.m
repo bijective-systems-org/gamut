@@ -32,8 +32,8 @@ if temporary
     outPath = [tempname '.gamut'];
 end
 
-% The core checks the inputs, runs the built-in models and writes the
-% answer; this layer converts values and calls the registered types.
+% The core checks the inputs and writes the answer; this layer converts
+% values and calls the registered types.
 ev = gamut_mex('evaluation_begin', m.Handle, n, outPath);
 freeEvaluation = onCleanup(@() gamut_mex('evaluation_free', ev));
 for k = 1:numel(given)
@@ -58,28 +58,35 @@ if ~isempty(p.Results.coordinates)
     gamut_mex('evaluation_coordinates', ev, exactDouble(p.Results.coordinates, 'coordinates'));
 end
 [found, models] = gamut_mex('evaluation_ready', ev);
+% Resolve every type before loading a model or calling application code.
+classes = cell(size(models));
+reads = cell(size(models));
+for k = 1:numel(models)
+    [classes{k}, reads{k}] = registered(m, models{k});
+end
 for k = 1:numel(found)
     warning('gamut:W4', '%s', regexprep(found{k}, '^W4: ', ''));
 end
 for k = 1:numel(models)
-    run(m, ev, models{k});
+    run(m, ev, models{k}, classes{k}, reads{k});
 end
 gamut_mex('evaluation_finish', ev);
 out = gamut.open(outPath);
 out.RemoveOnClose = temporary;
 end
 
-function run(m, ev, id)
-% Calls one model of a registered type with what it reads, and gives the
-% evaluation each answer it is asked for.
+function [cls, reads] = registered(m, id)
 dm = m.describe(['models/' id]);
 cls = gamut.internal.registry(dm.type);
 if isempty(cls)
     error('gamut:error', ['the model %s is of type ''%s'', whose software is not ' ...
         'registered here (gamut.registerModelType)'], id, dm.type);
 end
-model = feval([cls '.load'], m.modelNumbers(id));
 reads = strsplit(strtrim(dm.inputs), ' ');
+end
+
+function run(m, ev, id, cls, reads)
+model = feval([cls '.load'], m.modelNumbers(id));
 in = struct();
 for j = 1:numel(reads)
     in.(reads{j}) = gamut_mex('evaluation_input', ev, reads{j});

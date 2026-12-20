@@ -1343,7 +1343,7 @@ void Validator::models() {
     guarded(concept, [&] {
       const Dict numbers = read_dict_group(*file_, o.h5, true);
       if (o.text("type") != "nearest") return;
-      const Nearest nm = nearest_from(numbers);
+      const NearestLayout nm = nearest_from(numbers);
       if (std::set<std::string>(nm.columns.begin(), nm.columns.end()) !=
           std::set<std::string>(inputs.begin(), inputs.end())) {
         add("E17", concept, "a nearest model's columns are exactly its inputs");
@@ -1371,6 +1371,26 @@ void Validator::models() {
         if (!lo || !hi || *lo != nm.lower[j] || *hi != nm.upper[j]) {
           add("E17", concept, "a nearest model's bounds equal its inputs' bounds (" + c + ")");
         }
+      }
+      // Each output holds, for each point, what one row of the result or
+      // coordinates it serves holds.  An output left unnamed, or a mesh of
+      // unknown size, is reported by its own check and skipped here.
+      auto serves = [&](const std::string& what, const std::string& output, std::int64_t per_row) {
+        if (output.empty() || per_row < 0) return;
+        const std::string problem = nearest_output_problem(nm, output, per_row);
+        if (!problem.empty()) add("E17", concept, "a nearest model serving " + what + ": " + problem);
+      };
+      for (const auto& kv : scalars_) {
+        if (kv.second.text("model") == m.name) serves(kv.second.concept, kv.second.text("output"), 1);
+      }
+      const bool sized = !mesh_kind_.empty() && n_nodes_ >= 0;
+      for (const auto& kv : fields_) {
+        if (!sized || kv.second.text("model") != m.name) continue;
+        const bool node = kv.second.concept.rfind("node_fields/", 0) == 0;
+        serves(kv.second.concept, kv.second.text("output"), node ? n_nodes_ : n_cells_);
+      }
+      if (sized && axes_ > 0 && coordinate_model_ == m.name) {
+        serves("coordinates", coordinate_output_, n_nodes_ * axes_);
       }
     });
   }

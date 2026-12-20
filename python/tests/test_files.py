@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 
 import gamut
+from _model_types import Affine, legacy_nearest
 
 
 def grid(nx, ny, scale=1.0):
@@ -56,7 +57,7 @@ def test_append_refuses_other_declarations_and_changes_nothing(tmp_path):
     assert e.value.path == "x"
     with gamut.create_model(c, writer="t", parameters={"x": {"units": "m", "lower": 0, "upper": 1}},
                              scalars={"y": {"units": "1", "model": "m", "output": "y"}}) as mf:
-        mf.add_model("m", gamut.Nearest(["x"], [0.0], [1.0], [[0.5]], {"y": [1.0]}), ["x"])
+        mf.add_model("m", legacy_nearest(), ["x"])
     with pytest.raises(gamut.GamutError) as e:
         gamut.append(a, c)
     assert e.value.rule in ("E16", "")
@@ -265,11 +266,11 @@ def test_write_copy_of_a_model_file_evaluates_the_same(tmp_path):
     m, c = str(tmp_path / "m.gamut"), str(tmp_path / "c.gamut")
     with gamut.create_model(m, writer="t", parameters={"x": {"units": "1", "lower": 0, "upper": 1}},
                              scalars={"y": {"units": "1", "model": "fit", "output": "y"}}) as mf:
-        mf.add_model("fit", gamut.Nearest(["x"], [0.0], [1.0], [[0.1], [0.9]], {"y": [1.0, 2.0]}),
-                     ["x"])
+        mf.add_model("fit", Affine("x", {"y": (1.0, 5.0)}), ["x"])
     gamut.write_copy(m, c)
+    gamut.register_model_type(Affine)
     with gamut.evaluate(m, {"x": [0.2, 0.8]}) as a, gamut.evaluate(c, {"x": [0.2, 0.8]}) as b:
-        assert a.get_scalar("y").tolist() == b.get_scalar("y").tolist() == [1.0, 2.0]
+        assert a.get_scalar("y").tolist() == b.get_scalar("y").tolist() == [2.0, 5.0]
     assert not gamut.validate(c).findings
 
 

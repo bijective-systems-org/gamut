@@ -134,8 +134,9 @@ classdef Study < handle
 
         function addModel(s, id, model, inputs, repr)
             %ADDMODEL Adds a model to a model file: its id, the model (an
-            %   object of a registered type, or gamut.Nearest) and the
-            %   inputs it reads (parameters, labels, 'coordinates').
+            %   object with a Type and a save method, as
+            %   gamut.registerModelType describes) and the inputs it reads
+            %   (parameters, arrays, labels, 'coordinates').
             if nargin < 5, repr = ''; end
             gamut_mex('add_model', s.Handle, id, model.Type, cellstr(inputs), model.save(), repr);
         end

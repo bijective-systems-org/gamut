@@ -24,7 +24,7 @@ checkout with `cargo run --example run_table`.
 | `study.get_array("wall")` | `study.get_array::<f64>("wall", .., ..)?`: a `gamut::Array`, runs × length |
 | `study.row_count`, `study.type` | `study.row_count()?`, `study.type_()?` |
 | `study.related("cl")` | `study.related("cl")?`: a `gamut::Related` |
-| `gamut.evaluate(path, inputs, path=out)` | `gamut::evaluate(path, &inputs, out)?`: the answer and the W4 findings |
+| `gamut.evaluate(path, inputs, path=out)` | `gamut::evaluate(path, &inputs, out, evaluator)?`: the answer and the W4 findings |
 | `gamut.append`, `extract`, `write_copy`, `validate` | `gamut::append`, `extract`, `write_copy`, `validate` |
 | `gamut.set_marking_notice(show)` | `gamut::set_marking_notice(Some(Box::new(...)))`, `None` for stderr |
 
@@ -49,16 +49,37 @@ set); the file stays open to fix and close again. A study dropped without
 
 ## Inputs outside a model's range
 
-`gamut::evaluate` evaluates a [model file](../guide/07-models.md) into a
-new data file and returns it open to read, with the W4 findings for inputs
-outside the range the model was fitted on, which are evaluated. The answer
-keeps the model's bounds, so it can say which rows lie outside and how
-far. [`nearest.rs`](https://github.com/bijective-systems-org/gamut/blob/main/examples/rust/nearest.rs)
-asks the models page's nearest-run model about 5 and 12 degrees:
+Pass your evaluator as the fourth argument to `gamut::evaluate`. The
+[example](https://github.com/bijective-systems-org/gamut/blob/main/examples/rust/models.rs)
+reads the coefficients saved by [the Python example](../guide/07-models.md).
+
+```rust
+fn polynomial(request: &gamut::ModelRequest<'_>) -> gamut::Result<gamut::Column> {
+    if request.model_type != "example.polynomial" || request.kind != "values" || request.output != "cl" {
+        return Err(gamut::Error::new("", format!("unsupported request for {}", request.model_type)));
+    }
+    let c = request.model.model_array::<f64>(request.id, "coefficients")?;
+    let alpha = request.input::<f64>("alpha")?;
+    if c.shape != [3] || alpha.shape.len() != 1 {
+        return Err(gamut::Error::new("", "expected three coefficients and one angle per row"));
+    }
+    let lift = alpha.values.iter().map(|x| (c.values[0] * x + c.values[1]) * x + c.values[2]);
+    Ok(gamut::Column::Float(lift.collect()))
+}
+```
+
+The application receives one `ModelRequest` per requested output and
+statistic. Inspect the type, output, kind and key before computing.
+Read a numeric array with `model_array` using its stored element type.
+Return a flat `Column::Float` or `Column::Int` in row order. Returning
+an error abandons the study.
+
+Here 12 degrees is outside the model's domain. The answer keeps the input
+bounds and the caller gets a W4 warning.
 
 ```rust
 let (answer, warnings) =
-    gamut::evaluate("lift_nearest.gamut", &[("alpha", vec![5.0, 12.0].into())], "nearest_outside.gamut")?;
+    gamut::evaluate("lift_model.gamut", &[("alpha", vec![5.0, 12.0].into())], "rust_outside.gamut", polynomial)?;
 for warning in warnings {
     eprintln!("{warning}");
 }
@@ -77,9 +98,8 @@ bounds or on one, negative below them, positive above.
 - Values arrive in the units they were stored in, which
   `study.describe(name)?["units"]` names. Converting them is left to the
   caller; only Python's reads convert, through pint.
-- Rust evaluates model files whose models are the built-in nearest
-  neighbor; models of other types are registered in Python or MATLAB.
-  The crate writes data files, not model files.
+- The crate writes data files. Use the C interface to create model files
+  or access other kinds of model data.
 - `study.handle()` gives the open file to the calls of `gamut.h` the
   crate does not cover, through `bijective-gamut-sys` (`gamut_sys`).
 - The crates carry the version of the core they are made for, and are

@@ -1150,25 +1150,57 @@ void test_array_rules() {
   if (!std::getenv("GAMUT_KEEP")) std::remove(path.c_str());
 }
 
-// A model of an array: nearest reads it value by value; evaluation takes it
-// as rows x length, reports values outside the domain, and writes it back.
+Value f64_value(const std::vector<double>& v, std::vector<std::int64_t> shape) {
+  std::vector<unsigned char> b(v.size() * 8);
+  if (!b.empty()) std::memcpy(b.data(), v.data(), b.size());
+  return Value::numbers(DType::Float64, std::move(shape), std::move(b));
+}
+
+// The stored data of a model of type nearest (spec section 7.5), as a file
+// holds it: columns, their widths (left out when empty) and bounds, x as
+// points x values, and each output's shape and values.  Data only.
+struct NearestData {
+  std::vector<std::string> columns;
+  std::vector<std::int64_t> widths;
+  std::vector<double> lower, upper;
+  std::vector<std::int64_t> x_shape;
+  std::vector<double> x;
+  std::map<std::string, std::pair<std::vector<std::int64_t>, std::vector<double>>> outputs;
+};
+
+Dict nearest_data(const NearestData& n) {
+  Dict d;
+  d["columns"] = Value::strings({static_cast<std::int64_t>(n.columns.size())}, n.columns);
+  if (!n.widths.empty()) {
+    std::vector<unsigned char> b(n.widths.size() * 8);
+    std::memcpy(b.data(), n.widths.data(), b.size());
+    d["widths"] = Value::numbers(DType::Int64, {static_cast<std::int64_t>(n.widths.size())}, std::move(b));
+  }
+  d["lower"] = f64_value(n.lower, {static_cast<std::int64_t>(n.lower.size())});
+  d["upper"] = f64_value(n.upper, {static_cast<std::int64_t>(n.upper.size())});
+  d["x"] = f64_value(n.x, n.x_shape);
+  Dict outputs;
+  for (const auto& kv : n.outputs) outputs[kv.first] = f64_value(kv.second.second, kv.second.first);
+  d["outputs"] = Value::dict(std::move(outputs));
+  return d;
+}
+
+// A model of type nearest over an array: its data is checked as the format
+// requires, and evaluation, which computes no model, asks the caller for its
+// answers as for any other type.  The array is taken as rows x length,
+// values outside the domain are reported, and the caller's answers written.
 void test_array_model_and_evaluation() {
   const std::string model = "wr_array_model.gamut", out = "wr_array_eval.gamut";
   for (const auto& p : {model, out}) std::remove(p.c_str());
-  Nearest nm;
+  NearestData nm;
   nm.columns = {"mach", "prof"};
   nm.widths = {1, 2};
-  nm.widths_stored = true;
   nm.lower = {0.0, 0.0};
   nm.upper = {1.0, 10.0};
-  nm.points = 2;
-  nm.values = 3;
+  nm.x_shape = {2, 3};
   nm.x = {0.5, 0.0, 0.0,     // point 0
           0.5, 10.0, 10.0};  // point 1
-  std::vector<unsigned char> o(16);
-  const double ov[2] = {1.0, 2.0};
-  std::memcpy(o.data(), ov, 16);
-  nm.outputs["q"] = Value::numbers(DType::Float64, {2}, o);
+  nm.outputs["q"] = {{2}, {1.0, 2.0}};
   {
     auto w = Writer::create_model(model, "tests", "", "fixed");
     Parameter mach = param("mach", "condition", "1");
@@ -1184,13 +1216,18 @@ void test_array_model_and_evaluation() {
     q.model = "nn";
     q.output = "q";
     w->declare_result(q);
-    Nearest wrong = nm;
+    NearestData wrong = nm;
     wrong.widths = {1, 1};
-    wrong.values = 2;
+    wrong.x_shape = {2, 2};
     wrong.x = {0.5, 0.0, 0.5, 10.0};
-    CHECK(rule_of([&] { w->add_model("nn", "nearest", {"mach", "prof"}, nearest_numbers(wrong), ""); }) ==
+    CHECK(rule_of([&] { w->add_model("nn", "nearest", {"mach", "prof"}, nearest_data(wrong), ""); }) ==
           "E17");
-    w->add_model("nn", "nearest", {"mach", "prof"}, nearest_numbers(nm), "");
+    NearestData narrow = nm;
+    narrow.lower = {0.0, 1.0};
+    CHECK(rule_of([&] { w->add_model("nn", "nearest", {"mach", "prof"}, nearest_data(narrow), ""); }) ==
+          "E17");
+    CHECK(rule_of([&] { w->add_model("nn", "nearest", {"mach"}, nearest_data(nm), ""); }) == "E17");
+    w->add_model("nn", "nearest", {"mach", "prof"}, nearest_data(nm), "");
     w->close();
   }
   const Report mrep = validate_file(model);
@@ -1198,24 +1235,44 @@ void test_array_model_and_evaluation() {
   if (mrep.errors() != 0) {
     for (const auto& line : rules_of(mrep)) std::fprintf(stderr, "  %s\n", line.c_str());
   }
+  const Request values{"q", "values", ""};
   {
     auto r = Reader::open(model);
+    // The stored data reads back as written.
+    const NearestLayout back = nearest_from(r->model_numbers("nn"));
+    CHECK(back.columns == std::vector<std::string>({"mach", "prof"}));
+    CHECK(back.widths == std::vector<std::int64_t>({1, 2}) && back.points == 2);
+    CHECK(back.outputs == (std::map<std::string, std::int64_t>{{"q", 1}}));
     Evaluation ev(*r, 3, out);
     ev.values("mach", f64({0.5, 0.5, 0.5}));
     // length x rows is refused: 2 x 3 is not 3 x 2.
     CHECK(rule_of([&] { ev.values("prof", f64({1, 2, 3, 4, 5, 6}), 2); }) == "E5");
     CHECK(rule_of([&] { ev.values("prof", f64({1, 2, 3, 4, 5})); }) == "E5");
+    CHECK(rule_of([&] { ev.values("wing", f64({1, 2, 3})); }) == "E2");
     ev.values("prof", f64({1, 2, 9, 9, 4, 12}), 3);
     ev.ready();
     CHECK(ev.warnings().size() == 1 &&
           ev.warnings()[0].find("prof is outside the model's domain [0, 10] in 1 of 3 rows (1 value)") !=
               std::string::npos);
     CHECK(ev.input_shape("prof") == std::vector<std::int64_t>({3, 2}));
+    // A nearest model is run by the caller, like any type: nothing is filled in.
+    CHECK(ev.models() == std::vector<std::string>({"nn"}));
+    CHECK(ev.requests("nn") == std::vector<Request>({values}));
+    CHECK(rule_of([&] { ev.finish(); }) == "error");
+    // Answers of another count, or to what was not asked, are refused and
+    // leave the request unanswered.
+    CHECK(rule_of([&] { ev.answer("nn", values, f64({7.0, 8.0})); }) == "E5");
+    CHECK(rule_of([&] { ev.answer("nn", values, f64({7.0, 8.0, 9.0, 10.0})); }) == "E5");
+    CHECK(rule_of([&] { ev.answer("nn", Request{"q", "std", ""}, f64({7.0, 8.0, 9.0})); }) == "error");
+    CHECK(rule_of([&] { ev.answer("other", values, f64({7.0, 8.0, 9.0})); }) == "error");
+    CHECK(rule_of([&] { ev.finish(); }) == "error");
+    ev.answer("nn", values, f64({7.0, 8.0, 9.0}));
     ev.finish();
   }
   {
     auto r = Reader::open(out);
-    CHECK(read_f64(*r, "q") == std::vector<double>({1.0, 2.0, 2.0}));
+    CHECK(read_i64(*r, "row") == std::vector<std::int64_t>({0, 1, 2}));
+    CHECK(read_f64(*r, "q") == std::vector<double>({7.0, 8.0, 9.0}));
     CHECK(read_f64(*r, "prof") == std::vector<double>({1, 2, 9, 9, 4, 12}));
     std::map<std::string, std::string> d;
     for (const auto& kv : r->describe("prof")) d[kv.first] = kv.second;
@@ -1223,18 +1280,24 @@ void test_array_model_and_evaluation() {
   }
   const Report erep = validate_file(out);
   CHECK(erep.errors() == 0 && has_rule(erep, "W4", "prof"));
-  // Nearest's numbers without widths read as one value per column.
-  Nearest flat = nm;
+  // A nearest model's data without widths reads as one value per column.
+  NearestData flat = nm;
   flat.columns = {"a", "b"};
-  flat.widths_stored = false;
-  flat.widths = {1, 1};
-  flat.values = 2;
+  flat.widths.clear();
+  flat.x_shape = {2, 2};
   flat.x = {0.0, 0.0, 1.0, 1.0};
-  CHECK(nearest_from(nearest_numbers(flat)).widths == std::vector<std::int64_t>({1, 1}));
-  CHECK(nearest_numbers(flat).count("widths") == 0);
-  Nearest zero = nm;
+  CHECK(nearest_from(nearest_data(flat)).widths == std::vector<std::int64_t>({1, 1}));
+  NearestData zero = nm;
   zero.widths = {1, 0};
-  CHECK(rule_of([&] { nearest_from(nearest_numbers(zero)); }) == "E17");
+  CHECK(rule_of([&] { nearest_from(nearest_data(zero)); }) == "E17");
+  NearestData none = nm;
+  none.x_shape = {0, 3};
+  none.x.clear();
+  none.outputs["q"] = {{0}, {}};
+  CHECK(rule_of([&] { nearest_from(nearest_data(none)); }) == "E17");
+  NearestData skewed = nm;
+  skewed.outputs["q"] = {{3}, {1.0, 2.0, 3.0}};
+  CHECK(rule_of([&] { nearest_from(nearest_data(skewed)); }) == "E17");
   if (!std::getenv("GAMUT_KEEP")) {
     for (const auto& p : {model, out}) std::remove(p.c_str());
   }
@@ -2335,6 +2398,115 @@ void test_rejected_instance_counts_are_not_summed() {
   std::remove(path.c_str());
 }
 
+// A nearest model's output holds, for each point, what one row of the result
+// or coordinates it serves holds (spec section 7.5), checked when the model
+// file is written and when it is validated, with no evaluation involved:
+// two points serving a scalar hold (2) values, not (2, 2); a node field
+// (2, nodes); computed coordinates (2, nodes x axes).  The same data under
+// a type the format does not define is that type's own business.
+void test_nearest_output_widths() {
+  const std::string path = "wr_nearest_widths.gamut";
+  std::remove(path.c_str());
+  NearestData base;
+  base.columns = {"alpha"};
+  base.lower = {0.0};
+  base.upper = {1.0};
+  base.x_shape = {2, 1};
+  base.x = {0.0, 1.0};
+  auto with = [&](const std::string& output, std::vector<std::int64_t> shape) {
+    NearestData d = base;
+    std::int64_t n = 1;
+    for (const std::int64_t e : shape) n *= e;
+    d.outputs[output] = {std::move(shape), std::vector<double>(static_cast<std::size_t>(n), 1.0)};
+    return nearest_data(d);
+  };
+  Parameter alpha = param("alpha", "design", "1");
+  alpha.lower = 0.0;
+  alpha.upper = 1.0;
+  // A model file serving the result `r` (or, without one, coordinates per
+  // run) from the model nn of `type`; the close's refusal, or "".
+  auto written = [&](const Result* r, const std::string& type, const Dict& numbers) {
+    std::remove(path.c_str());
+    const bool mesh = r == nullptr || r->where != "scalar";
+    auto w = Writer::create_model(path, "tests", mesh ? "shared" : "", r == nullptr ? "run" : "fixed");
+    w->declare_parameter(alpha);
+    if (mesh) {
+      Geometry g = grid(2, 2);   // 4 nodes, 1 cell
+      if (r == nullptr) {
+        w->declare_coordinates("m", DType::Float64, 2, "nn", "xy");
+        g.points = Column();   // coordinates come per run
+      } else {
+        w->declare_coordinates("m", DType::Float64, 2);
+      }
+      w->set_mesh(g);
+    }
+    if (r != nullptr) w->declare_result(*r);
+    w->add_model("nn", type, {"alpha"}, numbers, "");
+    std::string why;
+    try {
+      w->close();
+    } catch (const gamut_core::Error& e) {
+      why = e.rule() + ": " + e.what();
+      w->abandon(true);
+    }
+    return why;
+  };
+  Result cl = scalar("cl", "1");
+  cl.model = "nn";
+  cl.output = "cl";
+  Result p = field("p", "node", "Pa");
+  p.model = "nn";
+  p.output = "p";
+  Result q = field("q", "cell", "W m-2");
+  q.model = "nn";
+  q.output = "q";
+
+  // The case evaluation used to catch: refused on close, and no file left.
+  std::string why = written(&cl, "nearest", with("cl", {2, 2}));
+  CHECK(why.rfind("E17: ", 0) == 0 && why.find("the output cl holds 2 values a point, not 1") != std::string::npos);
+  CHECK(!exists(path));
+  why = written(&cl, "nearest", with("other", {2}));
+  CHECK(why.rfind("E17: ", 0) == 0 && why.find("there is no output called cl") != std::string::npos);
+  CHECK(!exists(path));
+  // One value a point serves a scalar, as (2) or (2, 1).
+  for (const auto& shape : {std::vector<std::int64_t>{2}, std::vector<std::int64_t>{2, 1}}) {
+    CHECK(written(&cl, "nearest", with("cl", shape)).empty());
+    CHECK(validate_file(path).errors() == 0);
+  }
+  // Fields: one value a node or a cell, for each point.
+  CHECK(written(&p, "nearest", with("p", {2, 4})).empty());
+  CHECK(validate_file(path).errors() == 0);
+  CHECK(written(&p, "nearest", with("p", {2})).rfind("E17: ", 0) == 0);
+  CHECK(written(&q, "nearest", with("q", {2, 1})).empty());
+  CHECK(written(&q, "nearest", with("q", {2, 4})).rfind("E17: ", 0) == 0);
+  // Computed coordinates: nodes x axes values a point.
+  CHECK(written(nullptr, "nearest", with("xy", {2, 8})).empty());
+  CHECK(validate_file(path).errors() == 0);
+  why = written(nullptr, "nearest", with("xy", {2, 4}));
+  CHECK(why.rfind("E17: coordinates: ", 0) == 0);
+
+  // Data a file already holds: written under another type, then named
+  // nearest.  It opens and its data reads; validation reports E17.
+  CHECK(written(&cl, "fitted", with("cl", {2, 2})).empty());
+  CHECK(validate_file(path).errors() == 0);
+  {
+    File f = File::open_write(path);
+    f.replace_attr("/models/nn", "type", AttrValue::text("nearest"));
+  }
+  const Report rep = validate_file(path);
+  CHECK(has_rule(rep, "E17", "models/nn") && rep.errors() == 1);
+  if (rep.errors() != 1) {
+    for (const auto& line : rules_of(rep)) std::fprintf(stderr, "  %s\n", line.c_str());
+  }
+  {
+    auto r = Reader::open(path);
+    const NearestLayout nm = nearest_from(r->model_numbers("nn"));
+    CHECK(nearest_output_size(nm, "cl") == 2);
+    CHECK(rule_of([&] { nearest_output_size(nm, "cd"); }) == "E17");
+  }
+  std::remove(path.c_str());
+}
+
 int main(int argc, char** argv) {
 #if !defined(_WIN32)
   if (argc > 1 && std::string(argv[1]) == "--child") return child_main(argc, argv);
@@ -2357,6 +2529,7 @@ int main(int argc, char** argv) {
       {"arrays", test_arrays_in_a_data_file},
       {"array_rules", test_array_rules},
       {"array_model", test_array_model_and_evaluation},
+      {"nearest_widths", test_nearest_output_widths},
       {"bounds_int", test_outside_large_integers},
       {"declarations", test_model_declarations},
       {"other_major", test_other_major_version},

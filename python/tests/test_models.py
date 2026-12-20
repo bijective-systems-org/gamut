@@ -1,43 +1,30 @@
-"""Model files, the plug-in interface and evaluation, end to end."""
+"""Model files, the plug-in interface and evaluation, end to end. Every
+model type here is the caller's: Gamut stores and checks model data and
+computes no model."""
 
 from __future__ import annotations
+
+import os
+import warnings
 
 import numpy as np
 import pytest
 
 import gamut
-
-
-def reference_nearest(x, lower, upper, q):
-    """Spec section 7.5 written out in plain Python, term by term."""
-    out = []
-    for row in q:
-        best, best_i = float("inf"), -1
-        for i, point in enumerate(x):
-            d = 0.0
-            for j in range(len(row)):
-                span = upper[j] - lower[j]
-                if span == 0.0:
-                    continue
-                t = (row[j] - point[j]) / span
-                d = d + t * t
-            if d < best:
-                best, best_i = d, i
-        out.append(best_i)
-    return out
+from _model_types import Affine, Stored, legacy_nearest
 
 
 def test_portion_marking_is_copied_into_every_answer(tmp_path):
     """Spec section 7.4: the answer carries the model file's marking; a model
     file without one gives an answer without one."""
+    gamut.register_model_type(Affine)
     marked, plain = str(tmp_path / "marked.gamut"), str(tmp_path / "plain.gamut")
-    marking = "Example marking \u2014 for the study team only"      # free text, UTF-8
+    marking = "Example marking — for the study team only"      # free text, UTF-8
     for path, mark in ((marked, marking), (plain, None)):
         with gamut.create_model(path, writer="t", portion_marking=mark,
                                  parameters={"x": {"units": "1", "lower": 0, "upper": 1}},
                                  scalars={"y": {"units": "1", "model": "fit", "output": "y"}}) as mf:
-            mf.add_model("fit", gamut.Nearest(["x"], [0.0], [1.0], [[0.1], [0.9]], {"y": [1.0, 2.0]}),
-                         ["x"])
+            mf.add_model("fit", Affine("x", {"y": (0.0, 10.0)}), ["x"])
         assert not gamut.validate(path).findings
     with gamut.open(marked) as f:
         assert f.describe()["portion_marking"] == marking
@@ -46,20 +33,18 @@ def test_portion_marking_is_copied_into_every_answer(tmp_path):
     out = str(tmp_path / "answer.gamut")
     with gamut.evaluate(marked, {"x": [0.2, 0.8]}, path=out) as a:
         assert a.describe()["portion_marking"] == marking
-        assert a.get_scalar("y").tolist() == [1.0, 2.0]
+        np.testing.assert_allclose(a.get_scalar("y"), [2.0, 8.0])
     assert not gamut.validate(out).findings
     with gamut.evaluate(plain, {"x": [0.2]}) as a:
         assert "portion_marking" not in a.describe()
 
 
-def test_nearest_model_file_and_evaluation(tmp_path):
+def test_model_file_and_evaluation(tmp_path):
+    gamut.register_model_type(Affine)
     mp = str(tmp_path / "cl_model.gamut")
     pts = np.array([[0.0], [1.0], [2.0]])
-    x = np.array([[0.3, 0.0], [0.6, 4.0], [0.3, 4.0], [0.6, 0.0]])
-    model = gamut.Nearest(["mach", "alpha"], [0.3, 0.0], [0.6, 4.0], x,
-                           {"cl": [0.0, 0.5, 0.4, 0.1],
-                            "p": [[1, 1, 1], [2, 2, 2], [3, 3, 3], [4, 4, 4]]})
-    with gamut.create_model(mp, writer="Proximant", mesh="shared", per="fixed",
+    model = Affine("mach", {"cl": (0.0, 1.0), "p": ([1.0, 1.0, 1.0], [0.0, 10.0, 20.0])})
+    with gamut.create_model(mp, writer="example fit", mesh="shared", per="fixed",
                              coordinates={"units": "m", "axes": 1},
                              parameters={"mach": {"units": "1", "role": "condition", "lower": 0.3, "upper": 0.6},
                                          "alpha": {"units": "degree", "role": "condition", "lower": 0.0, "upper": 4.0}},
@@ -67,77 +52,164 @@ def test_nearest_model_file_and_evaluation(tmp_path):
                              fields={"p": {"units": "Pa", "at": "node", "model": "fit", "output": "p"}},
                              trained_on=["0000-training-file"]) as f:
         f.set_mesh(pts)
-        f.add_model("fit", model, inputs=["mach", "alpha"], repr="nearest of 4 runs")
+        f.add_model("fit", model, inputs=["mach", "alpha"], repr="affine in mach")
     assert gamut.validate(mp).findings == ()
     with gamut.open(mp) as f:
         assert f.kind == "model" and f.row_count == 0
-        assert f.describe("models/fit")["type"] == "nearest"
+        assert f.describe("models/fit")["type"] == "tests.affine"
         assert f.describe()["trained_on"] == "0000-training-file"
         file_id = f.describe()["file_id"]
     inputs = {"mach": [0.31, 0.58, 0.45], "alpha": [3.9, 0.2, 2.0]}
+    mach = np.array(inputs["mach"])
     out_path = str(tmp_path / "pred.gamut")
     with gamut.evaluate(mp, inputs, path=out_path) as pred:
-        idx = reference_nearest(x, [0.3, 0.0], [0.6, 4.0], np.column_stack(list(inputs.values())))
-        np.testing.assert_array_equal(pred.get_scalar("cl"), np.array([0.0, 0.5, 0.4, 0.1])[idx])
-        np.testing.assert_array_equal(pred.get_field("p")[:, 0], np.array([1, 2, 3, 4.0])[idx])
+        np.testing.assert_allclose(pred.get_scalar("cl"), mach)
+        np.testing.assert_allclose(pred.get_field("p"), 1.0 + mach[:, None] * [0.0, 10.0, 20.0])
         assert pred.describe()["evaluated_from"] == file_id
         np.testing.assert_array_equal(pred.get_points(), pts)
     assert gamut.validate(out_path).findings == ()
     with gamut.evaluate(mp, {"mach": [], "alpha": []}) as none:
         assert none.row_count == 0 and none.get_scalar("cl").shape == (0,)
-    # An output of the wrong width is refused with no rows as with some.
+    # An answer of the wrong width is refused.
     wide = str(tmp_path / "wide.gamut")
     with gamut.create_model(wide, writer="t", parameters={"x": {"units": "1", "lower": 0, "upper": 1}},
                              scalars={"y": {"units": "1", "model": "fit", "output": "y"}}) as mf:
-        mf.add_model("fit", gamut.Nearest(["x"], [0.0], [1.0], [[0.0], [1.0]], {"y": [[10, 11], [20, 21]]}),
-                     ["x"])
-    for x in ([0.5], []):
-        with pytest.raises(gamut.GamutError, match="2 values per row, not 1"):
-            gamut.evaluate(wide, {"x": x})
+        mf.add_model("fit", Affine("x", {"y": ([10.0, 11.0], [0.0, 0.0])}), ["x"])
+    with pytest.raises(gamut.GamutError, match="fit gave 2 values for the values of y, not 1") as err:
+        gamut.evaluate(wide, {"x": [0.5]})
+    assert err.value.rule == "E5"
     # In memory: a temporary file that disappears on close.
     p = gamut.evaluate(mp, inputs)
     path = p.path
     assert p.row_count == 3
     p.close()
-    import os
     assert not os.path.exists(path)
 
 
-def test_nearest_matches_the_written_out_rule_exactly():
-    rng = np.random.default_rng(3)
-    x = rng.random((200, 3))
-    lower, upper = [0.0, 0.0, 0.5], [1.0, 1.0, 0.5]   # a fixed column is left out
-    m = gamut.Nearest(["a", "b", "c"], lower, upper, x, {"i": np.arange(200.0)})
-    q = rng.random((300, 3))
-    got = m.call({"a": q[:, 0], "b": q[:, 1], "c": q[:, 2]}, [("i", "values")])["i"]["values"]
-    assert got.astype(int).tolist() == reference_nearest(x, lower, upper, q)
-    nan = m.call({"a": [np.nan], "b": [0.5], "c": [0.5]}, [("i", "values")])["i"]["values"]
-    assert np.isnan(nan[0])
-    # The core reads one value per row from each input, so unequal or
-    # missing inputs are refused first.
-    with pytest.raises(gamut.GamutError, match="300 values of every input"):
-        m.call({"a": q[:, 0], "b": q[:, 1], "c": q[:5, 2]}, [("i", "values")])
-    with pytest.raises(gamut.GamutError, match="needs the inputs c"):
-        m.call({"a": q[:, 0], "b": q[:, 1]}, [("i", "values")])
+def _legacy_file(path):
+    with gamut.create_model(path, writer="an older release",
+                             parameters={"x": {"units": "1", "lower": 0, "upper": 1}},
+                             scalars={"y": {"units": "1", "model": "fit", "output": "y"}}) as mf:
+        mf.add_model("fit", legacy_nearest(), ["x"], repr="nearest of 2 points")
 
 
-def test_nearest_takes_x_as_points_by_columns_as_given():
-    mach, alpha = np.linspace(0.3, 0.6, 5), np.linspace(0.0, 4.0, 5)
-    outputs = {"cl": np.arange(5.0)}
-    m = gamut.Nearest(["mach", "alpha"], [0.3, 0.0], [0.6, 4.0], np.column_stack([mach, alpha]), outputs)
-    assert m.x.tolist() == np.column_stack([mach, alpha]).tolist()
-    # Columns by points is refused, not reshaped into pairs of one column's values.
-    with pytest.raises(gamut.GamutError, match="x is points x columns") as e:
-        gamut.Nearest(["mach", "alpha"], [0.3, 0.0], [0.6, 4.0], np.array([mach, alpha]), outputs)
-    assert e.value.rule == "E17"
-    with pytest.raises(gamut.GamutError, match="x is points x columns"):
-        gamut.Nearest(["mach", "alpha"], [0.3, 0.0], [0.6, 4.0], np.column_stack([mach, alpha]).ravel(), outputs)
-    # One column may be a plain list of points.
-    one = gamut.Nearest(["mach"], [0.3], [0.6], mach, outputs)
-    assert one.x.shape == (5, 1)
+def test_a_nearest_file_is_read_validated_and_copied_but_never_evaluated_by_gamut(tmp_path):
+    p, cp, out = (str(tmp_path / n) for n in ("old.gamut", "copy.gamut", "answer.gamut"))
+    _legacy_file(p)
+    assert not hasattr(gamut, "Nearest") and "Nearest" not in gamut.__all__
+    assert "nearest" not in gamut._models._REGISTRY
+    assert gamut.validate(p).findings == ()
+    with gamut.open(p) as f:
+        d = f.describe("models/fit")
+        assert (d["type"], d["inputs"], d["repr"]) == ("nearest", "x", "nearest of 2 points")
+        numbers = f.model_numbers("fit")
+    assert numbers["columns"] == ["x"] and numbers["x"].tolist() == [[0.1], [0.9]]
+    assert numbers["lower"].tolist() == [0.0] and numbers["outputs"]["y"].tolist() == [1.0, 2.0]
+    gamut.write_copy(p, cp)
+    assert gamut.validate(cp).findings == ()
+    with gamut.open(cp) as f:
+        assert f.describe("models/fit")["type"] == "nearest"
+        assert f.model_numbers("fit")["outputs"]["y"].tolist() == [1.0, 2.0]
+    # Evaluating names the missing type and leaves nothing: no file, and no
+    # warning for the input outside the bounds.
+    for path in (out, None):
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            with pytest.raises(gamut.GamutError, match="the model fit is of type 'nearest'.*not registered"):
+                gamut.evaluate(p, {"x": [0.5, 2.0]}, path=path)
+        assert caught == []
+    assert not os.path.exists(out)
+    assert "nearest" not in gamut._models._REGISTRY
 
 
-@gamut.register_model_type
+class FirstPoint:
+    """A caller's own evaluator for files of type "nearest": it answers every
+    row with the first stored point's outputs."""
+
+    type = "nearest"
+
+    def __init__(self, outputs):
+        self.outputs = {k: np.asarray(v) for k, v in outputs.items()}
+
+    @classmethod
+    def load(cls, numbers):
+        return cls(numbers["outputs"])
+
+    def save(self):
+        return {"outputs": self.outputs}
+
+    def call(self, inputs, wanted):
+        rows = len(inputs["x"])
+        return {o: {"values": np.repeat(self.outputs[o][:1], rows, axis=0)} for o, *_ in wanted}
+
+
+def test_an_application_evaluates_a_nearest_file_with_its_own_type(tmp_path):
+    p, out = str(tmp_path / "old.gamut"), str(tmp_path / "answer.gamut")
+    _legacy_file(p)
+    gamut.register_model_type(FirstPoint)
+    with gamut.evaluate(p, {"x": [0.2, 0.8]}, path=out) as answer:
+        assert answer.get_scalar("y").tolist() == [1.0, 1.0]
+    assert gamut.validate(out).findings == ()
+
+
+CALLS: list = []
+
+
+class Linear(Affine):
+    """A caller's type under a plain name any software may use."""
+
+    type = "linear"
+
+    def call(self, inputs, wanted):
+        CALLS.append((self.type, sorted(inputs)))
+        return super().call(inputs, wanted)
+
+
+class Typed:
+    """Doubles an int64 input, and checks each input's type as given."""
+
+    type = "tests.typed"
+
+    @classmethod
+    def load(cls, numbers):
+        return cls()
+
+    def save(self):
+        return {"k": 1}
+
+    def call(self, inputs, wanted):
+        CALLS.append((self.type, sorted(inputs)))
+        assert inputs["n"].dtype == np.int64 and inputs["x"].dtype == np.float64
+        return {"z": {"values": 2 * inputs["n"]}}
+
+
+def test_each_model_is_evaluated_by_the_type_its_file_names(tmp_path):
+    """No fallback between types: a model is evaluated by the type registered
+    under exactly the name its file records, with only the inputs it reads,
+    as their declared types; a missing type stops the evaluation before any
+    model runs."""
+    CALLS.clear()
+    mp, out = str(tmp_path / "two.gamut"), str(tmp_path / "answer.gamut")
+    with gamut.create_model(mp, writer="t",
+                             parameters={"x": {"units": "1", "lower": 0.0, "upper": 1.0},
+                                         "n": {"units": "1", "dtype": "int64", "lower": 0, "upper": 10}},
+                             scalars={"y": {"units": "1", "model": "a", "output": "y"},
+                                      "z": {"units": "1", "model": "b", "output": "z"}}) as m:
+        m.add_model("a", Linear("x", {"y": (1.0, 4.0)}), ["x"])
+        m.add_model("b", Typed(), ["x", "n"])
+    gamut.register_model_type(Affine)            # Linear's base, under another name
+    gamut.register_model_type(Typed)
+    with pytest.raises(gamut.GamutError, match="the model a is of type 'linear'"):
+        gamut.evaluate(mp, {"x": [0.25, 0.5], "n": [3, 7]}, path=out)
+    assert CALLS == [] and not os.path.exists(out)
+    gamut.register_model_type(Linear)
+    with gamut.evaluate(mp, {"x": [0.25, 0.5], "n": [3, 7]}, path=out) as answer:
+        assert answer.get_scalar("y").tolist() == [2.0, 3.0]
+        assert answer.get_scalar("z").tolist() == [6.0, 14.0]
+    assert sorted(CALLS) == [("linear", ["x"]), ("tests.typed", ["n", "x"])]
+    assert gamut.validate(out).findings == ()
+
+
 class Line:
     """A model type of a user's own: y = a * x + b with a constant spread."""
 
@@ -163,6 +235,7 @@ class Line:
 
 
 def test_plug_in_with_std_quantiles_and_derivatives(tmp_path):
+    gamut.register_model_type(Line)
     mp = str(tmp_path / "line.gamut")
     with gamut.create_model(mp, writer="tests",
                              parameters={"x": {"units": "m", "lower": 0.0, "upper": 10.0}},
@@ -206,7 +279,7 @@ def test_refusals(tmp_path):
     with gamut.create_model(mp2, writer="t", parameters={"x": {"units": "m", "lower": 0, "upper": 1}},
                              scalars={"y": {"units": "1", "model": "m", "output": "y"}}) as f:
         f.add_model("m", Foreign(), inputs=["x"])
-    with pytest.raises(gamut.GamutError, match="not registered"):
+    with pytest.raises(gamut.GamutError, match="of type 'elsewhere.secret', whose software is not registered"):
         gamut.evaluate(mp2, {"x": [0.5]})
     # What save returns must be a dictionary of data: anything else is named
     # as such, a ragged list is refused, and a float32 array (as model
@@ -225,16 +298,29 @@ def test_refusals(tmp_path):
                                      scalars={"y": {"units": "1", "model": "m", "output": "y"}}) as f:
                 f.add_model("m", Foreign(), inputs=["x"])
         assert e.value.rule == "E18"
-    # A nearest model whose bounds differ from its parameters' is refused.
-    mp3 = str(tmp_path / "bounds.gamut")
-    with pytest.raises(gamut.GamutError) as e:
-        with gamut.create_model(mp3, writer="t", parameters={"x": {"units": "m", "lower": 0, "upper": 1}},
-                                 scalars={"y": {"units": "1", "model": "n", "output": "y"}}) as f:
-            f.add_model("n", gamut.Nearest(["x"], [0.0], [2.0], [[0.0]], {"y": [1.0]}), inputs=["x"])
-    assert e.value.rule == "E17"
 
 
-@gamut.register_model_type
+def test_malformed_nearest_data_is_refused_as_e17(tmp_path):
+    """The writer checks stored data of type "nearest" against spec section
+    7.5, as format: columns, bounds and each output's width per point."""
+    declared = dict(writer="t", parameters={"x": {"units": "m", "lower": 0, "upper": 1}},
+                    scalars={"y": {"units": "1", "model": "n", "output": "y"}})
+    for i, (data, says) in enumerate(((legacy_nearest(upper=(2.0,)), "bounds equal its inputs' bounds"),
+                                      (legacy_nearest(x=[[0.1, 0.9]]), "x is points x columns"),
+                                      (legacy_nearest(columns=("z",)), "columns are exactly its inputs"),
+                                      (Stored("nearest", {"columns": ["x"]}), "lower and upper are required"))):
+        with gamut.create_model(str(tmp_path / f"add{i}.gamut"), **declared) as f:
+            with pytest.raises(gamut.GamutError, match=says) as e:
+                f.add_model("n", data, inputs=["x"])
+            assert e.value.rule == "E17"
+            f.add_model("n", legacy_nearest(), inputs=["x"])
+    path = str(tmp_path / "wide.gamut")
+    with pytest.raises(gamut.GamutError, match="holds 2 values a point, not 1") as e:
+        with gamut.create_model(path, **declared) as f:
+            f.add_model("n", legacy_nearest(outputs={"y": [[10, 11], [20, 21]]}), inputs=["x"])
+    assert e.value.rule == "E17" and not os.path.exists(path)
+
+
 class Stretch:
     """A model of the geometry itself: a triangle stretched along x by s."""
 
@@ -257,7 +343,6 @@ class Stretch:
         return {"coordinates": {"values": pts}}
 
 
-@gamut.register_model_type
 class IntStretch(Stretch):
     """Stretch, in whole numbers: int64 coordinates."""
 
@@ -271,6 +356,8 @@ class IntStretch(Stretch):
 
 
 def test_a_model_computes_the_coordinates(tmp_path):
+    gamut.register_model_type(Stretch)
+    gamut.register_model_type(IntStretch)
     mp = str(tmp_path / "shape.gamut")
     base = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]])
     with gamut.create_model(mp, writer="tests", mesh="shared", per="run",
@@ -325,19 +412,13 @@ def test_model_numbers_read_back_without_the_type_registered(tmp_path):
                              parameters={"x": {"units": "m", "lower": 0.0, "upper": 10.0}},
                              scalars={"y": {"units": "1", "model": "line", "output": "y"}}) as f:
         f.add_model("line", Line(2.0, 1.0, 0.1), inputs=["x"])
+    assert "tests.line" not in gamut._models._REGISTRY
     with gamut.open(mp) as f:
         assert f.model_numbers("line") == Line(2.0, 1.0, 0.1).save()
         with pytest.raises(gamut.GamutError):
             f.model_numbers("missing")
-    registered = gamut._models._REGISTRY.pop("tests.line")
-    try:
-        with gamut.open(mp) as f:
-            assert f.model_numbers("line")["a"] == 2.0
-    finally:
-        gamut._models._REGISTRY["tests.line"] = registered
 
 
-@gamut.register_model_type
 class Short:
     """A model that returns one value too few."""
 
@@ -355,7 +436,7 @@ class Short:
 
 
 def test_a_failed_evaluation_leaves_no_file(tmp_path):
-    import os
+    gamut.register_model_type(Short)
     mp = str(tmp_path / "short.gamut")
     with gamut.create_model(mp, writer="tests",
                              parameters={"x": {"units": "m", "lower": 0.0, "upper": 10.0}},
@@ -398,7 +479,7 @@ def test_a_model_file_declares_a_bool_label_as_a_data_file_does(tmp_path):
     with gamut.create_model(mp, writer="tests", labels={"on": bool},
                              parameters={"x": {"units": "m", "lower": 0.0, "upper": 1.0}},
                              scalars={"y": {"units": "1", "model": "m", "output": "y"}}) as m:
-        m.add_model("m", gamut.Nearest(["x"], [0.0], [1.0], [[0.0], [1.0]], {"y": [0.0, 1.0]}), ["x"])
+        m.add_model("m", Stored("tests.any", {"k": 1}), ["x"])
     with gamut.open(mp) as f:
         assert f.categories("on") == ["false", "true"]
 
@@ -439,14 +520,13 @@ def test_outside_measures_each_row_against_the_bounds(tmp_path):
 def test_an_answer_marks_the_inputs_outside_the_fitted_range(tmp_path):
     """The answer of evaluate keeps the model's bounds: each row says which
     input lies outside the range the model was fitted on, and how far."""
+    gamut.register_model_type(Affine)
     mp = str(tmp_path / "lift.gamut")
     with gamut.create_model(mp, writer="tests",
                              parameters={"mach": {"units": "1", "lower": 0.25, "upper": 0.75},
                                          "alpha": {"units": "degree", "lower": 0.0, "upper": 4.0}},
                              scalars={"cl": {"units": "1", "model": "fit", "output": "cl"}}) as m:
-        m.add_model("fit", gamut.Nearest(["mach", "alpha"], [0.25, 0.0], [0.75, 4.0],
-                                         [[0.25, 0.0], [0.75, 4.0]], {"cl": [0.0, 1.0]}),
-                    inputs=["mach", "alpha"])
+        m.add_model("fit", Affine("alpha", {"cl": (0.0, 0.25)}), inputs=["mach", "alpha"])
     out = str(tmp_path / "answer.gamut")
     with pytest.warns(UserWarning, match="W4"):
         answer = gamut.evaluate(mp, {"mach": [0.125, 0.5, 0.75], "alpha": [2.0, 5.5, -1.0]}, path=out)
@@ -456,7 +536,6 @@ def test_an_answer_marks_the_inputs_outside_the_fitted_range(tmp_path):
     assert gamut.validate(out).warning_ids == ["W4"]
 
 
-@gamut.register_model_type
 class Echo:
     """Gives back x as y, and the first node's x coordinate as x0."""
 
@@ -480,24 +559,30 @@ class Echo:
 
 
 def test_an_int64_input_past_2_53_is_evaluated_as_an_integer(tmp_path):
-    # Bounds are compared exactly, and the nearest model takes int64 as
-    # float64 (spec section 7.5), so a large integer is neither refused nor
-    # misjudged against its bounds.
+    # Bounds are compared exactly and the model is given int64 as int64, so
+    # a large integer is neither refused nor misjudged against its bounds.
     big = 2**53 + 1
+    seen = []
+
+    class Keep(Echo):
+        type = "tests.keep"
+
+        def call(self, inputs, wanted):
+            seen.append(inputs["x"])
+            return super().call(inputs, wanted)
+
+    gamut.register_model_type(Keep)
     mp = str(tmp_path / "big.gamut")
     with gamut.create_model(mp, writer="tests",
                              parameters={"x": {"units": "1", "dtype": "int64", "lower": 0.0, "upper": float(2**53)}},
-                             scalars={"y": {"units": "1", "model": "echo", "output": "y"},
-                                      "z": {"units": "1", "model": "n", "output": "z"}}) as m:
-        m.add_model("echo", Echo(), ["x"])
-        m.add_model("n", gamut.Nearest(["x"], [0.0], [float(2**53)], [[0.0], [float(2**53)]], {"z": [1.0, 2.0]}),
-                    ["x"])
+                             scalars={"y": {"units": "1", "model": "keep", "output": "y"}}) as m:
+        m.add_model("keep", Keep(), ["x"])
     with pytest.warns(UserWarning, match="x is outside the model's domain .* in 1 of 2 rows"):
         out = gamut.evaluate(mp, {"x": [big, 2**53]})
     with out:
         assert out.get_parameter("x").tolist() == [big, 2**53]
-        assert out.get_scalar("z").tolist() == [2.0, 2.0]
         assert out.outside("x").tolist() == [1.0, 0.0]
+    assert seen[0].dtype == np.int64 and seen[0].tolist() == [big, 2**53]
 
 
 def _echo_model(path, per="fixed"):
@@ -512,6 +597,7 @@ def _echo_model(path, per="fixed"):
 def test_given_coordinates_are_the_answers_per_run(tmp_path):
     # Spec section 7.4: coordinates the caller gives are the data file's,
     # per run, though the model file's are fixed.
+    gamut.register_model_type(Echo)
     mp = str(tmp_path / "echo.gamut")
     _echo_model(mp)
     given = np.array([[[10.0, 0.0], [0.0, 1.0]], [[50.0, 0.0], [0.0, 1.0]]])
@@ -529,6 +615,7 @@ def test_given_coordinates_are_the_answers_per_run(tmp_path):
 def test_one_output_read_at_two_widths_is_refused(tmp_path):
     # A scalar and a node field, or a scalar and the coordinates, cannot
     # both be one model output: refused whatever the number of rows.
+    gamut.register_model_type(Affine)
     cases = {"field": dict(per="fixed", coordinates={"units": "m", "axes": 1},
                            fields={"f": {"units": "1", "at": "node", "model": "fit", "output": "same"}}),
              "coordinates": dict(per="run", coordinates={"units": "m", "axes": 1, "model": "fit", "output": "same"})}
@@ -541,13 +628,12 @@ def test_one_output_read_at_two_widths_is_refused(tmp_path):
                 m.set_mesh(np.array([[0.0], [1.0]]))
             else:
                 m.set_mesh(n_nodes=2)
-            m.add_model("fit", gamut.Nearest(["x"], [0.0], [1.0], [[0.0], [1.0]], {"same": [10.0, 20.0]}), ["x"])
+            m.add_model("fit", Affine("x", {"same": (10.0, 10.0)}), ["x"])
         for x in ([0.5], []):
             with pytest.raises(gamut.GamutError, match="is read with 1 and with 2 values per row"):
                 gamut.evaluate(path, {"x": x})
 
 
-@gamut.register_model_type
 class Complex:
     """A model that answers with complex numbers."""
 
@@ -567,6 +653,7 @@ class Complex:
 def test_an_answer_or_input_that_is_not_real_is_refused(tmp_path):
     # A complex, boolean or text value is refused, not cast (which would
     # drop an imaginary part with only a NumPy warning).
+    gamut.register_model_type(Complex)
     mp = str(tmp_path / "complex.gamut")
     with gamut.create_model(mp, writer="t", parameters={"x": {"units": "1", "lower": 0.0, "upper": 1.0}},
                              scalars={"y": {"units": "1", "model": "c", "output": "y"}}) as m:
@@ -584,7 +671,6 @@ def test_an_answer_or_input_that_is_not_real_is_refused(tmp_path):
         assert e.value.rule == "E4"
 
 
-@gamut.register_model_type
 class Wide:
     """Gives back x as int64, past what a float64 holds exactly."""
 
@@ -605,6 +691,7 @@ def test_an_answer_is_written_as_written_values_are(tmp_path):
     # The core converts an answer to the result's declared precision as the
     # writer converts written values: an int64 past 2^53 to a float32 result
     # is rounded there, as a float64 result refuses it.
+    gamut.register_model_type(Wide)
     for precision, expect in (("float32", [float(2**53)]), ("float64", None)):
         mp = str(tmp_path / f"{precision}.gamut")
         with gamut.create_model(mp, writer="t", parameters={"x": {"units": "1", "lower": 0.0, "upper": 1.0}},

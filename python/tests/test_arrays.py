@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 
 import gamut
+from _model_types import legacy_nearest
 
 
 def wall_study(path, **extra):
@@ -131,29 +132,38 @@ def test_append_extract_and_copy_keep_arrays(tmp_path):
         gamut.append(path, other)
 
 
-def nearest_model(path):
-    nn = gamut.Nearest(["mach", "wall"], [0.0, 200.0], [1.0, 400.0],
-                       [[0.5, 300.0, 300.0, 300.0], [0.5, 400.0, 400.0, 400.0]],
-                       {"q": [1.0, 2.0]}, widths=[1, 3])
+class Hottest:
+    """A caller's model type that reads a float64 array as rows x length."""
+
+    type = "tests.hottest"
+
+    @classmethod
+    def load(cls, numbers):
+        return cls()
+
+    def save(self):
+        return {"scale": 0.01}
+
+    def call(self, inputs, wanted):
+        wall = inputs["wall"]
+        assert wall.dtype == np.float64 and wall.ndim == 2 and inputs["mach"].ndim == 1
+        return {"q": {"values": 0.01 * wall.max(axis=1)}}
+
+
+def test_a_registered_model_reads_an_array_as_rows_by_length(tmp_path):
+    gamut.register_model_type(Hottest)
+    path = str(tmp_path / "m.gamut")
     with gamut.create_model(path, writer="t", parameters={"mach": {"units": "1", "lower": 0, "upper": 1}},
                             arrays={"wall": {"units": "K", "length": 3, "lower": 200.0, "upper": 400.0,
                                              "role": "condition"}},
-                            scalars={"q": {"units": "1", "model": "nn", "output": "q"}}) as f:
-        f.add_model("nn", nn, ["mach", "wall"])
-
-
-def test_nearest_reads_an_array_value_by_value(tmp_path):
-    path = str(tmp_path / "m.gamut")
-    nearest_model(path)
+                            scalars={"q": {"units": "1", "model": "hot", "output": "q"}}) as f:
+        f.add_model("hot", Hottest(), ["mach", "wall"])
     assert gamut.validate(path).ok
-    with gamut.open(path) as m:
-        assert m.model_numbers("nn")["widths"].tolist() == [1, 3]
     wall = np.array([[310.0, 310.0, 310.0], [390.0, 390.0, 500.0], [350.0, 360.0, 370.0]])
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         with gamut.evaluate(path, {"mach": [0.5, 0.5, 0.5], "wall": wall}) as r:
-            # Distance summed over every value, each scaled by its input's bounds.
-            np.testing.assert_array_equal(r.get_scalar("q"), [1.0, 2.0, 2.0])
+            np.testing.assert_allclose(r.get_scalar("q"), [3.1, 5.0, 3.7])
             np.testing.assert_array_equal(r.get_array("wall"), wall)
             np.testing.assert_array_equal(r.outside("wall")[1], [0, 0, 100])
             assert r.describe("wall")["upper"] == m_upper(path)
@@ -168,19 +178,23 @@ def m_upper(path):
         return m.describe("wall")["upper"]
 
 
-def test_a_nearest_model_states_each_input_width(tmp_path):
+def test_legacy_nearest_data_states_each_input_width(tmp_path):
+    # Format checks of stored data (spec section 7.5), not a computation.
     path = str(tmp_path / "m.gamut")
-    with pytest.raises(gamut.GamutError, match="x is points x columns"):
-        gamut.Nearest(["mach", "wall"], [0, 200], [1, 400], [[0.5, 300.0]], {"q": [1.0]}, widths=[1, 3])
     with gamut.create_model(path, writer="t", parameters={"mach": {"units": "1", "lower": 0, "upper": 1}},
                             arrays={"wall": {"units": "K", "length": 3, "lower": 200.0, "upper": 400.0}},
                             scalars={"q": {"units": "1", "model": "nn", "output": "q"}}) as f:
-        wrong = gamut.Nearest(["mach", "wall"], [0, 200], [1, 400], [[0.5, 300.0, 1.0, 2.0]], {"q": [1.0]},
-                              widths=[2, 2])
-        with pytest.raises(gamut.GamutError, match="E17"):
-            f.add_model("nn", wrong, ["mach", "wall"])
-        f.add_model("nn", gamut.Nearest(["mach", "wall"], [0, 200], [1, 400], [[0.5, 300, 300, 300]],
-                                        {"q": [1.0]}, widths=[1, 3]), ["mach", "wall"])
+        def nearest(x, widths):
+            return legacy_nearest(["mach", "wall"], [0, 200], [1, 400], x, {"q": [1.0]}, widths)
+        for x, widths, says in (([[0.5, 300.0]], [1, 3], "x is points x columns"),
+                                ([[0.5, 300.0, 1.0, 2.0]], [2, 2], "width for mach is 2")):
+            with pytest.raises(gamut.GamutError, match=says) as e:
+                f.add_model("nn", nearest(x, widths), ["mach", "wall"])
+            assert e.value.rule == "E17"
+        f.add_model("nn", nearest([[0.5, 300, 300, 300]], [1, 3]), ["mach", "wall"])
+    assert gamut.validate(path).ok
+    with gamut.open(path) as m:
+        assert m.model_numbers("nn")["widths"].tolist() == [1, 3]
 
 
 class Summing:

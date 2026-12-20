@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 
 import gamut
+from _model_types import legacy_nearest
 
 h5py = pytest.importorskip("h5py")
 
@@ -269,8 +270,18 @@ def _rules(p):
 def _model(p):
     with gamut.create_model(p, writer="t", parameters={"x": {"units": "1", "lower": 0, "upper": 1}},
                             scalars={"y": {"units": "1", "model": "fit", "output": "y"}}) as mf:
-        mf.add_model("fit", gamut.Nearest(["x"], [0.0], [1.0], [[0.1], [0.9]], {"y": [1.0, 2.0]}),
-                     ["x"])
+        mf.add_model("fit", legacy_nearest(), ["x"])
+
+
+def test_legacy_nearest_data_broken_on_disk_is_e17(tmp_path):
+    # The validator checks a "nearest" model's stored data against the
+    # format (spec section 7.5); it computes nothing.
+    p = str(tmp_path / "m.gamut")
+    _model(p)
+    assert not gamut.validate(p).findings
+    with h5py.File(p, "r+") as f:
+        f["models/fit/upper"][...] = [2.0]
+    assert "E17" in _rules(p)
 
 
 def _sweep(p, mesh=False):
@@ -525,9 +536,8 @@ def test_the_scale_attached_is_checked_not_a_namesake(tmp_path):
     p = str(tmp_path / "m.gamut")
     with gamut.create_model(p, writer="t", parameters={"x": {"units": "1", "lower": 0, "upper": 1}},
                             scalars={"y": {"units": "1", "model": "fit", "output": "y"}}) as mf:
-        mf.add_model("fit", gamut.Nearest(["x"], [0.0], [1.0], [[0.1], [0.9]], {"y": [1.0, 2.0]}),
-                     ["x"])
-    name = "This is a netCDF dimension but not a netCDF variable.%10d"
+        mf.add_model("fit", legacy_nearest(), ["x"])
+    name ="This is a netCDF dimension but not a netCDF variable.%10d"
     with h5py.File(p, "r+") as f:
         g = f["models/fit"]
         d = g.create_dataset("extra", data=np.arange(3.0))

@@ -324,13 +324,17 @@ GAMUT_API int gamut_add_model(gamut_file* f, const char* id, const char* type,
  * gamut_describe(f, "models/<id>"); its numbers from here. */
 GAMUT_API int gamut_model_numbers(const gamut_file* f, const char* id, gamut_tree** out, gamut_error* err);
 
-/* The built-in nearest-neighbor model (spec section 7.5), so every
- * binding gets the same answers. */
+/* The stored data of a model of type "nearest" (spec section 7.5).  These
+ * check the format only; the library computes no model of any type.
+ * gamut_nearest_check refuses numbers that break section 7.5 (E17).
+ * gamut_nearest_output_size gives the values per point an output holds, and
+ * refuses an output that does not exist (E17). */
 GAMUT_API int gamut_nearest_check(const gamut_tree* numbers, gamut_error* err);
 GAMUT_API int gamut_nearest_output_size(const gamut_tree* numbers, const char* output,
                                     int64_t* per_row, gamut_error* err);
-/* columns[j] holds column_lengths[j] values: n_rows for a parameter, n_rows
- * x length for an array (C order); out holds out_count. */
+/* Kept for 2.x callers and always refused: a nearest model, like any other,
+ * needs an external evaluator, run through gamut_evaluation_* below.  None of
+ * the arguments is read and out is not written; err says so. */
 GAMUT_API int gamut_nearest_call(const gamut_tree* numbers, const char* const* input_names,
                              const double* const* columns, const int64_t* column_lengths,
                              int n_inputs, int64_t n_rows, const char* output, double* out,
@@ -342,14 +346,15 @@ GAMUT_API int gamut_nearest_call(const gamut_tree* numbers, const char* const* i
 GAMUT_API int gamut_evaluate_begin(const gamut_file* model, const char* out_path, gamut_file** out,
                                gamut_error* err);
 
-/* Evaluation by the core (spec section 7.4), into a new data file at
- * out_path, which must not exist and is declared at once (a model file it
+/* Evaluation driven by the caller (spec section 7.4), into a new data file
+ * at out_path, which must not exist and is declared at once (a model file it
  * cannot declare is refused before any model runs).  Give the model file's
  * inputs for `rows` rows, then gamut_evaluation_ready checks them (every parameter and
  * label given, none unknown, each the same length, label names in the model
- * file's tables, numbers exact in their dtype), runs the built-in models,
- * and lists the W4 findings (inputs outside a parameter's bounds, which are
- * evaluated) and the models the caller runs.  For each of those, the caller
+ * file's tables, numbers exact in their dtype) and lists the W4 findings
+ * (inputs outside a parameter's bounds, which are evaluated) and the models
+ * the caller runs: every model a result or the coordinates name, whatever
+ * its type, as the library computes none.  For each of those, the caller
  * reads the inputs the model reads, calls it, and gives back each request's
  * answer; gamut_evaluation_finish then writes the data file.  The model file
  * stays open until gamut_evaluation_free. */

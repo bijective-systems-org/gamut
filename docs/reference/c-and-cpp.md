@@ -11,7 +11,7 @@ and `gamut::gamut` are all a project needs.
 
 An example written in C++ has a C++ tab, quoted from a program in
 `examples/cpp`; the [examples](../guide/README.md) say which are.
-[`nearest.cpp`](https://github.com/bijective-systems-org/gamut/blob/main/examples/cpp/nearest.cpp)
+[`models.cpp`](https://github.com/bijective-systems-org/gamut/blob/main/examples/cpp/models.cpp)
 evaluates a model fitted in Python. Without CMake, one builds as
 `c++ -std=c++17 run_table.cpp -I<prefix>/include -L<prefix>/lib -lgamut
 -o run_table`, `<prefix>` being where the library is installed.
@@ -68,42 +68,53 @@ silently. `abandon()` gives up on a file on purpose.
 
 ### A model file
 
-The built-in nearest model of [models](../guide/07-models.md#the-built-in-model),
-fitted in Python, is evaluated here by the core, from the model's stored
-numbers:
+The [example](../guide/07-models.md) uses a quadratic fitted in Python.
+Check its declared type and its input before interpreting the numbers.
+The application knows that this fit has three coefficients, highest
+power first.
 
 ```cpp
-const gamut::Study model = gamut::open("lift_nearest.gamut");
+const gamut::Study model = gamut::open("lift_model.gamut");
+const auto fit = model.describe("models/fit");
+if (fit.at("type") != "example.polynomial" || fit.at("inputs") != "alpha")
+  throw std::runtime_error("expected a polynomial in alpha");
+
 gamut_error err;
 gamut_tree* tree = nullptr;
 if (gamut_model_numbers(model.handle(), "fit", &tree, &err) != 0) throw gamut::Error(err);
 const std::unique_ptr<gamut_tree, void (*)(gamut_tree*)> numbers(tree, gamut_tree_free);
 
-const char* inputs[] = {"alpha"};
-const double alpha[] = {2.2, 7.9};
-const double* columns[] = {alpha};
-const int64_t lengths[] = {2};
-double lift[2];
-if (gamut_nearest_call(numbers.get(), inputs, columns, lengths, 1, 2, "cl", lift, 2, &err) != 0)
+int dtype, rank;
+int64_t shape[8];
+if (gamut_tree_array_info(tree, "coefficients", &dtype, &rank, shape, 8, &err) != 0)
   throw gamut::Error(err);
+if (dtype != GAMUT_FLOAT64 || rank != 1 || shape[0] != 3)
+  throw std::runtime_error("expected three float64 coefficients");
+
+double c[3];
+if (gamut_tree_array(tree, "coefficients", c, sizeof c, &err) != 0) throw gamut::Error(err);
+auto lift = [&](double alpha) { return (c[0] * alpha + c[1]) * alpha + c[2]; };
+std::printf("the model's lift at 2.2 and 7.9 degrees: %.2f %.2f\n", lift(2.2), lift(7.9));
 ```
 
 ```text
-the nearest run's lift at 2.2 and 7.9 degrees: 0.22 0.88
+the model's lift at 2.2 and 7.9 degrees: 0.24 0.87
 ```
 
-`gamut_model_numbers` gives any model's numbers, whatever its type, as a
-tree read with the `gamut_tree_*` calls, for a program that computes the
-model itself. `gamut_nearest_call` evaluates the built-in model on a
-column of values for each named input, a value per row. It returns values
-only: it neither checks the inputs against the parameters' bounds nor
-writes a data file.
+`gamut_model_numbers` returns a tree for any model type. Inspect each
+array's rank, dimensions and element type before reading into a buffer.
 
-`evaluate` in Python, MATLAB and Julia is the core's `gamut_evaluation_*`
-calls, which a C program can make itself. The core checks the inputs,
-runs the built-in models, asks the caller for the answers of each model
-of another type, and writes the data file; `gamut.h` describes the order
-of the calls.
+To save predictions as a study, start with `gamut_evaluation_begin`,
+supply input columns and call `gamut_evaluation_ready`. For each model
+it returns, read the requests and inputs, run the evaluator you trust
+and submit each answer with `gamut_evaluation_answer`. Finish with
+`gamut_evaluation_finish`. Freeing an unfinished evaluation removes
+its output.
+
+For old files, `gamut_nearest_check` and `gamut_nearest_output_size`
+inspect the stored tables. The legacy symbol `gamut_nearest_call` returns
+an error and leaves the output buffer untouched. Use the same external
+evaluation path as for any other type.
 
 ## C
 

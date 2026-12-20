@@ -1,12 +1,10 @@
 #include "evaluate.hpp"
 
 #include <algorithm>
-#include <cmath>
 #include <cstdio>
 #include <cstring>
 
 #include "names.hpp"
-#include "nearest.hpp"
 
 namespace gamut_core {
 namespace internal {
@@ -109,14 +107,6 @@ std::vector<std::int64_t> integers(const Column& c) {
   std::vector<std::int64_t> out(static_cast<std::size_t>(c.count));
   if (!out.empty()) std::memcpy(out.data(), c.bytes.data(), out.size() * 8);
   return out;
-}
-
-// A parameter as the nearest model reads it: int64 taken as float64
-// (spec section 7.5), rounded where it must be.
-std::vector<double> as_float64(const Column& c, const std::string& what) {
-  if (c.dtype != DType::Int64) return doubles(c, what);
-  const std::vector<std::int64_t> v = integers(c);
-  return std::vector<double>(v.begin(), v.end());
 }
 
 }  // namespace
@@ -351,7 +341,8 @@ void Evaluation::ready() {
   if (!s.mesh.coordinate_model.empty()) {
     ask(s.mesh.coordinate_model, Request{s.mesh.coordinate_output, "values", ""}, s.mesh.n_nodes * s.mesh.axes);
   }
-  // Each model can read what it reads; the built-in ones run here.
+  // Each model exists and can read what it reads.  The core runs none of
+  // them: whatever its type, the caller answers every request.
   for (const auto& id : order_) {
     const Model* m = nullptr;
     for (const auto& candidate : s.models) {
@@ -369,56 +360,11 @@ void Evaluation::ready() {
         throw Error("E2", "the model " + id + " reads coordinates, which were not given", id);
       }
     }
-    if (m->type != "nearest") continue;
-    const Nearest nm = nearest_from(model_.model_numbers(id));
-    std::map<std::string, std::vector<double>> columns;
-    std::map<std::string, const double*> pointers;
-    for (std::size_t j = 0; j < nm.columns.size(); ++j) {
-      const std::string& c = nm.columns[j];
-      const auto it = parameters_.find(c);
-      if (it == parameters_.end()) {
-        throw Error("E17", "the nearest model " + id + " reads " + c + ", which is not a parameter or an array", id);
-      }
-      const Array* a = s.array(c);
-      const std::int64_t width = a != nullptr ? a->length : 1;
-      if (nm.widths[j] != width) {
-        throw Error("E17", "the nearest model " + id + " reads " + std::to_string(nm.widths[j]) + " values of " + c +
-                               ", which has " + std::to_string(width), id);
-      }
-      columns[c] = as_float64(it->second, c);
-      pointers[c] = columns[c].data();
-    }
-    // No rows: no queries (an empty column has no data to point at).
-    const std::vector<std::int64_t> index =
-        rows_ == 0 ? std::vector<std::int64_t>() : nearest_indices(nm, pointers, rows_);
-    for (auto& a : asked_) {
-      if (a.model != id) continue;
-      if (a.request.kind != "values") {
-        throw Error("", "the nearest model " + id + " gives values only, not the " + a.request.kind + " of " +
-                            a.request.output, id);
-      }
-      const std::int64_t per_row = nearest_output_size(nm, a.request.output);
-      if (per_row != a.per_row) {
-        throw Error("E17", "the nearest model " + id + " gives " + a.request.output + " with " +
-                               std::to_string(per_row) + " values per row, not " + std::to_string(a.per_row), id);
-      }
-      const std::vector<double> v = nearest_values(nm, a.request.output, index);
-      a.answer = Column::of(DType::Float64, v.data(), static_cast<std::int64_t>(v.size()));
-      a.answered = true;
-    }
   }
   ready_ = true;
 }
 
-std::vector<std::string> Evaluation::models() const {
-  std::vector<std::string> out;
-  for (const auto& id : order_) {
-    for (const auto& m : model_.schema().models) {
-      if (m.id == id && m.type != "nearest") out.push_back(id);
-    }
-  }
-  return out;
-}
+std::vector<std::string> Evaluation::models() const { return order_; }
 
 const std::vector<Request>& Evaluation::requests(const std::string& model_id) const {
   if (!ready_) throw Error("", "the evaluation is not ready: give the inputs and call ready");

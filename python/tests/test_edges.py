@@ -13,6 +13,7 @@ import pytest
 
 import gamut
 from gamut import _lib
+from _model_types import Affine, legacy_nearest
 
 
 def grid(nx, ny):
@@ -366,8 +367,9 @@ def test_refused_model_adds_nothing(tmp_path):
         with pytest.raises(gamut.GamutError) as e:
             mf.add_model("m", _Bad({"v": 1.0, "w": np.arange(3), "zz": {"bad name": 1}}), ["x"])
         assert e.value.rule == "E8"
-        mf.add_model("m", gamut.Nearest(["x"], [0.0], [1.0], [[0.5]], {"y": [2.0]}), ["x"])
+        mf.add_model("m", Affine("x", {"y": (2.0, 0.0)}), ["x"])
     assert not gamut.validate(p).findings
+    gamut.register_model_type(Affine)
     with gamut.evaluate(p, {"x": [0.1]}) as out:
         assert out.get_scalar("y").tolist() == [2.0]
 
@@ -378,7 +380,7 @@ def test_refused_close_keeps_the_file_open(tmp_path):
     with pytest.raises(gamut.GamutError) as e:
         mf.close()
     assert e.value.rule == "E16"
-    mf.add_model("m", gamut.Nearest(["x"], [0.0], [1.0], [[0.5]], {"y": [2.0]}), ["x"])
+    mf.add_model("m", Affine("x", {"y": (2.0, 0.0)}), ["x"])
     mf.close()
     assert not gamut.validate(p).findings
 
@@ -734,8 +736,7 @@ def test_model_data_with_a_group_linked_twice_is_refused(tmp_path):
     p = str(tmp_path / "m.gamut")
     with gamut.create_model(p, writer="t", parameters={"x": {"units": "1", "lower": 0, "upper": 1}},
                             scalars={"y": {"units": "1", "model": "fit", "output": "y"}}) as mf:
-        mf.add_model("fit", gamut.Nearest(["x"], [0.0], [1.0], [[0.1], [0.9]], {"y": [1.0, 2.0]}),
-                     ["x"])
+        mf.add_model("fit", legacy_nearest(), ["x"])
     with h5py.File(p, "r+") as f:
         _doubled_chain(f["models/fit"], 30)
     with gamut.open(p) as f:
@@ -884,10 +885,11 @@ def test_int64_inputs_and_unsigned_values_convert_exactly_or_are_refused(tmp_pat
     with gamut.create_model(p, writer="t",
                             parameters={"n": {"units": "1", "dtype": "int64", "lower": 0, "upper": 10}},
                             scalars={"y": {"units": "1", "model": "fit", "output": "y"}}) as mf:
-        mf.add_model("fit", gamut.Nearest(["n"], [0.0], [10.0], [[1.0], [9.0]], {"y": [1.0, 2.0]}),
-                     ["n"])
+        mf.add_model("fit", Affine("n", {"y": (0.0, 0.5)}), ["n"])
+    gamut.register_model_type(Affine)
     with gamut.evaluate(p, {"n": [2.0, 8.0]}) as out:      # whole numbers given as floats
-        assert out.get_scalar("y").tolist() == [1.0, 2.0]
+        assert out.get_parameter("n").tolist() == [2, 8]
+        assert out.get_scalar("y").tolist() == [1.0, 4.0]
     with pytest.raises(gamut.GamutError, match="whole numbers") as e:
         gamut.evaluate(p, {"n": [2.5]})
     assert e.value.rule == "E4"
@@ -900,8 +902,7 @@ def test_model_data_scales_are_checked_as_every_scale(tmp_path):
     p = str(tmp_path / "m.gamut")
     with gamut.create_model(p, writer="t", parameters={"x": {"units": "1", "lower": 0, "upper": 1}},
                             scalars={"y": {"units": "1", "model": "fit", "output": "y"}}) as mf:
-        mf.add_model("fit", gamut.Nearest(["x"], [0.0], [1.0], [[0.1], [0.9]], {"y": [1.0, 2.0]}),
-                     ["x"])
+        mf.add_model("fit", legacy_nearest(), ["x"])
     with h5py.File(p, "r+") as f:
         g = f["models/fit"]
         d = g.create_dataset("extra", data=np.arange(3.0))
@@ -1037,7 +1038,7 @@ def test_integers_past_2_53_are_refused_on_every_path_to_a_float64(tmp_path):
     model = str(tmp_path / "model.gamut")
     with gamut.create_model(model, writer="t", parameters={"x": {"units": "1", "lower": 0, "upper": 1}},
                             scalars={"y": {"units": "1", "model": "fit", "output": "y"}}) as m:
-        m.add_model("fit", gamut.Nearest(["x"], [0.], [1.], [[0.], [1.]], {"y": [0., 2.]}), ["x"])
+        m.add_model("fit", legacy_nearest(), ["x"])     # inputs are refused before any type is looked up
     for given in ([big], np.array([big]), np.array([big], dtype=object),
                   np.array([np.int64(big)], dtype=object)):
         with pytest.raises(gamut.GamutError, match="not exact as a float64") as e:

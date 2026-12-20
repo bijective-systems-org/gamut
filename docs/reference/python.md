@@ -26,8 +26,6 @@ package's own version.
 
 ::: gamut.register_model_type
 
-::: gamut.Nearest
-
 ## Copies
 
 ::: gamut.append

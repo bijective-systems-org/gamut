@@ -2,6 +2,10 @@
 %   matlab -batch "corpus='<dir>'; run('<abs>/matlab/tests/check_corpus.m')"
 here = fileparts(mfilename('fullpath'));
 addpath(fileparts(here));
+% The test.echo cases' evaluator, supplied by this check alone and removed
+% when it ends.
+addpath(here);
+gamut.registerModelType('testmodels.Echo');
 expected = jsondecode(fileread(fullfile(corpus, 'expected.json')));
 names = fieldnames(expected);
 fails = {};
@@ -57,6 +61,7 @@ for k = 1:numel(names)
         end
     end
 end
+gamut.internal.registry('test.echo', '');
 total = counts.valid + counts.rules + counts.hostile;
 fprintf('%d cases (%d valid, %d rule, %d hostile): %d hold\n', total, counts.valid, ...
     counts.rules, counts.hostile, total - numel(fails));

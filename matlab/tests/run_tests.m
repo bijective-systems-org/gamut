@@ -107,20 +107,40 @@ for refusal = {{'mach', [], 'mach declares no bounds'}, {'cl', [], 'no parameter
 end
 r.close();
 
-% Model files: the built-in nearest model with one input (MATLAB cannot tell
-% a one-element array from a number; the gateway keeps the ranks), and a
-% registered plug-in serving values and std.
-mp = fullfile(tmp, 'nearest.gamut');
+% Model files: no model type is built in.  A model of a type this session
+% has not registered opens and is read; evaluating it is refused, naming
+% the type, and leaves no answer behind.  Test types registered here, and
+% removed when the tests end, evaluate.
+ok(isempty(gamut.internal.registry('nearest')), 'no model type is built in');
+mp = fullfile(tmp, 'linear_fit.gamut');
 s = gamut.createModel(mp, 'writer', 'matlab tests', 'portionMarking', 'Example marking', ...
     'parameters', struct('alpha', struct('units', 'degree', 'lower', 0, 'upper', 10)), ...
     'scalars', struct('cl', struct('units', '1', 'model', 'fit', 'output', 'cl')));
-s.addModel('fit', gamut.Nearest({'alpha'}, 0, 10, [0; 5; 10], struct('cl', [0.1; 0.5; 1.0])), ...
-    {'alpha'});
+fit = testmodels.Linear(); fit.A = 1; fit.B = 0.5; fit.Std = 0; fit.Input = 'alpha'; fit.Output = 'cl';
+s.addModel('fit', fit, {'alpha'});
 s.close();
-ok(isempty(gamut.validate(mp)), 'nearest model file validates');
+ok(isempty(gamut.validate(mp)), 'a model file validates');
 r = gamut.open(mp);
 ok(strcmp(r.describe().portion_marking, 'Example marking'), 'portion marking read as written');
+ok(strcmp(r.kind(), 'model') && strcmp(r.describe('models/fit').type, 'test_linear'), ...
+    'a model of an unregistered type opens and is described');
+numbers = r.modelNumbers('fit');
+ok(numbers.a == 1 && numbers.b == 0.5 && strcmp(numbers.input, 'alpha'), ...
+    'a model of an unregistered type has its numbers read');
 r.close();
+dst = fullfile(tmp, 'unregistered_answer.gamut');
+try
+    out = gamut.evaluate(mp, struct('alpha', 1), 'path', dst);
+    out.close();
+    ok(false, 'an unregistered type refused');
+catch err
+    ok(contains(err.message, '''test_linear''') && contains(err.message, 'not registered'), ...
+        ['unregistered type: ' err.message]);
+end
+ok(~isfile(dst), 'a refused evaluation leaves no answer');
+registrations = onCleanup(@() unregister({'test_linear', 'test.echo', 'example.polynomial'}));
+gamut.registerModelType('testmodels.Linear');
+gamut.registerModelType('testmodels.Echo');
 
 % A refused close keeps the file open to fix and close again.
 rp = fullfile(tmp, 'refused.gamut');
@@ -133,11 +153,11 @@ try
 catch err
     ok(strcmp(err.identifier, 'gamut:E16'), ['refused close: ' err.identifier]);
 end
-s.addModel('fit', gamut.Nearest({'alpha'}, 0, 10, [0; 10], struct('cl', [1; 2])), {'alpha'});
+s.addModel('fit', fit, {'alpha'});
 s.close();
 ok(isempty(gamut.validate(rp)), 'closed after the fix');
 out = gamut.evaluate(mp, struct('alpha', [1; 4; 9]));
-ok(isequal(out.getScalar('cl'), [0.1; 0.5; 1.0]), 'nearest evaluated');
+ok(isequal(out.getScalar('cl'), [1.5; 3; 5.5]), 'a registered type evaluated');
 ok(isequal(out.getParameter('alpha'), [1; 4; 9]), 'inputs kept');
 ok(strcmp(out.describe().portion_marking, 'Example marking'), 'portion marking copied into the answer');
 tmpPath = out.Path;
@@ -155,21 +175,47 @@ out = gamut.evaluate(mp, struct('alpha', [-2; 5; 12]));
 ok(strcmp(id, 'gamut:W4'), 'an input outside the domain warns');
 ok(isequal(out.outside('alpha'), [-2; 0; 2]), 'the answer marks each input outside the domain');
 out.close();
-r = gamut.open(mp);
+
+% A nearest table is data like any other: written with the ranks its layout
+% needs (MATLAB cannot tell a one-element array from a number; the gateway
+% keeps them), checked by the core as data, and never computed.
+np = fullfile(tmp, 'nearest.gamut');
+table1 = struct('columns', {{'alpha'}}, 'lower', 0, 'upper', 10, 'x', [0; 5; 10], ...
+    'outputs', struct('cl', [0.1; 0.5; 1.0]));
+s = gamut.createModel(np, 'writer', 'matlab tests', ...
+    'parameters', struct('alpha', struct('units', 'degree', 'lower', 0, 'upper', 10)), ...
+    'scalars', struct('cl', struct('units', '1', 'model', 'fit', 'output', 'cl')));
+s.addModel('fit', testmodels.Stored('nearest', table1), {'alpha'});
+s.close();
+ok(isempty(gamut.validate(np)), 'a nearest table of one column validates');
+r = gamut.open(np);
 numbers = r.modelNumbers('fit');
 r.close();
-back = gamut.Nearest.load(numbers);
-ok(isequal(back.X, [0; 5; 10]) && isequal(back.Lower, 0), 'nearest numbers read back');
-m2 = gamut.Nearest({'mach', 'alpha'}, [0.3 0], [0.6 4], [0.3 0; 0.6 4; 0.45 2], struct('cl', [1; 2; 3]));
-ok(isequal(m2.X, [0.3 0; 0.6 4; 0.45 2]), 'nearest keeps x as points x columns');
+ok(isequal(numbers.x, [0; 5; 10]) && isequal(numbers.lower, 0) && isequal(numbers.columns, {'alpha'}), ...
+    'a nearest table reads back');
+bad = fullfile(tmp, 'nearest_bad.gamut');
+s = gamut.createModel(bad, 'writer', 'matlab tests', ...
+    'parameters', struct('alpha', struct('units', 'degree', 'lower', 0, 'upper', 10)), ...
+    'scalars', struct('cl', struct('units', '1', 'model', 'fit', 'output', 'cl')));
 try
-    gamut.Nearest({'mach', 'alpha'}, [0.3 0], [0.6 4], [0.3 0.6 0.45; 0 4 2], struct('cl', [1; 2; 3]));
-    ok(false, 'nearest x as columns x points refused');
+    s.addModel('fit', testmodels.Stored('nearest', setfield(table1, 'x', [0 5 10])), {'alpha'}); %#ok<SFLD>
+    ok(false, 'a nearest table given columns x points refused');
 catch err
-    ok(contains(err.message, 'x is points x columns'), ['nearest x as columns x points: ' err.message]);
+    ok(strcmp(err.identifier, 'gamut:E17') && contains(err.message, 'x is points x columns'), ...
+        ['a nearest table given columns x points: ' err.message]);
 end
-ok(isequal(gamut.Nearest({'alpha'}, 0, 10, [0 5 10], struct('cl', [1; 2; 3])).X, [0; 5; 10]), ...
-    'one column takes a row of points');
+s.abandon(true);
+ok(~isfile(bad), 'the refused model file is removed');
+dst = fullfile(tmp, 'nearest_answer.gamut');
+try
+    out = gamut.evaluate(np, struct('alpha', 1), 'path', dst);
+    out.close();
+    ok(false, 'a nearest table is not computed');
+catch err
+    ok(contains(err.message, '''nearest''') && contains(err.message, 'not registered'), ...
+        ['a nearest table evaluated: ' err.message]);
+end
+ok(~isfile(dst), 'the refused nearest evaluation leaves no answer');
 
 lp = fullfile(tmp, 'linear.gamut');
 s = gamut.createModel(lp, 'writer', 'matlab tests', ...
@@ -184,13 +230,6 @@ s = gamut.createModel(lp, 'writer', 'matlab tests', ...
 lin = testmodels.Linear(); lin.A = 1; lin.B = 2; lin.Std = 0.25; lin.Input = 'x'; lin.Output = 'y';
 s.addModel('lin', lin, {'x'});
 s.close();
-try
-    gamut.evaluate(lp, struct('x', [0; 0.5]));
-    ok(false, 'unregistered type refused');
-catch err
-    ok(contains(err.message, 'not registered'), ['unregistered type: ' err.message]);
-end
-gamut.registerModelType('testmodels.Linear');
 ep = fullfile(tmp, 'evaluated.gamut');
 out = gamut.evaluate(lp, struct('x', [0; 0.5]), 'path', ep);
 ok(isequal(out.getScalar('y'), [1; 2]) && isequal(out.getScalar('y_std'), [0.25; 0.25]), ...
@@ -660,10 +699,13 @@ ip = fullfile(tmp, 'int64_model.gamut');
 s = gamut.createModel(ip, 'writer', 'matlab tests', ...
     'parameters', struct('n', struct('units', '1', 'dtype', 'int64', 'lower', 0, 'upper', 10)), ...
     'scalars', struct('y', struct('units', '1', 'model', 'fit', 'output', 'y')));
-s.addModel('fit', gamut.Nearest({'n'}, 0, 10, [1; 9], struct('y', [1; 2])), {'n'});
+counted = testmodels.Linear(); counted.A = 0.5; counted.B = 1; counted.Std = 0;
+counted.Input = 'n'; counted.Output = 'y';
+s.addModel('fit', counted, {'n'});
 s.close();
 out = gamut.evaluate(ip, struct('n', single([2; 8])));
-ok(isequal(out.getScalar('y'), [1; 2]), 'whole singles evaluate an int64 input');
+ok(isequal(out.getScalar('y'), [2.5; 8.5]), 'whole singles evaluate an int64 input');
+ok(isequal(out.getParameter('n'), int64([2; 8])), 'an int64 input kept as int64');
 out.close();
 for bad = {2.5, Inf, 2^63, uint64(2)^63, true, 3 + 2i, sparse(3)}
     try
@@ -676,11 +718,12 @@ for bad = {2.5, Inf, 2^63, uint64(2)^63, true, 3 + 2i, sparse(3)}
 end
 % A float64 model input takes integer classes, and refuses an integer that
 % double() would round.
-o = gamut.evaluate(fullfile(tmp, 'nearest.gamut'), struct('alpha', int32([1; 9])));
-ok(isequal(o.getParameter('alpha'), [1; 9]), 'an int32 input to a float64 model input evaluates');
+o = gamut.evaluate(fullfile(tmp, 'linear_fit.gamut'), struct('alpha', int32([1; 9])));
+ok(isequal(o.getParameter('alpha'), [1; 9]) && isequal(o.getScalar('cl'), [1.5; 5.5]), ...
+    'an int32 input to a float64 model input evaluates');
 o.close();
 try
-    o = gamut.evaluate(fullfile(tmp, 'nearest.gamut'), struct('alpha', int64(2)^53 + 1));
+    o = gamut.evaluate(fullfile(tmp, 'linear_fit.gamut'), struct('alpha', int64(2)^53 + 1));
     o.close();
     ok(false, 'an integer past 2^53 refused for a float64 input');
 catch err
@@ -718,13 +761,11 @@ s.close();
 r = gamut.validate(ap);
 ok(numel(r) == 1 && strcmp(r(1).rule, 'W4'), 'an array outside its bounds is W4 only');
 amp = fullfile(tmp, 'array_model.gamut');
-nn = gamut.Nearest({'mach', 'wall'}, [0 200], [1 400], [0.5 300 300 300; 0.5 400 400 400], ...
-    struct('q', [1; 2]), [1 3]);
 s = gamut.createModel(amp, 'writer', 'matlab tests', ...
     'parameters', struct('mach', struct('units', '1', 'lower', 0, 'upper', 1)), ...
     'arrays', struct('wall', struct('units', 'K', 'length', 3, 'lower', 200, 'upper', 400)), ...
-    'scalars', struct('q', struct('units', '1', 'model', 'nn', 'output', 'q')));
-s.addModel('nn', nn, {'mach', 'wall'});
+    'scalars', struct('q', struct('units', 'K', 'model', 'fit', 'output', 'answer')));
+s.addModel('fit', testmodels.Echo(), {'mach', 'wall'});
 s.close();
 ok(isempty(gamut.validate(amp)), 'a model reading an array validates');
 wall = [310 310 310; 390 390 500; 350 360 370];
@@ -732,14 +773,37 @@ lastwarn('');
 w = warning('off', 'gamut:W4');
 o = gamut.evaluate(amp, struct('mach', [0.5; 0.5; 0.5], 'wall', wall));
 warning(w);
-ok(isequal(o.getScalar('q'), [1; 2; 2]), 'nearest reads an array value by value');
+ok(isequal(o.getScalar('q'), [310; 500; 370]), 'a model reads an array rows x length');
 ok(isequal(o.getArray('wall'), wall), 'the answer keeps the array');
 o.close();
-% One stored point, read by one array: x is that point's row of values.
-one = gamut.Nearest({'wall'}, 200, 400, [300 300 300], struct('q', 1), 3);
-ok(isequal(size(one.X), [1 3]), 'a one-point model of one array keeps x as one row');
+o = gamut.evaluate(amp, struct('mach', 0.5, 'wall', [300 320 330]));
+ok(isequal(o.getScalar('q'), 330), 'one row of an array is one row of its values');
+o.close();
+% One stored point of a nearest table read by one array: x is that point's
+% row of values and its output one value, as the layout needs.
+op = fullfile(tmp, 'nearest_one_point.gamut');
+s = gamut.createModel(op, 'writer', 'matlab tests', ...
+    'arrays', struct('wall', struct('units', 'K', 'length', 3, 'lower', 200, 'upper', 400)), ...
+    'scalars', struct('q', struct('units', '1', 'model', 'fit', 'output', 'q')));
+s.addModel('fit', testmodels.Stored('nearest', struct('columns', {{'wall'}}, 'lower', 200, ...
+    'upper', 400, 'widths', 3, 'x', [300 300 300], 'outputs', struct('q', 1))), {'wall'});
+s.close();
+ok(isempty(gamut.validate(op)), 'a one-point nearest table of one array validates');
+r = gamut.open(op);
+numbers = r.modelNumbers('fit');
+r.close();
+ok(isequal(numbers.x, [300 300 300]) && isequal(numbers.widths, int64(3)), ...
+    'a one-point nearest table keeps x as one row');
+ok(isempty(gamut.internal.registry('nearest')), 'no test registered a nearest type');
 fprintf('%d checks, %d failures\n', checks, failures);
 if failures > 0, error('gamut:tests', '%d failures', failures); end
+end
+
+function unregister(types)
+% Removes the test types this session registered.
+for k = 1:numel(types)
+    gamut.internal.registry(types{k}, '');
+end
 end
 
 function out = run_example(example, folder)

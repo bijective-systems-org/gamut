@@ -46,11 +46,26 @@ finished. A refusal throws a `GamutError` that names the rule.
 answer, a study open to read. An input outside the range the model was
 fitted on is evaluated with a warning (W4), and the answer keeps the
 model's bounds, so it can say which rows lie outside and how far.
-[`nearest.jl`](https://github.com/bijective-systems-org/gamut/blob/main/examples/julia/nearest.jl) asks the models page's
-nearest-run model about 5 and 12 degrees:
+[`models.jl`](https://github.com/bijective-systems-org/gamut/blob/main/examples/julia/models.jl) checks the fitted range at 5 and 12 degrees.
+Its loader receives the coefficients written by Python. The example
+defines the calculation and registers the type before requesting values.
 
 ```julia
-answer = GamutFile.evaluate("lift_nearest.gamut", Dict("alpha" => [5.0, 12.0]))
+struct Polynomial
+    coefficients::Vector{Float64}
+end
+
+function GamutFile.call(p::Polynomial, inputs, wanted)
+    x = Float64.(inputs["alpha"])
+    y = foldl((acc, c) -> acc .* x .+ c, p.coefficients; init=zeros(length(x)))
+    return Dict(w[1] => Dict("values" => y) for w in wanted)
+end
+
+GamutFile.register_model_type("example.polynomial", numbers -> Polynomial(numbers["coefficients"]))
+```
+
+```julia
+answer = GamutFile.evaluate("lift_model.gamut", Dict("alpha" => [5.0, 12.0]))
 outside = GamutFile.outside(answer, "alpha")
 close(answer)
 ```
@@ -67,8 +82,9 @@ bounds or on one, negative below them, positive above.
 - Values arrive in the units they were stored in, which
   `GamutFile.describe(study, name)["units"]` names. Converting them is left
   to the caller; only Python's reads convert, through pint.
-- Julia evaluates model files whose models are the built-in nearest
-  neighbor; models of other types are registered in Python or MATLAB.
+- Register a loader with `GamutFile.register_model_type(name, loader)`.
+  Gamut calls it with the stored numbers when you ask for predictions.
+  To inspect just the numbers, use `GamutFile.model_numbers(study, id)`.
 - `GamutFile.library_path()` names the core library in use, set by
   `GAMUT_LIBRARY`.
 

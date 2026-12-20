@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "h5.hpp"
+#include "nearest.hpp"
 #include "schema.hpp"
 #include "session.hpp"
 #include "types.hpp"
@@ -220,6 +221,9 @@ class Writer {
   std::map<std::int64_t, std::string> instance_print_;
   std::string instance_print(std::int64_t instance);
   std::map<std::string, std::unique_ptr<Pending>> pending_;
+  // A model file's nearest models, by id: what their outputs hold is
+  // checked on close against the results and coordinates they serve.
+  std::map<std::string, NearestLayout> nearest_;
 };
 
 // A random version 4 UUID, lower case.

@@ -1350,41 +1350,15 @@ int gamut_nearest_output_size(const gamut_tree* numbers, const char* output, int
   }
 }
 
-int gamut_nearest_call(const gamut_tree* numbers, const char* const* input_names,
-                     const double* const* columns, const int64_t* column_lengths, int n_inputs,
-                     int64_t n_rows, const char* output, double* out, int64_t out_count,
-                     gamut_error* err) {
+// Kept for 2.x callers: the core computes no model, so this always refuses.
+// None of its arguments is read and out is left as it was.
+int gamut_nearest_call(const gamut_tree* /*numbers*/, const char* const* /*input_names*/,
+                     const double* const* /*columns*/, const int64_t* /*column_lengths*/,
+                     int /*n_inputs*/, int64_t /*n_rows*/, const char* /*output*/, double* /*out*/,
+                     int64_t /*out_count*/, gamut_error* err) {
   try {
     clear(err);
-    need(n_inputs >= 0 && n_rows >= 0, "a negative count");
-    need(n_inputs == 0 || (input_names != nullptr && columns != nullptr && column_lengths != nullptr),
-         "inputs are NULL");
-    const auto m = gamut_core::internal::nearest_from(tree_of(numbers));
-    std::map<std::string, const double*> table;
-    for (int j = 0; j < n_inputs; ++j) {
-      const std::string name = str(input_names[j]);
-      // Each input's width from the model: 1 for a parameter, an array's length.
-      std::int64_t width = 1;
-      for (std::size_t k = 0; k < m.columns.size(); ++k) {
-        if (m.columns[k] == name) width = m.widths[k];
-      }
-      // width >= 1 (nearest_from), so the division is exact or the count is wrong.
-      const bool fits = column_lengths[j] % width == 0 && column_lengths[j] / width == n_rows;
-      need(fits || width != 1, "E5",
-           "nearest needs " + std::to_string(n_rows) + " values of every input, one per row; " + name +
-               " has " + std::to_string(column_lengths[j]));
-      need(fits, "E5",
-           "nearest needs " + std::to_string(n_rows) + " x " + std::to_string(width) + " values of " + name +
-               ", rows x its length; " + name + " has " + std::to_string(column_lengths[j]));
-      table[name] = columns[j];
-    }
-    const auto idx = gamut_core::internal::nearest_indices(m, table, n_rows);
-    const auto values = gamut_core::internal::nearest_values(m, str(output), idx);
-    need(out_count == static_cast<int64_t>(values.size()),
-         "the output buffer holds " + std::to_string(out_count) + " values and the output needs " +
-             std::to_string(values.size()));
-    need(values.empty() || out != nullptr, "out is NULL");
-    if (!values.empty()) std::memcpy(out, values.data(), values.size() * sizeof(double));
+    need(false, "nearest requires an external evaluator. Supply the answers through gamut_evaluation_*");
     return 0;
   } catch (...) {
     return fail(err);

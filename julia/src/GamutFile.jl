@@ -8,8 +8,9 @@ Cell connectivity holds the stored 0-based node numbers, as in every
 language (VTK's convention).
 
 The core is found at `ENV["GAMUT_LIBRARY"]`, else beside this package in
-`build/` at the top of a checkout. Only the built-in `Nearest` model type
-evaluates here; others are registered in Python or MATLAB.
+`build/` at the top of a checkout. No model type is built in: an application
+registers the software of each type it evaluates with
+`GamutFile.register_model_type`.
 """
 module GamutFile
 
@@ -1107,88 +1108,24 @@ function from_tree(t, prefix="")
     return out
 end
 
-"""
-    GamutFile.Nearest(columns, lower, upper, x, outputs; widths=nothing)
+"""The type name the application stores in a model file."""
+function model_type end
 
-The built-in model: for each input row, the outputs of the closest stored
-point (spec section 7.5), evaluated by the core so every language gets the
-same answers. `columns` names the inputs, parameters and arrays; `widths`
-gives each one's number of values (1 for a parameter, an array's length;
-all 1 when left out). `x` is points × values, each point's inputs side by
-side in the order of `columns`; each output has points first.
-"""
-struct Nearest
-    columns::Vector{String}
-    lower::Vector{Float64}
-    upper::Vector{Float64}
-    x::Array{Float64}
-    outputs::Dict{String,Array{Float64}}
-    widths::Union{Nothing,Vector{Int64}}
-    function Nearest(columns, lower, upper, x, outputs; widths=nothing)
-        cols = String[string(c) for c in columns]
-        # x is points × columns as given, so the core refuses another
-        # orientation; one column may be a vector of points.
-        xs = Float64.(collect(x))
-        xs isa AbstractVector && length(cols) == 1 && (xs = reshape(xs, :, 1))
-        m = new(cols, Float64.(collect(lower)), Float64.(collect(upper)), xs,
-                Dict{String,Array{Float64}}(string(k) => Float64.(v) for (k, v) in pairs_of(outputs)),
-                widths === nothing ? nothing : Int64.(collect(widths)))
-        nearest_check(save(m))
-        return m
-    end
-end
-function nearest_check(numbers)
-    t = to_tree(numbers)
-    try
-        @mes gamut_nearest_check (Ptr{Cvoid},) t
-    finally
-        ccall(sym(:gamut_tree_free), Cvoid, (Ptr{Cvoid},), t)
-    end
-end
-model_type(::Nearest) = "nearest"
-function save(m::Nearest)
-    d = Dict{String,Any}("columns" => m.columns, "lower" => m.lower, "upper" => m.upper,
-                         "x" => m.x, "outputs" => Dict{String,Any}(m.outputs))
-    m.widths === nothing || (d["widths"] = m.widths)
-    return d
-end
-# Numbers from a file are checked before any is looked up: a damaged or
-# foreign file may lack one (E17).
-load_nearest(n) = (nearest_check(n); Nearest(n["columns"], n["lower"], n["upper"], n["x"], n["outputs"];
-                                             widths=get(n, "widths", nothing)))
+"""The model state as a Dict of numbers, text, Bools, arrays and Dicts (spec section 12)."""
+function save end
 
-function call(m::Nearest, inputs, wanted)
-    missing = [c for c in m.columns if !haskey(inputs, c)]
-    isempty(missing) || throw(GamutError("", "nearest needs the inputs $(join(missing, ", "))"))
-    # An array is rows × length; the core reads it in C order.
-    cols = [Vector{Float64}(c_order(inputs[c])) for c in m.columns]
-    rows_of(v) = v isa AbstractMatrix ? size(v, 1) : length(v)
-    nrows = !isempty(m.columns) ? rows_of(inputs[m.columns[1]]) :
-            isempty(inputs) ? 0 : rows_of(first(values(inputs)))
-    t = to_tree(save(m))
-    out = Dict{String,Any}()
-    try
-        strs, names = cstrings(m.columns)
-        ptrs = Ptr{Cdouble}[pointer(c) for c in cols]
-        lengths = Int64[length(c) for c in cols]
-        for w in wanted
-            output, kind = w[1], w[2]
-            kind == "values" || throw(GamutError("", "nearest gives values only, not $kind"))
-            per = Ref{Int64}(0)
-            @mes gamut_nearest_output_size (Ptr{Cvoid}, Cstring, Ref{Int64}) t cs(output) per
-            buf = Vector{Float64}(undef, nrows * per[])
-            GC.@preserve strs cols begin
-                @mes gamut_nearest_call (Ptr{Cvoid}, Ptr{Ptr{UInt8}}, Ptr{Ptr{Cdouble}}, Ptr{Int64}, Cint, Int64, Cstring, Ptr{Cdouble}, Int64) t names ptrs lengths length(cols) nrows cs(output) buf length(buf)
-            end
-            shape = size(m.outputs[output])[2:end]
-            get!(out, output, Dict{String,Any}())["values"] =
-                isempty(shape) ? buf : from_c_order(buf, (nrows, shape...))
-        end
-    finally
-        ccall(sym(:gamut_tree_free), Cvoid, (Ptr{Cvoid},), t)
-    end
-    return out
-end
+"""
+    call(model, inputs, wanted)
+
+The model's answers, computed by the application's software for its type.
+`inputs` maps each input the model reads to its values, rows first (rows ×
+length for an array); `wanted` lists `(output, "values")`, `(output, "std")`,
+`(output, "quantile", q)` or `(output, "derivative", name)`. Returns a Dict
+from each output to a Dict of "values", "std", "quantiles" (a Dict from q)
+or "derivatives" (a Dict from name), as wanted: a value per row for a
+scalar, rows × sites for a field.
+"""
+function call end
 
 """    add_model!(model_file, id, model, inputs; repr="")    a model and the inputs it reads."""
 function add_model!(s::Study, id, model, inputs; repr="")
@@ -1203,7 +1140,32 @@ function add_model!(s::Study, id, model, inputs; repr="")
     end
 end
 
-const LOADERS = Dict{String,Function}("nearest" => load_nearest)
+# The model types this process evaluates: type name -> loader. Empty until
+# the application registers one.
+const LOADERS = Dict{String,Any}()
+const LOADERS_LOCK = ReentrantLock()
+
+"""
+    GamutFile.register_model_type(name, loader)
+
+Supplies the software of the model type `name` to `evaluate` in this
+process: `loader(numbers)` makes a model from the numbers a file stores (as
+`model_numbers` gives them), and the application defines `call` for it (and
+`model_type` and `save` to write one with `add_model!`). Registering a name
+again replaces its loader. Opening a file never calls a loader; a model of
+a type not registered is refused when it is evaluated.
+"""
+function register_model_type(name, loader)
+    name isa AbstractString && !isempty(name) ||
+        throw(GamutError("", "a model type's name is nonempty text, not $(repr(name))"))
+    t = cs(name)
+    applicable(loader, Dict{String,Any}()) ||
+        throw(GamutError("", "the loader of $(repr(t)) is a function of the model's numbers"))
+    lock(LOADERS_LOCK) do
+        LOADERS[t] = loader
+    end
+    return nothing
+end
 
 """
     GamutFile.evaluate(model_path, inputs; path=nothing, coordinates=nothing)
@@ -1220,8 +1182,8 @@ function evaluate(model_path::AbstractString, inputs; path=nothing, coordinates=
         rows_of(v) = v isa AbstractMatrix ? size(v, 1) : length(v)
         n = isempty(given) ? 0 : rows_of(first(values(given)))
         out_path = path === nothing ? tempname() * ".gamut" : String(path)
-        # The core checks the inputs, runs the built-in models and writes the
-        # answer; this layer converts values and calls the registered types.
+        # The core checks the inputs and writes the answer; this layer
+        # converts values and calls the registered types.
         ev = Ref{Ptr{Cvoid}}(C_NULL)
         @mes gamut_evaluation_begin (Ptr{Cvoid}, Int64, Cstring, Ref{Ptr{Cvoid}}) handle(m) n cs(out_path) ev
         try
@@ -1249,11 +1211,13 @@ function evaluate(model_path::AbstractString, inputs; path=nothing, coordinates=
             w, ids = Ref{Ptr{Cvoid}}(C_NULL), Ref{Ptr{Cvoid}}(C_NULL)
             @mes gamut_evaluation_ready (Ptr{Cvoid}, Ref{Ptr{Cvoid}}, Ref{Ptr{Cvoid}}) ev[] w ids
             found, models = take_strings(w[]), take_strings(ids[])
+            # Resolve every type before loading any model.
+            registered = [registered_model(m, id) for id in models]
             for finding in found
                 @warn finding
             end
-            for id in models
-                run_model(m, ev[], id)
+            for (id, loader, reads) in registered
+                run_model(m, ev[], id, loader, reads)
             end
             @mes gamut_evaluation_finish (Ptr{Cvoid},) ev[]
         finally
@@ -1275,15 +1239,17 @@ function evaluation_input(ev::Ptr{Cvoid}, name)
     return from_c_order(buf, dims)
 end
 
-# Calls one model of a registered type with what it reads, and gives the
-# evaluation each answer it is asked for.
-function run_model(m::Study, ev::Ptr{Cvoid}, id)
+function registered_model(m::Study, id)
     d = declared(m, "models/$id")
-    loader = get(LOADERS, d["type"], nothing)
+    loader = lock(() -> get(LOADERS, d["type"], nothing), LOADERS_LOCK)
     loader === nothing && throw(GamutError("", "the model $id is of type $(repr(d["type"])), " *
-                                                "whose software is not registered here"))
+                                                "whose software is not registered here " *
+                                                "(GamutFile.register_model_type)"))
+    return (id, loader, split(d["inputs"]))
+end
+
+function run_model(m::Study, ev::Ptr{Cvoid}, id, loader, reads)
     model = loader(model_numbers(m, id))
-    reads = split(d["inputs"])
     o, k, y = Ref{Ptr{Cvoid}}(C_NULL), Ref{Ptr{Cvoid}}(C_NULL), Ref{Ptr{Cvoid}}(C_NULL)
     @mes gamut_evaluation_requests (Ptr{Cvoid}, Cstring, Ref{Ptr{Cvoid}}, Ref{Ptr{Cvoid}}, Ref{Ptr{Cvoid}}) ev cs(id) o k y
     outputs, kinds, keys_ = take_strings(o[]), take_strings(k[]), take_strings(y[])

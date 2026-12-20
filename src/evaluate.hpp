@@ -1,7 +1,7 @@
 // Evaluation (spec section 7.4), driven by the binding: the core checks the
 // inputs, says which models the binding must run and what each is asked
-// for, runs the built-in nearest model itself, takes the answers and writes
-// the data file.  No callbacks cross the C interface.
+// for, takes the answers and writes the data file.  The core computes no
+// model of any type.  No callbacks cross the C interface.
 #ifndef GAMUT_CORE_EVALUATE_HPP
 #define GAMUT_CORE_EVALUATE_HPP
 
@@ -60,11 +60,11 @@ class Evaluation {
   // store for every row.  They are the data file's coordinates, per run.
   void coordinates(const Column& given);
   // Checks that every input is given and every model can read what it
-  // reads, runs the built-in models, and lists the W4 findings.
+  // reads, and lists the W4 findings and what each model is asked for.
   void ready();
 
   const std::vector<std::string>& warnings() const { return warnings_; }
-  // The models the caller runs (those not built in), in the order asked.
+  // The models the caller runs, every one asked for, in the order asked.
   std::vector<std::string> models() const;
   const std::vector<Request>& requests(const std::string& model_id) const;
   // An input as a model reads it: a parameter in its dtype, an array in its

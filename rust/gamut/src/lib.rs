@@ -46,7 +46,8 @@ pub struct Error {
 }
 
 impl Error {
-    fn new(rule: &str, message: impl Into<String>) -> Error {
+    /// An application error, with an empty rule for a model-specific refusal.
+    pub fn new(rule: &str, message: impl Into<String>) -> Error {
         Error { rule: rule.into(), path: String::new(), message: message.into() }
     }
     fn from_c(e: &sys::gamut_error) -> Error {
@@ -1059,6 +1060,27 @@ impl Study {
         Ok(self.read(name, one(row), ..)?.values)
     }
 
+    /// One numeric array from the model's stored data, without running an
+    /// evaluator. Use a slash between keys of nested dictionaries.
+    pub fn model_array<T: Element>(&self, id: &str, key: &str) -> Result<Array<T>> {
+        struct Tree(*mut sys::gamut_tree);
+        impl Drop for Tree {
+            fn drop(&mut self) {
+                unsafe { sys::gamut_tree_free(self.0) }
+            }
+        }
+        let (f, id, key) = (self.reader()?, c(id)?, c(key)?);
+        let mut t = Tree(ptr::null_mut());
+        call(|e| unsafe { sys::gamut_model_numbers(f, id.as_ptr(), &mut t.0, e) })?;
+        let (mut dtype, mut rank, mut shape) = (0, 0, [0; 8]);
+        call(|e| unsafe {
+            sys::gamut_tree_array_info(t.0, key.as_ptr(), &mut dtype, &mut rank, shape.as_mut_ptr(), 8, e)
+        })?;
+        read_exact(dtype, &shape[..rank as usize], |out, bytes, e| unsafe {
+            sys::gamut_tree_array(t.0, key.as_ptr(), out, bytes, e)
+        })
+    }
+
     /// Any name, as any element type: the general read the others use.
     pub fn read<T: Element>(&self, name: &str, rows: impl Into<Selection>, sites: impl Into<Selection>)
                             -> Result<Array<T>> {
@@ -1275,14 +1297,65 @@ pub fn validate(path: &str) -> Result<Report> {
     Ok(out)
 }
 
-/// Evaluates a model file on a column of inputs per parameter, array (runs x
-/// length) and label (a label's by name), all for the same rows, into a new
-/// data file at `path`,
-/// returned open to read with the W4 findings (inputs outside a
-/// parameter's bounds, which are evaluated). The core runs the built-in
-/// models; a model of another type is refused with its type's name, since
-/// its software is not registered in Rust.
-pub fn evaluate(model_path: &str, inputs: &[(&str, Column)], path: &str) -> Result<(Study, Vec<String>)> {
+// These calls copy the stored bytes directly, without type conversion.
+fn read_exact<T: Element>(dtype: c_int, dims: &[i64],
+                          read: impl FnOnce(*mut std::ffi::c_void, i64, *mut sys::gamut_error) -> c_int)
+                          -> Result<Array<T>> {
+    if dtype != T::DTYPE {
+        return Err(Error::new("", "the model array and requested element types differ"));
+    }
+    let too_large = || Error::new("", "the model array is too large");
+    let shape = dims.iter().map(|&n| usize::try_from(n).map_err(|_| too_large())).collect::<Result<Vec<_>>>()?;
+    let n = shape.iter().copied().try_fold(1usize, usize::checked_mul).ok_or_else(too_large)?;
+    let mut values = Vec::new();
+    values.try_reserve_exact(n).map_err(|_| too_large())?;
+    values.resize(n, T::default());
+    let bytes = count(std::mem::size_of_val(values.as_slice()));
+    call(|e| read(values.as_mut_ptr().cast(), bytes, e))?;
+    Ok(Array { shape, values })
+}
+
+/// One output the application must supply for all rows of a model evaluation.
+/// Inspect `model_type` before interpreting any numbers.
+pub struct ModelRequest<'a> {
+    pub model: &'a Study,
+    pub id: &'a str,
+    pub model_type: &'a str,
+    pub output: &'a str,
+    /// "values", "std", "quantile" or "derivative".
+    pub kind: &'a str,
+    /// The quantile or differentiation parameter, empty for values and std.
+    pub key: &'a str,
+    inputs: &'a str,
+    evaluation: *const sys::gamut_evaluation,
+}
+
+impl ModelRequest<'_> {
+    /// A declared input in row order. Labels are i64 codes, arrays are
+    /// rows x length, coordinates are rows x nodes x axes.
+    pub fn input<T: Element>(&self, name: &str) -> Result<Array<T>> {
+        if !self.inputs.split_ascii_whitespace().any(|s| s == name) {
+            return Err(Error::new("", format!("{} does not read {name}", self.id)));
+        }
+        let name = c(name)?;
+        let (mut dtype, mut rank, mut shape) = (0, 0, [0; 3]);
+        call(|e| unsafe {
+            sys::gamut_evaluation_input_info(self.evaluation, name.as_ptr(), &mut dtype, &mut rank,
+                                             shape.as_mut_ptr(), 3, e)
+        })?;
+        read_exact(dtype, &shape[..rank as usize], |out, bytes, e| unsafe {
+            sys::gamut_evaluation_input(self.evaluation, name.as_ptr(), out, bytes, e)
+        })
+    }
+}
+
+/// Evaluates a model file with the application's evaluator. Supply a
+/// parameter, array or label column for each input. For each request,
+/// return a flat numeric column in row order (sites then axes within a row).
+/// Returns the new study open to read and any W4 findings. An error from
+/// the evaluator abandons the output.
+pub fn evaluate(model_path: &str, inputs: &[(&str, Column)], path: &str,
+                mut evaluator: impl FnMut(&ModelRequest<'_>) -> Result<Column>) -> Result<(Study, Vec<String>)> {
     struct Free(*mut sys::gamut_evaluation);
     impl Drop for Free {
         fn drop(&mut self) {
@@ -1320,9 +1393,31 @@ pub fn evaluate(model_path: &str, inputs: &[(&str, Column)], path: &str) -> Resu
     }
     let (mut warnings, mut models) = (Strings::new(), Strings::new());
     call(|e| unsafe { sys::gamut_evaluation_ready(ev.0, &mut warnings.0, &mut models.0, e) })?;
-    if let Some(id) = models.take().first() {
-        let kind = model.describe(&format!("models/{id}"))?.remove("type").unwrap_or_default();
-        return Err(Error::new("", format!("the model {id} is of type {kind:?}, whose software is not registered here")));
+    for id in models.take() {
+        let desc = model.describe(&format!("models/{id}"))?;
+        let declared = |key: &str| desc.get(key).ok_or_else(|| Error::new("E17", format!("{id} lacks {key}")));
+        let (model_type, inputs) = (declared("type")?, declared("inputs")?);
+        let name = c(&id)?;
+        let (mut outputs, mut kinds, mut keys) = (Strings::new(), Strings::new(), Strings::new());
+        call(|e| unsafe {
+            sys::gamut_evaluation_requests(ev.0, name.as_ptr(), &mut outputs.0, &mut kinds.0, &mut keys.0, e)
+        })?;
+        for ((output, kind), key) in outputs.take().iter().zip(kinds.take()).zip(keys.take()) {
+            let answer = evaluator(&ModelRequest {
+                model: &model, id: &id, model_type, inputs,
+                output, kind: &kind, key: &key, evaluation: ev.0,
+            })?;
+            let (output, kind, key) = (c(output)?, c(&kind)?, c(&key)?);
+            let (dtype, values, n) = match &answer {
+                Column::Float(v) => (sys::GAMUT_FLOAT64, v.as_ptr().cast(), v.len()),
+                Column::Int(v) => (sys::GAMUT_INT64, v.as_ptr().cast(), v.len()),
+                _ => return Err(Error::new("", "return a flat Float or Int column in row order")),
+            };
+            call(|e| unsafe {
+                sys::gamut_evaluation_answer(ev.0, name.as_ptr(), output.as_ptr(), kind.as_ptr(), key.as_ptr(),
+                                             dtype, values, count(n), e)
+            })?;
+        }
     }
     call(|e| unsafe { sys::gamut_evaluation_finish(ev.0, e) })?;
     drop(ev);

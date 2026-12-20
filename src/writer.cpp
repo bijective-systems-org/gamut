@@ -1898,8 +1898,9 @@ void Writer::add_model(const std::string& id, const std::string& type,
                                 schema_.label(in) != nullptr),
          "E17", id + ": the input \"" + in + "\" is not a parameter, an array, a label or coordinates");
   }
+  NearestLayout nm;
   if (type == "nearest") {
-    const Nearest nm = nearest_from(numbers);
+    nm = nearest_from(numbers);
     std::set<std::string> want(inputs.begin(), inputs.end());
     std::set<std::string> have(nm.columns.begin(), nm.columns.end());
     need(want == have, "E17", id + ": a nearest model's columns are exactly its inputs");
@@ -1949,6 +1950,7 @@ void Writer::add_model(const std::string& id, const std::string& type,
   m.inputs = inputs;
   m.repr = repr;
   schema_.models.push_back(m);
+  if (type == "nearest") nearest_[id] = std::move(nm);
 }
 
 void Writer::write_pending() {
@@ -2046,6 +2048,22 @@ void Writer::finish() {
     }
     if (!schema_.mesh.coordinate_model.empty()) {
       need(has(schema_.mesh.coordinate_model), "E17", "coordinates: name a model that was added");
+    }
+    // A nearest model's output holds, for each point, what one row of the
+    // result or coordinates it serves holds (spec section 7.5).
+    const Mesh& mesh = schema_.mesh;
+    for (const auto& r : schema_.results) {
+      const auto it = nearest_.find(r.model);
+      if (it == nearest_.end()) continue;
+      const std::int64_t per_row = r.where == "scalar" ? 1 : r.where == "node" ? mesh.n_nodes : mesh.n_cells;
+      const std::string problem = nearest_output_problem(it->second, r.output, per_row);
+      need(problem.empty(), "E17", result_path(r) + ": the nearest model " + r.model + " serves it, and " + problem);
+    }
+    if (const auto it = nearest_.find(mesh.coordinate_model); it != nearest_.end()) {
+      const std::string problem =
+          nearest_output_problem(it->second, mesh.coordinate_output, mesh.n_nodes * mesh.axes);
+      need(problem.empty(), "E17", "coordinates: the nearest model " + mesh.coordinate_model +
+                                       " computes them, and " + problem);
     }
   }
   ensure_datasets(nullptr);

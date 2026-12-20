@@ -484,10 +484,12 @@ void tree_from(gamut_tree* t, const std::string& prefix, const mxArray* value) {
   }
 }
 
-// The built-in nearest model's numbers with exact ranks, which a struct
-// cannot carry (MATLAB has no one-axis or one-element arrays): columns as
-// strings; lower and upper one axis; x points x columns; each output
-// points first, one axis when it holds one value per point.
+// The numbers of a stored nearest table (spec section 7.5), written with the
+// exact ranks its layout needs, which a struct cannot carry (MATLAB has no
+// one-axis or one-element arrays): columns as strings; lower and upper one
+// axis; x points x columns; each output points first, one axis when it
+// holds one value per point.  The core checks the layout; nothing here
+// computes the model.
 void nearest_tree(gamut_tree* t, const mxArray* numbers) {
   if (!mxIsStruct(numbers) || mxGetNumberOfElements(numbers) != 1) {
     usage("nearest numbers are a scalar struct");
@@ -912,52 +914,6 @@ static void dispatch(int nlhs, mxArray* plhs[], int nrhs, const mxArray* prhs[])
     check(gamut_add_model(file(arg(1)), text(arg(2), "id").c_str(), text(arg(3), "type").c_str(),
                           p.data(), static_cast<int64_t>(p.size()), t.t, text(arg(6), "repr").c_str(), &e),
           e);
-  } else if (cmd == "nearest_check") {
-    Tree t;
-    check(gamut_tree_new(&t.t, &e), e);
-    nearest_tree(t.t, arg(1));
-    check(gamut_nearest_check(t.t, &e), e);
-  } else if (cmd == "nearest_call") {
-    // numbers (struct), inputNames (cell), columns (cell: a vector per
-    // parameter, rows x length per array), output, rows
-    Tree t;
-    check(gamut_tree_new(&t.t, &e), e);
-    nearest_tree(t.t, arg(1));
-    const std::vector<std::string> names = cellstr(arg(2), "input names");
-    std::vector<std::vector<double>> data;
-    const mxArray* cols = arg(3);
-    if (!mxIsCell(cols) || mxGetNumberOfElements(cols) != names.size()) {
-      usage("one column per input name");
-    }
-    for (std::size_t j = 0; j < names.size(); ++j) {
-      const mxArray* c = mxGetCell(cols, static_cast<mwIndex>(j));
-      if (c == nullptr || !mxIsDouble(c) || mxIsComplex(c) || mxIsSparse(c)) {
-        usage("input columns are real full double");
-      }
-      // An array's rows x length in C order: row by row, as the core reads it.
-      std::vector<int64_t> dims;
-      const auto bytes = to_c_order(c, mxGetNumberOfDimensions(c), &dims);
-      std::vector<double> v(mxGetNumberOfElements(c));
-      if (!v.empty()) std::memcpy(v.data(), bytes.data(), v.size() * sizeof(double));
-      data.push_back(std::move(v));
-    }
-    const int64_t rows = static_cast<int64_t>(scalar(arg(5), "rows"));
-    std::vector<const double*> ptrs;
-    std::vector<int64_t> lengths;
-    for (const auto& d : data) {
-      ptrs.push_back(d.data());
-      lengths.push_back(static_cast<int64_t>(d.size()));
-    }
-    const auto np = pointers(names);
-    const std::string output = text(arg(4), "output");
-    int64_t per = 0;
-    check(gamut_nearest_output_size(t.t, output.c_str(), &per, &e), e);
-    std::vector<double> out(static_cast<std::size_t>(rows * per));
-    check(gamut_nearest_call(t.t, np.data(), ptrs.data(), lengths.data(), static_cast<int>(names.size()), rows,
-                             output.c_str(), out.data(), static_cast<int64_t>(out.size()), &e),
-          e);
-    std::vector<int64_t> dims = {rows, per};
-    plhs[0] = from_c_order(reinterpret_cast<const unsigned char*>(out.data()), dims, GAMUT_FLOAT64);
   } else if (cmd == "marking_notice") {
     // The warning again, and every file shown anew (what a checker needs).
     gamut_set_marking_notice(warn_marking, nullptr);

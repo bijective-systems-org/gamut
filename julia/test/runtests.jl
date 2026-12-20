@@ -1,7 +1,48 @@
 # The Julia package over the shared core: each kind of study written with
-# the package and read back with it, the refusals, and the built-in model.
+# the package and read back with it, the refusals, and model files evaluated
+# by test-only model types registered here.
 using Test
 using GamutFile
+
+# A test-only model type: offset + weights · each row's input values side by
+# side in the order of columns (an array gives all of its values).
+struct Affine
+    columns::Vector{String}
+    weights::Vector{Float64}
+    offset::Float64
+end
+GamutFile.model_type(::Affine) = "test.affine"
+GamutFile.save(m::Affine) =
+    Dict{String,Any}("columns" => m.columns, "weights" => m.weights, "offset" => m.offset)
+load_affine(n) = Affine(n["columns"], n["weights"], n["offset"])
+# The array type each input last reached an Affine model as.
+const INPUT_TYPES = Dict{String,Type}()
+function GamutFile.call(m::Affine, inputs, wanted)
+    for c in m.columns
+        INPUT_TYPES[c] = typeof(inputs[c])
+    end
+    x = hcat((Float64.(inputs[c]) for c in m.columns)...)       # rows × values
+    y = m.offset .+ x * m.weights
+    return Dict{String,Any}(w[1] => Dict{String,Any}("values" => y) for w in wanted)
+end
+
+# Any type's numbers, stored as given; nothing here computes them.
+struct Stored
+    type::String
+    numbers::Dict{String,Any}
+end
+GamutFile.model_type(m::Stored) = m.type
+GamutFile.save(m::Stored) = m.numbers
+
+# A test type registered while f runs, and removed after.
+function registered(f, name, loader)
+    GamutFile.register_model_type(name, loader)
+    try
+        f()
+    finally
+        delete!(GamutFile.LOADERS, name)
+    end
+end
 
 function grid(nx, ny)
     # Node k = j * nx + i at (i, j), one row per node.
@@ -361,43 +402,108 @@ mktempdir() do tmp
         end
     end
 
-    @testset "the built-in nearest model" begin
-        mp = joinpath(tmp, "nearest.gamut")
+    @testset "a model evaluates only with software the program registers" begin
+        @test isempty(GamutFile.LOADERS)                 # no model type is built in
+        mp = joinpath(tmp, "affine.gamut")
         GamutFile.create_model(mp; writer="tests", portion_marking="Example marking",
                             parameters=Dict("alpha" => (units="degree", lower=0.0, upper=10.0)),
                             scalars=Dict("cl" => (units="1", model="fit", output="cl"))) do s
-            GamutFile.add_model!(s, "fit", GamutFile.Nearest(["alpha"], [0.0], [10.0], [0.0; 5.0; 10.0;;],
-                                                       Dict("cl" => [0.1, 0.5, 1.0])), ["alpha"])
+            GamutFile.add_model!(s, "fit", Affine(["alpha"], [0.5], 1.0), ["alpha"])
         end
         @test isempty(GamutFile.validate(mp))
-        @test GamutFile.open(f -> GamutFile.describe(f)["portion_marking"], mp) == "Example marking"
-        mach, alpha = collect(0.3:0.075:0.6), collect(0.0:1.0:4.0)
-        @test GamutFile.Nearest(["mach", "alpha"], [0.3, 0.0], [0.6, 4.0], hcat(mach, alpha),
-                                Dict("cl" => collect(1.0:5.0))).x == hcat(mach, alpha)
-        e = try GamutFile.Nearest(["mach", "alpha"], [0.3, 0.0], [0.6, 4.0], permutedims(hcat(mach, alpha)),
-                                  Dict("cl" => collect(1.0:5.0))); nothing catch x; x end
-        @test e isa GamutError && occursin("x is points x columns", e.message)   # not reshaped into pairs
-        @test size(GamutFile.Nearest(["alpha"], [0.0], [10.0], [0.0, 5.0, 10.0], Dict("cl" => [1.0, 2.0, 3.0])).x) == (3, 1)
-        e = try GamutFile.evaluate(mp, Dict("alpha" => [2^53 + 1])); nothing catch x; x end
-        @test e isa GamutError && e.rule == "E4"       # Float64 would round it
-        e = try GamutFile.evaluate(mp, Dict("alpha" => [1.0], "typo" => ["steel"])); nothing catch x; x end
-        @test e isa GamutError && e.rule == "E2"       # the name is refused before its values
-        out = GamutFile.evaluate(mp, Dict("alpha" => [1.0, 4.0, 9.0]))
-        @test GamutFile.get_scalar(out, "cl") == [0.1, 0.5, 1.0]
-        @test GamutFile.describe(out)["portion_marking"] == "Example marking"   # copied into the answer
-        path = out.path
-        close(out)
-        @test !isfile(path)
-        # The answer keeps the model's bounds and marks each row against them.
-        out = @test_logs (:warn, r"W4") GamutFile.evaluate(mp, Dict("alpha" => [-2.0, 5.0, 12.0]))
-        @test GamutFile.outside(out, "alpha") == [-2.0, 0.0, 2.0]
-        close(out)
-        # An answer never closed is removed when the GC finalizes it, as close removes it.
-        left = (() -> GamutFile.evaluate(mp, Dict("alpha" => [1.0])).path)()
-        GC.gc(); GC.gc()
-        @test !isfile(left)
-        numbers = GamutFile.open(s -> GamutFile.model_numbers(s, "fit"), mp)
-        @test numbers["lower"] == [0.0] && numbers["columns"] == ["alpha"]
+        # Unregistered, the file opens and is read; evaluating it is refused,
+        # naming the type, and leaves no answer behind.
+        GamutFile.open(mp) do f
+            @test f.kind == "model"
+            @test GamutFile.names(f, "models") == ["fit"]
+            @test GamutFile.describe(f, "models/fit")["type"] == "test.affine"
+            @test GamutFile.describe(f)["portion_marking"] == "Example marking"
+            numbers = GamutFile.model_numbers(f, "fit")
+            @test numbers["columns"] == ["alpha"] && numbers["weights"] == [0.5] && numbers["offset"] === 1.0
+        end
+        dst = joinpath(tmp, "unregistered_answer.gamut")
+        e = try GamutFile.evaluate(mp, Dict("alpha" => [1.0]); path=dst); nothing catch x; x end
+        @test e isa GamutError && occursin("\"test.affine\"", e.message) && occursin("not registered", e.message)
+        @test !isfile(dst)
+        @test_throws GamutError GamutFile.register_model_type("", load_affine)
+        @test_throws GamutError GamutFile.register_model_type(:affine, load_affine)
+        @test_throws GamutError GamutFile.register_model_type("test.affine", () -> nothing)
+        @test_throws GamutError GamutFile.register_model_type("test\0affine", load_affine)
+        @test isempty(GamutFile.LOADERS)
+        registered("test.affine", load_affine) do
+            e = try GamutFile.evaluate(mp, Dict("alpha" => [2^53 + 1])); nothing catch x; x end
+            @test e isa GamutError && e.rule == "E4"       # Float64 would round it
+            e = try GamutFile.evaluate(mp, Dict("alpha" => [1.0], "typo" => ["steel"])); nothing catch x; x end
+            @test e isa GamutError && e.rule == "E2"       # the name is refused before its values
+            out = GamutFile.evaluate(mp, Dict("alpha" => [1.0, 4.0, 9.0]))
+            @test GamutFile.get_scalar(out, "cl") == [1.5, 3.0, 5.5]
+            @test GamutFile.get_parameter(out, "alpha") == [1.0, 4.0, 9.0]
+            @test GamutFile.describe(out)["portion_marking"] == "Example marking"   # copied into the answer
+            path = out.path
+            close(out)
+            @test !isfile(path)
+            # The answer keeps the model's bounds and marks each row against them.
+            out = @test_logs (:warn, r"W4") GamutFile.evaluate(mp, Dict("alpha" => [-2.0, 5.0, 12.0]))
+            @test GamutFile.outside(out, "alpha") == [-2.0, 0.0, 2.0]
+            close(out)
+            # An answer never closed is removed when the GC finalizes it, as close removes it.
+            left = (() -> GamutFile.evaluate(mp, Dict("alpha" => [1.0])).path)()
+            GC.gc(); GC.gc()
+            @test !isfile(left)
+            # An answer given a path is kept, and is a valid data file.
+            kept = joinpath(tmp, "affine_answer.gamut")
+            close(GamutFile.evaluate(mp, Dict("alpha" => [2.0]); path=kept))
+            @test isfile(kept) && isempty(GamutFile.validate(kept))
+            @test GamutFile.open(f -> GamutFile.get_scalar(f, "cl"), kept) == [2.0]
+        end
+        @test isempty(GamutFile.LOADERS)
+    end
+
+    @testset "an int64 input reaches the model as given" begin
+        mp = joinpath(tmp, "int64_model.gamut")
+        GamutFile.create_model(mp; writer="tests",
+                            parameters=Dict("n" => (units="1", dtype="int64", lower=0, upper=10)),
+                            scalars=Dict("y" => (units="1", model="fit", output="y"))) do s
+            GamutFile.add_model!(s, "fit", Affine(["n"], [1.0], 0.5), ["n"])
+        end
+        registered("test.affine", load_affine) do
+            out = GamutFile.evaluate(mp, Dict("n" => [2, 8]))
+            @test INPUT_TYPES["n"] == Vector{Int64}
+            @test GamutFile.get_scalar(out, "y") == [2.5, 8.5]
+            @test GamutFile.get_parameter(out, "n") == Int64[2, 8]
+            close(out)
+        end
+    end
+
+    @testset "a nearest table is stored and checked as data, never computed" begin
+        mp = joinpath(tmp, "nearest.gamut")
+        table = Dict{String,Any}("columns" => ["alpha"], "lower" => [0.0], "upper" => [10.0],
+                                 "x" => [0.0; 5.0; 10.0;;], "outputs" => Dict{String,Any}("cl" => [0.1, 0.5, 1.0]))
+        declarations = (parameters=Dict("alpha" => (units="degree", lower=0.0, upper=10.0)),
+                        scalars=Dict("cl" => (units="1", model="fit", output="cl")))
+        GamutFile.create_model(mp; writer="tests", declarations...) do s
+            GamutFile.add_model!(s, "fit", Stored("nearest", table), ["alpha"])
+        end
+        @test isempty(GamutFile.validate(mp))
+        numbers = GamutFile.open(f -> GamutFile.model_numbers(f, "fit"), mp)
+        @test numbers["x"] == [0.0; 5.0; 10.0;;] && numbers["lower"] == [0.0] && numbers["columns"] == ["alpha"]
+        # Its layout is the format's to check: x given columns × points is refused.
+        bad = joinpath(tmp, "nearest_bad.gamut")
+        e = try
+            GamutFile.create_model(bad; writer="tests", declarations...) do s
+                GamutFile.add_model!(s, "fit", Stored("nearest", merge(table, Dict{String,Any}("x" => [0.0 5.0 10.0]))),
+                                     ["alpha"])
+            end
+            nothing
+        catch x
+            x
+        end
+        @test e isa GamutError && e.rule == "E17" && occursin("x is points x columns", e.message)
+        @test !isfile(bad)
+        dst = joinpath(tmp, "nearest_answer.gamut")
+        e = try GamutFile.evaluate(mp, Dict("alpha" => [1.0]); path=dst); nothing catch x; x end
+        @test e isa GamutError && occursin("\"nearest\"", e.message) && occursin("not registered", e.message)
+        @test !isfile(dst)
     end
     @testset "arrays: a fixed number of values per run" begin
         p = joinpath(tmp, "arrays.gamut")
@@ -427,22 +533,30 @@ mktempdir() do tmp
         @test [x.rule for x in GamutFile.validate(p)] == ["W4"]
 
         mp = joinpath(tmp, "array_model.gamut")
-        nn = GamutFile.Nearest(["mach", "wall"], [0.0, 200.0], [1.0, 400.0],
-                               [0.5 300.0 300.0 300.0; 0.5 400.0 400.0 400.0], Dict("q" => [1.0, 2.0]);
-                               widths=[1, 3])
         GamutFile.create_model(mp; writer="tests",
                                parameters=Dict("mach" => (units="1", lower=0.0, upper=1.0)),
                                arrays=Dict("wall" => (units="K", length=3, lower=200.0, upper=400.0)),
-                               scalars=Dict("q" => (units="1", model="nn", output="q"))) do s
-            GamutFile.add_model!(s, "nn", nn, ["mach", "wall"])
+                               scalars=Dict("q" => (units="1", model="fit", output="q"))) do s
+            GamutFile.add_model!(s, "fit", Affine(["mach", "wall"], [10.0, 1.0, 0.0, -1.0], 0.0), ["mach", "wall"])
         end
         @test isempty(GamutFile.validate(mp))
         wall = [310.0 310.0 310.0; 390.0 390.0 500.0; 350.0 360.0 370.0]
-        out = @test_logs (:warn, r"W4: wall") GamutFile.evaluate(mp, Dict("mach" => [0.5, 0.5, 0.5], "wall" => wall))
-        @test GamutFile.get_scalar(out, "q") == [1.0, 2.0, 2.0]
-        @test GamutFile.get_array(out, "wall") == wall
-        close(out)
-        e = try GamutFile.evaluate(mp, Dict("mach" => [0.5, 0.5], "wall" => fill(300.0, 3, 2))); nothing catch x; x end
-        @test e isa GamutError && e.rule == "E5"      # rows × length, never length × rows
+        registered("test.affine", load_affine) do
+            out = @test_logs (:warn, r"W4: wall") GamutFile.evaluate(mp, Dict("mach" => [0.5, 0.5, 0.5], "wall" => wall))
+            @test INPUT_TYPES["wall"] == Matrix{Float64}         # rows × length, as given
+            @test GamutFile.get_scalar(out, "q") == [5.0, -105.0, -15.0]   # 10 mach + first - last, per row
+            @test GamutFile.get_array(out, "wall") == wall
+            close(out)
+            e = try GamutFile.evaluate(mp, Dict("mach" => [0.5, 0.5], "wall" => fill(300.0, 3, 2))); nothing catch x; x end
+            @test e isa GamutError && e.rule == "E5"      # rows × length, never length × rows
+            # One row: still one row of three values.
+            out = GamutFile.evaluate(mp, Dict("mach" => [0.5], "wall" => [300.0 320.0 330.0]))
+            @test GamutFile.get_scalar(out, "q") == [-25.0]
+            close(out)
+        end
+    end
+
+    @testset "no test type is left registered" begin
+        @test isempty(GamutFile.LOADERS)
     end
 end

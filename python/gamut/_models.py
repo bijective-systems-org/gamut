@@ -1,7 +1,7 @@
 """Model files and the plug-in interface (spec section 7, interface
-section 5): model numbers as plain dictionaries, the built-in nearest
-neighbor, model types registered by their owning software, and evaluation
-driven from Python with the core writing the result."""
+section 5): model numbers as plain dictionaries, model types registered by
+the application that evaluates them, and evaluation driven from Python with
+the core checking the file and writing the result."""
 
 from __future__ import annotations
 
@@ -130,7 +130,9 @@ def register_model_type(cls: type) -> type:
     """Registers a model type, so that `evaluate` runs the files that name
     it; usable as a decorator. A file records the type's name and its
     numbers, never its code, so every program that evaluates the file
-    registers the type first. `create_model` shows the whole pattern.
+    registers the type first, under the name the file records, whatever
+    software wrote it. Gamut registers none. `create_model` shows the whole
+    pattern.
 
     The class has (SPEC.md section 7.3):
 
@@ -159,89 +161,6 @@ def register_model_type(cls: type) -> type:
     return cls
 
 
-def _nearest_check(numbers: Mapping[str, Any]) -> None:
-    handle = _to_tree(numbers)
-    try:
-        call("gamut_nearest_check", handle)
-    finally:
-        _lib._lib.gamut_tree_free(handle)
-
-
-class Nearest:
-    """The built-in model: for each input row, the outputs of the closest
-    stored point (spec section 7.5).  Evaluated by the core, so every
-    language gets the same answers.  `columns` names the inputs, parameters
-    and arrays; `widths` gives each one's number of values (1 for a
-    parameter, an array's length; all 1 when left out); `lower` and `upper`
-    are each input's bounds.  `x` is points x values, each point's inputs
-    side by side in the order of `columns`; each output has points first."""
-
-    type = "nearest"
-
-    def __init__(self, columns: Sequence[str], lower: Sequence[float], upper: Sequence[float],
-                 x: Any, outputs: Mapping[str, Any], widths: Sequence[int] | None = None) -> None:
-        self.columns = [str(c) for c in columns]
-        self.widths = None if widths is None else np.asarray(widths, dtype=np.int64)
-        self.lower = np.asarray(lower, dtype=np.float64)
-        self.upper = np.asarray(upper, dtype=np.float64)
-        # x is points x columns as given, so the core refuses another
-        # orientation; one column may be a plain list of points.
-        self.x = np.asarray(x, dtype=np.float64)
-        if self.x.ndim == 1 and len(self.columns) == 1:
-            self.x = self.x[:, None]
-        self.outputs = {k: np.asarray(v, dtype=np.float64) for k, v in outputs.items()}
-        _nearest_check(self.save())
-
-    @classmethod
-    def load(cls, numbers: Mapping[str, Any]) -> "Nearest":
-        """The model from its stored numbers (spec section 7.5)."""
-        # Numbers from a file are checked before any is looked up: a damaged
-        # or foreign file may lack one (E17).
-        _nearest_check(numbers)
-        return cls(numbers["columns"], numbers["lower"], numbers["upper"], numbers["x"],
-                   numbers["outputs"], numbers.get("widths"))
-
-    def save(self) -> dict[str, Any]:
-        """Its numbers, to store."""
-        numbers = {"columns": list(self.columns), "lower": self.lower, "upper": self.upper,
-                   "x": self.x, "outputs": dict(self.outputs)}
-        if self.widths is not None:
-            numbers["widths"] = self.widths
-        return numbers
-
-    def call(self, inputs: Mapping[str, Any], wanted: Sequence[tuple]) -> dict[str, dict]:
-        """For each input row, the values of the closest stored point."""
-        missing = [c for c in self.columns if c not in inputs]
-        if missing:
-            raise GamutError("", f"nearest needs the inputs {', '.join(missing)}")
-        # An array is rows x length; the core reads it row by row.
-        cols = [np.ascontiguousarray(np.asarray(inputs[c], dtype=np.float64)) for c in self.columns]
-        n = len(cols[0]) if cols else len(next(iter(inputs.values()))) if inputs else 0
-        handle = _to_tree(self.save())
-        try:
-            names = _lib.string_array(self.columns)
-            ptrs = (ctypes.POINTER(ctypes.c_double) * len(cols))(
-                *[c.ctypes.data_as(ctypes.POINTER(ctypes.c_double)) for c in cols])
-            lengths = (ctypes.c_int64 * len(cols))(*[c.size for c in cols])
-            out: dict[str, dict] = {}
-            for output, kind, *extra in wanted:
-                if kind != "values":
-                    raise GamutError("", f"nearest gives values only, not {kind}")
-                per = ctypes.c_int64()
-                call("gamut_nearest_output_size", handle, b(output), ctypes.byref(per))
-                values = np.empty(n * per.value, dtype=np.float64)
-                call("gamut_nearest_call", handle, names, ptrs, lengths, len(cols), n, b(output),
-                     values.ctypes.data_as(ctypes.POINTER(ctypes.c_double)), values.size)
-                shape = self.outputs[output].shape[1:]
-                out.setdefault(output, {})["values"] = values.reshape((n,) + shape)
-            return out
-        finally:
-            _lib._lib.gamut_tree_free(handle)
-
-
-register_model_type(Nearest)
-
-
 # --- writing model files ---------------------------------------------------------
 
 
@@ -250,10 +169,10 @@ class ModelFile(Study):
 
     def add_model(self, id: str, model: Any, inputs: Sequence[str], repr: str | None = None) -> None:
         """Stores a model: `id` is the name the results give as their
-        "model"; `model` an object of a registered type, or `Nearest`;
-        `inputs` the parameters, arrays, labels or "coordinates" it reads. The file
-        keeps the numbers `model.save()` returns; `repr` is an optional
-        one-line description."""
+        "model"; `model` any object with a `type` name and a `save()`
+        method, registered or not; `inputs` the parameters, arrays, labels
+        or "coordinates" it reads. The file keeps the numbers `model.save()`
+        returns; `repr` is an optional one-line description."""
         numbers = model.save()
         if not isinstance(numbers, Mapping):
             raise GamutError("E18", f"{id}: save() gave {type(numbers).__name__}; it returns a "
@@ -299,10 +218,10 @@ def create_model(path: str, *, writer: str, parameters: Mapping[str, Any] | None
     - `portion_marking`: a marking the model's author set, as free text;
       `evaluate` copies it into every answer file.
 
-    Then `add_model(id, model, inputs)` stores each model: an object of a
-    type registered with `register_model_type`, or the built-in `Nearest`.
-    The file keeps the numbers its `save` returns, never code; a program
-    that evaluates the file registers the type first. Closing refuses a
+    Then `add_model(id, model, inputs)` stores each model: an object with a
+    `type` name and a `save` method. The file keeps the numbers `save`
+    returns, never code; a program that evaluates the file registers the
+    type first, with `register_model_type`. Closing refuses a
     file with no model, or a result whose model was never added.
 
     The whole pattern, with a model type of one's own:
@@ -428,16 +347,22 @@ def _input(ev: ctypes.c_void_p, name: str) -> np.ndarray:
     return out
 
 
-def _run(m: Study, ev: ctypes.c_void_p, model_id: str) -> None:
-    """Calls one model of a registered type with what it reads, and gives the
-    evaluation each answer it is asked for."""
+def _registered(m: Study, model_id: str) -> tuple[type, list[str]]:
+    """The registered type of one model, by the name its file records, and
+    the inputs it reads."""
     d = _declared(m, f"models/{model_id}")
     cls = _REGISTRY.get(d["type"])
     if cls is None:
         raise GamutError("", f"the model {model_id} is of type {d['type']!r}, whose software is not "
                               "registered here (register_model_type)")
+    return cls, d["inputs"].split()
+
+
+def _run(m: Study, ev: ctypes.c_void_p, model_id: str, cls: type, inputs: list[str]) -> None:
+    """Calls one model of a registered type with what it reads, and gives the
+    evaluation each answer it is asked for."""
     model = cls.load(m.model_numbers(model_id))
-    given = {k: _input(ev, k) for k in d["inputs"].split()}
+    given = {k: _input(ev, k) for k in inputs}
     outputs, kinds, keys = _lib.lists_out("gamut_evaluation_requests", 3, ev, b(model_id))
     wanted = [(o, "quantile", float(y)) if k == "quantile" else (o, k, y) if k == "derivative" else (o, k)
               for o, k, y in zip(outputs, kinds, keys)]
@@ -469,8 +394,8 @@ def evaluate(model_path: str, inputs: Mapping[str, Any], path: str | None = None
     parameter to values and each label to names from the model file's
     table, all of one length; `coordinates` (rows x nodes x axes) when a
     model reads geometry the file does not store.  An array is given as
-    rows x length.  Each model's type must
-    be registered (`register_model_type`; `Nearest` is built in).  An
+    rows x length.  Register each required type with `register_model_type`.
+    A missing type is reported by name before any evaluator runs. An
     input outside a parameter's bounds is evaluated, with a warning (W4),
     and the answer's `outside(name)` says how far each row lies outside.
     Without `path` the data file is temporary and removed when closed:
@@ -479,8 +404,8 @@ def evaluate(model_path: str, inputs: Mapping[str, Any], path: str | None = None
         labels, params = set(m.names("labels")), set(m.names("parameters"))
         arrays = set(m.names("arrays"))
         n = len(np.atleast_1d(np.asarray(next(iter(inputs.values()))))) if inputs else 0
-        # The core checks the inputs, runs the built-in models and writes the
-        # answer; this layer converts values and calls the registered types.
+        # The core checks the inputs and writes the answer; this layer
+        # converts values and calls each model's registered type.
         out_path, temporary, directory = path, path is None, None
         if temporary:
             directory = tempfile.TemporaryDirectory(prefix="gamut-evaluate-")
@@ -514,10 +439,11 @@ def evaluate(model_path: str, inputs: Mapping[str, Any], path: str | None = None
                     call("gamut_evaluation_coordinates", ev, _lib.GAMUT_FLOAT64,
                          pts.ctypes.data_as(ctypes.c_void_p), pts.size)
                 found, models = _lib.lists_out("gamut_evaluation_ready", 2, ev)
+                types = {model_id: _registered(m, model_id) for model_id in models}
                 for finding in found:
                     warnings.warn(finding, stacklevel=2)
-                for model_id in models:
-                    _run(m, ev, model_id)
+                for model_id, (cls, reads) in types.items():
+                    _run(m, ev, model_id, cls, reads)
                 call("gamut_evaluation_finish", ev)
             finally:
                 # Freed once, before the folder goes: an unfinished evaluation

@@ -7,6 +7,7 @@ import pytest
 
 import gamut
 from gamut import cli
+from _model_types import Affine
 
 
 @pytest.mark.parametrize("parameters", [{"x": "1"}, {"x": {"role": "condition"}}])
@@ -90,7 +91,8 @@ def test_other_creating_operations_preserve_existing_destination(tmp_path, opera
     with gamut.create_model(str(model), writer="test",
                             parameters={"x": {"units": "1", "lower": 0, "upper": 1}},
                             scalars={"y": {"units": "1", "model": "fit", "output": "y"}}) as study:
-        study.add_model("fit", gamut.Nearest(["x"], [0.], [1.], [[0.], [1.]], {"y": [0., 2.]}), ["x"])
+        study.add_model("fit", Affine("x", {"y": (0., 2.)}), ["x"])
+    gamut.register_model_type(Affine)       # so the destination is the one refusal
     target = tmp_path / "destination.gamut"
     target.write_bytes(b"keep existing destination")
     with pytest.raises(gamut.GamutError):

@@ -7,16 +7,14 @@ the units of its inputs and results and the range of each input it was
 fitted on, and, when its writer gives `trained_on`, the `file_id` of the
 study it came from.
 
-The file holds no code. The model's numbers are stored as plain data, and
-the software that defines the model's type reads them, so opening a model
-file runs nothing from it ([files from outside](../security.md)). A model
-fitted in Python is evaluated in MATLAB with a MATLAB class of the same
-type, and no Python; the built-in nearest-run model is evaluated in every
-language.
+You can open, inspect, validate and copy a model file without the
+software that made it. The file stores data. To predict, your program
+chooses the code that interprets those numbers. Opening a file never
+looks up or runs an evaluator ([files from outside](../security.md)).
 
-Evaluating a model on new inputs gives an ordinary data file: the inputs
-as parameters, the answers as results with their units, read with the same
-calls as any other file and checked by `gamut validate`.
+Gamut checks the input table and tells your code which outputs to supply.
+It checks the returned values and writes an ordinary study. Anyone can
+read those predictions without installing your model software.
 
 ## The pattern
 
@@ -172,7 +170,7 @@ Python and in MATLAB; both store the same numbers, the coefficients.
 ```python
 @gamut.register_model_type
 class Polynomial:
-    """A polynomial in one input, highest power first, as numpy.polyfit gives it."""
+    """Highest power first. A profile contributes its mean temperature."""
     type = "example.polynomial"
 
     def __init__(self, coefficients):
@@ -187,6 +185,8 @@ class Polynomial:
 
     def call(self, inputs, wanted):
         (x,) = inputs.values()
+        if x.ndim == 2:
+            x = x.mean(axis=1)
         return {output: {"values": np.polyval(self.coefficients, x)} for output, *_ in wanted}
 ```
 
@@ -219,7 +219,7 @@ classdef Polynomial
 
         function out = call(m, inputs, wanted)
             names = fieldnames(inputs);
-            x = inputs.(names{1});
+            x = mean(inputs.(names{1}), 2);
             out = struct();
             for k = 1:numel(wanted)
                 out.(wanted{k}{1}).values = polyval(m.Coefficients, x);
@@ -263,74 +263,18 @@ values are one per row; a field's are rows × nodes (or cells).
 The type's name is what the file records and what a reader looks up, so
 name it after your project: `mylab.polynomial`.
 
-## The built-in model
+## Using the same model in another language
 
-`Nearest` answers with the outputs of the closest stored point. The core
-evaluates it, so it gives the same answers in every language with no
-other software: a way to test a model file anywhere, and a fair baseline,
-the closest run you have.
-
-/// tab | Python
-
-```python
-with gamut.create_model("lift_nearest.gamut", writer="example fit", trained_on=[sweep_id],
-                         parameters={"alpha": {"units": "degree", "lower": 0.0, "upper": 10.0}},
-                         scalars={"cl": {"units": "1", "model": "fit", "output": "cl"}}) as model:
-    model.add_model("fit", gamut.Nearest(["alpha"], [0.0], [10.0], alpha[:, None], {"cl": cl}),
-                    inputs=["alpha"])
-
-with gamut.evaluate("lift_nearest.gamut", {"alpha": [2.2, 7.9]}) as answer:
-    lift = answer.get_scalar("cl")
-print("the nearest run's lift at 2.2 and 7.9 degrees:", " ".join(f"{v:.2f}" for v in lift))
-```
-
-///
-
-/// tab | MATLAB
-
-```matlab
-model = gamut.createModel('lift_nearest.gamut', 'writer', 'example fit', 'trainedOn', {sweepId}, ...
-    'parameters', struct('alpha', struct('units', 'degree', 'lower', 0, 'upper', 10)), ...
-    'scalars', struct('cl', struct('units', '1', 'model', 'fit', 'output', 'cl')));
-model.addModel('fit', gamut.Nearest({'alpha'}, 0, 10, alpha, struct('cl', cl)), {'alpha'});
-model.close();
-
-answer = gamut.evaluate('lift_nearest.gamut', struct('alpha', [2.2; 7.9]));
-lift = answer.getScalar('cl');
-answer.close();
-fprintf('the nearest run''s lift at 2.2 and 7.9 degrees: %s\n', strjoin(compose('%.2f', lift), ' '));
-```
-
-///
+Run `python examples/07_models.py` first. In the folder where it wrote
+`lift_model.gamut`, each of these programs reads the same coefficients.
+Each supplies its own implementation of `example.polynomial`.
 
 /// tab | Julia
 
 ```julia
-answer = GamutFile.evaluate("lift_nearest.gamut", Dict("alpha" => [2.2, 7.9]))
+answer = GamutFile.evaluate("lift_model.gamut", Dict("alpha" => [2.2, 7.9]))
 lift = GamutFile.get_scalar(answer, "cl")
 close(answer)
-println("the nearest run's lift at 2.2 and 7.9 degrees: ", join([@sprintf("%.2f", v) for v in lift], " "))
-```
-
-///
-
-/// tab | C++
-
-```cpp
-const gamut::Study model = gamut::open("lift_nearest.gamut");
-gamut_error err;
-gamut_tree* tree = nullptr;
-if (gamut_model_numbers(model.handle(), "fit", &tree, &err) != 0) throw gamut::Error(err);
-const std::unique_ptr<gamut_tree, void (*)(gamut_tree*)> numbers(tree, gamut_tree_free);
-
-const char* inputs[] = {"alpha"};
-const double alpha[] = {2.2, 7.9};
-const double* columns[] = {alpha};
-const int64_t lengths[] = {2};
-double lift[2];
-if (gamut_nearest_call(numbers.get(), inputs, columns, lengths, 1, 2, "cl", lift, 2, &err) != 0)
-  throw gamut::Error(err);
-std::printf("the nearest run's lift at 2.2 and 7.9 degrees: %.2f %.2f\n", lift[0], lift[1]);
 ```
 
 ///
@@ -338,51 +282,57 @@ std::printf("the nearest run's lift at 2.2 and 7.9 degrees: %.2f %.2f\n", lift[0
 /// tab | Rust
 
 ```rust
-let (answer, _) = gamut::evaluate("lift_nearest.gamut", &[("alpha", vec![2.2, 7.9].into())], "nearest_answer.gamut")?;
+let (answer, _) =
+    gamut::evaluate("lift_model.gamut", &[("alpha", vec![2.2, 7.9].into())], "rust_answer.gamut", polynomial)?;
 let lift = answer.get_scalar("cl", ..)?;
-println!("the nearest run's lift at 2.2 and 7.9 degrees:{}",
+println!("the model's lift at 2.2 and 7.9 degrees:{}",
          lift.iter().map(|v| format!(" {v:.2}")).collect::<String>());
 ```
 
 ///
 
-Each prints:
+/// tab | C++
 
-```text
-the nearest run's lift at 2.2 and 7.9 degrees: 0.22 0.88
+```cpp
+double c[3];
+if (gamut_tree_array(tree, "coefficients", c, sizeof c, &err) != 0) throw gamut::Error(err);
+auto lift = [&](double alpha) { return (c[0] * alpha + c[1]) * alpha + c[2]; };
+std::printf("the model's lift at 2.2 and 7.9 degrees: %.2f %.2f\n", lift(2.2), lift(7.9));
 ```
 
-Julia, C++ and Rust evaluate the file the Python program writes. Julia
-and Rust evaluate the built-in type only, and Julia gives any model's
-numbers with `GamutFile.model_numbers`. C and C++ read a model's numbers and
-run the built-in model through `gamut.h`
-([C++ and C](../reference/c-and-cpp.md#a-model-file)); neither the C++
-header nor the Rust crate writes model files.
+///
+
+Each prints
+
+```text
+the model's lift at 2.2 and 7.9 degrees: 0.24 0.87
+```
+
+The [C++ example](../reference/c-and-cpp.md#a-model-file) checks the
+type and coefficient shape before evaluating the quadratic. The [Julia](../reference/julia.md)
+and [Rust](../reference/rust.md) examples also write predictions through
+the core and check how far an input falls outside the model's range.
 
 ## An input of many values
 
-A model's input may be a fixed number of values in each row, such as a
-wall temperature at four stations, rather than one number. Such an input
-is an **array**: declared once with its length, one unit for all its
-values and one pair of bounds, and given as rows × length. The values have
-no mesh; their order is yours, value i the same station in every row. Here
-the built-in model reads one, so every language evaluates the file:
+A wall temperature profile at four stations is one array, in kelvin.
+Two profiles give an input table with two rows and four columns. The
+example's polynomial uses the mean temperature of each profile. Gamut
+passes all four values through and checks each against the bounds.
 
 /// tab | Python
 
 ```python
-walls = np.array([[300.0, 340.0, 380.0, 420.0], [500.0, 540.0, 580.0, 620.0]])
-with gamut.create_model("heating_nearest.gamut", writer="example fit",
+with gamut.create_model("heating_model.gamut", writer="example fit",
                          arrays={"wall_t": {"units": "K", "length": 4, "role": "condition",
                                             "lower": 300.0, "upper": 620.0}},
                          scalars={"q": {"units": "kW m-2", "model": "fit", "output": "q"}}) as model:
-    model.add_model("fit", gamut.Nearest(["wall_t"], [300.0], [620.0], walls, {"q": [41.0, 35.0]},
-                                         widths=[4]), inputs=["wall_t"])
+    model.add_model("fit", Polynomial([-0.03, 52]), inputs=["wall_t"])
 
-with gamut.evaluate("heating_nearest.gamut", {"wall_t": [[320.0, 350.0, 390.0, 430.0],
-                                                          [480.0, 530.0, 600.0, 640.0]]}) as answer:
+profiles = [[320.0, 350.0, 390.0, 430.0], [480.0, 530.0, 600.0, 640.0]]
+with gamut.evaluate("heating_model.gamut", {"wall_t": profiles}) as answer:
     q, outside = answer.get_scalar("q"), answer.outside("wall_t")
-print("the nearest run's heat flux for two walls:", " ".join(f"{v:g}" for v in q), "kW m-2")
+print("heat flux for two walls:", " ".join(f"{v:g}" for v in q), "kW m-2")
 print("kelvin outside the fitted range, second wall:", " ".join(f"{v:g}" for v in outside[1]))
 ```
 
@@ -391,52 +341,51 @@ print("kelvin outside the fitted range, second wall:", " ".join(f"{v:g}" for v i
 /// tab | MATLAB
 
 ```matlab
-walls = [300 340 380 420; 500 540 580 620];
-model = gamut.createModel('heating_nearest.gamut', 'writer', 'example fit', ...
+model = gamut.createModel('heating_model.gamut', 'writer', 'example fit', ...
     'arrays', struct('wall_t', struct('units', 'K', 'length', 4, 'role', 'condition', ...
                                       'lower', 300, 'upper', 620)), ...
     'scalars', struct('q', struct('units', 'kW m-2', 'model', 'fit', 'output', 'q')));
-model.addModel('fit', gamut.Nearest({'wall_t'}, 300, 620, walls, struct('q', [41; 35]), 4), {'wall_t'});
+model.addModel('fit', Polynomial([-0.03 52]), {'wall_t'});
 model.close();
 
-answer = gamut.evaluate('heating_nearest.gamut', struct('wall_t', [320 350 390 430; 480 530 600 640]));
+profiles = [320 350 390 430; 480 530 600 640];
+answer = gamut.evaluate('heating_model.gamut', struct('wall_t', profiles));
 q = answer.getScalar('q');
 outside = answer.outside('wall_t');
 answer.close();
-fprintf('the nearest run''s heat flux for two walls: %s kW m-2\n', strjoin(compose('%g', q), ' '));
+fprintf('heat flux for two walls: %s kW m-2\n', strjoin(compose('%g', q), ' '));
 fprintf('kelvin outside the fitted range, second wall: %s\n', strjoin(compose('%g', outside(2, :)), ' '));
 ```
 
 ///
 
-Each prints:
+Each prints
 
 ```text
-the nearest run's heat flux for two walls: 41 35 kW m-2
+heat flux for two walls: 40.825 35.125 kW m-2
 kelvin outside the fitted range, second wall: 0 0 0 20
 ```
 
-- `arrays` declares the input as `parameters` does, with its `length`. A
-  data file declares arrays the same way; a run gives an array's values in
-  order, and `get_array` (`getArray`) reads them back, rows × length.
-- A model reads an array as rows × length. An array given length × rows
-  is refused, except when its length equals the number of rows, which no
-  library can tell apart: give rows first. `Nearest` takes each input's
-  `widths`, 1 for a parameter and the length for an array, and measures
-  the distance over every value.
-- The bounds hold for every value. An answer's `outside` gives a number
-  per value, and a value outside is reported (W4) and evaluated. The
-  bounds are a range per value: a wall inside them at every station may
-  still be one the model has never seen, and they do not say so.
+The last station is 640 K, 20 K above the upper bound. A profile can be
+inside every bound and still be unlike any profile used for fitting.
 
 ```console
-$ gamut info heating_nearest.gamut
-heating_nearest.gamut: model file
+$ gamut info heating_model.gamut
+heating_model.gamut: model file
   arrays      wall_t [K] (4 values) 300 to 620
   results     q [kW m-2]
-  model       fit: nearest reading wall_t
+  model       fit: example.polynomial reading wall_t
   file        ... KB
 ```
+
+## Existing nearest-run files
+
+A `gamut/1` file with type `nearest` keeps its original meaning and
+layout. You can read its tables with `model_numbers` and open earlier
+predictions as ordinary studies. For new predictions, register your own
+implementation of `nearest` using the [stored layout and distance
+convention](../reference/specification.md#75-legacy-model-type-nearest).
+The former `Nearest` classes and automatic evaluation have been removed.
 
 ## Notes
 
@@ -453,7 +402,5 @@ heating_nearest.gamut: model file
 - A model may read the mesh's coordinates as an input, to predict on new
   geometries, or compute them, as a model of the geometry itself.
 
-Run it: `python examples/07_models.py`, or `models` from `examples/matlab`;
-then, in the folder where the Python program ran, `nearest` from
-`examples/julia` and `examples/cpp` ([installing](../install.md) says how
-to run each). Next: [reading parts](08-reading-parts.md).
+See [installing](../install.md) for running the examples.
+Next: [reading parts](08-reading-parts.md).

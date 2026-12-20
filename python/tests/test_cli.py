@@ -14,6 +14,7 @@ import pytest
 
 import gamut
 from gamut import cli
+from _model_types import legacy_nearest
 
 
 def run(capsys, *argv):
@@ -419,7 +420,7 @@ def test_rows_of_a_model_file_are_a_usage_error(tmp_path, capsys):
         s.add_runs({"x": [0.2, 0.8]})
     with gamut.create_model(model, writer="t", parameters={"x": {"units": "1", "lower": 0, "upper": 1}},
                             scalars={"y": {"units": "1", "model": "fit", "output": "y"}}) as s:
-        s.add_model("fit", gamut.Nearest(["x"], [0.], [1.], [[0.], [1.]], {"y": [0., 2.]}), ["x"])
+        s.add_model("fit", legacy_nearest(), ["x"])
     (tmp_path / "runs.csv").write_text("x\n0.5\n")
     (tmp_path / "add.json").write_text(json.dumps({"runs": "runs.csv"}))
     for argv in (["get", model, "-o", str(tmp_path / "sub.gamut")], ["append", data, model],
