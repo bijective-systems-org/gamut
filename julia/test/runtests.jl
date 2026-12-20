@@ -277,6 +277,10 @@ mktempdir() do tmp
         end
         @test e isa GamutError && e.rule == "E8" && !isfile(p)
         @test_throws GamutError GamutFile.create(p; writer="t", parameter=Dict("x" => "m"))
+        for bits in (2^32 + 10, -2^32 + 3, 4.5, true, [2, 3])
+            @test_throws GamutError GamutFile.create(p; writer="t", scalars=(p="Pa",), round_bits=(p=bits,))
+            @test !isfile(p)
+        end
         e = try GamutFile.create(p; writer="t", mesh="shared"); nothing catch x; x end
         @test e isa GamutError && e.rule == "E6" && !isfile(p)
         for bound in ((lower=0.0,), (upper=1.0,))

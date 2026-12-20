@@ -3,6 +3,7 @@
 // and the core's C order, keeps a registry of live handles so a stale or
 // forged handle is refused rather than dereferenced, and turns every core
 // error into a MATLAB error with identifier gamut:<rule>.
+#include <climits>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -800,13 +801,16 @@ static void dispatch(int nlhs, mxArray* plhs[], int nrhs, const mxArray* prhs[])
     }
   } else if (cmd == "declare_result") {
     // f, name, where, units, dtype, of, statistic, hasQ, q, method, wrt, axis, vector, roundBits, model, output
+    const auto bits = integers(arg(14), "round_bits");
+    if (bits.size() != 1 || bits[0] < INT_MIN || bits[0] > INT_MAX)
+      usage("round_bits must be one integer in C int range");
     check(gamut_declare_result(file(arg(1)), text(arg(2), "name").c_str(), text(arg(3), "where").c_str(),
                              text(arg(4), "units").c_str(), static_cast<int>(scalar(arg(5), "dtype")),
                              text(arg(6), "of").c_str(), text(arg(7), "statistic").c_str(),
                              static_cast<int>(scalar(arg(8), "hasQ")), scalar(arg(9), "q"),
                              text(arg(10), "method").c_str(), text(arg(11), "with_respect_to").c_str(),
                              text(arg(12), "axis").c_str(), text(arg(13), "vector").c_str(),
-                             static_cast<int>(scalar(arg(14), "round_bits")), text(arg(15), "model").c_str(),
+                             static_cast<int>(bits[0]), text(arg(15), "model").c_str(),
                              text(arg(16), "output").c_str(), &e),
           e);
   } else if (cmd == "declare_coordinates") {

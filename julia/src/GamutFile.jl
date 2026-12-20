@@ -388,7 +388,10 @@ function declare(h, kw)
     end
     function result(name, d, where)
         q = get(d, "q", nothing)
-        @mes gamut_declare_result (Ptr{Cvoid}, Cstring, Cstring, Cstring, Cint, Cstring, Cstring, Cint, Cdouble, Cstring, Cstring, Cstring, Cstring, Cint, Cstring, Cstring) h cs(name) cs(where) cs(getstr(d, "units")) precision_code(get(precision, name, get(d, "precision", nothing))) cs(getstr(d, "of")) cs(getstr(d, "statistic")) (q === nothing ? 0 : 1) Float64(something(q, 0.0)) cs(getstr(d, "method")) cs(getstr(d, "with_respect_to")) cs(getstr(d, "axis")) cs(getstr(d, "vector")) Int(get(round_bits, name, get(d, "round_bits", -1))) cs(getstr(d, "model")) cs(getstr(d, "output"))
+        bits = get(round_bits, name, get(d, "round_bits", -1))
+        bits isa Real && !(bits isa Bool) && isinteger(bits) && typemin(Cint) <= bits <= typemax(Cint) ||
+            throw(GamutError("E4", "$name: round_bits must be one integer in C int range"))
+        @mes gamut_declare_result (Ptr{Cvoid}, Cstring, Cstring, Cstring, Cint, Cstring, Cstring, Cint, Cdouble, Cstring, Cstring, Cstring, Cstring, Cint, Cstring, Cstring) h cs(name) cs(where) cs(getstr(d, "units")) precision_code(get(precision, name, get(d, "precision", nothing))) cs(getstr(d, "of")) cs(getstr(d, "statistic")) (q === nothing ? 0 : 1) Float64(something(q, 0.0)) cs(getstr(d, "method")) cs(getstr(d, "with_respect_to")) cs(getstr(d, "axis")) cs(getstr(d, "vector")) Cint(bits) cs(getstr(d, "model")) cs(getstr(d, "output"))
     end
     for (name, v) in pairs_of(get(kw, :scalars, nothing))
         result(name, spec(v, "units"), "scalar")

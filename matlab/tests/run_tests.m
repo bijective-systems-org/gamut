@@ -21,6 +21,18 @@ failures = 0; checks = 0;
         fclose(fid);
     end
 
+% The C argument must carry the requested precision exactly.
+for bits = {2^32 + 10, -2^32 + 3, 4.5, true, [2 3]}
+    name = fullfile(tmp, 'precision.gamut');
+    try
+        gamut.create(name, 'writer', 't', ...
+            'scalars', struct('p', struct('units', 'Pa', 'roundBits', bits{1})));
+        ok(false, 'inexact round_bits refused');
+    catch err
+        ok(contains(err.message, 'round_bits') && ~isfile(name), 'round_bits refused before writing');
+    end
+end
+
 % A table, one run at a time.
 p = fullfile(tmp, 'polar.gamut');
 s = gamut.create(p, 'writer', 'matlab tests', ...
