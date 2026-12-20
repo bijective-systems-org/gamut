@@ -12,6 +12,7 @@
 #include "names.hpp"
 #include "publish.hpp"
 #include "types.hpp"
+#include "writer.hpp"
 
 namespace gamut_core {
 namespace exchange {
@@ -97,17 +98,24 @@ void add_bytes(std::uint64_t& bytes, std::uint64_t n, std::uint64_t width,
   bytes += n * width;
 }
 
-// The bytes the codec stores for the arrays of `d`, which check_dict has
-// accepted: a numeric array's own, a string list's items at the width of
-// its longest.
-void count_bytes(const Dict& d, std::uint64_t& bytes, const std::string& path) {
+// Apply the draft's layout limits to a dictionary accepted by the
+// original codec. Scalars occupy attributes. Arrays and dictionaries
+// occupy links, in the same namespace as their generated dimensions.
+void check_storage(const Dict& d, std::uint64_t& bytes, const std::string& path) {
   for (const auto& entry : d) {
     const Value& v = entry.second;
-    if (v.kind() == Value::Kind::Str) {
-      need(v.as_text().size() <= kMaxTextBytes, "X11",
-           "a text value exceeds the attribute limit", path + "/" + entry.first);
+    const auto& key = entry.first;
+    need(key.size() <= kMaxNameBytes, "X3", "a dictionary key exceeds the name limit", path);
+    const bool array = v.kind() == Value::Kind::Numbers || v.kind() == Value::Kind::Strings;
+    if (!array && v.kind() != Value::Kind::Dict) {
+      need(!internal::kMachinery.count(key), "X2",
+           "a scalar key is reserved for file metadata", path + "/" + key);
     }
-    if (v.kind() == Value::Kind::Numbers || v.kind() == Value::Kind::Strings) {
+    if (v.kind() == Value::Kind::Str) {
+      need(v.as_text().size() <= internal::max_root_text_bytes(key), "X11",
+           "a text value exceeds the attribute limit", path + "/" + key);
+    }
+    if (array) {
       need(v.shape().size() <= 8, "X11", "model arrays have at most eight axes",
            path + "/" + entry.first);
       ExtentProduct count;
@@ -125,7 +133,7 @@ void count_bytes(const Dict& d, std::uint64_t& bytes, const std::string& path) {
       for (const std::string& s : v.items()) width = std::max(width, s.size());
       add_bytes(bytes, v.items().size(), width, path);
     } else if (v.kind() == Value::Kind::Dict) {
-      count_bytes(v.as_dict(), bytes, path + "/" + entry.first);
+      check_storage(v.as_dict(), bytes, path + "/" + entry.first);
     }
   }
 }
@@ -204,7 +212,7 @@ void check_operation(const Study& layout, const std::string& name, const Operati
 
   const std::string np = path + "/numbers";
   internal::check_dict(op.numbers, true, 0, np);
-  count_bytes(op.numbers, bytes, np);
+  check_storage(op.numbers, bytes, np);
 }
 
 // Bit for bit: 0 and -0 differ, and so do two NaNs of different payloads.

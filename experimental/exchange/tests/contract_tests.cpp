@@ -381,6 +381,17 @@ void test_limits() {
           c.operations.at("modes").numbers["text"] =
               Value::text(std::string(ex::kMaxTextBytes + 1, 's'));
         }) == "X11");
+  CHECK(checked([](ex::Contract& c) {
+          c.operations.at("modes").numbers["NAME"] = Value::integer(1);
+        }) == "X2");
+  CHECK(checked([](ex::Contract& c) {
+          c.operations.at("modes").numbers[std::string(ex::kMaxNameBytes + 1, 'n')] =
+              Value::integer(1);
+        }) == "X3");
+  CHECK(checked([](ex::Contract& c) {
+          c.operations.at("modes").numbers["longname"] =
+              Value::text(std::string(ex::kMaxTextBytes - 7, 's'));
+        }) == "X11");
   // The public dictionary interface can express eight axes.
   CHECK(checked([](ex::Contract& c) {
           c.operations.at("modes").numbers["rank"] =
@@ -550,6 +561,10 @@ void test_storage() {
   c.layout.metadata.keyed_notes.emplace("lot", std::int64_t{9007199254740993LL});
   auto& op = c.operations.at("stiffness");
   op.numbers["empty"] = Value::numbers(DType::Int64, {0, 3}, {});
+  op.numbers["longname"] = Value::text(std::string(ex::kMaxTextBytes - 8, 's'));
+  // A key is a name in the dictionary's own group. Metadata attribute
+  // names do not preclude a dataset of the same name.
+  op.numbers["NAME"] = packed<std::int32_t>(DType::Int32, {1}, {-2147483647});
   ex::publish_contract(c, path, nullptr, 0);
   CHECK(ex::same_contract(c, ex::read_contract(path)));
   check_view(c, path, scratch.file("copy.nc"));
