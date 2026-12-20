@@ -1344,53 +1344,44 @@ void Validator::models() {
       const Dict numbers = read_dict_group(*file_, o.h5, true);
       if (o.text("type") != "nearest") return;
       const NearestLayout nm = nearest_from(numbers);
-      if (std::set<std::string>(nm.columns.begin(), nm.columns.end()) !=
-          std::set<std::string>(inputs.begin(), inputs.end())) {
-        add("E17", concept, "a nearest model's columns are exactly its inputs");
-      }
-      for (std::size_t j = 0; j < nm.columns.size(); ++j) {
-        const std::string& c = nm.columns[j];
-        auto it = parameters_.find(c);
-        const bool array = it == parameters_.end();
-        if (array) it = arrays_.find(c);
-        if (it == arrays_.end()) {
-          add("E17", concept, "a nearest model reads parameters and arrays only (" + c + ")");
-          continue;
-        }
-        const DsetInfo& info = it->second.info;
-        const std::int64_t width = !array ? 1
-                                   : info.shape.size() == 2 ? static_cast<std::int64_t>(info.shape[1])
-                                                            : -1;
-        if (nm.widths[j] != width) {
-          add("E17", concept, "a nearest model's width for " + c + " is " +
-                              std::to_string(nm.widths[j]) + ", and " + c +
-                              (array ? " has " + std::to_string(width) + " values"
-                                     : " is a parameter, of width 1"));
-        }
-        const auto lo = it->second.real("lower"), hi = it->second.real("upper");
-        if (!lo || !hi || *lo != nm.lower[j] || *hi != nm.upper[j]) {
-          add("E17", concept, "a nearest model's bounds equal its inputs' bounds (" + c + ")");
-        }
-      }
+      const auto problems = nearest_input_problems(
+          nm, inputs, [&](const std::string& c) -> std::optional<NearestInput> {
+            if (auto it = parameters_.find(c); it != parameters_.end()) {
+              return NearestInput{false, 1, it->second.real("lower"), it->second.real("upper")};
+            }
+            const auto it = arrays_.find(c);
+            if (it == arrays_.end()) return std::nullopt;
+            const auto& shape = it->second.info.shape;
+            const auto width = shape.size() == 2 ? static_cast<std::int64_t>(shape[1]) : -1;
+            return NearestInput{true, width, it->second.real("lower"), it->second.real("upper")};
+          });
+      for (const auto& problem : problems) add("E17", concept, problem);
       // Each output holds, for each point, what one row of the result or
-      // coordinates it serves holds.  An output left unnamed, or a mesh of
-      // unknown size, is reported by its own check and skipped here.
-      auto serves = [&](const std::string& what, const std::string& output, std::int64_t per_row) {
-        if (output.empty() || per_row < 0) return;
-        const std::string problem = nearest_output_problem(nm, output, per_row);
+      // coordinates it serves holds, and only values are served.  An output
+      // left unnamed, or a mesh of unknown size, is reported by its own
+      // check and skipped here (the kind is still checked).
+      auto serves = [&](const std::string& kind, const std::string& what, const std::string& output,
+                        std::int64_t per_row) {
+        if (kind == "values" && (output.empty() || per_row < 0)) return;
+        const std::string problem = nearest_request_problem(nm, output, kind, per_row);
         if (!problem.empty()) add("E17", concept, "a nearest model serving " + what + ": " + problem);
       };
+      auto kind_of = [](const Object& o) {
+        return request_kind(o.text("statistic"), o.real("q").has_value(), o.text("with_respect_to"));
+      };
       for (const auto& kv : scalars_) {
-        if (kv.second.text("model") == m.name) serves(kv.second.concept, kv.second.text("output"), 1);
+        if (kv.second.text("model") != m.name) continue;
+        serves(kind_of(kv.second), kv.second.concept, kv.second.text("output"), 1);
       }
       const bool sized = !mesh_kind_.empty() && n_nodes_ >= 0;
       for (const auto& kv : fields_) {
-        if (!sized || kv.second.text("model") != m.name) continue;
+        if (kv.second.text("model") != m.name) continue;
         const bool node = kv.second.concept.rfind("node_fields/", 0) == 0;
-        serves(kv.second.concept, kv.second.text("output"), node ? n_nodes_ : n_cells_);
+        serves(kind_of(kv.second), kv.second.concept, kv.second.text("output"),
+               !sized ? -1 : node ? n_nodes_ : n_cells_);
       }
       if (sized && axes_ > 0 && coordinate_model_ == m.name) {
-        serves("coordinates", coordinate_output_, n_nodes_ * axes_);
+        serves("values", "coordinates", coordinate_output_, n_nodes_ * axes_);
       }
     });
   }

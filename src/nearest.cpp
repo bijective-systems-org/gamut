@@ -1,5 +1,7 @@
 #include "nearest.hpp"
 
+#include "schema.hpp"
+
 #include <cmath>
 #include <cstring>
 #include <limits>
@@ -83,6 +85,7 @@ NearestLayout nearest_from(const Dict& numbers) {
            x->shape()[1] == values,
        "E17", "nearest: x is points x columns, " + std::to_string(values) +
                   (values == 1 ? " value" : " values") + " a point (the columns' widths summed)");
+  need(x->dtype() == DType::Float64, "E17", "nearest: x is float64");
   m.points = x->shape()[0];
   need(m.points >= 1, "E17", "nearest: a model holds at least one point");
   const Value* outputs = find_path(numbers, "outputs");
@@ -92,6 +95,7 @@ NearestLayout nearest_from(const Dict& numbers) {
     need(kv.second.kind() == Value::Kind::Numbers && !kv.second.shape().empty() &&
              kv.second.shape()[0] == m.points,
          "E17", "nearest: the output " + kv.first + " is an array whose first axis is the points");
+    need(kv.second.dtype() == DType::Float64, "E17", "nearest: the output " + kv.first + " is float64");
     m.outputs[kv.first] = kv.second.size() / m.points;
   }
   return m;
@@ -103,8 +107,58 @@ std::int64_t nearest_output_size(const NearestLayout& m, const std::string& outp
   return it->second;
 }
 
-std::string nearest_output_problem(const NearestLayout& m, const std::string& output,
-                                   std::int64_t per_row) {
+std::vector<std::string> nearest_input_problems(
+    const NearestLayout& m, const std::vector<std::string>& inputs,
+    const std::function<std::optional<NearestInput>(const std::string&)>& find) {
+  std::vector<std::string> out;
+  if (m.columns.size() != inputs.size() ||
+      std::set<std::string>(m.columns.begin(), m.columns.end()) !=
+          std::set<std::string>(inputs.begin(), inputs.end())) {
+    out.push_back("a nearest model's columns are exactly its inputs");
+  }
+  for (std::size_t j = 0; j < m.columns.size(); ++j) {
+    const std::string& c = m.columns[j];
+    const std::optional<NearestInput> in = find(c);
+    if (!in) {
+      out.push_back("a nearest model reads parameters and arrays only, and " + c + " is neither");
+      continue;
+    }
+    const std::int64_t width = in->array ? in->width : 1;
+    if (m.widths[j] != width) {
+      out.push_back("a nearest model's width for " + c + " is " + std::to_string(m.widths[j]) + ", and " + c +
+                    (in->array ? " has " + std::to_string(width) + " values" : " is a parameter, of width 1"));
+    }
+    if (!in->lower || !in->upper || *in->lower != m.lower[j] || *in->upper != m.upper[j]) {
+      out.push_back("a nearest model's bounds equal its inputs' bounds (" + c + ")");
+    }
+  }
+  return out;
+}
+
+void check_nearest_inputs(const NearestLayout& m, const std::vector<std::string>& inputs,
+                          const Schema& schema, const std::string& id) {
+  const auto problems = nearest_input_problems(
+      m, inputs, [&](const std::string& c) -> std::optional<NearestInput> {
+        if (const Array* a = schema.array(c)) return NearestInput{true, a->length, a->lower, a->upper};
+        if (const Parameter* p = schema.parameter(c)) return NearestInput{false, 1, p->lower, p->upper};
+        return std::nullopt;
+      });
+  if (!problems.empty()) throw Error("E17", "the model " + id + ": " + problems.front(), id);
+}
+
+std::string request_kind(const std::string& statistic, bool has_q,
+                         const std::string& with_respect_to) {
+  if (statistic == "std") return "std";
+  if (statistic == "quantile" && has_q) return "quantile";
+  if (!with_respect_to.empty()) return "derivative";
+  return "values";
+}
+
+std::string nearest_request_problem(const NearestLayout& m, const std::string& output,
+                                    const std::string& kind, std::int64_t per_row) {
+  if (kind != "values") {
+    return "a nearest model serves values only, not the " + kind + " of " + output;
+  }
   const auto it = m.outputs.find(output);
   if (it == m.outputs.end()) return "there is no output called " + output;
   if (it->second == per_row) return std::string();

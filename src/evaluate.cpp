@@ -5,6 +5,7 @@
 #include <cstring>
 
 #include "names.hpp"
+#include "nearest.hpp"
 
 namespace gamut_core {
 namespace internal {
@@ -241,6 +242,7 @@ const Evaluation::Asked* Evaluation::asked_for(const Result& r) const {
 }
 
 void Evaluation::ready() {
+  ready_ = false;   // a refused ready exposes no models and no requests
   const Schema& s = model_.schema();
   for (const auto& p : s.parameters) {
     if (parameters_.count(p.name) == 0) throw Error("E2", "the input " + p.name + " is missing", p.name);
@@ -360,11 +362,30 @@ void Evaluation::ready() {
         throw Error("E2", "the model " + id + " reads coordinates, which were not given", id);
       }
     }
+    // A legacy nearest model's stored data is format (spec section 7.5,
+    // E17), checked as the writer checks it whoever answers: the core
+    // computes nothing from it.
+    if (m->type == "nearest") {
+      NearestLayout nm;
+      try {
+        nm = nearest_from(model_.model_numbers(id));
+      } catch (const Error& e) {
+        throw Error(e.rule().empty() ? "E17" : e.rule(), "the model " + id + ": " + e.what(), id);
+      }
+      check_nearest_inputs(nm, m->inputs, s, id);
+      for (const auto& a : asked_) {
+        if (a.model != id) continue;
+        const std::string problem = nearest_request_problem(nm, a.request.output, a.request.kind, a.per_row);
+        if (!problem.empty()) throw Error("E17", "the model " + id + ": " + problem, id);
+      }
+    }
   }
   ready_ = true;
 }
 
-std::vector<std::string> Evaluation::models() const { return order_; }
+std::vector<std::string> Evaluation::models() const {
+  return ready_ ? order_ : std::vector<std::string>();
+}
 
 const std::vector<Request>& Evaluation::requests(const std::string& model_id) const {
   if (!ready_) throw Error("", "the evaluation is not ready: give the inputs and call ready");

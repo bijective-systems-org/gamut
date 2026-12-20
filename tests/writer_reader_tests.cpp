@@ -2507,6 +2507,111 @@ void test_nearest_output_widths() {
   std::remove(path.c_str());
 }
 
+// A nearest model serves values only (spec section 7.5): a std of its
+// output is refused when the model file is written.  A file that already
+// holds a nearest model breaking section 7.5 (written under another type,
+// then renamed) is refused by readiness with E17 before any model or
+// request is exposed, whoever would answer; a well-formed one is asked of
+// the caller like any type.
+void test_nearest_refused_before_dispatch() {
+  const std::string path = "wr_nearest_dispatch.gamut", out = "wr_nearest_dispatch_out.gamut";
+  std::remove(path.c_str());
+  std::remove(out.c_str());
+  NearestData good;
+  good.columns = {"alpha"};
+  good.lower = {0.0};
+  good.upper = {1.0};
+  good.x_shape = {2, 1};
+  good.x = {0.0, 1.0};
+  good.outputs["cl"] = {{2}, {1.0, 2.0}};
+  Parameter alpha = param("alpha", "design", "1");
+  alpha.lower = 0.0;
+  alpha.upper = 1.0;
+  Result cl = scalar("cl", "1");
+  cl.model = "nn";
+  cl.output = "cl";
+  Result spread = scalar("cl_std", "1");
+  spread.relation.of = "cl";
+  spread.relation.statistic = "std";
+  spread.model = "nn";
+  spread.output = "cl";
+  // A model file serving cl (and its std, when asked) from nn of `type`;
+  // the close's refusal, or "".
+  auto written = [&](const std::string& type, bool with_std, const Dict& numbers) {
+    std::remove(path.c_str());
+    auto w = Writer::create_model(path, "tests", "", "fixed");
+    w->declare_parameter(alpha);
+    w->declare_result(cl);
+    if (with_std) w->declare_result(spread);
+    w->add_model("nn", type, {"alpha"}, numbers, "");
+    std::string why;
+    try {
+      w->close();
+    } catch (const gamut_core::Error& e) {
+      why = e.rule() + ": " + e.what();
+      w->abandon(true);
+    }
+    return why;
+  };
+  auto renamed = [&] {
+    File f = File::open_write(path);
+    f.replace_attr("/models/nn", "type", AttrValue::text("nearest"));
+  };
+  // Readiness refuses with E17 saying `says`, and nothing is exposed.
+  auto refused = [&](const std::string& says) {
+    CHECK(has_rule(validate_file(path), "E17", "models/nn"));
+    {
+      auto r = Reader::open(path);
+      Evaluation ev(*r, 1, out);
+      ev.values("alpha", f64({0.5}));
+      std::string why;
+      try {
+        ev.ready();
+      } catch (const gamut_core::Error& e) {
+        why = e.rule() + ": " + e.what();
+      }
+      CHECK(why.rfind("E17: the model nn: ", 0) == 0 && why.find(says) != std::string::npos);
+      if (why.find(says) == std::string::npos) std::fprintf(stderr, "  ready: %s\n", why.c_str());
+      CHECK(ev.models().empty());
+      CHECK(rule_of([&] { ev.requests("nn"); }) == "error");
+    }
+    CHECK(!exists(out));
+  };
+
+  // Values only, on write: no file is left.
+  const std::string why = written("nearest", true, nearest_data(good));
+  CHECK(why.rfind("E17: ", 0) == 0 && why.find("serves values only, not the std of cl") != std::string::npos);
+  CHECK(!exists(path));
+  // Legacy files: a std, bounds other than alpha's, a required field missing.
+  CHECK(written("fitted", true, nearest_data(good)).empty());
+  renamed();
+  refused("serves values only, not the std of cl");
+  NearestData wide = good;
+  wide.upper = {2.0};
+  CHECK(written("fitted", false, nearest_data(wide)).empty());
+  renamed();
+  refused("bounds equal its inputs' bounds (alpha)");
+  Dict missing = nearest_data(good);
+  missing.erase("upper");
+  CHECK(written("fitted", false, missing).empty());
+  renamed();
+  refused("lower and upper are required");
+  // Well formed: the caller is asked for cl's values.
+  CHECK(written("fitted", false, nearest_data(good)).empty());
+  renamed();
+  CHECK(validate_file(path).errors() == 0);
+  {
+    auto r = Reader::open(path);
+    Evaluation ev(*r, 1, out);
+    ev.values("alpha", f64({0.5}));
+    ev.ready();
+    CHECK(ev.models() == std::vector<std::string>({"nn"}));
+    CHECK(ev.requests("nn") == std::vector<Request>({Request{"cl", "values", ""}}));
+  }
+  std::remove(path.c_str());
+  std::remove(out.c_str());
+}
+
 int main(int argc, char** argv) {
 #if !defined(_WIN32)
   if (argc > 1 && std::string(argv[1]) == "--child") return child_main(argc, argv);
@@ -2530,6 +2635,7 @@ int main(int argc, char** argv) {
       {"array_rules", test_array_rules},
       {"array_model", test_array_model_and_evaluation},
       {"nearest_widths", test_nearest_output_widths},
+      {"nearest_dispatch", test_nearest_refused_before_dispatch},
       {"bounds_int", test_outside_large_integers},
       {"declarations", test_model_declarations},
       {"other_major", test_other_major_version},

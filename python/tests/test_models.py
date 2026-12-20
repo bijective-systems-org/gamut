@@ -152,6 +152,39 @@ def test_an_application_evaluates_a_nearest_file_with_its_own_type(tmp_path):
     assert gamut.validate(out).findings == ()
 
 
+@pytest.mark.parametrize("damage", ["missing", "bounds", "columns", "output", "x", "outputs/y"])
+def test_a_bad_legacy_table_never_reaches_the_application(tmp_path, damage):
+    import h5py
+
+    model, out = str(tmp_path / "old.gamut"), str(tmp_path / "answer.gamut")
+    _legacy_file(model)
+    with h5py.File(model, "r+") as f:
+        table = f["models/fit"]
+        if damage == "missing":
+            del table["upper"]
+        elif damage == "bounds":
+            table["upper"][0] = 3.0
+        elif damage == "columns":
+            table["columns"][0] = b"z"
+        elif damage == "output":
+            del table["outputs/y"]
+        else:
+            values = table[damage][:].astype(np.int64)
+            del table[damage]
+            table.create_dataset(damage, data=values)
+
+    @gamut.register_model_type
+    class NeverLoad(FirstPoint):
+        @classmethod
+        def load(cls, numbers):
+            pytest.fail("dispatched a structurally invalid table")
+
+    with pytest.raises(gamut.GamutError) as refused:
+        gamut.evaluate(model, {"x": [0.5]}, path=out)
+    assert refused.value.rule == "E17"
+    assert not os.path.exists(out)
+
+
 CALLS: list = []
 
 

@@ -1901,25 +1901,7 @@ void Writer::add_model(const std::string& id, const std::string& type,
   NearestLayout nm;
   if (type == "nearest") {
     nm = nearest_from(numbers);
-    std::set<std::string> want(inputs.begin(), inputs.end());
-    std::set<std::string> have(nm.columns.begin(), nm.columns.end());
-    need(want == have, "E17", id + ": a nearest model's columns are exactly its inputs");
-    for (std::size_t j = 0; j < nm.columns.size(); ++j) {
-      const std::string& c = nm.columns[j];
-      const Parameter* p = schema_.parameter(c);
-      const Array* a = schema_.array(c);
-      need(p != nullptr || a != nullptr, "E17",
-           id + ": a nearest model reads parameters and arrays only, and " + c + " is neither");
-      const std::int64_t width = a != nullptr ? a->length : 1;
-      need(nm.widths[j] == width, "E17",
-           id + ": a nearest model's width for " + c + " is " + std::to_string(nm.widths[j]) +
-               ", and " + c + (a != nullptr ? " has " + std::to_string(width) + " values"
-                                            : " is a parameter, of width 1"));
-      const std::optional<double>& lo = a != nullptr ? a->lower : p->lower;
-      const std::optional<double>& hi = a != nullptr ? a->upper : p->upper;
-      need(lo && *lo == nm.lower[j] && *hi == nm.upper[j], "E17",
-           id + ": a nearest model's bounds equal its inputs' bounds (" + c + ")");
-    }
+    check_nearest_inputs(nm, inputs, schema_, id);
   }
   need(valid_utf8(type) && type.find('\0') == std::string::npos, "E3",
        id + ": the type is not valid UTF-8");
@@ -2056,12 +2038,14 @@ void Writer::finish() {
       const auto it = nearest_.find(r.model);
       if (it == nearest_.end()) continue;
       const std::int64_t per_row = r.where == "scalar" ? 1 : r.where == "node" ? mesh.n_nodes : mesh.n_cells;
-      const std::string problem = nearest_output_problem(it->second, r.output, per_row);
+      const Relation& rel = r.relation;
+      const std::string problem = nearest_request_problem(
+          it->second, r.output, request_kind(rel.statistic, rel.q.has_value(), rel.with_respect_to), per_row);
       need(problem.empty(), "E17", result_path(r) + ": the nearest model " + r.model + " serves it, and " + problem);
     }
     if (const auto it = nearest_.find(mesh.coordinate_model); it != nearest_.end()) {
       const std::string problem =
-          nearest_output_problem(it->second, mesh.coordinate_output, mesh.n_nodes * mesh.axes);
+          nearest_request_problem(it->second, mesh.coordinate_output, "values", mesh.n_nodes * mesh.axes);
       need(problem.empty(), "E17", "coordinates: the nearest model " + mesh.coordinate_model +
                                        " computes them, and " + problem);
     }
