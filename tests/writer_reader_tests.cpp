@@ -259,36 +259,147 @@ void test_label_width() {
   if (!std::getenv("GAMUT_KEEP")) std::remove(path.c_str());
 }
 
+// A mesh label is stored at its MeshLabel's dtype: int32 unless set, int64
+// when a restoration sets it; copies keep each label's width.
 void test_mesh_label_width() {
   const std::string path = "wr_mesh_label_width.gamut";
+  const std::string part = "wr_mesh_label_width_part.gamut";
+  const std::string copy = "wr_mesh_label_width_copy.gamut";
   const std::int64_t wide = 9007199254740993LL;
   {
     auto w = Writer::create(path, "tests", "shared", "fixed");
+    w->declare_label("run", "group", {"a", "b"}, DType::Int64);
     w->declare_coordinates("m", DType::Float64, 2);
     MeshLabel label;
     label.where = "node";
     label.name = "vertex";
-    CHECK(rule_of([&] { w->declare_mesh_label(label, {}, DType::Float64); }) == "E4");
-    w->declare_mesh_label(label, {}, DType::Int64);
-    label.where = "cell";
-    label.name = "zone";
+    for (const DType t : {DType::Float64, DType::Int8, DType::UInt8, DType::String}) {
+      label.dtype = t;
+      CHECK(rule_of([&] { w->declare_mesh_label(label, {}); }) == "E4");
+    }
+    label.dtype = DType::Int64;
     w->declare_mesh_label(label, {});
+    MeshLabel zone;   // int32 unless set
+    zone.where = "cell";
+    zone.name = "zone";
+    w->declare_mesh_label(zone, {});
+    MeshLabel kind;   // int64 with a table
+    kind.where = "cell";
+    kind.name = "kind";
+    kind.dtype = DType::Int64;
+    w->declare_mesh_label(kind, {"fluid", "solid"});
     Geometry g = grid(2, 2);
     g.labels["vertex"] = {-7, wide, 32, -7};
     g.labels["zone"] = {wide};
+    g.labels["kind"] = {1};
     CHECK(rule_of([&] { w->set_mesh(g); }) == "E4");
     g.labels["zone"] = {-7};
+    g.labels["kind"] = {2};
+    CHECK(rule_of([&] { w->set_mesh(g); }) == "E9");
+    g.labels["kind"] = {1};
     w->set_mesh(g);
+    Batch b;
+    b.runs = 2;
+    b.names["run"] = {"b", "a"};
+    w->add_runs(b);
+    w->close();
+  }
+  CHECK(validate_file(path).errors() == 0);
+  extract_file(path, part, Selection::list({1}));
+  write_copy_file(path, copy);
+  for (const std::string& p : {path, part, copy}) {
+    auto r = Reader::open(p);
+    const Schema& s = r->schema();
+    CHECK(s.mesh_label("node_labels/vertex")->dtype == DType::Int64);
+    CHECK(s.mesh_label("cell_labels/zone")->dtype == DType::Int32);
+    CHECK(s.mesh_label("cell_labels/kind")->dtype == DType::Int64);
+    CHECK(s.label("run")->dtype == DType::Int64);
+    CHECK(read_i64(*r, "node_labels/vertex") == std::vector<std::int64_t>({-7, wide, 32, -7}));
+    CHECK(read_i64(*r, "cell_labels/zone") == std::vector<std::int64_t>({-7}));
+    CHECK(read_i64(*r, "cell_labels/kind") == std::vector<std::int64_t>({1}));
+    CHECK(r->table("kind") == std::vector<std::string>({"fluid", "solid"}));
+    CHECK(read_i64(*r, "run") == (p == part ? std::vector<std::int64_t>({0})
+                                            : std::vector<std::int64_t>({1, 0})));
+  }
+  CHECK(validate_file(part).errors() == 0 && validate_file(copy).errors() == 0);
+  if (!std::getenv("GAMUT_KEEP")) {
+    for (const std::string& p : {path, part, copy}) std::remove(p.c_str());
+  }
+}
+
+// A changing mesh allocates each mesh label at its dtype, appends at it, and
+// a copy keeps it.
+void test_changing_mesh_label_width() {
+  const std::string path = "wr_changing_label_width.gamut";
+  const std::string part = "wr_changing_label_width_part.gamut";
+  const std::int64_t wide = 9007199254740993LL;
+  {
+    auto w = Writer::create(path, "tests", "changing", "run");
+    w->declare_coordinates("m", DType::Float64, 2);
+    MeshLabel vertex;
+    vertex.where = "node";
+    vertex.name = "vertex";
+    vertex.dtype = DType::Int64;
+    w->declare_mesh_label(vertex, {});
+    MeshLabel zone;   // int32 unless set
+    zone.where = "cell";
+    zone.name = "zone";
+    w->declare_mesh_label(zone, {});
+    Batch b;
+    b.runs = 2;
+    Geometry one = grid(2, 2);
+    one.labels["vertex"] = {wide, -wide, 3, -4};
+    one.labels["zone"] = {wide};
+    Geometry two = grid(3, 2);
+    two.labels["vertex"] = {1, 2, 3, wide, 5, 6};
+    two.labels["zone"] = {7, -8};
+    b.run_geometry = {one, two};
+    CHECK(rule_of([&] { w->add_runs(b); }) == "E4");
+    b.run_geometry[0].labels["zone"] = {-9};
+    w->add_runs(b);
     w->close();
   }
   {
+    auto w = Writer::open_append(path);
+    Batch b;
+    b.runs = 1;
+    Geometry three = grid(2, 2);
+    three.labels["vertex"] = {0, 0, 0, -wide};
+    three.labels["zone"] = {11};
+    b.run_geometry = {three};
+    w->add_runs(b);
+    w->close();
+  }
+  CHECK(validate_file(path).errors() == 0);
+  extract_file(path, part, Selection::list({1, 2}));
+  CHECK(validate_file(part).errors() == 0);
+  {
     auto r = Reader::open(path);
+    CHECK(r->schema().rows == 3);
     CHECK(r->schema().mesh_label("node_labels/vertex")->dtype == DType::Int64);
     CHECK(r->schema().mesh_label("cell_labels/zone")->dtype == DType::Int32);
-    CHECK(read_i64(*r, "node_labels/vertex") == std::vector<std::int64_t>({-7, wide, 32, -7}));
-    CHECK(read_i64(*r, "cell_labels/zone") == std::vector<std::int64_t>({-7}));
+    CHECK(read_i64(*r, "node_labels/vertex", Selection::list({0})) ==
+          std::vector<std::int64_t>({wide, -wide, 3, -4}));
+    CHECK(read_i64(*r, "cell_labels/zone", Selection::list({0})) ==
+          std::vector<std::int64_t>({-9}));
+    CHECK(read_i64(*r, "node_labels/vertex", Selection::list({2})) ==
+          std::vector<std::int64_t>({0, 0, 0, -wide}));
   }
-  if (!std::getenv("GAMUT_KEEP")) std::remove(path.c_str());
+  {
+    auto r = Reader::open(part);
+    CHECK(r->schema().rows == 2);
+    CHECK(r->schema().mesh_label("node_labels/vertex")->dtype == DType::Int64);
+    CHECK(r->schema().mesh_label("cell_labels/zone")->dtype == DType::Int32);
+    CHECK(read_i64(*r, "node_labels/vertex", Selection::list({0})) ==
+          std::vector<std::int64_t>({1, 2, 3, wide, 5, 6}));
+    CHECK(read_i64(*r, "cell_labels/zone", Selection::list({0})) ==
+          std::vector<std::int64_t>({7, -8}));
+    CHECK(read_i64(*r, "node_labels/vertex", Selection::list({1})) ==
+          std::vector<std::int64_t>({0, 0, 0, -wide}));
+  }
+  if (!std::getenv("GAMUT_KEEP")) {
+    for (const std::string& p : {path, part}) std::remove(p.c_str());
+  }
 }
 
 void test_shared_fixed() {
@@ -2838,6 +2949,7 @@ int main(int argc, char** argv) {
       {"last_row_id", test_last_row_id},
       {"rejected_instance_counts", test_rejected_instance_counts_are_not_summed},
       {"mesh_label_width", test_mesh_label_width},
+      {"changing_mesh_label_width", test_changing_mesh_label_width},
       {"shared_fixed", test_shared_fixed},
       {"shared_group", test_shared_per_group_out_of_order},
       {"changing", test_changing_per_run_and_group},

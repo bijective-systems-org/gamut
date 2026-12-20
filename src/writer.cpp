@@ -742,20 +742,17 @@ void Writer::declare_result(const Result& r) {
 }
 
 void Writer::declare_mesh_label(const MeshLabel& m,
-                                const std::vector<std::string>& categories, DType dtype) {
+                                const std::vector<std::string>& categories) {
   need_open();
   need(!schema_.mesh.kind.empty(), "", "a mesh label needs a mesh");
   need(m.where == "node" || m.where == "cell", "",
        "a mesh label is at nodes or cells");
   need(!schema_.mesh.set_done && !datasets_ready_, "",
        "mesh labels are declared before the mesh is set and before the first run");
-  need(dtype == DType::Int32 ||
-           (dtype == DType::Int64 && schema_.mesh.kind == "shared" && schema_.mesh.per == "fixed"),
-       "E4", m.name + ": new mesh labels are int32; int64 only on a shared mesh with fixed "
-                     "coordinates", m.name);
+  need(m.dtype == DType::Int32 || m.dtype == DType::Int64, "E4",
+       m.name + ": mesh-label codes must be int32 or int64", m.name);
   check_new_root_name(m.name);
   MeshLabel copy = m;
-  copy.dtype = dtype;
   if (!categories.empty()) {
     std::set<std::string> seen;
     for (const auto& c : categories) {
@@ -1192,7 +1189,7 @@ void Writer::ensure_datasets(const Batch* first) {
     }
     for (const auto& ml : m.labels) {
       const std::string p = label_dataset(ml);
-      end_to_end(p, DType::Int32, {}, ml.where == "node" ? "/mesh/node" : "/mesh/cell", {});
+      end_to_end(p, ml.dtype, {}, ml.where == "node" ? "/mesh/node" : "/mesh/cell", {});
       if (!ml.category.empty()) f.write_attr(p, "category", AttrValue::text(ml.category));
     }
     if (!group.empty()) create_root_dataset("/mesh/row_instance", DType::Int64, {}, {});

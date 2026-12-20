@@ -763,7 +763,8 @@ def _widen_to_int64(f, path):
     """Rewrites an int32 dataset as int64, as another writer may store codes."""
     old = f[path]
     data = old[...].astype("<i8")
-    attrs = {k: v for k, v in old.attrs.items() if k != "DIMENSION_LIST"}
+    attrs = {k: (v, old.attrs.get_id(k).dtype) for k, v in old.attrs.items()
+             if k != "DIMENSION_LIST"}
     scales = [d[0] for d in old.dims]
     chunks = (max(1, old.chunks[0] // 2),) + old.chunks[1:]       # the same bytes a chunk
     kw = dict(chunks=chunks, maxshape=old.maxshape, compression=old.compression,
@@ -772,8 +773,8 @@ def _widen_to_int64(f, path):
         old.dims[i].detach_scale(sc)
     del f[path]
     new = f.create_dataset(path, data=data, **kw)
-    for k, v in attrs.items():
-        new.attrs[k] = v
+    for k, (v, dtype) in attrs.items():
+        new.attrs.create(k, v, dtype=dtype)
     for i, sc in enumerate(scales):
         new.dims[i].attach_scale(sc)
 
@@ -845,6 +846,52 @@ def test_appending_geometry_to_int64_mesh_labels_takes_wide_codes(tmp_path):
     assert not gamut.validate(p).findings
     with gamut.open(p) as f:
         assert f.get_mesh_label("zone", row=1).tolist() == [2**40]
+
+
+def test_extract_keeps_stored_label_widths(tmp_path):
+    src = str(tmp_path / "members.gamut")
+    _changing(src, labels=True)
+    with h5py.File(src, "r+") as f:
+        _widen_to_int64(f, "member")
+        _widen_to_int64(f, "mesh/cell_labels/zone")
+    for code in (7, 2**53 + 1):
+        with h5py.File(src, "r+") as f:
+            f["mesh/cell_labels/zone"][0] = code
+        assert gamut.validate(src).ok
+        dst = str(tmp_path / f"subset-{code}.gamut")
+        gamut.extract(src, dst, [0])
+        assert gamut.validate(dst).ok
+        with h5py.File(dst) as f:
+            assert f["member"].dtype == f["mesh/cell_labels/zone"].dtype == np.dtype("<i8")
+        with gamut.open(dst) as study:
+            assert list(study.get_label("member")) == ["a"]
+            assert study.get_mesh_label("zone", row=0).tolist() == [code]
+
+
+def test_prediction_preserves_label_widths(tmp_path):
+    gamut.register_model_type(Affine)
+    src = str(tmp_path / "model.gamut")
+    dst = str(tmp_path / "answer.gamut")
+    with gamut.create_model(src, writer="t", mesh="shared", per="fixed",
+                            coordinates={"axes": 1, "units": "m"}, labels={"on": bool},
+                            parameters={"x": {"units": "1", "lower": 0., "upper": 1.}},
+                            scalars={"y": {"units": "1", "model": "m", "output": "y"}}) as model:
+        model.set_mesh(np.array([[1.], [2.]]))
+        model.add_model("m", Affine("x", {"y": (0., 1.)}), ["x"])
+    ids = [2**53 + 1, -2]
+    with h5py.File(src, "r+") as f:
+        _widen_to_int64(f, "on")
+        labels = f.require_group("mesh/node_labels")
+        zone = labels.create_dataset("zone", data=ids, dtype="<i8", track_order=True)
+        zone.dims[0].attach_scale(f["mesh/node"])
+    assert gamut.validate(src).ok
+    with gamut.evaluate(src, {"x": [0.5], "on": ["true"]}, path=dst) as answer:
+        assert answer.get_scalar("y").tolist() == [0.5]
+        assert list(answer.get_label("on")) == ["true"]
+        assert answer.get_mesh_label("zone").tolist() == ids
+    assert gamut.validate(dst).ok
+    with h5py.File(dst) as f:
+        assert f["on"].dtype == f["mesh/node_labels/zone"].dtype == np.dtype("<i8")
 
 
 def test_rejected_instance_sizes_are_not_summed(tmp_path):

@@ -100,7 +100,8 @@ void write_legacy(ex::Study study, const ex::LegacyPlan& source, const string& p
         core::MeshLabel ml;
         ml.name = l.name;
         ml.where = l.association == ex::Association::Cell ? "cell" : "node";
-        writer->declare_mesh_label(ml, l.categories, l.dtype);
+        ml.dtype = l.dtype;
+        writer->declare_mesh_label(ml, l.categories);
         g.labels.emplace(l.name, std::move(l.codes));
       }
       writer->set_mesh(g);

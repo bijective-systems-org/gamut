@@ -47,6 +47,13 @@ versions could round the value to the limit during validation. The duplicate-tim
 check (W9) also keeps distinct integer ticks separate. Stored values
 are unchanged.
 
+### Label widths in copies and predictions
+
+Selecting rows, copying a study or writing predictions now keeps the
+stored width of row and mesh labels. Earlier versions could narrow int64
+codes to int32 or refuse a mesh with larger identifiers. New labels still
+default to int32.
+
 ### MATLAB row ids are int64
 
 `Study.addRun` and `Study.addRuns` now return `int64` row ids, matching

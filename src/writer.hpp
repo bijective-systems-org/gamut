@@ -110,11 +110,10 @@ class Writer {
   void declare_label(const std::string& name, const std::string& role,
                      const std::vector<std::string>& categories, DType dtype = DType::Int32);
   void declare_result(const Result& r);
-  // New mesh labels use int32, whatever `m.dtype` says. A lossless
-  // restoration of a shared mesh with fixed coordinates may need int64.
+  // Codes are stored at `m.dtype`, int32 or int64 (E4). A new MeshLabel is
+  // int32; a copy or a lossless restoration keeps its source's width (§10.1).
   void declare_mesh_label(const MeshLabel& m,
-                          const std::vector<std::string>& categories,
-                          DType dtype = DType::Int32);
+                          const std::vector<std::string>& categories);
   // The coordinates' units, precision and axis count (1 to 3), before
   // set_mesh or the first run.
   void declare_coordinates(const std::string& units, DType dtype, int axes,

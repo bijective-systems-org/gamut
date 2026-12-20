@@ -28,7 +28,7 @@ std::unique_ptr<Writer> begin_evaluation(const Reader& model, const std::string&
     for (const auto& l : s.labels) {
       const auto it = s.tables.find(l.category);
       w->declare_label(l.name, l.role,
-                       it == s.tables.end() ? std::vector<std::string>() : it->second);
+                       it == s.tables.end() ? std::vector<std::string>() : it->second, l.dtype);
     }
     for (const auto& p : s.parameters) w->declare_parameter(p);
     for (const auto& a : s.arrays) w->declare_array(a);

@@ -238,7 +238,8 @@ std::unique_ptr<Writer> declare_like(const Reader& src, const std::string& dst) 
       const auto it = s.tables.find(name);
       return it == s.tables.end() ? std::vector<std::string>() : it->second;
     };
-    for (const auto& l : s.labels) w->declare_label(l.name, l.role, table(l.category));
+    // Labels and mesh labels keep their source's width, int32 or int64.
+    for (const auto& l : s.labels) w->declare_label(l.name, l.role, table(l.category), l.dtype);
     for (const auto& p : s.parameters) w->declare_parameter(p);
     for (const auto& a : s.arrays) w->declare_array(a);
     if (!m.kind.empty()) {
