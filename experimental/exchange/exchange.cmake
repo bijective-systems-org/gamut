@@ -21,7 +21,7 @@ target_include_directories(gamut_core_objects PRIVATE ${GAMUT_EXCHANGE_DIR}/incl
 
 if(GAMUT_BUILD_TESTS)
   # These example applications are built for tests and never installed.
-  foreach(example IN ITEMS evaluate_model model_inputs identify)
+  foreach(example IN ITEMS evaluate_model model_inputs identify boundary_model)
     add_executable(exchange_${example} ${GAMUT_EXCHANGE_DIR}/examples/${example}.c)
     target_include_directories(exchange_${example} PRIVATE ${GAMUT_EXCHANGE_DIR}/include)
     target_compile_options(exchange_${example} PRIVATE ${GAMUT_WARNINGS} ${GAMUT_FP_FLAGS}
@@ -149,7 +149,7 @@ if(GAMUT_BUILD_TESTS)
       add_test(NAME exchange_netcdf_interop
                COMMAND ${Python3_EXECUTABLE} ${GAMUT_EXCHANGE_DIR}/tests/netcdf_interop.py
                        $<TARGET_FILE:gamut> $<TARGET_FILE:exchange_model_inputs>
-                       $<TARGET_FILE:exchange_identify>)
+                       $<TARGET_FILE:exchange_identify> $<TARGET_FILE:exchange_boundary_model>)
     else()
       message(STATUS "exchange: h5py or netCDF4 not found; netCDF interchange not tested")
     endif()

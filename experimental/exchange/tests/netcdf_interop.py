@@ -1090,6 +1090,44 @@ def check_model_inputs(program, path):
     assert run().returncode == 1 and path.read_bytes() == original
 
 
+def check_boundary_model(program, path):
+    result = subprocess.run([program, path], capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == [
+        "T_in on inlet sites 9007199254740993, 7, 31",
+        "T_out on outlet sites 81, 14, 62",
+    ]
+    with netCDF4.Dataset(path) as ds:
+        assert (ds.gamut_content, ds.file_id, ds.revision) == ("model", "duct-boundary", 1)
+        assert ds.marking == "Example for the design team"
+        assert len(ds.dimensions["row"]) == 0
+        for field, support, ids, x in [
+            ("T_in", "inlet", [2**53 + 1, 7, 31], 0),
+            ("T_out", "outlet", [81, 14, 62], 2),
+        ]:
+            v = ds[field]
+            assert v.dimensions == ("row", support) and v.shape == (0, 3)
+            assert (v.gamut_kind, v.gamut_support, v.units) == ("node", support, "K")
+            assert ds[support].dtype == np.dtype("i8")
+            np.testing.assert_array_equal(ds[support][:], ids)
+            points = ds["gamut_points_" + support]
+            assert points.dimensions == (support, "gamut_xy") and points.units == "m"
+            np.testing.assert_array_equal(points[:], [[x, 0], [x, 0.5], [x, 1]])
+        wall, speed = ds["wall"], ds["speed"]
+        assert wall.dimensions == ("row", "station") and wall.gamut_axes == "station"
+        assert ds["station"].units == "m" and wall.units == "K"
+        np.testing.assert_array_equal(ds["station"][:], [0.25, 1, 1.75])
+        assert (wall.gamut_role, wall.gamut_lower, wall.gamut_upper) == ("condition", 280, 500)
+        assert speed.dimensions == ("row",) and speed.units == "m/s"
+        assert (speed.gamut_role, speed.gamut_lower, speed.gamut_upper) == ("condition", 1, 50)
+        assert ds["heat_flux"].dimensions == ("row",) and ds["heat_flux"].units == "W m-2"
+        op = ds.groups["gamut_operators"].groups["cooling"]
+        assert (op.type, op.inputs) == ("example.boundary/1", "T_in/wall/speed")
+        pairs = zip(op.results.split("/"), op.outputs.split("/"), strict=True)
+        assert dict(pairs) == {"T_out": "temperature", "heat_flux": "flux"}
+        assert op.groups["data"].getncattr("order") == 2
+
+
 if __name__ == "__main__":
     library = Library(sys.argv[1])
     with tempfile.TemporaryDirectory() as folder:
@@ -1108,6 +1146,8 @@ if __name__ == "__main__":
                     f"gamut-draft/2 {kind}. Use {reader}.",
                     "Contents unchecked. Draft marking not shown.",
                 ]
+        if len(sys.argv) > 4:
+            check_boundary_model(sys.argv[4], Path(folder) / "boundary.nc")
         check_copy(library, source, Path(folder) / "copy.nc")
         check_support_dimensions(library, Path(folder))
         check_cells(library, Path(folder))

@@ -376,6 +376,43 @@ identity. Pass the entire view to `gamut_exchange_create_contract` to
 make a copy. Gamut loads no implementation. For predictions on fixed sites,
 see the field model in the coupled supports example.
 
+## A field and a profile in one operation
+
+A duct model needs three inlet temperatures, three wall temperatures
+and one flow speed. It returns three outlet temperatures and a heat flux.
+The three lists have the same length. Which values go where?
+
+[boundary_model.c](examples/boundary_model.c) writes the declarations,
+opens the file and follows the two fields to their sites. Choose a new
+file name.
+
+```bash
+build/exchange_boundary_model boundary.nc
+```
+
+```text
+T_in on inlet sites 9007199254740993, 7, 31
+T_out on outlet sites 81, 14, 62
+```
+
+| Quantity | What one run requires or supplies |
+|---|---|
+| `T_in` | One temperature in K at each inlet site, in stored site order |
+| `wall` | One temperature from 280 to 500 K at each station along the duct, at 0.25, 1 and 1.75 m |
+| `speed` | One speed from 1 to 50 m/s |
+| `T_out` | One temperature in K at each outlet site |
+| `heat_flux` | One heat flux in W m⁻² |
+
+Read the operation's `inputs` in order. Here they are `T_in`, `wall` and
+`speed`. Read each `results` name with its matching `outputs` key. Here
+`T_out` maps to `temperature` and `heat_flux` to `flux`. A field can be
+an operation input even though it has no row parameter role. Look up its
+support by name. A profile uses an axis instead.
+
+A model contract can use fixed supports, including cells. The example
+stores zero observations and runs no model. The prediction interface
+below still takes one field and returns one field.
+
 ## Two coupled supports
 
 ![Two grids highlight local site 73 at different positions, on the far left of the first grid and near the right edge of the second.](sites.png)
@@ -966,10 +1003,10 @@ of `gamut/1` files are unavailable.
 
 Fields and mesh labels attach to sites or cells. Correspondences
 require stable sites on fixed or moving supports. Field models require
-fixed sites without cells or extra axes. Model contracts describe scalar
-and array quantities and categorical inputs. Applications supply
-the model implementation, site alignment, unit conversions and any
-estimates for missing values.
+fixed sites without cells or extra axes. Model contracts can combine
+scalars, arrays, categorical inputs and fields on fixed supports.
+Applications supply the model implementation, site alignment, unit
+conversions and any estimates for missing values.
 
 For what version 1 offers, see the
 [specification](../../SPEC.md), [meshes](../../docs/concepts/meshes.md),
@@ -982,6 +1019,7 @@ For what version 1 offers, see the
 - [SPEC.md](SPEC.md), the draft format and its rules
 - [include/gamut/exchange.h](include/gamut/exchange.h), the C interface
 - [examples/model_inputs.c](examples/model_inputs.c), a model contract
+- [examples/boundary_model.c](examples/boundary_model.c), fields and a profile
 - [examples/evaluate_model.c](examples/evaluate_model.c), the C program
 - [examples/exchange_ctypes.py](examples/exchange_ctypes.py), the glue, and
   [examples/glue_test.py](examples/glue_test.py), its test
