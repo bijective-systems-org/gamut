@@ -18,9 +18,9 @@ with:
   one, two or three float64 coordinates. The coordinate count and unit
   belong to the support and apply to every instance, even in an empty
   catalog. Other supports can have different counts and units.
-  Fixed and moving supports can also declare cells (section 2.10).
-- **mesh labels** give one signed ID or category per site or cell on a
-  fixed or moving support. They describe the geometry even when there are no rows.
+  Each kind can also declare cells (sections 2.9 and 2.10).
+- **mesh labels** give one signed ID or category per stored site or cell.
+  They describe the geometry even when there are no rows.
 - **axes**: zero or more named, fixed axes, independent of rows and
   supports (section 2.5). A *coordinate axis* is a numeric coordinate
   space: zero or more unique float64 coordinates in the producer's order,
@@ -37,7 +37,8 @@ with:
   lists the sites of one support. Section 2.9 gives the packed shape
   when sites can change. A *cell* quantity has axes
   `[row, cells(S), A1, ..., Ak]` on a fixed or moving support with cells (section
-  2.10). Both allow k = 0. The *fixed axes* `A1` to `Ak` are distinct
+  2.10). Section 2.9 gives the packed cell shape for changing supports.
+  Both allow k = 0. The *fixed axes* `A1` to `Ak` are distinct
   axes of the study in the producer's order. Values are in C order, the
   last axis fastest. With no rows, or an axis or support of extent 0, a
   row-dependent quantity holds no values and keeps its rank.
@@ -318,6 +319,7 @@ before choosing a block call. All calls copy from a study in memory.
 |---|---|---|
 | Row or node on a fixed or moving support | `gamut_exchange_typed_block` | NULL |
 | Changing node | `gamut_exchange_typed_block` | Expected support name |
+| Changing cell | `gamut_exchange_changing_cell_block` | Expected support name |
 | Cell on a fixed or moving support | `gamut_exchange_cell_block` | Expected support name |
 
 The float64 calls `gamut_exchange_quantity_block` for rows and dense
@@ -380,17 +382,18 @@ next position intact. Correct it and retry at the same position.
 
 One observation can combine fields on different point sets. Each
 changing support has a catalog of **instances**. An instance is one
-ordered set of sites. A row selects one instance per changing support.
-Fields on that support share its sites and order within the row.
+ordered set of sites and any cells that connect them. A row selects
+one instance per changing support. Node fields share the instance's
+site order within the row. Cell fields share its cell order.
 
-Four int64 vectors describe the layout.
+Four int64 vectors describe the layout of sites.
 
 | Vector | Length | Meaning |
 |---|---:|---|
 | Instance IDs | M | Unique nonnegative IDs in this support, in catalog order |
 | Geometry offsets | M + 1 | Boundaries in the concatenated site ID and point arrays |
 | Selectors | N | Catalog positions for the N rows, zero based |
-| Row offsets | N + 1 | Boundaries in the samples of every field on this support |
+| Row offsets | N + 1 | Boundaries in the samples of every node field on this support |
 
 Both offset vectors start at zero and count sites. Instance `i` contains
 the sites from `geometry[i]` up to but excluding `geometry[i + 1]`.
@@ -431,7 +434,7 @@ The C builder sets the rows before adding any moving or changing support
 and keeps those rows thereafter. Use `gamut_exchange_support_info` to
 identify the kind before requesting positions. For a changing support, read the
 instances and their sites with `gamut_exchange_support_catalog`.
-A quantity on a changing support always reports
+A node quantity on a changing support always reports
 `GAMUT_EXCHANGE_SAMPLE_DIMENSION` first, even for equal lengths.
 Read it with `gamut_exchange_typed_block`. Give the field, expected
 support name and ordered row IDs. The core checks the association and
@@ -445,6 +448,48 @@ The dense block and whole-value calls refuse fields on changing supports.
 Use `gamut_exchange_support_selection` to inspect geometry independently,
 including a support with no fields. For a field, always use the offsets
 returned with its values.
+
+#### Cells that change with the instance
+
+A changing support may name a group as in section 2.9.1. The instance
+ID then equals the selected category code in every row. The group
+selects the entire geometry, including any cells. Use
+`gamut_exchange_add_changing_support_with_group` to name it and
+`gamut_exchange_support_group` to read the link.
+
+If the support declares cells, partition them by instance. Each cell
+ID is unique in its own instance. Each site ID in its ordered list of
+corners must be present in that same instance. No pair of instances
+is related by ID, even if all their cells and positions agree.
+
+| Offsets | Length | What each interval contains |
+|---|---:|---|
+| Cell geometry | M + 1 | Stored cells of one catalog instance |
+| Cell connectivity | Stored cells + 1 | Ordered local site IDs of one cell |
+| Cell samples | N + 1 | Measurements in one row, in that instance's cell order |
+
+Each vector starts at zero, never decreases and ends at the total
+count of the items it indexes. A cell uses the type and arity rules of
+section 2.10. A single instance can have no cells. An empty catalog with
+a cell declaration retains the geometry and connectivity boundaries
+`[0]`. A point set omits the entire declaration.
+
+For row `r` selecting instance `i`, the difference between consecutive
+cell sample offsets equals `cell_geometry[i + 1] - cell_geometry[i]`.
+The builder derives those offsets. The reader checks every one. The
+last offset counts the cell samples of the whole study. A cell quantity
+and its optional reasons have shape `[cell_samples, A1, ..., Ak]`.
+
+Use `gamut_exchange_set_changing_cells` to supply a catalog. Query
+`gamut_exchange_changing_cell_info` for presence, stored cells,
+references and sampled cells. Read the catalog and its boundaries with
+`gamut_exchange_changing_cells`. Supply measurements with
+`gamut_exchange_add_cell_quantity`. The first dimension has role
+`GAMUT_EXCHANGE_CELL_SAMPLE_DIMENSION`. Read whole rows with
+`gamut_exchange_changing_cell_block`. It returns instance IDs and
+offsets in the caller's row order, including equal consecutive offsets
+for an empty interval. A node block cannot read a cell field, even
+when row lengths agree.
 
 ### 2.9.1 Moving supports
 
@@ -517,10 +562,11 @@ Row and node value calls refuse cell fields even when the counts agree.
 
 ### 2.10.1 Labels on sites and cells
 
-A mesh label names a fixed or moving support and labels either its sites or its
-cells. It has exactly one dimension, the corresponding ID scale in
-storage order. It has no row axis, role, units or missing reasons. A
-point set can have site labels. Only a support with cells can have cell
+A mesh label names a support and labels either its sites or its cells.
+Its single dimension counts stored sites or cells. For a changing
+support the codes follow catalog order, including unused instances.
+The label has no row axis, role, units or missing reasons. A point set
+can have site labels. Only a support with cells can have cell
 labels. Row group references cannot name mesh labels.
 
 - Without a dictionary, every code is a signed identifier. IDs can be
@@ -590,7 +636,7 @@ when its length equals the row count.
 | `gamut_points_S` | float64 `[gamut_instances_S, S, D]` | `gamut_kind` = `"points"`, `units` |
 | `gamut_selector_S` | int64 `[row]` | `gamut_kind` = `"selector"` |
 
-For a fixed or moving support `S` with cells, include all six entries below.
+For any support `S` with cells, include all six entries below.
 Substitute the support name for the final `S` in each name. Omit them
 all for every other support.
 
@@ -610,7 +656,7 @@ place of `S`.
 
 | Object | Type and axes | Attributes |
 |---|---|---|
-| `S` | int64 `[S]`, coordinate variable of instance IDs | `gamut_kind` = `"changing"` |
+| `S` | int64 `[S]`, coordinate variable of instance IDs | `gamut_kind` = `"changing"`, optional `gamut_group` |
 | `gamut_ids_S` | int64 `[gamut_sites_S]` | `gamut_kind` = `"ids"` |
 | `gamut_points_S` | float64 `[gamut_sites_S, D]` | `gamut_kind` = `"points"`, `units` |
 | `gamut_geometry_S` | int64 `[gamut_boundary_S]` | `gamut_kind` = `"geometry"` |
@@ -623,6 +669,22 @@ Each changing support defines three dimensions without variables.
 plus one and `gamut_samples_S` counts sampled sites. If any support
 changes, define one shared dimension without a variable,
 `gamut_row_boundary`, of length rows plus one.
+
+For a changing support with cells, also include the six cell entries in
+the preceding table. Cell IDs can repeat in different instances.
+The following three entries accompany every such collection, even
+when there are no cell fields.
+
+| Object | Type and axes | `gamut_kind` |
+|---|---|---|
+| `gamut_cell_geometry_S` | int64 `[gamut_boundary_S]` | `"cell_geometry"` |
+| `gamut_cell_starts_S` | int64 `[gamut_row_boundary]` | `"cell_starts"` |
+| `gamut_cell_samples_S` | dimension without variable, length equal to the number of sampled cells | |
+
+A changing cell quantity uses `[gamut_cell_samples_S, A1, ..., Ak]`
+with the cell attributes above. Labels describe stored geometry.
+Site labels on a changing support use `[gamut_sites_S]`. Cell labels
+use `[gamut_cells_S]` for every support kind.
 
 - Label codes use little-endian signed int32 by default. Use int64
   only with the matching explicit declaration. The optional group
@@ -655,7 +717,8 @@ changes, define one shared dimension without a variable,
   attached, and it is the one in the table, by object identity. A node
   quantity must use its support's scale in second position for fixed
   sites or its sample scale in first position for changing sites. A cell
-  quantity uses the cell ID scale of its support in second position.
+  quantity uses the cell ID scale in second position for shared cells
+  or the cell sample scale in first position for changing cells.
   Each fixed axis uses the scale named at that position in `gamut_axes`.
   Two supports or two axes of equal size are not interchangeable, and a
   declaration and attachments that disagree, even in order alone, are
@@ -734,7 +797,7 @@ message.
 |---|---|
 | X1 | not HDF5; no `gamut_draft` marker; a marker other than `gamut-draft/2` |
 | X2 | a precision declaration on an ineligible quantity or a count outside its range, an incomplete or conflicting relationship or component, an invalid or repeated direction, a component on a non-field, unknown or unexpected content: attribute, member, group, link, `gamut_kind`, an object reached by more than one link, a missing required object; an invalid label or input role, a second status label, a run group on an input other than time, or unpaired bounds, an index axis with labels or units, a label axis without `gamut_labels`, or with units or coordinates; an empty `gamut_axes`; a scalar quantity with `gamut_axes`, or an array quantity without it; a reason plane of no quantity, or not marked `"reasons"` |
-| X3 | an invalid method, target or derivative input, a direction outside the coordinate dimensions, or mismatched associations, axes or supports in a relationship or vector; a group reference that does not name a group label, an illegal, reserved, too long or duplicate name; an illegal, empty or too long label; a correspondence or mesh label on a changing support, a reference to a name that does not exist, including a fixed axis that is not an axis; a quantity using one axis twice |
+| X3 | an invalid method, target or derivative input, a direction outside the coordinate dimensions, or mismatched associations, axes or supports in a relationship or vector; a group reference that does not name a group label, an illegal, reserved, too long or duplicate name; an illegal, empty or too long label; a correspondence on a changing support, a reference to a name that does not exist, including a fixed axis that is not an axis; a quantity using one axis twice |
 | X4 | a dataset or attribute not of its exact type |
 | X5 | a wrong rank or extent, a value array or reason plane whose length does not match its axes, a block reaching past its quantity or a quantity finished short (section 2.8), a label axis whose labels and positions differ in number, a resizable, chunked, compact, filtered or external dataset, a nonempty value dataset whose storage is not allocated |
 | X6 | a missing, extra, mislabeled or wrong dimension scale, including a quantity or its reason plane attached to another support or axis than the quantity declares, or to its declared axes in another order; inconsistent or incomplete netCDF dimension indices |
@@ -745,7 +808,7 @@ message.
 | X11 | a count above the limits of section 5; a caller's string longer than 65536 bytes |
 | X12 | a reason code outside 0 to 4; a missing value that is not NaN; a reason plane on an integer, on an input or with no missing value |
 | X13 | invalid geometry offsets, instance selection or row offsets, a moving support without sites or a catalog inconsistent with its group codes (section 2.9) |
-| X14 | invalid cell counts, offsets, type, number of sites or reference to a site, or a cell field or cell label on a support without cells, or a builder adding cells twice or to a changing support (section 2.10) |
+| X14 | invalid cell counts, offsets, type, number of sites or reference to a site, or a cell field or cell label on a support without cells, or a builder adding cells twice or attaching shared cells to a changing support (section 2.10) |
 
 ## 5. Limits of this prototype
 
@@ -757,11 +820,12 @@ sizes a buffer. Names, units and metadata have the lengths of sections
 |---|---|
 | rows | 2^24 |
 | site IDs per support, summed across instances for changing sites | 2^24 |
-| cells per fixed or moving support | 2^24 |
-| site references per fixed or moving support | 2^28 |
+| stored cells per support | 2^24 |
+| site references per support | 2^28 |
 | instances per moving or changing support | 2^24 |
 | product of nonzero extents of a moving support’s positions | 2^28 |
 | sampled sites per changing support | 2^28 |
+| sampled cells per changing support | 2^28 |
 | supports, correspondences, axes | 64 each |
 | positions per index or coordinate axis | 2^24 |
 | labels per label axis | 256, each 1 to 64 bytes |
@@ -781,18 +845,17 @@ check at every step, so no count overflows whatever their number and
 order. An extent of 0 leaves the quantity without values but bounds
 nothing: the same nonzero product is refused wherever the 0 stands. The
 row count is one extent of a dense quantity. For a changing support the
-packed sample count replaces the row and site extents. The bound also
+packed sample count replaces the row and site or cell extents. The bound also
 applies when there are no rows. A builder decides the shape before it reads any value,
 and a revision decides the shape with its added rows before it builds
 anything.
 
-The byte limit counts the IDs, points, axis coordinates and positions,
-quantity values (4 bytes for float32, 8 for float64 or int64) and reason
-codes (one byte each) of the file's datasets and nothing else; it is decided before a study is written, before a revision is built
-and as a file is read: attributes, names, labels
-and metadata strings are bounded by their own lengths and are not counted. Peak process memory is higher than
-the limit, since the library, HDF5 and the caller's copies each hold
-buffers of their own.
+The byte limit applies before writing a study, before building a revision
+and as a file is read. Count 4 bytes per float32 value, 8 per float64 or
+int64 value and 1 per reason code. Count the other arrays as given below.
+Names, category text and metadata strings have separate limits. Peak
+process memory can be higher because the library, HDF5 and the caller
+each hold buffers of their own.
 
 A builder keeps a study within the byte limit after every call. Setting
 the rows or adding a support, axis or correspondence checks the caller's
@@ -803,7 +866,9 @@ support count site IDs once, every coordinate of every instance,
 8 bytes per instance ID and 8 per selector. Cells count
 8 bytes per ID, offset and site reference and 1 byte per type. Count 8 bytes
 per row or mesh label code, including int32 codes held as int64 in memory.
-Mesh labels count once regardless of row count.
+Mesh labels count once regardless of row count. On a changing support
+with cells also count 8 bytes per entry in the cell geometry and
+cell sample offsets.
 New rows replace the old ones in the count. The builder checks a
 quantity's shape at declaration and checks the total again when adding
 the quantity to the study (section 2.8). A refusal leaves the study
@@ -838,7 +903,7 @@ nothing more.
   negative zero locate the same point. Keep the base's bits for existing
   points and the batch's bits for new ones. Copying a study or restoring
   a legacy file preserves the stored bits, including the sign of zero.
-- Compare cells by cell ID within each support. Both inputs must have
+- On fixed and moving supports compare cells by cell ID. Both inputs must have
   the same cell IDs with the same types and ordered site IDs. Even a
   cyclic shift changes that sequence. Keep the base's cell order.
 - A moving support retains its stable site IDs in base order. Require
@@ -851,6 +916,10 @@ nothing more.
   a shared instance ID, require the same sites and points by local site
   ID. Keep the base's site order for shared instances and the batch's
   order for new ones. Never combine distinct IDs by matching points.
+  Both inputs must agree on the presence of cells and the group link.
+  For each shared instance match cells by local ID and require identical
+  types and ordered local site IDs. Keep the base's cell order there and
+  the batch's order in new instances. Recompute the cell boundaries.
 - For either catalog keep each base selector and resolve each batch
   selector by instance ID in the combined catalog. On a changing support
   recompute row offsets in the combined row order.
@@ -859,7 +928,8 @@ nothing more.
   Both studies must declare the same group references, including absence.
 - Mesh labels must match in name, association, support, code width and
   ordered dictionary, including absence. Require the same code at each
-  site or cell ID. Keep the base order without appending codes.
+  site or cell ID within a shared geometry. Keep the base order and
+  append codes only for new instances of changing supports.
 - Each constant retains one value. Require identical units, type and
   value bits, including the sign of zero. Require identical result
   relationships, including optional attributes. Keep the same vector
@@ -886,7 +956,7 @@ Each input is first a valid study (section 2), and so is the result.
 |---|---|
 | R1 | a base without `file_id` and `revision`; `r` not greater than the base's revision; a batch with an identity (`file_id`, and so any `revision` or `parent_revision`), even the base's own |
 | R2 | a batch whose marking is not the base's (both absent, or byte for byte equal); a batch with a note, keyed notes or description, which the revision would drop |
-| R3 | conflicting label declarations, mesh codes at the same ID or group references, a support, axis, quantity, row label, mesh label or correspondence in one input and not the other; a support of another kind, coordinate count or units, different site IDs on a fixed or moving support or within a shared instance, different positions on a fixed support or within a shared instance, different cell IDs, types or ordered sequences of site IDs on a fixed or moving support; an axis of the other kind, with other units, or with other coordinates or labels, or the same in another order; a quantity with another input declaration, precision declaration, element type, units, another association, on another support, or with other fixed axes or the same in another order; a correspondence between other supports, in the other direction, or with another set of pairs of site IDs |
+| R3 | conflicting label declarations, mesh codes at the same ID or group references, a support, axis, quantity, row label, mesh label or correspondence in one input and not the other; a support of another kind, coordinate count or units, different site IDs on a fixed or moving support or within a shared instance, different positions on a fixed support or within a shared instance, different cell IDs, types or ordered sequences of site IDs on a fixed or moving support or in a shared instance, disagreement on cell presence; an axis of the other kind, with other units, or with other coordinates or labels, or the same in another order; a quantity with another input declaration, precision declaration, element type, units, another association, on another support, or with other fixed axes or the same in another order; a correspondence between other supports, in the other direction, or with another set of pairs of site IDs |
 | R4 | a batch with no rows; a batch row ID that is a row of the base |
 
 The batch may list a support's sites, and a correspondence's pairs, in any

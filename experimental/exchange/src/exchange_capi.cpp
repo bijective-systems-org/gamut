@@ -243,6 +243,7 @@ int role_of(ex::DimensionRole role) {
     case ex::DimensionRole::Sites: return GAMUT_EXCHANGE_SITE_DIMENSION;
     case ex::DimensionRole::Cells: return GAMUT_EXCHANGE_CELL_DIMENSION;
     case ex::DimensionRole::Samples: return GAMUT_EXCHANGE_SAMPLE_DIMENSION;
+    case ex::DimensionRole::CellSamples: return GAMUT_EXCHANGE_CELL_SAMPLE_DIMENSION;
     case ex::DimensionRole::Axis: break;
   }
   return GAMUT_EXCHANGE_AXIS_DIMENSION;
@@ -438,6 +439,79 @@ int add_typed_quantity(ex::Association at, gamut_exchange* s, const char* name,
         add_quantity_to(study, name, units, support, std::move(names),
                         static_cast<const double*>(values), n_values, reasons, n_reasons, at);
         break;
+    }
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+const std::optional<ex::Cells>& shared_cells_at(const gamut_exchange* s, int64_t index) {
+  const auto& sup = at_index(study_of(s).supports, index, "support");
+  need(!sup.changing() || !sup.cells,
+       sup.name + " has cells local to each instance. Use gamut_exchange_changing_cells");
+  return sup.cells;
+}
+
+void copy_cells(const ex::Cells& cells, int64_t* cell_ids, int64_t ids_capacity,
+                uint8_t* types, int64_t types_capacity, int64_t* offsets, int64_t offsets_capacity,
+                int64_t* node_ids, int64_t nodes_capacity) {
+  fits(cell_ids, ids_capacity, cells.ids.size(), "the cell IDs");
+  fits(types, types_capacity, cells.types.size(), "the cell types");
+  fits(offsets, offsets_capacity, cells.offsets.size(), "the cell offsets");
+  fits(node_ids, nodes_capacity, cells.node_ids.size(), "the cell node IDs");
+  array_out(cells.ids, cell_ids, ids_capacity, "the cell IDs");
+  array_out(cells.types, types, types_capacity, "the cell types");
+  array_out(cells.offsets, offsets, offsets_capacity, "the cell offsets");
+  array_out(cells.node_ids, node_ids, nodes_capacity, "the cell node IDs");
+}
+
+// The dense row/node reader and both segmented readers use the same
+// buffer checks. A site-only reader must never return cell samples.
+int read_block(ex::Association expected, const gamut_exchange* s, int64_t index,
+               const char* support, const int64_t* row_ids, int64_t n_rows,
+               const gamut_exchange_span* spans, int64_t n_spans, int64_t* extents,
+               int64_t extents_capacity, int dtype, void* values, int64_t values_capacity,
+               uint8_t* reasons, int64_t reasons_capacity, int64_t* instance_ids,
+               int64_t ids_capacity, int64_t* row_offsets, int64_t offsets_capacity,
+               int64_t* n_values, int64_t* n_missing, gamut_error* err) {
+  try {
+    clear(err);
+    const ex::Study& study = study_of(s);
+    need(support || expected != ex::Association::Cell,
+         "a changing cell field requires the support name");
+    const ex::Quantity& q = support ? quantity_at(s, index)
+                                    : fixed_quantity_at(s, index, "gamut_exchange_quantity_block");
+    const DType type = quantity_dtype_in(dtype);
+    if (support == nullptr) {
+      need(!instance_ids && !row_offsets, "a dense block has no instance IDs or row offsets");
+    } else {
+      ex::check_changing(study, q, text_in(support, kMaxInputBytes, "the support"), expected);
+    }
+    const std::size_t n = count_in(n_rows, ex::kMaxRows, "row IDs");
+    // Samples leave only with the boundaries of the rows they were read for.
+    need(!support || (values == nullptr && reasons == nullptr) ||
+             (row_offsets != nullptr && (n == 0 || instance_ids != nullptr)),
+         "values and reason codes of \"" + q.name +
+             "\" are returned only with the row offsets and instance IDs of the same rows");
+    fits(instance_ids, ids_capacity, n, "the instance IDs");
+    fits(row_offsets, offsets_capacity, n + 1, "the row offsets");
+    const ex::Block block =
+        ex::select_block(study, q, array_in(row_ids, n_rows, ex::kMaxRows, "row IDs"),
+                         spans_in(spans, n_spans));
+    const BlockOut o{extents, extents_capacity, values,   values_capacity,
+                     reasons, reasons_capacity, n_values, n_missing};
+    write_block(q, block, check_block_out(q, block, o, type), o);
+    if (support == nullptr) return 0;
+    // The offsets and IDs of the block's own segments, in its row order.
+    array_out(block.instance_ids, instance_ids, ids_capacity, "the instance IDs");
+    if (row_offsets != nullptr) {
+      int64_t at = 0;
+      row_offsets[0] = 0;
+      for (std::size_t k = 0; k < block.segments.size(); ++k) {
+        at += static_cast<int64_t>(block.segments[k].count);
+        row_offsets[k + 1] = at;
+      }
     }
     return 0;
   } catch (...) {
@@ -661,6 +735,35 @@ int gamut_exchange_set_cells(
   }
 }
 
+int gamut_exchange_set_changing_cells(
+    gamut_exchange* s, const char* support, const int64_t* instance_offsets, int64_t n_boundaries,
+    const int64_t* cell_ids, int64_t n_cells, const uint8_t* types, int64_t n_types,
+    const int64_t* offsets, int64_t n_offsets, const int64_t* node_ids, int64_t n_node_ids,
+    gamut_error* err) {
+  try {
+    clear(err);
+    ex::Study& study = buildable(s);
+    const auto name = text_in(support, kMaxInputBytes, "the support");
+    const ex::ChangingCellCounts counts{
+        count_in(n_cells, ex::kMaxSites, "cell IDs"),
+        count_in(n_types, ex::kMaxSites, "cell types"),
+        count_in(n_offsets, ex::kMaxSites + 1, "cell offsets"),
+        count_in(n_node_ids, ex::kMaxValues, "cell node IDs"),
+        count_in(n_boundaries, ex::kMaxSites + 1, "instance boundaries")};
+    ex::check_changing_cell_bytes_with(study, name, counts);
+    ex::set_changing_cells(
+        study, name, {array_in(cell_ids, n_cells, ex::kMaxSites, "cell IDs"),
+                      array_in(types, n_types, ex::kMaxSites, "cell types"),
+                      array_in(offsets, n_offsets, ex::kMaxSites + 1, "cell offsets"),
+                      array_in(node_ids, n_node_ids, ex::kMaxValues, "cell node IDs"),
+                      array_in(instance_offsets, n_boundaries, ex::kMaxSites + 1,
+                               "instance boundaries")});
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
 int gamut_exchange_add_moving_support(
     gamut_exchange* s, const char* name, const char* units, int64_t dimensions,
     const int64_t* instance_ids, int64_t n_instances, const int64_t* site_ids, int64_t n_sites,
@@ -711,6 +814,16 @@ int gamut_exchange_add_changing_support_nd(
     const int64_t* instance_ids, int64_t n_instances, const int64_t* geometry, int64_t n_geometry,
     const int64_t* site_ids, int64_t n_sites, const double* points, int64_t n_point_values,
     const int64_t* selectors, int64_t n_selectors, gamut_error* err) {
+  return gamut_exchange_add_changing_support_with_group(
+      s, name, units, dimensions, instance_ids, n_instances, geometry, n_geometry, site_ids,
+      n_sites, points, n_point_values, selectors, n_selectors, nullptr, err);
+}
+
+int gamut_exchange_add_changing_support_with_group(
+    gamut_exchange* s, const char* name, const char* units, int64_t dimensions,
+    const int64_t* instance_ids, int64_t n_instances, const int64_t* geometry, int64_t n_geometry,
+    const int64_t* site_ids, int64_t n_sites, const double* points, int64_t n_point_values,
+    const int64_t* selectors, int64_t n_selectors, const char* group, gamut_error* err) {
   try {
     clear(err);
     ex::Study& study = buildable(s);
@@ -735,8 +848,8 @@ int gamut_exchange_add_changing_support_nd(
         array_in(geometry, n_geometry, ex::kMaxSites + 1, "geometry offsets"),
         array_in(site_ids, n_sites, ex::kMaxSites, "site IDs"),
         array_in(points, n_point_values, ex::kMaxDimensions * ex::kMaxSites, "coordinates"),
-        array_in(selectors, n_selectors, ex::kMaxRows, "selectors"), c.dimensions);
-    study.supports.push_back(std::move(sup));
+        array_in(selectors, n_selectors, ex::kMaxRows, "selectors"), c.dimensions, link_in(group));
+    ex::add_changing_support(study, std::move(sup));
     return 0;
   } catch (...) {
     return fail(err);
@@ -1513,7 +1626,7 @@ int gamut_exchange_cell_counts(const gamut_exchange* s, int64_t index, int64_t* 
                                 int64_t* n_node_ids, gamut_error* err) {
   try {
     clear(err);
-    const auto& cells = at_index(study_of(s).supports, index, "support").cells;
+    const auto& cells = shared_cells_at(s, index);
     put(n_cells, cells ? count_of(cells->ids.size()) : 0);
     put(n_node_ids, cells ? count_of(cells->node_ids.size()) : 0);
     return 0;
@@ -1528,16 +1641,58 @@ int gamut_exchange_cells(
     int64_t* node_ids, int64_t nodes_capacity, gamut_error* err) {
   try {
     clear(err);
-    const auto& cells = at_index(study_of(s).supports, index, "support").cells;
+    const auto& cells = shared_cells_at(s, index);
     need(cells.has_value(), "the support has no cells");
-    fits(cell_ids, ids_capacity, cells->ids.size(), "the cell IDs");
-    fits(types, types_capacity, cells->types.size(), "the cell types");
-    fits(offsets, offsets_capacity, cells->offsets.size(), "the cell offsets");
-    fits(node_ids, nodes_capacity, cells->node_ids.size(), "the cell node IDs");
-    array_out(cells->ids, cell_ids, ids_capacity, "the cell IDs");
-    array_out(cells->types, types, types_capacity, "the cell types");
-    array_out(cells->offsets, offsets, offsets_capacity, "the cell offsets");
-    array_out(cells->node_ids, node_ids, nodes_capacity, "the cell node IDs");
+    copy_cells(*cells, cell_ids, ids_capacity, types, types_capacity, offsets, offsets_capacity,
+               node_ids, nodes_capacity);
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_support_group(const gamut_exchange* s, int64_t index, int* has_group,
+                                           char* group, size_t group_size, gamut_error* err) {
+  try {
+    clear(err);
+    const auto& sup = at_index(study_of(s).supports, index, "support");
+    link_out(sup.group, has_group, group, group_size);
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_changing_cell_info(
+    const gamut_exchange* s, int64_t index, int* has_cells, int64_t* n_cells,
+    int64_t* n_node_ids, int64_t* n_samples, gamut_error* err) {
+  try {
+    clear(err);
+    const auto& c = changing_support_at(s, index, "gamut_exchange_changing_cell_info").cells;
+    put(has_cells, c ? 1 : 0);
+    put(n_cells, c ? count_of(c->ids.size()) : 0);
+    put(n_node_ids, c ? count_of(c->node_ids.size()) : 0);
+    put(n_samples, c ? c->row_offsets.back() : int64_t{0});
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_changing_cells(
+    const gamut_exchange* s, int64_t index, int64_t* instance_offsets, int64_t boundaries_capacity,
+    int64_t* cell_ids, int64_t ids_capacity, uint8_t* types, int64_t types_capacity,
+    int64_t* offsets, int64_t offsets_capacity, int64_t* node_ids, int64_t nodes_capacity,
+    gamut_error* err) {
+  try {
+    clear(err);
+    const auto& c = changing_support_at(s, index, "gamut_exchange_changing_cells").cells;
+    need(c.has_value(), "the support has no cells");
+    need(instance_offsets != nullptr, "local cells require the instance boundaries");
+    fits(instance_offsets, boundaries_capacity, c->instance_offsets.size(), "the cell boundaries");
+    copy_cells(*c, cell_ids, ids_capacity, types, types_capacity, offsets, offsets_capacity,
+               node_ids, nodes_capacity);
+    array_out(c->instance_offsets, instance_offsets, boundaries_capacity, "the cell boundaries");
     return 0;
   } catch (...) {
     return fail(err);
@@ -1748,55 +1903,28 @@ int gamut_exchange_changing_block(const gamut_exchange* s, int64_t index, const 
                                     ids_capacity, row_offsets, offsets_capacity, n_values, n_missing, err);
 }
 
-int gamut_exchange_typed_block(const gamut_exchange* s, int64_t index, const char* support,
-                                  const int64_t* row_ids, int64_t n_rows,
-                                  const gamut_exchange_span* spans, int64_t n_spans,
-                                  int64_t* extents, int64_t extents_capacity, int dtype, void* values,
-                                  int64_t values_capacity, uint8_t* reasons,
-                                  int64_t reasons_capacity, int64_t* instance_ids,
-                                  int64_t ids_capacity, int64_t* row_offsets,
-                                  int64_t offsets_capacity, int64_t* n_values,
-                                  int64_t* n_missing, gamut_error* err) {
-  try {
-    clear(err);
-    const ex::Study& study = study_of(s);
-    const ex::Quantity& q = support ? quantity_at(s, index)
-                                    : fixed_quantity_at(s, index, "gamut_exchange_quantity_block");
-    const DType type = quantity_dtype_in(dtype);
-    if (support == nullptr) {
-      need(!instance_ids && !row_offsets, "a dense block has no instance IDs or row offsets");
-    } else {
-      ex::check_changing(study, q, text_in(support, kMaxInputBytes, "the support"));
-    }
-    const std::size_t n = count_in(n_rows, ex::kMaxRows, "row IDs");
-    // Samples leave only with the boundaries of the rows they were read for.
-    need(!support || (values == nullptr && reasons == nullptr) ||
-             (row_offsets != nullptr && (n == 0 || instance_ids != nullptr)),
-         "values and reason codes of \"" + q.name +
-             "\" are returned only with the row offsets and instance IDs of the same rows");
-    fits(instance_ids, ids_capacity, n, "the instance IDs");
-    fits(row_offsets, offsets_capacity, n + 1, "the row offsets");
-    const ex::Block block =
-        ex::select_block(study, q, array_in(row_ids, n_rows, ex::kMaxRows, "row IDs"),
-                         spans_in(spans, n_spans));
-    const BlockOut o{extents, extents_capacity, values,   values_capacity,
-                     reasons, reasons_capacity, n_values, n_missing};
-    write_block(q, block, check_block_out(q, block, o, type), o);
-    if (support == nullptr) return 0;
-    // The offsets and IDs of the block's own segments, in its row order.
-    array_out(block.instance_ids, instance_ids, ids_capacity, "the instance IDs");
-    if (row_offsets != nullptr) {
-      int64_t at = 0;
-      row_offsets[0] = 0;
-      for (std::size_t k = 0; k < block.segments.size(); ++k) {
-        at += static_cast<int64_t>(block.segments[k].count);
-        row_offsets[k + 1] = at;
-      }
-    }
-    return 0;
-  } catch (...) {
-    return fail(err);
-  }
+int gamut_exchange_typed_block(
+    const gamut_exchange* s, int64_t index, const char* support, const int64_t* row_ids,
+    int64_t n_rows, const gamut_exchange_span* spans, int64_t n_spans, int64_t* extents,
+    int64_t extents_capacity, int dtype, void* values, int64_t values_capacity, uint8_t* reasons,
+    int64_t reasons_capacity, int64_t* instance_ids, int64_t ids_capacity, int64_t* row_offsets,
+    int64_t offsets_capacity, int64_t* n_values, int64_t* n_missing, gamut_error* err) {
+  return read_block(ex::Association::Node, s, index, support, row_ids, n_rows, spans, n_spans,
+                    extents, extents_capacity, dtype, values, values_capacity, reasons,
+                    reasons_capacity, instance_ids, ids_capacity, row_offsets, offsets_capacity,
+                    n_values, n_missing, err);
+}
+
+int gamut_exchange_changing_cell_block(
+    const gamut_exchange* s, int64_t index, const char* support, const int64_t* row_ids,
+    int64_t n_rows, const gamut_exchange_span* spans, int64_t n_spans, int64_t* extents,
+    int64_t extents_capacity, int dtype, void* values, int64_t values_capacity, uint8_t* reasons,
+    int64_t reasons_capacity, int64_t* instance_ids, int64_t ids_capacity, int64_t* row_offsets,
+    int64_t offsets_capacity, int64_t* n_values, int64_t* n_missing, gamut_error* err) {
+  return read_block(ex::Association::Cell, s, index, support, row_ids, n_rows, spans, n_spans,
+                    extents, extents_capacity, dtype, values, values_capacity, reasons,
+                    reasons_capacity, instance_ids, ids_capacity, row_offsets, offsets_capacity,
+                    n_values, n_missing, err);
 }
 
 int gamut_exchange_cell_block(
@@ -1811,6 +1939,7 @@ int gamut_exchange_cell_block(
     need(q.association == ex::Association::Cell, q.name + " is not a cell field");
     need(q.support == text_in(support, kMaxInputBytes, "the support"),
          q.name + " is a cell field on " + q.support + ", not the requested support");
+    ex::check_fixed(study, q, "gamut_exchange_cell_block");
     const DType type = quantity_dtype_in(dtype);
     const ex::Block selected =
         ex::select_block(study, q, array_in(row_ids, n_rows, ex::kMaxRows, "row IDs"),

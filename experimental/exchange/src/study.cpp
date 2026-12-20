@@ -137,7 +137,16 @@ std::uint64_t cell_bytes(std::uint64_t cells, std::uint64_t refs) {
   return (kInt64Bytes + kCellTypeBytes + kInt64Bytes) * cells + kInt64Bytes + kInt64Bytes * refs;
 }
 
-// The bytes the cells `c` hold, by the length of each vector.
+// The same for the cells of a changing support of `instances` instances and
+// `rows` rows, within their limits: cell_bytes and its instance offsets
+// and row offsets, one more than each.
+std::uint64_t changing_cell_bytes(std::uint64_t cells, std::uint64_t refs, std::uint64_t instances,
+                                  std::uint64_t rows) {
+  return cell_bytes(cells, refs) + kInt64Bytes * (instances + 1) + kInt64Bytes * (rows + 1);
+}
+
+// The bytes the cells `c` of a fixed or moving support hold, by the length
+// of each vector.
 std::uint64_t held_cell_bytes(const Cells& c) {
   return kInt64Bytes * std::uint64_t(c.ids.size()) + kCellTypeBytes * std::uint64_t(c.types.size()) +
          kInt64Bytes * std::uint64_t(c.offsets.size()) +
@@ -190,17 +199,17 @@ QuantityShape shape_with(const Study& study, const Quantity& q, std::uint64_t ro
   }
   // A cell quantity's cells are its support's own, never its sites.
   if (cell) {
-    need(!s->changing() && s->cells.has_value(), "X14",
-         path + " is a cell quantity on " + quoted(q.support) + ", which has no cells" +
-             (s->changing() ? "; a changing support has none" : ""),
-         path);
+    need(s->cells.has_value(), "X14",
+         path + " is a cell quantity on " + quoted(q.support) + ", which has no cells", path);
   }
   if (q.association == Association::Constant) {
     // One value for the study: neither rows nor sites, whatever the rows.
   } else if (s != nullptr && s->changing()) {
-    // Rows and sites as one packed dimension, never [row, sites].
-    const std::uint64_t samples = counts_for(*s, rows, plan).samples;
-    shape.dims.push_back({DimensionRole::Samples, q.support, samples});
+    // Rows and sites, or rows and cells, as one packed dimension, never
+    // [row, sites] or [row, cells].
+    const ChangingCounts c = counts_for(*s, rows, plan);
+    shape.dims.push_back(cell ? Dimension{DimensionRole::CellSamples, q.support, c.cell_samples}
+                              : Dimension{DimensionRole::Samples, q.support, c.samples});
   } else {
     shape.dims.push_back({DimensionRole::Row, "row", rows});
     if (cell) {
@@ -227,14 +236,15 @@ QuantityShape shape_with(const Study& study, const Quantity& q, std::uint64_t ro
 // its own limit when this runs, its supports' widths 1 to 3, so the sum,
 // with one quantity, support, label or cell collection more, is below 2^42:
 // 8 x 2^24 + 65 x 64 x (2^24 + 1) + 64 x 8 x 2^24 + 1024 x 9 x 2^28 + 64 x
-// 16 x 2^24 + 65 x 8 x 2^24 + 65 x (17 x 2^24 + 8 + 8 x 2^28) + 65 x 8 x
-// 2^24. A support counts each site by its own width (site_bytes) and its
-// cells, when it has them, by cell_bytes; a moving one counts its IDs,
-// selectors and at most kMaxValues positions (moving_bytes), at most
-// 7 x 2^24 above the changing term; a plan replaces its counts, never its
-// width or cells. A quantity counts the width of its own element type,
-// at most 8 bytes; a row label 8 per row and a mesh label 8 per code, the
-// width they are held in.
+// 16 x 2^24 + 65 x 8 x 2^24 + 65 x (17 x 2^24 + 8 + 8 x 2^28 + 16 x
+// (2^24 + 1)) + 65 x 8 x 2^24. A support counts each site by its own width
+// (site_bytes) and its cells, when it has them, by cell_bytes, a changing
+// one with its instance and row offsets (changing_cell_bytes); a moving one
+// counts its IDs, selectors and at most kMaxValues positions (moving_bytes),
+// at most 7 x 2^24 above the changing term; a plan replaces a changing
+// support's counts, cells included, never its width. A quantity counts the
+// width of its own element type, at most 8 bytes; a row label 8 per row and
+// a mesh label 8 per code, the width they are held in.
 template <class Masked>
 std::uint64_t total_bytes(const Study& study, std::uint64_t rows, Masked masked,
                           const ChangingPlan* plan = nullptr) {
@@ -243,7 +253,10 @@ std::uint64_t total_bytes(const Study& study, std::uint64_t rows, Masked masked,
     if (s.changing()) {
       const ChangingCounts c = counts_for(s, rows, plan);
       bytes += catalog_bytes(c.instances, c.sites, c.rows, s.dimensions);
-    } else if (s.moving()) {
+      if (c.has_cells) bytes += changing_cell_bytes(c.cells, c.cell_refs, c.instances, c.rows);
+      continue;
+    }
+    if (s.moving()) {
       const ChangingCounts c = counts_for(s, rows, plan);
       bytes += moving_bytes(c.instances, c.sites, c.rows, s.dimensions);
     } else {
@@ -261,9 +274,19 @@ std::uint64_t total_bytes(const Study& study, std::uint64_t rows, Masked masked,
   }
   // One code per row, held as int64 whatever the stored width.
   bytes += kLabelCodeBytes * rows * std::uint64_t(study.labels.size());
-  // One code per site or cell, held once whatever the rows.
+  // One code per site or cell, held once whatever the rows; on a planned
+  // changing support one per planned catalog site or cell.
   for (const MeshLabel& l : study.mesh_labels) {
-    bytes += kLabelCodeBytes * std::uint64_t(l.codes.size());
+    std::uint64_t codes = l.codes.size();
+    const Support* s = plan != nullptr ? study.find_support(l.support) : nullptr;
+    if (s != nullptr && s->changing()) {
+      const auto planned = plan->find(s->name);
+      if (planned != plan->end()) {
+        codes = l.association == Association::Cell ? planned->second.cells
+                                                   : planned->second.sites;
+      }
+    }
+    bytes += kLabelCodeBytes * codes;
   }
   return bytes;
 }
@@ -393,30 +416,43 @@ void check_typed_value(T v, std::uint8_t code, std::uint64_t index, const std::s
 
 std::string count_text(std::uint64_t n) { return std::to_string(n); }
 
-// The geometry of the changing support `s`: instances + 1 offsets, 0 first,
-// strictly increasing, the site count last (X13).
-void check_geometry(const Support& s, const std::string& path) {
-  const std::vector<std::int64_t>& g = s.geometry;
-  const std::size_t instances = s.instance_ids.size();
-  const auto sites = static_cast<std::int64_t>(s.site_ids.size());
+// Offsets `g` dividing `total` stored sites or cells (`counted`, "site" or
+// "cell") among `instances` catalog instances: instances + 1 entries, 0
+// first, the total last (X13); strictly increasing when every instance
+// holds at least one (`strict`), otherwise nondecreasing. `what` names
+// them in messages. The count of entries is decided before any is read.
+void check_catalog_offsets(const std::vector<std::int64_t>& g, std::size_t instances,
+                           std::size_t total, bool strict, const char* what, const char* counted,
+                           const std::string& path) {
+  const auto most = static_cast<std::int64_t>(total);
   need(g.size() == instances + 1, "X13",
-       path + " has " + count_text(g.size()) + " geometry offsets for " +
+       path + " has " + count_text(g.size()) + " " + what + " offsets for " +
            count_text(instances) + " instances; it has one more than its instances",
        path);
-  need(g[0] == 0, "X13", path + ": geometry offset 0 is " + format_i64(g[0]) + ", not 0", path);
+  need(g[0] == 0, "X13", path + ": " + what + " offset 0 is " + format_i64(g[0]) + ", not 0",
+       path);
   for (std::size_t k = 0; k < instances; ++k) {
-    if (g[k + 1] > g[k] && g[k + 1] <= sites) continue;
+    if ((strict ? g[k + 1] > g[k] : g[k + 1] >= g[k]) && g[k + 1] <= most) continue;
     throw Error("X13",
-                path + ": geometry offset " + count_text(k + 1) + " is " + format_i64(g[k + 1]) +
-                    " after " + format_i64(g[k]) +
-                    "; the offsets increase strictly to the site count " + format_i64(sites) +
-                    ", each instance holding at least one site",
+                path + ": " + what + " offset " + count_text(k + 1) + " is " +
+                    format_i64(g[k + 1]) + " after " + format_i64(g[k]) +
+                    (strict ? "; the offsets increase strictly to the "
+                            : "; the offsets do not decrease and end at the ") +
+                    counted + " count " + format_i64(most) +
+                    (strict ? std::string(", each instance holding at least one ") + counted
+                            : std::string()),
                 path);
   }
-  need(g[instances] == sites, "X13",
-       path + ": the last geometry offset is " + format_i64(g[instances]) + " and the catalog " +
-           "holds " + format_i64(sites) + " sites",
+  need(g[instances] == most, "X13",
+       path + ": the last " + what + " offset is " + format_i64(g[instances]) +
+           " and the catalog holds " + format_i64(most) + " " + counted + "s",
        path);
+}
+
+// The geometry of the changing support `s`: every instance holds a site.
+void check_geometry(const Support& s, const std::string& path) {
+  check_catalog_offsets(s.geometry, s.instance_ids.size(), s.site_ids.size(), true, "geometry",
+                        "site", path);
 }
 
 // Site IDs are unique within each instance, which may repeat another's.
@@ -436,13 +472,14 @@ void check_instance_sites(const Support& s, const std::string& path) {
   }
 }
 
-// The site count of the instance row `r` selects, its selector decided
-// first: a position in the catalog `geometry`, which is valid and nonempty.
-std::uint64_t selected_sites(const std::vector<std::int64_t>& geometry,
+// The site or cell count of the instance row `r` selects, its selector
+// decided first: a position in the catalog whose valid offsets are
+// `boundaries`, nonempty.
+std::uint64_t selected_count(const std::vector<std::int64_t>& boundaries,
                              const std::vector<std::int64_t>& selectors, std::size_t r,
                              const std::string& path) {
   const std::int64_t k = selectors[r];
-  const std::uint64_t instances = geometry.size() - 1;
+  const std::uint64_t instances = boundaries.size() - 1;
   if (k < 0 || static_cast<std::uint64_t>(k) >= instances) {
     throw Error("X13",
                 path + ": selector " + count_text(r) + " is " + format_i64(k) +
@@ -451,27 +488,103 @@ std::uint64_t selected_sites(const std::vector<std::int64_t>& geometry,
                 path);
   }
   const auto i = static_cast<std::size_t>(k);
-  return static_cast<std::uint64_t>(geometry[i + 1] - geometry[i]);
+  return static_cast<std::uint64_t>(boundaries[i + 1] - boundaries[i]);
 }
 
-void check_samples(std::uint64_t samples, const std::string& path) {
+// At most kMaxValues sampled sites or cells (`counted`), each kind bounded
+// on its own.
+void check_samples(std::uint64_t samples, const std::string& path,
+                   const char* counted = "sites") {
   need(samples <= kMaxValues, "X11",
-       path + " selects " + count_text(samples) +
-           " sites over its rows; this draft reads at most " + count_text(kMaxValues),
+       path + " selects " + count_text(samples) + " " + counted +
+           " over its rows; this draft reads at most " + count_text(kMaxValues),
        path);
 }
 
-// The sampled sites of the row at position `r` of the changing support `s`,
-// from its row offsets, which bound every read: nonnegative, ordered and
-// within the last.
-Segment row_segment(const Support& s, std::size_t r) {
-  const std::vector<std::int64_t>& o = s.row_offsets;
+// One of the two row segmentations of a changing support: its sites, by the
+// catalog geometry and the row offsets, or its cells, by their instance
+// offsets and row offsets. `counted` and `offsets` name them in messages.
+struct Segmentation {
+  const std::vector<std::int64_t>* boundaries;
+  const std::vector<std::int64_t>* row_offsets;
+  const char* counted;
+  const char* offsets;
+};
+
+Segmentation site_segmentation(const Support& s) {
+  return {&s.geometry, &s.row_offsets, "sites", "row offset"};
+}
+
+// `s` has cells.
+Segmentation cell_segmentation(const Support& s) {
+  return {&s.cells->instance_offsets, &s.cells->row_offsets, "cells", "cell row offset"};
+}
+
+// The offsets `boundaries` derive for `selectors`: 0, then each row's
+// instance's count added. Every selector is decided and the total bounded
+// (X11) before anything is allocated. At most 2^24 rows of 2^24: no
+// overflow. `what` and `counted` name the boundaries and their entries.
+std::vector<std::int64_t> derive_offsets(const std::vector<std::int64_t>& boundaries,
+                                         const std::vector<std::int64_t>& selectors,
+                                         const std::string& path, const char* what,
+                                         const char* counted) {
+  check_count(selectors.size(), kMaxRows, "rows");
+  need(!boundaries.empty(), "X13",
+       path + " has no " + what + " offsets; the first is 0", path);
+  std::uint64_t total = 0;
+  for (std::size_t r = 0; r < selectors.size(); ++r) {
+    total += selected_count(boundaries, selectors, r, path);
+  }
+  check_samples(total, path, counted);
+  std::vector<std::int64_t> offsets;
+  offsets.reserve(selectors.size() + 1);
+  std::uint64_t at = 0;
+  offsets.push_back(0);
+  for (std::size_t r = 0; r < selectors.size(); ++r) {
+    at += selected_count(boundaries, selectors, r, path);
+    offsets.push_back(static_cast<std::int64_t>(at));
+  }
+  return offsets;
+}
+
+// The row offsets of `g` for `rows` rows selecting by `selectors`, whose
+// catalog offsets are valid: rows + 1 entries, 0 first, each equal to the
+// one the selectors derive (X13), a refusal naming the first that differs;
+// their total at most kMaxValues (X11).
+void check_row_offsets(const Segmentation& g, const std::vector<std::int64_t>& selectors,
+                       std::size_t rows, const std::string& path) {
+  const std::vector<std::int64_t>& o = *g.row_offsets;
+  need(o.size() == rows + 1, "X13",
+       path + " has " + count_text(o.size()) + " " + g.offsets + "s for " + count_text(rows) +
+           " rows; it has one more than its rows",
+       path);
+  need(o[0] == 0, "X13", path + ": " + g.offsets + " 0 is " + format_i64(o[0]) + ", not 0",
+       path);
+  std::uint64_t at = 0;
+  for (std::size_t r = 0; r < rows; ++r) {
+    at += selected_count(*g.boundaries, selectors, r, path);
+    if (o[r + 1] >= 0 && static_cast<std::uint64_t>(o[r + 1]) == at) continue;
+    throw Error("X13",
+                path + ": " + g.offsets + " " + count_text(r + 1) + " is " +
+                    format_i64(o[r + 1]) + "; the " + g.counted +
+                    " of the instances its rows select add up to " + count_text(at),
+                path);
+  }
+  check_samples(at, path, g.counted);
+}
+
+// The sampled sites or cells of the row at position `r` of the changing
+// support `s`, from the row offsets of `g`, which bound every read:
+// nonnegative, ordered and within the last.
+Segment row_segment(const Support& s, const Segmentation& g, std::size_t r) {
+  const std::vector<std::int64_t>& o = *g.row_offsets;
   if (o.empty() || r >= o.size() - 1 || o[r] < 0 || o[r + 1] < o[r] ||
       o[r + 1] > o.back()) {
     const std::string path = support_path(s.name);
     throw Error("X13",
-                path + " has no valid row offsets for row position " + count_text(r) +
-                    "; they are 0, then the cumulative site counts of the selected instances",
+                path + " has no valid " + g.offsets + "s for row position " + count_text(r) +
+                    "; they are 0, then the cumulative " + g.counted +
+                    " of the selected instances",
                 path);
   }
   return {static_cast<std::size_t>(o[r]), static_cast<std::size_t>(o[r + 1] - o[r])};
@@ -522,32 +635,43 @@ const Support& changing_named(const Study& study, const std::string& name) {
   return *s;
 }
 
-// The changing support `name`, selecting one instance for each of the
-// study's rows from a catalog of matching geometry (X13 otherwise).
-const Support& selecting(const Study& study, const std::string& name) {
+// The segmentation of the changing support `name` by its sites (Node) or
+// its cells (Cell), selecting one instance for each of the study's rows
+// from a catalog of matching offsets (X13 otherwise). Throws, with no rule,
+// for another association or cells the support lacks. `support` is set to
+// the support.
+Segmentation selecting(const Study& study, const std::string& name, Association association,
+                       const Support*& support) {
   const Support& s = changing_named(study, name);
   const std::string path = support_path(s.name);
   need(s.selectors.size() == study.rows.size() &&
            s.geometry.size() == s.instance_ids.size() + 1,
        "X13", path + " does not select one instance for each of the study's rows", path);
-  return s;
+  support = &s;
+  if (association == Association::Node) return site_segmentation(s);
+  need(association == Association::Cell, "",
+       quoted(name) + " is a changing support; its rows segment its sites or its cells only", "");
+  need(s.cells.has_value(), "", quoted(name) + " is a changing support without cells", "");
+  need(s.cells->instance_offsets.size() == s.instance_ids.size() + 1, "X13",
+       path + " does not divide its cells among its instances", path);
+  return cell_segmentation(s);
 }
 
-// The sampled sites of the row at position `r` of `s` (as `selecting`
-// returns it), checked against the instance it selects (X13), whose
-// catalog position is set in `instance`.
-Segment selected_segment(const Support& s, std::size_t r, std::size_t& instance,
-                         const std::string& path) {
-  const std::uint64_t sites = selected_sites(s.geometry, s.selectors, r, path);
-  const Segment g = row_segment(s, r);
-  if (g.count != sites) {
+// The sampled sites or cells of the row at position `r` of `s` by `g` (as
+// `selecting` returns them), checked against the instance it selects
+// (X13), whose catalog position is set in `instance`.
+Segment selected_segment(const Support& s, const Segmentation& g, std::size_t r,
+                         std::size_t& instance, const std::string& path) {
+  const std::uint64_t count = selected_count(*g.boundaries, s.selectors, r, path);
+  const Segment segment = row_segment(s, g, r);
+  if (segment.count != count) {
     throw Error("X13",
-                path + ": the row offsets disagree with the instance selected at row position " +
-                    count_text(r),
+                path + ": the " + g.offsets + "s disagree with the instance selected at row " +
+                    "position " + count_text(r),
                 path);
   }
   instance = static_cast<std::size_t>(s.selectors[r]);
-  return g;
+  return segment;
 }
 
 // --- moving supports ---------------------------------------------------------
@@ -561,9 +685,9 @@ void check_unique(const std::vector<std::int64_t>& ids, const char* what,
        path);
 }
 
-// The catalog position row `r` of the moving support `s` takes: one of its
-// instances (X13). Positions, never IDs, index the catalog.
-std::size_t moving_selected(const Support& s, std::size_t r, const std::string& path) {
+// The catalog position row `r` of the moving or changing support `s` takes:
+// one of its instances (X13). Positions, never IDs, index the catalog.
+std::size_t selected_instance(const Support& s, std::size_t r, const std::string& path) {
   const std::int64_t k = s.selectors[r];
   const std::uint64_t instances = s.instance_ids.size();
   if (k < 0 || static_cast<std::uint64_t>(k) >= instances) {
@@ -583,23 +707,63 @@ void check_moving_rows(const Support& s, std::size_t rows, const std::string& pa
        path + " has " + count_text(s.selectors.size()) + " selectors for " + count_text(rows) +
            " rows; each row selects one instance",
        path);
-  for (std::size_t r = 0; r < rows; ++r) moving_selected(s, r, path);
+  for (std::size_t r = 0; r < rows; ++r) selected_instance(s, r, path);
 }
-
-}  // namespace
 
 // --- cells -------------------------------------------------------------------
 // Each check reads an entry only after the entries it depends on are
 // decided, and builds a message only for the entry refused.
 
-// The cells `c` of the fixed or moving support `s`, at `path`, as check_support
-// describes them.
-void check_cells(const Support& s, const Cells& c, const std::string& path) {
-  check_cell_counts(c.ids.size(), c.types.size(), c.offsets.size(), c.node_ids.size(), path);
-  check_nonnegative(c.ids, path + ": cell ID", path);
-  const auto twice = repeated(c.ids);
-  need(!twice, "X7",
-       twice ? path + ": cell ID " + format_i64(*twice) + " appears more than once" : "", path);
+// At most kMaxSites cells and kMaxValues site references (X11).
+void check_cell_limits(std::uint64_t cells, std::uint64_t refs, const std::string& path) {
+  need(cells <= kMaxSites, "X11",
+       path + " has " + count_text(cells) + " cells; this draft reads at most " +
+           count_text(kMaxSites),
+       path);
+  need(refs <= kMaxValues, "X11",
+       path + " has " + count_text(refs) + " cell site references; this draft reads at most " +
+           count_text(kMaxValues),
+       path);
+}
+
+// At least one site reference per cell (X14).
+void check_refs_per_cell(std::uint64_t cells, std::uint64_t refs, const std::string& path) {
+  need(refs >= cells, "X14",
+       path + " has " + count_text(refs) + " cell site references for " + count_text(cells) +
+           " cells; each cell refers to at least one site",
+       path);
+}
+
+// Cells of a changing catalog of `instances` belong to its instances, so
+// an empty catalog has none (X13).
+void check_catalog_cells(std::uint64_t instances, std::uint64_t cells, const std::string& path) {
+  need(instances > 0 || cells == 0, "X13",
+       path + " has an empty catalog and " + count_text(cells) +
+           " cells; each cell belongs to an instance",
+       path);
+}
+
+// One type per cell, one offset more than the cells and at least one
+// reference per cell (X14), the cells within check_cell_limits.
+void check_cell_lengths(std::uint64_t cells, std::uint64_t types, std::uint64_t offsets,
+                        std::uint64_t refs, const std::string& path) {
+  need(types == cells, "X14",
+       path + " has " + count_text(types) + " cell types for " + count_text(cells) +
+           " cells; each cell has one",
+       path);
+  need(offsets == cells + 1, "X14",
+       path + " has " + count_text(offsets) + " cell offsets for " + count_text(cells) +
+           " cells; it has one more than its cells",
+       path);
+  check_refs_per_cell(cells, refs, path);
+}
+
+// The offsets, types and site counts of the cells `c`, whose lengths are
+// decided: offsets 0 first, nondecreasing within the references, the last
+// their count, and each cell holding the sites its type has (X14). The same
+// for every kind of support, so a changing support's cells index their
+// references across all instances.
+void check_cell_offsets(const Cells& c, const std::string& path) {
   const std::vector<std::int64_t>& o = c.offsets;
   const std::size_t cells = c.ids.size();
   const auto refs = static_cast<std::int64_t>(c.node_ids.size());
@@ -635,18 +799,100 @@ void check_cells(const Support& s, const Cells& c, const std::string& path) {
        path + ": the last cell offset is " + format_i64(o[cells]) + " and the cells hold " +
            format_i64(refs) + " site references",
        path);
-  // Connectivity by site ID: every reference names a site of the support.
-  const std::vector<std::int64_t> known = sorted(s.site_ids);
-  for (std::size_t k = 0; k < cells; ++k) {
-    for (auto j = o[k]; j < o[k + 1]; ++j) {
+}
+
+// Connectivity by site ID: each reference of the cells [first, last) of
+// `c`, their offsets decided, is among the sorted site IDs [known,
+// known_end) (X14), those of the support or of the instance whose ID is
+// `instance`.
+template <class It>
+void check_references(const Cells& c, std::size_t first, std::size_t last, It known,
+                      It known_end, const std::int64_t* instance, const std::string& path) {
+  for (std::size_t k = first; k < last; ++k) {
+    for (auto j = c.offsets[k]; j < c.offsets[k + 1]; ++j) {
       const std::int64_t id = c.node_ids[static_cast<std::size_t>(j)];
-      if (std::binary_search(known.begin(), known.end(), id)) continue;
+      if (std::binary_search(known, known_end, id)) continue;
       throw Error("X14",
                   path + ": cell ID " + format_i64(c.ids[k]) + " refers to site ID " +
-                      format_i64(id) + ", which is not a site of the support",
+                      format_i64(id) + ", which is not a site of " +
+                      (instance ? "its instance ID " + format_i64(*instance)
+                                : std::string("the support")),
                   path);
     }
   }
+}
+
+// The cells `c` of the changing support `s`, its catalog valid, as
+// check_cells describes them. One copy each of the cell IDs and site IDs,
+// sorted instance by instance: no scan across instances, O(n log n).
+void check_changing_cells(const Support& s, const Cells& c, const std::string& path) {
+  check_changing_cell_counts(s, {c.ids.size(), c.types.size(), c.offsets.size(),
+                                 c.node_ids.size(), c.instance_offsets.size()},
+                             path);
+  check_nonnegative(c.ids, path + ": cell ID", path);
+  const std::vector<std::int64_t>& g = c.instance_offsets;
+  const std::size_t instances = s.instance_ids.size();
+  check_catalog_offsets(g, instances, c.ids.size(), false, "cell geometry", "cell", path);
+  const auto at = [](std::vector<std::int64_t>& v, std::int64_t k) {
+    return v.begin() + static_cast<std::ptrdiff_t>(k);
+  };
+  // Cell IDs are unique within each instance, which may repeat another's.
+  std::vector<std::int64_t> ids = c.ids;
+  for (std::size_t k = 0; k < instances; ++k) {
+    const auto first = at(ids, g[k]);
+    const auto last = at(ids, g[k + 1]);
+    std::sort(first, last);
+    const auto twice = std::adjacent_find(first, last);
+    if (twice == last) continue;
+    throw Error("X7",
+                path + ": cell ID " + format_i64(*twice) +
+                    " appears more than once in instance ID " + format_i64(s.instance_ids[k]),
+                path);
+  }
+  check_cell_offsets(c, path);
+  // Each cell refers to the sites of its own instance alone.
+  std::vector<std::int64_t> known = s.site_ids;
+  for (std::size_t k = 0; k < instances; ++k) {
+    const auto first = at(known, s.geometry[k]);
+    const auto last = at(known, s.geometry[k + 1]);
+    std::sort(first, last);
+    check_references(c, static_cast<std::size_t>(g[k]), static_cast<std::size_t>(g[k + 1]),
+                     first, last, &s.instance_ids[k], path);
+  }
+}
+
+}  // namespace
+
+void check_changing_cell_counts(const Support& s, const ChangingCellCounts& c,
+                                const std::string& path) {
+  need(s.changing(), "", path + " is a " + support_kind_name(s) + " support, not a changing one",
+       path);
+  check_cell_limits(c.cells, c.refs, path);
+  check_cell_lengths(c.cells, c.types, c.offsets, c.refs, path);
+  const std::uint64_t instances = s.instance_ids.size();
+  need(c.instance_offsets == instances + 1, "X13",
+       path + " has " + count_text(c.instance_offsets) + " cell geometry offsets for " +
+           count_text(instances) + " instances; it has one more than its instances",
+       path);
+  check_catalog_cells(instances, c.cells, path);
+}
+
+void check_cells(const Support& s, const Cells& c, const std::string& path) {
+  if (s.changing()) {
+    check_changing_cells(s, c, path);
+    return;
+  }
+  check_cell_counts(c.ids.size(), c.types.size(), c.offsets.size(), c.node_ids.size(), path);
+  need(c.instance_offsets.empty() && c.row_offsets.empty(), "X14",
+       path + " is a " + support_kind_name(s) +
+           " support, whose cells are the same in every row; they have no instance or row "
+           "offsets",
+       path);
+  check_nonnegative(c.ids, path + ": cell ID", path);
+  check_unique(c.ids, "cell ID", path);
+  check_cell_offsets(c, path);
+  const std::vector<std::int64_t> known = sorted(s.site_ids);
+  check_references(c, 0, c.ids.size(), known.begin(), known.end(), nullptr, path);
 }
 
 namespace {
@@ -774,13 +1020,14 @@ void check_second_status(const Study& study, const RowLabel& l) {
   }
 }
 
-// The group of the moving support `s`, which with its row label is valid
-// apart from it: a group label (X3); each instance ID a code of it, and each
-// row's instance the one whose ID is the row's code (X13). Only the rows are
-// compared: a code no row has needs no instance, an instance no row takes
-// is allowed, and the catalog's order is its own.
-void check_moving_group(const Study& study, const Support& s) {
-  if (!s.moving() || !s.group) return;
+// The group of the moving or changing support `s`, which with its row label
+// is valid apart from it: a group label (X3); each instance ID a code of it,
+// and each row's instance the one whose ID is the row's code (X13). Only the
+// rows are compared: a code no row has needs no instance, an instance no row
+// takes is allowed, and the catalog's order is its own. One rule for both
+// kinds; a fixed support has no catalog and names no group (check_support).
+void check_selecting_group(const Study& study, const Support& s) {
+  if (s.fixed() || !s.group) return;
   const std::string path = support_path(s.name);
   check_group(study, *s.group, path + ": the group", path);
   const RowLabel& l = *study.find_label(*s.group);
@@ -798,7 +1045,7 @@ void check_moving_group(const Study& study, const Support& s) {
            " rows and its group " + quoted(l.name) + " codes " + count_text(l.codes.size()),
        path);
   for (std::size_t r = 0; r < l.codes.size(); ++r) {
-    const std::int64_t id = s.instance_ids[moving_selected(s, r, path)];
+    const std::int64_t id = s.instance_ids[selected_instance(s, r, path)];
     if (id == l.codes[r]) continue;
     throw Error("X13",
                 path + ": row position " + count_text(r) + " selects instance ID " +
@@ -958,6 +1205,14 @@ ChangingCounts changing_counts(const Support& s) {
   c.rows = s.selectors.size();
   c.samples = static_cast<std::uint64_t>(s.row_offsets.back());
   c.dimensions = s.dimensions;
+  if (!s.cells) return c;
+  const std::vector<std::int64_t>& o = s.cells->row_offsets;
+  need(!o.empty() && o.back() >= 0, "X13",
+       path + " has no last cell row offset, the count of the cells its rows select", path);
+  c.has_cells = true;
+  c.cells = s.cells->ids.size();
+  c.cell_refs = s.cells->node_ids.size();
+  c.cell_samples = static_cast<std::uint64_t>(o.back());
   return c;
 }
 
@@ -972,6 +1227,20 @@ void check_changing_counts(const ChangingCounts& c, const std::string& path) {
        path + ": " + count_text(c.rows) + " rows cannot select " + count_text(c.samples) +
            " sites from " + count_text(c.instances) + " instances of " + count_text(c.sites) +
            " sites",
+       path);
+  if (!c.has_cells) {
+    need(c.cells == 0 && c.cell_refs == 0 && c.cell_samples == 0, "X14",
+         path + " counts cells and has no cell collection", path);
+    return;
+  }
+  // Each kind bounded on its own, before the products below (within 2^48).
+  check_cell_limits(c.cells, c.cell_refs, path);
+  check_samples(c.cell_samples, path, "cells");
+  check_refs_per_cell(c.cells, c.cell_refs, path);
+  check_catalog_cells(c.instances, c.cells, path);
+  need(c.cell_samples <= c.rows * c.cells, "X13",
+       path + ": " + count_text(c.rows) + " rows cannot select " + count_text(c.cell_samples) +
+           " cells from a catalog of " + count_text(c.cells),
        path);
 }
 
@@ -1026,7 +1295,7 @@ QuantityShape shape_of(const Study& study, const Quantity& q) {
 }
 
 bool on_changing_support(const Study& study, const Quantity& q) {
-  if (q.association != Association::Node) return false;
+  if (q.association != Association::Node && q.association != Association::Cell) return false;
   const Support* s = study.find_support(q.support);
   return s != nullptr && s->changing();
 }
@@ -1044,17 +1313,25 @@ void check_fixed(const Support& s, const std::string& what) {
 
 void check_fixed(const Study& study, const Quantity& q, const std::string& what) {
   need(!on_changing_support(study, q), "",
-       quoted(q.name) + " is on the changing support " + quoted(q.support) +
-           "; " + what + " requires fixed sites. Use gamut_exchange_changing_block for " +
-           "the samples and each row's instance ID and offsets",
+       quoted(q.name) + " is on the changing support " + quoted(q.support) + "; " + what +
+           " requires the same sites or cells in every row. Use gamut_exchange_changing_block " +
+           "for the samples and each row's instance ID and offsets",
        "");
 }
 
-void check_changing(const Study& study, const Quantity& q, const std::string& support) {
+void check_changing(const Study& study, const Quantity& q, const std::string& support,
+                    Association expected) {
   need(on_changing_support(study, q), "",
        quoted(q.name) + " is " + quantity_description(q) +
            ". Use gamut_exchange_quantity_info and gamut_exchange_quantity_dimension "
            "to select a reader", "");
+  // Equal counts never make packed cells sites, or sites cells.
+  const auto kind = [](Association a) { return a == Association::Cell ? "cell" : "node"; };
+  need(q.association == expected, "",
+       quoted(q.name) + " is a " + kind(q.association) + " quantity on the changing support " +
+           quoted(q.support) + ", packed by its " + kind(q.association) +
+           " row offsets; this reader segments " + kind(expected) + " quantities only",
+       "");
   need(q.support == support, "",
        quoted(q.name) + " is on the changing support " + quoted(q.support) + ", not " +
            quoted(support) + "; its samples are split only by its own support's rows",
@@ -1069,34 +1346,33 @@ Segment instance_sites(const Support& s, std::size_t k) {
           static_cast<std::size_t>(s.geometry[k + 1] - s.geometry[k])};
 }
 
+Segment instance_cells(const Support& s, std::size_t k) {
+  const std::vector<std::int64_t>* g =
+      s.changing() && s.cells ? &s.cells->instance_offsets : nullptr;
+  if (g == nullptr || g->empty() || k >= g->size() - 1) {
+    throw Error("", quoted(s.name) + " has no cells of an instance at position " + count_text(k),
+                "");
+  }
+  return {static_cast<std::size_t>((*g)[k]), static_cast<std::size_t>((*g)[k + 1] - (*g)[k])};
+}
+
 std::vector<std::int64_t> derive_row_offsets(const std::vector<std::int64_t>& geometry,
                                              const std::vector<std::int64_t>& selectors,
                                              const std::string& path) {
-  check_count(selectors.size(), kMaxRows, "rows");
-  need(!geometry.empty(), "X13", path + " has no geometry offsets; the first is 0", path);
-  // The total first, every selector decided, so nothing is sized for a
-  // refused one. At most 2^24 rows of 2^24 sites: no overflow.
-  std::uint64_t total = 0;
-  for (std::size_t r = 0; r < selectors.size(); ++r) {
-    total += selected_sites(geometry, selectors, r, path);
-  }
-  check_samples(total, path);
-  std::vector<std::int64_t> offsets;
-  offsets.reserve(selectors.size() + 1);
-  std::uint64_t at = 0;
-  offsets.push_back(0);
-  for (std::size_t r = 0; r < selectors.size(); ++r) {
-    at += selected_sites(geometry, selectors, r, path);
-    offsets.push_back(static_cast<std::int64_t>(at));
-  }
-  return offsets;
+  return derive_offsets(geometry, selectors, path, "geometry", "sites");
+}
+
+std::vector<std::int64_t> derive_cell_row_offsets(
+    const std::vector<std::int64_t>& instance_offsets,
+    const std::vector<std::int64_t>& selectors, const std::string& path) {
+  return derive_offsets(instance_offsets, selectors, path, "cell geometry", "cells");
 }
 
 Support changing_support(std::string name, std::string units,
                          std::vector<std::int64_t> instance_ids,
                          std::vector<std::int64_t> geometry, std::vector<std::int64_t> site_ids,
                          std::vector<double> points, std::vector<std::int64_t> selectors,
-                         std::size_t dimensions) {
+                         std::size_t dimensions, std::optional<std::string> group) {
   Support s;
   s.name = std::move(name);
   s.units = std::move(units);
@@ -1107,6 +1383,8 @@ Support changing_support(std::string name, std::string units,
   s.site_ids = std::move(site_ids);
   s.points = std::move(points);
   s.selectors = std::move(selectors);
+  // Its spelling is check_support's, what it names check_links'.
+  s.group = std::move(group);
   // The catalog is decided before the selectors index it.
   check_support(s);
   s.row_offsets = derive_row_offsets(s.geometry, s.selectors, support_path(s.name));
@@ -1115,8 +1393,11 @@ Support changing_support(std::string name, std::string units,
 }
 
 SupportSelection select_support(const Study& study, const std::string& support,
-                                const std::vector<std::int64_t>& row_ids) {
-  const Support& s = selecting(study, support);
+                                const std::vector<std::int64_t>& row_ids,
+                                Association association) {
+  const Support* found = nullptr;
+  const Segmentation g = selecting(study, support, association, found);
+  const Support& s = *found;
   const std::string path = support_path(s.name);
   SupportSelection out;
   out.rows = row_positions(study, row_ids, "", "the study");
@@ -1127,8 +1408,8 @@ SupportSelection select_support(const Study& study, const std::string& support,
   std::uint64_t at = 0;
   for (const std::size_t r : out.rows) {
     std::size_t k = 0;
-    // Within the support's own sampled sites, each row taken once.
-    at += selected_segment(s, r, k, path).count;
+    // Within the support's own sampled sites or cells, each row taken once.
+    at += selected_segment(s, g, r, k, path).count;
     out.instances.push_back(k);
     out.instance_ids.push_back(s.instance_ids[k]);
     out.row_offsets.push_back(static_cast<std::int64_t>(at));
@@ -1194,10 +1475,11 @@ Block select_block(const Study& study, const Quantity& q, const std::vector<std:
     const Dimension& dim = whole.dims[d];
     need(dim.role != DimensionRole::Row, "",
          "rows are selected by their IDs, never by a span of positions", "");
-    need(dim.role != DimensionRole::Samples, "",
-         "the sites of the changing support " + quoted(dim.name) +
-             " vary by row; rows are selected by their IDs, each with all its sites, never by a "
-             "span of sites",
+    const bool cells = dim.role == DimensionRole::CellSamples;
+    need(dim.role != DimensionRole::Samples && !cells, "",
+         std::string(cells ? "the cells" : "the sites") + " of the changing support " +
+             quoted(dim.name) + " vary by row; rows are selected by their IDs, each with all its " +
+             (cells ? "cells, never by a span of cells" : "sites, never by a span of sites"),
          "");
     need(!given[d], "", "the dimension " + quoted(dim.name) + " is spanned more than once", "");
     need(s.start >= 0 && s.count >= 0, "",
@@ -1214,10 +1496,16 @@ Block select_block(const Study& study, const Quantity& q, const std::vector<std:
     b.shape.dims[d].extent = count;
   }
   auto positions = row_positions(study, row_ids, "", "the study");
-  if (whole.dims[0].role == DimensionRole::Samples) {
+  const DimensionRole first = whole.dims[0].role;
+  if (first == DimensionRole::Samples || first == DimensionRole::CellSamples) {
     // Each row's whole segment, in the caller's order: the selected
-    // sampled sites are at most the support's, each row taken once.
-    const Support& s = selecting(study, q.support);
+    // sampled sites or cells are at most the support's, each row taken
+    // once. A row whose instance has no cell has an empty segment.
+    const Support* found = nullptr;
+    const Segmentation g = selecting(
+        study, q.support,
+        first == DimensionRole::CellSamples ? Association::Cell : Association::Node, found);
+    const Support& s = *found;
     const std::string path = support_path(s.name);
     b.packed = true;
     b.segments.reserve(positions.size());
@@ -1225,7 +1513,7 @@ Block select_block(const Study& study, const Quantity& q, const std::vector<std:
     std::uint64_t samples = 0;
     for (const std::size_t r : positions) {
       std::size_t k = 0;
-      b.segments.push_back(selected_segment(s, r, k, path));
+      b.segments.push_back(selected_segment(s, g, r, k, path));
       b.instance_ids.push_back(s.instance_ids[k]);
       samples += b.segments.back().count;
     }
@@ -1506,7 +1794,10 @@ void check_support(const Support& s) {
   check_name(s.name, path);
   check_units(s.units, path);
   if (s.group) {
-    need(s.moving(), "X2", path + " names a group but only a moving support can do so", path);
+    need(!s.fixed(), "X2",
+         path + " names a group but only a moving or changing support, whose rows select "
+                "instances, can do so",
+         path);
     check_name(*s.group, path);
   }
   if (s.moving()) {
@@ -1520,7 +1811,6 @@ void check_support(const Support& s) {
                s.row_offsets.empty(),
            "X2", path + " is a fixed support; it has no instances, selectors or offsets", path);
     } else {
-      need(!s.cells, "X14", path + " is a changing support and cannot hold cells", path);
       need(s.instance_ids.size() <= kMaxSites, "X11",
            path + " has " + count_text(s.instance_ids.size()) +
                " instances; this draft reads at most " + count_text(kMaxSites),
@@ -1536,39 +1826,21 @@ void check_support(const Support& s) {
   check_nonnegative(s.site_ids, path + ": site ID", path);
   if (s.changing()) {
     check_instance_sites(s, path);
-    return;
+  } else {
+    // Fixed and moving supports share one topology across all rows.
+    check_unique(s.site_ids, "site ID", path);
   }
-  // Fixed and moving supports share one topology across all rows.
-  check_unique(s.site_ids, "site ID", path);
   if (s.cells) check_cells(s, *s.cells, path);
 }
 
 void check_cell_counts(std::size_t cells, std::size_t types, std::size_t offsets,
                        std::size_t refs, const std::string& path) {
-  need(cells <= kMaxSites, "X11",
-       path + " has " + count_text(cells) + " cells; this draft reads at most " +
-           count_text(kMaxSites),
-       path);
-  need(refs <= kMaxValues, "X11",
-       path + " has " + count_text(refs) + " cell site references; this draft reads at most " +
-           count_text(kMaxValues),
-       path);
+  check_cell_limits(cells, refs, path);
+  // Only a changing support's catalog may divide no cell among instances.
   need(cells >= 1, "X14",
        path + " has a cell collection without cells; a support without cells has no collection",
        path);
-  need(types == cells, "X14",
-       path + " has " + count_text(types) + " cell types for " + count_text(cells) +
-           " cells; each cell has one",
-       path);
-  // cells is at most kMaxSites: no overflow.
-  need(offsets == cells + 1, "X14",
-       path + " has " + count_text(offsets) + " cell offsets for " + count_text(cells) +
-           " cells; it has one more than its cells",
-       path);
-  need(refs >= cells, "X14",
-       path + " has " + count_text(refs) + " cell site references for " + count_text(cells) +
-           " cells; each cell refers to at least one site",
-       path);
+  check_cell_lengths(cells, types, offsets, refs, path);
 }
 
 void check_cell_bytes_with(const Study& study, std::size_t cells, std::size_t refs) {
@@ -1589,27 +1861,75 @@ void check_cell_bytes_with(const Study& study, std::size_t cells, std::size_t re
        "");
 }
 
-void set_cells(Study& study, const std::string& support, Cells cells) {
+namespace {
+
+// The position in `study` of the support `support` that is to take its one
+// cell collection: not a prediction (P7), a support of the study (X3), of
+// the kind the caller sets cells on, changing or not (X14), without cells
+// yet (X14).
+std::size_t cell_target(const Study& study, const std::string& support, bool changing) {
   const std::string path = support_path(support);
   need(!study.attribution, "P7",
        "a prediction holds the supports its attribution fixes; they take no cells",
        "attribution");
-  Support* s = nullptr;
-  for (Support& candidate : study.supports) {
-    if (candidate.name == support) s = &candidate;
-  }
-  need(s != nullptr, "X3", "the study has no support " + named_text(support), path);
-  need(!s->changing(), "X14",
-       path + " is a changing support; in this draft only fixed and moving supports have cells", path);
-  need(!s->cells, "X14",
+  std::size_t k = 0;
+  while (k < study.supports.size() && study.supports[k].name != support) ++k;
+  need(k < study.supports.size(), "X3", "the study has no support " + named_text(support), path);
+  const Support& s = study.supports[k];
+  need(s.changing() == changing, "X14",
+       changing ? path + " is a " + support_kind_name(s) +
+                      " support, whose cells are the same in every row; set_cells gives them"
+                : path + " is a changing support, whose cells are divided among its instances; "
+                         "set_changing_cells gives them",
+       path);
+  need(!s.cells, "X14",
        path + " already has cells; a support has at most one cell collection", path);
-  check_cells(*s, cells, path);
+  return k;
+}
+
+static_assert(std::is_nothrow_move_constructible<Cells>::value &&
+                  std::is_nothrow_move_assignable<Cells>::value,
+              "cells move into their support without throwing");
+
+}  // namespace
+
+void set_cells(Study& study, const std::string& support, Cells cells) {
+  const std::string path = support_path(support);
+  Support& s = study.supports[cell_target(study, support, false)];
+  check_cells(s, cells, path);
   check_cell_bytes_with(study, cells.ids.size(), cells.node_ids.size());
   // Decided whole; moving the vectors in does not throw.
-  static_assert(std::is_nothrow_move_constructible<Cells>::value &&
-                    std::is_nothrow_move_assignable<Cells>::value,
-                "cells move into their support without throwing");
-  s->cells = std::move(cells);
+  s.cells = std::move(cells);
+}
+
+void check_changing_cell_bytes_with(const Study& study, const std::string& support,
+                                    const ChangingCellCounts& c) {
+  const std::string path = support_path(support);
+  const Support& s = study.supports[cell_target(study, support, true)];
+  check_changing_cell_counts(s, c, path);
+  // Within their limits the cells' bytes are below 2^32: no overflow.
+  check_selecting_room(study, s.selectors.size(),
+                       changing_cell_bytes(c.cells, c.refs, s.instance_ids.size(),
+                                           s.selectors.size()),
+                       path);
+}
+
+void set_changing_cells(Study& study, const std::string& support, Cells cells) {
+  const std::string path = support_path(support);
+  check_changing_cell_bytes_with(study, support,
+                                 {cells.ids.size(), cells.types.size(), cells.offsets.size(),
+                                  cells.node_ids.size(), cells.instance_offsets.size()});
+  Support& s = study.supports[cell_target(study, support, true)];
+  need(cells.row_offsets.empty(), "X13",
+       path + " is given cell row offsets; they are derived from its selectors, so none is "
+              "supplied",
+       path);
+  check_cells(s, cells, path);
+  // Counted above; refused (X11) past kMaxValues sampled cells before it
+  // is allocated.
+  cells.row_offsets = derive_cell_row_offsets(cells.instance_offsets, s.selectors, path);
+  // Decided whole; moving the vectors in does not throw.
+  s.cells = std::move(cells);
 }
 
 void check_support_rows(const Support& s, std::size_t rows) {
@@ -1619,7 +1939,6 @@ void check_support_rows(const Support& s, std::size_t rows) {
   }
   if (!s.changing()) return;
   const std::string path = support_path(s.name);
-  const std::vector<std::int64_t>& o = s.row_offsets;
   // The catalog is check_support's; selectors index nothing without one.
   need(s.geometry.size() == s.instance_ids.size() + 1, "X13",
        path + " has no valid geometry for its selectors to index", path);
@@ -1627,23 +1946,11 @@ void check_support_rows(const Support& s, std::size_t rows) {
        path + " has " + count_text(s.selectors.size()) + " selectors for " + count_text(rows) +
            " rows; each row selects one instance",
        path);
-  need(o.size() == rows + 1, "X13",
-       path + " has " + count_text(o.size()) + " row offsets for " + count_text(rows) +
-           " rows; it has one more than its rows",
-       path);
-  need(o[0] == 0, "X13", path + ": row offset 0 is " + format_i64(o[0]) + ", not 0", path);
-  // Every entry against the one the selectors derive; a refusal names the
-  // first that differs.
-  std::uint64_t at = 0;
-  for (std::size_t r = 0; r < rows; ++r) {
-    at += selected_sites(s.geometry, s.selectors, r, path);
-    if (o[r + 1] >= 0 && static_cast<std::uint64_t>(o[r + 1]) == at) continue;
-    throw Error("X13",
-                path + ": row offset " + count_text(r + 1) + " is " + format_i64(o[r + 1]) +
-                    "; the sites of the instances its rows select add up to " + count_text(at),
-                path);
-  }
-  check_samples(at, path);
+  check_row_offsets(site_segmentation(s), s.selectors, rows, path);
+  if (!s.cells) return;
+  need(s.cells->instance_offsets.size() == s.instance_ids.size() + 1, "X13",
+       path + " has no valid cell geometry for its selectors to index", path);
+  check_row_offsets(cell_segmentation(s), s.selectors, rows, path);
 }
 
 void check_axis(const Axis& a) {
@@ -1719,7 +2026,7 @@ void check_links(const Study& study) {
     check_run_group_on(q, q.role);
     check_group(study, *q.run_group, path + ": the run group", path);
   }
-  for (const Support& s : study.supports) check_moving_group(study, s);
+  for (const Support& s : study.supports) check_selecting_group(study, s);
 }
 
 void set_run_group(Study& study, const std::string& quantity,
@@ -1955,17 +2262,14 @@ std::size_t check_mesh_label_shape(const Study& study, const MeshLabel& l) {
   const bool cell = l.association == Association::Cell;
   need(cell || l.association == Association::Node, "X2",
        path + " labels neither sites nor cells; a mesh label belongs to the sites or the cells "
-              "of a fixed or moving support",
+              "of a support",
        path);
   const Support* s = study.find_support(l.support);
   need(s != nullptr, "X3",
        path + " is on the support " + named_text(l.support) + ", which the study does not hold",
        path);
-  // Equal counts never make a changing support's sites one set.
-  need(!s->changing(), "X3",
-       path + " is on the changing support " + quoted(l.support) +
-           "; a mesh label needs the same sites in every row",
-       path);
+  // On a changing support one code per stored site or cell of its catalog,
+  // in catalog order: static, never a value per row.
   if (!cell) return s->site_ids.size();
   need(s->cells.has_value(), "X14",
        path + " is a cell label on " + quoted(l.support) + ", which has no cells", path);
@@ -2371,11 +2675,20 @@ void check_row_limits(const Study& study, std::uint64_t rows, const std::set<std
              " coordinates and has points of " + count_text(s.dimensions),
          path);
     if (!s.moving()) {
+      // Nor whether it has cells, only how many.
+      need(c.has_cells == s.cells.has_value(), "",
+           path + (s.cells ? " has cells and is planned without them"
+                           : " has no cells and is planned with them"),
+           path);
       check_changing_counts(c, path);
       continue;
     }
-    // A moving support's plan grows its catalog only: the same sites, and
-    // values [row, site, ...] that pack no samples.
+    // A moving support's plan grows its catalog only: the same sites and
+    // cells, and values [row, site, ...] that pack no samples.
+    need(!c.has_cells && c.cells == 0 && c.cell_refs == 0 && c.cell_samples == 0, "",
+         path + " is a moving support planned with cell counts; its cells are the same in "
+                "every row and counted as it holds them",
+         path);
     need(c.samples == 0, "",
          path + " is a moving support planned with " + count_text(c.samples) +
              " sampled sites; its values are per row and site, so it plans none",
@@ -2416,9 +2729,11 @@ void check_bytes_with(const Study& study, Piece piece, std::uint64_t n, std::siz
 
 void check_bytes_with(const Study& study, const ChangingCounts& c, const std::string& path) {
   check_changing_counts(c, path);
-  // Within its limits the support's bytes are below 2^32: no overflow.
-  check_selecting_room(study, c.rows, catalog_bytes(c.instances, c.sites, c.rows, c.dimensions),
-                       path);
+  // Within its limits the support's bytes, cells included, are below 2^32.
+  const std::uint64_t cells =
+      c.has_cells ? changing_cell_bytes(c.cells, c.cell_refs, c.instances, c.rows) : 0;
+  check_selecting_room(study, c.rows,
+                       catalog_bytes(c.instances, c.sites, c.rows, c.dimensions) + cells, path);
 }
 
 void check_moving_bytes_with(const Study& study, const MovingCounts& c, const std::string& path) {
@@ -2428,16 +2743,40 @@ void check_moving_bytes_with(const Study& study, const MovingCounts& c, const st
                        path);
 }
 
-void add_moving_support(Study& study, Support s) {
+namespace {
+
+// What adding the moving or changing support `s` first decides: not a
+// prediction (P7), of the `kind` that `call` adds (no rule), its name free
+// (X3) and room for one more support (X11).
+void check_adding(const Study& study, const Support& s, SupportKind kind, const char* call) {
   const std::string path = support_path(s.name);
   need(!study.attribution, "P7",
        "a prediction holds the supports its attribution fixes; it takes no other support",
        "attribution");
-  need(s.moving(), "",
-       path + " is a " + support_kind_name(s) + " support; add_moving_support adds a moving one",
+  need(s.kind == kind, "",
+       path + " is a " + support_kind_name(s) + " support; " + call + " adds a " +
+           (kind == SupportKind::Moving ? "moving" : "changing") + " one",
        path);
   check_unused(study, s.name, path);
   check_count(study.supports.size() + 1, kMaxSupports, "supports");
+}
+
+// The support `s`, decided apart from its group, joins `study` once its
+// group is decided against it as check_links decides it.
+void join_selecting(Study& study, Support s) {
+  check_selecting_group(study, s);
+  // Moving a support does not throw, so a push_back that fails to grow the
+  // list leaves the study unchanged.
+  static_assert(std::is_nothrow_move_constructible<Support>::value,
+                "a support moves into its study without throwing");
+  study.supports.push_back(std::move(s));
+}
+
+}  // namespace
+
+void add_moving_support(Study& study, Support s) {
+  check_adding(study, s, SupportKind::Moving, "add_moving_support");
+  const std::string path = support_path(s.name);
   // The transport checked lengths before copying. Include any cells
   // already attached when charging this support to the study.
   check_support(s);
@@ -2446,12 +2785,22 @@ void add_moving_support(Study& study, Support s) {
   check_selecting_room(study, c.rows,
                        moving_bytes(c.instances, c.sites, c.rows, c.dimensions) + cells, path);
   check_support_rows(s, study.rows.size());
-  check_moving_group(study, s);
-  // Moving a support does not throw, so a push_back that fails to grow the
-  // list leaves the study unchanged.
-  static_assert(std::is_nothrow_move_constructible<Support>::value,
-                "a support moves into its study without throwing");
-  study.supports.push_back(std::move(s));
+  join_selecting(study, std::move(s));
+}
+
+void add_changing_support(Study& study, Support s) {
+  check_adding(study, s, SupportKind::Changing, "add_changing_support");
+  const std::string path = support_path(s.name);
+  check_support(s);
+  // Its offsets agree with its own selectors before they price it; the
+  // room then decides its rows are the study's (X13).
+  check_support_rows(s, s.selectors.size());
+  const ChangingCounts c = changing_counts(s);
+  const std::uint64_t cells =
+      c.has_cells ? changing_cell_bytes(c.cells, c.cell_refs, c.instances, c.rows) : 0;
+  check_selecting_room(study, c.rows,
+                       catalog_bytes(c.instances, c.sites, c.rows, c.dimensions) + cells, path);
+  join_selecting(study, std::move(s));
 }
 
 void check_catalog_counts(const CatalogCounts& c, const std::string& path) {

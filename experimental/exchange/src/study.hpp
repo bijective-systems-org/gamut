@@ -72,7 +72,7 @@ const std::size_t kMaxQuantityAxes = 8;
 // Categorical row labels a study holds; each has a dictionary of 1 to
 // kMaxLabels entries, each as an axis label.
 const std::size_t kMaxRowLabels = 64;
-// Mesh labels a study holds on stable sites or cells.
+// Mesh labels a study holds on stored sites or cells.
 const std::size_t kMaxMeshLabels = 64;
 // The coordinates of each point of a support, its width: 1, 2 or 3. A
 // support declares its own; a study may hold supports of several widths.
@@ -143,11 +143,24 @@ enum class SupportKind { Fixed, Changing, Moving };
 // by site ID, never by site position. A collection holds at least one cell;
 // a support without cells has none at all. Nothing is inferred from the
 // cells: no edges, faces, regions or geometric quality.
+//
+// On a changing support the same four vectors hold every instance's cells,
+// concatenated in catalog order, and `offsets` still spans all of them.
+// Instance k owns the cells [instance_offsets[k], instance_offsets[k + 1]):
+// M + 1 entries, 0 first, nondecreasing, the cell count last, so an
+// instance may hold none, and an empty catalog has {0}. A cell ID is unique
+// within its instance and each reference is a site ID of that instance
+// alone. `row_offsets` has rows + 1 entries, 0 then the cumulative cell
+// counts of the selected instances: the one row segmentation of every cell
+// quantity on the support, derived by set_changing_cells. A changing point
+// set has no collection. Both vectors are empty on a fixed or moving support.
 struct Cells {
   std::vector<std::int64_t> ids;
   std::vector<std::uint8_t> types;
   std::vector<std::int64_t> offsets;
   std::vector<std::int64_t> node_ids;
+  std::vector<std::int64_t> instance_offsets = {};
+  std::vector<std::int64_t> row_offsets = {};
 };
 
 // Sites with int64 IDs and float64 points of `dimensions` coordinates
@@ -169,8 +182,10 @@ struct Cells {
 // the instance at the zero-based position selectors[r]; an instance may be
 // selected by many rows or by none. `row_offsets` has rows + 1 entries, 0
 // then the cumulative site counts of the selected instances: the one row
-// segmentation of every quantity on the support. Sites of two instances,
-// like sites of two supports, are never related by ID, position or count.
+// segmentation of every node quantity on the support. Sites and cells of
+// two instances, like those of two supports, are never related by ID,
+// position or count, even when both are equal. Its optional cells and mesh
+// labels follow the catalog (Cells, MeshLabel); it has no correspondence.
 //
 // A moving support has one stable set of sites, site_ids as on a fixed
 // support (at least one), and a catalog of their absolute positions:
@@ -181,12 +196,15 @@ struct Cells {
 // are empty. Only positions vary: values are [row, site, ...] as on a fixed
 // support, and cells, mesh labels and correspondences name its site IDs as
 // on one. Equal positions never make two sites or two instances one.
-// Without `group` the catalog is the producer's: any IDs, unused instances
-// allowed, empty only without rows. With `group`, a row label of the role
-// "group", each instance ID is a code of that label and each row takes the
-// instance whose ID is its own code; a code no row has needs no instance.
-// A row ID, a dictionary code, a catalog position and an instance ID stay
-// four different things; only a group equates the last with the second.
+//
+// For a moving or changing catalog alike: without `group` the catalog is
+// the producer's, any IDs, unused instances allowed, empty only without
+// rows. With `group`, a row label of the role "group", each instance ID is
+// a code of that label and each row takes the instance whose ID is its own
+// code; a code no row has needs no instance. A row ID, a dictionary code, a
+// catalog position and an instance ID stay four different things; only a
+// group equates the last with the second, and nothing is inferred from
+// names.
 struct Support {
   std::string name;
   std::string units;
@@ -199,9 +217,9 @@ struct Support {
   std::vector<std::int64_t> row_offsets;   // changing only
   // Coordinates per point. Existing initializers use the default of two.
   std::size_t dimensions = 2;
-  // The optional cells of a fixed or moving support; absent on a changing one.
+  // The optional cells, on a changing support segmented by instance.
   std::optional<Cells> cells = std::nullopt;
-  // The group label a moving support's instance IDs code; moving only.
+  // The group label a moving or changing support's instance IDs code.
   std::optional<std::string> group = std::nullopt;
 
   bool changing() const { return kind == SupportKind::Changing; }
@@ -233,16 +251,11 @@ struct Axis {
   }
 };
 
-// What a quantity's values belong to besides its fixed axes: each row, each
-// row and site of a support, or each row and cell of a fixed or moving support with
-// cells. On the wire a row quantity without fixed axes is a "scalar", one
-// with them an "array"; a node quantity is a "node" and a cell quantity a
-// "cell". A cell quantity is a result as a node quantity is: one value per
-// cell in the support's cell order, never per site, centroid or untyped
-// axis. A constant belongs to the study as a whole: one value, never
-// repeated per row, with no dimension at all (rank 0), no support, fixed
-// axes, reasons, input declaration, relation or component; on the wire a "constant",
-// an HDF5 scalar dataset.
+// A row quantity is a "scalar" on the wire, or an "array" if it has
+// fixed axes. A "node" or "cell" result uses the site's or cell's order
+// within each row. A "constant" belongs to the whole study. It is one
+// HDF5 scalar (rank 0) with no support, fixed axes, reasons, input
+// declaration, relation or component.
 enum class Association { Row, Node, Cell, Constant };
 
 // The element type of the values of type T, one of those a quantity may
@@ -368,7 +381,7 @@ inline bool operator!=(const Component& a, const Component& b) { return !(a == b
 const char* const kComponentAxes[kMaxDimensions] = {"x", "y", "z"};
 
 // Its axes, in order: row; for a node quantity, the sites of `support`; for
-// a cell quantity, the cells of `support`, a fixed or moving support with cells; then
+// a cell quantity, the cells of `support`, a support with cells; then
 // the fixed axes `axes` names, each a different axis of the study.
 // A constant has none of them: one value, rank 0.
 // The values in C order, the last axis fastest. With no fixed axes, a row
@@ -377,7 +390,8 @@ const char* const kComponentAxes[kMaxDimensions] = {"x", "y", "z"};
 // On a changing support the sites are those its row selects: rows, then
 // each row's sites, then the fixed axes, stored packed as
 // [sampled sites, A1, ..., Ak], row r's sites at the support's
-// [row_offsets[r], row_offsets[r + 1]).
+// [row_offsets[r], row_offsets[r + 1]). A cell quantity there is packed
+// the same way by the cells' own row offsets, [sampled cells, A1, ...].
 //
 // `reasons` is the one authority on which values are missing: empty when
 // every value is present, the only form an all-present quantity has;
@@ -457,10 +471,12 @@ const char kCategoricalRole[] = "categorical";
 const char kSplitRole[] = "split";
 const char kStatusRole[] = "status";
 
-// A static label of the sites or cells of one fixed or moving support: one code per
-// site (Association::Node), in the support's site order, or per cell
+// A static label of the sites or cells of one support: one code per site
+// (Association::Node), in the support's site order, or per cell
 // (Association::Cell), in its cell order, the same for every row and held
-// once, however many rows the study has, none included. It is not part of
+// once, however many rows the study has, none included. On a changing
+// support the order is the catalog's: one code per stored site or cell of
+// every instance, used or not, never one per row. It is not part of
 // the support's identity. With a dictionary, `categories` is ordered as a
 // row label's (1 to kMaxLabels unique entries, kept in the producer's order
 // with unused ones) and each code is a zero-based position in it. Without
@@ -569,12 +585,15 @@ class ExtentProduct {
 // Cells: the cells of a fixed or moving support, in its cell order, the second
 // dimension of a cell quantity. Samples: the sites of a changing support
 // that the rows select, each row's in row order, the packed first dimension
-// of a quantity on it.
-enum class DimensionRole { Row, Sites, Cells, Axis, Samples };
+// of a node quantity on it. CellSamples: the same for its cells, the packed
+// first dimension of a cell quantity on it; never interchangeable with
+// Samples, whatever the extents.
+enum class DimensionRole { Row, Sites, Cells, Axis, Samples, CellSamples };
 
 // One dimension of a quantity: what it is, its name ("row", the support's
-// or the axis's) and its extent. Sites and Cells both carry the support's
-// name; the role, never the name or extent, tells them apart.
+// or the axis's) and its extent. Sites, Cells, Samples and CellSamples all
+// carry the support's name; the role, never the name or extent, tells them
+// apart.
 struct Dimension {
   DimensionRole role;
   std::string name;
@@ -585,7 +604,8 @@ struct Dimension {
 // sites of its support for a node quantity or its cells for a cell
 // quantity, then its fixed axes; and their
 // product. Exact when size.fits(). On a changing support the rows and
-// sites are one Samples dimension, so the shape is [samples, A1, ...]. A
+// sites are one Samples dimension, so the shape is [samples, A1, ...], and
+// rows and cells one CellSamples dimension. A
 // constant has no dimension, whatever the rows, and holds the empty
 // product, one value: code reading dims[0] decides first that there is one.
 struct QuantityShape {
@@ -602,19 +622,28 @@ struct QuantityShape {
 // catalog instances and flattened sites, rows, and sampled sites (the last
 // row offset); and the coordinates per point, the support's width, which
 // prices each stored site. Last, so that four counts alone mean width two.
+// Then its cells, when has_cells: stored cells and their site references
+// across the catalog, and sampled cells (the last cell row offset); all 0
+// without. A changing support's mesh labels hold one code per stored site
+// or cell, so these counts also price them.
 struct ChangingCounts {
   std::uint64_t instances = 0;
   std::uint64_t sites = 0;
   std::uint64_t rows = 0;
   std::uint64_t samples = 0;
   std::size_t dimensions = 2;
+  bool has_cells = false;
+  std::uint64_t cells = 0;
+  std::uint64_t cell_refs = 0;
+  std::uint64_t cell_samples = 0;
 };
 
 // Prospective counts of changing or moving supports by name, in place of
 // what the study's own supports hold: what a builder or a revision would
 // make. A moving support's entry gives instances = the prospective catalog
 // size, sites = its own site count, rows = the prospective rows, samples =
-// 0 and its width: its values are [row, site, ...], never packed.
+// 0 and its width, and no cell counts: its values are [row, site, ...],
+// never packed, and its cells are the same in every row.
 using ChangingPlan = std::map<std::string, ChangingCounts>;
 
 // The counts of a moving support, decided before any of its vectors is
@@ -637,15 +666,19 @@ MovingCounts moving_counts(const Support& s);
 // without rows (X13); exactly instances x sites x dimensions values (X5).
 void check_moving_counts(const MovingCounts& c, const std::string& path);
 
-// The counts `s`, a changing support, holds, with its width. Its last row
-// offset is read only when present and nonnegative (X13 otherwise).
+// The counts `s`, a changing support, holds, with its width and cells. Its
+// last row offset, and with cells its last cell row offset, is read only
+// when present and nonnegative (X13 otherwise).
 ChangingCounts changing_counts(const Support& s);
 // Counts any valid changing support can have, decided from the counts
 // alone: at most kMaxSites sites and so instances, at least one site per
 // instance, at most kMaxRows rows and kMaxValues sampled sites (X11); a
 // width of 1 to 3 (X5); an empty catalog only without rows, no sampled site
 // without rows, and per row from one sampled site to the most one instance
-// can hold (X13).
+// can hold (X13). With cells: at most kMaxSites cells, kMaxValues site
+// references and kMaxValues sampled cells, each bounded on its own (X11);
+// a reference per cell (X14); no cell in an empty catalog and per row at
+// most every cell (X13). Without cells, no cell count (X14).
 void check_changing_counts(const ChangingCounts& c, const std::string& path);
 
 // The lengths of a changing support's vectors as a builder's caller or a
@@ -670,10 +703,31 @@ struct CatalogCounts {
 // selectors (X13).
 void check_catalog_counts(const CatalogCounts& c, const std::string& path);
 
+// The lengths of a changing support's cells as a builder's caller or a
+// file states them, before any vector is read: cell IDs, types, offsets,
+// site references and instance offsets. The sampled cells follow from the
+// instance offsets and selectors, so they are decided once those are read.
+struct ChangingCellCounts {
+  std::uint64_t cells = 0;
+  std::uint64_t types = 0;
+  std::uint64_t offsets = 0;
+  std::uint64_t refs = 0;
+  std::uint64_t instance_offsets = 0;
+};
+
+// Lengths any valid cells of the changing support `s`, its catalog valid,
+// can have, decided from the lengths alone: at most kMaxSites cells and
+// kMaxValues references (X11); one type per cell, one offset more than the
+// cells and a reference per cell (X14); one instance offset more than its
+// instances and no cell in an empty catalog (X13). No cell at all is
+// allowed. Throws, with no rule, for another kind of support.
+void check_changing_cell_counts(const Support& s, const ChangingCellCounts& c,
+                                const std::string& path);
+
 // The shape of `q` in `study`, with `rows` rows, a count that may be
 // prospective. Throws X3 for a support or axis the study does not hold, and
-// X14 for a cell quantity on a support without cells, a changing one
-// included; nothing else is checked. On a changing support the sampled sites are
+// X14 for a cell quantity on a support without cells; nothing else is
+// checked. On a changing support the sampled sites and cells are
 // decided by the support's own selectors, so `rows` is the number it
 // selects for, or the call is refused with no rule: a prospective count
 // needs the support's prospective counts (`plan`).
@@ -683,8 +737,8 @@ QuantityShape shape_of(const Study& study, const Quantity& q, std::uint64_t rows
 // With the study's own rows.
 QuantityShape shape_of(const Study& study, const Quantity& q);
 
-// Whether `q` is a node quantity on a changing support of `study`. A cell
-// quantity never is: a changing support has no cells.
+// Whether `q` is a node or cell quantity on a changing support of `study`,
+// so its values are packed by row segments.
 bool on_changing_support(const Study& study, const Quantity& q);
 // Refuses, with no rule, a description that holds for fixed supports only
 // (`what`, as messages call it) of a changing or moving support: its sites
@@ -694,8 +748,11 @@ bool on_changing_support(const Study& study, const Quantity& q);
 void check_fixed(const Support& s, const std::string& what);
 void check_fixed(const Study& study, const Quantity& q, const std::string& what);
 // The field must belong to the requested changing support, even if
-// another support has the same sample count.
-void check_changing(const Study& study, const Quantity& q, const std::string& support);
+// another support has the same sample count, and be of the association
+// `expected` the reader segments, Node or Cell, even if both counts agree.
+// Throws with no rule otherwise.
+void check_changing(const Study& study, const Quantity& q, const std::string& support,
+                    Association expected = Association::Node);
 
 // --- changing supports ---------------------------------------------------
 // The sites [first, first + count) of a catalog, or the sampled sites of a
@@ -707,6 +764,9 @@ struct Segment {
 
 // The catalog sites of instance `k` of the changing support `s`, valid.
 Segment instance_sites(const Support& s, std::size_t k);
+// The catalog cells of instance `k` of the changing support `s` with
+// cells, valid; possibly none.
+Segment instance_cells(const Support& s, std::size_t k);
 
 // The row offsets of `selectors`, positions in the catalog `geometry`
 // (valid, as check_support decides): 0, then each row's instance's site
@@ -715,24 +775,34 @@ Segment instance_sites(const Support& s, std::size_t k);
 std::vector<std::int64_t> derive_row_offsets(const std::vector<std::int64_t>& geometry,
                                              const std::vector<std::int64_t>& selectors,
                                              const std::string& path);
+// The same for cells, from their valid instance offsets: 0, then each row's
+// instance's cell count added, which may be 0; kMaxValues sampled cells.
+std::vector<std::int64_t> derive_cell_row_offsets(
+    const std::vector<std::int64_t>& instance_offsets,
+    const std::vector<std::int64_t>& selectors, const std::string& path);
 
 // A changing support of the catalog `instance_ids`, `geometry`, `site_ids`
 // and `points` of `dimensions` coordinates per site, rows selecting from it
 // by `selectors`, its row offsets derived; decided whole as check_support
-// and check_support_rows decide.
+// and check_support_rows decide. `group`, when given, is a legal name (X3);
+// what it names is check_links' (add_changing_support). No cells: they are
+// set_changing_cells'.
 Support changing_support(std::string name, std::string units,
                          std::vector<std::int64_t> instance_ids,
                          std::vector<std::int64_t> geometry, std::vector<std::int64_t> site_ids,
                          std::vector<double> points, std::vector<std::int64_t> selectors,
-                         std::size_t dimensions = 2);
+                         std::size_t dimensions = 2,
+                         std::optional<std::string> group = std::nullopt);
 
 // The rows `row_ids`, in the caller's order and each once, of the changing
 // support `support`: their positions, the catalog position and ID of each
-// one's instance, and the offsets of their sites in a block of any of the
-// support's quantities over the same rows (rows + 1 entries, 0 first). Its
-// sites are instance_sites(s, instances[k]). Throws, with no rule, for a
-// support that is not a changing support of `study` and as select_block
-// does for the rows.
+// one's instance, and the offsets of their sites, or with Association::Cell
+// their cells, in a block of any of the support's node or cell quantities
+// over the same rows (rows + 1 entries, 0 first). Its sites are
+// instance_sites(s, instances[k]) and its cells instance_cells(s,
+// instances[k]). Throws, with no rule, for a support that is not a
+// changing support of `study`, cells it lacks, another association, and as
+// select_block does for the rows.
 struct SupportSelection {
   std::vector<std::size_t> rows;
   std::vector<std::size_t> instances;
@@ -740,7 +810,8 @@ struct SupportSelection {
   std::vector<std::int64_t> row_offsets;
 };
 SupportSelection select_support(const Study& study, const std::string& support,
-                                const std::vector<std::int64_t>& row_ids);
+                                const std::vector<std::int64_t>& row_ids,
+                                Association association = Association::Node);
 
 // --- selection ---------------------------------------------------------
 // For each row ID, in the caller's order, its position among the rows of
@@ -763,8 +834,9 @@ struct Span {
 // dimension the positions `rows`, on any other `start` onward. `stride` is
 // the source's, in values.
 //
-// On a changing support (`packed`) the first dimension is Samples: the
-// whole site segment of each selected row, `segments` in the rows' order,
+// On a changing support (`packed`) the first dimension is Samples or
+// CellSamples: the whole site or cell segment of each selected row, which
+// may be empty for cells, `segments` in the rows' order,
 // its extent their total. A segment is never split: no span selects
 // within it. `whole_tail` says every fixed axis is taken whole, so a
 // segment is one contiguous run. `instance_ids` holds the ID of the
@@ -780,8 +852,9 @@ struct Block {
   std::vector<Segment> segments;
   std::vector<std::int64_t> instance_ids;
 
-  // Calls run(from, n) for each contiguous run of n source values starting
-  // at value `from`, in the block's C order; never for an empty block.
+  // Calls run(from, n) for each contiguous run of n >= 1 source values
+  // starting at value `from`, in the block's C order; never for an empty
+  // block.
   template <class Run>
   void each_run(Run run) const;
 };
@@ -792,9 +865,9 @@ struct Block {
 // rule, for a repeated or unknown row ID, a span of the row dimension, of a
 // dimension `q` lacks or of one named twice, and a span reaching outside its
 // dimension. On a changing support the rows are still chosen by ID, each
-// with its whole site segment, checked against the instance it selects
-// (X13): a span of the Samples dimension is refused. A constant has no rows
-// and is refused, with no rule.
+// with its whole site or cell segment, checked against the instance it
+// selects (X13): a span of the Samples or CellSamples dimension is refused.
+// A constant has no rows and is refused, with no rule.
 Block select_block(const Study& study, const Quantity& q, const std::vector<std::int64_t>& row_ids,
                    const std::vector<Span>& spans);
 
@@ -810,6 +883,8 @@ void Block::each_run(Run run) const {
   std::array<std::uint64_t, 2 + kMaxQuantityAxes> at{};
   for (std::size_t r = 0; r < n; ++r) {
     const Segment g = packed ? segments[r] : Segment{rows[r], 1};
+    // A row whose instance holds no cell contributes no run.
+    if (g.count == 0) continue;
     if (whole_tail) {
       run(static_cast<std::size_t>(g.first * width), static_cast<std::size_t>(g.count * width));
       continue;
@@ -882,20 +957,26 @@ void check_site_counts(std::size_t sites, std::size_t coordinates, const std::st
 // changing one also its counts, instance IDs and geometry, checked before
 // anything is indexed by them (X13 for the geometry). A fixed support holds
 // none of the changing vectors (X2). A moving one holds no geometry or row
-// offsets (X2), a legal group name when it names one (X3), counts as
-// check_moving_counts decides them with its selectors as rows, unique
-// nonnegative instance and site IDs (X7), and cells as a fixed one. Only a
-// moving support names a group (X2). Its cells, when present: their lengths
+// offsets (X2), counts as check_moving_counts decides them with its
+// selectors as rows, unique nonnegative instance and site IDs (X7), and
+// cells as a fixed one. Only a moving or changing support names a group
+// (X2), a legal name (X3). Its cells, when present: their lengths
 // as check_cell_counts decides them; each cell ID nonnegative and unique
 // (X7); offsets 0 first, nondecreasing within the references, the last
 // their count (X14); each type one that internal::nodes_of_type knows,
 // holding that many sites, or three or more for a polygon (X14); each
-// reference a site ID of the support (X14). A changing support has no cells
-// (X14). The order of a cell's sites is not judged, nor a site repeated
-// within a cell: geometric quality is not the format's.
+// reference a site ID of the support (X14). A changing support's cells as
+// check_cells decides them. The order of a cell's sites is not judged, nor a
+// site repeated within a cell: geometric quality is not the format's.
 void check_support(const Support& s);
-// Validate a cell collection against a support's stable site IDs. A reader
-// can fill and check it in place after accounting for its storage.
+// Validate a cell collection against a fixed or moving support's stable
+// site IDs, with no instance or row offsets (X14). On a changing support,
+// its catalog valid: lengths as check_changing_cell_counts decides them,
+// instance offsets as Cells describes (X13), each cell ID nonnegative (X7)
+// and unique within its instance (X7), offsets, types and site counts as on
+// a fixed support (X14) and each reference a site ID of the cell's own
+// instance (X14); the row offsets are check_support_rows'. A reader can
+// fill and check it in place after accounting for its storage.
 void check_cells(const Support& s, const Cells& c, const std::string& path);
 // The lengths of a cell collection as a builder's caller or a file states
 // them, before any vector is read: cell IDs, types, offsets and site
@@ -912,17 +993,32 @@ void check_cell_counts(std::size_t cells, std::size_t types, std::size_t offsets
 void check_cell_bytes_with(const Study& study, std::size_t cells, std::size_t refs);
 // Gives the fixed or moving support `support` of `study` the cells `cells`
 // once they are decided against it: the support exists (X3) and is not
-// changing (X14), it has
+// changing (X14, set_changing_cells), it has
 // no cells yet (X14), the cells are valid as check_support decides them and
 // the study's bytes with them fit (X11). A prediction takes none (P7).
 // A refusal leaves the study unchanged.
 void set_cells(Study& study, const std::string& support, Cells cells);
+// The preflight of set_changing_cells from lengths alone, before any vector
+// is copied: not a prediction (P7), the support exists (X3), is changing
+// (X14, set_cells otherwise) and has no cells yet (X14), the lengths pass
+// check_changing_cell_counts, and the study's bytes fit (X11) with the
+// cells' IDs, types, offsets, references, instance offsets and the
+// rows + 1 row offsets set_changing_cells derives.
+void check_changing_cell_bytes_with(const Study& study, const std::string& support,
+                                    const ChangingCellCounts& c);
+// Gives the changing support `support` of `study` the cells `cells`, whose
+// row offsets are empty (X13) and derived here from its selectors, once
+// check_changing_cell_bytes_with passes, the cells are valid as check_cells
+// decides them and their sampled cells within kMaxValues (X11). A refusal
+// leaves the study unchanged.
+void set_changing_cells(Study& study, const std::string& support, Cells cells);
 // The parts of a changing support that depend on the rows, for a study of
 // `rows` rows: one selector per row, each a position in the catalog, and
 // row offsets equal entry by entry to those the selectors derive (X13),
-// at most kMaxValues sampled sites (X11). For a moving support one selector
-// per row, each a catalog position (X13); its group is check_links'.
-// Nothing for a fixed support.
+// at most kMaxValues sampled sites (X11); with cells the same for the cell
+// row offsets and sampled cells. For a moving support one selector per
+// row, each a catalog position (X13). A group is check_links'. Nothing for
+// a fixed support.
 void check_support_rows(const Support& s, std::size_t rows);
 void check_axis(const Axis& a);
 // Everything of `q` but its values, which are not read: its name, units,
@@ -991,9 +1087,10 @@ void check_row_label(const RowLabel& l, std::size_t rows);
 // group, when present, name a row label of the study (X3) whose role is
 // "group" (X3); a run group stands on a time input only (X2, as
 // check_declaration decides). Also at most one status label (X2). Each
-// moving support's group, when present, names such a label (X3), each of
-// its instance IDs is a code of that label and each row takes the instance
-// whose ID is the row's code (X13); its supports and labels valid first.
+// moving or changing support's group, when present, names such a label
+// (X3), each of its instance IDs is a code of that label and each row takes
+// the instance whose ID is the row's code (X13); its supports and labels
+// valid first.
 void check_links(const Study& study);
 // Sets the run group of the quantity `quantity` of `study` to `group`, or
 // clears it when absent, decided whole against the study first (X2, X3); a
@@ -1045,10 +1142,10 @@ void set_round_bits(Study& study, const std::string& quantity, std::optional<std
 void add_row_label(Study& study, RowLabel l);
 // The code count a mesh label `l` needs in `study`, decided from its
 // declaration alone, before any code is read: its name (X3); its
-// association Node or Cell (X2); its support a support of the study (X3)
-// and not changing (X3), so its site IDs are the same in every row; for a
-// cell label, a support with cells (X14). Returns the
-// support's sites or cells, never multiplied by the rows.
+// association Node or Cell (X2); its support a support of the study (X3);
+// for a cell label, a support with cells (X14). Returns the support's
+// stored sites or cells, on a changing support those of its whole catalog,
+// never multiplied by the rows.
 std::size_t check_mesh_label_shape(const Study& study, const MeshLabel& l);
 // A mesh label against `study`: check_mesh_label_shape; its dtype Int32 or
 // Int64 (X2); a dictionary, when it has one, of at most kMaxLabels entries
@@ -1087,10 +1184,11 @@ void check_replacement_rows(const Study& study, std::uint64_t rows);
 // selectors, so `rows` other than what it selects for is refused (no rule)
 // unless `plan` gives its prospective counts, which then replace its own:
 // each names a changing support of `study`, holds `rows` rows, has that
-// support's width and passes check_changing_counts. A moving support's
-// catalog selects for its rows the same way; its entry (see ChangingPlan)
-// also keeps the support's sites, plans no samples and passes
-// check_moving_counts.
+// support's width and cell presence and passes check_changing_counts; it
+// also prices the cells and the mesh labels on that support, one code per
+// planned site or cell. A moving support's catalog selects for its rows the
+// same way; its entry (see ChangingPlan) also keeps the support's sites,
+// plans no samples or cells and passes check_moving_counts.
 void check_row_limits(const Study& study, std::uint64_t rows);
 void check_row_limits(const Study& study, std::uint64_t rows, const std::set<std::string>& masked);
 void check_row_limits(const Study& study, std::uint64_t rows, const std::set<std::string>& masked,
@@ -1115,7 +1213,8 @@ void check_bytes_with(const Study& study, Piece piece, std::uint64_t n,
 // The same for one more changing support of the counts `c`, which pass
 // check_changing_counts first: its instance IDs, sites (an ID and a point
 // each, of its width), geometry, selectors and row offsets, 8 bytes per
-// int64.
+// int64, and with cells their IDs, offsets, references, instance and row
+// offsets, 8 bytes each, and a byte per type.
 void check_bytes_with(const Study& study, const ChangingCounts& c, const std::string& path);
 // The same for one more moving support of the counts `c`, which pass
 // check_moving_counts first and select for the study's rows (X13): its
@@ -1128,6 +1227,10 @@ void check_moving_bytes_with(const Study& study, const MovingCounts& c, const st
 // check_support_rows and its group as check_links decides it. A refusal
 // leaves the study unchanged.
 void add_moving_support(Study& study, Support s);
+// The same for the changing support `s`, as changing_support makes it, with
+// any cells it holds priced: a changing support (no rule), and its bytes
+// with its derived row offsets within the limit (X11).
+void add_changing_support(Study& study, Support s);
 // The same from the lengths `c` alone, before any vector is copied: they
 // pass check_catalog_counts and select for the study's rows (X13), and the
 // support's instance IDs, geometry, sites of its width, selectors and the

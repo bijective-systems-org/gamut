@@ -69,11 +69,13 @@ bool same_metadata(const Metadata& m, const Metadata& n) {
          m.source == n.source && same_keyed_notes(m.keyed_notes, n.keyed_notes);
 }
 
-// The same cells, in the same order: none on both, or every vector equal.
+// The same cells, in the same order: none on both, or every vector equal,
+// a changing support's instance and row offsets included.
 bool same_cells(const std::optional<Cells>& a, const std::optional<Cells>& b) {
   if (a.has_value() != b.has_value()) return false;
   return !a || (a->ids == b->ids && a->types == b->types && a->offsets == b->offsets &&
-                a->node_ids == b->node_ids);
+                a->node_ids == b->node_ids && a->instance_offsets == b->instance_offsets &&
+                a->row_offsets == b->row_offsets);
 }
 
 // Supports of two kinds are never the same, whatever their sites; nor two

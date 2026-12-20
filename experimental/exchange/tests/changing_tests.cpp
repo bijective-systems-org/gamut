@@ -233,7 +233,7 @@ void test_supply() {
   CHECK(outcome([&] { u.check_whole(13, 0); }) == "X5");
   CHECK(outcome([&] { u.check_block(0, 15, 0); }) == "X5");
   CHECK(outcome([&] { u.check_whole(14, 14); }) == "ok");
-  // Every field of a support shares its segmentation, whatever its axes.
+  // Every node field of a support shares its segmentation, whatever its axes.
   ex::QuantitySupply w(s, declared("w2", "Pa", "mesh", {"pair", "freq"}));
   CHECK(w.expected() == 7 * 3 * 2);
   ex::QuantitySupply e(s, declared("e2", "Pa", "mesh", {"none", "freq"}));
@@ -1277,9 +1277,8 @@ void test_cell_buffers() {
   CHECK(add_field("absent", 1) == "X3");
   CHECK(add_field("rig", 1) == "X14");
   CHECK(add_field("frame", 1) == "X14");
-  CHECK(c_outcome(gamut_exchange_add_mesh_label(raw, "zone", "frame",
-                                                GAMUT_EXCHANGE_SITE_DIMENSION, nullptr, 0,
-                                                GAMUT_INT64, &id, 1, &err), err) == "X3");
+  CHECK(gamut_exchange_add_mesh_label(raw, "zone", "frame", GAMUT_EXCHANGE_SITE_DIMENSION,
+                                      nullptr, 0, GAMUT_INT64, &id, 1, &err) == 0);
   // Counts and total bytes are decided before consuming any arrays.
   const int64_t limit = int64_t{1} << 28;
   for (const int64_t count : {limit - 8, limit, limit + 1}) {
@@ -1763,6 +1762,182 @@ void test_moving_supports() {
   CHECK(outcome(limit) == "ok");
 }
 
+// Three instances share one catalog. The first two reuse site and cell
+// IDs. The third has a site and no cell. The batch reverses both the site
+// order and the cell order of the second instance and adds a fourth.
+ex::Study rails(bool batch) {
+  using gamut_core::DType;
+  ex::Study s;
+  if (batch) {
+    s.rows = {5, 6, 8};
+    s.supports = {ex::changing_support("rail", "m", {0, 3, 2}, {0, 3, 5, 7},
+                                       {3, 2, 1, 1, 9, 2, 1}, {4, 2, 0, 0, 9, 1, 0},
+                                       {0, 1, 2}, 1, "part")};
+    ex::set_changing_cells(s, "rail", {{kBig, 7, 7, 7}, {3, 3, 3, 3}, {0, 2, 4, 6, 8},
+                                        {2, 3, 1, 2, 1, 9, 1, 2}, {0, 2, 3, 4}});
+  } else {
+    s.metadata.file_id = "rails";
+    s.metadata.revision = 1;
+    s.rows = {49, 7, 31, 64};
+    s.supports = {ex::changing_support("rail", "m", {2, 0, 1}, {0, 2, 5, 6},
+                                       {1, 2, 1, 2, 3, 5}, {0, 1, 0, 2, 4, 5},
+                                       {0, 1, 0, 2}, 1, "part")};
+    ex::set_changing_cells(s, "rail", {{7, 7, kBig}, {3, 3, 3}, {0, 2, 4, 6},
+                                        {1, 2, 1, 2, 2, 3}, {0, 1, 3, 3}});
+  }
+  s.labels = {{"part", "group", {"long", "tip", "short", "spare"}, DType::Int32,
+               batch ? Ids{0, 3, 2} : Ids{2, 0, 2, 1}}};
+  s.mesh_labels = {
+      {"station", ex::Association::Node, "rail", {}, DType::Int64,
+       batch ? Ids{33, 22, 11, kBig, 99, 2, 1} : Ids{1, 2, 11, 22, 33, 5}},
+      {"material", ex::Association::Cell, "rail", {"steel", "copper"}, DType::Int32,
+       batch ? Ids{0, 1, 1, 0} : Ids{0, 1, 0}}};
+  s.axes = {coordinates("freq", "Hz", {1, 2})};
+  auto load = declared("load", "N", "rail", {"freq"});
+  load.association = ex::Association::Cell;
+  auto v = ramp(8);
+  Codes why(8, ex::kPresent);
+  if (batch) {
+    v[0] = kNan;
+    why[0] = ex::kFailed;
+  }
+  supply(s, load, v, why, 3);
+  supply(s, declared("temp", "K", "rail", {}), ramp(batch ? 7 : 8), {}, 3);
+  ex::validate(s);
+  return s;
+}
+
+void test_instance_cells() {
+  // The catalog alone fits. Reusing it once more exceeds the
+  // independent limit on cell samples without adding any stored cells.
+  ex::ChangingCounts full{1, 1, 16, 16, 1, true, k24, k24, 16 * k24};
+  CHECK(outcome([&] { ex::check_changing_counts(full, "rail"); }) == "ok");
+  ++full.rows;
+  ++full.samples;
+  full.cell_samples += k24;
+  CHECK(outcome([&] { ex::check_changing_counts(full, "rail"); }) == "X11");
+  const auto base = rails(false);
+  const auto batch = rails(true);
+  const auto& q = *base.find_quantity("load");
+  CHECK((base.supports[0].cells->row_offsets == Ids{0, 1, 3, 4, 4}));
+  CHECK((base.supports[0].row_offsets == Ids{0, 2, 5, 7, 8}));
+  const auto block = ex::select_block(base, q, {64, 31, 7}, {{"freq", 1, 1}});
+  CHECK(block.packed && is(block.shape.dims[0], ex::DimensionRole::CellSamples, "rail", 3));
+  CHECK((block.instance_ids == Ids{1, 2, 0}));
+  CHECK((covered(block) == Positions{7, 3, 5}));
+  CHECK(ex::select_block(base, q, {64}, {}).shape.dims[0].extent == 0);
+  CHECK(outcome([&] { ex::select_block(base, q, {31}, {{"rail", 0, 1}}); }) == "error");
+  auto wrong = base;
+  wrong.supports[0].cells->node_ids[0] = 3;  // exists in a different instance
+  CHECK(outcome([&] { ex::validate(wrong); }) == "X14");
+  wrong = base;
+  wrong.supports[0].cells->ids[2] = 7;
+  CHECK(outcome([&] { ex::validate(wrong); }) == "X7");
+  wrong = base;
+  wrong.labels[0].codes[0] = 0;
+  CHECK(outcome([&] { ex::validate(wrong); }) == "X13");
+  wrong = base;
+  wrong.mesh_labels[0].codes.resize(8);  // observed sites, not stored sites
+  CHECK(outcome([&] { ex::validate(wrong); }) == "X5");
+
+  const auto joined = ex::compose_revision(base, batch, 2);
+  const auto& s = joined.supports[0];
+  CHECK((s.instance_ids == Ids{2, 0, 1, 3}));
+  CHECK((s.selectors == Ids{0, 1, 0, 2, 1, 3, 0}));
+  CHECK((s.cells->instance_offsets == Ids{0, 1, 3, 3, 4}));
+  CHECK((s.cells->row_offsets == Ids{0, 1, 3, 4, 4, 6, 7, 8}));
+  CHECK((s.cells->offsets == Ids{0, 2, 4, 6, 8}));
+  CHECK((s.cells->node_ids == Ids{1, 2, 1, 2, 2, 3, 1, 9}));
+  CHECK((joined.find_mesh_label("station")->codes == Ids{1, 2, 11, 22, 33, 5, kBig, 99}));
+  CHECK((joined.find_mesh_label("material")->codes == Ids{0, 1, 0, 1}));
+  const auto& load = *joined.find_quantity("load");
+  const auto& forces = ex::float64_values(load, "load");
+  CHECK(forces[8] == 2.5 && forces[9] == 3.5 && std::isnan(forces[10]));
+  CHECK(load.reasons[10] == ex::kFailed && load.reasons[8] == ex::kPresent);
+  const auto& temp = ex::float64_values(*joined.find_quantity("temp"), "temp");
+  CHECK(temp[8] == 2.5 && temp[9] == 1.5 && temp[10] == .5 && temp[14] == 5.5);
+  for (int i = 0; i < 3; ++i) {
+    auto altered = batch;
+    if (i == 0) std::swap(altered.supports[0].cells->node_ids[0],
+                          altered.supports[0].cells->node_ids[1]);
+    if (i == 1) ++altered.mesh_labels[0].codes[0];
+    if (i == 2) ++altered.mesh_labels[1].codes[0];
+    CHECK(outcome([&] { ex::validate(altered); }) == "ok");
+    CHECK(outcome([&] { ex::compose_revision(base, altered, 2); }) == "R3");
+  }
+  const auto file = published(joined, "rails.nc");
+  CHECK(ex::same_study(joined, ex::read_study(file)));
+  const auto altered = [&](const char* name, hsize_t at, std::int64_t value) {
+    return read_outcome(broken(file, "rail-edit.nc", [&](hid_t f) {
+      return poke(f, name, at, value);
+    }));
+  };
+  CHECK(altered("gamut_cell_nodes_rail", 0, 3) == "X14");
+  CHECK(altered("gamut_cell_starts_rail", 1, 2) == "X13");
+  CHECK(altered("gamut_cells_rail", 1, kBig) == "X7");
+  ex::Study empty;
+  empty.supports = {ex::changing_support("rail", "m", {}, {0}, {}, {}, {})};
+  ex::set_changing_cells(empty, "rail", {{}, {}, {0}, {}, {0}});
+  CHECK(ex::same_study(empty, ex::read_study(published(empty, "empty_cells.nc"))));
+
+  // Row 1 selects the instance with no cells. Even the unused instance
+  // must keep its labels, though new instances can reuse its cell IDs.
+  empty.metadata.file_id = "tooling";
+  empty.metadata.revision = 1;
+  empty.mesh_labels = {{"tool", ex::Association::Cell, "rail", {}, gamut_core::DType::Int64, {}}};
+  ex::Study unused;
+  unused.rows = {1};
+  unused.supports = {ex::changing_support("rail", "m", {3, 7}, {0, 1, 3}, {1, 1, 2},
+                                         {1, 0, 1, 0, 2, 0}, {0})};
+  ex::set_changing_cells(unused, "rail", {{2}, {3}, {0, 2}, {2, 1}, {0, 0, 1}});
+  unused.mesh_labels = empty.mesh_labels;
+  unused.mesh_labels[0].codes = {8};
+  const auto seeded = ex::compose_revision(empty, unused, 2);
+  CHECK((seeded.supports[0].cells->row_offsets == Ids{0, 0}));
+  CHECK((seeded.supports[0].cells->instance_offsets == Ids{0, 0, 1}));
+  CHECK((seeded.mesh_labels[0].codes == Ids{8}));
+  unused.rows = {2};
+  unused.mesh_labels[0].codes = {9};
+  CHECK(outcome([&] { ex::compose_revision(seeded, unused, 3); }) == "R3");
+  unused.supports[0].instance_ids = {8, 9};
+  const auto more = ex::compose_revision(seeded, unused, 3);
+  CHECK((more.supports[0].cells->ids == Ids{2, 2}));
+  CHECK((more.supports[0].cells->instance_offsets == Ids{0, 0, 1, 1, 2}));
+  CHECK((more.mesh_labels[0].codes == Ids{8, 9}));
+}
+
+void test_local_cell_buffers() {
+  Handle s = handle();
+  auto* raw = s.get();
+  gamut_error err;
+  const int64_t row = 3, part[] = {0, 1}, site = 17, slot = 0;
+  const uint8_t vertex = 1;
+  const double x = 4;
+  CHECK(gamut_exchange_set_rows(raw, &row, 1, &err) == 0);
+  CHECK(gamut_exchange_add_changing_support_nd(raw, "frame", "m", 1, &row, 1, part, 2,
+                                               &site, 1, &x, 1, &slot, 1, &err) == 0);
+  // A missing boundary or oversized array is refused before a buffer is read.
+  const auto attempt = [&](int64_t boundaries, int64_t refs) {
+    return c_outcome(gamut_exchange_set_changing_cells(raw, "frame", nullptr, boundaries,
+                                                       nullptr, 1, nullptr, 1, nullptr, 2,
+                                                       nullptr, refs, &err), err);
+  };
+  CHECK(attempt(1, 1) == "X13");
+  CHECK(attempt(2, (int64_t{1} << 28) + 1) == "X11");
+  CHECK(gamut_exchange_set_changing_cells(raw, "frame", part, 2, &kBig, 1, &vertex, 1,
+                                           part, 2, &site, 1, &err) == 0);
+  int64_t got = -1, bounds[] = {-1, -1}, id = -1;
+  CHECK(gamut_exchange_cell_counts(raw, 0, &got, nullptr, &err) != 0 && got == -1);
+  const auto copy = [&](int64_t n, int64_t refs) {
+    return gamut_exchange_changing_cells(raw, 0, bounds, n, &id, 1, nullptr, 0,
+                                          nullptr, 0, &got, refs, &err);
+  };
+  CHECK(copy(1, 1) != 0 && copy(2, 0) != 0);
+  CHECK(bounds[0] == -1 && bounds[1] == -1 && id == -1 && got == -1);
+  CHECK(copy(2, 1) == 0);
+  CHECK(bounds[0] == 0 && bounds[1] == 1 && id == kBig && got == site);
+}
+
 void test_moving_buffers() {
   const Handle h = handle();
   auto* s = h.get();
@@ -1822,6 +1997,8 @@ int main() {
   test_fixed_only();
   test_moving_supports();
   test_moving_buffers();
+  test_instance_cells();
+  test_local_cell_buffers();
   test_file_roundtrip();
   test_file_mutations();
   // The C interface.

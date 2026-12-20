@@ -137,6 +137,9 @@ const char kCellTypesPrefix[] = "gamut_cell_types_";
 const char kCellOffsetsPrefix[] = "gamut_cell_offsets_";
 const char kCellNodesPrefix[] = "gamut_cell_nodes_";
 const char kCellBoundaryPrefix[] = "gamut_cell_boundary_";
+const char kCellGeometryPrefix[] = "gamut_cell_geometry_";
+const char kCellStartsPrefix[] = "gamut_cell_starts_";
+const char kCellSamplesPrefix[] = "gamut_cell_samples_";
 const char kCellEntryPrefix[] = "gamut_cell_entry_";
 // How netCDF-C names a dimension that has no coordinate variable.
 const char kDimensionPhrase[] = "This is a netCDF dimension but not a netCDF variable.";
@@ -154,6 +157,8 @@ const char kOffsetsKind[] = "offsets";
 const char kCellsKind[] = "cells";
 const char kCellTypesKind[] = "cell_types";
 const char kCellOffsetsKind[] = "cell_offsets";
+const char kCellGeometryKind[] = "cell_geometry";
+const char kCellStartsKind[] = "cell_starts";
 const char kCellNodesKind[] = "cell_nodes";
 const char kCoordinatesKind[] = "coordinates";
 const char kLabelsKind[] = "labels";
@@ -230,6 +235,9 @@ std::string cell_types_of(const std::string& support) { return kCellTypesPrefix 
 std::string cell_offsets_of(const std::string& support) { return kCellOffsetsPrefix + support; }
 std::string cell_nodes_of(const std::string& support) { return kCellNodesPrefix + support; }
 std::string cell_boundary_of(const std::string& support) { return kCellBoundaryPrefix + support; }
+std::string cell_geometry_of(const std::string& support) { return kCellGeometryPrefix + support; }
+std::string cell_starts_of(const std::string& support) { return kCellStartsPrefix + support; }
+std::string cell_samples_of(const std::string& support) { return kCellSamplesPrefix + support; }
 std::string cell_entry_of(const std::string& support) { return kCellEntryPrefix + support; }
 // The coordinate dimension of a support's points, for a width
 // check_dimensions has accepted.
@@ -239,12 +247,12 @@ std::string coordinate_dims_text() {
   return quoted(kCoordinateDims[0]) + ", " + quoted(kCoordinateDims[1]) + " or " +
          quoted(kCoordinateDims[2]);
 }
-// The dimension scale of a quantity's dimension: its own name; for the
-// sites a changing support's rows select, that support's samples dimension;
-// for a fixed support's cells, that support's cell IDs.
+// A changing support has separate sample scales for sites and cells.
+// Shared cells have their own IDs. Other dimensions use their names.
 std::string scale_of(const Dimension& d) {
   switch (d.role) {
     case DimensionRole::Samples: return samples_of(d.name);
+    case DimensionRole::CellSamples: return cell_samples_of(d.name);
     case DimensionRole::Cells: return cells_of(d.name);
     default: return d.name;
   }
@@ -353,6 +361,7 @@ void write_part(File& f, const std::string& name, const char* kind, DType dtype,
 void write_changing(File& f, const Support& s) {
   write_coordinate(f, s.name, s.instance_ids);
   f.write_attr(at_root(s.name), kKindAttr, text(kChangingKind));
+  if (s.group) f.write_attr(at_root(s.name), kGroupAttr, text(*s.group));
   const std::string sites = sites_of(s.name);
   const std::string boundary = boundary_of(s.name);
   const hsize_t n_sites = extent(s.site_ids.size());
@@ -372,7 +381,7 @@ void write_changing(File& f, const Support& s) {
              s.row_offsets.data(), {kRowBoundaryDim});
 }
 
-// The cells of a fixed or moving support, in the order held: their IDs as their own
+// The cells of a support, in the order held: their IDs as their own
 // coordinate variable, a type per cell on it, the offsets on the cell
 // boundary dimension and the site references on the cell entry dimension.
 void write_cells(File& f, const Support& s) {
@@ -390,6 +399,14 @@ void write_cells(File& f, const Support& s) {
              {extent(c.offsets.size())}, c.offsets.data(), {boundary});
   write_part(f, cell_nodes_of(s.name), kCellNodesKind, DType::Int64,
              {extent(c.node_ids.size())}, c.node_ids.data(), {entry});
+  if (s.changing()) {
+    // These count cells, independently of the offsets into node_ids.
+    write_part(f, cell_geometry_of(s.name), kCellGeometryKind, DType::Int64,
+               {extent(c.instance_offsets.size())}, c.instance_offsets.data(), {boundary_of(s.name)});
+    write_part(f, cell_starts_of(s.name), kCellStartsKind, DType::Int64,
+               {extent(c.row_offsets.size())}, c.row_offsets.data(), {kRowBoundaryDim});
+    f.make_scale(at_root(cell_samples_of(s.name)), static_cast<hsize_t>(c.row_offsets.back()), false);
+  }
 }
 
 // A moving support: its stable site IDs as its coordinate variable, the
@@ -427,6 +444,7 @@ void write_supports(File& f, const std::vector<Support>& supports) {
   for (const Support& sup : supports) {
     if (sup.changing()) {
       write_changing(f, sup);
+      if (sup.cells) write_cells(f, sup);
       continue;
     }
     if (sup.moving()) {
@@ -478,8 +496,11 @@ void write_attribution(File& f, const Attribution& a) {
   f.write_attr("/", kOutputAttr, text(a.output));
 }
 
-std::string mesh_label_scale(const MeshLabel& l) {
-  return l.association == Association::Cell ? cells_of(l.support) : l.support;
+std::string mesh_label_scale(const Study& study, const MeshLabel& l) {
+  if (l.association == Association::Cell) return cells_of(l.support);
+  // A changing support's own scale holds instance IDs. A label on its
+  // sites follows the stored catalog, including sites no row selects.
+  return study.find_support(l.support)->changing() ? sites_of(l.support) : l.support;
 }
 
 // Each label has one dimension and one stored width, regardless of what
@@ -509,7 +530,7 @@ void write_labels(File& f, const Study& s) {
   }
   for (const MeshLabel& l : s.mesh_labels) {
     const std::string path = at_root(l.name);
-    write_codes(f, l, mesh_label_scale(l));
+    write_codes(f, l, mesh_label_scale(s, l));
     f.write_attr(path, kKindAttr,
                  text(l.association == Association::Cell ? kCellLabelKind : kNodeLabelKind));
     f.write_attr(path, kSupportAttr, text(l.support));
@@ -1414,21 +1435,44 @@ void Reader::read_cells(Support& s, const std::string& subject) {
            " cell site references; this draft reads at most " + std::to_string(kMaxSites) +
            " cells and " + std::to_string(kMaxValues) + " references",
        subject);
-  check_cell_counts(static_cast<std::size_t>(n_cells), static_cast<std::size_t>(n_cells),
-                    static_cast<std::size_t>(n_boundary), static_cast<std::size_t>(n_entry),
-                    subject);
   Cells c;
+  hsize_t samples = 0;
+  if (s.changing()) {
+    const std::string geometry = cell_geometry_of(s.name);
+    const std::string starts = cell_starts_of(s.name);
+    const std::string dim = cell_samples_of(s.name);
+    claim(dim, subject);
+    samples = dimension(dim, nullptr, subject);
+    const DsetInfo g = layout_part(geometry, kCellGeometryKind, H5T_STD_I64LE,
+                                  {boundary_of(s.name)}, {extent(s.geometry.size())}, subject);
+    const DsetInfo r = layout_part(starts, kCellStartsKind, H5T_STD_I64LE, {kRowBoundaryDim},
+                                  {extent(s.row_offsets.size())}, subject);
+    check_changing_cell_counts(s, {n_cells, n_cells, n_boundary, n_entry, g.shape[0]}, subject);
+    c.instance_offsets = read_all<std::int64_t>(geometry, g, DType::Int64, subject);
+    c.row_offsets = read_all<std::int64_t>(starts, r, DType::Int64, subject);
+  } else {
+    check_cell_counts(static_cast<std::size_t>(n_cells), static_cast<std::size_t>(n_cells),
+                      static_cast<std::size_t>(n_boundary), static_cast<std::size_t>(n_entry),
+                      subject);
+  }
   c.ids = read_all<std::int64_t>(cells, info, DType::Int64, subject);
   c.types = read_all<std::uint8_t>(types, types_info, DType::UInt8, subject);
   c.offsets = read_all<std::int64_t>(offsets, offsets_info, DType::Int64, subject);
   c.node_ids = read_all<std::int64_t>(nodes, nodes_info, DType::Int64, subject);
   s.cells = std::move(c);
+  if (s.changing()) {
+    check_cells(s, *s.cells, subject);
+    check_support_rows(s, s.selectors.size());
+    need(samples == static_cast<hsize_t>(s.cells->row_offsets.back()), "X5",
+         subject + " selects a different number of cells than its cell sample dimension", subject);
+  }
 }
 
 Support Reader::read_changing_support(const std::string& name, const std::vector<RawAttr>& raw,
                                       std::size_t rows) {
   const std::string subject = support_path(name);
-  const Attrs attrs = checked(name, raw, {{kKindAttr, AttrKind::Text}}, subject);
+  const Attrs attrs =
+      checked(name, raw, {{kKindAttr, AttrKind::Text}, {kGroupAttr, AttrKind::Text}}, subject);
   // Every part is claimed and decided by its attributes, type, rank,
   // storage, extents and scales, and the lengths by the core, before any
   // vector is read. Each dataset's length is its dimension's (X5); how the
@@ -1456,6 +1500,8 @@ Support Reader::read_changing_support(const std::string& name, const std::vector
       layout_part(ids, kIdsKind, H5T_STD_I64LE, {sites}, {n_sites}, subject);
   Support s;
   s.name = name;
+  const auto group = attrs.find(kGroupAttr);
+  if (group != attrs.end()) s.group = group->second.as_text();
   s.kind = SupportKind::Changing;
   const std::string points = points_of(name);
   const DsetInfo point_info =
@@ -1486,6 +1532,7 @@ Support Reader::read_changing_support(const std::string& name, const std::vector
        "the dimension " + quoted(samples) + " is of length " + std::to_string(n_samples) +
            " and the rows of " + subject + " select " + std::to_string(selected) + " sites",
        subject);
+  if (unclaimed_.count(cells_of(name)) == 1) read_cells(s, subject);
   return s;
 }
 
@@ -1898,7 +1945,7 @@ MeshLabel Reader::read_mesh_label(const std::string& name, const std::string& ki
   l.categories = label_categories(attrs, subject, false);
   l.dtype = label_dtype(attrs, subject);
   const std::size_t count = check_mesh_label_shape(study, l);
-  l.codes = read_codes(name, attrs, l.dtype, count, mesh_label_scale(l), subject);
+  l.codes = read_codes(name, attrs, l.dtype, count, mesh_label_scale(study, l), subject);
   return l;
 }
 

@@ -20,8 +20,9 @@ namespace exchange {
 // supports keep the base's site and cell order. The batch's node values
 // follow it by site ID and its cell values by cell ID, two maps that never
 // stand in for each other, each value with its fixed-axis block and codes.
-// A mesh label is kept as the base holds it, never appended to; the batch's
-// must give the same code at each site or cell ID, found by the same maps.
+// Changing supports match both sites and cells within each shared
+// instance. Mesh labels must agree under the same maps. Append codes
+// only for sites and cells of new instances on changing supports.
 // Throws gamut_core::Error (an R or X rule) when the two do not compose;
 // the combined counts are checked against the limits before anything is
 // sized for them. Neither input changes.
