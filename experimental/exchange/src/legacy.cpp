@@ -385,8 +385,9 @@ std::string other_attribute(const std::string& a) {
   static const std::map<std::string, const char*> known = {
       {"trained_on", "model lineage; models are not mapped"},
       {"evaluated_from", "model lineage; models are not mapped"},
-      {"axis", "a coordinate derivative or vector component is outside this mapping"},
-      {"vector", "declares a vector component; vectors are not mapped"},
+      {"axis", "the axis of a coordinate derivative or of a component this mapping does not "
+               "carry"},
+      {"vector", "a vector component this mapping does not carry"},
       {"model", "names a model that computes the values; models are not mapped"},
       {"output", "names a model output; models are not mapped"},
       {"_QuantizeBitRoundNumberOfSignificantBits",
@@ -504,6 +505,11 @@ class Mapper {
                          : constant ? constant->units : r->units;
       const std::string quantity = field.kind ? field.name : name;
       const auto path = quantity_path(quantity);
+      // A coordinate derivative's axis is never read as a component's.
+      const bool position = r && r->relation.with_respect_to == "coordinates";
+      const std::string component =
+          r && !position ? component_problem(n, *r, field.kind != nullptr) : std::string();
+      const bool carried = r && field.kind && !position && !r->vector.empty() && component.empty();
       const bool units_ok = accepted([&] { check_units(units, path); });
       const char* bad_units = "the units do not meet the draft's length or syntax rules";
       values_.insert(n.path);
@@ -519,10 +525,10 @@ class Mapper {
       } else if (dtype != DType::Float64 && !(dtype == DType::Int64 && (input || constant)) &&
                  !(dtype == DType::Float32 && (r || constant))) {
         why = "the source type cannot be restored for this role";
-      } else if (r && r->relation.with_respect_to == "coordinates") {
+      } else if (position) {
         why = "a derivative with respect to node position, which the draft does not declare";
-      } else if (r && (!r->vector.empty() || !r->axis.empty())) {
-        why = "a vector component; vectors are not mapped";
+      } else if (!component.empty()) {
+        why = component;
       } else {
         const hid_t type = dtype == DType::Int64 ? H5T_STD_I64LE
                            : dtype == DType::Float32 ? H5T_IEEE_F32LE : H5T_IEEE_F64LE;
@@ -554,6 +560,13 @@ class Mapper {
                rel.with_respect_to != "coordinates")) {
             return Verdict{kPreserved, "the result relationship"};
           }
+        }
+        if (a == "vector" || a == "axis") {
+          if (carried) {
+            return Verdict{kPreserved, a == "vector" ? "the vector the field is a component of"
+                                                     : "the field's component axis"};
+          }
+          if (!component.empty()) return Verdict{kBlocked, component};
         }
         if (a == "units") {
           return units_ok ? Verdict{kPreserved, "carried verbatim as the quantity's units"}
@@ -825,6 +838,8 @@ class Mapper {
       if (kind) {
         q.association = kind->association;
         q.support = kLegacySupport;
+        q.component.vector = r.vector;
+        q.component.axis = r.axis;
       }
       q.values = QuantityValues::none(r.dtype);
       q.relation.of = r.relation.of;
@@ -1179,6 +1194,21 @@ class Mapper {
         info.scales != std::vector<std::vector<std::string>>{{"row"}, {k.where}} ||
         info.scale_keys != std::vector<std::vector<std::string>>{{row}, {mesh}}) {
       return std::string("not attached to the row and ") + k.where + " dimensions alone";
+    }
+    return {};
+  }
+
+  // The legacy reader collapses empty strings and absent attributes.
+  // The writer would then drop the declaration. Check presence here and
+  // leave direction, name and group consistency to the study validator.
+  static std::string component_problem(const Node& n, const internal::Result& r, bool field) {
+    const auto has = [&](const char* a) {
+      return std::find(n.attrs.begin(), n.attrs.end(), a) != n.attrs.end();
+    };
+    if (!has("vector") && !has("axis")) return {};
+    if (!field) return "only node and cell fields can be vector components";
+    if (r.vector.empty() || r.axis.empty()) {
+      return "a vector component needs both a vector name and an axis";
     }
     return {};
   }

@@ -667,7 +667,12 @@ least one entry. All entries keep their order, including unused ones.
 A raw identifier stays a number. The ordinary legacy writer continues
 to create int32 mesh labels.
 
-Float32 coordinates, moving points, vector declarations, model references,
+For a vector field, each component keeps its vector name and direction
+(`x`, `y` or `z`). A single component is enough. Both declarations must
+be present. An axis on a coordinate derivative has a different meaning
+and blocks migration.
+
+Float32 coordinates, moving points, model references,
 empty descriptive fields and unknown attributes still block migration.
 A nested field or label can have a name such as `notes` that the original
 writer reserves. Inspection blocks it before a draft is written.

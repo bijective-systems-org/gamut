@@ -800,8 +800,37 @@ def fixed_mesh(root):
 
     other = root / "vector.gamut"
     write(other, vector=True)
-    check(b"/mesh/node_fields/vx" in inspected(other)[1], "vector missing from report")
-    refused("lift", other, out, NEW_ID, code=2, target=out)
+    before = stamp(other)
+    draft, copy = root / "velocity.nc", root / "velocity.gamut"
+    _, receipt = succeeds("lift", other, draft, NEW_ID, records=RECEIPT - {"copy_bytes"})
+    succeeds("restore", other, draft, copy, before[1], receipt["draft_bytes"][1], records=RECEIPT)
+    check(stamp(other) == before, "source vector changed")
+    with gamut.open(str(other)) as a, gamut.open(str(copy)) as b, h5py.File(draft) as f:
+        for axis in ("x", "y"):
+            name = "v" + axis
+            check(f[name].attrs["gamut_vector"] == b"velocity", "vector name")
+            check(f[name].attrs["gamut_component"] == axis.encode(), "component axis")
+            check(a.describe(name) == b.describe(name), "component declaration")
+            check(set(b.related(name)["vector"]) == {"vx", "vy"}, "other components")
+            np.testing.assert_equal(a.get_field(name), b.get_field(name))
+    # Another valid declaration, with identical arrays and a new byte receipt.
+    with h5py.File(draft, "r+") as f:
+        f["vx"].attrs.modify("gamut_component", b"y")
+        f["vy"].attrs.modify("gamut_component", b"x")
+    refused("restore", other, draft, out, before[1], stamp(draft)[1], target=out)
+
+    # Some original readers accept a vector without an axis on a 3D support.
+    # Its direction cannot be recovered from the field name.
+    other = root / "no-axis.gamut"
+    fields = {"vz": {"at": "node", "units": "m/s", "vector": "velocity", "axis": "y"}}
+    with gamut.create(str(other), writer=WRITER, mesh="shared", per="fixed",
+                      coordinates={"units": "m", "axes": 3}, fields=fields) as s:
+        s.set_mesh(np.array([[0., 1., 2.]]))
+        s.add_run({}, fields={"vz": [4.]})
+    with h5py.File(other, "r+") as f:
+        del f["mesh/node_fields/vz"].attrs["axis"]
+    blocked = refused("lift", other, out, NEW_ID, code=2, target=out)
+    check(b"/mesh/node_fields/vz" in blocked, "missing direction not reported")
 
     # A legal raw code in the legacy file can mean "missing" to netCDF.
     # The draft reserves that value. It must never be silently masked.

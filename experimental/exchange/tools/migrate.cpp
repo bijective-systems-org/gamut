@@ -152,6 +152,9 @@ void write_legacy(ex::Study study, const ex::LegacyPlan& source, const string& p
         r.relation.q = q.relation.q;
         r.relation.method = q.relation.method;
         r.relation.with_respect_to = q.relation.with_respect_to;
+        // The component as lifted; no coordinate derivative is restored.
+        r.vector = q.component.vector;
+        r.axis = q.component.axis;
         writer->declare_result(r);
       } else if (q.axes.empty()) {
         writer->declare_parameter(

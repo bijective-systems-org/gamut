@@ -8,6 +8,11 @@
 // position, and its type and ordered node numbers are kept exactly, the node
 // numbers as site IDs. Node fields follow site order and cell fields follow
 // cell order. Both retain their units, type, missing values and relationships.
+// A field's `vector` and `axis` become its Component, exactly; each component
+// stays its own named quantity, and a vector may hold only some directions.
+// A declaration missing either half, holding an empty string, naming an axis
+// the mesh lacks or a vector name the draft refuses blocks that field. The
+// axis of a derivative with respect to coordinates is never a component's.
 // Node and cell labels become site and cell labels of the support: one code
 // per position, held once whatever the rows, exact at their stored int32 or
 // int64 width, with the label's same-named category table whole and in order
