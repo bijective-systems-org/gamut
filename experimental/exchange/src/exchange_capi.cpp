@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <cstring>
 #include <exception>
+#include <iterator>
 #include <memory>
 #include <optional>
 #include <string>
@@ -445,6 +446,59 @@ int add_typed_quantity(ex::Association at, gamut_exchange* s, const char* name,
 
 }  // namespace
 
+namespace gamut_core {
+namespace exchange {
+namespace capi {
+
+KeyedNotes notes_in(const gamut_exchange_note* notes, int64_t count) {
+  const auto size = count_in(count, kMaxKeyedNotes, "public notes");
+  need(notes || !size, "the notes pointer is NULL");
+  KeyedNotes result;
+  std::size_t bytes = 0;
+  for (std::size_t i = 0; i < size; ++i) {
+    const auto& n = notes[i];
+    const auto key = text_in(n.key, kMaxNameBytes, "the note key");
+    auto entry = result.try_emplace(key);
+    if (!entry.second) throw Error("X3", "duplicate note key " + key, keyed_note_path(key));
+    auto& value = entry.first->second;
+    switch (n.kind) {
+      case GAMUT_EXCHANGE_NOTE_TEXT:
+        need(n.text != nullptr, "the note text is NULL");
+        value = text_in(n.text, kMaxInputBytes, "the note text");
+        break;
+      case GAMUT_EXCHANGE_NOTE_INT64: value = n.integer; break;
+      case GAMUT_EXCHANGE_NOTE_FLOAT64: value = n.real; break;
+      default: throw Error("", "unknown public note kind " + std::to_string(n.kind));
+    }
+    count_note_bytes(bytes, key, value);
+  }
+  check_keyed_notes(result);
+  return result;
+}
+
+void note_out(const KeyedNotes& notes, int64_t index, char* key, std::size_t key_size, int* kind,
+              char* text, std::size_t text_size, int64_t* integer, double* real) {
+  need(index >= 0 && index < count_of(notes.size()), "public note index out of range");
+  const auto& entry = *std::next(notes.begin(), index);
+  const auto* str = std::get_if<std::string>(&entry.second);
+  if (str) text_fits(*str, text, text_size, "the note text");
+  text_out(entry.first, key, key_size, "the note key");
+  if (str) {
+    put(kind, int{GAMUT_EXCHANGE_NOTE_TEXT});
+    text_out(*str, text, text_size, "the note text");
+  } else if (const auto* number = std::get_if<int64_t>(&entry.second)) {
+    put(kind, int{GAMUT_EXCHANGE_NOTE_INT64});
+    put(integer, *number);
+  } else {
+    put(kind, int{GAMUT_EXCHANGE_NOTE_FLOAT64});
+    put(real, std::get<double>(entry.second));
+  }
+}
+
+}  // namespace capi
+}  // namespace exchange
+}  // namespace gamut_core
+
 extern "C" {
 
 const char* gamut_exchange_format(void) { return ex::kDraftFormat; }
@@ -476,6 +530,41 @@ int gamut_exchange_set_text(gamut_exchange* s, const char* key, const char* valu
     }
     ex::check_metadata(next);
     study.metadata = std::move(next);
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_set_notes(gamut_exchange* s, const gamut_exchange_note* notes,
+                             int64_t count, gamut_error* err) {
+  try {
+    clear(err);
+    ex::Study& study = buildable(s);
+    study.metadata.keyed_notes = notes_in(notes, count);
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_note_count(const gamut_exchange* s, int64_t* count, gamut_error* err) {
+  try {
+    clear(err);
+    put(count, count_of(study_of(s).metadata.keyed_notes.size()));
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_note_at(
+    const gamut_exchange* s, int64_t index, char* key, size_t key_size, int* kind,
+    char* text, size_t text_size, int64_t* integer, double* real, gamut_error* err) {
+  try {
+    clear(err);
+    note_out(study_of(s).metadata.keyed_notes, index, key, key_size, kind, text, text_size,
+             integer, real);
     return 0;
   } catch (...) {
     return fail(err);

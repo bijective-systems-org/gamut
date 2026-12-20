@@ -296,6 +296,8 @@ Model model_ports(const Study& layout, const std::string& input, const std::stri
        kOperatorPath);
   m.supports.push_back(*layout.find_support(m.input.support));
   m.supports.push_back(*layout.find_support(m.output.support));
+  // The marking only: neither the layout's note, description nor keyed
+  // notes describe the model.
   m.metadata.marking = layout.metadata.marking;
   return m;
 }

@@ -170,6 +170,10 @@ inline Study& buildable(gamut_exchange* s) {
   return study;
 }
 
+KeyedNotes notes_in(const gamut_exchange_note* notes, int64_t count);
+void note_out(const KeyedNotes& notes, int64_t index, char* key, std::size_t key_size, int* kind,
+              char* text, std::size_t text_size, int64_t* integer, double* real);
+
 // The metadata string a key names.
 template <class M>
 auto text_slot(M& m, const std::string& key) -> decltype(&m.file_id) {

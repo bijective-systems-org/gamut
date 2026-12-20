@@ -12,6 +12,7 @@
 #include "names.hpp"
 #include "types.hpp"
 #include "units.hpp"
+#include "writer.hpp"
 
 namespace gamut_core {
 namespace exchange {
@@ -1175,6 +1176,67 @@ void check_metadata(const Metadata& m) {
              format_i64(*m.revision - 1) + ")",
          "parent_revision");
   }
+  check_keyed_notes(m.keyed_notes);
+}
+
+std::string keyed_note_path(const std::string& key) { return "keyed_note/" + key; }
+
+bool same_keyed_notes(const KeyedNotes& a, const KeyedNotes& b) {
+  if (a != b) return false;
+  // Variant equality already compared keys, kinds and values. It treats
+  // opposite signs of zero as equal, but the stored bits distinguish them.
+  auto other = b.begin();
+  for (const auto& item : a) {
+    if (const auto* v = std::get_if<double>(&item.second)) {
+      if (std::signbit(*v) != std::signbit(std::get<double>(other->second))) return false;
+    }
+    ++other;
+  }
+  return true;
+}
+
+AttrValue note_attribute(const NoteValue& value) {
+  if (const auto* text = std::get_if<std::string>(&value)) return AttrValue::text(*text);
+  if (const auto* number = std::get_if<std::int64_t>(&value)) return AttrValue::integer(*number);
+  return AttrValue::real(std::get<double>(value));
+}
+
+void count_note_bytes(std::size_t& bytes, const std::string& key, const NoteValue& value) {
+  const auto* text = std::get_if<std::string>(&value);
+  const auto size = text ? text->size() : kNoteNumberBytes;
+  need(key.size() <= kMaxNoteBytes - bytes && size <= kMaxNoteBytes - bytes - key.size(), "X11",
+       "public note keys and values together exceed " + std::to_string(kMaxNoteBytes) + " bytes",
+       "keyed_notes");
+  bytes += key.size() + size;
+}
+
+void check_keyed_notes(const KeyedNotes& notes) {
+  const std::string all = "keyed_notes";
+  need(notes.size() <= kMaxKeyedNotes, "X11",
+       "a file holds at most " + std::to_string(kMaxKeyedNotes) + " public notes", all);
+  std::size_t bytes = 0;
+  for (const auto& note : notes) count_note_bytes(bytes, note.first, note.second);
+  for (const auto& note : notes) {
+    const std::string& key = note.first;
+    need(!key.empty() && key.size() <= kMaxNameBytes, "X3",
+         "a note key is 1 to " + std::to_string(kMaxNameBytes) + " bytes", all);
+    const std::string path = keyed_note_path(key);
+    need(internal::legal_netcdf_name(key), "X3",
+         quoted(key) + " is not a legal note key; " + internal::kLegalName, path);
+    need(!internal::reserved_name(key), "X3",
+         quoted(key) + " is reserved: note keys beginning gamut_ belong to the layout", path);
+    if (const std::string* text = std::get_if<std::string>(&note.second)) {
+      // Empty text is a value; only the attribute's room bounds it.
+      const std::size_t most = internal::max_root_text_bytes(kKeyedNotePrefix + key);
+      need(text->size() <= most && internal::valid_utf8(*text), "X10",
+           path + " is 0 to " + std::to_string(most) + " bytes of UTF-8 without NUL", path);
+    } else if (const std::int64_t* i = std::get_if<std::int64_t>(&note.second)) {
+      need(storable(*i), "X8", path + " is " + format_i64(*i) + "; " + present_rule(*i), path);
+    } else {
+      const double d = std::get<double>(note.second);
+      need(storable(d), "X8", path + " is " + format_f64(d) + "; " + present_rule(d), path);
+    }
+  }
 }
 
 void check_operator(const std::string& op, const char* rule, const std::string& path) {
@@ -1217,6 +1279,8 @@ void check_attribution(const Study& study) {
   const Metadata& m = study.metadata;
   need(m.file_id && m.revision && !m.parent_revision && !m.note && !m.has_description(), "P7",
        "a prediction has its own file_id and revision, no parent, note or description", path);
+  need(m.keyed_notes.empty(), "P7",
+       "a prediction carries no keyed notes; its attribution fixes what it holds", path);
   need(!study.rows.empty(), "P7", "a prediction needs at least one requested row", path);
   need(*m.file_id != a.model_id && *m.file_id != a.query_id, "P5",
        "the prediction's file_id " + quoted(*m.file_id) +

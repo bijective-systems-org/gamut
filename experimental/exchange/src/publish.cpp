@@ -66,7 +66,7 @@ bool same_metadata(const Metadata& m, const Metadata& n) {
   return m.file_id == n.file_id && m.revision == n.revision &&
          m.parent_revision == n.parent_revision && m.note == n.note && m.marking == n.marking &&
          m.title == n.title && m.license == n.license && m.references == n.references &&
-         m.source == n.source;
+         m.source == n.source && same_keyed_notes(m.keyed_notes, n.keyed_notes);
 }
 
 // The same cells, in the same order: none on both, or every vector equal.

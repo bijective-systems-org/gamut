@@ -65,6 +65,14 @@ int gamut_exchange_create_model(const gamut_exchange* layout, const char* input,
                                 const char* output, const char* model_id, int64_t revision,
                                 const char* op, const uint8_t* payload, int64_t n_bytes,
                                 const char* path, gamut_error* err) {
+  return gamut_exchange_create_model_with_notes(layout, input, output, model_id, revision, op,
+                                                payload, n_bytes, nullptr, 0, path, err);
+}
+
+int gamut_exchange_create_model_with_notes(
+    const gamut_exchange* layout, const char* input, const char* output, const char* model_id,
+    int64_t revision, const char* op, const uint8_t* payload, int64_t n_bytes,
+    const gamut_exchange_note* notes, int64_t count, const char* path, gamut_error* err) {
   try {
     const Lock lock(hdf5_mutex());
     clear(err);
@@ -73,6 +81,7 @@ int gamut_exchange_create_model(const gamut_exchange* layout, const char* input,
     ex::Model m = ex::model_ports(study_of(layout), text_in(input, kMaxInputBytes, "the input"),
                                   text_in(output, kMaxInputBytes, "the output"));
     if (model_id != nullptr) m.metadata.file_id = text_in(model_id, kMaxInputBytes, "the model_id");
+    m.metadata.keyed_notes = notes_in(notes, count);
     m.metadata.revision = revision;
     m.op = text_in(op, kMaxInputBytes, "the operator");
     m.payload = array_in(payload, n_bytes, ex::kMaxPayloadBytes, "payload bytes");
@@ -101,6 +110,29 @@ int gamut_exchange_open_model(const char* path, gamut_exchange_model** out, gamu
 }
 
 void gamut_exchange_model_release(gamut_exchange_model* m) { delete m; }
+
+int gamut_exchange_model_note_count(const gamut_exchange_model* m, int64_t* count, gamut_error* err) {
+  try {
+    clear(err);
+    put(count, count_of(model_of(m).metadata.keyed_notes.size()));
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_model_note_at(
+    const gamut_exchange_model* m, int64_t index, char* key, size_t key_size, int* kind,
+    char* text, size_t text_size, int64_t* integer, double* real, gamut_error* err) {
+  try {
+    clear(err);
+    note_out(model_of(m).metadata.keyed_notes, index, key, key_size, kind, text, text_size,
+             integer, real);
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
 
 int gamut_exchange_model_operator(const gamut_exchange_model* m, char* op, size_t op_size,
                                   gamut_error* err) {

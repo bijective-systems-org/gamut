@@ -28,8 +28,9 @@
  * obtained.  A handle is used by one thread at a time.  Creating and
  * opening files take turns with every call of gamut.h that reaches HDF5.
  *
- * New files.  gamut_exchange_create, _create_revision, _create_model and
- * _write_prediction share one procedure (SPEC.md section 6.3).  On a supported
+ * New files.  gamut_exchange_create, _create_revision, _create_model,
+ * its variant with notes, and _write_prediction share one procedure
+ * (SPEC.md section 6.3). On a supported
  * local filesystem the library checks the content, stages the file beside
  * path, reads it back, compares it and flushes it.  Publication takes path
  * in one step that never replaces an existing file.  Until that step the
@@ -128,6 +129,34 @@ GAMUT_API void gamut_exchange_release(gamut_exchange* s);
  * each); value NULL removes it. */
 GAMUT_API int gamut_exchange_set_text(gamut_exchange* s, const char* key, const char* value,
                                       gamut_error* err);
+/* A public note has a key and one value. kind selects the member to
+ * read. TEXT takes a non-NULL string, which may be empty. The other
+ * members are ignored. A key never sets file metadata such as marking. */
+enum {
+  GAMUT_EXCHANGE_NOTE_TEXT = 1,
+  GAMUT_EXCHANGE_NOTE_INT64 = 2,
+  GAMUT_EXCHANGE_NOTE_FLOAT64 = 3
+};
+typedef struct gamut_exchange_note {
+  const char* key;
+  int kind;
+  const char* text;
+  int64_t integer;
+  double real;
+} gamut_exchange_note;
+
+/* Replace the whole set, or clear it with count zero. Duplicate keys
+ * are refused. A refusal leaves all previous entries in place. */
+GAMUT_API int gamut_exchange_set_notes(gamut_exchange* s, const gamut_exchange_note* notes,
+                                       int64_t count, gamut_error* err);
+/* Enumerate by key in UTF-8 byte order, starting at zero. Only key,
+ * kind and the selected value are written. GAMUT_EXCHANGE_NAME_SIZE
+ * holds any key and GAMUT_EXCHANGE_TEXT_SIZE any text. */
+GAMUT_API int gamut_exchange_note_count(const gamut_exchange* s, int64_t* count, gamut_error* err);
+GAMUT_API int gamut_exchange_note_at(const gamut_exchange* s, int64_t index, char* key,
+                                     size_t key_size, int* kind, char* text, size_t text_size,
+                                     int64_t* integer, double* real, gamut_error* err);
+
 /* The revision (>= 1, needs file_id) and, when has_parent is nonzero, the
  * direct parent revision this study derives from (1 <= parent < revision). */
 GAMUT_API int gamut_exchange_set_revision(gamut_exchange* s, int64_t revision, int has_parent,
@@ -894,6 +923,18 @@ GAMUT_API int gamut_exchange_create_model(const gamut_exchange* layout, const ch
                                           int64_t revision, const char* op,
                                           const uint8_t* payload, int64_t n_bytes,
                                           const char* path, gamut_error* err);
+/* As above, with public notes supplied for the model. Neither call
+ * copies public notes from the layout. */
+GAMUT_API int gamut_exchange_create_model_with_notes(
+    const gamut_exchange* layout, const char* input, const char* output, const char* model_id,
+    int64_t revision, const char* op, const uint8_t* payload, int64_t n_bytes,
+    const gamut_exchange_note* notes, int64_t count, const char* path, gamut_error* err);
+/* As gamut_exchange_note_count and gamut_exchange_note_at, on a model. */
+GAMUT_API int gamut_exchange_model_note_count(const gamut_exchange_model* m, int64_t* count,
+                                              gamut_error* err);
+GAMUT_API int gamut_exchange_model_note_at(
+    const gamut_exchange_model* m, int64_t index, char* key, size_t key_size, int* kind,
+    char* text, size_t text_size, int64_t* integer, double* real, gamut_error* err);
 /* Reads a whole model file, checked against the draft.  A study file is
  * refused (M1), as gamut_exchange_open refuses a model file. */
 GAMUT_API int gamut_exchange_open_model(const char* path, gamut_exchange_model** out,

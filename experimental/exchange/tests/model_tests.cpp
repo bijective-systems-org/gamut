@@ -627,6 +627,56 @@ bool replace_payload(hid_t f, hid_t type, hsize_t length, bool written) {
 
 // --- models -------------------------------------------------------------------
 
+void test_public_notes() {
+  const Study layout = build(Spec());
+  const gamut_exchange_note label = {"marking", GAMUT_EXCHANGE_NOTE_TEXT, "blue stripe", 0, 0};
+  gamut_error err;
+  CHECK(gamut_exchange_set_notes(layout.get(), &label, 1, &err) == 0);
+  const gamut_exchange_note entries[] = {
+      {"step", GAMUT_EXCHANGE_NOTE_INT64, nullptr, kBig, 0},
+      {"step", GAMUT_EXCHANGE_NOTE_FLOAT64, nullptr, 0, 1.5}};
+  CHECK(gamut_exchange_set_notes(layout.get(), entries, 2, &err) != 0);
+  CHECK(gamut_exchange_set_notes(layout.get(), nullptr, 1, &err) != 0);
+  CHECK(gamut_exchange_set_notes(layout.get(), nullptr, -1, &err) != 0);
+  CHECK(gamut_exchange_set_notes(layout.get(), &label, 1025, &err) != 0);
+  int64_t n = -1;
+  CHECK(gamut_exchange_note_count(layout.get(), &n, &err) == 0 && n == 1);
+  int kind = -1;
+  char key[16] = "key", text[16] = "text";
+  for (const auto i : {-1, 0, 1}) {
+    const auto capacity = i == 0 ? std::size_t(2) : sizeof text;
+    CHECK(gamut_exchange_note_at(layout.get(), i, key, sizeof key, &kind, text, capacity, nullptr,
+                                 nullptr, &err) != 0);
+    CHECK(std::string(key) == "key" && kind == -1 && std::string(text) == "text");
+  }
+  CHECK(gamut_exchange_note_at(layout.get(), 0, key, sizeof key, &kind, text, sizeof text,
+                               nullptr, nullptr, &err) == 0);
+  CHECK(std::string(key) == "marking" && kind == GAMUT_EXCHANGE_NOTE_TEXT);
+  CHECK(std::string(text) == "blue stripe");
+  CHECK(text_of(layout.get(), "marking") == "internal");
+
+  const ModelArgs a;
+  CHECK(create_model(layout.get(), a, "plain.nc") == "ok");
+  const Model plain = open_model(file("plain.nc"));
+  CHECK(gamut_exchange_model_note_count(plain.get(), &n, &err) == 0 && n == 0);
+
+  const auto path = file("annotated.nc");
+  const auto save = [&](int64_t count_notes) {
+    return gamut_exchange_create_model_with_notes(
+        layout.get(), a.input, a.output, a.id, a.revision, a.op, a.payload.data(),
+        count(a.payload.size()), entries, count_notes, path.c_str(), &err);
+  };
+  CHECK(save(2) != 0 && !exists(path));
+  CHECK(save(1) == 0);
+  const Model model = open_model(path);
+  CHECK(gamut_exchange_model_note_count(model.get(), &n, &err) == 0 && n == 1);
+  int64_t step = 0;
+  CHECK(gamut_exchange_model_note_at(model.get(), 0, key, sizeof key, &kind, nullptr, 0, &step,
+                                     nullptr, &err) == 0);
+  CHECK(std::string(key) == "step" && kind == GAMUT_EXCHANGE_NOTE_INT64 && step == kBig);
+  CHECK(model_text(model.get(), "marking") == "internal");
+}
+
 void test_model_roundtrip() {
   const Spec spec;
   const Study layout = build(spec);
@@ -1164,6 +1214,7 @@ void test_prediction() {
                 err) == "P7");
   CHECK(outcome(gamut_exchange_set_text(result.get(), "file_id", "other", &err), err) == "P7");
   CHECK(outcome(gamut_exchange_set_text(result.get(), "note", "edited", &err), err) == "P7");
+  CHECK(outcome(gamut_exchange_set_notes(result.get(), nullptr, 0, &err), err) == "P7");
   CHECK(outcome(gamut_exchange_set_component(result.get(), "flux_right", "heat", "x", &err),
                 err) == "P7");
   CHECK(outcome(gamut_exchange_set_revision(result.get(), 5, 0, 0, &err), err) == "P7");
@@ -1204,6 +1255,9 @@ void test_prediction() {
   CHECK(where == "attribution");
   CHECK(opened_study(broken(source, "input_is_output.nc", [](hid_t f) {
           return text_attr(f, "/", "gamut_input", "flux_right");
+        })) == "P7");
+  CHECK(opened_study(broken(source, "prediction_keyed_note.nc", [](hid_t f) {
+          return text_attr(f, "/", "gamut_note_extra", "data");
         })) == "P7");
   CHECK(opened_study(broken(source, "prediction_note.nc", [](hid_t f) {
           return text_attr(f, "/", "note", "extra");
@@ -1679,6 +1733,7 @@ void test_nothing_staged() {
 int main() {
   const gamut_test::ScratchDir dir("exchange_model_files");
   g_dir = &dir;
+  test_public_notes();
   test_model_roundtrip();
   test_port_dimensions();
   test_model_outputs();

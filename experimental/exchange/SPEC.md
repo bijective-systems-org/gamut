@@ -47,7 +47,7 @@ with:
   file.
 - **metadata** (all optional): a `file_id`, a `revision`, the
   `parent_revision` this file derives from directly, a `note`, a
-  whole-file `marking`, and the descriptive fields in section 2.3.
+  whole-file `marking`, descriptive fields and keyed public notes (section 2.3).
 - **attribution** (only in a prediction, section 8): the model and query the producer names as sources.
 
 Nothing in the format gives a name a meaning; every name is the producer's.
@@ -111,6 +111,21 @@ lists of names in one attribute (section 3).
 - `note`, `marking`: 1 to 65496 bytes of UTF-8, the longest that HDF5
   1.14 writes and reopens as root attributes beside the others. An absent
   value is absent, never an empty string.
+
+#### Keyed public notes
+
+The producer may attach a set of public notes to a study or a model.
+Each key identifies one value. Order has no significance. A key uses
+the spelling rules of section 2.1 in a separate namespace where `row`
+is also legal. A key such as `note`, `marking` or `source` has no effect
+on the corresponding file attribute. No relationship, unit, permission
+or operation follows from a note.
+
+A value is UTF-8 text without NUL, int64 or float64. Empty text is a
+value. Preserve spaces, the exact type and the sign of zero. Section
+2.2 applies to numbers. A text value has at most 65504 bytes less the
+byte length of the full attribute name including its terminating NUL,
+rounded up to a multiple of eight. Section 5 bounds the whole set.
 
 ### 2.4 Identity
 
@@ -483,7 +498,7 @@ dimensions live in the root, as one namespace.
 
 | Object | Type and axes | Attributes |
 |---|---|---|
-| `/` | | `gamut_draft` = `"gamut-draft/2"`; optional `file_id`, `revision`, `parent_revision`, `note`, `marking`, `title`, `source`, `license`, `references`, `generalisation_group`; in a prediction, the attribution of section 8.2 |
+| `/` | | `gamut_draft` = `"gamut-draft/2"`; optional `file_id`, `revision`, `parent_revision`, `note`, `marking`, `title`, `source`, `license`, `references`, `generalisation_group`, `gamut_note_<key>`; in a prediction, the attribution of section 8.2 |
 | `row` | int64 `[row]`, coordinate variable: the row IDs | |
 | `S` (fixed support) | int64 `[S]`, coordinate variable: the site IDs | `gamut_kind` = `"support"` |
 | `gamut_points_S` | float64 `[S, D]` | `gamut_kind` = `"points"`, `units` (of the coordinates) |
@@ -611,6 +626,13 @@ changes, define one shared dimension without a variable,
 
 ### 3.1 Reading a netCDF writer's file
 
+Each keyed public note occupies one root attribute named
+`gamut_note_<key>`. Store a number as little-endian signed int64 or IEEE
+float64, scalar or a one-element vector. Size nonempty text to its exact
+UTF-8 byte length. Empty
+text uses one NUL byte in a fixed-length UTF-8 string with NUL padding.
+This is the only empty text encoding.
+
 A netCDF writer may use `NC_CHAR` for text. The HDF5 attribute is then
 a scalar fixed-length string tagged ASCII with NUL termination. Its
 entire contents are UTF-8 bytes, with no NUL byte. Preserve leading and
@@ -686,7 +708,9 @@ sizes a buffer. Names, units and metadata have the lengths of sections
 | product of an array's nonzero extents (for a quantity rows, sites or cells, and fixed axes) | 2^28, even when another extent is 0 |
 | bytes of numeric values read in total | 2^31 |
 | root links | 4096 |
-| attributes per object | 16 |
+| attributes per object excluding keyed public notes | 16 |
+| keyed public notes at the root | 1024 |
+| bytes of note keys and values together, counting 8 per number | 2^22 |
 
 A quantity has at most 10 axes. Its nonzero extents are multiplied with a
 check at every step, so no count overflows whatever their number and
@@ -739,7 +763,7 @@ nothing more.
 
 ### 6.1 The revision
 
-- Metadata: the base's `file_id`, note and marking; `revision` = `r`;
+- Metadata: the base's `file_id`, note, keyed notes, description and marking; `revision` = `r`;
   `parent_revision` = the base's revision.
 - Rows: the base's row IDs in their order, then the batch's in theirs.
   IDs are never renumbered, so a row keeps its ID through the lineage.
@@ -789,7 +813,7 @@ Each input is first a valid study (section 2), and so is the result.
 | Rule | Refused |
 |---|---|
 | R1 | a base without `file_id` and `revision`; `r` not greater than the base's revision; a batch with an identity (`file_id`, and so any `revision` or `parent_revision`), even the base's own |
-| R2 | a batch whose marking is not the base's (both absent, or byte for byte equal); a batch with a note or description, which the revision would drop |
+| R2 | a batch whose marking is not the base's (both absent, or byte for byte equal); a batch with a note, keyed notes or description, which the revision would drop |
 | R3 | conflicting label declarations, mesh codes at the same ID or group references, a support, axis, quantity, row label, mesh label or correspondence in one input and not the other; a support of another kind, coordinate count or units, a fixed support or a shared instance with a site ID missing or extra or a site at another point, a fixed support with a different cell ID set, type or ordered sequence of site IDs; an axis of the other kind, with other units, or with other coordinates or labels, or the same in another order; a quantity with another input declaration, element type, units, another association, on another support, or with other fixed axes or the same in another order; a correspondence between other supports, in the other direction, or with another set of pairs of site IDs |
 | R4 | a batch with no rows; a batch row ID that is a row of the base |
 
@@ -863,7 +887,7 @@ bytes. A reader needs no evaluator to open a model.
 ### 7.1 What a model holds
 
 - **Identity.** The required `file_id` and `revision` identify this model.
-  The file may carry `parent_revision`, `note`, `marking` and descriptive text as in section 2.3.
+  The file may carry `parent_revision`, `note`, `marking`, descriptive text and keyed notes as in section 2.3.
 - **Ports.** Each port names a quantity, its units and its fixed support.
   The two quantities are distinct float64 node quantities with one value
   per site. Neither port carries an input role, a result relationship
@@ -878,14 +902,16 @@ bytes. A reader needs no evaluator to open a model.
 
 `gamut_exchange_create_model` takes the ports, both complete supports and
 the marking from a layout study. The caller supplies the model identity,
-operator and payload. The new file has no parent. It takes no rows, field
+operator and payload. With `gamut_exchange_create_model_with_notes` the
+caller can also supply notes for the model. The new file has no parent.
+It takes no rows, field
 values, row or mesh labels, group references, other quantities, axes,
-correspondences, description or note from the layout.
+correspondences, description, note or keyed notes from the layout.
 It records no assumption about which observations trained the model.
 
 | Object | Type and axes | Attributes |
 |---|---|---|
-| `/` | | `gamut_draft`, `gamut_content` = `"model"`, `file_id`, `revision`, optionally `parent_revision`, `note`, `marking` |
+| `/` | | `gamut_draft`, `gamut_content` = `"model"`, `file_id`, `revision`, optionally `parent_revision`, `note`, `marking`, `title`, `source`, `license`, `references`, `gamut_note_<key>` |
 | `S`, `gamut_points_S`, `D` | as section 3 | as section 3 |
 | `gamut_payload_bytes` | byte dimension | as section 3 |
 | `gamut_payload` | uint8 `[gamut_payload_bytes]` | `gamut_kind` = `"payload"`, `gamut_operator`, `gamut_input`, `gamut_input_units`, `gamut_input_support`, `gamut_output`, `gamut_output_units`, `gamut_output_support` |
@@ -986,7 +1012,8 @@ A study with an attribution has at least one row and exactly two fixed
 supports, each with at least one site and no cells. Its only quantities are the input
 and output, node quantities on different supports without fixed axes or
 reason planes. It has its own `file_id` and `revision`, with no parent,
-note, description, row label, mesh label, axis or correspondence (P7). The builders refuse to change it
+note, keyed notes, description, row label, mesh label, axis or correspondence
+(P7). The builders refuse to change it
 and a revision refuses to extend it
 (P7); it may be inspected and written to a new file unchanged. Part of an
 attribution without the rest is refused (X2).

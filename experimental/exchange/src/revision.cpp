@@ -64,6 +64,11 @@ void check_annotation(const Study& base, const Study& batch) {
   need(!batch.metadata.note, "R2",
        "the batch has a note; a revision keeps the base's note, so the batch's would be lost",
        "note");
+  // The revision copies the base's metadata, keyed notes included.
+  need(batch.metadata.keyed_notes.empty(), "R2",
+       "the batch has keyed notes; a revision keeps the base's keyed notes, so the batch's would "
+       "be lost",
+       "keyed_notes");
 }
 
 void check_new_rows(const Study& base, const Study& batch) {

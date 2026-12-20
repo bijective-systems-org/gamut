@@ -99,6 +99,15 @@ const std::uint8_t kWithheld = 3;
 const std::uint8_t kUnspecified = 4;
 const std::uint8_t kMaxReason = kUnspecified;
 
+// Independent of the file's marking and single free-text note. The
+// key belongs to the producer. The stored type is part of the value.
+using NoteValue = std::variant<std::string, std::int64_t, double>;
+using KeyedNotes = std::map<std::string, NoteValue>;
+const std::size_t kMaxKeyedNotes = 1024;
+const std::size_t kMaxNoteBytes = std::size_t(1) << 22;
+const std::size_t kNoteNumberBytes = 8;
+const char kKeyedNotePrefix[] = "gamut_note_";
+
 struct Metadata {
   std::optional<std::string> file_id;
   std::optional<std::int64_t> revision;
@@ -106,9 +115,19 @@ struct Metadata {
   std::optional<std::string> note;
   std::optional<std::string> marking;
   std::optional<std::string> title, license, references, source;
+  KeyedNotes keyed_notes;
 
   bool has_description() const { return title || license || references || source; }
 };
+
+// The same notes: the same keys, each with a value of the same kind, text
+// byte for byte, numbers bit for bit (0 and -0 differ).
+bool same_keyed_notes(const KeyedNotes& a, const KeyedNotes& b);
+AttrValue note_attribute(const NoteValue& value);
+// Check the running total as a caller's notes are copied.
+void count_note_bytes(std::size_t& bytes, const std::string& key, const NoteValue& value);
+// The path a note's refusal carries.
+std::string keyed_note_path(const std::string& key);
 
 enum class SupportKind { Fixed, Changing };
 
@@ -772,7 +791,14 @@ void check_units(const std::string& units, const std::string& path);
 // Every number is finite and not netCDF's default fill value (X8).
 void check_numbers(const std::vector<double>& values, const std::string& what,
                    const std::string& path);
+// Includes check_keyed_notes.
 void check_metadata(const Metadata& m);
+// At most kMaxKeyedNotes notes (X11) of at most kMaxNoteBytes together
+// (X11), both decided before any key or value is judged; each key legal
+// (X3); each text UTF-8 without NUL within its root attribute's length
+// (X10); each number finite and not netCDF's default fill value of its
+// type (X8).
+void check_keyed_notes(const KeyedNotes& notes);
 // An operator identity is 1 to kMaxOperatorBytes bytes of UTF-8 without
 // NUL; nothing else about it is checked or recognized. Throws `rule` with
 // `path` otherwise.

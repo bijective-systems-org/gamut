@@ -7,6 +7,8 @@
 #include <hdf5.h>
 
 #include <algorithm>
+#include <cstring>
+#include <exception>
 #include <initializer_list>
 #include <map>
 #include <optional>
@@ -71,6 +73,8 @@ const char kRevisionAttr[] = "revision";
 const char kParentAttr[] = "parent_revision";
 const char kNoteAttr[] = "note";
 const char kMarkingAttr[] = "marking";
+// Each keyed note is the root attribute kKeyedNotePrefix + its key.
+const std::size_t kNotePrefixBytes = sizeof kKeyedNotePrefix - 1;
 // What a file holds: absent for a study, kModelContent for a model.
 const char kContentAttr[] = "gamut_content";
 const char kModelContent[] = "model";
@@ -315,6 +319,11 @@ void write_root(File& f, const Metadata& m) {
   if (m.license) f.write_attr("/", "license", text(*m.license));
   if (m.references) f.write_attr("/", "references", text(*m.references));
   if (m.source) f.write_attr("/", "source", text(*m.source));
+  // Text as every draft text (one NUL for empty text), numbers as scalar
+  // little-endian int64 or IEEE float64 with their bits; no group.
+  for (const auto& note : m.keyed_notes) {
+    f.write_attr("/", kKeyedNotePrefix + note.first, note_attribute(note.second));
+  }
 }
 
 // A dataset of the layout of a changing support, marked with its kind.
@@ -647,8 +656,14 @@ class Reader {
   void read_operator(Model& m);
 
   std::vector<RawAttr> raw_attributes(const std::string& name, const std::string& subject) const;
+  // The attribute `a` of `name`: exactly a little-endian IEEE float64 when
+  // `real`, otherwise a little-endian int64, scalar or one axis of length 1
+  // (X4 otherwise).
+  AttrValue number(const std::string& name, const RawAttr& a, bool real,
+                   const std::string& subject) const;
   // The draft attributes in `rules` of the member `name` (the root for
-  // "/"), each of its exact type, and the machinery attributes; anything
+  // "/"), each of its exact type, and the machinery attributes; at the root
+  // also each keyed note, text or a number by its stored class; anything
   // else is unknown (X2).
   Attrs checked(const std::string& name, const std::vector<RawAttr>& raw,
                 std::initializer_list<AttrRule> rules, const std::string& subject) const;
@@ -779,6 +794,42 @@ File Reader::open(const std::string& path) {
   }
 }
 
+// Bound the note collection before File::attributes materializes any
+// strings. HDF5 calls this for each name and must never see an exception.
+struct RootListing {
+  std::size_t notes = 0;
+  std::size_t bytes = 0;
+  std::exception_ptr error;
+};
+
+herr_t list_root_attribute(hid_t root, const char* name, const H5A_info_t*, void* data) noexcept {
+  auto& list = *static_cast<RootListing*>(data);
+  try {
+    if (std::strncmp(name, kKeyedNotePrefix, kNotePrefixBytes) != 0) return 0;
+    need(++list.notes <= kMaxKeyedNotes, "X11", "too many keyed notes", "keyed_notes");
+    const auto key = std::strlen(name) - kNotePrefixBytes;
+    need(key <= kMaxNameBytes, "X3", "a note key exceeds the name limit", "keyed_notes");
+    const auto path = keyed_note_path(name + kNotePrefixBytes);
+    Id attr(H5Aopen(root, name, H5P_DEFAULT));
+    Id type(attr.valid() ? H5Aget_type(attr.get()) : H5I_INVALID_HID);
+    need(type.valid(), "X2", "cannot read the type of " + path, path);
+    std::size_t size = kNoteNumberBytes;
+    if (H5Tget_class(type.get()) == H5T_STRING) {
+      need(H5Tis_variable_str(type.get()) == 0, "X4", path + " needs fixed-length text", path);
+      size = H5Tget_size(type.get());
+      // One byte may encode the empty value. Validation counts the actual bytes.
+      if (size == 1) size = 0;
+    }
+    need(size <= kMaxNoteBytes && list.bytes + key + size <= kMaxNoteBytes, "X11",
+         "the public notes exceed the byte limit", "keyed_notes");
+    list.bytes += key + size;
+    return 0;
+  } catch (...) {
+    list.error = std::current_exception();
+    return 1;
+  }
+}
+
 std::vector<RawAttr> Reader::raw_attributes(const std::string& name,
                                             const std::string& subject) const {
   const std::string path = name == "/" ? name : at_root(name);
@@ -786,14 +837,43 @@ std::vector<RawAttr> Reader::raw_attributes(const std::string& name,
   const herr_t status =
       H5Oget_info_by_name3(f_.get(), path.c_str(), &info, H5O_INFO_NUM_ATTRS, H5P_DEFAULT);
   need(status >= 0, "X2", "cannot read the attributes of " + subject, subject);
-  need(info.num_attrs <= kMaxAttributes, "X11",
+  const auto limit = kMaxAttributes + (name == "/" ? kMaxKeyedNotes : 0);
+  need(info.num_attrs <= limit, "X11",
        subject + " has " + std::to_string(info.num_attrs) +
-           " attributes; this draft reads at most " + std::to_string(kMaxAttributes),
-       subject);
+           " attributes and the limit is " + std::to_string(limit), subject);
+  if (name == "/") {
+    RootListing list;
+    hsize_t at = 0;
+    const herr_t result = H5Aiterate_by_name(f_.get(), "/", H5_INDEX_NAME, H5_ITER_INC, &at,
+                                             list_root_attribute, &list, H5P_DEFAULT);
+    if (list.error) std::rethrow_exception(list.error);
+    need(result == 0, "X2", "cannot list the root attributes", subject);
+    need(info.num_attrs <= kMaxAttributes + list.notes, "X11",
+         "too many root attributes besides the public notes", subject);
+  }
   // A partial list could silently drop optional metadata such as the marking.
   auto attrs = f_.attributes(path);
   need(attrs.size() == info.num_attrs, "X2", "cannot read all attributes of " + subject, subject);
   return attrs;
+}
+
+AttrValue Reader::number(const std::string& name, const RawAttr& a, bool real,
+                         const std::string& subject) const {
+  // netCDF-C uses a one-element vector for a scalar attribute. The stored
+  // type is exactly the one named; nothing is converted.
+  const auto size = a.type.scalar_dataspace ? std::nullopt : std::optional<hsize_t>(1);
+  const Id one = exact_attr(name, a.name.c_str(), real ? H5T_IEEE_F64LE : H5T_STD_I64LE, size);
+  const std::string form =
+      std::string(real ? "a little-endian IEEE float64" : "a little-endian int64") +
+      ", scalar or one axis of length 1";
+  std::int64_t i = 0;
+  double d = 0.0;
+  const herr_t read = !one.valid() ? -1
+                      : real       ? H5Aread(one.get(), H5T_NATIVE_DOUBLE, &d)
+                                   : H5Aread(one.get(), H5T_NATIVE_INT64, &i);
+  need(read >= 0, "X4", subject + ": the attribute " + quoted(a.name) + " is not " + form,
+       subject);
+  return real ? AttrValue::real(d) : AttrValue::integer(i);
 }
 
 Attrs Reader::checked(const std::string& name, const std::vector<RawAttr>& raw,
@@ -813,6 +893,23 @@ Attrs Reader::checked(const std::string& name, const std::vector<RawAttr>& raw,
       out[a.name] = a.value;
       continue;
     }
+    // Only the root allows notes. The stored type selects the value kind.
+    if (name == "/" && starts_with(a.name, kKeyedNotePrefix)) {
+      const std::string path = keyed_note_path(a.name.substr(kNotePrefixBytes));
+      if (a.type.klass == H5T_STRING) {
+        check_text(a, subject, path);
+        need(a.raw_bytes.size() == std::max<std::size_t>(1, a.value.as_text().size()), "X4",
+             path + " must use exactly the stored text length, or one NUL for empty text", path);
+        out[a.name] = a.value;
+        continue;
+      }
+      need(a.type.klass == H5T_INTEGER || a.type.klass == H5T_FLOAT, "X4",
+           subject + ": the keyed note " + quoted(a.name) +
+               " is not text, a little-endian int64 or a little-endian IEEE float64",
+           path);
+      out[a.name] = number(name, a, a.type.klass == H5T_FLOAT, path);
+      continue;
+    }
     const AttrRule* rule = nullptr;
     for (const AttrRule& r : rules) {
       if (a.name == r.name) rule = &r;
@@ -823,22 +920,7 @@ Attrs Reader::checked(const std::string& name, const std::vector<RawAttr>& raw,
     if (rule->kind == AttrKind::Text) {
       check_text(a, subject, subject);
     } else {
-      // netCDF-C uses a one-element vector for a scalar attribute. The
-      // stored type is exactly the one named; nothing is converted.
-      const auto size = a.type.scalar_dataspace ? std::nullopt : std::optional<hsize_t>(1);
-      const bool real = rule->kind == AttrKind::Float;
-      const Id one = exact_attr(name, a.name.c_str(), real ? H5T_IEEE_F64LE : H5T_STD_I64LE, size);
-      const std::string form = std::string(real ? "a little-endian IEEE float64"
-                                                : "a little-endian int64") +
-                               ", scalar or one axis of length 1";
-      std::int64_t i = 0;
-      double d = 0.0;
-      const herr_t read = !one.valid() ? -1
-                          : real       ? H5Aread(one.get(), H5T_NATIVE_DOUBLE, &d)
-                                       : H5Aread(one.get(), H5T_NATIVE_INT64, &i);
-      need(read >= 0, "X4", subject + ": the attribute " + quoted(a.name) + " is not " + form,
-           subject);
-      out[a.name] = real ? AttrValue::real(d) : AttrValue::integer(i);
+      out[a.name] = number(name, a, rule->kind == AttrKind::Float, subject);
       continue;
     }
     out[a.name] = a.value;
@@ -1189,6 +1271,15 @@ Metadata Reader::read_metadata(const Attrs& root) const {
   m.license = text_of("license");
   m.references = text_of("references");
   m.source = text_of("source");
+  // Each as checked() kept it: text, an int64 or a float64 with its bits.
+  for (auto at = root.lower_bound(kKeyedNotePrefix);
+       at != root.end() && starts_with(at->first, kKeyedNotePrefix); ++at) {
+    const AttrValue& v = at->second;
+    m.keyed_notes.emplace(at->first.substr(kNotePrefixBytes),
+                          v.kind() == AttrValue::Kind::Str     ? NoteValue(v.as_text())
+                          : v.kind() == AttrValue::Kind::Float ? NoteValue(v.as_float())
+                                                               : NoteValue(v.as_int()));
+  }
   return m;
 }
 
