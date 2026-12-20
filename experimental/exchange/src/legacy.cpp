@@ -2,8 +2,8 @@
 // validator decides the file first; a valid file is walked by name alone,
 // through hard links only, each object once; the supported shapes are
 // read with the core's Reader, or from the datasets themselves where it
-// takes one run of a changing mesh at a time, and handed to the draft's
-// validation.
+// takes one run of a changing mesh at a time, and a model's numbers by
+// read_operation_data, and handed to the draft's validation.
 #include "legacy.hpp"
 
 #include <hdf5.h>
@@ -25,6 +25,7 @@
 #include "bare_dimension.hpp"
 #include "h5.hpp"
 #include "names.hpp"
+#include "operator_data.hpp"
 #include "reader.hpp"
 #include "schema.hpp"
 #include "types.hpp"
@@ -62,6 +63,13 @@ const char kInstanceNodes[] = "/mesh/instance_nodes";
 const char kInstanceCells[] = "/mesh/instance_cells";
 const char kRowNodeStart[] = "/mesh/row_node_start";
 const char kRowCellStart[] = "/mesh/row_cell_start";
+
+// A model file's models (gamut/1 SPEC.md 10.5), and what an object holding
+// a model's numbers becomes once read_operation_data has accepted them.
+const char kModels[] = "/models";
+const char kModelNumber[] =
+    "a number, boolean, text or null of the model's numbers: its key, type and value exactly";
+const char kModelRefused[] = "part of a model whose numbers are not carried";
 
 // Links, objects and attributes listed in one inventory: the core's bound
 // on the objects it indexes in a file.
@@ -334,6 +342,35 @@ std::string stored_note(hid_t object, const std::string& key, NoteValue& value) 
   return {};
 }
 
+// Why the attribute `name` of the object at `path` is not text as the
+// gamut/1 writer stores it: one fixed-length NUL-padded UTF-8 value sized to
+// its bytes, a single NUL for empty text. Empty when it is, with the text in
+// `text`; a reader's collapsed view never stands in for the stored bytes.
+std::string stored_text(const File& f, const std::string& path, const std::string& name,
+                        std::string& text) {
+  Id attr(H5Aopen_by_name(f.get(), path.c_str(), name.c_str(), H5P_DEFAULT, H5P_DEFAULT));
+  Id type(attr.valid() ? H5Aget_type(attr.get()) : H5I_INVALID_HID);
+  Id space(attr.valid() ? H5Aget_space(attr.get()) : H5I_INVALID_HID);
+  if (!type.valid() || !space.valid()) return "the attribute cannot be opened";
+  if (H5Sget_simple_extent_type(space.get()) != H5S_SCALAR) {
+    return "not one value; the gamut/1 writer stores it as one text value";
+  }
+  const auto bytes = H5Tget_size(type.get());
+  if (H5Tget_class(type.get()) != H5T_STRING || H5Tis_variable_str(type.get()) != 0 ||
+      bytes == 0 || bytes > internal::kMaxAttributeBytes ||
+      H5Tequal(type.get(), internal::string_type(bytes).get()) <= 0) {
+    return "not fixed-length NUL-padded UTF-8 text, as the gamut/1 writer stores it";
+  }
+  std::string raw(bytes, '\0');
+  if (H5Aread(attr.get(), type.get(), &raw[0]) < 0) return "the value cannot be read";
+  if (raw == std::string(1, '\0')) raw.clear();
+  if (raw.find('\0') != std::string::npos || !internal::valid_utf8(raw)) {
+    return "text padded, holding a NUL or not UTF-8; the gamut/1 writer sizes text to its bytes";
+  }
+  text = std::move(raw);
+  return {};
+}
+
 // --- the walk --------------------------------------------------------------
 
 struct Node {
@@ -498,13 +535,16 @@ const char kMachineryText[] = "dimension-scale machinery; the draft writes its o
 // Why an attribute outside the mapping is not carried.
 std::string other_attribute(const std::string& a) {
   static const std::map<std::string, const char*> known = {
-      {"trained_on", "model lineage; models are not mapped"},
-      {"evaluated_from", "model lineage; models are not mapped"},
+      {"trained_on", "the data files a model was trained on: lineage the producing tool records, "
+                     "which the draft does not carry"},
+      {"evaluated_from", "the model file the data was evaluated from: lineage the draft does not "
+                         "carry"},
       {"axis", "the axis of a coordinate derivative or of a component this mapping does not "
                "carry"},
       {"vector", "a vector component this mapping does not carry"},
-      {"model", "names a model that computes the values; models are not mapped"},
-      {"output", "names a model output; models are not mapped"},
+      {"model", "names a model that computes the values; carried only on a scalar result of a "
+                "model file"},
+      {"output", "names a model's output; carried only on a scalar result of a model file"},
       {"_QuantizeBitRoundNumberOfSignificantBits",
        "a BitRound declaration, carried only on a floating result this mapping carries"},
       {"_FillValue", "declares a fill value; the draft holds no fill values"},
@@ -519,7 +559,8 @@ class Mapper {
  public:
   Mapper(LegacyPlan& plan, const Reader& reader)
       : plan_(plan), rd_(reader), s_(reader.schema()),
-        rows_(static_cast<std::uint64_t>(reader.schema().rows)) {
+        rows_(static_cast<std::uint64_t>(reader.schema().rows)),
+        model_file_(reader.schema().kind == "model") {
     for (const auto& p : s_.parameters) coordinates_.push_back(p.name);
     for (const auto& l : s_.labels) coordinates_.push_back(l.name);
     std::sort(coordinates_.begin(), coordinates_.end(), bytes_less);
@@ -582,9 +623,14 @@ class Mapper {
       attribute = [this](const std::string& a) { return root_attribute(a); };
     } else if (plain && name == "row") {
       values_.insert(n.path);
-      const auto why = storage_problem(rd_.file(), n.path, H5T_STD_I64LE, rows_ == 0);
-      object = why.empty() ? Verdict{kPreserved, "the row IDs, exact and in order"}
-                           : Verdict{kBlocked, why};
+      auto why = storage_problem(rd_.file(), n.path, H5T_STD_I64LE, rows_ == 0);
+      if (why.empty() && model_file_ && rows_ != 0) why = "rows in a model file, which has none";
+      // A contract's layout holds no rows, so a model file's empty row
+      // dimension is the layout's own, never read as row IDs.
+      object = !why.empty()  ? Verdict{kBlocked, why}
+               : model_file_ ? Verdict{kMapped, "the empty row dimension of a model file; the "
+                                                "contract's layout holds no rows"}
+                             : Verdict{kPreserved, "the row IDs, exact and in order"};
       attribute = machinery({"CLASS", "NAME", "REFERENCE_LIST"});
     } else if (n.path == "/categories" && n.group && n.links == 1 && !s_.tables.empty()) {
       object = {kMapped, "the dictionaries are stored with their labels"};
@@ -601,6 +647,10 @@ class Mapper {
       const hid_t type = label->dtype == DType::Int64 ? H5T_STD_I64LE : H5T_STD_I32LE;
       std::string why = storage_problem(rd_.file(), n.path, type, rows_ == 0);
       if (!label_table(name)) why = "the source label needs its own same-named category table";
+      if (why.empty() && model_file_ && label->role != kCategoricalRole) {
+        why = "a label whose role is not categorical; a model contract's labels are categorical "
+              "inputs";
+      }
       object = why.empty() ? Verdict{kPreserved, "the label codes, in order and at their stored width"}
                            : Verdict{kBlocked, why};
       const auto scales = machinery({"DIMENSION_LIST"});
@@ -644,6 +694,12 @@ class Mapper {
         why = "a derivative with respect to node position, which the draft does not declare";
       } else if (!component.empty()) {
         why = component;
+      } else if (model_file_ && input &&
+                 !(param ? param->lower && param->upper : array->lower && array->upper)) {
+        why = "an input without both bounds; a model contract's input declares its domain";
+      } else if (model_file_ && r && !r->served()) {
+        why = "a result no model computes; each result of a model contract is given by one "
+              "operation";
       } else {
         const hid_t type = dtype == DType::Int64 ? H5T_STD_I64LE
                            : dtype == DType::Float32 ? H5T_IEEE_F32LE : H5T_IEEE_F64LE;
@@ -664,6 +720,10 @@ class Mapper {
           return input ? Verdict{kMapped, "the input role and its dimensions"}
                        : Verdict{kMapped, "a scalar result"};
         }
+        if (param && a == "run_group" && model_file_) {
+          return Verdict{kBlocked, "a time input's group label; a model contract's labels are "
+                                   "categorical, never a group"};
+        }
         if (param && a == "run_group" && !param->run_group.empty()) {
           return Verdict{kPreserved, "the time input's group label"};
         }
@@ -671,7 +731,12 @@ class Mapper {
           return real_attribute(n.path, a, "the input bound in its declared units");
         }
         if (r && !field.kind && a == "coordinates") return coordinates(n.path);
-        if (r && a == kRoundAttr) return rounding(*r);
+        if (r && model_file_ && (a == "model" || a == "output")) return served(n.path, a, *r);
+        if (r && a == kRoundAttr) {
+          return model_file_ ? Verdict{kBlocked, "a BitRound declaration, which a model contract "
+                                                 "does not carry"}
+                             : rounding(*r);
+        }
         if (r) {
           const auto& rel = r->relation;
           if (a == "q" && rel.q) return real_attribute(n.path, a, "the quantile probability");
@@ -833,6 +898,37 @@ class Mapper {
                    : Verdict{kBlocked, "a label group without labels, which the gamut/1 writer "
                                        "does not restore"};
       attribute = machinery({});
+    } else if (model_file_ && n.path == kModels && n.group && n.links == 1) {
+      object = {kMapped, "the models, each the operation of the contract named by its model ID"};
+      attribute = machinery({});
+    } else if (model_file_ && n.group && n.links == 1 && n.top == kModels &&
+               n.path.find('/', n.top.size() + 1) == std::string::npos) {
+      std::map<std::string, Verdict> verdicts;
+      object = model_group(n, verdicts);
+      attribute = [verdicts = std::move(verdicts)](const std::string& a) { return verdicts.at(a); };
+    } else if (const std::string id = holder(n.path); !id.empty()) {
+      // Inside a decided model: read_operation_data has accounted for every
+      // object and attribute here, or refused the model whole.
+      decided_.insert(n.path);
+      const std::string leaf = n.path.substr(n.path.rfind('/') + 1);
+      if (refused_models_.count(id)) {
+        object = {kBlocked, kModelRefused};
+        attribute = [](const std::string&) { return Verdict{kBlocked, kModelRefused}; };
+      } else if (n.group) {
+        object = {kPreserved, "a nested dictionary of the model's numbers, under its own key"};
+        attribute = [](const std::string&) { return Verdict{kPreserved, kModelNumber}; };
+      } else if (n.dataset && internal::reserved_name(leaf)) {
+        object = {kMapped, "the bare dimension of one axis of a model array, which the codec "
+                           "writes again"};
+        attribute = machinery({"CLASS", "NAME", "REFERENCE_LIST"});
+      } else if (n.dataset) {
+        object = {kPreserved, "an array or list of strings of the model's numbers: its key, "
+                              "dtype, shape and values exactly"};
+        attribute = machinery({"DIMENSION_LIST"});
+      } else {
+        object.detail = "neither a group nor a dataset; not carried";
+        attribute = [](const std::string&) { return Verdict{kBlocked, "on an object not carried"}; };
+      }
     } else if (n.path == "/notes" && n.group && n.links == 1) {
       std::map<std::string, Verdict> verdicts;
       object = public_notes(n, verdicts);
@@ -856,9 +952,11 @@ class Mapper {
   // another column already prevents the table from being lifted.
   void check_values(bool complete) {
     if (!complete) return unchecked("the inventory is incomplete");
+    // A refused model or column is a refusal of its own content; the other
+    // columns are still checked.
     for (const LegacyItem& item : plan_.items) {
       if (item.status == kBlocked && item.attribute.empty() && item.path != "/" &&
-          !values_.count(item.path)) {
+          !values_.count(item.path) && !decided_.count(item.path)) {
         return unchecked("the file holds objects this mapping does not carry");
       }
     }
@@ -1354,6 +1452,9 @@ class Mapper {
         bool missing = false;
         q.values.visit([&](auto& values) {
           values.resize(count);
+          // A served result declares its type and shape. Asking the
+          // original reader for observations would request a prediction.
+          if (model_file_ && result && count == 0) return;
           // A changing mesh's field is packed as stored, its rows end to end.
           if (kind && changing_mesh()) {
             read_whole(field_object(*kind, q.name), type, values.data(), count);
@@ -1391,10 +1492,15 @@ class Mapper {
       });
     }
     try {
-      validate(study);
-      plan_.study = std::move(study);
+      if (model_file_) {
+        plan_.projection = contract(std::move(study));
+      } else {
+        validate(study);
+        plan_.projection = std::move(study);
+      }
     } catch (const Error& e) {
-      block(item_path(e.path()), "the study it maps to is refused: " + rule_text(e.rule()));
+      block(item_path(e.path()), std::string(model_file_ ? "the model contract" : "the study") +
+                                     " it maps to is refused: " + rule_text(e.rule()));
     }
   }
 
@@ -1412,7 +1518,13 @@ class Mapper {
   // cell objects or none, per run one instance per row, and cells in an
   // empty catalog only beside a cell field or label, which alone declare
   // them there. It may hold no node, with no instance.
+  //
+  // A model file's mesh is never mapped: a contract's layout holds no support.
   std::string mesh_problem() const {
+    if (model_file_) {
+      return "a mesh in a model file; a model contract's quantities lie on no support, so its "
+             "mesh, fields, mesh labels and coordinates are not mapped";
+    }
     const internal::Mesh& m = s_.mesh;
     const File& f = rd_.file();
     const bool changing = m.kind == "changing";
@@ -1466,7 +1578,7 @@ class Mapper {
              "writer stores them";
     }
     if (!m.coordinate_model.empty() || !m.coordinate_output.empty()) {
-      return "coordinates computed by a model; models are not mapped";
+      return "coordinates a model computes, which the draft does not declare";
     }
     if (!changing && m.n_nodes < 1) {
       return "a mesh without nodes, which the gamut/1 writer cannot restore";
@@ -1861,6 +1973,13 @@ class Mapper {
       }
       return "/" + name;
     }
+    // A contract's operation is the model of its name.
+    const std::string operation = "operation/";
+    if (path.compare(0, operation.size(), operation) == 0) {
+      const std::string rest = path.substr(operation.size());
+      return std::string(kModels) + "/" + rest.substr(0, rest.find('/'));
+    }
+    if (path == "operation") return kModels;
     return path == "row" ? "/row" : "/";
   }
 
@@ -1965,6 +2084,155 @@ class Mapper {
     return {kMapped, "public notes on the study"};
   }
 
+  // The contract of a model file every item of which is carried: `layout`,
+  // the study of no rows, at revision 1, and the operation of each model's
+  // ID with the type, repr, inputs and numbers checked at its group and the
+  // results naming it as outputs. Validated with the original file_id in
+  // place of the one the caller gives it, then left without one.
+  Contract contract(Study layout) {
+    Contract c;
+    c.layout = std::move(layout);
+    for (const internal::Model& m : s_.models) {
+      const auto numbers = numbers_.find(m.id);
+      if (numbers == numbers_.end()) {
+        throw Error("M6", "the numbers of the model were not read", "operation/" + m.id);
+      }
+      Operation op;
+      op.type = m.type;
+      if (!m.repr.empty()) op.repr = m.repr;   // a stored empty repr is blocked
+      op.inputs = m.inputs;
+      for (const internal::Result& r : s_.results) {
+        if (r.model == m.id) op.outputs.emplace(r.name, r.output);
+      }
+      op.numbers = std::move(numbers->second);
+      c.operations.emplace(m.id, std::move(op));
+    }
+    c.layout.metadata.revision = 1;
+    c.layout.metadata.file_id = s_.file_id;
+    validate_contract(c);
+    c.layout.metadata.file_id.reset();
+    return c;
+  }
+
+  // A model becomes the operation of its ID: its numbers are read now, by
+  // read_operation_data with every model's arrays counted together, and
+  // kept for the contract. `type`, `inputs` and `repr` are decided apart
+  // (model_attribute); any other attribute is one of its numbers.
+  Verdict model_group(const Node& n, std::map<std::string, Verdict>& verdicts) {
+    const std::string id = n.path.substr(n.top.size() + 1);
+    decided_.insert(n.path);
+    const auto m = std::find_if(s_.models.begin(), s_.models.end(),
+                                [&](const internal::Model& x) { return x.id == id; });
+    const internal::Model* model = m == s_.models.end() ? nullptr : &*m;
+    std::string why;
+    if (model == nullptr) {
+      why = "a model group the source schema does not list";
+    } else if (!accepted([&] { check_name(id, "operation/" + id); })) {
+      why = "the model ID is outside the draft's rules for an operation name";
+    } else {
+      try {
+        numbers_.emplace(id, read_operation_data(rd_.file(), n.path, model_bytes_, true));
+      } catch (const Error& e) {
+        why = "its numbers cannot be carried: " + rule_text(e.rule());
+      }
+    }
+    if (!why.empty()) refused_models_.emplace(id, why);
+    for (const std::string& a : n.attrs) {
+      if (a == "type" || a == "inputs" || a == "repr") {
+        verdicts[a] = model_attribute(n.path, a, model);
+      } else {
+        verdicts[a] = why.empty() ? Verdict{kPreserved, kModelNumber} : Verdict{kBlocked, kModelRefused};
+      }
+    }
+    if (!why.empty()) return {kBlocked, why};
+    return {kPreserved, "a model: the operation of the same ID, its numbers exactly as the codec "
+                        "reads them"};
+  }
+
+  // The model's own attribute `a` as the gamut/1 writer stores it, and what
+  // the reader took from it: the type an operation's type may be; the
+  // inputs joined by single spaces, each a parameter, an array or a
+  // categorical label, none twice; a repr of 1 to kMaxReprBytes bytes.
+  Verdict model_attribute(const std::string& path, const std::string& a,
+                          const internal::Model* m) const {
+    std::string text;
+    const std::string why = stored_text(rd_.file(), path, a, text);
+    if (!why.empty()) return {kBlocked, why};
+    if (m == nullptr) return {kBlocked, "on a model the source schema does not list"};
+    const std::string& read = a == "type" ? m->type : a == "repr" ? m->repr : text;
+    if (text != read) return {kBlocked, "text the gamut/1 reader does not take as stored"};
+    if (a == "type") {
+      if (!accepted([&] { check_operator(text, "M2", path); })) {
+        return {kBlocked, "a type outside the draft's rules: 1 to " +
+                              std::to_string(kMaxOperatorBytes) + " bytes of UTF-8 without NUL"};
+      }
+      return {kPreserved, "the operation's type, exactly; never resolved or run"};
+    }
+    if (a == "repr") {
+      if (text.empty()) {
+        return {kBlocked, "an empty repr, which the gamut/1 reader takes as none and the draft "
+                          "refuses"};
+      }
+      if (text.size() > kMaxReprBytes) {
+        return {kBlocked, "a repr longer than the " + std::to_string(kMaxReprBytes) +
+                              " bytes the draft holds"};
+      }
+      return {kPreserved, "the operation's description, exactly"};
+    }
+    std::string joined;
+    for (const std::string& in : m->inputs) joined += (joined.empty() ? "" : " ") + in;
+    if (text != joined) {
+      return {kBlocked, "input names not separated by single spaces, as the gamut/1 writer "
+                        "writes them"};
+    }
+    if (m->inputs.size() > kMaxPorts) {
+      return {kBlocked, "more than " + std::to_string(kMaxPorts) +
+                            " inputs, the most an operation takes"};
+    }
+    std::set<std::string> seen;
+    for (const std::string& in : m->inputs) {
+      if (!seen.insert(in).second) return {kBlocked, "names one input twice"};
+      if (in == "coordinates") {
+        return {kBlocked, "takes the mesh's coordinates, which a model contract does not hold"};
+      }
+      const internal::Label* l = s_.label(in);
+      if (l != nullptr && l->role != kCategoricalRole) {
+        return {kBlocked, "takes a label whose role is not categorical; a model contract's labels "
+                          "are categorical inputs"};
+      }
+      if (l == nullptr && !s_.parameter(in) && !s_.array(in)) {
+        return {kBlocked, "names an input the file does not declare"};
+      }
+    }
+    return {kPreserved, "the operation's inputs, in the order the model takes them"};
+  }
+
+  // A scalar result's `model` or `output` as the gamut/1 writer stores it:
+  // the operation that gives the result, or the operation's key for it.
+  Verdict served(const std::string& path, const std::string& a, const internal::Result& r) const {
+    std::string text;
+    std::string why = stored_text(rd_.file(), path, a, text);
+    if (why.empty() && text != (a == "model" ? r.model : r.output)) {
+      why = "text the gamut/1 reader does not take as stored";
+    }
+    if (!why.empty()) return {kBlocked, why};
+    return a == "model" ? Verdict{kPreserved, "the model giving this result: the operation of the "
+                                              "same ID"}
+                        : Verdict{kPreserved, "the model's key for this result: the operation's "
+                                              "output key, exactly"};
+  }
+
+  // The ID of the decided model holding the object at `path`, strictly
+  // below /models/<id>; empty for any other path.
+  std::string holder(const std::string& path) const {
+    const std::string prefix = std::string(kModels) + "/";
+    if (!model_file_ || path.compare(0, prefix.size(), prefix) != 0) return {};
+    const auto slash = path.find('/', prefix.size());
+    if (slash == std::string::npos) return {};
+    const std::string id = path.substr(prefix.size(), slash - prefix.size());
+    return numbers_.count(id) || refused_models_.count(id) ? id : std::string();
+  }
+
   // A writer regenerates this optional CF list. It cannot restore a
   // producer's different set of references.
   Verdict coordinates(const std::string& path) const {
@@ -2006,6 +2274,10 @@ class Mapper {
   }
 
   Verdict root_attribute(const std::string& a) const {
+    if (a == "generalisation_group" && model_file_) {
+      return {kBlocked, "a generalisation group, which a model contract does not name: which rows "
+                        "trained a model is not its claim"};
+    }
     if (a == "generalisation_group" && !s_.generalisation_group.empty()) {
       return {kPreserved, "the group label for holding out whole groups"};
     }
@@ -2013,7 +2285,8 @@ class Mapper {
     if (a == "kind") {
       return s_.kind == "data" ? Verdict{kMapped, "a data file; a draft study has no content "
                                                   "attribute"}
-                               : Verdict{kBlocked, "a model file; models are not mapped"};
+                               : Verdict{kMapped, "a model file; a model contract: a layout of no "
+                                                  "rows and an operation per model"};
     }
     if (a == "file_id" && s_.file_id.empty()) return {kBlocked, "empty source file ID"};
     // External files with dense attributes can exceed the gamut/1
@@ -2078,6 +2351,9 @@ class Mapper {
       if (n.top == "/notes") {
         return "inside /notes, where the gamut/1 writer stores attributes only; not carried";
       }
+      if (n.top == kModels && model_file_) {
+        return "inside /models but not part of a model this mapping carries";
+      }
       return n.top == "/private" ? "inside /private: a producer's record, never interpreted or "
                                    "carried"
                                  : "inside " + n.top + ", which is not mapped";
@@ -2087,10 +2363,10 @@ class Mapper {
       static const std::map<std::string, const char*> groups = {
           {"categories", "a category container with no matching labels"},
           {"mesh", "a mesh and its fields; meshes are not mapped"},
-          {"models", "models; models are not mapped"},
+          {"models", "models in a data file; only a model file's models become operations"},
           {"private", "a producer's private records, never interpreted or carried"},
           {"VTKHDF", "a VTK view, which the draft does not carry"}};
-      if (s_.result(name) != nullptr) return "a result computed by a model; models are not mapped";
+      if (s_.result(name) != nullptr) return "a result stored as a group, which this mapping does not carry";
       const auto it = groups.find(name);
       return it != groups.end() ? it->second : "a group gamut/1 does not define; not carried";
     }
@@ -2105,6 +2381,7 @@ class Mapper {
   const Reader& rd_;
   const Schema& s_;
   std::uint64_t rows_;
+  bool model_file_;            // a model file, projected to a contract
   std::vector<std::string> coordinates_;
   std::set<std::string> values_;                  // columns with values to inspect
   std::map<std::string, std::size_t> objects_;    // object path -> its item
@@ -2112,6 +2389,10 @@ class Mapper {
   KeyedNotes keyed_notes_;     // the accepted public notes; a refused one blocks the plan
   std::string mesh_problem_;   // why the mesh is not mapped; empty when it is
   bool cells_ = false;         // the mapped mesh has cells
+  std::map<std::string, internal::Dict> numbers_;        // model ID -> its numbers, accepted
+  std::map<std::string, std::string> refused_models_;    // model ID -> why its numbers are not
+  std::size_t model_bytes_ = 0;    // the accepted models' arrays as stored, together
+  std::set<std::string> decided_;  // model objects whose verdict is their own content's
 };
 
 }  // namespace
@@ -2154,7 +2435,7 @@ LegacyPlan inspect_legacy(const std::string& path) {
     plan.items.push_back({"/", "", kBlocked, "cannot be inspected: the inspection failed"});
   }
   if (any_blocked(plan)) {
-    plan.study.reset();
+    plan.projection.reset();
     plan.round_widths.clear();
   }
   return plan;

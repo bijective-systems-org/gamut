@@ -1,6 +1,6 @@
-"""Inspect, lift and restore gamut/1 tables and meshes with exchange_migrate.
+"""Inspect, lift and restore gamut/1 studies and models with exchange_migrate.
 
-python3 migration.py /abs/path/exchange_migrate /abs/path/libgamut.dylib [tables|points|cells]
+python3 migration.py /abs/path/exchange_migrate /abs/path/libgamut.dylib [tables|points|cells|models]
 """
 
 import hashlib
@@ -1320,8 +1320,124 @@ def tables():
     print("table migration: ok")
 
 
+def model_declarations(root):
+    def swap_dimensions(table):
+        x, y = table.dims[0][0], table.dims[1][0]
+        table.dims[0].detach_scale(x)
+        table.dims[1].detach_scale(y)
+        table.dims[1].attach_scale(x)
+        table.dims[0].attach_scale(y)
+
+    class Stored:
+        type = "example.surface/1"
+
+        def save(self):
+            return {"column": ["wall", "coating"], "scale": -0., "description": None,
+                    "lookup": {"active": True, "code": 2**53 + 1,
+                               "table": np.array([[1., -0.], [3., 4.]])}}
+
+    class NoParameters:
+        type = "example.scalar/2"
+
+        def save(self):
+            return {}
+
+    src, draft, restored = (root / name for name in ("source.gamut", "model.nc", "restored.gamut"))
+    with gamut.create_model(
+            str(src), writer=WRITER, title="Surface response", portion_marking=MARKING,
+            parameters={"plies": {"units": "1", "dtype": "int64", "lower": 1, "upper": 10}},
+            arrays={"wall": {"units": "K", "role": "condition", "length": 1,
+                             "lower": 250., "upper": 400.}},
+            labels={"coating": {"role": "categorical", "categories": ["white", "grey", "black"]}},
+            scalars={"force": {"units": "N", "model": "first", "output": "normal"},
+                     "flux": {"units": "W m-2", "model": "second", "output": "heat"}}) as f:
+        f.add_model("first", NoParameters(), ["plies"])
+        f.add_model("second", Stored(), ["coating", "wall"], repr="coated plate")
+    check(gamut.validate(str(src)).ok, "invalid original model fixture")
+    before = stamp(src)
+    _, receipt = succeeds("lift", src, draft, NEW_ID, records=RECEIPT - {"copy_bytes"})
+    succeeds("restore", src, draft, restored, before[1], receipt["draft_bytes"][1], records=RECEIPT)
+    check(before == stamp(src) and gamut.validate(str(restored)).ok, "model restore")
+    with h5py.File(draft) as d:
+        check(d.attrs["gamut_content"] == b"model" and d.attrs["revision"] == 1, "identity")
+        check(d.attrs["marking"] == MARKING.encode(), "model marking")
+        check(d["wall"].shape == (0, 1) and d["plies"].shape == (0,), "array or scalar")
+        check(d["plies"].dtype == np.dtype("<i8"), "input type")
+        check(d["coating"].attrs["gamut_labels"] == b"white/grey/black", "category order")
+        first, second = (d["gamut_operators"][k] for k in ("first", "second"))
+        check(not len(first["data"]) and not len(first["data"].attrs), "empty dictionary")
+        check(second.attrs["inputs"] == b"coating/wall", "public input order")
+        check(second.attrs["results"] == b"flux" and second.attrs["outputs"] == b"heat", "binding")
+        np.testing.assert_equal(second["data/column"][:], [b"wall", b"coating"])
+    with gamut.open(str(src)) as a, gamut.open(str(restored)) as b:
+        for name in (None, "models/first", "models/second", "wall", "plies", "coating", "flux", "force"):
+            check(a.describe(name) == b.describe(name), f"changed declaration {name}")
+        check(a.categories("coating") == b.categories("coating"), "label table")
+        check(b.model_numbers("first") == {}, "unexpected model data")
+        nums = b.model_numbers("second")
+        check(nums["description"] is None and np.signbit(nums["scale"]), "null and signed zero")
+        check(nums["lookup"]["active"] is True and nums["lookup"]["code"] == 2**53 + 1,
+              "boolean or integer")
+        check(nums["lookup"]["table"].tobytes() == Stored().save()["lookup"]["table"].tobytes(),
+              "typed data")
+    # Each altered draft has its own valid receipt. Its declarations or
+    # stored numbers no longer agree with the original.
+    for key in ("inputs", "outputs", "type", "value", "marking", "bound",
+                "columns", "dimensions", "missing_data", "extra_attribute"):
+        altered, out = root / "altered.nc", root / "unused.gamut"
+        shutil.copyfile(draft, altered)
+        with h5py.File(altered, "r+") as d:
+            op = d["gamut_operators/second"]
+            if key == "value":
+                op["data/lookup/table"][0, 1] = 0.
+            elif key == "columns":
+                op["data/column"][:] = [b"coating", b"wall"]
+            elif key == "dimensions":
+                table = op["data/lookup/table"]
+                swap_dimensions(table)
+            elif key == "missing_data":
+                del d["gamut_operators/first/data"]
+            elif key == "extra_attribute":
+                op["data/column"].attrs["comment"] = "order"
+            elif key == "marking":
+                d.attrs.modify("marking", MARKING.rstrip().encode())
+            elif key == "bound":
+                d["wall"].attrs.modify("gamut_lower", 251.)
+            else:
+                op.attrs.modify(key, {"inputs": b"wall/coating", "outputs": b"loss",
+                                      "type": b"example.surface/2"}[key])
+        prior = stamp(altered)
+        refused("restore", src, altered, out, before[1], prior[1], target=out)
+        check(before == stamp(src) and prior == stamp(altered), f"{key}: changed an input")
+
+    # A model can be valid for the original reader yet not representable
+    # in full. Preserve the original even when the output path is occupied.
+    blocked_model = root / "blocked.gamut"
+    for key in ("trained_on", "annotation", "empty_description", "axes"):
+        shutil.copyfile(src, blocked_model)
+        with h5py.File(blocked_model, "r+") as f:
+            op = f["models/second"]
+            if key == "trained_on":
+                f.attrs.create(key, b"parent", dtype=h5py.string_dtype("utf-8", 6))
+            elif key == "annotation":
+                op["column"].attrs["comment"] = np.bytes_("important")
+            elif key == "empty_description":
+                op.attrs.modify("repr", b"")
+            else:
+                table = op["lookup/table"]
+                swap_dimensions(table)
+        prior = stamp(blocked_model)
+        if key == "trained_on":
+            statuses, blocked = inspected(blocked_model)
+            check(b"/" in blocked and statuses[(b"/", b"trained_on")] == "blocked",
+                  "training reference dropped")
+        refused("lift", blocked_model, out, NEW_ID, target=out, code=2)
+        refused("lift", blocked_model, draft, NEW_ID, target=draft, code=2)
+        check(stamp(blocked_model) == prior, f"changed {key} input")
+
+
 if __name__ == "__main__":
-    groups = sys.argv[3:] or ["tables", "points", "cells"]
+    groups = sys.argv[3:] or ["tables", "points", "cells", "models"]
     for group in groups:
         if group == "tables":
             tables()
@@ -1329,6 +1445,10 @@ if __name__ == "__main__":
             with tempfile.TemporaryDirectory() as tmp:
                 point_sets(Path(tmp))
             print("point migration: ok")
+        elif group == "models":
+            with tempfile.TemporaryDirectory() as tmp:
+                model_declarations(Path(tmp))
+            print("model migration: ok")
         elif group == "cells":
             with tempfile.TemporaryDirectory() as tmp:
                 declared_precision(Path(tmp))

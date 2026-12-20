@@ -1,5 +1,23 @@
 // A read-only inventory of a gamut/1 file and its exact forward mapping to
-// a gamut-draft/2 study. Internal. The caller holds the core's HDF5 lock.
+// a gamut-draft/2 study, or for a model file to a model contract. Internal.
+// The caller holds the core's HDF5 lock.
+//
+// A model file becomes a contract (contract.hpp) whose layout is the study
+// of no rows its parameters, arrays, labels, scalar results and constants
+// map to, by the rules below, at revision 1 and without a file_id, which the
+// caller gives it. Each model /models/<id> becomes the operation <id>: its
+// `type` exactly, `inputs` in their stored order (never the order of any
+// columns among its numbers), `repr` when present, each scalar result naming
+// it by `model` as an output under the result's `output` key, and its numbers
+// as read_operation_data reads them, typed and with nulls kept. The bare
+// dimensions of the numbers' arrays are mapped: the codec writes them again.
+// Each of these is stored as the gamut/1 writer stores it or is blocked:
+// text sized to its bytes, inputs joined by single spaces, no empty repr.
+// Never mapped, and so blocking: a mesh, fields, mesh labels or coordinates,
+// a model taking coordinates, a label input whose role is not categorical,
+// an input without both bounds, a time input's run group, a BitRound
+// declaration, and lineage (trained_on, evaluated_from). Nothing is run,
+// resolved or inferred: which rows trained a model is not the contract's.
 //
 // A shared mesh with fixed float64 coordinates becomes the fixed support
 // kLegacySupport. Its site IDs are the zero-based node positions, in order:
@@ -64,8 +82,10 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <variant>
 #include <vector>
 
+#include "contract.hpp"
 #include "study.hpp"
 
 namespace gamut_core {
@@ -78,9 +98,11 @@ const char kLegacySupport[] = "mesh";
 // path ("/" for the root); `attribute` names an attribute of that object, or
 // is empty for the object itself. `status` is one of:
 //   "preserved"  carried into the study exactly (row IDs, values, units,
-//                a non-empty portion_marking, a public note);
+//                a non-empty portion_marking, a public note; a model's
+//                type, inputs, repr and numbers);
 //   "mapped"     represented by the draft's own layout instead (format and
-//                kind, role, dimension-scale machinery, an empty marking);
+//                kind, role, dimension-scale machinery, an empty marking,
+//                a model file's empty rows);
 //   "source"     file_id, writer and created, kept for restoration;
 //   "blocked"    not carried; `detail` says why.
 // `detail` never quotes a value or an attribute's contents.
@@ -91,9 +113,15 @@ struct LegacyItem {
   std::string detail;
 };
 
-// Every item of a valid file, or the refusals of an invalid one. `study` is
-// present only when no item is blocked and the projected study passed the
-// draft's validation. The study has no identity. The last members belong to
+// What a file projects to: a data file's study or a model file's contract.
+using Projection = std::variant<Study, Contract>;
+
+// Every item of a valid file, or the refusals of an invalid one.
+// `projection` is present only when no item is blocked and the projection
+// passed the draft's validation: a Study for a data file, a Contract for a
+// model file, validated by validate_contract with the original file_id
+// standing in for its own. Neither has a file_id; the contract's layout
+// alone has a revision, 1. The last members belong to
 // the original, verbatim, once it passes gamut/1 validation. `support_id` is
 // its mesh's digest, empty without a shared mesh, which gamut/1 validation found
 // equal to the digest of the node count, then the cells of a mesh with
@@ -102,7 +130,7 @@ struct LegacyItem {
 // `round_widths` records the original attribute type by quantity name.
 struct LegacyPlan {
   std::vector<LegacyItem> items;
-  std::optional<Study> study;
+  std::optional<Projection> projection;
   std::string file_id, writer, created, support_id;
   std::map<std::string, DType> round_widths;
 };

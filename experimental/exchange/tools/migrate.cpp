@@ -1,4 +1,4 @@
-// A round trip for one class of gamut/1 file. This test program owns the
+// A round trip for supported gamut/1 studies and models. The tool owns the
 // receipt and the two encodings. Neither library opens the other's files.
 #include <cstddef>
 #include <cstdint>
@@ -109,7 +109,27 @@ core::Geometry geometry_at(const ex::Study& study, const ex::Support& mesh, std:
   return g;
 }
 
-void write_legacy(ex::Study study, const ex::LegacyPlan& source, const string& path) {
+ex::Study& layout(ex::Projection& p) {
+  if (auto* study = std::get_if<ex::Study>(&p)) return *study;
+  return std::get<ex::Contract>(p).layout;
+}
+
+ex::Projection read_draft(const string& path, const ex::Projection& expected) {
+  if (std::holds_alternative<ex::Study>(expected)) return ex::read_study(path);
+  return ex::read_contract(path);
+}
+
+bool same(const ex::Projection& a, const ex::Projection& b) {
+  if (a.index() != b.index()) return false;
+  if (const auto* s = std::get_if<ex::Study>(&a)) {
+    return ex::same_study(*s, std::get<ex::Study>(b));
+  }
+  return ex::same_contract(std::get<ex::Contract>(a), std::get<ex::Contract>(b));
+}
+
+void write_legacy(ex::Projection actual, const ex::LegacyPlan& source, const string& path) {
+  auto& study = layout(actual);
+  const auto* model = std::get_if<ex::Contract>(&actual);
   // The study matches the source's projection. Its site and cell IDs are
   // local positions, and each instance is present in first-use order.
   auto* mesh = study.supports.empty() ? nullptr : &study.supports.front();
@@ -118,7 +138,8 @@ void write_legacy(ex::Study study, const ex::LegacyPlan& source, const string& p
   }
   const string kind = !mesh ? "" : mesh->changing() ? "changing" : "shared";
   const string per = !mesh || mesh->fixed() ? "fixed" : mesh->group ? "group:" + *mesh->group : "run";
-  auto writer = core::Writer::create(path, source.writer, kind, per);
+  auto writer = model ? core::Writer::create_model(path, source.writer, kind, per)
+                      : core::Writer::create(path, source.writer, kind, per);
   try {
     writer->keep_identity(source.file_id, source.created);
     if (mesh) {
@@ -206,6 +227,17 @@ void write_legacy(ex::Study study, const ex::LegacyPlan& source, const string& p
         if (q.round_bits) {
           r.rounding = core::RoundDeclaration{*q.round_bits, source.round_widths.at(q.name)};
         }
+        if (model) {
+          // Validation requires exactly one binding for each result.
+          for (const auto& entry : model->operations) {
+            const auto& outputs = entry.second.outputs;
+            const auto producer = outputs.find(q.name);
+            if (producer == outputs.end()) continue;
+            r.model = entry.first;
+            r.output = producer->second;
+            break;
+          }
+        }
         writer->declare_result(r);
       } else if (q.axes.empty()) {
         writer->declare_parameter(
@@ -237,6 +269,12 @@ void write_legacy(ex::Study study, const ex::LegacyPlan& source, const string& p
       }
       std::vector<double>().swap(mesh->points);  // the batch now holds the positions
     }
+    if (model) {
+      for (const auto& entry : model->operations) {
+        const auto& op = entry.second;
+        writer->add_model(entry.first, op.type, op.inputs, op.numbers, op.repr.value_or(""));
+      }
+    }
     if (batch.runs) writer->add_runs(batch);
     writer->close();
   } catch (...) {
@@ -267,9 +305,9 @@ int run(int argc, char** argv) {
     std::cout << item.status << '\t' << field(item.path) << '\t' << field(item.attribute)
               << '\t' << field(item.detail) << '\n';
   }
-  if (!plan.study) return 2;
+  if (!plan.projection) return 2;
   record("source_bytes", original);
-  auto& expected = *plan.study;
+  auto& expected = *plan.projection;
   const auto& old_id = plan.file_id;
   std::cout << "legacy\t" << field(old_id) << '\t' << field(plan.writer)
             << '\t' << field(plan.created) << '\n';
@@ -277,20 +315,21 @@ int run(int argc, char** argv) {
 
   const string draft = argv[3];
   Stamp projection;
-  ex::Study actual;
+  ex::Projection actual;
   if (restore) {
     projection = stamp(draft);
     if (projection.digest != argv[6]) throw runtime_error("draft differs from receipt");
-    actual = ex::read_study(draft);
+    actual = read_draft(draft, expected);
   }
-  const string new_id = lift ? argv[4] : actual.metadata.file_id.value_or("");
+  const string new_id = lift ? argv[4] : layout(actual).metadata.file_id.value_or("");
   if (new_id.empty() || new_id == old_id) throw runtime_error("the draft needs its own file ID");
   std::cout << "draft_id\t" << field(new_id) << '\n';
-  expected.metadata.file_id = new_id;
-  ex::validate(expected);
+  layout(expected).metadata.file_id = new_id;
+  if (const auto* c = std::get_if<ex::Contract>(&expected)) ex::validate_contract(*c);
+  else ex::validate(std::get<ex::Study>(expected));
   if (restore) {
-    if (!ex::same_study(actual, expected)) throw runtime_error("draft differs from source study");
-    expected.metadata.file_id.reset();
+    if (!same(actual, expected)) throw runtime_error("draft differs from source projection");
+    layout(expected).metadata.file_id.reset();
   }
 
   // Compare the closed file and bind its bytes before taking the output
@@ -299,7 +338,7 @@ int run(int argc, char** argv) {
   char note[1024]{};
   auto write = [&](const string& staged) {
     if (lift) {
-      ex::write_fresh(expected, staged);
+      std::visit([&](const auto& content) { ex::write_fresh(content, staged); }, expected);
     } else {
       // Release the verified draft before reading the staged copy.
       write_legacy(std::move(actual), plan, staged);
@@ -307,11 +346,11 @@ int run(int argc, char** argv) {
   };
   auto matches = [&](const string& staged) {
     output = stamp(staged);
-    if (lift) return ex::same_study(ex::read_study(staged), expected);
+    if (lift) return same(read_draft(staged, expected), expected);
     auto back = ex::inspect_legacy(staged);
-    return back.study && back.file_id == old_id && back.writer == plan.writer &&
+    return back.projection && back.file_id == old_id && back.writer == plan.writer &&
            back.created == plan.created && back.support_id == plan.support_id &&
-           back.round_widths == plan.round_widths && ex::same_study(*back.study, expected);
+           back.round_widths == plan.round_widths && same(*back.projection, expected);
   };
   if (!std::cout.flush()) throw runtime_error("cannot write the migration report");
   ex::publish_checked(lift ? draft : argv[4], note, sizeof(note), write, matches);
