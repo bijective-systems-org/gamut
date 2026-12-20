@@ -72,13 +72,13 @@ bool same_metadata(const Metadata& m, const Metadata& n) {
 // nor two supports of different widths, even with no site.
 bool same_support(const Support& a, const Support& b) {
   return a.kind == b.kind && a.dimensions == b.dimensions && a.units == b.units &&
-         a.site_ids == b.site_ids &&
-         a.points == b.points && a.instance_ids == b.instance_ids && a.geometry == b.geometry &&
+         a.site_ids == b.site_ids && same_bits(a.points, b.points) &&
+         a.instance_ids == b.instance_ids && a.geometry == b.geometry &&
          a.selectors == b.selectors && a.row_offsets == b.row_offsets;
 }
 
 bool same_axis(const Axis& a, const Axis& b) {
-  return a.kind == b.kind && a.units == b.units && a.coordinates == b.coordinates &&
+  return a.kind == b.kind && a.units == b.units && same_bits(a.coordinates, b.coordinates) &&
          a.labels == b.labels && a.size() == b.size();
 }
 

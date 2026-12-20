@@ -7,6 +7,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <limits>
 #include <map>
 #include <optional>
@@ -237,6 +238,13 @@ class QuantityValues {
 
 // Typed data must survive publication and restoration bit for bit,
 // including signed zeros and the payloads of missing values.
+template <class T>
+bool same_bits(const std::vector<T>& a, const std::vector<T>& b) {
+  static_assert(std::is_arithmetic_v<T>);
+  return a.size() == b.size() &&
+         (a.empty() || std::memcmp(a.data(), b.data(), a.size() * sizeof(T)) == 0);
+}
+
 bool same_bits(const QuantityValues& a, const QuantityValues& b);
 
 // What a result declares it describes (gamut/1 section 6): the result `of`

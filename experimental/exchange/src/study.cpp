@@ -4,7 +4,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <cstring>
 #include <numeric>
 #include <set>
 #include <type_traits>
@@ -627,8 +626,7 @@ bool same_bits(const QuantityValues& a, const QuantityValues& b) {
   return a.visit([&](const auto& x) {
     using T = typename std::decay_t<decltype(x)>::value_type;
     const std::vector<T>* y = b.as<T>();
-    return y != nullptr && y->size() == x.size() &&
-           (x.empty() || std::memcmp(x.data(), y->data(), x.size() * sizeof(T)) == 0);
+    return y != nullptr && same_bits(x, *y);
   });
 }
 
