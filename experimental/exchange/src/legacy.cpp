@@ -377,7 +377,7 @@ class Mapper {
       object = {kPreserved, "the label names in code order"};
       attribute = machinery({"DIMENSION_LIST"});
     } else if (plain && name.compare(0, 9, "category_") == 0 && label_table(name.substr(9))) {
-      object = dimension(n.path, "the number of categories in the label's dictionary");
+      object = dimension(n.path, "the number of categories in the label's dictionary", true);
       attribute = machinery({"CLASS", "NAME", "REFERENCE_LIST"});
     } else if (label) {
       values_.insert(n.path);
@@ -409,6 +409,10 @@ class Mapper {
       std::string why;
       if (!accepted([&] { check_name(quantity, path); })) {
         why = "the quantity name is outside the draft's rules";
+      } else if (!field.empty() && internal::reserved_root_name(field)) {
+        // A nested field can be valid in the source even though the
+        // legacy writer reserves its name for a root object.
+        why = "the gamut/1 writer reserves this name and cannot restore the field";
       } else if (!units_ok) {
         why = bad_units;
       } else if (dtype != DType::Float64 && !(dtype == DType::Int64 && (input || constant)) &&
@@ -816,8 +820,9 @@ class Mapper {
 
   // The writer recreates bare dimensions without writing their scales.
   // Treat a scale with data as a coordinate variable we cannot restore.
-  Verdict dimension(const std::string& path, const char* detail) const {
-    const auto conflict = dimension_conflict(rd_.file(), path);
+  Verdict dimension(const std::string& path, const char* detail, bool growable = false) const {
+    const File& file = rd_.file();
+    const auto conflict = dimension_conflict(file, path, file.dataset_info(path), growable);
     if (!conflict.empty()) return {kBlocked, conflict};
     return {kMapped, detail};
   }

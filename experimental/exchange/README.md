@@ -558,7 +558,8 @@ Restoring the file must reproduce the original `support_id`.
 
 Cells, mesh labels, moving points, vector declarations, model references,
 empty descriptive fields and unknown attributes still block migration.
-Keep the original if you need that information.
+A nested field can have a name such as `notes` that the original writer
+reserves. Inspection blocks that field before a draft is written.
 
 For a scalar table the report checks each eligible column even when
 another column or an attribute prevents migration. If the file contains

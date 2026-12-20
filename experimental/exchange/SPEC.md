@@ -453,9 +453,9 @@ changes, define one shared dimension without a variable,
 - A coordinate variable is a dimension scale whose `NAME` is its link name.
   A dimension without variable is a dimension scale whose `NAME` begins
   `This is a netCDF dimension but not a netCDF variable.`, as netCDF-C
-  writes it. The scale has no allocated data and no custom fill value.
-  A reader refuses either with X6, since writing the dimension again
-  would discard the values.
+  writes it. The scale is one-dimensional, numeric and fixed in length.
+  It has no allocated data and no custom fill value. A reader refuses
+  either with X6, since writing the dimension again would discard values.
 - Every axis of every other dataset has exactly one dimension scale
   attached, and it is the one in the table, by object identity. A node
   quantity must use its support's scale in second position for fixed

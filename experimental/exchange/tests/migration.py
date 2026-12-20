@@ -573,6 +573,36 @@ def point_sets(root):
             f[column][index] = value
         refused("restore", src, altered, out, before[1], stamp(altered)[1], target=out)
 
+    # Axis 1 of the points must be a fixed one-dimensional scale. The
+    # legacy validator checks the attached length only for rank one.
+    for shape, maximum in [((3, 1), None), ((), None), ((3,), (None,))]:
+        other, out = root / "scale.nc", root / "unused.nc"
+        shutil.copyfile(src, other)
+        with h5py.File(other, "r+") as f:
+            mesh = f["mesh"]
+            dim, axis = mesh["coordinates"].dims[1], mesh["axis"]
+            dim.detach_scale(axis)
+            del mesh["axis"]
+            new = mesh.create_dataset("axis", shape, dtype=">f4", maxshape=maximum,
+                                      track_order=True)
+            new.make_scale(axis.attrs["NAME"])
+            dim.attach_scale(new)
+        before = stamp(other)
+        check(b"/mesh/axis" in inspected(other)[1], "coordinate dimension changed")
+        refused("lift", other, out, NEW_ID, code=2, target=out)
+        check(stamp(other) == before, "dimension changed on refusal")
+
+    for field in ("notes", "coordinates", "category_misc"):
+        other, out = root / "name.nc", root / "unused.nc"
+        shutil.copyfile(src, other)
+        path = "/mesh/node_fields/" + field
+        with h5py.File(other, "r+") as f:
+            f.move("/mesh/node_fields/cp", path)
+        before = stamp(other)
+        check(path.encode() in inspected(other)[1], "unwritable field name " + field)
+        refused("lift", other, out, NEW_ID, code=2, target=out)
+        check(stamp(other) == before, "field was renamed")
+
     for part in ("axis", "node", "node_fields/cp", "coordinates"):
         other, out = root / "extra.nc", root / "unused.nc"
         shutil.copyfile(src, other)

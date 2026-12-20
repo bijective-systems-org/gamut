@@ -12,7 +12,13 @@
 namespace gamut_core {
 namespace exchange {
 
-inline std::string dimension_conflict(const internal::File& file, const std::string& path) {
+inline std::string dimension_conflict(const internal::File& file, const std::string& path,
+                                      const internal::DsetInfo& info, bool growable = false) {
+  if (!info.is_scale || info.shape.size() != 1) return "expected a one-dimensional scale";
+  if (!growable && info.maxshape != info.shape) return "this dimension must have fixed length";
+  if (info.type.klass != H5T_INTEGER && info.type.klass != H5T_FLOAT) {
+    return "expected a numeric dimension scale";
+  }
   internal::Id dset(H5Dopen2(file.get(), path.c_str(), H5P_DEFAULT));
   if (!dset.valid()) return "cannot open the dimension scale";
   H5D_space_status_t status = H5D_SPACE_STATUS_ERROR;
