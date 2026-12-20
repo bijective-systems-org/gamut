@@ -865,6 +865,21 @@ def changing_mesh(root):
                     axis.attach_scale(f["mesh/node"])
                 refused("lift", swapped, out, NEW_ID, code=2, target=out)
                 continue
+            # Starts can increase strictly yet put a measurement in the wrong row.
+            other, out = root / "changed.gamut", root / "unused.gamut"
+            for name in ("row_node_start", "row_cell_start"):
+                shutil.copyfile(src, other)
+                with h5py.File(other, "r+") as f:
+                    f["mesh"][name][1] += 1
+                refused("lift", other, out, NEW_ID, code=2, target=out)
+            # The original reader accepts a shared support ID here, but
+            # the original writer cannot restore it on a changing mesh.
+            shutil.copyfile(src, other)
+            with h5py.File(other, "r+") as f:
+                f["mesh"].attrs.create("support_id", b"a" * 64, dtype=h5py.string_dtype("utf-8", 64))
+            status, _ = inspected(other)
+            check(status[b"/mesh", b"support_id"] == "blocked", "changing support ID")
+            refused("lift", other, out, NEW_ID, code=2, target=out)
             # Changing only one instance or one use of a repeated instance
             # must fail the comparison, even with a matching byte receipt.
             for name, index, value in (("gamut_points_mesh", (0, 0), 0.),

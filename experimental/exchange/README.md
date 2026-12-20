@@ -11,8 +11,8 @@ belong.
   1D, 2D or 3D. Choose the kind by asking what changes between rows.
   **Fixed** keeps sites and positions. **Moving** keeps the sites and
   lets their positions vary. **Changing** lets the sites themselves
-  vary. Sites can form **cells** on any of these supports. A field can give a measurement
-  at each site or on each cell.
+  vary. Sites can form **cells** on any support. A field can give a
+  measurement at each site or on each cell.
 - A **fixed axis** describes positions within a measurement. It can give
   frequencies, direction names or just the number of positions.
 - A **row label** describes a case. For example, a label can identify

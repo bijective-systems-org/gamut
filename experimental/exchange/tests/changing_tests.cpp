@@ -1856,12 +1856,13 @@ void test_instance_cells() {
   CHECK(load.reasons[10] == ex::kFailed && load.reasons[8] == ex::kPresent);
   const auto& temp = ex::float64_values(*joined.find_quantity("temp"), "temp");
   CHECK(temp[8] == 2.5 && temp[9] == 1.5 && temp[10] == .5 && temp[14] == 5.5);
-  for (int i = 0; i < 3; ++i) {
+  for (int i = 0; i < 4; ++i) {
     auto altered = batch;
     if (i == 0) std::swap(altered.supports[0].cells->node_ids[0],
                           altered.supports[0].cells->node_ids[1]);
     if (i == 1) ++altered.mesh_labels[0].codes[0];
     if (i == 2) ++altered.mesh_labels[1].codes[0];
+    if (i == 3) altered.supports[0].group.reset();
     CHECK(outcome([&] { ex::validate(altered); }) == "ok");
     CHECK(outcome([&] { ex::compose_revision(base, altered, 2); }) == "R3");
   }
