@@ -9,7 +9,8 @@ belong.
   scalar, an array or a field for each row and carries its own units.
 - A **support** holds sites, each with an integer ID and a position in
   1D, 2D or 3D. A fixed support has the same sites in every row and can
-  connect them into **cells**. A changing support has a catalog of site
+  connect them into **cells**. A field can give a measurement at each
+  site or on each cell. A changing support has a catalog of site
   sets, its instances, and each row selects one. Row, instance, site
   and cell IDs are nonnegative int64 values.
 - A **fixed axis** describes positions within a measurement. It can give
@@ -184,6 +185,26 @@ Read the sites in storage order to pair each ID with its pressure.
 Then look up those IDs in the order the cell gives them. Site 20 comes
 second in the array and first in the triangle. Cell 10 and site 10 have
 separate IDs and the triangle does not use site 10.
+
+## Does ID 10 refer to a corner or a face?
+
+[face_flux.py](examples/face_flux.py) measures pressure at four corners
+and heat flux on four triangular faces. Both arrays have shape `(1, 4)`.
+Both lists of IDs include 10.
+
+```bash
+python3 experimental/exchange/examples/face_flux.py build/libgamut.dylib
+```
+
+```text
+pressure on sites, ID 10 measured 42.0 Pa
+heat_flux on cells, ID 10 measured 21.0 W/m2
+```
+
+Read the second dimension with `describe()`. For `sites`, pair the values
+from `block()` with the site IDs from `support()`. For `cells`, pair the
+values from `cell_block()` with `cells().ids`. Site 10 is third in its
+list. Face 10 is first in its own.
 
 ## Two coupled supports
 
@@ -634,7 +655,7 @@ line, standalone validator or VTK conversion. It reads whole files and
 writes new files. Compression, in-place updates and automatic reading
 of `gamut/1` files are unavailable.
 
-Fields attach to sites. The draft has no cell fields or mesh labels.
+Fields attach to sites or cells. The draft has no mesh labels.
 Only fixed supports can have cells or correspondences. Model ports
 require fixed sites without cells or extra axes. Applications supply
 the model implementation, site alignment, unit conversions and any
