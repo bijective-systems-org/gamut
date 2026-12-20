@@ -57,6 +57,9 @@ def write(path):
         put("low", ("row", "wall"), np.zeros((2, 2)), gamut_kind="node", units="Pa",
             gamut_support="wall", gamut_of="pressure", gamut_statistic="quantile",
             gamut_q=np.float64(0.05), gamut_method="ordered observations")
+        put("spread", ("row", "wall"), np.array([[-0., 1.], [2., 3.]], dtype="f4"),
+            gamut_kind="node", gamut_dtype="float32", units="Pa", gamut_support="wall",
+            gamut_of="pressure", gamut_statistic="std")
         put("pressure", ("row", "wall"), VALUES, gamut_kind="node", units="Pa", gamut_support="wall")
         put("slope", ("row", "wall"), np.eye(2), gamut_kind="node", units="Pa s-1",
             gamut_support="wall", gamut_of="pressure", gamut_with_respect_to="time")
@@ -174,6 +177,15 @@ def check_revision(lib, dst):
                 change()
         np.testing.assert_equal(base.input("temperature"), None)
         np.testing.assert_equal(base.relation("upper")["q"], 0.95)
+        with lib.new_study() as other:
+            other.set_rows(np.array([1], dtype="i8"))
+            other.add_quantity("force", "N", np.array([-2.]))
+            other.add_quantity("lower", "N", np.array([-3.]))
+            other.set_relation("lower", "force", statistic="quantile", q=0.05)
+            with np.testing.assert_raises(ExchangeError) as error:
+                other.set_relation("lower", "force", statistic="std")
+            np.testing.assert_equal(error.exception.rule, "X7")
+            np.testing.assert_equal(other.relation("lower")["q"], 0.05)
         base.set_run_group("time", None)
         with np.testing.assert_raises(ExchangeError):
             base.declare_input("time", None)
@@ -253,6 +265,7 @@ def check_conflicts(lib, src, dst):
         ("run", "gamut_dtype", None, "X4"),
         ("run", "gamut_labels", None, "X2"),
         ("run", coords, [wall], "X6"),
+        ("spread", None, [-1., 0.], "X7"),
         ("low", "gamut_q", np.float32(0.05), "X4"),
         ("low", "gamut_q", None, "X2"),
         ("low", "gamut_q", np.float64(1.), "X7"),

@@ -192,7 +192,8 @@ distinct and have the same association, support and ordered axis names.
 The target must have no relation of its own. Resolve names against the
 whole study, regardless of declaration order. Use exactly one form.
 
-- For a standard deviation, set `gamut_statistic` to `std`. For a
+- For a standard deviation, set `gamut_statistic` to `std`. Every
+  present value must be nonnegative. For a
   quantile, set it to `quantile` and supply `gamut_q`, a probability
   strictly between 0 and 1. Only quantiles carry this attribute.
   Both statistics require the same units string as their target.
@@ -523,7 +524,7 @@ message.
 | X4 | a dataset or attribute not of its exact type |
 | X5 | a wrong rank or extent, a value array or reason plane whose length does not match its axes, a block reaching past its quantity or a quantity finished short (section 2.8), a label axis whose labels and positions differ in number, a resizable, chunked, compact, filtered or external dataset, a nonempty value dataset whose storage is not allocated |
 | X6 | a missing, extra, mislabeled or wrong dimension scale, including a quantity or its reason plane attached to another support or axis than the quantity declares, or to its declared axes in another order; inconsistent or incomplete netCDF dimension indices |
-| X7 | a quantile probability outside (0, 1), an empty dictionary or a code outside it, a lower bound greater than the upper bound, negative or duplicate row, instance or local site IDs; duplicate coordinates of an axis or labels of an axis; index or label axis positions other than 0 to n - 1 in order; correspondence IDs absent from their support or repeated on one side; a correspondence of a support with itself or with no pairs |
+| X7 | a negative standard deviation, a quantile probability outside (0, 1), an empty dictionary or a code outside it, a lower bound greater than the upper bound, negative or duplicate row, instance or local site IDs; duplicate coordinates of an axis or labels of an axis; index or label axis positions other than 0 to n - 1 in order; correspondence IDs absent from their support or repeated on one side; a correspondence of a support with itself or with no pairs |
 | X8 | a nonfinite number, or one equal to its netCDF default fill value, other than a missing quantity value |
 | X9 | missing or invalid units, or statistic units different from the target |
 | X10 | metadata outside section 2.3 |

@@ -291,7 +291,8 @@ GAMUT_API int gamut_exchange_add_constant(gamut_exchange* s, const char* name, c
  * support (or none) and the same fixed axes in the same order (X3).
  * Exactly one of statistic and with_respect_to is given (X2):
  * - statistic "std" or "quantile" (X2) is an uncertainty, in the units of
- *   of (X9).  A quantile gives q, its probability, above 0 and below 1
+ *   of (X9).  A present standard deviation is nonnegative (X7).
+ *   A quantile gives q, its probability, above 0 and below 1
  *   (X7); has_q is nonzero for a quantile only (X2).  method, optional,
  *   says how it was obtained: 1 to 255 bytes of UTF-8 on one line (X3).
  * - with_respect_to names a scalar input, a scalar quantity declaring a

@@ -1337,6 +1337,13 @@ void check_relation(const Study& study, const Quantity& q) {
          path + " is in " + quoted(q.units) + " and " + quoted(of->name) + " in " +
              quoted(of->units) + "; an uncertainty has the units of the result it describes",
          path);
+    if (r.statistic == kStdStatistic) {
+      // Missing floats have already been checked against their reason codes.
+      const bool negative = q.values.visit([](const auto& values) {
+        return std::any_of(values.begin(), values.end(), [](auto v) { return v < 0; });
+      });
+      need(!negative, "X7", path + ": a standard deviation cannot be negative", path);
+    }
     return;
   }
   // A derivative's units are the producer's; only what it is taken with
