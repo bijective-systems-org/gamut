@@ -119,6 +119,14 @@ fn int(n: usize, what: &str) -> Result<c_int> {
     c_int::try_from(n).map_err(|_| Error::new("", format!("{what} {n} is more than a C int holds")))
 }
 
+struct ModelData(*mut sys::gamut_tree);
+
+impl Drop for ModelData {
+    fn drop(&mut self) {
+        unsafe { sys::gamut_tree_free(self.0) }
+    }
+}
+
 // Owns a list of strings from the library until it is dropped.
 struct Strings(*mut sys::gamut_strings);
 
@@ -1060,18 +1068,26 @@ impl Study {
         Ok(self.read(name, one(row), ..)?.values)
     }
 
+    fn model_data(&self, id: &str) -> Result<ModelData> {
+        let (f, id) = (self.reader()?, c(id)?);
+        let mut t = ModelData(ptr::null_mut());
+        call(|e| unsafe { sys::gamut_model_numbers(f, id.as_ptr(), &mut t.0, e) })?;
+        Ok(t)
+    }
+
+    /// Stored text in file order. A single string gives a one-element list.
+    /// Use a slash between keys of nested dictionaries.
+    pub fn model_strings(&self, id: &str, key: &str) -> Result<Vec<String>> {
+        let (t, key) = (self.model_data(id)?, c(key)?);
+        let mut values = Strings::new();
+        call(|e| unsafe { sys::gamut_tree_strings(t.0, key.as_ptr(), &mut values.0, e) })?;
+        Ok(values.take())
+    }
+
     /// One numeric array from the model's stored data, without running an
     /// evaluator. Use a slash between keys of nested dictionaries.
     pub fn model_array<T: Element>(&self, id: &str, key: &str) -> Result<Array<T>> {
-        struct Tree(*mut sys::gamut_tree);
-        impl Drop for Tree {
-            fn drop(&mut self) {
-                unsafe { sys::gamut_tree_free(self.0) }
-            }
-        }
-        let (f, id, key) = (self.reader()?, c(id)?, c(key)?);
-        let mut t = Tree(ptr::null_mut());
-        call(|e| unsafe { sys::gamut_model_numbers(f, id.as_ptr(), &mut t.0, e) })?;
+        let (t, key) = (self.model_data(id)?, c(key)?);
         let (mut dtype, mut rank, mut shape) = (0, 0, [0; 8]);
         call(|e| unsafe {
             sys::gamut_tree_array_info(t.0, key.as_ptr(), &mut dtype, &mut rank, shape.as_mut_ptr(), 8, e)

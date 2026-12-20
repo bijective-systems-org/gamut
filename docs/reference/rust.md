@@ -98,6 +98,10 @@ bounds or on one, negative below them, positive above.
 - Values arrive in the units they were stored in, which
   `study.describe(name)?["units"]` names. Converting them is left to the
   caller; only Python's reads convert, through pint.
+- Read stored numeric arrays with `study.model_array` and text with
+  `study.model_strings`. In a legacy table, `study.model_strings("fit", "columns")?`
+  gives the order of the columns in `x`. The model's `inputs` may list the
+  same names in a different order.
 - The crate writes data files. Use the C interface to create model files
   or access other kinds of model data.
 - `study.handle()` gives the open file to the calls of `gamut.h` the

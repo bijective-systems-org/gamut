@@ -295,6 +295,10 @@ fn external_answers(dir: &Path, tmp: &Path) -> gamut::Result<()> {
         assert_eq!(r.input::<f64>("alpha")?.values, [1.0, 2.0]);
         assert!(r.input::<i64>("alpha").is_err());
         assert!(r.input::<f64>("other").is_err());
+        // The stored table has a different order from the inputs attribute.
+        assert_eq!(r.model.describe("models/fit")?["inputs"], "alpha mach");
+        assert_eq!(r.model.model_strings(r.id, "columns")?, ["mach", "alpha"]);
+        assert!(r.model.model_strings(r.id, "x").is_err());
         assert_eq!(r.model.model_array::<f64>(r.id, "x")?.shape, [3, 2]);
         assert!(r.model.model_array::<i64>(r.id, "x").is_err());
         assert_eq!(r.model.model_array::<f64>(r.id, "outputs/cl")?.values, [0.0, 0.5, 0.4]);
