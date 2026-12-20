@@ -230,8 +230,8 @@ class Study:
         for name, value in values.items():
             # Recognize the old (value, units) syntax before NumPy coerces it.
             if isinstance(value, tuple) and len(value) == 2 and isinstance(value[1], str):
-                raise GamutError("", f"{name}: pass the value alone in its declared units. "
-                                     "Convert it before calling add_run.", name)
+                raise GamutError("", f"{name}: pass the value alone to add_run. "
+                                     "Convert only if the units differ.", name)
             columns[name] = [value]
         flds = {k: np.asarray(v).reshape(1, -1) if self._mesh_kind != "changing" else np.asarray(v)
                 for k, v in (fields or {}).items()}
