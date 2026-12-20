@@ -6,6 +6,8 @@ Runnable examples of the `gamut-draft/2` C interface. The
 | File | Shows |
 |---|---|
 | [quickstart.py](quickstart.py) | scalar rows without a support, written and read back |
+| [runs.py](runs.py) | the last observation in a held-out run, using the split, group and time declarations |
+| [limits.py](limits.py) | a quantile selected by its target, compared with a constant in the same units |
 | [vibration.py](vibration.py) | fixed frequency and direction axes, a withheld value, and a block read by row ID, coordinate and label |
 | [coupled.py](coupled.py) | two supports, a revision and a fitted model for the C example |
 | [moving.py](moving.py) | two changing supports, the samples of chosen rows by row ID, and a revision that adds an instance |

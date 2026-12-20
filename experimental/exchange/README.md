@@ -85,6 +85,27 @@ Pressure 94 Pa (float32)
 The file supplies the split and group declarations. The example checks
 the partition and chooses a row. Use `--out NEW_DIR` to keep the file.
 
+## Which runs exceed a force limit?
+
+Two columns give a 95th percentile in newtons. The name `force_p95`
+suggests the right answer, but its declaration says it describes
+`load_cell`. The column that describes `force` is `channel_7`.
+
+[limits.py](examples/limits.py) looks up the target, statistic and
+probability. It requires one match, checks the units and reads the
+limit once for the whole study. A value equal to the limit passes.
+
+```bash
+python3 experimental/exchange/examples/limits.py build/libgamut.dylib
+```
+
+```text
+Row 8, channel_7 = 124 N exceeds 120 N
+```
+
+The producer supplied both percentiles. The application chooses the
+comparison and checks that every row has a value.
+
 ## Fixed axes and missing values
 
 ```bash
