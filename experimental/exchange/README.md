@@ -257,7 +257,8 @@ See [the encodings](SPEC.md#31-reading-a-netcdf-writers-file).
 The four Python examples, and a test of the glue ([glue_test.py](examples/glue_test.py)),
 run as tests when CMake finds Python 3.11 or later with NumPy.
 `vibration.py` and `moving.py` also run under `python -O`, since their
-checks do not use `assert`.
+checks do not use `assert`. With h5py, CMake also runs
+[the migration checks](tests/migration.py) on temporary files.
 
 ```bash
 (cd build && ctest -R exchange_)
@@ -388,15 +389,91 @@ model you intend to share.
 HDF5 itself can hang on a damaged file, so use small, trusted files for
 this prototype. Treat model bytes as untrusted data in your application.
 
+## Check a legacy table
+
+The test build includes [exchange_migrate](tools/migrate.cpp). Use it to
+find out what a `gamut/1` file would lose. Inspection reads the file without
+changing it. An ordinary open never upgrades a file.
+
+Try a table with two scalar results. Run these commands from the repository
+root after the quickstart build with `GAMUT_BUILD_TESTS=ON` (the default).
+Use fresh names for all four files. On Linux change the library suffix to
+`.so`.
+
+```bash
+export GAMUT_LIBRARY="$PWD/build/libgamut.dylib"
+PYTHONPATH=python python3 - <<'PY'
+import gamut
+
+with gamut.create("loads.gamut", writer="load test",
+                  scalars={"lift": "N", "drag": "N"},
+                  portion_marking="Example study") as study:
+    study.add_run({"lift": 12.5, "drag": 1.2})
+    study.add_run({"lift": 14.0, "drag": 1.8})
+PY
+build/exchange_migrate inspect loads.gamut
+```
+
+Read each line as a status, a path, an attribute name (blank for the
+object itself) and an explanation. Fields are separated by tabs. The
+program escapes `%` and bytes outside printable ASCII as `%HH`. Names
+can include private paths. Handle the report with the file.
+
+| Status | Example | Meaning |
+|---|---|---|
+| `preserved` | `/lift` | Same name, values, units and row order |
+| `mapped` | `/lift` attribute `role` | The draft declares a scalar quantity |
+| `source` | Root attribute `file_id` | Retained with the original and listed in the receipt |
+| `blocked` | `/private` | No draft is written |
+
+Only plain tables of finite float64 scalar results qualify, including
+empty tables. The reader checks exact numeric types, row IDs and the
+limits of both writers. A nonempty portion marking becomes the draft
+marking byte for byte. An empty marking means none. Parameters, labels,
+relations, arrays, meshes, models, unknown attributes and even a title
+block the operation. A file that fails legacy validation gets the
+validation errors instead of a full inventory.
+
+A successful inspection ends with the source byte count, SHA-256,
+original file ID, writer and creation time. Choose an unused ID for the
+draft. Keep the original and save the output of a successful lift.
+
+```bash
+build/exchange_migrate lift loads.gamut loads.nc loads-study-1 > loads.tsv
+```
+
+The receipt adds `draft_id` and `draft_bytes`. No revision is inferred.
+Use the two digests from that receipt to restore a legacy copy.
+
+```bash
+source_hash=$(awk -F '\t' '$1 == "source_bytes" {print $3}' loads.tsv)
+draft_hash=$(awk -F '\t' '$1 == "draft_bytes" {print $3}' loads.tsv)
+build/exchange_migrate restore loads.gamut loads.nc restored.gamut \
+  "$source_hash" "$draft_hash"
+```
+
+Restore checks both files against the receipt and the draft against the
+source study. It writes the draft's data with the source ID, writer and
+creation time. The restored table has the same meaning and may have a
+different byte layout. Both commands reopen and compare the staged file
+before taking a new path. Keep inputs unchanged throughout each command.
+The receipt checks bytes. It cannot establish who produced them.
+
+Exit status 0 means success, 2 means a blocked source and 1 means a
+command or I/O error. Use a receipt only after a successful command.
+Keep a fresh path for each report too, since shell redirection can
+overwrite an existing file.
+
 ## Not available
 
-Only the C interface and the local glue in [examples/](examples) exist.
-There is no Python package, other language layer, command line, validator
-or VTK conversion for the draft. It has no meshes or cells, partial reads
-from disk, compression, appending in place, unit conversion, filling of
+The C interface, local glue in [examples/](examples) and test programs
+are experimental. The draft has no installed language packages, command
+line, standalone validator or VTK conversion. It has no meshes or cells,
+partial reads from disk, compression, appending in place, unit conversion, filling of
 missing values, models over fixed axes or changing supports,
 correspondences of changing supports, site realignment in evaluation,
-model implementations, or reading of `gamut/1` files. For what version 1 offers, see the
+model implementations or automatic reading of `gamut/1` files. For what
+version 1 offers, see the
 [specification](../../SPEC.md), [meshes](../../docs/concepts/meshes.md),
 [models](../../docs/guide/07-models.md),
 [reading parts](../../docs/guide/08-reading-parts.md) and
