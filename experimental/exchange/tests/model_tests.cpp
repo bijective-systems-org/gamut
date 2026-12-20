@@ -223,6 +223,9 @@ std::string written(const Spec& spec, const std::string& name) {
 Study open_study(const std::string& path) {
   gamut_error err;
   gamut_exchange* raw = nullptr;
+  int reader = 0;
+  CHECK(gamut_exchange_identify(path.c_str(), &reader, &err) == 0);
+  CHECK(reader == GAMUT_EXCHANGE_STUDY);
   CHECK(gamut_exchange_open(path.c_str(), &raw, &err) == 0);
   return Study(raw, gamut_exchange_release);
 }
@@ -356,6 +359,9 @@ std::string create_model(const gamut_exchange* layout, const ModelArgs& a, const
 Model open_model(const std::string& path) {
   gamut_error err;
   gamut_exchange_model* raw = nullptr;
+  int reader = 0;
+  CHECK(gamut_exchange_identify(path.c_str(), &reader, &err) == 0);
+  CHECK(reader == GAMUT_EXCHANGE_FIELD_MODEL);
   CHECK(gamut_exchange_open_model(path.c_str(), &raw, &err) == 0);
   return Model(raw, gamut_exchange_model_release);
 }
@@ -1032,6 +1038,26 @@ void test_model_file_rules() {
   const std::string good = file("model_source.nc");
   std::string where;
   CHECK(opened_model(broken(good, "model_copy.nc", [](hid_t) { return true; })) == "ok");
+
+  // A reader choice depends on root declarations, including the model
+  // identity and the distinction between bytes and named operations.
+  const auto refused = [](const std::string& path, const std::string& rule) {
+    int reader = -1;
+    gamut_error err;
+    CHECK(gamut_exchange_identify(path.c_str(), &reader, &err) != 0);
+    CHECK(reader == 0 && rule == err.rule);
+  };
+  refused(broken(good, "unnamed", [](hid_t f) { return drop_attr(f, "/", "revision"); }), "M5");
+  refused(broken(good, "revision_zero", [](hid_t f) {
+    return int_attr(f, "/", "revision", 0);
+  }), "X10");
+  refused(broken(good, "no_width", [](hid_t f) {
+    return H5Ldelete(f, "gamut_payload_bytes", H5P_DEFAULT) >= 0;
+  }), "X2");
+  refused(broken(good, "both_layouts", [](hid_t f) {
+    const hid_t group = H5Gcreate2(f, "gamut_operators", H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT);
+    return group >= 0 && H5Gclose(group) >= 0;
+  }), "M6");
 
   // Content the format does not interpret: another operator and other
   // bytes read back as stored.

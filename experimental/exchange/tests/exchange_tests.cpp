@@ -675,6 +675,69 @@ void test_compact_storage(const std::string& good) {
   CHECK(message.find("compact storage") != std::string::npos);
 }
 
+// Reading a declaration says which reader to call. The selected reader
+// still checks the contents, even when the file has a familiar suffix.
+void test_identify() {
+  gamut_error err{};
+  int reader = -1;
+  const auto refused = [&](const std::string& path) {
+    reader = GAMUT_EXCHANGE_STUDY;
+    CHECK(gamut_exchange_identify(path.c_str(), &reader, &err) != 0);
+    CHECK(reader == 0 && err.message[0] != '\0');
+  };
+  refused(file("absent"));
+  CHECK(gamut_exchange_identify(nullptr, &reader, nullptr) != 0 && reader == 0);
+
+  const std::string study = file("observations.gamut");
+  CHECK(gamut_exchange_create(fixture().get(), study.c_str(), &err) == 0);
+  CHECK(gamut_exchange_identify(study.c_str(), nullptr, &err) != 0);
+  CHECK(gamut_exchange_identify(study.c_str(), &reader, &err) == 0);
+  CHECK(reader == GAMUT_EXCHANGE_STUDY && err.message[0] == '\0');
+  refused(broken(study, "dual", [](hid_t f) { return text_attr(f, "/", "format", "gamut/1"); }));
+  refused(broken(study, "future", [](hid_t f) {
+    return text_attr(f, "/", "gamut_draft", "gamut-draft/3");
+  }));
+  refused(broken(study, "unmarked_format", [](hid_t f) {
+    return H5Adelete_by_name(f, "/", "gamut_draft", H5P_DEFAULT) >= 0;
+  }));
+  refused(broken(study, "missing_row", [](hid_t f) {
+    return H5Ldelete(f, "/row", H5P_DEFAULT) >= 0;
+  }));
+  const auto bad = broken(study, "wrong_quantity", [](hid_t f) {
+    return text_attr(f, "/scalar_a", "gamut_kind", "edge");
+  });
+  CHECK(gamut_exchange_identify(bad.c_str(), &reader, nullptr) == 0);
+  CHECK(reader == GAMUT_EXCHANGE_STUDY && opened(bad) == "X2");
+
+  const std::string data = file("data.nc");
+  gamut_file* out = nullptr;
+  CHECK(gamut_create(data.c_str(), "tests", nullptr, nullptr, &out, &err) == 0);
+  CHECK(gamut_declare_parameter(out, "x", "design", "1", GAMUT_FLOAT64, 1, 0, 1, "", &err) == 0);
+  CHECK(gamut_close(out, &err) == 0);
+  CHECK(gamut_exchange_identify(data.c_str(), &reader, &err) == 0);
+  CHECK(reader == GAMUT_EXCHANGE_V1_DATA);
+  refused(broken(data, "unknown_kind", [](hid_t f) { return text_attr(f, "/", "kind", "other"); }));
+  refused(broken(data, "other_format", [](hid_t f) { return text_attr(f, "/", "format", "other"); }));
+
+  // Only the root declares a model here. Opening the same file must
+  // not repeat the marking that identification already delivered.
+  const auto model = broken(data, "model", [](hid_t f) {
+    return text_attr(f, "/", "kind", "model") &&
+           text_attr(f, "/", "portion_marking", "Example for the test team");
+  });
+  int notices = 0;
+  gamut_set_marking_notice([](const char*, const char* text, void* context) {
+    CHECK(std::strstr(text, "Example for the test team") != nullptr);
+    ++*static_cast<int*>(context);
+  }, &notices);
+  CHECK(gamut_exchange_identify(model.c_str(), &reader, &err) == 0);
+  CHECK(reader == GAMUT_EXCHANGE_V1_MODEL && notices == 1);
+  gamut_file* in = nullptr;
+  CHECK(gamut_open(model.c_str(), &in, &err) == 0);
+  CHECK(gamut_close(in, &err) == 0 && notices == 1);
+  gamut_set_marking_notice(nullptr, nullptr);
+}
+
 void test_file_rules() {
   Study s = fixture();
   gamut_error err;
@@ -1660,6 +1723,7 @@ int main() {
   test_roundtrip();
   test_buffers();
   test_study_rules();
+  test_identify();
   test_file_rules();
   test_text_limits();
   test_empty_support();

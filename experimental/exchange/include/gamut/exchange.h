@@ -114,6 +114,23 @@ typedef struct gamut_exchange gamut_exchange;
 /* The draft's wire marker, "gamut-draft/2".  A static string. */
 GAMUT_API const char* gamut_exchange_format(void);
 
+/* Declared file kinds. Both gamut/1 kinds use gamut_open. A draft
+ * prediction is a study. Check gamut_exchange_get_attribution after open. */
+enum {
+  GAMUT_EXCHANGE_V1_DATA = 1,
+  GAMUT_EXCHANGE_V1_MODEL = 2,
+  GAMUT_EXCHANGE_STUDY = 3,        /* gamut_exchange_open */
+  GAMUT_EXCHANGE_FIELD_MODEL = 4,  /* gamut_exchange_open_model */
+  GAMUT_EXCHANGE_CONTRACT = 5      /* gamut_exchange_open_contract */
+};
+
+/* Selects a reader from the root declarations. The required output is zero
+ * on failure. This does not validate the file or read observations or model
+ * values. Check the result of opening the file even after identification.
+ * A gamut/1 root queues its usual portion marking notice. For the draft,
+ * read "marking" from the opened study, field model or contract layout. */
+GAMUT_API int gamut_exchange_identify(const char* path, int* reader, gamut_error* err);
+
 /* An empty study: no rows, supports, quantities, correspondences or
  * metadata. */
 GAMUT_API int gamut_exchange_new(gamut_exchange** out, gamut_error* err);
@@ -1009,8 +1026,8 @@ typedef struct {
 } gamut_exchange_operation;
 
 /* layout has zero rows and no identity of its own. Its metadata, including
- * the marking and notes, belongs to the model. The identity below identifies
- * the model alone. With has_parent = 0, parent_revision is ignored. */
+ * the marking and notes, belongs to the model. Read file_id and revision
+ * from this view. With has_parent = 0, parent_revision is ignored. */
 typedef struct {
   const gamut_exchange* layout;
   const char* file_id;

@@ -1,7 +1,6 @@
-// The HDF5 mapping of gamut-draft/2 files (SPEC.md sections 3 and 7.1): a
-// study or a model, each with its writer, and one reader that checks every
-// object of the layout before it hands the study or model to the same
-// validation its writer uses.
+// The HDF5 mapping of gamut-draft/2 files (SPEC.md sections 3 and 7.1).
+// Identification and the full readers share the root checks. The readers
+// check the rest of the layout and apply the same validation as the writers.
 #include "study.hpp"
 
 #include <hdf5.h>
@@ -20,8 +19,10 @@
 #include "contract.hpp"
 #include "operator_data.hpp"
 #include "h5.hpp"
+#include "identify.hpp"
 #include "model.hpp"
 #include "names.hpp"
+#include "reader.hpp"
 #include "types.hpp"
 
 namespace gamut_core {
@@ -36,6 +37,7 @@ using internal::RawAttr;
 
 // The names of the layout.
 const char kMarkerAttr[] = "gamut_draft";
+const char kOriginalFormatAttr[] = "format";
 const char kKindAttr[] = "gamut_kind";
 const char kUnitsAttr[] = "units";
 const char kSupportAttr[] = "gamut_support";
@@ -726,16 +728,23 @@ struct Named {
 
 class Reader {
  public:
-  explicit Reader(const std::string& path) : f_(open(path)) {}
+  explicit Reader(const std::string& path) : Reader(open(path)) {}
+  explicit Reader(File f) : f_(std::move(f)) {}
+  // The file at `path`; one HDF5 cannot open is not a draft file (X1).
+  static File open(const std::string& path);
   Study read();
   Model read_model();
   Contract read_contract();
+  // The draft reader the root selects (identify.hpp); nothing is read
+  // below the root.
+  ReaderKind identify();
 
  private:
-  static File open(const std::string& path);
-
-  // The marker (X1), then what the file holds (M1), then the root
-  // attributes that content allows. Every root member has one link.
+  // The marker (X1), the root attributes that what the file holds allows,
+  // and the format (X1); `is_model` is set from gamut_content.
+  Attrs root_attributes(bool& is_model);
+  // Check links and leave root datasets unclaimed for the selected reader.
+  Content root_members(bool is_model);
   Attrs read_root(Content want);
   Study read_layout(const Attrs& root);
   // The members not named by the layout, each with its gamut_kind, claimed.
@@ -1979,7 +1988,7 @@ MeshLabel Reader::read_mesh_label(const std::string& name, const std::string& ki
   return l;
 }
 
-Attrs Reader::read_root(Content want) {
+Attrs Reader::root_attributes(bool& is_model) {
   // The marker first: a file without it is not a draft file at all (X1),
   // whatever else it holds.
   need(H5Aexists_by_name(f_.get(), "/", kMarkerAttr, H5P_DEFAULT) > 0, "X1",
@@ -1988,7 +1997,7 @@ Attrs Reader::read_root(Content want) {
        "");
   const std::vector<RawAttr> root_raw = raw_attributes("/", "the file");
   // What the file holds decides which attributes its root may carry.
-  bool is_model = false;
+  is_model = false;
   for (const RawAttr& a : root_raw) {
     if (a.name != kContentAttr) continue;
     check_text(a, "the file", "the file");
@@ -2034,11 +2043,10 @@ Attrs Reader::read_root(Content want) {
   const std::string format = root.at(kMarkerAttr).as_text();
   need(format == kDraftFormat, "X1",
        "the file is " + quoted(format) + "; this reader reads " + kDraftFormat + " only", "");
-  need(!is_model || want != Content::Study, "M1",
-       "the file holds a model, not a study; it is opened as a model", "the file");
-  need(is_model || want == Content::Study, "M1",
-       "the file holds a study, not a model; it is opened as a study", "the file");
+  return root;
+}
 
+Content Reader::root_members(bool is_model) {
   // Only a typed model has an operation group. Its other root members
   // are the same declarations that a study holds.
   bool operations = false;
@@ -2064,11 +2072,53 @@ Attrs Reader::read_root(Content want) {
     need(m.is_dataset, "X2", quoted(m.name) + " must be a dataset", m.name);
     unclaimed_.insert(m.name);
   }
-  need(!operations || want == Content::Contract, "M6",
+  if (!is_model) return Content::Study;
+  return operations ? Content::Contract : Content::Model;
+}
+
+Attrs Reader::read_root(Content want) {
+  bool is_model = false;
+  const Attrs root = root_attributes(is_model);
+  need(!is_model || want != Content::Study, "M1",
+       "the file holds a model, not a study; it is opened as a model", "the file");
+  need(is_model || want == Content::Study, "M1",
+       "the file holds a study, not a model; it is opened as a study", "the file");
+  const Content held = root_members(is_model);
+  need(held != Content::Contract || want == Content::Contract, "M6",
        "a model with named operations needs the model contract reader", kOperations);
-  need(operations || want != Content::Contract, "M6",
+  need(held == Content::Contract || want != Content::Contract, "M6",
        "a field model with a byte payload needs the field model reader", kOperations);
   return root;
+}
+
+ReaderKind Reader::identify() {
+  bool is_model = false;
+  const Attrs root = root_attributes(is_model);
+  const Content held = root_members(is_model);
+  const Metadata metadata = read_metadata(root);
+  check_metadata(metadata);
+  if (is_model) require_model_identity(metadata);
+
+  // Check the members that distinguish the layouts by name. Their
+  // dimensions, storage and values are for the selected reader.
+  if (held == Content::Model) {
+    need(!unclaimed_.count(kRow), "M6",
+         "a field model has no row dataset and a contract needs gamut_operators", kOperations);
+    claim(kPayload, kPayloadPath);
+    claim(kPayloadDim, kPayloadPath);
+    return ReaderKind::FieldModel;
+  }
+  const bool payload = unclaimed_.count(kPayload) || unclaimed_.count(kPayloadDim);
+  if (held == Content::Contract) {
+    need(!payload, "M6", "a contract cannot also hold a field model payload", kPayloadPath);
+    claim(kRow, kRow);
+    return ReaderKind::Contract;
+  }
+  need(!payload && !unclaimed_.count(kOperations), "X2",
+       "a study cannot hold a model payload or operations", "the file");
+  read_attribution(root);
+  claim(kRow, kRow);
+  return ReaderKind::Study;
 }
 
 std::vector<Named> Reader::named_objects() {
@@ -2417,7 +2467,31 @@ void write_new(const std::string& path, Layout layout) {
   throw Error(rule, message + "; " + internal::removed(path), where);
 }
 
+// Whether the root carries the attribute `name`, which is neither read nor
+// decided here; a root whose attributes cannot be listed is refused (X2).
+bool root_has(const File& f, const char* name) {
+  const htri_t present = H5Aexists_by_name(f.get(), "/", name, H5P_DEFAULT);
+  need(present >= 0, "X2", std::string("cannot look for the root attribute ") + quoted(name),
+       "");
+  return present > 0;
+}
+
 }  // namespace
+
+ReaderKind identify(const std::string& path) {
+  File f = Reader::open(path);
+  const bool original = root_has(f, kOriginalFormatAttr);
+  const bool draft = root_has(f, kMarkerAttr);
+  need(!(original && draft), "X1", "the file declares both format and gamut_draft", "");
+  need(original || draft, "X1", "the file declares neither format nor gamut_draft", "");
+  if (draft) return Reader(std::move(f)).identify();
+  // The root alone, as every gamut/1 open loads it: the format (E1) and the
+  // marking notice; then the kind, as gamut/1 validation decides it (E1).
+  const internal::Schema root = internal::load_root(f, path);
+  need(root.kind == "data" || root.kind == "model", "E1",
+       "kind must be data or model, and is \"" + root.kind + "\"", "");
+  return root.kind == "data" ? ReaderKind::LegacyData : ReaderKind::LegacyModel;
+}
 
 void write_fresh(const Study& study, const std::string& path) {
   validate(study);

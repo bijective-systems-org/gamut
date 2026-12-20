@@ -61,6 +61,32 @@ attribute `gamut_content` tells them apart: absent in a study, `"model"` in
 a model. A study read as a model, or a model read as a study, is refused
 (M1).
 
+### 1.1 Choosing a reader
+
+Identification answers one question. Which reader matches the declarations
+at the root? File names, suffixes and the library's default write format
+play no part. A caller must check the subsequent open separately.
+
+| Root marker | Declaration | Reader |
+|---|---|---|
+| `format = "gamut/1"` | `kind = "data"` or `"model"` | Original data or model reader |
+| `gamut_draft = "gamut-draft/2"` | No `gamut_content`, a `row` dataset and no model layout | Study, including a prediction |
+| Same draft marker | `gamut_content = "model"`, `gamut_payload` and its `gamut_payload_bytes` dimension, no `row` or `gamut_operators` | Field model |
+| Same draft marker | `gamut_content = "model"`, a `row` dataset and a `gamut_operators` group without the field model's payload or byte dimension | Model contract |
+
+Conflicting or absent markers give X1. An unknown marker value
+gives E1 for `format` and X1 for `gamut_draft`. The original reader checks
+the root format and reports a portion marking as on open. Identification
+requires an original kind (E1). The draft checks the root attributes
+and root members. An unknown `gamut_content`, model parts in a study or a
+missing required dataset gives X2. A contract carrying field payload data
+or a field model carrying `row` gives M6. A draft model must declare its
+identity (section 7). A draft marking is read as metadata. The application
+retrieves it from the opened file. A study can carry prediction attribution
+(section 8).
+Identification reads no quantity values, operator data or category tables.
+It cannot establish that a file is valid or that a model can run.
+
 ## 2. In-memory model and validation
 
 The core holds a study as `gamut_core::exchange::Study`
@@ -795,7 +821,7 @@ message.
 
 | Rule | Refused |
 |---|---|
-| X1 | not HDF5; no `gamut_draft` marker; a marker other than `gamut-draft/2` |
+| X1 | not HDF5, missing or unsupported draft marker, or conflicting markers during identification (section 1.1) |
 | X2 | a precision declaration on an ineligible quantity or a count outside its range, an incomplete or conflicting relationship or component, an invalid or repeated direction, a component on a non-field, unknown or unexpected content: attribute, member, group, link, `gamut_kind`, an object reached by more than one link, a missing required object; an invalid label or input role, a second status label, a run group on an input other than time, or unpaired bounds, an index axis with labels or units, a label axis without `gamut_labels`, or with units or coordinates; an empty `gamut_axes`; a scalar quantity with `gamut_axes`, or an array quantity without it; a reason plane of no quantity, or not marked `"reasons"` |
 | X3 | an invalid method, target or derivative input, a direction outside the coordinate dimensions, or mismatched associations, axes or supports in a relationship or vector; a group reference that does not name a group label, an illegal, reserved, too long or duplicate name; an illegal, empty or too long label; a correspondence on a changing support, a reference to a name that does not exist, including a fixed axis that is not an axis; a quantity using one axis twice |
 | X4 | a dataset or attribute not of its exact type |

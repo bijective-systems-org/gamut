@@ -15,6 +15,8 @@
 
 #include "capi_common.hpp"
 #include "exchange_capi.hpp"
+#include "identify.hpp"
+#include "notice.hpp"
 #include "publish.hpp"
 #include "revision.hpp"
 #include "study.hpp"
@@ -577,6 +579,36 @@ void note_out(const KeyedNotes& notes, int64_t index, char* key, std::size_t key
 extern "C" {
 
 const char* gamut_exchange_format(void) { return ex::kDraftFormat; }
+
+int gamut_exchange_identify(const char* path, int* reader, gamut_error* err) {
+  const gamut_core::internal::DeliverNotices notices;
+  try {
+    clear(err);
+    need(reader != nullptr, "reader is NULL");
+    *reader = 0;
+    const Lock lock(hdf5_mutex());
+    switch (ex::identify(text_in(path, kMaxPathBytes, "the path"))) {
+      case ex::ReaderKind::LegacyData:
+        *reader = GAMUT_EXCHANGE_V1_DATA;
+        break;
+      case ex::ReaderKind::LegacyModel:
+        *reader = GAMUT_EXCHANGE_V1_MODEL;
+        break;
+      case ex::ReaderKind::Study:
+        *reader = GAMUT_EXCHANGE_STUDY;
+        break;
+      case ex::ReaderKind::FieldModel:
+        *reader = GAMUT_EXCHANGE_FIELD_MODEL;
+        break;
+      case ex::ReaderKind::Contract:
+        *reader = GAMUT_EXCHANGE_CONTRACT;
+        break;
+    }
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
 
 int gamut_exchange_new(gamut_exchange** out, gamut_error* err) {
   try {

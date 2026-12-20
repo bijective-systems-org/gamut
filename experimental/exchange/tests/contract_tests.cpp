@@ -523,12 +523,21 @@ void check_view(const ex::Contract& c, const std::string& path, const std::strin
   gamut_error err{};
   gamut_exchange_contract* handle = nullptr;
   const gamut_exchange_contract_spec* view = nullptr;
+  int reader = 0;
+  CHECK(gamut_exchange_identify(path.c_str(), &reader, &err) == 0);
+  CHECK(reader == GAMUT_EXCHANGE_CONTRACT);
   CHECK(gamut_exchange_open_contract(path.c_str(), &handle, &err) == 0);
   CHECK(gamut_exchange_contract_view(handle, &view, &err) == 0);
   CHECK(view && view->n_operations == 2);
   if (view && view->n_operations == 2) {
     CHECK(std::string(view->file_id) == "beam-surrogate" && view->revision == 3);
     int present = 1;
+    CHECK(gamut_exchange_get_text(view->layout, "file_id", nullptr, 0, nullptr, &present,
+                                  &err) == 0 && !present);
+    char marking[32];
+    CHECK(gamut_exchange_get_text(view->layout, "marking", marking, sizeof marking, nullptr,
+                                  &present, &err) == 0);
+    CHECK(present && std::string(marking) == "Example marking");
     CHECK(gamut_exchange_get_revision(view->layout, &present, nullptr, nullptr, nullptr, &err) == 0);
     CHECK(!present);
     const auto& op = view->operations[1];
