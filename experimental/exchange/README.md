@@ -407,14 +407,23 @@ changing support has the same coordinate count. In C, query
 and use the `_nd` calls to transfer points. The original calls take two
 coordinates per site and refuse other counts.
 
-**Axes.** A quantity is `[row]`, then
-`[site]` when it has a fixed support, then its fixed axes in declared
-order, all in C order. On a changing support one `[sample]` dimension
-replaces `[row, site]`. Reason codes have exactly the shape of their
-values. Use `add_typed_quantity` for float32 measurements or int64 counts.
-Read them with `block` or `changing_block`. The returned array keeps the
-stored type. The other quantity builders and the `quantity` shortcut use
-float64. Reason codes use uint8. Supply plain native `numpy.ndarray` arrays. Each must be C-contiguous and of exactly the shape
+**Axes.** Start with `[row]` for a scalar or array, `[row, site]` for
+a fixed node field, `[row, cell]` for a cell field or `[sample]` for a
+changing node field. Append any fixed axes in declared order. A
+constant has no dimensions.
+
+| Values | Write | Read |
+|---|---|---|
+| Per row | `add_typed_quantity` | `block` |
+| At fixed sites | `add_typed_quantity` with a support | `block` |
+| At changing sites | `add_typed_quantity` with a support | `changing_block` |
+| On fixed cells | `add_cell_quantity` | `cell_block` |
+
+These calls keep float32, float64 and int64 values in their stored type.
+The `quantity` shortcut reads float64 scalars and fixed node fields
+without trailing axes. Reason codes use uint8 and have the same shape
+as the values. Supply plain native `numpy.ndarray` arrays.
+Each must be C-contiguous and of exactly the shape
 the core reports. The glue never converts, flattens or broadcasts them.
 It rejects array subclasses because reading a masked array's raw buffer
 would silently discard its mask. Reason codes go in their own array

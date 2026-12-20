@@ -408,7 +408,7 @@ class Study:
     def add_typed_quantity(self, name: str, units: str, values: np.ndarray,
                            axes: tuple[str, ...] = (), support: str | None = None,
                            reasons: np.ndarray | None = None) -> None:
-        """Keep native float32, int64 or float64 values in their declared shape."""
+        """Supply native float32, int64 or float64 values per row or per node."""
         self._add_values(name, units, values, axes, support, reasons, _dtype_code(name, values))
 
     def add_cell_quantity(self, name: str, units: str, values: np.ndarray, support: str,

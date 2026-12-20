@@ -355,7 +355,8 @@ def check_cell_fields(lib, folder):
     faces = np.array([[20, 10, 30], [40, 30, 10], [40, 20, 30], [40, 10, 20]], dtype="i8")
     pressure = np.arange(8.).reshape(2, 4)
     flux = np.arange(16, dtype="f4").reshape(2, 4, 2)
-    flux[1, 2, 1] = np.nan
+    # Face 40 moves from batch position 0 to base position 1.
+    flux[1, 1, 1] = np.nan
     reasons = (np.isnan(flux) * 3).astype("u1")
     counts = np.arange(8, dtype="i8").reshape(2, 4) + 2**53
 

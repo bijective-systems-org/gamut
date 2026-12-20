@@ -261,12 +261,15 @@ GAMUT_API int gamut_exchange_add_quantity_with_reasons(
  * values (gamut_exchange_add_quantity*, _write_values,
  * _quantity_values*, _quantity_block, _changing_block) work on float64
  * quantities only; asked for the values of another type they fail, with no
- * rule, and write nothing.  The calls that describe a quantity (its name,
- * units, shape, counts and reasons) describe any.
+ * rule, and write nothing. Use gamut_exchange_quantity_info and
+ * gamut_exchange_quantity_dimension for the shape of any quantity.
  *
- * gamut_exchange_add_typed_quantity is gamut_exchange_add_quantity_with_reasons
- * for values of dtype: values points to n_values elements of the C type the
- * dtype names (double, float or int64_t), read as that type.  dtype is
+ * gamut_exchange_add_typed_quantity adds a row or node quantity. A
+ * support name always declares a node field. For cells, use
+ * gamut_exchange_add_cell_quantity. The rules of
+ * gamut_exchange_add_quantity_with_reasons apply with values pointing
+ * to n_values elements of the C type named by dtype (double, float or
+ * int64_t), read as that type.  dtype is
  * checked first; any other code, GAMUT_AS_GIVEN included, fails.  A present
  * floating value is finite and not netCDF's default fill value of its type
  * (X8); a missing one is NaN beside its nonzero code (X12).  An int64 value
@@ -398,8 +401,8 @@ GAMUT_API int gamut_exchange_quantity_input(const gamut_exchange* s, int64_t ind
                                             int* has_limits, double* lower, double* upper,
                                             gamut_error* err);
 /* --- Supplying a quantity in parts (SPEC.md section 2.8) -------------------
- * A quantity may be supplied in consecutive blocks instead of one array, so
- * the producer need not assemble a copy of the whole.  The study holds its
+ * Only float64 row or node quantities may be supplied in consecutive
+ * blocks. A support name declares a node field. The study holds its
  * values in memory exactly as gamut_exchange_add_quantity_with_reasons
  * would; nothing reaches a file before the study is written whole.
  *
@@ -642,15 +645,13 @@ GAMUT_API int gamut_exchange_quantity(const gamut_exchange* s, int64_t index, ch
                                       size_t name_size, char* units, size_t units_size,
                                       char* support, size_t support_size, int64_t* n_values,
                                       gamut_error* err);
-/* The values of a quantity whose values are all present, in C order.  A
- * quantity missing a value fails, so its NaNs are never read as numbers;
- * gamut_exchange_quantity_values_with_reasons reads it.  This call and
- * gamut_exchange_quantity_values_with_reasons fail for a quantity on a
- * changing support, whose samples gamut_exchange_changing_block returns
- * with their row boundaries. */
+/* All values of a float64 row or fixed node quantity, in C order. Use
+ * gamut_exchange_quantity_values_with_reasons if any may be missing.
+ * Both calls refuse cell fields and fields on changing supports. Read
+ * those with gamut_exchange_cell_block or gamut_exchange_changing_block. */
 GAMUT_API int gamut_exchange_quantity_values(const gamut_exchange* s, int64_t index,
                                              double* values, int64_t capacity, gamut_error* err);
-/* The values of any quantity with their reason codes, both in C order and
+/* Values and reasons for a float64 row or fixed node quantity, in C order,
  * each needing the quantity's n_values: a missing value is NaN beside its
  * nonzero code; a quantity with every value present gives every code 0.
  * *n_missing is the number of missing values.  values may be NULL, and
@@ -666,7 +667,7 @@ GAMUT_API int gamut_exchange_quantity_values_with_reasons(const gamut_exchange* 
  * GAMUT_INT64. */
 GAMUT_API int gamut_exchange_quantity_dtype(const gamut_exchange* s, int64_t index, int* dtype,
                                             gamut_error* err);
-/* gamut_exchange_quantity_values_with_reasons for a quantity of any element
+/* Values and reasons for a constant, row or fixed node quantity of any
  * type.  dtype names the type of the caller's values buffer and must be the
  * quantity's own (gamut_exchange_quantity_dtype); another fails, so no value
  * is converted or read as another type.  values receives n_values elements

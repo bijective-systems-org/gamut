@@ -246,18 +246,27 @@ quantity's dimensions in the same order, so code k qualifies value k:
 A file without planes is laid out exactly as before this section, and reads
 the same. A reader that does not know planes refuses one as unknown content
 (X2), never reading the quantity as complete. In C, a read that includes
-missing values requires a reason buffer. Use
-`gamut_exchange_quantity_dtype` to choose the native buffer type, then
-`gamut_exchange_quantity_typed_values` for a whole dense quantity or a block
-read (section 2.7) for a selection. A request for another type fails
-before writing to the buffer.
+missing values requires a reason buffer. Choose the native buffer type
+with `gamut_exchange_quantity_dtype`. A request for another type fails
+before writing to the buffer. Use `gamut_exchange_quantity_typed_values`
+for a constant, a whole row quantity or a whole node field on a fixed
+support. Use a block read (section 2.7) for cell fields, changing
+supports and selections.
 
 ### 2.7 Reading blocks
 
-Use `gamut_exchange_typed_block` to copy a selection from a study in
-memory. Give the expected changing support for packed samples, or NULL
-for dense values. The float64 calls `gamut_exchange_quantity_block`
-and `gamut_exchange_changing_block` use the same selection rules.
+Read the dimension roles with `gamut_exchange_quantity_dimension`
+before choosing a block call. All calls copy from a study in memory.
+
+| Quantity | Call | Support argument |
+|---|---|---|
+| Row or fixed node | `gamut_exchange_typed_block` | NULL |
+| Changing node | `gamut_exchange_typed_block` | Expected support name |
+| Fixed cell | `gamut_exchange_cell_block` | Expected support name |
+
+The float64 calls `gamut_exchange_quantity_block` for rows and fixed
+nodes and `gamut_exchange_changing_block` for changing nodes follow
+the same selection rules.
 
 - Rows are selected by exact row ID, in the caller's order, each once; an
   ID the study does not hold, or one given twice, is refused. Rows are
@@ -281,11 +290,13 @@ and `gamut_exchange_changing_block` use the same selection rules.
 
 ### 2.8 Supplying a quantity in parts
 
-Use `gamut_exchange_add_typed_quantity` to supply a complete quantity
-in its own type. A producer can also supply float64 in consecutive blocks. The core holds
-the result in memory and publishes the same file layout as a single
-array write. The file carries no evidence about the order or completeness
-of the producer's calls.
+Use `gamut_exchange_add_typed_quantity` for a whole row or node quantity.
+A support name always declares a node field in this call. Supply a
+cell field whole with `gamut_exchange_add_cell_quantity` (section 2.10).
+
+Only float64 row and node quantities can be supplied in consecutive
+blocks. The core holds the result in memory and publishes the same
+file layout as a single array write.
 
 1. `gamut_exchange_begin_quantity` checks the name, units, support, axes
    and shape, then returns the number of values required. The study's
