@@ -359,6 +359,13 @@ GAMUT_API int gamut_evaluate_begin(const gamut_file* model, const char* out_path
  * answer; gamut_evaluation_finish then writes the data file.  The model file
  * stays open until gamut_evaluation_free. */
 typedef struct gamut_evaluation gamut_evaluation;
+/* Start here. This symbol is absent from cores that can compute an
+ * answer internally and bypass the application's evaluator. */
+GAMUT_API int gamut_evaluation_begin_external(const gamut_file* model, int64_t rows,
+                                             const char* out_path, gamut_evaluation** out,
+                                             gamut_error* err);
+/* Compatibility entry point for existing callers. In this library it
+ * forwards to gamut_evaluation_begin_external. */
 GAMUT_API int gamut_evaluation_begin(const gamut_file* model, int64_t rows, const char* out_path,
                                  gamut_evaluation** out, gamut_error* err);
 /* A parameter's values (rows of them, in dtype), or an array's (rows x

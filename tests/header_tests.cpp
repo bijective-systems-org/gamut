@@ -613,7 +613,7 @@ void test_nearest_through_the_c_interface() {
   // evaluation, or NULL.
   auto readied = [&](const char* path) -> gamut_evaluation* {
     gamut_evaluation* ev = nullptr;
-    if (!ok(gamut_evaluation_begin(model.handle(), 3, path, &ev, &e))) return nullptr;
+    if (!ok(gamut_evaluation_begin_external(model.handle(), 3, path, &ev, &e))) return nullptr;
     gamut::detail::Strings warnings, models;
     CHECK(ok(gamut_evaluation_values(ev, "alpha", GAMUT_FLOAT64, alpha, 3, &e)));
     CHECK(ok(gamut_evaluation_ready(ev, &warnings.s, &models.s, &e)));

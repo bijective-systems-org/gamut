@@ -1382,6 +1382,11 @@ int gamut_evaluate_begin(const gamut_file* model, const char* out_path, gamut_fi
 
 int gamut_evaluation_begin(const gamut_file* model, int64_t rows, const char* out_path,
                            gamut_evaluation** out, gamut_error* err) {
+  return gamut_evaluation_begin_external(model, rows, out_path, out, err);
+}
+
+int gamut_evaluation_begin_external(const gamut_file* model, int64_t rows, const char* out_path,
+                                    gamut_evaluation** out, gamut_error* err) {
   try {
     const Lock lock(hdf5_mutex());
     clear(err);

@@ -948,12 +948,12 @@ static void dispatch(int nlhs, mxArray* plhs[], int nrhs, const mxArray* prhs[])
     check(gamut_extract(text(arg(1), "src").c_str(), text(arg(2), "dst").c_str(), rows.ptr(), &e), e);
   } else if (cmd == "write_copy") {
     check(gamut_write_copy(text(arg(1), "src").c_str(), text(arg(2), "dst").c_str(), &e), e);
-  } else if (cmd == "evaluation_begin") {
+  } else if (cmd == "evaluation_begin_external") {
     gamut_file* m = file(arg(1));
     const std::string path = text(arg(3), "path");
     mxArray* out = new_handle();
     gamut_evaluation* ev = nullptr;
-    check(gamut_evaluation_begin(m, one_integer(arg(2)), path.c_str(), &ev, &e), e);
+    check(gamut_evaluation_begin_external(m, one_integer(arg(2)), path.c_str(), &ev, &e), e);
     const std::uintptr_t p = reinterpret_cast<std::uintptr_t>(ev);
     try {
       g_evaluations[p] = reinterpret_cast<std::uintptr_t>(m);

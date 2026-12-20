@@ -25,6 +25,14 @@ solver's. The oldest versions Gamut 2 supports are Python 3.11, NumPy
 1.26, MATLAB R2023b and Julia 1.10. Each is tested, and none of them
 rises within 2.x.
 
+**Working from source.** The release downloads and versioned examples
+below install released software. To try the application evaluator API in
+this checkout, build the core and language binding from the same commit.
+In Julia, start with `julia --project=julia` from the repository root.
+For Rust, use the local crate in `rust/gamut`. A 2.3.2 core lacks
+`gamut_evaluation_begin_external`. If that symbol is missing, check which
+library the process loads and restart it after switching builds.
+
 /// tab | Python
 
 ```bash
@@ -118,8 +126,8 @@ folder is all MATLAB needs on its path.
 /// tab | Julia
 
 Julia 1.10 or later. The package, `GamutFile`, is not yet in Julia's
-General registry: add it from this release's tag, so that it matches the
-core it calls, and point it at a core library:
+General registry. For the published 2.3.2 API, use its release tag and
+the matching 2.3.2 core.
 
 ```julia
 using Pkg
@@ -173,8 +181,8 @@ Python wheels are built that way.
 
 /// tab | Rust
 
-Rust 1.70 or later. Add the crate from this repository, at the release
-that matches the core it links, and point the build at a core library:
+Rust 1.70 or later. This example selects the published 2.3.2 API. Link
+it to the 2.3.2 core.
 
 ```toml
 [dependencies]

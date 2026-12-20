@@ -76,7 +76,10 @@ function sym(name::Symbol)
                 ccall(Libdl.dlsym(HANDLE[], :gamut_set_marking_notice), Cvoid, (Ptr{Cvoid}, Ptr{Cvoid}),
                       @cfunction(show_notice, Cvoid, (Cstring, Cstring, Ptr{Cvoid})), C_NULL)
             end
-            Libdl.dlsym(HANDLE[], name)
+            ptr = Libdl.dlsym(HANDLE[], name; throw_error=false)
+            isnothing(ptr) && throw(GamutError("", "the core lacks $name. Set GAMUT_LIBRARY to " *
+                                                   "the core from this build and restart Julia"))
+            ptr
         end
     end
 end
@@ -1185,7 +1188,7 @@ function evaluate(model_path::AbstractString, inputs; path=nothing, coordinates=
         # The core checks the inputs and writes the answer; this layer
         # converts values and calls the registered types.
         ev = Ref{Ptr{Cvoid}}(C_NULL)
-        @mes gamut_evaluation_begin (Ptr{Cvoid}, Int64, Cstring, Ref{Ptr{Cvoid}}) handle(m) n cs(out_path) ev
+        @mes gamut_evaluation_begin_external (Ptr{Cvoid}, Int64, Cstring, Ref{Ptr{Cvoid}}) handle(m) n cs(out_path) ev
         try
             for (name, v) in given
                 if name in labels

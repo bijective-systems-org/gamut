@@ -104,12 +104,16 @@ the model's lift at 2.2 and 7.9 degrees: 0.24 0.87
 `gamut_model_numbers` returns a tree for any model type. Inspect each
 array's rank, dimensions and element type before reading into a buffer.
 
-To save predictions as a study, start with `gamut_evaluation_begin`,
+To save predictions as a study, start with `gamut_evaluation_begin_external`,
 supply input columns and call `gamut_evaluation_ready`. For each model
 it returns, read the requests and inputs, run the evaluator you trust
 and submit each answer with `gamut_evaluation_answer`. Finish with
 `gamut_evaluation_finish`. Freeing an unfinished evaluation removes
 its output.
+
+An older core without this entry point cannot guarantee that your
+application supplies every prediction. Link to the core from this build.
+The former `gamut_evaluation_begin` remains for existing binaries.
 
 For old files, `gamut_nearest_check` and `gamut_nearest_output_size`
 inspect the stored tables. The legacy symbol `gamut_nearest_call` returns

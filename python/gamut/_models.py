@@ -400,6 +400,9 @@ def evaluate(model_path: str, inputs: Mapping[str, Any], path: str | None = None
     and the answer's `outside(name)` says how far each row lies outside.
     Without `path` the data file is temporary and removed when closed:
     read it in a `with` block, or give `path` to keep it."""
+    if not _lib.external_evaluation:
+        raise GamutError("", "the loaded library can bypass the application evaluator. "
+                         "Use the core from this build and restart Python (check GAMUT_LIBRARY)")
     with _open(model_path) as m:
         labels, params = set(m.names("labels")), set(m.names("parameters"))
         arrays = set(m.names("arrays"))
@@ -413,7 +416,7 @@ def evaluate(model_path: str, inputs: Mapping[str, Any], path: str | None = None
         ev = ctypes.c_void_p()
         try:
             try:
-                call("gamut_evaluation_begin", m._handle(), n, b(out_path), ctypes.byref(ev))
+                call("gamut_evaluation_begin_external", m._handle(), n, b(out_path), ctypes.byref(ev))
                 for name, given in inputs.items():
                     if name in labels:
                         names = [str(x) for x in np.atleast_1d(np.asarray(given))]

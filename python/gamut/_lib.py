@@ -123,7 +123,6 @@ _SIGNATURES: dict[str, tuple[Any, list[Any]]] = {
     "gamut_tree_array": (_I, [_P, _S, _P, _L, _E]),
     "gamut_add_model": (_I, [_P, _S, _S, _SS, _L, _P, _S, _E]),
     "gamut_model_numbers": (_I, [_P, _S, _PP, _E]),
-    "gamut_evaluation_begin": (_I, [_P, _L, _S, _PP, _E]),
     "gamut_evaluation_values": (_I, [_P, _S, _I, _P, _L, _E]),
     "gamut_evaluation_array": (_I, [_P, _S, _I, _P, _L, _L, _E]),
     "gamut_evaluation_names": (_I, [_P, _S, _SS, _L, _E]),
@@ -187,6 +186,12 @@ _SIGNATURES: dict[str, tuple[Any, list[Any]]] = {
     "gamut_strings_get": (_S, [_P, _L]),
     "gamut_strings_free": (None, [_P]),
 }
+
+# A previous core can still inspect model files. Never start evaluation
+# through its old entry point, which may answer without asking the caller.
+external_evaluation = hasattr(_lib, "gamut_evaluation_begin_external")
+if external_evaluation:
+    _SIGNATURES["gamut_evaluation_begin_external"] = (_I, [_P, _L, _S, _PP, _E])
 
 for _name, (_res, _args) in _SIGNATURES.items():
     _fn = getattr(_lib, _name)

@@ -34,7 +34,7 @@ end
 
 % The core checks the inputs and writes the answer; this layer converts
 % values and calls the registered types.
-ev = gamut_mex('evaluation_begin', m.Handle, n, outPath);
+ev = gamut_mex('evaluation_begin_external', m.Handle, n, outPath);
 freeEvaluation = onCleanup(@() gamut_mex('evaluation_free', ev));
 for k = 1:numel(given)
     name = given{k};

@@ -1382,7 +1382,7 @@ pub fn evaluate(model_path: &str, inputs: &[(&str, Column)], path: &str,
     let rows = inputs.first().map_or(0, |(_, column)| column.len());
     let out = c(path)?;
     let mut ev = Free(ptr::null_mut());
-    call(|e| unsafe { sys::gamut_evaluation_begin(model.f, count(rows), out.as_ptr(), &mut ev.0, e) })?;
+    call(|e| unsafe { sys::gamut_evaluation_begin_external(model.f, count(rows), out.as_ptr(), &mut ev.0, e) })?;
     for (name, column) in inputs {
         let name = c(name)?;
         match column {

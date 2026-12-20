@@ -12,13 +12,18 @@ validate and copy, and their saved predictions read as ordinary studies.
   the software for each type you evaluate. In Julia, use
   `GamutFile.register_model_type(name, loader)`.
 - Rust's `gamut::evaluate` takes the evaluator as its fourth argument.
-  `Study::model_array` reads a stored numeric array by key.
+  Use `Study::model_array` and `Study::model_strings` to read stored data.
 - `gamut_evaluation_ready` returns every required model to the caller.
   `gamut_nearest_call` remains linkable and returns an error without
   writing the answer. The table inspection functions remain available.
 
-Use the core from the same build as the bindings. An older core can
-still run its own nearest-run evaluator.
+New callers start with `gamut_evaluation_begin_external`. Link against
+the core from the same build. Older cores lack this entry point and
+could otherwise supply an answer without calling your evaluator.
+
+Validation now catches empty input declarations and legacy tables
+whose stored data or requested outputs violate section 7.5. Some
+malformed files that previously passed validation now report E17.
 
 ## 2.3.2 (2026-11-26)
 
