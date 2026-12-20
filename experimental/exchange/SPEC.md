@@ -96,6 +96,11 @@ lists of names in one attribute (section 3).
 - `revision`: int64 >= 1; needs `file_id`.
 - `parent_revision`: int64, 1 <= parent < revision; needs `revision`. It
   names a revision of the same `file_id`.
+- `title`, `source`, `license`, `references`: optional descriptive text
+  supplied by the producer. Each present value holds 1 to 65496 bytes of
+  UTF-8, or up to 65488 bytes for `references`. The longer attribute
+  name uses eight more bytes of the HDF5 message. A source description
+  implies no checked lineage.
 - `note`, `marking`: 1 to 65496 bytes of UTF-8, the longest that HDF5
   1.14 writes and reopens as root attributes beside the others. An absent
   value is absent, never an empty string.
@@ -345,7 +350,7 @@ dimensions live in the root, as one namespace.
 
 | Object | Type and axes | Attributes |
 |---|---|---|
-| `/` | | `gamut_draft` = `"gamut-draft/2"`; optional `file_id`, `revision`, `parent_revision`, `note`, `marking`, `generalisation_group`; in a prediction, the attribution of section 8.2 |
+| `/` | | `gamut_draft` = `"gamut-draft/2"`; optional `file_id`, `revision`, `parent_revision`, `note`, `marking`, `title`, `source`, `license`, `references`, `generalisation_group`; in a prediction, the attribution of section 8.2 |
 | `row` | int64 `[row]`, coordinate variable: the row IDs | |
 | `S` (fixed support) | int64 `[S]`, coordinate variable: the site IDs | `gamut_kind` = `"support"` |
 | `gamut_points_S` | float64 `[S, gamut_xy]` | `gamut_kind` = `"points"`, `units` (of the coordinates) |
@@ -597,7 +602,7 @@ Each input is first a valid study (section 2), and so is the result.
 | Rule | Refused |
 |---|---|
 | R1 | a base without `file_id` and `revision`; `r` not greater than the base's revision; a batch with an identity (`file_id`, and so any `revision` or `parent_revision`), even the base's own |
-| R2 | a batch whose marking is not the base's (both absent, or byte for byte equal); a batch with a note, which the revision would drop |
+| R2 | a batch whose marking is not the base's (both absent, or byte for byte equal); a batch with a note or description, which the revision would drop |
 | R3 | conflicting label declarations or group references, a support, axis, quantity, row label or correspondence in one input and not the other; a support of another kind or with other units, a fixed support or a shared instance with a site ID missing or extra or a site at another point; an axis of the other kind, with other units, or with other coordinates or labels, or the same in another order; a quantity with another input declaration, element type, units, another association, on another support, or with other fixed axes or the same in another order; a correspondence between other supports, in the other direction, or with another set of pairs of site IDs |
 | R4 | a batch with no rows; a batch row ID that is a row of the base |
 
@@ -670,7 +675,7 @@ bytes. A reader needs no evaluator to open a model.
 ### 7.1 What a model holds
 
 - **Identity.** The required `file_id` and `revision` identify this model.
-  The file may carry `parent_revision`, `note` and `marking` as in section 2.3.
+  The file may carry `parent_revision`, `note`, `marking` and descriptive text as in section 2.3.
 - **Ports.** Each port names a quantity, its units and its fixed support.
   The two quantities are distinct node quantities with one value per site.
   They use different supports. Both supports have at least one site.
@@ -685,7 +690,7 @@ bytes. A reader needs no evaluator to open a model.
 the marking from a layout study. The caller supplies the model identity,
 operator and payload. The new file has no parent. It takes no rows, field
 values, row labels, group references, other quantities, axes,
-correspondences or note from the layout.
+correspondences, description or note from the layout.
 It records no assumption about which observations trained the model.
 
 | Object | Type and axes | Attributes |
@@ -789,7 +794,7 @@ A study with an attribution has at least one row and exactly two fixed
 supports, each with at least one site. Its only quantities are the input
 and output, node quantities on different supports without fixed axes or
 reason planes. It has its own `file_id` and `revision`, with no parent,
-note, axis or correspondence (P7). The builders refuse to change it
+note, description, row label, axis or correspondence (P7). The builders refuse to change it
 and a revision refuses to extend it
 (P7); it may be inspected and written to a new file unchanged. Part of an
 attribution without the rest is refused (X2).

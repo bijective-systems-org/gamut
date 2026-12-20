@@ -65,7 +65,9 @@ bool same_members(const std::vector<T>& a, const std::vector<T>& b, Equal equal)
 
 bool same_metadata(const Metadata& m, const Metadata& n) {
   return m.file_id == n.file_id && m.revision == n.revision &&
-         m.parent_revision == n.parent_revision && m.note == n.note && m.marking == n.marking;
+         m.parent_revision == n.parent_revision && m.note == n.note && m.marking == n.marking &&
+         m.title == n.title && m.license == n.license && m.references == n.references &&
+         m.source == n.source;
 }
 
 // A fixed and a changing support are never the same, whatever their sites.

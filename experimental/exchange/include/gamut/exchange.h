@@ -117,7 +117,8 @@ GAMUT_API void gamut_exchange_release(gamut_exchange* s);
  * place of the old rows.  A study read from a file is refused, with no
  * rule.  A prediction is refused (P7). */
 
-/* key: "file_id" (1 to 255 bytes), "note" or "marking" (1 to 65496 bytes
+/* key: "file_id" (1 to 255 bytes), "references" (1 to 65488 bytes),
+ * "title", "license", "source", "note" or "marking" (1 to 65496 bytes
  * each); value NULL removes it. */
 GAMUT_API int gamut_exchange_set_text(gamut_exchange* s, const char* key, const char* value,
                                       gamut_error* err);
@@ -414,9 +415,9 @@ GAMUT_API int gamut_exchange_open(const char* path, gamut_exchange** out, gamut_
 
 /* --- Revisions (SPEC.md section 6) ----------------------------------------
  * Writes to a new file at path revision `revision` of base: base's rows
- * and then batch's, under base's file_id, note and marking, with base's
+ * and then batch's, under base's file_id, note, description and marking, with base's
  * revision as its parent.  base has a file_id and a revision below
- * `revision`; batch has no file_id, revision, parent_revision or note, the
+ * `revision`; batch has no file_id, revision, parent_revision, description or note, the
  * marking of base, new row IDs, and the same supports, axes, quantities
  * (input declarations and run groups included), correspondences, row
  * labels (role, dtype and dictionary in the same order) and
@@ -705,7 +706,7 @@ GAMUT_API void gamut_exchange_model_release(gamut_exchange_model* m);
  * GAMUT_EXCHANGE_NAME_SIZE bytes hold any. */
 GAMUT_API int gamut_exchange_model_operator(const gamut_exchange_model* m, char* op,
                                             size_t op_size, gamut_error* err);
-/* key: "file_id", "note" or "marking", as gamut_exchange_get_text. */
+/* The same keys as gamut_exchange_get_text. */
 GAMUT_API int gamut_exchange_model_get_text(const gamut_exchange_model* m, const char* key,
                                             char* value, size_t size, size_t* length,
                                             int* present, gamut_error* err);

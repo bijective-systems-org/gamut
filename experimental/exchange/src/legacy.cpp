@@ -271,10 +271,6 @@ const char kMachineryText[] = "dimension-scale machinery; the draft writes its o
 // Why an attribute outside the mapping is not carried.
 std::string other_attribute(const std::string& a) {
   static const std::map<std::string, const char*> known = {
-      {"title", "discovery metadata, which the draft has no attribute for"},
-      {"license", "discovery metadata, which the draft has no attribute for"},
-      {"references", "discovery metadata, which the draft has no attribute for"},
-      {"source", "discovery metadata, which the draft has no attribute for"},
       {"trained_on", "model lineage; models are not mapped"},
       {"evaluated_from", "model lineage; models are not mapped"},
       {"of", "part of a relation (uncertainty or derivative); relations are not mapped"},
@@ -429,7 +425,7 @@ class Mapper {
     }
   }
 
-  // Check each eligible column independently, even when a title or
+  // Check each eligible column independently, even when an attribute or
   // another column already prevents the table from being lifted.
   void check_values(bool complete) {
     if (!complete) return unchecked("the inventory is incomplete");
@@ -441,6 +437,10 @@ class Mapper {
     }
     Study study;
     if (!s_.portion_marking.empty()) study.metadata.marking = s_.portion_marking;
+    if (!s_.title.empty()) study.metadata.title = s_.title;
+    if (!s_.license.empty()) study.metadata.license = s_.license;
+    if (!s_.source.empty()) study.metadata.source = s_.source;
+    if (!s_.references.empty()) study.metadata.references = s_.references;
     const auto add_input = [&](const auto& src) -> Quantity& {
       Quantity q;
       q.name = src.name;
@@ -630,6 +630,16 @@ class Mapper {
     // External files with dense attributes can exceed the gamut/1
     // writer's limits. A lift is offered only if restoration also fits.
     const auto limit = internal::max_root_text_bytes(a);
+    const std::string* field = a == "title" ? &s_.title
+                               : a == "license" ? &s_.license
+                               : a == "source" ? &s_.source
+                               : a == "references" ? &s_.references : nullptr;
+    if (field) {
+      if (field->empty() || field->size() > limit) {
+        return {kBlocked, "this description must fit both writers and be nonempty"};
+      }
+      return {kPreserved, "descriptive text carried verbatim"};
+    }
     if ((a == "file_id" && s_.file_id.size() > limit) ||
         (a == "writer" && s_.writer.size() > limit) ||
         (a == "created" && s_.created.size() > limit) ||

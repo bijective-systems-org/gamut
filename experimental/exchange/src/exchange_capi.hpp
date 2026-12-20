@@ -169,7 +169,11 @@ auto text_slot(M& m, const std::string& key) -> decltype(&m.file_id) {
   if (key == "file_id") return &m.file_id;
   if (key == "note") return &m.note;
   if (key == "marking") return &m.marking;
-  throw Error("", "\"" + key + "\" is not a metadata key; the keys are file_id, note and marking");
+  if (key == "title") return &m.title;
+  if (key == "license") return &m.license;
+  if (key == "references") return &m.references;
+  if (key == "source") return &m.source;
+  throw Error("", "unknown metadata key " + key);
 }
 
 // A short buffer leaves the text and both optional outputs untouched.

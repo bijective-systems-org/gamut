@@ -74,6 +74,11 @@ void write_legacy(const ex::Study& study, const ex::LegacyPlan& source, const st
     if (study.metadata.marking) {
       writer->set_attribute("portion_marking", *study.metadata.marking);
     }
+    const auto& m = study.metadata;
+    if (m.title) writer->set_attribute("title", *m.title);
+    if (m.license) writer->set_attribute("license", *m.license);
+    if (m.source) writer->set_attribute("source", *m.source);
+    if (m.references) writer->set_attribute("references", *m.references);
     core::Batch batch;
     batch.runs = static_cast<std::int64_t>(study.rows.size());
     batch.ids = study.rows;

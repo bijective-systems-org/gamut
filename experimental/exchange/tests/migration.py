@@ -130,14 +130,17 @@ def column_checks(d):
         f["row"][1] = -5
         f["drag"][1] = float.fromhex("0x1.ep+122")    # finite netCDF default fill
 
-    for tag, options, also in (("values", {}, set()), ("titled", dict(title="t"), {b"/"})):
+    for tag, also in (("values", set()), ("attributed", {b"/"})):
         path = d / f"blocked_{tag}.nc"
-        make(path, mutate=values, **options)
+        make(path, mutate=values)
+        if tag == "attributed":
+            with h5py.File(path, "r+") as f:
+                f.attrs.create("evaluated_from", b"parent", dtype=h5py.string_dtype("utf-8", 6))
         status, blocked = inspected(path)
         check(blocked == {b"/row", b"/drag"} | also, f"{tag}: blocked {sorted(blocked)}")
         check(status[(b"/lift", b"")] == "preserved", f"{tag}: /lift not checked")
 
-    return {"blocked_cells.nc", "blocked_values.nc", "blocked_titled.nc"}
+    return {"blocked_cells.nc", "blocked_values.nc", "blocked_attributed.nc"}
 
 
 def external_table(path, old, size, *, custom=False):
@@ -187,7 +190,8 @@ def input_table(root, empty):
     # A source named index_1 occupies the first candidate axis name.
     # Same-length arrays have no declared relationship to each other.
     with gamut.create(str(src), writer=WRITER, portion_marking=MARKING,
-                      parameters={"mach": {"role": "condition", "lower": -0.0,
+                      title="Essai — deux ", source="station 1", license="Example terms",
+                      references="Report 3", parameters={"mach": {"role": "condition", "lower": -0.0,
                                            "upper": 1.0, "units": "1"},
                                   "cycles": {"units": "1", "dtype": "int64"}},
                       arrays={"wall": {"units": "K", "length": 2, "role": "condition",
@@ -203,6 +207,8 @@ def input_table(root, empty):
     _, receipt = succeeds("lift", src, draft, NEW_ID,
                           records={"source_bytes", "legacy", "draft_bytes", "draft_id"})
     with h5py.File(src) as a, h5py.File(draft) as b:
+        for key in ("title", "source", "license", "references"):
+            check(a.attrs[key] == b.attrs[key], f"lost {key}")
         seen = set()
         for name in ("wall", "plies", "single"):
             axis = text(b[name].attrs["gamut_axes"])
@@ -220,6 +226,7 @@ def input_table(root, empty):
     succeeds("restore", src, draft, copy, before[1], receipt["draft_bytes"][1],
              records={"source_bytes", "legacy", "draft_bytes", "draft_id", "copy_bytes"})
     with gamut.open(str(src)) as a, gamut.open(str(copy)) as b:
+        check(a.describe() == b.describe(), "changed file description")
         for k in ("cycles", "mach", "wall", "plies", "single", "index_1"):
             check(a.describe(k) == b.describe(k), f"changed declaration of {k}")
         check(a.get_parameter("cycles").tobytes() == b.get_parameter("cycles").tobytes(),

@@ -90,6 +90,9 @@ struct Metadata {
   std::optional<std::int64_t> parent_revision;
   std::optional<std::string> note;
   std::optional<std::string> marking;
+  std::optional<std::string> title, license, references, source;
+
+  bool has_description() const { return title || license || references || source; }
 };
 
 enum class SupportKind { Fixed, Changing };

@@ -58,6 +58,9 @@ void check_annotation(const Study& base, const Study& batch) {
        "the batch's marking is not the base's; a revision keeps the base's marking, and the batch "
        "must carry the same one, or none when the base has none",
        "marking");
+  need(!batch.metadata.has_description(), "R2",
+       "a revision keeps the base description; supply a batch without descriptive attributes",
+       "the batch");
   need(!batch.metadata.note, "R2",
        "the batch has a note; a revision keeps the base's note, so the batch's would be lost",
        "note");

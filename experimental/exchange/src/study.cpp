@@ -925,6 +925,11 @@ void check_metadata(const Metadata& m) {
   check_text(m.file_id, "file_id", kMaxFileIdBytes);
   check_text(m.note, "note", kMaxTextBytes);
   check_text(m.marking, "marking", kMaxTextBytes);
+  check_text(m.title, "title", kMaxTextBytes);
+  check_text(m.license, "license", kMaxTextBytes);
+  check_text(m.source, "source", kMaxTextBytes);
+  // The longer name takes another eight bytes in a compact HDF5 header.
+  check_text(m.references, "references", kMaxTextBytes - 8);
   if (m.revision) {
     need(*m.revision >= 1, "X10", "revision " + format_i64(*m.revision) + " is below 1",
          "revision");
@@ -979,8 +984,8 @@ void check_attribution(const Study& study) {
        "the model's and the query's revisions are 1 or more", path);
   check_distinct_sources(a.model_id, a.model_revision, a.query_id, a.query_revision, path);
   const Metadata& m = study.metadata;
-  need(m.file_id && m.revision && !m.parent_revision && !m.note, "P7",
-       "a prediction has its own file_id and revision, no parent revision and no note", path);
+  need(m.file_id && m.revision && !m.parent_revision && !m.note && !m.has_description(), "P7",
+       "a prediction has its own file_id and revision, no parent, note or description", path);
   need(!study.rows.empty(), "P7", "a prediction needs at least one requested row", path);
   need(*m.file_id != a.model_id && *m.file_id != a.query_id, "P5",
        "the prediction's file_id " + quoted(*m.file_id) +

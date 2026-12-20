@@ -252,6 +252,10 @@ void write_root(File& f, const Metadata& m) {
   if (m.parent_revision) f.write_attr("/", kParentAttr, AttrValue::integer(*m.parent_revision));
   if (m.note) f.write_attr("/", kNoteAttr, text(*m.note));
   if (m.marking) f.write_attr("/", kMarkingAttr, text(*m.marking));
+  if (m.title) f.write_attr("/", "title", text(*m.title));
+  if (m.license) f.write_attr("/", "license", text(*m.license));
+  if (m.references) f.write_attr("/", "references", text(*m.references));
+  if (m.source) f.write_attr("/", "source", text(*m.source));
 }
 
 // A dataset of the layout of a changing support, marked with its kind.
@@ -957,6 +961,10 @@ Metadata Reader::read_metadata(const Attrs& root) const {
   m.parent_revision = int_of(kParentAttr);
   m.note = text_of(kNoteAttr);
   m.marking = text_of(kMarkingAttr);
+  m.title = text_of("title");
+  m.license = text_of("license");
+  m.references = text_of("references");
+  m.source = text_of("source");
   return m;
 }
 
@@ -1384,6 +1392,10 @@ Attrs Reader::read_root(Content want) {
                                          {kRevisionAttr, AttrKind::Int},
                                          {kParentAttr, AttrKind::Int},
                                          {kNoteAttr, AttrKind::Text},
+                                         {"title", AttrKind::Text},
+                                         {"license", AttrKind::Text},
+                                         {"references", AttrKind::Text},
+                                         {"source", AttrKind::Text},
                                          {kMarkingAttr, AttrKind::Text}},
                                         "the file")
                               : checked("/", root_raw,
@@ -1392,6 +1404,10 @@ Attrs Reader::read_root(Content want) {
                                          {kRevisionAttr, AttrKind::Int},
                                          {kParentAttr, AttrKind::Int},
                                          {kNoteAttr, AttrKind::Text},
+                                         {"title", AttrKind::Text},
+                                         {"license", AttrKind::Text},
+                                         {"references", AttrKind::Text},
+                                         {"source", AttrKind::Text},
                                          {kMarkingAttr, AttrKind::Text},
                                          {kGeneralisationGroupAttr, AttrKind::Text},
                                          {kOperatorAttr, AttrKind::Text},

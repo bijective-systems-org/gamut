@@ -353,7 +353,7 @@ gives the calls and the coverage checks.
 
 **Adding rows.** A revision combines a base study with a batch, an
 anonymous study holding only the new rows. The batch has no `file_id`,
-revision or note. It carries the base's marking, supports, quantities and
+revision, note or descriptive text. It carries the base's marking, supports, quantities and
 correspondences. Fixed axes must match in name, kind, units and order,
 including every coordinate or label. The batch may list
 sites and correspondence pairs in any order. The core matches site IDs. A changing support keeps the base's catalog and
@@ -474,8 +474,9 @@ input names its run group when one was given. The study retains its
 generalisation group. Each source dictionary must have its label's
 name and meet the [dictionary limits](SPEC.md#252-row-labels-and-groups).
 For example, a category containing `/` would be ambiguous and blocks
-migration. Relations, meshes, models, unknown attributes and a title
-still block the operation.
+migration. A title, license, source description and references can
+travel with the table. Empty descriptive fields, result relations,
+meshes, models and unknown attributes still block the operation.
 
 For a scalar table the report checks each eligible column even when
 another column or an attribute prevents migration. If the file contains
