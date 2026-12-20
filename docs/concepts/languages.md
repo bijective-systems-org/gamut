@@ -2,7 +2,7 @@
 
 Every language reads and writes through the same library: a core written
 in C++ that implements the format, writing, reading, selecting rows,
-validating and the built-in model, behind a C interface,
+validating and preparing model inputs, behind a C interface,
 [`gamut.h`](https://github.com/bijective-systems-org/gamut/blob/main/include/gamut/gamut.h),
 which is all the library exports. Each language is a thin layer over that
 interface, C++ included:
@@ -28,8 +28,7 @@ core decides it, and every language reports the rule it names (`E7` for
 units that do not parse), as `GamutError.rule` in Python and Julia, the
 error identifier `gamut:E7` in MATLAB, `gamut::Error::rule()` in C++ and
 Rust, and the `gamut_error` filled by every C call. A condition passed to `select`
-means the same in every language, and the built-in model gives the same
-answers to the last bit.
+means the same in every language.
 
 The packages carry the core with HDF5 linked inside it, so it never meets
 another copy of HDF5 in the same process: h5py's, MATLAB's or a solver's.
@@ -44,6 +43,6 @@ each language's spelling of the same calls.
 
 Some conveniences live in one language. Python converts units on reads
 and writes (through pint), takes and gives pandas tables, imports and
-exports VTK, and provides the `gamut` command line. Model types of your
-own are registered in Python or MATLAB; Julia, C++, C and Rust evaluate
-the built-in model.
+exports VTK, and provides the `gamut` command line. Each application supplies its own
+model code. The core prepares the inputs, checks the returned arrays
+and writes the results. See [models](../guide/07-models.md).

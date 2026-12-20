@@ -88,6 +88,11 @@ It needs MATLAB R2023b or later on Linux, Windows or an Apple silicon Mac,
 and no compiler: it carries the library, with its own HDF5 linked in apart
 from MATLAB's. `matlab.addons.uninstall('Gamut')` removes it.
 
+Keep just one Gamut installation on the MATLAB path. If classes from an
+older toolbox still appear, check `which gamut.evaluate -all` and
+`which gamut.Nearest -all`. MATLAB can resolve members of the same
+package from different folders.
+
 To read a file only, MATLAB needs nothing installed: its own `ncread`
 reads every array ([reading without the package](reference/matlab.md#reading-without-the-package)).
 
@@ -128,7 +133,8 @@ The core is in each release's `gamut-core-<version>-<platform>` archive
 (`lib/`, or `bin/` on Windows), and the Python wheel's serves too:
 `gamut.library_path()` prints its path. Set `GAMUT_LIBRARY` in the
 environment, or in `ENV` before the first call; `GamutFile.version()` says
-which core was loaded. From a checkout, `julia --project=julia` uses the
+which core was loaded. Use a core from the same build as the binding.
+From a checkout, `julia --project=julia` uses the
 package in place, and without `GAMUT_LIBRARY` it looks in `build/` at the
 top of the checkout.
 
@@ -147,7 +153,9 @@ cmake --install build --prefix /usr/local
 
 Installing it puts the library, the C++ header `include/gamut/gamut.hpp`
 (C++17), the C header `include/gamut/gamut.h` and a CMake package in the
-prefix, which accepts any 2.x core:
+prefix. Use headers and a core from the same build. The CMake version
+check accepts any 2.x core, including older builds that perform
+nearest-run evaluation automatically.
 
 ```cmake
 find_package(gamut 2.0 REQUIRED)

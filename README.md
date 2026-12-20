@@ -32,10 +32,12 @@ and separate notes.
 
 Libraries for Python, MATLAB, Julia, C++, C and Rust use one core to read
 and write the format, so each reads what another wrote, value for value.
-Model files hold their definitions and state as plain data, without
-executable code. Declared inputs and outputs can be inspected without the
-model implementation. Interpreting its state and evaluating the model
-require an implementation of the recorded type in the consuming runtime.
+A model file holds its interface and state as data. You can inspect the
+inputs, outputs and units without the model software. To predict, your
+application supplies an evaluator for the recorded type. Gamut checks
+the inputs and answers and writes the predictions as an ordinary study.
+The [model example](docs/guide/07-models.md) shares one fit across five
+languages.
 
 <p align="center">
   <picture>

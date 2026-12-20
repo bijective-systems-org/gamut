@@ -332,15 +332,13 @@ its own numbers, stored as plain data by the codec of §12. The format
 standardizes the interface, never the internals: only the software that
 owns the type interprets the numbers. A file never holds executable code.
 
-Licensing is not part of the format or its libraries. Running a model needs
-its owning software and whatever license that software requires; a model
-of a user's own type runs with the user's registered code; the built-in
-`nearest` runs everywhere.
+Opening a file needs no evaluator. The application supplies the software
+for each model type it runs. Licensing belongs to that software.
 
 ### 7.3 The plug-in interface
 
-A model type is registered with a library (in Python and MATLAB at least)
-as three operations:
+The application supplies the operations below. It may register them by
+type or provide them directly for a request.
 
 - **load**: from the stored numbers to a working model;
 - **call**: given an input table and the outputs wanted, return each
@@ -379,12 +377,11 @@ when a model reads them, as n × nodes × axes in the coordinates' units.
 The data file's rows get ids 0 to n − 1. A label's codes are the model
 file's.
 
-### 7.5 The built-in model: nearest neighbor
+### 7.5 Legacy model type `nearest`
 
-Type `nearest` returns, for each input row, the outputs of the closest
-stored point. It exists so that model files can be tested in every
-language with no proprietary software, and as a baseline ("the closest run
-we have"). Its numbers (§12):
+Existing `gamut/1` files can declare `nearest`. Readers and writers check
+the layout below (E17). An external evaluator can reproduce the results
+using the convention in this section. The model's numbers (§12) are
 
 - `columns`: the input names, in the order their values have in `x`;
 - `widths`: an int64 dataset of shape (columns), one per entry of
@@ -1015,9 +1012,8 @@ Each of these is the simpler of the choices considered.
    evaluated files a traceable link to their data without embedding it.
 5. **A served result is a zero-length dataset** naming `model` and
    `output`, so a model file is a data file with no rows, plus models.
-6. **Model inputs are parameters, arrays, labels and `coordinates`**;
-   `nearest` takes parameters and arrays, with an exact evaluation order,
-   so every implementation gives the same answers.
+6. **Model inputs are parameters, arrays, labels and `coordinates`.** The
+   application supplies the implementation of each model type.
 7. **Instances are numbered by first appearance**, and `row_instance` maps
    rows to them when `per` names a group.
 8. **A changing mesh stores instances and fields end to end** with offsets,

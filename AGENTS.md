@@ -52,10 +52,10 @@ what those arrays mean in a file.
 - **Namespaces.** The core's own C++ in `src/` is `gamut_core`; the
   public C++ header owns `gamut`. They meet only through the C interface,
   and the shared library exports only `gamut_*`.
-- **Models hold no code.** A model's numbers are plain data; the software
-  that owns a model type registers it (Python and MATLAB; Julia and Rust
-  evaluate the built-in nearest model only). An unregistered type opens and reads;
-  evaluating it is refused with the type's name.
+- **Models hold no code.** The file carries the model's type, inputs and
+  numbers. Opening it never calls the type's software. The application
+  supplies an evaluator for each type it uses. The core validates the
+  request and writes the answers.
 - **Correspondence is the producer's claim.** A shared mesh says node k is
   the same point in every run; the file cannot check physical meaning.
 - **Untrusted files.** Counts are checked against stated limits before

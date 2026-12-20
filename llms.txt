@@ -38,7 +38,7 @@ Every name is declared in `create`, with its units and role; then each run gives
 
 ## A fitted model as a file
 
-A model fitted to a study (a response surface, a reduced-order model, a Gaussian process) is saved as a model file: no runs; parameters with the bounds the model was fitted on; each result naming the model and output that computes it; the model's numbers as plain data, never code. The model's type is a class registered in each program that evaluates the file (Python with `gamut.register_model_type`, MATLAB with `gamut.registerModelType` and a class; Julia and Rust evaluate only the built-in nearest model). `evaluate` returns an ordinary data file. The example in `help(gamut.create_model)`:
+A model fitted to a study (a response surface, a reduced-order model, a Gaussian process) is saved as a model file: no runs; parameters with the bounds the model was fitted on; each result naming the model and output that computes it; the model's numbers as plain data, never code. You can inspect a model without the software that runs it. To obtain answers the application provides an evaluator for each type (for example, a class registered with `gamut.register_model_type` in Python or `gamut.registerModelType` in MATLAB). `evaluate` returns an ordinary data file. The example in `help(gamut.create_model)`:
 
 ```python
 import numpy as np
@@ -87,7 +87,7 @@ with gamut.evaluate("lift.gamut", {"alpha": [1.0, 5.0]}) as answer:   # an ordin
 - `call(inputs, wanted)` gets one array per input the model reads, a value per row, and returns `{output: {"values": array}}`; a scalar has a value per row, a field rows × nodes. `wanted` holds tuples `(output, "values")`, `(output, "std")`, `(output, "quantile", q)`, `(output, "derivative", name)`.
 - `evaluate` without `path=` returns a temporary file, removed when it closes: read inside the `with` block, or pass `path=` to keep it. An input outside the bounds is evaluated with a warning (W4), not refused.
 - A warning can be filtered and lost, so the answer also keeps the model's bounds: `answer.outside("alpha")` gives each row's distance outside them in the parameter's units, 0 inside or on a bound, negative below, positive above. A parameter with no bounds is refused, not reported as inside.
-- An input with a fixed number of values per run (a profile at 200 stations, 40 shape coefficients) with no mesh is an array, not 200 parameters: `arrays={"wall_t": {"units": "K", "length": 200}}`, one unit and one pair of bounds for every value, given and read (`get_array`) as runs × length. A model reads it as rows × length; `Nearest` takes `widths=[1, 200, ...]`, each input's number of values. An array's bounds are a range per value: they do not say whether a profile resembles those the model was fitted on.
+- An input with a fixed number of values per run (a profile at 200 stations, 40 shape coefficients) with no mesh is an array, not 200 parameters: `arrays={"wall_t": {"units": "K", "length": 200}}`, one unit and one pair of bounds for every value, given and read (`get_array`) as runs × length. A model reads it as rows × length. An array's bounds are a range per value: they do not say whether a profile resembles those the model was fitted on.
 
 ## Docs
 

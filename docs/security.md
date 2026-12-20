@@ -16,8 +16,12 @@ dataset whose values HDF5 would fetch from elsewhere (external storage, a
 virtual dataset): a file cannot make a reader or a writer open another
 file or path.
 
-A file holds no executable code. A model's numbers are plain data, read by
-software the reader has installed and registered. The format allows only
+Gamut treats model state as data. Opening a file never looks for or
+runs an evaluator. When you request predictions, your application
+chooses the code that interprets the state. Treat that state as
+untrusted input to your evaluator too.
+
+The format allows only
 the gzip and shuffle filters, which HDF5 has built in, and a file naming
 another filter is refused. The core in the wheels, the toolbox and the
 release archives, which carries its own HDF5, also switches HDF5's filter

@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased
+
+### Breaking change to model evaluation
+
+Applications now supply the evaluator for every model type. The
+`gamut/1` layout is unchanged. Existing nearest-run models still open,
+validate and copy, and their saved predictions read as ordinary studies.
+
+- Python, MATLAB and Julia no longer supply a `Nearest` class. Register
+  the software for each type you evaluate. In Julia, use
+  `GamutFile.register_model_type(name, loader)`.
+- Rust's `gamut::evaluate` takes the evaluator as its fourth argument.
+  `Study::model_array` reads a stored numeric array by key.
+- `gamut_evaluation_ready` returns every required model to the caller.
+  `gamut_nearest_call` remains linkable and returns an error without
+  writing the answer. The table inspection functions remain available.
+
+Use the core from the same build as the bindings. An older core can
+still run its own nearest-run evaluator.
+
 ## 2.3.2 (2026-11-26)
 
 The file format (`gamut/1`) and the C interface are unchanged.

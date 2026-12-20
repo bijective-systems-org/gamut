@@ -76,8 +76,8 @@ xarray, the netCDF tools and MATLAB's `ncread` read it without this
 package ([the file underneath](the-file.md)).
 
 **Models are data.** A model file stores a model's numbers, never code.
-The software that owns a model's type runs it; the built-in nearest-run
-model runs in every language.
+You can inspect them in any language. To make predictions, your
+application supplies the software for the model's type.
 
 **Checked when written.** Every rule is numbered. A writer refuses input
 that would break one, naming the rule, and `gamut validate` reports every
