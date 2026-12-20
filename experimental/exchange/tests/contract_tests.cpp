@@ -1,16 +1,18 @@
 // Model contracts of gamut-draft/2: typed inputs and results declared by a
 // study of no rows, and operations naming what each takes and gives, with a
 // type and numbers the library never interprets. Validation and comparison
-// are decided in the core; the checks here build contracts in memory, so no
-// file is written.
+// are decided in the core, before writing and again on readback.
 #include <cstdint>
 #include <cstdio>
+#include <filesystem>
 #include <cstring>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include "contract.hpp"
+#include "model.hpp"
+#include "scratch_dir.hpp"
 #include "study.hpp"
 #include "types.hpp"
 #include "value.hpp"
@@ -378,6 +380,11 @@ void test_limits() {
           c.operations.at("modes").numbers["text"] =
               Value::text(std::string(ex::kMaxTextBytes + 1, 's'));
         }) == "X11");
+  // The public dictionary interface can express eight axes.
+  CHECK(checked([](ex::Contract& c) {
+          c.operations.at("modes").numbers["rank"] =
+              Value::numbers(DType::Int64, {0, 1, 1, 1, 1, 1, 1, 1, 1}, {});
+        }) == "X11");
   // The string list as the codec stores it, every item at the widest one's
   // width, past the byte limit, without holding that many bytes.
   CHECK(checked([](ex::Contract& c) {
@@ -498,9 +505,32 @@ void test_equality() {
   }
 }
 
+void test_storage() {
+  const gamut_test::ScratchDir scratch("exchange_operations");
+  const std::string path = scratch.file("model.nc");
+  auto c = example();
+  c.layout.metadata.marking = "Example marking";
+  c.layout.metadata.keyed_notes.emplace("lot", std::int64_t{9007199254740993LL});
+  auto& op = c.operations.at("stiffness");
+  op.numbers["empty"] = Value::numbers(DType::Int64, {0, 3}, {});
+  ex::publish_contract(c, path, nullptr, 0);
+  CHECK(ex::same_contract(c, ex::read_contract(path)));
+  CHECK(outcome([&] { ex::read_study(path); }) == "M1");
+  CHECK(outcome([&] { ex::read_model(path); }) == "M6");
+  op.type = "other.id";
+  CHECK(outcome([&] { ex::publish_contract(c, path, nullptr, 0); }) != "ok");
+  CHECK(ex::read_contract(path).operations.at("stiffness").type == "fem.linear/2");
+
+  const auto bad = scratch.file("bad.nc");
+  op.inputs = {"frequency"};
+  CHECK(outcome([&] { ex::publish_contract(c, bad, nullptr, 0); }) == "M6");
+  CHECK(!std::filesystem::exists(bad));
+}
+
 }  // namespace
 
 int main() {
+  test_storage();
   test_valid();
   test_parameterless();
   test_ordered_inputs();

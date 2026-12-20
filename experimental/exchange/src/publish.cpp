@@ -14,6 +14,7 @@
 #include <system_error>
 #include <vector>
 
+#include "contract.hpp"
 #include "types.hpp"
 
 #if defined(_WIN32)
@@ -126,9 +127,14 @@ bool same_port(const Port& a, const Port& b) {
 // The typed parts of publication, one overload per content.
 void check(const Study& s) { validate(s); }
 void check(const Model& m) { validate_model(m); }
+void check(const Contract& c) { validate_contract(c); }
 
 Study read_back(const Study&, const std::string& path) { return read_study(path); }
 Model read_back(const Model&, const std::string& path) { return read_model(path); }
+
+Contract read_back(const Contract&, const std::string& path) { return read_contract(path); }
+
+bool same(const Contract& a, const Contract& b) { return same_contract(a, b); }
 
 bool same(const Study& a, const Study& b) {
   return same_metadata(a.metadata, b.metadata) && a.attribution == b.attribution &&
@@ -354,6 +360,10 @@ void tidy_published(const char* staged, const char* folder, char* note,
 
 void publish_study(const Study& study, const std::string& path, char* note, std::size_t size) {
   publish(study, path, note, size);
+}
+
+void publish_contract(const Contract& c, const std::string& path, char* note, std::size_t size) {
+  publish(c, path, note, size);
 }
 
 void publish_model(const Model& model, const std::string& path, char* note, std::size_t size) {

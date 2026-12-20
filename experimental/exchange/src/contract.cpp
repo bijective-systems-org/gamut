@@ -108,6 +108,8 @@ void count_bytes(const Dict& d, std::uint64_t& bytes, const std::string& path) {
            "a text value exceeds the attribute limit", path + "/" + entry.first);
     }
     if (v.kind() == Value::Kind::Numbers || v.kind() == Value::Kind::Strings) {
+      need(v.shape().size() <= 8, "X11", "model arrays have at most eight axes",
+           path + "/" + entry.first);
       ExtentProduct count;
       for (const auto n : v.shape()) count.multiply(static_cast<std::uint64_t>(n));
       need(count.fits(), "X11", "an array exceeds the value limit", path + "/" + entry.first);

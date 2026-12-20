@@ -12,6 +12,7 @@ target_sources(gamut_core_objects PRIVATE
   ${GAMUT_EXCHANGE_DIR}/src/publish.cpp
   ${GAMUT_EXCHANGE_DIR}/src/model.cpp
   ${GAMUT_EXCHANGE_DIR}/src/contract.cpp
+  ${GAMUT_EXCHANGE_DIR}/src/operator_data.cpp
   ${GAMUT_EXCHANGE_DIR}/src/exchange_capi.cpp
   ${GAMUT_EXCHANGE_DIR}/src/model_capi.cpp
 )

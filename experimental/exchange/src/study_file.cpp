@@ -16,6 +16,9 @@
 #include <utility>
 
 #include "bare_dimension.hpp"
+#include "codec.hpp"
+#include "contract.hpp"
+#include "operator_data.hpp"
 #include "h5.hpp"
 #include "model.hpp"
 #include "names.hpp"
@@ -79,6 +82,7 @@ const std::size_t kNotePrefixBytes = sizeof kKeyedNotePrefix - 1;
 // What a file holds: absent for a study, kModelContent for a model.
 const char kContentAttr[] = "gamut_content";
 const char kModelContent[] = "model";
+const char kOperations[] = "gamut_operators";
 // A prediction's attribution at the root of its study; the operator and
 // the two ports also on a model's payload.
 const char kOperatorAttr[] = "gamut_operator";
@@ -647,6 +651,31 @@ void write_model_layout(File& f, const Model& m) {
   f.write_attr(payload, kOutputSupportAttr, text(m.output.support));
 }
 
+// The quantity declarations use the study layout. Each operation owns
+// its data. Its public inputs need not have the order of any stored array.
+void write_contract_layout(File& f, const Contract& c) {
+  write_layout(f, c.layout);
+  f.write_attr("/", kContentAttr, text(kModelContent));
+  f.make_group(at_root(kOperations));
+  for (const auto& entry : c.operations) {
+    const std::string path = at_root(kOperations) + "/" + entry.first;
+    const Operation& op = entry.second;
+    f.make_group(path);
+    f.write_attr(path, "type", text(op.type));
+    if (op.repr) f.write_attr(path, "repr", text(*op.repr));
+    f.write_attr(path, "inputs", text(join_names(op.inputs)));
+    std::vector<std::string> results, outputs;
+    for (const auto& binding : op.outputs) {
+      results.push_back(binding.first);
+      outputs.push_back(binding.second);
+    }
+    f.write_attr(path, "results", text(join_names(results)));
+    f.write_attr(path, "outputs", text(join_names(outputs)));
+    f.make_group(path + "/data");
+    internal::write_dict_group(f, path + "/data", op.numbers, true);
+  }
+}
+
 // --- reading -------------------------------------------------------------
 
 enum class AttrKind { Text, Int, Float };
@@ -656,7 +685,7 @@ struct AttrRule {
 };
 using Attrs = std::map<std::string, AttrValue>;
 
-enum class Content { Study, Model };
+enum class Content { Study, Model, Contract };
 
 // The element type a quantity declares, float64 when it declares none; the
 // stored type must be exactly that one, even with no values (X4). A float32
@@ -700,14 +729,15 @@ class Reader {
   explicit Reader(const std::string& path) : f_(open(path)) {}
   Study read();
   Model read_model();
+  Contract read_contract();
 
  private:
   static File open(const std::string& path);
 
   // The marker (X1), then what the file holds (M1), then the root
-  // attributes that content allows; lists the root members, each a dataset
-  // linked once.
+  // attributes that content allows. Every root member has one link.
   Attrs read_root(Content want);
+  Study read_layout(const Attrs& root);
   // The members not named by the layout, each with its gamut_kind, claimed.
   std::vector<Named> named_objects();
   // Fixed, changing and moving supports, in the order given, each by its
@@ -2004,12 +2034,14 @@ Attrs Reader::read_root(Content want) {
   const std::string format = root.at(kMarkerAttr).as_text();
   need(format == kDraftFormat, "X1",
        "the file is " + quoted(format) + "; this reader reads " + kDraftFormat + " only", "");
-  need(!is_model || want == Content::Model, "M1",
+  need(!is_model || want != Content::Study, "M1",
        "the file holds a model, not a study; it is opened as a model", "the file");
   need(is_model || want == Content::Study, "M1",
        "the file holds a study, not a model; it is opened as a study", "the file");
 
-  // Every root member is a dataset linked once; each must be accounted for.
+  // Only a typed model has an operation group. Its other root members
+  // are the same declarations that a study holds.
+  bool operations = false;
   H5G_info_t group;
   need(H5Gget_info(f_.get(), &group) >= 0, "X2", "cannot list the root group", "");
   need(group.nlinks <= kMaxRootLinks, "X11",
@@ -2023,10 +2055,19 @@ Attrs Reader::read_root(Content want) {
          quoted(m.name) + " is " + internal::link_kind_name(m.kind) +
              "; a file holds only hard links",
          "");
-    need(m.is_dataset, "X2", quoted(m.name) + " is not a dataset; a file holds no groups", "");
     need(m.links == 1, "X2", quoted(m.name) + " is reached by more than one link", "");
+    if (is_model && m.name == kOperations) {
+      need(m.is_group, "X2", quoted(m.name) + " must be a group", m.name);
+      operations = true;
+      continue;
+    }
+    need(m.is_dataset, "X2", quoted(m.name) + " must be a dataset", m.name);
     unclaimed_.insert(m.name);
   }
+  need(!operations || want == Content::Contract, "M6",
+       "a model with named operations needs the model contract reader", kOperations);
+  need(operations || want != Content::Contract, "M6",
+       "a field model with a byte payload needs the field model reader", kOperations);
   return root;
 }
 
@@ -2122,7 +2163,12 @@ std::optional<Attribution> Reader::read_attribution(const Attrs& root) const {
 }
 
 Study Reader::read() {
-  const Attrs root = read_root(Content::Study);
+  Study s = read_layout(read_root(Content::Study));
+  validate(s);
+  return s;
+}
+
+Study Reader::read_layout(const Attrs& root) {
   Study study;
   study.metadata = read_metadata(root);
   study.attribution = read_attribution(root);
@@ -2190,8 +2236,71 @@ Study Reader::read() {
                                 ", which this draft does not define",
        "");
   check_dimension_ids();
-  validate(study);
   return study;
+}
+
+// The member count is checked before materializing a list. Only these
+// groups may occur above the dictionary of each operation.
+std::vector<internal::Member> operation_groups(const File& f, const std::string& path,
+                                                std::size_t limit) {
+  H5G_info_t info;
+  need(H5Gget_info_by_name(f.get(), path.c_str(), &info, H5P_DEFAULT) >= 0, "X2",
+       "cannot list " + path, path);
+  need(info.nlinks <= limit, "X11", "too many groups in " + path, path);
+  auto members = f.members(path);
+  need(members.size() == info.nlinks, "X2", "cannot list all members of " + path, path);
+  for (const internal::Member& m : members) {
+    need(m.kind == internal::LinkKind::Hard && m.is_group && m.links == 1, "X2",
+         path + "/" + m.name + " must be a group linked once", path);
+  }
+  return members;
+}
+
+Contract Reader::read_contract() {
+  const Attrs root = read_root(Content::Contract);
+  Contract c;
+  c.layout = read_layout(root);
+  std::size_t data_bytes = 0;
+  const std::string parent = at_root(kOperations);
+  need(raw_attributes(kOperations, parent).empty(), "X2",
+       parent + " must have no attributes", parent);
+  for (const auto& member : operation_groups(f_, parent, kMaxOperations)) {
+    const std::string name = std::string(kOperations) + "/" + member.name;
+    const std::string path = at_root(name);
+    check_name(member.name, path);
+    const auto children = operation_groups(f_, path, 1);
+    need(children.size() == 1 && children.front().name == "data", "M6",
+         path + " requires a data group, even for an empty dictionary", path);
+    std::map<std::string, std::string> attrs;
+    for (const RawAttr& a : raw_attributes(name, path)) {
+      need(a.name == "type" || a.name == "repr" || a.name == "inputs" ||
+               a.name == "results" || a.name == "outputs",
+           "X2", path + " has an unexpected attribute " + quoted(a.name), path);
+      check_text(a, path, path);
+      attrs.emplace(a.name, a.value.as_text());
+    }
+    const auto names = [&](const char* key) {
+      const auto it = attrs.find(key);
+      need(it != attrs.end() && !it->second.empty(), "M6", path + " needs " + key, path);
+      need(it->second.size() <= kMaxPorts * (kMaxNameBytes + 1), "X11",
+           path + " has too long a list of " + key, path);
+      return split_names(it->second);
+    };
+    Operation& op = c.operations[member.name];
+    op.type = attrs["type"];
+    if (attrs.count("repr")) op.repr = attrs.at("repr");
+    op.inputs = names("inputs");
+    const auto results = names("results"), outputs = names("outputs");
+    need(results.size() == outputs.size(), "M6",
+         path + " needs one output key per result", path);
+    for (std::size_t k = 0; k < results.size(); ++k) {
+      need(op.outputs.emplace(results[k], outputs[k]).second, "M6",
+           path + " binds " + quoted(results[k]) + " more than once", path);
+    }
+    op.numbers = read_operation_data(f_, path + "/data", data_bytes);
+  }
+  validate_contract(c);
+  return c;
 }
 
 void Reader::read_operator(Model& m) {
@@ -2323,6 +2432,13 @@ void write_fresh(const Model& m, const std::string& path) {
 }
 
 Model read_model(const std::string& path) { return Reader(path).read_model(); }
+
+void write_fresh(const Contract& c, const std::string& path) {
+  validate_contract(c);
+  write_new(path, [&](File& f) { write_contract_layout(f, c); });
+}
+
+Contract read_contract(const std::string& path) { return Reader(path).read_contract(); }
 
 }  // namespace exchange
 }  // namespace gamut_core
