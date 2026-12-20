@@ -143,6 +143,18 @@ class FirstPoint:
         return {o: {"values": np.repeat(self.outputs[o][:1], rows, axis=0)} for o, *_ in wanted}
 
 
+def test_an_older_core_cannot_answer_in_place_of_the_application(tmp_path, monkeypatch):
+    model, out = str(tmp_path / "old.gamut"), str(tmp_path / "answer.gamut")
+    _legacy_file(model)
+    gamut.register_model_type(FirstPoint)
+    monkeypatch.setattr(gamut._lib, "external_evaluation", False)
+    with gamut.open(model) as f:
+        assert f.describe("models/fit")["type"] == "nearest"
+    with pytest.raises(gamut.GamutError, match="GAMUT_LIBRARY"):
+        gamut.evaluate(model, {"x": [0.5]}, path=out)
+    assert not os.path.exists(out)
+
+
 def test_an_application_evaluates_a_nearest_file_with_its_own_type(tmp_path):
     p, out = str(tmp_path / "old.gamut"), str(tmp_path / "answer.gamut")
     _legacy_file(p)
@@ -646,8 +658,8 @@ def test_given_coordinates_are_the_answers_per_run(tmp_path):
 
 
 def test_one_position_derivative_supplies_each_declared_axis(tmp_path):
-    # Two rows and two nodes. A transposed table or reusing x for y fits.
-    gradient = np.array([[[11., 21.], [12., 22.]], [[31., 41.], [32., 42.]]])
+    # The same count fits a transposed table. Even a correct shape can hide a repeated axis.
+    gradient = np.array([[[11., 21.], [12., 22.]], [[31., 41.], [32., 42.]], [[51., 61.], [52., 62.]]])
     given = gradient
 
     @gamut.register_model_type
@@ -656,7 +668,7 @@ def test_one_position_derivative_supplies_each_declared_axis(tmp_path):
 
         def call(self, inputs, wanted):
             assert wanted.count(("s", "derivative", "coordinates")) == 1
-            return {"s": {"values": [1., 2.], "derivatives": {"coordinates": given}}}
+            return {"s": {"values": [1., 2., 3.], "derivatives": {"coordinates": given}}}
 
     path = str(tmp_path / "sensitivity.gamut")
     fields = {"d" + axis: {"units": "m-1", "at": "node", "of": "s", "model": "fit", "output": "s",
@@ -667,14 +679,14 @@ def test_one_position_derivative_supplies_each_declared_axis(tmp_path):
         m.set_mesh(np.array([[0., 0.], [1., 0.]]), cells=([3], [0, 2], [0, 1]))
         m.add_model("fit", Sensitivity(), ["x", "coordinates"])
 
-    with gamut.evaluate(path, {"x": [0., 1.]}) as result:
+    with gamut.evaluate(path, {"x": [0., 0.5, 1.]}) as result:
         np.testing.assert_array_equal(result.get_field("dx"), gradient[:, :, 0])
         np.testing.assert_array_equal(result.get_field("dy"), gradient[:, :, 1])
-    given = gradient[:, :, 0]
-    out = str(tmp_path / "short.gamut")
-    with pytest.raises(gamut.GamutError, match="E5"):
-        gamut.evaluate(path, {"x": [0., 1.]}, path=out)
-    assert not os.path.exists(out)
+    out = str(tmp_path / "bad.gamut")
+    for given in (gradient[:, :, 0], gradient.reshape(3, 4), gradient.swapaxes(0, 1)):
+        with pytest.raises(gamut.GamutError, match="E5"):
+            gamut.evaluate(path, {"x": [0., 0.5, 1.]}, path=out)
+        assert not os.path.exists(out)
 
 
 def test_one_output_read_at_two_widths_is_refused(tmp_path):
@@ -694,8 +706,9 @@ def test_one_output_read_at_two_widths_is_refused(tmp_path):
             else:
                 m.set_mesh(n_nodes=2)
             m.add_model("fit", Affine("x", {"same": (10.0, 10.0)}), ["x"])
+        shape = "2" if case == "field" else "2 x 1"
         for x in ([0.5], []):
-            with pytest.raises(gamut.GamutError, match="is read with 1 and with 2 values per row"):
+            with pytest.raises(gamut.GamutError, match=f"E17: .*is read with 1 and with {shape} values per row"):
                 gamut.evaluate(path, {"x": x})
 
 

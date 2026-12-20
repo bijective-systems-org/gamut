@@ -132,7 +132,6 @@ _SIGNATURES: dict[str, tuple[Any, list[Any]]] = {
     "gamut_evaluation_input_info": (_I, [_P, _S, ctypes.POINTER(_I), ctypes.POINTER(_I), ctypes.POINTER(_L), _I,
                                          _E]),
     "gamut_evaluation_input": (_I, [_P, _S, _P, _L, _E]),
-    "gamut_evaluation_answer": (_I, [_P, _S, _S, _S, _S, _I, _P, _L, _E]),
     "gamut_evaluation_finish": (_I, [_P, _E]),
     "gamut_evaluation_free": (None, [_P]),
     "gamut_set_constant": (_I, [_P, _S, _S, _I, _D, _L, _E]),
@@ -189,9 +188,12 @@ _SIGNATURES: dict[str, tuple[Any, list[Any]]] = {
 
 # A previous core can still inspect model files. Never start evaluation
 # through its old entry point, which may answer without asking the caller.
-external_evaluation = hasattr(_lib, "gamut_evaluation_begin_external")
+external_evaluation = (hasattr(_lib, "gamut_evaluation_begin_external")
+                       and hasattr(_lib, "gamut_evaluation_answer_array"))
 if external_evaluation:
     _SIGNATURES["gamut_evaluation_begin_external"] = (_I, [_P, _L, _S, _PP, _E])
+    _SIGNATURES["gamut_evaluation_answer_array"] = (
+        _I, [_P, _S, _S, _S, _S, _I, _P, _L, _I, ctypes.POINTER(_L), _E])
 
 for _name, (_res, _args) in _SIGNATURES.items():
     _fn = getattr(_lib, _name)

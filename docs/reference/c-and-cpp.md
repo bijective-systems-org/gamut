@@ -107,9 +107,11 @@ array's rank, dimensions and element type before reading into a buffer.
 To save predictions as a study, start with `gamut_evaluation_begin_external`,
 supply input columns and call `gamut_evaluation_ready`. For each model
 it returns, read the requests and inputs, run the evaluator you trust
-and submit each answer with `gamut_evaluation_answer`. Finish with
-`gamut_evaluation_finish`. Freeing an unfinished evaluation removes
-its output.
+and submit each array in C order with `gamut_evaluation_answer_array`.
+Give the number of elements, rank and ordered extents. A flat buffer
+sent with `gamut_evaluation_answer` supplies a count alone, so you must
+check its dimensions yourself. Finish with `gamut_evaluation_finish`.
+Freeing an unfinished evaluation removes its output.
 
 An older core without this entry point cannot guarantee that your
 application supplies every prediction. Link to the core from this build.

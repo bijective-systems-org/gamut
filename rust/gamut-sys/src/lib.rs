@@ -154,6 +154,7 @@ extern "C" {
     pub fn gamut_evaluation_input_info(ev: *const gamut_evaluation, name: *const c_char, dtype: *mut c_int, rank: *mut c_int, shape: *mut i64, capacity: c_int, err: *mut gamut_error) -> c_int;
     pub fn gamut_evaluation_input(ev: *const gamut_evaluation, name: *const c_char, out: *mut c_void, out_bytes: i64, err: *mut gamut_error) -> c_int;
     pub fn gamut_evaluation_answer(ev: *mut gamut_evaluation, model_id: *const c_char, output: *const c_char, kind: *const c_char, key: *const c_char, dtype: c_int, values: *const c_void, count: i64, err: *mut gamut_error) -> c_int;
+    pub fn gamut_evaluation_answer_array(ev: *mut gamut_evaluation, model_id: *const c_char, output: *const c_char, kind: *const c_char, key: *const c_char, dtype: c_int, values: *const c_void, count: i64, rank: c_int, shape: *const i64, err: *mut gamut_error) -> c_int;
     pub fn gamut_evaluation_finish(ev: *mut gamut_evaluation, err: *mut gamut_error) -> c_int;
     pub fn gamut_evaluation_free(ev: *mut gamut_evaluation);
     pub fn gamut_append(dst_path: *const c_char, src_path: *const c_char, rows_added: *mut i64, err: *mut gamut_error) -> c_int;

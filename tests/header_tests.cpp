@@ -490,8 +490,22 @@ void test_evaluation_through_the_c_interface() {
     for (int i = 0; i < 3; ++i) lift[i] = slope * read[i];
     CHECK(gamut_evaluation_answer(ev, "fit", "cl", "values", "", GAMUT_FLOAT64, lift, 2, &e) != 0 &&
           std::string(e.rule) == "E5");
+    // An array answer's shape is refused (E5) before its values are read:
+    // values is NULL here, and NULL is reported only for a good shape.
+    const int64_t transposed[2] = {1, 3}, column_shape[3] = {3, 1, 1};
+    CHECK(gamut_evaluation_answer_array(ev, "fit", "cl", "values", "", GAMUT_FLOAT64, nullptr, 3, 2,
+                                        transposed, &e) != 0 && std::string(e.rule) == "E5");
+    CHECK(gamut_evaluation_answer_array(ev, "fit", "cl", "values", "", GAMUT_FLOAT64, nullptr, 3, 4,
+                                        column_shape, &e) != 0 && std::string(e.rule) == "E5");
+    CHECK(gamut_evaluation_answer_array(ev, "fit", "cl", "values", "", GAMUT_FLOAT64, nullptr, 3, -1,
+                                        column_shape, &e) != 0 && std::string(e.rule) == "E5");
+    CHECK(gamut_evaluation_answer_array(ev, "fit", "cl", "values", "", GAMUT_FLOAT64, nullptr, 3, 2,
+                                        nullptr, &e) != 0 && std::string(e.rule) == "E5");
+    CHECK(gamut_evaluation_answer_array(ev, "fit", "cl", "values", "", GAMUT_FLOAT64, nullptr, 2, 1,
+                                        column_shape, &e) != 0 && std::string(e.rule) == "E5");
     CHECK(gamut_evaluation_finish(ev, &e) != 0);            // cl is not answered yet
-    CHECK(ok(gamut_evaluation_answer(ev, "fit", "cl", "values", "", GAMUT_FLOAT64, lift, 3, &e)));
+    CHECK(ok(gamut_evaluation_answer_array(ev, "fit", "cl", "values", "", GAMUT_FLOAT64, lift, 3, 3,
+                                           column_shape, &e)));
     CHECK(ok(gamut_evaluation_finish(ev, &e)));
     gamut_evaluation_free(ev);
     const auto answer = gamut::open("answer.gamut");

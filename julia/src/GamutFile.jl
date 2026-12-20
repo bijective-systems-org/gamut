@@ -1126,7 +1126,8 @@ length for an array); `wanted` lists `(output, "values")`, `(output, "std")`,
 `(output, "quantile", q)` or `(output, "derivative", name)`. Returns a Dict
 from each output to a Dict of "values", "std", "quantiles" (a Dict from q)
 or "derivatives" (a Dict from name), as wanted: a value per row for a
-scalar, rows × sites for a field.
+scalar, rows × sites for a field, rows × nodes × axes for coordinates or
+a scalar's derivative with respect to them.
 """
 function call end
 
@@ -1269,7 +1270,8 @@ function run_model(m::Study, ev::Ptr{Cvoid}, id, loader, reads)
             get(get(record, "derivatives", Dict()), key, nothing)
         v === nothing && throw(GamutError("", "the model $id gave no $kind for $out"))
         flat = numbers(c_order(v))      # as given: the core converts it as written values
-        GC.@preserve flat @mes gamut_evaluation_answer (Ptr{Cvoid}, Cstring, Cstring, Cstring, Cstring, Cint, Ptr{Cvoid}, Int64) ev cs(id) cs(out) cs(kind) cs(key) DTYPE[eltype(flat)] pointer(flat) length(flat)
+        shape = Int64[size(v)...]
+        GC.@preserve flat shape @mes gamut_evaluation_answer_array (Ptr{Cvoid}, Cstring, Cstring, Cstring, Cstring, Cint, Ptr{Cvoid}, Int64, Cint, Ptr{Int64}) ev cs(id) cs(out) cs(kind) cs(key) DTYPE[eltype(flat)] pointer(flat) length(flat) length(shape) pointer(shape)
     end
 end
 

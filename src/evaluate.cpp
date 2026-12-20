@@ -146,6 +146,22 @@ Column axis_of(const Column& c, std::size_t axis, int axes, const std::string& w
   return out;
 }
 
+// An answer's axes after rows as text: "1" for a scalar's none.
+std::string extents(const std::vector<std::int64_t>& axes) {
+  std::string t;
+  for (const auto x : axes) t += (t.empty() ? "" : " x ") + std::to_string(x);
+  return t.empty() ? "1" : t;
+}
+
+// Axes compared as an answer's are: trailing extents of 1 are the same as
+// none, and nothing else is normalized.
+bool same_axes(const std::vector<std::int64_t>& a, const std::vector<std::int64_t>& b) {
+  for (std::size_t i = 0; i < std::max(a.size(), b.size()); ++i) {
+    if ((i < a.size() ? a[i] : 1) != (i < b.size() ? b[i] : 1)) return false;
+  }
+  return true;
+}
+
 }  // namespace
 
 Evaluation::Evaluation(const Reader& model, std::int64_t rows, const std::string& out_path)
@@ -338,19 +354,22 @@ void Evaluation::ready() {
   asked_.clear();
   requests_.clear();
   order_.clear();
-  auto ask = [&](const std::string& model, const Request& r, std::int64_t per_row) {
+  // axes: the answer's axes after rows, none for a scalar.
+  auto ask = [&](const std::string& model, const Request& r, const std::vector<std::int64_t>& axes) {
     for (const auto& a : asked_) {
       if (a.model != model || !(a.request == r)) continue;
-      // One answer cannot be read at two widths (a scalar and a field, say).
-      if (a.per_row != per_row) {
+      // One answer cannot be read in two shapes (a scalar and a field, or
+      // nodes and nodes x axes of the same product, say).
+      if (!same_axes(a.axes, axes)) {
         throw Error("E17", "the model " + model + "'s output " + r.output + " is read with " +
-                               std::to_string(a.per_row) + " and with " + std::to_string(per_row) +
-                               " values per row", model);
+                               extents(a.axes) + " and with " + extents(axes) + " values per row", model);
       }
       return;
     }
     // Refuse an impossible answer before dispatch, including the product
     // compared in answer(). The caller chooses the value type.
+    std::int64_t per_row = 1;
+    for (const auto x : axes) per_row *= x;   // nodes x axes checked by the caller
     checked_count(r.output, 1, {rows_, per_row});
     if (requests_.count(model) == 0) order_.push_back(model);
     requests_[model].push_back(r);
@@ -358,6 +377,7 @@ void Evaluation::ready() {
     a.model = model;
     a.request = r;
     a.per_row = per_row;
+    a.axes = axes;
     asked_.push_back(std::move(a));
   };
   for (const char* where : {"scalar", "node", "cell"}) {
@@ -382,15 +402,21 @@ void Evaluation::ready() {
       // section 7.3); each result takes its axis on finish.
       if (rel.with_respect_to == "coordinates") {
         coordinate_axis(r, s.mesh);
-        ask(r.model, q, static_cast<std::int64_t>(checked_count(r.name, 8, {s.mesh.n_nodes, s.mesh.axes})));
+        checked_count(r.name, 8, {s.mesh.n_nodes, s.mesh.axes});
+        ask(r.model, q, {s.mesh.n_nodes, s.mesh.axes});
         continue;
       }
-      ask(r.model, q, r.where == "scalar" ? 1 : r.where == "node" ? s.mesh.n_nodes : s.mesh.n_cells);
+      if (r.where == "scalar") {
+        ask(r.model, q, {});
+      } else {
+        ask(r.model, q, {r.where == "node" ? s.mesh.n_nodes : s.mesh.n_cells});
+      }
     }
   }
   if (!s.mesh.coordinate_model.empty()) {
+    checked_count("coordinates", 8, {s.mesh.n_nodes, s.mesh.axes});
     ask(s.mesh.coordinate_model, Request{s.mesh.coordinate_output, "values", ""},
-        static_cast<std::int64_t>(checked_count("coordinates", 8, {s.mesh.n_nodes, s.mesh.axes})));
+        {s.mesh.n_nodes, s.mesh.axes});
   }
   // Each model exists and can read what it reads.  The core runs none of
   // them: whatever its type, the caller answers every request.
@@ -476,16 +502,39 @@ const std::vector<unsigned char>& Evaluation::input(const std::string& name) con
   throw Error("E2", name + " is not an input given to this evaluation", name);
 }
 
-void Evaluation::answer(const std::string& model_id, const Request& r, const Column& given) {
+Evaluation::Asked& Evaluation::counted(const std::string& model_id, const Request& r, std::int64_t count) {
   if (!ready_) throw Error("", "the evaluation is not ready: give the inputs and call ready");
   Asked& a = asked(model_id, r);
-  const std::int64_t count = given.count;
   if (count != rows_ * a.per_row) {
     throw Error("E5", "the model " + model_id + " gave " + std::to_string(count) + " values for the " +
                           r.kind + " of " + r.output + ", not " + std::to_string(rows_ * a.per_row) +
                           " (rows x " + std::to_string(a.per_row) + ")",
                 model_id);
   }
+  return a;
+}
+
+void Evaluation::answer_shape(const std::string& model_id, const Request& r, std::int64_t count, int rank,
+                              const std::int64_t* shape) {
+  const Asked& a = counted(model_id, r, count);
+  if (rank < 1 || rank > 3) {
+    throw Error("E5", "the model " + model_id + " gave the " + r.kind + " of " + r.output + " with " +
+                          std::to_string(rank) + " axes; an answer has 1 to 3",
+                model_id);
+  }
+  if (shape == nullptr) throw Error("E5", "the model " + model_id + " gave no shape for the " + r.kind + " of " + r.output, model_id);
+  const std::vector<std::int64_t> given(shape, shape + rank);
+  std::vector<std::int64_t> expected{rows_};
+  expected.insert(expected.end(), a.axes.begin(), a.axes.end());
+  if (!same_axes(given, expected)) {
+    throw Error("E5", "the model " + model_id + " gave the " + r.kind + " of " + r.output + " as " +
+                          extents(given) + ", not rows x " + extents(a.axes) + " (" + extents(expected) + ")",
+                model_id);
+  }
+}
+
+void Evaluation::answer(const std::string& model_id, const Request& r, const Column& given) {
+  Asked& a = counted(model_id, r, given.count);
   a.answer = given;   // converted as the writer converts written values, on finish
   a.answered = true;
 }

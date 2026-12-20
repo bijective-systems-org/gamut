@@ -14,7 +14,9 @@ function registerModelType(className)
 %   {output, 'std'}, {output, 'quantile', q} or {output, 'derivative',
 %   name}.  call returns a struct with out.(output).values, .std,
 %   .quantiles (a containers.Map from q to values) or .derivatives.(name),
-%   as wanted: a value per row for a scalar, rows x nodes for a field.
+%   as wanted: a value per row for a scalar, rows x sites for a field,
+%   rows x nodes x axes for coordinates or a scalar's derivative with
+%   respect to them.
 %   examples/matlab/Polynomial.m is a complete model type.
 className = char(className);
 mc = meta.class.fromName(className);

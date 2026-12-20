@@ -1546,6 +1546,22 @@ int gamut_evaluation_answer(gamut_evaluation* ev, const char* model_id, const ch
   }
 }
 
+int gamut_evaluation_answer_array(gamut_evaluation* ev, const char* model_id, const char* output,
+                                  const char* kind, const char* key, int dtype_code, const void* values,
+                                  int64_t count, int rank, const int64_t* shape, gamut_error* err) {
+  try {
+    const Lock lock(hdf5_mutex());
+    clear(err);
+    auto& e = evaluation_of(ev);
+    const auto r = request(output, kind, key);
+    e.answer_shape(str(model_id), r, count, rank, shape);   // before values is read
+    e.answer(str(model_id), r, column(dtype_code, values, count));
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
 int gamut_evaluation_finish(gamut_evaluation* ev, gamut_error* err) {
   try {
     const Lock lock(hdf5_mutex());

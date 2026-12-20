@@ -150,7 +150,8 @@ def register_model_type(cls: type) -> type:
                  Returns {output: {"values": ..., "std": ...,
                  "quantiles": {q: ...}, "derivatives": {name: ...}}} with
                  what was wanted: a value per row for a scalar, rows x
-                 nodes (or cells) for a field."""
+                 nodes (or cells) for a field, rows x nodes x axes for
+                 coordinates or a scalar's derivative with respect to them."""
     name = getattr(cls, "type", None)
     if not isinstance(name, str) or not name:
         raise GamutError("", "a model type has a class attribute `type`, its name")
@@ -381,9 +382,10 @@ def _run(m: Study, ev: ctypes.c_void_p, model_id: str, cls: type, inputs: list[s
             values = record.get("derivatives", {}).get(y)
         if values is None:
             raise GamutError("", f"the model {model_id} gave no {k} for {o}")
-        flat = _lib.as_array(values).ravel()      # as given: the core converts it as written values
-        call("gamut_evaluation_answer", ev, b(model_id), b(o), b(k), b(y), _lib.dtype_code(flat),
-             flat.ctypes.data_as(ctypes.c_void_p), flat.size)
+        arr = _lib.as_array(values)
+        shape = (ctypes.c_int64 * arr.ndim)(*arr.shape)
+        call("gamut_evaluation_answer_array", ev, b(model_id), b(o), b(k), b(y), _lib.dtype_code(arr),
+             arr.ctypes.data_as(ctypes.c_void_p), arr.size, arr.ndim, shape)
 
 
 def evaluate(model_path: str, inputs: Mapping[str, Any], path: str | None = None,
@@ -401,7 +403,7 @@ def evaluate(model_path: str, inputs: Mapping[str, Any], path: str | None = None
     Without `path` the data file is temporary and removed when closed:
     read it in a `with` block, or give `path` to keep it."""
     if not _lib.external_evaluation:
-        raise GamutError("", "the loaded library can bypass the application evaluator. "
+        raise GamutError("", "the loaded library lacks the external array evaluation API. "
                          "Use the core from this build and restart Python (check GAMUT_LIBRARY)")
     with _open(model_path) as m:
         labels, params = set(m.names("labels")), set(m.names("parameters"))

@@ -1026,10 +1026,11 @@ static void dispatch(int nlhs, mxArray* plhs[], int nrhs, const mxArray* prhs[])
     if (code < 0 || mxIsLogical(v) || mxIsComplex(v) || mxIsSparse(v)) usage("an answer is real full numeric");
     std::vector<int64_t> dims;
     const auto bytes = to_c_order(v, mxGetNumberOfDimensions(v), &dims);
-    check(gamut_evaluation_answer(evaluation(arg(1)), text(arg(2), "model").c_str(),
-                                  text(arg(3), "output").c_str(), text(arg(4), "kind").c_str(),
-                                  text(arg(5), "key").c_str(), code, bytes.data(),
-                                  static_cast<int64_t>(mxGetNumberOfElements(v)), &e),
+    check(gamut_evaluation_answer_array(evaluation(arg(1)), text(arg(2), "model").c_str(),
+                                        text(arg(3), "output").c_str(), text(arg(4), "kind").c_str(),
+                                        text(arg(5), "key").c_str(), code, bytes.data(),
+                                        static_cast<int64_t>(mxGetNumberOfElements(v)),
+                                        static_cast<int>(dims.size()), dims.data(), &e),
           e);
   } else if (cmd == "evaluation_finish") {
     check(gamut_evaluation_finish(evaluation(arg(1)), &e), e);

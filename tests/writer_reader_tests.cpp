@@ -2664,6 +2664,29 @@ void test_coordinate_derivative_axes() {
     // rows x nodes (one axis) is refused, not published as every axis.
     CHECK(rule_of([&] { ev.answer("adj", derivative, f32(std::vector<float>(answer.begin(), answer.begin() + 8))); }) ==
           "E5");
+    // An answer's array shape, rows first, is checked before its values:
+    // the same 16 values transposed, short, or counted wrong are refused;
+    // trailing extents of 1 may be omitted or added, and nothing else.
+    auto shaped = [&](const Request& q, std::int64_t count, std::vector<std::int64_t> s, int rank = -1) {
+      return rule_of([&] { ev.answer_shape("adj", q, count, rank < 0 ? static_cast<int>(s.size()) : rank, s.data()); });
+    };
+    CHECK(shaped(derivative, 16, {2, 2, 4}) == "E5");   // nodes and axes swapped
+    CHECK(shaped(derivative, 16, {4, 2, 2}) == "E5");
+    CHECK(shaped(derivative, 16, {2, 8}) == "E5");      // short
+    CHECK(shaped(derivative, 16, {2, 4, 2, 1}, 4) == "E5");
+    CHECK(shaped(derivative, 16, {2, 4, 2}, 0) == "E5");
+    CHECK(shaped(derivative, 15, {2, 4, 2}) == "E5");
+    CHECK(rule_of([&] { ev.answer_shape("adj", derivative, 16, 3, nullptr); }) == "E5");
+    CHECK(shaped(derivative, 16, {2, 4, 2}).empty());
+    CHECK(shaped(values, 2, {1, 2}) == "E5");           // (2, 1) transposed
+    CHECK(shaped(values, 2, {2}).empty() && shaped(values, 2, {2, 1}).empty() &&
+          shaped(values, 2, {2, 1, 1}).empty());
+    try {
+      ev.answer_shape("adj", derivative, 16, 3, std::vector<std::int64_t>({2, 2, 4}).data());
+      CHECK(false);
+    } catch (const gamut_core::Error& e) {
+      CHECK(std::string(e.what()).find("as 2 x 2 x 4, not rows x 4 x 2 (2 x 4 x 2)") != std::string::npos);
+    }
     ev.answer("adj", values, f64({1.0, 2.0}));
     ev.answer("adj", derivative, f32(answer));
     ev.finish();

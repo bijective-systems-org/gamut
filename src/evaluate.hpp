@@ -79,6 +79,12 @@ class Evaluation {
   // kept as given and written at the result's declared precision, by the
   // writer's rule for written values.
   void answer(const std::string& model_id, const Request& r, const Column& given);
+  // Checks, before any value is read, an answer given as an array of
+  // `count` values with `rank` extents at `shape`, rows first: 1 to 3 of
+  // them (shape read only then), each the asked shape's, an omitted or
+  // added trailing extent being 1 (E5).  answer() then takes its values.
+  void answer_shape(const std::string& model_id, const Request& r, std::int64_t count, int rank,
+                    const std::int64_t* shape);
   // Writes the rows and closes the data file.  A request left unanswered
   // is refused and can still be answered; a failure writing the rows
   // removes the file.
@@ -89,10 +95,12 @@ class Evaluation {
     std::string model;
     Request request;
     std::int64_t per_row = 0;            // values per row of the answer
+    std::vector<std::int64_t> axes;      // its axes after rows; none for a scalar
     Column answer;
     bool answered = false;
   };
   Asked& asked(const std::string& model_id, const Request& r);
+  Asked& counted(const std::string& model_id, const Request& r, std::int64_t count);   // E5 for another count
   const Asked* asked_for(const Result& r) const;
   bool coordinates_available() const;
 

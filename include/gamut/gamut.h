@@ -408,6 +408,15 @@ GAMUT_API int gamut_evaluation_input(const gamut_evaluation* ev, const char* nam
 GAMUT_API int gamut_evaluation_answer(gamut_evaluation* ev, const char* model_id, const char* output,
                                   const char* kind, const char* key, int dtype, const void* values,
                                   int64_t count, gamut_error* err);
+/* Supply `count` values in C order and the original array's `rank` (1 to 3)
+ * extents at `shape`, rows first. The extents must match the requested
+ * shape in order. Trailing extents of 1 may be added or omitted. A wrong
+ * count or shape gives E5 before reading `values`. A refusal leaves any
+ * previous answer intact and the caller may retry. */
+GAMUT_API int gamut_evaluation_answer_array(gamut_evaluation* ev, const char* model_id,
+                                        const char* output, const char* kind, const char* key,
+                                        int dtype, const void* values, int64_t count, int rank,
+                                        const int64_t* shape, gamut_error* err);
 /* Writes the rows and closes the data file.  A request left unanswered is
  * refused and can still be answered; a failure writing the rows removes
  * the file.  Freeing an evaluation that was not finished removes its file. */

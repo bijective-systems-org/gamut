@@ -266,6 +266,13 @@ one component. Gamut writes each node field from its declared axis.
 For example, a two-dimensional mesh needs x and y in that order on the
 last axis, even when the y field is declared first.
 
+Python, Julia and MATLAB pass the array dimensions to the core. A
+reply of shape `(2, 3, 2)` for three rows, two nodes and two axes
+fails with E5, even though it contains all twelve values. Trailing
+dimensions of length one can be implicit. Swapping two dimensions of
+equal length leaves the same shape, so test the order with distinct
+values for each row, site and component.
+
 The type's name is what the file records and what a reader looks up, so
 name it after your project: `mylab.polynomial`.
 
