@@ -137,10 +137,6 @@ def column_checks(d):
         check(blocked == {b"/row", b"/drag"} | also, f"{tag}: blocked {sorted(blocked)}")
         check(status[(b"/lift", b"")] == "preserved", f"{tag}: /lift not checked")
 
-    # Values are not read beside an object the mapping does not carry, and
-    # so are never reported as preserved.
-    status, blocked = inspected(d / "blocked_private.nc")
-    check({b"/row", b"/lift", b"/drag"} <= blocked, f"private: blocked {sorted(blocked)}")
     return {"blocked_cells.nc", "blocked_values.nc", "blocked_titled.nc"}
 
 
@@ -271,7 +267,10 @@ def main():
             path, out = d / f"blocked_{tag}.nc", d / f"lifted_{tag}.nc"
             make(path, **options)
             kept = stamp(path)
-            blocked = refused("inspect", path, code=2)
+            _, blocked = inspected(path)
+            # A private object prevents checking even the familiar columns.
+            if tag == "private":
+                check({b"/row", b"/lift", b"/drag"} <= blocked, f"private: blocked {sorted(blocked)}")
             check(where in blocked, f"{tag}: {where!r} not among blocked {sorted(blocked)}")
             refused("lift", path, out, NEW_ID, target=out, code=2)
             check(stamp(path) == kept, f"{tag}: source changed")
