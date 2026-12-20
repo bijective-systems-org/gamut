@@ -443,6 +443,14 @@ int gamut_exchange_set_rows(gamut_exchange* s, const int64_t* ids, int64_t n, ga
 int gamut_exchange_add_support(gamut_exchange* s, const char* name, const char* units,
                                const int64_t* site_ids, int64_t n_sites, const double* points,
                                int64_t n_point_values, gamut_error* err) {
+  return gamut_exchange_add_support_nd(s, name, units, 2, site_ids, n_sites, points,
+                                       n_point_values, err);
+}
+
+int gamut_exchange_add_support_nd(
+    gamut_exchange* s, const char* name, const char* units, int64_t dimensions,
+    const int64_t* site_ids, int64_t n_sites, const double* points, int64_t n_point_values,
+    gamut_error* err) {
   try {
     clear(err);
     ex::Study& study = buildable(s);
@@ -451,11 +459,12 @@ int gamut_exchange_add_support(gamut_exchange* s, const char* name, const char* 
     sup.name = text_in(name, kMaxInputBytes, "the name");
     sup.units = text_in(units, kMaxInputBytes, "the units");
     const auto count = count_in(n_sites, ex::kMaxSites, "site IDs");
-    ex::check_site_counts(count, count_in(n_point_values, 2 * ex::kMaxSites, "coordinates"),
-                          ex::support_path(sup.name));
-    ex::check_bytes_with(study, ex::Piece::Support, count);
+    sup.dimensions = count_in(dimensions, SIZE_MAX, "dimensions");
+    ex::check_site_counts(count, count_in(n_point_values, ex::kMaxDimensions * ex::kMaxSites, "coordinates"),
+                          ex::support_path(sup.name), sup.dimensions);
+    ex::check_bytes_with(study, ex::Piece::Support, count, sup.dimensions);
     sup.site_ids = array_in(site_ids, n_sites, ex::kMaxSites, "site IDs");
-    sup.points = array_in(points, n_point_values, 2 * ex::kMaxSites, "coordinates");
+    sup.points = array_in(points, n_point_values, ex::kMaxDimensions * ex::kMaxSites, "coordinates");
     ex::check_unused(study, sup.name, ex::support_path(sup.name));
     ex::check_support(sup);
     study.supports.push_back(std::move(sup));
@@ -472,6 +481,16 @@ int gamut_exchange_add_changing_support(gamut_exchange* s, const char* name, con
                                         const double* points, int64_t n_point_values,
                                         const int64_t* selectors, int64_t n_selectors,
                                         gamut_error* err) {
+  return gamut_exchange_add_changing_support_nd(
+      s, name, units, 2, instance_ids, n_instances, geometry, n_geometry, site_ids, n_sites,
+      points, n_point_values, selectors, n_selectors, err);
+}
+
+int gamut_exchange_add_changing_support_nd(
+    gamut_exchange* s, const char* name, const char* units, int64_t dimensions,
+    const int64_t* instance_ids, int64_t n_instances, const int64_t* geometry, int64_t n_geometry,
+    const int64_t* site_ids, int64_t n_sites, const double* points, int64_t n_point_values,
+    const int64_t* selectors, int64_t n_selectors, gamut_error* err) {
   try {
     clear(err);
     ex::Study& study = buildable(s);
@@ -485,17 +504,18 @@ int gamut_exchange_add_changing_support(gamut_exchange* s, const char* name, con
     const ex::CatalogCounts c{count_in(n_instances, ex::kMaxSites, "instance IDs"),
                               count_in(n_geometry, ex::kMaxSites + 1, "geometry offsets"),
                               count_in(n_sites, ex::kMaxSites, "site IDs"),
-                              count_in(n_selectors, ex::kMaxRows, "selectors")};
-    ex::check_site_counts(c.sites, count_in(n_point_values, 2 * ex::kMaxSites, "coordinates"),
-                          path);
+                              count_in(n_selectors, ex::kMaxRows, "selectors"),
+                              count_in(dimensions, SIZE_MAX, "dimensions")};
+    ex::check_site_counts(c.sites, count_in(n_point_values, ex::kMaxDimensions * ex::kMaxSites, "coordinates"),
+                          path, c.dimensions);
     ex::check_catalog_bytes_with(study, c, path);
     ex::Support sup = ex::changing_support(
         std::move(sup_name), std::move(sup_units),
         array_in(instance_ids, n_instances, ex::kMaxSites, "instance IDs"),
         array_in(geometry, n_geometry, ex::kMaxSites + 1, "geometry offsets"),
         array_in(site_ids, n_sites, ex::kMaxSites, "site IDs"),
-        array_in(points, n_point_values, 2 * ex::kMaxSites, "coordinates"),
-        array_in(selectors, n_selectors, ex::kMaxRows, "selectors"));
+        array_in(points, n_point_values, ex::kMaxDimensions * ex::kMaxSites, "coordinates"),
+        array_in(selectors, n_selectors, ex::kMaxRows, "selectors"), c.dimensions);
     study.supports.push_back(std::move(sup));
     return 0;
   } catch (...) {
@@ -1126,12 +1146,32 @@ int gamut_exchange_support(const gamut_exchange* s, int64_t index, char* name, s
   }
 }
 
+int gamut_exchange_support_dimensions(
+    const gamut_exchange* s, int64_t index, int64_t* dimensions, gamut_error* err) {
+  try {
+    clear(err);
+    const ex::Support& sup = at_index(study_of(s).supports, index, "support");
+    put(dimensions, count_of(sup.dimensions));
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
 int gamut_exchange_support_sites(const gamut_exchange* s, int64_t index, int64_t* site_ids,
                                  int64_t ids_capacity, double* points, int64_t points_capacity,
                                  gamut_error* err) {
+  return gamut_exchange_support_sites_nd(s, index, 2, site_ids, ids_capacity, points,
+                                         points_capacity, err);
+}
+
+int gamut_exchange_support_sites_nd(
+    const gamut_exchange* s, int64_t index, int64_t dimensions, int64_t* site_ids,
+    int64_t ids_capacity, double* points, int64_t points_capacity, gamut_error* err) {
   try {
     clear(err);
     const ex::Support& sup = fixed_support_at(s, index, "gamut_exchange_support_sites");
+    expect_dimensions(sup, dimensions);
     fits(site_ids, ids_capacity, sup.site_ids.size(), "the site IDs");
     fits(points, points_capacity, sup.points.size(), "the coordinates");
     array_out(sup.site_ids, site_ids, ids_capacity, "the site IDs");
@@ -1170,9 +1210,19 @@ int gamut_exchange_support_catalog(const gamut_exchange* s, int64_t index, int64
                                    int64_t geometry_capacity, int64_t* site_ids,
                                    int64_t sites_capacity, double* points,
                                    int64_t points_capacity, gamut_error* err) {
+  return gamut_exchange_support_catalog_nd(
+      s, index, 2, instance_ids, instances_capacity, geometry, geometry_capacity, site_ids,
+      sites_capacity, points, points_capacity, err);
+}
+
+int gamut_exchange_support_catalog_nd(
+    const gamut_exchange* s, int64_t index, int64_t dimensions, int64_t* instance_ids,
+    int64_t instances_capacity, int64_t* geometry, int64_t geometry_capacity, int64_t* site_ids,
+    int64_t sites_capacity, double* points, int64_t points_capacity, gamut_error* err) {
   try {
     clear(err);
     const ex::Support& sup = changing_support_at(s, index, "gamut_exchange_support_catalog");
+    expect_dimensions(sup, dimensions);
     fits(instance_ids, instances_capacity, sup.instance_ids.size(), "the instance IDs");
     fits(geometry, geometry_capacity, sup.geometry.size(), "the geometry offsets");
     fits(site_ids, sites_capacity, sup.site_ids.size(), "the site IDs");

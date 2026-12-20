@@ -734,6 +734,68 @@ void test_model_roundtrip() {
   if (u != nullptr) CHECK(model_text(u.get(), "marking") == "(absent)");
 }
 
+// A line and a volume in one model. The last coordinate is significant
+// even when the first two and every site ID agree.
+void test_port_dimensions() {
+  const int64_t row = 10, left = 3, right[] = {4, 5};
+  const double x[] = {2, 0};
+  gamut_error err;
+  auto make = [&](double z, int64_t width) {
+    gamut_exchange* raw = nullptr;
+    CHECK(gamut_exchange_new(&raw, &err) == 0);
+    Study s(raw, gamut_exchange_release);
+    CHECK(gamut_exchange_set_text(raw, "file_id", "experiment", &err) == 0);
+    CHECK(gamut_exchange_set_revision(raw, 1, 0, 0, &err) == 0);
+    CHECK(gamut_exchange_set_rows(raw, &row, 1, &err) == 0);
+    const double xyz[] = {1, 2, 3, 4, 5, z};
+    CHECK(gamut_exchange_add_support_nd(raw, "left", "m", width, &left, 1, x, width, &err) == 0);
+    CHECK(gamut_exchange_add_support_nd(raw, "right", "m", 3, right, 2, xyz, 6, &err) == 0);
+    add_quantity(raw, "temp_left", "K", "left", {289});
+    add_quantity(raw, "flux_right", "W", "right", {11, 12});
+    return s;
+  };
+  const Study layout = make(6, 1);
+  CHECK(create_model(layout.get(), ModelArgs(), "mixed.nc") == "ok");
+  const Model m = open_model(file("mixed.nc"));
+  if (!m) return;
+  int64_t d = 0;
+  const int in = GAMUT_EXCHANGE_INPUT, out = GAMUT_EXCHANGE_OUTPUT;
+  CHECK(gamut_exchange_model_port_dimensions(m.get(), in, &d, &err) == 0 && d == 1);
+  CHECK(gamut_exchange_model_port_dimensions(m.get(), out, &d, &err) == 0 && d == 3);
+  int64_t ids[] = {-1, -1};
+  double points[6] = {};
+  CHECK(outcome(gamut_exchange_model_port_sites(m.get(), in, ids, 2, points, 6, &err), err) ==
+        "X5");
+  CHECK(ids[0] == -1 && points[0] == 0);
+  CHECK(gamut_exchange_model_port_sites_nd(m.get(), out, d, ids, 2, points, 6, &err) == 0);
+  CHECK(ids[1] == 5 && points[5] == 6);
+  // Only the input comes from the query. Turning the ports around
+  // makes the same change to z a disagreement in the required input.
+  const Study shifted = make(7, 1);
+  CHECK(prepare(m.get(), shifted.get(), {row}).outcome == "ok");
+  ModelArgs reverse;
+  std::swap(reverse.input, reverse.output);
+  CHECK(create_model(layout.get(), reverse, "reverse.nc") == "ok");
+  const Model reverse_model = open_model(file("reverse.nc"));
+  CHECK(prepare(reverse_model.get(), layout.get(), {row}).outcome == "ok");
+  CHECK(prepare(reverse_model.get(), shifted.get(), {row}).outcome == "P2");
+  CHECK(prepare(m.get(), make(6, 2).get(), {row}).outcome == "P2");
+  const Prepared p = prepare(m.get(), layout.get(), {row});
+  CHECK(p.outcome == "ok");
+  if (!p.request) return;
+  Answer a;
+  a.rows = {row};
+  a.values = {10, 15};
+  CHECK(write_answer(p.request.get(), a, "mixed_output.nc") == "ok");
+  const Study answer = open_study(file("mixed_output.nc"));
+  for (int64_t i : {0, 1}) {
+    CHECK(gamut_exchange_support_dimensions(answer.get(), i, &d, &err) == 0);
+    CHECK(gamut_exchange_support_sites_nd(answer.get(), i, d, ids, 2, points, 6, &err) == 0);
+    CHECK((ids[0] == left && d == 1 && points[0] == 2) ||
+          (ids[0] == right[0] && d == 3 && points[5] == 6));
+  }
+}
+
 // Every output of a model's inspection: refused, untouched, when it does
 // not fit.
 void test_model_outputs() {
@@ -1594,6 +1656,7 @@ int main() {
   const gamut_test::ScratchDir dir("exchange_model_files");
   g_dir = &dir;
   test_model_roundtrip();
+  test_port_dimensions();
   test_model_outputs();
   test_model_refusals();
   test_model_file_rules();

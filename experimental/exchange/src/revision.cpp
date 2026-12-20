@@ -126,9 +126,11 @@ void match_sites(const Support& base, Segment mine, const Support& batch, Segmen
                   path + where + ": site ID " + format_i64(id) + " is missing from the batch",
                   path);
     }
+    // Both supports have the one width same_support decided.
+    const std::size_t d = base.dimensions;
     const std::size_t b = theirs.first + found->second;
-    if (batch.points[2 * b] != base.points[2 * a] ||
-        batch.points[2 * b + 1] != base.points[2 * a + 1]) {
+    for (std::size_t c = 0; c < d; ++c) {
+      if (batch.points[d * b + c] == base.points[d * a + c]) continue;
       throw Error("R3",
                   path + where + ": site ID " + format_i64(id) + " is at another point in the batch",
                   path);
@@ -200,6 +202,11 @@ void same_support(const Support& base, const Support& batch) {
        path + " is in " + quoted(base.units) + " in the base and " + quoted(batch.units) +
            " in the batch",
        path);
+  // Decided by the declaration, even when neither input holds a site.
+  need(batch.dimensions == base.dimensions, "R3",
+       path + " has points of " + std::to_string(base.dimensions) + " coordinates in the base and " +
+           std::to_string(batch.dimensions) + " in the batch; a support keeps its width",
+       path);
 }
 
 SupportPlan plan_support(const Support& base, const Support& batch, SiteIndex& index) {
@@ -258,17 +265,20 @@ ChangingCounts planned_counts(const Support& base, const Support& batch, const S
 // The revision's catalog and selections for the changing support `s`, a
 // copy of the base's, within the limits already decided.
 void extend_support(Support& s, const Support& batch, const SupportPlan& plan) {
+  // The one width both inputs declare: each site brings d coordinates.
+  const std::size_t d = s.dimensions;
   s.instance_ids.reserve(s.instance_ids.size() + plan.added.size());
   s.geometry.reserve(s.geometry.size() + plan.added.size());
   s.site_ids.reserve(s.site_ids.size() + static_cast<std::size_t>(plan.added_sites));
-  s.points.reserve(s.points.size() + 2 * static_cast<std::size_t>(plan.added_sites));
+  s.points.reserve(s.points.size() + d * static_cast<std::size_t>(plan.added_sites));
   for (const std::size_t k : plan.added) {
     const Segment r = instance_sites(batch, k);
     const auto ids = batch.site_ids.begin() + static_cast<std::ptrdiff_t>(r.first);
-    const auto xy = batch.points.begin() + static_cast<std::ptrdiff_t>(2 * r.first);
+    const auto coordinates = batch.points.begin() + static_cast<std::ptrdiff_t>(d * r.first);
     s.instance_ids.push_back(batch.instance_ids[k]);
     s.site_ids.insert(s.site_ids.end(), ids, ids + static_cast<std::ptrdiff_t>(r.count));
-    s.points.insert(s.points.end(), xy, xy + static_cast<std::ptrdiff_t>(2 * r.count));
+    s.points.insert(s.points.end(), coordinates,
+                    coordinates + static_cast<std::ptrdiff_t>(d * r.count));
     s.geometry.push_back(static_cast<std::int64_t>(s.site_ids.size()));
   }
   // The base's selections stand; the batch's are translated by instance ID.

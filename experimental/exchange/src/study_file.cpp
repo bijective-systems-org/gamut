@@ -86,7 +86,12 @@ const char kOutputSupportAttr[] = "gamut_output_support";
 const char kPayload[] = "gamut_payload";
 const char kPayloadDim[] = "gamut_payload_bytes";
 const char kRow[] = "row";
-const char kXyDim[] = "gamut_xy";
+// The coordinate dimension of points of each width, 1 to 3, by index
+// width - 1: one dimension without variable per width a support of the
+// file uses, its length that width, shared by every support of that width.
+// A points dataset's width is the one of the dimension attached to its
+// second axis, never inferred from its extent.
+const char* const kCoordinateDims[kMaxDimensions] = {"gamut_x", "gamut_xy", "gamut_xyz"};
 const char kEndDim[] = "gamut_end";
 const char kPointsPrefix[] = "gamut_points_";
 const char kPairsPrefix[] = "gamut_pairs_";
@@ -180,6 +185,14 @@ std::string offsets_of(const std::string& support) { return kOffsetsPrefix + sup
 std::string sites_of(const std::string& support) { return kSitesPrefix + support; }
 std::string boundary_of(const std::string& support) { return kBoundaryPrefix + support; }
 std::string samples_of(const std::string& support) { return kSamplesPrefix + support; }
+// The coordinate dimension of a support's points, for a width
+// check_dimensions has accepted.
+std::string coordinates_of(const Support& s) { return kCoordinateDims[s.dimensions - 1]; }
+// All three, for a message.
+std::string coordinate_dims_text() {
+  return quoted(kCoordinateDims[0]) + ", " + quoted(kCoordinateDims[1]) + " or " +
+         quoted(kCoordinateDims[2]);
+}
 // The dimension scale of a quantity's dimension: its own name, or for the
 // sites a changing support's rows select, that support's samples dimension.
 std::string scale_of(const Dimension& d) {
@@ -292,8 +305,8 @@ void write_changing(File& f, const Support& s) {
   f.make_scale(at_root(samples_of(s.name)), static_cast<hsize_t>(s.row_offsets.back()), false);
   write_part(f, ids_of(s.name), kIdsKind, DType::Int64, {n_sites}, s.site_ids.data(), {sites});
   const std::string points = points_of(s.name);
-  write_part(f, points, kPointsKind, DType::Float64, {n_sites, 2}, s.points.data(),
-             {sites, kXyDim});
+  write_part(f, points, kPointsKind, DType::Float64, {n_sites, extent(s.dimensions)},
+             s.points.data(), {sites, coordinates_of(s)});
   f.write_attr(at_root(points), kUnitsAttr, text(s.units));
   write_part(f, geometry_of(s.name), kGeometryKind, DType::Int64, {extent(s.geometry.size())},
              s.geometry.data(), {boundary});
@@ -304,7 +317,14 @@ void write_changing(File& f, const Support& s) {
 }
 
 void write_supports(File& f, const std::vector<Support>& supports) {
-  if (!supports.empty()) f.make_scale(at_root(kXyDim), 2, false);
+  // One coordinate dimension for each width in use, even by a support
+  // without sites, and none for another width; a two-coordinate support
+  // keeps gamut_xy exactly as before.
+  bool used[kMaxDimensions] = {};
+  for (const Support& sup : supports) used[sup.dimensions - 1] = true;
+  for (std::size_t w = 0; w < kMaxDimensions; ++w) {
+    if (used[w]) f.make_scale(at_root(kCoordinateDims[w]), extent(w + 1), false);
+  }
   for (const Support& sup : supports) {
     if (sup.changing()) {
       write_changing(f, sup);
@@ -314,8 +334,9 @@ void write_supports(File& f, const std::vector<Support>& supports) {
     f.write_attr(at_root(sup.name), kKindAttr, text(kSupportKind));
     // The units belong to the coordinates, not to the site IDs.
     const std::string points = points_of(sup.name);
-    write_array(f, points, DType::Float64, {extent(sup.site_ids.size()), 2}, sup.points.data(),
-                {sup.name, kXyDim});
+    write_array(f, points, DType::Float64,
+                {extent(sup.site_ids.size()), extent(sup.dimensions)}, sup.points.data(),
+                {sup.name, coordinates_of(sup)});
     f.write_attr(at_root(points), kKindAttr, text(kPointsKind));
     f.write_attr(at_root(points), kUnitsAttr, text(sup.units));
   }
@@ -579,6 +600,15 @@ class Reader {
   DsetInfo layout_part(const std::string& name, const char* kind, hid_t type,
                        const std::vector<std::string>& scales, const std::vector<hsize_t>& want,
                        const std::string& subject, std::string* units = nullptr);
+  // The points `name` of a support with `sites` stored sites on the scale
+  // `sites_scale`: claimed, marked "points" with its units (X2, X9),
+  // float64 of rank 2 stored as values() requires; its width is that of the
+  // one coordinate dimension of read_supports attached to its second axis
+  // (X6), set in `dimensions`; it is [sites, width] (X5) on exactly those
+  // two scales in that order (X6). Its extents never choose the width.
+  // Nothing is read.
+  DsetInfo points_part(const std::string& name, const std::string& sites_scale, hsize_t sites,
+                       const std::string& subject, std::string& units, std::size_t& dimensions);
   // The variable `name`, of attributes `attrs`: one scale on each axis,
   // the one `scales` names.
   void check_axes(const std::string& name, const DsetInfo& info, const Attrs& attrs,
@@ -630,6 +660,10 @@ class Reader {
   std::set<std::string> unclaimed_;   // root members not yet accounted for
   std::size_t bytes_ = 0;             // bytes of values read so far
   DimensionIds dimension_ids_;
+  // The coordinate dimensions the file holds, by object identity, each
+  // with its width; and which widths a support's points use.
+  std::map<std::string, std::size_t> coordinate_scales_;
+  std::set<std::size_t> widths_used_;
 };
 
 File Reader::open(const std::string& path) {
@@ -926,6 +960,46 @@ DsetInfo Reader::layout_part(const std::string& name, const char* kind, hid_t ty
   return info;
 }
 
+DsetInfo Reader::points_part(const std::string& name, const std::string& sites_scale,
+                             hsize_t sites, const std::string& subject, std::string& units,
+                             std::size_t& dimensions) {
+  claim(name, subject);
+  const Attrs attrs =
+      attributes(name, {{kKindAttr, AttrKind::Text}, {kUnitsAttr, AttrKind::Text}}, subject);
+  const auto marked = attrs.find(kKindAttr);
+  need(marked != attrs.end() && marked->second.as_text() == kPointsKind, "X2",
+       quoted(name) + " is not marked as the points of " + subject, subject);
+  const auto given = attrs.find(kUnitsAttr);
+  need(given != attrs.end(), "X9", subject + ": " + quoted(name) + " has no units", subject);
+  units = given->second.as_text();
+  const DsetInfo info = values(name, H5T_IEEE_F64LE, 2, subject);
+  // The width is declared by the scale on the second axis, identified by
+  // object identity; a dataset with no such scale, or another, declares
+  // none, whatever its extents.
+  need(!info.is_scale, "X6", subject + ": " + quoted(name) + " is a dimension scale and should not be",
+       subject);
+  need(info.scale_keys.size() == 2 && info.scale_keys[1].size() == 1, "X6",
+       subject + ": axis 1 of " + quoted(name) + " needs exactly one dimension scale, the " +
+           "coordinate dimension " + coordinate_dims_text() + " of its width",
+       subject);
+  const auto width = coordinate_scales_.find(info.scale_keys[1][0]);
+  need(width != coordinate_scales_.end(), "X6",
+       subject + ": axis 1 of " + quoted(name) + " is attached to " +
+           quoted(info.scales.size() == 2 && info.scales[1].size() == 1 ? info.scales[1][0]
+                                                                         : std::string()) +
+           ", which is not a coordinate dimension " + coordinate_dims_text() + " of the file",
+       subject);
+  dimensions = width->second;
+  widths_used_.insert(dimensions);
+  const std::vector<hsize_t> want = {sites, extent(dimensions)};
+  need(info.shape == want, "X5",
+       quoted(name) + " is " + extents_text(info.shape) + " and its dimensions are " +
+           extents_text(want) + ", sites x " + std::to_string(dimensions) + " coordinates",
+       subject);
+  check_axes(name, info, attrs, {sites_scale, kCoordinateDims[dimensions - 1]}, subject);
+  return info;
+}
+
 void Reader::check_axes(const std::string& name, const DsetInfo& info, const Attrs& attrs,
                         const std::vector<std::string>& scales, const std::string& subject) {
   need(!info.is_scale, "X6", subject + " is a dimension scale and should not be", subject);
@@ -1040,22 +1114,7 @@ Support Reader::read_support(const std::string& name, const std::vector<RawAttr>
   s.site_ids = read_all<std::int64_t>(name, info, DType::Int64, subject);
 
   const std::string points = points_of(name);
-  claim(points, subject);
-  const Attrs point_attrs =
-      attributes(points, {{kKindAttr, AttrKind::Text}, {kUnitsAttr, AttrKind::Text}}, subject);
-  const auto kind = point_attrs.find(kKindAttr);
-  need(kind != point_attrs.end() && kind->second.as_text() == kPointsKind, "X2",
-       quoted(points) + " is not marked as the points of " + quoted(name), subject);
-  const auto units = point_attrs.find(kUnitsAttr);
-  need(units != point_attrs.end(), "X9", subject + ": " + quoted(points) + " has no units",
-       subject);
-  s.units = units->second.as_text();
-  const DsetInfo point_info = values(points, H5T_IEEE_F64LE, 2, subject);
-  need(point_info.shape[0] == sites && point_info.shape[1] == 2, "X5",
-       quoted(points) + " is not sites x 2 for the " + std::to_string(sites) + " sites of " +
-           quoted(name),
-       subject);
-  check_axes(points, point_info, point_attrs, {name, kXyDim}, subject);
+  const DsetInfo point_info = points_part(points, name, sites, subject, s.units, s.dimensions);
   s.points = read_all<double>(points, point_info, DType::Float64, subject);
   return s;
 }
@@ -1093,8 +1152,7 @@ Support Reader::read_changing_support(const std::string& name, const std::vector
   s.name = name;
   s.kind = SupportKind::Changing;
   const std::string points = points_of(name);
-  const DsetInfo point_info = layout_part(points, kPointsKind, H5T_IEEE_F64LE, {sites, kXyDim},
-                                          {n_sites, 2}, subject, &s.units);
+  const DsetInfo point_info = points_part(points, sites, n_sites, subject, s.units, s.dimensions);
   const std::string geometry = geometry_of(name);
   const DsetInfo geometry_info =
       layout_part(geometry, kGeometryKind, H5T_STD_I64LE, {boundary}, {n_geometry}, subject);
@@ -1104,7 +1162,7 @@ Support Reader::read_changing_support(const std::string& name, const std::vector
   const std::string offsets = offsets_of(name);
   const DsetInfo offsets_info = layout_part(offsets, kOffsetsKind, H5T_STD_I64LE,
                                             {kRowBoundaryDim}, {n_rows + 1}, subject);
-  check_catalog_counts({instances, n_geometry, n_sites, n_rows}, subject);
+  check_catalog_counts({instances, n_geometry, n_sites, n_rows, s.dimensions}, subject);
 
   s.instance_ids = read_all<std::int64_t>(name, info, DType::Int64, subject);
   s.site_ids = read_all<std::int64_t>(ids, ids_info, DType::Int64, subject);
@@ -1556,9 +1614,28 @@ std::vector<Named> Reader::named_objects() {
 
 std::vector<Support> Reader::read_supports(const std::vector<Named>& supports, std::size_t rows) {
   std::vector<Support> out;
+  // Without supports a coordinate dimension stays unclaimed, and is refused
+  // as content the file does not define (X2).
   if (supports.empty()) return out;
-  claim(kXyDim, "the supports");
-  check_dimension(kXyDim, 2, "the supports");
+  // Each coordinate dimension the file holds is decided by its own name and
+  // length; its identity, not its length, then gives a points dataset's
+  // width.
+  coordinate_scales_.clear();
+  widths_used_.clear();
+  for (std::size_t w = kMinDimensions; w <= kMaxDimensions; ++w) {
+    const std::string dim = kCoordinateDims[w - 1];
+    if (unclaimed_.count(dim) == 0) continue;
+    claim(dim, "the supports");
+    check_dimension(dim, extent(w), "the supports");
+    const std::string key = f_.object_key(at_root(dim));
+    need(!key.empty(), "X6", "cannot identify the dimension scale " + quoted(dim),
+         "the supports");
+    coordinate_scales_[key] = w;
+  }
+  need(!coordinate_scales_.empty(), "X2",
+       "the supports need the coordinate dimension of their width, " + coordinate_dims_text() +
+           ", which the file does not hold",
+       "the supports");
   const bool changing = std::any_of(supports.begin(), supports.end(),
                                     [](const Named& s) { return s.kind == kChangingKind; });
   if (changing) {
@@ -1568,6 +1645,15 @@ std::vector<Support> Reader::read_supports(const std::vector<Named>& supports, s
   for (const Named& s : supports) {
     out.push_back(s.kind == kChangingKind ? read_changing_support(s.name, s.raw, rows)
                                           : read_support(s.name, s.raw));
+  }
+  // One coordinate dimension per width in use, and none for a width no
+  // support has: a spare one is an extra dimension scale.
+  for (const auto& scale : coordinate_scales_) {
+    need(widths_used_.count(scale.second) == 1, "X6",
+         "the coordinate dimension " + quoted(kCoordinateDims[scale.second - 1]) +
+             " is attached to no support's points; a file holds the coordinate dimension of "
+             "each width its supports use, and no other",
+         "the supports");
   }
   return out;
 }

@@ -68,9 +68,11 @@ bool same_metadata(const Metadata& m, const Metadata& n) {
          m.source == n.source;
 }
 
-// A fixed and a changing support are never the same, whatever their sites.
+// A fixed and a changing support are never the same, whatever their sites;
+// nor two supports of different widths, even with no site.
 bool same_support(const Support& a, const Support& b) {
-  return a.kind == b.kind && a.units == b.units && a.site_ids == b.site_ids &&
+  return a.kind == b.kind && a.dimensions == b.dimensions && a.units == b.units &&
+         a.site_ids == b.site_ids &&
          a.points == b.points && a.instance_ids == b.instance_ids && a.geometry == b.geometry &&
          a.selectors == b.selectors && a.row_offsets == b.row_offsets;
 }

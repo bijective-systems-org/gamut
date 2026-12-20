@@ -73,6 +73,12 @@ const Quantity& input_of(const Model& m, const Study& query) {
        sp + " is in " + quoted(got->units) + " in the query and " + quoted(want.units) +
            " in the model",
        sp);
+  // The width as declared, before any point is compared; never inferred
+  // from the number of coordinates.
+  need(got->dimensions == want.dimensions, "P2",
+       sp + " has points of " + count(got->dimensions) + " coordinates in the query and " +
+           count(want.dimensions) + " in the model",
+       sp);
   if (got->site_ids != want.site_ids) {
     std::vector<std::int64_t> a = got->site_ids;
     std::vector<std::int64_t> b = want.site_ids;
@@ -87,7 +93,7 @@ const Quantity& input_of(const Model& m, const Study& query) {
   for (std::size_t k = 0; k < want.points.size(); ++k) {
     if (got->points[k] == want.points[k]) continue;
     throw Error("P2",
-                sp + ": site ID " + format_i64(want.site_ids[k / 2]) +
+                sp + ": site ID " + format_i64(want.site_ids[k / want.dimensions]) +
                     " is at another point in the query than in the model",
                 sp);
   }
@@ -200,8 +206,10 @@ void validate_model(const Model& m) {
            "; a model's ports are on two distinct supports",
        kOperatorPath);
 
-  const std::uint64_t n_in = m.input_support().site_ids.size();
-  const std::uint64_t n_out = m.output_support().site_ids.size();
+  const Support& in = m.input_support();
+  const Support& out = m.output_support();
+  const std::uint64_t n_in = in.site_ids.size();
+  const std::uint64_t n_out = out.site_ids.size();
   need(n_in >= 1 && n_out >= 1, "M4",
        "the input's and the output's supports each have at least one site", kOperatorPath);
   need(!m.payload.empty(), "M4", "the payload holds no bytes; a model's payload holds one or more",
@@ -210,9 +218,11 @@ void validate_model(const Model& m) {
        std::string(kPayloadPath) + " holds " + count(m.payload.size()) +
            " bytes; this draft reads at most " + count(kMaxPayloadBytes),
        kPayloadPath);
-  // What reading the model back allocates: each term is within its own
-  // limit, so the sum cannot overflow.
-  const std::uint64_t bytes = 24 * (n_in + n_out) + m.payload.size();
+  // What reading the model back allocates, each support's sites by its own
+  // width, which check_support decided: each term is within its own limit,
+  // so the sum cannot overflow.
+  const std::uint64_t bytes =
+      site_bytes(in.dimensions) * n_in + site_bytes(out.dimensions) * n_out + m.payload.size();
   need(bytes <= kMaxTotalBytes, "X11",
        "the model holds " + count(bytes) + " bytes of values; this draft reads at most " +
            count(kMaxTotalBytes),

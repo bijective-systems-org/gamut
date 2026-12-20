@@ -602,6 +602,23 @@ void test_counts() {
   };
   CHECK(at(fits) == "ok");
   CHECK(at(fits + 1) == "X11");
+
+  // The same three prospective catalogs on lines instead of planes.
+  // Four bytes per component would overestimate the number of sites
+  // that fit, and charging all sites as 2D would reject the last row.
+  for (auto& support : three.supports) {
+    support.dimensions = 1;
+    support.points.resize(support.site_ids.size());
+  }
+  CHECK(at(fits) == "error");  // a 2D plan cannot replace a 1D support
+  const auto lines = [&](std::uint64_t rows) {
+    ex::ChangingPlan p;
+    for (const char* name : {"a", "b", "c"}) p[name] = {k24, k24, rows, rows, 1};
+    return outcome([&] { ex::check_row_limits(three, rows, {}, p); });
+  };
+  const std::uint64_t last = (ex::kMaxTotalBytes - 96 * k24 - 48) / 56;
+  CHECK(lines(last) == "ok");
+  CHECK(lines(last + 1) == "X11");
 }
 
 // --- paths that hold fixed supports only ----------------------------------------
@@ -1166,6 +1183,38 @@ void test_c_roundtrip() {
   CHECK(kind == GAMUT_EXCHANGE_CHANGING_SUPPORT && instances == 0 && sites == 0 && samples == 0);
 }
 
+void test_coordinate_counts() {
+  Handle s = handle();
+  gamut_error err;
+  auto* raw = s.get();
+  const int64_t row = 10, id = 7, offsets[] = {0, 1};
+  const double xyz[] = {10., 20., 30.};
+  CHECK(gamut_exchange_set_rows(raw, &row, 1, &err) == 0);
+  for (int64_t width : {0, 4}) {
+    CHECK(c_outcome(gamut_exchange_add_support_nd(raw, "empty", "m", width, nullptr, 0,
+                                                  nullptr, 0, &err), err) == "X5");
+  }
+  CHECK(c_outcome(gamut_exchange_add_support_nd(raw, "empty", "m", 3, nullptr, 1, nullptr, 2,
+                                                &err), err) == "X5");
+  CHECK(gamut_exchange_add_support_nd(raw, "empty", "m", 1, nullptr, 0, nullptr, 0, &err) == 0);
+  CHECK(c_outcome(gamut_exchange_support_sites(raw, 0, nullptr, 0, nullptr, 0, &err), err) == "X5");
+  CHECK(gamut_exchange_support_sites_nd(raw, 0, 1, nullptr, 0, nullptr, 0, &err) == 0);
+  CHECK(gamut_exchange_add_changing_support_nd(raw, "rig", "m", 3, &id, 1, offsets, 2,
+                                               &id, 1, xyz, 3, offsets, 1, &err) == 0);
+  int64_t d = 0, instance = -1, geometry[] = {-1, -1}, site = -1;
+  double point[] = {-1., -1., -1.};
+  CHECK(gamut_exchange_support_dimensions(raw, 1, &d, &err) == 0 && d == 3);
+  // An old call cannot reinterpret the catalog, even with spare capacity.
+  CHECK(c_outcome(gamut_exchange_support_catalog(raw, 1, &instance, 1, geometry, 2, &site, 1,
+                                                 point, 3, &err), err) == "X5");
+  CHECK(gamut_exchange_support_catalog_nd(raw, 1, d, &instance, 1, geometry, 2, &site, 1,
+                                          point, 2, &err) != 0);
+  CHECK(instance == -1 && geometry[0] == -1 && site == -1 && point[0] == -1.);
+  CHECK(gamut_exchange_support_catalog_nd(raw, 1, d, &instance, 1, geometry, 2, &site, 1,
+                                          point, 3, &err) == 0);
+  CHECK(instance == id && geometry[1] == 1 && site == id && point[2] == 30.);
+}
+
 void test_c_misuse() {
   gamut_error err;
   // Selectors select for the rows already set; then the rows are fixed.
@@ -1456,6 +1505,7 @@ int main() {
   test_file_mutations();
   // The C interface.
   test_c_roundtrip();
+  test_coordinate_counts();
   test_c_misuse();
   test_c_sentinels();
   test_c_two_supports();

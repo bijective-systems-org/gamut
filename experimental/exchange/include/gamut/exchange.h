@@ -135,7 +135,13 @@ GAMUT_API int gamut_exchange_set_revision(gamut_exchange* s, int64_t revision, i
  * afterwards. */
 GAMUT_API int gamut_exchange_set_rows(gamut_exchange* s, const int64_t* ids, int64_t n,
                                       gamut_error* err);
-/* A support of n_sites sites, possibly none: nonnegative unique site IDs,
+/* The _nd functions take an explicit coordinate count per site (1, 2 or
+ * 3), including for an empty support. Points have shape [n_sites, dimensions]
+ * in C order, with one unit for all coordinates. The functions below that
+ * transfer points without an _nd suffix take exactly two coordinates per
+ * site. Reading with a different count fails before any output is written.
+ *
+ * A support of n_sites sites, possibly none: nonnegative unique site IDs,
  * and n_point_values = 2 x n_sites coordinates, (x, y) per site; units are
  * the points' units.
  * Every number written is finite and not netCDF's default double fill
@@ -144,6 +150,10 @@ GAMUT_API int gamut_exchange_add_support(gamut_exchange* s, const char* name, co
                                          const int64_t* site_ids, int64_t n_sites,
                                          const double* points, int64_t n_point_values,
                                          gamut_error* err);
+GAMUT_API int gamut_exchange_add_support_nd(
+    gamut_exchange* s, const char* name, const char* units, int64_t dimensions,
+    const int64_t* site_ids, int64_t n_sites, const double* points, int64_t n_point_values,
+    gamut_error* err);
 /* --- Changing supports (SPEC.md section 2.9) -------------------------------
  * A changing support is a catalog of point sets, its instances, from which
  * each row selects one.  A node quantity on it holds, for each row in row
@@ -182,6 +192,11 @@ GAMUT_API int gamut_exchange_add_changing_support(
     int64_t n_instances, const int64_t* geometry, int64_t n_geometry, const int64_t* site_ids,
     int64_t n_sites, const double* points, int64_t n_point_values, const int64_t* selectors,
     int64_t n_selectors, gamut_error* err);
+GAMUT_API int gamut_exchange_add_changing_support_nd(
+    gamut_exchange* s, const char* name, const char* units, int64_t dimensions,
+    const int64_t* instance_ids, int64_t n_instances, const int64_t* geometry, int64_t n_geometry,
+    const int64_t* site_ids, int64_t n_sites, const double* points, int64_t n_point_values,
+    const int64_t* selectors, int64_t n_selectors, gamut_error* err);
 /* support NULL or "": a scalar quantity, one value per row.  Otherwise a
  * node quantity on that support, rows x sites values in C order, or on a
  * changing support n_samples values.  Every value is present; a quantity
@@ -541,12 +556,18 @@ GAMUT_API int gamut_exchange_rows(const gamut_exchange* s, int64_t* ids, int64_t
 GAMUT_API int gamut_exchange_support(const gamut_exchange* s, int64_t index, char* name,
                                      size_t name_size, char* units, size_t units_size,
                                      int64_t* n_sites, gamut_error* err);
-/* A fixed support's sites: site_ids needs n_sites, points 2 x n_sites.  A
- * changing support fails; gamut_exchange_support_catalog reads it. */
+/* Query the coordinate count per site of a fixed or changing support. */
+GAMUT_API int gamut_exchange_support_dimensions(
+    const gamut_exchange* s, int64_t index, int64_t* dimensions, gamut_error* err);
+/* Fixed sites only. Allocate n_sites IDs and dimensions x n_sites values.
+ * Use _nd for any width, or the short form for two coordinates per site. */
 GAMUT_API int gamut_exchange_support_sites(const gamut_exchange* s, int64_t index,
                                            int64_t* site_ids, int64_t ids_capacity,
                                            double* points, int64_t points_capacity,
                                            gamut_error* err);
+GAMUT_API int gamut_exchange_support_sites_nd(
+    const gamut_exchange* s, int64_t index, int64_t dimensions, int64_t* site_ids,
+    int64_t ids_capacity, double* points, int64_t points_capacity, gamut_error* err);
 /* Any support: *kind is GAMUT_EXCHANGE_FIXED_SUPPORT or _CHANGING_SUPPORT;
  * *n_sites its stored sites, a fixed support's or all of a changing
  * support's catalog.  For a changing support *n_instances is the catalog's
@@ -558,7 +579,7 @@ GAMUT_API int gamut_exchange_support_info(const gamut_exchange* s, int64_t index
                                           int64_t* n_samples, gamut_error* err);
 /* A changing support's catalog, as gamut_exchange_add_changing_support takes
  * it: instance_ids needs n_instances, geometry n_instances + 1, site_ids
- * n_sites and points 2 x n_sites (gamut_exchange_support_info).  A fixed
+ * n_sites and points dimensions x n_sites (2 x n_sites without _nd). A fixed
  * support fails. */
 GAMUT_API int gamut_exchange_support_catalog(const gamut_exchange* s, int64_t index,
                                              int64_t* instance_ids, int64_t instances_capacity,
@@ -566,6 +587,10 @@ GAMUT_API int gamut_exchange_support_catalog(const gamut_exchange* s, int64_t in
                                              int64_t* site_ids, int64_t sites_capacity,
                                              double* points, int64_t points_capacity,
                                              gamut_error* err);
+GAMUT_API int gamut_exchange_support_catalog_nd(
+    const gamut_exchange* s, int64_t index, int64_t dimensions, int64_t* instance_ids,
+    int64_t instances_capacity, int64_t* geometry, int64_t geometry_capacity, int64_t* site_ids,
+    int64_t sites_capacity, double* points, int64_t points_capacity, gamut_error* err);
 /* The rows of a changing support whose IDs row_ids holds, in that order,
  * each once; n_rows 0 selects none.  instance_ids (capacity >= n_rows)
  * receives the ID of the instance each row selects, whose sites are that
@@ -802,11 +827,17 @@ GAMUT_API int gamut_exchange_model_port(const gamut_exchange_model* m, int which
                                         char* support, size_t support_size, char* support_units,
                                         size_t support_units_size, int64_t* n_sites,
                                         gamut_error* err);
-/* The port's support: site_ids needs n_sites, points 2 x n_sites. */
+/* Query the coordinate count of this port's support. */
+GAMUT_API int gamut_exchange_model_port_dimensions(
+    const gamut_exchange_model* m, int which, int64_t* dimensions, gamut_error* err);
+/* As for fixed sites. Both ports can have their own coordinate count. */
 GAMUT_API int gamut_exchange_model_port_sites(const gamut_exchange_model* m, int which,
                                               int64_t* site_ids, int64_t ids_capacity,
                                               double* points, int64_t points_capacity,
                                               gamut_error* err);
+GAMUT_API int gamut_exchange_model_port_sites_nd(
+    const gamut_exchange_model* m, int which, int64_t dimensions, int64_t* site_ids,
+    int64_t ids_capacity, double* points, int64_t points_capacity, gamut_error* err);
 /* The payload, byte for byte.  *n_bytes is its length; buffer, when not
  * NULL, needs capacity >= *n_bytes.  Pass NULL to read the length first. */
 GAMUT_API int gamut_exchange_model_payload(const gamut_exchange_model* m, uint8_t* buffer,

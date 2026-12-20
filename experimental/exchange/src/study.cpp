@@ -86,10 +86,10 @@ void check_size(const QuantityShape& shape, const std::string& path) {
 }
 
 // The bytes of one element of each numeric dataset (SPEC.md section 5): a
-// row ID; a site's ID and point; an axis position, a float64 coordinate or
-// the int64 position of a label; a correspondence's pair of IDs.
+// row ID; an axis position, a float64 coordinate or the int64 position of
+// a label; a correspondence's pair of IDs. A site's ID and point count
+// site_bytes, by the width of its support.
 const std::uint64_t kRowBytes = 8;
-const std::uint64_t kSiteBytes = 24;
 const std::uint64_t kPositionBytes = 8;
 const std::uint64_t kPairBytes = 16;
 // An entry of a changing support's instance IDs, geometry, selectors or
@@ -107,14 +107,12 @@ std::uint64_t quantity_bytes(std::uint64_t values, DType dtype, bool masked) {
 }
 
 // The bytes of a changing support of `instances` instances, `sites` sites
-// and `rows` rows, within their limits: its instance IDs and geometry, its
-// sites, its selectors and row offsets.
-std::uint64_t catalog_bytes(std::uint64_t instances, std::uint64_t sites, std::uint64_t rows) {
-  return kInt64Bytes * (2 * instances + 1) + kSiteBytes * sites + kInt64Bytes * (2 * rows + 1);
-}
-
-std::uint64_t changing_bytes(const ChangingCounts& c) {
-  return catalog_bytes(c.instances, c.sites, c.rows);
+// of `dimensions` coordinates and `rows` rows, within their limits: its
+// instance IDs and geometry, its sites, its selectors and row offsets.
+std::uint64_t catalog_bytes(std::uint64_t instances, std::uint64_t sites, std::uint64_t rows,
+                            std::size_t dimensions) {
+  return kInt64Bytes * (2 * instances + 1) + site_bytes(dimensions) * sites +
+         kInt64Bytes * (2 * rows + 1);
 }
 
 // The counts of the changing support `s` holding `rows` rows: the plan's
@@ -179,18 +177,24 @@ QuantityShape shape_with(const Study& study, const Quantity& q, std::uint64_t ro
 // supports `plan` names in place of theirs; a quantity `masked` holds also
 // has a byte of reason per value. The one count of the bytes read in total
 // that the builders, a revision and validation decide. Every term is within
-// its own limit when this runs, so the sum, with one quantity, support or
-// label more, is below 2^42: 8 x 2^24 + 64 x 56 x (2^24 + 1) + 64 x 8 x 2^24
-// + 1024 x 9 x 2^28 + 64 x 16 x 2^24 + 65 x 8 x 2^24. A quantity counts the
-// width of its own element type, at most 8 bytes; a row label 8 per row, the
-// width it is held in.
+// its own limit when this runs, its supports' widths 1 to 3, so the sum,
+// with one quantity, support or label more, is below 2^42: 8 x 2^24 + 65 x
+// 64 x (2^24 + 1) + 64 x 8 x 2^24 + 1024 x 9 x 2^28 + 64 x 16 x 2^24 + 65 x
+// 8 x 2^24. A support counts each site by its own width (site_bytes); a
+// plan replaces its counts, never its width. A quantity counts the width of
+// its own element type, at most 8 bytes; a row label 8 per row, the width
+// it is held in.
 template <class Masked>
 std::uint64_t total_bytes(const Study& study, std::uint64_t rows, Masked masked,
                           const ChangingPlan* plan = nullptr) {
   std::uint64_t bytes = kRowBytes * rows;
   for (const Support& s : study.supports) {
-    bytes += s.changing() ? changing_bytes(counts_for(s, rows, plan))
-                          : kSiteBytes * std::uint64_t(s.site_ids.size());
+    if (s.changing()) {
+      const ChangingCounts c = counts_for(s, rows, plan);
+      bytes += catalog_bytes(c.instances, c.sites, c.rows, s.dimensions);
+    } else {
+      bytes += site_bytes(s.dimensions) * std::uint64_t(s.site_ids.size());
+    }
   }
   for (const Axis& a : study.axes) bytes += kPositionBytes * std::uint64_t(a.size());
   for (const Quantity& q : study.quantities) {
@@ -211,9 +215,11 @@ struct PieceBytes {
   const char* elements;
 };
 
-PieceBytes piece_bytes(Piece piece) {
+// A support's sites by its width `dimensions`, which check_dimensions has
+// accepted.
+PieceBytes piece_bytes(Piece piece, std::size_t dimensions) {
   switch (piece) {
-    case Piece::Support: return {kSiteBytes, "sites"};
+    case Piece::Support: return {site_bytes(dimensions), "sites"};
     case Piece::Axis: return {kPositionBytes, "axis positions"};
     case Piece::Label: return {kLabelCodeBytes, "label codes"};
     case Piece::Correspondence: break;
@@ -432,10 +438,11 @@ void check_catalog_size(std::uint64_t instances, std::uint64_t sites, std::uint6
        path);
 }
 
-// Room in `study` for one more changing support of those counts, selecting
-// for the study's rows: its bytes within the limit (X11).
+// Room in `study` for one more changing support of those counts and a width
+// check_dimensions has accepted, selecting for the study's rows: its bytes
+// within the limit (X11).
 void check_changing_room(const Study& study, std::uint64_t instances, std::uint64_t sites,
-                         std::uint64_t rows, const std::string& path) {
+                         std::uint64_t rows, std::size_t dimensions, const std::string& path) {
   need(rows == study.rows.size(), "X13",
        path + " selects instances for " + count_text(rows) + " rows and the study has " +
            count_text(study.rows.size()),
@@ -443,7 +450,7 @@ void check_changing_room(const Study& study, std::uint64_t instances, std::uint6
   const std::uint64_t held = total_bytes(study, study.rows.size(), has_reasons);
   check_bytes(held);
   // Within its limits the support's bytes are below 2^32: no overflow.
-  const std::uint64_t more = catalog_bytes(instances, sites, rows);
+  const std::uint64_t more = catalog_bytes(instances, sites, rows, dimensions);
   need(more <= kMaxTotalBytes - held, "X11",
        "the study holds " + std::to_string(held) + " bytes of values; " + path + " of " +
            std::to_string(more) + " bytes would take it past the " +
@@ -690,11 +697,13 @@ ChangingCounts changing_counts(const Support& s) {
   c.sites = s.site_ids.size();
   c.rows = s.selectors.size();
   c.samples = static_cast<std::uint64_t>(s.row_offsets.back());
+  c.dimensions = s.dimensions;
   return c;
 }
 
 void check_changing_counts(const ChangingCounts& c, const std::string& path) {
   check_catalog_size(c.instances, c.sites, c.rows, path);
+  check_dimensions(c.dimensions, path);
   check_samples(c.samples, path);
   // Each row selects one instance, of at least one site and at most the
   // sites the others leave: all within 2^48, so nothing overflows.
@@ -784,11 +793,13 @@ std::vector<std::int64_t> derive_row_offsets(const std::vector<std::int64_t>& ge
 Support changing_support(std::string name, std::string units,
                          std::vector<std::int64_t> instance_ids,
                          std::vector<std::int64_t> geometry, std::vector<std::int64_t> site_ids,
-                         std::vector<double> points, std::vector<std::int64_t> selectors) {
+                         std::vector<double> points, std::vector<std::int64_t> selectors,
+                         std::size_t dimensions) {
   Support s;
   s.name = std::move(name);
   s.units = std::move(units);
   s.kind = SupportKind::Changing;
+  s.dimensions = dimensions;
   s.instance_ids = std::move(instance_ids);
   s.geometry = std::move(geometry);
   s.site_ids = std::move(site_ids);
@@ -1086,14 +1097,29 @@ void check_rows(const std::vector<std::int64_t>& rows) {
        "row");
 }
 
-void check_site_counts(std::size_t sites, std::size_t coordinates, const std::string& path) {
+void check_dimensions(std::size_t dimensions, const std::string& path) {
+  need(dimensions >= kMinDimensions && dimensions <= kMaxDimensions, "X5",
+       (path.empty() ? std::string("a support") : path) + " declares points of " +
+           std::to_string(dimensions) + " coordinates; a point has " +
+           std::to_string(kMinDimensions) + " to " + std::to_string(kMaxDimensions),
+       path);
+}
+
+std::uint64_t site_bytes(std::size_t dimensions) {
+  return kInt64Bytes * (1 + std::uint64_t(dimensions));
+}
+
+void check_site_counts(std::size_t sites, std::size_t coordinates, const std::string& path,
+                       std::size_t dimensions) {
   need(sites <= kMaxSites, "X11",
        path + " has " + std::to_string(sites) + " sites; this draft reads at most " +
            std::to_string(kMaxSites),
        path);
-  need(coordinates == 2 * sites, "X5",
-       path + " has " + std::to_string(sites) + " sites and " +
-           std::to_string(coordinates) + " coordinates; each site has 2",
+  // The width first, so the product below is at most 3 x 2^24.
+  check_dimensions(dimensions, path);
+  need(coordinates == dimensions * sites, "X5",
+       path + " has " + std::to_string(sites) + " sites and " + std::to_string(coordinates) +
+           " coordinates; each site has " + std::to_string(dimensions),
        path);
 }
 
@@ -1101,7 +1127,7 @@ void check_support(const Support& s) {
   const std::string path = support_path(s.name);
   check_name(s.name, path);
   check_units(s.units, path);
-  check_site_counts(s.site_ids.size(), s.points.size(), path);
+  check_site_counts(s.site_ids.size(), s.points.size(), path, s.dimensions);
   if (!s.changing()) {
     need(s.instance_ids.empty() && s.geometry.empty() && s.selectors.empty() &&
              s.row_offsets.empty(),
@@ -1718,10 +1744,15 @@ void check_row_limits(const Study& study, std::uint64_t rows, const std::set<std
   check_count(rows, kMaxRows, "rows");
   for (const auto& planned : plan) {
     const std::string path = support_path(planned.first);
-    changing_named(study, planned.first);
+    const Support& s = changing_named(study, planned.first);
     need(planned.second.rows == rows, "",
          path + " is planned for " + count_text(planned.second.rows) + " rows, not " +
              count_text(rows),
+         path);
+    // A plan changes the counts of a support, never its width.
+    need(planned.second.dimensions == s.dimensions, "",
+         path + " is planned with points of " + count_text(planned.second.dimensions) +
+             " coordinates and has points of " + count_text(s.dimensions),
          path);
     check_changing_counts(planned.second, path);
   }
@@ -1734,9 +1765,11 @@ void check_row_limits(const Study& study, std::uint64_t rows, const std::set<std
 
 // Decided by division, never by multiplying the count, so no count
 // overflows.
-void check_bytes_with(const Study& study, Piece piece, std::uint64_t n) {
+void check_bytes_with(const Study& study, Piece piece, std::uint64_t n, std::size_t dimensions) {
+  // A support's width prices its sites, so it is decided before any count.
+  if (piece == Piece::Support) check_dimensions(dimensions, "");
   const std::uint64_t held = total_bytes(study, study.rows.size(), has_reasons);
-  const PieceBytes each = piece_bytes(piece);
+  const PieceBytes each = piece_bytes(piece, dimensions);
   check_bytes(held);
   need(n <= (kMaxTotalBytes - held) / each.unit, "X11",
        "the study holds " + std::to_string(held) + " bytes of values; " + std::to_string(n) +
@@ -1748,11 +1781,12 @@ void check_bytes_with(const Study& study, Piece piece, std::uint64_t n) {
 
 void check_bytes_with(const Study& study, const ChangingCounts& c, const std::string& path) {
   check_changing_counts(c, path);
-  check_changing_room(study, c.instances, c.sites, c.rows, path);
+  check_changing_room(study, c.instances, c.sites, c.rows, c.dimensions, path);
 }
 
 void check_catalog_counts(const CatalogCounts& c, const std::string& path) {
   check_catalog_size(c.instances, c.sites, c.selectors, path);
+  check_dimensions(c.dimensions, path);
   need(c.geometry == c.instances + 1, "X13",
        path + " has " + count_text(c.geometry) + " geometry offsets for " +
            count_text(c.instances) + " instances; it has one more than its instances",
@@ -1761,7 +1795,7 @@ void check_catalog_counts(const CatalogCounts& c, const std::string& path) {
 
 void check_catalog_bytes_with(const Study& study, const CatalogCounts& c, const std::string& path) {
   check_catalog_counts(c, path);
-  check_changing_room(study, c.instances, c.sites, c.selectors, path);
+  check_changing_room(study, c.instances, c.sites, c.selectors, c.dimensions, path);
 }
 
 QuantitySupply::QuantitySupply(const Study& study, Quantity q)

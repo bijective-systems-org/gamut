@@ -163,13 +163,34 @@ int gamut_exchange_model_port(const gamut_exchange_model* m, int which, char* qu
   }
 }
 
-int gamut_exchange_model_port_sites(const gamut_exchange_model* m, int which, int64_t* site_ids,
-                                    int64_t ids_capacity, double* points,
-                                    int64_t points_capacity, gamut_error* err) {
+int gamut_exchange_model_port_dimensions(
+    const gamut_exchange_model* m, int which, int64_t* dimensions, gamut_error* err) {
   try {
     clear(err);
     const ex::Model& model = model_of(m);
     const ex::Support& s = *model.find_support(port_of(model, which).support);
+    put(dimensions, count_of(s.dimensions));
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_model_port_sites(const gamut_exchange_model* m, int which, int64_t* site_ids,
+                                    int64_t ids_capacity, double* points,
+                                    int64_t points_capacity, gamut_error* err) {
+  return gamut_exchange_model_port_sites_nd(m, which, 2, site_ids, ids_capacity, points,
+                                            points_capacity, err);
+}
+
+int gamut_exchange_model_port_sites_nd(
+    const gamut_exchange_model* m, int which, int64_t dimensions, int64_t* site_ids,
+    int64_t ids_capacity, double* points, int64_t points_capacity, gamut_error* err) {
+  try {
+    clear(err);
+    const ex::Model& model = model_of(m);
+    const ex::Support& s = *model.find_support(port_of(model, which).support);
+    expect_dimensions(s, dimensions);
     fits(site_ids, ids_capacity, s.site_ids.size(), "the site IDs");
     fits(points, points_capacity, s.points.size(), "the coordinates");
     array_out(s.site_ids, site_ids, ids_capacity, "the site IDs");

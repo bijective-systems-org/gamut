@@ -108,6 +108,13 @@ void put(T* out, T value) {
 
 inline int64_t count_of(std::size_t n) { return static_cast<int64_t>(n); }
 
+inline void expect_dimensions(const Support& support, int64_t dimensions) {
+  if (dimensions != count_of(support.dimensions)) {
+    throw Error("X5", support_path(support.name) + " has " + std::to_string(support.dimensions) +
+                          " coordinates per site, requested " + std::to_string(dimensions));
+  }
+}
+
 // Where a successful publication reports what it could not tidy: the error
 // record's message, or nowhere without a record.
 inline char* message_of(gamut_error* err) { return err != nullptr ? err->message : nullptr; }

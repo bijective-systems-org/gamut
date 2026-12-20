@@ -13,8 +13,10 @@ with:
 
 - **supports** give the sites for a field. A fixed support has the same
   sites in every row. A changing support selects one set of sites per row
-  from a catalog (section 2.9). Each site has an int64 ID and two float64
-  coordinates (x, y). A support has one unit string for all its points.
+  from a catalog (section 2.9). Each site has an int64 ID and a point of
+  one, two or three float64 coordinates. The coordinate count and unit
+  belong to the support and apply to every instance, even in an empty
+  catalog. Other supports can have different counts and units.
 - **axes**: zero or more named, fixed axes, independent of rows and
   supports (section 2.5). A *coordinate axis* is a numeric coordinate
   space: zero or more unique float64 coordinates in the producer's order,
@@ -386,7 +388,7 @@ dimensions live in the root, as one namespace.
 | `/` | | `gamut_draft` = `"gamut-draft/2"`; optional `file_id`, `revision`, `parent_revision`, `note`, `marking`, `title`, `source`, `license`, `references`, `generalisation_group`; in a prediction, the attribution of section 8.2 |
 | `row` | int64 `[row]`, coordinate variable: the row IDs | |
 | `S` (fixed support) | int64 `[S]`, coordinate variable: the site IDs | `gamut_kind` = `"support"` |
-| `gamut_points_S` | float64 `[S, gamut_xy]` | `gamut_kind` = `"points"`, `units` (of the coordinates) |
+| `gamut_points_S` | float64 `[S, D]` | `gamut_kind` = `"points"`, `units` (of the coordinates) |
 | `A` (coordinate axis) | float64 `[A]`, coordinate variable: the coordinates | `gamut_kind` = `"coordinates"`, `units` |
 | `A` (index axis) | int64 `[A]`, positions 0 to n - 1 | `gamut_kind` = `"index"` |
 | `A` (label axis) | int64 `[A]`, coordinate variable: the positions 0 to n - 1 | `gamut_kind` = `"labels"`, `gamut_labels` = the labels joined by `/` |
@@ -397,9 +399,16 @@ dimensions live in the root, as one namespace.
 | `Q` (node quantity on a fixed support) | numeric `[row, S, A1, ..., Ak]` | `gamut_kind` = `"node"`, `units`, `gamut_support` = `"S"`; `gamut_axes` = `"A1/.../Ak"` when k >= 1 |
 | `gamut_reason_Q` (only when `Q` misses a value) | uint8, the axes of `Q` in its order | `gamut_kind` = `"reasons"` |
 | `C` (each correspondence) | int64 `[gamut_pairs_C, gamut_end]`: column 0 IDs in `A`, column 1 IDs in `B` | `gamut_kind` = `"correspondence"`, `gamut_from` = `"A"`, `gamut_to` = `"B"` |
-| `gamut_xy` | dimension without variable, length 2; present when there is a support | |
+| `D` | dimension without variable, one per coordinate count in use, as below | |
 | `gamut_end` | dimension without variable, length 2; present when there is a correspondence | |
 | `gamut_pairs_C` | dimension without variable, length = pairs of `C` | |
+
+For each support, `D` is `gamut_x` (length 1), `gamut_xy` (length 2)
+or `gamut_xyz` (length 3), including when there are no sites. The second
+dimension of the points variable names the count. It cannot be replaced
+by any dimension of the same length. Include each of these dimensions
+exactly once if used and omit it otherwise. The names specify the number
+and order of coordinates. They do not prescribe a coordinate frame.
 
 For a changing support `S`, replace the fixed support, point and node
 entries above with these entries. The node field and its optional reasons
@@ -410,7 +419,7 @@ place of `S`.
 |---|---|---|
 | `S` | int64 `[S]`, coordinate variable of instance IDs | `gamut_kind` = `"changing"` |
 | `gamut_ids_S` | int64 `[gamut_sites_S]` | `gamut_kind` = `"ids"` |
-| `gamut_points_S` | float64 `[gamut_sites_S, gamut_xy]` | `gamut_kind` = `"points"`, `units` |
+| `gamut_points_S` | float64 `[gamut_sites_S, D]` | `gamut_kind` = `"points"`, `units` |
 | `gamut_geometry_S` | int64 `[gamut_boundary_S]` | `gamut_kind` = `"geometry"` |
 | `gamut_selector_S` | int64 `[row]` | `gamut_kind` = `"selector"` |
 | `gamut_offsets_S` | int64 `[gamut_row_boundary]` | `gamut_kind` = `"offsets"` |
@@ -576,8 +585,8 @@ buffers of their own.
 
 A builder keeps a study within the byte limit after every call. Setting
 the rows or adding a support, axis or correspondence checks the caller's
-counts before copying arrays. Count 8 bytes per row ID, 24 per site (an
-ID and a point), 8 per axis position and 16 per pair.
+counts before copying arrays. Count 8 bytes per row ID, 8 per site ID,
+8 per coordinate of its point, 8 per axis position and 16 per pair.
 The four vectors of section 2.9 count 8 bytes per entry. Count 8 bytes
 per row label code, including int32 codes held as int64 in memory.
 New rows replace the old ones in the count. The builder checks a
@@ -645,7 +654,7 @@ Each input is first a valid study (section 2), and so is the result.
 |---|---|
 | R1 | a base without `file_id` and `revision`; `r` not greater than the base's revision; a batch with an identity (`file_id`, and so any `revision` or `parent_revision`), even the base's own |
 | R2 | a batch whose marking is not the base's (both absent, or byte for byte equal); a batch with a note or description, which the revision would drop |
-| R3 | conflicting label declarations or group references, a support, axis, quantity, row label or correspondence in one input and not the other; a support of another kind or with other units, a fixed support or a shared instance with a site ID missing or extra or a site at another point; an axis of the other kind, with other units, or with other coordinates or labels, or the same in another order; a quantity with another input declaration, element type, units, another association, on another support, or with other fixed axes or the same in another order; a correspondence between other supports, in the other direction, or with another set of pairs of site IDs |
+| R3 | conflicting label declarations or group references, a support, axis, quantity, row label or correspondence in one input and not the other; a support of another kind, coordinate count or units, a fixed support or a shared instance with a site ID missing or extra or a site at another point; an axis of the other kind, with other units, or with other coordinates or labels, or the same in another order; a quantity with another input declaration, element type, units, another association, on another support, or with other fixed axes or the same in another order; a correspondence between other supports, in the other direction, or with another set of pairs of site IDs |
 | R4 | a batch with no rows; a batch row ID that is a row of the base |
 
 The batch may list a support's sites, and a correspondence's pairs, in any
@@ -740,7 +749,7 @@ It records no assumption about which observations trained the model.
 | Object | Type and axes | Attributes |
 |---|---|---|
 | `/` | | `gamut_draft`, `gamut_content` = `"model"`, `file_id`, `revision`, optionally `parent_revision`, `note`, `marking` |
-| `S`, `gamut_points_S`, `gamut_xy` | as section 3 | as section 3 |
+| `S`, `gamut_points_S`, `D` | as section 3 | as section 3 |
 | `gamut_payload_bytes` | byte dimension | as section 3 |
 | `gamut_payload` | uint8 `[gamut_payload_bytes]` | `gamut_kind` = `"payload"`, `gamut_operator`, `gamut_input`, `gamut_input_units`, `gamut_input_support`, `gamut_output`, `gamut_output_units`, `gamut_output_support` |
 
@@ -869,7 +878,7 @@ software produced the values. Neither source file changes.
 | Rule | Refused |
 |---|---|
 | P1 | a query without `file_id` and `revision`; a query whose `file_id` and `revision` are both the model's; an attribution naming the same `file_id` and revision for the model and the query |
-| P2 | a query without the input support by name, or with it in other units, with other site IDs, the same ones in another order, or a site at another point; without the input quantity, or with it not a node quantity on that support, with fixed axes, or in other units |
+| P2 | a query without the input support by name, or with it in other units, with another coordinate count, with other site IDs, the same ones in another order, or a site at another point; without the input quantity, or with it not a node quantity on that support, with fixed axes, or in other units |
 | P3 | no rows requested; a row requested twice; a row the query does not hold |
 | P4 | a query whose marking is not the model's |
 | P5 | a result `file_id` that is the model's or the query's |

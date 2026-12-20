@@ -68,6 +68,10 @@ const std::size_t kMaxQuantityAxes = 8;
 // Categorical row labels a study holds; each has a dictionary of 1 to
 // kMaxLabels entries, each as an axis label.
 const std::size_t kMaxRowLabels = 64;
+// The coordinates of each point of a support, its width: 1, 2 or 3. A
+// support declares its own; a study may hold supports of several widths.
+const std::size_t kMinDimensions = 1;
+const std::size_t kMaxDimensions = 3;
 
 // Joins the names of a list in one attribute. No legal name holds it, so
 // the list of nonempty names a string encodes is unique.
@@ -101,8 +105,12 @@ struct Metadata {
 
 enum class SupportKind { Fixed, Changing };
 
-// Sites with int64 IDs and points: site i has site_ids[i] and the point
-// (points[2 i], points[2 i + 1]), all in `units`.
+// Sites with int64 IDs and float64 points of `dimensions` coordinates
+// each, 1 to 3: site i has site_ids[i] and the point
+// points[d i] to points[d i + d - 1], d = dimensions, all in `units`. The
+// width belongs to the support, declared even when it holds no site, and is
+// never inferred from a count: points holds d values per site exactly. A
+// changing support has one width for every instance of its catalog.
 //
 // A fixed support is one point set, the same for every row; its IDs are
 // unique and the four vectors below are empty.
@@ -128,6 +136,9 @@ struct Support {
   std::vector<std::int64_t> geometry;      // changing only
   std::vector<std::int64_t> selectors;     // changing only
   std::vector<std::int64_t> row_offsets;   // changing only
+  // Coordinates per point, last so that existing initialization is
+  // unchanged and means two.
+  std::size_t dimensions = 2;
 
   bool changing() const { return kind == SupportKind::Changing; }
 };
@@ -449,44 +460,51 @@ struct QuantityShape {
 // The counts of a changing support, from which its bytes and its
 // quantities' shapes are decided before any of its vectors is copied:
 // catalog instances and flattened sites, rows, and sampled sites (the last
-// row offset).
+// row offset); and the coordinates per point, the support's width, which
+// prices each stored site. Last, so that four counts alone mean width two.
 struct ChangingCounts {
   std::uint64_t instances = 0;
   std::uint64_t sites = 0;
   std::uint64_t rows = 0;
   std::uint64_t samples = 0;
+  std::size_t dimensions = 2;
 };
 
 // Prospective counts of changing supports by name, in place of what the
 // study's own supports hold: what a builder or a revision would make.
 using ChangingPlan = std::map<std::string, ChangingCounts>;
 
-// The counts `s`, a changing support, holds. Its last row offset is read
-// only when present and nonnegative (X13 otherwise).
+// The counts `s`, a changing support, holds, with its width. Its last row
+// offset is read only when present and nonnegative (X13 otherwise).
 ChangingCounts changing_counts(const Support& s);
 // Counts any valid changing support can have, decided from the counts
 // alone: at most kMaxSites sites and so instances, at least one site per
-// instance, at most kMaxRows rows and kMaxValues sampled sites (X11); an
-// empty catalog only without rows, no sampled site without rows, and per
-// row from one sampled site to the most one instance can hold (X13).
+// instance, at most kMaxRows rows and kMaxValues sampled sites (X11); a
+// width of 1 to 3 (X5); an empty catalog only without rows, no sampled site
+// without rows, and per row from one sampled site to the most one instance
+// can hold (X13).
 void check_changing_counts(const ChangingCounts& c, const std::string& path);
 
 // The lengths of a changing support's vectors as a builder's caller or a
 // file states them, before any is read: instance IDs, geometry offsets,
-// sites (an ID and a point each) and selectors, one per row. The sampled
-// sites follow from the vectors, so they are decided once these are read
-// (check_support_rows); nothing here stands in for them.
+// sites (an ID and a point of `dimensions` coordinates each) and
+// selectors, one per row. The sampled sites follow from the vectors, so
+// they are decided once these are read (check_support_rows); nothing here
+// stands in for them. `dimensions` is last, so that four lengths alone mean
+// width two.
 struct CatalogCounts {
   std::uint64_t instances = 0;
   std::uint64_t geometry = 0;
   std::uint64_t sites = 0;
   std::uint64_t selectors = 0;
+  std::size_t dimensions = 2;
 };
 
 // Lengths any valid changing support can have, decided from the lengths
 // alone: at most kMaxSites sites and so instances, at most kMaxRows
-// selectors (X11); one geometry offset more than instances, at least one
-// site per instance, an empty catalog only without selectors (X13).
+// selectors (X11); a width of 1 to 3 (X5); one geometry offset more than
+// instances, at least one site per instance, an empty catalog only without
+// selectors (X13).
 void check_catalog_counts(const CatalogCounts& c, const std::string& path);
 
 // The shape of `q` in `study`, with `rows` rows, a count that may be
@@ -532,12 +550,14 @@ std::vector<std::int64_t> derive_row_offsets(const std::vector<std::int64_t>& ge
                                              const std::string& path);
 
 // A changing support of the catalog `instance_ids`, `geometry`, `site_ids`
-// and `points`, rows selecting from it by `selectors`, its row offsets
-// derived; decided whole as check_support and check_support_rows decide.
+// and `points` of `dimensions` coordinates per site, rows selecting from it
+// by `selectors`, its row offsets derived; decided whole as check_support
+// and check_support_rows decide.
 Support changing_support(std::string name, std::string units,
                          std::vector<std::int64_t> instance_ids,
                          std::vector<std::int64_t> geometry, std::vector<std::int64_t> site_ids,
-                         std::vector<double> points, std::vector<std::int64_t> selectors);
+                         std::vector<double> points, std::vector<std::int64_t> selectors,
+                         std::size_t dimensions = 2);
 
 // The rows `row_ids`, in the caller's order and each once, of the changing
 // support `support`: their positions, the catalog position and ID of each
@@ -673,8 +693,18 @@ void check_distinct_sources(const std::string& model_id, std::int64_t model_revi
 // one.
 void check_attribution(const Study& study);
 void check_rows(const std::vector<std::int64_t>& rows);
-void check_site_counts(std::size_t sites, std::size_t coordinates, const std::string& path);
-// A support apart from its rows: name, units, points and site IDs; for a
+// A support's width, the coordinates of each point, is 1 to 3 (X5).
+void check_dimensions(std::size_t dimensions, const std::string& path);
+// The bytes one stored site counts (SPEC.md section 5): its int64 ID and
+// its float64 point, 8 * (1 + dimensions), for a width check_dimensions
+// accepts.
+std::uint64_t site_bytes(std::size_t dimensions);
+// At most kMaxSites sites (X11), a width check_dimensions accepts (X5), and
+// exactly `dimensions` coordinates per site (X5); decided from the counts
+// alone, so nothing overflows and no width is inferred from them.
+void check_site_counts(std::size_t sites, std::size_t coordinates, const std::string& path,
+                       std::size_t dimensions = 2);
+// A support apart from its rows: name, units, width, points and site IDs; for a
 // changing one also its counts, instance IDs and geometry, checked before
 // anything is indexed by them (X13 for the geometry). A fixed support holds
 // none of the changing vectors (X2).
@@ -807,18 +837,18 @@ void check_replacement_rows(const Study& study, std::uint64_t rows);
 // A changing support's quantities take their sampled sites from its own
 // selectors, so `rows` other than what it selects for is refused (no rule)
 // unless `plan` gives its prospective counts, which then replace its own:
-// each names a changing support of `study`, holds `rows` rows and passes
-// check_changing_counts.
+// each names a changing support of `study`, holds `rows` rows, has that
+// support's width and passes check_changing_counts.
 void check_row_limits(const Study& study, std::uint64_t rows);
 void check_row_limits(const Study& study, std::uint64_t rows, const std::set<std::string>& masked);
 void check_row_limits(const Study& study, std::uint64_t rows, const std::set<std::string>& masked,
                       const ChangingPlan& plan);
 
 // The numeric datasets a builder adds beside rows and quantities, by the
-// elements they count: a support's sites (an ID and a point each), an
-// axis's positions (a coordinate, or the position of a label), a
-// correspondence's pairs (two IDs) and a row label's codes (8 bytes each as
-// held, whatever their stored width).
+// elements they count: a support's sites (an ID and a point each, priced by
+// site_bytes), an axis's positions (a coordinate, or the position of a
+// label), a correspondence's pairs (two IDs) and a row label's codes (8
+// bytes each as held, whatever their stored width).
 enum class Piece { Support, Axis, Correspondence, Label };
 
 // The bytes read in total (SPEC.md section 5) once `study` holds one more
@@ -826,16 +856,19 @@ enum class Piece { Support, Axis, Correspondence, Label };
 // read and any count is safe, so a builder decides before it copies the
 // piece's arrays. With check_row_limits for replacing the rows and
 // QuantitySupply for a quantity, every builder keeps a study within the
-// limit.
-void check_bytes_with(const Study& study, Piece piece, std::uint64_t n);
+// limit. `dimensions` is the width of a Piece::Support, decided first
+// (check_dimensions, X5); other pieces ignore it.
+void check_bytes_with(const Study& study, Piece piece, std::uint64_t n,
+                      std::size_t dimensions = 2);
 // The same for one more changing support of the counts `c`, which pass
 // check_changing_counts first: its instance IDs, sites (an ID and a point
-// each), geometry, selectors and row offsets, 8 bytes per int64.
+// each, of its width), geometry, selectors and row offsets, 8 bytes per
+// int64.
 void check_bytes_with(const Study& study, const ChangingCounts& c, const std::string& path);
 // The same from the lengths `c` alone, before any vector is copied: they
 // pass check_catalog_counts and select for the study's rows (X13), and the
-// support's instance IDs, geometry, sites, selectors and the row offsets
-// they derive fit the limit (X11).
+// support's instance IDs, geometry, sites of its width, selectors and the
+// row offsets they derive fit the limit (X11).
 void check_catalog_bytes_with(const Study& study, const CatalogCounts& c, const std::string& path);
 void validate(const Study& study);
 
