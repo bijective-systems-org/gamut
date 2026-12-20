@@ -25,6 +25,14 @@ Validation now catches empty input declarations and legacy tables
 whose stored data or requested outputs violate section 7.5. Some
 malformed files that previously passed validation now report E17.
 
+### Corrections to model exchange
+
+- A position derivative now takes one rows × nodes × axes answer and
+  writes each field from its own axis. Earlier versions could repeat
+  the same values for different axes. Recompute affected predictions
+  from their original model and inputs.
+- MATLAB preserves extra application data alongside legacy tables.
+
 ## 2.3.2 (2026-11-26)
 
 The file format (`gamut/1`) and the C interface are unchanged.

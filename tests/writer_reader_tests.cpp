@@ -2612,6 +2612,97 @@ void test_nearest_refused_before_dispatch() {
   std::remove(out.c_str());
 }
 
+// A scalar's derivative with respect to node position is one answer,
+// (row, node, axis), split into each result by its declared axis, whatever
+// the order the results are declared in, and kept in the answer's dtype
+// until the writer converts it.  A missing or foreign axis is refused.
+void test_coordinate_derivative_axes() {
+  const std::string model = "wr_coord_derivative.gamut", out = "wr_coord_derivative_eval.gamut";
+  std::remove(model.c_str());
+  std::remove(out.c_str());
+  {
+    auto w = Writer::create_model(model, "tests", "shared", "fixed");
+    Parameter a = param("a", "design", "1");
+    a.lower = 0.0;
+    a.upper = 1.0;
+    w->declare_parameter(a);
+    w->declare_coordinates("m", DType::Float64, 2);
+    w->set_mesh(grid(2, 2));   // 4 nodes, 1 cell
+    Result j = scalar("j", "1");
+    j.model = "adj";
+    j.output = "j";
+    w->declare_result(j);
+    for (const char* axis : {"y", "x"}) {   // y declared first
+      Result d = field(std::string("dj_d") + axis, "node", "1",
+                       axis[0] == 'y' ? DType::Float32 : DType::Float64);
+      d.relation.of = "j";
+      d.relation.with_respect_to = "coordinates";
+      d.relation.axis = axis;
+      d.model = "adj";
+      d.output = "j";
+      w->declare_result(d);
+    }
+    w->add_model("adj", "test.external", {"a"}, {}, "");
+    w->close();
+  }
+  CHECK(validate_file(model).errors() == 0);
+  const Request values{"j", "values", ""}, derivative{"j", "derivative", "coordinates"};
+  // 100 row + 10 node + axis, exact in float32.
+  std::vector<float> answer;
+  for (int row = 0; row < 2; ++row) {
+    for (int node = 0; node < 4; ++node) {
+      for (int axis = 0; axis < 2; ++axis) answer.push_back(static_cast<float>(100 * row + 10 * node + axis));
+    }
+  }
+  {
+    auto r = Reader::open(model);
+    Evaluation ev(*r, 2, out);
+    ev.values("a", f64({0.25, 0.75}));
+    ev.ready();
+    // One request for both axes.
+    CHECK(ev.requests("adj") == std::vector<Request>({values, derivative}));
+    // rows x nodes (one axis) is refused, not published as every axis.
+    CHECK(rule_of([&] { ev.answer("adj", derivative, f32(std::vector<float>(answer.begin(), answer.begin() + 8))); }) ==
+          "E5");
+    ev.answer("adj", values, f64({1.0, 2.0}));
+    ev.answer("adj", derivative, f32(answer));
+    ev.finish();
+  }
+  {
+    auto r = Reader::open(out);
+    std::vector<double> x, y;
+    for (int row = 0; row < 2; ++row) {
+      for (int node = 0; node < 4; ++node) {
+        x.push_back(100 * row + 10 * node);
+        y.push_back(100 * row + 10 * node + 1);
+      }
+    }
+    CHECK(read_f64(*r, "node_fields/dj_dx") == x);
+    CHECK(read_f64(*r, "node_fields/dj_dy") == y);
+    CHECK(r->schema().result("node_fields/dj_dy")->dtype == DType::Float32);
+  }
+  CHECK(validate_file(out).errors() == 0);
+  // An axis the coordinates do not have: refused before any request.
+  std::remove(out.c_str());
+  {
+    File f = File::open_write(model);
+    f.replace_attr("/mesh/node_fields/dj_dy", "axis", AttrValue::text("z"));
+  }
+  {
+    auto r = Reader::open(model);
+    CHECK(rule_of([&] {
+            Evaluation ev(*r, 2, out);
+            ev.values("a", f64({0.25, 0.75}));
+            ev.ready();
+          }) == "E13");
+  }
+  CHECK(!exists(out));
+  if (!std::getenv("GAMUT_KEEP")) {
+    std::remove(model.c_str());
+    std::remove(out.c_str());
+  }
+}
+
 int main(int argc, char** argv) {
 #if !defined(_WIN32)
   if (argc > 1 && std::string(argv[1]) == "--child") return child_main(argc, argv);
@@ -2636,6 +2727,7 @@ int main(int argc, char** argv) {
       {"array_model", test_array_model_and_evaluation},
       {"nearest_widths", test_nearest_output_widths},
       {"nearest_dispatch", test_nearest_refused_before_dispatch},
+      {"coordinate_derivative", test_coordinate_derivative_axes},
       {"bounds_int", test_outside_large_integers},
       {"declarations", test_model_declarations},
       {"other_major", test_other_major_version},

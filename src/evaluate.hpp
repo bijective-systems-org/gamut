@@ -74,7 +74,8 @@ class Evaluation {
   std::vector<std::int64_t> input_shape(const std::string& name) const;
   const std::vector<unsigned char>& input(const std::string& name) const;
   // A model's answer to one of its requests: rows values for a scalar,
-  // rows x sites for a field, rows x nodes x axes for coordinates.  It is
+  // rows x sites for a field, rows x nodes x axes for coordinates and
+  // a scalar's derivative with respect to coordinates.  It is
   // kept as given and written at the result's declared precision, by the
   // writer's rule for written values.
   void answer(const std::string& model_id, const Request& r, const Column& given);

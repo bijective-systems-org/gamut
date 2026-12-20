@@ -645,6 +645,38 @@ def test_given_coordinates_are_the_answers_per_run(tmp_path):
         assert out.row_count == 0
 
 
+def test_one_position_derivative_supplies_each_declared_axis(tmp_path):
+    # Two rows and two nodes. A transposed table or reusing x for y fits.
+    gradient = np.array([[[11., 21.], [12., 22.]], [[31., 41.], [32., 42.]]])
+    given = gradient
+
+    @gamut.register_model_type
+    class Sensitivity(Echo):
+        type = "test.sensitivity"
+
+        def call(self, inputs, wanted):
+            assert wanted.count(("s", "derivative", "coordinates")) == 1
+            return {"s": {"values": [1., 2.], "derivatives": {"coordinates": given}}}
+
+    path = str(tmp_path / "sensitivity.gamut")
+    fields = {"d" + axis: {"units": "m-1", "at": "node", "of": "s", "model": "fit", "output": "s",
+                           "with_respect_to": "coordinates", "axis": axis} for axis in "yx"}
+    with gamut.create_model(path, writer="tests", mesh="shared", coordinates={"units": "m", "axes": 2},
+                            parameters={"x": {"units": "1", "lower": 0., "upper": 1.}},
+                            scalars={"s": {"units": "1", "model": "fit", "output": "s"}}, fields=fields) as m:
+        m.set_mesh(np.array([[0., 0.], [1., 0.]]), cells=([3], [0, 2], [0, 1]))
+        m.add_model("fit", Sensitivity(), ["x", "coordinates"])
+
+    with gamut.evaluate(path, {"x": [0., 1.]}) as result:
+        np.testing.assert_array_equal(result.get_field("dx"), gradient[:, :, 0])
+        np.testing.assert_array_equal(result.get_field("dy"), gradient[:, :, 1])
+    given = gradient[:, :, 0]
+    out = str(tmp_path / "short.gamut")
+    with pytest.raises(gamut.GamutError, match="E5"):
+        gamut.evaluate(path, {"x": [0., 1.]}, path=out)
+    assert not os.path.exists(out)
+
+
 def test_one_output_read_at_two_widths_is_refused(tmp_path):
     # A scalar and a node field, or a scalar and the coordinates, cannot
     # both be one model output: refused whatever the number of rows.

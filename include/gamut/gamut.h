@@ -401,7 +401,8 @@ GAMUT_API int gamut_evaluation_input_info(const gamut_evaluation* ev, const char
 GAMUT_API int gamut_evaluation_input(const gamut_evaluation* ev, const char* name, void* out,
                                  int64_t out_bytes, gamut_error* err);
 /* A model's answer to one request, in dtype: rows values for a scalar,
- * rows x sites for a field, rows x nodes x axes for coordinates.  It is
+ * rows x sites for a field, rows x nodes x axes for coordinates and
+ * a scalar's derivative with respect to coordinates.  It is
  * written at the result's declared precision, converted as written values
  * are (E4 for a value that is not exact there). */
 GAMUT_API int gamut_evaluation_answer(gamut_evaluation* ev, const char* model_id, const char* output,

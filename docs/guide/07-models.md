@@ -258,7 +258,13 @@ data file does ([uncertainty](06-uncertainty-and-gradients.md)).
 | `(output, "derivative", name)` | `out[output]["derivatives"][name]` | `out.(output).derivatives.(name)` |
 
 In MATLAB each item is a cell array, `{output, 'values'}`. A scalar's
-values are one per row; a field's are rows × nodes (or cells).
+values are one per row. A field has rows × nodes (or cells).
+
+For a scalar's derivative with respect to `coordinates`, return one
+array of shape **rows × nodes × axes**, even if the file asks for only
+one component. Gamut writes each node field from its declared axis.
+For example, a two-dimensional mesh needs x and y in that order on the
+last axis, even when the y field is declared first.
 
 The type's name is what the file records and what a reader looks up, so
 name it after your project: `mylab.polynomial`.

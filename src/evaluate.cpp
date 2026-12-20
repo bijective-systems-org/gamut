@@ -110,6 +110,42 @@ std::vector<std::int64_t> integers(const Column& c) {
   return out;
 }
 
+// The position along the coordinates' axis of a derivative with respect to
+// node position (spec section 6): E12 off the nodes or without an axis, E13
+// for an axis the coordinates do not have.
+std::size_t coordinate_axis(const Result& r, const Mesh& m) {
+  const std::string& axis = r.relation.axis;
+  if (r.where != "node") {
+    throw Error("E12", r.name + ": a derivative with respect to node position is a node field", r.name);
+  }
+  if (axis.empty()) throw Error("E12", r.name + ": a derivative with respect to coordinates names its axis", r.name);
+  const int index = axis == "x" ? 0 : axis == "y" ? 1 : axis == "z" ? 2 : -1;
+  if (index < 0 || index >= m.axes) {
+    throw Error("E13", r.name + ": axis " + axis + " is not among the coordinates' axes", r.name);
+  }
+  return static_cast<std::size_t>(index);
+}
+
+// One axis of a (row, node, axis) answer: a (row, node) field in the
+// answer's own dtype, which the writer converts as any written values.
+Column axis_of(const Column& c, std::size_t axis, int axes, const std::string& what) {
+  const std::size_t item = dtype_size(c.dtype);
+  const std::size_t n = static_cast<std::size_t>(c.count);
+  const std::size_t width = static_cast<std::size_t>(axes);
+  if (item == 0 || axes <= 0 || axis >= width || c.count < 0 || n % width != 0 ||
+      c.bytes.size() / item != n || c.bytes.size() % item != 0) {
+    throw Error("E5", what + ": the answer is not rows x nodes x " + std::to_string(axes) + " values", what);
+  }
+  Column out;
+  out.dtype = c.dtype;
+  out.count = static_cast<std::int64_t>(n / width);
+  out.bytes.resize(n / width * item);
+  for (std::size_t i = 0; i < n / width; ++i) {
+    std::memcpy(out.bytes.data() + i * item, c.bytes.data() + (i * width + axis) * item, item);
+  }
+  return out;
+}
+
 }  // namespace
 
 Evaluation::Evaluation(const Reader& model, std::int64_t rows, const std::string& out_path)
@@ -193,7 +229,7 @@ void Evaluation::names(const std::string& name, const std::vector<std::string>& 
 void Evaluation::coordinates(const Column& given) {
   const Mesh& m = model_.schema().mesh;
   if (m.kind.empty()) throw Error("E2", "this model file has no mesh, so it takes no coordinates", "coordinates");
-  const std::int64_t want = rows_ * m.n_nodes * m.axes;
+  const auto want = static_cast<std::int64_t>(checked_count("coordinates", 8, {rows_, m.n_nodes, m.axes}));
   if (given.count != want) {
     throw Error("E5", "coordinates have " + std::to_string(given.count) + " values, not rows x nodes x axes (" +
                           std::to_string(rows_) + " x " + std::to_string(m.n_nodes) + " x " +
@@ -293,6 +329,7 @@ void Evaluation::ready() {
     std::vector<double> pts(checked_count("coordinates", 8, {s.mesh.n_nodes, s.mesh.axes}));
     model_.read("coordinates", all, all, DType::Float64, pts.data(), pts.size() * 8);
     coordinates_.clear();
+    coordinates_.reserve(checked_count("coordinates", 8, {rows_, s.mesh.n_nodes, s.mesh.axes}));
     for (std::int64_t i = 0; i < rows_; ++i) coordinates_.insert(coordinates_.end(), pts.begin(), pts.end());
     coordinates_stored_ = true;
   }
@@ -312,6 +349,9 @@ void Evaluation::ready() {
       }
       return;
     }
+    // Refuse an impossible answer before dispatch, including the product
+    // compared in answer(). The caller chooses the value type.
+    checked_count(r.output, 1, {rows_, per_row});
     if (requests_.count(model) == 0) order_.push_back(model);
     requests_[model].push_back(r);
     Asked a;
@@ -337,11 +377,20 @@ void Evaluation::ready() {
       } else {
         q.kind = "values";
       }
+      // A scalar's derivative with respect to node position is one answer,
+      // (row, node, axis), whichever axes its results declare (spec
+      // section 7.3); each result takes its axis on finish.
+      if (rel.with_respect_to == "coordinates") {
+        coordinate_axis(r, s.mesh);
+        ask(r.model, q, static_cast<std::int64_t>(checked_count(r.name, 8, {s.mesh.n_nodes, s.mesh.axes})));
+        continue;
+      }
       ask(r.model, q, r.where == "scalar" ? 1 : r.where == "node" ? s.mesh.n_nodes : s.mesh.n_cells);
     }
   }
   if (!s.mesh.coordinate_model.empty()) {
-    ask(s.mesh.coordinate_model, Request{s.mesh.coordinate_output, "values", ""}, s.mesh.n_nodes * s.mesh.axes);
+    ask(s.mesh.coordinate_model, Request{s.mesh.coordinate_output, "values", ""},
+        static_cast<std::int64_t>(checked_count("coordinates", 8, {s.mesh.n_nodes, s.mesh.axes})));
   }
   // Each model exists and can read what it reads.  The core runs none of
   // them: whatever its type, the caller answers every request.
@@ -456,7 +505,9 @@ void Evaluation::finish() {
   for (const auto& r : s.results) {
     const Asked* a = asked_for(r);
     if (a == nullptr) throw Error("E17", r.name + " is computed by no model the file holds", r.name);
-    b.values[r.name] = a->answer;
+    b.values[r.name] = r.relation.with_respect_to == "coordinates"
+                           ? axis_of(a->answer, coordinate_axis(r, s.mesh), s.mesh.axes, r.name)
+                           : a->answer;
   }
   if (s.mesh.kind == "shared" && (s.mesh.per == "run" || coordinates_given_)) {
     Column source;
