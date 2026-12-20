@@ -57,6 +57,20 @@ def scalar_and_node(lib: Library) -> None:
         units, support, values = study.quantity("u")
         check(units == "m" and support == "probe" and np.array_equal(values, field),
               "a node quantity reads back as [row, site]")
+        ids, offsets = np.array([4], dtype=np.int64), np.array([0, 3], dtype=np.int64)
+        types = np.array([5], dtype=np.uint8)
+        nodes = np.array([6, 4, 9], dtype=np.int64)
+        e = refusal(lambda: study.set_cells("probe", ids, types.astype(np.int8), offsets, nodes))
+        check(isinstance(e, TypeError), "cell types must be unsigned bytes")
+        e = refusal(lambda: study.set_cells("probe", ids, types, offsets, nodes.astype(float)))
+        check(isinstance(e, TypeError), "node IDs must arrive as integers")
+        study.add_support("other", "m", np.array([7], dtype=np.int64), np.zeros((1, 2)))
+        wrong = np.array([6, 4, 7], dtype=np.int64)
+        e = refusal(lambda: study.set_cells("probe", ids, types, offsets, wrong))
+        check(isinstance(e, ExchangeError) and e.rule == "X14" and study.cells("probe") is None,
+              "a reference to a site of another support fails in the core and adds no cells")
+        study.set_cells("probe", ids, types, offsets, nodes)
+        check(np.array_equal(study.cells("probe").node_ids, nodes), "corner order preserved")
 
 
 def axes_study(lib: Library) -> Study:

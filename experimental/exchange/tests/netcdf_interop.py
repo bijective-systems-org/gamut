@@ -227,7 +227,9 @@ def check_cells(lib, folder):
     def key(name):
         return "gamut_" + name + "_plate"
 
-    for variant in ("good", "wrong_scale", "wrong_type", "missing", "orphan", "populated"):
+    failures = {"wrong_scale": "X6", "wrong_type": "X4", "missing": "X2",
+                "orphan": "X2", "populated": "X6"}
+    for variant in ("good", *failures):
         src = folder / f"cells-{variant}.nc"
         with netCDF4.Dataset(src, "w", format="NETCDF4", clobber=False) as f:
             f.gamut_draft = "gamut-draft/2"
@@ -255,9 +257,10 @@ def check_cells(lib, folder):
             with h5py.File(src, "r+") as f:
                 f[key("cell_boundary")][:] = [0., 1., 2.]
         if variant != "good":
-            with np.testing.assert_raises(ExchangeError):
+            with np.testing.assert_raises(ExchangeError) as error:
                 with lib.open_study(src):
                     raise AssertionError(variant)
+            np.testing.assert_equal(error.exception.rule, failures[variant])
             continue
         dst = folder / "cells-copy.nc"
         with lib.open_study(src) as study:

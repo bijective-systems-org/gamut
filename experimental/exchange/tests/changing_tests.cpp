@@ -1198,7 +1198,8 @@ void test_cell_buffers() {
   CHECK(gamut_exchange_cell_counts(raw, 1, &n, &refs, &err) == 0 && n == 0 && refs == 0);
   CHECK(gamut_exchange_set_cells(raw, "frame", &id, 1, &type, 1, offsets, 2, &id, 1, &err) != 0);
   // Counts and total bytes are decided before consuming any arrays.
-  for (const int64_t count : {int64_t{1} << 28, (int64_t{1} << 28) + 1}) {
+  const int64_t limit = int64_t{1} << 28;
+  for (const int64_t count : {limit - 8, limit, limit + 1}) {
     CHECK(c_outcome(gamut_exchange_set_cells(raw, "rig", nullptr, 1, nullptr, 1, nullptr, 2,
                                              nullptr, count, &err), err) == "X11");
   }
