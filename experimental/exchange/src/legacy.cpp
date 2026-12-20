@@ -273,12 +273,7 @@ std::string other_attribute(const std::string& a) {
   static const std::map<std::string, const char*> known = {
       {"trained_on", "model lineage; models are not mapped"},
       {"evaluated_from", "model lineage; models are not mapped"},
-      {"of", "part of a relation (uncertainty or derivative); relations are not mapped"},
-      {"statistic", "part of a relation (uncertainty or derivative); relations are not mapped"},
-      {"q", "part of a relation (uncertainty or derivative); relations are not mapped"},
-      {"method", "part of a relation (uncertainty or derivative); relations are not mapped"},
-      {"with_respect_to", "part of a relation (uncertainty or derivative); relations are not mapped"},
-      {"axis", "part of a relation or vector; neither is mapped"},
+      {"axis", "a coordinate derivative or vector component is outside the table mapping"},
       {"vector", "declares a vector component; vectors are not mapped"},
       {"model", "names a model that computes the values; models are not mapped"},
       {"output", "names a model output; models are not mapped"},
@@ -332,6 +327,7 @@ class Mapper {
     const auto* label = plain ? s_.label(name) : nullptr;
     const auto* param = plain ? s_.parameter(name) : nullptr;
     const auto* array = plain ? s_.array(name) : nullptr;
+    const auto* constant = plain ? s_.constant(name) : nullptr;
     Verdict object{kBlocked, ""};
     std::function<Verdict(const std::string&)> attribute;
     if (n.path == "/") {
@@ -369,10 +365,12 @@ class Mapper {
     } else if (plain && array_dimension(n.path)) {
       object = {kMapped, "a distinct axis of positions for this input"};
       attribute = machinery({"CLASS", "NAME", "REFERENCE_LIST"});
-    } else if (param || array || (r && r->where == "scalar")) {
+    } else if (param || array || constant || (r && r->where == "scalar")) {
       const bool input = param || array;
-      const auto dtype = param ? param->dtype : array ? array->dtype : r->dtype;
-      const auto& units = param ? param->units : array ? array->units : r->units;
+      const auto dtype = param ? param->dtype : array ? array->dtype
+                         : constant ? constant->dtype : r->dtype;
+      const auto& units = param ? param->units : array ? array->units
+                         : constant ? constant->units : r->units;
       const auto path = quantity_path(name);
       const bool units_ok = accepted([&] { check_units(units, path); });
       const char* bad_units = "the units do not meet the draft's length or syntax rules";
@@ -382,18 +380,20 @@ class Mapper {
         why = "the quantity name is outside the draft's rules";
       } else if (!units_ok) {
         why = bad_units;
-      } else if (dtype != DType::Float64 && dtype != (input ? DType::Int64 : DType::Float32)) {
+      } else if (dtype != DType::Float64 && !(dtype == DType::Int64 && (input || constant)) &&
+                 !(dtype == DType::Float32 && (r || constant))) {
         why = "the source type cannot be restored for this role";
       } else {
         const hid_t type = dtype == DType::Int64 ? H5T_STD_I64LE
                            : dtype == DType::Float32 ? H5T_IEEE_F32LE : H5T_IEEE_F64LE;
-        why = storage_problem(rd_.file(), n.path, type, rows_ == 0);
+        why = storage_problem(rd_.file(), n.path, type, !constant && rows_ == 0);
       }
       object = why.empty() ? Verdict{kPreserved, "a quantity of the same name, shape and type"}
                            : Verdict{kBlocked, why};
       const auto scales = machinery({"DIMENSION_LIST"});
       attribute = [=](const std::string& a) {
         if (a == "role") {
+          if (constant) return Verdict{kMapped, "one value for the study, independent of rows"};
           return input ? Verdict{kMapped, "the input role and its dimensions"}
                        : Verdict{kMapped, "a scalar result"};
         }
@@ -403,7 +403,15 @@ class Mapper {
         if (input && (a == "lower" || a == "upper")) {
           return Verdict{kPreserved, "the input bound in its declared units"};
         }
-        if (!input && a == "coordinates") return coordinates(n.path);
+        if (r && a == "coordinates") return coordinates(n.path);
+        if (r) {
+          const auto& rel = r->relation;
+          if ((a == "of" && !rel.of.empty()) || (a == "statistic" && !rel.statistic.empty()) ||
+              (a == "q" && rel.q) || (a == "method" && !rel.method.empty()) ||
+              (a == "with_respect_to" && !rel.with_respect_to.empty())) {
+            return Verdict{kPreserved, "the result relationship"};
+          }
+        }
         if (a == "units") {
           return units_ok ? Verdict{kPreserved, "carried verbatim as the quantity's units"}
                           : Verdict{kBlocked, bad_units};
@@ -502,6 +510,19 @@ class Mapper {
       q.name = r.name;
       q.units = r.units;
       q.values = QuantityValues::none(r.dtype);
+      q.relation.of = r.relation.of;
+      q.relation.statistic = r.relation.statistic;
+      q.relation.q = r.relation.q;
+      q.relation.method = r.relation.method;
+      q.relation.with_respect_to = r.relation.with_respect_to;
+      study.quantities.push_back(std::move(q));
+    }
+    for (const auto& c : s_.constants) {
+      Quantity q;
+      q.name = c.name;
+      q.units = c.units;
+      q.association = Association::Constant;
+      q.values = QuantityValues::none(c.dtype);
       study.quantities.push_back(std::move(q));
     }
     if (study.quantities.size() > kMaxQuantities) {
@@ -683,7 +704,6 @@ class Mapper {
       return it != groups.end() ? it->second : "a group gamut/1 does not define; not carried";
     }
     if (!n.dataset) return "neither a group nor a dataset; not carried";
-    if (s_.constant(name)) return "a constant; constants are not mapped";
     if (name.compare(0, 9, "category_") == 0) {
       return "a category dimension without a corresponding row label";
     }

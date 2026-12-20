@@ -93,15 +93,32 @@ void write_legacy(const ex::Study& study, const ex::LegacyPlan& source, const st
     }
     for (const auto& q : study.quantities) {
       const DType type = q.values.dtype();
+      if (q.association == ex::Association::Constant) {
+        core::Constant c;
+        c.name = q.name;
+        c.units = q.units;
+        c.dtype = type;
+        if (type == DType::Int64) c.i = q.values.as<std::int64_t>()->front();
+        if (type == DType::Float32) c.f = q.values.as<float>()->front();
+        if (type == DType::Float64) c.f = q.values.as<double>()->front();
+        writer->set_constant(c);
+        continue;
+      }
       if (q.role.empty()) {
         core::Result r;
         r.name = q.name;
         r.where = "scalar";
         r.units = q.units;
         r.dtype = type;
+        r.relation.of = q.relation.of;
+        r.relation.statistic = q.relation.statistic;
+        r.relation.q = q.relation.q;
+        r.relation.method = q.relation.method;
+        r.relation.with_respect_to = q.relation.with_respect_to;
         writer->declare_result(r);
       } else if (q.axes.empty()) {
-        writer->declare_parameter({q.name, q.role, q.units, type, q.lower, q.upper, q.run_group.value_or("")});
+        writer->declare_parameter(
+            {q.name, q.role, q.units, type, q.lower, q.upper, q.run_group.value_or("")});
       } else {
         const auto length = static_cast<std::int64_t>(study.find_axis(q.axes.front())->size());
         writer->declare_array({q.name, q.role, q.units, type, length, q.lower, q.upper});

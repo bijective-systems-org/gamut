@@ -198,11 +198,20 @@ def input_table(root, empty):
                                        "lower": 200.0, "upper": 400.0},
                               "plies": {"units": "1", "length": 2, "dtype": "int64"},
                               "single": {"units": "m", "length": 1}},
-                      scalars={"index_1": "N"}) as f:
+                      constants={"reference": (12.5, "m2"), "zero": (np.float32(-0.), "m"),
+                                 "serial": (2**53 + 1, "1")},
+                      scalars={"index_1": "N",
+                               "spread": {"units": "N", "statistic": "std", "of": "index_1",
+                                          "method": "three repeats"},
+                               "low": {"units": "N", "statistic": "quantile", "q": 0.05,
+                                       "of": "index_1"},
+                               "gradient": {"units": "N", "of": "index_1",
+                                            "with_respect_to": "mach"}}) as f:
         if not empty:
             for i in range(2):
                 f.add_run(dict(mach=0.4, cycles=2**53 + i, plies=[2**53 + i, 7], single=[-0.0],
-                               wall=[280.0, 310.0], index_1=0.125))
+                               wall=[280.0, 310.0], index_1=0.125, spread=0.25,
+                               low=-0.25, gradient=0.075))
     before = stamp(src)
     _, receipt = succeeds("lift", src, draft, NEW_ID,
                           records={"source_bytes", "legacy", "draft_bytes", "draft_id"})
@@ -217,6 +226,14 @@ def input_table(root, empty):
             check(text(b[axis].attrs["gamut_kind"]) == "index", "invented coordinates")
             check(np.array_equal(b[axis][:], np.arange(a[name].shape[1])), "index order changed")
             check(b[name].dims[1][0].name == "/" + axis, "wrong array dimension")
+        for k in ("reference", "zero", "serial"):
+            check(b[k].shape == () and text(b[k].attrs["gamut_kind"]) == "constant",
+                  "a constant must not gain a row dimension")
+            check(a[k].dtype == b[k].dtype and a[k][...].tobytes() == b[k][...].tobytes(),
+                  f"changed constant {k}")
+        for k, key in [("low", "q"), ("gradient", "with_respect_to"), ("spread", "method"),
+                       ("spread", "statistic"), ("spread", "of")]:
+            check(a[k].attrs[key] == b[k].attrs["gamut_" + key], f"changed relation {k}")
         check(np.signbit(b["mach"].attrs["gamut_lower"]), "lost negative zero bound")
         check(b["wall"].attrs["gamut_upper"] == 400, "lost upper bound")
         check(text(b["wall"].attrs["gamut_role"]) == "condition", "wrong input role")
@@ -227,12 +244,26 @@ def input_table(root, empty):
              records={"source_bytes", "legacy", "draft_bytes", "draft_id", "copy_bytes"})
     with gamut.open(str(src)) as a, gamut.open(str(copy)) as b:
         check(a.describe() == b.describe(), "changed file description")
+        check(a.related("index_1") == b.related("index_1"), "result relationships changed")
+        for k in ("reference", "zero", "serial"):
+            check(a.describe(k) == b.describe(k) and a.get_constant(k) == b.get_constant(k),
+                  f"changed {k} on restore")
         for k in ("cycles", "mach", "wall", "plies", "single", "index_1"):
             check(a.describe(k) == b.describe(k), f"changed declaration of {k}")
         check(a.get_parameter("cycles").tobytes() == b.get_parameter("cycles").tobytes(),
               "integer parameter changed")
         check(a.get_array("plies").tobytes() == b.get_array("plies").tobytes(),
               "integer array changed")
+    for key in ("reference", "low"):
+        altered = root / f"different_{key}.nc"
+        shutil.copyfile(draft, altered)
+        with h5py.File(altered, "r+") as f:
+            if key == "reference":
+                f[key][()] = 12.0
+            else:
+                f[key].attrs.modify("gamut_q", np.float64(0.1))
+        out = root / f"different_{key}.gamut"
+        refused("restore", src, altered, out, before[1], stamp(altered)[1], target=out)
     with h5py.File(draft, "r+") as f:
         f["mach"].attrs.modify("gamut_lower", np.float64(0.0))
     changed = root / "changed.gamut"

@@ -15,6 +15,10 @@ belong.
   frequencies, direction names or just the number of positions.
 - A **row label** describes a case. For example, a label can identify
   the run a time step belongs to, or the split a producer assigned it.
+- A **constant** belongs to the whole study. For example, reference
+  area has one value, regardless of the number of runs.
+- A **result** can name the quantity it describes. A quantile gives its
+  probability. A derivative names the input that varies.
 - A scalar or array can declare an **input** role and bounds. Inputs
   and integer counts must be complete. A **missing** floating-point
   result carries a NaN and a reason code.
@@ -475,7 +479,12 @@ generalisation group. Each source dictionary must have its label's
 name and meet the [dictionary limits](SPEC.md#252-row-labels-and-groups).
 For example, a category containing `/` would be ambiguous and blocks
 migration. A title, license, source description and references can
-travel with the table. Empty descriptive fields, result relations,
+travel with the table.
+
+A constant keeps one value, even with no runs. A standard deviation
+or quantile keeps the name of the result it describes and any stated
+method. A derivative names both the result and the scalar input. No
+calculation or unit conversion takes place. Empty descriptive fields,
 meshes, models and unknown attributes still block the operation.
 
 For a scalar table the report checks each eligible column even when
