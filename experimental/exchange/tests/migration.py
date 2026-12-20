@@ -1,6 +1,6 @@
-"""Inspect, lift and restore gamut/1 tables and point sets with exchange_migrate.
+"""Inspect, lift and restore gamut/1 tables and fixed supports with exchange_migrate.
 
-python3 migration.py /abs/path/exchange_migrate /abs/path/libgamut.dylib [tables|points]
+python3 migration.py /abs/path/exchange_migrate /abs/path/libgamut.dylib [tables|points|cells]
 """
 
 import hashlib
@@ -503,7 +503,7 @@ def missing_results(root):
 
 
 def point_sets(root):
-    def write(path, width, n, rows, *, cells=None, labels=False):
+    def write(path, width, n, rows, *, labels=False):
         tags = {"surface": {"at": "node", "categories": ["left", "right"]}} if labels else {}
         with gamut.create(str(path), writer=WRITER, portion_marking=MARKING, mesh="shared",
                           per="fixed", coordinates={"units": "mm", "axes": width},
@@ -515,9 +515,7 @@ def point_sets(root):
                           precision={"cp": "float32"}) as s:
             points = np.arange(n * width, dtype="<f8").reshape(n, width)
             points[0, 0] = -0.
-            if cells is not None:
-                points[-1, 0] += 1.
-            s.set_mesh(points, cells, labels={"surface": np.arange(n) % 2} if labels else {})
+            s.set_mesh(points, labels={"surface": np.arange(n) % 2} if labels else {})
             if rows:
                 pressure = np.arange(rows * n, dtype="<f8").reshape(rows, n)
                 cp = pressure.astype("<f4") / 3
@@ -615,6 +613,7 @@ def point_sets(root):
         path = b"/mesh/" + part.encode()
         check(path in inspected(other)[1], f"{part} content dropped")
         refused("lift", other, out, NEW_ID, code=2, target=out)
+    out = root / "unused.nc"
     for per, dtype, expected in [("fixed", "float32", b"/mesh/coordinates"),
                                  ("run", "float64", b"/mesh")]:
         other = root / (per + ".gamut")
@@ -636,10 +635,122 @@ def point_sets(root):
         refused("lift", other, out, NEW_ID, code=2, target=out)
         check(stamp(other) == before, "source points changed")
 
-    for name, opts in [("topology", dict(cells=([5], [0, 3], [0, 1, 2]))),
-                       ("labels", dict(labels=True))]:
-        other = root / (name + ".nc")
-        write(other, 2, 3, 1, **opts)
+    other = root / "labels.nc"
+    write(other, 2, 3, 1, labels=True)
+    refused("lift", other, out, NEW_ID, code=2, target=out)
+
+
+def fixed_mesh(root):
+    # A shared edge appears once in each direction.
+    def write(path, *, labels=False, fields=False, vector=False):
+        tags = {"zone": {"at": "cell"}} if labels else {}
+        quantities = {"p": {"at": "node", "units": "Pa"}}
+        if fields:
+            quantities["force"] = {"at": "cell", "units": "N"}
+        if vector:
+            for axis in ("x", "y"):
+                quantities["v" + axis] = {"at": "node", "units": "m/s",
+                                          "vector": "velocity", "axis": axis}
+        with gamut.create(str(path), writer=WRITER, mesh="shared", per="fixed",
+                          coordinates={"units": "m", "axes": 2}, fields=quantities,
+                          precision={"p": "float32"}, mesh_labels=tags) as s:
+            points = np.array([[0., 0.], [1., 0.], [1., 1.], [0., 1.], [2., 0.]])
+            s.set_mesh(points, ([5, 9], [0, 3, 7], [1, 4, 2, 0, 1, 2, 3]),
+                       labels={"zone": [0, 1]} if labels else {})
+            data = {"p": np.array([90., 93., 94., 95., 101.], dtype="f4")}
+            if fields:
+                data["force"] = [11., 12.]
+            if vector:
+                data.update(vx=np.arange(5.), vy=np.ones(5))
+            s.add_run({}, fields=data)
+
+    src, draft, copy = [root / name for name in ("mesh.gamut", "draft.nc", "copy.gamut")]
+    write(src)
+    before = stamp(src)
+    status, receipt = succeeds("lift", src, draft, NEW_ID, records=RECEIPT - {"copy_bytes"})
+    succeeds("restore", src, draft, copy, before[1], receipt["draft_bytes"][1], records=RECEIPT)
+    check(stamp(src) == before, "source mesh changed")
+    with h5py.File(src) as a, h5py.File(draft) as b, h5py.File(copy) as c:
+        check(a["mesh"].attrs["support_id"] == c["mesh"].attrs["support_id"], "mesh identity")
+        np.testing.assert_equal(b["gamut_cells_mesh"][:], [0, 1])
+        np.testing.assert_equal(b["mesh"][:], np.arange(5))
+        for part, name in (("coordinates", "gamut_points_mesh"), ("node_fields/p", "p")):
+            x, y = a["mesh/" + part], b[name]
+            check(y.shape == x.shape and y.dtype == x.dtype, name + " shape or type")
+            check(y[:].tobytes() == x[:].tobytes(), name + " values")
+            check(y.attrs["units"] == x.attrs["units"], name + " units")
+        check(b["p"].attrs["gamut_support"] == b"mesh", "node support")
+        check(b["p"].dims[0][0] == b["row"] and b["p"].dims[1][0] == b["mesh"], "node axes")
+        check(b["gamut_points_mesh"].dims[0][0] == b["mesh"], "point axis")
+        for part, mapped in [("cell_types", "cell_types"), ("cell_offsets", "cell_offsets"),
+                             ("cell_connectivity", "cell_nodes")]:
+            name = "/mesh/" + part
+            check(status[name.encode(), b""] == "preserved", name)
+            for v in (b["gamut_" + mapped + "_mesh"], c[name]):
+                check(v.dtype == a[name].dtype and v[:].tobytes() == a[name][:].tobytes(), name)
+    with gamut.open(str(src)) as a, gamut.open(str(copy)) as c:
+        np.testing.assert_equal(a.get_points(), c.get_points())
+        for expected, result in zip(a.get_cells(), c.get_cells(), strict=True):
+            np.testing.assert_equal(result, expected)
+        np.testing.assert_equal(a.get_field("p"), c.get_field("p"))
+
+    # Each change still describes a valid mesh. None describes the original.
+    out = root / "unused.nc"
+    for key, values in (("cells", [1, 0]), ("cell_types", [5, 7]),
+                        ("cell_nodes", [1, 2, 4, 0, 1, 2, 3])):
+        altered = root / "altered.nc"
+        shutil.copyfile(draft, altered)
+        with h5py.File(altered, "r+") as f:
+            f["gamut_" + key + "_mesh"][:] = values
+        refused("restore", src, altered, out, before[1], stamp(altered)[1], target=out)
+
+    for part in ("cell", "cell_plus_one", "index", "cell_types", "cell_offsets", "cell_connectivity"):
+        other = root / "extra.gamut"
+        shutil.copyfile(src, other)
+        path = "/mesh/" + part
+        with h5py.File(other, "r+") as f:
+            if part in ("cell", "cell_plus_one", "index"):
+                f[path][:] = np.arange(f[path].size)
+            else:
+                f[path].attrs["origin"] = np.bytes_("instrument")
+        check(path.encode() in inspected(other)[1], f"{part} content dropped")
+        refused("lift", other, out, NEW_ID, code=2, target=out)
+
+    # The legacy writer omits all six datasets for a point cloud. Exercise
+    # other declarations that an independent netCDF producer might emit.
+    for kind in ("partial", "empty"):
+        other = root / (kind + "-cells.gamut")
+        with gamut.create(str(other), writer=WRITER, mesh="shared", per="fixed",
+                          coordinates={"units": "m", "axes": 2},
+                          fields={"p": {"at": "node", "units": "Pa"}}) as study:
+            study.set_mesh(np.array([[0., 0.], [1., 0.]]))
+            study.add_run({}, fields={"p": [1., 2.]})
+        with h5py.File(other, "r+") as f:
+            mesh = f["mesh"]
+            for dim, field, data in (("cell", "cell_types", np.empty(0, dtype="u1")),
+                                     ("cell_plus_one", "cell_offsets", np.zeros(1, dtype="<i8")),
+                                     ("index", "cell_connectivity", np.empty(0, dtype="<i8"))):
+                axis = mesh.create_dataset(dim, (len(data),), dtype=">f4", track_order=True)
+                axis.make_scale(mesh["axis"].attrs["NAME"])
+                if kind == "partial":
+                    break
+                v = mesh.create_dataset(field, data=data, track_order=True)
+                v.dims[0].attach_scale(axis)
+            if kind == "empty":
+                # Two nodes and one zero offset (gamut/1 section 14).
+                digest = hashlib.sha256(np.array([2, 0], dtype="<i8").tobytes()).hexdigest()
+                mesh.attrs.modify("support_id", np.bytes_(digest))
+        before = stamp(other)
+        check(b"/mesh" in inspected(other)[1], kind + " cell declaration")
+        refused("lift", other, out, NEW_ID, code=2, target=out)
+        check(stamp(other) == before, kind + " cell declaration changed")
+
+    for option, path in (("fields", b"/mesh/cell_fields/force"),
+                         ("labels", b"/mesh/cell_labels/zone"),
+                         ("vector", b"/mesh/node_fields/vx")):
+        other = root / (option + ".gamut")
+        write(other, **{option: True})
+        check(path in inspected(other)[1], option + " missing from report")
         refused("lift", other, out, NEW_ID, code=2, target=out)
 
 
@@ -774,7 +885,7 @@ def tables():
 
 
 if __name__ == "__main__":
-    groups = sys.argv[3:] or ["tables", "points"]
+    groups = sys.argv[3:] or ["tables", "points", "cells"]
     for group in groups:
         if group == "tables":
             tables()
@@ -782,5 +893,9 @@ if __name__ == "__main__":
             with tempfile.TemporaryDirectory() as tmp:
                 point_sets(Path(tmp))
             print("point migration: ok")
+        elif group == "cells":
+            with tempfile.TemporaryDirectory() as tmp:
+                fixed_mesh(Path(tmp))
+            print("cell migration: ok")
         else:
             raise SystemExit(__doc__)

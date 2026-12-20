@@ -1,10 +1,12 @@
 // A read-only inventory of a gamut/1 file and its exact forward mapping to
 // a gamut-draft/2 study. Internal. The caller holds the core's HDF5 lock.
 //
-// A shared point cloud with fixed float64 coordinates and no cells becomes
-// the fixed support kLegacySupport. Its site IDs are the zero-based node
-// positions, in order: they claim no correspondence with any other support
-// or file. Its node fields become node quantities on it.
+// A shared mesh with fixed float64 coordinates becomes the fixed support
+// kLegacySupport. Its site IDs are the zero-based node positions, in order:
+// they claim no correspondence with any other support or file. Its cells, if
+// it has any, become the support's cells: each cell's ID is its zero-based
+// position, and its type and ordered node numbers are kept exactly, the node
+// numbers as site IDs. Its node fields become node quantities on it.
 #ifndef GAMUT_EXCHANGE_LEGACY_HPP
 #define GAMUT_EXCHANGE_LEGACY_HPP
 
@@ -41,9 +43,10 @@ struct LegacyItem {
 // present only when no item is blocked and the projected study passed the
 // draft's validation. The study has no identity. The last members belong to
 // the original, verbatim, once it passes gamut/1 validation. `support_id` is
-// its mesh's digest, empty without a mesh. With a study it was found equal
-// to the digest of the node count and the coordinates read, so a gamut/1
-// writer given the study's support reproduces it.
+// its mesh's digest, empty without a mesh, which gamut/1 validation found
+// equal to the digest of the node count and either the coordinates or, for
+// a mesh with cells, the cells. A gamut/1 writer given the study's support
+// reproduces it.
 struct LegacyPlan {
   std::vector<LegacyItem> items;
   std::optional<Study> study;

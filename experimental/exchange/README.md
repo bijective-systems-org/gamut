@@ -488,7 +488,7 @@ model you intend to share.
 HDF5 itself can hang on a damaged file, so use small, trusted files for
 this prototype. Treat model bytes as untrusted data in your application.
 
-## Check a legacy table or point cloud
+## Check a legacy table, point cloud or mesh
 
 The test build includes [exchange_migrate](tools/migrate.cpp). Use it to
 find out what a `gamut/1` file would lose. Inspection reads the file without
@@ -571,22 +571,25 @@ or quantile keeps the name of the result it describes and any stated
 method. A derivative names both the result and the scalar input. No
 calculation or unit conversion takes place.
 
-A shared, fixed point cloud becomes a support named `mesh`. Each point
+A shared, fixed point cloud or mesh becomes a support named `mesh`. Each point
 keeps its one, two or three float64 coordinates and their units. Node
 fields keep their precision and shape, including `[rows, 1]` for one point.
 Site IDs are the original zero-based node positions. Site 3 means the
 fourth point in this set. It says nothing about site 3 in another set.
-Restoring the file must reproduce the original `support_id`.
+For a mesh, each cell ID is its original zero-based position. Cells keep
+their VTK types, offsets and ordered node references. The restored file
+must reproduce the original `support_id`.
 
-Cells, mesh labels, moving points, vector declarations, model references,
-empty descriptive fields and unknown attributes still block migration.
+Cell fields, mesh labels, float32 coordinates, moving points, vector
+declarations, model references, empty descriptive fields and unknown
+attributes still block migration.
 A nested field can have a name such as `notes` that the original writer
 reserves. Inspection blocks that field before a draft is written.
 
 For a scalar table the report checks each eligible column even when
-another column or an attribute prevents migration. If the file contains
-other objects, such as cell connectivity or private records, the report marks
-unchecked columns as blocked and explains why. A file that fails legacy
+another column or an attribute prevents migration. If mesh labels or private
+records prevent a complete check, the report marks unchecked columns
+as blocked and explains why. A file that fails legacy
 validation gets the validation errors instead of a full inventory.
 
 A successful inspection ends with the source byte count, SHA-256,

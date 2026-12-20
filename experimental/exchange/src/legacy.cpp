@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <cstring>
 #include <functional>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <numeric>
@@ -84,6 +85,30 @@ std::string absolute(const std::string& where) {
 }
 
 const char kFields[] = "/mesh/node_fields/";
+
+// A legacy cell array, the bare dimension it lies on, and what each becomes.
+// The arrays map in this order: types, offsets, connectivity.
+struct CellPart {
+  const char* array;
+  const char* dimension;
+  const char* holds;
+  const char* counts;
+};
+
+const CellPart kCellParts[] = {
+    {"/mesh/cell_types", "/mesh/cell", "the type of each cell, in cell order",
+     "the number of cells of the support mesh"},
+    {"/mesh/cell_offsets", "/mesh/cell_plus_one", "the offsets of the cells' node IDs, in order",
+     "one more than the number of cells"},
+    {"/mesh/cell_connectivity", "/mesh/index",
+     "the node IDs of each cell in stored order, as site IDs of mesh",
+     "the number of node IDs the cells list"}};
+
+// Whether `path` is `group` or lies inside it.
+bool within(const std::string& path, const std::string& group) {
+  return path.compare(0, group.size(), group) == 0 &&
+         (path.size() == group.size() || path[group.size()] == '/');
+}
 
 bool accepted(const std::function<void()>& check) {
   try {
@@ -308,7 +333,8 @@ class Mapper {
     for (const auto& p : s_.parameters) coordinates_.push_back(p.name);
     for (const auto& l : s_.labels) coordinates_.push_back(l.name);
     std::sort(coordinates_.begin(), coordinates_.end(), bytes_less);
-    mesh_problem_ = point_cloud_problem();
+    mesh_problem_ = fixed_mesh_problem();
+    cells_ = fixed_mesh() && rd_.file().exists(kCellParts[0].array);
   }
 
   // Retain the first refusal for each object. Attribute entries stay distinct.
@@ -460,28 +486,42 @@ class Mapper {
         return scales(a);
       };
     } else if (n.path == "/mesh" && n.group && n.links == 1) {
-      object = mesh_problem_.empty()
-                   ? Verdict{kMapped, "a shared point cloud with fixed coordinates; the fixed "
-                                      "support mesh, its site IDs the node positions from 0"}
-                   : Verdict{kBlocked, mesh_problem_};
-      const bool ok = mesh_problem_.empty();
-      attribute = [ok](const std::string& a) {
+      object = !fixed_mesh() ? Verdict{kBlocked, mesh_problem_}
+               : cells_
+                   ? Verdict{kMapped, "a shared mesh with fixed coordinates and cells; the fixed "
+                                      "support mesh, its site IDs the node positions and its "
+                                      "cell IDs the cell positions, both from 0"}
+                   : Verdict{kMapped, "a shared point cloud with fixed coordinates; the fixed "
+                                      "support mesh, its site IDs the node positions from 0"};
+      const bool ok = fixed_mesh();
+      const char* digest = cells_ ? "the digest of the node count and cells, checked against "
+                                    "them and reproduced on restoration"
+                                  : "the digest of the node count and coordinates, checked "
+                                    "against them and reproduced on restoration";
+      attribute = [ok, digest](const std::string& a) {
         if (!ok) return Verdict{kBlocked, "on a mesh that is not mapped"};
         if (a == "kind") return Verdict{kMapped, "shared: the same nodes in every row"};
         if (a == "per") return Verdict{kMapped, "fixed: one set of coordinates for all rows"};
-        if (a == "support_id") {
-          return Verdict{kMapped, "the digest of the node count and coordinates, checked "
-                                  "against them and reproduced on restoration"};
-        }
+        if (a == "support_id") return Verdict{kMapped, digest};
         return Verdict{kBlocked, other_attribute(a)};
       };
-    } else if (cloud() && n.links == 1 && n.dataset &&
+    } else if (const CellPart* part = cell_part(n)) {
+      const auto k = static_cast<std::size_t>(part - kCellParts);
+      if (n.path == part->dimension) {
+        object = dimension(n.path, part->counts, false, cell_length(k));
+        attribute = machinery({"CLASS", "NAME", "REFERENCE_LIST"});
+      } else {
+        values_.insert(n.path);
+        object = cell_array(*part, k);
+        attribute = machinery({"DIMENSION_LIST"});
+      }
+    } else if (fixed_mesh() && n.links == 1 && n.dataset &&
                (n.path == "/mesh/node" || n.path == "/mesh/axis")) {
       object = dimension(n.path, n.path == "/mesh/node"
                                      ? "the number of sites of the support mesh"
                                      : "the number of coordinates of each point of mesh");
       attribute = machinery({"CLASS", "NAME", "REFERENCE_LIST"});
-    } else if (cloud() && n.links == 1 && n.dataset && n.path == "/mesh/coordinates") {
+    } else if (fixed_mesh() && n.links == 1 && n.dataset && n.path == "/mesh/coordinates") {
       values_.insert(n.path);
       const bool units_ok =
           accepted([&] { check_units(s_.mesh.coordinate_units, support_path(kLegacySupport)); });
@@ -499,7 +539,7 @@ class Mapper {
         return units_ok ? Verdict{kPreserved, "carried verbatim as the support's units"}
                         : Verdict{kBlocked, bad_units};
       };
-    } else if (cloud() && n.links == 1 && n.group && n.path == "/mesh/node_fields") {
+    } else if (fixed_mesh() && n.links == 1 && n.group && n.path == "/mesh/node_fields") {
       object = {kMapped, "the node fields, each a node quantity on mesh"};
       attribute = machinery({});
     } else {
@@ -590,7 +630,7 @@ class Mapper {
     }
     // The site IDs are the node positions, generated, never read: sized
     // only once the counts fit, before any quantity refers to the support.
-    if (cloud()) {
+    if (fixed_mesh()) {
       const auto nodes = static_cast<std::uint64_t>(s_.mesh.n_nodes);
       const auto width = static_cast<std::size_t>(s_.mesh.axes);
       if (nodes > kMaxSites) {
@@ -612,8 +652,30 @@ class Mapper {
       std::iota(mesh.site_ids.begin(), mesh.site_ids.end(), std::int64_t(0));
       study.supports.push_back(std::move(mesh));
     }
+    // The cells' counts and bytes are decided before any of their vectors
+    // is sized. The support then holds them at full length, read or not, so
+    // every later limit counts them exactly once. The cell IDs are the cell
+    // positions, generated like the site IDs.
+    if (cells_) {
+      const auto cells = static_cast<std::size_t>(cell_length(0));
+      const auto refs = static_cast<std::size_t>(cell_length(2));
+      try {
+        check_cell_counts(cells, cells, cells + 1, refs, support_path(kLegacySupport));
+        check_cell_bytes_with(study, cells, refs);
+      } catch (const Error& e) {
+        block("/mesh/cell", "the cells it maps to are refused: " + rule_text(e.rule()));
+        return unchecked("the study exceeds the draft's limits");
+      }
+      Cells c;
+      c.ids.resize(cells);
+      std::iota(c.ids.begin(), c.ids.end(), std::int64_t(0));
+      c.types.resize(cells);
+      c.offsets.resize(cells + 1);
+      c.node_ids.resize(refs);
+      study.supports.front().cells = std::move(c);
+    }
     for (const internal::Result& r : s_.results) {
-      const bool node = r.where == "node" && cloud();
+      const bool node = r.where == "node" && fixed_mesh();
       if (r.where != "scalar" && !node) continue;
       Quantity q;
       q.name = r.name;
@@ -679,7 +741,7 @@ class Mapper {
     }
     // The points as stored, in (node, axis) order. The digest is decided
     // here, so restoration never has to invent or trust one.
-    if (cloud() && eligible("/mesh/coordinates")) {
+    if (fixed_mesh() && eligible("/mesh/coordinates")) {
       Support& mesh = study.supports.front();
       try {
         mesh.points.resize(mesh.site_ids.size() * mesh.dimensions);
@@ -690,6 +752,36 @@ class Mapper {
         refuse("/mesh/coordinates", e);
       }
       if (!keep) std::vector<double>().swap(mesh.points);
+    }
+    // The cells as stored, into the vectors sized above. The node numbers
+    // are the site IDs. set_cells decides the three arrays together against
+    // the support's sites, and their bytes while the support does not hold
+    // them, so they are still counted once.
+    if (cells_) {
+      Support& mesh = study.supports.front();
+      const bool whole = std::all_of(std::begin(kCellParts), std::end(kCellParts),
+                                     [&](const CellPart& p) { return eligible(p.array); });
+      if (whole) {
+        Cells c = std::move(*mesh.cells);
+        mesh.cells.reset();
+        try {
+          rd_.read("cells/types", all, all, DType::UInt8, c.types.data(), c.types.size());
+          rd_.read("cells/offsets", all, all, DType::Int64, c.offsets.data(),
+                   c.offsets.size() * sizeof(std::int64_t));
+          rd_.read("cells/connectivity", all, all, DType::Int64, c.node_ids.data(),
+                   c.node_ids.size() * sizeof(std::int64_t));
+          set_cells(study, kLegacySupport, std::move(c));
+        } catch (const Error& e) {
+          for (const CellPart& p : kCellParts) refuse(p.array, e);
+        }
+      } else {
+        for (const CellPart& p : kCellParts) {
+          if (eligible(p.array)) {
+            block(p.array, "its values were not checked: another cell array is not carried");
+          }
+        }
+      }
+      if (!keep) mesh.cells.reset();
     }
     // Check each value directly. A single W3 may denote a mixture of
     // NaNs and infinities. Only a floating result can be missing. A NaN
@@ -750,19 +842,27 @@ class Mapper {
  private:
   // Why the file's mesh cannot become a fixed support, or empty when it
   // can: a shared mesh with fixed float64 coordinates computed by no model,
-  // at least one node, no cells, and the support's name free.
-  std::string point_cloud_problem() const {
+  // at least one node, either no cell objects at all or all six of them
+  // with at least one cell, and the support's name free.
+  std::string fixed_mesh_problem() const {
     const internal::Mesh& m = s_.mesh;
     const File& f = rd_.file();
     if (m.kind != "shared") {
-      return "not a shared mesh; only a shared point cloud with fixed coordinates is mapped";
+      return "not a shared mesh; only a shared mesh with fixed coordinates is mapped";
     }
     if (m.per != "fixed") {
       return "coordinates that change per run or per group; only fixed coordinates are mapped";
     }
-    if (m.n_cells != 0 || m.n_conn != 0 || f.exists("/mesh/cell_types") ||
-        f.exists("/mesh/cell_offsets") || f.exists("/mesh/cell_connectivity")) {
-      return "cells; only a point cloud without connectivity is mapped";
+    std::size_t parts = 0;
+    for (const CellPart& p : kCellParts) {
+      parts += std::size_t(f.exists(p.array)) + std::size_t(f.exists(p.dimension));
+    }
+    if (parts != 0 && parts != 2 * std::size(kCellParts)) {
+      return "a partial cell declaration; cell types, offsets and connectivity are mapped "
+             "only together with their three dimensions";
+    }
+    if (parts != 0 && m.n_cells < 1) {
+      return "cell arrays without cells, which neither the draft nor the gamut/1 writer holds";
     }
     if (!m.coordinate_model.empty() || !m.coordinate_output.empty()) {
       return "coordinates computed by a model; models are not mapped";
@@ -778,13 +878,49 @@ class Mapper {
     return {};
   }
 
-  bool cloud() const { return mesh_problem_.empty(); }
+  bool fixed_mesh() const { return mesh_problem_.empty(); }
 
-  // The name of the node field at `n`, a dataset of a mapped point cloud
-  // reached by one link; otherwise empty.
+  // The cell array or dimension at `n`, an object of a mapped mesh with
+  // cells reached by one link; otherwise null.
+  const CellPart* cell_part(const Node& n) const {
+    if (!cells_ || !n.dataset || n.links != 1) return nullptr;
+    for (const CellPart& p : kCellParts) {
+      if (n.path == p.array || n.path == p.dimension) return &p;
+    }
+    return nullptr;
+  }
+
+  // The entries of kCellParts[k]'s array and dimension, as the mesh states
+  // them: the cells, one more, and the node IDs the connectivity lists.
+  std::uint64_t cell_length(std::size_t k) const {
+    const auto cells = static_cast<std::uint64_t>(s_.mesh.n_cells);
+    return k == 0 ? cells : k == 1 ? cells + 1 : static_cast<std::uint64_t>(s_.mesh.n_conn);
+  }
+
+  // A cell array kept exactly: one fixed axis of the length the mesh
+  // states, on its own dimension alone, stored in the draft's type.
+  Verdict cell_array(const CellPart& p, std::size_t k) const {
+    const File& f = rd_.file();
+    const internal::DsetInfo info = f.dataset_info(p.array);
+    if (info.shape != std::vector<hsize_t>{static_cast<hsize_t>(cell_length(k))} ||
+        info.maxshape != info.shape) {
+      return {kBlocked, "a length or layout other than the mesh states"};
+    }
+    const std::string dim = std::string(p.dimension).substr(std::strlen("/mesh/"));
+    if (info.scales != std::vector<std::vector<std::string>>{{dim}} ||
+        info.scale_keys != std::vector<std::vector<std::string>>{{f.object_key(p.dimension)}}) {
+      return {kBlocked, "not attached to its own dimension alone"};
+    }
+    const hid_t type = k == 0 ? H5T_STD_U8LE : H5T_STD_I64LE;
+    const std::string why = storage_problem(f, p.array, type, false);
+    return why.empty() ? Verdict{kPreserved, p.holds} : Verdict{kBlocked, why};
+  }
+
+  // The name of the node field at `n`, a dataset of a mapped mesh reached
+  // by one link; otherwise empty.
   std::string node_field(const Node& n) const {
     const std::size_t prefix = std::strlen(kFields);
-    if (!cloud() || !n.dataset || n.links != 1 || n.path.compare(0, prefix, kFields) != 0) {
+    if (!fixed_mesh() || !n.dataset || n.links != 1 || n.path.compare(0, prefix, kFields) != 0) {
       return {};
     }
     const std::string name = n.path.substr(prefix);
@@ -798,7 +934,7 @@ class Mapper {
     const std::string quantity = "quantity/";
     if (path.compare(0, quantity.size(), quantity) == 0) {
       const std::string name = path.substr(quantity.size());
-      return cloud() && s_.result("node_fields/" + name) ? kFields + name : "/" + name;
+      return fixed_mesh() && s_.result("node_fields/" + name) ? kFields + name : "/" + name;
     }
     return path == "row" ? "/row" : "/";
   }
@@ -820,10 +956,14 @@ class Mapper {
 
   // The writer recreates bare dimensions without writing their scales.
   // Treat a scale with data as a coordinate variable we cannot restore.
-  Verdict dimension(const std::string& path, const char* detail, bool growable = false) const {
+  // `length`, when given, is the one length the restored dimension has.
+  Verdict dimension(const std::string& path, const char* detail, bool growable = false,
+                    std::optional<std::uint64_t> length = std::nullopt) const {
     const File& file = rd_.file();
-    const auto conflict = dimension_conflict(file, path, file.dataset_info(path), growable);
+    const internal::DsetInfo info = file.dataset_info(path);
+    const auto conflict = dimension_conflict(file, path, info, growable);
     if (!conflict.empty()) return {kBlocked, conflict};
+    if (length && info.shape[0] != *length) return {kBlocked, "a length other than the mesh states"};
     return {kMapped, detail};
   }
 
@@ -921,12 +1061,13 @@ class Mapper {
   std::string unsupported(const Node& n, const std::string& name) const {
     if (n.path != n.top) {
       if (n.top == "/categories") return "the draft requires a separate dictionary per row label";
-      if (n.top == "/mesh" && cloud()) {
-        if (n.path == "/mesh/node_labels" || n.path.compare(0, 18, "/mesh/node_labels/") == 0) {
-          return "node labels; mesh labels are not mapped";
-        }
+      if (n.top == "/mesh" && fixed_mesh()) {
+        if (within(n.path, "/mesh/node_labels")) return "node labels; mesh labels are not mapped";
+        if (within(n.path, "/mesh/cell_labels")) return "cell labels; mesh labels are not mapped";
+        if (within(n.path, "/mesh/cell_fields")) return "cell fields; the draft has no cell fields";
         if (n.links > 1) return "reached by more than one hard link; an aliased object is not carried";
-        return "not part of a point cloud the draft carries";
+        return cells_ ? "not part of a fixed mesh the draft carries"
+                      : "not part of a point cloud the draft carries";
       }
       return n.top == "/private" ? "inside /private: a producer's record, never interpreted or "
                                    "carried"
@@ -961,6 +1102,7 @@ class Mapper {
   std::map<std::string, std::size_t> objects_;    // object path -> its item
   std::map<std::string, std::set<std::string>> notes_;   // object path -> its warnings
   std::string mesh_problem_;   // why the mesh is not mapped; empty when it is
+  bool cells_ = false;         // the mapped mesh has cells
 };
 
 }  // namespace

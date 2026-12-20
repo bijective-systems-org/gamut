@@ -108,6 +108,9 @@ if(GAMUT_BUILD_TESTS)
       add_test(NAME exchange_point_migration
                COMMAND ${Python3_EXECUTABLE} ${GAMUT_EXCHANGE_DIR}/tests/migration.py
                        $<TARGET_FILE:exchange_migrate> $<TARGET_FILE:gamut> points)
+      add_test(NAME exchange_cell_migration
+               COMMAND ${Python3_EXECUTABLE} ${GAMUT_EXCHANGE_DIR}/tests/migration.py
+                       $<TARGET_FILE:exchange_migrate> $<TARGET_FILE:gamut> cells)
     else()
       message(STATUS "exchange: h5py not found; migration not tested")
     endif()

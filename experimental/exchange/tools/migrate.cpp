@@ -6,6 +6,7 @@
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <utility>
 
 #include "capi_common.hpp"
 #include "legacy.hpp"
@@ -67,11 +68,13 @@ void record(const char* kind, const Stamp& file) {
   std::cout << kind << '\t' << file.bytes << '\t' << file.digest << '\n';
 }
 
-void write_legacy(const ex::Study& study, const ex::LegacyPlan& source, const string& path) {
+void write_legacy(ex::Study study, const ex::LegacyPlan& source, const string& path) {
   // The study equals the source's projection, so a support is the one fixed
-  // point cloud the mapping makes. The writer derives its support_id.
-  const ex::Support* mesh = study.find_support(ex::kLegacySupport);
-  if (study.supports.size() != (mesh ? 1u : 0u) || (mesh && mesh->changing())) {
+  // mesh the mapping makes: site and cell IDs are positions, and a cell's
+  // site IDs are node numbers. The writer derives its support_id.
+  auto* mesh = study.supports.empty() ? nullptr : &study.supports.front();
+  if (study.supports.size() > 1 ||
+      (mesh && (mesh->name != ex::kLegacySupport || mesh->changing()))) {
     throw runtime_error("the draft holds a support gamut/1 cannot restore");
   }
   auto writer = core::Writer::create(path, source.writer, mesh ? "shared" : "", "fixed");
@@ -85,6 +88,11 @@ void write_legacy(const ex::Study& study, const ex::LegacyPlan& source, const st
       g.axes = axes;
       g.points = core::Column::of(DType::Float64, mesh->points.data(),
                                   static_cast<std::int64_t>(mesh->points.size()));
+      if (mesh->cells) {
+        g.types = std::move(mesh->cells->types);
+        g.offsets = std::move(mesh->cells->offsets);
+        g.connectivity = std::move(mesh->cells->node_ids);
+      }
       writer->set_mesh(g);
     }
     if (study.metadata.marking) {
@@ -210,7 +218,8 @@ int run(int argc, char** argv) {
     if (lift) {
       ex::write_fresh(expected, staged);
     } else {
-      write_legacy(actual, plan, staged);
+      // Release the verified draft before reading the staged copy.
+      write_legacy(std::move(actual), plan, staged);
     }
   };
   auto matches = [&](const string& staged) {
