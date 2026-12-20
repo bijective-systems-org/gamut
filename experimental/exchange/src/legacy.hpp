@@ -6,7 +6,8 @@
 // they claim no correspondence with any other support or file. Its cells, if
 // it has any, become the support's cells: each cell's ID is its zero-based
 // position, and its type and ordered node numbers are kept exactly, the node
-// numbers as site IDs. Its node fields become node quantities on it.
+// numbers as site IDs. Node fields follow site order and cell fields follow
+// cell order. Both retain their units, type, missing values and relationships.
 #ifndef GAMUT_EXCHANGE_LEGACY_HPP
 #define GAMUT_EXCHANGE_LEGACY_HPP
 

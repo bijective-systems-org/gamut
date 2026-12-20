@@ -755,6 +755,9 @@ void check_site_counts(std::size_t sites, std::size_t coordinates, const std::st
 // (X14). The order of a cell's sites is not judged, nor a site repeated
 // within a cell: geometric quality is not the format's.
 void check_support(const Support& s);
+// Validate a cell collection against a fixed support's site IDs. A reader
+// can fill and check it in place after accounting for its storage.
+void check_cells(const Support& s, const Cells& c, const std::string& path);
 // The lengths of a cell collection as a builder's caller or a file states
 // them, before any vector is read: cell IDs, types, offsets and site
 // references. At most kMaxSites cells and kMaxValues references (X11); at

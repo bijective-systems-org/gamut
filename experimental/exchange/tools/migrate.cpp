@@ -131,7 +131,9 @@ void write_legacy(ex::Study study, const ex::LegacyPlan& source, const string& p
       if (q.role.empty()) {
         core::Result r;
         r.name = q.name;
-        r.where = q.association == ex::Association::Node ? "node" : "scalar";
+        r.where = q.association == ex::Association::Node   ? "node"
+                  : q.association == ex::Association::Cell ? "cell"
+                                                           : "scalar";
         r.units = q.units;
         r.dtype = type;
         r.relation.of = q.relation.of;

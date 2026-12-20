@@ -522,6 +522,8 @@ Segment selected_segment(const Support& s, std::size_t r, std::size_t& instance,
   return g;
 }
 
+}  // namespace
+
 // --- cells -------------------------------------------------------------------
 // Each check reads an entry only after the entries it depends on are
 // decided, and builds a message only for the entry refused.
@@ -582,6 +584,8 @@ void check_cells(const Support& s, const Cells& c, const std::string& path) {
     }
   }
 }
+
+namespace {
 
 // --- labels ------------------------------------------------------------------
 
@@ -841,8 +845,9 @@ void check_fixed(const Study& study, const Quantity& q, const std::string& what)
 
 void check_changing(const Study& study, const Quantity& q, const std::string& support) {
   need(on_changing_support(study, q), "",
-       quoted(q.name) + " is not on a changing support; gamut_exchange_quantity_block reads it",
-       "");
+       quoted(q.name) + " is " + quantity_description(q) +
+           ". Use gamut_exchange_quantity_info and gamut_exchange_quantity_dimension "
+           "to select a reader", "");
   need(q.support == support, "",
        quoted(q.name) + " is on the changing support " + quoted(q.support) + ", not " +
            quoted(support) + "; its samples are split only by its own support's rows",

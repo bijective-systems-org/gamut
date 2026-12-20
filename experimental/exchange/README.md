@@ -596,14 +596,15 @@ calculation or unit conversion takes place.
 
 A shared, fixed point cloud or mesh becomes a support named `mesh`. Each point
 keeps its one, two or three float64 coordinates and their units. Node
-fields keep their precision and shape, including `[rows, 1]` for one point.
+and cell fields retain their location, precision and shape, including
+`[rows, 1]` for one point or one cell.
 Site IDs are the original zero-based node positions. Site 3 means the
 fourth point in this set. It says nothing about site 3 in another set.
 For a mesh, each cell ID is its original zero-based position. Cells keep
 their VTK types, offsets and ordered node references. The restored file
 must reproduce the original `support_id`.
 
-Cell fields, mesh labels, float32 coordinates, moving points, vector
+Mesh labels, float32 coordinates, moving points, vector
 declarations, model references, empty descriptive fields and unknown
 attributes still block migration.
 A nested field can have a name such as `notes` that the original writer

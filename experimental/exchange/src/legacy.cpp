@@ -84,7 +84,59 @@ std::string absolute(const std::string& where) {
   return "/" + where;
 }
 
-const char kFields[] = "/mesh/node_fields/";
+// The two kinds of field of a mapped mesh. They share every rule but their
+// location: a node field becomes a node quantity on mesh, a cell field a
+// cell quantity on it with one value per cell in cell order. Each lies in
+// its own group, on its own mesh dimension, and keeps the units, type,
+// missing values and relationship of its source.
+struct FieldKind {
+  const char* where;          // the gamut/1 location, as a result declares it
+  const char* group;          // the group holding the fields
+  const char* scale;          // the mesh dimension of a field's second axis
+  Association association;    // what each field becomes
+  const char* kept;           // what a carried field becomes
+  const char* holds;          // what the carried group holds
+};
+
+const FieldKind kFieldKinds[] = {
+    {"node", "/mesh/node_fields", "/mesh/node", Association::Node,
+     "a node quantity on mesh of the same name, type and [row, node] values",
+     "the node fields, each a node quantity on mesh"},
+    {"cell", "/mesh/cell_fields", "/mesh/cell", Association::Cell,
+     "a cell quantity on mesh of the same name, type and [row, cell] values, in cell order",
+     "the cell fields, each a cell quantity on mesh"}};
+
+// The kind of field at the gamut/1 location `where`; null for a scalar.
+const FieldKind* field_kind(const std::string& where) {
+  for (const FieldKind& k : kFieldKinds) {
+    if (where == k.where) return &k;
+  }
+  return nullptr;
+}
+
+// The kind of field a quantity of association `a` is; null for any other.
+const FieldKind* field_kind(Association a) {
+  for (const FieldKind& k : kFieldKinds) {
+    if (a == k.association) return &k;
+  }
+  return nullptr;
+}
+
+// The concept path the gamut/1 reader takes for the field `name`, and the
+// HDF5 path of its dataset.
+std::string field_concept(const FieldKind& k, const std::string& name) {
+  return std::string(k.where) + "_fields/" + name;
+}
+
+std::string field_object(const FieldKind& k, const std::string& name) {
+  return std::string(k.group) + "/" + name;
+}
+
+// A field of a mapped mesh: its kind and name; no kind for anything else.
+struct Field {
+  const FieldKind* kind = nullptr;
+  std::string name;
+};
 
 // A legacy cell array, the bare dimension it lies on, and what each becomes.
 // The arrays map in this order: types, offsets, connectivity.
@@ -377,9 +429,10 @@ class Mapper {
     if (!n.known) return block(n.path, "an object whose identity or type cannot be read");
     const std::string name = n.path.substr(1);
     const bool plain = n.path == n.top && n.dataset && n.links == 1;
-    const std::string field = node_field(n);
+    const Field field = field_of(n);
     const internal::Result* r = plain ? s_.result(name)
-                                : field.empty() ? nullptr : s_.result("node_fields/" + field);
+                                : field.kind ? s_.result(field_concept(*field.kind, field.name))
+                                             : nullptr;
     const auto* label = plain ? s_.label(name) : nullptr;
     const auto* param = plain ? s_.parameter(name) : nullptr;
     const auto* array = plain ? s_.array(name) : nullptr;
@@ -421,13 +474,13 @@ class Mapper {
     } else if (plain && array_dimension(n.path)) {
       object = dimension(n.path, "a distinct axis of positions for this input");
       attribute = machinery({"CLASS", "NAME", "REFERENCE_LIST"});
-    } else if (param || array || constant || (r && (r->where == "scalar" || !field.empty()))) {
+    } else if (param || array || constant || (r && (r->where == "scalar" || field.kind))) {
       const bool input = param || array;
       const auto dtype = param ? param->dtype : array ? array->dtype
                          : constant ? constant->dtype : r->dtype;
       const auto& units = param ? param->units : array ? array->units
                          : constant ? constant->units : r->units;
-      const std::string quantity = field.empty() ? name : field;
+      const std::string quantity = field.kind ? field.name : name;
       const auto path = quantity_path(quantity);
       const bool units_ok = accepted([&] { check_units(units, path); });
       const char* bad_units = "the units do not meet the draft's length or syntax rules";
@@ -435,7 +488,7 @@ class Mapper {
       std::string why;
       if (!accepted([&] { check_name(quantity, path); })) {
         why = "the quantity name is outside the draft's rules";
-      } else if (!field.empty() && internal::reserved_root_name(field)) {
+      } else if (field.kind && internal::reserved_root_name(field.name)) {
         // A nested field can be valid in the source even though the
         // legacy writer reserves its name for a root object.
         why = "the gamut/1 writer reserves this name and cannot restore the field";
@@ -446,18 +499,19 @@ class Mapper {
         why = "the source type cannot be restored for this role";
       } else if (r && r->relation.with_respect_to == "coordinates") {
         why = "a derivative with respect to node position, which the draft does not declare";
+      } else if (r && (!r->vector.empty() || !r->axis.empty())) {
+        why = "a vector component; vectors are not mapped";
       } else {
         const hid_t type = dtype == DType::Int64 ? H5T_STD_I64LE
                            : dtype == DType::Float32 ? H5T_IEEE_F32LE : H5T_IEEE_F64LE;
-        why = storage_problem(rd_.file(), n.path, type, !constant && rows_ == 0);
+        if (field.kind) why = field_layout(*field.kind, n.path);
+        if (why.empty()) why = storage_problem(rd_.file(), n.path, type, !constant && rows_ == 0);
       }
-      const char* kept = field.empty() ? "a quantity of the same name, shape and type"
-                                       : "a node quantity on mesh of the same name, type and "
-                                         "[row, node] values";
+      const char* kept = field.kind ? field.kind->kept : "a quantity of the same name, shape and type";
       object = why.empty() ? Verdict{kPreserved, kept} : Verdict{kBlocked, why};
       const auto scales = machinery({"DIMENSION_LIST"});
       attribute = [=](const std::string& a) {
-        if (a == "role" && field.empty()) {
+        if (a == "role" && !field.kind) {
           if (constant) return Verdict{kMapped, "one value for the study, independent of rows"};
           return input ? Verdict{kMapped, "the input role and its dimensions"}
                        : Verdict{kMapped, "a scalar result"};
@@ -468,7 +522,7 @@ class Mapper {
         if (input && (a == "lower" || a == "upper")) {
           return real_attribute(n.path, a, "the input bound in its declared units");
         }
-        if (r && field.empty() && a == "coordinates") return coordinates(n.path);
+        if (r && !field.kind && a == "coordinates") return coordinates(n.path);
         if (r) {
           const auto& rel = r->relation;
           if (a == "q" && rel.q) return real_attribute(n.path, a, "the quantile probability");
@@ -539,8 +593,12 @@ class Mapper {
         return units_ok ? Verdict{kPreserved, "carried verbatim as the support's units"}
                         : Verdict{kBlocked, bad_units};
       };
-    } else if (fixed_mesh() && n.links == 1 && n.group && n.path == "/mesh/node_fields") {
-      object = {kMapped, "the node fields, each a node quantity on mesh"};
+    } else if (const FieldKind* kind = field_group(n)) {
+      // The gamut/1 writer creates a field group only for its first field.
+      object = holds_fields(*kind)
+                   ? Verdict{kMapped, kind->holds}
+                   : Verdict{kBlocked, "a field group without fields, which the gamut/1 writer "
+                                       "does not restore"};
       attribute = machinery({});
     } else {
       object.detail = unsupported(n, name);
@@ -675,13 +733,13 @@ class Mapper {
       study.supports.front().cells = std::move(c);
     }
     for (const internal::Result& r : s_.results) {
-      const bool node = r.where == "node" && fixed_mesh();
-      if (r.where != "scalar" && !node) continue;
+      const FieldKind* kind = field_kind(r.where);
+      if (kind ? !carries(*kind) : r.where != "scalar") continue;
       Quantity q;
       q.name = r.name;
       q.units = r.units;
-      if (node) {
-        q.association = Association::Node;
+      if (kind) {
+        q.association = kind->association;
         q.support = kLegacySupport;
       }
       q.values = QuantityValues::none(r.dtype);
@@ -753,24 +811,22 @@ class Mapper {
       }
       if (!keep) std::vector<double>().swap(mesh.points);
     }
-    // The cells as stored, into the vectors sized above. The node numbers
-    // are the site IDs. set_cells decides the three arrays together against
-    // the support's sites, and their bytes while the support does not hold
-    // them, so they are still counted once.
+    // Fill the cells already counted by check_row_limits. The field
+    // declarations depend on this support retaining its cell dimension,
+    // even when inspecting a source that cannot be carried.
     if (cells_) {
       Support& mesh = study.supports.front();
       const bool whole = std::all_of(std::begin(kCellParts), std::end(kCellParts),
                                      [&](const CellPart& p) { return eligible(p.array); });
       if (whole) {
-        Cells c = std::move(*mesh.cells);
-        mesh.cells.reset();
+        Cells& c = *mesh.cells;
         try {
           rd_.read("cells/types", all, all, DType::UInt8, c.types.data(), c.types.size());
           rd_.read("cells/offsets", all, all, DType::Int64, c.offsets.data(),
                    c.offsets.size() * sizeof(std::int64_t));
           rd_.read("cells/connectivity", all, all, DType::Int64, c.node_ids.data(),
                    c.node_ids.size() * sizeof(std::int64_t));
-          set_cells(study, kLegacySupport, std::move(c));
+          check_cells(mesh, c, support_path(mesh.name));
         } catch (const Error& e) {
           for (const CellPart& p : kCellParts) refuse(p.array, e);
         }
@@ -781,7 +837,6 @@ class Mapper {
           }
         }
       }
-      if (!keep) mesh.cells.reset();
     }
     // Check each value directly. A single W3 may denote a mixture of
     // NaNs and infinities. Only a floating result can be missing. A NaN
@@ -789,8 +844,8 @@ class Mapper {
     // Anything else not finite, an infinity included, is refused (X8).
     std::set<std::string> masked;   // results holding a NaN
     for (Quantity& q : study.quantities) {
-      const bool node = q.association == Association::Node;
-      const std::string at = node ? kFields + q.name : "/" + q.name;
+      const FieldKind* kind = field_kind(q.association);
+      const std::string at = kind ? field_object(*kind, q.name) : "/" + q.name;
       if (!eligible(at)) continue;
       try {
         const auto count = static_cast<std::size_t>(shape_of(study, q, rows_).size.values());
@@ -800,7 +855,7 @@ class Mapper {
         bool missing = false;
         q.values.visit([&](auto& values) {
           values.resize(count);
-          rd_.read(node ? "node_fields/" + q.name : q.name, all, all, type, values.data(),
+          rd_.read(kind ? field_concept(*kind, q.name) : q.name, all, all, type, values.data(),
                    count * dtype_size(type));
           for (std::size_t i = 0; i < values.size(); ++i) {
             const bool nan = result && is_nan(values[i]);
@@ -916,15 +971,62 @@ class Mapper {
     return why.empty() ? Verdict{kPreserved, p.holds} : Verdict{kBlocked, why};
   }
 
-  // The name of the node field at `n`, a dataset of a mapped mesh reached
-  // by one link; otherwise empty.
-  std::string node_field(const Node& n) const {
-    const std::size_t prefix = std::strlen(kFields);
-    if (!fixed_mesh() || !n.dataset || n.links != 1 || n.path.compare(0, prefix, kFields) != 0) {
+  // Whether fields of kind `k` are carried: node fields on a mapped mesh,
+  // cell fields only on one with cells.
+  bool carries(const FieldKind& k) const {
+    return k.association == Association::Cell ? cells_ : fixed_mesh();
+  }
+
+  // The field at `n`, a dataset directly inside a carried field group,
+  // reached by one link; otherwise no kind.
+  Field field_of(const Node& n) const {
+    if (!n.dataset || n.links != 1) return {};
+    for (const FieldKind& k : kFieldKinds) {
+      const std::string prefix = std::string(k.group) + "/";
+      if (!carries(k) || n.path.compare(0, prefix.size(), prefix) != 0) continue;
+      const std::string name = n.path.substr(prefix.size());
+      if (!name.empty() && name.find('/') == std::string::npos) return {&k, name};
       return {};
     }
-    const std::string name = n.path.substr(prefix);
-    return name.find('/') == std::string::npos ? name : std::string();
+    return {};
+  }
+
+  // The carried field group at `n`, reached by one link; otherwise null.
+  const FieldKind* field_group(const Node& n) const {
+    if (!n.group || n.links != 1) return nullptr;
+    for (const FieldKind& k : kFieldKinds) {
+      if (carries(k) && n.path == k.group) return &k;
+    }
+    return nullptr;
+  }
+
+  bool holds_fields(const FieldKind& k) const {
+    return std::any_of(s_.results.begin(), s_.results.end(),
+                       [&](const internal::Result& r) { return r.where == k.where; });
+  }
+
+  // A field kept exactly: [row, node] or [row, cell] at the lengths the
+  // file states, its mesh axis fixed, each axis attached to its own
+  // dimension alone, by object identity. The scale decides which mesh
+  // dimension a field lies on, never a length: four triangles on four
+  // nodes give a node field and a cell field the same shape.
+  std::string field_layout(const FieldKind& k, const std::string& path) const {
+    const File& f = rd_.file();
+    const internal::DsetInfo info = f.dataset_info(path);
+    const auto extent = static_cast<hsize_t>(
+        k.association == Association::Cell ? cell_length(0)
+                                           : static_cast<std::uint64_t>(s_.mesh.n_nodes));
+    if (info.shape != std::vector<hsize_t>{static_cast<hsize_t>(rows_), extent} ||
+        info.maxshape.size() != 2 || info.maxshape[1] != extent) {
+      return std::string("a shape or layout other than [row, ") + k.where + "] as the file states";
+    }
+    const std::string row = f.object_key("/row"), mesh = f.object_key(k.scale);
+    if (row.empty() || mesh.empty() ||
+        info.scales != std::vector<std::vector<std::string>>{{"row"}, {k.where}} ||
+        info.scale_keys != std::vector<std::vector<std::string>>{{row}, {mesh}}) {
+      return std::string("not attached to the row and ") + k.where + " dimensions alone";
+    }
+    return {};
   }
 
   // The HDF5 path of a draft refusal's path.
@@ -934,7 +1036,10 @@ class Mapper {
     const std::string quantity = "quantity/";
     if (path.compare(0, quantity.size(), quantity) == 0) {
       const std::string name = path.substr(quantity.size());
-      return fixed_mesh() && s_.result("node_fields/" + name) ? kFields + name : "/" + name;
+      for (const FieldKind& k : kFieldKinds) {
+        if (carries(k) && s_.result(field_concept(k, name))) return field_object(k, name);
+      }
+      return "/" + name;
     }
     return path == "row" ? "/row" : "/";
   }
@@ -1064,7 +1169,9 @@ class Mapper {
       if (n.top == "/mesh" && fixed_mesh()) {
         if (within(n.path, "/mesh/node_labels")) return "node labels; mesh labels are not mapped";
         if (within(n.path, "/mesh/cell_labels")) return "cell labels; mesh labels are not mapped";
-        if (within(n.path, "/mesh/cell_fields")) return "cell fields; the draft has no cell fields";
+        if (!cells_ && within(n.path, "/mesh/cell_fields")) {
+          return "cell fields on a mesh without cells, which neither writer holds";
+        }
         if (n.links > 1) return "reached by more than one hard link; an aliased object is not carried";
         return cells_ ? "not part of a fixed mesh the draft carries"
                       : "not part of a point cloud the draft carries";

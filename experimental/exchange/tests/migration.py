@@ -642,24 +642,23 @@ def point_sets(root):
 
 def fixed_mesh(root):
     # A shared edge appears once in each direction.
-    def write(path, *, labels=False, fields=False, vector=False):
+    def write(path, *, labels=False, vector=False):
         tags = {"zone": {"at": "cell"}} if labels else {}
-        quantities = {"p": {"at": "node", "units": "Pa"}}
-        if fields:
-            quantities["force"] = {"at": "cell", "units": "N"}
+        quantities = {"p": {"at": "node", "units": "Pa"},
+                      "force": {"at": "cell", "units": "N"},
+                      "sigma": {"at": "cell", "units": "N", "of": "force", "statistic": "std"}}
         if vector:
             for axis in ("x", "y"):
                 quantities["v" + axis] = {"at": "node", "units": "m/s",
                                           "vector": "velocity", "axis": axis}
         with gamut.create(str(path), writer=WRITER, mesh="shared", per="fixed",
                           coordinates={"units": "m", "axes": 2}, fields=quantities,
-                          precision={"p": "float32"}, mesh_labels=tags) as s:
+                          precision={"p": "float32", "sigma": "float32"}, mesh_labels=tags) as s:
             points = np.array([[0., 0.], [1., 0.], [1., 1.], [0., 1.], [2., 0.]])
             s.set_mesh(points, ([5, 9], [0, 3, 7], [1, 4, 2, 0, 1, 2, 3]),
                        labels={"zone": [0, 1]} if labels else {})
-            data = {"p": np.array([90., 93., 94., 95., 101.], dtype="f4")}
-            if fields:
-                data["force"] = [11., 12.]
+            data = {"p": np.array([90., 93., 94., 95., 101.], dtype="f4"),
+                    "force": [11., -0.], "sigma": np.array([np.nan, 0.25], dtype="f4")}
             if vector:
                 data.update(vx=np.arange(5.), vy=np.ones(5))
             s.add_run({}, fields=data)
@@ -674,11 +673,27 @@ def fixed_mesh(root):
         check(a["mesh"].attrs["support_id"] == c["mesh"].attrs["support_id"], "mesh identity")
         np.testing.assert_equal(b["gamut_cells_mesh"][:], [0, 1])
         np.testing.assert_equal(b["mesh"][:], np.arange(5))
-        for part, name in (("coordinates", "gamut_points_mesh"), ("node_fields/p", "p")):
+        for part, name in (("coordinates", "gamut_points_mesh"), ("node_fields/p", "p"),
+                           ("cell_fields/force", "force"), ("cell_fields/sigma", "sigma")):
             x, y = a["mesh/" + part], b[name]
             check(y.shape == x.shape and y.dtype == x.dtype, name + " shape or type")
             check(y[:].tobytes() == x[:].tobytes(), name + " values")
             check(y.attrs["units"] == x.attrs["units"], name + " units")
+        for name in ("force", "sigma"):
+            path = "/mesh/cell_fields/" + name
+            check(status[path.encode(), b""] == "preserved", path)
+            check(b[name].attrs["gamut_kind"] == b"cell", name + " association")
+            check(b[name].attrs["gamut_support"] == b"mesh", name + " support")
+            check(b[name].dims[0][0] == b["row"] and b[name].dims[1][0] == b["gamut_cells_mesh"],
+                  name + " cell axes")
+            check(c[path].dims[1][0] == c["mesh/cell"], path)
+            check(c[path][:].tobytes() == a[path][:].tobytes(), name + " restored values")
+        for key in ("of", "statistic"):
+            value = a["mesh/cell_fields/sigma"].attrs[key]
+            check(b["sigma"].attrs["gamut_" + key] == value, key + " in draft")
+            check(c["mesh/cell_fields/sigma"].attrs[key] == value, key + " in restored study")
+        np.testing.assert_equal(b["gamut_reason_sigma"][:], [[4, 0]])
+        check(b["gamut_reason_sigma"].dims[1][0] == b["gamut_cells_mesh"], "reason scale")
         check(b["p"].attrs["gamut_support"] == b"mesh", "node support")
         check(b["p"].dims[0][0] == b["row"] and b["p"].dims[1][0] == b["mesh"], "node axes")
         check(b["gamut_points_mesh"].dims[0][0] == b["mesh"], "point axis")
@@ -692,7 +707,9 @@ def fixed_mesh(root):
         np.testing.assert_equal(a.get_points(), c.get_points())
         for expected, result in zip(a.get_cells(), c.get_cells(), strict=True):
             np.testing.assert_equal(result, expected)
-        np.testing.assert_equal(a.get_field("p"), c.get_field("p"))
+        for name in ("p", "force", "sigma"):
+            np.testing.assert_equal(a.get_field(name), c.get_field(name))
+            check(a.describe(name) == c.describe(name), name + " declaration")
 
     # Each change still describes a valid mesh. None describes the original.
     out = root / "unused.nc"
@@ -704,7 +721,8 @@ def fixed_mesh(root):
             f["gamut_" + key + "_mesh"][:] = values
         refused("restore", src, altered, out, before[1], stamp(altered)[1], target=out)
 
-    for part in ("cell", "cell_plus_one", "index", "cell_types", "cell_offsets", "cell_connectivity"):
+    for part in ("cell", "cell_plus_one", "index", "cell_types", "cell_offsets",
+                 "cell_connectivity", "cell_fields", "cell_fields/force"):
         other = root / "extra.gamut"
         shutil.copyfile(src, other)
         path = "/mesh/" + part
@@ -714,6 +732,22 @@ def fixed_mesh(root):
             else:
                 f[path].attrs["origin"] = np.bytes_("instrument")
         check(path.encode() in inspected(other)[1], f"{part} content dropped")
+        refused("lift", other, out, NEW_ID, code=2, target=out)
+
+    # A field group without fields is valid in gamut/1. Its writer would
+    # omit that group on restore. Each mesh has one node and one cell.
+    for at, empty in (("cell", "node"), ("node", "cell")):
+        other = root / (at + "-only.gamut")
+        with gamut.create(str(other), writer=WRITER, mesh="shared", per="fixed",
+                          coordinates={"units": "m", "axes": 2},
+                          fields={"p": {"at": at, "units": "Pa"}}) as study:
+            study.set_mesh(np.array([[1., 2.]]), ([1], [0, 1], [0]))
+            study.add_run({}, fields={"p": [80.]})
+        succeeds("inspect", other, records={"source_bytes", "legacy"})
+        path = "/mesh/" + empty + "_fields"
+        with h5py.File(other, "r+") as f:
+            f.create_group(path)
+        check(path.encode() in inspected(other)[1], path + " would be lost")
         refused("lift", other, out, NEW_ID, code=2, target=out)
 
     # The legacy writer omits all six datasets for a point cloud. Exercise
@@ -745,8 +779,7 @@ def fixed_mesh(root):
         refused("lift", other, out, NEW_ID, code=2, target=out)
         check(stamp(other) == before, kind + " cell declaration changed")
 
-    for option, path in (("fields", b"/mesh/cell_fields/force"),
-                         ("labels", b"/mesh/cell_labels/zone"),
+    for option, path in (("labels", b"/mesh/cell_labels/zone"),
                          ("vector", b"/mesh/node_fields/vx")):
         other = root / (option + ".gamut")
         write(other, **{option: True})
