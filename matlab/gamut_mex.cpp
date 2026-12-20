@@ -547,6 +547,12 @@ void nearest_tree(gamut_tree* t, const mxArray* numbers) {
                              dims.data(), &e),
           e);
   }
+  // Only the fields above require ranks that MATLAB cannot express.
+  const std::set<std::string> table = {"columns", "lower", "upper", "widths", "x", "outputs"};
+  for (int i = 0; i < mxGetNumberOfFields(numbers); ++i) {
+    const std::string key = mxGetFieldNameByNumber(numbers, i);
+    if (!table.count(key)) tree_set(t, key, mxGetFieldByNumber(numbers, 0, i));
+  }
 }
 
 mxArray* struct_from(const gamut_tree* t, const std::string& prefix);
