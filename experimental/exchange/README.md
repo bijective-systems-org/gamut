@@ -933,8 +933,9 @@ For a vector field, each component keeps its vector name and direction
 be present. An axis on a coordinate derivative has a different meaning
 and blocks migration.
 
-A model with scalar, array or categorical inputs and scalar results
-can become a [model contract](SPEC.md#74-model-contracts). Each
+A model with scalar, array or categorical inputs can become a
+[model contract](SPEC.md#74-model-contracts). Its results can be
+scalars or fields on a fixed mesh. Each
 `/models/<id>` becomes an operation with that ID. For example, if
 `fit` takes `alpha` then `mach`, pass them in that order even if a
 stored table lists `mach` first. Look up a result's output key through
@@ -947,10 +948,17 @@ input order, output keys, descriptions, marking and stored parameters
 must survive both steps. A parameterless operation keeps an empty
 dictionary. The tool never computes a result or infers training data.
 
-Migration stops at a model with a mesh or unsupported dictionary
-encoding. It also stops at explicit lineage (`trained_on` on a model
-or `evaluated_from` on a study), private records, float32 coordinates,
-empty descriptive fields or unknown attributes.
+For example, a heat transfer model might return a temperature at each
+node and a heat flow on each cell. The stored mesh locates those
+results. Migration preserves the coordinates, cell connectivity and
+result bindings. The mesh must have fixed float64 coordinates and
+carry at least one field.
+
+Migration stops if the model reads or computes coordinates, or the
+model file carries mesh labels. It also stops at unsupported dictionary
+encodings, explicit lineage (`trained_on` on a model or `evaluated_from`
+on a study), private records, float32 coordinates, empty descriptive
+fields or unknown attributes.
 
 A nested field or label can have a name such as `notes` that the original
 writer reserves. Inspection blocks it before a draft is written.

@@ -1519,12 +1519,9 @@ class Mapper {
   // empty catalog only beside a cell field or label, which alone declare
   // them there. It may hold no node, with no instance.
   //
-  // Migration of a model file maps row quantities and labels only.
+  // In a model, the stored mesh can locate results. Computed coordinates
+  // are refused here and coordinate inputs at the operation (section 7.4).
   std::string mesh_problem() const {
-    if (model_file_) {
-      return "a mesh in a model file; migration does not map the mesh, fields, mesh labels "
-             "or coordinates of a model";
-    }
     const internal::Mesh& m = s_.mesh;
     const File& f = rd_.file();
     const bool changing = m.kind == "changing";
@@ -1579,6 +1576,12 @@ class Mapper {
     }
     if (!m.coordinate_model.empty() || !m.coordinate_output.empty()) {
       return "coordinates a model computes, which the draft does not declare";
+    }
+    if (model_file_ && !holds_fields(*field_kind(Association::Node)) && !holds_fields(cell)) {
+      return "a mesh that locates no field result in this model";
+    }
+    if (model_file_ && !m.labels.empty()) {
+      return "the model has mesh labels, which a contract cannot store";
     }
     if (!changing && m.n_nodes < 1) {
       return "a mesh without nodes, which the gamut/1 writer cannot restore";

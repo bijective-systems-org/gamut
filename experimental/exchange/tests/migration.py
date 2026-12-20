@@ -1471,6 +1471,108 @@ def model_declarations(root):
         check(stamp(blocked_model) == prior, f"changed {key} input")
 
 
+def model_fields(root):
+    # The model stores a fixed mesh for its output fields and never reads it.
+    class Panel:
+        type = "example.panel/1"
+
+        def save(self):
+            return {"gain": np.array([0.5, -0.])}
+
+    fields = {"p": {"at": "node", "units": "Pa", "model": "fit", "output": "pressure"},
+              "load": {"at": "cell", "units": "N", "model": "fit", "output": "force"}}
+
+    def write(path, inputs, results):
+        with gamut.create_model(
+                str(path), writer=WRITER, mesh="shared", per="fixed",
+                coordinates={"units": "m", "axes": 2},
+                parameters={"alpha": {"units": "degree", "lower": -5., "upper": 10.}},
+                fields=results,
+                scalars={"drag": {"units": "N", "model": "fit", "output": "drag"}}) as f:
+            f.set_mesh(np.array([[-0., 0.], [1., 0.], [1., 1.], [0., 1.], [2., 0.]]),
+                       ([5, 9], [0, 3, 7], [1, 4, 2, 0, 1, 2, 3]))
+            f.add_model("fit", Panel(), inputs)
+
+    src, draft, copy = (root / n for n in ("panel.gamut", "panel.nc", "panel-copy.gamut"))
+    write(src, ["alpha"], fields)
+    before = stamp(src)
+    status, receipt = succeeds("lift", src, draft, NEW_ID, records=RECEIPT - {"copy_bytes"})
+    for path in (b"/mesh/coordinates", b"/mesh/node_fields/p", b"/mesh/cell_fields/load"):
+        check(status[path, b""] == "preserved", path.decode())
+    succeeds("restore", src, draft, copy, before[1], receipt["draft_bytes"][1], records=RECEIPT)
+    check(stamp(src) == before and gamut.validate(str(copy)).ok, "model mesh restore")
+    geometry = {"coordinates": "points", "cell_types": "cell_types",
+                "cell_offsets": "cell_offsets", "cell_connectivity": "cell_nodes"}
+    with h5py.File(src) as a, h5py.File(draft) as b, h5py.File(copy) as c:
+        check(a["mesh"].attrs["support_id"] == c["mesh"].attrs["support_id"], "mesh identity")
+        np.testing.assert_equal(b["mesh"][:], np.arange(5))
+        np.testing.assert_equal(b["gamut_cells_mesh"][:], np.arange(2))
+        for part, name in geometry.items():
+            x = a["mesh/" + part]
+            for y in (b[f"gamut_{name}_mesh"], c["mesh/" + part]):
+                check(y.dtype == x.dtype and y[:].tobytes() == x[:].tobytes(), part)
+        op = b["gamut_operators/fit"]
+        binding = dict(zip(op.attrs["results"].split(b"/"), op.attrs["outputs"].split(b"/"),
+                           strict=True))
+        check(binding == {b"p": b"pressure", b"load": b"force", b"drag": b"drag"}, "binding")
+        check(op.attrs["inputs"] == b"alpha", "no geometry input")
+        for name, where, scale in (("p", "node", "mesh"), ("load", "cell", "gamut_cells_mesh")):
+            x, y, z = a[f"mesh/{where}_fields/{name}"], b[name], c[f"mesh/{where}_fields/{name}"]
+            check(y.attrs["gamut_kind"] == where.encode() and y.attrs["gamut_support"] == b"mesh",
+                  name + " association")
+            check(y.dims[1][0] == b[scale] and z.dims[1][0] == c["mesh/" + where], name + " scale")
+            check(x.shape == y.shape == z.shape and x.dtype == y.dtype == z.dtype, name + " type")
+            check(x.attrs["units"] == y.attrs["units"] == z.attrs["units"], name + " units")
+            for key in ("model", "output"):
+                check(x.attrs[key] == z.attrs[key], f"{name} {key}")
+    with gamut.open(str(src)) as a, gamut.open(str(copy)) as c:
+        for name in (None, "models/fit", "alpha", "p", "load", "drag"):
+            check(a.describe(name) == c.describe(name), f"changed declaration {name}")
+        np.testing.assert_equal(a.get_points(), c.get_points())
+        for x, y in zip(a.get_cells(), c.get_cells(), strict=True):
+            np.testing.assert_equal(x, y)
+
+    # Each altered draft is valid with its own receipt but no longer the source.
+    out = root / "unused.gamut"
+    for key in ("points", "cells", "binding"):
+        altered = root / "altered.nc"
+        shutil.copyfile(draft, altered)
+        with h5py.File(altered, "r+") as f:
+            if key == "points":
+                f["gamut_points_mesh"][0, 0] = 0.                 # sign only
+            elif key == "cells":
+                f["gamut_cell_nodes_mesh"][:3] = [4, 2, 1]        # cyclic shift
+            else:
+                op = f["gamut_operators/fit"]
+                results = op.attrs["results"].split(b"/")
+                outputs = dict(zip(results, op.attrs["outputs"].split(b"/"), strict=True))
+                outputs[b"p"], outputs[b"load"] = outputs[b"load"], outputs[b"p"]
+                op.attrs.modify("outputs", b"/".join(outputs[r] for r in results))
+        refused("restore", src, altered, out, before[1], stamp(altered)[1], target=out,
+                message="draft differs from source model")
+    check(stamp(src) == before, "model mesh source changed")
+
+    # A model reading the stored coordinates takes geometry as an input.
+    reads = root / "reads.gamut"
+    write(reads, ["alpha", "coordinates"], fields)
+    status, _ = inspected(reads)
+    check(status[b"/models/fit", b"inputs"] == "blocked", "a model reading coordinates")
+    refused("lift", reads, out, NEW_ID, code=2, target=out)
+
+    # A contract cannot drop an unused mesh or its labels.
+    bare = root / "bare.gamut"
+    write(bare, ["alpha"], {})
+    labelled = root / "labelled.gamut"
+    shutil.copyfile(src, labelled)
+    with h5py.File(labelled, "r+") as f:
+        zone = f.create_group("mesh/cell_labels").create_dataset("zone", data=np.array([1, 0], "<i4"))
+        zone.dims[0].attach_scale(f["mesh/cell"])
+    for model in (bare, labelled):
+        status, _ = inspected(model)
+        check(status[b"/mesh", b""] == "blocked", model.name)
+        refused("lift", model, out, NEW_ID, code=2, target=out)
+
+
 if __name__ == "__main__":
     groups = sys.argv[3:] or ["tables", "points", "cells", "models"]
     for group in groups:
@@ -1483,6 +1585,7 @@ if __name__ == "__main__":
         elif group == "models":
             with tempfile.TemporaryDirectory() as tmp:
                 model_declarations(Path(tmp))
+                model_fields(Path(tmp))
             print("model migration: ok")
         elif group == "cells":
             with tempfile.TemporaryDirectory() as tmp:

@@ -3,18 +3,20 @@
 // The caller holds the core's HDF5 lock.
 //
 // A model file becomes a contract (contract.hpp) whose layout is the study
-// of no rows its parameters, arrays, labels, scalar results and constants
-// map to, by the rules below, at revision 1 and without a file_id, which the
-// caller gives it. Each model /models/<id> becomes the operation <id>: its
+// of no rows its parameters, arrays, labels, results, constants and fixed
+// mesh map to, by the rules below, at revision 1 and without a file_id, which
+// the caller gives it. Each model /models/<id> becomes the operation <id>: its
 // `type` exactly, `inputs` in their stored order (never the order of any
-// columns among its numbers), `repr` when present, each scalar result naming
-// it by `model` as an output under the result's `output` key, and its numbers
-// as read_operation_data reads them, typed and with nulls kept. The bare
-// dimensions of the numbers' arrays are mapped: the codec writes them again.
-// Each of these is stored as the gamut/1 writer stores it or is blocked:
-// text sized to its bytes, inputs joined by single spaces, no empty repr.
-// Never mapped, and so blocking: a mesh, fields, mesh labels or coordinates,
-// a model taking coordinates, a label input whose role is not categorical,
+// columns among its numbers), `repr` when present, each scalar result or field
+// naming it by `model` as an output under the result's `output` key, and its
+// numbers as read_operation_data reads them, typed and with nulls kept. The
+// bare dimensions of the numbers' arrays are mapped: the codec writes them
+// again. Each of these is stored as the gamut/1 writer stores it or is
+// blocked: text sized to its bytes, inputs joined by single spaces, no empty
+// repr. Its stored fixed mesh becomes the fixed support below, as in a data
+// file. Never mapped, and so blocking: coordinates a model computes, a model
+// taking coordinates, a mesh no field uses, mesh labels in a model file,
+// a label input whose role is not categorical,
 // an input without both bounds, a time input's run group, a BitRound
 // declaration, and lineage (trained_on, evaluated_from). Nothing is run,
 // resolved or inferred: which rows trained a model is not the contract's.
