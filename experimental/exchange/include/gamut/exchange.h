@@ -142,8 +142,8 @@ GAMUT_API int gamut_exchange_set_rows(gamut_exchange* s, const int64_t* ids, int
  * site. Reading with a different count fails before any output is written.
  *
  * A support of n_sites sites, possibly none: nonnegative unique site IDs,
- * and n_point_values = 2 x n_sites coordinates, (x, y) per site; units are
- * the points' units.
+ * and n_point_values = dimensions x n_sites coordinates in site order.
+ * The short form takes (x, y) per site.
  * Every number written is finite and not netCDF's default double fill
  * value. */
 GAMUT_API int gamut_exchange_add_support(gamut_exchange* s, const char* name, const char* units,
@@ -176,10 +176,11 @@ GAMUT_API int gamut_exchange_add_support_nd(
  * catalog: n_instances unique nonnegative instance IDs in catalog order;
  * n_geometry = n_instances + 1 offsets, 0 first, strictly increasing to
  * n_sites, instance k holding the sites [geometry[k], geometry[k + 1]), at
- * least one; site_ids and points (n_point_values = 2 x n_sites, (x, y) per
- * site, in units) concatenated in catalog order, the site IDs nonnegative
- * and unique within each instance and free to recur in another.  An
- * instance may be selected by no row; an empty catalog needs zero rows.
+ * least one. Concatenate site_ids and points (dimensions x n_sites values)
+ * in catalog order. Every instance has the same coordinate count and units.
+ * Site IDs are nonnegative and unique within each instance. They can
+ * recur in another instance. A row need never select a particular
+ * instance. An empty catalog needs zero rows.
  * selectors holds one zero-based catalog position per row (n_selectors =
  * the number of rows), repeats allowed.  The row offsets, rows + 1 entries
  * from 0, are derived: row r's sites are samples [offsets[r], offsets[r +

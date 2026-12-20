@@ -466,7 +466,7 @@ model you intend to share.
 HDF5 itself can hang on a damaged file, so use small, trusted files for
 this prototype. Treat model bytes as untrusted data in your application.
 
-## Check a legacy table
+## Check a legacy table or point cloud
 
 The test build includes [exchange_migrate](tools/migrate.cpp). Use it to
 find out what a `gamut/1` file would lose. Inspection reads the file without
@@ -547,12 +547,22 @@ travel with the table.
 A constant keeps one value, even with no runs. A standard deviation
 or quantile keeps the name of the result it describes and any stated
 method. A derivative names both the result and the scalar input. No
-calculation or unit conversion takes place. Empty descriptive fields,
-meshes, models and unknown attributes still block the operation.
+calculation or unit conversion takes place.
+
+A shared, fixed point cloud becomes a support named `mesh`. Each point
+keeps its one, two or three float64 coordinates and their units. Node
+fields keep their precision and shape, including `[rows, 1]` for one point.
+Site IDs are the original zero-based node positions. Site 3 means the
+fourth point in this set. It says nothing about site 3 in another set.
+Restoring the file must reproduce the original `support_id`.
+
+Cells, mesh labels, moving points, vector declarations, model references,
+empty descriptive fields and unknown attributes still block migration.
+Keep the original if you need that information.
 
 For a scalar table the report checks each eligible column even when
 another column or an attribute prevents migration. If the file contains
-other objects, such as a mesh or private records, the report marks
+other objects, such as cell connectivity or private records, the report marks
 unchecked columns as blocked and explains why. A file that fails legacy
 validation gets the validation errors instead of a full inventory.
 
@@ -578,7 +588,7 @@ build/exchange_migrate restore "$work/loads.gamut" "$work/loads.nc" \
 Restore checks both files against the receipt and the draft against the
 source study. Even a change to the bits of a missing value prevents
 restoration. It writes the draft's data with the source ID, writer and
-creation time. The restored table has the same meaning and may have a
+creation time. The restored study has the same meaning and may have a
 different byte layout. Both commands reopen and compare the staged file
 before taking a new path. Keep inputs unchanged throughout each command.
 The receipt checks bytes. It cannot establish who produced them.
@@ -592,7 +602,7 @@ overwrite an existing file.
 
 The C interface, local glue in [examples/](examples) and test programs
 are experimental. The draft has no installed language packages, command
-line, standalone validator or VTK conversion. It has no meshes or cells,
+line, standalone validator or VTK conversion. It has no cell connectivity,
 partial reads from disk, compression, appending in place, unit conversion, filling of
 missing values, models over fixed axes or changing supports,
 correspondences of changing supports, site realignment in evaluation,
