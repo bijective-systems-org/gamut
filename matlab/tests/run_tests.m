@@ -176,6 +176,26 @@ ok(strcmp(id, 'gamut:W4'), 'an input outside the domain warns');
 ok(isequal(out.outside('alpha'), [-2; 0; 2]), 'the answer marks each input outside the domain');
 out.close();
 
+% With no input rows, the model must still return each requested quantity.
+out = gamut.evaluate(mp, struct('alpha', zeros(0, 1)));
+ok(isempty(out.getScalar('cl')), 'no rows evaluated to no values');
+out.close();
+sp = fullfile(tmp, 'echo_std.gamut');
+s = gamut.createModel(sp, 'writer', 'matlab tests', ...
+    'parameters', struct('alpha', struct('units', '1', 'lower', 0, 'upper', 1)), ...
+    'scalars', struct('a', struct('units', '1', 'model', 'fit', 'output', 'answer'), ...
+        'a_std', struct('units', '1', 'model', 'fit', 'output', 'answer', 'of', 'a', ...
+                        'statistic', 'std')));
+s.addModel('fit', testmodels.Echo(), {'alpha'});
+s.close();
+try
+    out = gamut.evaluate(sp, struct('alpha', zeros(0, 1)));
+    out.close();
+    ok(false, 'an answer left out is refused');
+catch err
+    ok(contains(err.message, 'gave no std for answer'), ['an answer left out: ' err.message]);
+end
+
 % A nearest table is data like any other: written with the ranks its layout
 % needs (MATLAB cannot tell a one-element array from a number; the gateway
 % keeps them), checked by the core as data, and never computed.

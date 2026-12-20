@@ -1,6 +1,7 @@
-function v = field(s, name, default)
-%FIELD s.(name) when present, else default.
-if isstruct(s) && isfield(s, name)
+function [v, present] = field(s, name, default)
+%FIELD s.(name) when present, else default. The second result reports presence.
+present = isstruct(s) && isfield(s, name);
+if present
     v = s.(name);
 else
     v = default;

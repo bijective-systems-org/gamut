@@ -35,7 +35,8 @@ malformed files that previously passed validation now report E17.
   Reversed dimensions or a flattened field can now fail with E5 even
   if the element count matches. C callers with array extents can use
   `gamut_evaluation_answer_array`. The existing flat call remains available.
-- MATLAB preserves extra application data alongside legacy tables.
+- MATLAB preserves extra application data alongside legacy tables and
+  accepts correctly shaped answers for zero input rows.
 
 ## 2.3.2 (2026-11-26)
 

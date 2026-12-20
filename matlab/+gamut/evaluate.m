@@ -107,20 +107,19 @@ for j = 1:numel(outputs)
         error('gamut:error', 'the model %s gave no output %s', id, o);
     end
     record = got.(o);
-    values = [];
+    % A zero-row answer can be empty. The core checks its dimensions.
     switch kinds{j}
-        case 'values'
-            values = gamut.internal.field(record, 'values', []);
-        case 'std'
-            values = gamut.internal.field(record, 'std', []);
         case 'quantile'
             q = gamut.internal.field(record, 'quantiles', []);
-            if isa(q, 'containers.Map') && isKey(q, wanted{j}{3}), values = q(wanted{j}{3}); end
+            present = isa(q, 'containers.Map') && isKey(q, wanted{j}{3});
+            if present, values = q(wanted{j}{3}); end
         case 'derivative'
             dv = gamut.internal.field(record, 'derivatives', struct());
-            values = gamut.internal.field(dv, keys{j}, []);
+            [values, present] = gamut.internal.field(dv, keys{j}, []);
+        otherwise
+            [values, present] = gamut.internal.field(record, kinds{j}, []);
     end
-    if isempty(values)
+    if ~present
         error('gamut:error', 'the model %s gave no %s for %s', id, kinds{j}, o);
     end
     gamut_mex('evaluation_answer', ev, id, o, kinds{j}, keys{j}, values);   % converted by the core
