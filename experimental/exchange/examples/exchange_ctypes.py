@@ -114,9 +114,9 @@ _SIGNATURES = {
     "gamut_exchange_set_text": (C.c_int, [_H, _S, _S, _ERR]),
     "gamut_exchange_set_revision": (C.c_int, [_H, _I64, C.c_int, _I64, _ERR]),
     "gamut_exchange_set_rows": (C.c_int, [_H, _I64P, _I64, _ERR]),
-    "gamut_exchange_add_support": (C.c_int, [_H, _S, _S, _I64P, _I64, _F64P, _I64, _ERR]),
-    "gamut_exchange_add_changing_support": (
-        C.c_int, [_H, _S, _S, _I64P, _I64, _I64P, _I64, _I64P, _I64, _F64P, _I64, _I64P, _I64,
+    "gamut_exchange_add_support_nd": (C.c_int, [_H, _S, _S, _I64, _I64P, _I64, _F64P, _I64, _ERR]),
+    "gamut_exchange_add_changing_support_nd": (
+        C.c_int, [_H, _S, _S, _I64, _I64P, _I64, _I64P, _I64, _I64P, _I64, _F64P, _I64, _I64P, _I64,
                   _ERR]),
     "gamut_exchange_add_quantity": (C.c_int, [_H, _S, _S, _S, _F64P, _I64, _ERR]),
     "gamut_exchange_add_coordinate_axis": (C.c_int, [_H, _S, _S, _F64P, _I64, _ERR]),
@@ -131,11 +131,12 @@ _SIGNATURES = {
     "gamut_exchange_get_revision": (C.c_int, [_H, _INTP, _I64P, _INTP, _I64P, _ERR]),
     "gamut_exchange_rows": (C.c_int, [_H, _I64P, _I64, _I64P, _ERR]),
     "gamut_exchange_support": (C.c_int, [_H, _I64, _BUF, _SZ, _BUF, _SZ, _I64P, _ERR]),
-    "gamut_exchange_support_sites": (C.c_int, [_H, _I64, _I64P, _I64, _F64P, _I64, _ERR]),
+    "gamut_exchange_support_dimensions": (C.c_int, [_H, _I64, _I64P, _ERR]),
+    "gamut_exchange_support_sites_nd": (C.c_int, [_H, _I64, _I64, _I64P, _I64, _F64P, _I64, _ERR]),
     "gamut_exchange_support_info": (
         C.c_int, [_H, _I64, _BUF, _SZ, _BUF, _SZ, _INTP, _I64P, _I64P, _I64P, _ERR]),
-    "gamut_exchange_support_catalog": (
-        C.c_int, [_H, _I64, _I64P, _I64, _I64P, _I64, _I64P, _I64, _F64P, _I64, _ERR]),
+    "gamut_exchange_support_catalog_nd": (
+        C.c_int, [_H, _I64, _I64, _I64P, _I64, _I64P, _I64, _I64P, _I64, _F64P, _I64, _ERR]),
     "gamut_exchange_support_selection": (
         C.c_int, [_H, _I64, _I64P, _I64, _I64P, _I64, _I64P, _I64, _I64P, _ERR]),
     "gamut_exchange_quantity": (
@@ -215,6 +216,13 @@ def _array(a: np.ndarray, dtype: type, ndim: int, what: str) -> np.ndarray:
     if not (a.flags.c_contiguous and a.flags.aligned):
         raise ValueError(f"{what}: an aligned C-contiguous array is required")
     return a
+
+
+def _points(name, site_ids, points):
+    _array(points, np.float64, 2, f"{name} points")
+    if points.shape[0] != site_ids.size:
+        raise ValueError(f"{name} points: shape {points.shape} given, "
+                         f"expected one row per site ({site_ids.size})")
 
 
 def _dtype_code(name, values):
@@ -323,29 +331,23 @@ class Study:
     def add_support(self, name: str, units: str, site_ids: np.ndarray,
                     points: np.ndarray) -> None:
         _array(site_ids, np.int64, 1, f"{name} site IDs")
-        _array(points, np.float64, 2, f"{name} points")
-        if points.shape != (site_ids.size, 2):
-            raise ValueError(f"{name} points: shape {points.shape} given, "
-                             f"({site_ids.size}, 2) required, (x, y) per site")
-        self._call("gamut_exchange_add_support", _text(name, "name"), _text(units, "units"),
-                   _i64p(site_ids), site_ids.size, _f64p(points), points.size)
+        _points(name, site_ids, points)
+        self._call("gamut_exchange_add_support_nd", _text(name, "name"), _text(units, "units"),
+                   points.shape[1], _i64p(site_ids), site_ids.size, _f64p(points), points.size)
 
     def add_changing_support(self, name: str, units: str, instance_ids: np.ndarray,
                              geometry: np.ndarray, site_ids: np.ndarray, points: np.ndarray,
                              selectors: np.ndarray) -> None:
         """A changing support, after the rows are set: a catalog of instance
         IDs, geometry offsets into the concatenated site IDs and points
-        [sites, 2], and one zero-based catalog position per row. The library
+        [sites, dimensions], and one zero-based catalog position per row. The library
         derives the row offsets and decides every structural rule."""
         for what, a in (("instance IDs", instance_ids), ("geometry offsets", geometry),
                         ("site IDs", site_ids), ("selectors", selectors)):
             _array(a, np.int64, 1, f"{name} {what}")
-        _array(points, np.float64, 2, f"{name} points")
-        if points.shape != (site_ids.size, 2):
-            raise ValueError(f"{name} points: shape {points.shape} given, "
-                             f"({site_ids.size}, 2) required, (x, y) per site")
-        self._call("gamut_exchange_add_changing_support", _text(name, "name"),
-                   _text(units, "units"), _i64p(instance_ids), instance_ids.size,
+        _points(name, site_ids, points)
+        self._call("gamut_exchange_add_changing_support_nd", _text(name, "name"),
+                   _text(units, "units"), points.shape[1], _i64p(instance_ids), instance_ids.size,
                    _i64p(geometry), geometry.size, _i64p(site_ids), site_ids.size,
                    _f64p(points), points.size, _i64p(selectors), selectors.size)
 
@@ -625,6 +627,11 @@ class Study:
             raise ValueError(f"{name}: shape {values.shape} given, {want} required for "
                              f"{shown} (nothing is reshaped)")
 
+    def _site_dimensions(self, index: int) -> int:
+        dimensions = _I64()
+        self._call("gamut_exchange_support_dimensions", index, C.byref(dimensions))
+        return dimensions.value
+
     def support_info(self, name: str) -> tuple[str, str, int, int, int]:
         """(kind, units, instances, stored sites, samples) of any support:
         kind "fixed" or "changing"; instances and samples are 0 for a fixed
@@ -638,7 +645,7 @@ class Study:
                 n_sites.value, n_samples.value)
 
     def catalog(self, name: str) -> tuple[str, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-        """(units, instance IDs, geometry offsets, site IDs, points [sites, 2])
+        """(units, instance IDs, geometry offsets, site IDs, points [sites, dimensions])
         of a changing support, in catalog order. Instance k holds the sites
         [geometry[k], geometry[k + 1]). A fixed support is refused."""
         i = self._find(SUPPORTS, name)
@@ -646,8 +653,9 @@ class Study:
         ids = np.empty(n_instances, dtype=np.int64)
         geometry = np.empty(n_instances + 1, dtype=np.int64)
         site_ids = np.empty(n_sites, dtype=np.int64)
-        points = np.empty((n_sites, 2), dtype=np.float64)
-        self._call("gamut_exchange_support_catalog", i, _i64p(ids), ids.size, _i64p(geometry),
+        points = np.empty((n_sites, self._site_dimensions(i)), dtype=np.float64)
+        self._call("gamut_exchange_support_catalog_nd", i, points.shape[1],
+                   _i64p(ids), ids.size, _i64p(geometry),
                    geometry.size, _i64p(site_ids), site_ids.size, _f64p(points), points.size)
         return units, ids, geometry, site_ids, points
 
@@ -754,14 +762,15 @@ class Study:
         return ChangingBlock(values, reasons, ids, offsets)
 
     def support(self, name: str) -> tuple[str, np.ndarray, np.ndarray]:
-        """(units, site IDs, points [sites, 2]) of a fixed support. A
+        """(units, site IDs, points [sites, dimensions]) of a fixed support. A
         changing support is refused; catalog() reads it."""
         i = self._find(SUPPORTS, name)
         units, n = C.create_string_buffer(NAME_SIZE), _I64()
         self._call("gamut_exchange_support", i, None, 0, units, NAME_SIZE, C.byref(n))
         ids = np.empty(n.value, dtype=np.int64)
-        points = np.empty((n.value, 2), dtype=np.float64)
-        self._call("gamut_exchange_support_sites", i, _i64p(ids), ids.size, _f64p(points),
+        points = np.empty((n.value, self._site_dimensions(i)), dtype=np.float64)
+        self._call("gamut_exchange_support_sites_nd", i, points.shape[1],
+                   _i64p(ids), ids.size, _f64p(points),
                    points.size)
         return units.value.decode("utf-8"), ids, points
 

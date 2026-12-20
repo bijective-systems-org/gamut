@@ -145,6 +145,113 @@ def check_copy(lib, src, dst):
         np.testing.assert_equal(f["gamut_reason_flux"][:], np.isnan(FLUX))
 
 
+def check_support_dimensions(lib, folder):
+    # Two supports share one coordinate scale. Equal lengths of the volume
+    # and its site axis make a transposition invisible in the extents.
+    points = {"rake": np.array([[0.], [0.25], [0.5]]),
+              "wing": np.arange(9, dtype="f8").reshape(3, 3),
+              "tail": np.array([[3., 2., 1.]])}
+    scales = {"rake": "gamut_x", "wing": "gamut_xyz", "tail": "gamut_xyz"}
+    for variant in ("good", "unused", "swapped", "wrong"):
+        src = folder / f"coordinates-{variant}.nc"
+        with netCDF4.Dataset(src, "w", format="NETCDF4", clobber=False) as f:
+            f.gamut_draft = "gamut-draft/2"
+            f.createDimension("row", 1)
+            f.createVariable("row", "i8", ("row",), contiguous=True)[:] = [17]
+            f.createDimension("gamut_x", 1)
+            f.createDimension("gamut_xyz", 3)
+            if variant == "unused":
+                f.createDimension("gamut_xy", 2)
+            for name, data in points.items():
+                f.createDimension(name, len(data))
+                ids = f.createVariable(name, "i8", (name,), contiguous=True)
+                ids.gamut_kind = "support"
+                ids[:] = np.arange(len(data))
+                dims = (name, scales[name])
+                if variant == "swapped" and name == "wing":
+                    dims = dims[::-1]
+                if variant == "wrong" and name == "rake":
+                    dims = (name, "row")
+                v = f.createVariable("gamut_points_" + name, "f8", dims, contiguous=True)
+                v.gamut_kind = "points"
+                v.units = "m"
+                v[:] = data
+        if variant != "good":
+            with np.testing.assert_raises(ExchangeError):
+                with lib.open_study(src):
+                    raise AssertionError(f"accepted {variant} scale")
+            continue
+        dst = folder / "coordinates-copy.nc"
+        with lib.open_study(src) as study:
+            for name, data in points.items():
+                np.testing.assert_equal(study.support(name)[2], data)
+            study.create(dst)
+        with netCDF4.Dataset(dst) as f:
+            np.testing.assert_equal(set(f.dimensions), {"row", "gamut_x", "gamut_xyz", *points})
+            for name, data in points.items():
+                v = f["gamut_points_" + name]
+                np.testing.assert_equal(v.dimensions, (name, scales[name]))
+                np.testing.assert_equal(v[:], data)
+
+
+def check_support_revision(lib, folder):
+    # The batch lists both sites in reverse order. Changing one z or the
+    # width of an empty set must still be detected.
+    def fill(s, batch, conflict=""):
+        s.set_rows(np.array([12 if batch else 11], dtype="i8"))
+        s.add_support("empty", "m", np.empty(0, dtype="i8"),
+                      np.empty((0, 2 if conflict == "empty" else 1)))
+        ids = np.array([3, 9], dtype="i8")
+        points = np.array([[1., 0., 5.], [1., 0., 6.]])
+        if batch:
+            ids, points = ids[::-1].copy(), points[::-1].copy()
+        s.add_support("fixed", "m", ids, points)
+        if conflict == "z":
+            points[0, 2] = 7.
+        if conflict == "width":
+            points = points[:, :2].copy()
+        instances = np.array([4], dtype="i8")
+        offsets = np.array([0, 2], dtype="i8")
+        if batch and not conflict:
+            # A second instance has no observations yet. Its full geometry survives.
+            instances = np.array([4, 6], dtype="i8")
+            offsets = np.array([0, 2, 3], dtype="i8")
+            points = np.vstack((points, [3., 4., 11.]))
+            catalog_ids = np.append(ids, 9)
+        else:
+            catalog_ids = ids
+        s.add_changing_support("frame", "m", instances, offsets, catalog_ids, points,
+                               np.array([0], dtype="i8"))
+        s.add_quantity("speed", "m/s", ids.astype("f8") + batch, "frame")
+        s.add_quantity("pressure", "Pa", ids.astype("f8")[None, :] + batch, "fixed")
+
+    dst = folder / "frames.nc"
+    with lib.new_study() as base:
+        base.set_text("file_id", "rig")
+        base.set_revision(1)
+        fill(base, False)
+        for case in ("empty", "z", "width"):
+            with lib.new_study() as batch:
+                fill(batch, True, case)
+                with np.testing.assert_raises(ExchangeError) as error:
+                    base.create_revision(batch, 2, dst)
+                np.testing.assert_equal(error.exception.rule, "R3")
+                np.testing.assert_equal(dst.exists(), False)
+        with lib.new_study() as batch:
+            fill(batch, True)
+            np.testing.assert_equal(base.create_revision(batch, 2, dst)[0], 1)
+    with lib.open_study(dst) as study:
+        np.testing.assert_equal(study.support("empty")[2].shape, (0, 1))
+        _, instances, offsets, ids, points = study.catalog("frame")
+        np.testing.assert_equal(instances, [4, 6])
+        np.testing.assert_equal(offsets, [0, 2, 3])
+        np.testing.assert_equal(ids, [3, 9, 9])
+        np.testing.assert_equal(points, [[1., 0., 5.], [1., 0., 6.], [3., 4., 11.]])
+        np.testing.assert_equal(study.quantity("pressure")[2], [[3., 9.], [4., 10.]])
+        block = study.changing_block("speed", "frame", np.array([11, 12], dtype="i8"))
+        np.testing.assert_equal(block.values, [3., 9., 4., 10.])
+
+
 def check_revision(lib, dst):
     def fill(s, row, dtype, labels, conflict=None):
         s.set_rows(np.array([row], dtype="i8"))
@@ -315,5 +422,7 @@ if __name__ == "__main__":
         source = Path(folder) / "source.nc"
         write(source)
         check_copy(library, source, Path(folder) / "copy.nc")
+        check_support_dimensions(library, Path(folder))
+        check_support_revision(library, Path(folder))
         check_revision(library, Path(folder) / "revision.nc")
         check_conflicts(library, source, Path(folder) / "conflict.nc")
