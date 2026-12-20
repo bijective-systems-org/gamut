@@ -34,6 +34,9 @@ const double kNetcdfFillDouble = 0x1.ep+122;
 // (NC_FILL_INT64). No stored value of that type may equal it.
 const float kNetcdfFillFloat = 0x1.ep+122f;
 const std::int64_t kNetcdfFillInt64 = -9223372036854775806LL;
+// netCDF's default fill value for int (NC_FILL_INT), which no raw int32
+// mesh label code may equal.
+const std::int32_t kNetcdfFillInt32 = -2147483647;
 
 static_assert(std::numeric_limits<double>::is_iec559 && sizeof(double) == 8,
               "float64 quantity values are IEEE binary64");
@@ -69,6 +72,9 @@ const std::size_t kMaxQuantityAxes = 8;
 // Categorical row labels a study holds; each has a dictionary of 1 to
 // kMaxLabels entries, each as an axis label.
 const std::size_t kMaxRowLabels = 64;
+// Mesh labels a study holds, static labels of the sites or cells of fixed
+// supports.
+const std::size_t kMaxMeshLabels = 64;
 // The coordinates of each point of a support, its width: 1, 2 or 3. A
 // support declares its own; a study may hold supports of several widths.
 const std::size_t kMinDimensions = 1;
@@ -379,6 +385,28 @@ const char kCategoricalRole[] = "categorical";
 const char kSplitRole[] = "split";
 const char kStatusRole[] = "status";
 
+// A static label of the sites or cells of one fixed support: one code per
+// site (Association::Node), in the support's site order, or per cell
+// (Association::Cell), in its cell order, the same for every row and held
+// once, however many rows the study has, none included. It is not part of
+// the support's identity. With a dictionary, `categories` is ordered as a
+// row label's (1 to kMaxLabels unique entries, kept in the producer's order
+// with unused ones) and each code is a zero-based position in it. Without
+// one, each code is a raw signed ID: negative, repeated, sparse and above
+// 2^53 are all allowed, only not netCDF's default fill value of `dtype`,
+// and always representable in it. `dtype` is the stored width, Int32 (the
+// default) or Int64; codes are held as int64, 8 bytes each. Its name shares
+// the namespace of supports, axes, quantities, correspondences and row
+// labels. It has no role, units, missing value or group link.
+struct MeshLabel {
+  std::string name;
+  Association association = Association::Node;
+  std::string support;
+  std::vector<std::string> categories;
+  DType dtype = DType::Int32;
+  std::vector<std::int64_t> codes;
+};
+
 // The float64 values of `q`. A quantity of another type is refused, with no
 // rule: `call`, as messages name it, reads float64 values only and converts
 // none.
@@ -418,6 +446,7 @@ struct Study {
   std::vector<Quantity> quantities;
   std::vector<Correspondence> correspondences;
   std::vector<RowLabel> labels;
+  std::vector<MeshLabel> mesh_labels;
   // The group label naming which rows a model is to generalise across, or
   // absent: a claim only, never used to select rows. check_links decides it.
   std::optional<std::string> generalisation_group;
@@ -429,6 +458,7 @@ struct Study {
   const Quantity* find_quantity(const std::string& name) const;
   const Correspondence* find_correspondence(const std::string& name) const;
   const RowLabel* find_label(const std::string& name) const;
+  const MeshLabel* find_mesh_label(const std::string& name) const;
 };
 
 // The paths refusals carry: "support/<name>" and so on.
@@ -438,6 +468,7 @@ std::string quantity_path(const std::string& name);
 std::string quantity_description(const Quantity& q);
 std::string correspondence_path(const std::string& name);
 std::string label_path(const std::string& name);
+std::string mesh_label_path(const std::string& name);
 // The path of the study's generalisation group.
 extern const char kGeneralisationGroupPath[];
 
@@ -885,6 +916,24 @@ void set_relation(Study& study, const std::string& quantity, Relation relation);
 // second status label (X2), and its bytes within the limit (X11). A
 // refusal leaves the study unchanged.
 void add_row_label(Study& study, RowLabel l);
+// The code count a mesh label `l` needs in `study`, decided from its
+// declaration alone, before any code is read: its name (X3); its
+// association Node or Cell (X2); its support a support of the study (X3)
+// and fixed (X3); for a cell label, a support with cells (X14). Returns the
+// support's sites or cells, never multiplied by the rows.
+std::size_t check_mesh_label_shape(const Study& study, const MeshLabel& l);
+// A mesh label against `study`: check_mesh_label_shape; its dtype Int32 or
+// Int64 (X2); a dictionary, when it has one, of at most kMaxLabels entries
+// (X11), each a legal label as an axis's (X3), none twice (X7); one code per
+// site or cell (X5); with a dictionary each code a position in it (X7);
+// without one each code representable in its dtype (X4) and not netCDF's
+// default fill value of that dtype (X8).
+void check_mesh_label(const Study& study, const MeshLabel& l);
+// Adds `l` to `study` once it is decided against it: not a prediction (P7),
+// its name free (X3), room for one more mesh label (X11), check_mesh_label,
+// and its codes' bytes within the limit (X11). A refusal leaves the study
+// unchanged.
+void add_mesh_label(Study& study, MeshLabel l);
 // Everything of `q` but its declaration as check_quantity_shape and
 // check_values decide it, then the declaration (check_declaration).
 void check_quantity(const Study& study, const Quantity& q);
@@ -916,8 +965,8 @@ void check_row_limits(const Study& study, std::uint64_t rows, const std::set<std
 // The numeric datasets a builder adds beside rows and quantities, by the
 // elements they count: a support's sites (an ID and a point each, priced by
 // site_bytes), an axis's positions (a coordinate, or the position of a
-// label), a correspondence's pairs (two IDs) and a row label's codes (8
-// bytes each as held, whatever their stored width).
+// label), a correspondence's pairs (two IDs) and a row or mesh label's codes
+// (8 bytes each as held, whatever their stored width).
 enum class Piece { Support, Axis, Correspondence, Label };
 
 // The bytes read in total (SPEC.md section 5) once `study` holds one more

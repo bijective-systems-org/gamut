@@ -102,14 +102,14 @@ DType quantity_dtype_in(int code) {
   return t;
 }
 
-// A caller's stored width of row label codes: GAMUT_INT32 or GAMUT_INT64,
+// A caller's stored width of label codes: GAMUT_INT32 or GAMUT_INT64,
 // the core's DType numbers. Any other is refused before anything else is
 // read.
 DType label_dtype_in(int code) {
   DType t = DType::Int32;
   need(gamut_core::dtype_from_int(code, &t) && (t == DType::Int32 || t == DType::Int64),
        "dtype " + std::to_string(code) +
-           " is not a width of row label codes; it is GAMUT_INT32 or GAMUT_INT64");
+           " is not a width of label codes; it is GAMUT_INT32 or GAMUT_INT64");
   return t;
 }
 
@@ -373,6 +373,45 @@ const ex::Axis& axis_of(const gamut_exchange* s, int64_t index, ex::AxisKind kin
                             : a.kind == ex::AxisKind::Index ? "positional" : "label") +
                            " axis");
   return a;
+}
+
+ex::Association mesh_association(int dimension) {
+  need(dimension == GAMUT_EXCHANGE_SITE_DIMENSION || dimension == GAMUT_EXCHANGE_CELL_DIMENSION,
+       "a mesh label needs GAMUT_EXCHANGE_SITE_DIMENSION or GAMUT_EXCHANGE_CELL_DIMENSION");
+  return dimension == GAMUT_EXCHANGE_CELL_DIMENSION ? ex::Association::Cell : ex::Association::Node;
+}
+
+template <class Label>
+void label_category_out(const Label& l, int64_t position, char* category, size_t category_size,
+                        size_t* length) {
+  need(position >= 0 && static_cast<std::uint64_t>(position) < l.categories.size(),
+       "there is no category " + std::to_string(position) + "; \"" + l.name + "\" has " +
+           std::to_string(l.categories.size()));
+  const std::string& v = l.categories[static_cast<std::size_t>(position)];
+  text_fits(v, category, category_size, "the category");
+  put(length, v.size());
+  text_out(v, category, category_size, "the category");
+}
+
+template <class Label>
+void label_codes_out(const Label& l, int dtype, void* codes, int64_t capacity, int64_t* n_codes) {
+  // The caller names the width its buffer holds; only the label's own
+  // fills it, so no code is given in another width.
+  const DType want = label_dtype_in(dtype);
+  need(want == l.dtype, "\"" + l.name + "\" stores " + gamut_core::dtype_name(l.dtype) +
+                            " codes and " + gamut_core::dtype_name(want) +
+                            " codes are asked for; use the declared width");
+  const std::size_t n = l.codes.size();
+  fits(codes, capacity, n, "the codes");
+  put(n_codes, count_of(n));
+  if (codes == nullptr) return;
+  if (l.dtype == DType::Int64) {
+    array_out(l.codes, static_cast<std::int64_t*>(codes), capacity, "the codes");
+  } else {
+    // The core checked every code against the declared width.
+    auto* out = static_cast<std::int32_t*>(codes);
+    for (std::size_t r = 0; r < n; ++r) out[r] = static_cast<std::int32_t>(l.codes[r]);
+  }
 }
 
 int add_typed_quantity(ex::Association at, gamut_exchange* s, const char* name,
@@ -948,13 +987,7 @@ int gamut_exchange_row_label_category(const gamut_exchange* s, int64_t index, in
   try {
     clear(err);
     const ex::RowLabel& l = at_index(study_of(s).labels, index, "row label");
-    need(position >= 0 && static_cast<std::uint64_t>(position) < l.categories.size(),
-         "there is no category " + std::to_string(position) + "; \"" + l.name + "\" has " +
-             std::to_string(l.categories.size()));
-    const std::string& v = l.categories[static_cast<std::size_t>(position)];
-    text_fits(v, category, category_size, "the category");
-    put(length, v.size());
-    text_out(v, category, category_size, "the category");
+    label_category_out(l, position, category, category_size, length);
     return 0;
   } catch (...) {
     return fail(err);
@@ -967,24 +1000,89 @@ int gamut_exchange_row_label_codes(const gamut_exchange* s, int64_t index, int d
   try {
     clear(err);
     const ex::RowLabel& l = at_index(study_of(s).labels, index, "row label");
-    // The caller names the width its buffer holds; only the label's own
-    // fills it, so no code is given in another width.
-    const DType want = label_dtype_in(dtype);
-    need(want == l.dtype, "\"" + l.name + "\" stores " + gamut_core::dtype_name(l.dtype) +
-                              " codes and " + gamut_core::dtype_name(want) +
-                              " codes are asked for; codes are never converted. "
-                              "gamut_exchange_row_label gives the dtype");
-    const std::size_t n = l.codes.size();
-    fits(codes, capacity, n, "the codes");
-    put(n_codes, count_of(n));
-    if (codes == nullptr) return 0;
-    if (l.dtype == DType::Int64) {
-      array_out(l.codes, static_cast<std::int64_t*>(codes), capacity, "the codes");
-    } else {
-      // Each code is a position below 256, exact in int32.
-      auto* out = static_cast<std::int32_t*>(codes);
-      for (std::size_t r = 0; r < n; ++r) out[r] = static_cast<std::int32_t>(l.codes[r]);
+    label_codes_out(l, dtype, codes, capacity, n_codes);
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_add_mesh_label(
+    gamut_exchange* s, const char* name, const char* support, int dimension,
+    const char* const* categories, int64_t n_categories, int dtype, const void* codes,
+    int64_t n_codes, gamut_error* err) {
+  try {
+    clear(err);
+    ex::Study& study = buildable(s);
+    room(study.mesh_labels.size(), ex::kMaxMeshLabels, "mesh labels");
+    ex::MeshLabel l;
+    l.dtype = label_dtype_in(dtype);
+    l.name = text_in(name, kMaxInputBytes, "the name");
+    l.support = text_in(support, kMaxInputBytes, "the support");
+    l.association = mesh_association(dimension);
+    l.categories = names_in(categories, n_categories, ex::kMaxLabels, "categories");
+    const std::size_t n = count_in(n_codes, ex::kMaxSites, "codes");
+    const std::size_t expected = ex::check_mesh_label_shape(study, l);
+    if (n != expected) {
+      const std::string path = ex::mesh_label_path(l.name);
+      throw Error("X5", path + " is given " + std::to_string(n) + " codes and needs " +
+                            std::to_string(expected), path);
     }
+    ex::check_bytes_with(study, ex::Piece::Label, n);
+    l.codes = l.dtype == DType::Int64 ? codes_in<std::int64_t>(codes, n)
+                                      : codes_in<std::int32_t>(codes, n);
+    ex::add_mesh_label(study, std::move(l));
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_mesh_label(
+    const gamut_exchange* s, int64_t index, char* name, size_t name_size, char* support,
+    size_t support_size, int* dimension, int64_t* n_categories, int* dtype,
+    int64_t* n_codes, gamut_error* err) {
+  try {
+    clear(err);
+    const auto& l = at_index(study_of(s).mesh_labels, index, "mesh label");
+    text_fits(l.name, name, name_size, "the name");
+    text_fits(l.support, support, support_size, "the support");
+    text_out(l.name, name, name_size, "the name");
+    text_out(l.support, support, support_size, "the support");
+    put(dimension, l.association == ex::Association::Cell ? int(GAMUT_EXCHANGE_CELL_DIMENSION)
+                                                         : int(GAMUT_EXCHANGE_SITE_DIMENSION));
+    put(n_categories, count_of(l.categories.size()));
+    put(dtype, static_cast<int>(l.dtype));
+    put(n_codes, count_of(l.codes.size()));
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_mesh_label_category(
+    const gamut_exchange* s, int64_t index, int64_t position, char* category,
+    size_t category_size, size_t* length, gamut_error* err) {
+  try {
+    clear(err);
+    const auto& l = at_index(study_of(s).mesh_labels, index, "mesh label");
+    label_category_out(l, position, category, category_size, length);
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_mesh_label_codes(
+    const gamut_exchange* s, int64_t index, const char* support, int dimension, int dtype,
+    void* codes, int64_t capacity, int64_t* n_codes, gamut_error* err) {
+  try {
+    clear(err);
+    const auto& l = at_index(study_of(s).mesh_labels, index, "mesh label");
+    need(l.support == text_in(support, kMaxInputBytes, "the support") &&
+             l.association == mesh_association(dimension),
+         l.name + " does not label the requested dimension of that support");
+    label_codes_out(l, dtype, codes, capacity, n_codes);
     return 0;
   } catch (...) {
     return fail(err);
@@ -1097,6 +1195,7 @@ int gamut_exchange_count(const gamut_exchange* s, int what, int64_t* n, gamut_er
       case GAMUT_EXCHANGE_CORRESPONDENCES: put(n, count_of(study.correspondences.size())); break;
       case GAMUT_EXCHANGE_AXES: put(n, count_of(study.axes.size())); break;
       case GAMUT_EXCHANGE_ROW_LABELS: put(n, count_of(study.labels.size())); break;
+      case GAMUT_EXCHANGE_MESH_LABELS: put(n, count_of(study.mesh_labels.size())); break;
       default: throw Error("", "collection " + std::to_string(what) + " is unknown");
     }
     return 0;
@@ -1128,6 +1227,7 @@ int gamut_exchange_find(const gamut_exchange* s, int what, const char* name, int
         break;
       case GAMUT_EXCHANGE_AXES: search(study.axes, "axis"); break;
       case GAMUT_EXCHANGE_ROW_LABELS: search(study.labels, "row label"); break;
+      case GAMUT_EXCHANGE_MESH_LABELS: search(study.mesh_labels, "mesh label"); break;
       default: throw Error("", "collection " + std::to_string(what) + " is unknown");
     }
     return 0;

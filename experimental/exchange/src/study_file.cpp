@@ -150,6 +150,9 @@ const char kConstantKind[] = "constant";
 const char kCorrespondenceKind[] = "correspondence";
 // A categorical row label; not a label axis, which is "labels".
 const char kRowLabelKind[] = "label";
+// A mesh label of a fixed support's sites, or of its cells.
+const char kNodeLabelKind[] = "node_label";
+const char kCellLabelKind[] = "cell_label";
 const char kReasonsKind[] = "reasons";
 const char kPayloadKind[] = "payload";
 
@@ -423,27 +426,42 @@ void write_attribution(File& f, const Attribution& a) {
   f.write_attr("/", kOutputAttr, text(a.output));
 }
 
-// Each row label on the row dimension: its codes in their stored width,
-// int32 unless it is int64, with its role and dictionary.
+std::string mesh_label_scale(const MeshLabel& l) {
+  return l.association == Association::Cell ? cells_of(l.support) : l.support;
+}
+
+// Each label has one dimension and one stored width, regardless of what
+// its codes identify. Validation has checked that every code fits.
+template <class Label>
+void write_codes(File& f, const Label& l, const std::string& scale) {
+  const hsize_t n = extent(l.codes.size());
+  if (l.dtype == DType::Int64) {
+    write_array(f, l.name, DType::Int64, {n}, l.codes.data(), {scale});
+    f.write_attr(at_root(l.name), kDtypeAttr, text(dtype_name(DType::Int64)));
+  } else {
+    std::vector<std::int32_t> stored(l.codes.size());
+    for (std::size_t i = 0; i < stored.size(); ++i) {
+      stored[i] = static_cast<std::int32_t>(l.codes[i]);
+    }
+    write_array(f, l.name, DType::Int32, {n}, stored.data(), {scale});
+  }
+}
+
 void write_labels(File& f, const Study& s) {
-  const hsize_t rows = extent(s.rows.size());
   for (const RowLabel& l : s.labels) {
     const std::string path = at_root(l.name);
-    if (l.dtype == DType::Int64) {
-      write_array(f, l.name, DType::Int64, {rows}, l.codes.data(), {kRow});
-      f.write_attr(path, kDtypeAttr, text(dtype_name(DType::Int64)));
-    } else {
-      // Each code is a position in a dictionary of at most 256 entries, so
-      // int32 holds it exactly.
-      std::vector<std::int32_t> stored(l.codes.size());
-      for (std::size_t r = 0; r < stored.size(); ++r) {
-        stored[r] = static_cast<std::int32_t>(l.codes[r]);
-      }
-      write_array(f, l.name, DType::Int32, {rows}, stored.data(), {kRow});
-    }
+    write_codes(f, l, kRow);
     f.write_attr(path, kKindAttr, text(kRowLabelKind));
     f.write_attr(path, kRoleAttr, text(l.role));
     f.write_attr(path, kLabelsAttr, text(join_names(l.categories)));
+  }
+  for (const MeshLabel& l : s.mesh_labels) {
+    const std::string path = at_root(l.name);
+    write_codes(f, l, mesh_label_scale(l));
+    f.write_attr(path, kKindAttr,
+                 text(l.association == Association::Cell ? kCellLabelKind : kNodeLabelKind));
+    f.write_attr(path, kSupportAttr, text(l.support));
+    if (!l.categories.empty()) f.write_attr(path, kLabelsAttr, text(join_names(l.categories)));
   }
 }
 
@@ -578,6 +596,20 @@ DType declared_dtype(const Attrs& attrs, const std::string& subject) {
               subject);
 }
 
+// The stored width a row or mesh label declares: int32 unless it declares
+// int64, the one form of each; the dataset must be exactly that type even
+// when it holds no code (X4).
+DType label_dtype(const Attrs& attrs, const std::string& subject) {
+  const auto declared = attrs.find(kDtypeAttr);
+  if (declared == attrs.end()) return DType::Int32;
+  const std::string& given = declared->second.as_text();
+  need(given == dtype_name(DType::Int64), "X2",
+       subject + ": " + kDtypeAttr + " is " + quoted(given) +
+           "; it is \"int64\", and absent for int32 codes",
+       subject);
+  return DType::Int64;
+}
+
 // A root member that is not the layout's, with its gamut_kind.
 struct Named {
   std::string name;
@@ -693,9 +725,18 @@ class Reader {
                                          const std::vector<hsize_t>& want,
                                          const std::string& subject);
   Correspondence read_correspondence(const std::string& name, const std::vector<RawAttr>& raw);
-  // A row label of a study of `rows` rows: its codes of exactly the stored
-  // width it declares, int32 unless int64, even with no rows (X4).
+  // One code per position on the declared scale. The storage width
+  // must agree even with zero positions.
+  std::vector<std::int64_t> read_codes(const std::string& name, const Attrs& attrs, DType dtype,
+                                        std::size_t count, const std::string& scale,
+                                        const std::string& subject);
   RowLabel read_label(const std::string& name, const std::vector<RawAttr>& raw, std::size_t rows);
+  // A mesh label of the kind `kind` on a support of `study`, whose supports
+  // are read: its support decided by the core (X3, X14) before its dataset,
+  // of exactly the stored width it declares (X4), one code per site or cell
+  // (X5) on that support's own scale (X6), with no row axis.
+  MeshLabel read_mesh_label(const std::string& name, const std::string& kind,
+                            const std::vector<RawAttr>& raw, const Study& study);
   // Counts `bytes` more of values held, refused (X11) past the limit.
   void charge(std::size_t bytes, const std::string& subject);
 
@@ -1563,6 +1604,41 @@ Correspondence Reader::read_correspondence(const std::string& name,
   return c;
 }
 
+std::vector<std::string> label_categories(const Attrs& attrs, const std::string& subject,
+                                          bool required) {
+  const auto labels = attrs.find(kLabelsAttr);
+  if (labels == attrs.end()) {
+    need(!required, "X2", subject + " is missing its " + kLabelsAttr, subject);
+    return {};
+  }
+  const std::string& joined = labels->second.as_text();
+  need(joined.size() <= kMaxLabelsBytes, "X11",
+       subject + ": " + kLabelsAttr + " is longer than " + std::to_string(kMaxLabelsBytes) +
+           " bytes", subject);
+  // Absent means raw IDs. An empty dictionary cannot round-trip as absent.
+  need(!joined.empty(), "X7", subject + " declares an empty dictionary", subject);
+  return split_names(joined);
+}
+
+std::vector<std::int64_t> Reader::read_codes(const std::string& name, const Attrs& attrs,
+                                              DType dtype, std::size_t count,
+                                              const std::string& scale,
+                                              const std::string& subject) {
+  const bool wide = dtype == DType::Int64;
+  const DsetInfo info = values(name, wide ? H5T_STD_I64LE : H5T_STD_I32LE, 1, subject);
+  need(info.shape[0] == extent(count), "X5",
+       subject + " holds " + std::to_string(info.shape[0]) + " codes for " +
+           std::to_string(count) + " positions on " + quoted(scale), subject);
+  check_axes(name, info, attrs, {scale}, subject);
+  if (wide) return read_all<std::int64_t>(name, info, dtype, subject);
+
+  // The core holds int64 codes. Account for the difference before read_all
+  // charges the stored width and allocates the buffer.
+  charge(count * (sizeof(std::int64_t) - sizeof(std::int32_t)), subject);
+  const auto stored = read_all<std::int32_t>(name, info, dtype, subject);
+  return std::vector<std::int64_t>(stored.begin(), stored.end());
+}
+
 RowLabel Reader::read_label(const std::string& name, const std::vector<RawAttr>& raw,
                             std::size_t rows) {
   const std::string subject = label_path(name);
@@ -1576,41 +1652,31 @@ RowLabel Reader::read_label(const std::string& name, const std::vector<RawAttr>&
   need(role != attrs.end(), "X2", subject + " has no " + kRoleAttr + "; a row label has a role",
        subject);
   l.role = role->second.as_text();
-  const auto labels = attrs.find(kLabelsAttr);
-  need(labels != attrs.end(), "X2", subject + " is missing its " + kLabelsAttr, subject);
-  const std::string& joined = labels->second.as_text();
-  need(joined.size() <= kMaxLabelsBytes, "X11",
-       subject + ": " + kLabelsAttr + " is longer than " + std::to_string(kMaxLabelsBytes) +
-           " bytes",
+  l.categories = label_categories(attrs, subject, true);
+  l.dtype = label_dtype(attrs, subject);
+  l.codes = read_codes(name, attrs, l.dtype, rows, kRow, subject);
+  return l;
+}
+
+MeshLabel Reader::read_mesh_label(const std::string& name, const std::string& kind,
+                                  const std::vector<RawAttr>& raw, const Study& study) {
+  const std::string subject = mesh_label_path(name);
+  const Attrs attrs = checked(name, raw,
+                              {{kKindAttr, AttrKind::Text}, {kSupportAttr, AttrKind::Text},
+                               {kLabelsAttr, AttrKind::Text}, {kDtypeAttr, AttrKind::Text}},
+                              subject);
+  MeshLabel l;
+  l.name = name;
+  l.association = kind == kCellLabelKind ? Association::Cell : Association::Node;
+  const auto support = attrs.find(kSupportAttr);
+  need(support != attrs.end(), "X2",
+       subject + " names no " + kSupportAttr + "; a mesh label names the fixed support it labels",
        subject);
-  l.categories = split_names(joined);
-  // The stored width: int32 unless it declares int64, the one form of each;
-  // the dataset must be exactly that type even with no rows (X4).
-  const auto declared = attrs.find(kDtypeAttr);
-  if (declared != attrs.end()) {
-    const std::string& given = declared->second.as_text();
-    need(given == dtype_name(DType::Int64), "X2",
-         subject + ": " + kDtypeAttr + " is " + quoted(given) +
-             "; it is \"int64\", and absent for int32 codes",
-         subject);
-    l.dtype = DType::Int64;
-  }
-  const bool wide = l.dtype == DType::Int64;
-  const DsetInfo info = values(name, wide ? H5T_STD_I64LE : H5T_STD_I32LE, 1, subject);
-  need(info.shape[0] == extent(rows), "X5",
-       subject + " holds " + std::to_string(info.shape[0]) + " codes for " +
-           std::to_string(rows) + " rows; it has one per row",
-       subject);
-  check_axes(name, info, attrs, {kRow}, subject);
-  if (wide) {
-    l.codes = read_all<std::int64_t>(name, info, DType::Int64, subject);
-    return l;
-  }
-  // Held as int64: the copy counts too, so a label counts the 8 bytes per
-  // code that validation counts, whatever its stored width.
-  const std::vector<std::int32_t> stored = read_all<std::int32_t>(name, info, DType::Int32, subject);
-  charge(stored.size() * (sizeof(std::int64_t) - sizeof(std::int32_t)), subject);
-  l.codes.assign(stored.begin(), stored.end());
+  l.support = support->second.as_text();
+  l.categories = label_categories(attrs, subject, false);
+  l.dtype = label_dtype(attrs, subject);
+  const std::size_t count = check_mesh_label_shape(study, l);
+  l.codes = read_codes(name, attrs, l.dtype, count, mesh_label_scale(l), subject);
   return l;
 }
 
@@ -1794,7 +1860,7 @@ Study Reader::read() {
 
   study.rows = read_rows();
 
-  std::vector<Named> supports, axes, quantities, correspondences, labels;
+  std::vector<Named> supports, axes, quantities, correspondences, labels, mesh_labels;
   for (Named& n : named_objects()) {
     if (n.kind == kSupportKind || n.kind == kChangingKind) {
       supports.push_back(std::move(n));
@@ -1808,6 +1874,8 @@ Study Reader::read() {
       correspondences.push_back(std::move(n));
     } else if (n.kind == kRowLabelKind) {
       labels.push_back(std::move(n));
+    } else if (n.kind == kNodeLabelKind || n.kind == kCellLabelKind) {
+      mesh_labels.push_back(std::move(n));
     } else {
       throw Error("X2", quoted(n.name) + " is of the kind " + quoted(n.kind) +
                             ", which this draft does not define in a study", n.name);
@@ -1819,6 +1887,10 @@ Study Reader::read() {
        "X11",
        "the file holds more supports, axes, quantities, correspondences or row labels than this "
        "draft reads",
+       "");
+  need(mesh_labels.size() <= kMaxMeshLabels, "X11",
+       "the file holds " + std::to_string(mesh_labels.size()) +
+           " mesh labels; this draft reads at most " + std::to_string(kMaxMeshLabels),
        "");
 
   study.supports = read_supports(supports, study.rows.size());
@@ -1835,6 +1907,9 @@ Study Reader::read() {
   }
   for (const Named& l : labels) {
     study.labels.push_back(read_label(l.name, l.raw, study.rows.size()));
+  }
+  for (const Named& l : mesh_labels) {
+    study.mesh_labels.push_back(read_mesh_label(l.name, l.kind, l.raw, study));
   }
 
   need(unclaimed_.empty(), "X2",

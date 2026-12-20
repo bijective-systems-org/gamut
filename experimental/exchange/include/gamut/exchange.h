@@ -67,7 +67,8 @@ enum {
   GAMUT_EXCHANGE_QUANTITIES = 2,
   GAMUT_EXCHANGE_CORRESPONDENCES = 3,
   GAMUT_EXCHANGE_AXES = 4,
-  GAMUT_EXCHANGE_ROW_LABELS = 5
+  GAMUT_EXCHANGE_ROW_LABELS = 5,
+  GAMUT_EXCHANGE_MESH_LABELS = 6
 };
 
 /* The kinds of a fixed axis, for gamut_exchange_axis. */
@@ -496,6 +497,35 @@ GAMUT_API int gamut_exchange_row_label_category(const gamut_exchange* s, int64_t
 GAMUT_API int gamut_exchange_row_label_codes(const gamut_exchange* s, int64_t index, int dtype,
                                              void* codes, int64_t capacity, int64_t* n_codes,
                                              gamut_error* err);
+
+/* --- Mesh labels (SPEC.md section 2.10) ---------------------------------------
+ * One fixed support, one code per site or per cell in storage order,
+ * even with no rows. dimension is GAMUT_EXCHANGE_SITE_DIMENSION or
+ * GAMUT_EXCHANGE_CELL_DIMENSION. dtype is GAMUT_INT32 or GAMUT_INT64.
+ * With n_categories 0, the codes are signed identifiers. Otherwise each
+ * code is a zero-based position in the ordered dictionary. Neither form
+ * carries a row role, units or missing reasons. */
+GAMUT_API int gamut_exchange_add_mesh_label(
+    gamut_exchange* s, const char* name, const char* support, int dimension,
+    const char* const* categories, int64_t n_categories, int dtype, const void* codes,
+    int64_t n_codes, gamut_error* err);
+/* Query the support, dimension and width before requesting codes. Use
+ * GAMUT_EXCHANGE_MESH_LABELS for count and find. Pass NULL for unwanted
+ * outputs. Nothing is written unless the requested strings fit. */
+GAMUT_API int gamut_exchange_mesh_label(
+    const gamut_exchange* s, int64_t index, char* name, size_t name_size, char* support,
+    size_t support_size, int* dimension, int64_t* n_categories, int* dtype,
+    int64_t* n_codes, gamut_error* err);
+/* One dictionary entry, as for gamut_exchange_row_label_category. */
+GAMUT_API int gamut_exchange_mesh_label_category(
+    const gamut_exchange* s, int64_t index, int64_t position, char* category,
+    size_t category_size, size_t* length, gamut_error* err);
+/* Codes in the declared type, in site or cell order. Requires the expected
+ * support and dimension even if lengths match. capacity counts elements.
+ * Pass NULL for codes to query the count. No output changes on failure. */
+GAMUT_API int gamut_exchange_mesh_label_codes(
+    const gamut_exchange* s, int64_t index, const char* support, int dimension, int dtype,
+    void* codes, int64_t capacity, int64_t* n_codes, gamut_error* err);
 
 /* --- Group links -------------------------------------------------------------
  * Two optional links name a row label of the role "group" (X3 for any other

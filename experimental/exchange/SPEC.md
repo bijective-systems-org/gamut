@@ -18,6 +18,8 @@ with:
   belong to the support and apply to every instance, even in an empty
   catalog. Other supports can have different counts and units.
   A fixed support can also declare cells (section 2.10).
+- **mesh labels** give one signed ID or category per site or cell on a
+  fixed support. They describe the geometry even when there are no rows.
 - **axes**: zero or more named, fixed axes, independent of rows and
   supports (section 2.5). A *coordinate axis* is a numeric coordinate
   space: zero or more unique float64 coordinates in the producer's order,
@@ -66,7 +68,7 @@ have written.
 
 ### 2.1 Names
 
-Supports, axes, quantities, row labels and correspondences share a namespace with
+Supports, axes, quantities, row and mesh labels and correspondences share a namespace with
 each other and with `row`. A name is 1 to 128 bytes, a legal netCDF name in
 the sense of `gamut/1` section 9.3, does not begin with `gamut_` (reserved
 for layout), and is not `row`. A legal name never holds `/`, which joins
@@ -412,7 +414,6 @@ sites used by several cells or none. Correspondences still relate sites.
 A cell quantity has one position per cell in cell ID storage order.
 Each position holds a single value or a block over the fixed axes.
 It does not imply a particular sampling point, average or integral.
-There are no mesh labels.
 
 Call `gamut_exchange_set_cells` once after adding the support. Read
 `gamut_exchange_cell_counts` at its support index. Both counts are zero
@@ -424,6 +425,30 @@ at index 1 has role `GAMUT_EXCHANGE_CELL_DIMENSION` and the support's name.
 Read it with `gamut_exchange_cell_block`, giving the expected support and
 row IDs. A span on the support selects positions in the cell vector.
 Row and node value calls refuse cell fields even when the counts agree.
+
+### 2.10.1 Labels on sites and cells
+
+A mesh label names a fixed support and labels either its sites or its
+cells. It has exactly one dimension, the corresponding ID scale in
+storage order. It has no row axis, role, units or missing reasons. A
+point set can have site labels. Only a support with cells can have cell
+labels. Row group references cannot name mesh labels.
+
+- Without a dictionary, every code is a signed identifier. IDs can be
+  negative, repeated or sparse. For example, several faces can carry the
+  same region number.
+- With a dictionary, each code is the zero-based index of a category.
+  Keep the entries in order, including unused entries. The dictionary
+  follows the row label limits in section 2.5.2. An empty dictionary
+  is invalid.
+- Codes must fit the declared int32 or int64 type. Neither width admits
+  its netCDF default fill value (respectively -2147483647 and
+  -9223372036854775806).
+
+Use `GAMUT_EXCHANGE_MESH_LABELS` to count and find these labels.
+`gamut_exchange_mesh_label` gives the support and dimension role.
+Supply both to `gamut_exchange_mesh_label_codes`. A category count of
+zero means the label has no dictionary.
 
 ## 3. HDF5 layout
 
@@ -441,6 +466,8 @@ dimensions live in the root, as one namespace.
 | `A` (index axis) | int64 `[A]`, positions 0 to n - 1 | `gamut_kind` = `"index"` |
 | `A` (label axis) | int64 `[A]`, coordinate variable: the positions 0 to n - 1 | `gamut_kind` = `"labels"`, `gamut_labels` = the labels joined by `/` |
 | `L` (row label) | int32 or int64 `[row]` | `gamut_kind` = `"label"`, `gamut_role`, `gamut_labels` joined by `/`, `gamut_dtype` = `"int64"` only for int64 codes |
+| `L` (site label) | int32 or int64 `[S]` | `gamut_kind` = `"node_label"`, `gamut_support` = `"S"`, optional `gamut_labels` joined by `/`, `gamut_dtype` = `"int64"` only for int64 codes |
+| `L` (cell label) | int32 or int64 `[gamut_cells_S]` | as for a site label with `gamut_kind` = `"cell_label"` |
 | `Q` (constant) | numeric, HDF5 scalar | `gamut_kind` = `"constant"`, `units` |
 | `Q` (scalar quantity) | numeric `[row]` | `gamut_kind` = `"scalar"`, `units` |
 | `Q` (array quantity) | numeric `[row, A1, ..., Ak]`, k >= 1 | `gamut_kind` = `"array"`, `units`, `gamut_axes` = `"A1/.../Ak"` |
@@ -594,7 +621,7 @@ message.
 |---|---|
 | X1 | not HDF5; no `gamut_draft` marker; a marker other than `gamut-draft/2` |
 | X2 | an incomplete or conflicting relationship, unknown or unexpected content: attribute, member, group, link, `gamut_kind`, an object reached by more than one link, a missing required object; an invalid label or input role, a second status label, a run group on an input other than time, or unpaired bounds, an index axis with labels or units, a label axis without `gamut_labels`, or with units or coordinates; an empty `gamut_axes`; a scalar quantity with `gamut_axes`, or an array quantity without it; a reason plane of no quantity, or not marked `"reasons"` |
-| X3 | an invalid method, target or derivative input, or mismatched result associations, axes or supports; a group reference that does not name a group label, an illegal, reserved, too long or duplicate name; an illegal, empty or too long label; a correspondence on a changing support, a reference to a name that does not exist, including a fixed axis that is not an axis; a quantity using one axis twice |
+| X3 | an invalid method, target or derivative input, or mismatched result associations, axes or supports; a group reference that does not name a group label, an illegal, reserved, too long or duplicate name; an illegal, empty or too long label; a correspondence or mesh label on a changing support, a reference to a name that does not exist, including a fixed axis that is not an axis; a quantity using one axis twice |
 | X4 | a dataset or attribute not of its exact type |
 | X5 | a wrong rank or extent, a value array or reason plane whose length does not match its axes, a block reaching past its quantity or a quantity finished short (section 2.8), a label axis whose labels and positions differ in number, a resizable, chunked, compact, filtered or external dataset, a nonempty value dataset whose storage is not allocated |
 | X6 | a missing, extra, mislabeled or wrong dimension scale, including a quantity or its reason plane attached to another support or axis than the quantity declares, or to its declared axes in another order; inconsistent or incomplete netCDF dimension indices |
@@ -605,7 +632,7 @@ message.
 | X11 | a count above the limits of section 5; a caller's string longer than 65536 bytes |
 | X12 | a reason code outside 0 to 4; a missing value that is not NaN; a reason plane on an integer, on an input or with no missing value |
 | X13 | invalid geometry offsets, instance selection or row offsets (section 2.9) |
-| X14 | invalid cell counts, offsets, type, number of sites or reference to a site, or a cell field on a support without cells, or a builder adding cells twice or to a changing support (section 2.10) |
+| X14 | invalid cell counts, offsets, type, number of sites or reference to a site, or a cell field or cell label on a support without cells, or a builder adding cells twice or to a changing support (section 2.10) |
 
 ## 5. Limits of this prototype
 
@@ -625,7 +652,7 @@ sizes a buffer. Names, units and metadata have the lengths of sections
 | positions per index or coordinate axis | 2^24 |
 | labels per label axis | 256, each 1 to 64 bytes |
 | fixed axes per quantity | 8 |
-| row labels | 64 |
+| row labels, mesh labels | 64 each |
 | quantities | 1024 |
 | values per array | 2^28 |
 | product of an array's nonzero extents (for a quantity rows, sites or cells, and fixed axes) | 2^28, even when another extent is 0 |
@@ -657,7 +684,8 @@ counts before copying arrays. Count 8 bytes per row ID, 8 per site ID,
 8 per coordinate of its point, 8 per axis position and 16 per pair.
 The four vectors of section 2.9 count 8 bytes per entry. Cells count
 8 bytes per ID, offset and site reference and 1 byte per type. Count 8 bytes
-per row label code, including int32 codes held as int64 in memory.
+per row or mesh label code, including int32 codes held as int64 in memory.
+Mesh labels count once regardless of row count.
 New rows replace the old ones in the count. The builder checks a
 quantity's shape at declaration and checks the total again when adding
 the quantity to the study (section 2.8). A refusal leaves the study
@@ -706,6 +734,9 @@ nothing more.
 - Row labels keep their roles, code widths and ordered dictionaries.
   Append each batch code in the same order as the corresponding row ID.
   Both studies must declare the same group references, including absence.
+- Mesh labels must match in name, association, support, code width and
+  ordered dictionary, including absence. Require the same code at each
+  site or cell ID. Keep the base order without appending codes.
 - Each constant retains one value. Require identical units, type and
   value bits, including the sign of zero. Require identical result
   relationships, including optional attributes.
@@ -730,7 +761,7 @@ Each input is first a valid study (section 2), and so is the result.
 |---|---|
 | R1 | a base without `file_id` and `revision`; `r` not greater than the base's revision; a batch with an identity (`file_id`, and so any `revision` or `parent_revision`), even the base's own |
 | R2 | a batch whose marking is not the base's (both absent, or byte for byte equal); a batch with a note or description, which the revision would drop |
-| R3 | conflicting label declarations or group references, a support, axis, quantity, row label or correspondence in one input and not the other; a support of another kind, coordinate count or units, a fixed support or a shared instance with a site ID missing or extra or a site at another point, a fixed support with a different cell ID set, type or ordered sequence of site IDs; an axis of the other kind, with other units, or with other coordinates or labels, or the same in another order; a quantity with another input declaration, element type, units, another association, on another support, or with other fixed axes or the same in another order; a correspondence between other supports, in the other direction, or with another set of pairs of site IDs |
+| R3 | conflicting label declarations, mesh codes at the same ID or group references, a support, axis, quantity, row label, mesh label or correspondence in one input and not the other; a support of another kind, coordinate count or units, a fixed support or a shared instance with a site ID missing or extra or a site at another point, a fixed support with a different cell ID set, type or ordered sequence of site IDs; an axis of the other kind, with other units, or with other coordinates or labels, or the same in another order; a quantity with another input declaration, element type, units, another association, on another support, or with other fixed axes or the same in another order; a correspondence between other supports, in the other direction, or with another set of pairs of site IDs |
 | R4 | a batch with no rows; a batch row ID that is a row of the base |
 
 The batch may list a support's sites, and a correspondence's pairs, in any
@@ -818,7 +849,7 @@ bytes. A reader needs no evaluator to open a model.
 `gamut_exchange_create_model` takes the ports, both complete supports and
 the marking from a layout study. The caller supplies the model identity,
 operator and payload. The new file has no parent. It takes no rows, field
-values, row labels, group references, other quantities, axes,
+values, row or mesh labels, group references, other quantities, axes,
 correspondences, description or note from the layout.
 It records no assumption about which observations trained the model.
 
@@ -925,7 +956,7 @@ A study with an attribution has at least one row and exactly two fixed
 supports, each with at least one site and no cells. Its only quantities are the input
 and output, node quantities on different supports without fixed axes or
 reason planes. It has its own `file_id` and `revision`, with no parent,
-note, description, row label, axis or correspondence (P7). The builders refuse to change it
+note, description, row label, mesh label, axis or correspondence (P7). The builders refuse to change it
 and a revision refuses to extend it
 (P7); it may be inspected and written to a new file unchanged. Part of an
 attribution without the rest is refused (X2).

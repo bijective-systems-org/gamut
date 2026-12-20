@@ -31,7 +31,7 @@ if sys.version_info < (3, 11):
 
 NAME_SIZE = 256  # GAMUT_EXCHANGE_NAME_SIZE
 TEXT_SIZE = 65536  # GAMUT_EXCHANGE_TEXT_SIZE
-SUPPORTS, QUANTITIES, AXES, ROW_LABELS = 1, 2, 4, 5
+SUPPORTS, QUANTITIES, AXES, ROW_LABELS, MESH_LABELS = 1, 2, 4, 5, 6
 # GAMUT_EXCHANGE_PRESENT, _NOT_OBSERVED, _FAILED, _WITHHELD, _UNSPECIFIED
 PRESENT, NOT_OBSERVED, FAILED, WITHHELD, UNSPECIFIED = 0, 1, 2, 3, 4
 REASON_NAMES = {PRESENT: "present", NOT_OBSERVED: "not observed", FAILED: "failed",
@@ -60,6 +60,15 @@ class Cells(NamedTuple):
     types: np.ndarray
     offsets: np.ndarray
     node_ids: np.ndarray
+
+
+class MeshLabel(NamedTuple):
+    """One signed ID or dictionary position per site or cell."""
+
+    support: str
+    dimension: str
+    categories: list[str] | None
+    codes: np.ndarray
 
 
 class ChangingBlock(NamedTuple):
@@ -95,6 +104,14 @@ _SIGNATURES = {
         C.c_int, [_H, _I64, _I64, _BUF, _SZ, _SZP, _ERR]),
     "gamut_exchange_row_label_codes": (
         C.c_int, [_H, _I64, C.c_int, C.c_void_p, _I64, _I64P, _ERR]),
+    "gamut_exchange_add_mesh_label": (
+        C.c_int, [_H, _S, _S, C.c_int, _SP, _I64, C.c_int, C.c_void_p, _I64, _ERR]),
+    "gamut_exchange_mesh_label": (
+        C.c_int, [_H, _I64, _BUF, _SZ, _BUF, _SZ, _INTP, _I64P, _INTP, _I64P, _ERR]),
+    "gamut_exchange_mesh_label_category": (
+        C.c_int, [_H, _I64, _I64, _BUF, _SZ, _SZP, _ERR]),
+    "gamut_exchange_mesh_label_codes": (
+        C.c_int, [_H, _I64, _S, C.c_int, C.c_int, C.c_void_p, _I64, _I64P, _ERR]),
     "gamut_exchange_set_generalisation_group": (C.c_int, [_H, _S, _ERR]),
     "gamut_exchange_get_generalisation_group": (C.c_int, [_H, _INTP, _BUF, _SZ, _ERR]),
     "gamut_exchange_set_run_group": (C.c_int, [_H, _S, _S, _ERR]),
@@ -247,6 +264,14 @@ def _dtype_code(name, values):
     if type(values) is not np.ndarray or values.dtype not in _TYPES.values():
         raise TypeError(f"{name}: expected a native float32, int64 or float64 array")
     return next(k for k, t in _TYPES.items() if t == values.dtype)
+
+
+def _code_dtype(name, codes):
+    if type(codes) is not np.ndarray or codes.dtype not in _CODES.values():
+        raise TypeError(f"{name}: expected a native int32 or int64 array")
+    dtype = next(k for k, t in _CODES.items() if t == codes.dtype)
+    _array(codes, _CODES[dtype], 1, name)
+    return dtype
 
 
 def _i64p(a: np.ndarray):
@@ -509,10 +534,7 @@ class Study:
 
     def add_row_label(self, name: str, role: str, categories: list[str], codes: np.ndarray) -> None:
         """One code per row, each indexing the supplied list of categories."""
-        if type(codes) is not np.ndarray or codes.dtype not in _CODES.values():
-            raise TypeError(f"{name}: expected a native int32 or int64 array")
-        dtype = next(k for k, t in _CODES.items() if t == codes.dtype)
-        _array(codes, _CODES[dtype], 1, name)
+        dtype = _code_dtype(name, codes)
         entries = _names(categories, "categories")
         self._call("gamut_exchange_add_row_label", _text(name, "name"), _text(role, "role"),
                    _strings(entries), len(entries), dtype, codes.ctypes.data, codes.size)
@@ -520,17 +542,48 @@ class Study:
     def row_label(self, name: str) -> tuple[str, list[str], np.ndarray]:
         """The role, ordered dictionary and native codes in row order."""
         i = self._find(ROW_LABELS, name)
-        role, entry = C.create_string_buffer(NAME_SIZE), C.create_string_buffer(NAME_SIZE)
+        role = C.create_string_buffer(NAME_SIZE)
         n, dtype, size = _I64(), C.c_int(), _I64()
         self._call("gamut_exchange_row_label", i, None, 0, role, NAME_SIZE, C.byref(n),
                    C.byref(dtype), C.byref(size))
-        categories = []
-        for k in range(n.value):
-            self._call("gamut_exchange_row_label_category", i, k, entry, NAME_SIZE, None)
-            categories.append(entry.value.decode("utf-8"))
+        categories = self._categories("gamut_exchange_row_label_category", i, n.value)
         codes = np.empty(size.value, dtype=_CODES[dtype.value])
         self._call("gamut_exchange_row_label_codes", i, dtype.value, codes.ctypes.data, size, None)
         return role.value.decode("utf-8"), categories, codes
+
+    def _categories(self, reader, i, count):
+        entry = C.create_string_buffer(NAME_SIZE)
+        categories = []
+        for k in range(count):
+            self._call(reader, i, k, entry, NAME_SIZE, None)
+            categories.append(entry.value.decode("utf-8"))
+        return categories
+
+    def add_mesh_label(self, name: str, support: str, dimension: str, codes: np.ndarray,
+                       categories: list[str] | None = None) -> None:
+        """Label fixed "sites" or "cells" in storage order. Omit categories for signed IDs."""
+        if dimension not in ("sites", "cells"):
+            raise ValueError(f"{name}: dimension must be 'sites' or 'cells'")
+        role = next(k for k, v in _ROLES.items() if v == dimension)
+        dtype = _code_dtype(name, codes)
+        entries = [] if categories is None else _names(categories, "categories")
+        if categories is not None and not entries:
+            raise ValueError(f"{name}: give at least one category or omit the dictionary")
+        self._call("gamut_exchange_add_mesh_label", _text(name, "name"), _text(support, "support"),
+                   role, _strings(entries), len(entries), dtype, codes.ctypes.data, codes.size)
+
+    def mesh_label(self, name: str) -> MeshLabel:
+        """The support, dimension, optional ordered dictionary and native codes."""
+        i = self._find(MESH_LABELS, name)
+        support = C.create_string_buffer(NAME_SIZE)
+        role, n, dtype, size = C.c_int(), _I64(), C.c_int(), _I64()
+        self._call("gamut_exchange_mesh_label", i, None, 0, support, NAME_SIZE, C.byref(role),
+                   C.byref(n), C.byref(dtype), C.byref(size))
+        categories = self._categories("gamut_exchange_mesh_label_category", i, n.value)
+        codes = np.empty(size.value, dtype=_CODES[dtype.value])
+        self._call("gamut_exchange_mesh_label_codes", i, support.value, role.value, dtype.value,
+                   codes.ctypes.data, size, None)
+        return MeshLabel(support.value.decode("utf-8"), _ROLES[role.value], categories or None, codes)
 
     def set_generalisation_group(self, label: str | None) -> None:
         self._call("gamut_exchange_set_generalisation_group",
@@ -610,11 +663,12 @@ class Study:
 
     def names(self, what: int) -> list[str]:
         """The names of the supports (SUPPORTS), quantities (QUANTITIES) or
-        fixed axes (AXES) or row labels (ROW_LABELS)."""
+        fixed axes (AXES), row labels (ROW_LABELS) or mesh labels (MESH_LABELS)."""
         fn, rest = {
             SUPPORTS: ("gamut_exchange_support_info", [None, 0, None, None, None, None]),
             QUANTITIES: ("gamut_exchange_quantity_info", [None, 0, None, 0, None, None]),
             ROW_LABELS: ("gamut_exchange_row_label", [None, 0, None, None, None]),
+            MESH_LABELS: ("gamut_exchange_mesh_label", [None, 0, None, None, None, None]),
             AXES: ("gamut_exchange_axis", [None, None, 0, None]),
         }[what]
         n = _I64()

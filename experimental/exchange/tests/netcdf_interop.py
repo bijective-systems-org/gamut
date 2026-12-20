@@ -10,7 +10,7 @@ import netCDF4
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "examples"))
-from exchange_ctypes import ExchangeError, Library
+from exchange_ctypes import ExchangeError, Library, MESH_LABELS, ROW_LABELS
 
 
 ROWS = np.array([2**53 + 1, 17], dtype="i8")
@@ -262,6 +262,14 @@ def check_cells(lib, folder):
                 reasons = f.createVariable("gamut_reason_flux", "u1", dims, contiguous=True)
                 reasons.gamut_kind = "reasons"
                 reasons[:] = np.isnan(FLUX)
+                zone = f.createVariable("zone", "i8", ("plate",), contiguous=True)
+                zone.gamut_kind, zone.gamut_support = "node_label", "plate"
+                zone.gamut_dtype = "int64"
+                zone[:] = np.array([-7, high, 42, 42, 0], dtype="i8")
+                patch = f.createVariable("patch", "i4", (key("cells"),), contiguous=True)
+                patch.gamut_kind, patch.gamut_support = "cell_label", "plate"
+                patch.gamut_labels = "wall/outlet/inlet"
+                patch[:] = [2, 0]
         if variant == "populated":
             with h5py.File(src, "r+") as f:
                 f[key("cell_boundary")][:] = [0., 1., 2.]
@@ -273,6 +281,12 @@ def check_cells(lib, folder):
             continue
         dst = folder / "cells-copy.nc"
         with lib.open_study(src) as study:
+            np.testing.assert_equal(set(study.names(MESH_LABELS)), {"zone", "patch"})
+            np.testing.assert_equal(study.names(ROW_LABELS), [])
+            np.testing.assert_equal(study.mesh_label("zone"),
+                                    ("plate", "sites", None, np.array([-7, high, 42, 42, 0])))
+            np.testing.assert_equal(study.mesh_label("patch"),
+                                    ("plate", "cells", ["wall", "outlet", "inlet"], np.array([2, 0])))
             values, codes = study.cell_block("flux", "plate", ROWS)
             np.testing.assert_equal(values, FLUX)
             np.testing.assert_equal(codes, np.isnan(FLUX))
@@ -282,6 +296,19 @@ def check_cells(lib, folder):
             study.create(dst)
         with netCDF4.Dataset(dst) as f:
             flux = f["flux"]
+            zone, patch = f["zone"], f["patch"]
+            np.testing.assert_equal(zone.dimensions, ("plate",))
+            np.testing.assert_equal(patch.dimensions, (key("cells"),))
+            np.testing.assert_equal(zone.gamut_kind, "node_label")
+            np.testing.assert_equal(patch.gamut_kind, "cell_label")
+            np.testing.assert_equal(zone.gamut_support, "plate")
+            np.testing.assert_equal(patch.gamut_support, "plate")
+            np.testing.assert_equal("gamut_labels" in zone.ncattrs(), False)
+            np.testing.assert_equal(patch.gamut_labels, "wall/outlet/inlet")
+            np.testing.assert_equal(zone.dtype, np.dtype("i8"))
+            np.testing.assert_equal(patch.dtype, np.dtype("i4"))
+            np.testing.assert_equal(zone[:], [-7, high, 42, 42, 0])
+            np.testing.assert_equal(patch[:], [2, 0])
             np.testing.assert_equal(flux.dimensions, ("row", key("cells")))
             np.testing.assert_equal(flux.gamut_kind, "cell")
             np.testing.assert_equal(flux.gamut_support, "plate")
@@ -360,11 +387,24 @@ def check_cell_fields(lib, folder):
     reasons = (np.isnan(flux) * 3).astype("u1")
     counts = np.arange(8, dtype="i8").reshape(2, 4) + 2**53
 
-    def fill(s, k, nodes, faces_order, move=False):
+    zone = np.array([-7, 42, 42, 2**53 + 1], dtype="i8")
+    patch = np.array([2, 0, 2, 0], dtype="i4")
+    categories = ["inlet", "outlet", "wall"]
+
+    def fill(s, k, nodes, faces_order, conflict=None):
         s.set_rows(ROWS[k:k + 1])
         s.add_support("shell", "m", sites[nodes], xyz[nodes])
         s.set_cells("shell", cells[faces_order], np.full(4, 5, dtype="u1"),
                     np.arange(0, 13, 3, dtype="i8"), faces[faces_order].ravel())
+        s.add_mesh_label("zone", "shell", "sites", zone[nodes])
+        if conflict != "absent":
+            codes = patch[faces_order]
+            if conflict == "code":
+                codes[0] = 1
+            if conflict == "width":
+                codes = codes.astype("i8")
+            s.add_mesh_label("patch", "shell", "sites" if conflict == "domain" else "cells",
+                             codes, categories[::-1] if conflict == "dictionary" else categories)
         s.add_index_axis("band", 2)
         s.add_quantity("pressure", "Pa", pressure[k, nodes][None], "shell")
         s.add_quantity("speed", "m/s", np.array([4. + k]))
@@ -374,7 +414,7 @@ def check_cell_fields(lib, folder):
         s.add_cell_quantity("slope", "W s/m3", np.ones((1, 4, 2)), "shell", ("band",))
         s.set_relation("slope", "flux", with_respect_to="speed")
         s.add_cell_quantity("load", "N", np.ones((1, 4)), "shell")
-        if move:
+        if conflict == "field":
             s.add_typed_quantity("hits", "1", counts[k, nodes][None], support="shell")
         else:
             s.add_cell_quantity("hits", "1", counts[k, faces_order][None], "shell")
@@ -390,10 +430,16 @@ def check_cell_fields(lib, folder):
         with np.testing.assert_raises(ExchangeError) as err:
             base.declare_input("load", "design")
         np.testing.assert_equal(err.exception.rule, "X2")
-        for move in (True, False):
+        with np.testing.assert_raises(ExchangeError) as err:
+            base.set_generalisation_group("patch")
+        np.testing.assert_equal(err.exception.rule, "X3")
+        with np.testing.assert_raises(ExchangeError) as err:
+            base.add_row_label("zone", "group", ["a"], np.array([0], dtype="i4"))
+        np.testing.assert_equal(err.exception.rule, "X3")
+        for conflict in ("field", "absent", "code", "dictionary", "domain", "width", None):
             with lib.new_study() as batch:
-                fill(batch, 1, [2, 3, 0, 1], [1, 3, 2, 0], move)
-                if move:
+                fill(batch, 1, [2, 3, 0, 1], [1, 3, 2, 0], conflict)
+                if conflict:
                     with np.testing.assert_raises(ExchangeError) as err:
                         base.create_revision(batch, 2, path)
                     np.testing.assert_equal(err.exception.rule, "R3")
@@ -405,6 +451,9 @@ def check_cell_fields(lib, folder):
         np.testing.assert_equal(study.describe("flux"), ("W/m2", "shell", [
             ("row", "row", 2), ("cells", "shell", 4), ("axis", "band", 2)]))
         np.testing.assert_equal(study.relation("slope")["of"], "flux")
+        np.testing.assert_equal(study.mesh_label("zone"), ("shell", "sites", None, zone))
+        np.testing.assert_equal(study.mesh_label("patch"), ("shell", "cells", categories, patch))
+        np.testing.assert_equal(study.mesh_label("patch").codes.dtype, patch.dtype)
         np.testing.assert_equal(study.quantity("pressure")[2], pressure)
         np.testing.assert_equal(study.cell_block("hits", "shell", ROWS)[0], counts)
         np.testing.assert_equal(study.cell_block("flux", "shell", ROWS), (flux, reasons))
@@ -420,19 +469,34 @@ def check_cell_fields(lib, folder):
             with np.testing.assert_raises(ExchangeError):
                 read()
 
-    # All three swaps preserve every extent.
-    for name, wrong in (("pressure", "gamut_cells_shell"), ("flux", "shell"),
-                        ("gamut_reason_flux", "shell")):
+    # All swaps preserve every extent.
+    for name, axis, wrong in (("pressure", 1, "gamut_cells_shell"), ("flux", 1, "shell"),
+                              ("gamut_reason_flux", 1, "shell"), ("zone", 0, "gamut_cells_shell"),
+                              ("patch", 0, "shell")):
         altered = folder / "wrong-scale.nc"
         shutil.copyfile(path, altered)
         with h5py.File(altered, "r+") as f:
-            dim = f[name].dims[1]
+            dim = f[name].dims[axis]
             dim.detach_scale(dim[0])
             dim.attach_scale(f[wrong])
         with np.testing.assert_raises(ExchangeError) as err:
             with lib.open_study(altered):
                 raise AssertionError(name)
         np.testing.assert_equal(err.exception.rule, "X6")
+
+    # A category table may be absent only for raw IDs. An explicit
+    # declaration cannot be ignored, even if all codes fit either form.
+    check_changes(lib, path, altered, [
+        ("patch", None, -1, "X7"), ("patch", None, 3, "X7"),
+        ("zone", None, -9223372036854775806, "X8"),
+        ("patch", "gamut_labels", "", "X7"),
+        ("patch", "gamut_labels", "inlet/wall/inlet", "X7"),
+        ("zone", "gamut_support", None, "X2"),
+        ("zone", "gamut_support", "missing", "X3"),
+        ("zone", "gamut_dtype", None, "X4"),
+        ("patch", "gamut_dtype", "int64", "X4"),
+        ("patch", "gamut_role", "group", "X2"),
+    ])
 
 
 def check_support_revision(lib, folder):
@@ -442,6 +506,7 @@ def check_support_revision(lib, folder):
         s.set_rows(np.array([12 if batch else 11], dtype="i8"))
         s.add_support("empty", "m", np.empty(0, dtype="i8"),
                       np.empty((0, 2 if conflict == "empty" else 1)))
+        s.add_mesh_label("tags", "empty", "sites", np.empty(0, dtype="i8"))
         ids = np.array([3, 9], dtype="i8")
         points = np.array([[1., 0., 5.], [1., 0. if batch else -0., 6.]])
         if batch:
@@ -483,6 +548,8 @@ def check_support_revision(lib, folder):
             np.testing.assert_equal(base.create_revision(batch, 2, dst)[0], 1)
     with lib.open_study(dst) as study:
         np.testing.assert_equal(study.support("empty")[2].shape, (0, 1))
+        np.testing.assert_equal(study.mesh_label("tags").codes.shape, (0,))
+        np.testing.assert_equal(study.mesh_label("tags").codes.dtype, np.dtype("i8"))
         _, instances, offsets, ids, points = study.catalog("frame")
         np.testing.assert_equal(instances, [4, 6])
         np.testing.assert_equal(offsets, [0, 2, 3])
@@ -579,7 +646,7 @@ def check_conflicts(lib, src, dst):
     with h5py.File(src) as f:
         row = f["row"].attrs[dim]
         wall = f["wall"].attrs[dim]
-    for name, attr, value, rule in [
+    check_changes(lib, src, dst, [
         ("pressure", coords, [wall, row], "X6"),
         ("gamut_reason_pressure", coords, [wall, row], "X6"),
         ("wall", coords, [row], "X6"),
@@ -638,7 +705,11 @@ def check_conflicts(lib, src, dst):
         ("cycles", "gamut_lower", np.float64(-np.inf), "X8"),
         ("pressure", "scale_factor", 1.0, "X2"),
         ("pressure", "_FillValue", 12.0, "X2"),
-    ]:
+    ])
+
+
+def check_changes(lib, src, dst, changes):
+    for name, attr, value, rule in changes:
         shutil.copyfile(src, dst)
         with h5py.File(dst, "r+") as f:
             if attr is None:
@@ -648,7 +719,7 @@ def check_conflicts(lib, src, dst):
                 if attr in attrs:
                     del attrs[attr]
                 if isinstance(value, str) and attr != "marking":
-                    attrs.create(attr, value, dtype=h5py.string_dtype("utf-8", len(value)))
+                    attrs.create(attr, value, dtype=h5py.string_dtype("utf-8", max(1, len(value))))
                 elif value is not None:
                     attrs[attr] = value
         try:

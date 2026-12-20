@@ -1183,6 +1183,58 @@ void test_c_roundtrip() {
   CHECK(kind == GAMUT_EXCHANGE_CHANGING_SUPPORT && instances == 0 && sites == 0 && samples == 0);
 }
 
+void test_mesh_label_buffers() {
+  Handle s = handle();
+  auto* raw = s.get();
+  gamut_error err;
+  const int64_t id = 7, offsets[] = {0, 1}, code = -7;
+  const int32_t fill = -2147483647;
+  const uint8_t type = 1;
+  const double xy[] = {0., 1.};
+  const int site = GAMUT_EXCHANGE_SITE_DIMENSION, cell = GAMUT_EXCHANGE_CELL_DIMENSION;
+  CHECK(gamut_exchange_set_rows(raw, nullptr, 0, &err) == 0);
+  CHECK(gamut_exchange_add_support(raw, "rig", "m", &id, 1, xy, 2, &err) == 0);
+  auto add = [&](int dim, int dtype, const void* data, int64_t count) {
+    return c_outcome(gamut_exchange_add_mesh_label(raw, "zone", "rig", dim, nullptr, 0,
+                                                   dtype, data, count, &err), err);
+  };
+  CHECK(add(cell, GAMUT_INT64, &code, 1) == "X14");
+  CHECK(add(site, GAMUT_INT64, nullptr, 0) == "X5");
+  CHECK(add(site, GAMUT_INT32, &fill, 1) == "X8");
+  CHECK(add(GAMUT_EXCHANGE_ROW_DIMENSION, GAMUT_INT64, &code, 1) != "ok");
+  CHECK(add(site, GAMUT_FLOAT64, nullptr, 1) != "ok");
+  CHECK(gamut_exchange_set_cells(raw, "rig", &id, 1, &type, 1, offsets, 2, &id, 1, &err) == 0);
+  CHECK(add(cell, GAMUT_INT64, &code, 1) == "ok");
+  CHECK(add(site, GAMUT_INT64, &code, 1) == "X3");
+  int64_t count = -1;
+  CHECK(gamut_exchange_count(raw, GAMUT_EXCHANGE_ROW_LABELS, &count, &err) == 0 && count == 0);
+  CHECK(gamut_exchange_count(raw, GAMUT_EXCHANGE_MESH_LABELS, &count, &err) == 0 && count == 1);
+  char name[8] = "prior", support[8] = "";
+  int dim = -1, dtype = -1;
+  int64_t n = -1, entries = -1;
+  auto info = [&](size_t capacity) {
+    return gamut_exchange_mesh_label(raw, 0, name, sizeof(name), support, capacity, &dim, &entries,
+                                     &dtype, &n, &err);
+  };
+  CHECK(info(3) != 0);
+  CHECK(std::string(name) == "prior" && dim == -1 && entries == -1 && dtype == -1 && n == -1);
+  CHECK(info(sizeof(support)) == 0);
+  CHECK(std::string(name) == "zone" && std::string(support) == "rig");
+  CHECK(dim == cell && entries == 0 && dtype == GAMUT_INT64 && n == 1);
+  CHECK(gamut_exchange_mesh_label_category(raw, 0, 0, name, sizeof(name), nullptr, &err) != 0);
+  int64_t value = 11;
+  n = -1;
+  auto read = [&](const char* on, int role, int width, int64_t capacity) {
+    return gamut_exchange_mesh_label_codes(raw, 0, on, role, width, &value, capacity, &n, &err);
+  };
+  CHECK(read("rig", cell, GAMUT_INT32, 1) != 0);
+  CHECK(read("rig", cell, dtype, 0) != 0);
+  CHECK(read("other", cell, dtype, 1) != 0);
+  CHECK(read("rig", site, dtype, 1) != 0);
+  CHECK(n == -1 && value == 11);
+  CHECK(read("rig", cell, dtype, 1) == 0 && n == 1 && value == code);
+}
+
 void test_cell_buffers() {
   Handle s = handle();
   auto* raw = s.get();
@@ -1206,6 +1258,9 @@ void test_cell_buffers() {
   CHECK(add_field("absent", 1) == "X3");
   CHECK(add_field("rig", 1) == "X14");
   CHECK(add_field("frame", 1) == "X14");
+  CHECK(c_outcome(gamut_exchange_add_mesh_label(raw, "zone", "frame",
+                                                GAMUT_EXCHANGE_SITE_DIMENSION, nullptr, 0,
+                                                GAMUT_INT64, &id, 1, &err), err) == "X3");
   // Counts and total bytes are decided before consuming any arrays.
   const int64_t limit = int64_t{1} << 28;
   for (const int64_t count : {limit - 8, limit, limit + 1}) {
@@ -1574,6 +1629,7 @@ int main() {
   test_c_roundtrip();
   test_coordinate_counts();
   test_cell_buffers();
+  test_mesh_label_buffers();
   test_c_misuse();
   test_c_sentinels();
   test_c_two_supports();

@@ -427,6 +427,45 @@ void same_label(const RowLabel& base, const RowLabel& batch) {
        path);
 }
 
+// The same mesh label: its association, support, stored width and
+// dictionary in the same order, or none in both, and at each site or cell
+// of `support`, the base's, the code the batch gives the same site or cell
+// ID. The batch's codes are found through `plan`, the support's own site or
+// cell map, so the batch may list them in any order. The revision keeps the
+// base's label: it has no rows to extend.
+void same_mesh_label(const MeshLabel& base, const MeshLabel& batch, const Support& support,
+                     const SupportPlan& plan) {
+  const std::string path = mesh_label_path(base.name);
+  const auto labels = [](const MeshLabel& l) {
+    return std::string(l.association == Association::Cell ? "the cells" : "the sites") + " of " +
+           quoted(l.support);
+  };
+  need(batch.association == base.association && batch.support == base.support, "R3",
+       path + " labels " + labels(base) + " in the base and " + labels(batch) + " in the batch",
+       path);
+  need(batch.dtype == base.dtype, "R3",
+       path + " stores " + dtype_name(base.dtype) + " codes in the base and " +
+           dtype_name(batch.dtype) + " codes in the batch",
+       path);
+  need(batch.categories == base.categories, "R3",
+       path + " has other categories in the batch than in the base, the same in another order, "
+              "or a dictionary in only one of them; this draft does not realign dictionaries",
+       path);
+  // Both inputs are valid and their sites or cells matched, so each label
+  // holds one code per base position and the map is a permutation of them.
+  const bool cell = base.association == Association::Cell;
+  const PositionMap& map = cell ? plan.cells : plan.sites;
+  for (std::size_t k = 0; k < base.codes.size(); ++k) {
+    if (base.codes[k] == batch.codes[map.take[k]]) continue;
+    const std::int64_t id = cell ? support.cells->ids[k] : support.site_ids[k];
+    throw Error("R3",
+                path + ": " + (cell ? "cell ID " : "site ID ") + format_i64(id) +
+                    " has the code " + format_i64(base.codes[k]) + " in the base and " +
+                    format_i64(batch.codes[map.take[k]]) + " in the batch",
+                path);
+  }
+}
+
 std::vector<std::pair<std::int64_t, std::int64_t>> pairs_of(const Correspondence& c) {
   std::vector<std::pair<std::int64_t, std::int64_t>> pairs;
   pairs.reserve(c.from_sites.size());
@@ -490,6 +529,7 @@ Study compose_revision(const Study& base, const Study& batch, std::int64_t revis
   same_names(base.quantities, batch.quantities, quantity_path, "quantity");
   same_names(base.correspondences, batch.correspondences, correspondence_path, "correspondence");
   same_names(base.labels, batch.labels, label_path, "row label");
+  same_names(base.mesh_labels, batch.mesh_labels, mesh_label_path, "mesh label");
   for (const RowLabel& l : base.labels) same_label(l, *batch.find_label(l.name));
   need(batch.generalisation_group == base.generalisation_group, "R3",
        "the batch's generalisation group is not the base's; both name the same group label, or "
@@ -506,6 +546,12 @@ Study compose_revision(const Study& base, const Study& batch, std::int64_t revis
     const Support& in = *batch.find_support(s.name);
     const SupportPlan& plan = plans[s.name] = plan_support(s, in, index);
     if (s.changing()) counts[s.name] = planned_counts(s, in, plan, rows);
+  }
+  // Each mesh label is on a fixed support of the base, planned above; the
+  // revision keeps it as the base holds it, since it is the same in every row.
+  for (const MeshLabel& l : base.mesh_labels) {
+    same_mesh_label(l, *batch.find_mesh_label(l.name), *base.find_support(l.support),
+                    plans.at(l.support));
   }
   for (const Axis& a : base.axes) same_axis(a, *batch.find_axis(a.name));
   for (const Correspondence& c : base.correspondences) {

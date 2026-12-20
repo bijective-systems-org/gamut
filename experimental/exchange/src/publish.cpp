@@ -108,6 +108,13 @@ bool same_label(const RowLabel& a, const RowLabel& b) {
          a.codes == b.codes;
 }
 
+// The same association, support, stored width, dictionary in the same order
+// (or none on both) and code at each site or cell position.
+bool same_mesh_label(const MeshLabel& a, const MeshLabel& b) {
+  return a.association == b.association && a.support == b.support && a.dtype == b.dtype &&
+         a.categories == b.categories && a.codes == b.codes;
+}
+
 bool same_port(const Port& a, const Port& b) {
   return a.quantity == b.quantity && a.units == b.units && a.support == b.support;
 }
@@ -126,6 +133,7 @@ bool same(const Study& a, const Study& b) {
          same_members(a.quantities, b.quantities, same_values) &&
          same_members(a.correspondences, b.correspondences, same_pairs) &&
          same_members(a.labels, b.labels, same_label) &&
+         same_members(a.mesh_labels, b.mesh_labels, same_mesh_label) &&
          a.generalisation_group == b.generalisation_group;
 }
 

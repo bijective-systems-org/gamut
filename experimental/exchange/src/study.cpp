@@ -207,11 +207,12 @@ QuantityShape shape_with(const Study& study, const Quantity& q, std::uint64_t ro
 // its own limit when this runs, its supports' widths 1 to 3, so the sum,
 // with one quantity, support, label or cell collection more, is below 2^42:
 // 8 x 2^24 + 65 x 64 x (2^24 + 1) + 64 x 8 x 2^24 + 1024 x 9 x 2^28 + 64 x
-// 16 x 2^24 + 65 x 8 x 2^24 + 65 x (17 x 2^24 + 8 + 8 x 2^28). A support
-// counts each site by its own width (site_bytes) and its cells, when it has
-// them, by cell_bytes; a plan replaces its counts, never its width or cells.
-// A quantity counts the width of its own element type, at most 8 bytes; a
-// row label 8 per row, the width it is held in.
+// 16 x 2^24 + 65 x 8 x 2^24 + 65 x (17 x 2^24 + 8 + 8 x 2^28) + 65 x 8 x
+// 2^24. A support counts each site by its own width (site_bytes) and its
+// cells, when it has them, by cell_bytes; a plan replaces its counts, never
+// its width or cells. A quantity counts the width of its own element type,
+// at most 8 bytes; a row label 8 per row and a mesh label 8 per code, the
+// width they are held in.
 template <class Masked>
 std::uint64_t total_bytes(const Study& study, std::uint64_t rows, Masked masked,
                           const ChangingPlan* plan = nullptr) {
@@ -235,6 +236,10 @@ std::uint64_t total_bytes(const Study& study, std::uint64_t rows, Masked masked,
   }
   // One code per row, held as int64 whatever the stored width.
   bytes += kLabelCodeBytes * rows * std::uint64_t(study.labels.size());
+  // One code per site or cell, held once whatever the rows.
+  for (const MeshLabel& l : study.mesh_labels) {
+    bytes += kLabelCodeBytes * std::uint64_t(l.codes.size());
+  }
   return bytes;
 }
 
@@ -609,6 +614,65 @@ void check_label_list(const std::vector<std::string>& labels, const std::string&
        path);
 }
 
+// The stored width of a label's codes, int32 or int64 (X2); `what` names
+// the label, as "a row label".
+void check_code_dtype(DType dtype, const std::string& path, const char* what) {
+  need(dtype == DType::Int32 || dtype == DType::Int64, "X2",
+       path + " stores its codes as " + dtype_name(dtype) + "; " + what +
+           "'s codes are int32 or int64",
+       path);
+}
+
+// A label's dictionary: at most kMaxLabels entries (X11), each as an axis
+// label (X3), none twice (X7). Whether it may be empty is the caller's.
+void check_dictionary(const std::vector<std::string>& categories, const std::string& path) {
+  need(categories.size() <= kMaxLabels, "X11",
+       path + " has " + std::to_string(categories.size()) +
+           " categories; this draft reads at most " + std::to_string(kMaxLabels),
+       path);
+  check_label_list(categories, path);
+}
+
+// Each code a zero-based position among `n` categories (X7); `position`
+// names what the codes are indexed by: "row", "site" or "cell".
+void check_codes_in(const std::vector<std::int64_t>& codes, std::size_t n,
+                    const std::string& path, const char* position) {
+  const auto most = static_cast<std::int64_t>(n);
+  for (std::size_t k = 0; k < codes.size(); ++k) {
+    const std::int64_t c = codes[k];
+    if (c >= 0 && c < most) continue;
+    throw Error("X7",
+                path + ": the code at " + position + " position " + std::to_string(k) + " is " +
+                    format_i64(c) + "; a code is the zero-based position of one of its " +
+                    std::to_string(n) + " categories",
+                path);
+  }
+}
+
+// Raw codes, IDs with no dictionary: each representable in `dtype` (X4) and
+// not netCDF's default fill value of it (X8). Any other value is legal.
+void check_raw_codes(const std::vector<std::int64_t>& codes, DType dtype,
+                     const std::string& path, const char* position) {
+  const bool narrow = dtype == DType::Int32;
+  const std::int64_t fill = narrow ? std::int64_t(kNetcdfFillInt32) : kNetcdfFillInt64;
+  for (std::size_t k = 0; k < codes.size(); ++k) {
+    const std::int64_t c = codes[k];
+    if (narrow && (c < std::numeric_limits<std::int32_t>::min() ||
+                   c > std::numeric_limits<std::int32_t>::max())) {
+      throw Error("X4",
+                  path + ": the code at " + position + " position " + std::to_string(k) +
+                      " is " + format_i64(c) + ", which int32 does not hold; declare int64 codes",
+                  path);
+    }
+    if (c != fill) continue;
+    throw Error("X8",
+                path + ": the code at " + position + " position " + std::to_string(k) + " is " +
+                    format_i64(c) + ", the netCDF default " + (narrow ? "int" : "int64") +
+                    " fill value, which no stored code equals",
+                path);
+  }
+}
+
 // A caller's string in a message: quoted when it is short enough to be a
 // name, never echoed whole when it may be long.
 std::string named_text(const std::string& s) {
@@ -690,6 +754,10 @@ const RowLabel* Study::find_label(const std::string& name) const {
   return find_named(labels, name);
 }
 
+const MeshLabel* Study::find_mesh_label(const std::string& name) const {
+  return find_named(mesh_labels, name);
+}
+
 QuantityValues QuantityValues::none(DType dtype) {
   switch (dtype) {
     case DType::Float64: return QuantityValues(Float64());
@@ -742,6 +810,7 @@ std::string quantity_description(const Quantity& q) {
 std::string quantity_path(const std::string& name) { return "quantity/" + name; }
 std::string correspondence_path(const std::string& name) { return "correspondence/" + name; }
 std::string label_path(const std::string& name) { return "label/" + name; }
+std::string mesh_label_path(const std::string& name) { return "mesh_label/" + name; }
 const char kGeneralisationGroupPath[] = "generalisation_group";
 
 std::string join_names(const std::vector<std::string>& names) {
@@ -1160,6 +1229,10 @@ void check_attribution(const Study& study) {
        "a prediction holds its two supports and its two quantities and nothing else: no axis, "
        "correspondence, row label or group link",
        path);
+  need(study.mesh_labels.empty(), "P7",
+       "a prediction holds its two supports and its two quantities and nothing else: no mesh "
+       "label",
+       path);
   for (const auto& support : study.supports) {
     need(!support.changing() && !support.site_ids.empty(), "P7",
          "a prediction needs two fixed supports with at least one site each", path);
@@ -1409,33 +1482,17 @@ void check_row_label(const RowLabel& l, std::size_t rows) {
        path + ": the role " + named_text(l.role) +
            " is not \"group\", \"categorical\", \"split\" or \"status\"",
        path);
-  need(l.dtype == DType::Int32 || l.dtype == DType::Int64, "X2",
-       path + " stores its codes as " + dtype_name(l.dtype) +
-           "; a row label's codes are int32 or int64",
-       path);
-  need(l.categories.size() <= kMaxLabels, "X11",
-       path + " has " + std::to_string(l.categories.size()) +
-           " categories; this draft reads at most " + std::to_string(kMaxLabels),
-       path);
+  check_code_dtype(l.dtype, path, "a row label");
   need(!l.categories.empty(), "X7",
        path + " has no categories; a row label's dictionary holds 1 to " +
            std::to_string(kMaxLabels),
        path);
-  check_label_list(l.categories, path);
+  check_dictionary(l.categories, path);
   need(l.codes.size() == rows, "X5",
        path + " has " + std::to_string(l.codes.size()) + " codes for " + std::to_string(rows) +
            " rows; it has one per row",
        path);
-  const auto n = static_cast<std::int64_t>(l.categories.size());
-  for (std::size_t r = 0; r < l.codes.size(); ++r) {
-    const std::int64_t c = l.codes[r];
-    if (c >= 0 && c < n) continue;
-    throw Error("X7",
-                path + ": the code at row position " + std::to_string(r) + " is " + format_i64(c) +
-                    "; a code is the zero-based position of one of its " + std::to_string(n) +
-                    " categories",
-                path);
-  }
+  check_codes_in(l.codes, l.categories.size(), path, "row");
 }
 
 void check_links(const Study& study) {
@@ -1601,6 +1658,65 @@ void add_row_label(Study& study, RowLabel l) {
   static_assert(std::is_nothrow_move_constructible<RowLabel>::value,
                 "a row label moves into its study without throwing");
   study.labels.push_back(std::move(l));
+}
+
+std::size_t check_mesh_label_shape(const Study& study, const MeshLabel& l) {
+  const std::string path = mesh_label_path(l.name);
+  check_name(l.name, path);
+  const bool cell = l.association == Association::Cell;
+  need(cell || l.association == Association::Node, "X2",
+       path + " labels neither sites nor cells; a mesh label belongs to the sites or the cells "
+              "of a fixed support",
+       path);
+  const Support* s = study.find_support(l.support);
+  need(s != nullptr, "X3",
+       path + " is on the support " + named_text(l.support) + ", which the study does not hold",
+       path);
+  // Equal counts never make a changing support's sites one set.
+  need(!s->changing(), "X3",
+       path + " is on the changing support " + quoted(l.support) +
+           "; a mesh label belongs to a fixed support, whose sites are the same in every row",
+       path);
+  if (!cell) return s->site_ids.size();
+  need(s->cells.has_value(), "X14",
+       path + " is a cell label on " + quoted(l.support) + ", which has no cells", path);
+  return s->cells->ids.size();
+}
+
+void check_mesh_label(const Study& study, const MeshLabel& l) {
+  const std::string path = mesh_label_path(l.name);
+  const std::size_t n = check_mesh_label_shape(study, l);
+  check_code_dtype(l.dtype, path, "a mesh label");
+  // No dictionary: the codes are raw IDs, never positions.
+  const bool dictionary = !l.categories.empty();
+  if (dictionary) check_dictionary(l.categories, path);
+  const char* position = l.association == Association::Cell ? "cell" : "site";
+  need(l.codes.size() == n, "X5",
+       path + " has " + std::to_string(l.codes.size()) + " codes for " + std::to_string(n) +
+           " " + position + "s; it has one per " + position,
+       path);
+  if (dictionary) {
+    check_codes_in(l.codes, l.categories.size(), path, position);
+  } else {
+    check_raw_codes(l.codes, l.dtype, path, position);
+  }
+}
+
+void add_mesh_label(Study& study, MeshLabel l) {
+  need(!study.attribution, "P7",
+       "a prediction holds the supports and quantities its attribution fixes; it takes no mesh "
+       "label",
+       "attribution");
+  const std::string path = mesh_label_path(l.name);
+  check_unused(study, l.name, path);
+  check_count(study.mesh_labels.size() + 1, kMaxMeshLabels, "mesh labels");
+  check_mesh_label(study, l);
+  check_bytes_with(study, Piece::Label, l.codes.size());
+  // Moving a label does not throw, so a push_back that fails to grow the
+  // list leaves the study unchanged.
+  static_assert(std::is_nothrow_move_constructible<MeshLabel>::value,
+                "a mesh label moves into its study without throwing");
+  study.mesh_labels.push_back(std::move(l));
 }
 
 QuantityShape check_quantity_shape(const Study& study, const Quantity& q) {
@@ -1832,7 +1948,7 @@ void check_unused(const Study& study, const std::string& name, const std::string
   check_name(name, path);
   need(study.find_support(name) == nullptr && study.find_axis(name) == nullptr &&
            study.find_quantity(name) == nullptr && study.find_correspondence(name) == nullptr &&
-           study.find_label(name) == nullptr,
+           study.find_label(name) == nullptr && study.find_mesh_label(name) == nullptr,
        "X3", quoted(name) + " already names a support, axis, quantity, correspondence or label",
        path);
 }
@@ -1845,6 +1961,7 @@ void validate(const Study& study) {
   check_count(study.quantities.size(), kMaxQuantities, "quantities");
   check_count(study.correspondences.size(), kMaxCorrespondences, "correspondences");
   check_count(study.labels.size(), kMaxRowLabels, "row labels");
+  check_count(study.mesh_labels.size(), kMaxMeshLabels, "mesh labels");
 
   std::set<std::string> names;
   const auto claim = [&](const std::string& name, const std::string& path) {
@@ -1872,6 +1989,11 @@ void validate(const Study& study) {
   for (const RowLabel& l : study.labels) {
     check_row_label(l, study.rows.size());
     claim(l.name, label_path(l.name));
+  }
+  // Decided against the supports and cells checked above, never the rows.
+  for (const MeshLabel& l : study.mesh_labels) {
+    check_mesh_label(study, l);
+    claim(l.name, mesh_label_path(l.name));
   }
   check_links(study);
   // Every quantity is in the study, so each relation is decided against all
