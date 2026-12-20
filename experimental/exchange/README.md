@@ -547,7 +547,8 @@ build/exchange_migrate restore "$work/loads.gamut" "$work/loads.nc" \
 ```
 
 Restore checks both files against the receipt and the draft against the
-source study. It writes the draft's data with the source ID, writer and
+source study. Even a change to the bits of a missing value prevents
+restoration. It writes the draft's data with the source ID, writer and
 creation time. The restored table has the same meaning and may have a
 different byte layout. Both commands reopen and compare the staged file
 before taking a new path. Keep inputs unchanged throughout each command.

@@ -420,9 +420,11 @@ def missing_results(root):
         check(want <= found, f"{tag}: restored warnings {found}")
         check(stamp(src) == before, f"{tag}: source changed")
 
-    # The mixed draft with another reason, a code outside the set, or a
-    # number where a value is missing is not restored.
-    for name, edit in (("reason", lambda f: f["gamut_reason_lift"].__setitem__(0, 2)),
+    # Changing only the NaN payload leaves the cause and the missing
+    # positions intact. It still changes the source's numeric bytes.
+    payload = np.array(0x7ff8000000000123, dtype="u8").view("f8")[()]
+    for name, edit in (("payload", lambda f: f["lift"].__setitem__(0, payload)),
+                       ("reason", lambda f: f["gamut_reason_lift"].__setitem__(0, 2)),
                        ("code", lambda f: f["gamut_reason_lift"].__setitem__(0, 5)),
                        ("value", lambda f: f["lift"].__setitem__(0, 1.0))):
         tampered = root / f"tampered_{name}.nc"

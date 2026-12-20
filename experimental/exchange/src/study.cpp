@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <numeric>
 #include <set>
 #include <type_traits>
@@ -612,6 +613,15 @@ QuantityValues QuantityValues::none(DType dtype) {
 DType QuantityValues::dtype() const {
   return visit([](const auto& v) {
     return value_dtype<typename std::decay_t<decltype(v)>::value_type>();
+  });
+}
+
+bool same_bits(const QuantityValues& a, const QuantityValues& b) {
+  return a.visit([&](const auto& x) {
+    using T = typename std::decay_t<decltype(x)>::value_type;
+    const std::vector<T>* y = b.as<T>();
+    return y != nullptr && y->size() == x.size() &&
+           (x.empty() || std::memcmp(x.data(), y->data(), x.size() * sizeof(T)) == 0);
   });
 }
 

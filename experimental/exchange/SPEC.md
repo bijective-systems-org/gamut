@@ -670,9 +670,10 @@ revision, model or prediction.
 2. Create a file exclusively beside the destination. Its name adds
    `.staging-` and eight hexadecimal digits, so allow room for 17 more
    bytes. Read the file back and compare the content, including the
-   metadata, supports, axes, each quantity's axes, reasons and values,
-   a missing value as missing on both sides (NaN on each, never compared
-   as a number). For a model, compare the operator,
+   metadata, supports, axes and each quantity's axes and reasons.
+   Compare each quantity's type and all its value bits, including signed
+   zeros and NaN payloads. A payload gives no additional reason for
+   missingness. For a model, compare the operator,
    ports and every payload byte as well.
 3. Flush the file. Publish it in one step that refuses an occupied path.
    This uses a hard link on POSIX and a move without replacement and with

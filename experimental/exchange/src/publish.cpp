@@ -4,7 +4,6 @@
 #include "publish.hpp"
 
 #include <cerrno>
-#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <exception>
@@ -12,7 +11,6 @@
 #include <random>
 #include <string>
 #include <system_error>
-#include <type_traits>
 #include <vector>
 
 #include "types.hpp"
@@ -82,40 +80,10 @@ bool same_axis(const Axis& a, const Axis& b) {
          a.labels == b.labels && a.size() == b.size();
 }
 
-// Two values of one type the same: a present floating one equal with the
-// same sign, so 0 and -0 differ; a missing one NaN on both sides, which ==
-// alone would never call the same; an integer equal, never missing.
-template <class T>
-bool same_value(T a, T b, bool missing) {
-  if constexpr (std::is_floating_point<T>::value) {
-    if (missing) return std::isnan(a) && std::isnan(b);
-    return a == b && std::signbit(a) == std::signbit(b);
-  } else {
-    return !missing && a == b;
-  }
-}
-
-// The same reasons, the same element type and each value the same.
-bool same_numbers(const Quantity& a, const Quantity& b) {
-  if (a.reasons != b.reasons || a.values.dtype() != b.values.dtype() ||
-      a.values.size() != b.values.size()) {
-    return false;
-  }
-  return a.values.visit([&](const auto& x) {
-    using T = typename std::decay_t<decltype(x)>::value_type;
-    const std::vector<T>& y = *b.values.as<T>();
-    for (std::size_t i = 0; i < x.size(); ++i) {
-      const bool missing = !a.reasons.empty() && a.reasons[i] != kPresent;
-      if (!same_value(x[i], y[i], missing)) return false;
-    }
-    return true;
-  });
-}
-
 bool same_values(const Quantity& a, const Quantity& b) {
   return a.units == b.units && a.association == b.association && a.support == b.support &&
          a.axes == b.axes && same_declaration(a, b) && a.relation == b.relation &&
-         same_numbers(a, b);
+         a.reasons == b.reasons && same_bits(a.values, b.values);
 }
 
 bool same_pairs(const Correspondence& a, const Correspondence& b) {

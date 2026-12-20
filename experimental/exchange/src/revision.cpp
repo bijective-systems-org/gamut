@@ -4,7 +4,6 @@
 #include "revision.hpp"
 
 #include <algorithm>
-#include <cstring>
 #include <map>
 #include <set>
 #include <type_traits>
@@ -295,17 +294,6 @@ void same_axis(const Axis& base, const Axis& batch) {
        path + " has other positions in the batch than in the base, or the same in another "
               "order; this draft does not realign axes",
        path);
-}
-
-// The same values bit for bit, of one type: nothing compared as a number,
-// so 0 and -0 differ.
-bool same_bits(const QuantityValues& a, const QuantityValues& b) {
-  return a.visit([&](const auto& x) {
-    using T = typename std::decay_t<decltype(x)>::value_type;
-    const std::vector<T>* y = b.as<T>();
-    return y != nullptr && y->size() == x.size() &&
-           (x.empty() || std::memcmp(x.data(), y->data(), x.size() * sizeof(T)) == 0);
-  });
 }
 
 std::string described(const Quantity& q) {

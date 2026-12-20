@@ -224,6 +224,10 @@ class QuantityValues {
   std::variant<Float64, Float32, Int64> data_;
 };
 
+// Typed data must survive publication and restoration bit for bit,
+// including signed zeros and the payloads of missing values.
+bool same_bits(const QuantityValues& a, const QuantityValues& b);
+
 // What a result declares it describes (gamut/1 section 6): the result `of`
 // names, by its uncertainty or by its partial derivative. An uncertainty
 // gives `statistic`, kStdStatistic or kQuantileStatistic, the latter with
