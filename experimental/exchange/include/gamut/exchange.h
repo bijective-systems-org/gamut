@@ -76,7 +76,7 @@ enum {
 enum { GAMUT_EXCHANGE_COORDINATES = 1, GAMUT_EXCHANGE_LABELS = 2, GAMUT_EXCHANGE_INDEX = 3 };
 
 /* What a dimension of a quantity is, for gamut_exchange_quantity_dimension:
- * rows, sites or cells of a fixed support, a fixed axis, or sampled
+ * rows, sites or cells of a fixed or moving support, a fixed axis, or sampled
  * sites of its changing support: each row's selected sites in row order,
  * one packed dimension in place of the rows and sites (see Changing
  * supports below). */
@@ -88,9 +88,13 @@ enum {
   GAMUT_EXCHANGE_CELL_DIMENSION = 5
 };
 
-/* What a support is, for gamut_exchange_support_info: one set of sites for
- * every row, or a catalog of point sets from which each row selects one. */
-enum { GAMUT_EXCHANGE_FIXED_SUPPORT = 1, GAMUT_EXCHANGE_CHANGING_SUPPORT = 2 };
+/* What varies between rows: nothing, the sites themselves, or only
+ * their positions. Query the kind with gamut_exchange_support_info. */
+enum {
+  GAMUT_EXCHANGE_FIXED_SUPPORT = 1,
+  GAMUT_EXCHANGE_CHANGING_SUPPORT = 2,
+  GAMUT_EXCHANGE_MOVING_SUPPORT = 3
+};
 
 /* Why a quantity's value is missing, one uint8 code per value
  * (SPEC.md 2.6).  A missing value is NaN; a present one is finite.  The set
@@ -162,7 +166,7 @@ GAMUT_API int gamut_exchange_note_at(const gamut_exchange* s, int64_t index, cha
 GAMUT_API int gamut_exchange_set_revision(gamut_exchange* s, int64_t revision, int has_parent,
                                           int64_t parent_revision, gamut_error* err);
 /* The row IDs, nonnegative and unique; set before any quantity other than a
- * constant, changing support or row label is added, and not replaced
+ * constant, moving or changing support, or row label is added, and not replaced
  * afterwards. */
 GAMUT_API int gamut_exchange_set_rows(gamut_exchange* s, const int64_t* ids, int64_t n,
                                       gamut_error* err);
@@ -185,7 +189,19 @@ GAMUT_API int gamut_exchange_add_support_nd(
     gamut_exchange* s, const char* name, const char* units, int64_t dimensions,
     const int64_t* site_ids, int64_t n_sites, const double* points, int64_t n_point_values,
     gamut_error* err);
-/* Add cells once to an existing fixed support. Each cell has a local ID
+/* Set the rows first. One set of site IDs, with absolute positions
+ * [n_instances, n_sites, dimensions] in C order. Each row selects a
+ * zero-based catalog position. Instances have unique IDs and may be
+ * selected repeatedly or left unused. A non-NULL group names an existing
+ * group label. In this case each instance ID is a dictionary code and
+ * each row must select the ID given by its code. Fields still have one
+ * value set per row, including rows that share positions. */
+GAMUT_API int gamut_exchange_add_moving_support(
+    gamut_exchange* s, const char* name, const char* units, int64_t dimensions,
+    const int64_t* instance_ids, int64_t n_instances, const int64_t* site_ids, int64_t n_sites,
+    const double* points, int64_t n_point_values, const int64_t* selectors, int64_t n_selectors,
+    const char* group, gamut_error* err);
+/* Add cells once to an existing fixed or moving support. Each cell has a local ID
  * and a VTK type. Its ordered site IDs are node_ids[offsets[i]..offsets[i+1])
  * in this support, regardless of their positions in site_ids. Supply
  * n_cells > 0, n_types = n_cells and n_offsets = n_cells + 1. */
@@ -313,7 +329,7 @@ GAMUT_API int gamut_exchange_add_typed_quantity(gamut_exchange* s, const char* n
                                                 int dtype, const void* values, int64_t n_values,
                                                 const uint8_t* reasons, int64_t n_reasons,
                                                 gamut_error* err);
-/* A field on the cells of a named fixed support with shape
+/* A field on the cells of a named fixed or moving support with shape
  * [rows, cells, A1, ..., Ak] in the order of gamut_exchange_cells.
  * Element types, fixed axes, counts and missing reasons follow
  * gamut_exchange_add_typed_quantity. Cell fields are supplied whole.
@@ -558,7 +574,7 @@ GAMUT_API int gamut_exchange_row_label_codes(const gamut_exchange* s, int64_t in
                                              gamut_error* err);
 
 /* --- Mesh labels (SPEC.md section 2.10) ---------------------------------------
- * One fixed support, one code per site or per cell in storage order,
+ * One fixed or moving support, one code per site or per cell in storage order,
  * even with no rows. dimension is GAMUT_EXCHANGE_SITE_DIMENSION or
  * GAMUT_EXCHANGE_CELL_DIMENSION. dtype is GAMUT_INT32 or GAMUT_INT64.
  * With n_categories 0, the codes are signed identifiers. Otherwise each
@@ -632,10 +648,13 @@ GAMUT_API int gamut_exchange_open(const char* path, gamut_exchange** out, gamut_
  * vector components and declared precision), correspondences, row
  * labels (role, dtype and dictionary in the same order) and
  * generalisation group (rules R1 to R4).  Each row label takes base's
- * codes, then batch's.  Match fixed sites and cells by local ID in
+ * codes, then batch's.  Match stable sites and cells by local ID in
  * any order, keeping the base order.  Each cell must have the same type
  * and ordered site IDs (R3).  Repeat each mesh label with the same
  * declaration and the same code at each site or cell ID (R3).
+ * For moving supports repeat the group link, if any. Positions at a
+ * shared instance ID must agree by site ID. New instances follow
+ * the base catalog in batch order. Selectors follow instance IDs.
  * For changing supports the
  * revision keeps the base catalog and appends new instances in batch
  * catalog order.  Match shared instances by ID and their sites by local
@@ -669,12 +688,12 @@ GAMUT_API int gamut_exchange_get_revision(const gamut_exchange* s, int* has_revi
 /* *n is the number of rows; ids, when not NULL, needs capacity >= *n. */
 GAMUT_API int gamut_exchange_rows(const gamut_exchange* s, int64_t* ids, int64_t capacity,
                                   int64_t* n, gamut_error* err);
-/* A fixed support.  A changing support fails, so its catalog is never taken
- * for one set of sites; gamut_exchange_support_info describes any support. */
+/* A fixed support only. For a catalog of positions or changing
+ * sites, use gamut_exchange_support_info to choose the reader. */
 GAMUT_API int gamut_exchange_support(const gamut_exchange* s, int64_t index, char* name,
                                      size_t name_size, char* units, size_t units_size,
                                      int64_t* n_sites, gamut_error* err);
-/* Query the coordinate count per site of a fixed or changing support. */
+/* Query the coordinate count per site of any support. */
 GAMUT_API int gamut_exchange_support_dimensions(
     const gamut_exchange* s, int64_t index, int64_t* dimensions, gamut_error* err);
 /* Fixed sites only. Allocate n_sites IDs and dimensions x n_sites values.
@@ -695,15 +714,26 @@ GAMUT_API int gamut_exchange_cells(
     const gamut_exchange* s, int64_t index, int64_t* cell_ids, int64_t ids_capacity,
     uint8_t* types, int64_t types_capacity, int64_t* offsets, int64_t offsets_capacity,
     int64_t* node_ids, int64_t nodes_capacity, gamut_error* err);
-/* Any support: *kind is GAMUT_EXCHANGE_FIXED_SUPPORT or _CHANGING_SUPPORT;
- * *n_sites its stored sites, a fixed support's or all of a changing
- * support's catalog.  For a changing support *n_instances is the catalog's
+/* Any support: *kind is GAMUT_EXCHANGE_FIXED_SUPPORT, _MOVING_SUPPORT
+ * or _CHANGING_SUPPORT. *n_sites counts site IDs. Moving supports have
+ * *n_instances sets of positions on these sites and zero packed samples.
+ * For a changing support *n_instances is the catalog's
  * length and *n_samples the sites its rows select in total, the first
  * extent of each of its quantities; both are 0 for a fixed support. */
 GAMUT_API int gamut_exchange_support_info(const gamut_exchange* s, int64_t index, char* name,
                                           size_t name_size, char* units, size_t units_size,
                                           int* kind, int64_t* n_instances, int64_t* n_sites,
                                           int64_t* n_samples, gamut_error* err);
+/* A moving support only. Use the counts above, the coordinate width
+ * from gamut_exchange_support_dimensions and one selector per row.
+ * Capacities count individual elements. Either omit an output (NULL)
+ * or allow room for the whole vector. If no group is named, *has_group
+ * is 0 and the group buffer is untouched. */
+GAMUT_API int gamut_exchange_moving_support(
+    const gamut_exchange* s, int64_t index, int64_t dimensions, int64_t* instance_ids,
+    int64_t instances_capacity, int64_t* site_ids, int64_t sites_capacity,
+    double* points, int64_t points_capacity, int64_t* selectors, int64_t selectors_capacity,
+    int* has_group, char* group, size_t group_size, gamut_error* err);
 /* A changing support's catalog, as gamut_exchange_add_changing_support takes
  * it: instance_ids needs n_instances, geometry n_instances + 1, site_ids
  * n_sites and points dimensions x n_sites (2 x n_sites without _nd). A fixed
@@ -723,7 +753,7 @@ GAMUT_API int gamut_exchange_support_catalog_nd(
  * receives the ID of the instance each row selects, whose sites are that
  * instance's in the catalog.  row_offsets (capacity >= n_rows + 1)
  * receives 0, then each row's sampled sites added.  *n_samples is the last
- * offset.  A fixed support fails.  This describes geometry only, and
+ * offset.  A fixed or moving support fails.  This describes geometry only, and
  * serves supports that hold no quantity: values are split by the offsets
  * gamut_exchange_changing_block returns with them, never by these. */
 GAMUT_API int gamut_exchange_support_selection(const gamut_exchange* s, int64_t index,
@@ -732,7 +762,7 @@ GAMUT_API int gamut_exchange_support_selection(const gamut_exchange* s, int64_t 
                                                int64_t* row_offsets, int64_t offsets_capacity,
                                                int64_t* n_samples, gamut_error* err);
 /* A scalar (support "") or a node quantity of [rows, sites] on a fixed
- * support. Other shapes and cell fields fail. For all quantities use
+ * or moving support. Other shapes and cell fields fail. For all quantities use
  * gamut_exchange_quantity_info. */
 GAMUT_API int gamut_exchange_quantity(const gamut_exchange* s, int64_t index, char* name,
                                       size_t name_size, char* units, size_t units_size,
@@ -831,7 +861,7 @@ GAMUT_API int gamut_exchange_quantity_block(const gamut_exchange* s, int64_t ind
  * with support after index and instance_ids and row_offsets after reasons.
  *
  * support names the changing support the caller expects the quantity on;
- * another support, even one of identical counts, a fixed support or none
+ * any other support, even one of identical counts, or none
  * (NULL or "") fails before anything is read or written.  Each selected
  * row brings all its sampled sites, in the request's order, so extents[0]
  * is their total; the sample dimension takes no span, and a span of a
@@ -869,7 +899,7 @@ GAMUT_API int gamut_exchange_typed_block(
     int64_t extents_capacity, int dtype, void* values, int64_t values_capacity, uint8_t* reasons,
     int64_t reasons_capacity, int64_t* instance_ids, int64_t ids_capacity, int64_t* row_offsets,
     int64_t offsets_capacity, int64_t* n_values, int64_t* n_missing, gamut_error* err);
-/* A typed block of a cell field on the expected fixed support. Select
+/* A typed block of a cell field on the expected fixed or moving support. Select
  * rows by ID. A span naming support selects cells by position. The
  * remaining spans select fixed axes as in gamut_exchange_typed_block.
  * Values and missing reasons have the same shape. Pass NULL for values

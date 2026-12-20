@@ -259,6 +259,7 @@ const ex::Support& fixed_support_at(const gamut_exchange* s, int64_t index, cons
 // A changing support for a call that describes its catalog or selection.
 const ex::Support& changing_support_at(const gamut_exchange* s, int64_t index, const char* call) {
   const ex::Support& sup = at_index(study_of(s).supports, index, "support");
+  need(!sup.moving(), "\"" + sup.name + "\" has moving sites; use gamut_exchange_moving_support");
   need(sup.changing(), "\"" + sup.name + "\" is a fixed support; " + call +
                            " describes a changing support only, and "
                            "gamut_exchange_support_sites reads a fixed one");
@@ -654,6 +655,39 @@ int gamut_exchange_set_cells(
                                 array_in(types, n_types, ex::kMaxSites, "cell types"),
                                 array_in(offsets, n_offsets, ex::kMaxSites + 1, "cell offsets"),
                                 array_in(node_ids, n_node_ids, ex::kMaxValues, "cell node IDs")});
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_add_moving_support(
+    gamut_exchange* s, const char* name, const char* units, int64_t dimensions,
+    const int64_t* instance_ids, int64_t n_instances, const int64_t* site_ids, int64_t n_sites,
+    const double* points, int64_t n_point_values, const int64_t* selectors, int64_t n_selectors,
+    const char* group, gamut_error* err) {
+  try {
+    clear(err);
+    ex::Study& study = buildable(s);
+    ex::Support sup;
+    sup.kind = ex::SupportKind::Moving;
+    room(study.supports.size(), ex::kMaxSupports, "supports");
+    sup.name = text_in(name, kMaxInputBytes, "the name");
+    sup.units = text_in(units, kMaxInputBytes, "the units");
+    sup.group = link_in(group);
+    sup.dimensions = count_in(dimensions, SIZE_MAX, "dimensions");
+    // Check the whole shape and the study budget before touching a buffer.
+    const ex::MovingCounts counts{count_in(n_instances, ex::kMaxSites, "instance IDs"),
+                                  count_in(n_sites, ex::kMaxSites, "site IDs"),
+                                  count_in(n_selectors, ex::kMaxRows, "selectors"),
+                                  count_in(n_point_values, ex::kMaxValues, "coordinates"),
+                                  sup.dimensions};
+    ex::check_moving_bytes_with(study, counts, ex::support_path(sup.name));
+    sup.instance_ids = array_in(instance_ids, n_instances, ex::kMaxSites, "instance IDs");
+    sup.site_ids = array_in(site_ids, n_sites, ex::kMaxSites, "site IDs");
+    sup.points = array_in(points, n_point_values, ex::kMaxValues, "coordinates");
+    sup.selectors = array_in(selectors, n_selectors, ex::kMaxRows, "selectors");
+    ex::add_moving_support(study, std::move(sup));
     return 0;
   } catch (...) {
     return fail(err);
@@ -1522,11 +1556,38 @@ int gamut_exchange_support_info(const gamut_exchange* s, int64_t index, char* na
     text_fits(sup.units, units, units_size, "the units");
     text_out(sup.name, name, name_size, "the name");
     text_out(sup.units, units, units_size, "the units");
-    put(kind, sup.changing() ? int(GAMUT_EXCHANGE_CHANGING_SUPPORT)
-                             : int(GAMUT_EXCHANGE_FIXED_SUPPORT));
-    put(n_instances, static_cast<int64_t>(c.instances));
+    const int code = sup.changing() ? GAMUT_EXCHANGE_CHANGING_SUPPORT
+                     : sup.moving() ? GAMUT_EXCHANGE_MOVING_SUPPORT
+                                    : GAMUT_EXCHANGE_FIXED_SUPPORT;
+    put(kind, code);
+    put(n_instances, count_of(sup.instance_ids.size()));
     put(n_sites, count_of(sup.site_ids.size()));
     put(n_samples, static_cast<int64_t>(c.samples));
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_moving_support(
+    const gamut_exchange* s, int64_t index, int64_t dimensions, int64_t* instance_ids,
+    int64_t instances_capacity, int64_t* site_ids, int64_t sites_capacity,
+    double* points, int64_t points_capacity, int64_t* selectors, int64_t selectors_capacity,
+    int* has_group, char* group, size_t group_size, gamut_error* err) {
+  try {
+    clear(err);
+    const ex::Support& sup = at_index(study_of(s).supports, index, "support");
+    need(sup.moving(), "gamut_exchange_moving_support requires a moving support");
+    expect_dimensions(sup, dimensions);
+    fits(instance_ids, instances_capacity, sup.instance_ids.size(), "the instance IDs");
+    fits(site_ids, sites_capacity, sup.site_ids.size(), "the site IDs");
+    fits(points, points_capacity, sup.points.size(), "the coordinates");
+    fits(selectors, selectors_capacity, sup.selectors.size(), "the selectors");
+    link_out(sup.group, has_group, group, group_size);
+    array_out(sup.instance_ids, instance_ids, instances_capacity, "the instance IDs");
+    array_out(sup.site_ids, site_ids, sites_capacity, "the site IDs");
+    array_out(sup.points, points, points_capacity, "the coordinates");
+    array_out(sup.selectors, selectors, selectors_capacity, "the selectors");
     return 0;
   } catch (...) {
     return fail(err);

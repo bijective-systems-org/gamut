@@ -1629,6 +1629,173 @@ void test_c_two_supports() {
   CHECK(e.instance_ids.empty() && e.values.empty() && e.missing == 0);
 }
 
+// The same site IDs in all instances are a stronger claim than equal
+// point counts. Dense fields and correspondences use those IDs. Model
+// ports require the positions themselves to be fixed as well.
+void test_moving_supports() {
+  ex::Study s = query(false);
+  auto& grid = s.supports[0];
+  grid.kind = ex::SupportKind::Moving;
+  grid.instance_ids = {kBig};
+  grid.selectors = {0};
+  CHECK(outcome([&] { ex::validate(s); }) == "ok");
+  CHECK(outcome([&] { ex::Prediction(fixed_model(), s, {10}, "result", 1); }) == "P2");
+  s.supports.push_back(fixed("out", {3}, {9, 9}));
+  s.quantities.push_back(declared("y", "K", "out", {}));
+  s.quantities.back().values = std::vector<double>{9};
+  CHECK(outcome([&] { ex::model_ports(s, "x", "y"); }) == "M3");
+  CHECK(outcome([&] { ex::model_ports(s, "y", "x"); }) == "M3");
+  auto model = fixed_model();
+  model.supports[0] = s.supports[0];
+  model.supports[0].selectors.clear();
+  CHECK(outcome([&] { ex::validate_model(model); }) == "M3");
+  s.attribution = ex::Attribution{"test.map/1", "model", 1, "source", 1, "x", "y"};
+  CHECK(outcome([&] { ex::validate(s); }) == "P7");
+  s.attribution.reset();
+  s.correspondences = {{"tip", "in", "out", {2}, {3}}};
+  CHECK(outcome([&] { ex::validate(s); }) == "ok");
+
+  // A second catalog may use the same instance ID and select a
+  // different instance. Even an unused entry survives publication.
+  ex::Support sensor = fixed("sensor", {9}, {9, 9, 9, 9});
+  sensor.kind = ex::SupportKind::Moving;
+  sensor.instance_ids = {kBig, 10};
+  sensor.selectors = {1};
+  ex::add_moving_support(s, sensor);
+  const std::string file = published(s, "moving.nc");
+  const auto back = ex::read_study(file);
+  CHECK(ex::same_study(s, back));
+  auto other = s;
+  other.supports.back().selectors = {0};
+  CHECK(!ex::same_study(s, other));
+  other = s;
+  other.supports.back().points[0] = -0.;
+  CHECK(!ex::same_study(s, other));
+  other = s;
+  other.supports.back().instance_ids[0] -= 1;
+  CHECK(!ex::same_study(s, other));
+
+  // There is just one row and one instance. Only scales distinguish them.
+  auto changed = [&](const std::function<bool(hid_t)>& edit) {
+    return read_outcome(broken(file, "moved.nc", edit));
+  };
+  CHECK(changed([](hid_t f) {
+    return reattach(f, "gamut_points_in", "gamut_instances_in", "row", 0);
+  }) == "X6");
+  CHECK(changed([](hid_t f) {
+    return reattach(f, "gamut_selector_in", "row", "gamut_instances_in", 0);
+  }) == "X6");
+  CHECK(changed([](hid_t f) { return poke(f, "gamut_selector_in", 0, 1); }) == "X13");
+  CHECK(changed([](hid_t f) { return text_attr(f, "in", "gamut_group", "out"); }) == "X3");
+  CHECK(changed([](hid_t f) { return text_attr(f, "out", "gamut_group", "in"); }) == "X2");
+
+  ex::Study empty;
+  sensor.selectors.clear();
+  sensor.points.clear();
+  sensor.instance_ids.clear();
+  sensor.dimensions = 3;
+  ex::add_moving_support(empty, sensor);
+  CHECK(ex::same_study(ex::read_study(published(empty, "no_rows.nc")), empty));
+  // The coordinates alone would consume the entire numeric budget.
+  const ex::MovingCounts full{16, k24, 0, 16 * k24, 1};
+  CHECK(outcome([&] { ex::check_moving_counts({0, 1, 1, 0, 1}, "grid"); }) == "X13");
+  CHECK(outcome([&] { ex::check_moving_counts(full, "grid"); }) == "ok");
+  CHECK(outcome([&] { ex::check_moving_bytes_with(empty, full, "grid"); }) == "X11");
+  CHECK(outcome([&] { ex::check_moving_counts({17, k24, 0, 17 * k24, 1}, "grid"); }) == "X11");
+
+  // An empty catalog cannot supply even a single position. The first
+  // revision supplies two catalogs in a different site order. Distinct
+  // instance IDs with identical points stay distinct, including an
+  // unselected one.
+  ex::Study start, batch;
+  start.metadata.file_id = "instruments";
+  start.metadata.revision = 1;
+  batch.rows = {20, 30};
+  for (const std::string name : {"left", "right"}) {
+    auto track = fixed(name, {5, 6}, {});
+    track.kind = ex::SupportKind::Moving;
+    ex::add_moving_support(start, track);
+    track.site_ids = {6, 5};
+    track.instance_ids = {8, kBig, 9};
+    track.points = {0, 1, -0., 0, 0, 1, -0., 0, 3, 4, 1, 2};
+    track.selectors = name == "left" ? Ids{2, 2} : Ids{1, 0};
+    ex::add_moving_support(batch, track);
+  }
+  const auto joined = ex::compose_revision(start, batch, 2);
+  CHECK((joined.supports[0].selectors == Ids{2, 2}));
+  CHECK((joined.supports[1].selectors == Ids{1, 0}));
+  for (const auto& track : joined.supports) {
+    CHECK((track.site_ids == Ids{5, 6}));
+    CHECK((track.instance_ids == Ids{8, kBig, 9}));
+    CHECK((track.points == std::vector<double>{-0., 0, 0, 1, -0., 0, 0, 1, 1, 2, 3, 4}));
+    CHECK(std::signbit(track.points.at(0)));
+  }
+  batch.rows = {40, 50};
+  CHECK(outcome([&] { ex::compose_revision(joined, batch, 3); }) == "ok");
+  batch.supports[0].points.at(0) = 1.;  // unused instance 8 in both
+  CHECK(outcome([&] { ex::compose_revision(joined, batch, 3); }) == "R3");
+
+  // A prospective revision can exhaust the byte allowance before it
+  // exhausts the position count. A vertex cell tips it over the limit.
+  ex::Support& line = empty.supports.front();
+  line.dimensions = 1;
+  line.site_ids = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15};
+  const auto instances = (ex::kMaxTotalBytes / 8 - 16) / 17;
+  ex::ChangingPlan plan;
+  plan[line.name] = {instances, 16, 0, 0, 1};
+  const auto limit = [&] { ex::check_row_limits(empty, 0, {}, plan); };
+  CHECK(outcome(limit) == "ok");
+  line.cells = ex::Cells{{91}, {1}, {0, 1}, {1}};
+  CHECK(outcome([&] { ex::validate(empty); }) == "ok");
+  CHECK(outcome(limit) == "X11");
+  --plan[line.name].instances;
+  CHECK(outcome(limit) == "ok");
+}
+
+void test_moving_buffers() {
+  const Handle h = handle();
+  auto* s = h.get();
+  gamut_error err;
+  const std::int64_t row = 4, site = 7, selector = 0;
+  const double xy[] = {-0., 1.};
+  CHECK(gamut_exchange_set_rows(s, &row, 1, &err) == 0);
+  CHECK(gamut_exchange_add_moving_support(s, "wall", "m", 2, &kBig, 1, &site, 1,
+                                          xy, 2, &selector, 1, nullptr, &err) == 0);
+  CHECK(gamut_exchange_set_rows(s, &row, 1, &err) != 0);
+  CHECK(gamut_exchange_support_sites(s, 0, nullptr, 0, nullptr, 0, &err) != 0);
+  CHECK(gamut_exchange_support_catalog(s, 0, nullptr, 0, nullptr, 0, nullptr, 0,
+                                       nullptr, 0, &err) != 0);
+  std::int64_t id = -1, position = -1;
+  double got[] = {9, 9};
+  int present = -1;
+  char label[] = "x";
+  auto read = [&](int d, int capacity) {
+    return gamut_exchange_moving_support(s, 0, d, &id, 1, nullptr, 0, got, 2, &position,
+                                         capacity, &present, label, sizeof(label), &err);
+  };
+  CHECK(read(1, 1) != 0);
+  CHECK(read(2, 0) != 0);
+  CHECK(id == -1 && position == -1 && got[0] == 9 && got[1] == 9 && present == -1);
+  CHECK(read(2, 1) == 0);
+  CHECK(id == kBig && position == 0 && got[0] == 0 && std::signbit(got[0]) && got[1] == 1);
+  CHECK(present == 0 && label[0] == 'x');
+
+  const char* shapes[] = {"round"};
+  CHECK(gamut_exchange_add_row_label(s, "shape", "group", shapes, 1, GAMUT_INT64,
+                                      &selector, 1, &err) == 0);
+  CHECK(gamut_exchange_add_moving_support(s, "tip", "m", 2, &selector, 1, &site, 1,
+                                          xy, 2, &selector, 1, "shape", &err) == 0);
+  auto group = [&](char* name, std::size_t n) {
+    return gamut_exchange_moving_support(s, 1, 2, &id, 1, nullptr, 0, nullptr, 0,
+                                         nullptr, 0, &present, name, n, &err);
+  };
+  CHECK(group(label, sizeof(label)) != 0);
+  CHECK(id == kBig && present == 0 && label[0] == 'x');
+  char name[6]{};
+  CHECK(group(name, sizeof(name)) == 0);
+  CHECK(id == 0 && present == 1 && std::string(name) == "shape");
+}
+
 }  // namespace
 
 int main() {
@@ -1642,6 +1809,8 @@ int main() {
   test_zero_rows();
   test_counts();
   test_fixed_only();
+  test_moving_supports();
+  test_moving_buffers();
   test_file_roundtrip();
   test_file_mutations();
   // The C interface.

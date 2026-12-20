@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <map>
+#include <optional>
 #include <set>
 #include <type_traits>
 #include <utility>
@@ -101,19 +102,23 @@ void same_names(const std::vector<T>& base, const std::vector<T>& batch,
 }
 
 // --- sites -----------------------------------------------------------------
-// A fixed support's sites are one set; a changing support's are a set per
-// instance. Both are matched by the one rule below, by site ID within the
-// set, and the values of every node quantity follow that map.
+// A fixed or moving support's sites are one set; a changing support's are a
+// set per instance. All are matched by the one rule below, by site ID within
+// the set, and the values of every node quantity follow that map. A moving
+// support's positions belong to its instances, so they are compared per
+// instance through that map (plan_moving), never here.
 
 using SiteIndex = std::vector<std::pair<std::int64_t, std::size_t>>;
 
-// The base's sites `mine` and the batch's `theirs` are the same site IDs at
-// the same points, in any order: out[i] is set to the position within
-// `theirs` of base site i. `where` names the set in a refusal; `index` is
-// scratch. IDs are unique within each set, so at most theirs.count base
-// sites are found before one is missing: out is never written past them.
+// The base's sites `mine` and the batch's `theirs` are the same site IDs, in
+// any order, and with `points` at the same points: out[i] is set to the
+// position within `theirs` of base site i. `where` names the set in a
+// refusal; `index` is scratch. IDs are unique within each set, so at most
+// theirs.count base sites are found before one is missing: out is never
+// written past them. Without `points` no coordinate is read, so an empty
+// moving catalog is never indexed.
 void match_sites(const Support& base, Segment mine, const Support& batch, Segment theirs,
-                 const std::string& where, SiteIndex& index, std::size_t* out) {
+                 bool points, const std::string& where, SiteIndex& index, std::size_t* out) {
   const std::string path = support_path(base.name);
   index.clear();
   index.reserve(theirs.count);
@@ -131,6 +136,8 @@ void match_sites(const Support& base, Segment mine, const Support& batch, Segmen
                   path + where + ": site ID " + format_i64(id) + " is missing from the batch",
                   path);
     }
+    out[i] = found->second;
+    if (!points) continue;
     // Both supports have the one width same_support decided.
     const std::size_t d = base.dimensions;
     const std::size_t b = theirs.first + found->second;
@@ -140,7 +147,6 @@ void match_sites(const Support& base, Segment mine, const Support& batch, Segmen
                   path + where + ": site ID " + format_i64(id) + " is at another point in the batch",
                   path);
     }
-    out[i] = found->second;
   }
   if (theirs.count == mine.count) return;
   // Every base site was found, so the batch has more: name one.
@@ -169,13 +175,14 @@ struct RowPositions {
 // its dimensions, its sites or its cells, shared by every quantity on that
 // dimension whatever its fixed axes.
 struct PositionMap {
-  // Fixed: for each base site, or each base cell, in the base's order, its
-  // batch position.
+  // Fixed or moving: for each base site, or each base cell, in the base's
+  // order, its batch position, the same in every row.
   // Changing: for each batch instance, at its catalog offset, the
   // batch-local position of each of its sites in the revision's order.
   std::vector<std::size_t> take;
   // The batch's changing support, whose selectors and row offsets place
-  // each row's segment; null for a fixed support.
+  // each row's segment; null for a fixed or moving support, whose values
+  // are [row, site, ...].
   const Support* changing = nullptr;
 
   RowPositions row(std::size_t r) const {
@@ -191,22 +198,34 @@ struct PositionMap {
 // the batch's instances the base lacks, once each, in the batch's catalog
 // order; an instance in both is the same sites at the same points, matched
 // by site ID within it. Instance IDs and site IDs of two instances are never
-// related.
+// related. A moving support's catalog grows the same way, but its sites are
+// the support's own: an instance in both puts each site ID at the same
+// position, and a new one is reordered to the base's sites.
 struct SupportPlan {
   PositionMap sites;
-  // A fixed support with cells: each base cell's batch position, matched by
-  // cell ID. A site may have the same numeric ID.
+  // A fixed or moving support with cells: each base cell's batch position,
+  // matched by cell ID. A site may have the same numeric ID.
   PositionMap cells;
   std::vector<std::size_t> added;   // batch positions of the new instances
-  std::uint64_t added_sites = 0;
+  std::uint64_t added_sites = 0;    // changing only
   std::vector<std::size_t> target;  // each batch instance's revision position
 };
 
 void same_support(const Support& base, const Support& batch) {
   const std::string path = support_path(base.name);
   need(batch.kind == base.kind, "R3",
-       path + " is a changing support in one input and a fixed one in the other; a support "
-              "keeps its kind, whatever its IDs and counts",
+       path + " is a " + support_kind_name(base) + " support in the base and a " +
+           support_kind_name(batch) + " one in the batch; a support keeps its kind, whatever "
+           "its IDs and counts",
+       path);
+  // A group equates instance IDs with one label's codes; the revision keeps
+  // the base's, so the batch states the same one, or none in both.
+  need(batch.group == base.group, "R3",
+       path + " codes its instances by " +
+           (base.group ? "the group " + quoted(*base.group) : std::string("no group")) +
+           " in the base and by " +
+           (batch.group ? "the group " + quoted(*batch.group) : std::string("no group")) +
+           " in the batch",
        path);
   need(batch.units == base.units, "R3",
        path + " is in " + quoted(base.units) + " in the base and " + quoted(batch.units) +
@@ -279,36 +298,92 @@ std::vector<std::size_t> same_cells(const Support& base, const Support& batch) {
   return take;
 }
 
-SupportPlan plan_support(const Support& base, const Support& batch, SiteIndex& index) {
-  same_support(base, batch);
-  SupportPlan plan;
-  plan.cells.take = same_cells(base, batch);
-  if (!base.changing()) {
-    plan.sites.take.resize(base.site_ids.size());
-    match_sites(base, {0, base.site_ids.size()}, batch, {0, batch.site_ids.size()}, "", index,
-                plan.sites.take.data());
-    return plan;
-  }
-  plan.sites.changing = &batch;
-  plan.sites.take.resize(batch.site_ids.size());
-  plan.target.resize(batch.instance_ids.size());
-  std::vector<std::pair<std::int64_t, std::size_t>> at;
+// The base's instance IDs, each with its catalog position, sorted by ID: an
+// instance is found by its ID alone, never by its position or its sites.
+SiteIndex catalog_index(const Support& base) {
+  SiteIndex at;
   at.reserve(base.instance_ids.size());
   for (std::size_t k = 0; k < base.instance_ids.size(); ++k) {
     at.emplace_back(base.instance_ids[k], k);
   }
   std::sort(at.begin(), at.end());
+  return at;
+}
+
+// The base catalog position of the instance `id` in `at`, or none.
+std::optional<std::size_t> find_instance(const SiteIndex& at, std::int64_t id) {
+  const auto found = std::lower_bound(at.begin(), at.end(), std::make_pair(id, std::size_t(0)));
+  if (found == at.end() || found->first != id) return std::nullopt;
+  return found->second;
+}
+
+// The catalog of the moving support `base` in the revision, its sites
+// already matched in plan.sites: every batch instance, used or not, is the
+// base's of the same ID or new. A shared ID puts each site ID at the same
+// position, compared by number without tolerance (0 and -0 are one
+// position); the revision keeps the base's bits. Equal positions under two
+// IDs relate nothing. An empty base catalog is never indexed.
+void plan_moving(const Support& base, const Support& batch, SupportPlan& plan) {
+  const std::string path = support_path(base.name);
+  // Both inputs hold the same sites and width, so an instance is the same
+  // block of values in each: [sites, width], C order.
+  const std::size_t sites = base.site_ids.size();
+  const std::size_t d = base.dimensions;
+  const std::size_t block = sites * d;
+  const SiteIndex at = catalog_index(base);
+  plan.target.resize(batch.instance_ids.size());
+  std::size_t next = base.instance_ids.size();
+  for (std::size_t k = 0; k < batch.instance_ids.size(); ++k) {
+    const std::int64_t id = batch.instance_ids[k];
+    const std::optional<std::size_t> m = find_instance(at, id);
+    if (!m) {
+      plan.target[k] = next++;
+      plan.added.push_back(k);
+      continue;
+    }
+    const double* mine = base.points.data() + *m * block;
+    const double* theirs = batch.points.data() + k * block;
+    for (std::size_t i = 0; i < sites; ++i) {
+      const std::size_t j = plan.sites.take[i];
+      for (std::size_t c = 0; c < d; ++c) {
+        if (theirs[j * d + c] == mine[i * d + c]) continue;
+        throw Error("R3",
+                    path + ", instance ID " + format_i64(id) + ": site ID " +
+                        format_i64(base.site_ids[i]) + " is at another position in the batch",
+                    path);
+      }
+    }
+    plan.target[k] = *m;
+  }
+}
+
+SupportPlan plan_support(const Support& base, const Support& batch, SiteIndex& index) {
+  same_support(base, batch);
+  SupportPlan plan;
+  plan.cells.take = same_cells(base, batch);
+  if (!base.changing()) {
+    // One set of sites for every row; a moving support's positions are its
+    // instances', compared below by the same site map.
+    plan.sites.take.resize(base.site_ids.size());
+    match_sites(base, {0, base.site_ids.size()}, batch, {0, batch.site_ids.size()},
+                base.fixed(), "", index, plan.sites.take.data());
+    if (base.moving()) plan_moving(base, batch, plan);
+    return plan;
+  }
+  plan.sites.changing = &batch;
+  plan.sites.take.resize(batch.site_ids.size());
+  plan.target.resize(batch.instance_ids.size());
+  const SiteIndex at = catalog_index(base);
   std::size_t next = base.instance_ids.size();
   for (std::size_t k = 0; k < batch.instance_ids.size(); ++k) {
     const std::int64_t id = batch.instance_ids[k];
     const Segment theirs = instance_sites(batch, k);
     std::size_t* out = plan.sites.take.data() + theirs.first;
-    const auto found =
-        std::lower_bound(at.begin(), at.end(), std::make_pair(id, std::size_t(0)));
-    if (found != at.end() && found->first == id) {
-      match_sites(base, instance_sites(base, found->second), batch, theirs,
+    const std::optional<std::size_t> found = find_instance(at, id);
+    if (found) {
+      match_sites(base, instance_sites(base, *found), batch, theirs, true,
                   ", instance ID " + format_i64(id), index, out);
-      plan.target[k] = found->second;
+      plan.target[k] = *found;
       continue;
     }
     // A new instance, its sites as the batch lists them.
@@ -320,17 +395,53 @@ SupportPlan plan_support(const Support& base, const Support& batch, SiteIndex& i
   return plan;
 }
 
-// The counts the changing support `base` has in the revision of `rows`
-// rows. An instance in both inputs has the same sites, so each batch row
-// keeps its segment's length and the sampled sites add up.
+// The counts the changing or moving support `base` has in the revision of
+// `rows` rows. An instance in both inputs of a changing support has the same
+// sites, so each batch row keeps its segment's length and the sampled sites
+// add up. A moving support keeps its sites and grows its catalog only, in
+// the plan's form (ChangingPlan): no samples.
 ChangingCounts planned_counts(const Support& base, const Support& batch, const SupportPlan& plan,
                               std::uint64_t rows) {
+  if (base.moving()) {
+    return {std::uint64_t(base.instance_ids.size()) + plan.added.size(),
+            std::uint64_t(base.site_ids.size()), rows, 0, base.dimensions};
+  }
   ChangingCounts c = changing_counts(base);
   c.instances += plan.added.size();
   c.sites += plan.added_sites;
   c.rows = rows;
   c.samples += changing_counts(batch).samples;
   return c;
+}
+
+// The base's selections stand; each batch selection, a position in the
+// batch's catalog, becomes the revision position of the same instance ID.
+void append_selectors(Support& s, const Support& batch, const SupportPlan& plan) {
+  s.selectors.reserve(s.selectors.size() + batch.selectors.size());
+  for (const std::int64_t k : batch.selectors) {
+    s.selectors.push_back(static_cast<std::int64_t>(plan.target[static_cast<std::size_t>(k)]));
+  }
+}
+
+// The revision's catalog and selections for the moving support `s`, a copy
+// of the base's, every instance where it was, used or not, within the
+// limits already decided: each new instance appended in the batch's catalog
+// order, its positions moved to the base's site order by site ID.
+void extend_moving(Support& s, const Support& batch, const SupportPlan& plan) {
+  const std::size_t d = s.dimensions;
+  const std::size_t sites = s.site_ids.size();
+  const std::size_t block = sites * d;
+  s.instance_ids.reserve(s.instance_ids.size() + plan.added.size());
+  s.points.reserve(s.points.size() + block * plan.added.size());
+  for (const std::size_t k : plan.added) {
+    s.instance_ids.push_back(batch.instance_ids[k]);
+    const auto theirs = batch.points.begin() + static_cast<std::ptrdiff_t>(k * block);
+    for (std::size_t i = 0; i < sites; ++i) {
+      const auto at = theirs + static_cast<std::ptrdiff_t>(plan.sites.take[i] * d);
+      s.points.insert(s.points.end(), at, at + static_cast<std::ptrdiff_t>(d));
+    }
+  }
+  append_selectors(s, batch, plan);
 }
 
 // The revision's catalog and selections for the changing support `s`, a
@@ -352,11 +463,7 @@ void extend_support(Support& s, const Support& batch, const SupportPlan& plan) {
                     coordinates + static_cast<std::ptrdiff_t>(d * r.count));
     s.geometry.push_back(static_cast<std::int64_t>(s.site_ids.size()));
   }
-  // The base's selections stand; the batch's are translated by instance ID.
-  s.selectors.reserve(s.selectors.size() + batch.selectors.size());
-  for (const std::int64_t k : batch.selectors) {
-    s.selectors.push_back(static_cast<std::int64_t>(plan.target[static_cast<std::size_t>(k)]));
-  }
+  append_selectors(s, batch, plan);
   s.row_offsets = derive_row_offsets(s.geometry, s.selectors, support_path(s.name));
 }
 
@@ -549,8 +656,9 @@ Study compose_revision(const Study& base, const Study& batch, std::int64_t revis
        "neither names one",
        kGeneralisationGroupPath);
   // One plan per support, decided before anything is sized for the
-  // revision: its site and cell maps and, for a changing support, the instances it
-  // adds and its prospective counts.
+  // revision: its site and cell maps and, for a changing or moving support,
+  // the instances it adds and its prospective counts, which every selecting
+  // support needs once the rows grow.
   const std::uint64_t rows = std::uint64_t(base.rows.size()) + std::uint64_t(batch.rows.size());
   std::map<std::string, SupportPlan> plans;
   ChangingPlan counts;
@@ -558,10 +666,11 @@ Study compose_revision(const Study& base, const Study& batch, std::int64_t revis
   for (const Support& s : base.supports) {
     const Support& in = *batch.find_support(s.name);
     const SupportPlan& plan = plans[s.name] = plan_support(s, in, index);
-    if (s.changing()) counts[s.name] = planned_counts(s, in, plan, rows);
+    if (!s.fixed()) counts[s.name] = planned_counts(s, in, plan, rows);
   }
-  // Each mesh label is on a fixed support of the base, planned above; the
-  // revision keeps it as the base holds it, since it is the same in every row.
+  // Each mesh label is on a fixed or moving support of the base, planned
+  // above; the revision keeps it as the base holds it, since its site and
+  // cell IDs are the same in every row.
   for (const MeshLabel& l : base.mesh_labels) {
     same_mesh_label(l, *batch.find_mesh_label(l.name), *base.find_support(l.support),
                     plans.at(l.support));
@@ -580,8 +689,9 @@ Study compose_revision(const Study& base, const Study& batch, std::int64_t revis
   }
   // The two share every support, quantity and correspondence now, so the
   // revision is the base's schema with both row counts, each at most
-  // kMaxRows, and each changing support's catalog, selections and sampled
-  // sites as planned: decided before it is built.
+  // kMaxRows, each changing support's catalog, selections and sampled sites
+  // and each moving support's catalog, positions and selections as planned:
+  // decided before it is built.
   check_row_limits(base, rows, masked, counts);
 
   Study next = base;
@@ -589,7 +699,9 @@ Study compose_revision(const Study& base, const Study& batch, std::int64_t revis
   next.metadata.parent_revision = *base.metadata.revision;
   next.rows.insert(next.rows.end(), batch.rows.begin(), batch.rows.end());
   for (Support& s : next.supports) {
-    if (s.changing()) extend_support(s, *batch.find_support(s.name), plans.at(s.name));
+    const Support& in = *batch.find_support(s.name);
+    if (s.changing()) extend_support(s, in, plans.at(s.name));
+    if (s.moving()) extend_moving(s, in, plans.at(s.name));
   }
   // The batch's codes, each already a position in the one dictionary both
   // share, after the base's; counted with the rows above.

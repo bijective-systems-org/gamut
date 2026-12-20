@@ -76,14 +76,15 @@ bool same_cells(const std::optional<Cells>& a, const std::optional<Cells>& b) {
                 a->node_ids == b->node_ids);
 }
 
-// A fixed and a changing support are never the same, whatever their sites;
-// nor two supports of different widths, even with no site.
+// Supports of two kinds are never the same, whatever their sites; nor two
+// supports of different widths, even with no site. A moving support's
+// whole catalog of positions and its group link, or absence, are compared.
 bool same_support(const Support& a, const Support& b) {
   return a.kind == b.kind && a.dimensions == b.dimensions && a.units == b.units &&
          a.site_ids == b.site_ids && same_bits(a.points, b.points) &&
          a.instance_ids == b.instance_ids && a.geometry == b.geometry &&
          a.selectors == b.selectors && a.row_offsets == b.row_offsets &&
-         same_cells(a.cells, b.cells);
+         same_cells(a.cells, b.cells) && a.group == b.group;
 }
 
 bool same_axis(const Axis& a, const Axis& b) {

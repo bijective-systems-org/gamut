@@ -12,14 +12,15 @@ A study: zero or more rows (cases), each identified by an int64 row ID,
 with:
 
 - **supports** give the sites for a field. A fixed support has the same
-  sites in every row. A changing support selects one set of sites per row
-  from a catalog (section 2.9). Each site has an int64 ID and a point of
+  sites and positions in every row. A moving support keeps the sites
+  and selects their positions per row (section 2.9.1). A changing
+  support selects the sites themselves (section 2.9). Each site has an int64 ID and a point of
   one, two or three float64 coordinates. The coordinate count and unit
   belong to the support and apply to every instance, even in an empty
   catalog. Other supports can have different counts and units.
-  A fixed support can also declare cells (section 2.10).
+  Fixed and moving supports can also declare cells (section 2.10).
 - **mesh labels** give one signed ID or category per site or cell on a
-  fixed support. They describe the geometry even when there are no rows.
+  fixed or moving support. They describe the geometry even when there are no rows.
 - **axes**: zero or more named, fixed axes, independent of rows and
   supports (section 2.5). A *coordinate axis* is a numeric coordinate
   space: zero or more unique float64 coordinates in the producer's order,
@@ -35,7 +36,7 @@ with:
   support. A *node* quantity has axes `[row, S, A1, ..., Ak]` where `S`
   lists the sites of one support. Section 2.9 gives the packed shape
   when sites can change. A *cell* quantity has axes
-  `[row, cells(S), A1, ..., Ak]` on a fixed support with cells (section
+  `[row, cells(S), A1, ..., Ak]` on a fixed or moving support with cells (section
   2.10). Both allow k = 0. The *fixed axes* `A1` to `Ak` are distinct
   axes of the study in the producer's order. Values are in C order, the
   last axis fastest. With no rows, or an axis or support of extent 0, a
@@ -78,7 +79,7 @@ lists of names in one attribute (section 3).
 
 - Row IDs: int64, nonnegative, unique. They are never converted to
   floating point; IDs above 2^53 round-trip exactly.
-- Site IDs are nonnegative int64, unique within a fixed support or within
+- Site IDs are nonnegative int64, unique within a fixed or moving support or within
   one instance of a changing support. A fixed support may have no sites.
 - Points and axis coordinates use float64. A quantity uses float64,
   float32 or int64, even when empty. Every present floating-point value
@@ -93,7 +94,7 @@ lists of names in one attribute (section 3).
   existing axes, at most 8, none twice. It holds the product of all its
   extents (rows, sites or cells, fixed axes) as values, and the product of its
   nonzero extents is at most 2^28 (section 5).
-- A correspondence names two different existing fixed supports and holds 1 or
+- A correspondence names two different fixed or moving supports and holds 1 or
   more pairs; every ID exists in its support, and no ID appears twice on
   the same side (the claim is a partial one-to-one map).
 
@@ -319,15 +320,15 @@ before choosing a block call. All calls copy from a study in memory.
 | Changing node | `gamut_exchange_typed_block` | Expected support name |
 | Fixed cell | `gamut_exchange_cell_block` | Expected support name |
 
-The float64 calls `gamut_exchange_quantity_block` for rows and fixed
-nodes and `gamut_exchange_changing_block` for changing nodes follow
+The float64 calls `gamut_exchange_quantity_block` for rows and dense
+node fields and `gamut_exchange_changing_block` for changing nodes follow
 the same selection rules.
 
 - Rows are selected by exact row ID, in the caller's order, each once; an
   ID the study does not hold, or one given twice, is refused. Rows are
   never selected by position, and an empty list selects no rows.
 - A block takes whole rows of a changing support (section 2.9). Its
-  sample dimension cannot take a span. A fixed support or fixed axis,
+  sample dimension cannot take a span. A fixed or moving support or a fixed axis,
   identified by name, can be restricted to the positions
   `[start, start + count)`, `0 <= start <= start + count <= extent`, or is
   taken whole when no span names it. A span of the rows, of a dimension
@@ -426,9 +427,9 @@ A site ID has meaning within that instance alone. To verify an expected
 geometry, check the instance ID and any required points. A different
 instance of the same length can meet every structural rule.
 
-The C builder sets the rows before adding any changing support and keeps
-those rows thereafter. Use `gamut_exchange_support_info` to distinguish
-a fixed support from a changing one. For a changing support, read the
+The C builder sets the rows before adding any moving or changing support
+and keeps those rows thereafter. Use `gamut_exchange_support_info` to
+identify the kind before requesting positions. For a changing support, read the
 instances and their sites with `gamut_exchange_support_catalog`.
 A quantity on a changing support always reports
 `GAMUT_EXCHANGE_SAMPLE_DIMENSION` first, even for equal lengths.
@@ -445,9 +446,44 @@ Use `gamut_exchange_support_selection` to inspect geometry independently,
 including a support with no fields. For a field, always use the offsets
 returned with its values.
 
-### 2.10 Cells on a fixed support
+### 2.9.1 Moving supports
 
-A fixed support can hold one collection of cells. Omit the collection
+A moving support has one ordered set of N sites, N ≥ 1. A site ID
+identifies the same site across all rows. Cells, mesh labels and
+correspondence pairs apply to every instance. The catalog contains
+absolute positions in a single unit and coordinate width D.
+
+| Array | Type | Shape |
+|---|---|---|
+| Site IDs | int64 | [N] |
+| Instance IDs | int64 | [M] |
+| Positions | float64 | [M, N, D] |
+| Selectors | int64 | [rows] |
+
+Instance IDs are unique and nonnegative within this support. Row r
+uses the positions at catalog index `selectors[r]`, in [0, M). A
+selector is always an index, even if IDs happen to be consecutive.
+Catalog order is independent of row order. A catalog can contain
+unused instances. M may be zero only when there are no rows.
+Equal coordinates imply no relationship.
+
+An optional `gamut_group` names a row label of role `group`. When
+present, each instance ID must be a code in its dictionary and
+`instance_ids[selectors[r]]` must equal that label's code at row r.
+A category absent from the rows needs no instance. This link has no
+effect on the run or generalisation group.
+
+Fields use the dense shapes of a fixed support. Rows that select the
+same positions have independent values and reasons. A site span
+selects the same sites for every row. There are no geometry or row
+offsets. In C, add a group label before calling
+`gamut_exchange_add_moving_support` if it will be named. Read the
+catalog with `gamut_exchange_moving_support`. The fixed and changing
+geometry calls both refuse this kind.
+
+### 2.10 Cells on stable sites
+
+A fixed or moving support can hold one collection of cells. Omit the collection
 for a point set. Each cell has a nonnegative int64 ID unique among the
 cells of this support, a VTK type and an ordered sequence of site IDs.
 A cell ID may equal a site ID. The two identify different things.
@@ -481,7 +517,7 @@ Row and node value calls refuse cell fields even when the counts agree.
 
 ### 2.10.1 Labels on sites and cells
 
-A mesh label names a fixed support and labels either its sites or its
+A mesh label names a fixed or moving support and labels either its sites or its
 cells. It has exactly one dimension, the corresponding ID scale in
 storage order. It has no row axis, role, units or missing reasons. A
 point set can have site labels. Only a support with cells can have cell
@@ -524,8 +560,8 @@ dimensions live in the root, as one namespace.
 | `Q` (constant) | numeric, HDF5 scalar | `gamut_kind` = `"constant"`, `units` |
 | `Q` (scalar quantity) | numeric `[row]` | `gamut_kind` = `"scalar"`, `units` |
 | `Q` (array quantity) | numeric `[row, A1, ..., Ak]`, k >= 1 | `gamut_kind` = `"array"`, `units`, `gamut_axes` = `"A1/.../Ak"` |
-| `Q` (node quantity on a fixed support) | numeric `[row, S, A1, ..., Ak]` | `gamut_kind` = `"node"`, `units`, `gamut_support` = `"S"`; `gamut_axes` = `"A1/.../Ak"` when k >= 1 |
-| `Q` (cell quantity on a fixed support) | numeric `[row, gamut_cells_S, A1, ..., Ak]` | `gamut_kind` = `"cell"`, `units`, `gamut_support` = `"S"`; `gamut_axes` = `"A1/.../Ak"` when k >= 1 |
+| `Q` (node quantity on a fixed or moving support) | numeric `[row, S, A1, ..., Ak]` | `gamut_kind` = `"node"`, `units`, `gamut_support` = `"S"`; `gamut_axes` = `"A1/.../Ak"` when k >= 1 |
+| `Q` (cell quantity on a fixed or moving support) | numeric `[row, gamut_cells_S, A1, ..., Ak]` | `gamut_kind` = `"cell"`, `units`, `gamut_support` = `"S"`; `gamut_axes` = `"A1/.../Ak"` when k >= 1 |
 | `gamut_reason_Q` (only when `Q` misses a value) | uint8, the axes of `Q` in its order | `gamut_kind` = `"reasons"` |
 | `C` (each correspondence) | int64 `[gamut_pairs_C, gamut_end]`: column 0 IDs in `A`, column 1 IDs in `B` | `gamut_kind` = `"correspondence"`, `gamut_from` = `"A"`, `gamut_to` = `"B"` |
 | `D` | dimension without variable, one per coordinate count in use, as below | |
@@ -542,7 +578,19 @@ and order of coordinates. They do not prescribe a coordinate frame.
 Node and cell quantities may also carry the paired text attributes
 `gamut_vector` and `gamut_component` of section 2.5.5.
 
-For a fixed support `S` with cells, include all six entries below.
+For a moving support `S`, replace the fixed support and points with
+the four entries below. D stands for the same coordinate dimension
+as on fixed points. Each support has its own instance scale, even
+when its length equals the row count.
+
+| Name | Type and dimensions | Attributes |
+|---|---|---|
+| `S` | int64 `[S]`, site IDs | `gamut_kind` = `"moving"`, optional `gamut_group` |
+| `gamut_instances_S` | int64 `[gamut_instances_S]`, instance IDs | `gamut_kind` = `"instances"` |
+| `gamut_points_S` | float64 `[gamut_instances_S, S, D]` | `gamut_kind` = `"points"`, `units` |
+| `gamut_selector_S` | int64 `[row]` | `gamut_kind` = `"selector"` |
+
+For a fixed or moving support `S` with cells, include all six entries below.
 Substitute the support name for the final `S` in each name. Omit them
 all for every other support.
 
@@ -696,7 +744,7 @@ message.
 | X10 | metadata outside section 2.3 |
 | X11 | a count above the limits of section 5; a caller's string longer than 65536 bytes |
 | X12 | a reason code outside 0 to 4; a missing value that is not NaN; a reason plane on an integer, on an input or with no missing value |
-| X13 | invalid geometry offsets, instance selection or row offsets (section 2.9) |
+| X13 | invalid geometry offsets, instance selection or row offsets, a moving support without sites or a catalog inconsistent with its group codes (section 2.9) |
 | X14 | invalid cell counts, offsets, type, number of sites or reference to a site, or a cell field or cell label on a support without cells, or a builder adding cells twice or to a changing support (section 2.10) |
 
 ## 5. Limits of this prototype
@@ -708,10 +756,11 @@ sizes a buffer. Names, units and metadata have the lengths of sections
 | Limit | Value |
 |---|---|
 | rows | 2^24 |
-| stored sites per support, across all instances | 2^24 |
-| cells per fixed support | 2^24 |
-| site references per fixed support | 2^28 |
-| instances per changing support | 2^24 |
+| site IDs per support, summed across instances for changing sites | 2^24 |
+| cells per fixed or moving support | 2^24 |
+| site references per fixed or moving support | 2^28 |
+| instances per moving or changing support | 2^24 |
+| product of nonzero extents of a moving support’s positions | 2^28 |
 | sampled sites per changing support | 2^28 |
 | supports, correspondences, axes | 64 each |
 | positions per index or coordinate axis | 2^24 |
@@ -749,7 +798,9 @@ A builder keeps a study within the byte limit after every call. Setting
 the rows or adding a support, axis or correspondence checks the caller's
 counts before copying arrays. Count 8 bytes per row ID, 8 per site ID,
 8 per coordinate of its point, 8 per axis position and 16 per pair.
-The four vectors of section 2.9 count 8 bytes per entry. Cells count
+The four vectors of section 2.9 count 8 bytes per entry. On a moving
+support count site IDs once, every coordinate of every instance,
+8 bytes per instance ID and 8 per selector. Cells count
 8 bytes per ID, offset and site reference and 1 byte per type. Count 8 bytes
 per row or mesh label code, including int32 codes held as int64 in memory.
 Mesh labels count once regardless of row count.
@@ -790,14 +841,19 @@ nothing more.
 - Compare cells by cell ID within each support. Both inputs must have
   the same cell IDs with the same types and ordered site IDs. Even a
   cyclic shift changes that sequence. Keep the base's cell order.
+- A moving support retains its stable site IDs in base order. Require
+  the same group link, including absence. For every instance ID in
+  both catalogs, compare positions by site ID as for fixed points.
+  Keep the base catalog and append new instances in batch catalog order,
+  including unused ones. Reorder their positions by site ID.
 - A changing support keeps the base's catalog in order. Append each new
   instance once, in batch catalog order, including unused instances. For
   a shared instance ID, require the same sites and points by local site
   ID. Keep the base's site order for shared instances and the batch's
   order for new ones. Never combine distinct IDs by matching points.
-- Keep each base selector and resolve each batch selector by instance
-  ID in the combined catalog. Recompute row offsets in the combined row
-  order.
+- For either catalog keep each base selector and resolve each batch
+  selector by instance ID in the combined catalog. On a changing support
+  recompute row offsets in the combined row order.
 - Row labels keep their roles, code widths and ordered dictionaries.
   Append each batch code in the same order as the corresponding row ID.
   Both studies must declare the same group references, including absence.
@@ -834,7 +890,7 @@ Each input is first a valid study (section 2), and so is the result.
 | R4 | a batch with no rows; a batch row ID that is a row of the base |
 
 The batch may list a support's sites, and a correspondence's pairs, in any
-order. Match sites by ID within each fixed support or shared instance
+order. Match sites by ID within each fixed or moving support or shared instance
 and pairs by their two IDs. Supports of equal size are never matched by position. Axes are
 never realigned: each is the base's exactly, position by position. A duplicate
 row or site ID within the batch is refused as it is built (X7).

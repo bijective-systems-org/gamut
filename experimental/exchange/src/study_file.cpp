@@ -120,7 +120,15 @@ const char kSitesPrefix[] = "gamut_sites_";
 const char kBoundaryPrefix[] = "gamut_boundary_";
 const char kSamplesPrefix[] = "gamut_samples_";
 const char kRowBoundaryDim[] = "gamut_row_boundary";
-// The cells of a fixed support S: their IDs, a coordinate variable of their
+// A moving support S: its stable site IDs on S itself, as a fixed support's;
+// its catalog's instance IDs, a coordinate variable of their own; every
+// instance's positions, [gamut_instances_S, S, D], on gamut_points_S; a
+// selector per row on gamut_selector_S, as a changing support's; and, when
+// its instance IDs are a group label's codes, that label's name on S. None
+// of the changing support's dimensions: its values are [row, S, ...].
+const char kInstancesPrefix[] = "gamut_instances_";
+const char kGroupAttr[] = "gamut_group";
+// The cells of a fixed or moving support S: their IDs, a coordinate variable of their
 // own; a type per cell on it; the offsets on a dimension of cells + 1
 // entries; and the site IDs the cells refer to on a dimension of one entry
 // per reference. All six or none.
@@ -137,6 +145,8 @@ const char kDimensionPhrase[] = "This is a netCDF dimension but not a netCDF var
 const char kSupportKind[] = "support";
 const char kPointsKind[] = "points";
 const char kChangingKind[] = "changing";
+const char kMovingKind[] = "moving";
+const char kInstancesKind[] = "instances";
 const char kIdsKind[] = "ids";
 const char kGeometryKind[] = "geometry";
 const char kSelectorKind[] = "selector";
@@ -214,6 +224,7 @@ std::string offsets_of(const std::string& support) { return kOffsetsPrefix + sup
 std::string sites_of(const std::string& support) { return kSitesPrefix + support; }
 std::string boundary_of(const std::string& support) { return kBoundaryPrefix + support; }
 std::string samples_of(const std::string& support) { return kSamplesPrefix + support; }
+std::string instances_of(const std::string& support) { return kInstancesPrefix + support; }
 std::string cells_of(const std::string& support) { return kCellsPrefix + support; }
 std::string cell_types_of(const std::string& support) { return kCellTypesPrefix + support; }
 std::string cell_offsets_of(const std::string& support) { return kCellOffsetsPrefix + support; }
@@ -361,7 +372,7 @@ void write_changing(File& f, const Support& s) {
              s.row_offsets.data(), {kRowBoundaryDim});
 }
 
-// The cells of a fixed support, in the order held: their IDs as their own
+// The cells of a fixed or moving support, in the order held: their IDs as their own
 // coordinate variable, a type per cell on it, the offsets on the cell
 // boundary dimension and the site references on the cell entry dimension.
 void write_cells(File& f, const Support& s) {
@@ -381,6 +392,29 @@ void write_cells(File& f, const Support& s) {
              {extent(c.node_ids.size())}, c.node_ids.data(), {entry});
 }
 
+// A moving support: its stable site IDs as its coordinate variable, the
+// scale of its quantities, cells and labels as a fixed support's, with its
+// group when it names one; its instance IDs as a coordinate variable of
+// their own; the positions exactly as held, [instances, sites, width] in C
+// order, an empty catalog included; a selector per row.
+void write_moving(File& f, const Support& s) {
+  const std::string path = at_root(s.name);
+  write_coordinate(f, s.name, s.site_ids);
+  f.write_attr(path, kKindAttr, text(kMovingKind));
+  if (s.group) f.write_attr(path, kGroupAttr, text(*s.group));
+  const std::string instances = instances_of(s.name);
+  write_coordinate(f, instances, s.instance_ids);
+  f.write_attr(at_root(instances), kKindAttr, text(kInstancesKind));
+  const std::string points = points_of(s.name);
+  write_part(f, points, kPointsKind, DType::Float64,
+             {extent(s.instance_ids.size()), extent(s.site_ids.size()), extent(s.dimensions)},
+             s.points.data(), {instances, s.name, coordinates_of(s)});
+  f.write_attr(at_root(points), kUnitsAttr, text(s.units));
+  write_part(f, selector_of(s.name), kSelectorKind, DType::Int64, {extent(s.selectors.size())},
+             s.selectors.data(), {kRow});
+  if (s.cells) write_cells(f, s);
+}
+
 void write_supports(File& f, const std::vector<Support>& supports) {
   // One coordinate dimension for each width in use, even by a support
   // without sites, and none for another width; a two-coordinate support
@@ -393,6 +427,10 @@ void write_supports(File& f, const std::vector<Support>& supports) {
   for (const Support& sup : supports) {
     if (sup.changing()) {
       write_changing(f, sup);
+      continue;
+    }
+    if (sup.moving()) {
+      write_moving(f, sup);
       continue;
     }
     write_coordinate(f, sup.name, sup.site_ids);
@@ -651,8 +689,9 @@ class Reader {
   Attrs read_root(Content want);
   // The members not named by the layout, each with its gamut_kind, claimed.
   std::vector<Named> named_objects();
-  // Fixed and changing supports, in the order given; a changing one selects
-  // an instance for each of `rows` rows.
+  // Fixed, changing and moving supports, in the order given, each by its
+  // gamut_kind alone; a changing or moving one selects an instance for each
+  // of `rows` rows.
   std::vector<Support> read_supports(const std::vector<Named>& supports, std::size_t rows);
   std::optional<Attribution> read_attribution(const Attrs& root) const;
   void read_operator(Model& m);
@@ -708,14 +747,17 @@ class Reader {
   DsetInfo layout_part(const std::string& name, const char* kind, hid_t type,
                        const std::vector<std::string>& scales, const std::vector<hsize_t>& want,
                        const std::string& subject, std::string* units = nullptr);
-  // The points `name` of a support with `sites` stored sites on the scale
-  // `sites_scale`: claimed, marked "points" with its units (X2, X9),
-  // float64 of rank 2 stored as values() requires; its width is that of the
-  // one coordinate dimension of read_supports attached to its second axis
-  // (X6), set in `dimensions`; it is [sites, width] (X5) on exactly those
-  // two scales in that order (X6). Its extents never choose the width.
-  // Nothing is read.
-  DsetInfo points_part(const std::string& name, const std::string& sites_scale, hsize_t sites,
+  // The points `name` of a support, on the leading scales `scales` of
+  // extents `extents` (its stored sites, or a moving support's instances and
+  // sites), `leading` describing them in a message: claimed, marked
+  // "points" with its units (X2, X9), float64 of one axis more stored as
+  // values() requires; its width is that of the one coordinate dimension of
+  // read_supports attached to its last axis (X6), set in `dimensions`; it is
+  // [extents..., width] (X5) on exactly those scales in that order (X6), so
+  // equal extents never stand in for each other. Its extents never choose
+  // the width. Nothing is read.
+  DsetInfo points_part(const std::string& name, const std::vector<std::string>& scales,
+                       const std::vector<hsize_t>& extents, const char* leading,
                        const std::string& subject, std::string& units, std::size_t& dimensions);
   // The variable `name`, of attributes `attrs`: one scale on each axis,
   // the one `scales` names.
@@ -728,13 +770,19 @@ class Reader {
   Metadata read_metadata(const Attrs& root) const;
   std::vector<std::int64_t> read_rows();
   Support read_support(const std::string& name, const std::vector<RawAttr>& raw);
-  // The cells of the fixed support `s`, whose cell IDs the file holds: all
+  // The cells of the fixed or moving support `s`, whose cell IDs the file holds: all
   // six parts claimed (X2), each decided by its marking, type, rank,
   // storage, extents and scales, and their lengths by the core (X11, X14),
   // before any is read. Their content is validation's.
   void read_cells(Support& s, const std::string& subject);
   Support read_changing_support(const std::string& name, const std::vector<RawAttr>& raw,
                                 std::size_t rows);
+  // A moving support selecting for `rows` rows: its site IDs, instance IDs,
+  // positions and selectors, each claimed and decided by its marking, type,
+  // rank, storage, extents and scales, then their counts by the core (X5,
+  // X11, X13), all before any is read; its cells as a fixed support's.
+  Support read_moving_support(const std::string& name, const std::vector<RawAttr>& raw,
+                              std::size_t rows);
   Axis read_axis(const std::string& name, const std::string& kind,
                  const std::vector<RawAttr>& raw);
   Quantity read_quantity(const std::string& name, const std::string& kind,
@@ -1151,8 +1199,9 @@ DsetInfo Reader::layout_part(const std::string& name, const char* kind, hid_t ty
   return info;
 }
 
-DsetInfo Reader::points_part(const std::string& name, const std::string& sites_scale,
-                             hsize_t sites, const std::string& subject, std::string& units,
+DsetInfo Reader::points_part(const std::string& name, const std::vector<std::string>& scales,
+                             const std::vector<hsize_t>& extents, const char* leading,
+                             const std::string& subject, std::string& units,
                              std::size_t& dimensions) {
   claim(name, subject);
   const Attrs attrs =
@@ -1163,31 +1212,40 @@ DsetInfo Reader::points_part(const std::string& name, const std::string& sites_s
   const auto given = attrs.find(kUnitsAttr);
   need(given != attrs.end(), "X9", subject + ": " + quoted(name) + " has no units", subject);
   units = given->second.as_text();
-  const DsetInfo info = values(name, H5T_IEEE_F64LE, 2, subject);
-  // The width is declared by the scale on the second axis, identified by
+  // The coordinates are always the last axis: [sites, width] for a fixed or
+  // changing support, [instances, sites, width] for a moving one.
+  const std::size_t last = scales.size();
+  const DsetInfo info = values(name, H5T_IEEE_F64LE, last + 1, subject);
+  // The width is declared by the scale on the last axis, identified by
   // object identity; a dataset with no such scale, or another, declares
   // none, whatever its extents.
+  const std::string axis = "axis " + std::to_string(last);
   need(!info.is_scale, "X6", subject + ": " + quoted(name) + " is a dimension scale and should not be",
        subject);
-  need(info.scale_keys.size() == 2 && info.scale_keys[1].size() == 1, "X6",
-       subject + ": axis 1 of " + quoted(name) + " needs exactly one dimension scale, the " +
+  need(info.scale_keys.size() == last + 1 && info.scale_keys[last].size() == 1, "X6",
+       subject + ": " + axis + " of " + quoted(name) + " needs exactly one dimension scale, the " +
            "coordinate dimension " + coordinate_dims_text() + " of its width",
        subject);
-  const auto width = coordinate_scales_.find(info.scale_keys[1][0]);
+  const auto width = coordinate_scales_.find(info.scale_keys[last][0]);
   need(width != coordinate_scales_.end(), "X6",
-       subject + ": axis 1 of " + quoted(name) + " is attached to " +
-           quoted(info.scales.size() == 2 && info.scales[1].size() == 1 ? info.scales[1][0]
-                                                                         : std::string()) +
+       subject + ": " + axis + " of " + quoted(name) + " is attached to " +
+           quoted(info.scales.size() == last + 1 && info.scales[last].size() == 1
+                      ? info.scales[last][0]
+                      : std::string()) +
            ", which is not a coordinate dimension " + coordinate_dims_text() + " of the file",
        subject);
   dimensions = width->second;
   widths_used_.insert(dimensions);
-  const std::vector<hsize_t> want = {sites, extent(dimensions)};
+  std::vector<hsize_t> want = extents;
+  want.push_back(extent(dimensions));
   need(info.shape == want, "X5",
        quoted(name) + " is " + extents_text(info.shape) + " and its dimensions are " +
-           extents_text(want) + ", sites x " + std::to_string(dimensions) + " coordinates",
+           extents_text(want) + ", " + leading + " x " + std::to_string(dimensions) +
+           " coordinates",
        subject);
-  check_axes(name, info, attrs, {sites_scale, kCoordinateDims[dimensions - 1]}, subject);
+  std::vector<std::string> attached = scales;
+  attached.push_back(kCoordinateDims[dimensions - 1]);
+  check_axes(name, info, attrs, attached, subject);
   return info;
 }
 
@@ -1314,7 +1372,8 @@ Support Reader::read_support(const std::string& name, const std::vector<RawAttr>
   s.site_ids = read_all<std::int64_t>(name, info, DType::Int64, subject);
 
   const std::string points = points_of(name);
-  const DsetInfo point_info = points_part(points, name, sites, subject, s.units, s.dimensions);
+  const DsetInfo point_info =
+      points_part(points, {name}, {sites}, "sites", subject, s.units, s.dimensions);
   s.points = read_all<double>(points, point_info, DType::Float64, subject);
   // The cell IDs mark a collection; any other part without them stays
   // unclaimed and is refused as unknown (X2).
@@ -1399,7 +1458,8 @@ Support Reader::read_changing_support(const std::string& name, const std::vector
   s.name = name;
   s.kind = SupportKind::Changing;
   const std::string points = points_of(name);
-  const DsetInfo point_info = points_part(points, sites, n_sites, subject, s.units, s.dimensions);
+  const DsetInfo point_info =
+      points_part(points, {sites}, {n_sites}, "sites", subject, s.units, s.dimensions);
   const std::string geometry = geometry_of(name);
   const DsetInfo geometry_info =
       layout_part(geometry, kGeometryKind, H5T_STD_I64LE, {boundary}, {n_geometry}, subject);
@@ -1426,6 +1486,62 @@ Support Reader::read_changing_support(const std::string& name, const std::vector
        "the dimension " + quoted(samples) + " is of length " + std::to_string(n_samples) +
            " and the rows of " + subject + " select " + std::to_string(selected) + " sites",
        subject);
+  return s;
+}
+
+Support Reader::read_moving_support(const std::string& name, const std::vector<RawAttr>& raw,
+                                    std::size_t rows) {
+  const std::string subject = support_path(name);
+  const Attrs attrs =
+      checked(name, raw, {{kKindAttr, AttrKind::Text}, {kGroupAttr, AttrKind::Text}}, subject);
+  Support s;
+  s.name = name;
+  s.kind = SupportKind::Moving;
+  // As stored, an empty one included: its spelling is check_support's (X3),
+  // what it names check_links' once the row labels are read (X3, X13).
+  const auto group = attrs.find(kGroupAttr);
+  if (group != attrs.end()) s.group = group->second.as_text();
+  // The stable sites, the scale of its quantities, cells and labels.
+  const DsetInfo info = values(name, H5T_STD_I64LE, 1, subject);
+  check_coordinate(name, info, attrs, subject);
+  const hsize_t sites = info.shape[0];
+  // The catalog's own scale, decided by its marking: a row ID, a code and a
+  // catalog position are never read from it.
+  const std::string instances = instances_of(name);
+  claim(instances, subject);
+  const Attrs instance_attrs = attributes(instances, {{kKindAttr, AttrKind::Text}}, subject);
+  const auto marked = instance_attrs.find(kKindAttr);
+  need(marked != instance_attrs.end() && marked->second.as_text() == kInstancesKind, "X2",
+       quoted(instances) + " is not marked " + quoted(kInstancesKind) + " of " + subject,
+       subject);
+  const DsetInfo instance_info = values(instances, H5T_STD_I64LE, 1, subject);
+  check_coordinate(instances, instance_info, instance_attrs, subject);
+  const hsize_t n_instances = instance_info.shape[0];
+  // [instances, sites, width] on exactly those scales: equal counts of
+  // instances and sites never stand in for each other (X6).
+  const std::string points = points_of(name);
+  const DsetInfo point_info = points_part(points, {instances, name}, {n_instances, sites},
+                                          "instances x sites", subject, s.units, s.dimensions);
+  const std::string selector = selector_of(name);
+  const DsetInfo selector_info = layout_part(selector, kSelectorKind, H5T_STD_I64LE, {kRow},
+                                             {extent(rows)}, subject);
+  // Every count the core bounds, from the extents alone, before anything
+  // is sized: past the limits the positions' product is refused (X11)
+  // before their number is compared.
+  ExtentProduct positions;
+  for (const hsize_t e : point_info.shape) positions.multiply(e);
+  check_moving_counts({n_instances, sites, extent(rows), positions.values(), s.dimensions},
+                      subject);
+
+  // Each read is charged against the total before it is allocated.
+  s.site_ids = read_all<std::int64_t>(name, info, DType::Int64, subject);
+  s.instance_ids = read_all<std::int64_t>(instances, instance_info, DType::Int64, subject);
+  s.points = read_all<double>(points, point_info, DType::Float64, subject);
+  s.selectors = read_all<std::int64_t>(selector, selector_info, DType::Int64, subject);
+  // Cells name stable site IDs, as on a fixed support.
+  if (unclaimed_.count(cells_of(name)) == 1) read_cells(s, subject);
+  check_support(s);
+  check_support_rows(s, rows);
   return s;
 }
 
@@ -1776,7 +1892,7 @@ MeshLabel Reader::read_mesh_label(const std::string& name, const std::string& ki
   l.association = kind == kCellLabelKind ? Association::Cell : Association::Node;
   const auto support = attrs.find(kSupportAttr);
   need(support != attrs.end(), "X2",
-       subject + " names no " + kSupportAttr + "; a mesh label names the fixed support it labels",
+       subject + " names no " + kSupportAttr + "; a mesh label names the support it labels",
        subject);
   l.support = support->second.as_text();
   l.categories = label_categories(attrs, subject, false);
@@ -1919,8 +2035,11 @@ std::vector<Support> Reader::read_supports(const std::vector<Named>& supports, s
     claim(kRowBoundaryDim, "the changing supports");
     check_dimension(kRowBoundaryDim, extent(rows + 1), "the changing supports");
   }
+  // The kind alone decides how a support is read; a moving support needs
+  // none of the changing supports' dimensions, gamut_row_boundary included.
   for (const Named& s : supports) {
     out.push_back(s.kind == kChangingKind ? read_changing_support(s.name, s.raw, rows)
+                  : s.kind == kMovingKind ? read_moving_support(s.name, s.raw, rows)
                                           : read_support(s.name, s.raw));
   }
   // One coordinate dimension per width in use, and none for a width no
@@ -1968,7 +2087,7 @@ Study Reader::read() {
 
   std::vector<Named> supports, axes, quantities, correspondences, labels, mesh_labels;
   for (Named& n : named_objects()) {
-    if (n.kind == kSupportKind || n.kind == kChangingKind) {
+    if (n.kind == kSupportKind || n.kind == kChangingKind || n.kind == kMovingKind) {
       supports.push_back(std::move(n));
     } else if (n.kind == kCoordinatesKind || n.kind == kLabelsKind ||
                n.kind == kIndexKind) {
@@ -2090,6 +2209,11 @@ Model Reader::read_model() {
   // rows, quantities or correspondences.
   std::vector<Named> supports;
   for (Named& n : named_objects()) {
+    // Refused as validate_model refuses it, before any of it is read: a
+    // port's sites have one position each.
+    need(n.kind != kMovingKind, "M3",
+         quoted(n.name) + " is a moving support; a model's ports are on fixed supports",
+         n.name);
     need(n.kind == kSupportKind, "X2",
          quoted(n.name) + " is of the kind " + quoted(n.kind) +
              "; a model holds its supports and its payload only",

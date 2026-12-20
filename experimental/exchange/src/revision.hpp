@@ -14,10 +14,10 @@ namespace exchange {
 
 // The study revision `revision` holds: base's rows, then batch's, under
 // base's identity, note and marking, with base.revision as its parent. A
-// changing support's catalog is the base's, then the batch's instances the
-// base lacks in the batch's order; an instance in both has the same sites by
-// ID, and the batch's selections are translated by instance ID. A fixed
-// support keeps the base's site and cell order; the batch's node values
+// moving or changing support keeps the base catalog and adds new instances
+// in batch order. Match each shared instance by ID and its positions by
+// site ID. Translate each selector by instance ID. Fixed and moving
+// supports keep the base's site and cell order. The batch's node values
 // follow it by site ID and its cell values by cell ID, two maps that never
 // stand in for each other, each value with its fixed-axis block and codes.
 // A mesh label is kept as the base holds it, never appended to; the batch's
