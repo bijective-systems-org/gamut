@@ -1240,6 +1240,44 @@ void test_array_model_and_evaluation() {
   }
 }
 
+// A file written elsewhere can lack a declaration the writer requires.
+// Catch it before exposing any model request to application code.
+void test_model_declarations() {
+  const std::string model = "wr_declaration.gamut", out = "wr_declared_answer.gamut";
+  std::remove(model.c_str());
+  std::remove(out.c_str());
+  {
+    auto w = Writer::create_model(model, "tests", "", "fixed");
+    Parameter x = param("x", "condition", "1");
+    x.lower = 0.0;
+    x.upper = 1.0;
+    w->declare_parameter(x);
+    Result y = scalar("y", "1");
+    y.model = "fit";
+    y.output = "y";
+    w->declare_result(y);
+    w->add_model("fit", "test.external", {"x"}, {}, "");
+    w->close();
+  }
+  CHECK(validate_file(model).errors() == 0);
+  for (const std::string inputs : {" ", "unknown", "x"}) {
+    {
+      File f = File::open_write(model);
+      f.replace_attr("/models/fit", "inputs", AttrValue::text(inputs));
+      if (inputs == "x") f.replace_attr("/models/fit", "type", AttrValue::text(""));
+    }
+    CHECK(has_rule(validate_file(model), "E17", "models/fit"));
+    {
+      auto r = Reader::open(model);
+      Evaluation ev(*r, 1, out);
+      ev.values("x", f64({0.5}));
+      CHECK(rule_of([&] { ev.ready(); }) == "E17");
+    }
+    CHECK(!std::ifstream(out).good());
+  }
+  std::remove(model.c_str());
+}
+
 // A file of another major format version is refused by reading and by
 // appending alike (spec section 17), and appending changes nothing first.
 void test_other_major_version() {
@@ -2320,6 +2358,7 @@ int main(int argc, char** argv) {
       {"array_rules", test_array_rules},
       {"array_model", test_array_model_and_evaluation},
       {"bounds_int", test_outside_large_integers},
+      {"declarations", test_model_declarations},
       {"other_major", test_other_major_version},
       {"outside", test_values_stored_outside},
       {"growable", test_append_needs_growable_columns},

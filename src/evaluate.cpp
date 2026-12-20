@@ -358,7 +358,13 @@ void Evaluation::ready() {
       if (candidate.id == id) m = &candidate;
     }
     if (m == nullptr) throw Error("E17", "a result names the model " + id + ", which does not exist", id);
+    if (m->type.empty() || m->inputs.empty()) {
+      throw Error("E17", "the model " + id + " must declare its type and inputs", id);
+    }
     for (const auto& in : m->inputs) {
+      if (in != "coordinates" && !parameters_.count(in) && !label_codes_.count(in)) {
+        throw Error("E17", "the model " + id + " names an undeclared input " + in, id);
+      }
       if (in == "coordinates" && !coordinates_available()) {
         throw Error("E2", "the model " + id + " reads coordinates, which were not given", id);
       }

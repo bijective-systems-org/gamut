@@ -1286,8 +1286,8 @@ void Validator::models() {
     only.attrs = named;
     check_attrs(only, kModelAttrs);
     if (o.text("type").empty()) add("E17", concept, "a model needs its type");
-    if (!o.has("inputs")) add("E17", concept, "a model lists its inputs");
     const auto inputs = split_spaces(o.text("inputs"));
+    if (inputs.empty()) add("E17", concept, "a model lists its inputs");
     for (const auto& in : inputs) {
       if (in != "coordinates" && !parameters_.count(in) && !arrays_.count(in) && !labels_.count(in)) {
         add("E17", concept, "the input \"" + in + "\" is not a parameter, an array, a label or "
