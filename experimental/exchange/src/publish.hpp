@@ -5,6 +5,7 @@
 #define GAMUT_EXCHANGE_PUBLISH_HPP
 
 #include <cstddef>
+#include <functional>
 #include <string>
 
 #include "model.hpp"
@@ -23,6 +24,14 @@ namespace exchange {
 // is nothing. `note` may be null.
 void publish_study(const Study& study, const std::string& path, char* note, std::size_t size);
 void publish_model(const Model& model, const std::string& path, char* note, std::size_t size);
+
+// The same publication sequence for a different file encoding. The
+// writer must create exclusively and remove its own incomplete file on
+// failure. The reader compares the closed file with the requested data.
+void publish_checked(const std::string& path, char* note, std::size_t size,
+                     const std::function<void(const std::string&)>& write,
+                     const std::function<bool(const std::string&)>& matches);
+bool same_study(const Study& a, const Study& b);
 
 // The tidying after publication: removes the staged name and asks the
 // system to write `folder` to disk, writing what failed to `note` as the

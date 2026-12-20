@@ -86,7 +86,8 @@ bool same_numbers(const Quantity& a, const Quantity& b) {
   for (std::size_t i = 0; i < a.values.size(); ++i) {
     const bool missing = !a.reasons.empty() && a.reasons[i] != kPresent;
     if (missing ? !(std::isnan(a.values[i]) && std::isnan(b.values[i]))
-                : a.values[i] != b.values[i]) {
+                : a.values[i] != b.values[i] ||
+                      std::signbit(a.values[i]) != std::signbit(b.values[i])) {
       return false;
     }
   }
@@ -265,7 +266,20 @@ void take_path(const std::string& staged, const std::string& path) {
 template <class Content>
 void publish(const Content& content, const std::string& path, char* note, std::size_t size) {
   clear_note(note, size);
-  check(content);   // the content's own rules decide first
+  check(content);
+  publish_checked(path, note, size,
+                  [&](const std::string& staged) { write_fresh(content, staged); },
+                  [&](const std::string& staged) { return same(read_back(content, staged), content); });
+}
+
+}  // namespace
+
+bool same_study(const Study& a, const Study& b) { return same(a, b); }
+
+void publish_checked(const std::string& path, char* note, std::size_t size,
+                     const std::function<void(const std::string&)>& write,
+                     const std::function<bool(const std::string&)>& matches) {
+  clear_note(note, size);
   need(!path.empty(), "", "the path is empty", "");
   std::string staged;
   std::string folder;
@@ -276,10 +290,10 @@ void publish(const Content& content, const std::string& path, char* note, std::s
     staged = staging_name(path);
     staged_file = fs::u8path(staged);
     folder = folder_of(path);        // sized now, not once published
-    write_fresh(content, staged);    // exclusive; removes what it leaves incomplete
+    write(staged);
   });
   before_publication(path, staged_file, [&] {
-    need(same(read_back(content, staged), content), "",
+    need(matches(staged), "",
          "the staged " + quote_path(staged) + " did not read back as it was written", "");
     flush_staged(staged);
     take_path(staged, path);
@@ -288,8 +302,6 @@ void publish(const Content& content, const std::string& path, char* note, std::s
   // the path taken. Nothing below throws or allocates.
   tidy_published(staged.c_str(), folder.c_str(), note, size);
 }
-
-}  // namespace
 
 #if defined(_WIN32)
 void tidy_published(const char*, const char*, char* note, std::size_t size) noexcept {
