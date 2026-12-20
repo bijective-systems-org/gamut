@@ -628,7 +628,15 @@ bool replace_payload(hid_t f, hid_t type, hsize_t length, bool written) {
 // --- models -------------------------------------------------------------------
 
 void test_model_roundtrip() {
-  const Study layout = build(Spec());
+  const Spec spec;
+  const Study layout = build(spec);
+  // A split describes the observations. It never selects the rows
+  // that trained an externally supplied operator.
+  const char* categories[] = {"test", "train"};
+  std::vector<int32_t> codes(spec.rows.size(), 1);
+  gamut_error label_error;
+  CHECK(gamut_exchange_add_row_label(layout.get(), "fold", "split", categories, 2,
+                                     GAMUT_INT32, codes.data(), count(codes.size()), &label_error) == 0);
   const ModelArgs args;
   const std::string path = file("model.nc");
   CHECK(create_model(layout.get(), args, "model.nc") == "ok");

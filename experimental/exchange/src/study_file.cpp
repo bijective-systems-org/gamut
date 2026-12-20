@@ -46,6 +46,10 @@ const char kDtypeAttr[] = "gamut_dtype";
 const char kRoleAttr[] = "gamut_role";
 const char kLowerAttr[] = "gamut_lower";
 const char kUpperAttr[] = "gamut_upper";
+// A time input's run group: the name of a group label.
+const char kRunGroupAttr[] = "gamut_run_group";
+// The study's generalisation group, at the root: the name of a group label.
+const char kGeneralisationGroupAttr[] = "generalisation_group";
 const char kFromAttr[] = "gamut_from";
 const char kToAttr[] = "gamut_to";
 const char kFileIdAttr[] = "file_id";
@@ -111,6 +115,8 @@ const char kScalarKind[] = "scalar";
 const char kArrayKind[] = "array";
 const char kNodeKind[] = "node";
 const char kCorrespondenceKind[] = "correspondence";
+// A categorical row label; not a label axis, which is "labels".
+const char kRowLabelKind[] = "label";
 const char kReasonsKind[] = "reasons";
 const char kPayloadKind[] = "payload";
 
@@ -331,8 +337,35 @@ void write_attribution(File& f, const Attribution& a) {
   f.write_attr("/", kOutputAttr, text(a.output));
 }
 
+// Each row label on the row dimension: its codes in their stored width,
+// int32 unless it is int64, with its role and dictionary.
+void write_labels(File& f, const Study& s) {
+  const hsize_t rows = extent(s.rows.size());
+  for (const RowLabel& l : s.labels) {
+    const std::string path = at_root(l.name);
+    if (l.dtype == DType::Int64) {
+      write_array(f, l.name, DType::Int64, {rows}, l.codes.data(), {kRow});
+      f.write_attr(path, kDtypeAttr, text(dtype_name(DType::Int64)));
+    } else {
+      // Each code is a position in a dictionary of at most 256 entries, so
+      // int32 holds it exactly.
+      std::vector<std::int32_t> stored(l.codes.size());
+      for (std::size_t r = 0; r < stored.size(); ++r) {
+        stored[r] = static_cast<std::int32_t>(l.codes[r]);
+      }
+      write_array(f, l.name, DType::Int32, {rows}, stored.data(), {kRow});
+    }
+    f.write_attr(path, kKindAttr, text(kRowLabelKind));
+    f.write_attr(path, kRoleAttr, text(l.role));
+    f.write_attr(path, kLabelsAttr, text(join_names(l.categories)));
+  }
+}
+
 void write_layout(File& f, const Study& s) {
   write_root(f, s.metadata);
+  if (s.generalisation_group) {
+    f.write_attr("/", kGeneralisationGroupAttr, text(*s.generalisation_group));
+  }
   if (s.attribution) write_attribution(f, *s.attribution);
 
   write_coordinate(f, kRow, s.rows);
@@ -369,6 +402,7 @@ void write_layout(File& f, const Study& s) {
     if (!q.role.empty()) f.write_attr(path, kRoleAttr, text(q.role));
     if (q.lower) f.write_attr(path, kLowerAttr, AttrValue::real(*q.lower));
     if (q.upper) f.write_attr(path, kUpperAttr, AttrValue::real(*q.upper));
+    if (q.run_group) f.write_attr(path, kRunGroupAttr, text(*q.run_group));
     // The reasons on the same dimensions and scales; none when every value
     // is present.
     if (!q.reasons.empty()) {
@@ -394,6 +428,7 @@ void write_layout(File& f, const Study& s) {
     f.write_attr(path, kFromAttr, text(c.from));
     f.write_attr(path, kToAttr, text(c.to));
   }
+  write_labels(f, s);
 }
 
 // A model: no rows; its two supports; the payload bytes on their own
@@ -525,6 +560,11 @@ class Reader {
                                          const std::vector<hsize_t>& want,
                                          const std::string& subject);
   Correspondence read_correspondence(const std::string& name, const std::vector<RawAttr>& raw);
+  // A row label of a study of `rows` rows: its codes of exactly the stored
+  // width it declares, int32 unless int64, even with no rows (X4).
+  RowLabel read_label(const std::string& name, const std::vector<RawAttr>& raw, std::size_t rows);
+  // Counts `bytes` more of values held, refused (X11) past the limit.
+  void charge(std::size_t bytes, const std::string& subject);
 
   // The dimension IDs claimed so far, against the objects read.
   struct DimensionIds {
@@ -737,6 +777,7 @@ DsetInfo Reader::values(const std::string& name, hid_t type, std::size_t rank,
     need(dset.valid(), "X2", "cannot open " + quoted(name), subject);
     Id stored(H5Dget_type(dset.get()));
     const char* want = type == H5T_STD_I64LE    ? "little-endian int64"
+                       : type == H5T_STD_I32LE  ? "little-endian int32"
                        : type == H5T_STD_U8LE   ? "uint8"
                        : type == H5T_IEEE_F32LE ? "little-endian IEEE float32"
                                                 : "little-endian IEEE float64";
@@ -872,11 +913,7 @@ std::vector<T> Reader::read_all(const std::string& name, const DsetInfo& info, D
        subject);
   const std::size_t n = static_cast<std::size_t>(size.values());
   const std::size_t bytes = n * sizeof(T);
-  need(bytes <= kMaxTotalBytes - bytes_, "X11",
-       "the file holds more than " + std::to_string(kMaxTotalBytes) +
-           " bytes of values, more than this draft reads",
-       subject);
-  bytes_ += bytes;
+  charge(bytes, subject);
   if (n > 0) {
     // HDF5 reads a dataset whose storage was never allocated as its fill
     // value, never as an error: such a dataset holds no values. An
@@ -893,6 +930,14 @@ std::vector<T> Reader::read_all(const std::string& name, const DsetInfo& info, D
   std::vector<T> out(n);
   f_.read(at_root(name), dtype, {}, out.data(), bytes);
   return out;
+}
+
+void Reader::charge(std::size_t bytes, const std::string& subject) {
+  need(bytes <= kMaxTotalBytes - bytes_, "X11",
+       "the file holds more than " + std::to_string(kMaxTotalBytes) +
+           " bytes of values, more than this draft reads",
+       subject);
+  bytes_ += bytes;
 }
 
 Metadata Reader::read_metadata(const Attrs& root) const {
@@ -1092,7 +1137,8 @@ Quantity Reader::read_quantity(const std::string& name, const std::string& kind,
                     {{kKindAttr, AttrKind::Text}, {kUnitsAttr, AttrKind::Text},
                      {kSupportAttr, AttrKind::Text}, {kAxesAttr, AttrKind::Text},
                      {kDtypeAttr, AttrKind::Text}, {kRoleAttr, AttrKind::Text},
-                     {kLowerAttr, AttrKind::Float}, {kUpperAttr, AttrKind::Float}},
+                     {kLowerAttr, AttrKind::Float}, {kUpperAttr, AttrKind::Float},
+                     {kRunGroupAttr, AttrKind::Text}},
                     subject);
     const auto support = attrs.find(kSupportAttr);
     need(support != attrs.end(), "X2", subject + " is a node quantity and names no support",
@@ -1103,7 +1149,7 @@ Quantity Reader::read_quantity(const std::string& name, const std::string& kind,
                     {{kKindAttr, AttrKind::Text}, {kUnitsAttr, AttrKind::Text},
                      {kAxesAttr, AttrKind::Text}, {kDtypeAttr, AttrKind::Text},
                      {kRoleAttr, AttrKind::Text}, {kLowerAttr, AttrKind::Float},
-                     {kUpperAttr, AttrKind::Float}},
+                     {kUpperAttr, AttrKind::Float}, {kRunGroupAttr, AttrKind::Text}},
                     subject);
     // The kind says whether a row quantity has fixed axes: a scalar has
     // none, an array one or more.
@@ -1185,6 +1231,10 @@ Quantity Reader::read_quantity(const std::string& name, const std::string& kind,
   if (unclaimed_.count(reasons_of(name)) == 1) {
     q.reasons = read_reasons(name, scales, want, subject);
   }
+  // The run group as stored, an empty one included: where it may stand is
+  // decided with the declaration, what it names by validation (X2, X3).
+  const auto run_group = attrs.find(kRunGroupAttr);
+  if (run_group != attrs.end()) q.run_group = run_group->second.as_text();
   // The declaration as stored, decided by the core's one check once the
   // reasons are known: an empty gamut_role is refused, never read as absent.
   const auto role = attrs.find(kRoleAttr);
@@ -1257,6 +1307,57 @@ Correspondence Reader::read_correspondence(const std::string& name,
   return c;
 }
 
+RowLabel Reader::read_label(const std::string& name, const std::vector<RawAttr>& raw,
+                            std::size_t rows) {
+  const std::string subject = label_path(name);
+  const Attrs attrs = checked(name, raw,
+                              {{kKindAttr, AttrKind::Text}, {kRoleAttr, AttrKind::Text},
+                               {kLabelsAttr, AttrKind::Text}, {kDtypeAttr, AttrKind::Text}},
+                              subject);
+  RowLabel l;
+  l.name = name;
+  const auto role = attrs.find(kRoleAttr);
+  need(role != attrs.end(), "X2", subject + " has no " + kRoleAttr + "; a row label has a role",
+       subject);
+  l.role = role->second.as_text();
+  const auto labels = attrs.find(kLabelsAttr);
+  need(labels != attrs.end(), "X2", subject + " is missing its " + kLabelsAttr, subject);
+  const std::string& joined = labels->second.as_text();
+  need(joined.size() <= kMaxLabelsBytes, "X11",
+       subject + ": " + kLabelsAttr + " is longer than " + std::to_string(kMaxLabelsBytes) +
+           " bytes",
+       subject);
+  l.categories = split_names(joined);
+  // The stored width: int32 unless it declares int64, the one form of each;
+  // the dataset must be exactly that type even with no rows (X4).
+  const auto declared = attrs.find(kDtypeAttr);
+  if (declared != attrs.end()) {
+    const std::string& given = declared->second.as_text();
+    need(given == dtype_name(DType::Int64), "X2",
+         subject + ": " + kDtypeAttr + " is " + quoted(given) +
+             "; it is \"int64\", and absent for int32 codes",
+         subject);
+    l.dtype = DType::Int64;
+  }
+  const bool wide = l.dtype == DType::Int64;
+  const DsetInfo info = values(name, wide ? H5T_STD_I64LE : H5T_STD_I32LE, 1, subject);
+  need(info.shape[0] == extent(rows), "X5",
+       subject + " holds " + std::to_string(info.shape[0]) + " codes for " +
+           std::to_string(rows) + " rows; it has one per row",
+       subject);
+  check_axes(name, info, attrs, {kRow}, subject);
+  if (wide) {
+    l.codes = read_all<std::int64_t>(name, info, DType::Int64, subject);
+    return l;
+  }
+  // Held as int64: the copy counts too, so a label counts the 8 bytes per
+  // code that validation counts, whatever its stored width.
+  const std::vector<std::int32_t> stored = read_all<std::int32_t>(name, info, DType::Int32, subject);
+  charge(stored.size() * (sizeof(std::int64_t) - sizeof(std::int32_t)), subject);
+  l.codes.assign(stored.begin(), stored.end());
+  return l;
+}
+
 Attrs Reader::read_root(Content want) {
   // The marker first: a file without it is not a draft file at all (X1),
   // whatever else it holds.
@@ -1292,6 +1393,7 @@ Attrs Reader::read_root(Content want) {
                                          {kParentAttr, AttrKind::Int},
                                          {kNoteAttr, AttrKind::Text},
                                          {kMarkingAttr, AttrKind::Text},
+                                         {kGeneralisationGroupAttr, AttrKind::Text},
                                          {kOperatorAttr, AttrKind::Text},
                                          {kModelIdAttr, AttrKind::Text},
                                          {kModelRevisionAttr, AttrKind::Int},
@@ -1394,10 +1496,13 @@ Study Reader::read() {
   Study study;
   study.metadata = read_metadata(root);
   study.attribution = read_attribution(root);
+  // As stored, an empty one included; validation decides what it names.
+  const auto group = root.find(kGeneralisationGroupAttr);
+  if (group != root.end()) study.generalisation_group = group->second.as_text();
 
   study.rows = read_rows();
 
-  std::vector<Named> supports, axes, quantities, correspondences;
+  std::vector<Named> supports, axes, quantities, correspondences, labels;
   for (Named& n : named_objects()) {
     if (n.kind == kSupportKind || n.kind == kChangingKind) {
       supports.push_back(std::move(n));
@@ -1408,15 +1513,19 @@ Study Reader::read() {
       quantities.push_back(std::move(n));
     } else if (n.kind == kCorrespondenceKind) {
       correspondences.push_back(std::move(n));
+    } else if (n.kind == kRowLabelKind) {
+      labels.push_back(std::move(n));
     } else {
       throw Error("X2", quoted(n.name) + " is of the kind " + quoted(n.kind) +
                             ", which this draft does not define in a study", n.name);
     }
   }
   need(supports.size() <= kMaxSupports && axes.size() <= kMaxAxes &&
-           quantities.size() <= kMaxQuantities && correspondences.size() <= kMaxCorrespondences,
+           quantities.size() <= kMaxQuantities && correspondences.size() <= kMaxCorrespondences &&
+           labels.size() <= kMaxRowLabels,
        "X11",
-       "the file holds more supports, axes, quantities or correspondences than this draft reads",
+       "the file holds more supports, axes, quantities, correspondences or row labels than this "
+       "draft reads",
        "");
 
   study.supports = read_supports(supports, study.rows.size());
@@ -1430,6 +1539,9 @@ Study Reader::read() {
   }
   for (const Named& c : correspondences) {
     study.correspondences.push_back(read_correspondence(c.name, c.raw));
+  }
+  for (const Named& l : labels) {
+    study.labels.push_back(read_label(l.name, l.raw, study.rows.size()));
   }
 
   need(unclaimed_.empty(), "X2",

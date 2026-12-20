@@ -120,6 +120,12 @@ bool same_pairs(const Correspondence& a, const Correspondence& b) {
          a.to_sites == b.to_sites;
 }
 
+// The same role, dictionary in the same order, stored width and codes.
+bool same_label(const RowLabel& a, const RowLabel& b) {
+  return a.role == b.role && a.categories == b.categories && a.dtype == b.dtype &&
+         a.codes == b.codes;
+}
+
 bool same_port(const Port& a, const Port& b) {
   return a.quantity == b.quantity && a.units == b.units && a.support == b.support;
 }
@@ -136,7 +142,9 @@ bool same(const Study& a, const Study& b) {
          a.rows == b.rows && same_members(a.supports, b.supports, same_support) &&
          same_members(a.axes, b.axes, same_axis) &&
          same_members(a.quantities, b.quantities, same_values) &&
-         same_members(a.correspondences, b.correspondences, same_pairs);
+         same_members(a.correspondences, b.correspondences, same_pairs) &&
+         same_members(a.labels, b.labels, same_label) &&
+         a.generalisation_group == b.generalisation_group;
 }
 
 bool same(const Model& a, const Model& b) {

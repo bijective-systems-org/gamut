@@ -101,6 +101,42 @@ DType quantity_dtype_in(int code) {
   return t;
 }
 
+// A caller's stored width of row label codes: GAMUT_INT32 or GAMUT_INT64,
+// the core's DType numbers. Any other is refused before anything else is
+// read.
+DType label_dtype_in(int code) {
+  DType t = DType::Int32;
+  need(gamut_core::dtype_from_int(code, &t) && (t == DType::Int32 || t == DType::Int64),
+       "dtype " + std::to_string(code) +
+           " is not a width of row label codes; it is GAMUT_INT32 or GAMUT_INT64");
+  return t;
+}
+
+// The caller's n codes, read as T, the type its dtype names; each widens
+// exactly to the int64 the core holds.
+template <class T>
+std::vector<std::int64_t> codes_in(const void* codes, std::size_t n) {
+  if (n == 0) return {};
+  need(codes != nullptr, "the pointer to the codes is NULL");
+  const T* p = static_cast<const T*>(codes);
+  return std::vector<std::int64_t>(p, p + n);
+}
+
+// An optional link from the caller: NULL clears it; any other string,
+// "" included, is the name it gives.
+std::optional<std::string> link_in(const char* label) {
+  if (label == nullptr) return std::nullopt;
+  return text_in(label, kMaxInputBytes, "the label");
+}
+
+// Reports an optional link: present and filled, or absent and untouched.
+void link_out(const std::optional<std::string>& link, int* present, char* label,
+              std::size_t label_size) {
+  if (link) text_fits(*link, label, label_size, "the label");
+  put(present, link ? 1 : 0);
+  if (link) text_out(*link, label, label_size, "the label");
+}
+
 // The caller's values and codes, each pointer checked only when its count,
 // already decided, reads from it.
 void check_pointers(const void* values, std::size_t n, const void* reasons, std::size_t n_codes) {
@@ -679,6 +715,152 @@ int gamut_exchange_add_correspondence(gamut_exchange* s, const char* name,
   }
 }
 
+int gamut_exchange_add_row_label(gamut_exchange* s, const char* name, const char* role,
+                                 const char* const* categories, int64_t n_categories, int dtype,
+                                 const void* codes, int64_t n_codes, gamut_error* err) {
+  try {
+    clear(err);
+    ex::Study& study = buildable(s);
+    // The width first: it says what the caller's codes hold.
+    ex::RowLabel l;
+    l.dtype = label_dtype_in(dtype);
+    l.name = text_in(name, kMaxInputBytes, "the name");
+    l.role = text_in(role, kMaxInputBytes, "the role");
+    room(study.labels.size(), ex::kMaxRowLabels, "row labels");
+    l.categories = names_in(categories, n_categories, ex::kMaxLabels, "categories");
+    // One code per row and their bytes, before any code is read.
+    const std::size_t n = count_in(n_codes, ex::kMaxRows, "codes");
+    const std::string path = ex::label_path(l.name);
+    if (n != study.rows.size()) {
+      throw Error("X5",
+                  path + " is given " + std::to_string(n) + " codes for " +
+                      std::to_string(study.rows.size()) + " rows; it has one per row",
+                  path);
+    }
+    ex::check_bytes_with(study, ex::Piece::Label, n);
+    l.codes = l.dtype == DType::Int64 ? codes_in<std::int64_t>(codes, n)
+                                      : codes_in<std::int32_t>(codes, n);
+    ex::add_row_label(study, std::move(l));
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_row_label(const gamut_exchange* s, int64_t index, char* name,
+                             size_t name_size, char* role, size_t role_size,
+                             int64_t* n_categories, int* dtype, int64_t* n_codes,
+                             gamut_error* err) {
+  try {
+    clear(err);
+    const ex::RowLabel& l = at_index(study_of(s).labels, index, "row label");
+    text_fits(l.name, name, name_size, "the name");
+    text_fits(l.role, role, role_size, "the role");
+    text_out(l.name, name, name_size, "the name");
+    text_out(l.role, role, role_size, "the role");
+    put(n_categories, count_of(l.categories.size()));
+    put(dtype, static_cast<int>(l.dtype));
+    put(n_codes, count_of(l.codes.size()));
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_row_label_category(const gamut_exchange* s, int64_t index, int64_t position,
+                                      char* category, size_t category_size, size_t* length,
+                                      gamut_error* err) {
+  try {
+    clear(err);
+    const ex::RowLabel& l = at_index(study_of(s).labels, index, "row label");
+    need(position >= 0 && static_cast<std::uint64_t>(position) < l.categories.size(),
+         "there is no category " + std::to_string(position) + "; \"" + l.name + "\" has " +
+             std::to_string(l.categories.size()));
+    const std::string& v = l.categories[static_cast<std::size_t>(position)];
+    text_fits(v, category, category_size, "the category");
+    put(length, v.size());
+    text_out(v, category, category_size, "the category");
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_row_label_codes(const gamut_exchange* s, int64_t index, int dtype,
+                                   void* codes, int64_t capacity, int64_t* n_codes,
+                                   gamut_error* err) {
+  try {
+    clear(err);
+    const ex::RowLabel& l = at_index(study_of(s).labels, index, "row label");
+    // The caller names the width its buffer holds; only the label's own
+    // fills it, so no code is given in another width.
+    const DType want = label_dtype_in(dtype);
+    need(want == l.dtype, "\"" + l.name + "\" stores " + gamut_core::dtype_name(l.dtype) +
+                              " codes and " + gamut_core::dtype_name(want) +
+                              " codes are asked for; codes are never converted. "
+                              "gamut_exchange_row_label gives the dtype");
+    const std::size_t n = l.codes.size();
+    fits(codes, capacity, n, "the codes");
+    put(n_codes, count_of(n));
+    if (codes == nullptr) return 0;
+    if (l.dtype == DType::Int64) {
+      array_out(l.codes, static_cast<std::int64_t*>(codes), capacity, "the codes");
+    } else {
+      // Each code is a position below 256, exact in int32.
+      auto* out = static_cast<std::int32_t*>(codes);
+      for (std::size_t r = 0; r < n; ++r) out[r] = static_cast<std::int32_t>(l.codes[r]);
+    }
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_set_generalisation_group(gamut_exchange* s, const char* label,
+                                            gamut_error* err) {
+  try {
+    clear(err);
+    ex::set_generalisation_group(buildable(s), link_in(label));
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_get_generalisation_group(const gamut_exchange* s, int* present, char* label,
+                                            size_t label_size, gamut_error* err) {
+  try {
+    clear(err);
+    link_out(study_of(s).generalisation_group, present, label, label_size);
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_set_run_group(gamut_exchange* s, const char* quantity, const char* label,
+                                 gamut_error* err) {
+  try {
+    clear(err);
+    ex::Study& study = buildable(s);
+    ex::set_run_group(study, text_in(quantity, kMaxInputBytes, "the quantity"), link_in(label));
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_quantity_run_group(const gamut_exchange* s, int64_t index, int* present,
+                                      char* label, size_t label_size, gamut_error* err) {
+  try {
+    clear(err);
+    link_out(quantity_at(s, index).run_group, present, label, label_size);
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
 int gamut_exchange_create(const gamut_exchange* s, const char* path, gamut_error* err) {
   try {
     const Lock lock(hdf5_mutex());
@@ -739,6 +921,7 @@ int gamut_exchange_count(const gamut_exchange* s, int what, int64_t* n, gamut_er
       case GAMUT_EXCHANGE_QUANTITIES: put(n, count_of(study.quantities.size())); break;
       case GAMUT_EXCHANGE_CORRESPONDENCES: put(n, count_of(study.correspondences.size())); break;
       case GAMUT_EXCHANGE_AXES: put(n, count_of(study.axes.size())); break;
+      case GAMUT_EXCHANGE_ROW_LABELS: put(n, count_of(study.labels.size())); break;
       default: throw Error("", "collection " + std::to_string(what) + " is unknown");
     }
     return 0;
@@ -769,6 +952,7 @@ int gamut_exchange_find(const gamut_exchange* s, int what, const char* name, int
         search(study.correspondences, "correspondence");
         break;
       case GAMUT_EXCHANGE_AXES: search(study.axes, "axis"); break;
+      case GAMUT_EXCHANGE_ROW_LABELS: search(study.labels, "row label"); break;
       default: throw Error("", "collection " + std::to_string(what) + " is unknown");
     }
     return 0;

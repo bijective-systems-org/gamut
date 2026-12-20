@@ -21,6 +21,8 @@ with:
   with one units string. A *label axis* is a labeled component space: zero
   or more unique names in the producer's order, without units. An
   *index axis* gives the number of ordered positions.
+- **row labels** describe the cases. A label gives one category per
+  row. A label axis instead names positions within each observation.
 - **quantities**: zero or more named arrays, each with one element type
   and one units string. A *scalar* quantity has axes `[row]`, one value per row; an
   *array* quantity has axes `[row, A1, ..., Ak]`, k >= 1, without a
@@ -59,7 +61,7 @@ have written.
 
 ### 2.1 Names
 
-Supports, axes, quantities and correspondences share one namespace with
+Supports, axes, quantities, row labels and correspondences share a namespace with
 each other and with `row`. A name is 1 to 128 bytes, a legal netCDF name in
 the sense of `gamut/1` section 9.3, does not begin with `gamut_` (reserved
 for layout), and is not `row`. A legal name never holds `/`, which joins
@@ -146,6 +148,28 @@ An input can have a lower and an upper bound in its own units. Give both
 as float64 values meeting section 2.2 with lower ≤ upper, or neither. For an array
 the bounds apply to each entry. They describe the producer's domain.
 A reader returns observations outside that domain unchanged.
+
+### 2.5.2 Row labels and groups
+
+Each row label has a name, a role and an ordered dictionary. Every row
+has a code, the zero-based position of its entry in the dictionary.
+A dictionary holds 1 to 256 distinct entries with the same name and
+length rules as a label axis. Keep the order, including unused entries.
+An empty study still declares the dictionary. A row label has no units.
+
+| Role | What the producer declares |
+|---|---|
+| `group` | Observations that belong together, such as steps in one run |
+| `categorical` | A category such as the solver or operating mode |
+| `split` | Membership in a partition such as a training or test set |
+| `status` | The state of an observation, such as converged or failed |
+
+A study may have at most one status label. It may name a group label
+in `generalisation_group` to identify the groups intended to be held out
+together. A time input may name a group label in `gamut_run_group`.
+The rows of a run need not be adjacent. The two group references may
+differ. A split or status is a producer declaration. The library neither
+assigns a partition nor filters the rows.
 
 ### 2.6 Missing values
 
@@ -321,13 +345,14 @@ dimensions live in the root, as one namespace.
 
 | Object | Type and axes | Attributes |
 |---|---|---|
-| `/` | | `gamut_draft` = `"gamut-draft/2"`; optional `file_id`, `revision`, `parent_revision`, `note`, `marking`; in a prediction, the attribution of section 8.2 |
+| `/` | | `gamut_draft` = `"gamut-draft/2"`; optional `file_id`, `revision`, `parent_revision`, `note`, `marking`, `generalisation_group`; in a prediction, the attribution of section 8.2 |
 | `row` | int64 `[row]`, coordinate variable: the row IDs | |
 | `S` (fixed support) | int64 `[S]`, coordinate variable: the site IDs | `gamut_kind` = `"support"` |
 | `gamut_points_S` | float64 `[S, gamut_xy]` | `gamut_kind` = `"points"`, `units` (of the coordinates) |
 | `A` (coordinate axis) | float64 `[A]`, coordinate variable: the coordinates | `gamut_kind` = `"coordinates"`, `units` |
 | `A` (index axis) | int64 `[A]`, positions 0 to n - 1 | `gamut_kind` = `"index"` |
 | `A` (label axis) | int64 `[A]`, coordinate variable: the positions 0 to n - 1 | `gamut_kind` = `"labels"`, `gamut_labels` = the labels joined by `/` |
+| `L` (row label) | int32 or int64 `[row]` | `gamut_kind` = `"label"`, `gamut_role`, `gamut_labels` joined by `/`, `gamut_dtype` = `"int64"` only for int64 codes |
 | `Q` (scalar quantity) | numeric `[row]` | `gamut_kind` = `"scalar"`, `units` |
 | `Q` (array quantity) | numeric `[row, A1, ..., Ak]`, k >= 1 | `gamut_kind` = `"array"`, `units`, `gamut_axes` = `"A1/.../Ak"` |
 | `Q` (node quantity on a fixed support) | numeric `[row, S, A1, ..., Ak]` | `gamut_kind` = `"node"`, `units`, `gamut_support` = `"S"`; `gamut_axes` = `"A1/.../Ak"` when k >= 1 |
@@ -358,6 +383,9 @@ plus one and `gamut_samples_S` counts sampled sites. If any support
 changes, define one shared dimension without a variable,
 `gamut_row_boundary`, of length rows plus one.
 
+- Label codes use little-endian signed int32 by default. Use int64
+  only with the matching explicit declaration. The optional group
+  references in section 2.5.2 are text attributes.
 - Store an input's role in `gamut_role` and its optional bounds in
   `gamut_lower` and `gamut_upper`. Bounds are little-endian IEEE float64
   attributes, scalar or a one-element vector from a netCDF writer.
@@ -369,7 +397,7 @@ changes, define one shared dimension without a variable,
 - The draft writer stores text attributes as scalar, fixed-length,
   NUL-padded UTF-8. Integer attributes are scalar little-endian int64.
   A reader also accepts the equivalent netCDF encodings below. Dataset
-  values are little-endian int64, IEEE float32 or IEEE float64, and reason codes
+  values are little-endian int32, int64, IEEE float32 or IEEE float64, and reason codes
   uint8, exactly. There is no numeric conversion.
 - A coordinate variable is a dimension scale whose `NAME` is its link name.
   A dimension without variable is a dimension scale whose `NAME` begins
@@ -448,12 +476,12 @@ message.
 | Rule | Refused |
 |---|---|
 | X1 | not HDF5; no `gamut_draft` marker; a marker other than `gamut-draft/2` |
-| X2 | unknown or unexpected content: attribute, member, group, link, `gamut_kind`, an object reached by more than one link, a missing required object; an invalid input role or unpaired bounds, an index axis with labels or units, a label axis without `gamut_labels`, or with units or coordinates; an empty `gamut_axes`; a scalar quantity with `gamut_axes`, or an array quantity without it; a reason plane of no quantity, or not marked `"reasons"` |
-| X3 | an illegal, reserved, too long or duplicate name; an illegal, empty or too long label; a correspondence on a changing support, a reference to a name that does not exist, including a fixed axis that is not an axis; a quantity using one axis twice |
+| X2 | unknown or unexpected content: attribute, member, group, link, `gamut_kind`, an object reached by more than one link, a missing required object; an invalid label or input role, a second status label, a run group on an input other than time, or unpaired bounds, an index axis with labels or units, a label axis without `gamut_labels`, or with units or coordinates; an empty `gamut_axes`; a scalar quantity with `gamut_axes`, or an array quantity without it; a reason plane of no quantity, or not marked `"reasons"` |
+| X3 | a group reference that does not name a group label, an illegal, reserved, too long or duplicate name; an illegal, empty or too long label; a correspondence on a changing support, a reference to a name that does not exist, including a fixed axis that is not an axis; a quantity using one axis twice |
 | X4 | a dataset or attribute not of its exact type |
 | X5 | a wrong rank or extent, a value array or reason plane whose length does not match its axes, a block reaching past its quantity or a quantity finished short (section 2.8), a label axis whose labels and positions differ in number, a resizable, chunked, compact, filtered or external dataset, a nonempty value dataset whose storage is not allocated |
 | X6 | a missing, extra, mislabeled or wrong dimension scale, including a quantity or its reason plane attached to another support or axis than the quantity declares, or to its declared axes in another order; inconsistent or incomplete netCDF dimension indices |
-| X7 | a lower bound greater than the upper bound, negative or duplicate row, instance or local site IDs; duplicate coordinates of an axis or labels of an axis; index or label axis positions other than 0 to n - 1 in order; correspondence IDs absent from their support or repeated on one side; a correspondence of a support with itself or with no pairs |
+| X7 | an empty dictionary or a code outside it, a lower bound greater than the upper bound, negative or duplicate row, instance or local site IDs; duplicate coordinates of an axis or labels of an axis; index or label axis positions other than 0 to n - 1 in order; correspondence IDs absent from their support or repeated on one side; a correspondence of a support with itself or with no pairs |
 | X8 | a nonfinite number, or one equal to its netCDF default fill value, other than a missing quantity value |
 | X9 | a missing units string, or one that does not parse |
 | X10 | metadata outside section 2.3 |
@@ -477,6 +505,7 @@ sizes a buffer. Names, units and metadata have the lengths of sections
 | positions per index or coordinate axis | 2^24 |
 | labels per label axis | 256, each 1 to 64 bytes |
 | fixed axes per quantity | 8 |
+| row labels | 64 |
 | quantities | 1024 |
 | values per array | 2^28 |
 | product of an array's nonzero extents (for a quantity rows, sites and fixed axes) | 2^28, even when another extent is 0 |
@@ -506,7 +535,8 @@ A builder keeps a study within the byte limit after every call. Setting
 the rows or adding a support, axis or correspondence checks the caller's
 counts before copying arrays. Count 8 bytes per row ID, 24 per site (an
 ID and a point), 8 per axis position and 16 per pair.
-The four vectors of section 2.9 count 8 bytes per entry.
+The four vectors of section 2.9 count 8 bytes per entry. Count 8 bytes
+per row label code, including int32 codes held as int64 in memory.
 New rows replace the old ones in the count. The builder checks a
 quantity's shape at declaration and checks the total again when adding
 the quantity to the study (section 2.8). A refusal leaves the study
@@ -545,6 +575,9 @@ nothing more.
 - Keep each base selector and resolve each batch selector by instance
   ID in the combined catalog. Recompute row offsets in the combined row
   order.
+- Row labels keep their roles, code widths and ordered dictionaries.
+  Append each batch code in the same order as the corresponding row ID.
+  Both studies must declare the same group references, including absence.
 - Quantities: the base's values, then the batch's for its rows. A node
   quantity's batch values follow the resulting site order for each row.
   Move each site with its whole block of fixed-axis values.
@@ -565,7 +598,7 @@ Each input is first a valid study (section 2), and so is the result.
 |---|---|
 | R1 | a base without `file_id` and `revision`; `r` not greater than the base's revision; a batch with an identity (`file_id`, and so any `revision` or `parent_revision`), even the base's own |
 | R2 | a batch whose marking is not the base's (both absent, or byte for byte equal); a batch with a note, which the revision would drop |
-| R3 | a support, axis, quantity or correspondence in one input and not the other; a support of another kind or with other units, a fixed support or a shared instance with a site ID missing or extra or a site at another point; an axis of the other kind, with other units, or with other coordinates or labels, or the same in another order; a quantity with another input declaration, element type, units, another association, on another support, or with other fixed axes or the same in another order; a correspondence between other supports, in the other direction, or with another set of pairs of site IDs |
+| R3 | conflicting label declarations or group references, a support, axis, quantity, row label or correspondence in one input and not the other; a support of another kind or with other units, a fixed support or a shared instance with a site ID missing or extra or a site at another point; an axis of the other kind, with other units, or with other coordinates or labels, or the same in another order; a quantity with another input declaration, element type, units, another association, on another support, or with other fixed axes or the same in another order; a correspondence between other supports, in the other direction, or with another set of pairs of site IDs |
 | R4 | a batch with no rows; a batch row ID that is a row of the base |
 
 The batch may list a support's sites, and a correspondence's pairs, in any
@@ -651,7 +684,8 @@ bytes. A reader needs no evaluator to open a model.
 `gamut_exchange_create_model` takes the ports, both complete supports and
 the marking from a layout study. The caller supplies the model identity,
 operator and payload. The new file has no parent. It takes no rows, field
-values, other quantities, axes, correspondences or note from the layout.
+values, row labels, group references, other quantities, axes,
+correspondences or note from the layout.
 It records no assumption about which observations trained the model.
 
 | Object | Type and axes | Attributes |

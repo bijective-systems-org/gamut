@@ -29,6 +29,7 @@ def write(path):
         f.file_id = "duct"
         f.revision = np.int64(4)
         f.marking = MARKING.encode("utf-8")  # NC_CHAR, including the final space
+        f.generalisation_group = "run"
         for name in ("wall", "row", "gamut_xy"):
             f.createDimension(name, 2)
 
@@ -40,6 +41,12 @@ def write(path):
 
         put("row", ("row",), ROWS)
         put("wall", ("wall",), SITES, gamut_kind="support")
+        put("run", ("row",), np.array([0, 1], dtype="i8"), gamut_kind="label",
+            gamut_role="group", gamut_labels="B/A", gamut_dtype="int64")
+        put("fold", ("row",), np.array([1, 0], dtype="i4"), gamut_kind="label",
+            gamut_role="split", gamut_labels="test/train")
+        put("time", ("row",), np.array([0., 0.]), gamut_kind="scalar",
+            units="s", gamut_role="time", gamut_run_group="run")
         put("gamut_points_wall", ("wall", "gamut_xy"), np.eye(2), gamut_kind="points", units="m")
         put("pressure", ("row", "wall"), VALUES, gamut_kind="node", units="Pa", gamut_support="wall")
         put("gamut_reason_pressure", ("row", "wall"), REASONS, gamut_kind="reasons")
@@ -57,6 +64,12 @@ def check_copy(lib, src, dst):
         np.testing.assert_equal(study.revision(), (4, None))
         np.testing.assert_equal(study.input("cycles"), ("design", (-0.0, 2**54)))
         np.testing.assert_equal(study.input("pressure"), None)
+        np.testing.assert_equal(study.run_group("time"), "run")
+        np.testing.assert_equal(study.generalisation_group(), "run")
+        role, labels, codes = study.row_label("fold")
+        np.testing.assert_equal((role, labels), ("split", ["test", "train"]))
+        np.testing.assert_equal(codes, [1, 0])
+        np.testing.assert_equal(codes.dtype, np.dtype("i4"))
         counts, codes = study.block("cycles", ROWS[::-1].copy())
         np.testing.assert_equal(counts.dtype, COUNTS.dtype)
         np.testing.assert_equal(counts, COUNTS[::-1])
@@ -73,6 +86,14 @@ def check_copy(lib, src, dst):
         np.testing.assert_equal(np.signbit(f["cycles"].gamut_lower), True)
         np.testing.assert_equal(f["cycles"].gamut_upper, 2**54)
         np.testing.assert_equal(f["row"][:], ROWS)
+        np.testing.assert_equal(f.generalisation_group, "run")
+        np.testing.assert_equal(f["time"].gamut_run_group, "run")
+        for name, width, dictionary, codes in [("run", "i8", "B/A", [0, 1]),
+                                               ("fold", "i4", "test/train", [1, 0])]:
+            np.testing.assert_equal(f[name].gamut_labels, dictionary)
+            np.testing.assert_equal(f[name].dtype, np.dtype(width))
+            np.testing.assert_equal(f[name].dimensions, ("row",))
+            np.testing.assert_equal(f[name][:], codes)
         np.testing.assert_equal(f["wall"][:], SITES)
         np.testing.assert_equal(f["pressure"].units, "Pa")
         np.testing.assert_equal(f["pressure"].dimensions, ("row", "wall"))
@@ -89,36 +110,51 @@ def check_copy(lib, src, dst):
         np.testing.assert_equal(f["gamut_reason_flux"][:], np.isnan(FLUX))
 
 
-def check_encoding(lib, src, dst):
-    for name, dtype, value in [
-        ("cycles", None, None),
-        ("flux", "int64", None),
-        ("pressure", "float32", None),
-        ("cycles", None, np.int64(netCDF4.default_fillvals["i8"])),
-        ("flux", None, np.float32(netCDF4.default_fillvals["f4"])),
-    ]:
-        shutil.copyfile(src, dst)
-        with h5py.File(dst, "r+") as f:
-            if value is not None:
-                f[name][0] = value
-            else:
-                attrs = f[name].attrs
-                if "gamut_dtype" in attrs:
-                    del attrs["gamut_dtype"]
-                if dtype is not None:
-                    attrs.create("gamut_dtype", dtype, dtype=h5py.string_dtype("utf-8", len(dtype)))
-        try:
-            with lib.open_study(dst):
-                raise AssertionError(f"accepted inconsistent encoding of {name}")
-        except ExchangeError as e:
-            expected = "X8" if value is not None else "X4"
-            if e.rule != expected:
-                raise AssertionError(f"expected {expected} for {name} {dtype} {value}") from e
+def check_revision(lib, dst):
+    def fill(s, row, dtype, labels):
+        s.set_rows(np.array([row], dtype="i8"))
+        s.add_row_label("run", "group", labels, np.array([row - 1], dtype=dtype))
+        s.add_quantity("time", "s", np.array([0.]))
+        s.declare_input("time", "time")
+        s.set_run_group("time", "run")
+        s.set_generalisation_group("run")
+
+    with lib.new_study() as base:
+        base.set_text("file_id", "runs")
+        base.set_revision(1)
+        fill(base, 1, "i4", ["B", "A"])
+        with np.testing.assert_raises(ExchangeError):
+            base.declare_input("time", "condition")
+        np.testing.assert_equal(base.run_group("time"), "run")
+        for conflict in ("dictionary", "width", "holdout", "run", "bounds", "none"):
+            with lib.new_study() as batch:
+                fill(batch, 2, "i8" if conflict == "width" else "i4",
+                     ["A", "B"] if conflict == "dictionary" else ["B", "A"])
+                if conflict == "holdout":
+                    batch.set_generalisation_group(None)
+                if conflict == "run":
+                    batch.set_run_group("time", None)
+                if conflict == "bounds":
+                    batch.declare_input("time", "time", (0., 2.))
+                if conflict == "none":
+                    count, _ = base.create_revision(batch, 2, dst)
+                    np.testing.assert_equal(count, 1)
+                else:
+                    with np.testing.assert_raises(ExchangeError) as error:
+                        base.create_revision(batch, 2, dst)
+                    np.testing.assert_equal(error.exception.rule, "R3")
+                    np.testing.assert_equal(dst.exists(), False)
+    with lib.open_study(dst) as study:
+        np.testing.assert_equal(study.run_group("time"), "run")
+        np.testing.assert_equal(study.generalisation_group(), "run")
+        role, names, codes = study.row_label("run")
+        np.testing.assert_equal((role, names), ("group", ["B", "A"]))
+        np.testing.assert_equal(codes, [0, 1])
 
 
 def check_conflicts(lib, src, dst):
-    # Change only the extra netCDF declarations. All attached HDF5 scales,
-    # quantities and values still agree with each other.
+    # Change one item in an otherwise valid netCDF file. A missing
+    # attribute name selects the first observation in the dataset.
     coords = "_Netcdf4Coordinates"
     dim = "_Netcdf4Dimid"
     with h5py.File(src) as f:
@@ -145,6 +181,21 @@ def check_conflicts(lib, src, dst):
         ("/", "revision", np.array([4], dtype=">i8"), "X4"),
         ("/", "marking", "variable text", "X4"),
         ("/", "revision", np.array([4, 5], dtype="i8"), "X4"),
+        ("cycles", "gamut_dtype", None, "X4"),
+        ("flux", "gamut_dtype", "int64", "X4"),
+        ("pressure", "gamut_dtype", "float32", "X4"),
+        ("cycles", None, np.int64(netCDF4.default_fillvals["i8"]), "X8"),
+        ("flux", None, np.float32(netCDF4.default_fillvals["f4"]), "X8"),
+        ("/", "generalisation_group", "fold", "X3"),
+        ("time", "gamut_run_group", "absent", "X3"),
+        ("cycles", "gamut_run_group", "run", "X2"),
+        ("fold", "gamut_labels", "test/test", "X7"),
+        ("fold", "gamut_role", "role", "X2"),
+        ("run", None, -1, "X7"),
+        ("fold", None, 2, "X7"),
+        ("run", "gamut_dtype", None, "X4"),
+        ("run", "gamut_labels", None, "X2"),
+        ("run", coords, [wall], "X6"),
         ("cycles", "gamut_lower", None, "X2"),
         ("cycles", "gamut_role", None, "X2"),
         ("cycles", "gamut_lower", np.float32(0), "X4"),
@@ -157,11 +208,16 @@ def check_conflicts(lib, src, dst):
     ]:
         shutil.copyfile(src, dst)
         with h5py.File(dst, "r+") as f:
-            attrs = f[name].attrs
-            if attr in attrs:
-                del attrs[attr]
-            if value is not None:
-                attrs[attr] = value
+            if attr is None:
+                f[name][0] = value
+            else:
+                attrs = f[name].attrs
+                if attr in attrs:
+                    del attrs[attr]
+                if isinstance(value, str) and attr != "marking":
+                    attrs.create(attr, value, dtype=h5py.string_dtype("utf-8", len(value)))
+                elif value is not None:
+                    attrs[attr] = value
         try:
             with lib.open_study(dst):
                 raise AssertionError(f"accepted {name} {attr} = {value}")
@@ -176,5 +232,5 @@ if __name__ == "__main__":
         source = Path(folder) / "source.nc"
         write(source)
         check_copy(library, source, Path(folder) / "copy.nc")
-        check_encoding(library, source, Path(folder) / "encoding.nc")
+        check_revision(library, Path(folder) / "revision.nc")
         check_conflicts(library, source, Path(folder) / "conflict.nc")

@@ -318,9 +318,29 @@ void same_quantity(const Quantity& base, const Quantity& batch) {
            dtype_name(batch.values.dtype()) + " values in the batch",
        path);
   // The revision keeps the base's declaration, so the batch states the same
-  // one: the same role and limits, bit for bit, or none in both.
+  // one: the same role, limits bit for bit and run group, or none in both.
   need(same_declaration(base, batch), "R3",
-       path + " declares another input role or other limits in the batch than in the base",
+       path + " declares another input role, other limits or another run group in the batch "
+              "than in the base",
+       path);
+}
+
+// The same label but for its codes: the role, the stored width and the
+// dictionary in the same order, so each batch code names the category it
+// names in the base. Dictionaries are never realigned.
+void same_label(const RowLabel& base, const RowLabel& batch) {
+  const std::string path = label_path(base.name);
+  need(batch.role == base.role, "R3",
+       path + " has the role " + quoted(base.role) + " in the base and " + quoted(batch.role) +
+           " in the batch",
+       path);
+  need(batch.dtype == base.dtype, "R3",
+       path + " stores " + dtype_name(base.dtype) + " codes in the base and " +
+           dtype_name(batch.dtype) + " codes in the batch",
+       path);
+  need(batch.categories == base.categories, "R3",
+       path + " has other categories in the batch than in the base, or the same in another "
+              "order; this draft does not realign dictionaries",
        path);
 }
 
@@ -385,6 +405,12 @@ Study compose_revision(const Study& base, const Study& batch, std::int64_t revis
   same_names(base.axes, batch.axes, axis_path, "axis");
   same_names(base.quantities, batch.quantities, quantity_path, "quantity");
   same_names(base.correspondences, batch.correspondences, correspondence_path, "correspondence");
+  same_names(base.labels, batch.labels, label_path, "row label");
+  for (const RowLabel& l : base.labels) same_label(l, *batch.find_label(l.name));
+  need(batch.generalisation_group == base.generalisation_group, "R3",
+       "the batch's generalisation group is not the base's; both name the same group label, or "
+       "neither names one",
+       kGeneralisationGroupPath);
   // One plan per support, decided before anything is sized for the
   // revision: its site map and, for a changing support, the instances it
   // adds and its prospective counts.
@@ -421,6 +447,12 @@ Study compose_revision(const Study& base, const Study& batch, std::int64_t revis
   next.rows.insert(next.rows.end(), batch.rows.begin(), batch.rows.end());
   for (Support& s : next.supports) {
     if (s.changing()) extend_support(s, *batch.find_support(s.name), plans.at(s.name));
+  }
+  // The batch's codes, each already a position in the one dictionary both
+  // share, after the base's; counted with the rows above.
+  for (RowLabel& l : next.labels) {
+    const std::vector<std::int64_t>& in = batch.find_label(l.name)->codes;
+    l.codes.insert(l.codes.end(), in.begin(), in.end());
   }
   for (Quantity& q : next.quantities) {
     const Quantity& in = *batch.find_quantity(q.name);

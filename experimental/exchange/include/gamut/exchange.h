@@ -66,7 +66,8 @@ enum {
   GAMUT_EXCHANGE_SUPPORTS = 1,
   GAMUT_EXCHANGE_QUANTITIES = 2,
   GAMUT_EXCHANGE_CORRESPONDENCES = 3,
-  GAMUT_EXCHANGE_AXES = 4
+  GAMUT_EXCHANGE_AXES = 4,
+  GAMUT_EXCHANGE_ROW_LABELS = 5
 };
 
 /* The kinds of a fixed axis, for gamut_exchange_axis. */
@@ -124,8 +125,8 @@ GAMUT_API int gamut_exchange_set_text(gamut_exchange* s, const char* key, const 
  * direct parent revision this study derives from (1 <= parent < revision). */
 GAMUT_API int gamut_exchange_set_revision(gamut_exchange* s, int64_t revision, int has_parent,
                                           int64_t parent_revision, gamut_error* err);
-/* The row IDs, nonnegative and unique; set before any quantity or changing
- * support is added, and not replaced afterwards. */
+/* The row IDs, nonnegative and unique; set before any quantity, changing
+ * support or row label is added, and not replaced afterwards. */
 GAMUT_API int gamut_exchange_set_rows(gamut_exchange* s, const int64_t* ids, int64_t n,
                                       gamut_error* err);
 /* A support of n_sites sites, possibly none: nonnegative unique site IDs,
@@ -263,7 +264,9 @@ GAMUT_API int gamut_exchange_add_typed_quantity(gamut_exchange* s, const char* n
  * limits lower and upper, which are read only then.  A role of "" is
  * refused, never taken for NULL.  The whole declaration is decided before
  * the quantity changes (X2, X7, X8, X12); a refusal leaves it as it was.
- * It is a builder, refusing what the builders refuse.
+ * A quantity with a run group (see Group links below) keeps the role
+ * "time": a declaration without it is refused (X2), never applied with the
+ * link dropped.  It is a builder, refusing what the builders refuse.
  *
  * gamut_exchange_quantity_input describes the declaration of quantity
  * `index`: *declared is 1 when it has a role, when role (role_size bytes;
@@ -323,6 +326,84 @@ GAMUT_API int gamut_exchange_add_correspondence(gamut_exchange* s, const char* n
                                                 const int64_t* from_sites, const int64_t* to_sites,
                                                 int64_t n_pairs, gamut_error* err);
 
+/* --- Row labels ------------------------------------------------------------
+ * A row label gives each row one category of an ordered dictionary: codes[r]
+ * is the zero-based position in categories of row r's category.  Every row
+ * has a code and none is missing.  The dictionary holds 1 to 256 unique
+ * entries, each 1 to 64 bytes and a legal name, as a label axis's labels
+ * (never holding '/'), in the caller's order.  role is "group",
+ * "categorical", "split" or "status" (X2); a study holds at most one status
+ * label (X2).  A label's name shares the one namespace of supports, axes,
+ * quantities and correspondences; a study holds at most 64 labels.  The
+ * library gives no category a meaning and selects no row by one.
+ *
+ * dtype is the stored width of the codes, GAMUT_INT32 or GAMUT_INT64, and
+ * the C type the codes buffer holds (int32_t or int64_t); any other code
+ * fails first.  No code is converted to another width: reading the codes
+ * takes the label's own dtype.  The byte limit (X11) counts 8 bytes per
+ * code whatever the width, as the core holds them.
+ *
+ * gamut_exchange_add_row_label adds one once the rows are set, n_codes
+ * being the number of rows (X5); the rows are not replaced afterwards.
+ * Every count and the bytes are checked before any array is read, then
+ * the whole label (X3 for names, X7 for an empty or repeated dictionary or
+ * a code outside it, X11 past the limits).  A refusal leaves the study as
+ * it was. */
+GAMUT_API int gamut_exchange_add_row_label(gamut_exchange* s, const char* name, const char* role,
+                                           const char* const* categories, int64_t n_categories,
+                                           int dtype, const void* codes, int64_t n_codes,
+                                           gamut_error* err);
+/* Row label `index`: its name and role (GAMUT_EXCHANGE_NAME_SIZE bytes
+ * hold either), *n_categories its dictionary's entries, *dtype its stored
+ * width (GAMUT_INT32 or GAMUT_INT64) and *n_codes its codes, one per row.
+ * Nothing is written unless both strings fit. */
+GAMUT_API int gamut_exchange_row_label(const gamut_exchange* s, int64_t index, char* name,
+                                       size_t name_size, char* role, size_t role_size,
+                                       int64_t* n_categories, int* dtype, int64_t* n_codes,
+                                       gamut_error* err);
+/* The dictionary entry at `position` of row label `index`;
+ * GAMUT_EXCHANGE_NAME_SIZE bytes hold any.  *length is its length in bytes
+ * without the NUL. */
+GAMUT_API int gamut_exchange_row_label_category(const gamut_exchange* s, int64_t index,
+                                                int64_t position, char* category,
+                                                size_t category_size, size_t* length,
+                                                gamut_error* err);
+/* The codes of row label `index` in row order.  dtype names the type of the
+ * caller's buffer and must be the label's own (gamut_exchange_row_label);
+ * another fails.  codes, when not NULL, receives *n_codes elements of that
+ * C type (capacity counted in elements).  Pass NULL for the count alone.
+ * Nothing is written unless the type matches and the codes fit. */
+GAMUT_API int gamut_exchange_row_label_codes(const gamut_exchange* s, int64_t index, int dtype,
+                                             void* codes, int64_t capacity, int64_t* n_codes,
+                                             gamut_error* err);
+
+/* --- Group links -------------------------------------------------------------
+ * Two optional links name a row label of the role "group" (X3 for any other
+ * name, "" included): the study's generalisation group, and the run group of
+ * a time input, a scalar quantity declaring the role "time" (X2 for any
+ * other quantity).  They are claims the producer records; the library
+ * selects, splits or weighs no row by them.  Each is set or cleared whole:
+ * label NULL clears it, and a refusal leaves the study as it was.  Both are
+ * builders, refusing what the builders refuse.  A revision requires the
+ * same links in base and batch (R3). A prediction holds neither (P7).
+ * Labels of the layout and query are outside the model's two ports.
+ *
+ * The getters set *present to 1 and fill label when the link is set, and
+ * *present to 0, leaving label as it is, otherwise.  Nothing is written
+ * unless label fits. */
+GAMUT_API int gamut_exchange_set_generalisation_group(gamut_exchange* s, const char* label,
+                                                      gamut_error* err);
+GAMUT_API int gamut_exchange_get_generalisation_group(const gamut_exchange* s, int* present,
+                                                      char* label, size_t label_size,
+                                                      gamut_error* err);
+/* The run group of the quantity named `quantity`. */
+GAMUT_API int gamut_exchange_set_run_group(gamut_exchange* s, const char* quantity,
+                                           const char* label, gamut_error* err);
+/* The run group of quantity `index`. */
+GAMUT_API int gamut_exchange_quantity_run_group(const gamut_exchange* s, int64_t index,
+                                                int* present, char* label, size_t label_size,
+                                                gamut_error* err);
+
 /* --- Files ---------------------------------------------------------------- */
 
 /* Publishes the study as a new file at path (see New files above).  A
@@ -337,7 +418,10 @@ GAMUT_API int gamut_exchange_open(const char* path, gamut_exchange** out, gamut_
  * revision as its parent.  base has a file_id and a revision below
  * `revision`; batch has no file_id, revision, parent_revision or note, the
  * marking of base, new row IDs, and the same supports, axes, quantities
- * (input declarations included) and correspondences (rules R1 to R4).  For changing supports the
+ * (input declarations and run groups included), correspondences, row
+ * labels (role, dtype and dictionary in the same order) and
+ * generalisation group (rules R1 to R4).  Each row label takes base's
+ * codes, then batch's.  For changing supports the
  * revision keeps the base catalog and appends new instances in batch
  * catalog order.  Match shared instances by ID and their sites by local
  * ID.  Each site must have the same point in both files.  Its values
@@ -596,8 +680,8 @@ typedef struct gamut_exchange_model gamut_exchange_model;
  * output as float64 node quantities without fixed axes on two different
  * fixed supports, each with at least one site (M4; a quantity with any
  * fixed axis, even of length 1, or of another element type is refused,
- * M3); its other axes and quantities
- * do not matter.  The model takes both supports whole, the two
+ * M3). Its other axes, quantities, row labels and group links do not
+ * define the ports. The model takes both supports whole, the two
  * quantities' units and layout's marking, and none of its rows, values or
  * note.  model_id (1 to 255 bytes) and revision (>= 1) are the model's
  * identity; no parent revision is set.  op is 1 to 255 bytes of UTF-8

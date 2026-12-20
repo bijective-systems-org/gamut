@@ -49,7 +49,7 @@ void validate_model(const Model& m);
 // A model's ports from `layout`, a valid study holding `input` and
 // `output` as node quantities on two different fixed supports: both
 // supports whole, the two quantities' units, the layout's marking. No
-// rows, values, note, identity, operator or payload are taken (M3).
+// rows, values, labels, links, note, identity, operator or payload are taken (M3).
 Model model_ports(const Study& layout, const std::string& input, const std::string& output);
 
 // Writes a validated model as write_fresh writes a study: the staging step

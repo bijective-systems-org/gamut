@@ -65,6 +65,9 @@ const std::size_t kMaxAxisLength = std::size_t(1) << 24;
 const std::size_t kMaxLabels = 256;
 const std::size_t kMaxLabelBytes = 64;
 const std::size_t kMaxQuantityAxes = 8;
+// Categorical row labels a study holds; each has a dictionary of 1 to
+// kMaxLabels entries, each as an axis label.
+const std::size_t kMaxRowLabels = 64;
 
 // Joins the names of a list in one attribute. No legal name holds it, so
 // the list of nonempty names a string encodes is unique.
@@ -232,6 +235,11 @@ class QuantityValues {
 // quantity (a time a scalar), optionally with finite limits lower <= upper,
 // both or neither. The limits describe the input; no value is checked
 // against them. check_declaration decides it.
+//
+// `run_group`, only on a time input, names the group label (RowLabel) whose
+// categories say which rows belong to one run of that time; absent, it
+// claims nothing. check_declaration decides where it may stand and
+// check_links what it names.
 struct Quantity {
   std::string name;
   std::string units;
@@ -243,12 +251,39 @@ struct Quantity {
   std::string role;
   std::optional<double> lower;
   std::optional<double> upper;
+  std::optional<std::string> run_group;
 };
 
 // The roles an input declaration names.
 const char kDesignRole[] = "design";
 const char kConditionRole[] = "condition";
 const char kTimeRole[] = "time";
+
+// A categorical label of the rows: an ordered dictionary of categories and
+// one zero-based code per row, codes[r] naming categories[codes[r]] for row
+// r. Every row has a code; none is missing. The dictionary holds 1 to
+// kMaxLabels unique entries, each 1 to kMaxLabelBytes bytes and a legal name
+// as an axis label is, kept in the producer's order. `role` is one of the
+// roles below; a study holds at most one status label. `dtype` is the
+// stored width, Int32 (the default) or Int64; the codes are held as int64
+// whatever it is, each a position in the dictionary, so either width holds
+// them exactly. The bytes counted for a label are those held, 8 per code.
+// Its name shares the namespace of supports, axes, quantities and
+// correspondences. The library assigns, interprets or checks no category's
+// meaning.
+struct RowLabel {
+  std::string name;
+  std::string role;
+  std::vector<std::string> categories;
+  DType dtype = DType::Int32;
+  std::vector<std::int64_t> codes;
+};
+
+// The roles a row label declares.
+const char kGroupRole[] = "group";
+const char kCategoricalRole[] = "categorical";
+const char kSplitRole[] = "split";
+const char kStatusRole[] = "status";
 
 // The float64 values of `q`. A quantity of another type is refused, with no
 // rule: `call`, as messages name it, reads float64 values only and converts
@@ -288,6 +323,10 @@ struct Study {
   std::vector<Axis> axes;
   std::vector<Quantity> quantities;
   std::vector<Correspondence> correspondences;
+  std::vector<RowLabel> labels;
+  // The group label naming which rows a model is to generalise across, or
+  // absent: a claim only, never used to select rows. check_links decides it.
+  std::optional<std::string> generalisation_group;
   // Present only in a prediction; it fixes the study's content.
   std::optional<Attribution> attribution;
 
@@ -295,6 +334,7 @@ struct Study {
   const Axis* find_axis(const std::string& name) const;
   const Quantity* find_quantity(const std::string& name) const;
   const Correspondence* find_correspondence(const std::string& name) const;
+  const RowLabel* find_label(const std::string& name) const;
 };
 
 // The paths refusals carry: "support/<name>" and so on.
@@ -302,6 +342,9 @@ std::string support_path(const std::string& name);
 std::string axis_path(const std::string& name);
 std::string quantity_path(const std::string& name);
 std::string correspondence_path(const std::string& name);
+std::string label_path(const std::string& name);
+// The path of the study's generalisation group.
+extern const char kGeneralisationGroupPath[];
 
 // A list of names as one string, joined by kNameSeparator, and back. An
 // empty list is the empty string; split_names keeps empty names, which
@@ -614,7 +657,9 @@ void check_value(std::int64_t v, std::uint8_t code, std::uint64_t index, const s
 // (X2); the role "design", "condition" or "time" (X2); declared only on a
 // row quantity (X2), a time without fixed axes (X2), missing no value (X12);
 // each limit finite and not netCDF's default double fill value (X8), lower
-// <= upper (X7). An empty role with no limits declares nothing.
+// <= upper (X7). An empty role with no limits declares nothing. A quantity
+// with a run group keeps the role "time" (X2): a declaration that would
+// drop it is refused, never applied with the link lost.
 void check_declaration(const Quantity& q, const std::string& role,
                        const std::optional<double>& lower, const std::optional<double>& upper);
 // Gives `q` that declaration once check_declaration accepts it. An absent
@@ -623,15 +668,41 @@ void check_declaration(const Quantity& q, const std::string& role,
 void declare_input(Quantity& q, const std::optional<std::string>& role,
                    std::optional<double> lower, std::optional<double> upper);
 // The same declaration: the same role and the same limits, present on both
-// or neither, each equal with the same sign, so 0 and -0 differ.
+// or neither, each equal with the same sign, so 0 and -0 differ; and the
+// same run group, or none on both.
 bool same_declaration(const Quantity& a, const Quantity& b);
+// A row label against a study of `rows` rows: its name (X3); its role one of
+// group, categorical, split, status (X2); its dtype Int32 or Int64 (X2); its
+// dictionary 1 to kMaxLabels entries (X11 above, X7 for none), each a legal
+// label as an axis's (X3), none twice (X7); one code per row (X5), each a
+// position in the dictionary (X7). Decided the same with no rows.
+void check_row_label(const RowLabel& l, std::size_t rows);
+// The study's group links: the generalisation group and each quantity's run
+// group, when present, name a row label of the study (X3) whose role is
+// "group" (X3); a run group stands on a time input only (X2, as
+// check_declaration decides). Also at most one status label (X2).
+void check_links(const Study& study);
+// Sets the run group of the quantity `quantity` of `study` to `group`, or
+// clears it when absent, decided whole against the study first (X2, X3); a
+// refusal leaves the study unchanged. Throws, with no rule, for a quantity
+// the study does not hold.
+void set_run_group(Study& study, const std::string& quantity,
+                   const std::optional<std::string>& group);
+// Sets or clears the study's generalisation group the same way.
+void set_generalisation_group(Study& study, const std::optional<std::string>& group);
+// Adds `l` to `study` once it is decided against it: its name free (X3),
+// room for one more label (X11), check_row_label for the study's rows, not a
+// second status label (X2), and its bytes within the limit (X11). A
+// refusal leaves the study unchanged.
+void add_row_label(Study& study, RowLabel l);
 // Everything of `q` but its declaration as check_quantity_shape and
 // check_values decide it, then the declaration (check_declaration).
 void check_quantity(const Study& study, const Quantity& q);
 void check_correspondence(const Study& study, const Correspondence& c);
 // `name` is legal and names nothing in `study` yet.
 void check_unused(const Study& study, const std::string& name, const std::string& path);
-// Replacing row IDs is safe only before anything refers to their positions.
+// Replacing row IDs is safe only before anything refers to their positions:
+// a quantity, a changing support or a row label.
 void check_replacement_rows(const Study& study, std::uint64_t rows);
 // The limits of section 5 that grow with the rows (rows, values per
 // quantity, bytes read in total) for `study`'s supports, axes, quantities
@@ -654,9 +725,10 @@ void check_row_limits(const Study& study, std::uint64_t rows, const std::set<std
 
 // The numeric datasets a builder adds beside rows and quantities, by the
 // elements they count: a support's sites (an ID and a point each), an
-// axis's positions (a coordinate, or the position of a label) and a
-// correspondence's pairs (two IDs).
-enum class Piece { Support, Axis, Correspondence };
+// axis's positions (a coordinate, or the position of a label), a
+// correspondence's pairs (two IDs) and a row label's codes (8 bytes each as
+// held, whatever their stored width).
+enum class Piece { Support, Axis, Correspondence, Label };
 
 // The bytes read in total (SPEC.md section 5) once `study` holds one more
 // `piece` of `n` elements: refused (X11) above the limit. Only counts are

@@ -94,6 +94,8 @@ const std::uint64_t kPairBytes = 16;
 // An entry of a changing support's instance IDs, geometry, selectors or
 // row offsets.
 const std::uint64_t kInt64Bytes = 8;
+// A row label's code as held, int64, whether it is stored as int32 or int64.
+const std::uint64_t kLabelCodeBytes = 8;
 
 // The bytes of a quantity's `values` values of `dtype` (8 for float64 and
 // int64, 4 for float32), and of a byte of reason per value when it is
@@ -174,10 +176,11 @@ QuantityShape shape_with(const Study& study, const Quantity& q, std::uint64_t ro
 // supports `plan` names in place of theirs; a quantity `masked` holds also
 // has a byte of reason per value. The one count of the bytes read in total
 // that the builders, a revision and validation decide. Every term is within
-// its own limit when this runs, so the sum, with one quantity or support
-// more, is below 2^42: 8 x 2^24 + 64 x 56 x (2^24 + 1) + 64 x 8 x 2^24
-// + 1024 x 9 x 2^28 + 64 x 16 x 2^24. A quantity counts the width of its
-// own element type, at most 8 bytes.
+// its own limit when this runs, so the sum, with one quantity, support or
+// label more, is below 2^42: 8 x 2^24 + 64 x 56 x (2^24 + 1) + 64 x 8 x 2^24
+// + 1024 x 9 x 2^28 + 64 x 16 x 2^24 + 65 x 8 x 2^24. A quantity counts the
+// width of its own element type, at most 8 bytes; a row label 8 per row, the
+// width it is held in.
 template <class Masked>
 std::uint64_t total_bytes(const Study& study, std::uint64_t rows, Masked masked,
                           const ChangingPlan* plan = nullptr) {
@@ -194,6 +197,8 @@ std::uint64_t total_bytes(const Study& study, std::uint64_t rows, Masked masked,
   for (const Correspondence& c : study.correspondences) {
     bytes += kPairBytes * std::uint64_t(c.from_sites.size());
   }
+  // One code per row, held as int64 whatever the stored width.
+  bytes += kLabelCodeBytes * rows * std::uint64_t(study.labels.size());
   return bytes;
 }
 
@@ -207,6 +212,7 @@ PieceBytes piece_bytes(Piece piece) {
   switch (piece) {
     case Piece::Support: return {kSiteBytes, "sites"};
     case Piece::Axis: return {kPositionBytes, "axis positions"};
+    case Piece::Label: return {kLabelCodeBytes, "label codes"};
     case Piece::Correspondence: break;
   }
   return {kPairBytes, "pairs"};
@@ -475,6 +481,70 @@ Segment selected_segment(const Support& s, std::size_t r, std::size_t& instance,
   return g;
 }
 
+// --- labels ------------------------------------------------------------------
+
+// The entries of a label axis or a row label's dictionary: each 1 to
+// kMaxLabelBytes bytes and a legal name (X3), none twice (X7). A label
+// names no object, so it may begin gamut_ or be row. The count is the
+// caller's to bound first.
+void check_label_list(const std::vector<std::string>& labels, const std::string& path) {
+  for (const std::string& label : labels) {
+    need(!label.empty() && label.size() <= kMaxLabelBytes, "X3",
+         path + ": a label is 1 to " + std::to_string(kMaxLabelBytes) + " bytes", path);
+    need(internal::legal_netcdf_name(label), "X3",
+         path + ": " + quoted(label) + " is not a legal label; " + internal::kLegalName, path);
+  }
+  std::vector<std::string> order = labels;
+  std::sort(order.begin(), order.end());
+  const auto twice = std::adjacent_find(order.begin(), order.end());
+  need(twice == order.end(), "X7",
+       twice == order.end() ? std::string()
+                            : path + ": the label " + quoted(*twice) + " appears more than once",
+       path);
+}
+
+// A caller's string in a message: quoted when it is short enough to be a
+// name, never echoed whole when it may be long.
+std::string named_text(const std::string& s) {
+  return s.size() <= kMaxNameBytes ? quoted(s) : "a string of " + std::to_string(s.size()) + " bytes";
+}
+
+// `group`, the link `what` at `path`, names a row label of `study` whose
+// role is "group" (X3).
+void check_group(const Study& study, const std::string& group, const std::string& what,
+                 const std::string& path) {
+  const RowLabel* l = study.find_label(group);
+  need(l != nullptr, "X3",
+       what + " names " + named_text(group) + ", which is not a row label of the study", path);
+  need(l->role == kGroupRole, "X3",
+       what + " names " + quoted(group) + ", a row label of the role " + quoted(l->role) +
+           "; it names a label of the role \"group\"",
+       path);
+}
+
+// A run group stands only on a time input.
+void check_run_group_on(const Quantity& q, const std::string& role) {
+  const std::string path = quantity_path(q.name);
+  need(role == kTimeRole, "X2",
+       path + " has a run group and " +
+           (role.empty() ? std::string("declares no role") : "the role " + named_text(role)) +
+           "; a run group belongs to a time input, a scalar quantity of the role \"time\". Clear "
+           "the run group before changing the role",
+       path);
+}
+
+// `l`, in `study` or joining it, is not a second status label (X2).
+void check_second_status(const Study& study, const RowLabel& l) {
+  if (l.role != kStatusRole) return;
+  for (const RowLabel& other : study.labels) {
+    if (&other == &l || other.role != kStatusRole) continue;
+    throw Error("X2",
+                label_path(l.name) + " and " + label_path(other.name) +
+                    " are both status labels; a study holds at most one",
+                label_path(l.name));
+  }
+}
+
 }  // namespace
 
 const Support* Study::find_support(const std::string& name) const {
@@ -489,6 +559,10 @@ const Quantity* Study::find_quantity(const std::string& name) const {
 
 const Correspondence* Study::find_correspondence(const std::string& name) const {
   return find_named(correspondences, name);
+}
+
+const RowLabel* Study::find_label(const std::string& name) const {
+  return find_named(labels, name);
 }
 
 QuantityValues QuantityValues::none(DType dtype) {
@@ -523,6 +597,8 @@ std::string support_path(const std::string& name) { return "support/" + name; }
 std::string axis_path(const std::string& name) { return "axis/" + name; }
 std::string quantity_path(const std::string& name) { return "quantity/" + name; }
 std::string correspondence_path(const std::string& name) { return "correspondence/" + name; }
+std::string label_path(const std::string& name) { return "label/" + name; }
+const char kGeneralisationGroupPath[] = "generalisation_group";
 
 std::string join_names(const std::vector<std::string>& names) {
   std::string out;
@@ -911,9 +987,12 @@ void check_attribution(const Study& study) {
            " is the model's or the query's; a prediction is a new study",
        "file_id");
   need(study.supports.size() == 2 && study.quantities.size() == 2 &&
-           study.correspondences.empty() && study.axes.empty(),
+           study.correspondences.empty() && study.axes.empty() && study.labels.empty() &&
+           !study.generalisation_group,
        "P7",
-       "a prediction holds its two supports and its two quantities and nothing else", path);
+       "a prediction holds its two supports and its two quantities and nothing else: no axis, "
+       "correspondence, row label or group link",
+       path);
   for (const auto& support : study.supports) {
     need(!support.changing() && !support.site_ids.empty(), "P7",
          "a prediction needs two fixed supports with at least one site each", path);
@@ -1054,19 +1133,98 @@ void check_axis(const Axis& a) {
        path + " has " + std::to_string(a.labels.size()) + " labels; this draft reads at most " +
            std::to_string(kMaxLabels),
        path);
-  for (const std::string& label : a.labels) {
-    need(!label.empty() && label.size() <= kMaxLabelBytes, "X3",
-         path + ": a label is 1 to " + std::to_string(kMaxLabelBytes) + " bytes", path);
-    need(internal::legal_netcdf_name(label), "X3",
-         path + ": " + quoted(label) + " is not a legal label; " + internal::kLegalName, path);
-  }
-  std::vector<std::string> order = a.labels;
-  std::sort(order.begin(), order.end());
-  const auto twice = std::adjacent_find(order.begin(), order.end());
-  need(twice == order.end(), "X7",
-       twice == order.end() ? std::string()
-                            : path + ": the label " + quoted(*twice) + " appears more than once",
+  check_label_list(a.labels, path);
+}
+
+void check_row_label(const RowLabel& l, std::size_t rows) {
+  const std::string path = label_path(l.name);
+  check_name(l.name, path);
+  need(l.role == kGroupRole || l.role == kCategoricalRole || l.role == kSplitRole ||
+           l.role == kStatusRole,
+       "X2",
+       path + ": the role " + named_text(l.role) +
+           " is not \"group\", \"categorical\", \"split\" or \"status\"",
        path);
+  need(l.dtype == DType::Int32 || l.dtype == DType::Int64, "X2",
+       path + " stores its codes as " + dtype_name(l.dtype) +
+           "; a row label's codes are int32 or int64",
+       path);
+  need(l.categories.size() <= kMaxLabels, "X11",
+       path + " has " + std::to_string(l.categories.size()) +
+           " categories; this draft reads at most " + std::to_string(kMaxLabels),
+       path);
+  need(!l.categories.empty(), "X7",
+       path + " has no categories; a row label's dictionary holds 1 to " +
+           std::to_string(kMaxLabels),
+       path);
+  check_label_list(l.categories, path);
+  need(l.codes.size() == rows, "X5",
+       path + " has " + std::to_string(l.codes.size()) + " codes for " + std::to_string(rows) +
+           " rows; it has one per row",
+       path);
+  const auto n = static_cast<std::int64_t>(l.categories.size());
+  for (std::size_t r = 0; r < l.codes.size(); ++r) {
+    const std::int64_t c = l.codes[r];
+    if (c >= 0 && c < n) continue;
+    throw Error("X7",
+                path + ": the code at row position " + std::to_string(r) + " is " + format_i64(c) +
+                    "; a code is the zero-based position of one of its " + std::to_string(n) +
+                    " categories",
+                path);
+  }
+}
+
+void check_links(const Study& study) {
+  for (const RowLabel& l : study.labels) check_second_status(study, l);
+  if (study.generalisation_group) {
+    check_group(study, *study.generalisation_group, "the generalisation group",
+                kGeneralisationGroupPath);
+  }
+  for (const Quantity& q : study.quantities) {
+    if (!q.run_group) continue;
+    const std::string path = quantity_path(q.name);
+    check_run_group_on(q, q.role);
+    check_group(study, *q.run_group, path + ": the run group", path);
+  }
+}
+
+void set_run_group(Study& study, const std::string& quantity,
+                   const std::optional<std::string>& group) {
+  Quantity* q = nullptr;
+  for (Quantity& candidate : study.quantities) {
+    if (candidate.name == quantity) q = &candidate;
+  }
+  need(q != nullptr, "", "the study has no quantity " + named_text(quantity), "");
+  if (group) {
+    const std::string path = quantity_path(q->name);
+    check_run_group_on(*q, q->role);
+    check_group(study, *group, path + ": the run group", path);
+  }
+  // Decided whole; the swap does not throw.
+  std::optional<std::string> next = group;
+  q->run_group.swap(next);
+}
+
+void set_generalisation_group(Study& study, const std::optional<std::string>& group) {
+  if (group) {
+    check_group(study, *group, "the generalisation group", kGeneralisationGroupPath);
+  }
+  std::optional<std::string> next = group;
+  study.generalisation_group.swap(next);
+}
+
+void add_row_label(Study& study, RowLabel l) {
+  const std::string path = label_path(l.name);
+  check_unused(study, l.name, path);
+  check_count(study.labels.size() + 1, kMaxRowLabels, "row labels");
+  check_row_label(l, study.rows.size());
+  check_second_status(study, l);
+  check_bytes_with(study, Piece::Label, l.codes.size());
+  // Moving a label does not throw, so a push_back that fails to grow the
+  // list leaves the study unchanged.
+  static_assert(std::is_nothrow_move_constructible<RowLabel>::value,
+                "a row label moves into its study without throwing");
+  study.labels.push_back(std::move(l));
 }
 
 QuantityShape check_quantity_shape(const Study& study, const Quantity& q) {
@@ -1147,6 +1305,8 @@ void check_declaration(const Quantity& q, const std::string& role,
        path + " has one limit without the other; an input's limits are a lower and an upper "
               "limit together, or neither",
        path);
+  // Refused, never applied with the link silently lost.
+  if (q.run_group) check_run_group_on(q, role);
   if (role.empty()) {
     need(!lower, "X2", path + " has limits and no role; limits describe an input, which has one",
          path);
@@ -1208,7 +1368,8 @@ bool same_limit(const std::optional<double>& a, const std::optional<double>& b) 
 }  // namespace
 
 bool same_declaration(const Quantity& a, const Quantity& b) {
-  return a.role == b.role && same_limit(a.lower, b.lower) && same_limit(a.upper, b.upper);
+  return a.role == b.role && same_limit(a.lower, b.lower) && same_limit(a.upper, b.upper) &&
+         a.run_group == b.run_group;
 }
 
 void check_quantity(const Study& study, const Quantity& q) {
@@ -1263,8 +1424,10 @@ void check_correspondence(const Study& study, const Correspondence& c) {
 void check_unused(const Study& study, const std::string& name, const std::string& path) {
   check_name(name, path);
   need(study.find_support(name) == nullptr && study.find_axis(name) == nullptr &&
-           study.find_quantity(name) == nullptr && study.find_correspondence(name) == nullptr,
-       "X3", quoted(name) + " already names a support, axis, quantity or correspondence", path);
+           study.find_quantity(name) == nullptr && study.find_correspondence(name) == nullptr &&
+           study.find_label(name) == nullptr,
+       "X3", quoted(name) + " already names a support, axis, quantity, correspondence or label",
+       path);
 }
 
 void validate(const Study& study) {
@@ -1274,11 +1437,13 @@ void validate(const Study& study) {
   check_count(study.axes.size(), kMaxAxes, "axes");
   check_count(study.quantities.size(), kMaxQuantities, "quantities");
   check_count(study.correspondences.size(), kMaxCorrespondences, "correspondences");
+  check_count(study.labels.size(), kMaxRowLabels, "row labels");
 
   std::set<std::string> names;
   const auto claim = [&](const std::string& name, const std::string& path) {
     need(names.insert(name).second, "X3",
-         quoted(name) + " names more than one support, axis, quantity or correspondence", path);
+         quoted(name) + " names more than one support, axis, quantity, correspondence or label",
+         path);
   };
   for (const Support& s : study.supports) {
     check_support(s);
@@ -1297,14 +1462,21 @@ void validate(const Study& study) {
     check_correspondence(study, c);
     claim(c.name, correspondence_path(c.name));
   }
-  // Each quantity now holds exactly what its axes need, so this counts
-  // what reading the study back would allocate.
+  for (const RowLabel& l : study.labels) {
+    check_row_label(l, study.rows.size());
+    claim(l.name, label_path(l.name));
+  }
+  check_links(study);
+  // Each quantity and label now holds exactly what its axes need, so this
+  // counts what reading the study back would allocate.
   check_total_bytes(study, study.rows.size(), has_reasons);
   check_attribution(study);
 }
 
 void check_replacement_rows(const Study& study, std::uint64_t rows) {
   need(study.quantities.empty(), "", "set the rows before adding any quantities", "row");
+  need(study.labels.empty(), "",
+       "set the rows before adding any row labels, which give a code for each row", "row");
   for (const Support& s : study.supports) {
     if (s.changing()) {
       throw Error("", "set the rows before adding " + quoted(s.name) +

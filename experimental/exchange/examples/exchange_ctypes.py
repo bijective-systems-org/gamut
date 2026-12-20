@@ -30,7 +30,7 @@ if sys.version_info < (3, 11):
 
 NAME_SIZE = 256  # GAMUT_EXCHANGE_NAME_SIZE
 TEXT_SIZE = 65536  # GAMUT_EXCHANGE_TEXT_SIZE
-SUPPORTS, QUANTITIES, AXES = 1, 2, 4  # GAMUT_EXCHANGE_SUPPORTS, _QUANTITIES, _AXES
+SUPPORTS, QUANTITIES, AXES, ROW_LABELS = 1, 2, 4, 5
 # GAMUT_EXCHANGE_PRESENT, _NOT_OBSERVED, _FAILED, _WITHHELD
 PRESENT, NOT_OBSERVED, FAILED, WITHHELD = 0, 1, 2, 3
 REASON_NAMES = {PRESENT: "present", NOT_OBSERVED: "not observed", FAILED: "failed",
@@ -76,7 +76,21 @@ _SPANP = C.POINTER(_Span)
 
 _TYPES = {4: np.int64, 5: np.float32, 6: np.float64}  # gamut.h
 
+_CODES = {3: np.int32, 4: np.int64}
+
 _SIGNATURES = {
+    "gamut_exchange_add_row_label": (
+        C.c_int, [_H, _S, _S, _SP, _I64, C.c_int, C.c_void_p, _I64, _ERR]),
+    "gamut_exchange_row_label": (
+        C.c_int, [_H, _I64, _BUF, _SZ, _BUF, _SZ, _I64P, _INTP, _I64P, _ERR]),
+    "gamut_exchange_row_label_category": (
+        C.c_int, [_H, _I64, _I64, _BUF, _SZ, _SZP, _ERR]),
+    "gamut_exchange_row_label_codes": (
+        C.c_int, [_H, _I64, C.c_int, C.c_void_p, _I64, _I64P, _ERR]),
+    "gamut_exchange_set_generalisation_group": (C.c_int, [_H, _S, _ERR]),
+    "gamut_exchange_get_generalisation_group": (C.c_int, [_H, _INTP, _BUF, _SZ, _ERR]),
+    "gamut_exchange_set_run_group": (C.c_int, [_H, _S, _S, _ERR]),
+    "gamut_exchange_quantity_run_group": (C.c_int, [_H, _I64, _INTP, _BUF, _SZ, _ERR]),
     "gamut_exchange_declare_input": (C.c_int, [_H, _S, _S, C.c_int, C.c_double, C.c_double, _ERR]),
     "gamut_exchange_quantity_input": (
         C.c_int, [_H, _I64, _INTP, _BUF, _SZ, _INTP, _F64P, _F64P, _ERR]),
@@ -399,6 +413,50 @@ class Study:
             return role.value.decode("utf-8"), (lo.value, hi.value) if limited.value else None
         return None
 
+    def add_row_label(self, name: str, role: str, categories: list[str], codes: np.ndarray) -> None:
+        """One code per row, each indexing the supplied list of categories."""
+        if type(codes) is not np.ndarray or codes.dtype not in _CODES.values():
+            raise TypeError(f"{name}: expected a native int32 or int64 array")
+        dtype = next(k for k, t in _CODES.items() if t == codes.dtype)
+        _array(codes, _CODES[dtype], 1, name)
+        entries = _names(categories, "categories")
+        self._call("gamut_exchange_add_row_label", _text(name, "name"), _text(role, "role"),
+                   _strings(entries), len(entries), dtype, codes.ctypes.data, codes.size)
+
+    def row_label(self, name: str) -> tuple[str, list[str], np.ndarray]:
+        """The role, ordered dictionary and native codes in row order."""
+        i = self._find(ROW_LABELS, name)
+        role, entry = C.create_string_buffer(NAME_SIZE), C.create_string_buffer(NAME_SIZE)
+        n, dtype, size = _I64(), C.c_int(), _I64()
+        self._call("gamut_exchange_row_label", i, None, 0, role, NAME_SIZE, C.byref(n),
+                   C.byref(dtype), C.byref(size))
+        categories = []
+        for k in range(n.value):
+            self._call("gamut_exchange_row_label_category", i, k, entry, NAME_SIZE, None)
+            categories.append(entry.value.decode("utf-8"))
+        codes = np.empty(size.value, dtype=_CODES[dtype.value])
+        self._call("gamut_exchange_row_label_codes", i, dtype.value, codes.ctypes.data, size, None)
+        return role.value.decode("utf-8"), categories, codes
+
+    def set_generalisation_group(self, label: str | None) -> None:
+        self._call("gamut_exchange_set_generalisation_group",
+                   None if label is None else _text(label, "label"))
+
+    def generalisation_group(self) -> str | None:
+        present, label = C.c_int(), C.create_string_buffer(NAME_SIZE)
+        self._call("gamut_exchange_get_generalisation_group", C.byref(present), label, NAME_SIZE)
+        return label.value.decode("utf-8") if present.value else None
+
+    def set_run_group(self, name: str, label: str | None) -> None:
+        self._call("gamut_exchange_set_run_group", _text(name, "name"),
+                   None if label is None else _text(label, "label"))
+
+    def run_group(self, name: str) -> str | None:
+        present, label = C.c_int(), C.create_string_buffer(NAME_SIZE)
+        self._call("gamut_exchange_quantity_run_group", self._find(QUANTITIES, name),
+                   C.byref(present), label, NAME_SIZE)
+        return label.value.decode("utf-8") if present.value else None
+
     # Files
 
     def create(self, path: str | os.PathLike[str]) -> str:
@@ -458,10 +516,11 @@ class Study:
 
     def names(self, what: int) -> list[str]:
         """The names of the supports (SUPPORTS), quantities (QUANTITIES) or
-        fixed axes (AXES)."""
+        fixed axes (AXES) or row labels (ROW_LABELS)."""
         fn, rest = {
             SUPPORTS: ("gamut_exchange_support_info", [None, 0, None, None, None, None]),
             QUANTITIES: ("gamut_exchange_quantity_info", [None, 0, None, 0, None, None]),
+            ROW_LABELS: ("gamut_exchange_row_label", [None, 0, None, None, None]),
             AXES: ("gamut_exchange_axis", [None, None, 0, None]),
         }[what]
         n = _I64()
