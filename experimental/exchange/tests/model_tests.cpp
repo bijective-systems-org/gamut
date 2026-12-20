@@ -1111,6 +1111,30 @@ void test_prediction() {
   CHECK(opened_study(broken(source, "input_is_output.nc", [](hid_t f) {
           return text_attr(f, "/", "gamut_input", "flux_right");
         })) == "P7");
+  CHECK(opened_study(broken(source, "prediction_note.nc", [](hid_t f) {
+          return text_attr(f, "/", "note", "extra");
+        })) == "P7");
+
+  // Ordinary studies may have empty dimensions. A prediction must have
+  // requested rows and both of the model's nonempty supports.
+  for (const std::string part : {"none", "rows", "left", "right"}) {
+    Spec spec;
+    if (part == "rows") spec.rows.clear();
+    if (part == "left") spec.left.clear();
+    if (part == "right") spec.right.clear();
+    const auto ordinary = written(spec, "empty_" + part + ".nc");
+    CHECK(opened_study(ordinary) == "ok");
+    const auto attributed = broken(ordinary, "attributed_" + part + ".nc", [](hid_t f) {
+      return text_attr(f, "/", "gamut_operator", "lab.table") &&
+             text_attr(f, "/", "gamut_model_id", "model") &&
+             int_attr(f, "/", "gamut_model_revision", 1) &&
+             text_attr(f, "/", "gamut_query_id", "query") &&
+             int_attr(f, "/", "gamut_query_revision", 1) &&
+             text_attr(f, "/", "gamut_input", "temp_left") &&
+             text_attr(f, "/", "gamut_output", "flux_right");
+    });
+    CHECK(opened_study(attributed) == (part == "none" ? "ok" : "P7"));
+  }
   CHECK(opened_study(broken(source, "own_model.nc", [](hid_t f) {
           return text_attr(f, "/", "gamut_model_id", "forecast");
         })) == "P5");

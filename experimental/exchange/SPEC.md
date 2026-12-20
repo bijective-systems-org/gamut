@@ -691,10 +691,12 @@ query, nor recompute any value. It does check that the model's and the
 query's `file_id` and revision are two pairs, as 8.1 requires before
 evaluation (P1, path `attribution`).
 
-A study with an attribution holds exactly its two supports and two
-quantities, the input and the output, node quantities without fixed axes
-or reason planes on different supports, no axis or correspondence, and its own `file_id`
-and `revision` without a parent (P7). The builders refuse to change it and a revision refuses to extend it
+A study with an attribution has at least one row and exactly two fixed
+supports, each with at least one site. Its only quantities are the input
+and output, node quantities on different supports without fixed axes or
+reason planes. It has its own `file_id` and `revision`, with no parent,
+note, axis or correspondence (P7). The builders refuse to change it
+and a revision refuses to extend it
 (P7); it may be inspected and written to a new file unchanged. Part of an
 attribution without the rest is refused (X2).
 

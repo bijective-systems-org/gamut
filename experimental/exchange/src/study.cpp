@@ -810,8 +810,9 @@ void check_attribution(const Study& study) {
        "the model's and the query's revisions are 1 or more", path);
   check_distinct_sources(a.model_id, a.model_revision, a.query_id, a.query_revision, path);
   const Metadata& m = study.metadata;
-  need(m.file_id && m.revision && !m.parent_revision, "P7",
-       "a prediction has a file_id and revision of its own and no parent revision", path);
+  need(m.file_id && m.revision && !m.parent_revision && !m.note, "P7",
+       "a prediction has its own file_id and revision, no parent revision and no note", path);
+  need(!study.rows.empty(), "P7", "a prediction needs at least one requested row", path);
   need(*m.file_id != a.model_id && *m.file_id != a.query_id, "P5",
        "the prediction's file_id " + quoted(*m.file_id) +
            " is the model's or the query's; a prediction is a new study",
@@ -820,8 +821,10 @@ void check_attribution(const Study& study) {
            study.correspondences.empty() && study.axes.empty(),
        "P7",
        "a prediction holds its two supports and its two quantities and nothing else", path);
-  need(!study.supports[0].changing() && !study.supports[1].changing(), "P7",
-       "a prediction's supports are the model's, which are fixed", path);
+  for (const auto& support : study.supports) {
+    need(!support.changing() && !support.site_ids.empty(), "P7",
+         "a prediction needs two fixed supports with at least one site each", path);
+  }
   const Quantity* in = study.find_quantity(a.input);
   const Quantity* out = study.find_quantity(a.output);
   need(in != nullptr && out != nullptr && in != out, "P7",
