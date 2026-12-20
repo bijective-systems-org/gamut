@@ -531,7 +531,10 @@ std::vector<RawAttr> Reader::raw_attributes(const std::string& name,
        subject + " has " + std::to_string(info.num_attrs) +
            " attributes; this draft reads at most " + std::to_string(kMaxAttributes),
        subject);
-  return f_.attributes(path);
+  // A partial list could silently drop optional metadata such as the marking.
+  auto attrs = f_.attributes(path);
+  need(attrs.size() == info.num_attrs, "X2", "cannot read all attributes of " + subject, subject);
+  return attrs;
 }
 
 Attrs Reader::checked(const std::string& name, const std::vector<RawAttr>& raw,
@@ -1235,7 +1238,9 @@ Attrs Reader::read_root(Content want) {
        "the root holds " + std::to_string(group.nlinks) + " links; this draft reads at most " +
            std::to_string(kMaxRootLinks),
        "");
-  for (const internal::Member& m : f_.members("/")) {
+  const auto members = f_.members("/");
+  need(members.size() == group.nlinks, "X2", "cannot list all root members", "");
+  for (const internal::Member& m : members) {
     need(m.kind == internal::LinkKind::Hard, "X2",
          quoted(m.name) + " is " + internal::link_kind_name(m.kind) +
              "; a file holds only hard links",
