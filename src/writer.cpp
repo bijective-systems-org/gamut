@@ -742,16 +742,20 @@ void Writer::declare_result(const Result& r) {
 }
 
 void Writer::declare_mesh_label(const MeshLabel& m,
-                                const std::vector<std::string>& categories) {
+                                const std::vector<std::string>& categories, DType dtype) {
   need_open();
   need(!schema_.mesh.kind.empty(), "", "a mesh label needs a mesh");
   need(m.where == "node" || m.where == "cell", "",
        "a mesh label is at nodes or cells");
   need(!schema_.mesh.set_done && !datasets_ready_, "",
        "mesh labels are declared before the mesh is set and before the first run");
+  need(dtype == DType::Int32 ||
+           (dtype == DType::Int64 && schema_.mesh.kind == "shared" && schema_.mesh.per == "fixed"),
+       "E4", m.name + ": new mesh labels are int32; int64 only on a shared mesh with fixed "
+                     "coordinates", m.name);
   check_new_root_name(m.name);
   MeshLabel copy = m;
-  copy.dtype = DType::Int32;
+  copy.dtype = dtype;
   if (!categories.empty()) {
     std::set<std::string> seen;
     for (const auto& c : categories) {
@@ -924,7 +928,8 @@ void Writer::check_mesh_labels_fixed(const Geometry& g, std::int64_t n_nodes,
     const std::size_t len = static_cast<std::size_t>(ml.where == "node" ? n_nodes : n_cells);
     need(it->second.size() == len, "E5", p + ": expected " + std::to_string(len) + " values", p);
     for (const std::int64_t x : it->second) {
-      need(x >= INT32_MIN && x <= INT32_MAX, "E4", p + ": a code does not fit in int32", p);
+      need(ml.dtype == DType::Int64 || (x >= INT32_MIN && x <= INT32_MAX), "E4",
+           p + ": a code does not fit in int32", p);
       if (!ml.category.empty()) {
         need(x >= 0 && static_cast<std::size_t>(x) < schema_.tables.at(ml.category).size(), "E9",
              p + ": a code is outside its table", p);
@@ -945,11 +950,17 @@ void Writer::write_mesh_labels_fixed(const Geometry& g) {
   for (const auto& ml : m.labels) {
     const std::vector<std::int64_t>& codes = g.labels.at(ml.name);
     const hsize_t len = static_cast<hsize_t>(codes.size());
-    std::vector<std::int32_t> v(codes.size());
-    for (std::size_t i = 0; i < v.size(); ++i) v[i] = static_cast<std::int32_t>(codes[i]);
     const std::string p = label_dataset(ml);
-    f.create_dataset(p, DType::Int32, 0, {len}, {}, end_to_end_chunk(4, {}), filters_);
-    if (len > 0) f.write(p, DType::Int32, {0}, {len}, v.data());
+    f.create_dataset(p, ml.dtype, 0, {len}, {}, end_to_end_chunk(dtype_size(ml.dtype), {}),
+                     filters_);
+    if (ml.dtype == DType::Int64) {
+      if (len > 0) f.write(p, DType::Int64, {0}, {len}, codes.data());
+    } else {
+      // Every code was checked to fit in int32.
+      std::vector<std::int32_t> v(codes.size());
+      for (std::size_t i = 0; i < v.size(); ++i) v[i] = static_cast<std::int32_t>(codes[i]);
+      if (len > 0) f.write(p, DType::Int32, {0}, {len}, v.data());
+    }
     f.attach_scale(p, ml.where == "node" ? "/mesh/node" : "/mesh/cell", 0);
     if (!ml.category.empty()) f.write_attr(p, "category", AttrValue::text(ml.category));
   }

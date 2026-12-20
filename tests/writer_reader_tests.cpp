@@ -259,6 +259,38 @@ void test_label_width() {
   if (!std::getenv("GAMUT_KEEP")) std::remove(path.c_str());
 }
 
+void test_mesh_label_width() {
+  const std::string path = "wr_mesh_label_width.gamut";
+  const std::int64_t wide = 9007199254740993LL;
+  {
+    auto w = Writer::create(path, "tests", "shared", "fixed");
+    w->declare_coordinates("m", DType::Float64, 2);
+    MeshLabel label;
+    label.where = "node";
+    label.name = "vertex";
+    CHECK(rule_of([&] { w->declare_mesh_label(label, {}, DType::Float64); }) == "E4");
+    w->declare_mesh_label(label, {}, DType::Int64);
+    label.where = "cell";
+    label.name = "zone";
+    w->declare_mesh_label(label, {});
+    Geometry g = grid(2, 2);
+    g.labels["vertex"] = {-7, wide, 32, -7};
+    g.labels["zone"] = {wide};
+    CHECK(rule_of([&] { w->set_mesh(g); }) == "E4");
+    g.labels["zone"] = {-7};
+    w->set_mesh(g);
+    w->close();
+  }
+  {
+    auto r = Reader::open(path);
+    CHECK(r->schema().mesh_label("node_labels/vertex")->dtype == DType::Int64);
+    CHECK(r->schema().mesh_label("cell_labels/zone")->dtype == DType::Int32);
+    CHECK(read_i64(*r, "node_labels/vertex") == std::vector<std::int64_t>({-7, wide, 32, -7}));
+    CHECK(read_i64(*r, "cell_labels/zone") == std::vector<std::int64_t>({-7}));
+  }
+  if (!std::getenv("GAMUT_KEEP")) std::remove(path.c_str());
+}
+
 void test_shared_fixed() {
   const std::string path = "wr_shared.gamut";
   {
@@ -2805,6 +2837,7 @@ int main(int argc, char** argv) {
       {"label_width", test_label_width},
       {"last_row_id", test_last_row_id},
       {"rejected_instance_counts", test_rejected_instance_counts_are_not_summed},
+      {"mesh_label_width", test_mesh_label_width},
       {"shared_fixed", test_shared_fixed},
       {"shared_group", test_shared_per_group_out_of_order},
       {"changing", test_changing_per_run_and_group},
