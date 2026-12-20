@@ -253,6 +253,15 @@ def check_cells(lib, folder):
                 v = f.createVariable(key(name), dtype, (axis,), contiguous=True)
                 v.gamut_kind = name
                 v[:] = data
+            if variant == "good":
+                dims = ("row", key("cells"))
+                flux = f.createVariable("flux", "f4", dims, contiguous=True)
+                flux.gamut_kind, flux.gamut_support = "cell", "plate"
+                flux.gamut_dtype, flux.units = "float32", "W m-2"
+                flux[:] = FLUX
+                reasons = f.createVariable("gamut_reason_flux", "u1", dims, contiguous=True)
+                reasons.gamut_kind = "reasons"
+                reasons[:] = np.isnan(FLUX)
         if variant == "populated":
             with h5py.File(src, "r+") as f:
                 f[key("cell_boundary")][:] = [0., 1., 2.]
@@ -264,11 +273,22 @@ def check_cells(lib, folder):
             continue
         dst = folder / "cells-copy.nc"
         with lib.open_study(src) as study:
+            values, codes = study.cell_block("flux", "plate", ROWS)
+            np.testing.assert_equal(values, FLUX)
+            np.testing.assert_equal(codes, np.isnan(FLUX))
             cells = study.cells("plate")
             for actual, (_, data) in zip(cells, arrays.values(), strict=True):
                 np.testing.assert_equal(actual, data)
             study.create(dst)
         with netCDF4.Dataset(dst) as f:
+            flux = f["flux"]
+            np.testing.assert_equal(flux.dimensions, ("row", key("cells")))
+            np.testing.assert_equal(flux.gamut_kind, "cell")
+            np.testing.assert_equal(flux.gamut_support, "plate")
+            np.testing.assert_equal(flux.dtype, FLUX.dtype)
+            np.testing.assert_equal(flux[:].tobytes(), FLUX.tobytes())
+            np.testing.assert_equal(f["gamut_reason_flux"].dimensions, flux.dimensions)
+            np.testing.assert_equal(f["gamut_reason_flux"][:], np.isnan(FLUX))
             for name, (dim, data) in arrays.items():
                 v = f[key(name)]
                 np.testing.assert_equal(v.dimensions, (key(dim),))
@@ -324,6 +344,94 @@ def check_cells(lib, folder):
         for actual, (_, data) in zip(study.cells("plate"), arrays.values(), strict=True):
             np.testing.assert_equal(actual, data)
         np.testing.assert_equal(study.quantity("p")[2], np.arange(10.).reshape(2, 5))
+
+
+def check_cell_fields(lib, folder):
+    # Each node and face of this shell has an ID in the other set.
+    # Keep independent permutations, including each value's reason code.
+    sites = np.array([40, 20, 10, 30], dtype="i8")
+    cells = np.array([10, 40, 30, 20], dtype="i8")
+    xyz = np.vstack((np.zeros((1, 3)), np.eye(3)))
+    faces = np.array([[20, 10, 30], [40, 30, 10], [40, 20, 30], [40, 10, 20]], dtype="i8")
+    pressure = np.arange(8.).reshape(2, 4)
+    flux = np.arange(16, dtype="f4").reshape(2, 4, 2)
+    flux[1, 2, 1] = np.nan
+    reasons = (np.isnan(flux) * 3).astype("u1")
+    counts = np.arange(8, dtype="i8").reshape(2, 4) + 2**53
+
+    def fill(s, k, nodes, faces_order, move=False):
+        s.set_rows(ROWS[k:k + 1])
+        s.add_support("shell", "m", sites[nodes], xyz[nodes])
+        s.set_cells("shell", cells[faces_order], np.full(4, 5, dtype="u1"),
+                    np.arange(0, 13, 3, dtype="i8"), faces[faces_order].ravel())
+        s.add_index_axis("band", 2)
+        s.add_quantity("pressure", "Pa", pressure[k, nodes][None], "shell")
+        s.add_quantity("speed", "m/s", np.array([4. + k]))
+        s.declare_input("speed", "condition")
+        s.add_cell_quantity("flux", "W/m2", flux[k, faces_order][None], "shell",
+                            ("band",), reasons[k, faces_order][None])
+        s.add_cell_quantity("slope", "W s/m3", np.ones((1, 4, 2)), "shell", ("band",))
+        s.set_relation("slope", "flux", with_respect_to="speed")
+        s.add_cell_quantity("load", "N", np.ones((1, 4)), "shell")
+        if move:
+            s.add_typed_quantity("hits", "1", counts[k, nodes][None], support="shell")
+        else:
+            s.add_cell_quantity("hits", "1", counts[k, faces_order][None], "shell")
+
+    path = folder / "shell.nc"
+    with lib.new_study() as base:
+        base.set_text("file_id", "shell")
+        base.set_revision(1)
+        fill(base, 0, np.arange(4), np.arange(4))
+        with np.testing.assert_raises(ExchangeError) as err:
+            base.set_relation("load", "pressure", with_respect_to="speed")
+        np.testing.assert_equal(err.exception.rule, "X3")
+        with np.testing.assert_raises(ExchangeError) as err:
+            base.declare_input("load", "design")
+        np.testing.assert_equal(err.exception.rule, "X2")
+        for move in (True, False):
+            with lib.new_study() as batch:
+                fill(batch, 1, [2, 3, 0, 1], [1, 3, 2, 0], move)
+                if move:
+                    with np.testing.assert_raises(ExchangeError) as err:
+                        base.create_revision(batch, 2, path)
+                    np.testing.assert_equal(err.exception.rule, "R3")
+                    np.testing.assert_equal(path.exists(), False)
+                else:
+                    base.create_revision(batch, 2, path)
+
+    with lib.open_study(path) as study:
+        np.testing.assert_equal(study.describe("flux"), ("W/m2", "shell", [
+            ("row", "row", 2), ("cells", "shell", 4), ("axis", "band", 2)]))
+        np.testing.assert_equal(study.relation("slope")["of"], "flux")
+        np.testing.assert_equal(study.quantity("pressure")[2], pressure)
+        np.testing.assert_equal(study.cell_block("hits", "shell", ROWS)[0], counts)
+        np.testing.assert_equal(study.cell_block("flux", "shell", ROWS), (flux, reasons))
+        block = study.cell_block("flux", "shell", ROWS[::-1].copy(),
+                                 {"shell": (1, 2), "band": (1, 1)})
+        np.testing.assert_equal(block, (flux[::-1, 1:3, 1:], reasons[::-1, 1:3, 1:]))
+        empty, _ = study.cell_block("flux", "shell", ROWS[:0])
+        np.testing.assert_equal(empty.shape, (0, 4, 2))
+        for read in (lambda: study.quantity("load"), lambda: study.block("load", ROWS),
+                     lambda: study.changing_block("load", "shell", ROWS),
+                     lambda: study.cell_block("pressure", "shell", ROWS),
+                     lambda: study.cell_block("load", "other", ROWS)):
+            with np.testing.assert_raises(ExchangeError):
+                read()
+
+    # All three swaps preserve every extent.
+    for name, wrong in (("pressure", "gamut_cells_shell"), ("flux", "shell"),
+                        ("gamut_reason_flux", "shell")):
+        altered = folder / "wrong-scale.nc"
+        shutil.copyfile(path, altered)
+        with h5py.File(altered, "r+") as f:
+            dim = f[name].dims[1]
+            dim.detach_scale(dim[0])
+            dim.attach_scale(f[wrong])
+        with np.testing.assert_raises(ExchangeError) as err:
+            with lib.open_study(altered):
+                raise AssertionError(name)
+        np.testing.assert_equal(err.exception.rule, "X6")
 
 
 def check_support_revision(lib, folder):
@@ -558,6 +666,7 @@ if __name__ == "__main__":
         check_copy(library, source, Path(folder) / "copy.nc")
         check_support_dimensions(library, Path(folder))
         check_cells(library, Path(folder))
+        check_cell_fields(library, Path(folder))
         check_support_revision(library, Path(folder))
         check_revision(library, Path(folder) / "revision.nc")
         check_conflicts(library, source, Path(folder) / "conflict.nc")

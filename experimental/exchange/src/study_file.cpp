@@ -139,10 +139,12 @@ const char kCellNodesKind[] = "cell_nodes";
 const char kCoordinatesKind[] = "coordinates";
 const char kLabelsKind[] = "labels";
 const char kIndexKind[] = "index";
-// A row quantity without fixed axes, one with them, a node quantity.
+// A row quantity without fixed axes, one with them, a node quantity, a cell
+// quantity.
 const char kScalarKind[] = "scalar";
 const char kArrayKind[] = "array";
 const char kNodeKind[] = "node";
+const char kCellKind[] = "cell";
 // One value for the whole study, an HDF5 scalar dataset.
 const char kConstantKind[] = "constant";
 const char kCorrespondenceKind[] = "correspondence";
@@ -214,10 +216,15 @@ std::string coordinate_dims_text() {
   return quoted(kCoordinateDims[0]) + ", " + quoted(kCoordinateDims[1]) + " or " +
          quoted(kCoordinateDims[2]);
 }
-// The dimension scale of a quantity's dimension: its own name, or for the
-// sites a changing support's rows select, that support's samples dimension.
+// The dimension scale of a quantity's dimension: its own name; for the
+// sites a changing support's rows select, that support's samples dimension;
+// for a fixed support's cells, that support's cell IDs.
 std::string scale_of(const Dimension& d) {
-  return d.role == DimensionRole::Samples ? samples_of(d.name) : d.name;
+  switch (d.role) {
+    case DimensionRole::Samples: return samples_of(d.name);
+    case DimensionRole::Cells: return cells_of(d.name);
+    default: return d.name;
+  }
 }
 bool any_changing(const std::vector<Support>& supports) {
   return std::any_of(supports.begin(), supports.end(),
@@ -471,8 +478,9 @@ void write_layout(File& f, const Study& s) {
         [&](const auto& values) { write_array(f, q.name, dtype, shape, values.data(), scales); });
     if (q.association == Association::Constant) {
       f.write_attr(path, kKindAttr, text(kConstantKind));
-    } else if (q.association == Association::Node) {
-      f.write_attr(path, kKindAttr, text(kNodeKind));
+    } else if (q.association == Association::Node || q.association == Association::Cell) {
+      f.write_attr(path, kKindAttr,
+                   text(q.association == Association::Cell ? kCellKind : kNodeKind));
       f.write_attr(path, kSupportAttr, text(q.support));
     } else {
       f.write_attr(path, kKindAttr, text(q.axes.empty() ? kScalarKind : kArrayKind));
@@ -1338,8 +1346,8 @@ Quantity Reader::read_quantity(const std::string& name, const std::string& kind,
   Quantity q;
   q.name = name;
   Attrs attrs;
-  if (kind == kNodeKind) {
-    q.association = Association::Node;
+  if (kind == kNodeKind || kind == kCellKind) {
+    q.association = kind == kCellKind ? Association::Cell : Association::Node;
     attrs = checked(name, raw,
                     {{kKindAttr, AttrKind::Text}, {kUnitsAttr, AttrKind::Text},
                      {kSupportAttr, AttrKind::Text}, {kAxesAttr, AttrKind::Text},
@@ -1350,8 +1358,8 @@ Quantity Reader::read_quantity(const std::string& name, const std::string& kind,
                      {kQAttr, AttrKind::Float}, {kWithRespectToAttr, AttrKind::Text}},
                     subject);
     const auto support = attrs.find(kSupportAttr);
-    need(support != attrs.end(), "X2", subject + " is a node quantity and names no support",
-         subject);
+    need(support != attrs.end(), "X2",
+         subject + " is a " + kind + " quantity and names no support", subject);
     q.support = support->second.as_text();
   } else {
     attrs = checked(name, raw,
@@ -1794,7 +1802,7 @@ Study Reader::read() {
                n.kind == kIndexKind) {
       axes.push_back(std::move(n));
     } else if (n.kind == kScalarKind || n.kind == kArrayKind || n.kind == kNodeKind ||
-               n.kind == kConstantKind) {
+               n.kind == kCellKind || n.kind == kConstantKind) {
       quantities.push_back(std::move(n));
     } else if (n.kind == kCorrespondenceKind) {
       correspondences.push_back(std::move(n));

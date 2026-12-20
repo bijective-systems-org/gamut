@@ -74,7 +74,7 @@ enum {
 enum { GAMUT_EXCHANGE_COORDINATES = 1, GAMUT_EXCHANGE_LABELS = 2, GAMUT_EXCHANGE_INDEX = 3 };
 
 /* What a dimension of a quantity is, for gamut_exchange_quantity_dimension:
- * the rows, the sites of its fixed support, a fixed axis, or the sampled
+ * rows, sites or cells of a fixed support, a fixed axis, or sampled
  * sites of its changing support: each row's selected sites in row order,
  * one packed dimension in place of the rows and sites (see Changing
  * supports below). */
@@ -82,7 +82,8 @@ enum {
   GAMUT_EXCHANGE_ROW_DIMENSION = 1,
   GAMUT_EXCHANGE_SITE_DIMENSION = 2,
   GAMUT_EXCHANGE_AXIS_DIMENSION = 3,
-  GAMUT_EXCHANGE_SAMPLE_DIMENSION = 4
+  GAMUT_EXCHANGE_SAMPLE_DIMENSION = 4,
+  GAMUT_EXCHANGE_CELL_DIMENSION = 5
 };
 
 /* What a support is, for gamut_exchange_support_info: one set of sites for
@@ -279,6 +280,16 @@ GAMUT_API int gamut_exchange_add_typed_quantity(gamut_exchange* s, const char* n
                                                 int dtype, const void* values, int64_t n_values,
                                                 const uint8_t* reasons, int64_t n_reasons,
                                                 gamut_error* err);
+/* A field on the cells of a named fixed support with shape
+ * [rows, cells, A1, ..., Ak] in the order of gamut_exchange_cells.
+ * Element types, fixed axes, counts and missing reasons follow
+ * gamut_exchange_add_typed_quantity. Cell fields are supplied whole.
+ * Read their values with gamut_exchange_cell_block. The earlier value
+ * and block calls refuse them, even for equal node and cell counts. */
+GAMUT_API int gamut_exchange_add_cell_quantity(
+    gamut_exchange* s, const char* name, const char* units, const char* support,
+    const char* const* axes, int64_t n_axes, int dtype, const void* values, int64_t n_values,
+    const uint8_t* reasons, int64_t n_reasons, gamut_error* err);
 /* --- Constants -----------------------------------------------------------------
  * A constant is one named value with units for the whole study (a reference
  * area, a fixed freestream value), never repeated per row.  It is a quantity
@@ -310,9 +321,9 @@ GAMUT_API int gamut_exchange_add_constant(gamut_exchange* s, const char* name, c
  * The library records the claim and checks its structure; it computes,
  * converts or judges no value, and infers no relation from names.
  *
- * of names the result described: another scalar, array or node quantity of
+ * of names the result described: a scalar, array, node or cell quantity of
  * the study, not a constant, an input or itself a relation, with the same
- * support (or none) and the same fixed axes in the same order (X3).
+ * association, support (if any) and ordered fixed axes (X3).
  * Exactly one of statistic and with_respect_to is given (X2):
  * - statistic "std" or "quantile" (X2) is an uncertainty, in the units of
  *   of (X9).  A present standard deviation is nonnegative (X7).
@@ -322,7 +333,7 @@ GAMUT_API int gamut_exchange_add_constant(gamut_exchange* s, const char* name, c
  * - with_respect_to names a scalar input, a scalar quantity declaring a
  *   role (X3): a derivative, whose units are the producer's, not checked.
  *   It gives no q or method (X2).
- * The quantity carrying the relation is a scalar, array or node quantity
+ * The quantity carrying the relation is a scalar, array, node or cell quantity
  * declaring no role (X2).
  *
  * gamut_exchange_set_relation sets the relation of the quantity named
@@ -624,9 +635,8 @@ GAMUT_API int gamut_exchange_support_selection(const gamut_exchange* s, int64_t 
                                                int64_t* instance_ids, int64_t ids_capacity,
                                                int64_t* row_offsets, int64_t offsets_capacity,
                                                int64_t* n_samples, gamut_error* err);
-/* support is "" for a scalar quantity.  A quantity with fixed axes, on a
- * changing support, or a constant fails, so it is never taken for a scalar
- * or node quantity of [rows, sites]; it is described by
+/* A scalar (support "") or a node quantity of [rows, sites] on a fixed
+ * support. Other shapes and cell fields fail. For all quantities use
  * gamut_exchange_quantity_info. */
 GAMUT_API int gamut_exchange_quantity(const gamut_exchange* s, int64_t index, char* name,
                                       size_t name_size, char* units, size_t units_size,
@@ -663,17 +673,17 @@ GAMUT_API int gamut_exchange_quantity_dtype(const gamut_exchange* s, int64_t ind
  * of that C type (double, float or int64_t) as stored, values_capacity
  * counted in elements.  *n_values is the quantity's number of values,
  * *n_missing its missing ones (never any for int64).  Pass NULL for values
- * and reasons to read the counts.  A quantity on a changing support fails,
- * as for the whole-value calls above.  Nothing is written unless the type
+ * and reasons to read the counts. Cell fields and quantities on changing
+ * supports require their own block calls.  Nothing is written unless the type
  * matches and every requested output fits. */
 GAMUT_API int gamut_exchange_quantity_typed_values(const gamut_exchange* s, int64_t index,
                                                    int dtype, void* values,
                                                    int64_t values_capacity, uint8_t* reasons,
                                                    int64_t reasons_capacity, int64_t* n_values,
                                                    int64_t* n_missing, gamut_error* err);
-/* Any quantity: support is "" when it has no sites; *rank is its number of
- * dimensions (rows, sites if any, fixed axes; on a changing support its
- * sampled sites and fixed axes), at most 10; *n_values the product of their
+/* Any quantity: support is "" for constants and row quantities. *rank
+ * counts rows, sites or cells if any, and fixed axes (on a changing support,
+ * its sampled sites and fixed axes), at most 10; *n_values the product of their
  * extents.  A constant, and only a constant, has *rank 0 and one value. */
 GAMUT_API int gamut_exchange_quantity_info(const gamut_exchange* s, int64_t index, char* name,
                                            size_t name_size, char* units, size_t units_size,
@@ -681,8 +691,10 @@ GAMUT_API int gamut_exchange_quantity_info(const gamut_exchange* s, int64_t inde
                                            int64_t* n_values, gamut_error* err);
 /* Dimension d of a quantity, 0 <= d < rank: what it is (a
  * GAMUT_EXCHANGE_*_DIMENSION), its name ("row", the support's or the
- * axis's) and its extent.  On a changing support dimension 0 is a
- * GAMUT_EXCHANGE_SAMPLE_DIMENSION of extent n_samples. */
+ * axis's) and its extent. Dimension 1 of a cell field has role
+ * GAMUT_EXCHANGE_CELL_DIMENSION and names its support. On a changing
+ * support dimension 0 is a GAMUT_EXCHANGE_SAMPLE_DIMENSION of extent
+ * n_samples. */
 GAMUT_API int gamut_exchange_quantity_dimension(const gamut_exchange* s, int64_t index,
                                                 int64_t d, int* role, char* name,
                                                 size_t name_size, int64_t* extent,
@@ -701,8 +713,8 @@ typedef struct gamut_exchange_span {
  * that order, each once.  n_rows 0 selects none.  Supply at most one span
  * per non-row dimension, in any order.  Omitted dimensions are read in
  * full.  The block keeps the quantity's rank and dimension order, even for
- * empty and singleton selections.  A quantity on a changing support fails;
- * gamut_exchange_changing_block reads it.
+ * empty and singleton selections. Use gamut_exchange_cell_block for cells
+ * and gamut_exchange_changing_block for changing supports.
  *
  * extents receives one entry per dimension.  Obtain the rank from
  * gamut_exchange_quantity_info.  *n_values is the product of the extents.
@@ -752,7 +764,7 @@ GAMUT_API int gamut_exchange_changing_block(
     int64_t extents_capacity, double* values, int64_t values_capacity, uint8_t* reasons,
     int64_t reasons_capacity, int64_t* instance_ids, int64_t ids_capacity, int64_t* row_offsets,
     int64_t offsets_capacity, int64_t* n_values, int64_t* n_missing, gamut_error* err);
-/* Select values in the quantity's native type. Give NULL support and
+/* Select row or node values in the quantity's native type. Give NULL support and
  * no instance or offset buffers for a dense block, or the expected support
  * name and the same buffers as gamut_exchange_changing_block for a changing
  * one. dtype is GAMUT_FLOAT64, GAMUT_FLOAT32 or GAMUT_INT64. A values
@@ -763,6 +775,16 @@ GAMUT_API int gamut_exchange_typed_block(
     int64_t extents_capacity, int dtype, void* values, int64_t values_capacity, uint8_t* reasons,
     int64_t reasons_capacity, int64_t* instance_ids, int64_t ids_capacity, int64_t* row_offsets,
     int64_t offsets_capacity, int64_t* n_values, int64_t* n_missing, gamut_error* err);
+/* A typed block of a cell field on the expected fixed support. Select
+ * rows by ID. A span naming support selects cells by position. The
+ * remaining spans select fixed axes as in gamut_exchange_typed_block.
+ * Values and missing reasons have the same shape. Pass NULL for values
+ * and reasons to query extents. No output changes on failure. */
+GAMUT_API int gamut_exchange_cell_block(
+    const gamut_exchange* s, int64_t index, const char* support, const int64_t* row_ids,
+    int64_t n_rows, const gamut_exchange_span* spans, int64_t n_spans, int64_t* extents,
+    int64_t extents_capacity, int dtype, void* values, int64_t values_capacity, uint8_t* reasons,
+    int64_t reasons_capacity, int64_t* n_values, int64_t* n_missing, gamut_error* err);
 /* A fixed axis: GAMUT_EXCHANGE_COORDINATES, _LABELS or _INDEX. Only
  * coordinates have units. *length gives the number of positions. */
 GAMUT_API int gamut_exchange_axis(const gamut_exchange* s, int64_t index, char* name,

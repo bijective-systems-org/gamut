@@ -1197,6 +1197,15 @@ void test_cell_buffers() {
   int64_t n = -1, refs = -1;
   CHECK(gamut_exchange_cell_counts(raw, 1, &n, &refs, &err) == 0 && n == 0 && refs == 0);
   CHECK(gamut_exchange_set_cells(raw, "frame", &id, 1, &type, 1, offsets, 2, &id, 1, &err) != 0);
+  const double load = 16.;
+  auto add_field = [&](const char* support, int64_t count) {
+    return c_outcome(gamut_exchange_add_cell_quantity(raw, "load", "N", support, nullptr, 0,
+                                                       GAMUT_FLOAT64, &load, count, nullptr, 0,
+                                                       &err), err);
+  };
+  CHECK(add_field("absent", 1) == "X3");
+  CHECK(add_field("rig", 1) == "X14");
+  CHECK(add_field("frame", 1) == "X14");
   // Counts and total bytes are decided before consuming any arrays.
   const int64_t limit = int64_t{1} << 28;
   for (const int64_t count : {limit - 8, limit, limit + 1}) {
@@ -1215,6 +1224,30 @@ void test_cell_buffers() {
   CHECK(cell == -1 && code == 0 && bounds[0] == -1 && bounds[1] == -1 && node == -1);
   CHECK(gamut_exchange_cells(raw, 0, &cell, 1, &code, 1, bounds, 2, &node, 1, &err) == 0);
   CHECK(cell == id && code == type && bounds[0] == 0 && bounds[1] == 1 && node == id);
+
+  // A single vertex has one site and one cell, with the same ID here.
+  // A node-only call must still refuse the cell's value.
+  CHECK(add_field("rig", 0) == "X5");
+  CHECK(add_field("rig", 1) == "ok");
+  int role = 0;
+  CHECK(gamut_exchange_quantity_dimension(raw, 0, 1, &role, nullptr, 0, &n, &err) == 0);
+  CHECK(role == GAMUT_EXCHANGE_CELL_DIMENSION && n == 1);
+  double value = -1.;
+  uint8_t reason = 8;
+  n = -1;
+  CHECK(gamut_exchange_quantity(raw, 0, nullptr, 0, nullptr, 0, nullptr, 0, &n, &err) != 0);
+  CHECK(gamut_exchange_quantity_typed_values(raw, 0, GAMUT_FLOAT64, &value, 1, &reason, 1,
+                                              &n, nullptr, &err) != 0);
+  int64_t shape[] = {-1, -1};
+  auto read_field = [&](int dtype, int64_t capacity) {
+    return gamut_exchange_cell_block(raw, 0, "rig", &id, 1, nullptr, 0, shape, 2, dtype,
+                                     &value, 1, &reason, capacity, &n, nullptr, &err);
+  };
+  CHECK(read_field(GAMUT_INT64, 1) != 0);
+  CHECK(read_field(GAMUT_FLOAT64, 0) != 0);
+  CHECK(value == -1. && reason == 8 && n == -1 && shape[0] == -1 && shape[1] == -1);
+  CHECK(read_field(GAMUT_FLOAT64, 1) == 0);
+  CHECK(value == load && reason == 0 && n == 1 && shape[0] == 1 && shape[1] == 1);
 }
 
 void test_coordinate_counts() {

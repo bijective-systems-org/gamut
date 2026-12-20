@@ -79,7 +79,7 @@ const T* find_named(const std::vector<T>& items, const std::string& name) {
 // revision cannot grow one.
 void check_size(const QuantityShape& shape, const std::string& path) {
   need(shape.size.fits(), "X11",
-       path + ": its nonzero extents (rows, sites, fixed axes) multiply to more than " +
+       path + ": its nonzero extents (rows, sites or cells, fixed axes) multiply to more than " +
            std::to_string(kMaxValues) + ", the most values this draft reads",
        path);
 }
@@ -160,11 +160,19 @@ QuantityShape shape_with(const Study& study, const Quantity& q, std::uint64_t ro
   QuantityShape shape;
   shape.dims.reserve(2 + q.axes.size());
   const Support* s = nullptr;
-  if (q.association == Association::Node) {
+  const bool cell = q.association == Association::Cell;
+  if (q.association == Association::Node || cell) {
     s = study.find_support(q.support);
     need(s != nullptr, "X3",
          path + " is defined on the support " + quoted(q.support) +
              ", which the study does not hold",
+         path);
+  }
+  // A cell quantity's cells are its support's own, never its sites.
+  if (cell) {
+    need(!s->changing() && s->cells.has_value(), "X14",
+         path + " is a cell quantity on " + quoted(q.support) + ", which has no cells" +
+             (s->changing() ? "; a changing support has none" : ""),
          path);
   }
   if (q.association == Association::Constant) {
@@ -175,7 +183,9 @@ QuantityShape shape_with(const Study& study, const Quantity& q, std::uint64_t ro
     shape.dims.push_back({DimensionRole::Samples, q.support, samples});
   } else {
     shape.dims.push_back({DimensionRole::Row, "row", rows});
-    if (s != nullptr) {
+    if (cell) {
+      shape.dims.push_back({DimensionRole::Cells, q.support, s->cells->ids.size()});
+    } else if (s != nullptr) {
       shape.dims.push_back({DimensionRole::Sites, q.support, s->site_ids.size()});
     }
   }
@@ -637,16 +647,6 @@ void check_second_status(const Study& study, const RowLabel& l) {
   }
 }
 
-// What a quantity is, for a message comparing two shapes.
-std::string described(const Quantity& q) {
-  if (q.association == Association::Constant) return "a constant";
-  std::string out = q.association == Association::Node
-                        ? "a node quantity on " + quoted(q.support)
-                        : std::string(q.axes.empty() ? "a scalar quantity" : "an array quantity");
-  if (!q.axes.empty()) out += " with the fixed axes " + quoted(join_names(q.axes));
-  return out;
-}
-
 // The method of an uncertainty: 1 to kMaxMethodBytes bytes of UTF-8 without
 // NUL, on one line (X3).
 void check_method(const std::string& method, const std::string& path) {
@@ -724,6 +724,17 @@ const std::vector<double>& float64_values(const Quantity& q, const std::string& 
 
 std::string support_path(const std::string& name) { return "support/" + name; }
 std::string axis_path(const std::string& name) { return "axis/" + name; }
+std::string quantity_description(const Quantity& q) {
+  if (q.association == Association::Constant) return "a constant";
+  std::string out =
+      q.association == Association::Node   ? "a node quantity on " + quoted(q.support)
+      : q.association == Association::Cell ? "a cell quantity on " + quoted(q.support)
+                                           : std::string(q.axes.empty() ? "a scalar quantity"
+                                                                        : "an array quantity");
+  if (!q.axes.empty()) out += " with the fixed axes " + quoted(join_names(q.axes));
+  return out;
+}
+
 std::string quantity_path(const std::string& name) { return "quantity/" + name; }
 std::string correspondence_path(const std::string& name) { return "correspondence/" + name; }
 std::string label_path(const std::string& name) { return "label/" + name; }
@@ -1500,7 +1511,7 @@ void check_relation(const Study& study, const Quantity& q) {
   // Where it stands: on a result.
   need(q.association != Association::Constant, "X2",
        path + " is a constant and declares a relation; a relation belongs to a result, a "
-              "scalar, array or node quantity",
+              "scalar, array, node or cell quantity",
        path);
   need(q.role.empty(), "X2",
        path + " declares an input role and a relation; a relation belongs to a result, which "
@@ -1513,7 +1524,7 @@ void check_relation(const Study& study, const Quantity& q) {
   need(of->name != q.name, "X3", path + " names itself in of", path);
   need(of->association != Association::Constant, "X3",
        path + ": of names the constant " + quoted(of->name) +
-           "; a relation describes a result, a scalar, array or node quantity",
+           "; a relation describes a result, a scalar, array, node or cell quantity",
        path);
   need(of->role.empty(), "X3",
        path + ": of names " + quoted(of->name) +
@@ -1524,7 +1535,8 @@ void check_relation(const Study& study, const Quantity& q) {
            ", which is itself a relation; a relation describes a result that is not one",
        path);
   need(of->association == q.association && of->support == q.support && of->axes == q.axes, "X3",
-       path + " is " + described(q) + " and of names " + described(*of) +
+       path + " is " + quantity_description(q) + " and of names " +
+           quantity_description(*of) +
            "; a relation has the association, support and fixed axes of the result it describes",
        path);
   if (!r.statistic.empty()) {
@@ -1686,9 +1698,7 @@ void check_declaration(const Quantity& q, const std::string& role,
   need(role == kDesignRole || role == kConditionRole || role == kTimeRole, "X2",
        path + ": the role" + named + " is not \"design\", \"condition\" or \"time\"", path);
   need(q.association == Association::Row, "X2",
-       path +
-           (q.association == Association::Node ? " is a node quantity" : " is a constant") +
-           " and declares the role" + named +
+       path + " is " + quantity_description(q) + " and declares the role" + named +
            "; an input belongs to the rows alone, a scalar or array quantity",
        path);
   need(role != kTimeRole || q.axes.empty(), "X2",

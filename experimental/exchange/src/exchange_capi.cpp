@@ -75,13 +75,14 @@ std::vector<std::string> names_in(const char* const* names, int64_t n, std::size
 // (ex::QuantitySupply), of values of `dtype`. No value is read.
 ex::QuantitySupply declare_quantity(const ex::Study& study, const char* name, const char* units,
                                     const char* support, std::vector<std::string> axes,
-                                    DType dtype = DType::Float64) {
+                                    DType dtype = DType::Float64,
+                                    ex::Association at = ex::Association::Node) {
   room(study.quantities.size(), ex::kMaxQuantities, "quantities");
   ex::Quantity q;
   q.name = text_in(name, kMaxInputBytes, "the name");
   q.units = text_in(units, kMaxInputBytes, "the units");
   q.support = text_in(support, kMaxInputBytes, "the support");
-  q.association = q.support.empty() ? ex::Association::Row : ex::Association::Node;
+  q.association = q.support.empty() && at == ex::Association::Node ? ex::Association::Row : at;
   q.axes = std::move(axes);
   q.values = ex::QuantityValues::none(dtype);
   return ex::QuantitySupply(study, std::move(q));
@@ -150,9 +151,10 @@ void check_pointers(const void* values, std::size_t n, const void* reasons, std:
 template <class T>
 void add_quantity_to(ex::Study& study, const char* name, const char* units, const char* support,
                      std::vector<std::string> axes, const T* values, int64_t n_values,
-                     const std::uint8_t* reasons = nullptr, int64_t n_reasons = 0) {
+                     const std::uint8_t* reasons = nullptr, int64_t n_reasons = 0,
+                     ex::Association at = ex::Association::Node) {
   ex::QuantitySupply supply =
-      declare_quantity(study, name, units, support, std::move(axes), ex::value_dtype<T>());
+      declare_quantity(study, name, units, support, std::move(axes), ex::value_dtype<T>(), at);
   const std::size_t n = count_in(n_values, ex::kMaxValues, "values");
   const std::size_t n_codes = count_in(n_reasons, ex::kMaxValues, "reason codes");
   supply.check_whole(n, n_codes);
@@ -240,6 +242,7 @@ int role_of(ex::DimensionRole role) {
   switch (role) {
     case ex::DimensionRole::Row: return GAMUT_EXCHANGE_ROW_DIMENSION;
     case ex::DimensionRole::Sites: return GAMUT_EXCHANGE_SITE_DIMENSION;
+    case ex::DimensionRole::Cells: return GAMUT_EXCHANGE_CELL_DIMENSION;
     case ex::DimensionRole::Samples: return GAMUT_EXCHANGE_SAMPLE_DIMENSION;
     case ex::DimensionRole::Axis: break;
   }
@@ -264,10 +267,12 @@ const ex::Support& changing_support_at(const gamut_exchange* s, int64_t index, c
 }
 
 // A quantity for a call that describes its values as [rows, sites, ...]
-// (`call`): one on a changing support is refused.
+// (`call`): cells and changing supports need their own readers.
 const ex::Quantity& fixed_quantity_at(const gamut_exchange* s, int64_t index, const char* call) {
   const ex::Study& study = study_of(s);
   const ex::Quantity& q = at_index(study.quantities, index, "quantity");
+  need(q.association != ex::Association::Cell,
+       q.name + " is a cell field; use gamut_exchange_cell_block");
   ex::check_fixed(study, q, call);
   return q;
 }
@@ -368,6 +373,37 @@ const ex::Axis& axis_of(const gamut_exchange* s, int64_t index, ex::AxisKind kin
                             : a.kind == ex::AxisKind::Index ? "positional" : "label") +
                            " axis");
   return a;
+}
+
+int add_typed_quantity(ex::Association at, gamut_exchange* s, const char* name,
+                       const char* units, const char* support, const char* const* axes,
+                       int64_t n_axes, int dtype, const void* values, int64_t n_values,
+                       const uint8_t* reasons, int64_t n_reasons, gamut_error* err) {
+  try {
+    clear(err);
+    ex::Study& study = buildable(s);
+    // The type first: it says what the caller's array holds, which is read
+    // as that type and no other.
+    const DType type = quantity_dtype_in(dtype);
+    std::vector<std::string> names = names_in(axes, n_axes, ex::kMaxQuantityAxes, "axes");
+    switch (type) {
+      case DType::Float32:
+        add_quantity_to(study, name, units, support, std::move(names),
+                        static_cast<const float*>(values), n_values, reasons, n_reasons, at);
+        break;
+      case DType::Int64:
+        add_quantity_to(study, name, units, support, std::move(names),
+                        static_cast<const std::int64_t*>(values), n_values, reasons, n_reasons, at);
+        break;
+      default:
+        add_quantity_to(study, name, units, support, std::move(names),
+                        static_cast<const double*>(values), n_values, reasons, n_reasons, at);
+        break;
+    }
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
 }
 
 }  // namespace
@@ -597,31 +633,16 @@ int gamut_exchange_add_typed_quantity(gamut_exchange* s, const char* name, const
                                       int64_t n_axes, int dtype, const void* values,
                                       int64_t n_values, const uint8_t* reasons, int64_t n_reasons,
                                       gamut_error* err) {
-  try {
-    clear(err);
-    ex::Study& study = buildable(s);
-    // The type first: it says what the caller's array holds, which is read
-    // as that type and no other.
-    const DType type = quantity_dtype_in(dtype);
-    std::vector<std::string> names = names_in(axes, n_axes, ex::kMaxQuantityAxes, "axes");
-    switch (type) {
-      case DType::Float32:
-        add_quantity_to(study, name, units, support, std::move(names),
-                        static_cast<const float*>(values), n_values, reasons, n_reasons);
-        break;
-      case DType::Int64:
-        add_quantity_to(study, name, units, support, std::move(names),
-                        static_cast<const std::int64_t*>(values), n_values, reasons, n_reasons);
-        break;
-      default:
-        add_quantity_to(study, name, units, support, std::move(names),
-                        static_cast<const double*>(values), n_values, reasons, n_reasons);
-        break;
-    }
-    return 0;
-  } catch (...) {
-    return fail(err);
-  }
+  return add_typed_quantity(ex::Association::Node, s, name, units, support, axes, n_axes,
+                            dtype, values, n_values, reasons, n_reasons, err);
+}
+
+int gamut_exchange_add_cell_quantity(
+    gamut_exchange* s, const char* name, const char* units, const char* support,
+    const char* const* axes, int64_t n_axes, int dtype, const void* values, int64_t n_values,
+    const uint8_t* reasons, int64_t n_reasons, gamut_error* err) {
+  return add_typed_quantity(ex::Association::Cell, s, name, units, support, axes, n_axes,
+                            dtype, values, n_values, reasons, n_reasons, err);
 }
 
 int gamut_exchange_add_constant(gamut_exchange* s, const char* name, const char* units, int dtype,
@@ -1430,10 +1451,10 @@ int gamut_exchange_typed_block(const gamut_exchange* s, int64_t index, const cha
   try {
     clear(err);
     const ex::Study& study = study_of(s);
-    const ex::Quantity& q = quantity_at(s, index);
+    const ex::Quantity& q = support ? quantity_at(s, index)
+                                    : fixed_quantity_at(s, index, "gamut_exchange_quantity_block");
     const DType type = quantity_dtype_in(dtype);
     if (support == nullptr) {
-      ex::check_fixed(study, q, "gamut_exchange_quantity_block");
       need(!instance_ids && !row_offsets, "a dense block has no instance IDs or row offsets");
     } else {
       ex::check_changing(study, q, text_in(support, kMaxInputBytes, "the support"));
@@ -1463,6 +1484,31 @@ int gamut_exchange_typed_block(const gamut_exchange* s, int64_t index, const cha
         row_offsets[k + 1] = at;
       }
     }
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_cell_block(
+    const gamut_exchange* s, int64_t index, const char* support, const int64_t* row_ids,
+    int64_t n_rows, const gamut_exchange_span* spans, int64_t n_spans, int64_t* extents,
+    int64_t extents_capacity, int dtype, void* values, int64_t values_capacity, uint8_t* reasons,
+    int64_t reasons_capacity, int64_t* n_values, int64_t* n_missing, gamut_error* err) {
+  try {
+    clear(err);
+    const ex::Study& study = study_of(s);
+    const ex::Quantity& q = quantity_at(s, index);
+    need(q.association == ex::Association::Cell, q.name + " is not a cell field");
+    need(q.support == text_in(support, kMaxInputBytes, "the support"),
+         q.name + " is a cell field on " + q.support + ", not the requested support");
+    const DType type = quantity_dtype_in(dtype);
+    const ex::Block selected =
+        ex::select_block(study, q, array_in(row_ids, n_rows, ex::kMaxRows, "row IDs"),
+                         spans_in(spans, n_spans));
+    const BlockOut o{extents, extents_capacity, values,   values_capacity,
+                     reasons, reasons_capacity, n_values, n_missing};
+    write_block(q, selected, check_block_out(q, selected, o, type), o);
     return 0;
   } catch (...) {
     return fail(err);

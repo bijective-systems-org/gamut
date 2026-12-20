@@ -184,14 +184,17 @@ struct Axis {
   }
 };
 
-// What a quantity's values belong to besides its fixed axes: each row, or
-// each row and site of a support. On the wire a row quantity without fixed
-// axes is a "scalar", one with them an "array"; a node quantity is a "node".
-// A constant belongs to the study as a whole: one value, never repeated per
-// row, with no dimension at all (rank 0), no support, fixed axes, reasons,
-// input declaration or relation; on the wire a "constant", an HDF5 scalar
-// dataset.
-enum class Association { Row, Node, Constant };
+// What a quantity's values belong to besides its fixed axes: each row, each
+// row and site of a support, or each row and cell of a fixed support with
+// cells. On the wire a row quantity without fixed axes is a "scalar", one
+// with them an "array"; a node quantity is a "node" and a cell quantity a
+// "cell". A cell quantity is a result as a node quantity is: one value per
+// cell in the support's cell order, never per site, centroid or untyped
+// axis. A constant belongs to the study as a whole: one value, never
+// repeated per row, with no dimension at all (rank 0), no support, fixed
+// axes, reasons, input declaration or relation; on the wire a "constant",
+// an HDF5 scalar dataset.
+enum class Association { Row, Node, Cell, Constant };
 
 // The element type of the values of type T, one of those a quantity may
 // hold: double (float64), float (float32) or std::int64_t (int64).
@@ -296,11 +299,13 @@ const char kStdStatistic[] = "std";
 const char kQuantileStatistic[] = "quantile";
 const std::size_t kMaxMethodBytes = 255;
 
-// Its axes, in order: row; for a node quantity, the sites of `support`;
-// then the fixed axes `axes` names, each a different axis of the study.
+// Its axes, in order: row; for a node quantity, the sites of `support`; for
+// a cell quantity, the cells of `support`, a fixed support with cells; then
+// the fixed axes `axes` names, each a different axis of the study.
 // A constant has none of them: one value, rank 0.
 // The values in C order, the last axis fastest. With no fixed axes, a row
-// quantity holds one value per row and a node one per row and site.
+// quantity holds one value per row, a node one per row and site and a cell
+// one per row and cell.
 // On a changing support the sites are those its row selects: rows, then
 // each row's sites, then the fixed axes, stored packed as
 // [sampled sites, A1, ..., Ak], row r's sites at the support's
@@ -325,9 +330,9 @@ const std::size_t kMaxMethodBytes = 255;
 // claims nothing. check_declaration decides where it may stand and
 // check_links what it names.
 //
-// `relation`, only on a result (a row or node quantity declaring no role),
-// says which other result it describes; check_relation decides it against
-// the study.
+// `relation`, only on a result (a row, node or cell quantity declaring no
+// role), says which other result it describes; check_relation decides it
+// against the study.
 struct Quantity {
   std::string name;
   std::string units;
@@ -430,6 +435,7 @@ struct Study {
 std::string support_path(const std::string& name);
 std::string axis_path(const std::string& name);
 std::string quantity_path(const std::string& name);
+std::string quantity_description(const Quantity& q);
 std::string correspondence_path(const std::string& name);
 std::string label_path(const std::string& name);
 // The path of the study's generalisation group.
@@ -457,12 +463,15 @@ class ExtentProduct {
   bool zero_ = false;
 };
 
-// Samples: the sites of a changing support that the rows select, each
-// row's in row order, the packed first dimension of a quantity on it.
-enum class DimensionRole { Row, Sites, Axis, Samples };
+// Cells: the cells of a fixed support, in its cell order, the second
+// dimension of a cell quantity. Samples: the sites of a changing support
+// that the rows select, each row's in row order, the packed first dimension
+// of a quantity on it.
+enum class DimensionRole { Row, Sites, Cells, Axis, Samples };
 
 // One dimension of a quantity: what it is, its name ("row", the support's
-// or the axis's) and its extent.
+// or the axis's) and its extent. Sites and Cells both carry the support's
+// name; the role, never the name or extent, tells them apart.
 struct Dimension {
   DimensionRole role;
   std::string name;
@@ -470,7 +479,8 @@ struct Dimension {
 };
 
 // A quantity's dimensions in order, resolved against its study: row, the
-// sites of its support for a node quantity, then its fixed axes; and their
+// sites of its support for a node quantity or its cells for a cell
+// quantity, then its fixed axes; and their
 // product. Exact when size.fits(). On a changing support the rows and
 // sites are one Samples dimension, so the shape is [samples, A1, ...]. A
 // constant has no dimension, whatever the rows, and holds the empty
@@ -535,8 +545,9 @@ struct CatalogCounts {
 void check_catalog_counts(const CatalogCounts& c, const std::string& path);
 
 // The shape of `q` in `study`, with `rows` rows, a count that may be
-// prospective. Throws X3 for a support or axis the study does not hold;
-// nothing else is checked. On a changing support the sampled sites are
+// prospective. Throws X3 for a support or axis the study does not hold, and
+// X14 for a cell quantity on a support without cells, a changing one
+// included; nothing else is checked. On a changing support the sampled sites are
 // decided by the support's own selectors, so `rows` is the number it
 // selects for, or the call is refused with no rule: a prospective count
 // needs the support's prospective counts (`plan`).
@@ -546,7 +557,8 @@ QuantityShape shape_of(const Study& study, const Quantity& q, std::uint64_t rows
 // With the study's own rows.
 QuantityShape shape_of(const Study& study, const Quantity& q);
 
-// Whether `q` is a node quantity on a changing support of `study`.
+// Whether `q` is a node quantity on a changing support of `study`. A cell
+// quantity never is: only a fixed support has cells.
 bool on_changing_support(const Study& study, const Quantity& q);
 // Refuses, with no rule, a description that holds for fixed supports only
 // (`what`, as messages call it) of a changing support, or of a quantity on
@@ -771,7 +783,8 @@ void check_axis(const Axis& a);
 // Everything of `q` but its values, which are not read: its name, units,
 // support and fixed axes, and its shape within the limits (X11). A row
 // quantity or constant names no support (X3); a constant has no fixed axes
-// (X2) and so holds one value. Returns the shape, so a builder decides the
+// (X2) and so holds one value. A node or cell quantity names a support of
+// the study (X3); a cell quantity's has cells (X14), as shape_of decides. Returns the shape, so a builder decides the
 // values it takes before it reads them.
 QuantityShape check_quantity_shape(const Study& study, const Quantity& q);
 // `n` values are what `shape` holds (X5).
@@ -794,7 +807,7 @@ void check_value(std::int64_t v, std::uint8_t code, std::uint64_t index, const s
 // The input declaration `role`, `lower`, `upper` for `q`, in place of its
 // own, decided whole: limits both or neither (X2) and only beside a role
 // (X2); the role "design", "condition" or "time" (X2); declared only on a
-// row quantity, never a node quantity or constant (X2), a time without
+// row quantity, never a node or cell quantity or a constant (X2), a time without
 // fixed axes (X2), missing no value (X12);
 // each limit finite and not netCDF's default double fill value (X8), lower
 // <= upper (X7). An empty role with no limits declares nothing. A quantity

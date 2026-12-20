@@ -98,7 +98,7 @@ void same_names(const std::vector<T>& base, const std::vector<T>& batch,
 // --- sites -----------------------------------------------------------------
 // A fixed support's sites are one set; a changing support's are a set per
 // instance. Both are matched by the one rule below, by site ID within the
-// set, and the values of every quantity on the support follow one map.
+// set, and the values of every node quantity follow that map.
 
 using SiteIndex = std::vector<std::pair<std::int64_t, std::size_t>>;
 
@@ -154,16 +154,18 @@ void match_sites(const Support& base, Segment mine, const Support& batch, Segmen
 
 // Where the revision takes a batch row's sites from: its output site i is
 // the batch's site first + take[perm + i], for count sites.
-struct RowSites {
+struct RowPositions {
   std::size_t first;
   std::size_t count;
   std::size_t perm;
 };
 
-// One support's map from the batch's values to the revision's, shared by
-// every quantity on it whatever its fixed axes.
-struct SiteMap {
-  // Fixed: for each base site, in the base's order, its batch position.
+// One support's map from the batch's values to the revision's along one of
+// its dimensions, its sites or its cells, shared by every quantity on that
+// dimension whatever its fixed axes.
+struct PositionMap {
+  // Fixed: for each base site, or each base cell, in the base's order, its
+  // batch position.
   // Changing: for each batch instance, at its catalog offset, the
   // batch-local position of each of its sites in the revision's order.
   std::vector<std::size_t> take;
@@ -171,7 +173,7 @@ struct SiteMap {
   // each row's segment; null for a fixed support.
   const Support* changing = nullptr;
 
-  RowSites row(std::size_t r) const {
+  RowPositions row(std::size_t r) const {
     if (changing == nullptr) return {r * take.size(), take.size(), 0};
     const Support& s = *changing;
     const Segment sites = instance_sites(s, static_cast<std::size_t>(s.selectors[r]));
@@ -186,7 +188,10 @@ struct SiteMap {
 // by site ID within it. Instance IDs and site IDs of two instances are never
 // related.
 struct SupportPlan {
-  SiteMap map;
+  PositionMap sites;
+  // A fixed support with cells: each base cell's batch position, matched by
+  // cell ID. A site may have the same numeric ID.
+  PositionMap cells;
   std::vector<std::size_t> added;   // batch positions of the new instances
   std::uint64_t added_sites = 0;
   std::vector<std::size_t> target;  // each batch instance's revision position
@@ -212,16 +217,19 @@ void same_support(const Support& base, const Support& batch) {
 // The same cells: both inputs have none, or both have the same cell IDs,
 // matched by ID in any order, each with the same type and the same site IDs
 // in the same order, which carries orientation. The revision keeps the
-// base's cells in the base's order.
-void same_cells(const Support& base, const Support& batch) {
+// base's cells in the base's order. Returns, for each base cell in that
+// order, its position among the batch's cells: none without cells.
+std::vector<std::size_t> same_cells(const Support& base, const Support& batch) {
   const std::string path = support_path(base.name);
   need(base.cells.has_value() == batch.cells.has_value(), "R3",
        path + " has cells in " + (base.cells ? "the base" : "the batch") + " and none in " +
            (base.cells ? "the batch" : "the base"),
        path);
-  if (!base.cells) return;
+  std::vector<std::size_t> take;
+  if (!base.cells) return take;
   const Cells& a = *base.cells;
   const Cells& b = *batch.cells;
+  take.reserve(a.ids.size());
   // Each input is valid, so its offsets bound its references and its IDs
   // are unique.
   std::vector<std::pair<std::int64_t, std::size_t>> at;
@@ -251,8 +259,9 @@ void same_cells(const Support& base, const Support& batch) {
                             " has different site IDs or a different site order in the batch",
                   path);
     }
+    take.push_back(j);
   }
-  if (a.ids.size() == b.ids.size()) return;
+  if (a.ids.size() == b.ids.size()) return take;
   // Every base cell was found, so the batch has more: name one.
   std::vector<std::int64_t> known = a.ids;
   std::sort(known.begin(), known.end());
@@ -262,20 +271,21 @@ void same_cells(const Support& base, const Support& batch) {
                 path + ": cell ID " + format_i64(entry.first) + " of the batch is not in the base",
                 path);
   }
+  return take;
 }
 
 SupportPlan plan_support(const Support& base, const Support& batch, SiteIndex& index) {
   same_support(base, batch);
-  same_cells(base, batch);
   SupportPlan plan;
+  plan.cells.take = same_cells(base, batch);
   if (!base.changing()) {
-    plan.map.take.resize(base.site_ids.size());
+    plan.sites.take.resize(base.site_ids.size());
     match_sites(base, {0, base.site_ids.size()}, batch, {0, batch.site_ids.size()}, "", index,
-                plan.map.take.data());
+                plan.sites.take.data());
     return plan;
   }
-  plan.map.changing = &batch;
-  plan.map.take.resize(batch.site_ids.size());
+  plan.sites.changing = &batch;
+  plan.sites.take.resize(batch.site_ids.size());
   plan.target.resize(batch.instance_ids.size());
   std::vector<std::pair<std::int64_t, std::size_t>> at;
   at.reserve(base.instance_ids.size());
@@ -287,7 +297,7 @@ SupportPlan plan_support(const Support& base, const Support& batch, SiteIndex& i
   for (std::size_t k = 0; k < batch.instance_ids.size(); ++k) {
     const std::int64_t id = batch.instance_ids[k];
     const Segment theirs = instance_sites(batch, k);
-    std::size_t* out = plan.map.take.data() + theirs.first;
+    std::size_t* out = plan.sites.take.data() + theirs.first;
     const auto found =
         std::lower_bound(at.begin(), at.end(), std::make_pair(id, std::size_t(0)));
     if (found != at.end() && found->first == id) {
@@ -362,15 +372,6 @@ void same_axis(const Axis& base, const Axis& batch) {
        path);
 }
 
-std::string described(const Quantity& q) {
-  if (q.association == Association::Constant) return "a constant";
-  std::string out = q.association == Association::Node
-                        ? "a node quantity on " + quoted(q.support)
-                        : std::string(q.axes.empty() ? "a scalar quantity" : "an array quantity");
-  if (!q.axes.empty()) out += " with the fixed axes " + quoted(join_names(q.axes));
-  return out;
-}
-
 void same_quantity(const Quantity& base, const Quantity& batch) {
   const std::string path = quantity_path(base.name);
   need(batch.units == base.units, "R3",
@@ -380,7 +381,8 @@ void same_quantity(const Quantity& base, const Quantity& batch) {
   need(batch.association == base.association && batch.support == base.support &&
            batch.axes == base.axes,
        "R3",
-       path + " is " + described(base) + " in the base and " + described(batch) + " in the batch",
+       path + " is " + quantity_description(base) + " in the base and " +
+           quantity_description(batch) + " in the batch",
        path);
   // The batch's values join the base's in the base's type, never converted.
   need(batch.values.dtype() == base.values.dtype(), "R3",
@@ -447,23 +449,24 @@ void same_correspondence(const Correspondence& base, const Correspondence& batch
        path + " claims other pairs in the batch than in the base", path);
 }
 
-// Appends the batch's `in`, `rows` rows of sites of `block` elements each,
-// each row's sites in the order `map` gives, each with its whole block. A
-// null `map`, a row quantity's, appends `in` as it is. The revision's sites
-// for a row are as many as the batch's, so `in` is appended whole.
+// Appends the batch's `in`, `rows` rows of sites or cells of `block`
+// elements each, each row's sites or cells in the order `map` gives, each
+// with its whole block. A null `map`, a row quantity's, appends `in` as it
+// is. The revision's sites or cells for a row are as many as the batch's,
+// so `in` is appended whole.
 template <class T>
 void append_rows(std::vector<T>& out, const std::vector<T>& in, std::size_t rows,
-                 const SiteMap* map, std::size_t block) {
+                 const PositionMap* map, std::size_t block) {
   out.reserve(out.size() + in.size());
   if (map == nullptr || in.empty()) {
     out.insert(out.end(), in.begin(), in.end());
     return;
   }
   for (std::size_t r = 0; r < rows; ++r) {
-    const RowSites g = map->row(r);
+    const RowPositions g = map->row(r);
     for (std::size_t i = 0; i < g.count; ++i) {
-      const std::size_t site = g.first + map->take[g.perm + i];
-      const auto from = in.begin() + static_cast<std::ptrdiff_t>(site * block);
+      const std::size_t position = g.first + map->take[g.perm + i];
+      const auto from = in.begin() + static_cast<std::ptrdiff_t>(position * block);
       out.insert(out.end(), from, from + static_cast<std::ptrdiff_t>(block));
     }
   }
@@ -493,7 +496,7 @@ Study compose_revision(const Study& base, const Study& batch, std::int64_t revis
        "neither names one",
        kGeneralisationGroupPath);
   // One plan per support, decided before anything is sized for the
-  // revision: its site map and, for a changing support, the instances it
+  // revision: its site and cell maps and, for a changing support, the instances it
   // adds and its prospective counts.
   const std::uint64_t rows = std::uint64_t(base.rows.size()) + std::uint64_t(batch.rows.size());
   std::map<std::string, SupportPlan> plans;
@@ -540,11 +543,14 @@ Study compose_revision(const Study& base, const Study& batch, std::int64_t revis
     // which same_quantity found to be the batch's.
     if (q.association == Association::Constant) continue;
     const Quantity& in = *batch.find_quantity(q.name);
-    // The batch's values in the revision's site order, each site with its
-    // whole block of fixed-axis values, which the two inputs lay out alike;
-    // a row quantity as it is. The shapes are within the limits, so the
-    // block is exact, and nonzero wherever there are values.
-    const SiteMap* map = q.association == Association::Node ? &plans.at(q.support).map : nullptr;
+    // The batch's values in the revision's site or cell order, each site or
+    // cell with its whole block of fixed-axis values, which the two inputs
+    // lay out alike; a row quantity as it is. Sites and cells follow their
+    // own maps, never each other's. The shapes are within the limits, so
+    // the block is exact, and nonzero wherever there are values.
+    const PositionMap* map = q.association == Association::Node   ? &plans.at(q.support).sites
+                         : q.association == Association::Cell ? &plans.at(q.support).cells
+                                                              : nullptr;
     const QuantityShape shape = shape_of(base, q);
     const std::size_t block =
         static_cast<std::size_t>(shape.trailing(shape.dims.size() - q.axes.size()).values());

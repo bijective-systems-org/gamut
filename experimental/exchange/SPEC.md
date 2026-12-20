@@ -30,12 +30,13 @@ with:
   and one units string. A *constant* has one value for the study and
   no dimensions. A *scalar* has axes `[row]`, one value per row. An
   *array* quantity has axes `[row, A1, ..., Ak]`, k >= 1, without a
-  support; a *node* quantity has axes `[row, S, A1, ..., Ak]`, k >= 0, `S`
-  the sites of one support in that row. Section 2.9 gives the packed
-  shape when those sites can change. `A1` to `Ak` are its *fixed axes*, different
+  support. A *node* quantity has axes `[row, S, A1, ..., Ak]` where `S`
+  lists the sites of one support. Section 2.9 gives the packed shape
+  when sites can change. A *cell* quantity has axes
+  `[row, cells(S), A1, ..., Ak]` on a fixed support with cells (section
+  2.10). Both allow k = 0. The *fixed axes* `A1` to `Ak` are distinct
   axes of the study in the producer's order. Values are in C order, the
-  last axis fastest. Without fixed axes a node quantity has one value per
-  row and site. With no rows, or with an axis or support of extent 0, a
+  last axis fastest. With no rows, or an axis or support of extent 0, a
   row-dependent quantity holds no values and keeps its rank.
 - **correspondences**: zero or more named, explicit claims that site `a` of
   support `A` is the same site as site `b` of support `B`, given as one or
@@ -86,9 +87,9 @@ lists of names in one attribute (section 3).
   A missing float is NaN with a reason (section 2.6).
 - Units: 1 to 255 bytes, parsing by the units grammar of `gamut/1`
   section 13 (`1` for dimensionless).
-- A node quantity names an existing support. A quantity's fixed axes are
+- A node or cell quantity names an existing support. Its fixed axes are
   existing axes, at most 8, none twice. It holds the product of all its
-  extents (rows, sites, fixed axes) as values, and the product of its
+  extents (rows, sites or cells, fixed axes) as values, and the product of its
   nonzero extents is at most 2^28 (section 5).
 - A correspondence names two different existing fixed supports and holds 1 or
   more pairs; every ID exists in its support, and no ID appears twice on
@@ -397,12 +398,21 @@ Validation checks the cell type, count and references. A producer is
 responsible for the geometry, including orientation and any repeated
 vertices. A node quantity still has one position per site, even for
 sites used by several cells or none. Correspondences still relate sites.
-The draft has no cell fields or cell labels.
+A cell quantity has one position per cell in cell ID storage order.
+Each position holds a single value or a block over the fixed axes.
+It does not imply a particular sampling point, average or integral.
+There are no mesh labels.
 
 Call `gamut_exchange_set_cells` once after adding the support. Read
 `gamut_exchange_cell_counts` at its support index. Both counts are zero
 for a support without cells. Otherwise `gamut_exchange_cells` returns
 the four vectors in stored order.
+
+Supply a cell field with `gamut_exchange_add_cell_quantity`. Its dimension
+at index 1 has role `GAMUT_EXCHANGE_CELL_DIMENSION` and the support's name.
+Read it with `gamut_exchange_cell_block`, giving the expected support and
+row IDs. A span on the support selects positions in the cell vector.
+Row and node value calls refuse cell fields even when the counts agree.
 
 ## 3. HDF5 layout
 
@@ -424,6 +434,7 @@ dimensions live in the root, as one namespace.
 | `Q` (scalar quantity) | numeric `[row]` | `gamut_kind` = `"scalar"`, `units` |
 | `Q` (array quantity) | numeric `[row, A1, ..., Ak]`, k >= 1 | `gamut_kind` = `"array"`, `units`, `gamut_axes` = `"A1/.../Ak"` |
 | `Q` (node quantity on a fixed support) | numeric `[row, S, A1, ..., Ak]` | `gamut_kind` = `"node"`, `units`, `gamut_support` = `"S"`; `gamut_axes` = `"A1/.../Ak"` when k >= 1 |
+| `Q` (cell quantity on a fixed support) | numeric `[row, gamut_cells_S, A1, ..., Ak]` | `gamut_kind` = `"cell"`, `units`, `gamut_support` = `"S"`; `gamut_axes` = `"A1/.../Ak"` when k >= 1 |
 | `gamut_reason_Q` (only when `Q` misses a value) | uint8, the axes of `Q` in its order | `gamut_kind` = `"reasons"` |
 | `C` (each correspondence) | int64 `[gamut_pairs_C, gamut_end]`: column 0 IDs in `A`, column 1 IDs in `B` | `gamut_kind` = `"correspondence"`, `gamut_from` = `"A"`, `gamut_to` = `"B"` |
 | `D` | dimension without variable, one per coordinate count in use, as below | |
@@ -499,8 +510,9 @@ changes, define one shared dimension without a variable,
 - Every axis of every other dataset has exactly one dimension scale
   attached, and it is the one in the table, by object identity. A node
   quantity must use its support's scale in second position for fixed
-  sites or its sample scale in first position for changing sites. Each
-  fixed axis must use the scale named at that position in `gamut_axes`.
+  sites or its sample scale in first position for changing sites. A cell
+  quantity uses the cell ID scale of its support in second position.
+  Each fixed axis uses the scale named at that position in `gamut_axes`.
   Two supports or two axes of equal size are not interchangeable, and a
   declaration and attachments that disagree, even in order alone, are
   refused. A reason plane is decided the same way, against its quantity's
@@ -529,7 +541,7 @@ changes, define one shared dimension without a variable,
   is unknown and refused.
 - Supports, axes, quantities and correspondences read back in byte order
   of their names; the writer takes them in any order. A quantity's fixed
-  axes, an axis's positions and a support's sites keep their order.
+  axes, an axis's positions and a support's sites and cells keep their order.
 
 ### 3.1 Reading a netCDF writer's file
 
@@ -571,7 +583,7 @@ message.
 |---|---|
 | X1 | not HDF5; no `gamut_draft` marker; a marker other than `gamut-draft/2` |
 | X2 | an incomplete or conflicting relationship, unknown or unexpected content: attribute, member, group, link, `gamut_kind`, an object reached by more than one link, a missing required object; an invalid label or input role, a second status label, a run group on an input other than time, or unpaired bounds, an index axis with labels or units, a label axis without `gamut_labels`, or with units or coordinates; an empty `gamut_axes`; a scalar quantity with `gamut_axes`, or an array quantity without it; a reason plane of no quantity, or not marked `"reasons"` |
-| X3 | an invalid method, target or derivative input, or mismatched result axes or supports; a group reference that does not name a group label, an illegal, reserved, too long or duplicate name; an illegal, empty or too long label; a correspondence on a changing support, a reference to a name that does not exist, including a fixed axis that is not an axis; a quantity using one axis twice |
+| X3 | an invalid method, target or derivative input, or mismatched result associations, axes or supports; a group reference that does not name a group label, an illegal, reserved, too long or duplicate name; an illegal, empty or too long label; a correspondence on a changing support, a reference to a name that does not exist, including a fixed axis that is not an axis; a quantity using one axis twice |
 | X4 | a dataset or attribute not of its exact type |
 | X5 | a wrong rank or extent, a value array or reason plane whose length does not match its axes, a block reaching past its quantity or a quantity finished short (section 2.8), a label axis whose labels and positions differ in number, a resizable, chunked, compact, filtered or external dataset, a nonempty value dataset whose storage is not allocated |
 | X6 | a missing, extra, mislabeled or wrong dimension scale, including a quantity or its reason plane attached to another support or axis than the quantity declares, or to its declared axes in another order; inconsistent or incomplete netCDF dimension indices |
@@ -582,7 +594,7 @@ message.
 | X11 | a count above the limits of section 5; a caller's string longer than 65536 bytes |
 | X12 | a reason code outside 0 to 4; a missing value that is not NaN; a reason plane on an integer, on an input or with no missing value |
 | X13 | invalid geometry offsets, instance selection or row offsets (section 2.9) |
-| X14 | invalid cell counts, offsets, type, number of sites or reference to a site, or a builder adding cells twice or to a changing support (section 2.10) |
+| X14 | invalid cell counts, offsets, type, number of sites or reference to a site, or a cell field on a support without cells, or a builder adding cells twice or to a changing support (section 2.10) |
 
 ## 5. Limits of this prototype
 
@@ -605,7 +617,7 @@ sizes a buffer. Names, units and metadata have the lengths of sections
 | row labels | 64 |
 | quantities | 1024 |
 | values per array | 2^28 |
-| product of an array's nonzero extents (for a quantity rows, sites and fixed axes) | 2^28, even when another extent is 0 |
+| product of an array's nonzero extents (for a quantity rows, sites or cells, and fixed axes) | 2^28, even when another extent is 0 |
 | bytes of numeric values read in total | 2^31 |
 | root links | 4096 |
 | attributes per object | 16 |
@@ -687,9 +699,9 @@ nothing more.
   value bits, including the sign of zero. Require identical result
   relationships, including optional attributes.
 - Row-dependent quantities retain the base's values followed by the
-  batch's values for its rows. A node
-  quantity's batch values follow the resulting site order for each row.
-  Move each site with its whole block of fixed-axis values.
+  batch's values for its rows. For each row, align node quantities
+  by site ID and cell quantities by cell ID independently. Move the
+  whole block of fixed-axis values for each site or cell together.
 - Reasons: a quantity missing a value in either input has a plane, the
   base's codes then the batch's, moved block by block with their values;
   the input without a plane contributes zeros. A quantity complete in both

@@ -37,7 +37,7 @@ PRESENT, NOT_OBSERVED, FAILED, WITHHELD, UNSPECIFIED = 0, 1, 2, 3, 4
 REASON_NAMES = {PRESENT: "present", NOT_OBSERVED: "not observed", FAILED: "failed",
                 WITHHELD: "withheld", UNSPECIFIED: "unspecified"}
 _AXIS_KINDS = {1: "coordinates", 2: "labels", 3: "index"}
-_ROLES = {1: "row", 2: "sites", 3: "axis", 4: "samples"}  # GAMUT_EXCHANGE_*_DIMENSION
+_ROLES = {1: "row", 2: "sites", 3: "axis", 4: "samples", 5: "cells"}  # GAMUT_EXCHANGE_*_DIMENSION
 # GAMUT_EXCHANGE_FIXED_SUPPORT, _CHANGING_SUPPORT
 _SUPPORT_KINDS = {1: "fixed", 2: "changing"}
 
@@ -113,9 +113,14 @@ _SIGNATURES = {
     "gamut_exchange_quantity_dtype": (C.c_int, [_H, _I64, _INTP, _ERR]),
     "gamut_exchange_add_typed_quantity": (
         C.c_int, [_H, _S, _S, _S, _SP, _I64, C.c_int, C.c_void_p, _I64, _U8P, _I64, _ERR]),
+    "gamut_exchange_add_cell_quantity": (
+        C.c_int, [_H, _S, _S, _S, _SP, _I64, C.c_int, C.c_void_p, _I64, _U8P, _I64, _ERR]),
     "gamut_exchange_typed_block": (
         C.c_int, [_H, _I64, _S, _I64P, _I64, _SPANP, _I64, _I64P, _I64, C.c_int, C.c_void_p,
                   _I64, _U8P, _I64, _I64P, _I64, _I64P, _I64, _I64P, _I64P, _ERR]),
+    "gamut_exchange_cell_block": (
+        C.c_int, [_H, _I64, _S, _I64P, _I64, _SPANP, _I64, _I64P, _I64, C.c_int, C.c_void_p,
+                  _I64, _U8P, _I64, _I64P, _I64P, _ERR]),
     "gamut_exchange_format": (_S, []),
     "gamut_exchange_new": (C.c_int, [_HP, _ERR]),
     "gamut_exchange_release": (None, [_H]),
@@ -406,6 +411,12 @@ class Study:
         """Keep native float32, int64 or float64 values in their declared shape."""
         self._add_values(name, units, values, axes, support, reasons, _dtype_code(name, values))
 
+    def add_cell_quantity(self, name: str, units: str, values: np.ndarray, support: str,
+                          axes: tuple[str, ...] = (), reasons: np.ndarray | None = None) -> None:
+        """Values [rows, cells, axes...] in the order of cells(support).ids."""
+        self._add_values(name, units, values, axes, support, reasons, _dtype_code(name, values),
+                         cells=True)
+
     def add_constant(self, name: str, units: str, value: np.ndarray) -> None:
         """One native value for the entire study, including a study with zero rows."""
         code = _dtype_code(name, value)
@@ -462,16 +473,17 @@ class Study:
         whether values and codes agree."""
         self._add_values(name, units, values, axes, support, reasons, 6)
 
-    def _add_values(self, name, units, values, axes, support, reasons, code):
+    def _add_values(self, name, units, values, axes, support, reasons, code, *, cells=False):
         encoded = _names(axes, f"{name} axes")
-        dims = self._dimensions(support, axes)
+        dims = self._dimensions(support, axes, cells=cells)
         self._shaped(name, values, dims, _TYPES[code])
         if reasons is not None:
             _array(reasons, np.uint8, len(dims), f"{name} reasons")
             if reasons.shape != values.shape:
                 raise ValueError(f"{name} reasons: shape {reasons.shape} given, the values' "
                                  f"{values.shape} required")
-        self._call("gamut_exchange_add_typed_quantity", _text(name, "name"),
+        writer = "gamut_exchange_add_cell_quantity" if cells else "gamut_exchange_add_typed_quantity"
+        self._call(writer, _text(name, "name"),
                    _text(units, "units"), None if support is None else _text(support, "support"),
                    _strings(encoded), len(encoded), code, values.ctypes.data, values.size,
                    None if reasons is None else _u8p(reasons),
@@ -625,11 +637,15 @@ class Study:
                    C.byref(n))
         return n.value
 
-    def _dimensions(self, support: str | None, axes) -> list[tuple[str, str, int]]:
+    def _dimensions(self, support: str | None, axes, *, cells=False) -> list[tuple[str, str, int]]:
         """The one shape decision for values a caller supplies: (role, name,
         extent) per dimension, as describe() reports them, from the counts
         the library holds. axes is the ordered list of names."""
-        if support is None:
+        if cells:
+            n = _I64()
+            self._call("gamut_exchange_cell_counts", self._find(SUPPORTS, support), C.byref(n), None)
+            dims = [("row", "row", self.row_count()), ("cells", support, n.value)]
+        elif support is None:
             dims = [("row", "row", self.row_count())]
         else:
             kind, _, _, n_sites, n_samples = self.support_info(support)
@@ -645,7 +661,7 @@ class Study:
         want = tuple(n for _, _, n in dims)
         _array(values, dtype, len(want), name)
         if values.shape != want:
-            shown = ", ".join(f"{d} {role}" if role in ("sites", "samples") else d
+            shown = ", ".join(f"{d} {role}" if role in ("sites", "cells", "samples") else d
                               for role, d, _ in dims)
             raise ValueError(f"{name}: shape {values.shape} given, {want} required for "
                              f"{shown} (nothing is reshaped)")
@@ -730,7 +746,7 @@ class Study:
 
     def describe(self, name: str) -> tuple[str, str | None, list[tuple[str, str, int]]]:
         """(units, support or None, dimensions) of any quantity. Each
-        dimension is (role, name, extent), role "row", "sites", "samples"
+        dimension is (role, name, extent), role "row", "sites", "cells", "samples"
         (a changing support's, in place of rows and sites) or "axis", in
         stored order."""
         i = self._find(QUANTITIES, name)
@@ -748,9 +764,14 @@ class Study:
 
     def block(self, name: str, rows: np.ndarray,
               spans: dict[str, tuple[int, int]] | None = None) -> tuple[np.ndarray, np.ndarray]:
-        """Dense values and reason codes in the requested row order.
+        """Row or node values and reason codes in the requested row order.
         Each span gives (start, count) along a named dimension."""
         return self._read_block(name, None, rows, spans)
+
+    def cell_block(self, name: str, support: str, rows: np.ndarray,
+                   spans: dict[str, tuple[int, int]] | None = None) -> tuple[np.ndarray, np.ndarray]:
+        """Cell values and reason codes. A span on the support selects cells in storage order."""
+        return self._read_block(name, _text(support, "support"), rows, spans, cells=True)
 
     def changing_block(self, name: str, support: str, rows: np.ndarray,
                        spans: dict[str, tuple[int, int]] | None = None) -> ChangingBlock:
@@ -759,7 +780,7 @@ class Study:
         Spans select only the fixed axes after the sample dimension."""
         return self._read_block(name, _text(support, "support"), rows, spans)
 
-    def _read_block(self, name, support, rows, spans):
+    def _read_block(self, name, support, rows, spans, *, cells=False):
         _array(rows, np.int64, 1, "row IDs")
         i = self._find(QUANTITIES, name)
         rank = _I64()
@@ -779,19 +800,20 @@ class Study:
         span_array = (_Span * len(items))(*(_Span(*item) for item in items)) if items else None
         extents = np.empty(rank.value, dtype=np.int64)
         # Ask for dimensions before allocating either value plane.
-        dense = support is None
-        reader = "gamut_exchange_typed_block"
+        dense = cells or support is None
+        reader = "gamut_exchange_cell_block" if cells else "gamut_exchange_typed_block"
+        tail = (None, None) if cells else (None, 0, None, 0, None, None)
         dtype = C.c_int()
         self._call("gamut_exchange_quantity_dtype", i, C.byref(dtype))
         args = (i, support, _i64p(rows), rows.size, span_array, len(items),
                 _i64p(extents), extents.size, dtype.value)
-        self._call(reader, *args, None, 0, None, 0, None, 0, None, 0, None, None)
+        self._call(reader, *args, None, 0, None, 0, *tail)
         shape = tuple(int(e) for e in extents)
         values = np.empty(shape, dtype=_TYPES[dtype.value])
         reasons = np.empty(shape, dtype=np.uint8)
         output = (values.ctypes.data, values.size, _u8p(reasons), reasons.size)
         if dense:
-            self._call(reader, *args, *output, None, 0, None, 0, None, None)
+            self._call(reader, *args, *output, *tail)
             return values, reasons
         ids = np.empty(rows.size, dtype=np.int64)
         offsets = np.empty(rows.size + 1, dtype=np.int64)
@@ -814,7 +836,7 @@ class Study:
 
     def quantity(self, name: str) -> tuple[str, str | None, np.ndarray]:
         """(units, support or None, values [rows] or [rows, sites]) of a
-        scalar or a field with no trailing axes on a fixed support.
+        scalar or a node field with no trailing axes on a fixed support.
         Use describe() and the corresponding block read for other shapes."""
         i = self._find(QUANTITIES, name)
         units, support = C.create_string_buffer(NAME_SIZE), C.create_string_buffer(NAME_SIZE)
