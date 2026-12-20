@@ -209,8 +209,64 @@ void same_support(const Support& base, const Support& batch) {
        path);
 }
 
+// The same cells: both inputs have none, or both have the same cell IDs,
+// matched by ID in any order, each with the same type and the same site IDs
+// in the same order, which carries orientation. The revision keeps the
+// base's cells in the base's order.
+void same_cells(const Support& base, const Support& batch) {
+  const std::string path = support_path(base.name);
+  need(base.cells.has_value() == batch.cells.has_value(), "R3",
+       path + " has cells in " + (base.cells ? "the base" : "the batch") + " and none in " +
+           (base.cells ? "the batch" : "the base"),
+       path);
+  if (!base.cells) return;
+  const Cells& a = *base.cells;
+  const Cells& b = *batch.cells;
+  // Each input is valid, so its offsets bound its references and its IDs
+  // are unique.
+  std::vector<std::pair<std::int64_t, std::size_t>> at;
+  at.reserve(b.ids.size());
+  for (std::size_t k = 0; k < b.ids.size(); ++k) at.emplace_back(b.ids[k], k);
+  std::sort(at.begin(), at.end());
+  for (std::size_t k = 0; k < a.ids.size(); ++k) {
+    const std::int64_t id = a.ids[k];
+    const auto found = std::lower_bound(at.begin(), at.end(), std::make_pair(id, std::size_t(0)));
+    if (found == at.end() || found->first != id) {
+      throw Error("R3", path + ": cell ID " + format_i64(id) + " is missing from the batch", path);
+    }
+    const std::size_t j = found->second;
+    if (a.types[k] != b.types[j]) {
+      throw Error("R3",
+                  path + ": cell ID " + format_i64(id) + " has type " +
+                      std::to_string(static_cast<int>(a.types[k])) + " in the base and " +
+                      std::to_string(static_cast<int>(b.types[j])) + " in the batch",
+                  path);
+    }
+    const auto first_a = a.node_ids.begin() + static_cast<std::ptrdiff_t>(a.offsets[k]);
+    const auto last_a = a.node_ids.begin() + static_cast<std::ptrdiff_t>(a.offsets[k + 1]);
+    const auto first_b = b.node_ids.begin() + static_cast<std::ptrdiff_t>(b.offsets[j]);
+    const auto last_b = b.node_ids.begin() + static_cast<std::ptrdiff_t>(b.offsets[j + 1]);
+    if (!std::equal(first_a, last_a, first_b, last_b)) {
+      throw Error("R3", path + ": cell ID " + format_i64(id) +
+                            " has different site IDs or a different site order in the batch",
+                  path);
+    }
+  }
+  if (a.ids.size() == b.ids.size()) return;
+  // Every base cell was found, so the batch has more: name one.
+  std::vector<std::int64_t> known = a.ids;
+  std::sort(known.begin(), known.end());
+  for (const auto& entry : at) {
+    if (std::binary_search(known.begin(), known.end(), entry.first)) continue;
+    throw Error("R3",
+                path + ": cell ID " + format_i64(entry.first) + " of the batch is not in the base",
+                path);
+  }
+}
+
 SupportPlan plan_support(const Support& base, const Support& batch, SiteIndex& index) {
   same_support(base, batch);
+  same_cells(base, batch);
   SupportPlan plan;
   if (!base.changing()) {
     plan.map.take.resize(base.site_ids.size());

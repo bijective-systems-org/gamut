@@ -111,6 +111,16 @@ const char kSitesPrefix[] = "gamut_sites_";
 const char kBoundaryPrefix[] = "gamut_boundary_";
 const char kSamplesPrefix[] = "gamut_samples_";
 const char kRowBoundaryDim[] = "gamut_row_boundary";
+// The cells of a fixed support S: their IDs, a coordinate variable of their
+// own; a type per cell on it; the offsets on a dimension of cells + 1
+// entries; and the site IDs the cells refer to on a dimension of one entry
+// per reference. All six or none.
+const char kCellsPrefix[] = "gamut_cells_";
+const char kCellTypesPrefix[] = "gamut_cell_types_";
+const char kCellOffsetsPrefix[] = "gamut_cell_offsets_";
+const char kCellNodesPrefix[] = "gamut_cell_nodes_";
+const char kCellBoundaryPrefix[] = "gamut_cell_boundary_";
+const char kCellEntryPrefix[] = "gamut_cell_entry_";
 // How netCDF-C names a dimension that has no coordinate variable.
 const char kDimensionPhrase[] = "This is a netCDF dimension but not a netCDF variable.";
 
@@ -122,6 +132,10 @@ const char kIdsKind[] = "ids";
 const char kGeometryKind[] = "geometry";
 const char kSelectorKind[] = "selector";
 const char kOffsetsKind[] = "offsets";
+const char kCellsKind[] = "cells";
+const char kCellTypesKind[] = "cell_types";
+const char kCellOffsetsKind[] = "cell_offsets";
+const char kCellNodesKind[] = "cell_nodes";
 const char kCoordinatesKind[] = "coordinates";
 const char kLabelsKind[] = "labels";
 const char kIndexKind[] = "index";
@@ -186,6 +200,12 @@ std::string offsets_of(const std::string& support) { return kOffsetsPrefix + sup
 std::string sites_of(const std::string& support) { return kSitesPrefix + support; }
 std::string boundary_of(const std::string& support) { return kBoundaryPrefix + support; }
 std::string samples_of(const std::string& support) { return kSamplesPrefix + support; }
+std::string cells_of(const std::string& support) { return kCellsPrefix + support; }
+std::string cell_types_of(const std::string& support) { return kCellTypesPrefix + support; }
+std::string cell_offsets_of(const std::string& support) { return kCellOffsetsPrefix + support; }
+std::string cell_nodes_of(const std::string& support) { return kCellNodesPrefix + support; }
+std::string cell_boundary_of(const std::string& support) { return kCellBoundaryPrefix + support; }
+std::string cell_entry_of(const std::string& support) { return kCellEntryPrefix + support; }
 // The coordinate dimension of a support's points, for a width
 // check_dimensions has accepted.
 std::string coordinates_of(const Support& s) { return kCoordinateDims[s.dimensions - 1]; }
@@ -317,6 +337,26 @@ void write_changing(File& f, const Support& s) {
              s.row_offsets.data(), {kRowBoundaryDim});
 }
 
+// The cells of a fixed support, in the order held: their IDs as their own
+// coordinate variable, a type per cell on it, the offsets on the cell
+// boundary dimension and the site references on the cell entry dimension.
+void write_cells(File& f, const Support& s) {
+  const Cells& c = *s.cells;
+  const std::string cells = cells_of(s.name);
+  const std::string boundary = cell_boundary_of(s.name);
+  const std::string entry = cell_entry_of(s.name);
+  write_coordinate(f, cells, c.ids);
+  f.write_attr(at_root(cells), kKindAttr, text(kCellsKind));
+  f.make_scale(at_root(boundary), extent(c.offsets.size()), false);
+  f.make_scale(at_root(entry), extent(c.node_ids.size()), false);
+  write_part(f, cell_types_of(s.name), kCellTypesKind, DType::UInt8, {extent(c.types.size())},
+             c.types.data(), {cells});
+  write_part(f, cell_offsets_of(s.name), kCellOffsetsKind, DType::Int64,
+             {extent(c.offsets.size())}, c.offsets.data(), {boundary});
+  write_part(f, cell_nodes_of(s.name), kCellNodesKind, DType::Int64,
+             {extent(c.node_ids.size())}, c.node_ids.data(), {entry});
+}
+
 void write_supports(File& f, const std::vector<Support>& supports) {
   // One coordinate dimension for each width in use, even by a support
   // without sites, and none for another width; a two-coordinate support
@@ -340,6 +380,8 @@ void write_supports(File& f, const std::vector<Support>& supports) {
                 {sup.name, coordinates_of(sup)});
     f.write_attr(at_root(points), kKindAttr, text(kPointsKind));
     f.write_attr(at_root(points), kUnitsAttr, text(sup.units));
+    // Without cells the layout is exactly as before.
+    if (sup.cells) write_cells(f, sup);
   }
 }
 
@@ -621,6 +663,11 @@ class Reader {
   Metadata read_metadata(const Attrs& root) const;
   std::vector<std::int64_t> read_rows();
   Support read_support(const std::string& name, const std::vector<RawAttr>& raw);
+  // The cells of the fixed support `s`, whose cell IDs the file holds: all
+  // six parts claimed (X2), each decided by its marking, type, rank,
+  // storage, extents and scales, and their lengths by the core (X11, X14),
+  // before any is read. Their content is validation's.
+  void read_cells(Support& s, const std::string& subject);
   Support read_changing_support(const std::string& name, const std::vector<RawAttr>& raw,
                                 std::size_t rows);
   Axis read_axis(const std::string& name, const std::string& kind,
@@ -1119,7 +1166,54 @@ Support Reader::read_support(const std::string& name, const std::vector<RawAttr>
   const std::string points = points_of(name);
   const DsetInfo point_info = points_part(points, name, sites, subject, s.units, s.dimensions);
   s.points = read_all<double>(points, point_info, DType::Float64, subject);
+  // The cell IDs mark a collection; any other part without them stays
+  // unclaimed and is refused as unknown (X2).
+  if (unclaimed_.count(cells_of(name)) == 1) read_cells(s, subject);
   return s;
+}
+
+void Reader::read_cells(Support& s, const std::string& subject) {
+  const std::string cells = cells_of(s.name);
+  const std::string boundary = cell_boundary_of(s.name);
+  const std::string entry = cell_entry_of(s.name);
+  const std::string types = cell_types_of(s.name);
+  const std::string offsets = cell_offsets_of(s.name);
+  const std::string nodes = cell_nodes_of(s.name);
+  // The whole collection or none: a missing part is refused here (X2).
+  claim(cells, subject);
+  claim(boundary, subject);
+  claim(entry, subject);
+  const Attrs attrs = attributes(cells, {{kKindAttr, AttrKind::Text}}, subject);
+  const auto marked = attrs.find(kKindAttr);
+  need(marked != attrs.end() && marked->second.as_text() == kCellsKind, "X2",
+       quoted(cells) + " is not marked " + quoted(kCellsKind) + " of " + subject, subject);
+  const DsetInfo info = values(cells, H5T_STD_I64LE, 1, subject);
+  check_coordinate(cells, info, attrs, subject);
+  const hsize_t n_cells = info.shape[0];
+  const hsize_t n_boundary = dimension(boundary, nullptr, subject);
+  const hsize_t n_entry = dimension(entry, nullptr, subject);
+  const DsetInfo types_info =
+      layout_part(types, kCellTypesKind, H5T_STD_U8LE, {cells}, {n_cells}, subject);
+  const DsetInfo offsets_info =
+      layout_part(offsets, kCellOffsetsKind, H5T_STD_I64LE, {boundary}, {n_boundary}, subject);
+  const DsetInfo nodes_info =
+      layout_part(nodes, kCellNodesKind, H5T_STD_I64LE, {entry}, {n_entry}, subject);
+  // Bounded before any length is held as a size, then related by the core.
+  need(n_cells <= kMaxSites && n_boundary <= kMaxSites + 1 && n_entry <= kMaxValues, "X11",
+       subject + " has " + std::to_string(n_cells) + " cells, " + std::to_string(n_boundary) +
+           " cell offsets and " + std::to_string(n_entry) +
+           " cell site references; this draft reads at most " + std::to_string(kMaxSites) +
+           " cells and " + std::to_string(kMaxValues) + " references",
+       subject);
+  check_cell_counts(static_cast<std::size_t>(n_cells), static_cast<std::size_t>(n_cells),
+                    static_cast<std::size_t>(n_boundary), static_cast<std::size_t>(n_entry),
+                    subject);
+  Cells c;
+  c.ids = read_all<std::int64_t>(cells, info, DType::Int64, subject);
+  c.types = read_all<std::uint8_t>(types, types_info, DType::UInt8, subject);
+  c.offsets = read_all<std::int64_t>(offsets, offsets_info, DType::Int64, subject);
+  c.node_ids = read_all<std::int64_t>(nodes, nodes_info, DType::Int64, subject);
+  s.cells = std::move(c);
 }
 
 Support Reader::read_changing_support(const std::string& name, const std::vector<RawAttr>& raw,

@@ -8,6 +8,7 @@
 #include <cstring>
 #include <exception>
 #include <filesystem>
+#include <optional>
 #include <random>
 #include <string>
 #include <system_error>
@@ -68,13 +69,21 @@ bool same_metadata(const Metadata& m, const Metadata& n) {
          m.source == n.source;
 }
 
+// The same cells, in the same order: none on both, or every vector equal.
+bool same_cells(const std::optional<Cells>& a, const std::optional<Cells>& b) {
+  if (a.has_value() != b.has_value()) return false;
+  return !a || (a->ids == b->ids && a->types == b->types && a->offsets == b->offsets &&
+                a->node_ids == b->node_ids);
+}
+
 // A fixed and a changing support are never the same, whatever their sites;
 // nor two supports of different widths, even with no site.
 bool same_support(const Support& a, const Support& b) {
   return a.kind == b.kind && a.dimensions == b.dimensions && a.units == b.units &&
          a.site_ids == b.site_ids && same_bits(a.points, b.points) &&
          a.instance_ids == b.instance_ids && a.geometry == b.geometry &&
-         a.selectors == b.selectors && a.row_offsets == b.row_offsets;
+         a.selectors == b.selectors && a.row_offsets == b.row_offsets &&
+         same_cells(a.cells, b.cells);
 }
 
 bool same_axis(const Axis& a, const Axis& b) {

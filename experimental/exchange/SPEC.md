@@ -17,6 +17,7 @@ with:
   one, two or three float64 coordinates. The coordinate count and unit
   belong to the support and apply to every instance, even in an empty
   catalog. Other supports can have different counts and units.
+  A fixed support can also declare cells (section 2.10).
 - **axes**: zero or more named, fixed axes, independent of rows and
   supports (section 2.5). A *coordinate axis* is a numeric coordinate
   space: zero or more unique float64 coordinates in the producer's order,
@@ -377,6 +378,32 @@ Use `gamut_exchange_support_selection` to inspect geometry independently,
 including a support with no fields. For a field, always use the offsets
 returned with its values.
 
+### 2.10 Cells on a fixed support
+
+A fixed support can hold one collection of cells. Omit the collection
+for a point set. Each cell has a nonnegative int64 ID unique among the
+cells of this support, a VTK type and an ordered sequence of site IDs.
+A cell ID may equal a site ID. The two identify different things.
+
+For N cells, supply N IDs, N types, N + 1 offsets and a flat vector of
+site IDs. N is positive. The offsets start at zero and end at the length
+of that vector. Cell i uses the slice `[offsets[i], offsets[i + 1])`.
+Its length and order follow the [cell type](../../SPEC.md#15-cell-types).
+For example, type 5 has three sites and type 7 has at least three.
+Each entry must resolve to a site in this support. The stored order
+within a cell is significant, including its orientation.
+
+Validation checks the cell type, count and references. A producer is
+responsible for the geometry, including orientation and any repeated
+vertices. A node quantity still has one position per site, even for
+sites used by several cells or none. Correspondences still relate sites.
+The draft has no cell fields or cell labels.
+
+Call `gamut_exchange_set_cells` once after adding the support. Read
+`gamut_exchange_cell_counts` at its support index. Both counts are zero
+for a support without cells. Otherwise `gamut_exchange_cells` returns
+the four vectors in stored order.
+
 ## 3. HDF5 layout
 
 The file is HDF5 laid out as netCDF-4. Every object is a dataset linked
@@ -409,6 +436,19 @@ dimension of the points variable names the count. It cannot be replaced
 by any dimension of the same length. Include each of these dimensions
 exactly once if used and omit it otherwise. The names specify the number
 and order of coordinates. They do not prescribe a coordinate frame.
+
+For a fixed support `S` with cells, include all six entries below.
+Substitute the support name for the final `S` in each name. Omit them
+all for every other support.
+
+| Object | Type and axes | `gamut_kind` |
+|---|---|---|
+| `gamut_cells_S` | int64 `[gamut_cells_S]`, coordinate variable of cell IDs | `"cells"` |
+| `gamut_cell_types_S` | uint8 `[gamut_cells_S]` | `"cell_types"` |
+| `gamut_cell_offsets_S` | int64 `[gamut_cell_boundary_S]` | `"cell_offsets"` |
+| `gamut_cell_nodes_S` | int64 `[gamut_cell_entry_S]` | `"cell_nodes"` |
+| `gamut_cell_boundary_S` | dimension without variable, length N + 1 | |
+| `gamut_cell_entry_S` | dimension without variable, length of the site ID vector | |
 
 For a changing support `S`, replace the fixed support, point and node
 entries above with these entries. The node field and its optional reasons
@@ -448,8 +488,8 @@ changes, define one shared dimension without a variable,
 - The draft writer stores text attributes as scalar, fixed-length,
   NUL-padded UTF-8. Integer attributes are scalar little-endian int64.
   A reader also accepts the equivalent netCDF encodings below. Dataset
-  values are little-endian int32, int64, IEEE float32 or IEEE float64, and reason codes
-  uint8, exactly. There is no numeric conversion.
+  values are little-endian int32, int64, IEEE float32 or IEEE float64, with uint8
+  for reason codes and cell types. There is no numeric conversion.
 - A coordinate variable is a dimension scale whose `NAME` is its link name.
   A dimension without variable is a dimension scale whose `NAME` begins
   `This is a netCDF dimension but not a netCDF variable.`, as netCDF-C
@@ -535,13 +575,14 @@ message.
 | X4 | a dataset or attribute not of its exact type |
 | X5 | a wrong rank or extent, a value array or reason plane whose length does not match its axes, a block reaching past its quantity or a quantity finished short (section 2.8), a label axis whose labels and positions differ in number, a resizable, chunked, compact, filtered or external dataset, a nonempty value dataset whose storage is not allocated |
 | X6 | a missing, extra, mislabeled or wrong dimension scale, including a quantity or its reason plane attached to another support or axis than the quantity declares, or to its declared axes in another order; inconsistent or incomplete netCDF dimension indices |
-| X7 | a negative standard deviation, a quantile probability outside (0, 1), an empty dictionary or a code outside it, a lower bound greater than the upper bound, negative or duplicate row, instance or local site IDs; duplicate coordinates of an axis or labels of an axis; index or label axis positions other than 0 to n - 1 in order; correspondence IDs absent from their support or repeated on one side; a correspondence of a support with itself or with no pairs |
+| X7 | a negative standard deviation, a quantile probability outside (0, 1), an empty dictionary or a code outside it, a lower bound greater than the upper bound, negative or duplicate row, instance, local cell or local site IDs; duplicate coordinates of an axis or labels of an axis; index or label axis positions other than 0 to n - 1 in order; correspondence IDs absent from their support or repeated on one side; a correspondence of a support with itself or with no pairs |
 | X8 | a nonfinite number, or one equal to its netCDF default fill value, other than a missing quantity value |
 | X9 | missing or invalid units, or statistic units different from the target |
 | X10 | metadata outside section 2.3 |
 | X11 | a count above the limits of section 5; a caller's string longer than 65536 bytes |
 | X12 | a reason code outside 0 to 4; a missing value that is not NaN; a reason plane on an integer, on an input or with no missing value |
 | X13 | invalid geometry offsets, instance selection or row offsets (section 2.9) |
+| X14 | invalid cell counts, offsets, type, number of sites or reference to a site, or a builder adding cells twice or to a changing support (section 2.10) |
 
 ## 5. Limits of this prototype
 
@@ -553,6 +594,8 @@ sizes a buffer. Names, units and metadata have the lengths of sections
 |---|---|
 | rows | 2^24 |
 | stored sites per support, across all instances | 2^24 |
+| cells per fixed support | 2^24 |
+| site references per fixed support | 2^28 |
 | instances per changing support | 2^24 |
 | sampled sites per changing support | 2^28 |
 | supports, correspondences, axes | 64 each |
@@ -589,7 +632,8 @@ A builder keeps a study within the byte limit after every call. Setting
 the rows or adding a support, axis or correspondence checks the caller's
 counts before copying arrays. Count 8 bytes per row ID, 8 per site ID,
 8 per coordinate of its point, 8 per axis position and 16 per pair.
-The four vectors of section 2.9 count 8 bytes per entry. Count 8 bytes
+The four vectors of section 2.9 count 8 bytes per entry. Cells count
+8 bytes per ID, offset and site reference and 1 byte per type. Count 8 bytes
 per row label code, including int32 codes held as int64 in memory.
 New rows replace the old ones in the count. The builder checks a
 quantity's shape at declaration and checks the total again when adding
@@ -625,6 +669,9 @@ nothing more.
   negative zero locate the same point. Keep the base's bits for existing
   points and the batch's bits for new ones. Copying a study or restoring
   a legacy file preserves the stored bits, including the sign of zero.
+- Compare cells by cell ID within each support. Both inputs must have
+  the same cell IDs with the same types and ordered site IDs. Even a
+  cyclic shift changes that sequence. Keep the base's cell order.
 - A changing support keeps the base's catalog in order. Append each new
   instance once, in batch catalog order, including unused instances. For
   a shared instance ID, require the same sites and points by local site
@@ -660,7 +707,7 @@ Each input is first a valid study (section 2), and so is the result.
 |---|---|
 | R1 | a base without `file_id` and `revision`; `r` not greater than the base's revision; a batch with an identity (`file_id`, and so any `revision` or `parent_revision`), even the base's own |
 | R2 | a batch whose marking is not the base's (both absent, or byte for byte equal); a batch with a note or description, which the revision would drop |
-| R3 | conflicting label declarations or group references, a support, axis, quantity, row label or correspondence in one input and not the other; a support of another kind, coordinate count or units, a fixed support or a shared instance with a site ID missing or extra or a site at another point; an axis of the other kind, with other units, or with other coordinates or labels, or the same in another order; a quantity with another input declaration, element type, units, another association, on another support, or with other fixed axes or the same in another order; a correspondence between other supports, in the other direction, or with another set of pairs of site IDs |
+| R3 | conflicting label declarations or group references, a support, axis, quantity, row label or correspondence in one input and not the other; a support of another kind, coordinate count or units, a fixed support or a shared instance with a site ID missing or extra or a site at another point, a fixed support with a different cell ID set, type or ordered sequence of site IDs; an axis of the other kind, with other units, or with other coordinates or labels, or the same in another order; a quantity with another input declaration, element type, units, another association, on another support, or with other fixed axes or the same in another order; a correspondence between other supports, in the other direction, or with another set of pairs of site IDs |
 | R4 | a batch with no rows; a batch row ID that is a row of the base |
 
 The batch may list a support's sites, and a correspondence's pairs, in any
@@ -737,7 +784,7 @@ bytes. A reader needs no evaluator to open a model.
 - **Ports.** Each port names a quantity, its units and its fixed support.
   The two quantities are distinct float64 node quantities with one value
   per site. Neither port carries an input role or a result relationship.
-  They use different supports. Both supports have at least one site.
+  They use different supports. Both supports have at least one site and no cells.
   The four names share the namespace in section 2.1.
 - **Operator.** The application supplies an identifier of 1 to 255 bytes
   of UTF-8 without NUL. Names are compared exactly. An unfamiliar name
@@ -782,7 +829,7 @@ the evaluator and checks its input data before use.
 |---|---|
 | M1 | a model read as a study or a study read as a model |
 | M2 | an invalid operator identity |
-| M3 | anything other than two distinct fixed supports, a missing port, a port that is not a node quantity or has extra axes, or both ports naming the same quantity |
+| M3 | anything other than two distinct fixed supports without cells, a missing port, a port that is not a node quantity or has extra axes, or both ports naming the same quantity |
 | M4 | a support with no sites or an empty payload |
 | M5 | a model without `file_id` and `revision` |
 
@@ -811,7 +858,8 @@ verifies the supports' geometry, units and site IDs itself.
   refused. The query may have
   the model's `file_id` at another revision: that is another artifact,
   and the draft does not forbid it.
-- The input support is fixed and found by name. It has the model's units, the
+- The input support is fixed, has no cells and is found by name.
+  It has the model's units, the
   model's site IDs in the model's order, and the model's points. Compare
   coordinates as in section 6.1. The result keeps the model's points.
   A query listing the same sites in another order is refused: this draft
@@ -851,7 +899,7 @@ query's `file_id` and revision are two pairs, as 8.1 requires before
 evaluation (P1, path `attribution`).
 
 A study with an attribution has at least one row and exactly two fixed
-supports, each with at least one site. Its only quantities are the input
+supports, each with at least one site and no cells. Its only quantities are the input
 and output, node quantities on different supports without fixed axes or
 reason planes. It has its own `file_id` and `revision`, with no parent,
 note, description, row label, axis or correspondence (P7). The builders refuse to change it
@@ -885,11 +933,11 @@ software produced the values. Neither source file changes.
 | Rule | Refused |
 |---|---|
 | P1 | a query without `file_id` and `revision`; a query whose `file_id` and `revision` are both the model's; an attribution naming the same `file_id` and revision for the model and the query |
-| P2 | a query without the input support by name, or with it in other units, with another coordinate count, with other site IDs, the same ones in another order, or a site at another point; without the input quantity, or with it not a node quantity on that support, with fixed axes, or in other units |
+| P2 | a query without the input support by name, or with cells, in other units, with another coordinate count, with other site IDs, the same ones in another order, or a site at another point; without the input quantity, or with it not a node quantity on that support, with fixed axes, or in other units |
 | P3 | no rows requested; a row requested twice; a row the query does not hold |
 | P4 | a query whose marking is not the model's |
 | P5 | a result `file_id` that is the model's or the query's |
 | P6 | a returned value that is not finite or equals the netCDF float64 default fill value |
-| P7 | a builder call on a prediction; a prediction as the base or batch of a revision; an attribution that does not fit its study, including a prediction quantity with another type than float64 or with a reason plane |
+| P7 | cells on a prediction support; a builder call on a prediction; a prediction as the base or batch of a revision; an attribution that does not fit its study, including a prediction quantity with another type than float64 or with a reason plane |
 | P8 | a requested row whose input misses a value |
 | P9 | an answer with the wrong output or support name, row IDs, site IDs, order or count |

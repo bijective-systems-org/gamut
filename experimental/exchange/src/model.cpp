@@ -69,6 +69,10 @@ const Quantity& input_of(const Model& m, const Study& query) {
   // Decided before any ID or count is compared, which could match.
   need(!got->changing(), "P2",
        sp + " is a changing support in the query; the model's input support is fixed", sp);
+  // The model's input support has no cells, so a query support with them
+  // is another support; its topology is not dropped to make it match.
+  need(!got->cells, "P2",
+       sp + " has cells in the query; the model's input support holds sites only", sp);
   need(got->units == want.units, "P2",
        sp + " is in " + quoted(got->units) + " in the query and " + quoted(want.units) +
            " in the model",
@@ -195,6 +199,11 @@ void validate_model(const Model& m) {
     need(!s.changing(), "M3",
          support_path(s.name) + " is a changing support; a model's ports are on fixed supports",
          support_path(s.name));
+    // A port has one value per site and cannot state what cells mean to
+    // it, so a model's supports hold sites only.
+    need(!s.cells, "M3",
+         support_path(s.name) + " has cells; a model's ports are on supports of sites only",
+         support_path(s.name));
     check_support(s);
     need(names.insert(s.name).second, "X3", quoted(s.name) + " names more than one support",
          support_path(s.name));
@@ -243,6 +252,11 @@ Model model_ports(const Study& layout, const std::string& input, const std::stri
     need(!layout.find_support(q->support)->changing(), "M3",
          quantity_path(name) + " is on the changing support " + quoted(q->support) +
              "; a model's ports are on fixed supports",
+         path);
+    // Refused, never dropped: a port has no place for cells.
+    need(!layout.find_support(q->support)->cells, "M3",
+         quantity_path(name) + " is on " + quoted(q->support) +
+             ", which has cells; a model's ports are on supports of sites only",
          path);
     // Even one of length 1: an axis is part of what a value means.
     need(q->axes.empty(), "M3",

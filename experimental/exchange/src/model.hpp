@@ -51,6 +51,8 @@ void validate_model(const Model& m);
 // supports whole, each with its own width (the two may differ), the two
 // quantities' units, the layout's marking. No
 // rows, values, labels, links, note, identity, operator or payload are taken (M3).
+// A port's support has no cells: one with them is refused (M3), never
+// taken without them.
 Model model_ports(const Study& layout, const std::string& input, const std::string& output);
 
 // Writes a validated model as write_fresh writes a study: the staging step

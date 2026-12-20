@@ -114,6 +114,24 @@ std::uint64_t catalog_bytes(std::uint64_t instances, std::uint64_t sites, std::u
          kInt64Bytes * (2 * rows + 1);
 }
 
+// A cell's uint8 type.
+const std::uint64_t kCellTypeBytes = 1;
+
+// The bytes of a cell collection of `cells` cells and `refs` site
+// references, within their limits (below 2^32): an int64 ID, a type and an
+// int64 offset per cell, one offset more, and an int64 site ID per
+// reference.
+std::uint64_t cell_bytes(std::uint64_t cells, std::uint64_t refs) {
+  return (kInt64Bytes + kCellTypeBytes + kInt64Bytes) * cells + kInt64Bytes + kInt64Bytes * refs;
+}
+
+// The bytes the cells `c` hold, by the length of each vector.
+std::uint64_t held_cell_bytes(const Cells& c) {
+  return kInt64Bytes * std::uint64_t(c.ids.size()) + kCellTypeBytes * std::uint64_t(c.types.size()) +
+         kInt64Bytes * std::uint64_t(c.offsets.size()) +
+         kInt64Bytes * std::uint64_t(c.node_ids.size());
+}
+
 // The counts of the changing support `s` holding `rows` rows: the plan's
 // when it names `s`, otherwise its own, which select for a number of rows
 // that must be `rows`.
@@ -177,12 +195,13 @@ QuantityShape shape_with(const Study& study, const Quantity& q, std::uint64_t ro
 // has a byte of reason per value. The one count of the bytes read in total
 // that the builders, a revision and validation decide. Every term is within
 // its own limit when this runs, its supports' widths 1 to 3, so the sum,
-// with one quantity, support or label more, is below 2^42: 8 x 2^24 + 65 x
-// 64 x (2^24 + 1) + 64 x 8 x 2^24 + 1024 x 9 x 2^28 + 64 x 16 x 2^24 + 65 x
-// 8 x 2^24. A support counts each site by its own width (site_bytes); a
-// plan replaces its counts, never its width. A quantity counts the width of
-// its own element type, at most 8 bytes; a row label 8 per row, the width
-// it is held in.
+// with one quantity, support, label or cell collection more, is below 2^42:
+// 8 x 2^24 + 65 x 64 x (2^24 + 1) + 64 x 8 x 2^24 + 1024 x 9 x 2^28 + 64 x
+// 16 x 2^24 + 65 x 8 x 2^24 + 65 x (17 x 2^24 + 8 + 8 x 2^28). A support
+// counts each site by its own width (site_bytes) and its cells, when it has
+// them, by cell_bytes; a plan replaces its counts, never its width or cells.
+// A quantity counts the width of its own element type, at most 8 bytes; a
+// row label 8 per row, the width it is held in.
 template <class Masked>
 std::uint64_t total_bytes(const Study& study, std::uint64_t rows, Masked masked,
                           const ChangingPlan* plan = nullptr) {
@@ -194,6 +213,7 @@ std::uint64_t total_bytes(const Study& study, std::uint64_t rows, Masked masked,
     } else {
       bytes += site_bytes(s.dimensions) * std::uint64_t(s.site_ids.size());
     }
+    if (s.cells) bytes += held_cell_bytes(*s.cells);
   }
   for (const Axis& a : study.axes) bytes += kPositionBytes * std::uint64_t(a.size());
   for (const Quantity& q : study.quantities) {
@@ -490,6 +510,67 @@ Segment selected_segment(const Support& s, std::size_t r, std::size_t& instance,
   }
   instance = static_cast<std::size_t>(s.selectors[r]);
   return g;
+}
+
+// --- cells -------------------------------------------------------------------
+// Each check reads an entry only after the entries it depends on are
+// decided, and builds a message only for the entry refused.
+
+// The cells `c` of the fixed support `s`, at `path`, as check_support
+// describes them.
+void check_cells(const Support& s, const Cells& c, const std::string& path) {
+  check_cell_counts(c.ids.size(), c.types.size(), c.offsets.size(), c.node_ids.size(), path);
+  check_nonnegative(c.ids, path + ": cell ID", path);
+  const auto twice = repeated(c.ids);
+  need(!twice, "X7",
+       twice ? path + ": cell ID " + format_i64(*twice) + " appears more than once" : "", path);
+  const std::vector<std::int64_t>& o = c.offsets;
+  const std::size_t cells = c.ids.size();
+  const auto refs = static_cast<std::int64_t>(c.node_ids.size());
+  need(o[0] == 0, "X14", path + ": cell offset 0 is " + format_i64(o[0]) + ", not 0", path);
+  for (std::size_t k = 0; k < cells; ++k) {
+    // Bounded before the difference, which arbitrary values would overflow.
+    if (o[k + 1] < o[k] || o[k + 1] > refs) {
+      throw Error("X14",
+                  path + ": cell offset " + count_text(k + 1) + " is " + format_i64(o[k + 1]) +
+                      " after " + format_i64(o[k]) +
+                      "; the offsets do not decrease and end at the count of site references, " +
+                      format_i64(refs),
+                  path);
+    }
+    const int type = static_cast<int>(c.types[k]);
+    const int want = internal::nodes_of_type(type);
+    if (want == 0) {
+      throw Error("X14", path + ": cell ID " + format_i64(c.ids[k]) +
+                             " has unknown VTK type " + std::to_string(type),
+                  path);
+    }
+    const std::int64_t have = o[k + 1] - o[k];
+    // A positive count is exact; a negative one is the least a cell of a
+    // variable-size type holds.
+    if (want > 0 ? have == want : have >= -want) continue;
+    throw Error("X14",
+                path + ": cell ID " + format_i64(c.ids[k]) + " of type " + std::to_string(type) +
+                    " holds " + format_i64(have) + " sites; its type holds " +
+                    (want > 0 ? std::to_string(want) : std::to_string(-want) + " or more"),
+                path);
+  }
+  need(o[cells] == refs, "X14",
+       path + ": the last cell offset is " + format_i64(o[cells]) + " and the cells hold " +
+           format_i64(refs) + " site references",
+       path);
+  // Connectivity by site ID: every reference names a site of the support.
+  const std::vector<std::int64_t> known = sorted(s.site_ids);
+  for (std::size_t k = 0; k < cells; ++k) {
+    for (auto j = o[k]; j < o[k + 1]; ++j) {
+      const std::int64_t id = c.node_ids[static_cast<std::size_t>(j)];
+      if (std::binary_search(known.begin(), known.end(), id)) continue;
+      throw Error("X14",
+                  path + ": cell ID " + format_i64(c.ids[k]) + " refers to site ID " +
+                      format_i64(id) + ", which is not a site of the support",
+                  path);
+    }
+  }
 }
 
 // --- labels ------------------------------------------------------------------
@@ -1066,6 +1147,9 @@ void check_attribution(const Study& study) {
   for (const auto& support : study.supports) {
     need(!support.changing() && !support.site_ids.empty(), "P7",
          "a prediction needs two fixed supports with at least one site each", path);
+    // A model's supports are point sets, so a prediction's are too.
+    need(!support.cells, "P7",
+         "a prediction's supports are a model's, which hold sites and no cells", path);
   }
   const Quantity* in = study.find_quantity(a.input);
   const Quantity* out = study.find_quantity(a.output);
@@ -1131,6 +1215,12 @@ void check_support(const Support& s) {
              s.row_offsets.empty(),
          "X2", path + " is a fixed support; it has no instances, selectors or offsets", path);
   } else {
+    // Within one instance, cells would need their own boundaries; this
+    // draft defines none, so a changing support has no cells.
+    need(!s.cells, "X14",
+         path + " is a changing support and has cells; in this draft only a fixed support has "
+                "cells",
+         path);
     need(s.instance_ids.size() <= kMaxSites, "X11",
          path + " has " + count_text(s.instance_ids.size()) +
              " instances; this draft reads at most " + count_text(kMaxSites),
@@ -1152,6 +1242,77 @@ void check_support(const Support& s) {
   const auto twice = repeated(s.site_ids);
   need(!twice, "X7",
        twice ? path + ": site ID " + format_i64(*twice) + " appears more than once" : "", path);
+  // Its sites are decided, so the cells' references resolve against them.
+  if (s.cells) check_cells(s, *s.cells, path);
+}
+
+void check_cell_counts(std::size_t cells, std::size_t types, std::size_t offsets,
+                       std::size_t refs, const std::string& path) {
+  need(cells <= kMaxSites, "X11",
+       path + " has " + count_text(cells) + " cells; this draft reads at most " +
+           count_text(kMaxSites),
+       path);
+  need(refs <= kMaxValues, "X11",
+       path + " has " + count_text(refs) + " cell site references; this draft reads at most " +
+           count_text(kMaxValues),
+       path);
+  need(cells >= 1, "X14",
+       path + " has a cell collection without cells; a support without cells has no collection",
+       path);
+  need(types == cells, "X14",
+       path + " has " + count_text(types) + " cell types for " + count_text(cells) +
+           " cells; each cell has one",
+       path);
+  // cells is at most kMaxSites: no overflow.
+  need(offsets == cells + 1, "X14",
+       path + " has " + count_text(offsets) + " cell offsets for " + count_text(cells) +
+           " cells; it has one more than its cells",
+       path);
+  need(refs >= cells, "X14",
+       path + " has " + count_text(refs) + " cell site references for " + count_text(cells) +
+           " cells; each cell refers to at least one site",
+       path);
+}
+
+void check_cell_bytes_with(const Study& study, std::size_t cells, std::size_t refs) {
+  // Bounded first, so the bytes below are exact and below 2^32.
+  need(cells <= kMaxSites && refs <= kMaxValues, "X11",
+       "a cell collection of " + count_text(cells) + " cells and " + count_text(refs) +
+           " site references is more than this draft reads: at most " + count_text(kMaxSites) +
+           " cells and " + count_text(kMaxValues) + " references",
+       "");
+  const std::uint64_t held = total_bytes(study, study.rows.size(), has_reasons);
+  check_bytes(held);
+  const std::uint64_t more = cell_bytes(cells, refs);
+  need(more <= kMaxTotalBytes - held, "X11",
+       "the study holds " + std::to_string(held) + " bytes of values; " + count_text(cells) +
+           " cells with " + count_text(refs) + " site references, " + std::to_string(more) +
+           " bytes, would take it past the " + std::to_string(kMaxTotalBytes) +
+           " this draft reads",
+       "");
+}
+
+void set_cells(Study& study, const std::string& support, Cells cells) {
+  const std::string path = support_path(support);
+  need(!study.attribution, "P7",
+       "a prediction holds the supports its attribution fixes; they take no cells",
+       "attribution");
+  Support* s = nullptr;
+  for (Support& candidate : study.supports) {
+    if (candidate.name == support) s = &candidate;
+  }
+  need(s != nullptr, "X3", "the study has no support " + named_text(support), path);
+  need(!s->changing(), "X14",
+       path + " is a changing support; in this draft only a fixed support has cells", path);
+  need(!s->cells, "X14",
+       path + " already has cells; a support has at most one cell collection", path);
+  check_cells(*s, cells, path);
+  check_cell_bytes_with(study, cells.ids.size(), cells.node_ids.size());
+  // Decided whole; moving the vectors in does not throw.
+  static_assert(std::is_nothrow_move_constructible<Cells>::value &&
+                    std::is_nothrow_move_assignable<Cells>::value,
+                "cells move into their support without throwing");
+  s->cells = std::move(cells);
 }
 
 void check_support_rows(const Support& s, std::size_t rows) {

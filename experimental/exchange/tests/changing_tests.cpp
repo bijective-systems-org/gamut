@@ -1183,6 +1183,39 @@ void test_c_roundtrip() {
   CHECK(kind == GAMUT_EXCHANGE_CHANGING_SUPPORT && instances == 0 && sites == 0 && samples == 0);
 }
 
+void test_cell_buffers() {
+  Handle s = handle();
+  auto* raw = s.get();
+  gamut_error err;
+  const int64_t id = 7, offsets[] = {0, 1};
+  const uint8_t type = 1;  // VTK_VERTEX
+  const double xy[] = {0, 1};
+  CHECK(gamut_exchange_set_rows(raw, &id, 1, &err) == 0);
+  CHECK(gamut_exchange_add_support(raw, "rig", "m", &id, 1, xy, 2, &err) == 0);
+  CHECK(gamut_exchange_add_changing_support(raw, "frame", "m", &id, 1, offsets, 2,
+                                            &id, 1, xy, 2, offsets, 1, &err) == 0);
+  int64_t n = -1, refs = -1;
+  CHECK(gamut_exchange_cell_counts(raw, 1, &n, &refs, &err) == 0 && n == 0 && refs == 0);
+  CHECK(gamut_exchange_set_cells(raw, "frame", &id, 1, &type, 1, offsets, 2, &id, 1, &err) != 0);
+  // Counts and total bytes are decided before consuming any arrays.
+  for (const int64_t count : {int64_t{1} << 28, (int64_t{1} << 28) + 1}) {
+    CHECK(c_outcome(gamut_exchange_set_cells(raw, "rig", nullptr, 1, nullptr, 1, nullptr, 2,
+                                             nullptr, count, &err), err) == "X11");
+  }
+  CHECK(gamut_exchange_set_cells(raw, "rig", &id, 1, &type, 0, offsets, 2, &id, 1, &err) != 0);
+  CHECK(gamut_exchange_set_cells(raw, "rig", &id, 1, &type, 1, offsets, 2, nullptr, 1, &err) != 0);
+  CHECK(gamut_exchange_cell_counts(raw, 0, &n, &refs, &err) == 0 && n == 0 && refs == 0);
+  CHECK(gamut_exchange_set_cells(raw, "rig", &id, 1, &type, 1, offsets, 2, &id, 1, &err) == 0);
+  CHECK(gamut_exchange_set_cells(raw, "rig", &id, 1, &type, 1, offsets, 2, &id, 1, &err) != 0);
+  CHECK(gamut_exchange_cell_counts(raw, 0, &n, &refs, &err) == 0 && n == 1 && refs == 1);
+  int64_t cell = -1, bounds[] = {-1, -1}, node = -1;
+  uint8_t code = 0;
+  CHECK(gamut_exchange_cells(raw, 0, &cell, 1, &code, 1, bounds, 2, &node, 0, &err) != 0);
+  CHECK(cell == -1 && code == 0 && bounds[0] == -1 && bounds[1] == -1 && node == -1);
+  CHECK(gamut_exchange_cells(raw, 0, &cell, 1, &code, 1, bounds, 2, &node, 1, &err) == 0);
+  CHECK(cell == id && code == type && bounds[0] == 0 && bounds[1] == 1 && node == id);
+}
+
 void test_coordinate_counts() {
   Handle s = handle();
   gamut_error err;
@@ -1506,6 +1539,7 @@ int main() {
   // The C interface.
   test_c_roundtrip();
   test_coordinate_counts();
+  test_cell_buffers();
   test_c_misuse();
   test_c_sentinels();
   test_c_two_supports();

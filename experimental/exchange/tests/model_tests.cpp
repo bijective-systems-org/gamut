@@ -779,7 +779,20 @@ void test_port_dimensions() {
   const Model reverse_model = open_model(file("reverse.nc"));
   CHECK(prepare(reverse_model.get(), layout.get(), {row}).outcome == "ok");
   CHECK(prepare(reverse_model.get(), shifted.get(), {row}).outcome == "P2");
+  CHECK(create_model(make(-0., 1).get(), reverse, "zero.nc") == "ok");
+  const Model zero = open_model(file("zero.nc"));
+  CHECK(prepare(zero.get(), make(+0., 1).get(), {row}).outcome == "ok");
   CHECK(prepare(m.get(), make(6, 2).get(), {row}).outcome == "P2");
+  // The model has no connectivity. Neither port can acquire cells.
+  const Study meshed = make(6, 1);
+  const int64_t edge = 12, offsets[] = {0, 2};
+  const uint8_t line = 3;
+  CHECK(gamut_exchange_set_cells(meshed.get(), "right", &edge, 1, &line, 1,
+                                 offsets, 2, right, 2, &err) == 0);
+  CHECK(create_model(meshed.get(), ModelArgs(), "cell_output.nc") == "M3");
+  CHECK(create_model(meshed.get(), reverse, "cell_input.nc") == "M3");
+  CHECK(prepare(reverse_model.get(), meshed.get(), {row}).outcome == "P2");
+  CHECK(prepare(m.get(), meshed.get(), {row}).outcome == "ok");
   const Prepared p = prepare(m.get(), layout.get(), {row});
   CHECK(p.outcome == "ok");
   if (!p.request) return;
@@ -788,6 +801,8 @@ void test_port_dimensions() {
   a.values = {10, 15};
   CHECK(write_answer(p.request.get(), a, "mixed_output.nc") == "ok");
   const Study answer = open_study(file("mixed_output.nc"));
+  CHECK(outcome(gamut_exchange_set_cells(answer.get(), "right", &edge, 1, &line, 1,
+                                         offsets, 2, right, 2, &err), err) == "P7");
   for (int64_t i : {0, 1}) {
     CHECK(gamut_exchange_support_dimensions(answer.get(), i, &d, &err) == 0);
     CHECK(gamut_exchange_support_sites_nd(answer.get(), i, d, ids, 2, points, 6, &err) == 0);

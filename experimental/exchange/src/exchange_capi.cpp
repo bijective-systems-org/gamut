@@ -474,6 +474,30 @@ int gamut_exchange_add_support_nd(
   }
 }
 
+int gamut_exchange_set_cells(
+    gamut_exchange* s, const char* support, const int64_t* cell_ids, int64_t n_cells,
+    const uint8_t* types, int64_t n_types, const int64_t* offsets, int64_t n_offsets,
+    const int64_t* node_ids, int64_t n_node_ids, gamut_error* err) {
+  try {
+    clear(err);
+    ex::Study& study = buildable(s);
+    const auto name = text_in(support, kMaxInputBytes, "the support");
+    const auto count = count_in(n_cells, ex::kMaxSites, "cell IDs");
+    const auto refs = count_in(n_node_ids, ex::kMaxValues, "cell node IDs");
+    ex::check_cell_counts(count, count_in(n_types, ex::kMaxSites, "cell types"),
+                          count_in(n_offsets, ex::kMaxSites + 1, "cell offsets"),
+                          refs, ex::support_path(name));
+    ex::check_cell_bytes_with(study, count, refs);
+    ex::set_cells(study, name, {array_in(cell_ids, n_cells, ex::kMaxSites, "cell IDs"),
+                                array_in(types, n_types, ex::kMaxSites, "cell types"),
+                                array_in(offsets, n_offsets, ex::kMaxSites + 1, "cell offsets"),
+                                array_in(node_ids, n_node_ids, ex::kMaxValues, "cell node IDs")});
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
 int gamut_exchange_add_changing_support(gamut_exchange* s, const char* name, const char* units,
                                         const int64_t* instance_ids, int64_t n_instances,
                                         const int64_t* geometry, int64_t n_geometry,
@@ -1176,6 +1200,41 @@ int gamut_exchange_support_sites_nd(
     fits(points, points_capacity, sup.points.size(), "the coordinates");
     array_out(sup.site_ids, site_ids, ids_capacity, "the site IDs");
     array_out(sup.points, points, points_capacity, "the coordinates");
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_cell_counts(const gamut_exchange* s, int64_t index, int64_t* n_cells,
+                                int64_t* n_node_ids, gamut_error* err) {
+  try {
+    clear(err);
+    const auto& cells = at_index(study_of(s).supports, index, "support").cells;
+    put(n_cells, cells ? count_of(cells->ids.size()) : 0);
+    put(n_node_ids, cells ? count_of(cells->node_ids.size()) : 0);
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_cells(
+    const gamut_exchange* s, int64_t index, int64_t* cell_ids, int64_t ids_capacity,
+    uint8_t* types, int64_t types_capacity, int64_t* offsets, int64_t offsets_capacity,
+    int64_t* node_ids, int64_t nodes_capacity, gamut_error* err) {
+  try {
+    clear(err);
+    const auto& cells = at_index(study_of(s).supports, index, "support").cells;
+    need(cells.has_value(), "the support has no cells");
+    fits(cell_ids, ids_capacity, cells->ids.size(), "the cell IDs");
+    fits(types, types_capacity, cells->types.size(), "the cell types");
+    fits(offsets, offsets_capacity, cells->offsets.size(), "the cell offsets");
+    fits(node_ids, nodes_capacity, cells->node_ids.size(), "the cell node IDs");
+    array_out(cells->ids, cell_ids, ids_capacity, "the cell IDs");
+    array_out(cells->types, types, types_capacity, "the cell types");
+    array_out(cells->offsets, offsets, offsets_capacity, "the cell offsets");
+    array_out(cells->node_ids, node_ids, nodes_capacity, "the cell node IDs");
     return 0;
   } catch (...) {
     return fail(err);

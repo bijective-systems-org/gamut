@@ -106,6 +106,24 @@ struct Metadata {
 
 enum class SupportKind { Fixed, Changing };
 
+// The cells of a fixed support, in the producer's order. Cell k has the ID
+// ids[k], nonnegative and unique among the support's cells, in a namespace
+// of its own apart from site IDs; the VTK type types[k]; and the ordered
+// site IDs node_ids[offsets[k]] to node_ids[offsets[k + 1] - 1], each a
+// site of the support. `offsets` has one entry more than the cells, 0
+// first and node_ids.size() last, and each cell holds exactly the number
+// of sites its type has (three or more for a polygon). The order of a
+// cell's sites is kept as given: it carries orientation. Connectivity is
+// by site ID, never by site position. A collection holds at least one cell;
+// a support without cells has none at all. Nothing is inferred from the
+// cells: no edges, faces, regions or geometric quality.
+struct Cells {
+  std::vector<std::int64_t> ids;
+  std::vector<std::uint8_t> types;
+  std::vector<std::int64_t> offsets;
+  std::vector<std::int64_t> node_ids;
+};
+
 // Sites with int64 IDs and float64 points of `dimensions` coordinates
 // each, 1 to 3: site i has site_ids[i] and the point
 // points[d i] to points[d i + d - 1], d = dimensions, all in `units`. The
@@ -137,9 +155,10 @@ struct Support {
   std::vector<std::int64_t> geometry;      // changing only
   std::vector<std::int64_t> selectors;     // changing only
   std::vector<std::int64_t> row_offsets;   // changing only
-  // Coordinates per point, last so that existing initialization is
-  // unchanged and means two.
+  // Coordinates per point. Existing initializers use the default of two.
   std::size_t dimensions = 2;
+  // The optional cells of a fixed support; absent on a changing one.
+  std::optional<Cells> cells = std::nullopt;
 
   bool changing() const { return kind == SupportKind::Changing; }
 };
@@ -715,8 +734,34 @@ void check_site_counts(std::size_t sites, std::size_t coordinates, const std::st
 // A support apart from its rows: name, units, width, points and site IDs; for a
 // changing one also its counts, instance IDs and geometry, checked before
 // anything is indexed by them (X13 for the geometry). A fixed support holds
-// none of the changing vectors (X2).
+// none of the changing vectors (X2). Its cells, when present: their lengths
+// as check_cell_counts decides them; each cell ID nonnegative and unique
+// (X7); offsets 0 first, nondecreasing within the references, the last
+// their count (X14); each type one that internal::nodes_of_type knows,
+// holding that many sites, or three or more for a polygon (X14); each
+// reference a site ID of the support (X14). A changing support has no cells
+// (X14). The order of a cell's sites is not judged, nor a site repeated
+// within a cell: geometric quality is not the format's.
 void check_support(const Support& s);
+// The lengths of a cell collection as a builder's caller or a file states
+// them, before any vector is read: cell IDs, types, offsets and site
+// references. At most kMaxSites cells and kMaxValues references (X11); at
+// least one cell, one type per cell, one offset more than the cells and at
+// least one reference per cell (X14). Decided from the counts alone.
+void check_cell_counts(std::size_t cells, std::size_t types, std::size_t offsets,
+                       std::size_t refs, const std::string& path);
+// The bytes read in total (SPEC.md section 5) once `study` holds one more
+// cell collection of `cells` cells and `refs` site references: 8 per cell
+// ID, 1 per type, 8 per offset (cells + 1) and 8 per reference. Refused
+// (X11) above the limit, and for counts above kMaxSites cells or kMaxValues
+// references, so nothing overflows. Only counts are read.
+void check_cell_bytes_with(const Study& study, std::size_t cells, std::size_t refs);
+// Gives the fixed support `support` of `study` the cells `cells` once they
+// are decided against it: the support exists (X3) and is fixed (X14), it has
+// no cells yet (X14), the cells are valid as check_support decides them and
+// the study's bytes with them fit (X11). A prediction takes none (P7).
+// A refusal leaves the study unchanged.
+void set_cells(Study& study, const std::string& support, Cells cells);
 // The parts of a changing support that depend on the rows, for a study of
 // `rows` rows: one selector per row, each a position in the catalog, and
 // row offsets equal entry by entry to those the selectors derive (X13),

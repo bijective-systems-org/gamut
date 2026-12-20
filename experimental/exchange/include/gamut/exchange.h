@@ -154,6 +154,14 @@ GAMUT_API int gamut_exchange_add_support_nd(
     gamut_exchange* s, const char* name, const char* units, int64_t dimensions,
     const int64_t* site_ids, int64_t n_sites, const double* points, int64_t n_point_values,
     gamut_error* err);
+/* Add cells once to an existing fixed support. Each cell has a local ID
+ * and a VTK type. Its ordered site IDs are node_ids[offsets[i]..offsets[i+1])
+ * in this support, regardless of their positions in site_ids. Supply
+ * n_cells > 0, n_types = n_cells and n_offsets = n_cells + 1. */
+GAMUT_API int gamut_exchange_set_cells(
+    gamut_exchange* s, const char* support, const int64_t* cell_ids, int64_t n_cells,
+    const uint8_t* types, int64_t n_types, const int64_t* offsets, int64_t n_offsets,
+    const int64_t* node_ids, int64_t n_node_ids, gamut_error* err);
 /* --- Changing supports (SPEC.md section 2.9) -------------------------------
  * A changing support is a catalog of point sets, its instances, from which
  * each row selects one.  A node quantity on it holds, for each row in row
@@ -569,6 +577,15 @@ GAMUT_API int gamut_exchange_support_sites(const gamut_exchange* s, int64_t inde
 GAMUT_API int gamut_exchange_support_sites_nd(
     const gamut_exchange* s, int64_t index, int64_t dimensions, int64_t* site_ids,
     int64_t ids_capacity, double* points, int64_t points_capacity, gamut_error* err);
+/* At support index, both counts are zero if there are no cells. */
+GAMUT_API int gamut_exchange_cell_counts(const gamut_exchange* s, int64_t index, int64_t* n_cells,
+                                          int64_t* n_node_ids, gamut_error* err);
+/* For a support with cells, allocate n_cells IDs and types, n_cells + 1
+ * offsets and n_node_ids site IDs. Pass NULL for any unwanted output. */
+GAMUT_API int gamut_exchange_cells(
+    const gamut_exchange* s, int64_t index, int64_t* cell_ids, int64_t ids_capacity,
+    uint8_t* types, int64_t types_capacity, int64_t* offsets, int64_t offsets_capacity,
+    int64_t* node_ids, int64_t nodes_capacity, gamut_error* err);
 /* Any support: *kind is GAMUT_EXCHANGE_FIXED_SUPPORT or _CHANGING_SUPPORT;
  * *n_sites its stored sites, a fixed support's or all of a changing
  * support's catalog.  For a changing support *n_instances is the catalog's
