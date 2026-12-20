@@ -120,6 +120,8 @@ const Quantity& input_of(const Model& m, const Study& query) {
        qp + " declares a vector component in the query, which a prediction's input does not "
             "carry",
        qp);
+  need(!q->round_bits, "P2",
+       qp + " declares round_bits in the query, which a prediction's input does not carry", qp);
   need(q->units == p.units, "P2",
        qp + " is in " + quoted(q->units) + " in the query and " + quoted(p.units) +
            " at the model's input",
@@ -277,6 +279,10 @@ Model model_ports(const Study& layout, const std::string& input, const std::stri
     need(q->component.empty(), "M3",
          quantity_path(name) +
              " declares a vector component, which a model's port does not carry",
+         path);
+    // Nor a BitRound declaration: refused, never dropped.
+    need(!q->round_bits, "M3",
+         quantity_path(name) + " declares round_bits, which a model's port does not carry",
          path);
     // A prediction takes and gives float64 values, so a port is float64.
     need(q->values.dtype() == DType::Float64, "M3",

@@ -10,6 +10,7 @@
 #include <utility>
 
 #include "names.hpp"
+#include "schema.hpp"
 #include "types.hpp"
 #include "units.hpp"
 #include "writer.hpp"
@@ -1325,6 +1326,9 @@ void check_attribution(const Study& study) {
   need(in->component.empty() && out->component.empty(), "P7",
        "a prediction's input and output declare no vector component; a model's ports carry none",
        path);
+  need(!in->round_bits && !out->round_bits, "P7",
+       "a prediction's input and output cannot declare round_bits",
+       path);
 }
 
 void check_rows(const std::vector<std::int64_t>& rows) {
@@ -1943,9 +1947,30 @@ void check_value(std::int64_t v, std::uint8_t code, std::uint64_t index,
   check_typed_value(v, code, index, path);
 }
 
+namespace {
+
+// Check the proposed role and precision together, whichever is set last.
+void check_round_bits(const Quantity& q, const std::string& role,
+                      const std::optional<std::int64_t>& bits) {
+  if (!bits) return;
+  const std::string path = quantity_path(q.name);
+  need(q.association != Association::Constant && role.empty(), "X2",
+       path + " is " + (role.empty() ? quantity_description(q) : std::string("an input")) +
+           ". Only results can declare round_bits",
+       path);
+  const DType dtype = q.values.dtype();
+  need(internal::valid_round_bits(dtype, *bits), "X2",
+       path + ": round_bits is " + format_i64(*bits) + " on " + dtype_name(dtype) +
+           " values. Use 1 to 22 on float32 or 1 to 51 on float64. Omit it on int64",
+       path);
+}
+
+}  // namespace
+
 void check_declaration(const Quantity& q, const std::string& role,
                        const std::optional<double>& lower, const std::optional<double>& upper) {
   const std::string path = quantity_path(q.name);
+  check_round_bits(q, role, q.round_bits);
   need(lower.has_value() == upper.has_value(), "X2",
        path + " has one limit without the other; an input's limits are a lower and an upper "
               "limit together, or neither",
@@ -2020,6 +2045,13 @@ void declare_input(Study& study, const std::string& quantity,
     q.upper = upper_before;
     throw;
   }
+}
+
+void set_round_bits(Study& study, const std::string& quantity, std::optional<std::int64_t> bits) {
+  need(!study.attribution, "P7", "a prediction cannot declare round_bits", "attribution");
+  Quantity& q = quantity_named(study, quantity);
+  check_round_bits(q, q.role, bits);
+  q.round_bits = bits;
 }
 
 namespace {

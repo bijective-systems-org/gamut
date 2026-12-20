@@ -381,6 +381,10 @@ const char* const kComponentAxes[kMaxDimensions] = {"x", "y", "z"};
 // `component`, only on a node or cell result, says which vector it is a
 // component of and along which axis, independently of `relation`;
 // check_components decides it against the study.
+//
+// Optional BitRound declaration on a floating result (gamut/1 section 11.3).
+// Its presence never changes the values.
+// check_declaration decides where it may stand and its count.
 struct Quantity {
   std::string name;
   std::string units;
@@ -395,6 +399,7 @@ struct Quantity {
   std::optional<std::string> run_group;
   Relation relation;
   Component component;
+  std::optional<std::int64_t> round_bits;
 };
 
 // The roles an input declaration names.
@@ -896,7 +901,11 @@ void check_value(std::int64_t v, std::uint8_t code, std::uint64_t index, const s
 // each limit finite and not netCDF's default double fill value (X8), lower
 // <= upper (X7). An empty role with no limits declares nothing. A quantity
 // with a run group keeps the role "time" (X2): a declaration that would
-// drop it is refused, never applied with the link lost.
+// drop it is refused, never applied with the link lost. A quantity
+// declaring round_bits stays a result (X2), so a role is refused beside it.
+// round_bits stands only on a row, node or cell quantity declaring no role,
+// with a count internal::valid_round_bits accepts for its element type,
+// none for int64 (X2).
 void check_declaration(const Quantity& q, const std::string& role,
                        const std::optional<double>& lower, const std::optional<double>& upper);
 // Gives `q` that declaration once check_declaration accepts it. An absent
@@ -967,6 +976,9 @@ void check_components(const Study& study, const Quantity* pending = nullptr);
 // An empty pair clears the component. Validate the whole group and
 // leave the old declaration intact on failure.
 void set_component(Study& study, const std::string& quantity, Component component);
+// Replace or clear the declaration. Check against the existing role first.
+// A refusal leaves the quantity unchanged.
+void set_round_bits(Study& study, const std::string& quantity, std::optional<std::int64_t> bits);
 // Adds `l` to `study` once it is decided against it: its name free (X3),
 // room for one more label (X11), check_row_label for the study's rows, not a
 // second status label (X2), and its bytes within the limit (X11). A

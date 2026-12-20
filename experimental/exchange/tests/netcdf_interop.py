@@ -67,7 +67,7 @@ def write(path):
         put("cycles", ("row",), COUNTS, gamut_kind="scalar", units="1", gamut_dtype="int64",
             gamut_role="design", gamut_lower=np.float64(-0.0), gamut_upper=np.float64(2**54))
         put("flux", ("row", "wall"), FLUX, gamut_kind="node", units="W m-2",
-            gamut_support="wall", gamut_dtype="float32")
+            gamut_support="wall", gamut_dtype="float32", gamut_round_bits=np.int64(22))
         put("gamut_reason_flux", ("row", "wall"), np.isnan(FLUX).astype("u1"), gamut_kind="reasons")
 
 
@@ -78,6 +78,7 @@ def check_copy(lib, src, dst):
         np.testing.assert_equal(study.revision(), (4, None))
         np.testing.assert_equal(study.input("cycles"), ("design", (-0.0, 2**54)))
         np.testing.assert_equal(study.input("pressure"), None)
+        np.testing.assert_equal(study.round_bits("pressure"), None)
         np.testing.assert_equal(study.describe("serial"), ("1", None, []))
         np.testing.assert_equal(study.constant("serial")[()], 2**53 + 1)
         np.testing.assert_equal(study.constant("area").dtype, np.dtype("f4"))
@@ -101,6 +102,7 @@ def check_copy(lib, src, dst):
         np.testing.assert_equal(counts, COUNTS[::-1])
         np.testing.assert_equal(codes, [0, 0])
         flux, codes = study.block("flux", ROWS)
+        np.testing.assert_equal(study.round_bits("flux"), 22)
         np.testing.assert_equal(flux.dtype, FLUX.dtype)
         np.testing.assert_equal(flux, FLUX)
         np.testing.assert_equal(codes, np.isnan(FLUX))
@@ -131,6 +133,8 @@ def check_copy(lib, src, dst):
         np.testing.assert_equal(f["low"].gamut_of, "pressure")
         np.testing.assert_equal(f["slope"].gamut_with_respect_to, "time")
         np.testing.assert_equal(f["pressure"].units, "Pa")
+        np.testing.assert_equal(f["flux"].gamut_round_bits, 22)
+        np.testing.assert_equal(f["flux"][:].tobytes(), FLUX.tobytes())
         np.testing.assert_equal(f["pressure"].dimensions, ("row", "wall"))
         np.testing.assert_equal(f["pressure"][:], VALUES)
         np.testing.assert_equal(np.signbit(f["pressure"][0, 1]), True)
@@ -483,6 +487,39 @@ def check_notes(lib, folder):
             np.testing.assert_equal(back.notes(), limit)
 
 
+def check_precision(lib, folder):
+    with lib.new_study() as s:
+        s.set_rows(ROWS)
+        s.add_index_axis("band", 2)
+        s.add_quantity_on_axes("p", "Pa", np.ones((2, 2)), ("band",))
+        s.add_typed_quantity("n", "1", COUNTS)
+        s.add_quantity("x", "m", np.ones(2))
+        s.set_round_bits("p", np.int64(51))
+        for name, bits in [("n", 4), ("p", 52), ("p", 0), ("p", -1), ("p", 2**32 + 1)]:
+            with np.testing.assert_raises(ExchangeError) as err:
+                s.set_round_bits(name, bits)
+            np.testing.assert_equal(err.exception.rule, "X2")
+            np.testing.assert_equal(s.round_bits("p"), 51)
+            np.testing.assert_equal(s.round_bits("n"), None)
+        for value, error in [(True, TypeError), (1.25, TypeError), (2**64 + 5, ValueError)]:
+            with np.testing.assert_raises(error):
+                s.set_round_bits("p", value)
+        s.set_round_bits("x", 1)
+        with np.testing.assert_raises(ExchangeError):
+            s.declare_input("x", "condition")
+        np.testing.assert_equal(s.input("x"), None)
+        np.testing.assert_equal(s.round_bits("x"), 1)
+        s.set_round_bits("x", None)
+        s.declare_input("x", "condition")
+        with np.testing.assert_raises(ExchangeError):
+            s.set_round_bits("x", 2)
+        out = folder / "bands.nc"
+        s.create(out)
+    with netCDF4.Dataset(out) as f:
+        np.testing.assert_equal(f["p"].gamut_round_bits, 51)
+        np.testing.assert_equal("gamut_round_bits" in f["x"].ncattrs(), False)
+
+
 def check_components(lib, folder):
     # Equally shaped quantities need the same support and ordered axes.
     with lib.new_study() as s:
@@ -556,6 +593,8 @@ def check_cell_fields(lib, folder):
         s.declare_input("speed", "condition")
         s.add_cell_quantity("flux", "W/m2", flux[k, faces_order][None], "shell",
                             ("band",), reasons[k, faces_order][None])
+        if conflict != "undeclared":
+            s.set_round_bits("flux", 3 if conflict == "bits" else 2)
         if conflict != "ungrouped":
             s.set_component("flux", "heat", "x" if conflict == "axis" else "y")
         s.add_cell_quantity("slope", "W s/m3", np.ones((1, 4, 2)), "shell", ("band",))
@@ -584,7 +623,7 @@ def check_cell_fields(lib, folder):
             base.add_row_label("zone", "group", ["a"], np.array([0], dtype="i4"))
         np.testing.assert_equal(err.exception.rule, "X3")
         for conflict in ("field", "absent", "code", "dictionary", "domain", "width",
-                         "axis", "ungrouped", None):
+                         "axis", "ungrouped", "bits", "undeclared", None):
             with lib.new_study() as batch:
                 fill(batch, 1, [2, 3, 0, 1], [1, 3, 2, 0], conflict)
                 if conflict:
@@ -606,6 +645,8 @@ def check_cell_fields(lib, folder):
         np.testing.assert_equal(study.cell_block("hits", "shell", ROWS)[0], counts)
         np.testing.assert_equal(study.component("flux"), ("heat", "y"))
         np.testing.assert_equal(study.component("slope"), None)
+        np.testing.assert_equal(study.round_bits("flux"), 2)
+        np.testing.assert_equal(study.round_bits("slope"), None)
         np.testing.assert_equal(study.cell_block("flux", "shell", ROWS), (flux, reasons))
         block = study.cell_block("flux", "shell", ROWS[::-1].copy(),
                                  {"shell": (1, 2), "band": (1, 1)})
@@ -679,6 +720,7 @@ def check_support_revision(lib, folder):
         s.add_changing_support("frame", "m", instances, offsets, catalog_ids, points,
                                np.array([0], dtype="i8"))
         s.add_quantity("speed", "m/s", ids.astype("f8") + batch, "frame")
+        s.set_round_bits("speed", 3 if conflict == "precision" else 1)
         s.add_quantity("pressure", "Pa", ids.astype("f8")[None, :] + batch, "fixed")
 
     dst = folder / "frames.nc"
@@ -686,7 +728,7 @@ def check_support_revision(lib, folder):
         base.set_text("file_id", "rig")
         base.set_revision(1)
         fill(base, False)
-        for case in ("empty", "z", "width"):
+        for case in ("empty", "z", "width", "precision"):
             with lib.new_study() as batch:
                 fill(batch, True, case)
                 with np.testing.assert_raises(ExchangeError) as error:
@@ -710,6 +752,7 @@ def check_support_revision(lib, folder):
         np.testing.assert_equal(study.quantity("pressure")[2], [[3., 9.], [4., 10.]])
         block = study.changing_block("speed", "frame", np.array([11, 12], dtype="i8"))
         np.testing.assert_equal(block.values, [3., 9., 4., 10.])
+        np.testing.assert_equal(study.round_bits("speed"), 1)
 
 
 def check_revision(lib, dst):
@@ -797,6 +840,12 @@ def check_conflicts(lib, src, dst):
         row = f["row"].attrs[dim]
         wall = f["wall"].attrs[dim]
     check_changes(lib, src, dst, [
+        ("time", "gamut_round_bits", np.int64(10), "X2"),
+        ("area", "gamut_round_bits", np.int64(10), "X2"),
+        ("pressure", "gamut_round_bits", np.int32(10), "X4"),
+        ("pressure", "gamut_round_bits", np.array([2, 3], "i8"), "X4"),
+        ("pressure", "gamut_round_bits", np.int64(2**32 + 10), "X2"),
+        ("flux", "gamut_round_bits", np.int64(23), "X2"),
         ("time", "gamut_vector", "rate", "X2"),
         ("area", "gamut_component", "x", "X2"),
         ("pressure", coords, [wall, row], "X6"),
@@ -890,6 +939,7 @@ if __name__ == "__main__":
         check_copy(library, source, Path(folder) / "copy.nc")
         check_support_dimensions(library, Path(folder))
         check_cells(library, Path(folder))
+        check_precision(library, Path(folder))
         check_components(library, Path(folder))
         check_notes(library, Path(folder))
         check_cell_fields(library, Path(folder))

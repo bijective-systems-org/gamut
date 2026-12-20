@@ -7,6 +7,7 @@ Runnable examples of the `gamut-draft/2` C interface. The
 |---|---|
 | [quickstart.py](quickstart.py) | scalar rows without a support, written and read back |
 | [notes.py](notes.py) | distinguish a file's distribution statement from a marking on a probe |
+| [precision.py](precision.py) | read a solver’s precision declaration separately from the storage type |
 | [runs.py](runs.py) | the last observation in a held-out run, using the split, group and time declarations |
 | [limits.py](limits.py) | a quantile selected by its target, compared with a constant in the same units |
 | [vibration.py](vibration.py) | fixed frequency and direction axes, a withheld value, and a block read by row ID, coordinate and label |

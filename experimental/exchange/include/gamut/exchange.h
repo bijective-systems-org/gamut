@@ -398,6 +398,16 @@ GAMUT_API int gamut_exchange_quantity_relation(const gamut_exchange* s, int64_t 
                                                double* q, char* with_respect_to,
                                                size_t with_respect_to_size, gamut_error* err);
 
+/* --- Declared precision --------------------------------------------------
+ * Record the producer's BitRound mantissa count for a floating result.
+ * This never rounds a value. Use 1 to 22 for float32 or 1 to 51 for
+ * float64. Pass present = 0 to clear it. Failure leaves it unchanged.
+ * The reader sets *present to 0 or 1 and writes *bits only if present. */
+GAMUT_API int gamut_exchange_set_round_bits(gamut_exchange* s, const char* quantity,
+                                            int present, int64_t bits, gamut_error* err);
+GAMUT_API int gamut_exchange_quantity_round_bits(const gamut_exchange* s, int64_t index,
+                                                 int* present, int64_t* bits, gamut_error* err);
+
 /* --- Vector components ----------------------------------------------------
  * A field can name its vector and its component along a coordinate
  * axis ("x", "y" or "z"). A vector may be incomplete. Its fields
@@ -618,8 +628,8 @@ GAMUT_API int gamut_exchange_open(const char* path, gamut_exchange** out, gamut_
  * that becomes the parent. The batch has no file_id, revision or
  * parent_revision (R1), no description, note or keyed notes and the
  * same marking as base (R2). Supply new row IDs and the same supports,
- * axes, quantities (including input declarations, run groups, relationships
- * and vector components), correspondences, row
+ * axes, quantities (including input declarations, run groups, relationships,
+ * vector components and declared precision), correspondences, row
  * labels (role, dtype and dictionary in the same order) and
  * generalisation group (rules R1 to R4).  Each row label takes base's
  * codes, then batch's.  Match fixed sites and cells by local ID in

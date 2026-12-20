@@ -94,7 +94,8 @@ bool same_axis(const Axis& a, const Axis& b) {
 bool same_values(const Quantity& a, const Quantity& b) {
   return a.units == b.units && a.association == b.association && a.support == b.support &&
          a.axes == b.axes && same_declaration(a, b) && a.relation == b.relation &&
-         a.component == b.component && a.reasons == b.reasons && same_bits(a.values, b.values);
+         a.component == b.component && a.round_bits == b.round_bits && a.reasons == b.reasons &&
+         same_bits(a.values, b.values);
 }
 
 bool same_pairs(const Correspondence& a, const Correspondence& b) {

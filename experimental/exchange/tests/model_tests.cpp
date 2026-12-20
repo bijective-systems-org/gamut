@@ -840,6 +840,12 @@ void test_port_dimensions() {
   CHECK(create_model(directed.get(), reverse, "component_input.nc") == "M3");
   CHECK(prepare(reverse_model.get(), directed.get(), {row}).outcome == "P2");
   CHECK(prepare(m.get(), directed.get(), {row}).outcome == "ok");
+  const Study rounded = make(6, 1);
+  CHECK(gamut_exchange_set_round_bits(rounded.get(), "flux_right", 1, 10, &err) == 0);
+  CHECK(create_model(rounded.get(), ModelArgs(), "rounded_output.nc") == "M3");
+  CHECK(create_model(rounded.get(), reverse, "rounded_input.nc") == "M3");
+  CHECK(prepare(reverse_model.get(), rounded.get(), {row}).outcome == "P2");
+  CHECK(prepare(m.get(), rounded.get(), {row}).outcome == "ok");
   // The model has no connectivity. Neither port can acquire cells.
   const Study meshed = make(6, 1);
   const int64_t edge = 12, offsets[] = {0, 2};
@@ -1216,6 +1222,8 @@ void test_prediction() {
   CHECK(outcome(gamut_exchange_set_text(result.get(), "note", "edited", &err), err) == "P7");
   CHECK(outcome(gamut_exchange_set_notes(result.get(), nullptr, 0, &err), err) == "P7");
   CHECK(outcome(gamut_exchange_set_component(result.get(), "flux_right", "heat", "x", &err),
+                err) == "P7");
+  CHECK(outcome(gamut_exchange_set_round_bits(result.get(), "flux_right", 1, 10, &err),
                 err) == "P7");
   CHECK(outcome(gamut_exchange_set_revision(result.get(), 5, 0, 0, &err), err) == "P7");
   CHECK(outcome(gamut_exchange_set_rows(result.get(), &id, 1, &err), err) == "P7");

@@ -64,6 +64,7 @@ const char kWithRespectToAttr[] = "gamut_with_respect_to";
 // to and the axis it is along, both text, both or neither, never empty.
 const char kVectorAttr[] = "gamut_vector";
 const char kComponentAttr[] = "gamut_component";
+const char kRoundBitsAttr[] = "gamut_round_bits";
 // The study's generalisation group, at the root: the name of a group label.
 const char kGeneralisationGroupAttr[] = "generalisation_group";
 const char kFromAttr[] = "gamut_from";
@@ -537,6 +538,7 @@ void write_layout(File& f, const Study& s) {
     const Component& c = q.component;
     if (!c.vector.empty()) f.write_attr(path, kVectorAttr, text(c.vector));
     if (!c.axis.empty()) f.write_attr(path, kComponentAttr, text(c.axis));
+    if (q.round_bits) f.write_attr(path, kRoundBitsAttr, AttrValue::integer(*q.round_bits));
     // The reasons on the same dimensions and scales; none when every value
     // is present.
     if (!q.reasons.empty()) {
@@ -1496,7 +1498,8 @@ Quantity Reader::read_quantity(const std::string& name, const std::string& kind,
                      {kRunGroupAttr, AttrKind::Text}, {kOfAttr, AttrKind::Text},
                      {kStatisticAttr, AttrKind::Text}, {kMethodAttr, AttrKind::Text},
                      {kQAttr, AttrKind::Float}, {kWithRespectToAttr, AttrKind::Text},
-                     {kVectorAttr, AttrKind::Text}, {kComponentAttr, AttrKind::Text}},
+                     {kVectorAttr, AttrKind::Text}, {kComponentAttr, AttrKind::Text},
+                     {kRoundBitsAttr, AttrKind::Int}},
                     subject);
     const auto support = attrs.find(kSupportAttr);
     need(support != attrs.end(), "X2",
@@ -1510,7 +1513,7 @@ Quantity Reader::read_quantity(const std::string& name, const std::string& kind,
                      {kUpperAttr, AttrKind::Float}, {kRunGroupAttr, AttrKind::Text},
                      {kOfAttr, AttrKind::Text}, {kStatisticAttr, AttrKind::Text},
                      {kMethodAttr, AttrKind::Text}, {kQAttr, AttrKind::Float},
-                     {kWithRespectToAttr, AttrKind::Text}},
+                     {kWithRespectToAttr, AttrKind::Text}, {kRoundBitsAttr, AttrKind::Int}},
                     subject);
     // The kind says whether a row quantity has fixed axes: a scalar has
     // none, an array one or more.
@@ -1578,6 +1581,8 @@ Quantity Reader::read_quantity(const std::string& name, const std::string& kind,
   // decided with the declaration, what it names by validation (X2, X3).
   const auto run_group = attrs.find(kRunGroupAttr);
   if (run_group != attrs.end()) q.run_group = run_group->second.as_text();
+  const auto round_bits = attrs.find(kRoundBitsAttr);
+  if (round_bits != attrs.end()) q.round_bits = round_bits->second.as_int();
   // The declaration as stored, decided by the core's one check once the
   // reasons are known: an empty gamut_role is refused, never read as absent.
   const auto role = attrs.find(kRoleAttr);

@@ -253,6 +253,19 @@ An absent direction says nothing about its value. A missing reading
 of a declared component follows section 2.6. The format performs no
 coordinate transformation or vector arithmetic.
 
+### 2.5.6 Declared precision
+
+A floating result may carry `gamut_round_bits`, the producer's statement
+of how many explicit fraction bits it kept with BitRound. Use 1 to 22 for
+float32 or 1 to 51 for float64. The count applies to the whole quantity.
+It is independent of any declaration on a related result or another
+vector component. Absence makes no claim.
+
+The declaration never changes a value. Readers check the type and count
+without trying to infer precision or accuracy from the samples. Writers
+preserve the supplied values, including any extra bits. The declaration
+does not apply to inputs, constants, model ports or attributed predictions.
+
 ### 2.6 Missing values
 
 A float32 or float64 result may miss values. An int64 quantity must be
@@ -572,6 +585,8 @@ changes, define one shared dimension without a variable,
 - Store the names and descriptions in section 2.5.4 as text attributes
   on the result that declares the relationship. Store `gamut_q` in the
   same float64 encoding as bounds.
+- Store `gamut_round_bits` as a little-endian int64 attribute on the
+  result, scalar or a one-element vector from a netCDF writer.
 - For each numeric quantity `Q`, omit `gamut_dtype` for float64.
   For float32 or int64, store that exact type name in `gamut_dtype`.
   The dataset must have the indicated element type, even for zero rows.
@@ -670,7 +685,7 @@ message.
 | Rule | Refused |
 |---|---|
 | X1 | not HDF5; no `gamut_draft` marker; a marker other than `gamut-draft/2` |
-| X2 | an incomplete or conflicting relationship or component, an invalid or repeated direction, a component on a non-field, unknown or unexpected content: attribute, member, group, link, `gamut_kind`, an object reached by more than one link, a missing required object; an invalid label or input role, a second status label, a run group on an input other than time, or unpaired bounds, an index axis with labels or units, a label axis without `gamut_labels`, or with units or coordinates; an empty `gamut_axes`; a scalar quantity with `gamut_axes`, or an array quantity without it; a reason plane of no quantity, or not marked `"reasons"` |
+| X2 | a precision declaration on an ineligible quantity or a count outside its range, an incomplete or conflicting relationship or component, an invalid or repeated direction, a component on a non-field, unknown or unexpected content: attribute, member, group, link, `gamut_kind`, an object reached by more than one link, a missing required object; an invalid label or input role, a second status label, a run group on an input other than time, or unpaired bounds, an index axis with labels or units, a label axis without `gamut_labels`, or with units or coordinates; an empty `gamut_axes`; a scalar quantity with `gamut_axes`, or an array quantity without it; a reason plane of no quantity, or not marked `"reasons"` |
 | X3 | an invalid method, target or derivative input, a direction outside the coordinate dimensions, or mismatched associations, axes or supports in a relationship or vector; a group reference that does not name a group label, an illegal, reserved, too long or duplicate name; an illegal, empty or too long label; a correspondence or mesh label on a changing support, a reference to a name that does not exist, including a fixed axis that is not an axis; a quantity using one axis twice |
 | X4 | a dataset or attribute not of its exact type |
 | X5 | a wrong rank or extent, a value array or reason plane whose length does not match its axes, a block reaching past its quantity or a quantity finished short (section 2.8), a label axis whose labels and positions differ in number, a resizable, chunked, compact, filtered or external dataset, a nonempty value dataset whose storage is not allocated |
@@ -792,7 +807,8 @@ nothing more.
 - Each constant retains one value. Require identical units, type and
   value bits, including the sign of zero. Require identical result
   relationships, including optional attributes. Keep the same vector
-  name and direction on each component in the base and batch (R3).
+  name and direction on each component in the base and batch. Both
+  sides must agree on the presence and value of `gamut_round_bits` (R3).
 - Row-dependent quantities retain the base's values followed by the
   batch's values for its rows. For each row, align node quantities
   by site ID and cell quantities by cell ID independently. Move the
@@ -814,7 +830,7 @@ Each input is first a valid study (section 2), and so is the result.
 |---|---|
 | R1 | a base without `file_id` and `revision`; `r` not greater than the base's revision; a batch with an identity (`file_id`, and so any `revision` or `parent_revision`), even the base's own |
 | R2 | a batch whose marking is not the base's (both absent, or byte for byte equal); a batch with a note, keyed notes or description, which the revision would drop |
-| R3 | conflicting label declarations, mesh codes at the same ID or group references, a support, axis, quantity, row label, mesh label or correspondence in one input and not the other; a support of another kind, coordinate count or units, a fixed support or a shared instance with a site ID missing or extra or a site at another point, a fixed support with a different cell ID set, type or ordered sequence of site IDs; an axis of the other kind, with other units, or with other coordinates or labels, or the same in another order; a quantity with another input declaration, element type, units, another association, on another support, or with other fixed axes or the same in another order; a correspondence between other supports, in the other direction, or with another set of pairs of site IDs |
+| R3 | conflicting label declarations, mesh codes at the same ID or group references, a support, axis, quantity, row label, mesh label or correspondence in one input and not the other; a support of another kind, coordinate count or units, a fixed support or a shared instance with a site ID missing or extra or a site at another point, a fixed support with a different cell ID set, type or ordered sequence of site IDs; an axis of the other kind, with other units, or with other coordinates or labels, or the same in another order; a quantity with another input declaration, precision declaration, element type, units, another association, on another support, or with other fixed axes or the same in another order; a correspondence between other supports, in the other direction, or with another set of pairs of site IDs |
 | R4 | a batch with no rows; a batch row ID that is a row of the base |
 
 The batch may list a support's sites, and a correspondence's pairs, in any
@@ -890,8 +906,8 @@ bytes. A reader needs no evaluator to open a model.
   The file may carry `parent_revision`, `note`, `marking`, descriptive text and keyed notes as in section 2.3.
 - **Ports.** Each port names a quantity, its units and its fixed support.
   The two quantities are distinct float64 node quantities with one value
-  per site. Neither port carries an input role, a result relationship
-  or a vector component declaration.
+  per site. Neither port carries an input role, a result relationship,
+  a vector component or a precision declaration.
   They use different supports. Both supports have at least one site and no cells.
   The four names share the namespace in section 2.1.
 - **Operator.** The application supplies an identifier of 1 to 255 bytes
@@ -939,7 +955,7 @@ the evaluator and checks its input data before use.
 |---|---|
 | M1 | a model read as a study or a study read as a model |
 | M2 | an invalid operator identity |
-| M3 | anything other than two distinct fixed supports without cells, a missing port, a port that is not a node quantity or has extra axes, a relationship or a vector declaration, or both ports naming the same quantity |
+| M3 | anything other than two distinct fixed supports without cells, a missing port, a port that is not a node quantity or has extra axes, a relationship, a vector or precision declaration, or both ports naming the same quantity |
 | M4 | a support with no sites or an empty payload |
 | M5 | a model without `file_id` and `revision` |
 
@@ -975,7 +991,7 @@ verifies the supports' geometry, units and site IDs itself.
   A query listing the same sites in another order is refused: this draft
   does not realign sites. Supports are never matched by size (P2).
 - The input is a float64 node quantity with the declared name, support
-  and units and no relation or vector component declaration (P2). An extra axis, even one of length 1, changes the input. Opening
+  and units and no relation, vector component or precision declaration (P2). An extra axis, even one of length 1, changes the input. Opening
   the file checks the whole study. Evaluation uses only the input.
 - The requested rows are one or more row IDs of the query, each requested
   once; the result holds them in the caller's order (P3).
@@ -1011,7 +1027,7 @@ evaluation (P1, path `attribution`).
 A study with an attribution has at least one row and exactly two fixed
 supports, each with at least one site and no cells. Its only quantities are the input
 and output, node quantities on different supports without fixed axes or
-reason planes. It has its own `file_id` and `revision`, with no parent,
+reason planes or precision declarations. It has its own `file_id` and `revision`, with no parent,
 note, keyed notes, description, row label, mesh label, axis or correspondence
 (P7). The builders refuse to change it
 and a revision refuses to extend it
@@ -1044,11 +1060,11 @@ software produced the values. Neither source file changes.
 | Rule | Refused |
 |---|---|
 | P1 | a query without `file_id` and `revision`; a query whose `file_id` and `revision` are both the model's; an attribution naming the same `file_id` and revision for the model and the query |
-| P2 | a query without the input support by name, or with cells, in other units, with another coordinate count, with other site IDs, the same ones in another order, or a site at another point; without the input quantity, or with it not a node quantity on that support, with fixed axes, a relationship or a vector declaration, or in other units |
+| P2 | a query without the input support by name, or with cells, in other units, with another coordinate count, with other site IDs, the same ones in another order, or a site at another point; without the input quantity, or with it not a node quantity on that support, with fixed axes, a relationship, a vector or precision declaration, or in other units |
 | P3 | no rows requested; a row requested twice; a row the query does not hold |
 | P4 | a query whose marking is not the model's |
 | P5 | a result `file_id` that is the model's or the query's |
 | P6 | a returned value that is not finite or equals the netCDF float64 default fill value |
-| P7 | cells on a prediction support; a builder call on a prediction; a prediction as the base or batch of a revision; an attribution that does not fit its study, including a prediction quantity with another type than float64 or with a reason plane |
+| P7 | cells on a prediction support; a builder call on a prediction; a prediction as the base or batch of a revision; an attribution that does not fit its study, including a prediction quantity with another type than float64, a precision declaration or a reason plane |
 | P8 | a requested row whose input misses a value |
 | P9 | an answer with the wrong output or support name, row IDs, site IDs, order or count |

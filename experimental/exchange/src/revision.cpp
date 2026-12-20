@@ -411,6 +411,9 @@ void same_quantity(const Quantity& base, const Quantity& batch) {
        path + " declares another vector component in the batch than in the base, or one in "
               "only one of them",
        path);
+  need(batch.round_bits == base.round_bits, "R3",
+       path + " must declare the same round_bits in both studies or omit it in both",
+       path);
   // A constant keeps its one value: the batch repeats it exactly.
   need(base.association != Association::Constant || same_bits(base.values, batch.values), "R3",
        path + " is a constant with another value in the batch than in the base; a constant "

@@ -130,6 +130,8 @@ _SIGNATURES = {
     "gamut_exchange_add_constant": (C.c_int, [_H, _S, _S, C.c_int, C.c_void_p, _ERR]),
     "gamut_exchange_quantity_typed_values": (
         C.c_int, [_H, _I64, C.c_int, C.c_void_p, _I64, _U8P, _I64, _I64P, _I64P, _ERR]),
+    "gamut_exchange_set_round_bits": (C.c_int, [_H, _S, C.c_int, _I64, _ERR]),
+    "gamut_exchange_quantity_round_bits": (C.c_int, [_H, _I64, _INTP, _I64P, _ERR]),
     "gamut_exchange_set_component": (C.c_int, [_H, _S, _S, _S, _ERR]),
     "gamut_exchange_quantity_component": (
         C.c_int, [_H, _I64, _INTP, _BUF, _SZ, _BUF, _SZ, _ERR]),
@@ -497,6 +499,18 @@ class Study:
         self._call("gamut_exchange_quantity_typed_values", i, code.value, value.ctypes.data,
                    1, None, 0, None, None)
         return value
+
+    def set_round_bits(self, name: str, bits: int | None) -> None:
+        """Record a prior BitRound declaration or clear it. Values stay unchanged."""
+        self._call("gamut_exchange_set_round_bits", _text(name, "name"),
+                   int(bits is not None), 0 if bits is None else _int64(bits, "round_bits"))
+
+    def round_bits(self, name: str) -> int | None:
+        """Return the declared mantissa count, if any."""
+        present, bits = C.c_int(), _I64()
+        self._call("gamut_exchange_quantity_round_bits", self._find(QUANTITIES, name),
+                   C.byref(present), C.byref(bits))
+        return bits.value if present.value else None
 
     def set_component(self, name: str, vector: str | None, axis: str | None) -> None:
         """Name a field's vector and direction. Pass two None values to clear both."""

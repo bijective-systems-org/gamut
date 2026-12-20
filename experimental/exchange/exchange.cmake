@@ -92,6 +92,9 @@ if(GAMUT_BUILD_TESTS)
     add_test(NAME exchange_example_notes
              COMMAND ${Python3_EXECUTABLE} ${GAMUT_EXCHANGE_DIR}/examples/notes.py
                      $<TARGET_FILE:gamut>)
+    add_test(NAME exchange_example_precision
+             COMMAND ${Python3_EXECUTABLE} ${GAMUT_EXCHANGE_DIR}/examples/precision.py
+                     $<TARGET_FILE:gamut>)
     add_test(NAME exchange_example_coupled
              COMMAND ${Python3_EXECUTABLE} ${GAMUT_EXCHANGE_DIR}/examples/coupled.py
                      $<TARGET_FILE:gamut> $<TARGET_FILE:exchange_evaluate_model>)

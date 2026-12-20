@@ -844,6 +844,32 @@ int gamut_exchange_quantity_relation(const gamut_exchange* s, int64_t index, int
   }
 }
 
+int gamut_exchange_set_round_bits(gamut_exchange* s, const char* quantity, int present,
+                                  int64_t bits, gamut_error* err) {
+  try {
+    clear(err);
+    ex::Study& study = buildable(s);
+    const std::string name = text_in(quantity, kMaxInputBytes, "the quantity");
+    ex::set_round_bits(study, name, present ? std::optional<std::int64_t>(bits) : std::nullopt);
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_quantity_round_bits(const gamut_exchange* s, int64_t index, int* present,
+                                       int64_t* bits, gamut_error* err) {
+  try {
+    clear(err);
+    const auto& count = quantity_at(s, index).round_bits;
+    put(present, count ? 1 : 0);
+    if (count) put(bits, *count);
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
 int gamut_exchange_set_component(gamut_exchange* s, const char* quantity,
                                  const char* vector, const char* axis, gamut_error* err) {
   try {
