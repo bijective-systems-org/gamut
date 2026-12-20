@@ -1,7 +1,7 @@
 %PARTS Reading only what you need: rows by condition, nodes by zone.
 %   Runs are chosen with a small expression language and nodes by a mesh
 %   label. Values arrive in the units they were stored in; this program
-%   converts them itself, where Python's reads convert on request.
+%   converts pressure to kPa and speed to km/h for display.
 %   examples/08_selecting_parts.py and the Julia and C++ examples are the
 %   same program and print the same lines. Positions count from 1.
 %   cylinderRing and cylinderPressure are beside this file.

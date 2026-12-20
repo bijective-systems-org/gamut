@@ -5,7 +5,7 @@ runs by a condition, and nodes or cells by position or by zone.
 
 The example writes pressure on the cylinder of
 [one mesh](02-one-mesh.md) at three speeds and three circulations, then
-reads the wall pressure of some of the runs, in kilopascals.
+reads the wall pressure of some of the runs and prints it in kilopascals.
 
 ## Reading
 
@@ -17,9 +17,9 @@ with gamut.open("parts.gamut") as study:
     print("chosen:", len(rows), "runs")
     wall = study.categories("surface").index("wall")
     on_wall = np.flatnonzero(study.get_mesh_label("surface") == wall)
-    p_wall = study.get_field("p", rows=rows, nodes=on_wall, units="kPa")
+    p_wall = study.get_field("p", rows=rows, nodes=on_wall) / 1000      # stored in Pa, shown in kPa
     print(f"wall pressure: {p_wall.shape[0]} runs x {p_wall.shape[1]} nodes, lowest {p_wall.min():.3f} kPa")
-    speeds = study.get_parameter("speed", rows=rows, units="km/h")
+    speeds = study.get_parameter("speed", rows=rows) * 3.6               # stored in m s-1, shown in km/h
     print("speeds in km/h:", " ".join(f"{v:.1f}" for v in speeds))
 ```
 

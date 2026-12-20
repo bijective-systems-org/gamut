@@ -17,7 +17,7 @@ from _pages import DOCS, EXAMPLES, GUIDE, blocks, contiguous, matches, outputs, 
 from gamut import cli
 
 SCRIPTS = sorted(p for p in EXAMPLES.glob("[0-9][0-9]_*.py")) if EXAMPLES.is_dir() else []
-NEEDS = {"08_selecting_parts.py": "pint", "10_vtk.py": "pyvista"}
+NEEDS = {"10_vtk.py": "pyvista"}
 
 
 @pytest.mark.skipif(not SCRIPTS, reason="examples/ is not beside this test (an installed package)")
