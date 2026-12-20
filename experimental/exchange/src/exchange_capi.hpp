@@ -116,7 +116,7 @@ inline std::size_t message_size(const gamut_error* err) {
 }
 
 // Every call but those of a pending quantity reaches a study through
-// study_of, so none reads, changes, publishes or evaluates one whose
+// study_of, so none reads, changes, publishes or queries one whose
 // quantity is half written.
 inline const Study& settled(const gamut_exchange* s) {
   need(s != nullptr, "the study is NULL");

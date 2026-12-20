@@ -23,13 +23,13 @@
  * written again under the file_id and revision it was read with.  It may be
  * inspected, written to a new file unchanged, and used as a base, batch,
  * query or model layout; new rows make a new revision
- * (gamut_exchange_create_revision).  A prediction (gamut_exchange_evaluate)
- * is never extended, however it was obtained.  A handle is used by one
- * thread at a time.  Creating and opening files take turns with every call
- * of gamut.h that reaches HDF5.
+ * (gamut_exchange_create_revision).  A prediction
+ * (gamut_exchange_write_prediction) is never extended, however it was
+ * obtained.  A handle is used by one thread at a time.  Creating and
+ * opening files take turns with every call of gamut.h that reaches HDF5.
  *
  * New files.  gamut_exchange_create, _create_revision, _create_model and
- * _evaluate share one procedure (SPEC.md section 6.3).  On a supported
+ * _write_prediction share one procedure (SPEC.md section 6.3).  On a supported
  * local filesystem the library checks the content, stages the file beside
  * path, reads it back, compares it and flushes it.  Publication takes path
  * in one step that never replaces an existing file.  Until that step the
@@ -488,40 +488,38 @@ GAMUT_API int gamut_exchange_correspondence_pairs(const gamut_exchange* s, int64
                                                   int64_t capacity, gamut_error* err);
 
 /* --- Models (SPEC.md section 7) -------------------------------------------
- * A model file holds one affine operator between two distinct supports:
- * y[o] = bias[o] + sum over i of weights[o, i] x[i], weights indexed
- * [output site, input site] in the supports' site order.  It holds numbers
- * only, never code, and no rows.  A model handle is read from a file and
- * does not change; it is used by one thread at a time. */
+ * A model file holds data only: two fixed supports, an input and an output
+ * port on them, an operator identity and one opaque payload of bytes.  It
+ * holds no code and no rows.  The operator is the application's name for
+ * what the payload means; the library checks the form of both, never their
+ * meaning, and computes nothing from them.  The application computes a
+ * prediction and hands the answers back to be checked and written
+ * (gamut_exchange_prepare_prediction, _write_prediction).  A model handle
+ * is read from a file and does not change; it is used by one thread at a
+ * time. */
 
-/* The ends of an operator, for gamut_exchange_model_port. */
+/* The ports of a model, for gamut_exchange_model_port. */
 enum { GAMUT_EXCHANGE_INPUT = 1, GAMUT_EXCHANGE_OUTPUT = 2 };
 
 typedef struct gamut_exchange_model gamut_exchange_model;
 
-/* The versioned identity of the one operator this draft evaluates,
- * "affine/1".  A static string. */
-GAMUT_API const char* gamut_exchange_affine_operator(void);
-
 /* Writes a new model file at path.  layout is a study holding input and
- * output as node quantities without fixed axes on two different supports
- * (a quantity with any fixed axis, even of length 1, is refused); its other
- * axes and quantities do not matter.  The model takes
- * both supports whole, the two quantities' units and layout's marking, and
- * none of its rows, values or note.  model_id (1 to 255 bytes) and
- * revision (>= 1) are the model's identity; no parent revision is set.
- * n_outputs and n_inputs are
- * the site counts of the output's and the input's supports, in that order;
- * weights holds n_weights = n_outputs x n_inputs values, row o for output
- * site o; bias holds n_bias = n_outputs.  Every number is finite and not
- * netCDF's default double fill value.  The file is published as every new
- * file is (see New files above). */
+ * output as node quantities without fixed axes on two different fixed
+ * supports, each with at least one site (M4; a quantity with any fixed
+ * axis, even of length 1, is refused, M3); its other axes and quantities
+ * do not matter.  The model takes both supports whole, the two
+ * quantities' units and layout's marking, and none of its rows, values or
+ * note.  model_id (1 to 255 bytes) and revision (>= 1) are the model's
+ * identity; no parent revision is set.  op is 1 to 255 bytes of UTF-8
+ * (M2), stored and read back as given; no identity is recognized or
+ * refused for its meaning.  payload holds n_bytes bytes, 1 to 2^28 (M4 for
+ * none, X11 for more), of any value, stored and read back exactly.  The
+ * file is published as every new file is (see New files above). */
 GAMUT_API int gamut_exchange_create_model(const gamut_exchange* layout, const char* input,
                                           const char* output, const char* model_id,
-                                          int64_t revision, int64_t n_outputs, int64_t n_inputs,
-                                          const double* weights, int64_t n_weights,
-                                          const double* bias, int64_t n_bias, const char* path,
-                                          gamut_error* err);
+                                          int64_t revision, const char* op,
+                                          const uint8_t* payload, int64_t n_bytes,
+                                          const char* path, gamut_error* err);
 /* Reads a whole model file, checked against the draft.  A study file is
  * refused (M1), as gamut_exchange_open refuses a model file. */
 GAMUT_API int gamut_exchange_open_model(const char* path, gamut_exchange_model** out,
@@ -529,8 +527,8 @@ GAMUT_API int gamut_exchange_open_model(const char* path, gamut_exchange_model**
 /* Releases a model; NULL is ignored. */
 GAMUT_API void gamut_exchange_model_release(gamut_exchange_model* m);
 
-/* Inspecting a model, without evaluating it.  op receives the operator's
- * versioned identity. */
+/* Inspecting a model.  op receives the operator identity;
+ * GAMUT_EXCHANGE_NAME_SIZE bytes hold any. */
 GAMUT_API int gamut_exchange_model_operator(const gamut_exchange_model* m, char* op,
                                             size_t op_size, gamut_error* err);
 /* key: "file_id", "note" or "marking", as gamut_exchange_get_text. */
@@ -553,45 +551,93 @@ GAMUT_API int gamut_exchange_model_port_sites(const gamut_exchange_model* m, int
                                               int64_t* site_ids, int64_t ids_capacity,
                                               double* points, int64_t points_capacity,
                                               gamut_error* err);
-/* weights needs n_outputs x n_inputs, bias n_outputs. */
-GAMUT_API int gamut_exchange_model_coefficients(const gamut_exchange_model* m, double* weights,
-                                                int64_t weights_capacity, double* bias,
-                                                int64_t bias_capacity, gamut_error* err);
+/* The payload, byte for byte.  *n_bytes is its length; buffer, when not
+ * NULL, needs capacity >= *n_bytes.  Pass NULL to read the length first. */
+GAMUT_API int gamut_exchange_model_payload(const gamut_exchange_model* m, uint8_t* buffer,
+                                           int64_t capacity, int64_t* n_bytes, gamut_error* err);
 
 /* --- Predictions (SPEC.md section 8) --------------------------------------
- * Evaluates m for the rows of query named in rows, in that order, and
- * writes the prediction to a new study file at path: identity result_id,
- * revision result_revision, no parent; the marking m and query share; the
- * rows; the model's two supports; the query's input values for those rows;
- * the computed output; and an attribution naming the operator, the model's
- * and the query's file_id and revision, and the two quantities.  The
- * attribution is the evaluator's claim, which no reader verifies.
+ * A prediction is made in two steps, and the application computes between
+ * them.  The library computes nothing.
  *
- * query has a file_id and a revision, and the pair is not the model's (P1):
- * by convention a file_id and revision name one artifact.  The model's
- * file_id at another revision is allowed.  The query holds the model's
- * input support by name, in the same units, with the same site IDs in the
- * same order at the same points (a query listing them in another order is
- * refused, not realigned), and the input quantity by name, a node quantity
- * on it without fixed axes in the port's units.  Nothing else of query is
- * read.  Data in the
- * query that looks like the output, even under the output's name, is not
- * an input: it is deliberately ignored, never compared, and has no implied
- * correspondence to the model's output.  A consumer comparing the two
- * verifies the supports' geometry, units and site IDs itself.  Each row is a row of
- * query, requested once, whose input values are all present (P8); rows not
- * requested may miss values.  The prediction misses none.  result_id is neither the model's nor the query's
- * file_id.  Every predicted value is finite.  Nothing is written unless
- * all of this holds; the file is published as every new file is (see New
- * files above).  The path is never replaced, but nothing else is
- * deduplicated: the same result_id and revision may be written at another
- * path.  A prediction read back is not
+ * gamut_exchange_prepare_prediction checks a request to apply m to the rows
+ * of query named in rows, in that order, for a result identified as
+ * result_id, revision result_revision, and returns it in *out (NULL on
+ * failure).  query has a file_id and a revision, and the pair is not the
+ * model's (P1): by convention a file_id and revision name one artifact.
+ * The model's file_id at another revision is allowed.  The query holds the
+ * model's input support by name, fixed, in the same units, with the same
+ * site IDs in the same order at the same points (a query listing them in
+ * another order is refused, not realigned), and the input quantity by
+ * name, a node quantity on it without fixed axes in the port's units (P2).
+ * Nothing else of query is read.  Data in the query that looks like the
+ * output, even under the output's name, is not an input: it is ignored,
+ * never compared, and has no implied correspondence to the model's output.
+ * Each row is a row of query, requested once, at least one (P3), whose
+ * input values are all present (P8); rows not requested may miss values.
+ * The query's marking is the model's (P4).  result_id is neither the
+ * model's nor the query's file_id (P5).  The result's size is within the
+ * draft's limits (X11).
+ *
+ * The request is a snapshot: it holds copies of the rows, the input
+ * values, the model's ports, supports and operator, and the identities of
+ * the model, the query and the result.  It stays valid after m and query
+ * are released and is never changed by a call.  It is used by one thread
+ * at a time. */
+typedef struct gamut_exchange_prediction gamut_exchange_prediction;
+
+GAMUT_API int gamut_exchange_prepare_prediction(const gamut_exchange_model* m,
+                                                const gamut_exchange* query, const int64_t* rows,
+                                                int64_t n_rows, const char* result_id,
+                                                int64_t result_revision,
+                                                gamut_exchange_prediction** out,
+                                                gamut_error* err);
+/* What the application computes from: *n_rows the requested rows,
+ * *n_inputs the input support's sites and *n_outputs the output support's
+ * sites.  rows, when not NULL, receives the row IDs in the requested order
+ * (row_capacity >= *n_rows); input, when not NULL, the query's input values
+ * for them, [row, input site] in C order and in the input support's site
+ * order (input_capacity >= *n_rows x *n_inputs).  Pass NULL for both to
+ * read the sizes first.  The ports' site IDs and points come from
+ * gamut_exchange_model_port_sites.  Nothing is written unless every
+ * requested output fits. */
+GAMUT_API int gamut_exchange_prediction_input(const gamut_exchange_prediction* p, int64_t* rows,
+                                              int64_t row_capacity, double* input,
+                                              int64_t input_capacity, int64_t* n_rows,
+                                              int64_t* n_inputs, int64_t* n_outputs,
+                                              gamut_error* err);
+/* Writes the application's answer as a new study file at path.  output
+ * names the model's output quantity and support its support; rows are the
+ * request's row IDs in the request's order (n_rows of them); sites are the
+ * output support's site IDs in its order (n_sites of them); values holds
+ * n_values = n_rows x n_sites values, [row, output site] in C order.  A
+ * different name, ID, order or count is refused (P9) before any value is
+ * read: nothing is reordered, reshaped or filled in.  A count above the
+ * draft's limits is refused first (X11).  Every value is finite and not
+ * netCDF's default double fill value (P6).
+ *
+ * The study: identity result_id, revision result_revision, no parent; the
+ * marking m and query share; the rows; the model's two supports; the
+ * input values for those rows; the output values; and an attribution
+ * naming the operator, the model's and the query's file_id and revision,
+ * and the two quantities.  Neither quantity misses a value.  The
+ * attribution is the application's claim, which no reader verifies.
+ * Nothing is written unless all of this holds; the file is published as
+ * every new file is (see New files above).  The request does not change,
+ * so a refused answer may be corrected and written again.  The path is
+ * never replaced, but nothing else is deduplicated: the same result_id and
+ * revision may be written at another path.  A prediction read back is not
  * changed by the builders, nor revised (P7); one whose attribution names
  * the same file_id and revision for model and query is refused (P1). */
-GAMUT_API int gamut_exchange_evaluate(const gamut_exchange_model* m, const gamut_exchange* query,
-                                      const int64_t* rows, int64_t n_rows, const char* result_id,
-                                      int64_t result_revision, const char* path,
-                                      gamut_error* err);
+GAMUT_API int gamut_exchange_write_prediction(const gamut_exchange_prediction* p,
+                                              const char* output, const char* support,
+                                              const int64_t* rows, int64_t n_rows,
+                                              const int64_t* sites, int64_t n_sites,
+                                              const double* values, int64_t n_values,
+                                              const char* path, gamut_error* err);
+/* Releases a request; NULL is ignored. */
+GAMUT_API void gamut_exchange_prediction_release(gamut_exchange_prediction* p);
+
 /* *present is 1 for a prediction, when the other outputs are filled; 0
  * otherwise, when they are left as they are. */
 GAMUT_API int gamut_exchange_get_attribution(const gamut_exchange* s, int* present, char* op,

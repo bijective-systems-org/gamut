@@ -1,6 +1,6 @@
-// The gamut-draft/2 stored model (SPEC.md section 7): its validation, its
-// ports taken from a layout study, and its evaluation into a predicted
-// study (section 8).
+// The gamut-draft/2 stored model (SPEC.md section 7): its validation and
+// its ports taken from a layout study; and the prediction an application
+// computes from it, checked before and after (section 8).
 #include "model.hpp"
 
 #include <algorithm>
@@ -13,16 +13,13 @@
 namespace gamut_core {
 namespace exchange {
 
-const char kAffineOperator[] = "affine/1";
-
 namespace {
 
 using internal::format_f64;
 using internal::format_i64;
 
 const char kOperatorPath[] = "operator";
-const char kWeightsPath[] = "operator/weights";
-const char kBiasPath[] = "operator/bias";
+const char kPayloadPath[] = "operator/payload";
 
 void need(bool ok, const char* rule, const std::string& message, const std::string& path) {
   if (!ok) throw Error(rule, message, path);
@@ -100,8 +97,7 @@ const Quantity& input_of(const Model& m, const Study& query) {
   need(q->association == Association::Node && q->support == p.support, "P2",
        qp + " is not a node quantity on " + quoted(p.support) + " in the query", qp);
   need(q->axes.empty(), "P2",
-       qp + " has fixed axes in the query; the input of " + quoted(kAffineOperator) +
-           " has one value per row and site",
+       qp + " has fixed axes in the query; the model's input has one value per row and site",
        qp);
   need(q->units == p.units, "P2",
        qp + " is in " + quoted(q->units) + " in the query and " + quoted(p.units) +
@@ -117,7 +113,7 @@ std::vector<std::size_t> row_indexes(const Study& query, const std::vector<std::
 }
 
 // Every input value of the requested rows is present: a row with a missing
-// one is refused, never evaluated in part. Rows not requested may miss
+// one is refused, never handed over in part. Rows not requested may miss
 // values.
 void check_present(const Quantity& x, const Support& s, const std::vector<std::size_t>& at,
                    const std::vector<std::int64_t>& rows) {
@@ -133,6 +129,26 @@ void check_present(const Quantity& x, const Support& s, const std::vector<std::s
                   quantity_path(x.name));
     }
   }
+}
+
+// IDs an answer gives against those the request expects, in order: the
+// first difference, for a refusal (P9). `what` names the IDs, `whose` the
+// list the request holds.
+void check_ids(const std::int64_t* given, std::size_t n, const std::vector<std::int64_t>& want,
+               const std::string& what, const std::string& whose, const std::string& path) {
+  need(n == want.size(), "P9",
+       "the answer gives " + count(n) + " " + what + " and " + whose + " has " +
+           count(want.size()),
+       path);
+  if (given == nullptr) throw Error("", "the pointer to the " + what + " is NULL");
+  const auto at = std::mismatch(given, given + n, want.begin());
+  if (at.first == given + n) return;
+  const std::size_t k = static_cast<std::size_t>(at.first - given);
+  throw Error("P9",
+              "the answer gives " + format_i64(*at.first) + " at position " + count(k) + " of its " +
+                  what + " and " + whose + " has " + format_i64(*at.second) +
+                  "; an answer is given in the request's order, never realigned",
+              path);
 }
 
 }  // namespace
@@ -151,10 +167,7 @@ void validate_model(const Model& m) {
   check_metadata(m.metadata);
   need(m.metadata.file_id && m.metadata.revision, "M5",
        "a model has a file_id and a revision: the identity a prediction names", "file_id");
-  need(m.op == kAffineOperator, "M2",
-       "the operator " + quoted(m.op) + " is not one this draft evaluates; it evaluates " +
-           quoted(kAffineOperator) + " only",
-       kOperatorPath);
+  check_operator(m.op, "M2", kOperatorPath);
   need(m.supports.size() == 2, "M3",
        "the model holds " + count(m.supports.size()) +
            " supports; a model holds two, its input's and its output's",
@@ -162,8 +175,7 @@ void validate_model(const Model& m) {
   std::set<std::string> names;
   for (const Support& s : m.supports) {
     need(!s.changing(), "M3",
-         support_path(s.name) + " is a changing support; " + quoted(kAffineOperator) +
-             " maps between fixed supports",
+         support_path(s.name) + " is a changing support; a model's ports are on fixed supports",
          support_path(s.name));
     check_support(s);
     need(names.insert(s.name).second, "X3", quoted(s.name) + " names more than one support",
@@ -173,32 +185,22 @@ void validate_model(const Model& m) {
   check_port(m, m.output, "output", names);
   need(m.input.support != m.output.support, "M3",
        "the input and the output are both on " + quoted(m.input.support) +
-           "; the operator maps between two distinct supports",
+           "; a model's ports are on two distinct supports",
        kOperatorPath);
 
   const std::uint64_t n_in = m.input_support().site_ids.size();
   const std::uint64_t n_out = m.output_support().site_ids.size();
   need(n_in >= 1 && n_out >= 1, "M4",
        "the input's and the output's supports each have at least one site", kOperatorPath);
-  // Each count is at most kMaxSites (2^24), so the product cannot overflow.
-  const std::uint64_t n_weights = n_out * n_in;
-  need(n_weights <= kMaxValues, "X11",
-       std::string(kWeightsPath) + " would hold " + count(n_weights) +
-           " values; this draft reads at most " + count(kMaxValues),
-       kWeightsPath);
-  need(m.weights.size() == n_weights, "X5",
-       std::string(kWeightsPath) + " holds " + count(m.weights.size()) +
-           " values and [output site, input site] needs " + count(n_out) + " x " + count(n_in),
-       kWeightsPath);
-  need(m.bias.size() == n_out, "X5",
-       std::string(kBiasPath) + " holds " + count(m.bias.size()) + " values for " +
-           count(n_out) + " output sites",
-       kBiasPath);
-  check_numbers(m.weights, "weight", kWeightsPath);
-  check_numbers(m.bias, "bias", kBiasPath);
-  // What reading the model back allocates: below 2^42, as each term is
-  // within its own limit.
-  const std::uint64_t bytes = 24 * (n_in + n_out) + 8 * (n_weights + n_out);
+  need(!m.payload.empty(), "M4", "the payload holds no bytes; a model's payload holds one or more",
+       kPayloadPath);
+  need(m.payload.size() <= kMaxPayloadBytes, "X11",
+       std::string(kPayloadPath) + " holds " + count(m.payload.size()) +
+           " bytes; this draft reads at most " + count(kMaxPayloadBytes),
+       kPayloadPath);
+  // What reading the model back allocates: each term is within its own
+  // limit, so the sum cannot overflow.
+  const std::uint64_t bytes = 24 * (n_in + n_out) + m.payload.size();
   need(bytes <= kMaxTotalBytes, "X11",
        "the model holds " + count(bytes) + " bytes of values; this draft reads at most " +
            count(kMaxTotalBytes),
@@ -210,32 +212,29 @@ Model model_ports(const Study& layout, const std::string& input, const std::stri
   const auto port = [&](const std::string& name, const char* end) {
     const std::string path = port_path(end);
     const Quantity* q = layout.find_quantity(name);
-    need(q != nullptr, "M3",
-         "the layout has no quantity " + quoted(name) + " for the operator's " + end, path);
+    need(q != nullptr, "M3", "the layout has no quantity " + quoted(name) + " for the " + end,
+         path);
     need(q->association == Association::Node, "M3",
          quantity_path(name) + " is on no support; a port is a node quantity on a support",
          path);
     // Even when its sites have the IDs and count of a fixed one.
     need(!layout.find_support(q->support)->changing(), "M3",
-         quantity_path(name) + " is on the changing support " + quoted(q->support) + "; " +
-             quoted(kAffineOperator) + " maps between fixed supports",
+         quantity_path(name) + " is on the changing support " + quoted(q->support) +
+             "; a model's ports are on fixed supports",
          path);
     // Even one of length 1: an axis is part of what a value means.
     need(q->axes.empty(), "M3",
-         quantity_path(name) + " has fixed axes; a port of " + quoted(kAffineOperator) +
-             " has one value per row and site",
-         path);
+         quantity_path(name) + " has fixed axes; a port has one value per row and site", path);
     return Port{q->name, q->units, q->support};
   };
   Model m;
-  m.op = kAffineOperator;
   m.input = port(input, "input");
   m.output = port(output, "output");
   need(input != output, "M3",
        "the input and the output are the same quantity " + quoted(input), kOperatorPath);
   need(m.input.support != m.output.support, "M3",
        "the input and the output are both on " + quoted(m.input.support) +
-           "; the operator maps between two distinct supports",
+           "; a model's ports are on two distinct supports",
        kOperatorPath);
   m.supports.push_back(*layout.find_support(m.input.support));
   m.supports.push_back(*layout.find_support(m.output.support));
@@ -243,20 +242,8 @@ Model model_ports(const Study& layout, const std::string& input, const std::stri
   return m;
 }
 
-void check_extents(const Model& m, std::int64_t n_outputs, std::int64_t n_inputs) {
-  const Support& out = m.output_support();
-  const Support& in = m.input_support();
-  const auto sites = [](const Support& s) { return static_cast<std::int64_t>(s.site_ids.size()); };
-  need(n_outputs == sites(out) && n_inputs == sites(in), "M4",
-       "the weights are given as " + format_i64(n_outputs) + " x " + format_i64(n_inputs) +
-           "; the operator is [output site, input site], " + format_i64(sites(out)) + " x " +
-           format_i64(sites(in)) + " for the sites of " + quoted(out.name) + " and " +
-           quoted(in.name),
-       kWeightsPath);
-}
-
-Study predict(const Model& m, const Study& query, const std::vector<std::int64_t>& rows,
-              const std::string& result_id, std::int64_t result_revision) {
+Prediction::Prediction(const Model& m, const Study& query, const std::vector<std::int64_t>& rows,
+                       const std::string& result_id, std::int64_t result_revision) {
   validate_model(m);
   validate(query);
   const Metadata& qm = query.metadata;
@@ -271,11 +258,10 @@ Study predict(const Model& m, const Study& query, const std::vector<std::int64_t
        "must be the same, or absent from both",
        "marking");
 
-  Study result;
-  result.metadata.file_id = result_id;
-  result.metadata.revision = result_revision;
-  result.metadata.marking = qm.marking;
-  check_metadata(result.metadata);
+  result_.metadata.file_id = result_id;
+  result_.metadata.revision = result_revision;
+  result_.metadata.marking = qm.marking;
+  check_metadata(result_.metadata);
   need(result_id != *m.metadata.file_id && result_id != *qm.file_id, "P5",
        "the result's file_id " + quoted(result_id) +
            " is the model's or the query's; a prediction is a new study with its own identity",
@@ -284,44 +270,74 @@ Study predict(const Model& m, const Study& query, const std::vector<std::int64_t
   const std::vector<std::size_t> at = row_indexes(query, rows);
   check_present(x, m.input_support(), at, rows);
 
-  // The result's schema, its size decided from the counts before any value
-  // is held for it.
-  result.supports = m.supports;
-  result.quantities = {node_quantity(m.input), node_quantity(m.output)};
-  check_row_limits(result, rows.size());
-  result.rows = rows;
+  // The result's schema, its size, the output's values included, decided
+  // from the counts before any value is held for it.
+  result_.supports = m.supports;
+  result_.quantities = {node_quantity(m.input), node_quantity(m.output)};
+  check_row_limits(result_, rows.size());
+  result_.rows = rows;
 
-  const Support& out_support = m.output_support();
-  const std::size_t n_in = m.input_support().site_ids.size();
-  const std::size_t n_out = out_support.site_ids.size();
-  Quantity& given = result.quantities[0];
-  Quantity& computed = result.quantities[1];
+  const std::size_t n_in = inputs();
+  Quantity& given = result_.quantities[0];
   given.values.reserve(rows.size() * n_in);
-  computed.values.reserve(rows.size() * n_out);
-  for (std::size_t r = 0; r < at.size(); ++r) {
-    const double* in = x.values.data() + at[r] * n_in;
+  for (const std::size_t r : at) {
+    const double* in = x.values.data() + r * n_in;
     given.values.insert(given.values.end(), in, in + n_in);
-    for (std::size_t o = 0; o < n_out; ++o) {
-      // Left to right from the bias, one rounding per step (SPEC.md 7.2).
-      const double* w = m.weights.data() + o * n_in;
-      double y = m.bias[o];
-      for (std::size_t i = 0; i < n_in; ++i) y += w[i] * in[i];
-      if (!std::isfinite(y) || y == kNetcdfFillDouble) {
-        throw Error("P6",
-                    "the prediction for row ID " + format_i64(rows[r]) + " at site ID " +
-                        format_i64(out_support.site_ids[o]) + " of " + quoted(out_support.name) +
-                        " is " + format_f64(y) +
-                        "; every predicted value is finite and not the netCDF default fill value",
-                    quantity_path(m.output.quantity));
-      }
-      computed.values.push_back(y);
-    }
   }
-  result.attribution = Attribution{m.op,          *m.metadata.file_id, *m.metadata.revision,
-                                   *qm.file_id,   *qm.revision,        m.input.quantity,
-                                   m.output.quantity};
-  validate(result);
-  return result;
+  result_.attribution = Attribution{m.op,        *m.metadata.file_id, *m.metadata.revision,
+                                    *qm.file_id, *qm.revision,        m.input.quantity,
+                                    m.output.quantity};
+}
+
+std::size_t Prediction::inputs() const {
+  return result_.find_support(result_.quantities[0].support)->site_ids.size();
+}
+
+std::size_t Prediction::outputs() const {
+  return result_.find_support(result_.quantities[1].support)->site_ids.size();
+}
+
+Study Prediction::answered(const std::string& output, const std::string& support,
+                           const std::int64_t* rows, std::size_t n_rows,
+                           const std::int64_t* sites, std::size_t n_sites,
+                           const double* values, std::size_t n_values) const {
+  const Quantity& out = result_.quantities[1];
+  const std::string qp = quantity_path(out.name);
+  const std::string sp = support_path(out.support);
+  need(output == out.name, "P9",
+       "the answer is for the quantity " + quoted(output) + "; the model's output is " +
+           quoted(out.name),
+       qp);
+  need(support == out.support, "P9",
+       "the answer is on the support " + quoted(support) + "; the model's output is on " +
+           quoted(out.support),
+       sp);
+  const auto& expected = result_.find_support(out.support)->site_ids;
+  const std::size_t n_out = expected.size();
+  // Only the request's own counts are multiplied, bounded at preparation.
+  const std::size_t n = result_.rows.size() * n_out;
+  check_ids(rows, n_rows, result_.rows, "row IDs", "the request", "row");
+  check_ids(sites, n_sites, expected, "site IDs", quoted(out.support), sp);
+  need(n_values == n, "P9",
+       "the answer holds " + count(n_values) + " values and [row, output site] needs " +
+           count(result_.rows.size()) + " x " + count(n_out),
+       qp);
+  if (values == nullptr) throw Error("", "the pointer to the values is NULL");
+  // Every value is decided before the result is sized.
+  for (std::size_t k = 0; k < n; ++k) {
+    const double y = values[k];
+    if (std::isfinite(y) && y != kNetcdfFillDouble) continue;
+    throw Error("P6",
+                "the answer for row ID " + format_i64(result_.rows[k / n_out]) + " at site ID " +
+                    format_i64(expected[k % n_out]) + " of " + quoted(out.support) + " is " +
+                    format_f64(y) +
+                    "; every predicted value is finite and not the netCDF default fill value",
+                quantity_path(out.name));
+  }
+  Study study = result_;
+  study.quantities[1].values.assign(values, values + n);
+  validate(study);
+  return study;
 }
 
 }  // namespace exchange

@@ -8,7 +8,7 @@ numpy.ndarray (never a subclass such as a masked array); points as sites x
 2, a quantity as rows, then the support's sites if it has one, then its
 fixed axes in declared order. On a changing support one packed sample
 dimension replaces the rows and sites. Reason codes have exactly the
-values' shape, and model weights are output sites x input sites. Shapes
+values' shape. Model data is a vector of bytes. Shapes
 are compared with the extents the library reports, so an array of the
 right size but another shape is refused. Anything else is refused before
 a call. The library is
@@ -123,7 +123,7 @@ _SIGNATURES = {
     "gamut_exchange_axis_coordinates": (C.c_int, [_H, _I64, _F64P, _I64, _ERR]),
     "gamut_exchange_axis_label": (C.c_int, [_H, _I64, _I64, _BUF, _SZ, _SZP, _ERR]),
     "gamut_exchange_create_model": (
-        C.c_int, [_H, _S, _S, _S, _I64, _I64, _I64, _F64P, _I64, _F64P, _I64, _S, _ERR]),
+        C.c_int, [_H, _S, _S, _S, _I64, _S, _U8P, _I64, _S, _ERR]),
     "gamut_exchange_get_attribution": (
         C.c_int,
         [_H, _INTP, _BUF, _SZ, _BUF, _SZ, _I64P, _BUF, _SZ, _I64P, _BUF, _SZ, _BUF, _SZ, _ERR]),
@@ -382,18 +382,14 @@ class Study:
         return appended.value, err.message.decode("utf-8", "replace")
 
     def create_model(self, input: str, output: str, model_id: str, revision: int,
-                     weights: np.ndarray, bias: np.ndarray,
+                     operator: str, payload: np.ndarray,
                      path: str | os.PathLike[str]) -> str:
-        """Publishes a model taking this study's supports, the two
-        quantities' units and its marking. weights is [output site, input
-        site]. Returns the notice after publication, as create does."""
-        _array(weights, np.float64, 2, "weights")
-        _array(bias, np.float64, 1, "bias")
-        n_outputs, n_inputs = weights.shape
+        """Store the application's operator name and bytes with both ports."""
+        _array(payload, np.uint8, 1, "payload")
         err = self._call("gamut_exchange_create_model", _text(input, "input"),
                          _text(output, "output"), _text(model_id, "model_id"),
-                         _int64(revision, "revision"), n_outputs, n_inputs, _f64p(weights),
-                         weights.size, _f64p(bias), bias.size, _path(path))
+                         _int64(revision, "revision"), _text(operator, "operator"),
+                         _u8p(payload), payload.size, _path(path))
         return err.message.decode("utf-8", "replace")
 
     # Inspecting

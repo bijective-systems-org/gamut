@@ -16,18 +16,15 @@ target_sources(gamut_core_objects PRIVATE
 )
 target_include_directories(gamut_core_objects PRIVATE ${GAMUT_EXCHANGE_DIR}/include)
 
-# A C program evaluating a model file for rows of a query file, linked to
-# the shared library as any program using it is. Built, never installed.
-add_executable(exchange_evaluate_model ${GAMUT_EXCHANGE_DIR}/examples/evaluate_model.c)
-target_include_directories(exchange_evaluate_model PRIVATE ${GAMUT_EXCHANGE_DIR}/include)
-if(MSVC)
-  target_compile_options(exchange_evaluate_model PRIVATE /W4)
-else()
-  target_compile_options(exchange_evaluate_model PRIVATE ${GAMUT_WARNINGS})
-endif()
-target_link_libraries(exchange_evaluate_model PRIVATE gamut)
-
 if(GAMUT_BUILD_TESTS)
+  # The example application owns the model implementation. It is built
+  # only for the examples and tests and is never installed.
+  add_executable(exchange_evaluate_model ${GAMUT_EXCHANGE_DIR}/examples/evaluate_model.c)
+  target_include_directories(exchange_evaluate_model PRIVATE ${GAMUT_EXCHANGE_DIR}/include)
+  target_compile_options(exchange_evaluate_model PRIVATE ${GAMUT_WARNINGS} ${GAMUT_FP_FLAGS}
+                         ${GAMUT_SANITIZER_FLAGS})
+  target_link_libraries(exchange_evaluate_model PRIVATE gamut)
+
   # The tests share the core's HDF5 instance so they can also check the
   # stored layout directly and hold the same lock while editing fixtures.
   function(gamut_exchange_test target source)

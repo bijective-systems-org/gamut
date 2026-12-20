@@ -750,15 +750,13 @@ void test_publish_once() {
 
 using Model = std::unique_ptr<gamut_exchange_model, void (*)(gamut_exchange_model*)>;
 
-const std::vector<double> kWeights = {0.5, -1, 2, 0.25, 3, -0.75, 1.5, 4, -2};
-const std::vector<double> kBias = {10, 20, 30};
+const std::vector<uint8_t> kPayload = {0, 255, 17, 0, 42};
 
 // A model from temp on left to flux on right, three sites each.
 int create_model_at(const gamut_exchange* layout, const std::string& path, gamut_error* err,
-                    const std::vector<double>& weights = kWeights) {
-  return gamut_exchange_create_model(layout, "temp", "flux", "conductance", 1, 3, 3,
-                                     weights.data(), count(weights.size()), kBias.data(),
-                                     count(kBias.size()), path.c_str(), err);
+                    const std::vector<uint8_t>& payload = kPayload) {
+  return gamut_exchange_create_model(layout, "temp", "flux", "conductance", 1, "test.flux/1",
+                                     payload.data(), count(payload.size()), path.c_str(), err);
 }
 
 Model open_model(const std::string& path) {
@@ -768,15 +766,14 @@ Model open_model(const std::string& path) {
   return Model(raw, gamut_exchange_model_release);
 }
 
-// The model at `path` is the one create_model_at writes with `weights`.
-void check_model(const std::string& path, const std::vector<double>& weights = kWeights) {
+void check_model(const std::string& path) {
   const Model m = open_model(path);
   if (m == nullptr) return;
   gamut_error err;
-  std::vector<double> w(weights.size()), b(kBias.size());
-  CHECK(gamut_exchange_model_coefficients(m.get(), w.data(), count(w.size()), b.data(),
-                                          count(b.size()), &err) == 0);
-  CHECK(w == weights && b == kBias);
+  std::vector<uint8_t> payload(kPayload.size());
+  CHECK(gamut_exchange_model_payload(m.get(), payload.data(), count(payload.size()), nullptr,
+                                     &err) == 0);
+  CHECK(payload == kPayload);
   char quantity[GAMUT_EXCHANGE_NAME_SIZE];
   char support[GAMUT_EXCHANGE_NAME_SIZE];
   CHECK(gamut_exchange_model_port(m.get(), GAMUT_EXCHANGE_OUTPUT, quantity, sizeof quantity,
@@ -844,22 +841,19 @@ void test_new_files() {
   // is as first written.
   Spec other = base_spec();
   other.rows = {40};
-  const std::vector<double> other_weights(9, 1.0);
+  const std::vector<uint8_t> other_payload(9, 1);
   CHECK(outcome(gamut_exchange_create(build(other).get(), study_path.c_str(), &err), err) ==
         "error");
   CHECK(std::strstr(err.message, "never replaced") != nullptr);
   const Study kept = open_study(study_path);
   if (kept != nullptr) CHECK(rows_of(kept.get()) == std::vector<int64_t>({7, kBig}));
-  CHECK(outcome(create_model_at(study.get(), model_path, &err, other_weights), err) == "error");
+  CHECK(outcome(create_model_at(study.get(), model_path, &err, other_payload), err) == "error");
   check_model(model_path);
 
-  // The content's own rules decide before the path: a NaN weight is X8 even
-  // at an occupied path, which keeps what it held.
+  // Refuse an invalid payload before considering an occupied path.
   const std::string taken = file("taken_by_text.nc");
   std::ofstream(taken) << "keep";
-  std::vector<double> nan_weights = kWeights;
-  nan_weights[4] = std::numeric_limits<double>::quiet_NaN();
-  CHECK(outcome(create_model_at(study.get(), taken, &err, nan_weights), err) == "X8");
+  CHECK(outcome(create_model_at(study.get(), taken, &err, {}), err) == "M4");
   CHECK(outcome(gamut_exchange_create(study.get(), taken.c_str(), &err), err) == "error");
   CHECK(contents(taken) == "keep");
 

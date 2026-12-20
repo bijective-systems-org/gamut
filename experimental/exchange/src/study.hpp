@@ -27,6 +27,8 @@ const double kNetcdfFillDouble = 0x1.ep+122;
 const std::size_t kMaxNameBytes = 128;
 const std::size_t kMaxUnitsBytes = 255;
 const std::size_t kMaxFileIdBytes = 255;
+// An operator identity, on a model and in a prediction's attribution.
+const std::size_t kMaxOperatorBytes = 255;
 // note and marking: the longest that HDF5 1.14 both writes and reopens as
 // two root attributes beside the others.
 const std::size_t kMaxTextBytes = 65496;
@@ -458,6 +460,10 @@ void check_units(const std::string& units, const std::string& path);
 void check_numbers(const std::vector<double>& values, const std::string& what,
                    const std::string& path);
 void check_metadata(const Metadata& m);
+// An operator identity is 1 to kMaxOperatorBytes bytes of UTF-8 without
+// NUL; nothing else about it is checked or recognized. Throws `rule` with
+// `path` otherwise.
+void check_operator(const std::string& op, const char* rule, const std::string& path);
 // A model and a query are two artifacts: a file_id and revision name one,
 // so the pairs differ. The same file_id at another revision is another
 // artifact and is allowed. Throws P1 with `path` otherwise.

@@ -125,7 +125,7 @@ bool same(const Study& a, const Study& b) {
 bool same(const Model& a, const Model& b) {
   return same_metadata(a.metadata, b.metadata) && a.op == b.op &&
          same_members(a.supports, b.supports, same_support) && same_port(a.input, b.input) &&
-         same_port(a.output, b.output) && a.weights == b.weights && a.bias == b.bias;
+         same_port(a.output, b.output) && a.payload == b.payload;
 }
 
 // --- publishing ------------------------------------------------------------

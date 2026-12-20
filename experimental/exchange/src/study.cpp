@@ -772,6 +772,13 @@ void check_metadata(const Metadata& m) {
   }
 }
 
+void check_operator(const std::string& op, const char* rule, const std::string& path) {
+  need(!op.empty() && op.size() <= kMaxOperatorBytes && internal::valid_utf8(op), rule,
+       "the operator identity is 1 to " + std::to_string(kMaxOperatorBytes) +
+           " bytes of UTF-8 without NUL",
+       path);
+}
+
 void check_distinct_sources(const std::string& model_id, std::int64_t model_revision,
                             const std::string& query_id, std::int64_t query_revision,
                             const std::string& path) {
@@ -796,7 +803,7 @@ void check_attribution(const Study& study) {
              " bytes of UTF-8 without NUL",
          path);
   };
-  identity(a.op, "the operator");
+  check_operator(a.op, "P7", path);
   identity(a.model_id, "the model's file_id");
   identity(a.query_id, "the query's file_id");
   need(a.model_revision >= 1 && a.query_revision >= 1, "P7",

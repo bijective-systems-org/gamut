@@ -804,13 +804,11 @@ Study eval_study(const char* file_id, int64_t revision, const std::vector<int64_
 
 void test_evaluate() {
   gamut_error err;
-  const std::vector<double> weights = {1, 0, 0, 0, 1, 0, 0, 0, 1};
-  const std::vector<double> bias = {0.5, 0.5, 0.5};
+  const uint8_t payload[] = {0, 255};
   const std::string model_path = file("model.nc");
   CHECK(gamut_exchange_create_model(eval_study("training", 1, {1}, complete, complete).get(),
-                                    "temp_left", "temp_right", "conductance", 1, 3, 3,
-                                    weights.data(), 9, bias.data(), 3, model_path.c_str(),
-                                    &err) == 0);
+                                    "temp_left", "temp_right", "conductance", 1, "test.temp/1",
+                                    payload, 2, model_path.c_str(), &err) == 0);
   gamut_exchange_model* raw = nullptr;
   CHECK(gamut_exchange_open_model(model_path.c_str(), &raw, &err) == 0);
   const std::unique_ptr<gamut_exchange_model, void (*)(gamut_exchange_model*)> model(
@@ -826,14 +824,16 @@ void test_evaluate() {
   if (query == nullptr) return;
   const std::vector<int64_t> rows = {12, 10};
   const std::string path = file("prediction.nc");
-  CHECK(gamut_exchange_evaluate(model.get(), query.get(), rows.data(), 2, "forecast", 1,
-                                path.c_str(), &err) == 0);
+  gamut_exchange_prediction* request = nullptr;
+  CHECK(gamut_exchange_prepare_prediction(model.get(), query.get(), rows.data(), 2, "forecast",
+                                          1, &request, &err) == 0);
+  const Values out = site_values(rows, kRightSites, complete);
+  CHECK(gamut_exchange_write_prediction(request, "temp_right", "right", rows.data(), 2,
+                                        kRightSites.data(), 3, out.values.data(), 6,
+                                        path.c_str(), &err) == 0);
+  gamut_exchange_prediction_release(request);
   const Study prediction = open_study(path);
   if (prediction == nullptr) return;
-  Values out = site_values(rows, kRightSites, complete);
-  for (std::size_t k = 0; k < out.values.size(); ++k) {
-    out.values[k] = 0.5 + temp(rows[k / 3], kLeftSites[k % 3]);
-  }
   CHECK(same(data_of(prediction.get(), "temp_left"), site_values(rows, kLeftSites, complete)));
   CHECK(same(data_of(prediction.get(), "temp_right"), out));
   CHECK(!has_link(path, "/gamut_reason_temp_left"));
@@ -843,12 +843,12 @@ void test_evaluate() {
   // computed or written, wherever it stands among the rows.
   for (const std::vector<int64_t>& with_hole : {std::vector<int64_t>{10, 11},
                                                 std::vector<int64_t>{11}}) {
-    const std::string refused = file("refused_" + std::to_string(with_hole.size()) + ".nc");
-    CHECK(outcome(gamut_exchange_evaluate(model.get(), query.get(), with_hole.data(),
-                                          count(with_hole.size()), "forecast", 2, refused.c_str(),
-                                          &err), err) == "P8");
+    request = nullptr;
+    CHECK(outcome(gamut_exchange_prepare_prediction(model.get(), query.get(), with_hole.data(),
+                                                    count(with_hole.size()), "forecast", 2,
+                                                    &request, &err), err) == "P8");
     CHECK(std::string(err.path) == "quantity/temp_left");
-    CHECK(!std::filesystem::exists(refused));
+    CHECK(request == nullptr);
   }
 
   // A prediction holds no missing value: one given a plane is refused,

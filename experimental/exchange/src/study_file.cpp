@@ -47,7 +47,7 @@ const char kMarkingAttr[] = "marking";
 const char kContentAttr[] = "gamut_content";
 const char kModelContent[] = "model";
 // A prediction's attribution at the root of its study; the operator and
-// the two ports also on a model's weights.
+// the two ports also on a model's payload.
 const char kOperatorAttr[] = "gamut_operator";
 const char kModelIdAttr[] = "gamut_model_id";
 const char kModelRevisionAttr[] = "gamut_model_revision";
@@ -59,8 +59,9 @@ const char kInputUnitsAttr[] = "gamut_input_units";
 const char kInputSupportAttr[] = "gamut_input_support";
 const char kOutputUnitsAttr[] = "gamut_output_units";
 const char kOutputSupportAttr[] = "gamut_output_support";
-const char kWeights[] = "gamut_weights";
-const char kBias[] = "gamut_bias";
+// A model's payload and its own dimension, one entry per byte.
+const char kPayload[] = "gamut_payload";
+const char kPayloadDim[] = "gamut_payload_bytes";
 const char kRow[] = "row";
 const char kXyDim[] = "gamut_xy";
 const char kEndDim[] = "gamut_end";
@@ -100,12 +101,11 @@ const char kArrayKind[] = "array";
 const char kNodeKind[] = "node";
 const char kCorrespondenceKind[] = "correspondence";
 const char kReasonsKind[] = "reasons";
-const char kWeightsKind[] = "weights";
-const char kBiasKind[] = "bias";
+const char kPayloadKind[] = "payload";
 
 // The paths a model's refusals carry.
-const char kWeightsPath[] = "operator/weights";
-const char kBiasPath[] = "operator/bias";
+const char kOperatorPath[] = "operator";
+const char kPayloadPath[] = "operator/payload";
 
 // HDF5 and netCDF attributes that carry the layout, not the study.
 const std::set<std::string> kMachinery = {"CLASS", "NAME", "REFERENCE_LIST", "DIMENSION_LIST",
@@ -337,30 +337,25 @@ void write_layout(File& f, const Study& s) {
   }
 }
 
-// A model: no rows; its two supports; the weights, axes [output support,
-// input support] by scale, carrying the operator and both ports; the bias
-// on the output support.
+// A model: no rows; its two supports; the payload bytes on their own
+// dimension, carrying the operator and both ports.
 void write_model_layout(File& f, const Model& m) {
   write_root(f, m.metadata);
   f.write_attr("/", kContentAttr, text(kModelContent));
   write_supports(f, m.supports);
 
-  const hsize_t n_out = extent(m.output_support().site_ids.size());
-  const hsize_t n_in = extent(m.input_support().site_ids.size());
-  write_array(f, kWeights, DType::Float64, {n_out, n_in}, m.weights.data(),
-              {m.output.support, m.input.support});
-  const std::string weights = at_root(kWeights);
-  f.write_attr(weights, kKindAttr, text(kWeightsKind));
-  f.write_attr(weights, kOperatorAttr, text(m.op));
-  f.write_attr(weights, kInputAttr, text(m.input.quantity));
-  f.write_attr(weights, kInputUnitsAttr, text(m.input.units));
-  f.write_attr(weights, kInputSupportAttr, text(m.input.support));
-  f.write_attr(weights, kOutputAttr, text(m.output.quantity));
-  f.write_attr(weights, kOutputUnitsAttr, text(m.output.units));
-  f.write_attr(weights, kOutputSupportAttr, text(m.output.support));
-
-  write_array(f, kBias, DType::Float64, {n_out}, m.bias.data(), {m.output.support});
-  f.write_attr(at_root(kBias), kKindAttr, text(kBiasKind));
+  const hsize_t n = extent(m.payload.size());
+  f.make_scale(at_root(kPayloadDim), n, false);
+  write_array(f, kPayload, DType::UInt8, {n}, m.payload.data(), {kPayloadDim});
+  const std::string payload = at_root(kPayload);
+  f.write_attr(payload, kKindAttr, text(kPayloadKind));
+  f.write_attr(payload, kOperatorAttr, text(m.op));
+  f.write_attr(payload, kInputAttr, text(m.input.quantity));
+  f.write_attr(payload, kInputUnitsAttr, text(m.input.units));
+  f.write_attr(payload, kInputSupportAttr, text(m.input.support));
+  f.write_attr(payload, kOutputAttr, text(m.output.quantity));
+  f.write_attr(payload, kOutputUnitsAttr, text(m.output.units));
+  f.write_attr(payload, kOutputSupportAttr, text(m.output.support));
 }
 
 // --- reading -------------------------------------------------------------
@@ -1184,9 +1179,9 @@ Study Reader::read() {
 }
 
 void Reader::read_operator(Model& m) {
-  const std::string subject = kWeightsPath;
-  claim(kWeights, subject);
-  const Attrs attrs = attributes(kWeights,
+  const std::string subject = kPayloadPath;
+  claim(kPayload, subject);
+  const Attrs attrs = attributes(kPayload,
                                  {{kKindAttr, AttrKind::Text},
                                   {kOperatorAttr, AttrKind::Text},
                                   {kInputAttr, AttrKind::Text},
@@ -1201,49 +1196,39 @@ void Reader::read_operator(Model& m) {
     need(at != attrs.end(), "X2", subject + " has no " + key, subject);
     return at->second.as_text();
   };
-  need(text_of(kKindAttr) == kWeightsKind, "X2",
-       quoted(kWeights) + " is not marked as the weights of the operator", subject);
-  // The operator by name, before any number is interpreted by it.
+  need(text_of(kKindAttr) == kPayloadKind, "X2",
+       quoted(kPayload) + " is not marked as the payload of the model", subject);
+  // The identity's form only: no identity is recognized or refused for
+  // what it names.
   m.op = text_of(kOperatorAttr);
-  need(m.op == kAffineOperator, "M2",
-       "the operator " + quoted(m.op) + " is not one this draft evaluates; it evaluates " +
-           quoted(kAffineOperator) + " only",
-       "operator");
+  check_operator(m.op, "M2", kOperatorPath);
   m.input = Port{text_of(kInputAttr), text_of(kInputUnitsAttr), text_of(kInputSupportAttr)};
   m.output = Port{text_of(kOutputAttr), text_of(kOutputUnitsAttr), text_of(kOutputSupportAttr)};
   const Support* in = m.find_support(m.input.support);
   const Support* out = m.find_support(m.output.support);
   need(in != nullptr && out != nullptr, "X3",
-       "the operator's ports name a support the model does not hold", "operator");
+       "the model's ports name a support the model does not hold", kOperatorPath);
   need(in != out, "M3",
        "the input and the output are both on " + quoted(m.input.support) +
-           "; the operator maps between two distinct supports",
-       "operator");
-  const hsize_t n_out = extent(out->site_ids.size());
-  const hsize_t n_in = extent(in->site_ids.size());
+           "; a model's ports are on two distinct supports",
+       kOperatorPath);
 
-  // Each axis is decided by the scale attached to it, never by its length:
-  // two supports of equal size are not interchangeable.
-  const DsetInfo info = values(kWeights, H5T_IEEE_F64LE, 2, subject);
-  need(info.shape[0] == n_out && info.shape[1] == n_in, "X5",
-       subject + " is not [output site, input site] (" + std::to_string(n_out) + " x " +
-           std::to_string(n_in) + ")",
+  // The length is the payload's own dimension, decided before anything is
+  // sized or read; the bytes are never interpreted.
+  claim(kPayloadDim, subject);
+  const hsize_t n = dimension(kPayloadDim, nullptr, subject);
+  need(n >= 1, "M4", subject + " holds no bytes; a model's payload holds one or more", subject);
+  need(n <= kMaxPayloadBytes, "X11",
+       subject + " holds " + std::to_string(n) + " bytes; this draft reads at most " +
+           std::to_string(kMaxPayloadBytes),
        subject);
-  check_axes(info, {m.output.support, m.input.support}, subject);
-  m.weights = read_all<double>(kWeights, info, DType::Float64, subject);
-
-  const std::string bias_subject = kBiasPath;
-  claim(kBias, bias_subject);
-  const Attrs bias_attrs = attributes(kBias, {{kKindAttr, AttrKind::Text}}, bias_subject);
-  const auto kind = bias_attrs.find(kKindAttr);
-  need(kind != bias_attrs.end() && kind->second.as_text() == kBiasKind, "X2",
-       quoted(kBias) + " is not marked as the bias of the operator", bias_subject);
-  const DsetInfo bias_info = values(kBias, H5T_IEEE_F64LE, 1, bias_subject);
-  need(bias_info.shape[0] == n_out, "X5",
-       bias_subject + " does not have one value per output site (" + std::to_string(n_out) + ")",
-       bias_subject);
-  check_axes(bias_info, {m.output.support}, bias_subject);
-  m.bias = read_all<double>(kBias, bias_info, DType::Float64, bias_subject);
+  const DsetInfo info = values(kPayload, H5T_STD_U8LE, 1, subject);
+  need(info.shape[0] == n, "X5",
+       quoted(kPayload) + " holds " + std::to_string(info.shape[0]) + " bytes and its dimension " +
+           quoted(kPayloadDim) + " is of length " + std::to_string(n),
+       subject);
+  check_axes(info, {kPayloadDim}, subject);
+  m.payload = read_all<std::uint8_t>(kPayload, info, DType::UInt8, subject);
 }
 
 Model Reader::read_model() {
@@ -1251,13 +1236,13 @@ Model Reader::read_model() {
   Model m;
   m.metadata = read_metadata(root);
 
-  // A model names only its supports; its operator is layout. It has no
+  // A model names only its supports; its payload is layout. It has no
   // rows, quantities or correspondences.
   std::vector<Named> supports;
   for (Named& n : named_objects()) {
     need(n.kind == kSupportKind, "X2",
          quoted(n.name) + " is of the kind " + quoted(n.kind) +
-             "; a model holds its supports and its operator only",
+             "; a model holds its supports and its payload only",
          n.name);
     supports.push_back(std::move(n));
   }

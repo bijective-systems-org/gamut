@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import os
+import struct
 import subprocess
 import tempfile
 
@@ -21,6 +22,7 @@ import numpy as np
 
 from exchange_ctypes import QUANTITIES, SUPPORTS, Library, safe
 
+OPERATOR = "example.affine/1"
 MARKING = "EXAMPLE DATA - manufactured values"
 STUDY_ID, MODEL_ID = "coupled-demo", "coupled-demo-model"
 RESULT_ID, CELSIUS_ID = "coupled-demo-prediction", "coupled-demo-celsius"
@@ -143,7 +145,12 @@ def main() -> None:
             m, _, rank, _ = np.linalg.lstsq(t_left - 300.0, t_right - 300.0, rcond=1e-7)
             weights = np.ascontiguousarray(m.T)  # stored [output site, input site]
             bias = 300.0 - weights @ np.full(SITE_IDS.size, 300.0)
-            notice = base.create_model("T_left", "T_right", MODEL_ID, 1, weights, bias,
+            # Only this program and evaluate_model.c share this encoding.
+            # Two little-endian uint64 extents, then the matrix and bias in binary64.
+            payload = np.frombuffer(struct.pack("<QQ", *weights.shape)
+                                    + weights.astype("<f8").tobytes()
+                                    + bias.astype("<f8").tobytes(), dtype=np.uint8)
+            notice = base.create_model("T_left", "T_right", MODEL_ID, 1, OPERATOR, payload,
                                        at("model.nc"))
             check(rank == 4, f"{weights.shape[0]} x {weights.shape[1]} weights, centered input rank 4")
             notify(notice)
@@ -193,7 +200,7 @@ def main() -> None:
             check(result.text("file_id") == RESULT_ID and result.revision() == (1, None)
                   and result.text("marking") == MARKING, "own identity, no parent, marking")
             check(result.attribution() == {
-                "operator": "affine/1", "model": (MODEL_ID, 1), "query": (STUDY_ID, 2),
+                "operator": OPERATOR, "model": (MODEL_ID, 1), "query": (STUDY_ID, 2),
                 "input": "T_left", "output": "T_right"}, "attribution, as claimed")
 
             # Both supports have 117 sites, so matching dimensions prove nothing.
@@ -225,6 +232,24 @@ def main() -> None:
         run = evaluate(program, folder, "model.nc", "study-r2.nc", "unused.nc", RESULT_ID, "1")
         check(run.returncode == 2 and "no ROW_ID given" in run.stderr,
               "no ROW_ID is a usage error")
+
+        # An unfamiliar operator is a valid file. Only this example's
+        # evaluator declines it. It must also reject its own malformed data.
+        with lib.open_study(at("study-r1.nc")) as base:
+            invalid_shape = payload.copy()
+            invalid_shape[:8] = 0  # same length, wrong output extent
+            short = np.array([0, 255, 0], dtype=np.uint8)
+            for stem, operator, data, message in (
+                ("unknown", "other.solver/7", payload, "unsupported operator"),
+                ("short", OPERATOR, short, "invalid coefficient data"),
+                ("shape", OPERATOR, invalid_shape, "invalid coefficient data for these ports"),
+            ):
+                model = stem + ".nc"
+                answer = stem + "-answer.nc"
+                notify(base.create_model("T_left", "T_right", stem, 1, operator, data, at(model)))
+                run = evaluate(program, folder, model, "study-r2.nc", answer, RESULT_ID, "1", "85")
+                check(run.returncode == 1 and message in run.stderr and not os.path.exists(at(answer)),
+                      f"{stem}: the application refused the model without publishing")
 
         print("all checks passed")
         if args.out is not None:

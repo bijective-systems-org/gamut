@@ -16,9 +16,11 @@ belong.
   producer's order.
 - Any quantity value may be **missing**. It is then NaN, and a reason code
   says why.
-- A **model** stores an affine map between two fields on fixed
-  supports. Evaluating it writes a new study.
-  Adding rows also writes a new file. Neither operation replaces a file.
+- A **model** names two fields on fixed supports and carries an
+  application's operator name and data. Anyone can inspect its inputs
+  and outputs. The application supplies the predictions.
+- Saving a prediction or adding rows creates a new file. An existing
+  file is never replaced.
 
 This opt-in prototype reads small, trusted files on a local filesystem.
 Its marker is `gamut-draft/2`. Later drafts may change any part of the
@@ -103,7 +105,7 @@ The same site ID can refer to different places.*
 The left support has 9 x 13 sites on [0, 1] x [0, 1], the right 13 x 9 on
 [1, 2] x [0, 1], and each numbers its sites 10 to 126. Ten cases give
 temperatures in K from a manufactured formula, so every answer has an
-exact reference. This is an operator check, not a physical model.
+exact reference for the exchange test.
 
 ```bash
 python3 experimental/exchange/examples/coupled.py \
@@ -123,18 +125,29 @@ reading against the original locations.
 ```
 
 The rank describes the seven training inputs after subtracting 300 K.
-The [C program](examples/evaluate_model.c) evaluates rows 85, 42 and 11
-in that order. Python first inspects what the prediction declares. It then
-assesses it. The output support must have the right grid's units, its
-site IDs in order and its points before any temperature is compared with
-the formula. Matching dimensions are not enough, since both supports have
-117 sites. A second query supplies degrees Celsius. The model expects
-kelvin, so the evaluator refuses the query with rule P2.
+The [C program](examples/evaluate_model.c) asks for rows 85, 42 and 11.
+
+| Step | Gamut | Application |
+|---|---|---|
+| Inspect | Reads the operator name, data, units and support geometry | Decides whether it understands the model |
+| Prepare | Checks source revisions, marking, units, geometry and input completeness | Chooses the row IDs and their order |
+| Compute | Keeps a snapshot of the requested inputs and expected output layout | Decodes the model and computes the requested outputs |
+| Write | Checks field and support names, row IDs, site IDs and values, then publishes a new study | Supplies the answers and declares their source |
+
+Python checks the predicted field against the manufactured equation.
+Both supports have 117 sites. Before comparing temperatures it checks
+that the output has the right grid's units, ordered site IDs and points.
 
 ```text
   ok: all 351 values within 1e-7 K of the exact field
   ok: refused by rule P2, nothing written
 ```
+
+The second query gives degrees Celsius where the model requires kelvin.
+Gamut refuses it during preparation. Three more models open successfully.
+The C program declines an unfamiliar operator, a truncated coefficient
+table and a table of the correct length with the wrong dimensions.
+None produces a prediction.
 
 Add `--out coupled-out` to keep the files. The C program then runs on them
 directly, here for the held-out rows 11 and 85.
@@ -239,8 +252,8 @@ when starting Python so it is active before Python opens the library.
 reader opens the other's files. The draft is built only with
 `GAMUT_EXPERIMENTAL_EXCHANGE=ON`, its header is not installed, and the
 released library, Python package and documentation are unchanged by it. A
-file's `revision` numbers its own lineage, and `affine/1` is the version
-of the operator.
+file's `revision` numbers its own lineage. Each application versions
+its own operator names and data.
 
 **One case or two?** Keep readings in one row when their pairing is
 part of the observation. Use separate rows for independent runs from
@@ -258,7 +271,7 @@ correspondence in the file relates sites of two fixed supports.
 `[site]` when it has a fixed support, then its fixed axes in declared
 order, all in C order. On a changing support one `[sample]` dimension
 replaces `[row, site]`. Reason codes have exactly the shape of their
-values. Weights are `[output site, input site]` and the bias is `[output site]`. The
+values. The
 Python glue accepts only plain `numpy.ndarray` arrays of native int64,
 float64 or uint8 codes. Each must be C-contiguous and of exactly the shape
 the core reports. The glue never converts, flattens or broadcasts them.
@@ -321,8 +334,8 @@ file may remain. Inspect the destination before retrying.
 prediction's attribution are the producer's declarations. Structural checks
 cannot establish the truth of those claims. A model does not
 record which rows trained it. A query may also hold data that looks like
-the model's output. Evaluation ignores it, and nothing validates it or
-relates it to the prediction. Inspection reads what a file declares.
+the model's output. Gamut checks that field as part of the study.
+It never uses the field to compute or assess a prediction. Inspection reads what a file declares.
 Assessment compares values with an independent reference, after checking
 the support's geometry, units and ordered site IDs. The checks in
 `coupled.py` are evidence for this manufactured case only.
@@ -334,13 +347,26 @@ The examples print markings as authored notices, never as release
 approval. Names, markings and messages from a file are printed with every
 byte outside printable ASCII, and backslash, shown as `\xNN`.
 
-**The numerical model.** `affine/1` computes
-`y[o] = bias[o] + w[o, 0] x[0] + ... + w[o, n-1] x[n-1]` in float64, left
-to right, without fused multiply-add, unit conversion or reordering. Any
-other operator is refused by name. The example compares results within a
-tolerance and claims nothing about bit-identical results across platforms.
-Files are read whole, within the limits of the spec. HDF5 itself can hang
-on a damaged file, so keep to small, trusted files.
+**Application data.** The operator name is an identifier. Gamut never
+uses it as a module, library or command to load. The application chooses
+which names to accept and checks its own data before use. To add a model,
+supply a name and a byte vector to `gamut_exchange_create_model` along
+with the layout and the two quantity names. Another process can inspect
+the ports and read the bytes with `gamut_exchange_model_payload` without
+the producer's software.
+
+Only the two example programs define `example.affine/1`. Its data starts
+with two little-endian unsigned 64-bit integers, output and input site
+counts. The rest is little-endian binary64, first a row-major matrix
+`[output site, input site]`, then one bias per output site. The C program
+checks the extents and byte length and computes one matrix product plus
+the bias per row. A different application can store its own representation
+without changing Gamut. Document the encoding and evaluator alongside a
+model you intend to share.
+
+**File handling.** Files are read whole, within the limits of the spec.
+HDF5 itself can hang on a damaged file, so use small, trusted files for
+this prototype. Treat model bytes as untrusted data in your application.
 
 ## Not available
 
@@ -350,7 +376,7 @@ or VTK conversion for the draft. It has no meshes or cells, partial reads
 from disk, compression, appending in place, unit conversion, filling of
 missing values, models over fixed axes or changing supports,
 correspondences of changing supports, site realignment in evaluation,
-operators beyond `affine/1`, or reading of `gamut/1` files. For what version 1 offers, see the
+model implementations, or reading of `gamut/1` files. For what version 1 offers, see the
 [specification](../../SPEC.md), [meshes](../../docs/concepts/meshes.md),
 [models](../../docs/guide/07-models.md),
 [reading parts](../../docs/guide/08-reading-parts.md) and

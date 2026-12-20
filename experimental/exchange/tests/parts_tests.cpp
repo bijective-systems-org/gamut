@@ -334,10 +334,9 @@ void test_pending() {
   const std::vector<double> y = {1, 2, 3};
   CHECK(gamut_exchange_add_support(s.get(), "probe", "m", &site, 1, point, 2, &err) == 0);
   CHECK(gamut_exchange_add_quantity(s.get(), "y", "Pa", "probe", y.data(), 3, &err) == 0);
-  const double weights[] = {0.5, 0.5};
-  const double bias = 1;
+  const uint8_t payload[] = {0, 7};
   const std::string model_path = file("model.nc");
-  CHECK(gamut_exchange_create_model(s.get(), "x", "y", "model", 1, 1, 2, weights, 2, &bias, 1,
+  CHECK(gamut_exchange_create_model(s.get(), "x", "y", "model", 1, "test.probe/1", payload, 2,
                                     model_path.c_str(), &err) == 0);
   gamut_exchange_model* raw_model = nullptr;
   CHECK(gamut_exchange_open_model(model_path.c_str(), &raw_model, &err) == 0);
@@ -371,10 +370,12 @@ void test_pending() {
   CHECK(refused(gamut_exchange_create(s.get(), path.c_str(), &err)));
   CHECK(refused(gamut_exchange_create_revision(s.get(), batch.get(), 2, path.c_str(), &n, &err)));
   CHECK(refused(gamut_exchange_create_revision(batch.get(), s.get(), 2, path.c_str(), &n, &err)));
-  CHECK(refused(gamut_exchange_create_model(s.get(), "x", "y", "model", 2, 1, 2, weights, 2,
-                                            &bias, 1, path.c_str(), &err)));
-  CHECK(refused(gamut_exchange_evaluate(model.get(), s.get(), &kRows[0], 1, "result", 1,
-                                        path.c_str(), &err)));
+  CHECK(refused(gamut_exchange_create_model(s.get(), "x", "y", "model", 2, "test.probe/1",
+                                            payload, 2, path.c_str(), &err)));
+  gamut_exchange_prediction* request = nullptr;
+  CHECK(refused(gamut_exchange_prepare_prediction(model.get(), s.get(), &kRows[0], 1,
+                                                  "result", 1, &request, &err)));
+  CHECK(request == nullptr);
   CHECK(n == -7 && !std::filesystem::exists(path));
 
   // Discarded: the study is as it was, and the name is free again.
@@ -393,8 +394,12 @@ void test_pending() {
   CHECK(gamut_exchange_finish_quantity(s.get(), &err) == 0);
   CHECK(same(data_of(s.get(), "zeros"), kZeros));
   const std::string result = file("result.nc");
-  CHECK(gamut_exchange_evaluate(model.get(), s.get(), &kRows[0], 1, "result", 1, result.c_str(),
-                                &err) == 0);
+  CHECK(gamut_exchange_prepare_prediction(model.get(), s.get(), &kRows[0], 1, "result", 1,
+                                          &request, &err) == 0);
+  const double answer = 42;
+  CHECK(gamut_exchange_write_prediction(request, "y", "probe", &kRows[0], 1, &site, 1,
+                                        &answer, 1, result.c_str(), &err) == 0);
+  gamut_exchange_prediction_release(request);
 
   // Released while pending.
   Study dropped = base();

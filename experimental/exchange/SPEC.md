@@ -38,7 +38,7 @@ with:
 - **metadata** (all optional): a `file_id`, a `revision`, the
   `parent_revision` this file derives from directly, a `note`, and a
   whole-file `marking`.
-- **attribution** (only in a prediction, section 8): what made the study.
+- **attribution** (only in a prediction, section 8): the model and query the producer names as sources.
 
 Nothing in the format gives a name a meaning; every name is the producer's.
 A quantity value may be missing, with its reason (section 2.6); every other
@@ -455,8 +455,8 @@ unchanged (X11).
 A file is written whole and read whole: there is no partial read, append
 in place, compression or chunking, and the only interface is C. A new
 revision is a new file (section 6), and so is a prediction (section 8).
-A model is held to the same limits: its weights are one value array, and
-its supports, weights and bias count toward the bytes read in total. Every call that
+A model's byte vector counts as one value array. Both supports and the
+payload count toward the limit on total bytes. Every call that
 reaches HDF5 holds the library's one HDF5 lock, shared with the `gamut_*`
 calls of `gamut.h`. HDF5 itself can hang on a damaged file; as for
 `gamut/1`, the defense is a process boundary.
@@ -533,7 +533,7 @@ revision, model or prediction.
    metadata, supports, axes, each quantity's axes, reasons and values,
    a missing value as missing on both sides (NaN on each, never compared
    as a number). For a model, compare the operator,
-   ports, weights and bias as well.
+   ports and every payload byte as well.
 3. Flush the file. Publish it in one step that refuses an occupied path.
    This uses a hard link on POSIX and a move without replacement and with
    write-through on Windows.
@@ -570,84 +570,77 @@ base nor a batch may be one (P7).
 
 ## 7. Models
 
-A model file holds one numeric operator between two distinct supports, as
-plain numbers: no code, no rows, no training values. Which rows trained it,
-and how, is the producer's business; the file does not say.
+A model declares the field it takes, the field it produces and an
+operator identity. The application defines how to interpret the stored
+bytes. A reader needs no evaluator to open a model.
 
 ### 7.1 What a model holds
 
-- **identity**: `file_id` and `revision` (both required), optionally
-  `parent_revision`, `note` and `marking`, as section 2.3. The revision
-  numbers the model's own lineage; it is not the operator's version.
-- **two fixed supports**, as section 2.2: the input's and the output's, under
-  different names.
-- **the operator**, by its versioned identity. This draft defines one,
-  `affine/1`; any other is refused by name (M2), never interpreted.
-- **two ports**, ordered: the *input* and the *output*. Each names a node
-  quantity without fixed axes, its units, and the support it lives on.
-- **weights**: float64 `[output site, input site]`, axes by the two
-  supports' scales, in their site order.
-- **bias**: float64 `[output site]`.
+- **Identity.** The required `file_id` and `revision` identify this model.
+  The file may carry `parent_revision`, `note` and `marking` as in section 2.3.
+- **Ports.** Each port names a quantity, its units and its fixed support.
+  The two quantities are distinct node quantities with one value per site.
+  They use different supports. Both supports have at least one site.
+  The four names share the namespace in section 2.1.
+- **Operator.** The application supplies an identifier of 1 to 255 bytes
+  of UTF-8 without NUL. Names are compared exactly. An unfamiliar name
+  is valid. The identifier is never resolved as a command or path.
+- **Payload.** One vector of 1 to 2^28 bytes. All byte values are data,
+  including zero and 255. No byte denotes a missing value.
 
-Port quantity names follow section 2.1 and share one namespace with the
-two support names. Each support has at least one site.
-
-`gamut_exchange_create_model` takes the supports and the ports' units from
-a *layout* study holding both quantities as node quantities without fixed
-axes, and the layout's marking; it takes none of the layout's rows,
-values, axes, other quantities or note, and sets no `parent_revision`.
-A port quantity with a fixed axis, even one of length 1, is refused (M3):
-`affine/1` maps one value per site. The
-caller states the extents as `n_outputs` x `n_inputs`; they must be the
-output's and the input's site counts, in that order (M4), and are checked
-before either array is read. The model file is published as section 6.3
-describes.
+`gamut_exchange_create_model` takes the ports, both complete supports and
+the marking from a layout study. The caller supplies the model identity,
+operator and payload. The new file has no parent. It takes no rows, field
+values, other quantities, axes, correspondences or note from the layout.
+It records no assumption about which observations trained the model.
 
 | Object | Type and axes | Attributes |
 |---|---|---|
-| `/` | | `gamut_draft`, `gamut_content` = `"model"`, `file_id`, `revision`; optional `parent_revision`, `note`, `marking` |
+| `/` | | `gamut_draft`, `gamut_content` = `"model"`, `file_id`, `revision`, optionally `parent_revision`, `note`, `marking` |
 | `S`, `gamut_points_S`, `gamut_xy` | as section 3 | as section 3 |
-| `gamut_weights` | float64 `[O, I]`, `O` the output support's scale, `I` the input's | `gamut_kind` = `"weights"`, `gamut_operator`, `gamut_input`, `gamut_input_units`, `gamut_input_support`, `gamut_output`, `gamut_output_units`, `gamut_output_support` |
-| `gamut_bias` | float64 `[O]` | `gamut_kind` = `"bias"` |
+| `gamut_payload_bytes` | byte dimension | as section 3 |
+| `gamut_payload` | uint8 `[gamut_payload_bytes]` | `gamut_kind` = `"payload"`, `gamut_operator`, `gamut_input`, `gamut_input_units`, `gamut_input_support`, `gamut_output`, `gamut_output_units`, `gamut_output_support` |
 
-The rules of section 3 hold. Each axis is decided by the scale attached to
-it, by object identity: weights whose axes are attached to the two
-supports the other way round are refused (X6) even when both supports have
-the same size, as are ports whose declared supports disagree with the
-axes. A model has no `row`, axis, quantity or correspondence.
+Section 3 applies to these objects. Read the payload as raw bytes.
+Disable automatic masking and scaling in clients that would otherwise
+interpret 255 as netCDF's default fill value for an unsigned byte.
 
-### 7.2 The operator `affine/1`
+### 7.2 Interpreting model data
 
-For one row with input values `x[i]`, in the input support's site order:
+A producer should document the operator name, the payload encoding and
+its version independently of the model's file revision. Gamut checks the
+envelope and preserves the bytes. Only the application can decide whether
+it supports that version and whether those bytes describe a usable model.
+Opening, checking or copying the data never loads application code.
 
-    y[o] = bias[o] + w[o, 0] x[0] + w[o, 1] x[1] + ... + w[o, n-1] x[n-1]
-
-evaluated in IEEE float64 from left to right starting from the bias, one
-rounding per multiplication and per addition (no fused multiply-add). The
-numbers are used as stored: no scaling, unit conversion or reordering.
+For example, an application can use a different operator name for each
+incompatible representation. A recipient can route an evaluation to a
+separate process without changing the model file. The recipient chooses
+the evaluator and checks its input data before use.
 
 ### 7.3 Rules
 
 | Rule | Refused |
 |---|---|
-| M1 | a model file read as a study; a study file read as a model |
-| M2 | an operator other than `affine/1` |
-| M3 | a changing port support; not exactly two supports; both ports on one support; a port quantity missing from the layout, not a node quantity there, or with fixed axes; input and output the same quantity |
-| M4 | stated extents other than the output's and the input's site counts; a weight or bias count that does not match them; a support with no sites |
+| M1 | a model read as a study or a study read as a model |
+| M2 | an invalid operator identity |
+| M3 | anything other than two distinct fixed supports, a missing port, a port that is not a node quantity or has extra axes, or both ports naming the same quantity |
+| M4 | a support with no sites or an empty payload |
 | M5 | a model without `file_id` and `revision` |
 
-Names, units, numbers, shapes, scales and limits are refused by their X
-rules.
+Names, units, shapes, scales and limits are subject to the X rules.
 
 ## 8. Predictions
 
-`gamut_exchange_evaluate` evaluates a model for rows of a *query* study
-and writes the result, a new study, to a new file. It runs only when
-called; opening or inspecting a model evaluates nothing.
+`gamut_exchange_prepare_prediction` checks a request against the model and
+a query study. The application obtains inputs in the requested row order,
+runs its own evaluator and supplies the answer to
+`gamut_exchange_write_prediction`. Only the latter call can publish a
+study. The library neither interprets model bytes nor computes predictions.
 
 ### 8.1 Matching the query
 
-The model reads from the query its input quantity and nothing else, even
+The request takes only the declared input quantity from the query, even
 when the query also holds the output quantity. Data in the query that
 looks like the output, under the output's name or not, is not an input:
 it is deliberately ignored, never compared, and has no implied
@@ -684,7 +677,7 @@ verifies the supports' geometry, units and site IDs itself.
 - Rows: the requested IDs, in order.
 - Supports: the model's two.
 - Quantities: the input, the query's values for the requested rows; the
-  output, computed by 7.2. Every computed value is finite and not the
+  output, supplied by the application. Every output value is finite and differs from the
   netCDF float64 default fill value (P6). Neither has a reason plane: a
   prediction misses no value.
 - Attribution, root attributes: `gamut_operator` (the model's operator),
@@ -707,10 +700,24 @@ attribution without the rest is refused (X2).
 
 ### 8.3 Publication
 
-The evaluator checks the request, identities, the requested inputs'
-presence and result size before allocating the result's field arrays. It checks each computed value as
-it goes (P6). Only a complete result proceeds to publication under
-section 6.3. Neither input changes.
+The request owns its snapshot of the selected input, both supports, the
+expected output and the identities of the model, query and result. The
+model and query may be released once the request is ready.
+`gamut_exchange_prediction_input` returns the row IDs and a dense
+`[row, input site]` table. Read the model's data and site IDs before
+releasing the model if the evaluator needs them.
+
+The answer names the output quantity and support and supplies row IDs,
+site IDs and a dense `[row, output site]` table in C order. Both ordered
+ID lists must match the request exactly. The number of values must
+equal the product of those two extents (P9). Each value must be finite
+and differ from the netCDF default fill value (P6). A caller can correct
+an answer after a refusal and submit it again on the same request.
+
+A complete result is published under section 6.3. The library checks
+the declarations against the request. It cannot detect a producer
+who permutes values while leaving the IDs in place, or verify which
+software produced the values. Neither source file changes.
 
 ### 8.4 Rules
 
@@ -721,6 +728,7 @@ section 6.3. Neither input changes.
 | P3 | no rows requested; a row requested twice; a row the query does not hold |
 | P4 | a query whose marking is not the model's |
 | P5 | a result `file_id` that is the model's or the query's |
-| P6 | a computed value that is not finite or equals the netCDF float64 default fill value |
+| P6 | a returned value that is not finite or equals the netCDF float64 default fill value |
 | P7 | a builder call on a prediction; a prediction as the base or batch of a revision; an attribution that does not fit its study, including a quantity of a prediction with a reason plane |
 | P8 | a requested row whose input misses a value |
+| P9 | an answer with the wrong output or support name, row IDs, site IDs, order or count |

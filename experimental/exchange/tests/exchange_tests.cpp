@@ -1046,18 +1046,20 @@ void test_opened_read_only() {
   CHECK(gamut_exchange_open(layout_path.c_str(), &raw, &err) == 0);
   Study read_layout = adopt(raw);
   if (read_layout == nullptr) return;
-  const std::vector<double> weights(16, 0.25);
-  const std::vector<double> bias(4, 1.0);
+  const uint8_t payload[] = {1, 2};
   const std::string model_path = file("snapshot_model.nc");
   CHECK(gamut_exchange_create_model(read_layout.get(), "field_a", "field_b", "fixture-model", 1,
-                                    4, 4, weights.data(), count(weights.size()), bias.data(),
-                                    count(bias.size()), model_path.c_str(), &err) == 0);
+                                    "test.map/1", payload, 2, model_path.c_str(), &err) == 0);
   gamut_exchange_model* model = nullptr;
   CHECK(gamut_exchange_open_model(model_path.c_str(), &model, &err) == 0);
   const int64_t rows[1] = {3};
-  CHECK(model != nullptr &&
-        gamut_exchange_evaluate(model, read.get(), rows, 1, "fixture-forecast", 1,
-                                file("snapshot_forecast.nc").c_str(), &err) == 0);
+  gamut_exchange_prediction* request = nullptr;
+  CHECK(gamut_exchange_prepare_prediction(model, read.get(), rows, 1, "fixture-forecast", 1,
+                                          &request, &err) == 0);
+  CHECK(gamut_exchange_write_prediction(request, "field_b", "support_b", rows, 1, kSitesB.data(),
+                                        4, field_b.data(), 4, file("snapshot_forecast.nc").c_str(),
+                                        &err) == 0);
+  gamut_exchange_prediction_release(request);
   gamut_exchange_model_release(model);
   check_fixture(read.get());
 }

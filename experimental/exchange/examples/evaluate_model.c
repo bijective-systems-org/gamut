@@ -6,8 +6,9 @@
  *
  * Every choice is the caller's: the rows, their order, and the new study's
  * identity.  The program prints what the model and the query declare,
- * markings included, asks the library to evaluate, and reads the prediction
- * back; every refusal is the library's, printed with its rule and path.
+ * markings included. The library prepares the request. This example
+ * evaluates example.affine/1 and returns the answers for the library
+ * to check and write.
  * Text from a file or the command line reaches the terminal only through
  * put_text, which never passes a control byte on.
  *
@@ -15,6 +16,7 @@
  * 3 published, but the prediction could not be read back or has no
  * attribution. */
 #include <errno.h>
+#include <float.h>
 #include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -111,9 +113,101 @@ static int print_port(const gamut_exchange_model* m, int which, const char* labe
   return 0;
 }
 
+/* The application and coupled.py agree on this encoding. The library
+ * treats the entire payload as data and never selects an evaluator. */
+static uint64_t little_u64(const uint8_t* p) {
+  uint64_t value = 0;
+  int i;
+  for (i = 7; i >= 0; --i) value = (value << 8) | p[i];
+  return value;
+}
+
+static double coefficient(const uint8_t* p) {
+  const uint64_t bits = little_u64(p);
+  double value;
+  memcpy(&value, &bits, sizeof value);
+  return value;
+}
+
+static int solve(const gamut_exchange_model* model, const gamut_exchange_prediction* request,
+                 const char* op, const char* path, gamut_error* err) {
+  int64_t n_rows, n_in, n_out, size;
+  int64_t *rows = NULL, *sites = NULL;
+  uint8_t* payload = NULL;
+  double *input = NULL, *answer = NULL;
+  char output[GAMUT_EXCHANGE_NAME_SIZE], support[GAMUT_EXCHANGE_NAME_SIZE];
+  int64_t row, i, j;
+  int status = 1;
+
+  if (strcmp(op, "example.affine/1") != 0) {
+    fputs("evaluate_model: unsupported operator ", stderr);
+    put_text(stderr, op);
+    fputc('\n', stderr);
+    return 1;
+  }
+  if (gamut_exchange_prediction_input(request, NULL, 0, NULL, 0, &n_rows, &n_in, &n_out, err) ||
+      gamut_exchange_model_port(model, GAMUT_EXCHANGE_OUTPUT, output, sizeof output, NULL, 0,
+                                support, sizeof support, NULL, 0, NULL, err) ||
+      gamut_exchange_model_payload(model, NULL, 0, &size, err)) {
+    report("cannot inspect the request", err);
+    return 1;
+  }
+
+  /* The checked port counts are at most 2^24 each. Only the example
+   * requires two extents, a row-major matrix and one bias per output. */
+  if (sizeof(double) != 8 || DBL_MANT_DIG != 53 || DBL_MAX_EXP != 1024 ||
+      size != 16 + 8 * n_out * (n_in + 1)) {
+    fputs("evaluate_model: invalid coefficient data or unsupported numeric format\n", stderr);
+    return 1;
+  }
+  payload = (uint8_t*)malloc((size_t)size);
+  rows = (int64_t*)malloc((size_t)n_rows * sizeof *rows);
+  sites = (int64_t*)malloc((size_t)n_out * sizeof *sites);
+  input = (double*)malloc((size_t)(n_rows * n_in) * sizeof *input);
+  answer = (double*)malloc((size_t)(n_rows * n_out) * sizeof *answer);
+  if (!payload || !rows || !sites || !input || !answer) {
+    fputs("evaluate_model: out of memory\n", stderr);
+    goto done;
+  }
+  if (gamut_exchange_model_payload(model, payload, size, NULL, err) ||
+      gamut_exchange_model_port_sites(model, GAMUT_EXCHANGE_OUTPUT, sites, n_out, NULL, 0, err) ||
+      gamut_exchange_prediction_input(request, rows, n_rows, input, n_rows * n_in,
+                                      NULL, NULL, NULL, err)) {
+    report("cannot read the request", err);
+    goto done;
+  }
+  if (little_u64(payload) != (uint64_t)n_out || little_u64(payload + 8) != (uint64_t)n_in) {
+    fputs("evaluate_model: invalid coefficient data for these ports\n", stderr);
+    goto done;
+  }
+  for (row = 0; row < n_rows; ++row) {
+    for (j = 0; j < n_out; ++j) {
+      double y = coefficient(payload + 16 + 8 * (n_out * n_in + j));
+      for (i = 0; i < n_in; ++i) {
+        y += coefficient(payload + 16 + 8 * (j * n_in + i)) * input[row * n_in + i];
+      }
+      answer[row * n_out + j] = y;
+    }
+  }
+  if (gamut_exchange_write_prediction(request, output, support, rows, n_rows, sites, n_out,
+                                      answer, n_rows * n_out, path, err)) {
+    report("not published", err);
+    goto done;
+  }
+  status = 0;
+done:
+  free(answer);
+  free(input);
+  free(sites);
+  free(rows);
+  free(payload);
+  return status;
+}
+
 int main(int argc, char** argv) {
   gamut_error err;
   gamut_exchange_model* model = NULL;
+  gamut_exchange_prediction* request = NULL;
   gamut_exchange* query = NULL;
   gamut_exchange* result = NULL;
   int64_t* rows = NULL;
@@ -212,11 +306,12 @@ int main(int argc, char** argv) {
   print_marking(present);
 
   memset(&err, 0, sizeof err);
-  if (gamut_exchange_evaluate(model, query, rows, n_rows, argv[4], result_revision, argv[3],
-                              &err) != 0) {
+  if (gamut_exchange_prepare_prediction(model, query, rows, n_rows, argv[4], result_revision,
+                                        &request, &err)) {
     report("not published", &err);
     goto done;
   }
+  if (solve(model, request, op, argv[3], &err)) goto done;
   /* Published.  From here on, nothing undoes that: an issue is reported as
    * one after publication. */
   status = 3;
@@ -265,6 +360,7 @@ int main(int argc, char** argv) {
   status = 0;
 
 done:
+  gamut_exchange_prediction_release(request);
   gamut_exchange_release(result);
   gamut_exchange_release(query);
   gamut_exchange_model_release(model);

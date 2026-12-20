@@ -615,8 +615,8 @@ ex::Model fixed_model() {
   ex::Model m = ex::model_ports(layout, "x", "y");
   m.metadata.file_id = "model";
   m.metadata.revision = 1;
-  m.weights = {1, 1};
-  m.bias = {0.5};
+  m.op = "test.map/1";
+  m.payload = {0, 1};
   return m;
 }
 
@@ -660,8 +660,8 @@ void test_fixed_only() {
   changed.supports[0] =
       ex::changing_support("in", "m", {7}, {0, 2}, {1, 2}, {0, 0, 1, 0}, {});
   CHECK(outcome([&] { ex::validate_model(changed); }) == "M3");
-  CHECK(outcome([&] { ex::predict(m, query(false), {10}, "result", 1); }) == "ok");
-  CHECK(outcome([&] { ex::predict(m, query(true), {10}, "result", 1); }) == "P2");
+  CHECK(outcome([&] { ex::Prediction(m, query(false), {10}, "result", 1); }) == "ok");
+  CHECK(outcome([&] { ex::Prediction(m, query(true), {10}, "result", 1); }) == "P2");
 
   // Revisions remap two compatible catalogs by instance ID: the same catalog
   // twice is the base's, its selections taken by both inputs' rows. A
