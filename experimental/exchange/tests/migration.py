@@ -1346,6 +1346,8 @@ def model_declarations(root):
 
         def save(self):
             return {"column": ["wall", "coating"], "scale": -0., "description": None,
+                    "counts": np.array([1, -2147483647], dtype="<i4"),
+                    "empty": np.empty((0, 2), dtype="<f8"),
                     "lookup": {"active": True, "code": 2**53 + 1,
                                "table": np.array([[1., -0.], [3., 4.]])}}
 
@@ -1388,6 +1390,10 @@ def model_declarations(root):
         check(a.categories("coating") == b.categories("coating"), "label table")
         check(b.model_numbers("first") == {}, "unexpected model data")
         nums = b.model_numbers("second")
+        for key in ("counts", "empty"):
+            actual, expected = nums[key], Stored().save()[key]
+            check((actual.dtype, actual.shape, actual.tobytes()) ==
+                  (expected.dtype, expected.shape, expected.tobytes()), key)
         check(nums["description"] is None and np.signbit(nums["scale"]), "null and signed zero")
         check(nums["lookup"]["active"] is True and nums["lookup"]["code"] == 2**53 + 1,
               "boolean or integer")

@@ -19,7 +19,7 @@ namespace exchange {
 // `inputs` and `repr` there are refused (X2); with `original` it is
 // /models/<id>, whose attributes of those names belong to the caller and are
 // skipped. Before the codec reads anything: every attribute is a scalar of
-// one exact encoding, int64, float64, int8 holding 0 or 1, text sized to its
+// one exact encoding, int64, float64, int8 (0 or 1, E18), text sized to its
 // UTF-8 bytes or the null of section 12 (X4); every array is int8,
 // int32, int64, float64 or one-dimensional fixed-length UTF-8, by H5Tequal
 // (X4), with every value stored, no fill value of its own and only its zero

@@ -80,9 +80,9 @@ void check_attribute(const File& f, const std::string& path, const RawAttr& a) {
   need(type.valid(), "X4", "cannot read the type of " + what, path);
   if (exactly(type.get(), H5T_STD_I64LE) || exactly(type.get(), H5T_IEEE_F64LE)) return;
   signed char b = -1;
-  need(exactly(type.get(), H5T_STD_I8LE) && H5Aread(attr.get(), H5T_NATIVE_SCHAR, &b) >= 0 &&
-           (b == 0 || b == 1),
-       "X4", what + " is not int64, float64 or an int8 boolean holding 0 or 1", path);
+  need(exactly(type.get(), H5T_STD_I8LE) && H5Aread(attr.get(), H5T_NATIVE_SCHAR, &b) >= 0,
+       "X4", what + " must be int64, float64 or an int8 boolean", path);
+  need(b == 0 || b == 1, "E18", what + " must hold 0 or 1", path);
 }
 
 // The scale of one axis: a dimension without a variable as both writers

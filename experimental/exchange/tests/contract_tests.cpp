@@ -13,6 +13,7 @@
 
 #include "contract.hpp"
 #include "gamut/exchange.h"
+#include "h5.hpp"
 #include "model.hpp"
 #include "scratch_dir.hpp"
 #include "study.hpp"
@@ -562,6 +563,7 @@ void test_storage() {
   c.layout.metadata.keyed_notes.emplace("lot", std::int64_t{9007199254740993LL});
   auto& op = c.operations.at("stiffness");
   op.numbers["empty"] = Value::numbers(DType::Int64, {0, 3}, {});
+  op.numbers["enabled"] = Value::numbers(DType::Int8, {2}, {0, 1});
   op.numbers["longname"] = Value::text(std::string(ex::kMaxTextBytes - 8, 's'));
   // A key is a name in the dictionary's own group. Metadata attribute
   // names do not preclude a dataset of the same name.
@@ -584,6 +586,26 @@ void test_storage() {
   CHECK(!ex::same_contract(c, other));
   CHECK(outcome([&] { ex::read_study(path); }) == "M1");
   CHECK(outcome([&] { ex::read_model(path); }) == "M6");
+  // The same out-of-domain int8 value must give the same rule, whether
+  // the dictionary stores a scalar attribute or an element of an array.
+  for (const bool scalar : {true, false}) {
+    const auto changed = scratch.file(scalar ? "scalar.nc" : "array.nc");
+    std::filesystem::copy_file(path, changed);
+    {
+      auto file = gamut_core::internal::File::open_write(changed);
+      const std::string data = "/gamut_operators/stiffness/data";
+      const signed char value = 2;
+      if (scalar) {
+        gamut_core::internal::Id group(H5Gopen2(file.get(), (data + "/solver").c_str(), H5P_DEFAULT));
+        gamut_core::internal::Id attr(H5Aopen(group.get(), "damped", H5P_DEFAULT));
+        CHECK(group.valid() && attr.valid());
+        CHECK(H5Awrite(attr.get(), H5T_NATIVE_SCHAR, &value) >= 0);
+      } else {
+        file.write(data + "/enabled", DType::Int8, {1}, {1}, &value);
+      }
+    }
+    CHECK(outcome([&] { ex::read_contract(changed); }) == "E18");
+  }
   op.type = "other.id";
   CHECK(outcome([&] { ex::publish_contract(c, path, nullptr, 0); }) != "ok");
   CHECK(ex::read_contract(path).operations.at("stiffness").type == "fem.linear/2");

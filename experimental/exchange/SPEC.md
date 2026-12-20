@@ -1168,7 +1168,7 @@ space for its key including the terminating NUL, rounded up to a multiple
 of eight. For a string list, pad each item with NUL to the stored width.
 
 A stored array has one to eight axes. The int8 encoding represents a
-boolean for both scalars and arrays. The only legal values are 0 and 1.
+boolean for both scalars and arrays. Any value other than 0 or 1 fails E18.
 
 The operator's dictionary has no missing-value convention. Preserve
 every numeric bit, including the sign of zero, NaN payloads, infinities

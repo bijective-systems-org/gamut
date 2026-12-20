@@ -299,7 +299,8 @@ available. The application can use them to calculate speed.
 
 The duct model takes a speed and three wall temperatures per run. Its
 output key `flux` supplies the result `heat_flux`. You can inspect this
-contract without the producer's software or any sample runs.
+contract without the producer's software or any sample runs. This
+example creates a new model file, closes it and reads it back.
 
 ```bash
 build/exchange_model_inputs duct.nc
