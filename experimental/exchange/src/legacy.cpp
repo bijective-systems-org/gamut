@@ -1,0 +1,557 @@
+// The gamut/1 inventory and forward mapping of legacy.hpp. The gamut/1
+// validator decides the file first; a valid file is walked by name alone,
+// through hard links only, each object once; the one supported shape is
+// read with the core's Reader and handed to the draft's validation.
+#include "legacy.hpp"
+
+#include <hdf5.h>
+
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <functional>
+#include <map>
+#include <memory>
+#include <set>
+#include <utility>
+
+#include "h5.hpp"
+#include "names.hpp"
+#include "reader.hpp"
+#include "schema.hpp"
+#include "types.hpp"
+#include "validate.hpp"
+#include "writer.hpp"
+
+namespace gamut_core {
+namespace exchange {
+
+namespace {
+
+using internal::File;
+using internal::Id;
+using internal::LinkKind;
+using internal::Member;
+using internal::Reader;
+using internal::Schema;
+
+const char kPreserved[] = "preserved";
+const char kMapped[] = "mapped";
+const char kSource[] = "source";
+const char kBlocked[] = "blocked";
+
+// Links, objects and attributes listed in one inventory: the core's bound
+// on the objects it indexes in a file.
+const std::size_t kMaxEntries = internal::kMaxIndexedObjects;
+
+// Warnings about how values are stored, never about what they are.
+const std::set<std::string> kStorageWarnings = {"W6", "W7"};
+
+std::string rule_text(const std::string& rule) {
+  if (rule.empty()) return "it cannot be read";
+  return rule;
+}
+
+// The HDF5 path of a gamut/1 concept path.
+std::string absolute(const std::string& where) {
+  if (where.empty()) return "/";
+  if (where[0] == '/') return where;
+  for (const char* mesh : {"node_fields/", "cell_fields/", "node_labels/", "cell_labels/"}) {
+    if (where.compare(0, std::strlen(mesh), mesh) == 0) return "/mesh/" + where;
+  }
+  if (where == "coordinates") return "/mesh/coordinates";
+  if (where == "cells" || where.compare(0, 6, "cells/") == 0) return "/mesh";
+  return "/" + where;
+}
+
+// The HDF5 path of a draft refusal's path.
+std::string draft_path(const std::string& path) {
+  const std::string quantity = "quantity/";
+  if (path.compare(0, quantity.size(), quantity) == 0) return "/" + path.substr(quantity.size());
+  return path == "row" ? "/row" : "/";
+}
+
+bool accepted(const std::function<void()>& check) {
+  try {
+    check();
+    return true;
+  } catch (const Error&) {
+    return false;
+  }
+}
+
+const char* link_text(LinkKind kind) {
+  switch (kind) {
+    case LinkKind::Soft: return "a soft link; links other than hard ones are never followed";
+    case LinkKind::External: return "an external link; links other than hard ones are never followed";
+    default: return "a link of another kind; links other than hard ones are never followed";
+  }
+}
+
+// The legacy reader can convert other numeric encodings of the same
+// width. Check the stored type, even when there are no values to read.
+std::string storage_problem(const File& f, const std::string& path, hid_t type, bool empty) {
+  Id dset(H5Dopen2(f.get(), path.c_str(), H5P_DEFAULT));
+  if (!dset.valid()) return "cannot open the dataset";
+  Id stored(H5Dget_type(dset.get()));
+  if (!stored.valid() || H5Tequal(stored.get(), type) <= 0) {
+    return "the stored numeric type does not match the draft exactly";
+  }
+  if (empty) return {};
+  // Unallocated chunks can make unwritten cells look like observations.
+  H5D_space_status_t status = H5D_SPACE_STATUS_ERROR;
+  if (H5Dget_space_status(dset.get(), &status) < 0 || status != H5D_SPACE_STATUS_ALLOCATED) {
+    return "the dataset has unallocated storage or its allocation could not be checked";
+  }
+  return {};
+}
+
+// --- the walk --------------------------------------------------------------
+
+struct Node {
+  std::string path;
+  std::string top;                // the root member it lies under; empty for the root
+  LinkKind link = LinkKind::Hard;
+  bool group = false, dataset = false;
+  bool known = true;              // its identity and type could be read
+  unsigned links = 1;             // hard links to the object
+  std::string alias_of;           // the path that reached the same object first
+  std::vector<std::string> attrs;
+};
+
+struct NameList {
+  std::vector<std::string>* names;
+  std::size_t limit;
+};
+
+herr_t collect_name(hid_t /*object*/, const char* name, const H5A_info_t* /*info*/, void* data) {
+  NameList* list = static_cast<NameList*>(data);
+  if (name == nullptr || list->names->size() >= list->limit) return -1;
+  try {
+    list->names->emplace_back(name);
+  } catch (...) {
+    return -1;  // do not unwind through the C library
+  }
+  return 0;
+}
+
+// Every link from the root, each object listed once with its attribute
+// names; no value is read. An object reached again is listed as an alias
+// and not entered, so no cycle is walked twice. Anything that cannot be
+// listed whole stops the walk, which is then incomplete.
+class Walk {
+ public:
+  explicit Walk(const File& f) : f_(f) {}
+
+  void run() {
+    Node root;
+    root.path = "/";
+    root.group = true;
+    if (listed(std::move(root))) group("/", "", 0);
+  }
+
+  std::vector<Node> nodes;
+  std::string stopped, stopped_at;   // why and where the walk is incomplete
+
+ private:
+  bool stop(const std::string& at, const std::string& why) {
+    if (stopped.empty()) {
+      stopped_at = at;
+      stopped = why + "; the inventory is incomplete";
+    }
+    return false;
+  }
+
+  bool too_many(const std::string& at) {
+    return stop(at, "more than " + std::to_string(kMaxEntries) + " links, objects and attributes");
+  }
+
+  bool names(Node& n) {
+    Id object(H5Oopen(f_.get(), n.path.c_str(), H5P_DEFAULT));
+    H5O_info2_t info;
+    if (!object.valid() || H5Oget_info3(object.get(), &info, H5O_INFO_NUM_ATTRS) < 0) {
+      return stop(n.path, "its attributes cannot be listed");
+    }
+    if (info.num_attrs > kMaxEntries - entries_) return too_many(n.path);
+    NameList list{&n.attrs, static_cast<std::size_t>(info.num_attrs)};
+    hsize_t at = 0;
+    if (H5Aiterate2(object.get(), H5_INDEX_NAME, H5_ITER_INC, &at, collect_name, &list) < 0 ||
+        n.attrs.size() != info.num_attrs) {
+      return stop(n.path, "its attributes cannot all be listed");
+    }
+    entries_ += n.attrs.size();
+    return true;
+  }
+
+  bool listed(Node n) {
+    if (++entries_ > kMaxEntries) return too_many(n.path);
+    if (n.link == LinkKind::Hard && n.known) {
+      const std::string key = f_.object_key(n.path);
+      if (key.empty()) {
+        n.known = false;
+      } else {
+        const auto seen = keys_.emplace(key, n.path);
+        if (!seen.second) n.alias_of = seen.first->second;
+      }
+    }
+    if (n.link == LinkKind::Hard && n.known && n.alias_of.empty() && !names(n)) return false;
+    nodes.push_back(std::move(n));
+    return true;
+  }
+
+  void group(const std::string& path, const std::string& top, int depth) {
+    if (depth > internal::kMaxGroupDepth) {
+      stop(path, "nested deeper than " + std::to_string(internal::kMaxGroupDepth) + " groups");
+      return;
+    }
+    hsize_t expected = 0;
+    {
+      Id g(H5Gopen2(f_.get(), path.c_str(), H5P_DEFAULT));
+      H5G_info_t info;
+      if (!g.valid() || H5Gget_info(g.get(), &info) < 0) {
+        stop(path, "its links cannot be listed");
+        return;
+      }
+      expected = info.nlinks;
+    }
+    if (expected > kMaxEntries - entries_) {
+      too_many(path);
+      return;
+    }
+    const std::vector<Member> members = f_.members(path);
+    if (members.size() != expected) {
+      stop(path, "its links cannot all be listed");
+      return;
+    }
+    for (const Member& m : members) {
+      if (m.name.empty() || m.kind == LinkKind::Missing) {
+        stop(path, "a link whose name or kind cannot be read");
+        return;
+      }
+      Node n;
+      n.path = (path == "/" ? "" : path) + "/" + m.name;
+      n.top = top.empty() ? n.path : top;
+      n.link = m.kind;
+      n.group = m.is_group;
+      n.dataset = m.is_dataset;
+      n.links = m.links;
+      n.known = m.kind != LinkKind::Hard || m.links > 0;
+      if (!listed(std::move(n))) return;
+      const Node& last = nodes.back();
+      if (last.group && last.link == LinkKind::Hard && last.known && last.alias_of.empty()) {
+        const std::string child = last.path, child_top = last.top;
+        group(child, child_top, depth + 1);
+        if (!stopped.empty()) return;
+      }
+    }
+  }
+
+  const File& f_;
+  std::map<std::string, std::string> keys_;   // object identity -> first path
+  std::size_t entries_ = 0;
+};
+
+// --- the mapping -----------------------------------------------------------
+
+struct Verdict {
+  std::string status;
+  std::string detail;
+};
+
+const char kMachineryText[] = "dimension-scale machinery; the draft writes its own";
+
+// Why an attribute outside the mapping is not carried.
+std::string other_attribute(const std::string& a) {
+  static const std::map<std::string, const char*> known = {
+      {"title", "discovery metadata, which the draft has no attribute for"},
+      {"license", "discovery metadata, which the draft has no attribute for"},
+      {"references", "discovery metadata, which the draft has no attribute for"},
+      {"source", "discovery metadata, which the draft has no attribute for"},
+      {"generalisation_group", "names a group label; labels are not mapped"},
+      {"trained_on", "model lineage; models are not mapped"},
+      {"evaluated_from", "model lineage; models are not mapped"},
+      {"of", "part of a relation (uncertainty or derivative); relations are not mapped"},
+      {"statistic", "part of a relation (uncertainty or derivative); relations are not mapped"},
+      {"q", "part of a relation (uncertainty or derivative); relations are not mapped"},
+      {"method", "part of a relation (uncertainty or derivative); relations are not mapped"},
+      {"with_respect_to", "part of a relation (uncertainty or derivative); relations are not mapped"},
+      {"axis", "part of a relation or vector; neither is mapped"},
+      {"vector", "declares a vector component; vectors are not mapped"},
+      {"model", "names a model that computes the values; models are not mapped"},
+      {"output", "names a model output; models are not mapped"},
+      {"coordinates", "CF coordinates naming parameters and labels, which are not mapped"},
+      {"_QuantizeBitRoundNumberOfSignificantBits",
+       "records that values were rounded; the draft has no record of rounding"},
+      {"_FillValue", "declares a fill value; the draft holds no fill values"},
+      {"_NCProperties", "netCDF provenance, which the draft writer does not carry"},
+      {"DIMENSION_LABELS", "netCDF machinery the draft does not carry"},
+      {"_nc3_strict", "netCDF machinery the draft does not carry"}};
+  const auto it = known.find(a);
+  return it != known.end() ? it->second : "an attribute this mapping does not carry";
+}
+
+class Mapper {
+ public:
+  Mapper(LegacyPlan& plan, const Reader& reader)
+      : plan_(plan), rd_(reader), s_(reader.schema()),
+        rows_(static_cast<std::uint64_t>(reader.schema().rows)) {}
+
+  void block(const std::string& path, const std::string& attribute, const std::string& why) {
+    // A warning or a value check can veto an otherwise eligible column.
+    const auto pos = columns_.find(path);
+    if (attribute.empty() && pos != columns_.end()) {
+      plan_.items[pos->second] = {path, attribute, kBlocked, why};
+      columns_.erase(pos);
+      return;
+    }
+    plan_.items.push_back({path, attribute, kBlocked, why});
+  }
+
+  void classify(const Node& n) {
+    if (n.link != LinkKind::Hard) return block(n.path, "", link_text(n.link));
+    if (!n.alias_of.empty()) {
+      return block(n.path, "", "another hard link to the object listed at " + n.alias_of +
+                                   "; an object reached twice is not carried");
+    }
+    if (!n.known) return block(n.path, "", "an object whose identity or type cannot be read");
+    const std::string name = n.path.substr(1);
+    const bool plain = n.path == n.top && n.dataset && n.links == 1;
+    const internal::Result* r = plain ? s_.result(name) : nullptr;
+    Verdict object{kBlocked, ""};
+    std::function<Verdict(const std::string&)> attribute;
+    if (n.path == "/") {
+      object = {kMapped, "the root group; the study's root in the draft"};
+      attribute = [this](const std::string& a) { return root_attribute(a); };
+    } else if (plain && name == "row") {
+      const auto why = storage_problem(rd_.file(), n.path, H5T_STD_I64LE, rows_ == 0);
+      object = why.empty() ? Verdict{kPreserved, "the row IDs, exact and in order"}
+                           : Verdict{kBlocked, why};
+      attribute = machinery({"CLASS", "NAME", "REFERENCE_LIST"});
+    } else if (r != nullptr && r->where == "scalar") {
+      const bool units_ok = accepted([&] { check_units(r->units, quantity_path(name)); });
+      const char* bad_units = "the units do not meet the draft's length or syntax rules";
+      std::string why;
+      if (r->dtype != DType::Float64) {
+        why = "only float64 values can be carried without conversion";
+      } else if (!accepted([&] { check_name(name, quantity_path(name)); })) {
+        why = "the quantity name is outside the draft's rules";
+      } else if (!units_ok) {
+        why = bad_units;
+      } else {
+        why = storage_problem(rd_.file(), n.path, H5T_IEEE_F64LE, rows_ == 0);
+      }
+      object = why.empty() ? Verdict{kPreserved, "the values, exact and in row order, as a scalar "
+                                                 "quantity of the same name"}
+                           : Verdict{kBlocked, why};
+      const auto scales = machinery({"DIMENSION_LIST"});
+      attribute = [=](const std::string& a) {
+        if (a == "role") return Verdict{kMapped, "role scalar; the draft records a scalar quantity"};
+        if (a == "units") {
+          return units_ok ? Verdict{kPreserved, "carried verbatim as the quantity's units"}
+                          : Verdict{kBlocked, bad_units};
+        }
+        return scales(a);
+      };
+    } else {
+      object.detail = unsupported(n, name);
+      const std::string why = n.top == "/private"
+                                  ? "on a private record, which is never interpreted or carried"
+                                  : "on an object that is not mapped";
+      attribute = [why](const std::string&) { return Verdict{kBlocked, why}; };
+    }
+    if (object.status == kPreserved) columns_.emplace(n.path, plan_.items.size());
+    plan_.items.push_back({n.path, "", object.status, object.detail});
+    for (const std::string& a : n.attrs) {
+      const Verdict v = attribute(a);
+      plan_.items.push_back({n.path, a, v.status, v.detail});
+    }
+  }
+
+  // The study of a file whose every item maps: its counts decided against
+  // the draft's limits before any buffer is sized, its values read with the
+  // core's Reader, and the whole decided by the draft's validation.
+  void build() {
+    std::string at = "/";
+    try {
+      Study study;
+      if (!s_.portion_marking.empty()) study.metadata.marking = s_.portion_marking;
+      for (const internal::Result& r : s_.results) {
+        if (r.where != "scalar") continue;
+        Quantity q;
+        q.name = r.name;
+        q.units = r.units;
+        study.quantities.push_back(std::move(q));
+      }
+      if (study.quantities.size() > kMaxQuantities) {
+        return block("/", "", "more than " + std::to_string(kMaxQuantities) +
+                                  " scalar results, the most quantities the draft holds");
+      }
+      check_row_limits(study, rows_);
+      const std::size_t n = static_cast<std::size_t>(rows_);
+      const Selection all = Selection::all();
+      at = "/row";
+      study.rows.resize(n);
+      rd_.read("row", all, all, DType::Int64, study.rows.data(), n * sizeof(std::int64_t));
+      for (std::size_t k = 0; k < n; ++k) {
+        if (study.rows[k] < 0) {
+          return block(at, "", "the row ID at position " + std::to_string(k) +
+                                   " is negative; draft row IDs are nonnegative");
+        }
+      }
+      for (Quantity& q : study.quantities) {
+        at = "/" + q.name;
+        q.values.resize(n);
+        rd_.read(q.name, all, all, DType::Float64, q.values.data(), n * sizeof(double));
+        for (std::size_t k = 0; k < n; ++k) {
+          const double v = q.values[k];
+          if (!std::isfinite(v)) {
+            return block(at, "", "the value at row position " + std::to_string(k) +
+                                     " is missing or not finite, and gamut/1 records no reason "
+                                     "for a missing value");
+          }
+          if (v == kNetcdfFillDouble) {
+            return block(at, "", "the value at row position " + std::to_string(k) +
+                                     " is netCDF's default fill value, which netCDF tools read "
+                                     "as missing");
+          }
+        }
+      }
+      at = "/";
+      validate(study);
+      plan_.study = std::move(study);
+    } catch (const Error& e) {
+      block(at == "/" ? draft_path(e.path()) : at, "",
+            "the study it maps to is refused: " + rule_text(e.rule()));
+    }
+  }
+
+ private:
+  static std::function<Verdict(const std::string&)> machinery(std::set<std::string> names) {
+    return [names](const std::string& a) {
+      return names.count(a) ? Verdict{kMapped, kMachineryText}
+                            : Verdict{kBlocked, other_attribute(a)};
+    };
+  }
+
+  Verdict root_attribute(const std::string& a) const {
+    if (a == "format") return {kMapped, "gamut/1; the draft writes its own marker, gamut_draft"};
+    if (a == "kind") {
+      return s_.kind == "data" ? Verdict{kMapped, "a data file; a draft study has no content "
+                                                  "attribute"}
+                               : Verdict{kBlocked, "a model file; models are not mapped"};
+    }
+    if (a == "file_id" && s_.file_id.empty()) return {kBlocked, "empty source file ID"};
+    // External files with dense attributes can exceed the gamut/1
+    // writer's limits. A lift is offered only if restoration also fits.
+    const auto limit = internal::max_root_text_bytes(a);
+    if ((a == "file_id" && s_.file_id.size() > limit) ||
+        (a == "writer" && s_.writer.size() > limit) ||
+        (a == "created" && s_.created.size() > limit) ||
+        (a == "portion_marking" && s_.portion_marking.size() > limit)) {
+      return {kBlocked, "restoring this attribute exceeds the gamut/1 writer's " +
+                            std::to_string(limit) + "-byte limit"};
+    }
+    if (a == "file_id" || a == "writer" || a == "created") {
+      return {kSource, "kept with the source for restoration"};
+    }
+    if (a == "portion_marking") {
+      if (s_.portion_marking.empty()) {
+        return {kMapped, "empty, which gamut/1 counts as no marking; the study has none"};
+      }
+      return s_.portion_marking.size() <= kMaxTextBytes
+                 ? Verdict{kPreserved, "carried exactly as the study's marking"}
+                 : Verdict{kBlocked, "longer than a draft marking holds"};
+    }
+    return {kBlocked, other_attribute(a)};
+  }
+
+  // Why an object outside the mapping is not carried.
+  std::string unsupported(const Node& n, const std::string& name) const {
+    if (n.path != n.top) {
+      return n.top == "/private" ? "inside /private: a producer's record, never interpreted or "
+                                   "carried"
+                                 : "inside " + n.top + ", which is not mapped";
+    }
+    if (n.links > 1) return "reached by more than one hard link; an aliased object is not carried";
+    if (n.group) {
+      static const std::map<std::string, const char*> groups = {
+          {"categories", "category tables of labels; labels are not mapped"},
+          {"mesh", "a mesh and its fields; meshes are not mapped"},
+          {"models", "models; models are not mapped"},
+          {"notes", "free-form public notes, which the draft does not carry"},
+          {"private", "a producer's private records, never interpreted or carried"},
+          {"VTKHDF", "a VTK view, which the draft does not carry"}};
+      if (s_.result(name) != nullptr) return "a result computed by a model; models are not mapped";
+      const auto it = groups.find(name);
+      return it != groups.end() ? it->second : "a group gamut/1 does not define; not carried";
+    }
+    if (!n.dataset) return "neither a group nor a dataset; not carried";
+    if (s_.parameter(name)) return "a parameter; parameters are not mapped";
+    if (s_.array(name)) return "an array input; arrays are not mapped";
+    if (s_.label(name)) return "a label; labels are not mapped";
+    if (s_.constant(name)) return "a constant; constants are not mapped";
+    if (name.compare(0, 9, "category_") == 0) {
+      return "the dimension of a category table; labels are not mapped";
+    }
+    for (const internal::Array& x : s_.arrays) {
+      if (n.path == internal::array_scale(x.name)) {
+        return "the dimension of an array's values; arrays are not mapped";
+      }
+    }
+    return "not part of the study: it has no role, or one gamut/1 does not define; not carried";
+  }
+
+  LegacyPlan& plan_;
+  const Reader& rd_;
+  const Schema& s_;
+  std::uint64_t rows_;
+  std::map<std::string, std::size_t> columns_;
+};
+
+bool any_blocked(const LegacyPlan& plan) {
+  for (const LegacyItem& item : plan.items) {
+    if (item.status == kBlocked) return true;
+  }
+  return false;
+}
+
+}  // namespace
+
+LegacyPlan inspect_legacy(const std::string& path) {
+  LegacyPlan plan;
+  try {
+    const internal::Report report = internal::validate_file(path);
+    if (!report.ok()) {
+      for (const internal::Finding& f : report.findings) {
+        if (f.severity != "error") continue;
+        plan.items.push_back({absolute(f.path), "", kBlocked,
+                              "refused by gamut/1 validation: " + rule_text(f.rule)});
+      }
+      return plan;
+    }
+    const std::unique_ptr<Reader> reader = Reader::open(path);
+    plan.file_id = reader->schema().file_id;
+    plan.writer = reader->schema().writer;
+    plan.created = reader->schema().created;
+    Walk walk(reader->file());
+    walk.run();
+    Mapper mapper(plan, *reader);
+    for (const Node& n : walk.nodes) mapper.classify(n);
+    if (!walk.stopped.empty()) mapper.block(walk.stopped_at, "", walk.stopped);
+    for (const internal::Finding& f : report.findings) {
+      if (f.severity == "error" || kStorageWarnings.count(f.rule)) continue;
+      mapper.block(absolute(f.path), "", "gamut/1 validation warns: " + rule_text(f.rule));
+    }
+    if (!any_blocked(plan)) mapper.build();
+  } catch (const Error& e) {
+    plan.items.push_back({absolute(e.path()), "", kBlocked,
+                          "cannot be inspected: " + rule_text(e.rule())});
+  } catch (...) {
+    plan.items.push_back({"/", "", kBlocked, "cannot be inspected: the inspection failed"});
+  }
+  if (any_blocked(plan)) plan.study.reset();
+  return plan;
+}
+
+}  // namespace exchange
+}  // namespace gamut_core

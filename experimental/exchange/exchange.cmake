@@ -27,9 +27,8 @@ if(GAMUT_BUILD_TESTS)
 
   # The tests share the core's HDF5 instance so they can also check the
   # stored layout directly and hold the same lock while editing fixtures.
-  function(gamut_exchange_test target source)
-    add_executable(${target} ${GAMUT_EXCHANGE_DIR}/tests/${source}
-                   $<TARGET_OBJECTS:gamut_core_objects>)
+  function(gamut_exchange_program target)
+    add_executable(${target} ${ARGN} $<TARGET_OBJECTS:gamut_core_objects>)
     target_include_directories(${target} PRIVATE
       ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src
       ${GAMUT_EXCHANGE_DIR}/include ${GAMUT_EXCHANGE_DIR}/src ${HDF5_INCLUDE_DIRS})
@@ -38,6 +37,14 @@ if(GAMUT_BUILD_TESTS)
                            ${GAMUT_SANITIZER_FLAGS})
     target_link_libraries(${target} PRIVATE ${HDF5_HL_LIBRARIES} ${HDF5_C_LIBRARIES}
                           ZLIB::ZLIB Threads::Threads)
+  endfunction()
+
+  # The one-way mappings and their verification stay out of the library.
+  gamut_exchange_program(exchange_migrate
+      ${GAMUT_EXCHANGE_DIR}/tools/migrate.cpp ${GAMUT_EXCHANGE_DIR}/src/legacy.cpp)
+
+  function(gamut_exchange_test target source)
+    gamut_exchange_program(${target} ${GAMUT_EXCHANGE_DIR}/tests/${source})
     add_test(NAME ${target} COMMAND ${target}
              WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
   endfunction()
@@ -80,6 +87,15 @@ if(GAMUT_BUILD_TESTS)
     add_test(NAME exchange_example_glue
              COMMAND ${Python3_EXECUTABLE} ${GAMUT_EXCHANGE_DIR}/examples/glue_test.py
                      $<TARGET_FILE:gamut>)
+    execute_process(COMMAND ${Python3_EXECUTABLE} -c "import h5py"
+                    RESULT_VARIABLE GAMUT_EXCHANGE_H5PY OUTPUT_QUIET ERROR_QUIET)
+    if(GAMUT_EXCHANGE_H5PY EQUAL 0)
+      add_test(NAME exchange_migration
+               COMMAND ${Python3_EXECUTABLE} ${GAMUT_EXCHANGE_DIR}/tests/migration.py
+                       $<TARGET_FILE:exchange_migrate> $<TARGET_FILE:gamut>)
+    else()
+      message(STATUS "exchange: h5py not found; migration not tested")
+    endif()
     execute_process(COMMAND ${Python3_EXECUTABLE} -c "import h5py, netCDF4"
                     RESULT_VARIABLE GAMUT_EXCHANGE_NETCDF OUTPUT_QUIET ERROR_QUIET)
     if(GAMUT_EXCHANGE_NETCDF EQUAL 0)

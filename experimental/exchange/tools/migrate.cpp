@@ -1,0 +1,187 @@
+// A round trip for one class of gamut/1 file. This test program owns the
+// receipt and the two encodings. Neither library opens the other's files.
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+
+#include "capi_common.hpp"
+#include "legacy.hpp"
+#include "notice.hpp"
+#include "publish.hpp"
+#include "sha256.hpp"
+#include "writer.hpp"
+
+namespace {
+
+namespace core = gamut_core::internal;
+namespace ex = gamut_core::exchange;
+using gamut_core::DType;
+using std::runtime_error;
+using std::string;
+
+// Tab-separated records. Escape even names from private groups, which
+// need not be UTF-8 and can contain a tab, a newline or a literal '%'.
+string field(const string& text) {
+  static constexpr char digits[] = "0123456789ABCDEF";
+  string out;
+  for (char c : text) {
+    auto b = static_cast<unsigned char>(c);
+    if (b >= 32 && b < 127 && c != '%') {
+      out += c;
+    } else {
+      out += '%';
+      out += digits[b >> 4];
+      out += digits[b & 15];
+    }
+  }
+  return out;
+}
+
+struct Stamp {
+  std::uintmax_t bytes = 0;
+  string digest;
+};
+
+Stamp stamp(const string& path) {
+  const auto p = std::filesystem::u8path(path);
+  if (!std::filesystem::is_regular_file(p)) throw runtime_error("expected a regular file");
+  std::ifstream in(p, std::ios::binary);
+  gamut_core::Sha256 hash;
+  Stamp result;
+  char block[65536];
+  while (in) {
+    in.read(block, sizeof(block));
+    const auto count = static_cast<std::size_t>(in.gcount());
+    hash.update(block, count);
+    result.bytes += count;
+  }
+  if (!in.eof() || in.bad()) throw runtime_error("could not read the entire file");
+  result.digest = hash.hex();
+  return result;
+}
+
+void record(const char* kind, const Stamp& file) {
+  std::cout << kind << '\t' << file.bytes << '\t' << file.digest << '\n';
+}
+
+void write_legacy(const ex::Study& study, const ex::LegacyPlan& source, const string& path) {
+  auto writer = core::Writer::create(path, source.writer, "", "fixed");
+  try {
+    writer->keep_identity(source.file_id, source.created);
+    if (study.metadata.marking) {
+      writer->set_attribute("portion_marking", *study.metadata.marking);
+    }
+    core::Batch batch;
+    batch.runs = static_cast<std::int64_t>(study.rows.size());
+    batch.ids = study.rows;
+    for (const auto& q : study.quantities) {
+      core::Result r;
+      r.name = q.name;
+      r.where = "scalar";
+      r.units = q.units;
+      r.dtype = DType::Float64;
+      writer->declare_result(r);
+      if (batch.runs) {
+        batch.values.emplace(q.name, core::Column::of(r.dtype, q.values.data(), batch.runs));
+      }
+    }
+    if (batch.runs) writer->add_runs(batch);
+    writer->close();
+  } catch (...) {
+    writer->abandon(true);
+    throw;
+  }
+}
+
+int run(int argc, char** argv) {
+  const string command = argc > 1 ? argv[1] : "";
+  const bool inspect = command == "inspect" && argc == 3;
+  const bool lift = command == "lift" && argc == 5;
+  const bool restore = command == "restore" && argc == 7;
+  if (!inspect && !lift && !restore) {
+    std::cerr << "usage: exchange_migrate inspect SOURCE\n"
+                 "       exchange_migrate lift SOURCE NEW_DRAFT NEW_ID\n"
+                 "       exchange_migrate restore SOURCE DRAFT NEW_COPY SOURCE_SHA256 DRAFT_SHA256\n";
+    return 1;
+  }
+
+  core::DeliverNotices notices;
+  core::Lock lock(core::hdf5_mutex());
+  const string source = argv[2];
+  const Stamp original = stamp(source);
+  if (restore && original.digest != argv[5]) throw runtime_error("source differs from receipt");
+  auto plan = ex::inspect_legacy(source);
+  for (const auto& item : plan.items) {
+    std::cout << item.status << '\t' << field(item.path) << '\t' << field(item.attribute)
+              << '\t' << field(item.detail) << '\n';
+  }
+  if (!plan.study) return 2;
+  record("source_bytes", original);
+  auto& expected = *plan.study;
+  const auto& old_id = plan.file_id;
+  std::cout << "legacy\t" << field(old_id) << '\t' << field(plan.writer)
+            << '\t' << field(plan.created) << '\n';
+  if (inspect) return 0;
+
+  const string draft = argv[3];
+  Stamp projection;
+  ex::Study actual;
+  if (restore) {
+    projection = stamp(draft);
+    if (projection.digest != argv[6]) throw runtime_error("draft differs from receipt");
+    actual = ex::read_study(draft);
+  }
+  const string new_id = lift ? argv[4] : actual.metadata.file_id.value_or("");
+  if (new_id.empty() || new_id == old_id) throw runtime_error("the draft needs its own file ID");
+  std::cout << "draft_id\t" << field(new_id) << '\n';
+  expected.metadata.file_id = new_id;
+  ex::validate(expected);
+  if (restore) {
+    if (!ex::same_study(actual, expected)) throw runtime_error("draft differs from source study");
+    expected.metadata.file_id.reset();
+  }
+
+  // Compare the closed file and bind its bytes before taking the output
+  // path. Inputs must stay immutable for the duration of the command.
+  Stamp output;
+  char note[1024]{};
+  auto write = [&](const string& staged) {
+    if (lift) {
+      ex::write_fresh(expected, staged);
+    } else {
+      write_legacy(actual, plan, staged);
+    }
+  };
+  auto matches = [&](const string& staged) {
+    output = stamp(staged);
+    if (lift) return ex::same_study(ex::read_study(staged), expected);
+    auto back = ex::inspect_legacy(staged);
+    return back.study && back.file_id == old_id && back.writer == plan.writer &&
+           back.created == plan.created && ex::same_study(*back.study, expected);
+  };
+  if (!std::cout.flush()) throw runtime_error("cannot write the migration report");
+  ex::publish_checked(lift ? draft : argv[4], note, sizeof(note), write, matches);
+  if (*note) std::cerr << note << '\n';
+  record("draft_bytes", lift ? output : projection);
+  if (restore) record("copy_bytes", output);
+  return 0;
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  try {
+    const int status = run(argc, argv);
+    if (!std::cout.flush()) {
+      std::cerr << "incomplete report, check the destination before retrying\n";
+      return 1;
+    }
+    return status;
+  } catch (const std::exception& e) {
+    std::cerr << core::shown_text(e.what()) << '\n';
+    return 1;
+  }
+}

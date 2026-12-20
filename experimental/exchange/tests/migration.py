@@ -1,0 +1,247 @@
+"""Inspect, lift and restore a gamut/1 run table with exchange_migrate.
+
+python3 migration.py /abs/path/exchange_migrate /abs/path/libgamut.dylib
+"""
+
+import hashlib
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+import h5py
+import numpy as np
+
+EXE, LIB = sys.argv[1], sys.argv[2]
+os.environ["GAMUT_LIBRARY"] = LIB
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "python"))
+import gamut  # noqa: E402
+
+ROWS = np.array([2**53 + 3, 17], dtype="<i8")    # first ID cannot be represented as float64
+LIFT, DRAG = [-0.0, 1.5], [0.0, -2.25]
+WRITER = "tést 100%"
+MARKING = "Exämple — équipe A  "                  # trailing spaces are content
+NEW_ID = "draft-1"
+STATUSES = {"preserved", "mapped", "source", "blocked"}
+RECEIPT = {"source_bytes", "legacy", "draft_id", "draft_bytes", "copy_bytes"}
+FIELD = re.compile(rb"(?:[\x20-\x24\x26-\x7e]|%[0-9A-F]{2})*")
+
+
+def check(ok, what):
+    if not ok:
+        raise AssertionError(what)
+
+
+def make(path, marking=MARKING, drag=DRAG, mutate=None, **options):
+    with gamut.create(str(path), writer=WRITER, scalars={"lift": "N", "drag": "N"},
+                      portion_marking=marking, **options) as f:
+        for lift, d in zip(LIFT, drag):
+            f.add_run(dict(lift=lift, drag=d))
+    with h5py.File(path, "r+") as f:
+        f["row"][...] = ROWS
+        if mutate:
+            mutate(f)
+
+
+def stamp(path):
+    data = Path(path).read_bytes()
+    return [str(len(data)), hashlib.sha256(data).hexdigest()]
+
+
+def text(value):
+    if isinstance(value, np.ndarray):
+        check(value.shape == (), f"text attribute of shape {value.shape}")
+        value = value[()]
+    return bytes(value).decode("utf-8") if isinstance(value, (bytes, np.bytes_)) else str(value)
+
+
+def bits(dataset):
+    return np.asarray(dataset[()], dtype="<f8").view("<u8")
+
+
+def unescape(field):
+    return re.sub(rb"%([0-9A-F]{2})", lambda m: bytes([int(m[1], 16)]), field)
+
+
+def run(*args):
+    p = subprocess.run([EXE, *map(str, args)], capture_output=True, timeout=30)
+    shown = f"{args[0]} exited {p.returncode}; stderr: {p.stderr.decode(errors='replace')}"
+    check(p.stdout == b"" or p.stdout.endswith(b"\n"), f"{shown}; unterminated stdout")
+    items, receipt = [], {}
+    for line in p.stdout.splitlines():
+        fields = line.split(b"\t")
+        check(all(FIELD.fullmatch(x) for x in fields), f"{shown}; unescaped byte in {line!r}")
+        kind = fields[0].decode()
+        if kind in STATUSES:
+            check(len(fields) == 4, f"{shown}; item {line!r} has {len(fields)} fields")
+            items.append((kind, unescape(fields[1]), unescape(fields[2])))
+        else:
+            check(kind in RECEIPT and kind not in receipt, f"{shown}; unexpected record {line!r}")
+            receipt[kind] = [unescape(x).decode("utf-8") for x in fields[1:]]
+    return p.returncode, items, receipt, shown
+
+
+def succeeds(*args, records):
+    rc, items, receipt, shown = run(*args)
+    check(rc == 0, shown)
+    check(set(receipt) == records, f"{shown}; receipt records {sorted(receipt)}")
+    check(not any(s == "blocked" for s, _, _ in items), f"{shown}; blocked items {items}")
+    return {(p, a): s for s, p, a in items}, receipt
+
+
+def refused(*args, target=None, code=1):
+    before = stamp(target) if target and target.exists() else None
+    rc, items, receipt, shown = run(*args)
+    check(rc == code, f"expected exit {code}: {shown}")
+    check(code != 2 or not receipt, f"{shown}; blocked source printed {sorted(receipt)}")
+    if target:
+        check((stamp(target) if target.exists() else None) == before, f"{shown}; {target} touched")
+    return {p for s, p, _ in items if s == "blocked"}
+
+
+def external_table(path, old, size, *, custom=False):
+    # Dense attributes can exceed the legacy writer's compact header.
+    # Use an empty column so no numeric conversion can hide a type mismatch.
+    with h5py.File(path, "x", track_order=True) as f:
+        def put(obj, name, value):
+            data = value.encode("utf-8")
+            obj.attrs.create(name, data, dtype=h5py.string_dtype("utf-8", len(data)))
+
+        for key, value in dict(old, portion_marking="X" * size).items():
+            put(f, key, value)
+        row = f.create_dataset("row", (0,), maxshape=(None,), dtype="<i8", track_order=True)
+        row.make_scale("row")
+        dtype = h5py.h5t.IEEE_F64LE.copy()
+        if custom:
+            dtype.set_ebias(1022)
+        space = h5py.h5s.create_simple((0,), (h5py.h5s.UNLIMITED,))
+        layout = h5py.h5p.create(h5py.h5p.DATASET_CREATE)
+        layout.set_chunk((512,))
+        lift = h5py.Dataset(h5py.h5d.create(f.id, b"lift", dtype, space, dcpl=layout))
+        lift.dims[0].attach_scale(row)
+        put(lift, "role", "scalar")
+        put(lift, "units", "N")
+
+
+def storage_limits(old):
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        source, draft, copy = root / "dense.nc", root / "draft.nc", root / "copy.nc"
+        external_table(source, old, 65488)
+        succeeds("lift", source, draft, NEW_ID, records=RECEIPT - {"copy_bytes"})
+        succeeds("restore", source, draft, copy, stamp(source)[1], stamp(draft)[1], records=RECEIPT)
+        with h5py.File(copy) as f:
+            check(text(f.attrs["portion_marking"]) == "X" * 65488, "truncated marking")
+            check(f["lift"].shape == (0,), "empty column changed")
+        for name, size, custom, where in [("large", 65489, False, b"/"),
+                                          ("bias", 12, True, b"/lift")]:
+            path = root / (name + ".nc")
+            external_table(path, old, size, custom=custom)
+            check(gamut.validate(str(path)).ok, "fixture must pass legacy validation")
+            check(where in refused("inspect", path, code=2), name)
+
+
+def main():
+    with tempfile.TemporaryDirectory() as tmp:
+        d = Path(tmp)
+        src, src2, draft, copy = d / "source.nc", d / "other.nc", d / "draft.nc", d / "copy.nc"
+        make(src)
+        make(src2, marking=MARKING.rstrip())
+        source = stamp(src)
+        with h5py.File(src, "r") as f:
+            old = {k: text(v) for k, v in f.attrs.items() if k != "_NCProperties"}
+        check(old["portion_marking"] == MARKING and old["writer"] == WRITER, f"source {old}")
+        storage_limits(old)
+        legacy = [old["file_id"], WRITER, old["created"]]
+
+        status, r = succeeds("inspect", src, records={"source_bytes", "legacy"})
+        for key, want in {(b"/row", b""): "preserved", (b"/lift", b""): "preserved",
+                          (b"/drag", b""): "preserved", (b"/", b"file_id"): "source",
+                          (b"/", b"portion_marking"): "preserved", (b"/", b"writer"): "source",
+                          (b"/", b"created"): "source"}.items():
+            check(status.get(key) == want, f"inspect: {key} is {status.get(key)}, not {want}")
+        check(r["source_bytes"] == source and r["legacy"] == legacy, f"inspect receipt {r}")
+
+        _, r = succeeds("lift", src, draft, NEW_ID,
+                        records={"source_bytes", "legacy", "draft_id", "draft_bytes"})
+        lifted = stamp(draft)
+        check(r["source_bytes"] == source and r["legacy"] == legacy, f"lift receipt {r}")
+        check(r["draft_id"] == [NEW_ID] and r["draft_bytes"] == lifted, f"lift receipt {r}")
+        with h5py.File(draft, "r") as f:
+            attrs = {k: text(v) for k, v in f.attrs.items()}
+            check(attrs == {"gamut_draft": "gamut-draft/2", "file_id": NEW_ID, "marking": MARKING},
+                  f"draft root attributes {attrs}")    # no revision, writer, created, old ID
+            check(set(f) == {"row", "lift", "drag"}, f"draft members {sorted(f)}")
+            check(f["row"].dtype == "<i8" and np.array_equal(f["row"][()], ROWS), "draft rows")
+            for name, values in (("lift", LIFT), ("drag", DRAG)):
+                check(np.array_equal(bits(f[name]), np.array(values, "<f8").view("<u8")),
+                      f"draft {name} bits")
+                check(text(f[name].attrs["units"]) == "N" and
+                      text(f[name].attrs["gamut_kind"]) == "scalar", f"draft {name} attributes")
+
+        _, r = succeeds("restore", src, draft, copy, source[1], lifted[1],
+                        records={"source_bytes", "legacy", "draft_id", "draft_bytes", "copy_bytes"})
+        check(r["copy_bytes"] == stamp(copy) and r["draft_bytes"] == lifted, f"restore receipt {r}")
+        check(r["draft_id"] == [NEW_ID] and r["legacy"] == legacy, f"restore receipt {r}")
+        with h5py.File(src, "r") as a, h5py.File(copy, "r") as b:
+            back = {k: text(v) for k, v in b.attrs.items() if k != "_NCProperties"}
+            check(back == old, f"restored root attributes {back} != {old}")
+            check(np.array_equal(b["row"][()], ROWS) and b["row"].dtype == "<i8", "restored rows")
+            for name in ("lift", "drag"):
+                check(np.array_equal(bits(a[name]), bits(b[name])), f"restored {name} bits")
+                check(text(a[name].attrs["units"]) == text(b[name].attrs["units"]), name)
+        _, r = succeeds("inspect", copy, records={"source_bytes", "legacy"})
+        check(r["legacy"] == legacy, f"restored copy inspects as {r}")
+
+        # Refusals: each leaves its target absent, or an occupied one unchanged.
+        occupied = d / "occupied.nc"
+        occupied.write_bytes(b"occupied\n")
+        refused("lift", src, occupied, "another-id", target=occupied)
+        refused("restore", src, draft, occupied, source[1], lifted[1], target=occupied)
+        refused("lift", src, d / "same.nc", old["file_id"], target=d / "same.nc")
+        refused("lift", src, d / "empty.nc", "", target=d / "empty.nc")
+        refused("restore", src, draft, d / "r1.nc", lifted[1], lifted[1], target=d / "r1.nc")
+        refused("restore", src, draft, d / "r2.nc", source[1], source[1], target=d / "r2.nc")
+        refused("restore", src2, draft, d / "r3.nc", stamp(src2)[1], lifted[1], target=d / "r3.nc")
+        for tag, edit in (("sign", lambda f: f["lift"].__setitem__(0, 0.0)),
+                          ("row", lambda f: f["row"].__setitem__(0, 2**53 + 2))):
+            tampered = d / f"tampered_{tag}.nc"
+            shutil.copyfile(draft, tampered)
+            with h5py.File(tampered, "r+") as f:
+                edit(f)
+            out = d / f"from_{tag}.nc"   # receipt recomputed for the tampered draft
+            refused("restore", src, tampered, out, source[1], stamp(tampered)[1], target=out)
+
+        def private(f):
+            f.create_group(b"private/n%\t\xff/deep").attrs["x"] = 1
+
+        def attribute(f):
+            f["lift"].attrs["comment"] = "x"
+
+        cases = [("private", dict(mutate=private), b"/private/n%\t\xff/deep"),
+                 ("attribute", dict(mutate=attribute), b"/lift"),
+                 ("precision", dict(precision={"drag": "float32"}), b"/drag"),
+                 ("missing", dict(drag=[0.0, float("nan")]), b"/drag")]
+        for tag, options, where in cases:
+            path, out = d / f"blocked_{tag}.nc", d / f"lifted_{tag}.nc"
+            make(path, **options)
+            kept = stamp(path)
+            blocked = refused("inspect", path, code=2)
+            check(where in blocked, f"{tag}: {where!r} not among blocked {sorted(blocked)}")
+            refused("lift", path, out, NEW_ID, target=out, code=2)
+            check(stamp(path) == kept, f"{tag}: source changed")
+
+        check(stamp(src) == source and stamp(draft) == lifted, "an input changed")
+        names = {p.name for p in d.iterdir()}
+        expected = {"source.nc", "other.nc", "draft.nc", "copy.nc", "occupied.nc",
+                    "tampered_sign.nc", "tampered_row.nc"} | {f"blocked_{c[0]}.nc" for c in cases}
+        check(names == expected, f"left behind: {sorted(names - expected)}; "
+                                 f"missing: {sorted(expected - names)}")
+    print("migration: ok")
+
+
+if __name__ == "__main__":
+    main()
