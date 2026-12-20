@@ -8,9 +8,10 @@ belong.
 - A **study** has one row per observation. Each **quantity** gives a
   scalar, an array or a field for each row and carries its own units.
 - A **support** holds sites, each with an integer ID and a position in
-  1D, 2D or 3D. A fixed support has the same sites in every row. A changing
-  support has a catalog of site sets, its instances, and each row selects
-  one. Row, instance and site IDs are nonnegative int64 values.
+  1D, 2D or 3D. A fixed support has the same sites in every row and can
+  connect them into **cells**. A changing support has a catalog of site
+  sets, its instances, and each row selects one. Row, instance, site
+  and cell IDs are nonnegative int64 values.
 - A **fixed axis** describes positions within a measurement. It can give
   frequencies, direction names or just the number of positions.
 - A **row label** describes a case. For example, a label can identify
@@ -22,9 +23,9 @@ belong.
 - A scalar or array can declare an **input** role and bounds. Inputs
   and integer counts must be complete. A **missing** floating-point
   result carries a NaN and a reason code.
-- A **model** names two fields on fixed supports and carries an
-  application's operator name and data. Anyone can inspect its inputs
-  and outputs. The application supplies the predictions.
+- A **model** names two fields on fixed supports without cells. It carries
+  the application's operator name and data. Anyone can inspect its
+  inputs and outputs. The application supplies the predictions.
 - Saving a prediction or adding rows creates a new file. An existing
   file is never replaced.
 
@@ -163,6 +164,26 @@ Tap 8 at 0.5 m measured 90 Pa
 ```
 
 The file gives no correspondence between probe 8 and tap 8.
+
+## What pressure did each corner measure?
+
+In [cells.py](examples/cells.py), a triangle and a quadrilateral share
+an edge. Pressure is measured at five sites. The two shared corners
+each have one reading.
+
+```bash
+python3 experimental/exchange/examples/cells.py build/libgamut.dylib
+```
+
+```text
+Cell 10, nodes [20, 50, 30] measured [92.0, 95.0, 93.0] Pa
+Cell 11, nodes [10, 20, 30, 40] measured [91.0, 92.0, 93.0, 94.0] Pa
+```
+
+Read the sites in storage order to pair each ID with its pressure.
+Then look up those IDs in the order the cell gives them. Site 20 comes
+second in the array and first in the triangle. Cell 10 and site 10 have
+separate IDs and the triangle does not use site 10.
 
 ## Two coupled supports
 
@@ -604,9 +625,10 @@ overwrite an existing file.
 
 The C interface, local glue in [examples/](examples) and test programs
 are experimental. The draft has no installed language packages, command
-line, standalone validator or VTK conversion. It has no cell connectivity,
+line, standalone validator or VTK conversion. It has no cell fields or mesh labels,
 partial reads from disk, compression, appending in place, unit conversion, filling of
-missing values, models over fixed axes or changing supports,
+missing values, cells on changing supports, models over fixed axes or
+meshed or changing supports,
 correspondences of changing supports, site realignment in evaluation,
 model implementations or automatic reading of `gamut/1` files. For what
 version 1 offers, see the

@@ -77,6 +77,9 @@ if(GAMUT_BUILD_TESTS)
     add_test(NAME exchange_example_probes
              COMMAND ${Python3_EXECUTABLE} ${GAMUT_EXCHANGE_DIR}/examples/probes.py
                      $<TARGET_FILE:gamut>)
+    add_test(NAME exchange_example_cells
+             COMMAND ${Python3_EXECUTABLE} ${GAMUT_EXCHANGE_DIR}/examples/cells.py
+                     $<TARGET_FILE:gamut>)
     add_test(NAME exchange_example_coupled
              COMMAND ${Python3_EXECUTABLE} ${GAMUT_EXCHANGE_DIR}/examples/coupled.py
                      $<TARGET_FILE:gamut> $<TARGET_FILE:exchange_evaluate_model>)

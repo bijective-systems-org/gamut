@@ -211,6 +211,118 @@ def check_support_dimensions(lib, folder):
                 np.testing.assert_equal(v[:], data)
 
 
+def check_cells(lib, folder):
+    # All three ID spaces overlap. Equal dimensions on row, cells and
+    # coordinates cannot substitute for one another.
+    high = 2**53 + 1
+    sites = np.array([high, 7, 6, 3, 9], dtype="i8")
+    points = np.array([[0., 1.], [1., 0.], [0., 0.], [2., 0.], [1., 1.]])
+    arrays = {
+        "cells": ("cells", np.array([high, 17], dtype="i8")),
+        "cell_types": ("cells", np.array([5, 7], dtype="u1")),
+        "cell_offsets": ("cell_boundary", np.array([0, 3, 7], dtype="i8")),
+        "cell_nodes": ("cell_entry", np.array([7, 3, 9, 6, 7, 9, high], dtype="i8")),
+    }
+
+    def key(name):
+        return "gamut_" + name + "_plate"
+
+    for variant in ("good", "wrong_scale", "wrong_type", "missing", "orphan", "populated"):
+        src = folder / f"cells-{variant}.nc"
+        with netCDF4.Dataset(src, "w", format="NETCDF4", clobber=False) as f:
+            f.gamut_draft = "gamut-draft/2"
+            for name, size in (("row", 2), ("plate", 5), ("gamut_xy", 2),
+                               (key("cells"), 2), (key("cell_boundary"), 3),
+                               (key("cell_entry"), 7)):
+                f.createDimension(name, size)
+            f.createVariable("row", "i8", ("row",), contiguous=True)[:] = ROWS
+            ids = f.createVariable("plate", "i8", ("plate",), contiguous=True)
+            ids.gamut_kind = "support"
+            ids[:] = sites
+            xyz = f.createVariable("gamut_points_plate", "f8", ("plate", "gamut_xy"),
+                                   contiguous=True)
+            xyz.gamut_kind, xyz.units = "points", "m"
+            xyz[:] = points
+            for name, (dim, data) in arrays.items():
+                if (variant, name) in (("missing", "cell_nodes"), ("orphan", "cells")):
+                    continue
+                axis = "row" if (variant, name) == ("wrong_scale", "cell_types") else key(dim)
+                dtype = "i4" if (variant, name) == ("wrong_type", "cell_types") else data.dtype
+                v = f.createVariable(key(name), dtype, (axis,), contiguous=True)
+                v.gamut_kind = name
+                v[:] = data
+        if variant == "populated":
+            with h5py.File(src, "r+") as f:
+                f[key("cell_boundary")][:] = [0., 1., 2.]
+        if variant != "good":
+            with np.testing.assert_raises(ExchangeError):
+                with lib.open_study(src):
+                    raise AssertionError(variant)
+            continue
+        dst = folder / "cells-copy.nc"
+        with lib.open_study(src) as study:
+            cells = study.cells("plate")
+            for actual, (_, data) in zip(cells, arrays.values(), strict=True):
+                np.testing.assert_equal(actual, data)
+            study.create(dst)
+        with netCDF4.Dataset(dst) as f:
+            for name, (dim, data) in arrays.items():
+                v = f[key(name)]
+                np.testing.assert_equal(v.dimensions, (key(dim),))
+                np.testing.assert_equal(v.gamut_kind, name)
+                np.testing.assert_equal(v.dtype, data.dtype)
+                np.testing.assert_equal(v[:], data)
+
+    for name, i, wrong, rule in (("cells", 1, -1, "X7"), ("cells", 1, high, "X7"),
+                                 ("cell_offsets", 0, 1, "X14"), ("cell_offsets", 1, -1, "X14"),
+                                 ("cell_offsets", 1, 4, "X14"), ("cell_offsets", 2, 5, "X14"),
+                                 ("cell_offsets", 2, 8, "X14"), ("cell_types", 0, 0, "X14"),
+                                 ("cell_nodes", 0, 1, "X14")):
+        broken = folder / "cells-invalid.nc"
+        shutil.copyfile(dst, broken)
+        with h5py.File(broken, "r+") as f:
+            f[key(name)][i] = wrong
+        with np.testing.assert_raises(ExchangeError) as error:
+            with lib.open_study(broken):
+                raise AssertionError((name, i, wrong))
+        np.testing.assert_equal(error.exception.rule, rule)
+
+    # Reorder both the cells and the points. A revision may keep the
+    # base order only if it preserves the ordered vertices of each cell.
+    revision = folder / "cells-revision.nc"
+    with lib.new_study() as base:
+        base.set_text("file_id", "plate")
+        base.set_revision(1)
+        base.set_rows(np.array([11], dtype="i8"))
+        base.add_support("plate", "m", sites, points)
+        np.testing.assert_equal(base.cells("plate"), None)
+        base.set_cells("plate", *(data for _, data in arrays.values()))
+        base.add_quantity("p", "Pa", np.array([[0., 1., 2., 3., 4.]]), "plate")
+        for variant in ("removed", "renamed", "reversed", "type", "good"):
+            with lib.new_study() as batch:
+                batch.set_rows(np.array([12], dtype="i8"))
+                batch.add_support("plate", "m", sites[::-1].copy(), points[::-1].copy())
+                batch.add_quantity("p", "Pa", np.array([[9., 8., 7., 6., 5.]]), "plate")
+                ids = np.array([18 if variant == "renamed" else 17, high], dtype="i8")
+                types = np.array([9 if variant == "type" else 7, 5], dtype="u1")
+                nodes = np.array([6, 7, 9, high, 7, 3, 9], dtype="i8")
+                if variant == "reversed":
+                    nodes[-2:] = nodes[-2:][::-1]
+                if variant != "removed":
+                    batch.set_cells("plate", ids, types, np.array([0, 4, 7], dtype="i8"), nodes)
+                if variant == "good":
+                    base.create_revision(batch, 2, revision)
+                else:
+                    with np.testing.assert_raises(ExchangeError) as error:
+                        base.create_revision(batch, 2, revision)
+                    np.testing.assert_equal(error.exception.rule, "R3")
+                    np.testing.assert_equal(revision.exists(), False)
+    with lib.open_study(revision) as study:
+        for actual, (_, data) in zip(study.cells("plate"), arrays.values(), strict=True):
+            np.testing.assert_equal(actual, data)
+        np.testing.assert_equal(study.quantity("p")[2], np.arange(10.).reshape(2, 5))
+
+
 def check_support_revision(lib, folder):
     # The batch lists both sites in reverse order. Changing one z or the
     # width of an empty set must still be detected.
@@ -442,6 +554,7 @@ if __name__ == "__main__":
         write(source)
         check_copy(library, source, Path(folder) / "copy.nc")
         check_support_dimensions(library, Path(folder))
+        check_cells(library, Path(folder))
         check_support_revision(library, Path(folder))
         check_revision(library, Path(folder) / "revision.nc")
         check_conflicts(library, source, Path(folder) / "conflict.nc")
