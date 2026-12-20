@@ -228,6 +228,26 @@ Read `mesh_label("patch")`. Its dictionary lists `wall`, `outlet` and
 its site IDs to `mesh_label("vertex")`. This label has no dictionary,
 so its codes are the vertex IDs themselves.
 
+## Which field gives the y component of velocity?
+
+The probe calls it `channel7`. The solver calls it `v`. Both declare
+`("velocity", "y")`. [components.py](examples/components.py) looks up
+that pair in each study.
+
+```bash
+python3 experimental/exchange/examples/components.py build/libgamut.dylib
+```
+
+```text
+probe: channel7 = [-1.0, 3.0] m/s
+The probe did not report the x component.
+solver: v = [-1.0, 3.0] m/s
+```
+
+The probe gives too little information to calculate speed. Its missing
+direction has no implied value. In the solver file, both components are
+available. The application can use them to calculate speed.
+
 ## Two coupled supports
 
 ![Two grids highlight local site 73 at different positions, on the far left of the first grid and near the right edge of the second.](sites.png)

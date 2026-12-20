@@ -86,6 +86,9 @@ if(GAMUT_BUILD_TESTS)
     add_test(NAME exchange_example_regions
              COMMAND ${Python3_EXECUTABLE} ${GAMUT_EXCHANGE_DIR}/examples/regions.py
                      $<TARGET_FILE:gamut>)
+    add_test(NAME exchange_example_components
+             COMMAND ${Python3_EXECUTABLE} ${GAMUT_EXCHANGE_DIR}/examples/components.py
+                     $<TARGET_FILE:gamut>)
     add_test(NAME exchange_example_coupled
              COMMAND ${Python3_EXECUTABLE} ${GAMUT_EXCHANGE_DIR}/examples/coupled.py
                      $<TARGET_FILE:gamut> $<TARGET_FILE:exchange_evaluate_model>)
