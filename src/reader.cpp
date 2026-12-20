@@ -94,7 +94,7 @@ Result result_from(const Attrs& a, const DsetInfo& info, const std::string& name
 
 }  // namespace
 
-Schema load_schema(const File& f, const std::string& path) {
+Schema load_root(const File& f, const std::string& path) {
   Schema s;
   const Attrs root{f.attributes("/")};
   const std::string format = root.text("format");
@@ -118,6 +118,11 @@ Schema load_schema(const File& f, const std::string& path) {
   // The notice is queued as soon as the root is read, so a file refused
   // below for its structure (E22, say) still shows its marking.
   marking_opened(s, path);
+  return s;
+}
+
+Schema load_schema(const File& f, const std::string& path) {
+  Schema s = load_root(f, path);
   const DsetInfo row = f.dataset_shape("/row");
   s.rows = row.is_dataset && row.shape.size() == 1
                ? static_cast<std::int64_t>(row.shape[0])

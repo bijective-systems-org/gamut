@@ -17,6 +17,10 @@
 namespace gamut_core {
 namespace internal {
 
+// Reads only the root attributes, checks the format and queues the
+// marking notice. Rows, variables and tables have not been inspected.
+Schema load_root(const File& f, const std::string& path);
+
 // Builds the schema from attributes, shapes and the (small) category
 // tables, reading no field or model values, after refusing a file of
 // another format version (E1).  Objects it does not know are left out;
