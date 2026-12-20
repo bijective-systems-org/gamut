@@ -431,8 +431,13 @@ empty tables. The reader checks exact numeric types, row IDs and the
 limits of both writers. A nonempty portion marking becomes the draft
 marking byte for byte. An empty marking means none. Parameters, labels,
 relations, arrays, meshes, models, unknown attributes and even a title
-block the operation. A file that fails legacy validation gets the
-validation errors instead of a full inventory.
+block the operation.
+
+For a scalar table the report checks each eligible column even when
+another column or an attribute prevents migration. If the file contains
+other objects, such as a mesh or private records, the report marks
+unchecked columns as blocked and explains why. A file that fails legacy
+validation gets the validation errors instead of a full inventory.
 
 A successful inspection ends with the source byte count, SHA-256,
 original file ID, writer and creation time. Choose an unused ID for the

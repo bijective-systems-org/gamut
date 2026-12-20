@@ -102,6 +102,48 @@ def refused(*args, target=None, code=1):
     return {p for s, p, _ in items if s == "blocked"}
 
 
+def inspected(path):
+    """The statuses of a blocked source, each item listed once."""
+    check(gamut.validate(str(path)).ok, f"{path.name} must pass legacy validation")
+    rc, items, receipt, shown = run("inspect", path)
+    check(rc == 2 and not receipt, f"expected a blocked source: {shown}")
+    keys = [(p, a) for _, p, a in items]
+    check(len(keys) == len(set(keys)), f"{shown}; an item is listed twice")
+    status = {(p, a): s for s, p, a in items}
+    return status, {p for (p, _), s in status.items() if s == "blocked"}
+
+
+def column_checks(d):
+    # A warning reaches its own object, even one named like a mesh part.
+    cells = d / "blocked_cells.nc"
+    with gamut.create(str(cells), writer=WRITER, scalars={"cells": "N"}) as f:
+        f.add_run(dict(cells=1.0))
+        f.add_run(dict(cells=float("nan")))
+    status, blocked = inspected(cells)
+    check(blocked == {b"/cells"}, f"cells: blocked {sorted(blocked)}")
+    check(not any(p.startswith(b"/mesh") for p, _ in status), "cells: an invented /mesh")
+    check(status[(b"/row", b"")] == "preserved", "cells: rows not checked")
+
+    # Each column is checked whatever else blocks the file, and each
+    # refusal names its column.
+    def values(f):
+        f["row"][1] = -5
+        f["drag"][1] = float.fromhex("0x1.ep+122")    # finite netCDF default fill
+
+    for tag, options, also in (("values", {}, set()), ("titled", dict(title="t"), {b"/"})):
+        path = d / f"blocked_{tag}.nc"
+        make(path, mutate=values, **options)
+        status, blocked = inspected(path)
+        check(blocked == {b"/row", b"/drag"} | also, f"{tag}: blocked {sorted(blocked)}")
+        check(status[(b"/lift", b"")] == "preserved", f"{tag}: /lift not checked")
+
+    # Values are not read beside an object the mapping does not carry, and
+    # so are never reported as preserved.
+    status, blocked = inspected(d / "blocked_private.nc")
+    check({b"/row", b"/lift", b"/drag"} <= blocked, f"private: blocked {sorted(blocked)}")
+    return {"blocked_cells.nc", "blocked_values.nc", "blocked_titled.nc"}
+
+
 def external_table(path, old, size, *, custom=False):
     # Dense attributes can exceed the legacy writer's compact header.
     # Use an empty column so no numeric conversion can hide a type mismatch.
@@ -233,11 +275,13 @@ def main():
             check(where in blocked, f"{tag}: {where!r} not among blocked {sorted(blocked)}")
             refused("lift", path, out, NEW_ID, target=out, code=2)
             check(stamp(path) == kept, f"{tag}: source changed")
+        checked = column_checks(d)
 
         check(stamp(src) == source and stamp(draft) == lifted, "an input changed")
         names = {p.name for p in d.iterdir()}
         expected = {"source.nc", "other.nc", "draft.nc", "copy.nc", "occupied.nc",
                     "tampered_sign.nc", "tampered_row.nc"} | {f"blocked_{c[0]}.nc" for c in cases}
+        expected |= checked
         check(names == expected, f"left behind: {sorted(names - expected)}; "
                                  f"missing: {sorted(expected - names)}")
     print("migration: ok")

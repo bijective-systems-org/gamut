@@ -6,7 +6,6 @@
 
 #include <hdf5.h>
 
-#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <functional>
@@ -258,6 +257,13 @@ struct Verdict {
   std::string detail;
 };
 
+bool any_blocked(const LegacyPlan& plan) {
+  for (const LegacyItem& item : plan.items) {
+    if (item.status == kBlocked) return true;
+  }
+  return false;
+}
+
 const char kMachineryText[] = "dimension-scale machinery; the draft writes its own";
 
 // Why an attribute outside the mapping is not carried.
@@ -296,24 +302,30 @@ class Mapper {
       : plan_(plan), rd_(reader), s_(reader.schema()),
         rows_(static_cast<std::uint64_t>(reader.schema().rows)) {}
 
-  void block(const std::string& path, const std::string& attribute, const std::string& why) {
-    // A warning or a value check can veto an otherwise eligible column.
-    const auto pos = columns_.find(path);
-    if (attribute.empty() && pos != columns_.end()) {
-      plan_.items[pos->second] = {path, attribute, kBlocked, why};
-      columns_.erase(pos);
-      return;
+  // Retain the first refusal for each object. Attribute entries stay distinct.
+  void block(const std::string& path, const std::string& why) {
+    const auto pos = objects_.find(path);
+    if (pos == objects_.end()) {
+      objects_.emplace(path, plan_.items.size());
+      plan_.items.push_back({path, "", kBlocked, why});
+    } else if (plan_.items[pos->second].status != kBlocked) {
+      plan_.items[pos->second] = {path, "", kBlocked, why};
     }
-    plan_.items.push_back({path, attribute, kBlocked, why});
+  }
+
+  void warn(const std::string& where, const std::string& why) {
+    // A root column such as "cells" can share a name with a mesh concept.
+    const std::string root = "/" + where;
+    block(where.find('/') == std::string::npos && objects_.count(root) ? root : absolute(where), why);
   }
 
   void classify(const Node& n) {
-    if (n.link != LinkKind::Hard) return block(n.path, "", link_text(n.link));
+    if (n.link != LinkKind::Hard) return block(n.path, link_text(n.link));
     if (!n.alias_of.empty()) {
-      return block(n.path, "", "another hard link to the object listed at " + n.alias_of +
+      return block(n.path, "another hard link to the object listed at " + n.alias_of +
                                    "; an object reached twice is not carried");
     }
-    if (!n.known) return block(n.path, "", "an object whose identity or type cannot be read");
+    if (!n.known) return block(n.path, "an object whose identity or type cannot be read");
     const std::string name = n.path.substr(1);
     const bool plain = n.path == n.top && n.dataset && n.links == 1;
     const internal::Result* r = plain ? s_.result(name) : nullptr;
@@ -323,11 +335,13 @@ class Mapper {
       object = {kMapped, "the root group; the study's root in the draft"};
       attribute = [this](const std::string& a) { return root_attribute(a); };
     } else if (plain && name == "row") {
+      values_.insert(n.path);
       const auto why = storage_problem(rd_.file(), n.path, H5T_STD_I64LE, rows_ == 0);
       object = why.empty() ? Verdict{kPreserved, "the row IDs, exact and in order"}
                            : Verdict{kBlocked, why};
       attribute = machinery({"CLASS", "NAME", "REFERENCE_LIST"});
     } else if (r != nullptr && r->where == "scalar") {
+      values_.insert(n.path);
       const bool units_ok = accepted([&] { check_units(r->units, quantity_path(name)); });
       const char* bad_units = "the units do not meet the draft's length or syntax rules";
       std::string why;
@@ -359,7 +373,7 @@ class Mapper {
                                   : "on an object that is not mapped";
       attribute = [why](const std::string&) { return Verdict{kBlocked, why}; };
     }
-    if (object.status == kPreserved) columns_.emplace(n.path, plan_.items.size());
+    objects_.emplace(n.path, plan_.items.size());
     plan_.items.push_back({n.path, "", object.status, object.detail});
     for (const std::string& a : n.attrs) {
       const Verdict v = attribute(a);
@@ -367,65 +381,85 @@ class Mapper {
     }
   }
 
-  // The study of a file whose every item maps: its counts decided against
-  // the draft's limits before any buffer is sized, its values read with the
-  // core's Reader, and the whole decided by the draft's validation.
-  void build() {
-    std::string at = "/";
+  // Check each eligible column independently, even when a title or
+  // another column already prevents the table from being lifted.
+  void check_values(bool complete) {
+    if (!complete) return unchecked("the inventory is incomplete");
+    for (const LegacyItem& item : plan_.items) {
+      if (item.status == kBlocked && item.attribute.empty() && item.path != "/" &&
+          !values_.count(item.path)) {
+        return unchecked("the file holds objects this mapping does not carry");
+      }
+    }
+    Study study;
+    if (!s_.portion_marking.empty()) study.metadata.marking = s_.portion_marking;
+    for (const internal::Result& r : s_.results) {
+      if (r.where != "scalar") continue;
+      Quantity q;
+      q.name = r.name;
+      q.units = r.units;
+      study.quantities.push_back(std::move(q));
+    }
+    if (study.quantities.size() > kMaxQuantities) {
+      block("/", "more than " + std::to_string(kMaxQuantities) +
+                         " scalar results, the most quantities the draft holds");
+      return unchecked("the study exceeds the draft's limits");
+    }
     try {
-      Study study;
-      if (!s_.portion_marking.empty()) study.metadata.marking = s_.portion_marking;
-      for (const internal::Result& r : s_.results) {
-        if (r.where != "scalar") continue;
-        Quantity q;
-        q.name = r.name;
-        q.units = r.units;
-        study.quantities.push_back(std::move(q));
-      }
-      if (study.quantities.size() > kMaxQuantities) {
-        return block("/", "", "more than " + std::to_string(kMaxQuantities) +
-                                  " scalar results, the most quantities the draft holds");
-      }
       check_row_limits(study, rows_);
-      const std::size_t n = static_cast<std::size_t>(rows_);
-      const Selection all = Selection::all();
-      at = "/row";
-      study.rows.resize(n);
-      rd_.read("row", all, all, DType::Int64, study.rows.data(), n * sizeof(std::int64_t));
-      for (std::size_t k = 0; k < n; ++k) {
-        if (study.rows[k] < 0) {
-          return block(at, "", "the row ID at position " + std::to_string(k) +
-                                   " is negative; draft row IDs are nonnegative");
-        }
+    } catch (const Error& e) {
+      block(draft_path(e.path()), "the study it maps to is refused: " + rule_text(e.rule()));
+      return unchecked("the study exceeds the draft's limits");
+    }
+    const std::size_t n = static_cast<std::size_t>(rows_);
+    const Selection all = Selection::all();
+    bool keep = !any_blocked(plan_);
+    const auto refuse = [&](const std::string& at, const Error& e) {
+      block(at, "its values cannot be carried: " + rule_text(e.rule()));
+      keep = false;
+    };
+    if (eligible("/row")) {
+      try {
+        study.rows.resize(n);
+        rd_.read("row", all, all, DType::Int64, study.rows.data(), n * sizeof(std::int64_t));
+        check_rows(study.rows);
+      } catch (const Error& e) {
+        refuse("/row", e);
       }
-      for (Quantity& q : study.quantities) {
-        at = "/" + q.name;
+    }
+    for (Quantity& q : study.quantities) {
+      const std::string at = "/" + q.name;
+      if (!eligible(at)) continue;
+      try {
         q.values.resize(n);
         rd_.read(q.name, all, all, DType::Float64, q.values.data(), n * sizeof(double));
-        for (std::size_t k = 0; k < n; ++k) {
-          const double v = q.values[k];
-          if (!std::isfinite(v)) {
-            return block(at, "", "the value at row position " + std::to_string(k) +
-                                     " is missing or not finite, and gamut/1 records no reason "
-                                     "for a missing value");
-          }
-          if (v == kNetcdfFillDouble) {
-            return block(at, "", "the value at row position " + std::to_string(k) +
-                                     " is netCDF's default fill value, which netCDF tools read "
-                                     "as missing");
-          }
-        }
+        check_numbers(q.values, "value", quantity_path(q.name));
+      } catch (const Error& e) {
+        refuse(at, e);
       }
-      at = "/";
+      if (!keep) std::vector<double>().swap(q.values);  // hold one column at a time
+    }
+    if (!keep) return;
+    try {
       validate(study);
       plan_.study = std::move(study);
     } catch (const Error& e) {
-      block(at == "/" ? draft_path(e.path()) : at, "",
-            "the study it maps to is refused: " + rule_text(e.rule()));
+      block(draft_path(e.path()), "the study it maps to is refused: " + rule_text(e.rule()));
     }
   }
 
  private:
+  bool eligible(const std::string& path) const {
+    const auto pos = objects_.find(path);
+    return pos != objects_.end() && plan_.items[pos->second].status == kPreserved;
+  }
+
+  void unchecked(const std::string& why) {
+    for (const std::string& path : values_) {
+      if (eligible(path)) block(path, "its values were not checked: " + why);
+    }
+  }
+
   static std::function<Verdict(const std::string&)> machinery(std::set<std::string> names) {
     return [names](const std::string& a) {
       return names.count(a) ? Verdict{kMapped, kMachineryText}
@@ -505,15 +539,9 @@ class Mapper {
   const Reader& rd_;
   const Schema& s_;
   std::uint64_t rows_;
-  std::map<std::string, std::size_t> columns_;
+  std::set<std::string> values_;                  // the row and scalar columns
+  std::map<std::string, std::size_t> objects_;    // object path -> its item
 };
-
-bool any_blocked(const LegacyPlan& plan) {
-  for (const LegacyItem& item : plan.items) {
-    if (item.status == kBlocked) return true;
-  }
-  return false;
-}
 
 }  // namespace
 
@@ -537,12 +565,12 @@ LegacyPlan inspect_legacy(const std::string& path) {
     walk.run();
     Mapper mapper(plan, *reader);
     for (const Node& n : walk.nodes) mapper.classify(n);
-    if (!walk.stopped.empty()) mapper.block(walk.stopped_at, "", walk.stopped);
+    if (!walk.stopped.empty()) mapper.block(walk.stopped_at, walk.stopped);
     for (const internal::Finding& f : report.findings) {
       if (f.severity == "error" || kStorageWarnings.count(f.rule)) continue;
-      mapper.block(absolute(f.path), "", "gamut/1 validation warns: " + rule_text(f.rule));
+      mapper.warn(f.path, "gamut/1 validation warns: " + rule_text(f.rule));
     }
-    if (!any_blocked(plan)) mapper.build();
+    mapper.check_values(walk.stopped.empty());
   } catch (const Error& e) {
     plan.items.push_back({absolute(e.path()), "", kBlocked,
                           "cannot be inspected: " + rule_text(e.rule())});
