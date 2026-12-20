@@ -337,6 +337,35 @@ def grouped_runs(root):
           "slash in one name cannot become two categories")
 
 
+def observation_warnings(root):
+    # One run crosses a split and repeats a time. A value lies outside
+    # its declared domain. No selection, repair or clipping on migration.
+    src, draft, copy = (root / n for n in ("raw.gamut", "raw.nc", "back.gamut"))
+    with gamut.create(str(src), writer=WRITER, generalisation_group="run",
+                      labels={"run": {"role": "group", "categories": ["a"]},
+                              "fold": {"role": "split", "categories": ["train", "test"]}},
+                      parameters={"t": {"units": "s", "role": "time", "run_group": "run"},
+                                  "x": {"units": "m", "lower": 0., "upper": 1.}},
+                      scalars={"response": "N"}) as f:
+        f.add_runs({"t": [0., 0.], "x": [0., 2.], "run": ["a", "a"],
+                    "fold": ["train", "test"], "response": [1., 2.]})
+
+    def warnings(path):
+        return sorted((w.rule, w.path, w.message) for w in gamut.validate(str(path)).warnings)
+
+    before = warnings(src)
+    check({r for r, _, _ in before} == {"W1", "W4", "W9"}, f"source warnings {before}")
+    report = details(src)
+    for rule, path, _ in before:
+        check(warns(report[b"/" + path.encode()], rule), f"missing warning {rule} on {path}")
+    _, receipt = succeeds("lift", src, draft, NEW_ID, records=RECEIPT - {"copy_bytes"})
+    with h5py.File(draft) as f:
+        check(f["x"][:].tolist() == [0., 2.] and f["t"][:].tolist() == [0., 0.],
+              "observations changed")
+    succeeds("restore", src, draft, copy, stamp(src)[1], receipt["draft_bytes"][1], records=RECEIPT)
+    check(warnings(copy) == before, "observation warnings changed on restore")
+
+
 def missing_results(root):
     """A gamut/1 result NaN is missing with no cause given: reason code 4.
 
@@ -511,6 +540,7 @@ def main():
             grouped_runs(Path(grouped))
         with tempfile.TemporaryDirectory(dir=d) as holes:
             missing_results(Path(holes))
+            observation_warnings(Path(holes))
         for empty in (True, False):
             with tempfile.TemporaryDirectory(dir=d) as root:
                 input_table(Path(root), empty)

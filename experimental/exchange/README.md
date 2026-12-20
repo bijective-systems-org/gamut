@@ -485,8 +485,13 @@ Tables can mix float32 and float64 scalar results. Each column keeps its
 precision, even in an empty table. A legacy result NaN means missing.
 The draft carries that NaN with code 4 because the old format gives no
 per-value cause. A run marked `failed` keeps its label, including any
-other results the run did produce. Check the inventory for the original
-status and missing-result warnings (`W2` and `W3`).
+other results the run did produce.
+
+Check the inventory before using the data. A split across a group
+(`W1`), an unconverged run (`W2`), a missing result (`W3`), a value
+outside the declared domain (`W4`) or a repeated time in one run
+(`W9`) can travel unchanged. The report names the warning on the
+affected column. The application decides which observations to use.
 
 Infinities and missing inputs are refused. The draft also excludes
 the finite netCDF fill value

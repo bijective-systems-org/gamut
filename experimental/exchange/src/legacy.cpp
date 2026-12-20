@@ -46,6 +46,11 @@ const char kBlocked[] = "blocked";
 // on the objects it indexes in a file.
 const std::size_t kMaxEntries = internal::kMaxIndexedObjects;
 
+// These findings describe observations and their declarations. Both
+// survive the round trip, so report the warnings without changing values
+// or deciding which rows a recipient may use. Value checks still apply.
+const std::set<std::string> kObservationWarnings = {"W1", "W2", "W3", "W4", "W9"};
+
 // Warnings about how values are stored, never about what they are.
 const std::set<std::string> kStorageWarnings = {"W6", "W7"};
 
@@ -320,22 +325,14 @@ class Mapper {
     }
   }
 
-  // Every warning is noted once on its object, whatever else blocks it. A
-  // status label's W2 and a scalar result's W3 are carried: the label
-  // unchanged, the result's NaNs as missing values (check_values decides
-  // each value). Any other warning blocks its object.
+  // Each warning appears once on its object, even on a refused column.
   void warn(const std::string& where, const std::string& rule) {
     // A root column such as "cells" can share a name with a mesh concept.
     const std::string root = "/" + where;
     const bool top = !where.empty() && where.find('/') == std::string::npos && objects_.count(root);
     const std::string path = top ? root : absolute(where);
     notes_[path].insert(rule_text(rule));
-    const auto* label = top ? s_.label(where) : nullptr;
-    const auto* result = top ? s_.result(where) : nullptr;
-    if ((rule == "W2" && label && label->role == kStatusRole) ||
-        (rule == "W3" && result && result->where == "scalar")) {
-      return;
-    }
+    if (top && values_.count(path) && kObservationWarnings.count(rule)) return;
     block(path, "a gamut/1 warning this mapping does not carry here");
   }
 
