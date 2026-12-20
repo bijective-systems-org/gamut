@@ -474,11 +474,7 @@ or two cells. Node 2 lies at the outlet on the coarse grid and halfway
 along the fine grid. To find the outlet cell, look up the `end` label
 within the grid selected by the case.
 
-| Case | Grid | Cell IDs along pipe | Pressure in kPa |
-|---|---|---|---|
-| 31 | Fine | 4, 9 | 108, **103** |
-| 52 | Coarse | 4 | **101** |
-| 84 | Fine | 4, 9 | 114, **106** |
+![The fine grid has cells 4 and 9. Case 31 reports 108 and 103 kPa, case 84 reports 114 and 106 kPa. Case 52 has a single coarse cell 4 at 101 kPa. Blue marks the outlet cell, 9 on the fine grid and 4 on the coarse grid.](pipe.png)
 
 The catalog stores three cells. Its boundaries `[0, 1, 3]` put the
 coarse grid first. The results contain five measurements. Read them
