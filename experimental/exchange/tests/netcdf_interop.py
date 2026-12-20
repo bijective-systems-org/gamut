@@ -37,9 +37,14 @@ def write(path):
             v = f.createVariable(name, data.dtype, dims, contiguous=True, endian="little")
             for key, value in attrs.items():
                 v.setncattr(key, value)
-            v[:] = data
+            v[...] = data
 
         put("row", ("row",), ROWS)
+        # Rank zero is distinct from one observation or one component.
+        put("serial", (), np.array(2**53 + 1, dtype="i8"), gamut_kind="constant",
+            units="1", gamut_dtype="int64")
+        put("area", (), np.array(-0., dtype="f4"), gamut_kind="constant",
+            units="m2", gamut_dtype="float32")
         put("wall", ("wall",), SITES, gamut_kind="support")
         put("run", ("row",), np.array([0, 1], dtype="i8"), gamut_kind="label",
             gamut_role="group", gamut_labels="B/A", gamut_dtype="int64")
@@ -48,7 +53,13 @@ def write(path):
         put("time", ("row",), np.array([0., 0.]), gamut_kind="scalar",
             units="s", gamut_role="time", gamut_run_group="run")
         put("gamut_points_wall", ("wall", "gamut_xy"), np.eye(2), gamut_kind="points", units="m")
+        # Declare the statistic before its target. Link by name in both directions.
+        put("low", ("row", "wall"), np.zeros((2, 2)), gamut_kind="node", units="Pa",
+            gamut_support="wall", gamut_of="pressure", gamut_statistic="quantile",
+            gamut_q=np.float64(0.05), gamut_method="ordered observations")
         put("pressure", ("row", "wall"), VALUES, gamut_kind="node", units="Pa", gamut_support="wall")
+        put("slope", ("row", "wall"), np.eye(2), gamut_kind="node", units="Pa s-1",
+            gamut_support="wall", gamut_of="pressure", gamut_with_respect_to="time")
         put("gamut_reason_pressure", ("row", "wall"), REASONS, gamut_kind="reasons")
         put("cycles", ("row",), COUNTS, gamut_kind="scalar", units="1", gamut_dtype="int64",
             gamut_role="design", gamut_lower=np.float64(-0.0), gamut_upper=np.float64(2**54))
@@ -64,6 +75,18 @@ def check_copy(lib, src, dst):
         np.testing.assert_equal(study.revision(), (4, None))
         np.testing.assert_equal(study.input("cycles"), ("design", (-0.0, 2**54)))
         np.testing.assert_equal(study.input("pressure"), None)
+        np.testing.assert_equal(study.describe("serial"), ("1", None, []))
+        np.testing.assert_equal(study.constant("serial")[()], 2**53 + 1)
+        np.testing.assert_equal(study.constant("area").dtype, np.dtype("f4"))
+        np.testing.assert_equal(np.signbit(study.constant("area")), True)
+        np.testing.assert_equal(study.relation("pressure"), None)
+        np.testing.assert_equal(study.relation("low"), dict(
+            of="pressure", statistic="quantile", q=0.05, method="ordered observations"))
+        np.testing.assert_equal(study.relation("slope"), dict(of="pressure", with_respect_to="time"))
+        with np.testing.assert_raises(ExchangeError):
+            study.block("area", ROWS)
+        with np.testing.assert_raises(ExchangeError):
+            study.quantity("serial")
         np.testing.assert_equal(study.run_group("time"), "run")
         np.testing.assert_equal(study.generalisation_group(), "run")
         role, labels, codes = study.row_label("fold")
@@ -95,6 +118,15 @@ def check_copy(lib, src, dst):
             np.testing.assert_equal(f[name].dimensions, ("row",))
             np.testing.assert_equal(f[name][:], codes)
         np.testing.assert_equal(f["wall"][:], SITES)
+        np.testing.assert_equal(f["area"].dimensions, ())
+        np.testing.assert_equal(f["area"].dtype, np.dtype("f4"))
+        np.testing.assert_equal(np.signbit(f["area"][...]), True)
+        np.testing.assert_equal(f["serial"].dimensions, ())
+        np.testing.assert_equal(f["serial"].getValue(), 2**53 + 1)
+        np.testing.assert_equal(f["low"].gamut_q, 0.05)
+        np.testing.assert_equal(f["low"].gamut_method, "ordered observations")
+        np.testing.assert_equal(f["low"].gamut_of, "pressure")
+        np.testing.assert_equal(f["slope"].gamut_with_respect_to, "time")
         np.testing.assert_equal(f["pressure"].units, "Pa")
         np.testing.assert_equal(f["pressure"].dimensions, ("row", "wall"))
         np.testing.assert_equal(f["pressure"][:], VALUES)
@@ -111,13 +143,20 @@ def check_copy(lib, src, dst):
 
 
 def check_revision(lib, dst):
-    def fill(s, row, dtype, labels):
+    def fill(s, row, dtype, labels, conflict=None):
         s.set_rows(np.array([row], dtype="i8"))
         s.add_row_label("run", "group", labels, np.array([row - 1], dtype=dtype))
         s.add_quantity("time", "s", np.array([0.]))
         s.declare_input("time", "time")
         s.set_run_group("time", "run")
         s.set_generalisation_group("run")
+        s.add_constant("offset", "K", np.array(0. if conflict == "sign" else -0.))
+        s.add_quantity("temperature", "K", np.array([296.]))
+        s.add_quantity("upper", "K", np.array([297.]))
+        s.add_quantity("rate", "K s-1", np.array([0.]))
+        s.set_relation("upper", "temperature", statistic="quantile",
+                       q=0.9 if conflict == "probability" else 0.95)
+        s.set_relation("rate", "temperature", with_respect_to="time")
 
     with lib.new_study() as base:
         base.set_text("file_id", "runs")
@@ -126,10 +165,24 @@ def check_revision(lib, dst):
         with np.testing.assert_raises(ExchangeError):
             base.declare_input("time", "condition")
         np.testing.assert_equal(base.run_group("time"), "run")
-        for conflict in ("dictionary", "width", "holdout", "run", "bounds", "none"):
+        # An edit cannot silently change another result's interpretation.
+        for change in (lambda: base.declare_input("temperature", "design"),
+                       lambda: base.declare_input("offset", "condition"),
+                       lambda: base.set_relation("upper", "rate", statistic="std"),
+                       lambda: base.set_relation("upper", "temperature", statistic="quantile", q=0.)):
+            with np.testing.assert_raises(ExchangeError):
+                change()
+        np.testing.assert_equal(base.input("temperature"), None)
+        np.testing.assert_equal(base.relation("upper")["q"], 0.95)
+        base.set_run_group("time", None)
+        with np.testing.assert_raises(ExchangeError):
+            base.declare_input("time", None)
+        base.set_run_group("time", "run")
+        for conflict in ("dictionary", "width", "holdout", "run", "bounds", "sign",
+                         "probability", "none"):
             with lib.new_study() as batch:
                 fill(batch, 2, "i8" if conflict == "width" else "i4",
-                     ["A", "B"] if conflict == "dictionary" else ["B", "A"])
+                     ["A", "B"] if conflict == "dictionary" else ["B", "A"], conflict)
                 if conflict == "holdout":
                     batch.set_generalisation_group(None)
                 if conflict == "run":
@@ -147,6 +200,10 @@ def check_revision(lib, dst):
     with lib.open_study(dst) as study:
         np.testing.assert_equal(study.run_group("time"), "run")
         np.testing.assert_equal(study.generalisation_group(), "run")
+        np.testing.assert_equal(study.constant("offset").shape, ())
+        np.testing.assert_equal(np.signbit(study.constant("offset")), True)
+        np.testing.assert_equal(study.relation("upper")["q"], 0.95)
+        np.testing.assert_equal(study.relation("rate")["with_respect_to"], "time")
         role, names, codes = study.row_label("run")
         np.testing.assert_equal((role, names), ("group", ["B", "A"]))
         np.testing.assert_equal(codes, [0, 1])
@@ -196,6 +253,19 @@ def check_conflicts(lib, src, dst):
         ("run", "gamut_dtype", None, "X4"),
         ("run", "gamut_labels", None, "X2"),
         ("run", coords, [wall], "X6"),
+        ("low", "gamut_q", np.float32(0.05), "X4"),
+        ("low", "gamut_q", None, "X2"),
+        ("low", "gamut_q", np.float64(1.), "X7"),
+        ("low", "gamut_statistic", "std", "X2"),
+        ("low", "gamut_of", "low", "X3"),
+        ("low", "gamut_of", "slope", "X3"),
+        ("low", "gamut_of", "velocity", "X3"),
+        ("low", "gamut_of", "area", "X3"),
+        ("low", "units", "kPa", "X9"),
+        ("slope", "gamut_with_respect_to", "pressure", "X3"),
+        ("slope", "gamut_with_respect_to", "serial", "X3"),
+        ("slope", "gamut_method", "central", "X2"),
+        ("slope", "gamut_statistic", "std", "X2"),
         ("cycles", "gamut_lower", None, "X2"),
         ("cycles", "gamut_role", None, "X2"),
         ("cycles", "gamut_lower", np.float32(0), "X4"),

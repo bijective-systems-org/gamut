@@ -114,7 +114,8 @@ bool same_numbers(const Quantity& a, const Quantity& b) {
 
 bool same_values(const Quantity& a, const Quantity& b) {
   return a.units == b.units && a.association == b.association && a.support == b.support &&
-         a.axes == b.axes && same_declaration(a, b) && same_numbers(a, b);
+         a.axes == b.axes && same_declaration(a, b) && a.relation == b.relation &&
+         same_numbers(a, b);
 }
 
 bool same_pairs(const Correspondence& a, const Correspondence& b) {

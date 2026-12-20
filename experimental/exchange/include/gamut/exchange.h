@@ -126,8 +126,9 @@ GAMUT_API int gamut_exchange_set_text(gamut_exchange* s, const char* key, const 
  * direct parent revision this study derives from (1 <= parent < revision). */
 GAMUT_API int gamut_exchange_set_revision(gamut_exchange* s, int64_t revision, int has_parent,
                                           int64_t parent_revision, gamut_error* err);
-/* The row IDs, nonnegative and unique; set before any quantity, changing
- * support or row label is added, and not replaced afterwards. */
+/* The row IDs, nonnegative and unique; set before any quantity other than a
+ * constant, changing support or row label is added, and not replaced
+ * afterwards. */
 GAMUT_API int gamut_exchange_set_rows(gamut_exchange* s, const int64_t* ids, int64_t n,
                                       gamut_error* err);
 /* A support of n_sites sites, possibly none: nonnegative unique site IDs,
@@ -250,6 +251,79 @@ GAMUT_API int gamut_exchange_add_typed_quantity(gamut_exchange* s, const char* n
                                                 int dtype, const void* values, int64_t n_values,
                                                 const uint8_t* reasons, int64_t n_reasons,
                                                 gamut_error* err);
+/* --- Constants -----------------------------------------------------------------
+ * A constant is one named value with units for the whole study (a reference
+ * area, a fixed freestream value), never repeated per row.  It is a quantity
+ * with no dimension: it shares the quantities' namespace, collection and
+ * limits, and its units and element type follow the rules for quantities.
+ * It has no support, fixed axes, missing value, input declaration or
+ * relation.  It may be added before or after the rows are set.
+ *
+ * gamut_exchange_add_constant adds one.  dtype is GAMUT_FLOAT64,
+ * GAMUT_FLOAT32 or GAMUT_INT64, checked first, and value points to one
+ * element of that C type, read as that type and kept bit for bit: a
+ * floating value finite and not netCDF's default fill value of its type, an
+ * int64 not netCDF's default int64 fill value (X8).
+ *
+ * gamut_exchange_quantity_info identifies a constant: support "", *rank 0
+ * and *n_values 1; every other quantity has rank 1 or more.  Read its type
+ * with gamut_exchange_quantity_dtype and its value with
+ * gamut_exchange_quantity_typed_values.  The calls that imply values per
+ * row (gamut_exchange_quantity, _quantity_values,
+ * _quantity_values_with_reasons and every block call) fail for a constant,
+ * with no rule; it is never an input, a model port or a prediction's
+ * quantity.  A revision requires the same constant, of the same type, units
+ * and value bit for bit, in base and batch, and keeps its one value. */
+GAMUT_API int gamut_exchange_add_constant(gamut_exchange* s, const char* name, const char* units,
+                                          int dtype, const void* value, gamut_error* err);
+/* --- Relations -----------------------------------------------------------------
+ * A result may declare which other result it describes (gamut/1 section 6):
+ * its uncertainty or its partial derivative with respect to a scalar input.
+ * The library records the claim and checks its structure; it computes,
+ * converts or judges no value, and infers no relation from names.
+ *
+ * of names the result described: another scalar, array or node quantity of
+ * the study, not a constant, an input or itself a relation, with the same
+ * support (or none) and the same fixed axes in the same order (X3).
+ * Exactly one of statistic and with_respect_to is given (X2):
+ * - statistic "std" or "quantile" (X2) is an uncertainty, in the units of
+ *   of (X9).  A quantile gives q, its probability, above 0 and below 1
+ *   (X7); has_q is nonzero for a quantile only (X2).  method, optional,
+ *   says how it was obtained: 1 to 255 bytes of UTF-8 on one line (X3).
+ * - with_respect_to names a scalar input, a scalar quantity declaring a
+ *   role (X3): a derivative, whose units are the producer's, not checked.
+ *   It gives no q or method (X2).
+ * The quantity carrying the relation is a scalar, array or node quantity
+ * declaring no role (X2).
+ *
+ * gamut_exchange_set_relation sets the relation of the quantity named
+ * `quantity`, already in the study, replacing any it had: of, statistic,
+ * method and with_respect_to NULL with has_q 0 clears it; a part given as
+ * "" is refused (X2), never taken for NULL.  It is decided whole against
+ * the study, including relations that name this quantity, and a refusal
+ * leaves the study as it was.  Declaring an input role on a described
+ * result, or removing the role of a derivative's with_respect_to, is
+ * refused the same way (gamut_exchange_declare_input).  It is a builder,
+ * refusing what the builders refuse.  A model port or a prediction's input
+ * carrying a relation is refused (M3, P2), never dropped; a revision
+ * requires the same relation in base and batch (R3).
+ *
+ * gamut_exchange_quantity_relation describes the relation of quantity
+ * `index`: *present is 1 when it has one, when of, statistic, method and
+ * with_respect_to (GAMUT_EXCHANGE_NAME_SIZE bytes hold any; an undeclared
+ * part is "") and *has_q are filled, and q too when *has_q is 1; 0
+ * otherwise, when every other output is left as it is.  Nothing is written
+ * unless every requested string fits. */
+GAMUT_API int gamut_exchange_set_relation(gamut_exchange* s, const char* quantity, const char* of,
+                                          const char* statistic, const char* method, int has_q,
+                                          double q, const char* with_respect_to,
+                                          gamut_error* err);
+GAMUT_API int gamut_exchange_quantity_relation(const gamut_exchange* s, int64_t index,
+                                               int* present, char* of, size_t of_size,
+                                               char* statistic, size_t statistic_size,
+                                               char* method, size_t method_size, int* has_q,
+                                               double* q, char* with_respect_to,
+                                               size_t with_respect_to_size, gamut_error* err);
 /* --- Input declarations --------------------------------------------------------
  * A quantity may declare that it is an explanatory input of the study: its
  * role is "design", "condition" or "time", optionally with a lower and an
@@ -267,7 +341,9 @@ GAMUT_API int gamut_exchange_add_typed_quantity(gamut_exchange* s, const char* n
  * the quantity changes (X2, X7, X8, X12); a refusal leaves it as it was.
  * A quantity with a run group (see Group links below) keeps the role
  * "time": a declaration without it is refused (X2), never applied with the
- * link dropped.  It is a builder, refusing what the builders refuse.
+ * link dropped.  A role on a quantity that carries or is described by a
+ * relation, or no role on a derivative's with_respect_to, is refused (see
+ * Relations above).  It is a builder, refusing what the builders refuse.
  *
  * gamut_exchange_quantity_input describes the declaration of quantity
  * `index`: *declared is 1 when it has a role, when role (role_size bytes;
@@ -498,9 +574,9 @@ GAMUT_API int gamut_exchange_support_selection(const gamut_exchange* s, int64_t 
                                                int64_t* instance_ids, int64_t ids_capacity,
                                                int64_t* row_offsets, int64_t offsets_capacity,
                                                int64_t* n_samples, gamut_error* err);
-/* support is "" for a scalar quantity.  A quantity with fixed axes, or on a
- * changing support, fails, so it is never taken for a scalar or node
- * quantity of [rows, sites]; it is described by
+/* support is "" for a scalar quantity.  A quantity with fixed axes, on a
+ * changing support, or a constant fails, so it is never taken for a scalar
+ * or node quantity of [rows, sites]; it is described by
  * gamut_exchange_quantity_info. */
 GAMUT_API int gamut_exchange_quantity(const gamut_exchange* s, int64_t index, char* name,
                                       size_t name_size, char* units, size_t units_size,
@@ -548,7 +624,7 @@ GAMUT_API int gamut_exchange_quantity_typed_values(const gamut_exchange* s, int6
 /* Any quantity: support is "" when it has no sites; *rank is its number of
  * dimensions (rows, sites if any, fixed axes; on a changing support its
  * sampled sites and fixed axes), at most 10; *n_values the product of their
- * extents. */
+ * extents.  A constant, and only a constant, has *rank 0 and one value. */
 GAMUT_API int gamut_exchange_quantity_info(const gamut_exchange* s, int64_t index, char* name,
                                            size_t name_size, char* units, size_t units_size,
                                            char* support, size_t support_size, int64_t* rank,

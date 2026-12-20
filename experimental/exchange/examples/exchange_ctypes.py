@@ -2,10 +2,10 @@
 (../include/gamut/exchange.h), for the examples in this folder only.
 
 It converts types and nothing more: every rule is the library's. Arrays
-cross as they are, never converted or flattened: IDs as int64, numbers as
-float64, reason codes as uint8, native byte order, C-contiguous, plain
-numpy.ndarray (never a subclass such as a masked array); points as sites x
-2, a quantity as rows, then the support's sites if it has one, then its
+cross as they are, never converted or flattened. Use plain native-order,
+C-contiguous numpy.ndarray values. IDs are int64, quantities float32,
+int64 or float64, reason codes uint8. A constant has rank zero. Points
+have shape (sites, 2). Other quantities have rows, sites if any and
 fixed axes in declared order. On a changing support one packed sample
 dimension replaces the rows and sites. Reason codes have exactly the
 values' shape. Model data is a vector of bytes. Shapes
@@ -94,6 +94,14 @@ _SIGNATURES = {
     "gamut_exchange_declare_input": (C.c_int, [_H, _S, _S, C.c_int, C.c_double, C.c_double, _ERR]),
     "gamut_exchange_quantity_input": (
         C.c_int, [_H, _I64, _INTP, _BUF, _SZ, _INTP, _F64P, _F64P, _ERR]),
+    "gamut_exchange_add_constant": (C.c_int, [_H, _S, _S, C.c_int, C.c_void_p, _ERR]),
+    "gamut_exchange_quantity_typed_values": (
+        C.c_int, [_H, _I64, C.c_int, C.c_void_p, _I64, _U8P, _I64, _I64P, _I64P, _ERR]),
+    "gamut_exchange_set_relation": (
+        C.c_int, [_H, _S, _S, _S, _S, C.c_int, C.c_double, _S, _ERR]),
+    "gamut_exchange_quantity_relation": (
+        C.c_int, [_H, _I64, _INTP, _BUF, _SZ, _BUF, _SZ, _BUF, _SZ, _INTP, _F64P,
+                  _BUF, _SZ, _ERR]),
     "gamut_exchange_quantity_dtype": (C.c_int, [_H, _I64, _INTP, _ERR]),
     "gamut_exchange_add_typed_quantity": (
         C.c_int, [_H, _S, _S, _S, _SP, _I64, C.c_int, C.c_void_p, _I64, _U8P, _I64, _ERR]),
@@ -207,6 +215,12 @@ def _array(a: np.ndarray, dtype: type, ndim: int, what: str) -> np.ndarray:
     if not (a.flags.c_contiguous and a.flags.aligned):
         raise ValueError(f"{what}: an aligned C-contiguous array is required")
     return a
+
+
+def _dtype_code(name, values):
+    if type(values) is not np.ndarray or values.dtype not in _TYPES.values():
+        raise TypeError(f"{name}: expected a native float32, int64 or float64 array")
+    return next(k for k, t in _TYPES.items() if t == values.dtype)
 
 
 def _i64p(a: np.ndarray):
@@ -365,10 +379,53 @@ class Study:
                            axes: tuple[str, ...] = (), support: str | None = None,
                            reasons: np.ndarray | None = None) -> None:
         """Keep native float32, int64 or float64 values in their declared shape."""
-        if type(values) is not np.ndarray or values.dtype not in _TYPES.values():
-            raise TypeError(f"{name}: expected a native float32, int64 or float64 array")
-        code = next(k for k, t in _TYPES.items() if t == values.dtype)
-        self._add_values(name, units, values, axes, support, reasons, code)
+        self._add_values(name, units, values, axes, support, reasons, _dtype_code(name, values))
+
+    def add_constant(self, name: str, units: str, value: np.ndarray) -> None:
+        """One native value for the entire study, including a study with zero rows."""
+        code = _dtype_code(name, value)
+        _array(value, _TYPES[code], 0, name)
+        self._call("gamut_exchange_add_constant", _text(name, "name"), _text(units, "units"),
+                   code, value.ctypes.data)
+
+    def constant(self, name: str) -> np.ndarray:
+        """Return a rank-zero array with the recorded precision."""
+        if self.describe(name)[2]:
+            raise ValueError(f"{name} has dimensions, expected a constant")
+        i, code = self._find(QUANTITIES, name), C.c_int()
+        self._call("gamut_exchange_quantity_dtype", i, C.byref(code))
+        value = np.empty((), dtype=_TYPES[code.value])
+        self._call("gamut_exchange_quantity_typed_values", i, code.value, value.ctypes.data,
+                   1, None, 0, None, None)
+        return value
+
+    def set_relation(self, name: str, of: str | None, *, statistic: str | None = None,
+                     q: float | None = None, method: str | None = None,
+                     with_respect_to: str | None = None) -> None:
+        """Describe a result by name. Pass only of=None to clear a declaration."""
+        def optional(text, key):
+            return None if text is None else _text(text, key)
+
+        self._call("gamut_exchange_set_relation", _text(name, "name"), optional(of, "of"),
+                   optional(statistic, "statistic"), optional(method, "method"),
+                   q is not None, 0. if q is None else q,
+                   optional(with_respect_to, "with_respect_to"))
+
+    def relation(self, name: str) -> dict[str, str | float] | None:
+        """Return only the fields the producer declared."""
+        fields = {k: C.create_string_buffer(NAME_SIZE)
+                  for k in ("of", "statistic", "method", "with_respect_to")}
+        present, has_q, q = C.c_int(), C.c_int(), C.c_double()
+        self._call("gamut_exchange_quantity_relation", self._find(QUANTITIES, name),
+                   C.byref(present), fields["of"], NAME_SIZE, fields["statistic"], NAME_SIZE,
+                   fields["method"], NAME_SIZE, C.byref(has_q), C.byref(q),
+                   fields["with_respect_to"], NAME_SIZE)
+        if not present.value:
+            return None
+        result = {k: v.value.decode("utf-8") for k, v in fields.items() if v.value}
+        if has_q.value:
+            result["q"] = q.value
+        return result
 
     def add_quantity_on_axes(self, name: str, units: str, values: np.ndarray,
                              axes: list[str] | tuple[str, ...], support: str | None = None,

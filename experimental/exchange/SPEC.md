@@ -24,7 +24,8 @@ with:
 - **row labels** describe the cases. A label gives one category per
   row. A label axis instead names positions within each observation.
 - **quantities**: zero or more named arrays, each with one element type
-  and one units string. A *scalar* quantity has axes `[row]`, one value per row; an
+  and one units string. A *constant* has one value for the study and
+  no dimensions. A *scalar* has axes `[row]`, one value per row. An
   *array* quantity has axes `[row, A1, ..., Ak]`, k >= 1, without a
   support; a *node* quantity has axes `[row, S, A1, ..., Ak]`, k >= 0, `S`
   the sites of one support in that row. Section 2.9 gives the packed
@@ -32,7 +33,7 @@ with:
   axes of the study in the producer's order. Values are in C order, the
   last axis fastest. Without fixed axes a node quantity has one value per
   row and site. With no rows, or with an axis or support of extent 0, a
-  quantity holds no values and keeps its rank.
+  row-dependent quantity holds no values and keeps its rank.
 - **correspondences**: zero or more named, explicit claims that site `a` of
   support `A` is the same site as site `b` of support `B`, given as one or
   more pairs of site IDs. Equal site IDs in two supports mean nothing by
@@ -40,7 +41,7 @@ with:
   file.
 - **metadata** (all optional): a `file_id`, a `revision`, the
   `parent_revision` this file derives from directly, a `note`, and a
-  whole-file `marking`.
+  whole-file `marking`, plus the descriptive fields in section 2.3.
 - **attribution** (only in a prediction, section 8): the model and query the producer names as sources.
 
 Nothing in the format gives a name a meaning; every name is the producer's.
@@ -176,9 +177,38 @@ The rows of a run need not be adjacent. The two group references may
 differ. A split or status is a producer declaration. The library neither
 assigns a partition nor filters the rows.
 
+### 2.5.3 Study constants
+
+A constant holds exactly one value even in a study with no rows. Its
+rank is zero. It has units and a numeric type, with no support, fixed
+axis, input role, bounds, relation or missing value. Use its typed value
+directly. A request for a row block of a constant is invalid.
+
+### 2.5.4 Relationships between results
+
+A result is a row-dependent quantity with no input role. It may
+describe another result by name in `gamut_of`. The two results must be
+distinct and have the same association, support and ordered axis names.
+The target must have no relation of its own. Resolve names against the
+whole study, regardless of declaration order. Use exactly one form.
+
+- For a standard deviation, set `gamut_statistic` to `std`. For a
+  quantile, set it to `quantile` and supply `gamut_q`, a probability
+  strictly between 0 and 1. Only quantiles carry this attribute.
+  Both statistics require the same units string as their target.
+  Either may give a `gamut_method` of 1 to 255 UTF-8 bytes with no NUL,
+  CR or LF.
+- For a partial derivative, set `gamut_with_respect_to` to the name
+  of an input with shape `[row]`. The producer supplies the derivative's
+  units. No statistic, probability or method accompanies it.
+
+The declaration records what the result describes. The reader checks
+names, shapes and declarations. It never estimates the statistic,
+differentiates values or infers a relationship from a name.
+
 ### 2.6 Missing values
 
-A float32 or float64 quantity may miss values. An int64 quantity must be
+A float32 or float64 result may miss values. An int64 quantity must be
 complete and has no reason plane. An optional *reason plane* holds one
 uint8 code per floating-point value, on exactly the
 quantity's dimensions in the same order, so code k qualifies value k:
@@ -358,6 +388,7 @@ dimensions live in the root, as one namespace.
 | `A` (index axis) | int64 `[A]`, positions 0 to n - 1 | `gamut_kind` = `"index"` |
 | `A` (label axis) | int64 `[A]`, coordinate variable: the positions 0 to n - 1 | `gamut_kind` = `"labels"`, `gamut_labels` = the labels joined by `/` |
 | `L` (row label) | int32 or int64 `[row]` | `gamut_kind` = `"label"`, `gamut_role`, `gamut_labels` joined by `/`, `gamut_dtype` = `"int64"` only for int64 codes |
+| `Q` (constant) | numeric, HDF5 scalar | `gamut_kind` = `"constant"`, `units` |
 | `Q` (scalar quantity) | numeric `[row]` | `gamut_kind` = `"scalar"`, `units` |
 | `Q` (array quantity) | numeric `[row, A1, ..., Ak]`, k >= 1 | `gamut_kind` = `"array"`, `units`, `gamut_axes` = `"A1/.../Ak"` |
 | `Q` (node quantity on a fixed support) | numeric `[row, S, A1, ..., Ak]` | `gamut_kind` = `"node"`, `units`, `gamut_support` = `"S"`; `gamut_axes` = `"A1/.../Ak"` when k >= 1 |
@@ -394,6 +425,9 @@ changes, define one shared dimension without a variable,
 - Store an input's role in `gamut_role` and its optional bounds in
   `gamut_lower` and `gamut_upper`. Bounds are little-endian IEEE float64
   attributes, scalar or a one-element vector from a netCDF writer.
+- Store the names and descriptions in section 2.5.4 as text attributes
+  on the result that declares the relationship. Store `gamut_q` in the
+  same float64 encoding as bounds.
 - For each numeric quantity `Q`, omit `gamut_dtype` for float64.
   For float32 or int64, store that exact type name in `gamut_dtype`.
   The dataset must have the indicated element type, even for zero rows.
@@ -459,7 +493,8 @@ indices or the complete set:
 - Every dimension scale, including one without a coordinate variable,
   has a scalar `_Netcdf4Dimid`. The IDs in a file are a permutation of
   0 through the number of dimensions minus one.
-- Every variable has a one-dimensional `_Netcdf4Coordinates` attribute,
+- A constant has neither dimension attribute. Every variable with
+  dimensions has a one-dimensional `_Netcdf4Coordinates` attribute,
   one ID per dimension in order. A coordinate variable names its own
   dimension. A scale without a variable has no such attribute. On a
   data variable netCDF-C may also repeat its first dimension number
@@ -481,14 +516,14 @@ message.
 | Rule | Refused |
 |---|---|
 | X1 | not HDF5; no `gamut_draft` marker; a marker other than `gamut-draft/2` |
-| X2 | unknown or unexpected content: attribute, member, group, link, `gamut_kind`, an object reached by more than one link, a missing required object; an invalid label or input role, a second status label, a run group on an input other than time, or unpaired bounds, an index axis with labels or units, a label axis without `gamut_labels`, or with units or coordinates; an empty `gamut_axes`; a scalar quantity with `gamut_axes`, or an array quantity without it; a reason plane of no quantity, or not marked `"reasons"` |
-| X3 | a group reference that does not name a group label, an illegal, reserved, too long or duplicate name; an illegal, empty or too long label; a correspondence on a changing support, a reference to a name that does not exist, including a fixed axis that is not an axis; a quantity using one axis twice |
+| X2 | an incomplete or conflicting relationship, unknown or unexpected content: attribute, member, group, link, `gamut_kind`, an object reached by more than one link, a missing required object; an invalid label or input role, a second status label, a run group on an input other than time, or unpaired bounds, an index axis with labels or units, a label axis without `gamut_labels`, or with units or coordinates; an empty `gamut_axes`; a scalar quantity with `gamut_axes`, or an array quantity without it; a reason plane of no quantity, or not marked `"reasons"` |
+| X3 | an invalid method, target or derivative input, or mismatched result axes or supports; a group reference that does not name a group label, an illegal, reserved, too long or duplicate name; an illegal, empty or too long label; a correspondence on a changing support, a reference to a name that does not exist, including a fixed axis that is not an axis; a quantity using one axis twice |
 | X4 | a dataset or attribute not of its exact type |
 | X5 | a wrong rank or extent, a value array or reason plane whose length does not match its axes, a block reaching past its quantity or a quantity finished short (section 2.8), a label axis whose labels and positions differ in number, a resizable, chunked, compact, filtered or external dataset, a nonempty value dataset whose storage is not allocated |
 | X6 | a missing, extra, mislabeled or wrong dimension scale, including a quantity or its reason plane attached to another support or axis than the quantity declares, or to its declared axes in another order; inconsistent or incomplete netCDF dimension indices |
-| X7 | an empty dictionary or a code outside it, a lower bound greater than the upper bound, negative or duplicate row, instance or local site IDs; duplicate coordinates of an axis or labels of an axis; index or label axis positions other than 0 to n - 1 in order; correspondence IDs absent from their support or repeated on one side; a correspondence of a support with itself or with no pairs |
+| X7 | a quantile probability outside (0, 1), an empty dictionary or a code outside it, a lower bound greater than the upper bound, negative or duplicate row, instance or local site IDs; duplicate coordinates of an axis or labels of an axis; index or label axis positions other than 0 to n - 1 in order; correspondence IDs absent from their support or repeated on one side; a correspondence of a support with itself or with no pairs |
 | X8 | a nonfinite number, or one equal to its netCDF default fill value, other than a missing quantity value |
-| X9 | a missing units string, or one that does not parse |
+| X9 | missing or invalid units, or statistic units different from the target |
 | X10 | metadata outside section 2.3 |
 | X11 | a count above the limits of section 5; a caller's string longer than 65536 bytes |
 | X12 | a reason code other than 0 to 3; a missing value that is not NaN; a reason plane on an integer, on an input or with no missing value |
@@ -583,7 +618,11 @@ nothing more.
 - Row labels keep their roles, code widths and ordered dictionaries.
   Append each batch code in the same order as the corresponding row ID.
   Both studies must declare the same group references, including absence.
-- Quantities: the base's values, then the batch's for its rows. A node
+- Each constant retains one value. Require identical units, type and
+  value bits, including the sign of zero. Require identical result
+  relationships, including optional attributes.
+- Row-dependent quantities retain the base's values followed by the
+  batch's values for its rows. A node
   quantity's batch values follow the resulting site order for each row.
   Move each site with its whole block of fixed-axis values.
 - Reasons: a quantity missing a value in either input has a plane, the
@@ -677,7 +716,8 @@ bytes. A reader needs no evaluator to open a model.
 - **Identity.** The required `file_id` and `revision` identify this model.
   The file may carry `parent_revision`, `note`, `marking` and descriptive text as in section 2.3.
 - **Ports.** Each port names a quantity, its units and its fixed support.
-  The two quantities are distinct node quantities with one value per site.
+  The two quantities are distinct float64 node quantities with one value
+  per site. Neither port carries an input role or a result relationship.
   They use different supports. Both supports have at least one site.
   The four names share the namespace in section 2.1.
 - **Operator.** The application supplies an identifier of 1 to 255 bytes

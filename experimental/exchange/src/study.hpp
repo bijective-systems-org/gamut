@@ -152,7 +152,11 @@ struct Axis {
 // What a quantity's values belong to besides its fixed axes: each row, or
 // each row and site of a support. On the wire a row quantity without fixed
 // axes is a "scalar", one with them an "array"; a node quantity is a "node".
-enum class Association { Row, Node };
+// A constant belongs to the study as a whole: one value, never repeated per
+// row, with no dimension at all (rank 0), no support, fixed axes, reasons,
+// input declaration or relation; on the wire a "constant", an HDF5 scalar
+// dataset.
+enum class Association { Row, Node, Constant };
 
 // The element type of the values of type T, one of those a quantity may
 // hold: double (float64), float (float32) or std::int64_t (int64).
@@ -216,8 +220,39 @@ class QuantityValues {
   std::variant<Float64, Float32, Int64> data_;
 };
 
+// What a result declares it describes (gamut/1 section 6): the result `of`
+// names, by its uncertainty or by its partial derivative. An uncertainty
+// gives `statistic`, kStdStatistic or kQuantileStatistic, the latter with
+// `q`, 0 < q < 1, and either may give a one-line `method`. A derivative
+// gives `with_respect_to`, the scalar input it is taken with respect to; its
+// units are the producer's and are not checked. An empty string or absent q
+// declares nothing, and a quantity whose relation is empty makes no claim:
+// the format never infers one from names. check_relation decides it.
+struct Relation {
+  std::string of;
+  std::string statistic;
+  std::string method;
+  std::string with_respect_to;
+  std::optional<double> q;
+
+  bool empty() const {
+    return of.empty() && statistic.empty() && method.empty() && with_respect_to.empty() && !q;
+  }
+};
+
+// The same relation: every string equal and q absent on both sides, or
+// present on both, equal and of the same sign.
+bool operator==(const Relation& a, const Relation& b);
+inline bool operator!=(const Relation& a, const Relation& b) { return !(a == b); }
+
+// The statistics an uncertainty names, and the longest method.
+const char kStdStatistic[] = "std";
+const char kQuantileStatistic[] = "quantile";
+const std::size_t kMaxMethodBytes = 255;
+
 // Its axes, in order: row; for a node quantity, the sites of `support`;
 // then the fixed axes `axes` names, each a different axis of the study.
+// A constant has none of them: one value, rank 0.
 // The values in C order, the last axis fastest. With no fixed axes, a row
 // quantity holds one value per row and a node one per row and site.
 // On a changing support the sites are those its row selects: rows, then
@@ -243,6 +278,10 @@ class QuantityValues {
 // categories say which rows belong to one run of that time; absent, it
 // claims nothing. check_declaration decides where it may stand and
 // check_links what it names.
+//
+// `relation`, only on a result (a row or node quantity declaring no role),
+// says which other result it describes; check_relation decides it against
+// the study.
 struct Quantity {
   std::string name;
   std::string units;
@@ -255,6 +294,7 @@ struct Quantity {
   std::optional<double> lower;
   std::optional<double> upper;
   std::optional<std::string> run_group;
+  Relation relation;
 };
 
 // The roles an input declaration names.
@@ -386,7 +426,9 @@ struct Dimension {
 // A quantity's dimensions in order, resolved against its study: row, the
 // sites of its support for a node quantity, then its fixed axes; and their
 // product. Exact when size.fits(). On a changing support the rows and
-// sites are one Samples dimension, so the shape is [samples, A1, ...].
+// sites are one Samples dimension, so the shape is [samples, A1, ...]. A
+// constant has no dimension, whatever the rows, and holds the empty
+// product, one value: code reading dims[0] decides first that there is one.
 struct QuantityShape {
   std::vector<Dimension> dims;
   ExtentProduct size;
@@ -556,7 +598,8 @@ struct Block {
 // dimension `q` lacks or of one named twice, and a span reaching outside its
 // dimension. On a changing support the rows are still chosen by ID, each
 // with its whole site segment, checked against the instance it selects
-// (X13): a span of the Samples dimension is refused.
+// (X13): a span of the Samples dimension is refused. A constant has no rows
+// and is refused, with no rule.
 Block select_block(const Study& study, const Quantity& q, const std::vector<std::int64_t>& row_ids,
                    const std::vector<Span>& spans);
 
@@ -635,8 +678,10 @@ void check_support(const Support& s);
 void check_support_rows(const Support& s, std::size_t rows);
 void check_axis(const Axis& a);
 // Everything of `q` but its values, which are not read: its name, units,
-// support and fixed axes, and its shape within the limits (X11). Returns
-// the shape, so a builder decides the values it takes before it reads them.
+// support and fixed axes, and its shape within the limits (X11). A row
+// quantity or constant names no support (X3); a constant has no fixed axes
+// (X2) and so holds one value. Returns the shape, so a builder decides the
+// values it takes before it reads them.
 QuantityShape check_quantity_shape(const Study& study, const Quantity& q);
 // `n` values are what `shape` holds (X5).
 void check_value_count(const QuantityShape& shape, std::uint64_t n, const std::string& path);
@@ -644,8 +689,8 @@ void check_value_count(const QuantityShape& shape, std::uint64_t n, const std::s
 // value is present (X8); with them, one code of 0 to 3 per value, each
 // present value finite and not the fill value (X8), each missing one NaN
 // and at least one missing (X12). The fill value is that of the values'
-// own type; an int64 quantity has no reasons (X12) and no finiteness to
-// check.
+// own type; an int64 quantity or a constant has no reasons (X12), and an
+// int64 one no finiteness to check.
 void check_values(const Quantity& q, const std::string& path);
 // Value `index` of a quantity, `v`, against its reason code, the rule
 // check_values applies to each value of a quantity with reasons: present
@@ -658,7 +703,8 @@ void check_value(std::int64_t v, std::uint8_t code, std::uint64_t index, const s
 // The input declaration `role`, `lower`, `upper` for `q`, in place of its
 // own, decided whole: limits both or neither (X2) and only beside a role
 // (X2); the role "design", "condition" or "time" (X2); declared only on a
-// row quantity (X2), a time without fixed axes (X2), missing no value (X12);
+// row quantity, never a node quantity or constant (X2), a time without
+// fixed axes (X2), missing no value (X12);
 // each limit finite and not netCDF's default double fill value (X8), lower
 // <= upper (X7). An empty role with no limits declares nothing. A quantity
 // with a run group keeps the role "time" (X2): a declaration that would
@@ -670,6 +716,14 @@ void check_declaration(const Quantity& q, const std::string& role,
 // never read as absent. A refusal leaves `q` unchanged.
 void declare_input(Quantity& q, const std::optional<std::string>& role,
                    std::optional<double> lower, std::optional<double> upper);
+// The same for the quantity `quantity` of `study`, decided also against the
+// study's relations (check_relations): an input neither declares nor is
+// described by a relation, and a derivative's with_respect_to stays an
+// input. A refusal leaves the study unchanged. Throws, with no rule, for a
+// quantity the study does not hold.
+void declare_input(Study& study, const std::string& quantity,
+                   const std::optional<std::string>& role, std::optional<double> lower,
+                   std::optional<double> upper);
 // The same declaration: the same role and the same limits, present on both
 // or neither, each equal with the same sign, so 0 and -0 differ; and the
 // same run group, or none on both.
@@ -693,6 +747,32 @@ void set_run_group(Study& study, const std::string& quantity,
                    const std::optional<std::string>& group);
 // Sets or clears the study's generalisation group the same way.
 void set_generalisation_group(Study& study, const std::optional<std::string>& group);
+// The relation of `q` in `study`, a structural claim only: nothing is
+// computed or converted, and no value is judged (a negative std is not
+// refused). Nothing for an empty relation. Otherwise:
+// - its form: `of` given (X2); exactly one of a statistic and
+//   with_respect_to (X2); the statistic "std" or "quantile" (X2); q given
+//   for a quantile and only for one (X2), above 0 and below 1 (X7); a
+//   method only beside a statistic (X2), 1 to kMaxMethodBytes bytes of
+//   UTF-8 on one line (X3);
+// - where it stands: on a result, never a constant or a quantity declaring
+//   an input role (X2);
+// - what `of` names: another quantity of the study (X3), not a constant,
+//   an input or itself a relation (X3), of the same association, support
+//   and fixed axes in the same order (X3); an uncertainty is in its units
+//   (X9);
+// - what with_respect_to names: a quantity of the study (X3) that is a
+//   scalar input, a row quantity without fixed axes declaring a role (X3).
+void check_relation(const Study& study, const Quantity& q);
+// check_relation for every quantity, once all are in the study, whatever
+// their order.
+void check_relations(const Study& study);
+// Sets the relation of the quantity `quantity` of `study` to `relation`, or
+// clears it when `relation` is empty, decided whole against the study
+// (check_relations): it neither chains onto a relation nor makes one
+// describe a relation. A refusal leaves the study unchanged. Throws, with
+// no rule, for a quantity the study does not hold.
+void set_relation(Study& study, const std::string& quantity, Relation relation);
 // Adds `l` to `study` once it is decided against it: its name free (X3),
 // room for one more label (X11), check_row_label for the study's rows, not a
 // second status label (X2), and its bytes within the limit (X11). A
@@ -705,7 +785,7 @@ void check_correspondence(const Study& study, const Correspondence& c);
 // `name` is legal and names nothing in `study` yet.
 void check_unused(const Study& study, const std::string& name, const std::string& path);
 // Replacing row IDs is safe only before anything refers to their positions:
-// a quantity, a changing support or a row label.
+// a quantity other than a constant, a changing support or a row label.
 void check_replacement_rows(const Study& study, std::uint64_t rows);
 // The limits of section 5 that grow with the rows (rows, values per
 // quantity, bytes read in total) for `study`'s supports, axes, quantities

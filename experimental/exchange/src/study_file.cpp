@@ -48,6 +48,15 @@ const char kLowerAttr[] = "gamut_lower";
 const char kUpperAttr[] = "gamut_upper";
 // A time input's run group: the name of a group label.
 const char kRunGroupAttr[] = "gamut_run_group";
+// A result's relation (gamut/1 section 6): the result it describes; a
+// statistic, its optional method and a quantile's q, float64; or the
+// scalar input of a derivative. Each text absent when not declared, never
+// empty.
+const char kOfAttr[] = "gamut_of";
+const char kStatisticAttr[] = "gamut_statistic";
+const char kMethodAttr[] = "gamut_method";
+const char kQAttr[] = "gamut_q";
+const char kWithRespectToAttr[] = "gamut_with_respect_to";
 // The study's generalisation group, at the root: the name of a group label.
 const char kGeneralisationGroupAttr[] = "generalisation_group";
 const char kFromAttr[] = "gamut_from";
@@ -114,6 +123,8 @@ const char kIndexKind[] = "index";
 const char kScalarKind[] = "scalar";
 const char kArrayKind[] = "array";
 const char kNodeKind[] = "node";
+// One value for the whole study, an HDF5 scalar dataset.
+const char kConstantKind[] = "constant";
 const char kCorrespondenceKind[] = "correspondence";
 // A categorical row label; not a label axis, which is "labels".
 const char kRowLabelKind[] = "label";
@@ -388,11 +399,15 @@ void write_layout(File& f, const Study& s) {
       shape.push_back(static_cast<hsize_t>(d.extent));
       scales.push_back(scale_of(d));
     }
-    // In the values' own type, written as held.
+    // In the values' own type, written as held. A constant has no
+    // dimension: an HDF5 scalar dataset, with no scale and so no netCDF
+    // dimension.
     const DType dtype = q.values.dtype();
     q.values.visit(
         [&](const auto& values) { write_array(f, q.name, dtype, shape, values.data(), scales); });
-    if (q.association == Association::Node) {
+    if (q.association == Association::Constant) {
+      f.write_attr(path, kKindAttr, text(kConstantKind));
+    } else if (q.association == Association::Node) {
       f.write_attr(path, kKindAttr, text(kNodeKind));
       f.write_attr(path, kSupportAttr, text(q.support));
     } else {
@@ -407,6 +422,14 @@ void write_layout(File& f, const Study& s) {
     if (q.lower) f.write_attr(path, kLowerAttr, AttrValue::real(*q.lower));
     if (q.upper) f.write_attr(path, kUpperAttr, AttrValue::real(*q.upper));
     if (q.run_group) f.write_attr(path, kRunGroupAttr, text(*q.run_group));
+    // The relation as held, each part only when declared; q a scalar
+    // little-endian IEEE float64.
+    const Relation& r = q.relation;
+    if (!r.of.empty()) f.write_attr(path, kOfAttr, text(r.of));
+    if (!r.statistic.empty()) f.write_attr(path, kStatisticAttr, text(r.statistic));
+    if (!r.method.empty()) f.write_attr(path, kMethodAttr, text(r.method));
+    if (r.q) f.write_attr(path, kQAttr, AttrValue::real(*r.q));
+    if (!r.with_respect_to.empty()) f.write_attr(path, kWithRespectToAttr, text(r.with_respect_to));
     // The reasons on the same dimensions and scales; none when every value
     // is present.
     if (!q.reasons.empty()) {
@@ -466,6 +489,22 @@ struct AttrRule {
 using Attrs = std::map<std::string, AttrValue>;
 
 enum class Content { Study, Model };
+
+// The element type a quantity declares, float64 when it declares none; the
+// stored type must be exactly that one, even with no values (X4). A float32
+// or int64 dataset that does not declare its type is refused as it always
+// was, never read as the type it happens to have.
+DType declared_dtype(const Attrs& attrs, const std::string& subject) {
+  const auto declared = attrs.find(kDtypeAttr);
+  if (declared == attrs.end()) return DType::Float64;
+  const std::string& given = declared->second.as_text();
+  if (given == dtype_name(DType::Float32)) return DType::Float32;
+  if (given == dtype_name(DType::Int64)) return DType::Int64;
+  throw Error("X2",
+              subject + ": " + kDtypeAttr + " is " + quoted(given) +
+                  "; it is \"float32\" or \"int64\", and absent for float64 values",
+              subject);
+}
 
 // A root member that is not the layout's, with its gamut_kind.
 struct Named {
@@ -557,6 +596,10 @@ class Reader {
                  const std::vector<RawAttr>& raw);
   Quantity read_quantity(const std::string& name, const std::string& kind,
                          const std::vector<RawAttr>& raw, const Study& study);
+  // A constant: an HDF5 scalar dataset of its declared type with its units,
+  // attached to no dimension scale and outside netCDF's dimension IDs,
+  // which it never carries (X6); never with a reason plane (X12).
+  Quantity read_constant(const std::string& name, const std::vector<RawAttr>& raw);
   // The reason plane of the quantity `name`, on its dimensions `scales` of
   // extents `want`.
   std::vector<std::uint8_t> read_reasons(const std::string& name,
@@ -1135,6 +1178,7 @@ Axis Reader::read_axis(const std::string& name, const std::string& kind,
 
 Quantity Reader::read_quantity(const std::string& name, const std::string& kind,
                                const std::vector<RawAttr>& raw, const Study& study) {
+  if (kind == kConstantKind) return read_constant(name, raw);
   const std::string subject = quantity_path(name);
   Quantity q;
   q.name = name;
@@ -1146,7 +1190,9 @@ Quantity Reader::read_quantity(const std::string& name, const std::string& kind,
                      {kSupportAttr, AttrKind::Text}, {kAxesAttr, AttrKind::Text},
                      {kDtypeAttr, AttrKind::Text}, {kRoleAttr, AttrKind::Text},
                      {kLowerAttr, AttrKind::Float}, {kUpperAttr, AttrKind::Float},
-                     {kRunGroupAttr, AttrKind::Text}},
+                     {kRunGroupAttr, AttrKind::Text}, {kOfAttr, AttrKind::Text},
+                     {kStatisticAttr, AttrKind::Text}, {kMethodAttr, AttrKind::Text},
+                     {kQAttr, AttrKind::Float}, {kWithRespectToAttr, AttrKind::Text}},
                     subject);
     const auto support = attrs.find(kSupportAttr);
     need(support != attrs.end(), "X2", subject + " is a node quantity and names no support",
@@ -1157,7 +1203,10 @@ Quantity Reader::read_quantity(const std::string& name, const std::string& kind,
                     {{kKindAttr, AttrKind::Text}, {kUnitsAttr, AttrKind::Text},
                      {kAxesAttr, AttrKind::Text}, {kDtypeAttr, AttrKind::Text},
                      {kRoleAttr, AttrKind::Text}, {kLowerAttr, AttrKind::Float},
-                     {kUpperAttr, AttrKind::Float}, {kRunGroupAttr, AttrKind::Text}},
+                     {kUpperAttr, AttrKind::Float}, {kRunGroupAttr, AttrKind::Text},
+                     {kOfAttr, AttrKind::Text}, {kStatisticAttr, AttrKind::Text},
+                     {kMethodAttr, AttrKind::Text}, {kQAttr, AttrKind::Float},
+                     {kWithRespectToAttr, AttrKind::Text}},
                     subject);
     // The kind says whether a row quantity has fixed axes: a scalar has
     // none, an array one or more.
@@ -1197,25 +1246,7 @@ Quantity Reader::read_quantity(const std::string& name, const std::string& kind,
     scales.push_back(scale_of(d));
     want.push_back(static_cast<hsize_t>(d.extent));
   }
-  // The element type the quantity declares, float64 when it declares none;
-  // the stored type must be exactly that one, even with no values (X4). A
-  // float32 or int64 dataset that does not declare its type is refused as
-  // it always was, never read as the type it happens to have.
-  DType dtype = DType::Float64;
-  const auto declared = attrs.find(kDtypeAttr);
-  if (declared != attrs.end()) {
-    const std::string& given = declared->second.as_text();
-    if (given == dtype_name(DType::Float32)) {
-      dtype = DType::Float32;
-    } else if (given == dtype_name(DType::Int64)) {
-      dtype = DType::Int64;
-    } else {
-      throw Error("X2",
-                  subject + ": " + kDtypeAttr + " is " + quoted(given) +
-                      "; it is \"float32\" or \"int64\", and absent for float64 values",
-                  subject);
-    }
-  }
+  const DType dtype = declared_dtype(attrs, subject);
   const DsetInfo info = values(name, stored_type(dtype), want.size(), subject);
   if (info.shape != want) {
     std::string axes_text, extents_text;
@@ -1255,6 +1286,60 @@ Quantity Reader::read_quantity(const std::string& name, const std::string& kind,
                 role == attrs.end() ? std::nullopt
                                     : std::optional<std::string>(role->second.as_text()),
                 real(kLowerAttr), real(kUpperAttr));
+  // The relation as stored. Empty text would read as absent, so it is
+  // refused here; what the relation names is decided by validation once
+  // every quantity is read, whatever order they are stored in.
+  const auto relation_text = [&](const char* key) {
+    const auto at = attrs.find(key);
+    if (at == attrs.end()) return std::string();
+    const std::string& given = at->second.as_text();
+    need(!given.empty(), "X2",
+         subject + ": " + key + " is empty; a quantity that does not declare it has none",
+         subject);
+    return given;
+  };
+  q.relation.of = relation_text(kOfAttr);
+  q.relation.statistic = relation_text(kStatisticAttr);
+  q.relation.method = relation_text(kMethodAttr);
+  q.relation.with_respect_to = relation_text(kWithRespectToAttr);
+  q.relation.q = real(kQAttr);
+  return q;
+}
+
+Quantity Reader::read_constant(const std::string& name, const std::vector<RawAttr>& raw) {
+  const std::string subject = quantity_path(name);
+  const Attrs attrs = checked(
+      name, raw,
+      {{kKindAttr, AttrKind::Text}, {kUnitsAttr, AttrKind::Text}, {kDtypeAttr, AttrKind::Text}},
+      subject);
+  Quantity q;
+  q.name = name;
+  q.association = Association::Constant;
+  const DType dtype = declared_dtype(attrs, subject);
+  const DsetInfo info = values(name, stored_type(dtype), 0, subject);
+  // A null dataspace also has no axes, and holds no value.
+  need(info.type.scalar_dataspace, "X5",
+       subject + " is not an HDF5 scalar dataset; a constant is one value", subject);
+  // No dimension: neither a scale nor attached to one, and so no netCDF
+  // variable with dimension IDs. It is not counted among the variables
+  // that carry them.
+  need(!info.is_scale, "X6", subject + " is a dimension scale; a constant has no dimension",
+       subject);
+  for (const char* machinery : {"CLASS", "NAME", "REFERENCE_LIST", "DIMENSION_LIST", kDimIdAttr,
+                                kDimIdsAttr}) {
+    need(attrs.count(machinery) == 0, "X6",
+         subject + " carries " + quoted(machinery) + "; a constant has no dimension", subject);
+  }
+  const auto units = attrs.find(kUnitsAttr);
+  need(units != attrs.end(), "X9", subject + " has no units", subject);
+  q.units = units->second.as_text();
+  need(unclaimed_.count(reasons_of(name)) == 0, "X12",
+       subject + " is a constant and has a reason plane; a constant misses no value", subject);
+  switch (dtype) {
+    case DType::Float32: q.values = read_all<float>(name, info, dtype, subject); break;
+    case DType::Int64: q.values = read_all<std::int64_t>(name, info, dtype, subject); break;
+    default: q.values = read_all<double>(name, info, DType::Float64, subject); break;
+  }
   return q;
 }
 
@@ -1525,7 +1610,8 @@ Study Reader::read() {
     } else if (n.kind == kCoordinatesKind || n.kind == kLabelsKind ||
                n.kind == kIndexKind) {
       axes.push_back(std::move(n));
-    } else if (n.kind == kScalarKind || n.kind == kArrayKind || n.kind == kNodeKind) {
+    } else if (n.kind == kScalarKind || n.kind == kArrayKind || n.kind == kNodeKind ||
+               n.kind == kConstantKind) {
       quantities.push_back(std::move(n));
     } else if (n.kind == kCorrespondenceKind) {
       correspondences.push_back(std::move(n));

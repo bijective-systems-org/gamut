@@ -151,7 +151,9 @@ QuantityShape shape_with(const Study& study, const Quantity& q, std::uint64_t ro
              ", which the study does not hold",
          path);
   }
-  if (s != nullptr && s->changing()) {
+  if (q.association == Association::Constant) {
+    // One value for the study: neither rows nor sites, whatever the rows.
+  } else if (s != nullptr && s->changing()) {
     // Rows and sites as one packed dimension, never [row, sites].
     const std::uint64_t samples = counts_for(*s, rows, plan).samples;
     shape.dims.push_back({DimensionRole::Samples, q.support, samples});
@@ -545,6 +547,35 @@ void check_second_status(const Study& study, const RowLabel& l) {
   }
 }
 
+// What a quantity is, for a message comparing two shapes.
+std::string described(const Quantity& q) {
+  if (q.association == Association::Constant) return "a constant";
+  std::string out = q.association == Association::Node
+                        ? "a node quantity on " + quoted(q.support)
+                        : std::string(q.axes.empty() ? "a scalar quantity" : "an array quantity");
+  if (!q.axes.empty()) out += " with the fixed axes " + quoted(join_names(q.axes));
+  return out;
+}
+
+// The method of an uncertainty: 1 to kMaxMethodBytes bytes of UTF-8 without
+// NUL, on one line (X3).
+void check_method(const std::string& method, const std::string& path) {
+  need(method.size() <= kMaxMethodBytes && internal::valid_utf8(method) &&
+           method.find_first_of("\r\n") == std::string::npos,
+       "X3",
+       path + ": the method is 1 to " + std::to_string(kMaxMethodBytes) +
+           " bytes of UTF-8 without NUL, on one line",
+       path);
+}
+
+// The quantity `name` of `study`, to change.
+Quantity& quantity_named(Study& study, const std::string& name) {
+  for (Quantity& q : study.quantities) {
+    if (q.name == name) return q;
+  }
+  throw Error("", "the study has no quantity " + named_text(name));
+}
+
 }  // namespace
 
 const Support* Study::find_support(const std::string& name) const {
@@ -817,6 +848,11 @@ std::vector<std::size_t> row_positions(const Study& study, const std::vector<std
 
 Block select_block(const Study& study, const Quantity& q, const std::vector<std::int64_t>& row_ids,
                    const std::vector<Span>& spans) {
+  // Every other quantity has a first dimension, of rows or samples.
+  need(q.association != Association::Constant, "",
+       quoted(q.name) + " is a constant, one value without rows; a block selects rows. "
+                        "gamut_exchange_quantity_typed_values reads its value",
+       "");
   const QuantityShape whole = shape_of(study, q);
   const std::size_t rank = whole.dims.size();
   Block b;
@@ -879,6 +915,14 @@ Block select_block(const Study& study, const Quantity& q, const std::vector<std:
   }
   for (const Dimension& d : b.shape.dims) b.shape.size.multiply(d.extent);
   return b;
+}
+
+bool operator==(const Relation& a, const Relation& b) {
+  const bool same_q =
+      a.q.has_value() == b.q.has_value() &&
+      (!a.q || (*a.q == *b.q && std::signbit(*a.q) == std::signbit(*b.q)));
+  return a.of == b.of && a.statistic == b.statistic && a.method == b.method &&
+         a.with_respect_to == b.with_respect_to && same_q;
 }
 
 bool operator==(const Attribution& a, const Attribution& b) {
@@ -1018,6 +1062,8 @@ void check_attribution(const Study& study) {
        "the input and the output of a prediction hold float64 values", path);
   need(in->reasons.empty() && out->reasons.empty(), "P7",
        "a prediction is made from present inputs only and holds no missing value", path);
+  need(in->relation.empty() && out->relation.empty(), "P7",
+       "a prediction's input and output declare no relation; a model's ports carry none", path);
 }
 
 void check_rows(const std::vector<std::int64_t>& rows) {
@@ -1218,6 +1264,110 @@ void set_generalisation_group(Study& study, const std::optional<std::string>& gr
   study.generalisation_group.swap(next);
 }
 
+void check_relation(const Study& study, const Quantity& q) {
+  const Relation& r = q.relation;
+  if (r.empty()) return;
+  const std::string path = quantity_path(q.name);
+  // Its form, on its own: one kind of relation, completely given.
+  need(!r.of.empty(), "X2",
+       path + " declares a relation without of, the result it describes", path);
+  need(!r.statistic.empty() || !r.with_respect_to.empty(), "X2",
+       path + " names of without a statistic or with_respect_to; a relation is an uncertainty "
+              "or a derivative",
+       path);
+  need(r.statistic.empty() || r.with_respect_to.empty(), "X2",
+       path + " declares both a statistic and with_respect_to; a relation is an uncertainty or "
+              "a derivative, not both",
+       path);
+  if (!r.statistic.empty()) {
+    need(r.statistic == kStdStatistic || r.statistic == kQuantileStatistic, "X2",
+         path + ": the statistic " + named_text(r.statistic) + " is not \"std\" or \"quantile\"",
+         path);
+    const bool quantile = r.statistic == kQuantileStatistic;
+    need(quantile || !r.q, "X2",
+         path + " is a standard deviation and gives q; q belongs to a quantile", path);
+    need(!quantile || r.q, "X2", path + " is a quantile without q, its probability", path);
+    // NaN is refused with the rest: it is neither above 0 nor below 1.
+    need(!quantile || (*r.q > 0.0 && *r.q < 1.0), "X7",
+         quantile ? path + ": q is " + format_f64(*r.q) + "; a quantile's q is above 0 and below 1"
+                  : std::string(),
+         path);
+    if (!r.method.empty()) check_method(r.method, path);
+  } else {
+    need(!r.q, "X2", path + " is a derivative and gives q; q belongs to a quantile", path);
+    need(r.method.empty(), "X2",
+         path + " is a derivative and gives a method; a method says how a statistic was "
+                "obtained",
+         path);
+  }
+  // Where it stands: on a result.
+  need(q.association != Association::Constant, "X2",
+       path + " is a constant and declares a relation; a relation belongs to a result, a "
+              "scalar, array or node quantity",
+       path);
+  need(q.role.empty(), "X2",
+       path + " declares an input role and a relation; a relation belongs to a result, which "
+              "declares no role",
+       path);
+  // What it describes: another result of the same shape, named exactly.
+  const Quantity* of = study.find_quantity(r.of);
+  need(of != nullptr, "X3",
+       path + ": of names " + named_text(r.of) + ", which is not a quantity of the study", path);
+  need(of->name != q.name, "X3", path + " names itself in of", path);
+  need(of->association != Association::Constant, "X3",
+       path + ": of names the constant " + quoted(of->name) +
+           "; a relation describes a result, a scalar, array or node quantity",
+       path);
+  need(of->role.empty(), "X3",
+       path + ": of names " + quoted(of->name) +
+           ", which declares an input role; a relation describes a result",
+       path);
+  need(of->relation.empty(), "X3",
+       path + ": of names " + quoted(of->name) +
+           ", which is itself a relation; a relation describes a result that is not one",
+       path);
+  need(of->association == q.association && of->support == q.support && of->axes == q.axes, "X3",
+       path + " is " + described(q) + " and of names " + described(*of) +
+           "; a relation has the association, support and fixed axes of the result it describes",
+       path);
+  if (!r.statistic.empty()) {
+    need(q.units == of->units, "X9",
+         path + " is in " + quoted(q.units) + " and " + quoted(of->name) + " in " +
+             quoted(of->units) + "; an uncertainty has the units of the result it describes",
+         path);
+    return;
+  }
+  // A derivative's units are the producer's; only what it is taken with
+  // respect to is decided.
+  const Quantity* x = study.find_quantity(r.with_respect_to);
+  need(x != nullptr, "X3",
+       path + ": with_respect_to names " + named_text(r.with_respect_to) +
+           ", which is not a quantity of the study",
+       path);
+  need(x->association == Association::Row && x->axes.empty() && !x->role.empty(), "X3",
+       path + ": with_respect_to names " + quoted(x->name) +
+           ", which is not a scalar input; a derivative is taken with respect to a scalar "
+           "quantity that declares an input role",
+       path);
+}
+
+void check_relations(const Study& study) {
+  for (const Quantity& q : study.quantities) check_relation(study, q);
+}
+
+void set_relation(Study& study, const std::string& quantity, Relation relation) {
+  Quantity& q = quantity_named(study, quantity);
+  // Decided whole, with every relation that names this quantity: swapped in
+  // and, refused, swapped back. Neither swap throws.
+  std::swap(q.relation, relation);
+  try {
+    check_relations(study);
+  } catch (...) {
+    std::swap(q.relation, relation);
+    throw;
+  }
+}
+
 void add_row_label(Study& study, RowLabel l) {
   const std::string path = label_path(l.name);
   check_unused(study, l.name, path);
@@ -1238,6 +1388,14 @@ QuantityShape check_quantity_shape(const Study& study, const Quantity& q) {
   check_units(q.units, path);
   if (q.association == Association::Row) {
     need(q.support.empty(), "X3", path + " belongs to the rows alone and names no support",
+         path);
+  }
+  if (q.association == Association::Constant) {
+    need(q.support.empty(), "X3",
+         path + " is a constant, one value for the study, and names no support", path);
+    need(q.axes.empty(), "X2",
+         path + " is a constant and has fixed axes; a constant is one value, without rows, "
+                "sites or axes",
          path);
   }
   need(q.axes.size() <= kMaxQuantityAxes, "X11",
@@ -1265,6 +1423,8 @@ void check_values(const Quantity& q, const std::string& path) {
     check_numbers(*f64, "value", path);
     return;
   }
+  need(q.association != Association::Constant || q.reasons.empty(), "X12",
+       path + " is a constant and has a reason plane; a constant misses no value", path);
   need(q.values.dtype() != DType::Int64 || q.reasons.empty(), "X12",
        path + " holds int64 values and has a reason plane; an int64 quantity misses no value",
        path);
@@ -1322,7 +1482,9 @@ void check_declaration(const Quantity& q, const std::string& role,
   need(role == kDesignRole || role == kConditionRole || role == kTimeRole, "X2",
        path + ": the role" + named + " is not \"design\", \"condition\" or \"time\"", path);
   need(q.association == Association::Row, "X2",
-       path + " is a node quantity and declares the role" + named +
+       path +
+           (q.association == Association::Node ? " is a node quantity" : " is a constant") +
+           " and declares the role" + named +
            "; an input belongs to the rows alone, a scalar or array quantity",
        path);
   need(role != kTimeRole || q.axes.empty(), "X2",
@@ -1359,6 +1521,27 @@ void declare_input(Quantity& q, const std::optional<std::string>& role,
   q.role = std::move(next);
   q.lower = lower;
   q.upper = upper;
+}
+
+void declare_input(Study& study, const std::string& quantity,
+                   const std::optional<std::string>& role, std::optional<double> lower,
+                   std::optional<double> upper) {
+  Quantity& q = quantity_named(study, quantity);
+  std::string role_before = q.role;
+  const std::optional<double> lower_before = q.lower;
+  const std::optional<double> upper_before = q.upper;
+  declare_input(q, role, lower, upper);
+  // Whether an input can be described, or a derivative still taken with
+  // respect to it, depends on the study's relations; undone, without
+  // throwing, when they refuse it.
+  try {
+    check_relations(study);
+  } catch (...) {
+    q.role.swap(role_before);
+    q.lower = lower_before;
+    q.upper = upper_before;
+    throw;
+  }
 }
 
 namespace {
@@ -1472,6 +1655,9 @@ void validate(const Study& study) {
     claim(l.name, label_path(l.name));
   }
   check_links(study);
+  // Every quantity is in the study, so each relation is decided against all
+  // of them, whatever order they were added or read in.
+  check_relations(study);
   // Each quantity and label now holds exactly what its axes need, so this
   // counts what reading the study back would allocate.
   check_total_bytes(study, study.rows.size(), has_reasons);
@@ -1479,7 +1665,11 @@ void validate(const Study& study) {
 }
 
 void check_replacement_rows(const Study& study, std::uint64_t rows) {
-  need(study.quantities.empty(), "", "set the rows before adding any quantities", "row");
+  // A constant holds one value whatever the rows; every other quantity
+  // holds values by row position.
+  need(std::all_of(study.quantities.begin(), study.quantities.end(),
+                   [](const Quantity& q) { return q.association == Association::Constant; }),
+       "", "set the rows before adding any quantities other than constants", "row");
   need(study.labels.empty(), "",
        "set the rows before adding any row labels, which give a code for each row", "row");
   for (const Support& s : study.supports) {

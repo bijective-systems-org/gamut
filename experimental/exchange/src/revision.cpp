@@ -4,6 +4,7 @@
 #include "revision.hpp"
 
 #include <algorithm>
+#include <cstring>
 #include <map>
 #include <set>
 #include <type_traits>
@@ -296,7 +297,19 @@ void same_axis(const Axis& base, const Axis& batch) {
        path);
 }
 
+// The same values bit for bit, of one type: nothing compared as a number,
+// so 0 and -0 differ.
+bool same_bits(const QuantityValues& a, const QuantityValues& b) {
+  return a.visit([&](const auto& x) {
+    using T = typename std::decay_t<decltype(x)>::value_type;
+    const std::vector<T>* y = b.as<T>();
+    return y != nullptr && y->size() == x.size() &&
+           (x.empty() || std::memcmp(x.data(), y->data(), x.size() * sizeof(T)) == 0);
+  });
+}
+
 std::string described(const Quantity& q) {
+  if (q.association == Association::Constant) return "a constant";
   std::string out = q.association == Association::Node
                         ? "a node quantity on " + quoted(q.support)
                         : std::string(q.axes.empty() ? "a scalar quantity" : "an array quantity");
@@ -325,6 +338,17 @@ void same_quantity(const Quantity& base, const Quantity& batch) {
   need(same_declaration(base, batch), "R3",
        path + " declares another input role, other limits or another run group in the batch "
               "than in the base",
+       path);
+  // The revision keeps the base's relation whole, so the batch states the
+  // same one, or none in both.
+  need(batch.relation == base.relation, "R3",
+       path + " declares another relation in the batch than in the base, or one in only one of "
+              "them",
+       path);
+  // A constant keeps its one value: the batch repeats it exactly.
+  need(base.association != Association::Constant || same_bits(base.values, batch.values), "R3",
+       path + " is a constant with another value in the batch than in the base; a constant "
+              "keeps one value, bit for bit",
        path);
 }
 
@@ -458,6 +482,9 @@ Study compose_revision(const Study& base, const Study& batch, std::int64_t revis
     l.codes.insert(l.codes.end(), in.begin(), in.end());
   }
   for (Quantity& q : next.quantities) {
+    // A constant is not repeated per row: it keeps the base's one value,
+    // which same_quantity found to be the batch's.
+    if (q.association == Association::Constant) continue;
     const Quantity& in = *batch.find_quantity(q.name);
     // The batch's values in the revision's site order, each site with its
     // whole block of fixed-axis values, which the two inputs lay out alike;

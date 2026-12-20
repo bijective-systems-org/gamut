@@ -161,6 +161,36 @@ void add_quantity_to(ex::Study& study, const char* name, const char* units, cons
   supply.add_to(study);
 }
 
+// A constant: its one value read as T, the type it is declared with, once
+// its declaration is decided against the study.
+template <class T>
+void add_constant_to(ex::Study& study, const char* name, const char* units, const T* value) {
+  room(study.quantities.size(), ex::kMaxQuantities, "quantities");
+  ex::Quantity q;
+  q.name = text_in(name, kMaxInputBytes, "the name");
+  q.units = text_in(units, kMaxInputBytes, "the units");
+  q.association = ex::Association::Constant;
+  q.values = ex::QuantityValues::none(ex::value_dtype<T>());
+  ex::QuantitySupply supply(study, std::move(q));
+  supply.check_whole(1, 0);
+  need(value != nullptr, "the pointer to the value is NULL");
+  supply.append(value, 1, nullptr);
+  supply.add_to(study);
+}
+
+// A part of a relation from the caller: NULL declares nothing; "" is
+// refused, never taken for NULL, since the core holds an absent part as
+// empty text.
+std::string relation_part_in(const char* part, const char* what) {
+  if (part == nullptr) return std::string();
+  std::string given = text_in(part, kMaxInputBytes, what);
+  if (given.empty()) {
+    throw Error("X2", std::string(what) + " is an empty string; a part a relation does not "
+                                          "declare is NULL");
+  }
+  return given;
+}
+
 std::size_t missing_in(const ex::Quantity& q) {
   std::size_t n = 0;
   for (const std::uint8_t code : q.reasons) {
@@ -244,6 +274,18 @@ const ex::Quantity& fixed_quantity_at(const gamut_exchange* s, int64_t index, co
 
 const ex::Quantity& quantity_at(const gamut_exchange* s, int64_t index) {
   return at_index(study_of(s).quantities, index, "quantity");
+}
+
+// A quantity for a float64 call whose description implies values per row
+// (`call`): a constant, one value without rows, is refused, never read as a
+// scalar of one row.
+const ex::Quantity& row_quantity_at(const gamut_exchange* s, int64_t index, const char* call) {
+  const ex::Quantity& q = fixed_quantity_at(s, index, call);
+  need(q.association != ex::Association::Constant,
+       "\"" + q.name + "\" is a constant, one value without rows; " + call +
+           " describes values per row. gamut_exchange_quantity_info gives its rank, 0, and "
+           "gamut_exchange_quantity_typed_values reads its value");
+  return q;
 }
 
 // The caller's outputs of a block, shared by every block call.
@@ -538,22 +580,90 @@ int gamut_exchange_add_typed_quantity(gamut_exchange* s, const char* name, const
   }
 }
 
+int gamut_exchange_add_constant(gamut_exchange* s, const char* name, const char* units, int dtype,
+                                const void* value, gamut_error* err) {
+  try {
+    clear(err);
+    ex::Study& study = buildable(s);
+    // The type first: it says what the caller's value is, read as that type.
+    switch (quantity_dtype_in(dtype)) {
+      case DType::Float32:
+        add_constant_to(study, name, units, static_cast<const float*>(value));
+        break;
+      case DType::Int64:
+        add_constant_to(study, name, units, static_cast<const std::int64_t*>(value));
+        break;
+      default:
+        add_constant_to(study, name, units, static_cast<const double*>(value));
+        break;
+    }
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_set_relation(gamut_exchange* s, const char* quantity, const char* of,
+                                const char* statistic, const char* method, int has_q, double q,
+                                const char* with_respect_to, gamut_error* err) {
+  try {
+    clear(err);
+    ex::Study& study = buildable(s);
+    const std::string name = text_in(quantity, kMaxInputBytes, "the quantity");
+    ex::Relation r;
+    r.of = relation_part_in(of, "of");
+    r.statistic = relation_part_in(statistic, "the statistic");
+    r.method = relation_part_in(method, "the method");
+    r.with_respect_to = relation_part_in(with_respect_to, "with_respect_to");
+    if (has_q != 0) r.q = q;
+    // Every part NULL and no q clears it; anything else is decided whole.
+    ex::set_relation(study, name, std::move(r));
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_quantity_relation(const gamut_exchange* s, int64_t index, int* present,
+                                     char* of, size_t of_size, char* statistic,
+                                     size_t statistic_size, char* method, size_t method_size,
+                                     int* has_q, double* q, char* with_respect_to,
+                                     size_t with_respect_to_size, gamut_error* err) {
+  try {
+    clear(err);
+    const ex::Relation& r = quantity_at(s, index).relation;
+    const bool any = !r.empty();
+    if (any) {
+      text_fits(r.of, of, of_size, "of");
+      text_fits(r.statistic, statistic, statistic_size, "the statistic");
+      text_fits(r.method, method, method_size, "the method");
+      text_fits(r.with_respect_to, with_respect_to, with_respect_to_size, "with_respect_to");
+    }
+    put(present, any ? 1 : 0);
+    if (!any) return 0;
+    text_out(r.of, of, of_size, "of");
+    text_out(r.statistic, statistic, statistic_size, "the statistic");
+    text_out(r.method, method, method_size, "the method");
+    text_out(r.with_respect_to, with_respect_to, with_respect_to_size, "with_respect_to");
+    put(has_q, r.q ? 1 : 0);
+    if (r.q) put(q, *r.q);
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
 int gamut_exchange_declare_input(gamut_exchange* s, const char* quantity, const char* role,
                                  int has_limits, double lower, double upper, gamut_error* err) {
   try {
     clear(err);
     ex::Study& study = buildable(s);
     const std::string name = text_in(quantity, kMaxInputBytes, "the quantity");
-    ex::Quantity* q = nullptr;
-    for (ex::Quantity& candidate : study.quantities) {
-      if (candidate.name == name) q = &candidate;
-    }
-    need(q != nullptr, "the study has no quantity \"" + name + "\"");
     // NULL and "" stay apart: the core refuses an empty role.
     std::optional<std::string> given;
     if (role != nullptr) given = text_in(role, kMaxInputBytes, "the role");
     const bool limited = has_limits != 0;
-    ex::declare_input(*q, given, limited ? std::optional<double>(lower) : std::nullopt,
+    ex::declare_input(study, name, given, limited ? std::optional<double>(lower) : std::nullopt,
                       limited ? std::optional<double>(upper) : std::nullopt);
     return 0;
   } catch (...) {
@@ -1106,7 +1216,7 @@ int gamut_exchange_quantity(const gamut_exchange* s, int64_t index, char* name, 
                             int64_t* n_values, gamut_error* err) {
   try {
     clear(err);
-    const ex::Quantity& q = fixed_quantity_at(s, index, "gamut_exchange_quantity");
+    const ex::Quantity& q = row_quantity_at(s, index, "gamut_exchange_quantity");
     // Its values would read as a scalar or node quantity's, so it is never
     // described as one.
     need(q.axes.empty(), "\"" + q.name +
@@ -1303,7 +1413,7 @@ int gamut_exchange_quantity_values(const gamut_exchange* s, int64_t index, doubl
                                    int64_t capacity, gamut_error* err) {
   try {
     clear(err);
-    const ex::Quantity& q = fixed_quantity_at(s, index, "gamut_exchange_quantity_values");
+    const ex::Quantity& q = row_quantity_at(s, index, "gamut_exchange_quantity_values");
     // Float64 only: another type is refused, never converted to double.
     const std::vector<double>& f64 = ex::float64_values(q, "gamut_exchange_quantity_values");
     // A caller unaware of missing values would take their NaNs for numbers.
@@ -1324,7 +1434,7 @@ int gamut_exchange_quantity_values_with_reasons(const gamut_exchange* s, int64_t
   try {
     clear(err);
     const char* call = "gamut_exchange_quantity_values_with_reasons";
-    const ex::Quantity& q = fixed_quantity_at(s, index, call);
+    const ex::Quantity& q = row_quantity_at(s, index, call);
     // The values are float64 and are read from a float64 quantity only; the
     // reasons and count of any quantity are read.
     if (values != nullptr) ex::float64_values(q, call);
