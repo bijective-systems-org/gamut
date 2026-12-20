@@ -43,6 +43,10 @@ also count from 0 in every language: a zone's code is its place in
 `categories` minus one. A refusal is an error whose identifier names the
 rule, such as `gamut:E16`.
 
+`addRun` returns a single row id. `addRuns` returns a row vector with one
+id per run. Both use `int64`, just like `getRowIds`. Keep that type to
+preserve distinct ids above 2^53.
+
 ## Reading without the package
 
 MATLAB can read study arrays with `ncread`. First create `first.gamut`

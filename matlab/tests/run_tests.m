@@ -437,6 +437,40 @@ ok(r.rowCount() == 6 && isequal(cellstr(r.getLabel('status')), ...
     {'converged'; 'converged'; 'failed'; 'converged'; 'converged'; 'failed'}), 'a study''s table adds again');
 r.close();
 
+% Row ids past 2^53 and up to intmax come back from addRun and addRuns as
+% int64, exactly the ids written: one per run, as a row (1 x 0 for none).
+% MATLAB's own HDF5 sets the closed file's last id; an append continues.
+one = int64(1);
+big = int64(2)^53;
+p = fullfile(tmp, 'large_ids.gamut');
+w = gamut.create(p, 'writer', 'tests', 'parameters', struct('x', 'm'));
+w.addRuns(struct('x', [1; 2]));
+w.close();
+h5write(p, '/row', [big - one; big], 1, 2);
+w = gamut.open(p, 'mode', 'a');
+id = w.addRun(struct('x', 3));
+ids = w.addRuns(struct('x', [4; 5]));
+none = w.addRuns(struct('x', zeros(0, 1)));
+w.close();
+ok(isa(id, 'int64') && isscalar(id) && id == big + one, 'addRun returns an id past 2^53 exactly');
+ok(isa(ids, 'int64') && isequal(size(ids), [1 2]) && all(ids == big + int64([2 3])), ...
+    'addRuns returns ids past 2^53 exactly, as a row');
+ok(isa(none, 'int64') && isequal(size(none), [1 0]), 'an empty batch returns no ids, as int64');
+ok(isequal(h5read(p, '/row'), [big - one; big; id; ids(:)]), 'the ids returned past 2^53 are on disk');
+delete(p);
+p = fullfile(tmp, 'last_id.gamut');
+w = gamut.create(p, 'writer', 'tests', 'parameters', struct('x', 'm'));
+w.addRun(struct('x', 1));
+w.close();
+top = intmax('int64');
+h5write(p, '/row', top - one, 1, 1);
+w = gamut.open(p, 'mode', 'a');
+ids = w.addRuns(struct('x', 2));
+w.close();
+ok(isa(ids, 'int64') && isscalar(ids) && ids == top, 'addRuns returns intmax exactly');
+ok(isequal(h5read(p, '/row'), [top - one; top]), 'intmax returned is on disk');
+delete(p);
+
 % Cell offsets of the wrong length are refused before the core reads them,
 % and a mesh without per is the core's refusal, as in every language.
 p = fullfile(tmp, 'short_offsets.gamut');

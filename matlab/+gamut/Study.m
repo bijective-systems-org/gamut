@@ -76,7 +76,7 @@ classdef Study < handle
         function id = addRun(s, values, varargin)
             %ADDRUN Adds one run: values is a struct of parameters, label names,
             %   scalars and arrays (a vector of its values); 'fields', 'points',
-            %   'cells', 'meshLabels' optional.
+            %   'cells', 'meshLabels' optional.  Returns the run's row id, int64.
             p = inputParser;
             p.addParameter('fields', struct());
             p.addParameter('points', []);
@@ -108,7 +108,8 @@ classdef Study < handle
             %ADDRUNS Adds many runs: columns maps each name to one value per run,
             %   as a struct of columns or a table (readtable's) does, with a
             %   label as names (text or categorical) and an array as runs x
-            %   length; 'fields' rows x sites.
+            %   length; 'fields' rows x sites.  Returns the row ids, an int64
+            %   row of one per run (1 x 0 for none).
             p = inputParser;
             p.addParameter('fields', struct());
             p.addParameter('points', {});
@@ -446,8 +447,10 @@ classdef Study < handle
                     end
                 end
             end
+            % The ids as int64, a row of n (1 x 0 for none): int64 arithmetic
+            % is exact, where a double would round an id past 2^53.
             first = gamut_mex('batch_commit', h);
-            ids = first + (0:n - 1);
+            ids = first + int64(0:n - 1);
         end
     end
 end

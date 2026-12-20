@@ -39,6 +39,15 @@ malformed files that previously passed validation now report E17.
   For a scalar output return an N-by-1 column, including `zeros(0,1)`
   for zero rows. A row vector with multiple values or `[]` fails with E5.
 
+### MATLAB row ids are int64
+
+`Study.addRun` and `Study.addRuns` now return `int64` row ids, matching
+`getRowIds`. The shapes stay the same. A single run returns a scalar
+and a batch returns a row vector, 1 × 0 for an empty batch. If existing
+code expects `double`, convert explicitly with `double(ids)` only when
+all ids are at most 2^53. Above that limit, distinct ids can round to
+the same value.
+
 ## 2.3.2 (2026-11-26)
 
 The file format (`gamut/1`) and the C interface are unchanged.

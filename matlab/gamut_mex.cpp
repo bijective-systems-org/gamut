@@ -888,7 +888,9 @@ static void dispatch(int nlhs, mxArray* plhs[], int nrhs, const mxArray* prhs[])
   } else if (cmd == "batch_commit") {
     int64_t first = 0;
     check(gamut_batch_commit(file(arg(1)), &first, &e), e);
-    plhs[0] = mxCreateDoubleScalar(static_cast<double>(first));
+    // int64, as getRowIds reads it: a double would round an id past 2^53.
+    plhs[0] = mxCreateNumericMatrix(1, 1, mxINT64_CLASS, mxREAL);
+    *static_cast<int64_t*>(mxGetData(plhs[0])) = first;
   } else if (cmd == "flush") {
     check(gamut_flush(file(arg(1)), &e), e);
   } else if (cmd == "set_note") {
