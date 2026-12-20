@@ -6,6 +6,7 @@ Runnable examples of the `gamut-draft/2` C interface. The
 | File | Shows |
 |---|---|
 | [quickstart.py](quickstart.py) | scalar rows without a support, written and read back |
+| [identify.c](identify.c) | choose a reader from the file's declarations before opening it |
 | [notes.py](notes.py) | distinguish a file's distribution statement from a marking on a probe |
 | [precision.py](precision.py) | read a solver’s precision declaration separately from the storage type |
 | [runs.py](runs.py) | the last observation in a held-out run, using the split, group and time declarations |

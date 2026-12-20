@@ -1054,6 +1054,7 @@ void test_model_file_rules() {
   refused(broken(good, "no_width", [](hid_t f) {
     return H5Ldelete(f, "gamut_payload_bytes", H5P_DEFAULT) >= 0;
   }), "X2");
+  refused(broken(good, "unexpected_row", [](hid_t f) { return add_axis(f, "row"); }), "M6");
   refused(broken(good, "both_layouts", [](hid_t f) {
     const hid_t group = H5Gcreate2(f, "gamut_operators", H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT);
     return group >= 0 && H5Gclose(group) >= 0;

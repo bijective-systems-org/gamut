@@ -20,7 +20,7 @@ target_sources(gamut_core_objects PRIVATE
 target_include_directories(gamut_core_objects PRIVATE ${GAMUT_EXCHANGE_DIR}/include)
 
 if(GAMUT_BUILD_TESTS)
-  # These applications are built only for examples and tests.
+  # These example applications are built for tests and never installed.
   foreach(example IN ITEMS evaluate_model model_inputs identify)
     add_executable(exchange_${example} ${GAMUT_EXCHANGE_DIR}/examples/${example}.c)
     target_include_directories(exchange_${example} PRIVATE ${GAMUT_EXCHANGE_DIR}/include)

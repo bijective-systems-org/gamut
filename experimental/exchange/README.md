@@ -740,9 +740,9 @@ the support's geometry, units and ordered site IDs. The checks in
 **Markings.** A marking is free text set by the producer. It is carried
 byte for byte into revisions, models and predictions. The batch must match
 the base and the query must match the model. The library gives it no meaning.
-The coupled study examples print markings as authored notices, never as release
-approval. Names, markings and messages from a file are printed with every
-byte outside printable ASCII, and backslash, shown as `\xNN`.
+In the coupled study examples, names, markings and messages from a file
+are printed with every byte outside printable ASCII, and backslash, shown
+as `\xNN`.
 
 **Application data.** The operator name is an identifier. Gamut never
 uses it as a module, library or command to load. The application chooses
