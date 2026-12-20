@@ -11,6 +11,7 @@ target_sources(gamut_core_objects PRIVATE
   ${GAMUT_EXCHANGE_DIR}/src/revision.cpp
   ${GAMUT_EXCHANGE_DIR}/src/publish.cpp
   ${GAMUT_EXCHANGE_DIR}/src/model.cpp
+  ${GAMUT_EXCHANGE_DIR}/src/contract.cpp
   ${GAMUT_EXCHANGE_DIR}/src/exchange_capi.cpp
   ${GAMUT_EXCHANGE_DIR}/src/model_capi.cpp
 )
@@ -52,6 +53,7 @@ if(GAMUT_BUILD_TESTS)
   gamut_exchange_test(exchange_tests exchange_tests.cpp)
   gamut_exchange_test(exchange_revision_tests revision_tests.cpp)
   gamut_exchange_test(exchange_model_tests model_tests.cpp)
+  gamut_exchange_test(exchange_contract_tests contract_tests.cpp)
   gamut_exchange_test(exchange_missing_tests missing_tests.cpp)
   gamut_exchange_test(exchange_parts_tests parts_tests.cpp)
   gamut_exchange_test(exchange_changing_tests changing_tests.cpp)
