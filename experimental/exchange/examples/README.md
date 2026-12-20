@@ -20,6 +20,7 @@ Runnable examples of the `gamut-draft/2` C interface. The
 | [moving_grid.py](moving_grid.py) | find temperatures at a beam tip across cases that share two shapes |
 | [remeshing.py](remeshing.py) | find the outlet cell on two pipe grids and read its pressure in three cases |
 | [moving.py](moving.py) | two changing supports, the samples of chosen rows by row ID, and a revision that adds an instance |
+| [model_inputs.c](model_inputs.c) | read the length, units and bounds of a model input without running it |
 | [evaluate_model.c](evaluate_model.c) | the application that interprets `example.affine/1` and supplies predictions |
 | [exchange_ctypes.py](exchange_ctypes.py) | the ctypes glue the Python examples share |
 | [glue_test.py](glue_test.py) | checks that the glue refuses arrays it cannot pass faithfully, dense and packed |

@@ -587,9 +587,9 @@ zero means the label has no dictionary.
 
 ## 3. HDF5 layout
 
-The file is HDF5 laid out as netCDF-4. Every object is a dataset linked
-once, by a hard link, from the root group; there are no groups. All
-dimensions live in the root, as one namespace.
+The file is HDF5 laid out as netCDF-4. Each object has one hard link.
+A study has only datasets in its root group. Its dimensions share one
+namespace. Section 7.4 defines the groups used for model operations.
 
 | Object | Type and axes | Attributes |
 |---|---|---|
@@ -836,7 +836,7 @@ sizes a buffer. Names, units and metadata have the lengths of sections
 | product of an array's nonzero extents (for a quantity rows, sites or cells, and fixed axes) | 2^28, even when another extent is 0 |
 | bytes of numeric values read in total | 2^31 |
 | root links | 4096 |
-| attributes per object excluding keyed public notes | 16 |
+| attributes per object excluding keyed public notes and dictionary entries | 16 |
 | keyed public notes at the root | 1024 |
 | bytes of note keys and values together, counting 8 per number | 2^22 |
 
@@ -877,8 +877,9 @@ unchanged (X11).
 A file is written whole and read whole: there is no partial read, append
 in place, compression or chunking, and the only interface is C. A new
 revision is a new file (section 6), and so is a prediction (section 8).
-A model's byte vector counts as one value array. Both supports and the
-payload count toward the limit on total bytes. Every call that
+A field model's byte vector counts as one value array. Both supports and
+the payload count toward the limit on total bytes. Section 7.4 gives
+the budget for model contracts. Every call that
 reaches HDF5 holds the library's one HDF5 lock, shared with the `gamut_*`
 calls of `gamut.h`. HDF5 itself can hang on a damaged file; as for
 `gamut/1`, the defense is a process boundary.
@@ -984,8 +985,10 @@ revision, model or prediction.
    metadata, supports, axes and each quantity's axes and reasons.
    Compare each quantity's type and all its value bits, including signed
    zeros and NaN payloads. A payload gives no additional reason for
-   missingness. For a model, compare the operator,
-   ports and every payload byte as well.
+   missingness. For a field model, compare the operator, ports and every
+   payload byte as well. For a contract, compare the operation names,
+   types, descriptions, ordered inputs, result bindings and dictionaries.
+   Compare values by type, shape and content, including all numeric bits.
 3. Flush the file. Publish it in one step that refuses an occupied path.
    This uses a hard link on POSIX and a move without replacement and with
    write-through on Windows.
@@ -1022,11 +1025,13 @@ base nor a batch may be one (P7).
 
 ## 7. Models
 
-A model declares the field it takes, the field it produces and an
-operator identity. The application defines how to interpret the stored
-bytes. A reader needs no evaluator to open a model.
+A model declares inputs, results and the operations that supply them.
+A reader needs no evaluator to inspect it. The draft supports two
+layouts. A field model (7.1) has a byte payload. A model contract
+(7.4) uses study declarations and typed dictionaries. The two layouts
+cannot be combined in one file.
 
-### 7.1 What a model holds
+### 7.1 Field models
 
 - **Identity.** The required `file_id` and `revision` identify this model.
   The file may carry `parent_revision`, `note`, `marking`, descriptive text and keyed notes as in section 2.3.
@@ -1081,15 +1086,104 @@ the evaluator and checks its input data before use.
 |---|---|
 | M1 | a model read as a study or a study read as a model |
 | M2 | an invalid operator identity |
-| M3 | anything other than two distinct fixed supports without cells, a missing port, a port that is not a node quantity or has extra axes, a relationship, a vector or precision declaration, or both ports naming the same quantity |
-| M4 | a support with no sites or an empty payload |
-| M5 | a model without `file_id` and `revision` |
+| M3 | for a field model, anything other than two distinct fixed supports without cells, a missing port, a port that is not a node quantity or has extra axes, a relationship, a vector or precision declaration, or both ports naming the same quantity |
+| M4 | a field model with a support with no sites or an empty payload |
+| M5 | a model missing `file_id` or `revision` |
+| M6 | a model opened through the interface for the other layout, a contract with unsupported declarations, missing or unused inputs, missing bounds, missing operations or data groups, an invalid description or inconsistent output bindings |
 
 Names, units, shapes, scales and limits are subject to the X rules.
 
+### 7.4 Model contracts
+
+Use the same quantity declarations as a study to specify what one or more
+operations take and produce. The model supplies no observations. For
+example, a profile of length one has shape `[0, 1]`. A scalar has shape
+`[0]`. The zero is the number of observations in the file. The second
+axis of the profile describes the input a caller must supply for each
+observation.
+
+The root has the metadata and identity of section 7.1. The presence
+of the group `/gamut_operators` selects this layout. The other members
+follow section 3, including a zero-length `row`. A contract can declare
+quantities, fixed axes, constants and categorical row labels. Every axis
+must be used. There are no supports, correspondences, mesh labels,
+precision declarations, generalisation group or prediction attribution.
+
+- An input quantity has a role and both bounds. A label input has role
+  `categorical` and an ordered dictionary. Keep unused categories.
+  Every input is used by at least one operation.
+- Each remaining quantity, apart from constants, is a result. It has
+  exactly one producer. A result can describe another result (section
+  2.5). An operation giving a derivative must take the input named by
+  `gamut_with_respect_to`.
+- An operation takes only declared inputs. A constant is available with
+  the declarations. Results cannot feed another operation in this draft.
+
+The group has no attributes. It holds 1 to 64 groups, each named for
+one operation. Operation names follow section 2.1 in a namespace of their
+own. Each of these groups has one child group, `data`, and the following
+text attributes, stored as in section 3.
+
+| Attribute | Meaning |
+|---|---|
+| `type` | Operator identity as in section 7.1. |
+| `repr` | Optional description, 1 to 4,096 bytes. |
+| `inputs` | Distinct input names in the order the operation takes them. |
+| `results` | Distinct result quantity names. |
+| `outputs` | One output key for each result, paired by position. |
+
+The last three attributes each join 1 to 256 names with `/`. Output
+keys are names as in section 2.1. Two results can share a key, for
+example a prediction and its standard deviation. Reordering the pairs
+leaves the binding unchanged. Reordering the inputs changes the contract.
+Neither order follows from the order of datasets, or from any array
+inside `data`.
+
+Each `data` group holds a dictionary under the
+[original data codec](../../SPEC.md#12-model-data-codec). An empty group
+specifies that the operation has no stored parameters. No entry at its
+top level may use `type`, `inputs` or `repr`. Child groups hold nested
+dictionaries. Each array has its own dimensions in the same group. The
+dimension on axis *i* of array *A* is `gamut_A_d<i>`, even if another
+dimension has the same length. No dimension has values of its own.
+Use fixed extents except for zero extents, which are unlimited.
+
+Dictionary keys have at most 128 bytes. There are at most 64 levels
+including `data`. A key occurs only once per dictionary. A scalar key
+cannot be an HDF5 or netCDF layout attribute (`CLASS`, `NAME`,
+`DIMENSION_LIST`, `REFERENCE_LIST`, `DIMENSION_LABELS`,
+`_Netcdf4Dimid`, `_Netcdf4Coordinates`, `_nc3_strict` or `_NCProperties`).
+
+Store scalars as scalar attributes. Use little-endian numbers. For a
+string, use fixed-length UTF-8 with NUL padding, sized to its bytes.
+Empty text occupies one NUL. A null occupies the five bytes in section
+12 of the original codec. A string has at most 65,504 bytes less the
+space for its key including the terminating NUL, rounded up to a multiple
+of eight. For a string list, pad each item with NUL to the stored width.
+
+A stored array has one to eight axes. The int8 encoding represents a
+boolean for both scalars and arrays. The only legal values are 0 and 1.
+The operator's values have no missing-value convention. When reading
+these arrays through netCDF, disable automatic masking. An integer such
+as −2147483647 in an int32 array is data. The rules for missing
+measurements in section 2.6 apply to study quantities.
+The limit of 2²⁸ values per array applies to the product of nonzero
+extents. Count the stored arrays of all operations together against
+2³¹ bytes, separately from the layout. For string lists count all items
+at the stored width. The stored type, shape, input
+order, output bindings, category order and stored values all belong to
+the model. An unknown type remains inspectable.
+
+Use `gamut_exchange_open_contract` and `gamut_exchange_contract_view`.
+The view and all its members belong to the open handle. Inspect the
+quantities and labels through its layout. Identity belongs to the model
+alone. To write the entire contract to a new file, pass the view to
+`gamut_exchange_create_contract` before releasing the handle. Opening or
+copying a contract does not run it. Section 8 covers only field models.
+
 ## 8. Predictions
 
-`gamut_exchange_prepare_prediction` checks a request against the model and
+`gamut_exchange_prepare_prediction` checks a request against a field model and
 a query study. The application obtains inputs in the requested row order,
 runs its own evaluator and supplies the answer to
 `gamut_exchange_write_prediction`. Only the latter call can publish a

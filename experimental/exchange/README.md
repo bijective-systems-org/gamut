@@ -26,9 +26,9 @@ belong.
 - A scalar or array can declare an **input** role and bounds. Inputs
   and integer counts must be complete. A **missing** floating-point
   result carries a NaN and a reason code.
-- A **model** names two fields on fixed supports without cells. It carries
-  the application's operator name and data. Anyone can inspect its
-  inputs and outputs. The application supplies the predictions.
+- A **model** names its inputs and results and carries the application's
+  operator data. You can inspect it without an evaluator. The application
+  supplies the predictions.
 - Saving a prediction or adding rows creates a new file. An existing
   file is never replaced.
 
@@ -293,6 +293,44 @@ solver: v = [-1.0, 3.0] m/s
 The probe gives too little information to calculate speed. Its missing
 direction has no implied value. In the solver file, both components are
 available. The application can use them to calculate speed.
+
+## What inputs does the model expect?
+
+The duct model takes a speed and three wall temperatures per run. Its
+output key `flux` supplies the result `heat_flux`. You can inspect this
+contract without the producer's software or any sample runs.
+
+```bash
+build/exchange_model_inputs duct.nc
+```
+
+```text
+wall takes 3 temperatures per run, each from 280 to 500 K.
+```
+
+[model_inputs.c](examples/model_inputs.c) uses the same declarations as
+the first study. It adds an index axis named `station` and sets the
+temperature limits on `wall`. It then names the inputs in order, binds
+the output and creates the model. Choose a new path for each run.
+
+| In the file | What a recipient can tell |
+|---|---|
+| `speed` with shape `[0]` | One speed per run in m/s |
+| `wall` with shape `[0, 3]` | Three temperatures per run in K, in station order |
+| `heat_flux` with shape `[0]` | One heat flux per run in W m⁻² |
+| `cooling` with type `example.duct/1` | Which operation supplies the result |
+
+The zero means the file contains no observations. A profile with one
+station would keep shape `[0, 1]`. The operator stores no parameters
+here. Other operations can store typed arrays and dictionaries. Their
+internal order need not match the public input order.
+
+Open with `gamut_exchange_open_contract`. The view from
+`gamut_exchange_contract_view` stays valid until you release the model.
+Its layout answers ordinary quantity and axis queries. The model owns the
+identity. Pass the entire view to `gamut_exchange_create_contract` to
+make a copy. Gamut loads no implementation. For predictions on fixed sites,
+see the field model in the coupled supports example.
 
 ## Two coupled supports
 
@@ -664,7 +702,7 @@ byte outside printable ASCII, and backslash, shown as `\xNN`.
 
 **Application data.** The operator name is an identifier. Gamut never
 uses it as a module, library or command to load. The application chooses
-which names to accept and checks its own data before use. To add a model,
+which names to accept and checks its own data before use. To add a field model,
 supply a name and a byte vector to `gamut_exchange_create_model` along
 with the layout and the two quantity names. Another process can inspect
 the ports and read the bytes with `gamut_exchange_model_payload` without
@@ -683,7 +721,7 @@ model you intend to share.
 HDF5 itself can hang on a damaged file, so use small, trusted files for
 this prototype. Treat model bytes as untrusted data in your application.
 
-## Check a legacy table, point cloud or mesh
+## Check a legacy study or model
 
 The test build includes [exchange_migrate](tools/migrate.cpp). Use it to
 find out what a `gamut/1` file would lose. Inspection reads the file without
@@ -814,8 +852,25 @@ For a vector field, each component keeps its vector name and direction
 be present. An axis on a coordinate derivative has a different meaning
 and blocks migration.
 
-Float32 coordinates, model references, empty descriptive fields and
-unknown attributes still block migration.
+A model with scalar, array or categorical inputs and scalar results
+can become a [model contract](SPEC.md#74-model-contracts). Each
+`/models/<id>` becomes an operation with that ID. For example, if
+`fit` takes `alpha` then `mach`, pass them in that order even if a
+stored table lists `mach` first. Look up a result's output key through
+its binding. You can inspect or copy the file without installing the
+original evaluator.
+
+Use the same commands below with your model path. The new model starts
+at revision 1 under the ID you supply. Its bounds, units, categories,
+input order, output keys, descriptions, marking and stored parameters
+must survive both steps. A parameterless operation keeps an empty
+dictionary. The tool never computes a result or infers training data.
+
+Migration stops at a model with a mesh or unsupported dictionary
+encoding. It also stops at explicit lineage (`trained_on` on a model
+or `evaluated_from` on a study), private records, float32 coordinates,
+empty descriptive fields or unknown attributes.
+
 A nested field or label can have a name such as `notes` that the original
 writer reserves. Inspection blocks it before a draft is written.
 
@@ -834,7 +889,7 @@ build/exchange_migrate lift "$work/loads.gamut" "$work/loads.nc" \
   loads-study-1 > "$work/loads.tsv"
 ```
 
-The receipt adds `draft_id` and `draft_bytes`. No revision is inferred.
+The receipt adds `draft_id` and `draft_bytes`. A study has no revision here.
 Use the two lowercase digests as printed to restore a legacy copy.
 
 ```bash
@@ -845,9 +900,9 @@ build/exchange_migrate restore "$work/loads.gamut" "$work/loads.nc" \
 ```
 
 Restore checks both files against the receipt and the draft against the
-source study. Even a change to the bits of a missing value prevents
+source declarations and values. Even a change to the bits of a NaN prevents
 restoration. It writes the draft's data with the source ID, writer and
-creation time. The restored study has the same meaning and may have a
+creation time. The restored file has the same meaning and may have a
 different byte layout. Both commands reopen and compare the staged file
 before taking a new path. Keep inputs unchanged throughout each command.
 The receipt checks bytes. It cannot establish who produced them.
@@ -866,8 +921,9 @@ writes new files. Compression, in-place updates and automatic reading
 of `gamut/1` files are unavailable.
 
 Fields and mesh labels attach to sites or cells. Correspondences
-require stable sites on fixed or moving supports. Model ports
-require fixed sites without cells or extra axes. Applications supply
+require stable sites on fixed or moving supports. Field models require
+fixed sites without cells or extra axes. Model contracts describe scalar
+and array quantities and categorical inputs. Applications supply
 the model implementation, site alignment, unit conversions and any
 estimates for missing values.
 
@@ -881,6 +937,7 @@ For what version 1 offers, see the
 
 - [SPEC.md](SPEC.md), the draft format and its rules
 - [include/gamut/exchange.h](include/gamut/exchange.h), the C interface
+- [examples/model_inputs.c](examples/model_inputs.c), a model contract
 - [examples/evaluate_model.c](examples/evaluate_model.c), the C program
 - [examples/exchange_ctypes.py](examples/exchange_ctypes.py), the glue, and
   [examples/glue_test.py](examples/glue_test.py), its test
