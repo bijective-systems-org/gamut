@@ -37,6 +37,10 @@ const char kSupportAttr[] = "gamut_support";
 // kNameSeparator.
 const char kAxesAttr[] = "gamut_axes";
 const char kLabelsAttr[] = "gamut_labels";
+// A quantity's element type when it is not float64: "float32" or "int64",
+// declared beside the stored type, which must be exactly that one. Absent
+// for float64, the one form a float64 quantity has.
+const char kDtypeAttr[] = "gamut_dtype";
 const char kFromAttr[] = "gamut_from";
 const char kToAttr[] = "gamut_to";
 const char kFileIdAttr[] = "file_id";
@@ -184,6 +188,16 @@ std::string layout_name(H5D_layout_t layout) {
 }
 AttrValue text(const std::string& s) { return AttrValue::text(s); }
 
+// The exact stored type of a quantity of `dtype`: little-endian, IEEE for
+// the floating types. A reader converts nothing, so it is the only one.
+hid_t stored_type(DType dtype) {
+  switch (dtype) {
+    case DType::Float32: return H5T_IEEE_F32LE;
+    case DType::Int64: return H5T_STD_I64LE;
+    default: return H5T_IEEE_F64LE;
+  }
+}
+
 // --- writing -------------------------------------------------------------
 
 // A coordinate variable: the dimension `name` and its n values.
@@ -327,7 +341,10 @@ void write_layout(File& f, const Study& s) {
       shape.push_back(static_cast<hsize_t>(d.extent));
       scales.push_back(scale_of(d));
     }
-    write_array(f, q.name, DType::Float64, shape, q.values.data(), scales);
+    // In the values' own type, written as held.
+    const DType dtype = q.values.dtype();
+    q.values.visit(
+        [&](const auto& values) { write_array(f, q.name, dtype, shape, values.data(), scales); });
     if (q.association == Association::Node) {
       f.write_attr(path, kKindAttr, text(kNodeKind));
       f.write_attr(path, kSupportAttr, text(q.support));
@@ -336,6 +353,7 @@ void write_layout(File& f, const Study& s) {
     }
     f.write_attr(path, kUnitsAttr, text(q.units));
     if (!q.axes.empty()) f.write_attr(path, kAxesAttr, text(join_names(q.axes)));
+    if (dtype != DType::Float64) f.write_attr(path, kDtypeAttr, text(dtype_name(dtype)));
     // The reasons on the same dimensions and scales; none when every value
     // is present.
     if (!q.reasons.empty()) {
@@ -696,9 +714,10 @@ DsetInfo Reader::values(const std::string& name, hid_t type, std::size_t rank,
     Id dset(H5Dopen2(f_.get(), path.c_str(), H5P_DEFAULT));
     need(dset.valid(), "X2", "cannot open " + quoted(name), subject);
     Id stored(H5Dget_type(dset.get()));
-    const char* want = type == H5T_STD_I64LE  ? "little-endian int64"
-                       : type == H5T_STD_U8LE ? "uint8"
-                                              : "little-endian IEEE float64";
+    const char* want = type == H5T_STD_I64LE    ? "little-endian int64"
+                       : type == H5T_STD_U8LE   ? "uint8"
+                       : type == H5T_IEEE_F32LE ? "little-endian IEEE float32"
+                                                : "little-endian IEEE float64";
     need(stored.valid() && H5Tequal(stored.get(), type) > 0, "X4",
          quoted(name) + " is not " + want, subject);
     Id dcpl(H5Dget_create_plist(dset.get()));
@@ -1052,7 +1071,8 @@ Quantity Reader::read_quantity(const std::string& name, const std::string& kind,
     q.association = Association::Node;
     attrs = checked(name, raw,
                     {{kKindAttr, AttrKind::Text}, {kUnitsAttr, AttrKind::Text},
-                     {kSupportAttr, AttrKind::Text}, {kAxesAttr, AttrKind::Text}},
+                     {kSupportAttr, AttrKind::Text}, {kAxesAttr, AttrKind::Text},
+                     {kDtypeAttr, AttrKind::Text}},
                     subject);
     const auto support = attrs.find(kSupportAttr);
     need(support != attrs.end(), "X2", subject + " is a node quantity and names no support",
@@ -1061,7 +1081,7 @@ Quantity Reader::read_quantity(const std::string& name, const std::string& kind,
   } else {
     attrs = checked(name, raw,
                     {{kKindAttr, AttrKind::Text}, {kUnitsAttr, AttrKind::Text},
-                     {kAxesAttr, AttrKind::Text}},
+                     {kAxesAttr, AttrKind::Text}, {kDtypeAttr, AttrKind::Text}},
                     subject);
     // The kind says whether a row quantity has fixed axes: a scalar has
     // none, an array one or more.
@@ -1101,7 +1121,26 @@ Quantity Reader::read_quantity(const std::string& name, const std::string& kind,
     scales.push_back(scale_of(d));
     want.push_back(static_cast<hsize_t>(d.extent));
   }
-  const DsetInfo info = values(name, H5T_IEEE_F64LE, want.size(), subject);
+  // The element type the quantity declares, float64 when it declares none;
+  // the stored type must be exactly that one, even with no values (X4). A
+  // float32 or int64 dataset that does not declare its type is refused as
+  // it always was, never read as the type it happens to have.
+  DType dtype = DType::Float64;
+  const auto declared = attrs.find(kDtypeAttr);
+  if (declared != attrs.end()) {
+    const std::string& given = declared->second.as_text();
+    if (given == dtype_name(DType::Float32)) {
+      dtype = DType::Float32;
+    } else if (given == dtype_name(DType::Int64)) {
+      dtype = DType::Int64;
+    } else {
+      throw Error("X2",
+                  subject + ": " + kDtypeAttr + " is " + quoted(given) +
+                      "; it is \"float32\" or \"int64\", and absent for float64 values",
+                  subject);
+    }
+  }
+  const DsetInfo info = values(name, stored_type(dtype), want.size(), subject);
   if (info.shape != want) {
     std::string axes_text, extents_text;
     for (std::size_t k = 0; k < want.size(); ++k) {
@@ -1114,7 +1153,11 @@ Quantity Reader::read_quantity(const std::string& name, const std::string& kind,
   const auto units = attrs.find(kUnitsAttr);
   need(units != attrs.end(), "X9", subject + " has no units", subject);
   q.units = units->second.as_text();
-  q.values = read_all<double>(name, info, DType::Float64, subject);
+  switch (dtype) {
+    case DType::Float32: q.values = read_all<float>(name, info, dtype, subject); break;
+    case DType::Int64: q.values = read_all<std::int64_t>(name, info, dtype, subject); break;
+    default: q.values = read_all<double>(name, info, DType::Float64, subject); break;
+  }
   // A plane is the quantity's only when it is the one its name gives; any
   // other stays unclaimed and is refused as unknown.
   if (unclaimed_.count(reasons_of(name)) == 1) {

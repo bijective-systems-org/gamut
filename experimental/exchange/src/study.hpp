@@ -7,11 +7,17 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <map>
 #include <optional>
 #include <set>
 #include <string>
+#include <type_traits>
+#include <utility>
+#include <variant>
 #include <vector>
+
+#include "types.hpp"
 
 namespace gamut_core {
 namespace exchange {
@@ -22,6 +28,16 @@ extern const char kDraftFormat[];
 // netCDF's default fill value for double (NC_FILL_DOUBLE), which netCDF
 // tools read as missing; no stored number may equal it (SPEC.md 2.2).
 const double kNetcdfFillDouble = 0x1.ep+122;
+// The same for the other element types a quantity may have: float
+// (NC_FILL_FLOAT, the same number, exact in binary32) and int64
+// (NC_FILL_INT64). No stored value of that type may equal it.
+const float kNetcdfFillFloat = 0x1.ep+122f;
+const std::int64_t kNetcdfFillInt64 = -9223372036854775806LL;
+
+static_assert(std::numeric_limits<double>::is_iec559 && sizeof(double) == 8,
+              "float64 quantity values are IEEE binary64");
+static_assert(std::numeric_limits<float>::is_iec559 && sizeof(float) == 4,
+              "float32 quantity values are IEEE binary32");
 
 // The limits of SPEC.md sections 2 and 5.
 const std::size_t kMaxNameBytes = 128;
@@ -129,6 +145,68 @@ struct Axis {
 // axes is a "scalar", one with them an "array"; a node quantity is a "node".
 enum class Association { Row, Node };
 
+// The element type of the values of type T, one of those a quantity may
+// hold: double (float64), float (float32) or std::int64_t (int64).
+template <class T>
+constexpr DType value_dtype() {
+  static_assert(std::is_same<T, double>::value || std::is_same<T, float>::value ||
+                    std::is_same<T, std::int64_t>::value,
+                "a quantity holds float64, float32 or int64 values");
+  return std::is_same<T, double>::value  ? DType::Float64
+         : std::is_same<T, float>::value ? DType::Float32
+                                         : DType::Int64;
+}
+
+// A quantity's values in C order, of exactly one element type: float64 (the
+// default, and the only type before typed quantities), float32 or int64.
+// The type is the vector held, the one record of it: nothing is converted
+// between types, and no other copy is kept. Code that handles float64 only
+// takes the float64 vector (as<double>, float64_values) and refuses the
+// others; code that handles every type visits the one held.
+class QuantityValues {
+ public:
+  using Float64 = std::vector<double>;
+  using Float32 = std::vector<float>;
+  using Int64 = std::vector<std::int64_t>;
+
+  // No values, float64.
+  QuantityValues() = default;
+  // The values given, of their own type.
+  QuantityValues(Float64 v) noexcept : data_(std::move(v)) {}
+  QuantityValues(Float32 v) noexcept : data_(std::move(v)) {}
+  QuantityValues(Int64 v) noexcept : data_(std::move(v)) {}
+  // No values, of `dtype`: Float64, Float32 or Int64. Any other is refused,
+  // with no rule.
+  static QuantityValues none(DType dtype);
+
+  DType dtype() const;
+  std::size_t size() const;
+  bool empty() const { return size() == 0; }
+
+  // The values as a vector of T, or null when they are of another type.
+  template <class T>
+  const std::vector<T>* as() const {
+    return std::get_if<std::vector<T>>(&data_);
+  }
+  template <class T>
+  std::vector<T>* as() {
+    return std::get_if<std::vector<T>>(&data_);
+  }
+
+  // f(v), v the vector held, of its own type.
+  template <class F>
+  decltype(auto) visit(F&& f) const {
+    return std::visit(std::forward<F>(f), data_);
+  }
+  template <class F>
+  decltype(auto) visit(F&& f) {
+    return std::visit(std::forward<F>(f), data_);
+  }
+
+ private:
+  std::variant<Float64, Float32, Int64> data_;
+};
+
 // Its axes, in order: row; for a node quantity, the sites of `support`;
 // then the fixed axes `axes` names, each a different axis of the study.
 // The values in C order, the last axis fastest. With no fixed axes, a row
@@ -142,16 +220,22 @@ enum class Association { Row, Node };
 // every value is present, the only form an all-present quantity has;
 // otherwise one code per value, in the same order, at least one of them
 // missing. A missing value is NaN and a present one finite; neither is ever
-// inferred from the other.
+// inferred from the other. An int64 quantity misses no value, so it has no
+// reasons: no integer stands for a missing one.
 struct Quantity {
   std::string name;
   std::string units;
   Association association = Association::Row;
   std::string support;
   std::vector<std::string> axes;
-  std::vector<double> values;
+  QuantityValues values;
   std::vector<std::uint8_t> reasons;
 };
+
+// The float64 values of `q`. A quantity of another type is refused, with no
+// rule: `call`, as messages name it, reads float64 values only and converts
+// none.
+const std::vector<double>& float64_values(const Quantity& q, const std::string& call);
 
 // Pair k claims that site from_sites[k] of support `from` is site
 // to_sites[k] of support `to`.
@@ -495,13 +579,18 @@ void check_value_count(const QuantityShape& shape, std::uint64_t n, const std::s
 // The values of `q` against its reasons (SPEC.md 2.6): without reasons every
 // value is present (X8); with them, one code of 0 to 3 per value, each
 // present value finite and not the fill value (X8), each missing one NaN
-// and at least one missing (X12).
+// and at least one missing (X12). The fill value is that of the values'
+// own type; an int64 quantity has no reasons (X12) and no finiteness to
+// check.
 void check_values(const Quantity& q, const std::string& path);
 // Value `index` of a quantity, `v`, against its reason code, the rule
 // check_values applies to each value of a quantity with reasons: present
-// (0) and finite and not the fill value (X8), or missing (1 to 3) and NaN;
-// any other code is refused (X12).
+// (0) and finite and not the fill value of its type (X8), or missing (1 to
+// 3) and NaN; any other code is refused (X12). An int64 value is present
+// and not NC_FILL_INT64 (X8); a missing one is refused (X12).
 void check_value(double v, std::uint8_t code, std::uint64_t index, const std::string& path);
+void check_value(float v, std::uint8_t code, std::uint64_t index, const std::string& path);
+void check_value(std::int64_t v, std::uint8_t code, std::uint64_t index, const std::string& path);
 void check_quantity(const Study& study, const Quantity& q);
 void check_correspondence(const Study& study, const Correspondence& c);
 // `name` is legal and names nothing in `study` yet.
@@ -564,6 +653,10 @@ void validate(const Study& study);
 // quantity again against the study it joins: another supply completed
 // since may have taken its name, the last place for a quantity or the
 // bytes it counted on.
+//
+// The element type is the declaration's: `q.values` holds no values, of the
+// type every block supplies (float64 unless declared otherwise). The bytes
+// count that type's width.
 class QuantitySupply {
  public:
   // `q` is declared and holds no values or reasons.
@@ -584,7 +677,11 @@ class QuantitySupply {
   // Appends `n` values, each with its code in `reasons`, or present when
   // `reasons` is null, each decided at its place in the whole (X8, X12).
   // Only a count check_whole or check_block accepted is appended (X5).
+  // Values of another type than the declaration's are refused, with no
+  // rule, before any is read: none is converted.
   void append(const double* values, std::size_t n, const std::uint8_t* reasons);
+  void append(const float* values, std::size_t n, const std::uint8_t* reasons);
+  void append(const std::int64_t* values, std::size_t n, const std::uint8_t* reasons);
   // Adds the quantity to `study` once every value is written (X5), decided
   // whole as validation decides every quantity, with its name still free
   // (X3), room for one more quantity and for its bytes, a plane included
@@ -593,6 +690,8 @@ class QuantitySupply {
   void add_to(Study& study);
 
  private:
+  template <class T>
+  void append_as(const T* values, std::size_t n, const std::uint8_t* reasons);
   void check_room(std::size_t n) const;
   // q_ against `study` as it is now: its name free, its declaration, room
   // for one more quantity and the bytes with its values, a plane when it has

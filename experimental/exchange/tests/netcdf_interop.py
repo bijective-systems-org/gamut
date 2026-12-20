@@ -15,6 +15,8 @@ from exchange_ctypes import ExchangeError, Library
 
 ROWS = np.array([2**53 + 1, 17], dtype="i8")
 SITES = np.array([7, 3], dtype="i8")
+COUNTS = np.array([2**53, 2**53 + 1], dtype="i8")
+FLUX = np.array([[-0.0, 0.1], [np.nan, -1.25]], dtype="f4")
 MARKING = "Example — équipe A "
 VALUES = np.array([[0.0, -0.0], [12.0, np.nan]])
 REASONS = np.array([[0, 0], [0, 2]], dtype="u1")
@@ -41,6 +43,10 @@ def write(path):
         put("gamut_points_wall", ("wall", "gamut_xy"), np.eye(2), gamut_kind="points", units="m")
         put("pressure", ("row", "wall"), VALUES, gamut_kind="node", units="Pa", gamut_support="wall")
         put("gamut_reason_pressure", ("row", "wall"), REASONS, gamut_kind="reasons")
+        put("cycles", ("row",), COUNTS, gamut_kind="scalar", units="1", gamut_dtype="int64")
+        put("flux", ("row", "wall"), FLUX, gamut_kind="node", units="W m-2",
+            gamut_support="wall", gamut_dtype="float32")
+        put("gamut_reason_flux", ("row", "wall"), np.isnan(FLUX).astype("u1"), gamut_kind="reasons")
 
 
 def check_copy(lib, src, dst):
@@ -48,6 +54,14 @@ def check_copy(lib, src, dst):
         np.testing.assert_equal(study.rows(), ROWS)
         np.testing.assert_equal(study.text("marking"), MARKING)
         np.testing.assert_equal(study.revision(), (4, None))
+        counts, codes = study.block("cycles", ROWS[::-1].copy())
+        np.testing.assert_equal(counts.dtype, COUNTS.dtype)
+        np.testing.assert_equal(counts, COUNTS[::-1])
+        np.testing.assert_equal(codes, [0, 0])
+        flux, codes = study.block("flux", ROWS)
+        np.testing.assert_equal(flux.dtype, FLUX.dtype)
+        np.testing.assert_equal(flux, FLUX)
+        np.testing.assert_equal(codes, np.isnan(FLUX))
         study.create(dst)
     with netCDF4.Dataset(dst) as f:
         f.set_auto_maskandscale(False)
@@ -60,6 +74,40 @@ def check_copy(lib, src, dst):
         np.testing.assert_equal(np.signbit(f["pressure"][0, 1]), True)
         np.testing.assert_equal(f["gamut_reason_pressure"].dimensions, ("row", "wall"))
         np.testing.assert_equal(f["gamut_reason_pressure"][:], REASONS)
+        for name, expected in (("cycles", COUNTS), ("flux", FLUX)):
+            v = f[name]
+            np.testing.assert_equal(v.gamut_dtype, expected.dtype.name)
+            np.testing.assert_equal(v.dtype, expected.dtype)
+            np.testing.assert_equal(v[:], expected)
+        np.testing.assert_equal(np.signbit(f["flux"][0, 0]), True)
+        np.testing.assert_equal(f["gamut_reason_flux"][:], np.isnan(FLUX))
+
+
+def check_encoding(lib, src, dst):
+    for name, dtype, value in [
+        ("cycles", None, None),
+        ("flux", "int64", None),
+        ("pressure", "float32", None),
+        ("cycles", None, np.int64(netCDF4.default_fillvals["i8"])),
+        ("flux", None, np.float32(netCDF4.default_fillvals["f4"])),
+    ]:
+        shutil.copyfile(src, dst)
+        with h5py.File(dst, "r+") as f:
+            if value is not None:
+                f[name][0] = value
+            else:
+                attrs = f[name].attrs
+                if "gamut_dtype" in attrs:
+                    del attrs["gamut_dtype"]
+                if dtype is not None:
+                    attrs.create("gamut_dtype", dtype, dtype=h5py.string_dtype("utf-8", len(dtype)))
+        try:
+            with lib.open_study(dst):
+                raise AssertionError(f"accepted inconsistent encoding of {name}")
+        except ExchangeError as e:
+            expected = "X8" if value is not None else "X4"
+            if e.rule != expected:
+                raise AssertionError(f"expected {expected} for {name} {dtype} {value}") from e
 
 
 def check_conflicts(lib, src, dst):
@@ -115,4 +163,5 @@ if __name__ == "__main__":
         source = Path(folder) / "source.nc"
         write(source)
         check_copy(library, source, Path(folder) / "copy.nc")
+        check_encoding(library, source, Path(folder) / "encoding.nc")
         check_conflicts(library, source, Path(folder) / "conflict.nc")

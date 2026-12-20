@@ -95,10 +95,12 @@ const std::uint64_t kPairBytes = 16;
 // row offsets.
 const std::uint64_t kInt64Bytes = 8;
 
-// The bytes of a quantity's `values` values, and of a byte of reason per
-// value when it is `masked`.
-std::uint64_t quantity_bytes(std::uint64_t values, bool masked) {
-  return std::uint64_t(masked ? 9 : 8) * values;
+// The bytes of a quantity's `values` values of `dtype` (8 for float64 and
+// int64, 4 for float32), and of a byte of reason per value when it is
+// `masked`.
+std::uint64_t quantity_bytes(std::uint64_t values, DType dtype, bool masked) {
+  const std::uint64_t code = masked ? std::uint64_t(1) : std::uint64_t(0);
+  return (std::uint64_t(dtype_size(dtype)) + code) * values;
 }
 
 // The bytes of a changing support of `instances` instances, `sites` sites
@@ -174,7 +176,8 @@ QuantityShape shape_with(const Study& study, const Quantity& q, std::uint64_t ro
 // that the builders, a revision and validation decide. Every term is within
 // its own limit when this runs, so the sum, with one quantity or support
 // more, is below 2^42: 8 x 2^24 + 64 x 56 x (2^24 + 1) + 64 x 8 x 2^24
-// + 1024 x 9 x 2^28 + 64 x 16 x 2^24.
+// + 1024 x 9 x 2^28 + 64 x 16 x 2^24. A quantity counts the width of its
+// own element type, at most 8 bytes.
 template <class Masked>
 std::uint64_t total_bytes(const Study& study, std::uint64_t rows, Masked masked,
                           const ChangingPlan* plan = nullptr) {
@@ -185,7 +188,8 @@ std::uint64_t total_bytes(const Study& study, std::uint64_t rows, Masked masked,
   }
   for (const Axis& a : study.axes) bytes += kPositionBytes * std::uint64_t(a.size());
   for (const Quantity& q : study.quantities) {
-    bytes += quantity_bytes(shape_with(study, q, rows, plan).size.values(), masked(q));
+    bytes += quantity_bytes(shape_with(study, q, rows, plan).size.values(), q.values.dtype(),
+                            masked(q));
   }
   for (const Correspondence& c : study.correspondences) {
     bytes += kPairBytes * std::uint64_t(c.from_sites.size());
@@ -243,6 +247,67 @@ const char* reason_name(std::uint8_t code) {
     case kFailed: return "failed";
     case kWithheld: return "withheld";
     default: return "unknown";
+  }
+}
+
+// --- present values of each element type -------------------------------------
+// A present value of a floating type is finite and not netCDF's default
+// fill value of that type; an int64 one is not NC_FILL_INT64. Each compares
+// in its own type, so nothing is converted to decide it.
+
+bool storable(double v) { return std::isfinite(v) && v != kNetcdfFillDouble; }
+bool storable(float v) { return std::isfinite(v) && v != kNetcdfFillFloat; }
+bool storable(std::int64_t v) { return v != kNetcdfFillInt64; }
+
+// A value in a message; a float32 is shown by the double it equals exactly.
+std::string shown(double v) { return format_f64(v); }
+std::string shown(float v) { return format_f64(static_cast<double>(v)); }
+std::string shown(std::int64_t v) { return format_i64(v); }
+
+// What a present value of the type of `v` is, for a message.
+std::string present_rule(double) {
+  return "every present value is finite and not the netCDF default fill value " +
+         format_f64(kNetcdfFillDouble);
+}
+std::string present_rule(float) {
+  return "every present float32 value is finite and not the netCDF default float fill value " +
+         format_f64(static_cast<double>(kNetcdfFillFloat));
+}
+std::string present_rule(std::int64_t) {
+  return "no int64 value is the netCDF default int64 fill value " + format_i64(kNetcdfFillInt64);
+}
+
+// check_value for every element type: the code first, then the value
+// against it, a missing floating value NaN of any payload; an integer type
+// has no missing value.
+template <class T>
+void check_typed_value(T v, std::uint8_t code, std::uint64_t index, const std::string& path) {
+  if (code == kPresent) {
+    if (storable(v)) return;
+    throw Error("X8",
+                path + ": value " + std::to_string(index) + " is present and is " + shown(v) +
+                    "; " + present_rule(v),
+                path);
+  }
+  if (code > kMaxReason) {
+    throw Error("X12",
+                path + ": value " + std::to_string(index) + " has the reason code " +
+                    std::to_string(code) +
+                    "; a code is 0 (present), 1 (not observed), 2 (failed) or 3 (withheld)",
+                path);
+  }
+  if constexpr (std::is_integral<T>::value) {
+    throw Error("X12",
+                path + ": value " + std::to_string(index) + " is missing (" + reason_name(code) +
+                    "); an int64 quantity misses no value, since no integer stands for a "
+                    "missing one",
+                path);
+  } else {
+    if (std::isnan(v)) return;
+    throw Error("X12",
+                path + ": value " + std::to_string(index) + " is missing (" + reason_name(code) +
+                    ") and holds " + shown(v) + "; a missing value is NaN",
+                path);
   }
 }
 
@@ -424,6 +489,34 @@ const Quantity* Study::find_quantity(const std::string& name) const {
 
 const Correspondence* Study::find_correspondence(const std::string& name) const {
   return find_named(correspondences, name);
+}
+
+QuantityValues QuantityValues::none(DType dtype) {
+  switch (dtype) {
+    case DType::Float64: return QuantityValues(Float64());
+    case DType::Float32: return QuantityValues(Float32());
+    case DType::Int64: return QuantityValues(Int64());
+    default: break;
+  }
+  throw Error("", std::string("a quantity holds float64, float32 or int64 values, not ") +
+                      dtype_name(dtype));
+}
+
+DType QuantityValues::dtype() const {
+  return visit([](const auto& v) {
+    return value_dtype<typename std::decay_t<decltype(v)>::value_type>();
+  });
+}
+
+std::size_t QuantityValues::size() const {
+  return visit([](const auto& v) { return v.size(); });
+}
+
+const std::vector<double>& float64_values(const Quantity& q, const std::string& call) {
+  const std::vector<double>* v = q.values.as<double>();
+  if (v != nullptr) return *v;
+  throw Error("", quoted(q.name) + " holds " + dtype_name(q.values.dtype()) + " values; " + call +
+                      " reads float64 values only and converts none");
 }
 
 std::string support_path(const std::string& name) { return "support/" + name; }
@@ -837,6 +930,8 @@ void check_attribution(const Study& study) {
        "the input and the output are node quantities without fixed axes on two different "
        "supports",
        path);
+  need(in->values.dtype() == DType::Float64 && out->values.dtype() == DType::Float64, "P7",
+       "the input and the output of a prediction hold float64 values", path);
   need(in->reasons.empty() && out->reasons.empty(), "P7",
        "a prediction is made from present inputs only and holds no missing value", path);
 }
@@ -996,48 +1091,46 @@ void check_value_count(const QuantityShape& shape, std::uint64_t n, const std::s
 }
 
 void check_values(const Quantity& q, const std::string& path) {
-  if (q.reasons.empty()) {
-    check_numbers(q.values, "value", path);
+  if (const std::vector<double>* f64 = q.values.as<double>(); f64 != nullptr && q.reasons.empty()) {
+    check_numbers(*f64, "value", path);
     return;
   }
-  need(q.reasons.size() == q.values.size(), "X5",
-       path + " has " + std::to_string(q.reasons.size()) + " reason codes for " +
-           std::to_string(q.values.size()) + " values; a reason plane has its quantity's shape",
+  need(q.values.dtype() != DType::Int64 || q.reasons.empty(), "X12",
+       path + " holds int64 values and has a reason plane; an int64 quantity misses no value",
        path);
-  bool missing = false;
-  for (std::size_t i = 0; i < q.values.size(); ++i) {
-    check_value(q.values[i], q.reasons[i], i, path);
-    missing = missing || q.reasons[i] != kPresent;
-  }
-  need(missing, "X12",
-       path + " has a reason plane in which every value is present; an all-present quantity "
-              "has none",
-       path);
+  q.values.visit([&](const auto& values) {
+    if (q.reasons.empty()) {
+      for (std::size_t i = 0; i < values.size(); ++i) check_value(values[i], kPresent, i, path);
+      return;
+    }
+    need(q.reasons.size() == values.size(), "X5",
+         path + " has " + std::to_string(q.reasons.size()) + " reason codes for " +
+             std::to_string(values.size()) +
+             " values; a reason plane has its quantity's shape",
+         path);
+    bool missing = false;
+    for (std::size_t i = 0; i < values.size(); ++i) {
+      check_value(values[i], q.reasons[i], i, path);
+      missing = missing || q.reasons[i] != kPresent;
+    }
+    need(missing, "X12",
+         path + " has a reason plane in which every value is present; an all-present quantity "
+                "has none",
+         path);
+  });
 }
 
 void check_value(double v, std::uint8_t code, std::uint64_t index, const std::string& path) {
-  if (code == kPresent) {
-    if (std::isfinite(v) && v != kNetcdfFillDouble) return;
-    throw Error("X8",
-                path + ": value " + std::to_string(index) + " is present and is " +
-                    format_f64(v) +
-                    "; every present value is finite and not the netCDF default fill value " +
-                    format_f64(kNetcdfFillDouble),
-                path);
-  }
-  if (code > kMaxReason) {
-    throw Error("X12",
-                path + ": value " + std::to_string(index) + " has the reason code " +
-                    std::to_string(code) +
-                    "; a code is 0 (present), 1 (not observed), 2 (failed) or 3 (withheld)",
-                path);
-  }
-  if (!std::isnan(v)) {
-    throw Error("X12",
-                path + ": value " + std::to_string(index) + " is missing (" + reason_name(code) +
-                    ") and holds " + format_f64(v) + "; a missing value is NaN",
-                path);
-  }
+  check_typed_value(v, code, index, path);
+}
+
+void check_value(float v, std::uint8_t code, std::uint64_t index, const std::string& path) {
+  check_typed_value(v, code, index, path);
+}
+
+void check_value(std::int64_t v, std::uint8_t code, std::uint64_t index,
+                 const std::string& path) {
+  check_typed_value(v, code, index, path);
 }
 
 void check_quantity(const Study& study, const Quantity& q) {
@@ -1217,7 +1310,7 @@ std::uint64_t QuantitySupply::check_joins(const Study& study, std::uint64_t& oth
   check_count(study.quantities.size() + 1, kMaxQuantities, "quantities");
   const std::uint64_t values = check_quantity_shape(study, q_).size.values();
   const std::uint64_t held = total_bytes(study, study.rows.size(), has_reasons);
-  check_bytes(held + quantity_bytes(values, has_reasons(q_)));
+  check_bytes(held + quantity_bytes(values, q_.values.dtype(), has_reasons(q_)));
   others = held;
   return values;
 }
@@ -1251,6 +1344,28 @@ void QuantitySupply::check_block(std::int64_t first, std::size_t n, std::size_t 
 }
 
 void QuantitySupply::append(const double* values, std::size_t n, const std::uint8_t* reasons) {
+  append_as(values, n, reasons);
+}
+
+void QuantitySupply::append(const float* values, std::size_t n, const std::uint8_t* reasons) {
+  append_as(values, n, reasons);
+}
+
+void QuantitySupply::append(const std::int64_t* values, std::size_t n,
+                            const std::uint8_t* reasons) {
+  append_as(values, n, reasons);
+}
+
+template <class T>
+void QuantitySupply::append_as(const T* values, std::size_t n, const std::uint8_t* reasons) {
+  // The declared type, decided before any value is read: a block of another
+  // type is never converted into it.
+  std::vector<T>* out = q_.values.as<T>();
+  if (out == nullptr) {
+    throw Error("", quoted(q_.name) + " is declared with " + dtype_name(q_.values.dtype()) +
+                        " values and is given " + dtype_name(value_dtype<T>()) +
+                        " values; values are never converted");
+  }
   if (n == 0) return;
   check_room(n);
   // Each value is decided at its place in the whole quantity, read where
@@ -1264,18 +1379,19 @@ void QuantitySupply::append(const double* values, std::size_t n, const std::uint
   }
   // The first missing value starts the plane, a code of 0 for each value
   // before it, once the study can hold it; explicit zeros alone never do.
+  // An int64 value is never missing, so an int64 quantity never starts one.
   const bool start = missing && q_.reasons.empty();
   std::vector<std::uint8_t> started;
   if (start) {
-    check_bytes(others_ + quantity_bytes(expected_, true));
+    check_bytes(others_ + quantity_bytes(expected_, value_dtype<T>(), true));
     started.reserve(expected_);
     started.assign(at, kPresent);
   }
   // Delay the reservation until the first block and its counts have
   // passed. After this point neither vector needs to allocate.
-  if (at == 0) q_.values.reserve(expected_);
+  if (at == 0) out->reserve(expected_);
   if (start) q_.reasons.swap(started);
-  q_.values.insert(q_.values.end(), values, values + n);
+  out->insert(out->end(), values, values + n);
   // Starting a plane in the first block has no prefix of present codes.
   if (!start && q_.reasons.empty()) return;
   if (reasons == nullptr) {

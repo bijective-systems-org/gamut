@@ -431,13 +431,14 @@ class Mapper {
       const std::string at = "/" + q.name;
       if (!eligible(at)) continue;
       try {
-        q.values.resize(n);
-        rd_.read(q.name, all, all, DType::Float64, q.values.data(), n * sizeof(double));
-        check_numbers(q.values, "value", quantity_path(q.name));
+        std::vector<double> values(n);
+        rd_.read(q.name, all, all, DType::Float64, values.data(), n * sizeof(double));
+        check_numbers(values, "value", quantity_path(q.name));
+        q.values = std::move(values);
       } catch (const Error& e) {
         refuse(at, e);
       }
-      if (!keep) std::vector<double>().swap(q.values);  // hold one column at a time
+      if (!keep) q.values = QuantityValues();  // hold one column at a time
     }
     if (!keep) return;
     try {

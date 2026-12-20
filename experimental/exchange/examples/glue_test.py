@@ -279,6 +279,12 @@ def changing(lib: Library) -> None:
         chosen, offsets = study.selection("mesh", wanted)
         check(np.array_equal(chosen, [3, 7]) and np.array_equal(offsets, [0, 3, 5]),
               "selection in the requested order, offsets from 0")
+        counts = np.arange(7, dtype=np.int64) + 2**53
+        study.add_typed_quantity("cycles", "1", counts, support="mesh")
+        packed = study.changing_block("cycles", "mesh", wanted)
+        check(packed.values.dtype == np.int64 and np.array_equal(packed.values, counts[[2, 3, 4, 0, 1]])
+              and np.array_equal(packed.row_offsets, offsets)
+              and np.array_equal(packed.instance_ids, chosen), "exact integer samples with their rows")
         block = study.changing_block("u", "mesh", wanted)
         check(np.array_equal(block.instance_ids, chosen)
               and np.array_equal(block.row_offsets, offsets),

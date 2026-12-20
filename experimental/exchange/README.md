@@ -292,9 +292,10 @@ correspondence in the file relates sites of two fixed supports.
 `[site]` when it has a fixed support, then its fixed axes in declared
 order, all in C order. On a changing support one `[sample]` dimension
 replaces `[row, site]`. Reason codes have exactly the shape of their
-values. The
-Python glue accepts only plain `numpy.ndarray` arrays of native int64,
-float64 or uint8 codes. Each must be C-contiguous and of exactly the shape
+values. Use `add_typed_quantity` for float32 measurements or int64 counts.
+Read them with `block` or `changing_block`. The returned array keeps the
+stored type. The other quantity builders and the `quantity` shortcut use
+float64. Reason codes use uint8. Supply plain native `numpy.ndarray` arrays. Each must be C-contiguous and of exactly the shape
 the core reports. The glue never converts, flattens or broadcasts them.
 It rejects array subclasses because reading a masked array's raw buffer
 would silently discard its mask. Reason codes go in their own array

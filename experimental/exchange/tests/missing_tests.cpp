@@ -1070,6 +1070,84 @@ void check_block_refusals(const gamut_exchange* s) {
   CHECK(attempt(stress, &kTop, 1, hole.data(), 3, 4, 72, 72) == "ok");
 }
 
+// A double could not distinguish adjacent counts in these two rows.
+// Exercise the native C buffers and the revision's site reordering together.
+void test_typed_quantities() {
+  gamut_error e;
+  const int64_t high = int64_t{1} << 53;
+  const int64_t ids[] = {1, 2};
+  const int64_t next_ids[] = {3, 4};
+  const int64_t counts[] = {high, high + 1};
+  const int64_t ends[] = {std::numeric_limits<int64_t>::min(), std::numeric_limits<int64_t>::max()};
+  const int64_t reserved[] = {ends[0] + 2, 0};
+  const int64_t sites[] = {8, 7};
+  const int64_t reversed[] = {7, 8};
+  const double points[] = {1, 0, 2, 0};
+  const double reverse_points[] = {2, 0, 1, 0};
+  const float first[] = {-0.0f, 0.1f, 0.2f, 0.3f};
+  const float last[] = {std::numeric_limits<float>::quiet_NaN(), 3, 4, 5};
+  const uint8_t reason[] = {2, 0, 0, 0};
+  const auto add = [&](Study& s, int type, const void* data) {
+    return gamut_exchange_add_typed_quantity(s.get(), "cycles", "1", nullptr, nullptr, 0, type,
+                                             data, 2, nullptr, 0, &e);
+  };
+  Study base = fresh();
+  CHECK(gamut_exchange_set_text(base.get(), "file_id", "test", &e) == 0);
+  CHECK(gamut_exchange_set_revision(base.get(), 1, 0, 0, &e) == 0);
+  CHECK(gamut_exchange_set_rows(base.get(), ids, 2, &e) == 0);
+  CHECK(outcome(add(base, GAMUT_INT64, reserved), e) == "X8");
+  CHECK(add(base, GAMUT_INT32, nullptr) != 0);
+  CHECK(add(base, GAMUT_INT64, counts) == 0);
+  CHECK(gamut_exchange_add_support(base.get(), "wall", "m", sites, 2, points, 4, &e) == 0);
+  CHECK(gamut_exchange_add_typed_quantity(base.get(), "flux", "W m-2", "wall", nullptr, 0,
+                                          GAMUT_FLOAT32, first, 4, nullptr, 0, &e) == 0);
+  const auto batch = [&]() {
+    Study s = fresh();
+    CHECK(gamut_exchange_set_rows(s.get(), next_ids, 2, &e) == 0);
+    CHECK(gamut_exchange_add_support(s.get(), "wall", "m", reversed, 2, reverse_points, 4, &e) == 0);
+    CHECK(gamut_exchange_add_typed_quantity(s.get(), "flux", "W m-2", "wall", nullptr, 0,
+                                            GAMUT_FLOAT32, last, 4, reason, 4, &e) == 0);
+    return s;
+  };
+  Study wrong = batch();
+  CHECK(add(wrong, GAMUT_FLOAT64, points) == 0);
+  const std::string path = file("typed.nc");
+  int64_t appended = -1;
+  CHECK(outcome(gamut_exchange_create_revision(base.get(), wrong.get(), 2, path.c_str(),
+                                                &appended, &e), e) == "R3");
+  CHECK(!std::filesystem::exists(path));
+  Study right = batch();
+  CHECK(add(right, GAMUT_INT64, ends) == 0);
+  CHECK(gamut_exchange_create_revision(base.get(), right.get(), 2, path.c_str(), &appended, &e) == 0);
+  CHECK(appended == 2);
+  Study read = open_study(path);
+  if (!read) return;
+  const int64_t c = quantity_index(read.get(), "cycles");
+  const int64_t f = quantity_index(read.get(), "flux");
+  int type = 0;
+  CHECK(gamut_exchange_quantity_dtype(read.get(), c, &type, &e) == 0 && type == GAMUT_INT64);
+  CHECK(gamut_exchange_quantity_dtype(read.get(), f, &type, &e) == 0 && type == GAMUT_FLOAT32);
+  double untouched[] = {1, 2, 3, 4};
+  CHECK(gamut_exchange_quantity_values(read.get(), c, untouched, 4, &e) != 0);
+  CHECK(gamut_exchange_quantity_typed_values(read.get(), c, GAMUT_FLOAT64, untouched, 4,
+                                              nullptr, 0, nullptr, nullptr, &e) != 0);
+  CHECK(untouched[0] == 1 && untouched[3] == 4);
+  int64_t exact[4] = {};
+  CHECK(gamut_exchange_quantity_typed_values(read.get(), c, GAMUT_INT64, exact, 4,
+                                              nullptr, 0, nullptr, nullptr, &e) == 0);
+  CHECK(exact[0] == high && exact[1] == high + 1 && exact[2] == ends[0] && exact[3] == ends[1]);
+  float flux[8] = {};
+  Codes codes(8, 99);
+  int64_t missing = -1;
+  CHECK(gamut_exchange_quantity_typed_values(read.get(), f, GAMUT_FLOAT32, flux, 8,
+                                              nullptr, 0, nullptr, nullptr, &e) != 0);
+  CHECK(gamut_exchange_quantity_typed_values(read.get(), f, GAMUT_FLOAT32, flux, 8,
+                                              codes.data(), 8, nullptr, &missing, &e) == 0);
+  CHECK(std::signbit(flux[0]) && flux[1] == 0.1f && flux[4] == 3 && std::isnan(flux[5]));
+  CHECK(flux[6] == 5 && flux[7] == 4 && missing == 1);
+  CHECK(codes == Codes({0, 0, 0, 0, 0, 2, 0, 0}));
+}
+
 void test_blocks() {
   gamut_error err;
   Study built = block_fixture();
@@ -1097,6 +1175,7 @@ int main() {
   test_reason_bytes();
   test_evaluate();
   test_blocks();
+  test_typed_quantities();
   std::printf("exchange_missing_tests: %d checks, %d failures\n", g_checks, g_failures);
   return g_failures == 0 ? 0 : 1;
 }

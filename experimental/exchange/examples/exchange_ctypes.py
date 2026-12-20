@@ -74,7 +74,15 @@ class _Span(C.Structure):  # gamut_exchange_span
 _ERR = C.POINTER(_Error)
 _SPANP = C.POINTER(_Span)
 
+_TYPES = {4: np.int64, 5: np.float32, 6: np.float64}  # gamut.h
+
 _SIGNATURES = {
+    "gamut_exchange_quantity_dtype": (C.c_int, [_H, _I64, _INTP, _ERR]),
+    "gamut_exchange_add_typed_quantity": (
+        C.c_int, [_H, _S, _S, _S, _SP, _I64, C.c_int, C.c_void_p, _I64, _U8P, _I64, _ERR]),
+    "gamut_exchange_typed_block": (
+        C.c_int, [_H, _I64, _S, _I64P, _I64, _SPANP, _I64, _I64P, _I64, C.c_int, C.c_void_p,
+                  _I64, _U8P, _I64, _I64P, _I64, _I64P, _I64, _I64P, _I64P, _ERR]),
     "gamut_exchange_format": (_S, []),
     "gamut_exchange_new": (C.c_int, [_HP, _ERR]),
     "gamut_exchange_release": (None, [_H]),
@@ -88,8 +96,6 @@ _SIGNATURES = {
     "gamut_exchange_add_quantity": (C.c_int, [_H, _S, _S, _S, _F64P, _I64, _ERR]),
     "gamut_exchange_add_coordinate_axis": (C.c_int, [_H, _S, _S, _F64P, _I64, _ERR]),
     "gamut_exchange_add_label_axis": (C.c_int, [_H, _S, _SP, _I64, _ERR]),
-    "gamut_exchange_add_quantity_with_reasons": (
-        C.c_int, [_H, _S, _S, _S, _SP, _I64, _F64P, _I64, _U8P, _I64, _ERR]),
     "gamut_exchange_create": (C.c_int, [_H, _S, _ERR]),
     "gamut_exchange_open": (C.c_int, [_S, _HP, _ERR]),
     "gamut_exchange_create_revision": (C.c_int, [_H, _H, _I64, _S, _I64P, _ERR]),
@@ -113,12 +119,6 @@ _SIGNATURES = {
         C.c_int, [_H, _I64, _BUF, _SZ, _BUF, _SZ, _BUF, _SZ, _I64P, _I64P, _ERR]),
     "gamut_exchange_quantity_dimension": (
         C.c_int, [_H, _I64, _I64, _INTP, _BUF, _SZ, _I64P, _ERR]),
-    "gamut_exchange_changing_block": (
-        C.c_int, [_H, _I64, _S, _I64P, _I64, _SPANP, _I64, _I64P, _I64, _F64P, _I64,
-                  _U8P, _I64, _I64P, _I64, _I64P, _I64, _I64P, _I64P, _ERR]),
-    "gamut_exchange_quantity_block": (
-        C.c_int, [_H, _I64, _I64P, _I64, _SPANP, _I64, _I64P, _I64, _F64P, _I64, _U8P, _I64,
-                  _I64P, _I64P, _ERR]),
     "gamut_exchange_axis": (C.c_int, [_H, _I64, _BUF, _SZ, _INTP, _BUF, _SZ, _I64P, _ERR]),
     "gamut_exchange_axis_coordinates": (C.c_int, [_H, _I64, _F64P, _I64, _ERR]),
     "gamut_exchange_axis_label": (C.c_int, [_H, _I64, _I64, _BUF, _SZ, _SZP, _ERR]),
@@ -339,6 +339,15 @@ class Study:
         self._call("gamut_exchange_add_label_axis", _text(name, "name"), _strings(encoded),
                    len(encoded))
 
+    def add_typed_quantity(self, name: str, units: str, values: np.ndarray,
+                           axes: tuple[str, ...] = (), support: str | None = None,
+                           reasons: np.ndarray | None = None) -> None:
+        """Keep native float32, int64 or float64 values in their declared shape."""
+        if type(values) is not np.ndarray or values.dtype not in _TYPES.values():
+            raise TypeError(f"{name}: expected a native float32, int64 or float64 array")
+        code = next(k for k, t in _TYPES.items() if t == values.dtype)
+        self._add_values(name, units, values, axes, support, reasons, code)
+
     def add_quantity_on_axes(self, name: str, units: str, values: np.ndarray,
                              axes: list[str] | tuple[str, ...], support: str | None = None,
                              reasons: np.ndarray | None = None) -> None:
@@ -347,17 +356,20 @@ class Study:
         order. reasons, when given, is uint8 of the same shape, a reason code
         per value. None means every value is present. The library decides
         whether values and codes agree."""
+        self._add_values(name, units, values, axes, support, reasons, 6)
+
+    def _add_values(self, name, units, values, axes, support, reasons, code):
         encoded = _names(axes, f"{name} axes")
         dims = self._dimensions(support, axes)
-        self._shaped(name, values, dims)
+        self._shaped(name, values, dims, _TYPES[code])
         if reasons is not None:
             _array(reasons, np.uint8, len(dims), f"{name} reasons")
             if reasons.shape != values.shape:
                 raise ValueError(f"{name} reasons: shape {reasons.shape} given, the values' "
                                  f"{values.shape} required")
-        self._call("gamut_exchange_add_quantity_with_reasons", _text(name, "name"),
+        self._call("gamut_exchange_add_typed_quantity", _text(name, "name"),
                    _text(units, "units"), None if support is None else _text(support, "support"),
-                   _strings(encoded), len(encoded), _f64p(values), values.size,
+                   _strings(encoded), len(encoded), code, values.ctypes.data, values.size,
                    None if reasons is None else _u8p(reasons),
                    0 if reasons is None else reasons.size)
 
@@ -461,9 +473,10 @@ class Study:
         return dims + [("axis", a, self._axis_length(a)) for a in axes]
 
     @staticmethod
-    def _shaped(name: str, values: np.ndarray, dims: list[tuple[str, str, int]]) -> None:
+    def _shaped(name: str, values: np.ndarray, dims: list[tuple[str, str, int]],
+                dtype: type = np.float64) -> None:
         want = tuple(n for _, _, n in dims)
-        _array(values, np.float64, len(want), name)
+        _array(values, dtype, len(want), name)
         if values.shape != want:
             shown = ", ".join(f"{d} {role}" if role in ("sites", "samples") else d
                               for role, d, _ in dims)
@@ -577,22 +590,18 @@ class Study:
         extents = np.empty(rank.value, dtype=np.int64)
         # Ask for dimensions before allocating either value plane.
         dense = support is None
-        if dense:
-            reader = "gamut_exchange_quantity_block"
-            prefix = (i,)
-        else:
-            reader = "gamut_exchange_changing_block"
-            prefix = (i, support)
-        args = (*prefix, _i64p(rows), rows.size, span_array, len(items),
-                _i64p(extents), extents.size)
-        sizes = () if dense else (None, 0, None, 0)
-        self._call(reader, *args, None, 0, None, 0, *sizes, None, None)
+        reader = "gamut_exchange_typed_block"
+        dtype = C.c_int()
+        self._call("gamut_exchange_quantity_dtype", i, C.byref(dtype))
+        args = (i, support, _i64p(rows), rows.size, span_array, len(items),
+                _i64p(extents), extents.size, dtype.value)
+        self._call(reader, *args, None, 0, None, 0, None, 0, None, 0, None, None)
         shape = tuple(int(e) for e in extents)
-        values = np.empty(shape, dtype=np.float64)
+        values = np.empty(shape, dtype=_TYPES[dtype.value])
         reasons = np.empty(shape, dtype=np.uint8)
-        output = (_f64p(values), values.size, _u8p(reasons), reasons.size)
+        output = (values.ctypes.data, values.size, _u8p(reasons), reasons.size)
         if dense:
-            self._call(reader, *args, *output, None, None)
+            self._call(reader, *args, *output, None, 0, None, 0, None, None)
             return values, reasons
         ids = np.empty(rows.size, dtype=np.int64)
         offsets = np.empty(rows.size + 1, dtype=np.int64)

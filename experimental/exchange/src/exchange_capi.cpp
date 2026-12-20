@@ -19,6 +19,7 @@
 #include "study.hpp"
 #include "types.hpp"
 
+using gamut_core::DType;
 using gamut_core::Error;
 namespace ex = gamut_core::exchange;
 
@@ -71,9 +72,10 @@ std::vector<std::string> names_in(const char* const* names, int64_t n, std::size
 }
 
 // A new quantity from the caller's strings, declared to the study it joins
-// (ex::QuantitySupply). No value is read.
+// (ex::QuantitySupply), of values of `dtype`. No value is read.
 ex::QuantitySupply declare_quantity(const ex::Study& study, const char* name, const char* units,
-                                    const char* support, std::vector<std::string> axes) {
+                                    const char* support, std::vector<std::string> axes,
+                                    DType dtype = DType::Float64) {
   room(study.quantities.size(), ex::kMaxQuantities, "quantities");
   ex::Quantity q;
   q.name = text_in(name, kMaxInputBytes, "the name");
@@ -81,7 +83,22 @@ ex::QuantitySupply declare_quantity(const ex::Study& study, const char* name, co
   q.support = text_in(support, kMaxInputBytes, "the support");
   q.association = q.support.empty() ? ex::Association::Row : ex::Association::Node;
   q.axes = std::move(axes);
+  q.values = ex::QuantityValues::none(dtype);
   return ex::QuantitySupply(study, std::move(q));
+}
+
+// A caller's element type of quantity values: one of the gamut.h codes
+// GAMUT_FLOAT64, GAMUT_FLOAT32 and GAMUT_INT64, which are the core's DType
+// numbers. Any other, GAMUT_AS_GIVEN included, is refused before anything
+// else is read.
+DType quantity_dtype_in(int code) {
+  DType t = DType::Float64;
+  need(gamut_core::dtype_from_int(code, &t) &&
+           (t == DType::Float64 || t == DType::Float32 || t == DType::Int64),
+       "dtype " + std::to_string(code) +
+           " is not an element type of quantity values; it is GAMUT_FLOAT64, GAMUT_FLOAT32 or "
+           "GAMUT_INT64");
+  return t;
 }
 
 // The caller's values and codes, each pointer checked only when its count,
@@ -91,12 +108,15 @@ void check_pointers(const void* values, std::size_t n, const void* reasons, std:
   need(n_codes == 0 || reasons != nullptr, "the pointer to the reason codes is NULL");
 }
 
-// One quantity, of any shape, supplied whole. Its shape and the caller's
-// counts are decided before any value or reason is read.
+// One quantity, of any shape, supplied whole as values of T, the type it is
+// declared with. Its shape and the caller's counts are decided before any
+// value or reason is read.
+template <class T>
 void add_quantity_to(ex::Study& study, const char* name, const char* units, const char* support,
-                     std::vector<std::string> axes, const double* values, int64_t n_values,
+                     std::vector<std::string> axes, const T* values, int64_t n_values,
                      const std::uint8_t* reasons = nullptr, int64_t n_reasons = 0) {
-  ex::QuantitySupply supply = declare_quantity(study, name, units, support, std::move(axes));
+  ex::QuantitySupply supply =
+      declare_quantity(study, name, units, support, std::move(axes), ex::value_dtype<T>());
   const std::size_t n = count_in(n_values, ex::kMaxValues, "values");
   const std::size_t n_codes = count_in(n_reasons, ex::kMaxValues, "reason codes");
   supply.check_whole(n, n_codes);
@@ -194,7 +214,7 @@ const ex::Quantity& quantity_at(const gamut_exchange* s, int64_t index) {
 struct BlockOut {
   int64_t* extents;
   int64_t extents_capacity;
-  double* values;
+  void* values;
   int64_t values_capacity;
   uint8_t* reasons;
   int64_t reasons_capacity;
@@ -207,8 +227,12 @@ struct BlockCount {
   std::size_t missing = 0;
 };
 
-// Every requested output of `block` decided before any is written.
-BlockCount check_block_out(const ex::Quantity& q, const ex::Block& block, const BlockOut& o) {
+// Decide every requested output before writing any. A shape or count
+// alone needs no values buffer.
+BlockCount check_block_out(const ex::Quantity& q, const ex::Block& block, const BlockOut& o,
+                           DType dtype) {
+  need(o.values == nullptr || dtype == q.values.dtype(),
+       "the values buffer must match the quantity's element type");
   BlockCount c;
   // Within the quantity's own values, so within kMaxValues.
   c.values = static_cast<std::size_t>(block.shape.size.values());
@@ -238,10 +262,15 @@ void write_block(const ex::Quantity& q, const ex::Block& block, const BlockCount
   put(o.n_values, count_of(c.values));
   put(o.n_missing, count_of(c.missing));
   if (o.values == nullptr && o.reasons == nullptr) return;
+  auto* out = static_cast<unsigned char*>(o.values);
+  const std::size_t width = gamut_core::dtype_size(q.values.dtype());
+  const auto* data = q.values.visit([](const auto& v) {
+    return reinterpret_cast<const unsigned char*>(v.data());
+  });
   std::size_t to = 0;
   block.each_run([&](std::size_t from, std::size_t run) {
     if (o.values != nullptr) {
-      std::memcpy(o.values + to, q.values.data() + from, run * sizeof(double));
+      std::memcpy(out + to * width, data + from * width, run * width);
     }
     if (o.reasons != nullptr) {
       if (q.reasons.empty()) {
@@ -434,6 +463,38 @@ int gamut_exchange_add_quantity_with_reasons(gamut_exchange* s, const char* name
     add_quantity_to(study, name, units, support,
                     names_in(axes, n_axes, ex::kMaxQuantityAxes, "axes"), values, n_values,
                     reasons, n_reasons);
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_add_typed_quantity(gamut_exchange* s, const char* name, const char* units,
+                                      const char* support, const char* const* axes,
+                                      int64_t n_axes, int dtype, const void* values,
+                                      int64_t n_values, const uint8_t* reasons, int64_t n_reasons,
+                                      gamut_error* err) {
+  try {
+    clear(err);
+    ex::Study& study = buildable(s);
+    // The type first: it says what the caller's array holds, which is read
+    // as that type and no other.
+    const DType type = quantity_dtype_in(dtype);
+    std::vector<std::string> names = names_in(axes, n_axes, ex::kMaxQuantityAxes, "axes");
+    switch (type) {
+      case DType::Float32:
+        add_quantity_to(study, name, units, support, std::move(names),
+                        static_cast<const float*>(values), n_values, reasons, n_reasons);
+        break;
+      case DType::Int64:
+        add_quantity_to(study, name, units, support, std::move(names),
+                        static_cast<const std::int64_t*>(values), n_values, reasons, n_reasons);
+        break;
+      default:
+        add_quantity_to(study, name, units, support, std::move(names),
+                        static_cast<const double*>(values), n_values, reasons, n_reasons);
+        break;
+    }
     return 0;
   } catch (...) {
     return fail(err);
@@ -870,20 +931,10 @@ int gamut_exchange_quantity_block(const gamut_exchange* s, int64_t index, const 
                                   double* values, int64_t values_capacity, uint8_t* reasons,
                                   int64_t reasons_capacity, int64_t* n_values,
                                   int64_t* n_missing, gamut_error* err) {
-  try {
-    clear(err);
-    const ex::Study& study = study_of(s);
-    const ex::Quantity& q = fixed_quantity_at(s, index, "gamut_exchange_quantity_block");
-    const ex::Block block =
-        ex::select_block(study, q, array_in(row_ids, n_rows, ex::kMaxRows, "row IDs"),
-                         spans_in(spans, n_spans));
-    const BlockOut o{extents, extents_capacity, values,   values_capacity,
-                     reasons, reasons_capacity, n_values, n_missing};
-    write_block(q, block, check_block_out(q, block, o), o);
-    return 0;
-  } catch (...) {
-    return fail(err);
-  }
+  return gamut_exchange_typed_block(s, index, nullptr, row_ids, n_rows, spans, n_spans,
+                                    extents, extents_capacity, GAMUT_FLOAT64, values, values_capacity,
+                                    reasons, reasons_capacity, nullptr, 0, nullptr, 0,
+                                    n_values, n_missing, err);
 }
 
 int gamut_exchange_changing_block(const gamut_exchange* s, int64_t index, const char* support,
@@ -895,14 +946,35 @@ int gamut_exchange_changing_block(const gamut_exchange* s, int64_t index, const 
                                   int64_t ids_capacity, int64_t* row_offsets,
                                   int64_t offsets_capacity, int64_t* n_values,
                                   int64_t* n_missing, gamut_error* err) {
+  return gamut_exchange_typed_block(s, index, support ? support : "", row_ids, n_rows, spans,
+                                    n_spans, extents, extents_capacity, GAMUT_FLOAT64, values,
+                                    values_capacity, reasons, reasons_capacity, instance_ids,
+                                    ids_capacity, row_offsets, offsets_capacity, n_values, n_missing, err);
+}
+
+int gamut_exchange_typed_block(const gamut_exchange* s, int64_t index, const char* support,
+                                  const int64_t* row_ids, int64_t n_rows,
+                                  const gamut_exchange_span* spans, int64_t n_spans,
+                                  int64_t* extents, int64_t extents_capacity, int dtype, void* values,
+                                  int64_t values_capacity, uint8_t* reasons,
+                                  int64_t reasons_capacity, int64_t* instance_ids,
+                                  int64_t ids_capacity, int64_t* row_offsets,
+                                  int64_t offsets_capacity, int64_t* n_values,
+                                  int64_t* n_missing, gamut_error* err) {
   try {
     clear(err);
     const ex::Study& study = study_of(s);
     const ex::Quantity& q = quantity_at(s, index);
-    ex::check_changing(study, q, text_in(support, kMaxInputBytes, "the support"));
+    const DType type = quantity_dtype_in(dtype);
+    if (support == nullptr) {
+      ex::check_fixed(study, q, "gamut_exchange_quantity_block");
+      need(!instance_ids && !row_offsets, "a dense block has no instance IDs or row offsets");
+    } else {
+      ex::check_changing(study, q, text_in(support, kMaxInputBytes, "the support"));
+    }
     const std::size_t n = count_in(n_rows, ex::kMaxRows, "row IDs");
     // Samples leave only with the boundaries of the rows they were read for.
-    need((values == nullptr && reasons == nullptr) ||
+    need(!support || (values == nullptr && reasons == nullptr) ||
              (row_offsets != nullptr && (n == 0 || instance_ids != nullptr)),
          "values and reason codes of \"" + q.name +
              "\" are returned only with the row offsets and instance IDs of the same rows");
@@ -913,7 +985,8 @@ int gamut_exchange_changing_block(const gamut_exchange* s, int64_t index, const 
                          spans_in(spans, n_spans));
     const BlockOut o{extents, extents_capacity, values,   values_capacity,
                      reasons, reasons_capacity, n_values, n_missing};
-    write_block(q, block, check_block_out(q, block, o), o);
+    write_block(q, block, check_block_out(q, block, o, type), o);
+    if (support == nullptr) return 0;
     // The offsets and IDs of the block's own segments, in its row order.
     array_out(block.instance_ids, instance_ids, ids_capacity, "the instance IDs");
     if (row_offsets != nullptr) {
@@ -983,11 +1056,13 @@ int gamut_exchange_quantity_values(const gamut_exchange* s, int64_t index, doubl
   try {
     clear(err);
     const ex::Quantity& q = fixed_quantity_at(s, index, "gamut_exchange_quantity_values");
+    // Float64 only: another type is refused, never converted to double.
+    const std::vector<double>& f64 = ex::float64_values(q, "gamut_exchange_quantity_values");
     // A caller unaware of missing values would take their NaNs for numbers.
     need(q.reasons.empty(), "\"" + q.name + "\" is missing " + std::to_string(missing_in(q)) +
                                 " values; gamut_exchange_quantity_values_with_reasons reads "
                                 "them with their reasons");
-    array_out(q.values, values, capacity, "the values");
+    array_out(f64, values, capacity, "the values");
     return 0;
   } catch (...) {
     return fail(err);
@@ -1000,16 +1075,69 @@ int gamut_exchange_quantity_values_with_reasons(const gamut_exchange* s, int64_t
                                                 int64_t* n_missing, gamut_error* err) {
   try {
     clear(err);
-    const ex::Quantity& q =
-        fixed_quantity_at(s, index, "gamut_exchange_quantity_values_with_reasons");
+    const char* call = "gamut_exchange_quantity_values_with_reasons";
+    const ex::Quantity& q = fixed_quantity_at(s, index, call);
+    // The values are float64 and are read from a float64 quantity only; the
+    // reasons and count of any quantity are read.
+    if (values != nullptr) ex::float64_values(q, call);
     const std::size_t missing = missing_in(q);
     coupled(q, values, reasons, missing);
     fits(values, values_capacity, q.values.size(), "the values");
     fits(reasons, reasons_capacity, q.values.size(), "the reason codes");
     put(n_missing, count_of(missing));
-    array_out(q.values, values, values_capacity, "the values");
+    if (values != nullptr) array_out(*q.values.as<double>(), values, values_capacity, "the values");
     if (reasons != nullptr && q.reasons.empty()) {
       std::memset(reasons, ex::kPresent, q.values.size());
+    } else {
+      array_out(q.reasons, reasons, reasons_capacity, "the reason codes");
+    }
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_quantity_dtype(const gamut_exchange* s, int64_t index, int* dtype,
+                                  gamut_error* err) {
+  try {
+    clear(err);
+    const ex::Quantity& q = quantity_at(s, index);
+    put(dtype, static_cast<int>(q.values.dtype()));
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_quantity_typed_values(const gamut_exchange* s, int64_t index, int dtype,
+                                         void* values, int64_t values_capacity, uint8_t* reasons,
+                                         int64_t reasons_capacity, int64_t* n_values,
+                                         int64_t* n_missing, gamut_error* err) {
+  try {
+    clear(err);
+    const ex::Quantity& q = fixed_quantity_at(s, index, "gamut_exchange_quantity_typed_values");
+    // The caller names the type its buffer holds; only a quantity of that
+    // type fills it, so no value is converted or read as another type.
+    const DType want = quantity_dtype_in(dtype);
+    const DType held = q.values.dtype();
+    need(want == held, "\"" + q.name + "\" holds " + gamut_core::dtype_name(held) +
+                           " values and " + gamut_core::dtype_name(want) +
+                           " values are asked for; values are never converted. "
+                           "gamut_exchange_quantity_dtype gives the type");
+    const std::size_t n = q.values.size();
+    const std::size_t missing = missing_in(q);
+    coupled(q, values, reasons, missing);
+    fits(values, values_capacity, n, "the values");
+    fits(reasons, reasons_capacity, n, "the reason codes");
+    put(n_values, count_of(n));
+    put(n_missing, count_of(missing));
+    if (values != nullptr) {
+      q.values.visit([&](const auto& v) {
+        if (!v.empty()) std::memcpy(values, v.data(), v.size() * sizeof v[0]);
+      });
+    }
+    if (reasons != nullptr && q.reasons.empty()) {
+      std::memset(reasons, ex::kPresent, n);
     } else {
       array_out(q.reasons, reasons, reasons_capacity, "the reason codes");
     }

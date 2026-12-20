@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <set>
+#include <utility>
 
 #include "names.hpp"
 #include "types.hpp"
@@ -102,6 +103,11 @@ const Quantity& input_of(const Model& m, const Study& query) {
   need(q->units == p.units, "P2",
        qp + " is in " + quoted(q->units) + " in the query and " + quoted(p.units) +
            " at the model's input",
+       qp);
+  // An evaluator is handed float64 values; others are refused, not converted.
+  need(q->values.dtype() == DType::Float64, "P2",
+       qp + " holds " + dtype_name(q->values.dtype()) +
+           " values in the query; the model's input is float64",
        qp);
   return *q;
 }
@@ -225,6 +231,11 @@ Model model_ports(const Study& layout, const std::string& input, const std::stri
     // Even one of length 1: an axis is part of what a value means.
     need(q->axes.empty(), "M3",
          quantity_path(name) + " has fixed axes; a port has one value per row and site", path);
+    // A prediction takes and gives float64 values, so a port is float64.
+    need(q->values.dtype() == DType::Float64, "M3",
+         quantity_path(name) + " holds " + dtype_name(q->values.dtype()) +
+             " values; a model's ports are float64",
+         path);
     return Port{q->name, q->units, q->support};
   };
   Model m;
@@ -278,12 +289,14 @@ Prediction::Prediction(const Model& m, const Study& query, const std::vector<std
   result_.rows = rows;
 
   const std::size_t n_in = inputs();
-  Quantity& given = result_.quantities[0];
-  given.values.reserve(rows.size() * n_in);
+  const std::vector<double>& source = float64_values(x, "a prediction");
+  std::vector<double> given;
+  given.reserve(rows.size() * n_in);
   for (const std::size_t r : at) {
-    const double* in = x.values.data() + r * n_in;
-    given.values.insert(given.values.end(), in, in + n_in);
+    const double* in = source.data() + r * n_in;
+    given.insert(given.end(), in, in + n_in);
   }
+  result_.quantities[0].values = std::move(given);
   result_.attribution = Attribution{m.op,        *m.metadata.file_id, *m.metadata.revision,
                                     *qm.file_id, *qm.revision,        m.input.quantity,
                                     m.output.quantity};
@@ -335,7 +348,7 @@ Study Prediction::answered(const std::string& output, const std::string& support
                 quantity_path(out.name));
   }
   Study study = result_;
-  study.quantities[1].values.assign(values, values + n);
+  study.quantities[1].values = std::vector<double>(values, values + n);
   validate(study);
   return study;
 }

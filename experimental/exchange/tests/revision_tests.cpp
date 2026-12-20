@@ -1133,7 +1133,7 @@ void fill_field(const ex::Study& s, ex::Quantity& q, std::size_t n, Gap gap) {
   const ex::Support* on =
       q.association == ex::Association::Node ? s.find_support(q.support) : nullptr;
   Codes codes;
-  q.values.clear();
+  std::vector<double> values;
   for (std::size_t r = 0; r < s.rows.size(); ++r) {
     int64_t instance = 0;
     std::size_t first = 0, sites = 1;
@@ -1149,11 +1149,12 @@ void fill_field(const ex::Study& s, ex::Quantity& q, std::size_t n, Gap gap) {
       const int64_t site = on == nullptr ? 0 : on->site_ids[i];
       for (std::size_t j = 0; j < n; ++j) {
         const bool missing = gap != nullptr && gap(s.rows[r], site, j);
-        q.values.push_back(missing ? kNan : field_at(s.rows[r], instance, site, j));
+        values.push_back(missing ? kNan : field_at(s.rows[r], instance, site, j));
         codes.push_back(missing ? ex::kFailed : ex::kPresent);
       }
     }
   }
+  q.values = std::move(values);
   const bool any = std::find(codes.begin(), codes.end(), ex::kFailed) != codes.end();
   q.reasons = any ? codes : Codes();
 }
@@ -1173,7 +1174,8 @@ void check_fields(const ex::Study& s) {
     if (q == nullptr) continue;
     ex::Quantity want = declared(f);
     fill_field(s, want, f.per_site, gap_of(f.name));
-    CHECK(same_values(q->values, want.values));
+    CHECK(q->values.as<double>() != nullptr &&
+          same_values(*q->values.as<double>(), *want.values.as<double>()));
     CHECK(q->reasons == want.reasons);
   }
 }

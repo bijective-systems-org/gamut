@@ -74,8 +74,11 @@ class Prediction {
              const std::string& result_id, std::int64_t result_revision);
 
   const std::vector<std::int64_t>& rows() const { return result_.rows; }
-  // The input values of the rows, [row, input site] in C order.
-  const std::vector<double>& input() const { return result_.quantities[0].values; }
+  // The input values of the rows, [row, input site] in C order: float64,
+  // as a request is made only from a float64 input.
+  const std::vector<double>& input() const {
+    return float64_values(result_.quantities[0], "a prediction's input");
+  }
   std::size_t inputs() const;    // the input support's sites
   std::size_t outputs() const;   // the output support's sites
 

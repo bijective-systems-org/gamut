@@ -630,7 +630,7 @@ ex::Study query(bool changing) {
   q.supports = {changing ? ex::changing_support("in", "m", {7}, {0, 2}, {1, 2}, {0, 0, 1, 0}, {0})
                          : fixed("in", {1, 2}, {0, 0, 1, 0})};
   q.quantities = {declared("x", "K", "in", {})};
-  q.quantities[0].values = {1, 2};
+  q.quantities[0].values = std::vector<double>{1, 2};
   return q;
 }
 
@@ -818,8 +818,9 @@ void test_file_roundtrip() {
   CHECK(back.find_quantity("u") != nullptr);
   if (!back.find_quantity("u")) return;
   const ex::Quantity& u = *back.find_quantity("u");
-  CHECK(u.reasons == s.find_quantity("u")->reasons && std::isnan(u.values[7]) &&
-        u.values[6] == 6.5);
+  const std::vector<double>& u_values = ex::float64_values(u, "the test");
+  CHECK(u.reasons == s.find_quantity("u")->reasons && std::isnan(u_values[7]) &&
+        u_values[6] == 6.5);
   CHECK(back.find_quantity("z")->values.empty() && dims_of(back, "z")[1].extent == 0);
   CHECK(dims_of(back, "h")[0].role == R::Row);
   CHECK((ex::select_support(back, "mesh", {12, 11}).row_offsets == Ids{0, 2, 5}));

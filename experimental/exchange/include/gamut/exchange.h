@@ -218,6 +218,33 @@ GAMUT_API int gamut_exchange_add_quantity_with_reasons(
     gamut_exchange* s, const char* name, const char* units, const char* support,
     const char* const* axes, int64_t n_axes, const double* values, int64_t n_values,
     const uint8_t* reasons, int64_t n_reasons, gamut_error* err);
+/* --- Typed quantities --------------------------------------------------------
+ * A quantity's values have one element type, kept exactly: GAMUT_FLOAT64
+ * (every call above, and the only type a model port or prediction takes),
+ * GAMUT_FLOAT32 or GAMUT_INT64, the codes of gamut.h.  No call converts
+ * values from one type to another.  The calls that take or give double
+ * values (gamut_exchange_add_quantity*, _write_values,
+ * _quantity_values*, _quantity_block, _changing_block) work on float64
+ * quantities only; asked for the values of another type they fail, with no
+ * rule, and write nothing.  The calls that describe a quantity (its name,
+ * units, shape, counts and reasons) describe any.
+ *
+ * gamut_exchange_add_typed_quantity is gamut_exchange_add_quantity_with_reasons
+ * for values of dtype: values points to n_values elements of the C type the
+ * dtype names (double, float or int64_t), read as that type.  dtype is
+ * checked first; any other code, GAMUT_AS_GIVEN included, fails.  A present
+ * floating value is finite and not netCDF's default fill value of its type
+ * (X8); a missing one is NaN beside its nonzero code (X12).  An int64 value
+ * is never netCDF's default int64 fill value, -9223372036854775806 (X8), and
+ * is never missing: a nonzero code is refused (X12), and all-present codes
+ * leave the quantity without reasons.  Every 64 bits of an int64 or float64
+ * value, and the sign of a zero, are kept. */
+GAMUT_API int gamut_exchange_add_typed_quantity(gamut_exchange* s, const char* name,
+                                                const char* units, const char* support,
+                                                const char* const* axes, int64_t n_axes,
+                                                int dtype, const void* values, int64_t n_values,
+                                                const uint8_t* reasons, int64_t n_reasons,
+                                                gamut_error* err);
 /* --- Supplying a quantity in parts (SPEC.md section 2.8) -------------------
  * A quantity may be supplied in consecutive blocks instead of one array, so
  * the producer need not assemble a copy of the whole.  The study holds its
@@ -382,6 +409,25 @@ GAMUT_API int gamut_exchange_quantity_values_with_reasons(const gamut_exchange* 
                                                           uint8_t* reasons,
                                                           int64_t reasons_capacity,
                                                           int64_t* n_missing, gamut_error* err);
+/* The element type of any quantity: GAMUT_FLOAT64, GAMUT_FLOAT32 or
+ * GAMUT_INT64. */
+GAMUT_API int gamut_exchange_quantity_dtype(const gamut_exchange* s, int64_t index, int* dtype,
+                                            gamut_error* err);
+/* gamut_exchange_quantity_values_with_reasons for a quantity of any element
+ * type.  dtype names the type of the caller's values buffer and must be the
+ * quantity's own (gamut_exchange_quantity_dtype); another fails, so no value
+ * is converted or read as another type.  values receives n_values elements
+ * of that C type (double, float or int64_t) as stored, values_capacity
+ * counted in elements.  *n_values is the quantity's number of values,
+ * *n_missing its missing ones (never any for int64).  Pass NULL for values
+ * and reasons to read the counts.  A quantity on a changing support fails,
+ * as for the whole-value calls above.  Nothing is written unless the type
+ * matches and every requested output fits. */
+GAMUT_API int gamut_exchange_quantity_typed_values(const gamut_exchange* s, int64_t index,
+                                                   int dtype, void* values,
+                                                   int64_t values_capacity, uint8_t* reasons,
+                                                   int64_t reasons_capacity, int64_t* n_values,
+                                                   int64_t* n_missing, gamut_error* err);
 /* Any quantity: support is "" when it has no sites; *rank is its number of
  * dimensions (rows, sites if any, fixed axes; on a changing support its
  * sampled sites and fixed axes), at most 10; *n_values the product of their
@@ -463,6 +509,17 @@ GAMUT_API int gamut_exchange_changing_block(
     int64_t extents_capacity, double* values, int64_t values_capacity, uint8_t* reasons,
     int64_t reasons_capacity, int64_t* instance_ids, int64_t ids_capacity, int64_t* row_offsets,
     int64_t offsets_capacity, int64_t* n_values, int64_t* n_missing, gamut_error* err);
+/* Select values in the quantity's native type. Give NULL support and
+ * no instance or offset buffers for a dense block, or the expected support
+ * name and the same buffers as gamut_exchange_changing_block for a changing
+ * one. dtype is GAMUT_FLOAT64, GAMUT_FLOAT32 or GAMUT_INT64. A values
+ * buffer must have the quantity's declared dtype. Capacities count elements. */
+GAMUT_API int gamut_exchange_typed_block(
+    const gamut_exchange* s, int64_t index, const char* support, const int64_t* row_ids,
+    int64_t n_rows, const gamut_exchange_span* spans, int64_t n_spans, int64_t* extents,
+    int64_t extents_capacity, int dtype, void* values, int64_t values_capacity, uint8_t* reasons,
+    int64_t reasons_capacity, int64_t* instance_ids, int64_t ids_capacity, int64_t* row_offsets,
+    int64_t offsets_capacity, int64_t* n_values, int64_t* n_missing, gamut_error* err);
 /* A fixed axis: kind is GAMUT_EXCHANGE_COORDINATES or _LABELS; units are ""
  * for a label axis; *length is its number of positions. */
 GAMUT_API int gamut_exchange_axis(const gamut_exchange* s, int64_t index, char* name,
@@ -504,9 +561,10 @@ enum { GAMUT_EXCHANGE_INPUT = 1, GAMUT_EXCHANGE_OUTPUT = 2 };
 typedef struct gamut_exchange_model gamut_exchange_model;
 
 /* Writes a new model file at path.  layout is a study holding input and
- * output as node quantities without fixed axes on two different fixed
- * supports, each with at least one site (M4; a quantity with any fixed
- * axis, even of length 1, is refused, M3); its other axes and quantities
+ * output as float64 node quantities without fixed axes on two different
+ * fixed supports, each with at least one site (M4; a quantity with any
+ * fixed axis, even of length 1, or of another element type is refused,
+ * M3); its other axes and quantities
  * do not matter.  The model takes both supports whole, the two
  * quantities' units and layout's marking, and none of its rows, values or
  * note.  model_id (1 to 255 bytes) and revision (>= 1) are the model's
@@ -569,7 +627,8 @@ GAMUT_API int gamut_exchange_model_payload(const gamut_exchange_model* m, uint8_
  * model's input support by name, fixed, in the same units, with the same
  * site IDs in the same order at the same points (a query listing them in
  * another order is refused, not realigned), and the input quantity by
- * name, a node quantity on it without fixed axes in the port's units (P2).
+ * name, a float64 node quantity on it without fixed axes in the port's
+ * units (P2).
  * Nothing else of query is read.  Data in the query that looks like the
  * output, even under the output's name, is not an input: it is ignored,
  * never compared, and has no implied correspondence to the model's output.

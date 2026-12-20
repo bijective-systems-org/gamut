@@ -20,8 +20,8 @@ with:
   space: zero or more unique float64 coordinates in the producer's order,
   with one units string. A *label axis* is a labeled component space: zero
   or more unique names in the producer's order, without units.
-- **quantities**: zero or more named arrays of float64 values, each with a
-  units string. A *scalar* quantity has axes `[row]`, one value per row; an
+- **quantities**: zero or more named arrays, each with one element type
+  and one units string. A *scalar* quantity has axes `[row]`, one value per row; an
   *array* quantity has axes `[row, A1, ..., Ak]`, k >= 1, without a
   support; a *node* quantity has axes `[row, S, A1, ..., Ak]`, k >= 0, `S`
   the sites of one support in that row. Section 2.9 gives the packed
@@ -70,14 +70,13 @@ lists of names in one attribute (section 3).
   floating point; IDs above 2^53 round-trip exactly.
 - Site IDs are nonnegative int64, unique within a fixed support or within
   one instance of a changing support. A fixed support may have no sites.
-- Points, axis coordinates, present quantity values: float64, finite, and
-  not equal to 9.969209968386869e+36 (`0x1.ep+122`).
-
-netCDF tools read a value equal to the netCDF default fill value of its
-type as missing. Nonnegative IDs never equal the int64 default
-(-9223372036854775806), and the float64 default is refused, so no stored
-value reads as missing by accident. A missing quantity value is NaN and
-carries its reason (section 2.6).
+- Points and axis coordinates use float64. A quantity uses float64,
+  float32 or int64, even when empty. Every present floating-point value
+  must be finite. Preserve the sign of zero and every bit of an integer.
+- Reserve the netCDF default fill value in each type. This keeps ordinary
+  readers from masking a measurement. Neither float type may contain
+  `0x1.ep+122` and int64 may never contain -9223372036854775806.
+  A missing float is NaN with a reason (section 2.6).
 - Units: 1 to 255 bytes, parsing by the units grammar of `gamut/1`
   section 13 (`1` for dimensionless).
 - A node quantity names an existing support. A quantity's fixed axes are
@@ -133,8 +132,9 @@ axis no quantity uses is allowed.
 
 ### 2.6 Missing values
 
-Any quantity, with or without a support or fixed axes, may miss values. Its
-optional *reason plane* holds one uint8 code per value, on exactly the
+A float32 or float64 quantity may miss values. An int64 quantity must be
+complete and has no reason plane. An optional *reason plane* holds one
+uint8 code per floating-point value, on exactly the
 quantity's dimensions in the same order, so code k qualifies value k:
 
 | Code | Meaning |
@@ -164,15 +164,17 @@ A file without planes is laid out exactly as before this section, and reads
 the same. A reader that does not know planes refuses one as unknown content
 (X2), never reading the quantity as complete. In C, a read that includes
 missing values requires a reason buffer. Use
-`gamut_exchange_quantity_values_with_reasons` for a whole dense quantity
-or a block read (section 2.7) for a selection.
+`gamut_exchange_quantity_dtype` to choose the native buffer type, then
+`gamut_exchange_quantity_typed_values` for a whole dense quantity or a block
+read (section 2.7) for a selection. A request for another type fails
+before writing to the buffer.
 
 ### 2.7 Reading blocks
 
-A reader may copy an ordered block of any quantity from a study in memory,
-opened or built. Use `gamut_exchange_quantity_block` for dense quantities
-and `gamut_exchange_changing_block` for fields on changing supports. The
-two calls follow the same selection rules. Neither call reads from disk.
+Use `gamut_exchange_typed_block` to copy a selection from a study in
+memory. Give the expected changing support for packed samples, or NULL
+for dense values. The float64 calls `gamut_exchange_quantity_block`
+and `gamut_exchange_changing_block` use the same selection rules.
 
 - Rows are selected by exact row ID, in the caller's order, each once; an
   ID the study does not hold, or one given twice, is refused. Rows are
@@ -196,7 +198,8 @@ two calls follow the same selection rules. Neither call reads from disk.
 
 ### 2.8 Supplying a quantity in parts
 
-A producer can supply a quantity in consecutive blocks. The core holds
+Use `gamut_exchange_add_typed_quantity` to supply a complete quantity
+in its own type. A producer can also supply float64 in consecutive blocks. The core holds
 the result in memory and publishes the same file layout as a single
 array write. The file carries no evidence about the order or completeness
 of the producer's calls.
@@ -280,7 +283,7 @@ a fixed support from a changing one. For a changing support, read the
 instances and their sites with `gamut_exchange_support_catalog`.
 A quantity on a changing support always reports
 `GAMUT_EXCHANGE_SAMPLE_DIMENSION` first, even for equal lengths.
-Read it with `gamut_exchange_changing_block`. Give the field, expected
+Read it with `gamut_exchange_typed_block`. Give the field, expected
 support name and ordered row IDs. The core checks the association and
 uses the same selection for the values, reasons, instance IDs and row
 offsets. Supply space for one instance ID per requested row and one
@@ -307,9 +310,9 @@ dimensions live in the root, as one namespace.
 | `gamut_points_S` | float64 `[S, gamut_xy]` | `gamut_kind` = `"points"`, `units` (of the coordinates) |
 | `A` (coordinate axis) | float64 `[A]`, coordinate variable: the coordinates | `gamut_kind` = `"coordinates"`, `units` |
 | `A` (label axis) | int64 `[A]`, coordinate variable: the positions 0 to n - 1 | `gamut_kind` = `"labels"`, `gamut_labels` = the labels joined by `/` |
-| `Q` (scalar quantity) | float64 `[row]` | `gamut_kind` = `"scalar"`, `units` |
-| `Q` (array quantity) | float64 `[row, A1, ..., Ak]`, k >= 1 | `gamut_kind` = `"array"`, `units`, `gamut_axes` = `"A1/.../Ak"` |
-| `Q` (node quantity on a fixed support) | float64 `[row, S, A1, ..., Ak]` | `gamut_kind` = `"node"`, `units`, `gamut_support` = `"S"`; `gamut_axes` = `"A1/.../Ak"` when k >= 1 |
+| `Q` (scalar quantity) | numeric `[row]` | `gamut_kind` = `"scalar"`, `units` |
+| `Q` (array quantity) | numeric `[row, A1, ..., Ak]`, k >= 1 | `gamut_kind` = `"array"`, `units`, `gamut_axes` = `"A1/.../Ak"` |
+| `Q` (node quantity on a fixed support) | numeric `[row, S, A1, ..., Ak]` | `gamut_kind` = `"node"`, `units`, `gamut_support` = `"S"`; `gamut_axes` = `"A1/.../Ak"` when k >= 1 |
 | `gamut_reason_Q` (only when `Q` misses a value) | uint8, the axes of `Q` in its order | `gamut_kind` = `"reasons"` |
 | `C` (each correspondence) | int64 `[gamut_pairs_C, gamut_end]`: column 0 IDs in `A`, column 1 IDs in `B` | `gamut_kind` = `"correspondence"`, `gamut_from` = `"A"`, `gamut_to` = `"B"` |
 | `gamut_xy` | dimension without variable, length 2; present when there is a support | |
@@ -329,7 +332,7 @@ place of `S`.
 | `gamut_geometry_S` | int64 `[gamut_boundary_S]` | `gamut_kind` = `"geometry"` |
 | `gamut_selector_S` | int64 `[row]` | `gamut_kind` = `"selector"` |
 | `gamut_offsets_S` | int64 `[gamut_row_boundary]` | `gamut_kind` = `"offsets"` |
-| `Q` | float64 `[gamut_samples_S, A1, ..., Ak]` | as for a node quantity above |
+| `Q` | numeric `[gamut_samples_S, A1, ..., Ak]` | as for a node quantity above |
 
 Each changing support defines three dimensions without variables.
 `gamut_sites_S` counts stored sites, `gamut_boundary_S` counts instances
@@ -337,10 +340,15 @@ plus one and `gamut_samples_S` counts sampled sites. If any support
 changes, define one shared dimension without a variable,
 `gamut_row_boundary`, of length rows plus one.
 
+- For each numeric quantity `Q`, omit `gamut_dtype` for float64.
+  For float32 or int64, store that exact type name in `gamut_dtype`.
+  The dataset must have the indicated element type, even for zero rows.
+  A conflict fails X4. This lets readers that understand only float64
+  refuse other encodings before interpreting the values.
 - The draft writer stores text attributes as scalar, fixed-length,
   NUL-padded UTF-8. Integer attributes are scalar little-endian int64.
   A reader also accepts the equivalent netCDF encodings below. Dataset
-  values are little-endian int64 or IEEE float64, and reason codes
+  values are little-endian int64, IEEE float32 or IEEE float64, and reason codes
   uint8, exactly. There is no numeric conversion.
 - A coordinate variable is a dimension scale whose `NAME` is its link name.
   A dimension without variable is a dimension scale whose `NAME` begins
@@ -425,11 +433,11 @@ message.
 | X5 | a wrong rank or extent, a value array or reason plane whose length does not match its axes, a block reaching past its quantity or a quantity finished short (section 2.8), a label axis whose labels and positions differ in number, a resizable, chunked, compact, filtered or external dataset, a nonempty value dataset whose storage is not allocated |
 | X6 | a missing, extra, mislabeled or wrong dimension scale, including a quantity or its reason plane attached to another support or axis than the quantity declares, or to its declared axes in another order; inconsistent or incomplete netCDF dimension indices |
 | X7 | negative or duplicate row, instance or local site IDs; duplicate coordinates of an axis or labels of an axis; label axis positions other than 0 to n - 1 in order; correspondence IDs absent from their support or repeated on one side; a correspondence of a support with itself or with no pairs |
-| X8 | a nonfinite number, or one equal to the netCDF float64 default fill value, other than a missing quantity value |
+| X8 | a nonfinite number, or one equal to its netCDF default fill value, other than a missing quantity value |
 | X9 | a missing units string, or one that does not parse |
 | X10 | metadata outside section 2.3 |
 | X11 | a count above the limits of section 5; a caller's string longer than 65536 bytes |
-| X12 | a reason code other than 0 to 3; a missing value that is not NaN; a reason plane with no missing value |
+| X12 | a reason code other than 0 to 3; a missing value that is not NaN; a reason plane on an integer or with no missing value |
 | X13 | invalid geometry offsets, instance selection or row offsets (section 2.9) |
 
 ## 5. Limits of this prototype
@@ -466,8 +474,8 @@ and a revision decides the shape with its added rows before it builds
 anything.
 
 The byte limit counts the IDs, points, axis coordinates and positions,
-values and reason codes (one byte each) of the file's datasets and nothing
-else; it is decided before a study is written, before a revision is built
+quantity values (4 bytes for float32, 8 for float64 or int64) and reason
+codes (one byte each) of the file's datasets and nothing else; it is decided before a study is written, before a revision is built
 and as a file is read: attributes, names, labels
 and metadata strings are bounded by their own lengths and are not counted. Peak process memory is higher than
 the limit, since the library, HDF5 and the caller's copies each hold
@@ -536,7 +544,7 @@ Each input is first a valid study (section 2), and so is the result.
 |---|---|
 | R1 | a base without `file_id` and `revision`; `r` not greater than the base's revision; a batch with an identity (`file_id`, and so any `revision` or `parent_revision`), even the base's own |
 | R2 | a batch whose marking is not the base's (both absent, or byte for byte equal); a batch with a note, which the revision would drop |
-| R3 | a support, axis, quantity or correspondence in one input and not the other; a support of another kind or with other units, a fixed support or a shared instance with a site ID missing or extra or a site at another point; an axis of the other kind, with other units, or with other coordinates or labels, or the same in another order; a quantity with other units, another association, on another support, or with other fixed axes or the same in another order; a correspondence between other supports, in the other direction, or with another set of pairs of site IDs |
+| R3 | a support, axis, quantity or correspondence in one input and not the other; a support of another kind or with other units, a fixed support or a shared instance with a site ID missing or extra or a site at another point; an axis of the other kind, with other units, or with other coordinates or labels, or the same in another order; a quantity with another element type, other units, another association, on another support, or with other fixed axes or the same in another order; a correspondence between other supports, in the other direction, or with another set of pairs of site IDs |
 | R4 | a batch with no rows; a batch row ID that is a row of the base |
 
 The batch may list a support's sites, and a correspondence's pairs, in any
@@ -688,7 +696,7 @@ verifies the supports' geometry, units and site IDs itself.
   model's site IDs in the model's order, and the model's points, exactly.
   A query listing the same sites in another order is refused: this draft
   does not realign sites. Supports are never matched by size (P2).
-- The input is a node quantity with the declared name, support and units
+- The input is a float64 node quantity with the declared name, support and units
   (P2). An extra axis, even one of length 1, changes the input. Opening
   the file checks the whole study. Evaluation uses only the input.
 - The requested rows are one or more row IDs of the query, each requested
@@ -762,6 +770,6 @@ software produced the values. Neither source file changes.
 | P4 | a query whose marking is not the model's |
 | P5 | a result `file_id` that is the model's or the query's |
 | P6 | a returned value that is not finite or equals the netCDF float64 default fill value |
-| P7 | a builder call on a prediction; a prediction as the base or batch of a revision; an attribution that does not fit its study, including a quantity of a prediction with a reason plane |
+| P7 | a builder call on a prediction; a prediction as the base or batch of a revision; an attribution that does not fit its study, including a prediction quantity with another type than float64 or with a reason plane |
 | P8 | a requested row whose input misses a value |
 | P9 | an answer with the wrong output or support name, row IDs, site IDs, order or count |

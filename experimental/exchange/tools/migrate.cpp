@@ -85,7 +85,10 @@ void write_legacy(const ex::Study& study, const ex::LegacyPlan& source, const st
       r.dtype = DType::Float64;
       writer->declare_result(r);
       if (batch.runs) {
-        batch.values.emplace(q.name, core::Column::of(r.dtype, q.values.data(), batch.runs));
+        // gamut/1 scalar results restore from float64 alone; another type is
+        // refused here, never converted.
+        const auto& values = ex::float64_values(q, "restoring a gamut/1 scalar result");
+        batch.values.emplace(q.name, core::Column::of(r.dtype, values.data(), batch.runs));
       }
     }
     if (batch.runs) writer->add_runs(batch);

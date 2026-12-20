@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <map>
 #include <set>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -310,6 +311,11 @@ void same_quantity(const Quantity& base, const Quantity& batch) {
        "R3",
        path + " is " + described(base) + " in the base and " + described(batch) + " in the batch",
        path);
+  // The batch's values join the base's in the base's type, never converted.
+  need(batch.values.dtype() == base.values.dtype(), "R3",
+       path + " holds " + dtype_name(base.values.dtype()) + " values in the base and " +
+           dtype_name(batch.values.dtype()) + " values in the batch",
+       path);
 }
 
 std::vector<std::pair<std::int64_t, std::int64_t>> pairs_of(const Correspondence& c) {
@@ -424,7 +430,11 @@ Study compose_revision(const Study& base, const Study& batch, std::int64_t revis
     // a plane is all present: zeros, made only when the other side has one.
     const bool with_reasons = masked.count(q.name) == 1;
     if (with_reasons && q.reasons.empty()) q.reasons.assign(q.values.size(), kPresent);
-    append_rows(q.values, in.values, batch.rows.size(), map, block);
+    // Both inputs hold the one type same_quantity decided.
+    q.values.visit([&](auto& out) {
+      using T = typename std::decay_t<decltype(out)>::value_type;
+      append_rows(out, *in.values.as<T>(), batch.rows.size(), map, block);
+    });
     if (!with_reasons) continue;
     if (in.reasons.empty()) {
       q.reasons.resize(q.values.size(), kPresent);
