@@ -232,6 +232,26 @@ to keep `moving-r1.nc` and `moving-r2.nc` in `moving-out`. A changing
 support has no correspondences, models or predictions, and its sample
 dimension takes no span.
 
+## Exchanging a study with netCDF
+
+A netCDF-4 producer can write a draft study directly. See the
+[small producer and round trip](tests/netcdf_interop.py). It writes
+two rows and two wall sites. Those dimensions have the same length,
+so only their names and order distinguish which pressure belongs where.
+
+Use fixed dimensions and contiguous variables without filters, scale
+factors, offsets or fill attributes. With Python's `netCDF4`, use
+`f.marking = text.encode("utf-8")` to store non-ASCII text as fixed bytes.
+A Unicode string can select the unsupported variable-length type instead.
+Read raw values with `f.set_auto_maskandscale(False)` and use the reason
+plane to distinguish missing values. Keep IDs as integers.
+
+With Python 3.11 or later, NumPy, h5py and netCDF4 installed, the build
+adds `exchange_netcdf_interop` to the tests below. It asks the core to
+copy the file and reads the copy with netCDF. It also checks refusals
+when a second declaration disagrees with the attached scales.
+See [the encodings](SPEC.md#31-reading-a-netcdf-writers-file).
+
 ## Running the examples as tests
 
 The four Python examples, and a test of the glue ([glue_test.py](examples/glue_test.py)),

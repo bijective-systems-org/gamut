@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <initializer_list>
 #include <map>
+#include <optional>
 #include <set>
 #include <utility>
 
@@ -110,12 +111,37 @@ const char kPayloadPath[] = "operator/payload";
 // HDF5 and netCDF attributes that carry the layout, not the study.
 const std::set<std::string> kMachinery = {"CLASS", "NAME", "REFERENCE_LIST", "DIMENSION_LIST",
                                           "_NCProperties"};
+// netCDF-C's dimension IDs: an int32 on each dimension scale, and on each
+// variable the IDs of its dimensions in order. A file carries them on every
+// such object or on none; they are decided against the scales attached.
+const char kDimIdAttr[] = "_Netcdf4Dimid";
+const char kDimIdsAttr[] = "_Netcdf4Coordinates";
 
 void need(bool ok, const char* rule, const std::string& message, const std::string& path) {
   if (!ok) throw Error(rule, message, path);
 }
 
 std::string quoted(const std::string& s) { return "\"" + s + "\""; }
+
+// A text attribute: a scalar fixed-length string, read whole, either as
+// this draft writes it (UTF-8, NUL-padded, no NUL inside) or as netCDF-C
+// writes NC_CHAR (ASCII-tagged, NUL-terminated, exactly its bytes and no
+// NUL at all); its bytes are valid UTF-8 either way. A variable-length
+// string (NC_STRING) is neither. A refusal names `subject` and carries
+// `path`.
+void check_text(const RawAttr& a, const std::string& subject, const std::string& path) {
+  const std::string where = subject + ": the attribute " + quoted(a.name);
+  const internal::AttrType& t = a.type;
+  const bool whole = !a.too_large && t.klass == H5T_STRING && !t.variable_length &&
+                     t.scalar_dataspace && a.raw_bytes.size() == t.size;
+  const bool draft = internal::is_spec_string(t) && !internal::embedded_nul(a.raw_bytes);
+  const bool nc_char = t.cset == H5T_CSET_ASCII && t.strpad == H5T_STR_NULLTERM &&
+                       a.raw_bytes.find('\0') == std::string::npos;
+  need(whole && (draft || nc_char), "X4", where + " is not a scalar fixed-length UTF-8 string",
+       path);
+  need(internal::valid_utf8(a.value.as_text()), "X4", where + " is not valid UTF-8", path);
+}
+
 std::string at_root(const std::string& name) { return "/" + name; }
 std::string points_of(const std::string& support) { return kPointsPrefix + support; }
 std::string pairs_of(const std::string& correspondence) { return kPairsPrefix + correspondence; }
@@ -398,14 +424,31 @@ class Reader {
   void read_operator(Model& m);
 
   std::vector<RawAttr> raw_attributes(const std::string& name, const std::string& subject) const;
-  // The draft attributes in `rules`, each of its exact type, and the
-  // machinery attributes; anything else is unknown (X2).
-  static Attrs checked(const std::vector<RawAttr>& raw, std::initializer_list<AttrRule> rules,
-                       const std::string& subject);
+  // The draft attributes in `rules` of the member `name` (the root for
+  // "/"), each of its exact type, and the machinery attributes; anything
+  // else is unknown (X2).
+  Attrs checked(const std::string& name, const std::vector<RawAttr>& raw,
+                std::initializer_list<AttrRule> rules, const std::string& subject) const;
   Attrs attributes(const std::string& name, std::initializer_list<AttrRule> rules,
                    const std::string& subject) const {
-    return checked(raw_attributes(name, subject), rules, subject);
+    return checked(name, raw_attributes(name, subject), rules, subject);
   }
+  // An integer attribute is either a scalar or a fixed vector of the
+  // given length. Check both the file type and the shape before reading.
+  Id exact_attr(const std::string& name, const char* attr, hid_t type,
+                std::optional<hsize_t> length) const;
+  std::int32_t dimension_id(const std::string& name, const std::string& subject) const;
+  // Records the dimension scale `name` and the ID it claims; returns its
+  // object identity.
+  std::string note_scale(const std::string& name, const Attrs& attrs, const std::string& subject);
+  // Records a variable on the scales `keys`, one per axis, and the IDs it
+  // claims.
+  void note_variable(const std::string& name, const Attrs& attrs, std::vector<std::string> keys,
+                     const std::string& subject);
+  // Once every object is read: dimension IDs on every scale and variable or
+  // on none, distinct, 0 to n - 1, each variable's naming its own scales in
+  // order (X6).
+  void check_dimension_ids() const;
 
   void claim(const std::string& name, const std::string& subject);
   // A dataset of values: contiguous in the file, fixed in size, of exactly
@@ -413,12 +456,11 @@ class Reader {
   DsetInfo values(const std::string& name, hid_t type, std::size_t rank,
                   const std::string& subject) const;
   void check_coordinate(const std::string& name, const DsetInfo& info, const Attrs& attrs,
-                        const std::string& subject) const;
-  void check_dimension(const std::string& name, hsize_t length, const std::string& subject) const;
+                        const std::string& subject);
+  void check_dimension(const std::string& name, hsize_t length, const std::string& subject);
   // A dimension without variable, as check_dimension decides it, of the
   // length `*length`, or of any length when it is null; returns the length.
-  hsize_t dimension(const std::string& name, const hsize_t* length,
-                    const std::string& subject) const;
+  hsize_t dimension(const std::string& name, const hsize_t* length, const std::string& subject);
   // A dataset of a changing support's layout: claimed, marked `kind`, with
   // no other attribute but its units when `units` is not null (X9 when
   // absent), of exactly `type`, stored as values() requires, of the extents
@@ -426,8 +468,10 @@ class Reader {
   DsetInfo layout_part(const std::string& name, const char* kind, hid_t type,
                        const std::vector<std::string>& scales, const std::vector<hsize_t>& want,
                        const std::string& subject, std::string* units = nullptr);
-  void check_axes(const DsetInfo& info, const std::vector<std::string>& scales,
-                  const std::string& subject) const;
+  // The variable `name`, of attributes `attrs`: one scale on each axis,
+  // the one `scales` names.
+  void check_axes(const std::string& name, const DsetInfo& info, const Attrs& attrs,
+                  const std::vector<std::string>& scales, const std::string& subject);
   template <class T>
   std::vector<T> read_all(const std::string& name, const DsetInfo& info, DType dtype,
                           const std::string& subject);
@@ -449,9 +493,23 @@ class Reader {
                                          const std::string& subject);
   Correspondence read_correspondence(const std::string& name, const std::vector<RawAttr>& raw);
 
+  // The dimension IDs claimed so far, against the objects read.
+  struct DimensionIds {
+    struct Claim {
+      std::string subject;
+      std::vector<std::int32_t> ids;
+      std::vector<std::string> keys;   // the scale attached to each axis
+    };
+    std::set<std::string> scales;                     // every dimension scale's identity
+    std::map<std::int32_t, std::string> scale_of;     // each ID claimed, its scale's identity
+    std::size_t variables = 0;                        // coordinate and data variables
+    std::vector<Claim> claims;                        // each variable's IDs
+  };
+
   File f_;
   std::set<std::string> unclaimed_;   // root members not yet accounted for
   std::size_t bytes_ = 0;             // bytes of values read so far
+  DimensionIds dimension_ids_;
 };
 
 File Reader::open(const std::string& path) {
@@ -476,11 +534,20 @@ std::vector<RawAttr> Reader::raw_attributes(const std::string& name,
   return f_.attributes(path);
 }
 
-Attrs Reader::checked(const std::vector<RawAttr>& raw, std::initializer_list<AttrRule> rules,
-                      const std::string& subject) {
+Attrs Reader::checked(const std::string& name, const std::vector<RawAttr>& raw,
+                      std::initializer_list<AttrRule> rules, const std::string& subject) const {
   Attrs out;
   for (const RawAttr& a : raw) {
     if (kMachinery.count(a.name) == 1) {
+      out[a.name] = a.value;
+      continue;
+    }
+    // Decided by the object's role as it is read, and as a whole at the end.
+    if (a.name == kDimIdAttr || a.name == kDimIdsAttr) {
+      need(name != "/", "X6",
+           subject + " carries " + quoted(a.name) +
+               "; dimension IDs belong to dimension scales and variables",
+           subject);
       out[a.name] = a.value;
       continue;
     }
@@ -491,19 +558,124 @@ Attrs Reader::checked(const std::vector<RawAttr>& raw, std::initializer_list<Att
     need(rule != nullptr, "X2",
          subject + " has the attribute " + quoted(a.name) + ", which this draft does not define",
          subject);
-    const std::string where = subject + ": the attribute " + quoted(a.name);
     if (rule->kind == AttrKind::Text) {
-      const bool fixed_utf8 = !a.too_large && internal::is_spec_string(a.type);
-      need(fixed_utf8 && !internal::embedded_nul(a.raw_bytes), "X4",
-           where + " is not a scalar fixed-length UTF-8 string", subject);
-      need(internal::valid_utf8(a.value.as_text()), "X4", where + " is not valid UTF-8", subject);
+      check_text(a, subject, subject);
     } else {
-      need(!a.too_large && internal::is_spec_int64(a.type), "X4",
-           where + " is not a scalar little-endian int64", subject);
+      // netCDF-C uses a one-element vector for a scalar attribute.
+      const auto size = a.type.scalar_dataspace ? std::nullopt : std::optional<hsize_t>(1);
+      const Id one = exact_attr(name, a.name.c_str(), H5T_STD_I64LE, size);
+      std::int64_t v = 0;
+      need(one.valid() && H5Aread(one.get(), H5T_NATIVE_INT64, &v) >= 0, "X4",
+           subject + ": the attribute " + quoted(a.name) +
+               " is not a little-endian int64, scalar or one axis of length 1",
+           subject);
+      out[a.name] = AttrValue::integer(v);
+      continue;
     }
     out[a.name] = a.value;
   }
   return out;
+}
+
+Id Reader::exact_attr(const std::string& name, const char* attr, hid_t type,
+                      std::optional<hsize_t> length) const {
+  const std::string path = name == "/" ? name : at_root(name);
+  Id a(H5Aopen_by_name(f_.get(), path.c_str(), attr, H5P_DEFAULT, H5P_DEFAULT));
+  if (!a.valid()) return Id();
+  Id stored(H5Aget_type(a.get()));
+  Id space(H5Aget_space(a.get()));
+  if (!stored.valid() || H5Tequal(stored.get(), type) <= 0 || !space.valid()) return Id();
+  const H5S_class_t form = H5Sget_simple_extent_type(space.get());
+  if (length) {
+    if (form != H5S_SIMPLE || H5Sget_simple_extent_ndims(space.get()) != 1) return Id();
+    hsize_t n = 0, limit = 0;
+    if (H5Sget_simple_extent_dims(space.get(), &n, &limit) != 1 || n != *length || limit != n) {
+      return Id();
+    }
+  } else if (form != H5S_SCALAR) {
+    return Id();
+  }
+  return a;
+}
+
+std::int32_t Reader::dimension_id(const std::string& name, const std::string& subject) const {
+  const Id a = exact_attr(name, kDimIdAttr, H5T_STD_I32LE, std::nullopt);
+  std::int32_t id = 0;
+  need(a.valid() && H5Aread(a.get(), H5T_NATIVE_INT32, &id) >= 0, "X4",
+       quoted(name) + " needs a scalar little-endian int32 for " + kDimIdAttr, subject);
+  return id;
+}
+
+std::string Reader::note_scale(const std::string& name, const Attrs& attrs,
+                               const std::string& subject) {
+  const std::string key = f_.object_key(at_root(name));
+  need(!key.empty(), "X6", "cannot identify the dimension scale " + quoted(name), subject);
+  dimension_ids_.scales.insert(key);
+  if (attrs.count(kDimIdAttr) == 1) {
+    const std::int32_t id = dimension_id(name, subject);
+    need(id >= 0, "X6", quoted(name) + " claims the negative dimension ID " + std::to_string(id),
+         subject);
+    const auto placed = dimension_ids_.scale_of.emplace(id, key);
+    need(placed.second || placed.first->second == key, "X6",
+         quoted(name) + " claims the dimension ID " + std::to_string(id) +
+             ", which another dimension scale claims",
+         subject);
+  }
+  return key;
+}
+
+void Reader::note_variable(const std::string& name, const Attrs& attrs,
+                           std::vector<std::string> keys, const std::string& subject) {
+  ++dimension_ids_.variables;
+  if (attrs.count(kDimIdsAttr) == 0) {
+    need(attrs.count(kDimIdAttr) == 0, "X6",
+         quoted(name) + " carries a dimension ID without an ordered list", subject);
+    return;
+  }
+  const Id a = exact_attr(name, kDimIdsAttr, H5T_STD_I32LE, extent(keys.size()));
+  std::vector<std::int32_t> ids(keys.size());
+  need(a.valid() && !ids.empty() && H5Aread(a.get(), H5T_NATIVE_INT32, ids.data()) >= 0, "X4",
+       quoted(name) + " needs one little-endian int32 per axis in " + kDimIdsAttr, subject);
+  // When coordinate variables are defined out of order, netCDF-C can
+  // repeat the first dimension ID on data variables as well as scales.
+  if (attrs.count(kDimIdAttr) != 0) {
+    need(ids.front() == dimension_id(name, subject), "X6",
+         quoted(name) + " gives two IDs for its first dimension", subject);
+  }
+  dimension_ids_.claims.push_back({subject, std::move(ids), std::move(keys)});
+}
+
+void Reader::check_dimension_ids() const {
+  const DimensionIds& d = dimension_ids_;
+  if (d.scale_of.empty() && d.claims.empty()) return;
+  need(d.scale_of.size() == d.scales.size(), "X6",
+       std::to_string(d.scale_of.size()) + " of the file's " + std::to_string(d.scales.size()) +
+           " dimension scales carry " + kDimIdAttr + "; every one does or none",
+       "");
+  need(d.claims.size() == d.variables, "X6",
+       std::to_string(d.claims.size()) + " of the file's " + std::to_string(d.variables) +
+           " variables carry " + kDimIdsAttr + "; every one does when the scales carry " +
+           kDimIdAttr,
+       "");
+  // Distinct, nonnegative and as many as the scales: dense exactly when
+  // the largest is one less than their number.
+  if (!d.scale_of.empty()) {
+    const std::int32_t last = d.scale_of.rbegin()->first;
+    need(static_cast<std::size_t>(last) < d.scales.size(), "X6",
+         "the dimension ID " + std::to_string(last) + " is not below " +
+             std::to_string(d.scales.size()) + ", the number of dimension scales",
+         "");
+  }
+  for (const DimensionIds::Claim& c : d.claims) {
+    for (std::size_t axis = 0; axis < c.ids.size(); ++axis) {
+      const auto at = d.scale_of.find(c.ids[axis]);
+      need(at != d.scale_of.end() && at->second == c.keys[axis], "X6",
+           c.subject + ": " + kDimIdsAttr + " gives axis " + std::to_string(axis) +
+               " the dimension ID " + std::to_string(c.ids[axis]) +
+               ", which is not that of the dimension scale attached to it",
+           c.subject);
+    }
+  }
 }
 
 void Reader::claim(const std::string& name, const std::string& subject) {
@@ -548,7 +720,7 @@ DsetInfo Reader::values(const std::string& name, hid_t type, std::size_t rank,
 }
 
 void Reader::check_coordinate(const std::string& name, const DsetInfo& info, const Attrs& attrs,
-                              const std::string& subject) const {
+                              const std::string& subject) {
   need(info.is_scale, "X6", quoted(name) + " is not a dimension scale", subject);
   const auto label = attrs.find("NAME");
   const std::string given = label == attrs.end() ? std::string() : label->second.as_text();
@@ -558,15 +730,17 @@ void Reader::check_coordinate(const std::string& name, const DsetInfo& info, con
        subject);
   need(attrs.count("DIMENSION_LIST") == 0, "X6",
        quoted(name) + " is a dimension scale with scales of its own", subject);
+  // Both a scale and a variable on that scale alone.
+  note_variable(name, attrs, {note_scale(name, attrs, subject)}, subject);
 }
 
 void Reader::check_dimension(const std::string& name, hsize_t length,
-                             const std::string& subject) const {
+                             const std::string& subject) {
   dimension(name, &length, subject);
 }
 
 hsize_t Reader::dimension(const std::string& name, const hsize_t* length,
-                          const std::string& subject) const {
+                          const std::string& subject) {
   const std::string path = at_root(name);
   const std::string outside = f_.stored_outside(path);
   need(outside.empty(), "X5", outside, subject);
@@ -587,6 +761,10 @@ hsize_t Reader::dimension(const std::string& name, const hsize_t* length,
        subject);
   need(attrs.count("DIMENSION_LIST") == 0, "X6",
        quoted(name) + " is a dimension scale with scales of its own", subject);
+  need(attrs.count(kDimIdsAttr) == 0, "X6",
+       "the dimension " + quoted(name) + " is not a variable and carries " + kDimIdsAttr,
+       subject);
+  note_scale(name, attrs, subject);
   return info.shape[0];
 }
 
@@ -612,12 +790,12 @@ DsetInfo Reader::layout_part(const std::string& name, const char* kind, hid_t ty
        quoted(name) + " is " + extents_text(info.shape) + " and its dimensions are " +
            extents_text(want),
        subject);
-  check_axes(info, scales, subject);
+  check_axes(name, info, attrs, scales, subject);
   return info;
 }
 
-void Reader::check_axes(const DsetInfo& info, const std::vector<std::string>& scales,
-                        const std::string& subject) const {
+void Reader::check_axes(const std::string& name, const DsetInfo& info, const Attrs& attrs,
+                        const std::vector<std::string>& scales, const std::string& subject) {
   need(!info.is_scale, "X6", subject + " is a dimension scale and should not be", subject);
   need(info.scales.size() == scales.size() && info.scale_keys.size() == scales.size(), "X6",
        subject + " does not have a dimension scale on every axis", subject);
@@ -633,6 +811,9 @@ void Reader::check_axes(const DsetInfo& info, const std::vector<std::string>& sc
              quoted(scales[axis]),
          subject);
   }
+  std::vector<std::string> keys;
+  for (const auto& axis : info.scale_keys) keys.push_back(axis.front());
+  note_variable(name, attrs, std::move(keys), subject);
 }
 
 template <class T>
@@ -705,7 +886,7 @@ std::vector<std::int64_t> Reader::read_rows() {
 
 Support Reader::read_support(const std::string& name, const std::vector<RawAttr>& raw) {
   const std::string subject = support_path(name);
-  const Attrs attrs = checked(raw, {{kKindAttr, AttrKind::Text}}, subject);
+  const Attrs attrs = checked(name, raw, {{kKindAttr, AttrKind::Text}}, subject);
   Support s;
   s.name = name;
 
@@ -734,7 +915,7 @@ Support Reader::read_support(const std::string& name, const std::vector<RawAttr>
        quoted(points) + " is not sites x 2 for the " + std::to_string(sites) + " sites of " +
            quoted(name),
        subject);
-  check_axes(point_info, {name, kXyDim}, subject);
+  check_axes(points, point_info, point_attrs, {name, kXyDim}, subject);
   s.points = read_all<double>(points, point_info, DType::Float64, subject);
   return s;
 }
@@ -742,7 +923,7 @@ Support Reader::read_support(const std::string& name, const std::vector<RawAttr>
 Support Reader::read_changing_support(const std::string& name, const std::vector<RawAttr>& raw,
                                       std::size_t rows) {
   const std::string subject = support_path(name);
-  const Attrs attrs = checked(raw, {{kKindAttr, AttrKind::Text}}, subject);
+  const Attrs attrs = checked(name, raw, {{kKindAttr, AttrKind::Text}}, subject);
   // Every part is claimed and decided by its attributes, type, rank,
   // storage, extents and scales, and the lengths by the core, before any
   // vector is read. Each dataset's length is its dimension's (X5); how the
@@ -810,7 +991,7 @@ Axis Reader::read_axis(const std::string& name, const std::string& kind,
   a.name = name;
   if (kind == kCoordinatesKind) {
     const Attrs attrs =
-        checked(raw, {{kKindAttr, AttrKind::Text}, {kUnitsAttr, AttrKind::Text}}, subject);
+        checked(name, raw, {{kKindAttr, AttrKind::Text}, {kUnitsAttr, AttrKind::Text}}, subject);
     const auto units = attrs.find(kUnitsAttr);
     need(units != attrs.end(), "X9", subject + " has no units", subject);
     a.units = units->second.as_text();
@@ -825,7 +1006,7 @@ Axis Reader::read_axis(const std::string& name, const std::string& kind,
   }
   a.kind = AxisKind::Labels;
   const Attrs attrs =
-      checked(raw, {{kKindAttr, AttrKind::Text}, {kLabelsAttr, AttrKind::Text}}, subject);
+      checked(name, raw, {{kKindAttr, AttrKind::Text}, {kLabelsAttr, AttrKind::Text}}, subject);
   const auto labels = attrs.find(kLabelsAttr);
   need(labels != attrs.end(), "X2", subject + " is a label axis and has no " + kLabelsAttr,
        subject);
@@ -866,16 +1047,18 @@ Quantity Reader::read_quantity(const std::string& name, const std::string& kind,
   Attrs attrs;
   if (kind == kNodeKind) {
     q.association = Association::Node;
-    attrs = checked(raw, {{kKindAttr, AttrKind::Text}, {kUnitsAttr, AttrKind::Text},
-                          {kSupportAttr, AttrKind::Text}, {kAxesAttr, AttrKind::Text}},
+    attrs = checked(name, raw,
+                    {{kKindAttr, AttrKind::Text}, {kUnitsAttr, AttrKind::Text},
+                     {kSupportAttr, AttrKind::Text}, {kAxesAttr, AttrKind::Text}},
                     subject);
     const auto support = attrs.find(kSupportAttr);
     need(support != attrs.end(), "X2", subject + " is a node quantity and names no support",
          subject);
     q.support = support->second.as_text();
   } else {
-    attrs = checked(raw, {{kKindAttr, AttrKind::Text}, {kUnitsAttr, AttrKind::Text},
-                          {kAxesAttr, AttrKind::Text}},
+    attrs = checked(name, raw,
+                    {{kKindAttr, AttrKind::Text}, {kUnitsAttr, AttrKind::Text},
+                     {kAxesAttr, AttrKind::Text}},
                     subject);
     // The kind says whether a row quantity has fixed axes: a scalar has
     // none, an array one or more.
@@ -924,7 +1107,7 @@ Quantity Reader::read_quantity(const std::string& name, const std::string& kind,
     }
     throw Error("X5", subject + " is not " + axes_text + " (" + extents_text + ")", subject);
   }
-  check_axes(info, scales, subject);
+  check_axes(name, info, attrs, scales, subject);
   const auto units = attrs.find(kUnitsAttr);
   need(units != attrs.end(), "X9", subject + " has no units", subject);
   q.units = units->second.as_text();
@@ -951,7 +1134,7 @@ std::vector<std::uint8_t> Reader::read_reasons(const std::string& name,
   const DsetInfo info = values(plane, H5T_STD_U8LE, want.size(), subject);
   need(info.shape == want, "X5", quoted(plane) + " does not have the shape of " + quoted(name),
        subject);
-  check_axes(info, scales, subject);
+  check_axes(plane, info, attrs, scales, subject);
   // In memory an empty vector means there was no plane. Reject an
   // explicitly empty plane before that distinction disappears.
   auto reasons = read_all<std::uint8_t>(plane, info, DType::UInt8, subject);
@@ -962,8 +1145,9 @@ std::vector<std::uint8_t> Reader::read_reasons(const std::string& name,
 Correspondence Reader::read_correspondence(const std::string& name,
                                            const std::vector<RawAttr>& raw) {
   const std::string subject = correspondence_path(name);
-  const Attrs attrs = checked(raw, {{kKindAttr, AttrKind::Text}, {kFromAttr, AttrKind::Text},
-                                    {kToAttr, AttrKind::Text}},
+  const Attrs attrs = checked(name, raw,
+                              {{kKindAttr, AttrKind::Text}, {kFromAttr, AttrKind::Text},
+                               {kToAttr, AttrKind::Text}},
                               subject);
   const auto from = attrs.find(kFromAttr);
   const auto to = attrs.find(kToAttr);
@@ -981,7 +1165,7 @@ Correspondence Reader::read_correspondence(const std::string& name,
   const std::string dim = pairs_of(name);
   claim(dim, subject);
   check_dimension(dim, info.shape[0], subject);
-  check_axes(info, {dim, kEndDim}, subject);
+  check_axes(name, info, attrs, {dim, kEndDim}, subject);
   const std::vector<std::int64_t> pairs = read_all<std::int64_t>(name, info, DType::Int64, subject);
   const std::size_t n = pairs.size() / 2;
   c.from_sites.resize(n);
@@ -1005,17 +1189,14 @@ Attrs Reader::read_root(Content want) {
   bool is_model = false;
   for (const RawAttr& a : root_raw) {
     if (a.name != kContentAttr) continue;
-    need(!a.too_large && internal::is_spec_string(a.type), "X4",
-         std::string("the file: the attribute ") + kContentAttr +
-             " is not a scalar fixed-length UTF-8 string",
-         "the file");
+    check_text(a, "the file", "the file");
     need(a.value.as_text() == kModelContent, "X2",
          std::string("the file holds ") + quoted(a.value.as_text()) + "; " + kContentAttr +
              " is " + quoted(kModelContent) + " or absent",
          "the file");
     is_model = true;
   }
-  const Attrs root = is_model ? checked(root_raw,
+  const Attrs root = is_model ? checked("/", root_raw,
                                         {{kMarkerAttr, AttrKind::Text},
                                          {kContentAttr, AttrKind::Text},
                                          {kFileIdAttr, AttrKind::Text},
@@ -1024,7 +1205,7 @@ Attrs Reader::read_root(Content want) {
                                          {kNoteAttr, AttrKind::Text},
                                          {kMarkingAttr, AttrKind::Text}},
                                         "the file")
-                              : checked(root_raw,
+                              : checked("/", root_raw,
                                         {{kMarkerAttr, AttrKind::Text},
                                          {kFileIdAttr, AttrKind::Text},
                                          {kRevisionAttr, AttrKind::Int},
@@ -1078,8 +1259,7 @@ std::vector<Named> Reader::named_objects() {
     n.raw = raw_attributes(name, quoted(name));
     for (const RawAttr& a : n.raw) {
       if (a.name != kKindAttr) continue;
-      need(!a.too_large && internal::is_spec_string(a.type), "X4",
-           quoted(name) + ": the attribute " + kKindAttr + " is not a scalar UTF-8 string", name);
+      check_text(a, quoted(name), name);
       n.kind = a.value.as_text();
     }
     need(!n.kind.empty(), "X2", quoted(name) + " has no " + kKindAttr, name);
@@ -1174,6 +1354,7 @@ Study Reader::read() {
                           : "the file holds " + quoted(*unclaimed_.begin()) +
                                 ", which this draft does not define",
        "");
+  check_dimension_ids();
   validate(study);
   return study;
 }
@@ -1227,7 +1408,7 @@ void Reader::read_operator(Model& m) {
        quoted(kPayload) + " holds " + std::to_string(info.shape[0]) + " bytes and its dimension " +
            quoted(kPayloadDim) + " is of length " + std::to_string(n),
        subject);
-  check_axes(info, {kPayloadDim}, subject);
+  check_axes(kPayload, info, attrs, {kPayloadDim}, subject);
   m.payload = read_all<std::uint8_t>(kPayload, info, DType::UInt8, subject);
 }
 
@@ -1257,6 +1438,7 @@ Model Reader::read_model() {
                           : "the file holds " + quoted(*unclaimed_.begin()) +
                                 ", which a model does not hold",
        "");
+  check_dimension_ids();
   validate_model(m);
   return m;
 }

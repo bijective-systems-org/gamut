@@ -80,6 +80,15 @@ if(GAMUT_BUILD_TESTS)
     add_test(NAME exchange_example_glue
              COMMAND ${Python3_EXECUTABLE} ${GAMUT_EXCHANGE_DIR}/examples/glue_test.py
                      $<TARGET_FILE:gamut>)
+    execute_process(COMMAND ${Python3_EXECUTABLE} -c "import h5py, netCDF4"
+                    RESULT_VARIABLE GAMUT_EXCHANGE_NETCDF OUTPUT_QUIET ERROR_QUIET)
+    if(GAMUT_EXCHANGE_NETCDF EQUAL 0)
+      add_test(NAME exchange_netcdf_interop
+               COMMAND ${Python3_EXECUTABLE} ${GAMUT_EXCHANGE_DIR}/tests/netcdf_interop.py
+                       $<TARGET_FILE:gamut>)
+    else()
+      message(STATUS "exchange: h5py or netCDF4 not found; netCDF interchange not tested")
+    endif()
   else()
     message(STATUS "exchange: Python 3.11+ with NumPy not found; Python examples not tested")
   endif()

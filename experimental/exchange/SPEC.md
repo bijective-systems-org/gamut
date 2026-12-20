@@ -337,10 +337,11 @@ plus one and `gamut_samples_S` counts sampled sites. If any support
 changes, define one shared dimension without a variable,
 `gamut_row_boundary`, of length rows plus one.
 
-- String attributes are scalar, fixed-length, UTF-8, NUL-padded; integer
-  attributes are scalar little-endian int64. Values are little-endian
-  int64 or IEEE float64, and reason codes uint8, exactly; no other type is
-  converted.
+- The draft writer stores text attributes as scalar, fixed-length,
+  NUL-padded UTF-8. Integer attributes are scalar little-endian int64.
+  A reader also accepts the equivalent netCDF encodings below. Dataset
+  values are little-endian int64 or IEEE float64, and reason codes
+  uint8, exactly. There is no numeric conversion.
 - A coordinate variable is a dimension scale whose `NAME` is its link name.
   A dimension without variable is a dimension scale whose `NAME` begins
   `This is a netCDF dimension but not a netCDF variable.`, as netCDF-C
@@ -373,11 +374,41 @@ changes, define one shared dimension without a variable,
   whole, so a region of an allocated one that was never written cannot be
   told from one written; the reader does not try.
 - Allowed HDF5 and netCDF machinery attributes: `CLASS`, `NAME`,
-  `REFERENCE_LIST`, `DIMENSION_LIST`, `_NCProperties`. Any other attribute,
-  member, link kind or `gamut_kind` is unknown and refused.
+  `REFERENCE_LIST`, `DIMENSION_LIST`, `_NCProperties` and the dimension
+  indices below. Any other attribute, member, link kind or `gamut_kind`
+  is unknown and refused.
 - Supports, axes, quantities and correspondences read back in byte order
   of their names; the writer takes them in any order. A quantity's fixed
   axes, an axis's positions and a support's sites keep their order.
+
+### 3.1 Reading a netCDF writer's file
+
+A netCDF writer may use `NC_CHAR` for text. The HDF5 attribute is then
+a scalar fixed-length string tagged ASCII with NUL termination. Its
+entire contents are UTF-8 bytes, with no NUL byte. Preserve leading and
+trailing spaces. A variable-length `NC_STRING` is outside this encoding.
+An integer attribute can also be a one-dimensional, one-element array of
+little-endian int64. In particular a revision never passes through a float.
+
+Some netCDF writers record dimension numbers as well as attaching HDF5
+scales. Both declarations have to agree. A file has either no dimension
+indices or the complete set:
+
+- Every dimension scale, including one without a coordinate variable,
+  has a scalar `_Netcdf4Dimid`. The IDs in a file are a permutation of
+  0 through the number of dimensions minus one.
+- Every variable has a one-dimensional `_Netcdf4Coordinates` attribute,
+  one ID per dimension in order. A coordinate variable names its own
+  dimension. A scale without a variable has no such attribute. On a
+  data variable netCDF-C may also repeat its first dimension number
+  as `_Netcdf4Dimid`. If present it must agree with the first entry.
+- Both attributes use little-endian signed int32. They occur only on the
+  objects above. A wrong type or shape fails X4. Incomplete or conflicting
+  dimension declarations fail X6, including a swap of two equal extents.
+
+The numbers are local to this encoding. A copy may use different numbers
+or omit both attributes. Dimension names, order and associations remain
+the same.
 
 ## 4. Rules
 
@@ -392,7 +423,7 @@ message.
 | X3 | an illegal, reserved, too long or duplicate name; an illegal, empty or too long label; a correspondence on a changing support, a reference to a name that does not exist, including a fixed axis that is not an axis; a quantity using one axis twice |
 | X4 | a dataset or attribute not of its exact type |
 | X5 | a wrong rank or extent, a value array or reason plane whose length does not match its axes, a block reaching past its quantity or a quantity finished short (section 2.8), a label axis whose labels and positions differ in number, a resizable, chunked, compact, filtered or external dataset, a nonempty value dataset whose storage is not allocated |
-| X6 | a missing, extra, mislabeled or wrong dimension scale, including a quantity or its reason plane attached to another support or axis than the quantity declares, or to its declared axes in another order |
+| X6 | a missing, extra, mislabeled or wrong dimension scale, including a quantity or its reason plane attached to another support or axis than the quantity declares, or to its declared axes in another order; inconsistent or incomplete netCDF dimension indices |
 | X7 | negative or duplicate row, instance or local site IDs; duplicate coordinates of an axis or labels of an axis; label axis positions other than 0 to n - 1 in order; correspondence IDs absent from their support or repeated on one side; a correspondence of a support with itself or with no pairs |
 | X8 | a nonfinite number, or one equal to the netCDF float64 default fill value, other than a missing quantity value |
 | X9 | a missing units string, or one that does not parse |
