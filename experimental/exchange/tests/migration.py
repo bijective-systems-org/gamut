@@ -92,10 +92,12 @@ def succeeds(*args, records):
     return {(p, a): s for s, p, a, _ in items}, receipt
 
 
-def refused(*args, target=None, code=1):
+def refused(*args, target=None, code=1, message=None):
     before = stamp(target) if target and target.exists() else None
     rc, items, receipt, shown = run(*args)
     check(rc == code, f"expected exit {code}: {shown}")
+    if message is not None:
+        check(message in shown, shown)
     check(code != 2 or not receipt, f"{shown}; blocked source printed {sorted(receipt)}")
     if target:
         check((stamp(target) if target.exists() else None) == before, f"{shown}; {target} touched")
@@ -1407,7 +1409,9 @@ def model_declarations(root):
                 op.attrs.modify(key, {"inputs": b"wall/coating", "outputs": b"loss",
                                       "type": b"example.surface/2"}[key])
         prior = stamp(altered)
-        refused("restore", src, altered, out, before[1], prior[1], target=out)
+        message = "draft differs from source model" if key in (
+            "inputs", "outputs", "type", "value", "columns", "marking", "bound") else None
+        refused("restore", src, altered, out, before[1], prior[1], target=out, message=message)
         check(before == stamp(src) and prior == stamp(altered), f"{key}: changed an input")
 
     # A model can be valid for the original reader yet not representable

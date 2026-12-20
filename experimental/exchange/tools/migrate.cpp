@@ -328,7 +328,11 @@ int run(int argc, char** argv) {
   if (const auto* c = std::get_if<ex::Contract>(&expected)) ex::validate_contract(*c);
   else ex::validate(std::get<ex::Study>(expected));
   if (restore) {
-    if (!same(actual, expected)) throw runtime_error("draft differs from source projection");
+    if (!same(actual, expected)) {
+      throw runtime_error(std::holds_alternative<ex::Contract>(expected)
+                              ? "draft differs from source model"
+                              : "draft differs from source study");
+    }
     layout(expected).metadata.file_id.reset();
   }
 
