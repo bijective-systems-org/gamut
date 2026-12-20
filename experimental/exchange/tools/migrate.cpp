@@ -78,15 +78,24 @@ void write_legacy(const ex::Study& study, const ex::LegacyPlan& source, const st
     batch.runs = static_cast<std::int64_t>(study.rows.size());
     batch.ids = study.rows;
     for (const auto& q : study.quantities) {
-      core::Result r;
-      r.name = q.name;
-      r.where = "scalar";
-      r.units = q.units;
-      r.dtype = q.values.dtype();
-      writer->declare_result(r);
+      const DType type = q.values.dtype();
+      if (q.role.empty()) {
+        core::Result r;
+        r.name = q.name;
+        r.where = "scalar";
+        r.units = q.units;
+        r.dtype = type;
+        writer->declare_result(r);
+      } else if (q.axes.empty()) {
+        writer->declare_parameter({q.name, q.role, q.units, type, q.lower, q.upper, ""});
+      } else {
+        const auto length = static_cast<std::int64_t>(study.find_axis(q.axes.front())->size());
+        writer->declare_array({q.name, q.role, q.units, type, length, q.lower, q.upper});
+      }
       if (batch.runs) {
         q.values.visit([&](const auto& values) {
-          batch.values.emplace(q.name, core::Column::of(r.dtype, values.data(), batch.runs));
+          const auto n = static_cast<std::int64_t>(values.size());
+          batch.values.emplace(q.name, core::Column::of(type, values.data(), n));
         });
       }
     }

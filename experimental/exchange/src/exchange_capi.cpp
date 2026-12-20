@@ -286,7 +286,8 @@ void write_block(const ex::Quantity& q, const ex::Block& block, const BlockCount
 const ex::Axis& axis_of(const gamut_exchange* s, int64_t index, ex::AxisKind kind) {
   const ex::Axis& a = at_index(study_of(s).axes, index, "axis");
   need(a.kind == kind, "\"" + a.name + "\" is a " +
-                           (a.kind == ex::AxisKind::Coordinates ? "coordinate" : "label") +
+                           (a.kind == ex::AxisKind::Coordinates ? "coordinate"
+                            : a.kind == ex::AxisKind::Index ? "positional" : "label") +
                            " axis");
   return a;
 }
@@ -501,6 +502,51 @@ int gamut_exchange_add_typed_quantity(gamut_exchange* s, const char* name, const
   }
 }
 
+int gamut_exchange_declare_input(gamut_exchange* s, const char* quantity, const char* role,
+                                 int has_limits, double lower, double upper, gamut_error* err) {
+  try {
+    clear(err);
+    ex::Study& study = buildable(s);
+    const std::string name = text_in(quantity, kMaxInputBytes, "the quantity");
+    ex::Quantity* q = nullptr;
+    for (ex::Quantity& candidate : study.quantities) {
+      if (candidate.name == name) q = &candidate;
+    }
+    need(q != nullptr, "the study has no quantity \"" + name + "\"");
+    // NULL and "" stay apart: the core refuses an empty role.
+    std::optional<std::string> given;
+    if (role != nullptr) given = text_in(role, kMaxInputBytes, "the role");
+    const bool limited = has_limits != 0;
+    ex::declare_input(*q, given, limited ? std::optional<double>(lower) : std::nullopt,
+                      limited ? std::optional<double>(upper) : std::nullopt);
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_quantity_input(const gamut_exchange* s, int64_t index, int* declared,
+                                  char* role, size_t role_size, int* has_limits, double* lower,
+                                  double* upper, gamut_error* err) {
+  try {
+    clear(err);
+    const ex::Quantity& q = quantity_at(s, index);
+    const bool any = !q.role.empty();
+    if (any) text_fits(q.role, role, role_size, "the role");
+    put(declared, any ? 1 : 0);
+    if (!any) return 0;
+    text_out(q.role, role, role_size, "the role");
+    put(has_limits, q.lower ? 1 : 0);
+    if (q.lower) {
+      put(lower, *q.lower);
+      put(upper, *q.upper);
+    }
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
 int gamut_exchange_begin_quantity(gamut_exchange* s, const char* name, const char* units,
                                   const char* support, const char* const* axes, int64_t n_axes,
                                   int64_t* n_values, gamut_error* err) {
@@ -568,6 +614,23 @@ int gamut_exchange_add_coordinate_axis(gamut_exchange* s, const char* name, cons
     a.units = text_in(units, kMaxInputBytes, "the units");
     axis_room(study, n, ex::kMaxAxisLength, "coordinates");
     a.coordinates = array_in(coordinates, n, ex::kMaxAxisLength, "coordinates");
+    add_axis_to(study, std::move(a));
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_add_index_axis(gamut_exchange* s, const char* name, int64_t n,
+                                  gamut_error* err) {
+  try {
+    clear(err);
+    ex::Study& study = buildable(s);
+    ex::Axis a;
+    a.name = text_in(name, kMaxInputBytes, "the name");
+    a.kind = ex::AxisKind::Index;
+    axis_room(study, n, ex::kMaxAxisLength, "positions");
+    a.length = static_cast<std::size_t>(n);
     add_axis_to(study, std::move(a));
     return 0;
   } catch (...) {
@@ -1014,7 +1077,8 @@ int gamut_exchange_axis(const gamut_exchange* s, int64_t index, char* name, size
     text_out(a.name, name, name_size, "the name");
     text_out(a.units, units, units_size, "the units");
     put(kind, a.kind == ex::AxisKind::Coordinates ? int(GAMUT_EXCHANGE_COORDINATES)
-                                                  : int(GAMUT_EXCHANGE_LABELS));
+              : a.kind == ex::AxisKind::Index ? int(GAMUT_EXCHANGE_INDEX)
+                                               : int(GAMUT_EXCHANGE_LABELS));
     put(length, count_of(a.size()));
     return 0;
   } catch (...) {

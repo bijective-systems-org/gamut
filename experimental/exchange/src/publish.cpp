@@ -77,7 +77,7 @@ bool same_support(const Support& a, const Support& b) {
 
 bool same_axis(const Axis& a, const Axis& b) {
   return a.kind == b.kind && a.units == b.units && a.coordinates == b.coordinates &&
-         a.labels == b.labels;
+         a.labels == b.labels && a.size() == b.size();
 }
 
 // Two values of one type the same: a present floating one equal with the
@@ -112,7 +112,7 @@ bool same_numbers(const Quantity& a, const Quantity& b) {
 
 bool same_values(const Quantity& a, const Quantity& b) {
   return a.units == b.units && a.association == b.association && a.support == b.support &&
-         a.axes == b.axes && same_numbers(a, b);
+         a.axes == b.axes && same_declaration(a, b) && same_numbers(a, b);
 }
 
 bool same_pairs(const Correspondence& a, const Correspondence& b) {

@@ -70,7 +70,7 @@ enum {
 };
 
 /* The kinds of a fixed axis, for gamut_exchange_axis. */
-enum { GAMUT_EXCHANGE_COORDINATES = 1, GAMUT_EXCHANGE_LABELS = 2 };
+enum { GAMUT_EXCHANGE_COORDINATES = 1, GAMUT_EXCHANGE_LABELS = 2, GAMUT_EXCHANGE_INDEX = 3 };
 
 /* What a dimension of a quantity is, for gamut_exchange_quantity_dimension:
  * the rows, the sites of its fixed support, a fixed axis, or the sampled
@@ -195,6 +195,9 @@ GAMUT_API int gamut_exchange_add_coordinate_axis(gamut_exchange* s, const char* 
 GAMUT_API int gamut_exchange_add_label_axis(gamut_exchange* s, const char* name,
                                             const char* const* labels, int64_t n,
                                             gamut_error* err);
+/* An ordered axis with positions 0 through n-1, no coordinates or labels. */
+GAMUT_API int gamut_exchange_add_index_axis(gamut_exchange* s, const char* name,
+                                            int64_t n, gamut_error* err);
 /* A quantity with fixed axes.  Its dimensions are the rows; when support is
  * neither NULL nor "", that support's sites (for a changing support, the
  * one sampled-site dimension in place of both); then axes[0] to
@@ -245,6 +248,35 @@ GAMUT_API int gamut_exchange_add_typed_quantity(gamut_exchange* s, const char* n
                                                 int dtype, const void* values, int64_t n_values,
                                                 const uint8_t* reasons, int64_t n_reasons,
                                                 gamut_error* err);
+/* --- Input declarations --------------------------------------------------------
+ * A quantity may declare that it is an explanatory input of the study: its
+ * role is "design", "condition" or "time", optionally with a lower and an
+ * upper limit.  Only a scalar or array quantity of any element type, with
+ * no missing value, declares one; a time is a scalar quantity.  The limits
+ * are finite, not netCDF's default double fill value, lower <= upper, and
+ * kept bit for bit; they describe the input, and no value is checked
+ * against them.  A quantity that declares nothing has no role and no limits.
+ *
+ * gamut_exchange_declare_input sets the declaration of the quantity named
+ * `quantity`, already in the study, replacing any it had: role NULL
+ * declares nothing, and then has_limits is 0; has_limits nonzero gives the
+ * limits lower and upper, which are read only then.  A role of "" is
+ * refused, never taken for NULL.  The whole declaration is decided before
+ * the quantity changes (X2, X7, X8, X12); a refusal leaves it as it was.
+ * It is a builder, refusing what the builders refuse.
+ *
+ * gamut_exchange_quantity_input describes the declaration of quantity
+ * `index`: *declared is 1 when it has a role, when role (role_size bytes;
+ * GAMUT_EXCHANGE_NAME_SIZE hold any) and *has_limits are filled, and lower
+ * and upper too when *has_limits is 1; 0 otherwise, when every other output
+ * is left as it is.  Nothing is written unless role fits. */
+GAMUT_API int gamut_exchange_declare_input(gamut_exchange* s, const char* quantity,
+                                           const char* role, int has_limits, double lower,
+                                           double upper, gamut_error* err);
+GAMUT_API int gamut_exchange_quantity_input(const gamut_exchange* s, int64_t index,
+                                            int* declared, char* role, size_t role_size,
+                                            int* has_limits, double* lower, double* upper,
+                                            gamut_error* err);
 /* --- Supplying a quantity in parts (SPEC.md section 2.8) -------------------
  * A quantity may be supplied in consecutive blocks instead of one array, so
  * the producer need not assemble a copy of the whole.  The study holds its
@@ -305,7 +337,7 @@ GAMUT_API int gamut_exchange_open(const char* path, gamut_exchange** out, gamut_
  * revision as its parent.  base has a file_id and a revision below
  * `revision`; batch has no file_id, revision, parent_revision or note, the
  * marking of base, new row IDs, and the same supports, axes, quantities
- * and correspondences (rules R1 to R4).  For changing supports the
+ * (input declarations included) and correspondences (rules R1 to R4).  For changing supports the
  * revision keeps the base catalog and appends new instances in batch
  * catalog order.  Match shared instances by ID and their sites by local
  * ID.  Each site must have the same point in both files.  Its values
@@ -520,8 +552,8 @@ GAMUT_API int gamut_exchange_typed_block(
     int64_t extents_capacity, int dtype, void* values, int64_t values_capacity, uint8_t* reasons,
     int64_t reasons_capacity, int64_t* instance_ids, int64_t ids_capacity, int64_t* row_offsets,
     int64_t offsets_capacity, int64_t* n_values, int64_t* n_missing, gamut_error* err);
-/* A fixed axis: kind is GAMUT_EXCHANGE_COORDINATES or _LABELS; units are ""
- * for a label axis; *length is its number of positions. */
+/* A fixed axis: GAMUT_EXCHANGE_COORDINATES, _LABELS or _INDEX. Only
+ * coordinates have units. *length gives the number of positions. */
 GAMUT_API int gamut_exchange_axis(const gamut_exchange* s, int64_t index, char* name,
                                   size_t name_size, int* kind, char* units, size_t units_size,
                                   int64_t* length, gamut_error* err);

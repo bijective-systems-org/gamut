@@ -437,9 +437,15 @@ precision, even in an empty table. Values must be finite. The draft also exclude
 `9.969209968386869e+36` because readers can interpret it as missing.
 The reader checks exact numeric types, row IDs and the limits of both
 writers. A nonempty portion marking becomes the draft marking byte for
-byte. An empty marking means none. Parameters, labels,
-relations, arrays, meshes, models, unknown attributes and even a title
-block the operation.
+byte. An empty marking means none.
+
+Parameters and array inputs keep their roles, bounds, types and units.
+Each array gets its own index axis, including arrays of length one. The
+axis records position alone. The name `index_1`, `index_2`, … uses the
+first free number in order, skipping names already in the file. The
+optional CF coordinate list on a result must match the list the original
+writer would regenerate. Labels, time groups, relations, meshes, models,
+unknown attributes and a title still block the operation.
 
 For a scalar table the report checks each eligible column even when
 another column or an attribute prevents migration. If the file contains

@@ -100,6 +100,10 @@ const Quantity& input_of(const Model& m, const Study& query) {
   need(q->axes.empty(), "P2",
        qp + " has fixed axes in the query; the model's input has one value per row and site",
        qp);
+  // The prediction's input carries no declaration, so it copies none away.
+  need(q->role.empty(), "P2",
+       qp + " declares an input role in the query, which a prediction's input does not carry",
+       qp);
   need(q->units == p.units, "P2",
        qp + " is in " + quoted(q->units) + " in the query and " + quoted(p.units) +
            " at the model's input",
@@ -231,6 +235,10 @@ Model model_ports(const Study& layout, const std::string& input, const std::stri
     // Even one of length 1: an axis is part of what a value means.
     need(q->axes.empty(), "M3",
          quantity_path(name) + " has fixed axes; a port has one value per row and site", path);
+    // A port records no input declaration, so it takes no quantity with one.
+    need(q->role.empty(), "M3",
+         quantity_path(name) + " declares an input role, which a model's port does not carry",
+         path);
     // A prediction takes and gives float64 values, so a port is float64.
     need(q->values.dtype() == DType::Float64, "M3",
          quantity_path(name) + " holds " + dtype_name(q->values.dtype()) +

@@ -35,7 +35,7 @@ SUPPORTS, QUANTITIES, AXES = 1, 2, 4  # GAMUT_EXCHANGE_SUPPORTS, _QUANTITIES, _A
 PRESENT, NOT_OBSERVED, FAILED, WITHHELD = 0, 1, 2, 3
 REASON_NAMES = {PRESENT: "present", NOT_OBSERVED: "not observed", FAILED: "failed",
                 WITHHELD: "withheld"}
-_AXIS_KINDS = {1: "coordinates", 2: "labels"}  # GAMUT_EXCHANGE_COORDINATES, _LABELS
+_AXIS_KINDS = {1: "coordinates", 2: "labels", 3: "index"}
 _ROLES = {1: "row", 2: "sites", 3: "axis", 4: "samples"}  # GAMUT_EXCHANGE_*_DIMENSION
 # GAMUT_EXCHANGE_FIXED_SUPPORT, _CHANGING_SUPPORT
 _SUPPORT_KINDS = {1: "fixed", 2: "changing"}
@@ -95,6 +95,7 @@ _SIGNATURES = {
                   _ERR]),
     "gamut_exchange_add_quantity": (C.c_int, [_H, _S, _S, _S, _F64P, _I64, _ERR]),
     "gamut_exchange_add_coordinate_axis": (C.c_int, [_H, _S, _S, _F64P, _I64, _ERR]),
+    "gamut_exchange_add_index_axis": (C.c_int, [_H, _S, _I64, _ERR]),
     "gamut_exchange_add_label_axis": (C.c_int, [_H, _S, _SP, _I64, _ERR]),
     "gamut_exchange_create": (C.c_int, [_H, _S, _ERR]),
     "gamut_exchange_open": (C.c_int, [_S, _HP, _ERR]),
@@ -333,6 +334,10 @@ class Study:
         self._call("gamut_exchange_add_coordinate_axis", _text(name, "name"),
                    _text(units, "units"), _f64p(coordinates), coordinates.size)
 
+    def add_index_axis(self, name: str, length: int) -> None:
+        """Positions with no physical coordinates or labels."""
+        self._call("gamut_exchange_add_index_axis", _text(name, "name"), _int64(length, "length"))
+
     def add_label_axis(self, name: str, labels: list[str] | tuple[str, ...]) -> None:
         """A fixed labeled axis, its labels kept in the given order."""
         encoded = _names(labels, f"{name} labels")
@@ -522,13 +527,15 @@ class Study:
 
     def axis(self, name: str) -> tuple[str, str, np.ndarray | list[str]]:
         """("coordinates", units, float64 coordinates) or ("labels", "",
-        labels), each in the producer's order."""
+        labels) or ("index", "", integer positions) in stored order."""
         i = self._find(AXES, name)
         kind, units, n = C.c_int(), C.create_string_buffer(NAME_SIZE), _I64()
         self._call("gamut_exchange_axis", i, None, 0, C.byref(kind), units, NAME_SIZE,
                    C.byref(n))
         kind_name = _AXIS_KINDS[kind.value]
-        if kind_name == "coordinates":
+        if kind_name == "index":
+            positions = np.arange(n.value, dtype=np.int64)
+        elif kind_name == "coordinates":
             positions = np.empty(n.value, dtype=np.float64)
             self._call("gamut_exchange_axis_coordinates", i, _f64p(positions), positions.size)
         else:

@@ -122,9 +122,9 @@ struct Support {
   bool changing() const { return kind == SupportKind::Changing; }
 };
 
-enum class AxisKind { Coordinates, Labels };
+enum class AxisKind { Coordinates, Labels, Index };
 
-// A fixed axis, independent of rows and supports: a numeric coordinate
+// An index axis has only a length. Other fixed axes have a numeric coordinate
 // space (finite, unique float64 coordinates with units) or a labeled
 // component space (unique names, no units). Position k is coordinates[k]
 // or labels[k], in the producer's order, which is kept.
@@ -135,7 +135,10 @@ struct Axis {
   std::vector<double> coordinates;    // coordinates only
   std::vector<std::string> labels;    // labels only
 
+  std::size_t length = 0;             // index only
+
   std::size_t size() const {
+    if (kind == AxisKind::Index) return length;
     return kind == AxisKind::Coordinates ? coordinates.size() : labels.size();
   }
 };
@@ -222,6 +225,13 @@ class QuantityValues {
 // missing. A missing value is NaN and a present one finite; neither is ever
 // inferred from the other. An int64 quantity misses no value, so it has no
 // reasons: no integer stands for a missing one.
+//
+// `role`, `lower` and `upper` are its input declaration: an empty role
+// declares nothing; otherwise the quantity is an explanatory input of the
+// role kDesignRole, kConditionRole or kTimeRole, a complete scalar or array
+// quantity (a time a scalar), optionally with finite limits lower <= upper,
+// both or neither. The limits describe the input; no value is checked
+// against them. check_declaration decides it.
 struct Quantity {
   std::string name;
   std::string units;
@@ -230,7 +240,15 @@ struct Quantity {
   std::vector<std::string> axes;
   QuantityValues values;
   std::vector<std::uint8_t> reasons;
+  std::string role;
+  std::optional<double> lower;
+  std::optional<double> upper;
 };
+
+// The roles an input declaration names.
+const char kDesignRole[] = "design";
+const char kConditionRole[] = "condition";
+const char kTimeRole[] = "time";
 
 // The float64 values of `q`. A quantity of another type is refused, with no
 // rule: `call`, as messages name it, reads float64 values only and converts
@@ -591,6 +609,24 @@ void check_values(const Quantity& q, const std::string& path);
 void check_value(double v, std::uint8_t code, std::uint64_t index, const std::string& path);
 void check_value(float v, std::uint8_t code, std::uint64_t index, const std::string& path);
 void check_value(std::int64_t v, std::uint8_t code, std::uint64_t index, const std::string& path);
+// The input declaration `role`, `lower`, `upper` for `q`, in place of its
+// own, decided whole: limits both or neither (X2) and only beside a role
+// (X2); the role "design", "condition" or "time" (X2); declared only on a
+// row quantity (X2), a time without fixed axes (X2), missing no value (X12);
+// each limit finite and not netCDF's default double fill value (X8), lower
+// <= upper (X7). An empty role with no limits declares nothing.
+void check_declaration(const Quantity& q, const std::string& role,
+                       const std::optional<double>& lower, const std::optional<double>& upper);
+// Gives `q` that declaration once check_declaration accepts it. An absent
+// role declares nothing; a role given as the empty string is refused (X2),
+// never read as absent. A refusal leaves `q` unchanged.
+void declare_input(Quantity& q, const std::optional<std::string>& role,
+                   std::optional<double> lower, std::optional<double> upper);
+// The same declaration: the same role and the same limits, present on both
+// or neither, each equal with the same sign, so 0 and -0 differ.
+bool same_declaration(const Quantity& a, const Quantity& b);
+// Everything of `q` but its declaration as check_quantity_shape and
+// check_values decide it, then the declaration (check_declaration).
 void check_quantity(const Study& study, const Quantity& q);
 void check_correspondence(const Study& study, const Correspondence& c);
 // `name` is legal and names nothing in `study` yet.
@@ -693,7 +729,8 @@ class QuantitySupply {
   template <class T>
   void append_as(const T* values, std::size_t n, const std::uint8_t* reasons);
   void check_room(std::size_t n) const;
-  // q_ against `study` as it is now: its name free, its declaration, room
+  // q_ against `study` as it is now: its name free, its declaration and its
+  // input declaration with the reasons supplied so far, room
   // for one more quantity and the bytes with its values, a plane when it has
   // one. Returns the values its shape holds; `others` is set to the bytes
   // the study holds without it.

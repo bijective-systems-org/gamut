@@ -324,6 +324,23 @@ def changing(lib: Library) -> None:
             check(type(refusal(action)) is kind, f"selection refused: {what}")
 
 
+def positions(lib: Library) -> None:
+    with lib.new_study() as study:
+        study.set_rows(np.array([4, 8], dtype=np.int64))
+        study.add_index_axis("slot", 1)
+        study.add_index_axis("position", 257)
+        study.add_index_axis("empty", 0)
+        for name, size in (("slot", 1), ("position", 257), ("empty", 0)):
+            kind, units, values = study.axis(name)
+            check(kind == "index" and units == "" and np.array_equal(values, np.arange(size)),
+                  "an index has positions only")
+        data = np.array([[2**53], [2**53 + 1]], dtype=np.int64)
+        study.add_typed_quantity("count", "1", data, axes=("slot",))
+        values, _ = study.block("count", np.array([8, 4], dtype=np.int64))
+        check(values.dtype == np.int64 and np.array_equal(values, data[::-1]),
+              "a length-one array keeps its independent axis")
+
+
 def main() -> None:
     if len(sys.argv) != 2:
         raise SystemExit("usage: python3 glue_test.py LIBRARY")
@@ -332,6 +349,7 @@ def main() -> None:
     shapes_and_proxies(lib)
     blocks(lib)
     changing(lib)
+    positions(lib)
     print("all checks passed")
 
 

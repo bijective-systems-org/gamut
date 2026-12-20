@@ -19,7 +19,8 @@ with:
   supports (section 2.5). A *coordinate axis* is a numeric coordinate
   space: zero or more unique float64 coordinates in the producer's order,
   with one units string. A *label axis* is a labeled component space: zero
-  or more unique names in the producer's order, without units.
+  or more unique names in the producer's order, without units. An
+  *index axis* gives the number of ordered positions.
 - **quantities**: zero or more named arrays, each with one element type
   and one units string. A *scalar* quantity has axes `[row]`, one value per row; an
   *array* quantity has axes `[row, A1, ..., Ak]`, k >= 1, without a
@@ -119,6 +120,9 @@ producer's order. It means what its kind and positions say, never what its
 length suggests: two axes of the same length are different axes, and an
 axis of length 1 is still an axis.
 
+- An index axis has 0 to 2^24 ordered positions numbered from zero.
+  Use it for an array whose producer gives only a length. It carries
+  neither coordinates nor labels, and has no units.
 - A coordinate axis has 0 to 2^24 coordinates, float64 as section 2.2,
   unique (0 and -0 are equal), and units as section 2.2.
 - A label axis has 0 to 256 labels, unique, each 1 to 64 bytes and a legal
@@ -129,6 +133,19 @@ A quantity's axes are identified by name; it cannot use one axis twice,
 so two occurrences of the same space (a matrix over one component set, for
 instance) need two axes. Any number of quantities share an axis, and an
 axis no quantity uses is allowed.
+
+### 2.5.1 Inputs
+
+A producer can give a complete row quantity one role. Use `design` for
+what varies in the design, `condition` for the operating conditions and
+`time` for the time of an observation. Time has one value per row. The
+other two roles allow a scalar or an array. Omitting the role makes no
+claim about how a quantity should be used.
+
+An input can have a lower and an upper bound in its own units. Give both
+as float64 values meeting section 2.2 with lower ≤ upper, or neither. For an array
+the bounds apply to each entry. They describe the producer's domain.
+A reader returns observations outside that domain unchanged.
 
 ### 2.6 Missing values
 
@@ -309,6 +326,7 @@ dimensions live in the root, as one namespace.
 | `S` (fixed support) | int64 `[S]`, coordinate variable: the site IDs | `gamut_kind` = `"support"` |
 | `gamut_points_S` | float64 `[S, gamut_xy]` | `gamut_kind` = `"points"`, `units` (of the coordinates) |
 | `A` (coordinate axis) | float64 `[A]`, coordinate variable: the coordinates | `gamut_kind` = `"coordinates"`, `units` |
+| `A` (index axis) | int64 `[A]`, positions 0 to n - 1 | `gamut_kind` = `"index"` |
 | `A` (label axis) | int64 `[A]`, coordinate variable: the positions 0 to n - 1 | `gamut_kind` = `"labels"`, `gamut_labels` = the labels joined by `/` |
 | `Q` (scalar quantity) | numeric `[row]` | `gamut_kind` = `"scalar"`, `units` |
 | `Q` (array quantity) | numeric `[row, A1, ..., Ak]`, k >= 1 | `gamut_kind` = `"array"`, `units`, `gamut_axes` = `"A1/.../Ak"` |
@@ -340,6 +358,9 @@ plus one and `gamut_samples_S` counts sampled sites. If any support
 changes, define one shared dimension without a variable,
 `gamut_row_boundary`, of length rows plus one.
 
+- Store an input's role in `gamut_role` and its optional bounds in
+  `gamut_lower` and `gamut_upper`. Bounds are little-endian IEEE float64
+  attributes, scalar or a one-element vector from a netCDF writer.
 - For each numeric quantity `Q`, omit `gamut_dtype` for float64.
   For float32 or int64, store that exact type name in `gamut_dtype`.
   The dataset must have the indicated element type, even for zero rows.
@@ -369,8 +390,8 @@ changes, define one shared dimension without a variable,
   `/`, which no name holds, so it reads back as exactly one list. A label
   axis with no labels has `gamut_labels` = `""`; a quantity without fixed
   axes has no `gamut_axes`, never an empty one. A scalar quantity never
-  has `gamut_axes` and an array quantity always has it. The positions of a label
-  axis are stored so that netCDF tools see an ordinary coordinate
+  has `gamut_axes` and an array quantity always has it. The positions of an index
+  or label axis are stored so that netCDF tools see an ordinary coordinate
   variable; the reader checks them.
 - A netCDF reader can report a zero-length dimension as unlimited. The
   draft stores a fixed snapshot even in that case. Updates create a new
@@ -427,17 +448,17 @@ message.
 | Rule | Refused |
 |---|---|
 | X1 | not HDF5; no `gamut_draft` marker; a marker other than `gamut-draft/2` |
-| X2 | unknown or unexpected content: attribute, member, group, link, `gamut_kind`, an object reached by more than one link, a missing required object; a label axis without `gamut_labels`, or with units or coordinates; an empty `gamut_axes`; a scalar quantity with `gamut_axes`, or an array quantity without it; a reason plane of no quantity, or not marked `"reasons"` |
+| X2 | unknown or unexpected content: attribute, member, group, link, `gamut_kind`, an object reached by more than one link, a missing required object; an invalid input role or unpaired bounds, an index axis with labels or units, a label axis without `gamut_labels`, or with units or coordinates; an empty `gamut_axes`; a scalar quantity with `gamut_axes`, or an array quantity without it; a reason plane of no quantity, or not marked `"reasons"` |
 | X3 | an illegal, reserved, too long or duplicate name; an illegal, empty or too long label; a correspondence on a changing support, a reference to a name that does not exist, including a fixed axis that is not an axis; a quantity using one axis twice |
 | X4 | a dataset or attribute not of its exact type |
 | X5 | a wrong rank or extent, a value array or reason plane whose length does not match its axes, a block reaching past its quantity or a quantity finished short (section 2.8), a label axis whose labels and positions differ in number, a resizable, chunked, compact, filtered or external dataset, a nonempty value dataset whose storage is not allocated |
 | X6 | a missing, extra, mislabeled or wrong dimension scale, including a quantity or its reason plane attached to another support or axis than the quantity declares, or to its declared axes in another order; inconsistent or incomplete netCDF dimension indices |
-| X7 | negative or duplicate row, instance or local site IDs; duplicate coordinates of an axis or labels of an axis; label axis positions other than 0 to n - 1 in order; correspondence IDs absent from their support or repeated on one side; a correspondence of a support with itself or with no pairs |
+| X7 | a lower bound greater than the upper bound, negative or duplicate row, instance or local site IDs; duplicate coordinates of an axis or labels of an axis; index or label axis positions other than 0 to n - 1 in order; correspondence IDs absent from their support or repeated on one side; a correspondence of a support with itself or with no pairs |
 | X8 | a nonfinite number, or one equal to its netCDF default fill value, other than a missing quantity value |
 | X9 | a missing units string, or one that does not parse |
 | X10 | metadata outside section 2.3 |
 | X11 | a count above the limits of section 5; a caller's string longer than 65536 bytes |
-| X12 | a reason code other than 0 to 3; a missing value that is not NaN; a reason plane on an integer or with no missing value |
+| X12 | a reason code other than 0 to 3; a missing value that is not NaN; a reason plane on an integer, on an input or with no missing value |
 | X13 | invalid geometry offsets, instance selection or row offsets (section 2.9) |
 
 ## 5. Limits of this prototype
@@ -453,7 +474,7 @@ sizes a buffer. Names, units and metadata have the lengths of sections
 | instances per changing support | 2^24 |
 | sampled sites per changing support | 2^28 |
 | supports, correspondences, axes | 64 each |
-| coordinates per coordinate axis | 2^24 |
+| positions per index or coordinate axis | 2^24 |
 | labels per label axis | 256, each 1 to 64 bytes |
 | fixed axes per quantity | 8 |
 | quantities | 1024 |
@@ -484,7 +505,7 @@ buffers of their own.
 A builder keeps a study within the byte limit after every call. Setting
 the rows or adding a support, axis or correspondence checks the caller's
 counts before copying arrays. Count 8 bytes per row ID, 24 per site (an
-ID and a point), 8 per coordinate or label position and 16 per pair.
+ID and a point), 8 per axis position and 16 per pair.
 The four vectors of section 2.9 count 8 bytes per entry.
 New rows replace the old ones in the count. The builder checks a
 quantity's shape at declaration and checks the total again when adding
@@ -544,7 +565,7 @@ Each input is first a valid study (section 2), and so is the result.
 |---|---|
 | R1 | a base without `file_id` and `revision`; `r` not greater than the base's revision; a batch with an identity (`file_id`, and so any `revision` or `parent_revision`), even the base's own |
 | R2 | a batch whose marking is not the base's (both absent, or byte for byte equal); a batch with a note, which the revision would drop |
-| R3 | a support, axis, quantity or correspondence in one input and not the other; a support of another kind or with other units, a fixed support or a shared instance with a site ID missing or extra or a site at another point; an axis of the other kind, with other units, or with other coordinates or labels, or the same in another order; a quantity with another element type, other units, another association, on another support, or with other fixed axes or the same in another order; a correspondence between other supports, in the other direction, or with another set of pairs of site IDs |
+| R3 | a support, axis, quantity or correspondence in one input and not the other; a support of another kind or with other units, a fixed support or a shared instance with a site ID missing or extra or a site at another point; an axis of the other kind, with other units, or with other coordinates or labels, or the same in another order; a quantity with another input declaration, element type, units, another association, on another support, or with other fixed axes or the same in another order; a correspondence between other supports, in the other direction, or with another set of pairs of site IDs |
 | R4 | a batch with no rows; a batch row ID that is a row of the base |
 
 The batch may list a support's sites, and a correspondence's pairs, in any

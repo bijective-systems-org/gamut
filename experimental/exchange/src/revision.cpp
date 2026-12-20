@@ -281,12 +281,13 @@ void extend_support(Support& s, const Support& batch, const SupportPlan& plan) {
 void same_axis(const Axis& base, const Axis& batch) {
   const std::string path = axis_path(base.name);
   need(batch.kind == base.kind, "R3",
-       path + " is a coordinate axis in one input and a label axis in the other", path);
+       path + " has a different axis kind in the batch", path);
   need(batch.units == base.units, "R3",
        path + " is in " + quoted(base.units) + " in the base and " + quoted(batch.units) +
            " in the batch",
        path);
-  need(batch.coordinates == base.coordinates && batch.labels == base.labels, "R3",
+  need(batch.size() == base.size() && batch.coordinates == base.coordinates &&
+           batch.labels == base.labels, "R3",
        path + " has other positions in the batch than in the base, or the same in another "
               "order; this draft does not realign axes",
        path);
@@ -315,6 +316,11 @@ void same_quantity(const Quantity& base, const Quantity& batch) {
   need(batch.values.dtype() == base.values.dtype(), "R3",
        path + " holds " + dtype_name(base.values.dtype()) + " values in the base and " +
            dtype_name(batch.values.dtype()) + " values in the batch",
+       path);
+  // The revision keeps the base's declaration, so the batch states the same
+  // one: the same role and limits, bit for bit, or none in both.
+  need(same_declaration(base, batch), "R3",
+       path + " declares another input role or other limits in the batch than in the base",
        path);
 }
 

@@ -41,6 +41,11 @@ const char kLabelsAttr[] = "gamut_labels";
 // declared beside the stored type, which must be exactly that one. Absent
 // for float64, the one form a float64 quantity has.
 const char kDtypeAttr[] = "gamut_dtype";
+// A row quantity's input declaration: its role, text, absent when it
+// declares none, never empty; its limits, float64, both or neither.
+const char kRoleAttr[] = "gamut_role";
+const char kLowerAttr[] = "gamut_lower";
+const char kUpperAttr[] = "gamut_upper";
 const char kFromAttr[] = "gamut_from";
 const char kToAttr[] = "gamut_to";
 const char kFileIdAttr[] = "file_id";
@@ -100,6 +105,7 @@ const char kSelectorKind[] = "selector";
 const char kOffsetsKind[] = "offsets";
 const char kCoordinatesKind[] = "coordinates";
 const char kLabelsKind[] = "labels";
+const char kIndexKind[] = "index";
 // A row quantity without fixed axes, one with them, a node quantity.
 const char kScalarKind[] = "scalar";
 const char kArrayKind[] = "array";
@@ -213,7 +219,7 @@ void write_coordinate(File& f, const std::string& name, const std::vector<std::i
   write_coordinate(f, name, DType::Int64, ids.size(), ids.data());
 }
 
-// 0, 1, ..., n - 1: the coordinate variable of a label axis.
+// The positions of an index or label axis.
 std::vector<std::int64_t> positions(std::size_t n) {
   std::vector<std::int64_t> out(n);
   for (std::size_t k = 0; k < n; ++k) out[k] = static_cast<std::int64_t>(k);
@@ -304,9 +310,13 @@ void write_axes(File& f, const std::vector<Axis>& axes) {
       f.write_attr(path, kKindAttr, text(kCoordinatesKind));
       f.write_attr(path, kUnitsAttr, text(a.units));
     } else {
-      write_coordinate(f, a.name, positions(a.labels.size()));
-      f.write_attr(path, kKindAttr, text(kLabelsKind));
-      f.write_attr(path, kLabelsAttr, text(join_names(a.labels)));
+      write_coordinate(f, a.name, positions(a.size()));
+      if (a.kind == AxisKind::Labels) {
+        f.write_attr(path, kKindAttr, text(kLabelsKind));
+        f.write_attr(path, kLabelsAttr, text(join_names(a.labels)));
+      } else {
+        f.write_attr(path, kKindAttr, text(kIndexKind));
+      }
     }
   }
 }
@@ -354,6 +364,11 @@ void write_layout(File& f, const Study& s) {
     f.write_attr(path, kUnitsAttr, text(q.units));
     if (!q.axes.empty()) f.write_attr(path, kAxesAttr, text(join_names(q.axes)));
     if (dtype != DType::Float64) f.write_attr(path, kDtypeAttr, text(dtype_name(dtype)));
+    // The declaration as held: each limit a scalar little-endian IEEE
+    // float64, every bit kept.
+    if (!q.role.empty()) f.write_attr(path, kRoleAttr, text(q.role));
+    if (q.lower) f.write_attr(path, kLowerAttr, AttrValue::real(*q.lower));
+    if (q.upper) f.write_attr(path, kUpperAttr, AttrValue::real(*q.upper));
     // The reasons on the same dimensions and scales; none when every value
     // is present.
     if (!q.reasons.empty()) {
@@ -404,7 +419,7 @@ void write_model_layout(File& f, const Model& m) {
 
 // --- reading -------------------------------------------------------------
 
-enum class AttrKind { Text, Int };
+enum class AttrKind { Text, Int, Float };
 struct AttrRule {
   const char* name;
   AttrKind kind;
@@ -582,15 +597,22 @@ Attrs Reader::checked(const std::string& name, const std::vector<RawAttr>& raw,
     if (rule->kind == AttrKind::Text) {
       check_text(a, subject, subject);
     } else {
-      // netCDF-C uses a one-element vector for a scalar attribute.
+      // netCDF-C uses a one-element vector for a scalar attribute. The
+      // stored type is exactly the one named; nothing is converted.
       const auto size = a.type.scalar_dataspace ? std::nullopt : std::optional<hsize_t>(1);
-      const Id one = exact_attr(name, a.name.c_str(), H5T_STD_I64LE, size);
-      std::int64_t v = 0;
-      need(one.valid() && H5Aread(one.get(), H5T_NATIVE_INT64, &v) >= 0, "X4",
-           subject + ": the attribute " + quoted(a.name) +
-               " is not a little-endian int64, scalar or one axis of length 1",
+      const bool real = rule->kind == AttrKind::Float;
+      const Id one = exact_attr(name, a.name.c_str(), real ? H5T_IEEE_F64LE : H5T_STD_I64LE, size);
+      const std::string form = std::string(real ? "a little-endian IEEE float64"
+                                                : "a little-endian int64") +
+                               ", scalar or one axis of length 1";
+      std::int64_t i = 0;
+      double d = 0.0;
+      const herr_t read = !one.valid() ? -1
+                          : real       ? H5Aread(one.get(), H5T_NATIVE_DOUBLE, &d)
+                                       : H5Aread(one.get(), H5T_NATIVE_INT64, &i);
+      need(read >= 0, "X4", subject + ": the attribute " + quoted(a.name) + " is not " + form,
            subject);
-      out[a.name] = AttrValue::integer(v);
+      out[a.name] = real ? AttrValue::real(d) : AttrValue::integer(i);
       continue;
     }
     out[a.name] = a.value;
@@ -1026,36 +1048,33 @@ Axis Reader::read_axis(const std::string& name, const std::string& kind,
     a.coordinates = read_all<double>(name, info, DType::Float64, subject);
     return a;
   }
-  a.kind = AxisKind::Labels;
   const Attrs attrs =
       checked(name, raw, {{kKindAttr, AttrKind::Text}, {kLabelsAttr, AttrKind::Text}}, subject);
   const auto labels = attrs.find(kLabelsAttr);
-  need(labels != attrs.end(), "X2", subject + " is a label axis and has no " + kLabelsAttr,
-       subject);
   const DsetInfo info = values(name, H5T_STD_I64LE, 1, subject);
   check_coordinate(name, info, attrs, subject);
   const hsize_t n = info.shape[0];
-  need(n <= kMaxLabels, "X11",
-       subject + " has " + std::to_string(n) + " positions; a label axis has at most " +
-           std::to_string(kMaxLabels),
-       subject);
-  const std::string joined = labels->second.as_text();
-  need(joined.size() <= kMaxLabelsBytes, "X11",
-       subject + ": " + kLabelsAttr + " is longer than " + std::to_string(kMaxLabelsBytes) +
-           " bytes",
-       subject);
-  a.labels = split_names(joined);
-  need(a.labels.size() == n, "X5",
-       subject + " has " + std::to_string(n) + " positions and " +
-           std::to_string(a.labels.size()) + " labels",
-       subject);
+  if (kind == kIndexKind) {
+    need(labels == attrs.end(), "X2", subject + " is an index axis and has no labels", subject);
+    need(n <= kMaxAxisLength, "X11", subject + " has too many positions", subject);
+    a.kind = AxisKind::Index;
+    a.length = static_cast<std::size_t>(n);
+  } else {
+    a.kind = AxisKind::Labels;
+    need(labels != attrs.end(), "X2", subject + " is missing its labels", subject);
+    need(n <= kMaxLabels, "X11", subject + " has too many labels", subject);
+    const std::string joined = labels->second.as_text();
+    need(joined.size() <= kMaxLabelsBytes, "X11", subject + " label list is too long", subject);
+    a.labels = split_names(joined);
+    need(a.labels.size() == n, "X5", subject + " needs one label per position", subject);
+  }
   const std::vector<std::int64_t> at = read_all<std::int64_t>(name, info, DType::Int64, subject);
   for (std::size_t k = 0; k < at.size(); ++k) {
     if (at[k] == static_cast<std::int64_t>(k)) continue;
     throw Error("X7",
                 subject + ": position " + std::to_string(k) + " holds " +
                     internal::format_i64(at[k]) +
-                    "; a label axis numbers its positions from 0 in order",
+                    "; positions must run from 0 in order",
                 subject);
   }
   return a;
@@ -1072,7 +1091,8 @@ Quantity Reader::read_quantity(const std::string& name, const std::string& kind,
     attrs = checked(name, raw,
                     {{kKindAttr, AttrKind::Text}, {kUnitsAttr, AttrKind::Text},
                      {kSupportAttr, AttrKind::Text}, {kAxesAttr, AttrKind::Text},
-                     {kDtypeAttr, AttrKind::Text}},
+                     {kDtypeAttr, AttrKind::Text}, {kRoleAttr, AttrKind::Text},
+                     {kLowerAttr, AttrKind::Float}, {kUpperAttr, AttrKind::Float}},
                     subject);
     const auto support = attrs.find(kSupportAttr);
     need(support != attrs.end(), "X2", subject + " is a node quantity and names no support",
@@ -1081,7 +1101,9 @@ Quantity Reader::read_quantity(const std::string& name, const std::string& kind,
   } else {
     attrs = checked(name, raw,
                     {{kKindAttr, AttrKind::Text}, {kUnitsAttr, AttrKind::Text},
-                     {kAxesAttr, AttrKind::Text}, {kDtypeAttr, AttrKind::Text}},
+                     {kAxesAttr, AttrKind::Text}, {kDtypeAttr, AttrKind::Text},
+                     {kRoleAttr, AttrKind::Text}, {kLowerAttr, AttrKind::Float},
+                     {kUpperAttr, AttrKind::Float}},
                     subject);
     // The kind says whether a row quantity has fixed axes: a scalar has
     // none, an array one or more.
@@ -1163,6 +1185,18 @@ Quantity Reader::read_quantity(const std::string& name, const std::string& kind,
   if (unclaimed_.count(reasons_of(name)) == 1) {
     q.reasons = read_reasons(name, scales, want, subject);
   }
+  // The declaration as stored, decided by the core's one check once the
+  // reasons are known: an empty gamut_role is refused, never read as absent.
+  const auto role = attrs.find(kRoleAttr);
+  const auto real = [&](const char* key) -> std::optional<double> {
+    const auto at = attrs.find(key);
+    if (at == attrs.end()) return std::nullopt;
+    return at->second.as_float();
+  };
+  declare_input(q,
+                role == attrs.end() ? std::nullopt
+                                    : std::optional<std::string>(role->second.as_text()),
+                real(kLowerAttr), real(kUpperAttr));
   return q;
 }
 
@@ -1367,7 +1401,8 @@ Study Reader::read() {
   for (Named& n : named_objects()) {
     if (n.kind == kSupportKind || n.kind == kChangingKind) {
       supports.push_back(std::move(n));
-    } else if (n.kind == kCoordinatesKind || n.kind == kLabelsKind) {
+    } else if (n.kind == kCoordinatesKind || n.kind == kLabelsKind ||
+               n.kind == kIndexKind) {
       axes.push_back(std::move(n));
     } else if (n.kind == kScalarKind || n.kind == kArrayKind || n.kind == kNodeKind) {
       quantities.push_back(std::move(n));

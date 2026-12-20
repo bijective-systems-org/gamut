@@ -6,6 +6,7 @@
 
 #include <hdf5.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
 #include <functional>
@@ -285,7 +286,6 @@ std::string other_attribute(const std::string& a) {
       {"vector", "declares a vector component; vectors are not mapped"},
       {"model", "names a model that computes the values; models are not mapped"},
       {"output", "names a model output; models are not mapped"},
-      {"coordinates", "CF coordinates naming parameters and labels, which are not mapped"},
       {"_QuantizeBitRoundNumberOfSignificantBits",
        "records that values were rounded; the draft has no record of rounding"},
       {"_FillValue", "declares a fill value; the draft holds no fill values"},
@@ -300,7 +300,11 @@ class Mapper {
  public:
   Mapper(LegacyPlan& plan, const Reader& reader)
       : plan_(plan), rd_(reader), s_(reader.schema()),
-        rows_(static_cast<std::uint64_t>(reader.schema().rows)) {}
+        rows_(static_cast<std::uint64_t>(reader.schema().rows)) {
+    for (const auto& p : s_.parameters) coordinates_.push_back(p.name);
+    for (const auto& l : s_.labels) coordinates_.push_back(l.name);
+    std::sort(coordinates_.begin(), coordinates_.end(), bytes_less);
+  }
 
   // Retain the first refusal for each object. Attribute entries stay distinct.
   void block(const std::string& path, const std::string& why) {
@@ -329,6 +333,8 @@ class Mapper {
     const std::string name = n.path.substr(1);
     const bool plain = n.path == n.top && n.dataset && n.links == 1;
     const internal::Result* r = plain ? s_.result(name) : nullptr;
+    const auto* param = plain ? s_.parameter(name) : nullptr;
+    const auto* array = plain ? s_.array(name) : nullptr;
     Verdict object{kBlocked, ""};
     std::function<Verdict(const std::string&)> attribute;
     if (n.path == "/") {
@@ -340,27 +346,41 @@ class Mapper {
       object = why.empty() ? Verdict{kPreserved, "the row IDs, exact and in order"}
                            : Verdict{kBlocked, why};
       attribute = machinery({"CLASS", "NAME", "REFERENCE_LIST"});
-    } else if (r != nullptr && r->where == "scalar") {
-      values_.insert(n.path);
-      const bool units_ok = accepted([&] { check_units(r->units, quantity_path(name)); });
+    } else if (plain && array_dimension(n.path)) {
+      object = {kMapped, "a distinct axis of positions for this input"};
+      attribute = machinery({"CLASS", "NAME", "REFERENCE_LIST"});
+    } else if (param || array || (r && r->where == "scalar")) {
+      const bool input = param || array;
+      const auto dtype = param ? param->dtype : array ? array->dtype : r->dtype;
+      const auto& units = param ? param->units : array ? array->units : r->units;
+      const auto path = quantity_path(name);
+      const bool units_ok = accepted([&] { check_units(units, path); });
       const char* bad_units = "the units do not meet the draft's length or syntax rules";
+      values_.insert(n.path);
       std::string why;
-      if (r->dtype != DType::Float64 && r->dtype != DType::Float32) {
-        why = "a scalar result needs float32 or float64 values";
-      } else if (!accepted([&] { check_name(name, quantity_path(name)); })) {
+      if (!accepted([&] { check_name(name, path); })) {
         why = "the quantity name is outside the draft's rules";
       } else if (!units_ok) {
         why = bad_units;
+      } else if (dtype != DType::Float64 && dtype != (input ? DType::Int64 : DType::Float32)) {
+        why = "the source type cannot be restored for this role";
       } else {
-        const hid_t type = r->dtype == DType::Float32 ? H5T_IEEE_F32LE : H5T_IEEE_F64LE;
+        const hid_t type = dtype == DType::Int64 ? H5T_STD_I64LE
+                           : dtype == DType::Float32 ? H5T_IEEE_F32LE : H5T_IEEE_F64LE;
         why = storage_problem(rd_.file(), n.path, type, rows_ == 0);
       }
-      object = why.empty() ? Verdict{kPreserved, "the values, exact and in row order, as a scalar "
-                                                 "quantity of the same name"}
+      object = why.empty() ? Verdict{kPreserved, "a quantity of the same name, shape and type"}
                            : Verdict{kBlocked, why};
       const auto scales = machinery({"DIMENSION_LIST"});
       attribute = [=](const std::string& a) {
-        if (a == "role") return Verdict{kMapped, "role scalar; the draft records a scalar quantity"};
+        if (a == "role") {
+          return input ? Verdict{kMapped, "the input role and its dimensions"}
+                       : Verdict{kMapped, "a scalar result"};
+        }
+        if (input && (a == "lower" || a == "upper")) {
+          return Verdict{kPreserved, "the input bound in its declared units"};
+        }
+        if (!input && a == "coordinates") return coordinates(n.path);
         if (a == "units") {
           return units_ok ? Verdict{kPreserved, "carried verbatim as the quantity's units"}
                           : Verdict{kBlocked, bad_units};
@@ -394,6 +414,36 @@ class Mapper {
     }
     Study study;
     if (!s_.portion_marking.empty()) study.metadata.marking = s_.portion_marking;
+    const auto add_input = [&](const auto& src) -> Quantity& {
+      Quantity q;
+      q.name = src.name;
+      q.units = src.units;
+      q.role = src.role;
+      q.lower = src.lower;
+      q.upper = src.upper;
+      q.values = QuantityValues::none(src.dtype);
+      study.quantities.push_back(std::move(q));
+      return study.quantities.back();
+    };
+    for (const auto& p : s_.parameters) add_input(p);
+    // An unlabelled position in one input implies nothing about a
+    // position in another, even if both arrays have the same length.
+    std::size_t next = 0;
+    for (const auto& a : s_.arrays) {
+      if (study.axes.size() >= kMaxAxes || a.length <= 0 ||
+          static_cast<std::uint64_t>(a.length) > kMaxAxisLength) {
+        block("/" + a.name, "the number or length of array axes exceeds the draft limits");
+        return unchecked("the study exceeds the draft's limits");
+      }
+      Axis axis;
+      axis.kind = AxisKind::Index;
+      axis.length = static_cast<std::size_t>(a.length);
+      do {
+        axis.name = "index_" + std::to_string(++next);
+      } while (s_.name_taken(axis.name));
+      add_input(a).axes.push_back(axis.name);
+      study.axes.push_back(std::move(axis));
+    }
     for (const internal::Result& r : s_.results) {
       if (r.where != "scalar") continue;
       Quantity q;
@@ -404,7 +454,7 @@ class Mapper {
     }
     if (study.quantities.size() > kMaxQuantities) {
       block("/", "more than " + std::to_string(kMaxQuantities) +
-                         " scalar results, the most quantities the draft holds");
+                         " columns, the most quantities the draft holds");
       return unchecked("the study exceeds the draft's limits");
     }
     try {
@@ -433,9 +483,11 @@ class Mapper {
       const std::string at = "/" + q.name;
       if (!eligible(at)) continue;
       try {
+        const auto count = static_cast<std::size_t>(shape_of(study, q, rows_).size.values());
+        const auto type = q.values.dtype();
         q.values.visit([&](auto& values) {
-          values.resize(n);
-          rd_.read(q.name, all, all, q.values.dtype(), values.data(), n * sizeof(*values.data()));
+          values.resize(count);
+          rd_.read(q.name, all, all, type, values.data(), count * dtype_size(type));
         });
         exchange::check_values(q, quantity_path(q.name));
       } catch (const Error& e) {
@@ -453,6 +505,28 @@ class Mapper {
   }
 
  private:
+  bool array_dimension(const std::string& path) const {
+    if (path.compare(0, 7, "/gamut_") != 0) return false;
+    for (const auto& a : s_.arrays) {
+      if (path == internal::array_scale(a.name)) return true;
+    }
+    return false;
+  }
+
+  // A writer regenerates this optional CF list. It cannot restore a
+  // producer's different set of references.
+  Verdict coordinates(const std::string& path) const {
+    for (const auto& a : rd_.file().attributes(path)) {
+      if (a.name != "coordinates") continue;
+      std::string expected;
+      for (const auto& name : coordinates_) expected += (expected.empty() ? "" : " ") + name;
+      if (!expected.empty() && a.value.as_text() == expected) {
+        return {kMapped, "the list of parameter and label names, rebuilt on restoration"};
+      }
+    }
+    return {kBlocked, "the coordinate list differs from the names the writer can restore"};
+  }
+
   bool eligible(const std::string& path) const {
     const auto pos = objects_.find(path);
     return pos != objects_.end() && plan_.items[pos->second].status == kPreserved;
@@ -524,17 +598,10 @@ class Mapper {
       return it != groups.end() ? it->second : "a group gamut/1 does not define; not carried";
     }
     if (!n.dataset) return "neither a group nor a dataset; not carried";
-    if (s_.parameter(name)) return "a parameter; parameters are not mapped";
-    if (s_.array(name)) return "an array input; arrays are not mapped";
     if (s_.label(name)) return "a label; labels are not mapped";
     if (s_.constant(name)) return "a constant; constants are not mapped";
     if (name.compare(0, 9, "category_") == 0) {
       return "the dimension of a category table; labels are not mapped";
-    }
-    for (const internal::Array& x : s_.arrays) {
-      if (n.path == internal::array_scale(x.name)) {
-        return "the dimension of an array's values; arrays are not mapped";
-      }
     }
     return "not part of the study: it has no role, or one gamut/1 does not define; not carried";
   }
@@ -543,7 +610,8 @@ class Mapper {
   const Reader& rd_;
   const Schema& s_;
   std::uint64_t rows_;
-  std::set<std::string> values_;                  // the row and scalar columns
+  std::vector<std::string> coordinates_;
+  std::set<std::string> values_;                  // columns with values to inspect
   std::map<std::string, std::size_t> objects_;    // object path -> its item
 };
 

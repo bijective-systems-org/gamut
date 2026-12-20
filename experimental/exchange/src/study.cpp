@@ -1021,6 +1021,13 @@ void check_support_rows(const Support& s, std::size_t rows) {
 void check_axis(const Axis& a) {
   const std::string path = axis_path(a.name);
   check_name(a.name, path);
+  if (a.kind == AxisKind::Index) {
+    need(a.units.empty() && a.coordinates.empty() && a.labels.empty(), "X2",
+         path + " is an index axis and has only a length", path);
+    need(a.length <= kMaxAxisLength, "X11", path + " has too many positions", path);
+    return;
+  }
+  need(a.length == 0, "X2", path + " already gives its positions", path);
   if (a.kind == AxisKind::Coordinates) {
     check_units(a.units, path);
     need(a.labels.empty(), "X2", path + " is a coordinate axis and has no labels", path);
@@ -1133,10 +1140,82 @@ void check_value(std::int64_t v, std::uint8_t code, std::uint64_t index,
   check_typed_value(v, code, index, path);
 }
 
+void check_declaration(const Quantity& q, const std::string& role,
+                       const std::optional<double>& lower, const std::optional<double>& upper) {
+  const std::string path = quantity_path(q.name);
+  need(lower.has_value() == upper.has_value(), "X2",
+       path + " has one limit without the other; an input's limits are a lower and an upper "
+              "limit together, or neither",
+       path);
+  if (role.empty()) {
+    need(!lower, "X2", path + " has limits and no role; limits describe an input, which has one",
+         path);
+    return;
+  }
+  // A role is compared, never echoed whole: it may be long.
+  const std::string named = role.size() <= kMaxNameBytes ? " " + quoted(role) : std::string();
+  need(role == kDesignRole || role == kConditionRole || role == kTimeRole, "X2",
+       path + ": the role" + named + " is not \"design\", \"condition\" or \"time\"", path);
+  need(q.association == Association::Row, "X2",
+       path + " is a node quantity and declares the role" + named +
+           "; an input belongs to the rows alone, a scalar or array quantity",
+       path);
+  need(role != kTimeRole || q.axes.empty(), "X2",
+       path + " has fixed axes and declares the role \"time\"; a time is a scalar quantity, one "
+              "value per row",
+       path);
+  need(q.reasons.empty(), "X12",
+       path + " misses values and declares the role" + named + "; an input is complete", path);
+  if (!lower) return;
+  const auto limit = [&](double v, const char* which) {
+    need(storable(v), "X8",
+         path + ": the " + which + " limit is " + format_f64(v) +
+             "; a limit is finite and not the netCDF default fill value " +
+             format_f64(kNetcdfFillDouble),
+         path);
+  };
+  limit(*lower, "lower");
+  limit(*upper, "upper");
+  need(*lower <= *upper, "X7",
+       path + ": the lower limit " + format_f64(*lower) + " is above the upper limit " +
+           format_f64(*upper),
+       path);
+}
+
+void declare_input(Quantity& q, const std::optional<std::string>& role,
+                   std::optional<double> lower, std::optional<double> upper) {
+  const std::string path = quantity_path(q.name);
+  need(!role || !role->empty(), "X2",
+       path + ": the role is an empty string; a quantity that declares no role leaves it absent",
+       path);
+  std::string next = role.value_or(std::string());
+  check_declaration(q, next, lower, upper);
+  // Accepted whole; nothing below throws.
+  q.role = std::move(next);
+  q.lower = lower;
+  q.upper = upper;
+}
+
+namespace {
+
+// The same limit: absent on both sides, or present on both, equal and of
+// the same sign.
+bool same_limit(const std::optional<double>& a, const std::optional<double>& b) {
+  if (a.has_value() != b.has_value()) return false;
+  return !a || (*a == *b && std::signbit(*a) == std::signbit(*b));
+}
+
+}  // namespace
+
+bool same_declaration(const Quantity& a, const Quantity& b) {
+  return a.role == b.role && same_limit(a.lower, b.lower) && same_limit(a.upper, b.upper);
+}
+
 void check_quantity(const Study& study, const Quantity& q) {
   const std::string path = quantity_path(q.name);
   check_value_count(check_quantity_shape(study, q), q.values.size(), path);
   check_values(q, path);
+  check_declaration(q, q.role, q.lower, q.upper);
 }
 
 void check_correspondence(const Study& study, const Correspondence& c) {
@@ -1309,6 +1388,9 @@ std::uint64_t QuantitySupply::check_joins(const Study& study, std::uint64_t& oth
   check_unused(study, q_.name, path_);
   check_count(study.quantities.size() + 1, kMaxQuantities, "quantities");
   const std::uint64_t values = check_quantity_shape(study, q_).size.values();
+  // With the reasons supplied so far: none at the declaration, all of them
+  // when it joins the study.
+  check_declaration(q_, q_.role, q_.lower, q_.upper);
   const std::uint64_t held = total_bytes(study, study.rows.size(), has_reasons);
   check_bytes(held + quantity_bytes(values, q_.values.dtype(), has_reasons(q_)));
   others = held;

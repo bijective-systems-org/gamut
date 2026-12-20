@@ -182,6 +182,62 @@ def storage_limits(old):
             check(where in refused("inspect", path, code=2), name)
 
 
+def input_table(root, empty):
+    src, draft, copy = (root / n for n in ("inputs.gamut", "inputs.nc", "copy.gamut"))
+    # A source named index_1 occupies the first candidate axis name.
+    # Same-length arrays have no declared relationship to each other.
+    with gamut.create(str(src), writer=WRITER, portion_marking=MARKING,
+                      parameters={"mach": {"role": "condition", "lower": -0.0,
+                                           "upper": 1.0, "units": "1"},
+                                  "cycles": {"units": "1", "dtype": "int64"}},
+                      arrays={"wall": {"units": "K", "length": 2, "role": "condition",
+                                       "lower": 200.0, "upper": 400.0},
+                              "plies": {"units": "1", "length": 2, "dtype": "int64"},
+                              "single": {"units": "m", "length": 1}},
+                      scalars={"index_1": "N"}) as f:
+        if not empty:
+            for i in range(2):
+                f.add_run(dict(mach=0.4, cycles=2**53 + i, plies=[2**53 + i, 7], single=[-0.0],
+                               wall=[280.0, 310.0], index_1=0.125))
+    before = stamp(src)
+    _, receipt = succeeds("lift", src, draft, NEW_ID,
+                          records={"source_bytes", "legacy", "draft_bytes", "draft_id"})
+    with h5py.File(src) as a, h5py.File(draft) as b:
+        seen = set()
+        for name in ("wall", "plies", "single"):
+            axis = text(b[name].attrs["gamut_axes"])
+            check(axis not in seen and axis not in a, "array axis names must be independent")
+            seen.add(axis)
+            check(text(b[axis].attrs["gamut_kind"]) == "index", "invented coordinates")
+            check(np.array_equal(b[axis][:], np.arange(a[name].shape[1])), "index order changed")
+            check(b[name].dims[1][0].name == "/" + axis, "wrong array dimension")
+        check(np.signbit(b["mach"].attrs["gamut_lower"]), "lost negative zero bound")
+        check(b["wall"].attrs["gamut_upper"] == 400, "lost upper bound")
+        check(text(b["wall"].attrs["gamut_role"]) == "condition", "wrong input role")
+        for k in ("cycles", "mach", "wall", "plies", "single", "index_1"):
+            check(a[k].shape == b[k].shape and a[k].dtype == b[k].dtype and
+                  a[k][:].tobytes() == b[k][:].tobytes(), f"changed {k}")
+    succeeds("restore", src, draft, copy, before[1], receipt["draft_bytes"][1],
+             records={"source_bytes", "legacy", "draft_bytes", "draft_id", "copy_bytes"})
+    with gamut.open(str(src)) as a, gamut.open(str(copy)) as b:
+        for k in ("cycles", "mach", "wall", "plies", "single", "index_1"):
+            check(a.describe(k) == b.describe(k), f"changed declaration of {k}")
+        check(a.get_parameter("cycles").tobytes() == b.get_parameter("cycles").tobytes(),
+              "integer parameter changed")
+        check(a.get_array("plies").tobytes() == b.get_array("plies").tobytes(),
+              "integer array changed")
+    with h5py.File(draft, "r+") as f:
+        f["mach"].attrs.modify("gamut_lower", np.float64(0.0))
+    changed = root / "changed.gamut"
+    refused("restore", src, draft, changed, before[1], stamp(draft)[1], target=changed)
+    check(stamp(src) == before, "input table changed")
+    if not empty:
+        with h5py.File(src, "r+") as f:
+            f["index_1"].attrs.modify("coordinates", b"mach cycles")
+        status, _ = inspected(src)
+        check(status[(b"/index_1", b"coordinates")] == "blocked", "replaced a producer's list")
+
+
 def main():
     with tempfile.TemporaryDirectory() as tmp:
         d = Path(tmp)
@@ -276,6 +332,9 @@ def main():
             refused("lift", path, out, NEW_ID, target=out, code=2)
             check(stamp(path) == kept, f"{tag}: source changed")
         checked = column_checks(d)
+        for empty in (True, False):
+            with tempfile.TemporaryDirectory(dir=d) as root:
+                input_table(Path(root), empty)
         with tempfile.TemporaryDirectory(dir=d) as tmp32:
             root = Path(tmp32)
             mixed, lifted32, restored = (root / s for s in ("mixed.gamut", "mixed.nc", "copy.gamut"))
