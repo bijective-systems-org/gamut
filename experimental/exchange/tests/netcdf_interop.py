@@ -152,7 +152,7 @@ def check_support_dimensions(lib, folder):
               "wing": np.arange(9, dtype="f8").reshape(3, 3),
               "tail": np.array([[3., 2., 1.]])}
     scales = {"rake": "gamut_x", "wing": "gamut_xyz", "tail": "gamut_xyz"}
-    for variant in ("good", "unused", "swapped", "wrong"):
+    for variant in ("good", "unused", "swapped", "wrong", "populated", "fill"):
         src = folder / f"coordinates-{variant}.nc"
         with netCDF4.Dataset(src, "w", format="NETCDF4", clobber=False) as f:
             f.gamut_draft = "gamut-draft/2"
@@ -176,10 +176,27 @@ def check_support_dimensions(lib, folder):
                 v.gamut_kind = "points"
                 v.units = "m"
                 v[:] = data
+        if variant == "populated":
+            with h5py.File(src, "r+") as f:
+                f["gamut_xyz"][:] = [12., 16., 19.]
+        if variant == "fill":
+            with h5py.File(src, "r+") as f:
+                v, scale = f["gamut_points_rake"], f["gamut_x"]
+                v.dims[1].detach_scale(scale)
+                del f["gamut_x"]
+                other = f.create_dataset("gamut_x", (1,), dtype=scale.dtype, fillvalue=-1.)
+                other.make_scale(scale.attrs["NAME"])
+                other.attrs["_Netcdf4Dimid"] = scale.attrs["_Netcdf4Dimid"]
+                v.dims[1].attach_scale(other)
         if variant != "good":
-            with np.testing.assert_raises(ExchangeError):
+            with np.testing.assert_raises(ExchangeError) as error:
                 with lib.open_study(src):
                     raise AssertionError(f"accepted {variant} scale")
+            np.testing.assert_equal(error.exception.rule, "X6")
+            if variant in ("fill", "populated"):
+                expected = "custom fill" if variant == "fill" else "stored values"
+                if expected not in error.exception.message:
+                    raise AssertionError(error.exception.message)
             continue
         dst = folder / "coordinates-copy.nc"
         with lib.open_study(src) as study:

@@ -13,6 +13,7 @@
 #include <set>
 #include <utility>
 
+#include "bare_dimension.hpp"
 #include "h5.hpp"
 #include "model.hpp"
 #include "names.hpp"
@@ -930,6 +931,8 @@ hsize_t Reader::dimension(const std::string& name, const hsize_t* length,
   need(attrs.count(kDimIdsAttr) == 0, "X6",
        "the dimension " + quoted(name) + " is not a variable and carries " + kDimIdsAttr,
        subject);
+  const auto conflict = dimension_conflict(f_, path);
+  need(conflict.empty(), "X6", quoted(name) + ": " + conflict, subject);
   note_scale(name, attrs, subject);
   return info.shape[0];
 }
