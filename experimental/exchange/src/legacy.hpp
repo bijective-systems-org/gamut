@@ -22,6 +22,23 @@
 // gamut/1 writer once, by row or by category, which numbers them again by
 // first appearance.
 //
+// A changing mesh, per run or per group, becomes the changing support
+// kLegacySupport, its instances numbered and selected as a moving mesh's.
+// Its catalog keeps the stored instances in stored order: instance_nodes
+// as the geometry offsets, float64 positions bit for bit and, with cells,
+// instance_cells as the cell geometry offsets and the cell types, offsets
+// and connectivity as stored. Each site and cell ID is its zero-based
+// position within its own instance, so the stored local node numbers are
+// the cells' site IDs; nothing is rebased. No instance relates to another,
+// whatever their IDs, nodes or cells. Each row's start in the node or cell
+// values, with its value dimension's length last, becomes a row offset and
+// must equal the one its selector derives. Fields keep their packed values
+// and labels one code per stored site or cell, unused instances included.
+// What the gamut/1 writer cannot write again is blocked: an instance per
+// run other than one per row, an instance without nodes, cells in some
+// instances only, cells of an empty catalog without a cell field or label
+// to declare them, or a support_id, which a changing mesh never has.
+//
 // Node fields follow site order and cell fields follow cell order. Both
 // retain their units, type, missing values and relationships.
 // A field's `vector` and `axis` become its Component, exactly; each component
@@ -78,7 +95,7 @@ struct LegacyItem {
 // present only when no item is blocked and the projected study passed the
 // draft's validation. The study has no identity. The last members belong to
 // the original, verbatim, once it passes gamut/1 validation. `support_id` is
-// its mesh's digest, empty without a mesh, which gamut/1 validation found
+// its mesh's digest, empty without a shared mesh, which gamut/1 validation found
 // equal to the digest of the node count, then the cells of a mesh with
 // cells or the coordinates of a fixed point cloud. The gamut/1 writer
 // reproduces it from the support. For each BitRound declaration,

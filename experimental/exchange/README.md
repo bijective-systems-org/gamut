@@ -779,23 +779,28 @@ or quantile keeps the name of the result it describes and any stated
 method. A derivative names both the result and the scalar input. No
 calculation or unit conversion takes place.
 
-A shared point cloud or mesh becomes a support named `mesh`. Each point
-keeps its one, two or three float64 coordinates and their units. Node
-and cell fields retain their location, precision and shape, including
-`[rows, 1]` for one point or one cell.
-Site IDs are the original zero-based node positions. Site 3 means the
-fourth point in this set. It says nothing about site 3 in another set.
-For a mesh, each cell ID is its original zero-based position. Cells keep
-their VTK types, offsets and ordered node references. The restored file
-must reproduce the original `support_id`.
+A point cloud or mesh becomes a support named `mesh`. Each point keeps
+its one, two or three float64 coordinates and their units. Cells keep
+their VTK types, offsets and ordered node references. Node and cell
+fields retain their location and precision.
 
-A fixed geometry becomes a fixed support. Coordinates per run or
-per group become a moving support. Per run, each instance ID is the
-original row ID. Per group, the ID is the category code. The catalog
+A shared mesh becomes a fixed support when its coordinates are fixed
+and a moving support when they vary per run or per group. Site and cell
+IDs are the original zero-based positions. A field on a single point
+or cell keeps its shape `[rows, 1]`. Restoration must reproduce the
+original `support_id`.
+
+A changing mesh becomes a changing support. Number sites and cells
+from zero within each instance. Grouped rows can share cells and labels
+while keeping their own observations. For example, two rows using the
+same five cells have five stored cell labels and ten pressure values.
+The original writer requires consistent cell presence across instances.
+
+For either catalog, each per-run instance ID is the original row ID.
+Per group, the ID is the category code. The catalog
 keeps the order in which the categories first occurred. For example,
 codes `2, 2, 0, 1` give catalog IDs `2, 0, 1` and selectors
 `0, 0, 1, 2`. Restoration checks all three against the original.
-Earlier drafts refuse files that use the new support kind.
 
 A node or cell label travels with its support, even in a file with
 no runs. Migration keeps the signed codes and their stored width
@@ -809,8 +814,8 @@ For a vector field, each component keeps its vector name and direction
 be present. An axis on a coordinate derivative has a different meaning
 and blocks migration.
 
-Float32 coordinates, changes in topology, model references,
-empty descriptive fields and unknown attributes still block migration.
+Float32 coordinates, model references, empty descriptive fields and
+unknown attributes still block migration.
 A nested field or label can have a name such as `notes` that the original
 writer reserves. Inspection blocks it before a draft is written.
 

@@ -1,5 +1,6 @@
 // A round trip for one class of gamut/1 file. This test program owns the
 // receipt and the two encodings. Neither library opens the other's files.
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -7,6 +8,7 @@
 #include <stdexcept>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "capi_common.hpp"
 #include "legacy.hpp"
@@ -68,50 +70,83 @@ void record(const char* kind, const Stamp& file) {
   std::cout << kind << '\t' << file.bytes << '\t' << file.digest << '\n';
 }
 
+// A changing mesh numbers sites and cells from zero in each instance.
+// Only the offsets into the concatenated connectivity need rebasing.
+template <class T>
+std::vector<T> portion(const std::vector<T>& v, ex::Segment span) {
+  const auto begin = v.begin() + static_cast<std::ptrdiff_t>(span.first);
+  return {begin, begin + static_cast<std::ptrdiff_t>(span.count)};
+}
+
+core::Geometry geometry_at(const ex::Study& study, const ex::Support& mesh, std::size_t k) {
+  core::Geometry g;
+  const std::size_t d = mesh.dimensions;
+  const auto sites_per_mesh = mesh.site_ids.size();
+  const ex::Segment sites = mesh.changing()
+                                ? ex::instance_sites(mesh, k)
+                                : ex::Segment{k * sites_per_mesh, sites_per_mesh};
+  g.axes = static_cast<int>(d);
+  g.n_nodes = static_cast<std::int64_t>(sites.count);
+  g.points = core::Column::of(DType::Float64, mesh.points.data() + d * sites.first,
+                              static_cast<std::int64_t>(d * sites.count));
+  if (mesh.moving()) return g;  // the writer already has the shared mesh
+  ex::Segment cells{};
+  if (mesh.cells) {
+    cells = ex::instance_cells(mesh, k);
+    const auto& c = *mesh.cells;
+    g.types = portion(c.types, cells);
+    g.offsets = portion(c.offsets, {cells.first, cells.count + 1});
+    const auto first = g.offsets.front();
+    const auto count = g.offsets.back() - first;
+    g.connectivity = portion(c.node_ids, {static_cast<std::size_t>(first),
+                                          static_cast<std::size_t>(count)});
+    for (auto& offset : g.offsets) offset -= first;
+  }
+  for (const auto& l : study.mesh_labels) {
+    const auto span = l.association == ex::Association::Cell ? cells : sites;
+    g.labels.emplace(l.name, portion(l.codes, span));
+  }
+  return g;
+}
+
 void write_legacy(ex::Study study, const ex::LegacyPlan& source, const string& path) {
-  // The study equals the source's projection, so a support is the one fixed
-  // or moving mesh the mapping makes: site and cell IDs are positions, and a
-  // cell's site IDs are node numbers. The writer derives its support_id. Its
-  // mesh labels are on that support, one code per node or cell position. A
-  // moving support's coordinates change per group when it links the group
-  // label and per run otherwise.
+  // The study matches the source's projection. Its site and cell IDs are
+  // local positions, and each instance is present in first-use order.
   auto* mesh = study.supports.empty() ? nullptr : &study.supports.front();
-  if (study.supports.size() > 1 ||
-      (mesh && (mesh->name != ex::kLegacySupport || mesh->changing()))) {
+  if (study.supports.size() > 1 || (mesh && mesh->name != ex::kLegacySupport)) {
     throw runtime_error("the draft holds a support gamut/1 cannot restore");
   }
-  const bool moving = mesh && mesh->moving();
-  const string per = !moving ? "fixed" : mesh->group ? "group:" + *mesh->group : "run";
-  auto writer = core::Writer::create(path, source.writer, mesh ? "shared" : "", per);
+  const string kind = !mesh ? "" : mesh->changing() ? "changing" : "shared";
+  const string per = !mesh || mesh->fixed() ? "fixed" : mesh->group ? "group:" + *mesh->group : "run";
+  auto writer = core::Writer::create(path, source.writer, kind, per);
   try {
     writer->keep_identity(source.file_id, source.created);
     if (mesh) {
       const int axes = static_cast<int>(mesh->dimensions);
       writer->declare_coordinates(mesh->units, DType::Float64, axes);
-      core::Geometry g;
-      g.n_nodes = static_cast<std::int64_t>(mesh->site_ids.size());
-      g.axes = axes;
-      // Coordinates that change come with the runs, never with the mesh.
-      if (!moving) {
-        g.points = core::Column::of(DType::Float64, mesh->points.data(),
-                                    static_cast<std::int64_t>(mesh->points.size()));
-      }
-      if (mesh->cells) {
-        g.types = std::move(mesh->cells->types);
-        g.offsets = std::move(mesh->cells->offsets);
-        g.connectivity = std::move(mesh->cells->node_ids);
-      }
-      // Mesh labels are declared before the mesh, each at its stored width,
-      // and a dictionary is declared only for a label that has one.
-      for (auto& l : study.mesh_labels) {
+      for (const auto& l : study.mesh_labels) {
         core::MeshLabel ml;
         ml.name = l.name;
         ml.where = l.association == ex::Association::Cell ? "cell" : "node";
         ml.dtype = l.dtype;
         writer->declare_mesh_label(ml, l.categories);
-        g.labels.emplace(l.name, std::move(l.codes));
       }
-      writer->set_mesh(g);
+      if (!mesh->changing()) {
+        core::Geometry g;
+        g.n_nodes = static_cast<std::int64_t>(mesh->site_ids.size());
+        g.axes = axes;
+        if (mesh->fixed()) {
+          g.points = core::Column::of(DType::Float64, mesh->points.data(),
+                                      static_cast<std::int64_t>(mesh->points.size()));
+        }
+        if (mesh->cells) {
+          g.types = std::move(mesh->cells->types);
+          g.offsets = std::move(mesh->cells->offsets);
+          g.connectivity = std::move(mesh->cells->node_ids);
+        }
+        for (auto& l : study.mesh_labels) g.labels.emplace(l.name, std::move(l.codes));
+        writer->set_mesh(g);
+      }
     }
     if (study.metadata.marking) {
       writer->set_attribute("portion_marking", *study.metadata.marking);
@@ -186,30 +221,18 @@ void write_legacy(ex::Study study, const ex::LegacyPlan& source, const string& p
         });
       }
     }
-    // Each catalog instance goes back once, from its own place in the
-    // catalog: per run under the row selecting it, per group under the name
-    // of the category its ID codes. The catalog is in first-appearance
-    // order, which the writer numbers again. Without rows it is empty, and
-    // the writer stores no instance.
-    if (moving && batch.runs) {
-      const std::size_t one = mesh->site_ids.size() * mesh->dimensions;
-      const auto instance = [&](std::size_t k) {
-        core::Geometry each;
-        each.n_nodes = static_cast<std::int64_t>(mesh->site_ids.size());
-        each.axes = static_cast<int>(mesh->dimensions);
-        each.points = core::Column::of(DType::Float64, mesh->points.data() + k * one,
-                                       static_cast<std::int64_t>(one));
-        return each;
-      };
+    // Let the original writer number each group once in first-use
+    // order. Each instance contributes its geometry exactly once.
+    if (mesh && !mesh->fixed() && batch.runs) {
       if (mesh->group) {
         const auto& names = study.find_label(*mesh->group)->categories;
         for (std::size_t k = 0; k < mesh->instance_ids.size(); ++k) {
           batch.member_geometry.emplace(
-              names.at(static_cast<std::size_t>(mesh->instance_ids[k])), instance(k));
+              names.at(static_cast<std::size_t>(mesh->instance_ids[k])), geometry_at(study, *mesh, k));
         }
       } else {
         for (const std::int64_t k : mesh->selectors) {
-          batch.run_geometry.push_back(instance(static_cast<std::size_t>(k)));
+          batch.run_geometry.push_back(geometry_at(study, *mesh, static_cast<std::size_t>(k)));
         }
       }
       std::vector<double>().swap(mesh->points);  // the batch now holds the positions

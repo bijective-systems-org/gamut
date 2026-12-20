@@ -1,4 +1,4 @@
-"""Inspect, lift and restore gamut/1 tables and shared meshes with exchange_migrate.
+"""Inspect, lift and restore gamut/1 tables and meshes with exchange_migrate.
 
 python3 migration.py /abs/path/exchange_migrate /abs/path/libgamut.dylib [tables|points|cells]
 """
@@ -791,6 +791,92 @@ def moving_mesh(root):
                 refused("restore", src, altered, out, before[1], stamp(altered)[1], target=out)
 
 
+def changing_mesh(root):
+    # With a group, rows 0 and 2 use the same first mesh but have distinct
+    # observations. Without one, their identical sites belong to different runs.
+    for grouped in (False, True):
+        for count in (3, 0):
+            base = root / f"changing-{grouped}-{count}"
+            src, draft, copy = (base.with_suffix(x) for x in (".gamut", ".nc", ".copy"))
+            fields = {"temp": {"at": "node", "units": "K"}}
+            labels = {"station": {"at": "node"}}
+            if grouped:
+                fields["force"] = {"at": "cell", "units": "N"}
+                labels["part"] = {"at": "cell", "categories": ["A", "B", "unused"]}
+            with gamut.create(str(src), writer=WRITER, mesh="changing",
+                              per="group:member" if grouped else "run",
+                              labels={"member": {"role": "group", "categories": ["A", "B"]}},
+                              coordinates={"units": "m", "axes": 1, "precision": "float64"},
+                              mesh_labels=labels, fields=fields) as f:
+                for row, member in enumerate(["B", "A", "B"][:count]):
+                    n = 2 if member == "B" else 3
+                    values = {"temp": np.arange(n) + 300. + row}
+                    codes = {"station": np.arange(n) - 1}
+                    lines = None
+                    if grouped:
+                        lines = ([3] * (n - 1), np.arange(n) * 2, [1, 0, 2, 1][:2 * (n - 1)])
+                        codes["part"] = [1, 0][:n - 1]
+                        values["force"] = np.arange(n - 1) + 10 * row + .5
+                    f.add_run({"member": member}, points=np.array([[-0.], [1.], [3.]])[:n],
+                              fields=values, cells=lines, mesh_labels=codes)
+            rows = [2**63 - 1, 17, 2**53 + 1][:count]
+            with h5py.File(src, "r+") as f:
+                f["row"][:] = rows
+            check(gamut.validate(str(src)).ok, "invalid changing mesh fixture")
+            before = stamp(src)
+            _, receipt = succeeds("lift", src, draft, NEW_ID, records=RECEIPT - {"copy_bytes"})
+            succeeds("restore", src, draft, copy, before[1], receipt["draft_bytes"][1], records=RECEIPT)
+            check(stamp(src) == before and gamut.validate(str(copy)).ok, "changing mesh restore")
+            with h5py.File(src) as a, h5py.File(draft) as b, h5py.File(copy) as c:
+                check(b["mesh"].attrs["gamut_kind"] == b"changing", "support kind")
+                np.testing.assert_equal(b["mesh"][:], [1, 0][:count] if grouped else rows)
+                np.testing.assert_equal(b["gamut_selector_mesh"][:],
+                                        [0, 1, 0][:count] if grouped else list(range(count)))
+                np.testing.assert_equal(b["gamut_offsets_mesh"][:], [0, 2, 5, 7][:count + 1])
+                ids = [0, 1, 0, 1, 2] + ([] if grouped else [0, 1])
+                np.testing.assert_equal(b["gamut_ids_mesh"][:], ids if count else [])
+                if grouped:
+                    np.testing.assert_equal(b["gamut_cells_mesh"][:], [0, 0, 1] if count else [])
+                    np.testing.assert_equal(b["gamut_cell_starts_mesh"][:], [0, 1, 3, 4][:count + 1])
+                    np.testing.assert_equal(b["force"][:], [.5, 10.5, 11.5, 20.5] if count else [])
+                for dataset in (b["gamut_points_mesh"], c["mesh/coordinates"]):
+                    np.testing.assert_equal(bits(a["mesh/coordinates"]), bits(dataset))
+            with gamut.open(str(src)) as a, gamut.open(str(copy)) as c:
+                check(a.describe() == c.describe(), "changing study description")
+                for row in range(count):
+                    for name in fields:
+                        np.testing.assert_equal(a.get_field(name, rows=row), c.get_field(name, rows=row))
+                    for name in labels:
+                        np.testing.assert_equal(a.get_mesh_label(name, row=row),
+                                                c.get_mesh_label(name, row=row))
+                    if grouped:
+                        for u, v in zip(a.get_cells(row=row), c.get_cells(row=row), strict=True):
+                            np.testing.assert_equal(u, v)
+            if not count:
+                continue
+            if not grouped:
+                # Per run, the stored sites and observed samples have the
+                # same count. A result must still use the sample dimension.
+                swapped, out = root / "wrong-scale.gamut", root / "unused.gamut"
+                shutil.copyfile(src, swapped)
+                with h5py.File(swapped, "r+") as f:
+                    axis = f["mesh/node_fields/temp"].dims[0]
+                    axis.detach_scale(f["mesh/node_value"])
+                    axis.attach_scale(f["mesh/node"])
+                refused("lift", swapped, out, NEW_ID, code=2, target=out)
+                continue
+            # Changing only one instance or one use of a repeated instance
+            # must fail the comparison, even with a matching byte receipt.
+            for name, index, value in (("gamut_points_mesh", (0, 0), 0.),
+                                       ("gamut_cell_nodes_mesh", slice(0, 2), [0, 1]),
+                                       ("part", 1, 0), ("force", 3, .5)):
+                altered, out = root / "altered.nc", root / "unused.gamut"
+                shutil.copyfile(draft, altered)
+                with h5py.File(altered, "r+") as f:
+                    f[name][index] = value
+                refused("restore", src, altered, out, before[1], stamp(altered)[1], target=out)
+
+
 def declared_precision(root):
     # Another writer may have preserved extra fraction bits. The source
     # supplies the attribute width again when the study is restored.
@@ -1233,6 +1319,7 @@ if __name__ == "__main__":
                 declared_precision(Path(tmp))
                 fixed_mesh(Path(tmp))
                 moving_mesh(Path(tmp))
+                changing_mesh(Path(tmp))
             print("cell migration: ok")
         else:
             raise SystemExit(__doc__)
