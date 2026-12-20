@@ -168,6 +168,8 @@ GAMUT_API int gamut_batch_names(gamut_file* f, const char* label, const char* co
  * to a group member appearing for the first time (per = group). */
 GAMUT_API int gamut_batch_geometry_for_row(gamut_file* f, gamut_error* err);
 GAMUT_API int gamut_batch_geometry_for_member(gamut_file* f, const char* member, gamut_error* err);
+/* On success first_id, if non-NULL, receives the first assigned row id.
+ * An empty batch assigns no ids. Ignore first_id in that case. */
 GAMUT_API int gamut_batch_commit(gamut_file* f, int64_t* first_id, gamut_error* err);
 GAMUT_API int gamut_flush(gamut_file* f, gamut_error* err);
 

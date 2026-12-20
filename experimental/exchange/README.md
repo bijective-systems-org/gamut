@@ -395,29 +395,34 @@ The test build includes [exchange_migrate](tools/migrate.cpp). Use it to
 find out what a `gamut/1` file would lose. Inspection reads the file without
 changing it. An ordinary open never upgrades a file.
 
-Try a table with two scalar results. Run these commands from the repository
-root after the quickstart build with `GAMUT_BUILD_TESTS=ON` (the default).
-Use fresh names for all four files. On Linux change the library suffix to
-`.so`.
+Try a table with two scalar results. After the quickstart build with
+`GAMUT_BUILD_TESTS=ON` (the default), run all three blocks in one shell
+from the repository root. On Linux change the library suffix to `.so`.
+The first block prints the path to a new temporary directory for the
+study and its reports.
 
 ```bash
 export GAMUT_LIBRARY="$PWD/build/libgamut.dylib"
-PYTHONPATH=python python3 - <<'PY'
+work=$(mktemp -d)
+echo "$work"
+PYTHONPATH=python python3 - "$work/loads.gamut" <<'PY'
+import sys
 import gamut
 
-with gamut.create("loads.gamut", writer="load test",
+with gamut.create(sys.argv[1], writer="load test",
                   scalars={"lift": "N", "drag": "N"},
                   portion_marking="Example study") as study:
     study.add_run({"lift": 12.5, "drag": 1.2})
     study.add_run({"lift": 14.0, "drag": 1.8})
 PY
-build/exchange_migrate inspect loads.gamut
+build/exchange_migrate inspect "$work/loads.gamut"
 ```
 
 Read each line as a status, a path, an attribute name (blank for the
 object itself) and an explanation. Fields are separated by tabs. The
 program escapes `%` and bytes outside printable ASCII as `%HH`. Names
-can include private paths. Handle the report with the file.
+can include private paths. Treat the report, receipt and diagnostic
+output with the same care as the file.
 
 | Status | Example | Meaning |
 |---|---|---|
@@ -427,9 +432,11 @@ can include private paths. Handle the report with the file.
 | `blocked` | `/private` | No draft is written |
 
 Only plain tables of finite float64 scalar results qualify, including
-empty tables. The reader checks exact numeric types, row IDs and the
-limits of both writers. A nonempty portion marking becomes the draft
-marking byte for byte. An empty marking means none. Parameters, labels,
+empty tables. The draft also excludes the finite netCDF fill value
+`9.969209968386869e+36` because readers can interpret it as missing.
+The reader checks exact numeric types, row IDs and the limits of both
+writers. A nonempty portion marking becomes the draft marking byte for
+byte. An empty marking means none. Parameters, labels,
 relations, arrays, meshes, models, unknown attributes and even a title
 block the operation.
 
@@ -444,17 +451,18 @@ original file ID, writer and creation time. Choose an unused ID for the
 draft. Keep the original and save the output of a successful lift.
 
 ```bash
-build/exchange_migrate lift loads.gamut loads.nc loads-study-1 > loads.tsv
+build/exchange_migrate lift "$work/loads.gamut" "$work/loads.nc" \
+  loads-study-1 > "$work/loads.tsv"
 ```
 
 The receipt adds `draft_id` and `draft_bytes`. No revision is inferred.
-Use the two digests from that receipt to restore a legacy copy.
+Use the two lowercase digests as printed to restore a legacy copy.
 
 ```bash
-source_hash=$(awk -F '\t' '$1 == "source_bytes" {print $3}' loads.tsv)
-draft_hash=$(awk -F '\t' '$1 == "draft_bytes" {print $3}' loads.tsv)
-build/exchange_migrate restore loads.gamut loads.nc restored.gamut \
-  "$source_hash" "$draft_hash"
+source_hash=$(awk -F '\t' '$1 == "source_bytes" {print $3}' "$work/loads.tsv")
+draft_hash=$(awk -F '\t' '$1 == "draft_bytes" {print $3}' "$work/loads.tsv")
+build/exchange_migrate restore "$work/loads.gamut" "$work/loads.nc" \
+  "$work/restored.gamut" "$source_hash" "$draft_hash"
 ```
 
 Restore checks both files against the receipt and the draft against the
