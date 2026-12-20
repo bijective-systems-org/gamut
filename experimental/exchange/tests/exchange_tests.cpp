@@ -270,8 +270,11 @@ void test_buffers() {
   int present = 0;
   CHECK(gamut_exchange_get_text(s.get(), "note", nullptr, 0, &length, &present, &err) == 0);
   CHECK(present == 1 && length == std::strlen(kNote));
+  length = 42;
+  present = -1;
   CHECK(outcome(gamut_exchange_get_text(s.get(), "note", tiny, sizeof tiny, &length, &present,
                                         &err), err) == "error");
+  CHECK(length == 42 && present == -1);
   CHECK(outcome(gamut_exchange_get_text(s.get(), "author", nullptr, 0, &length, &present, &err),
                 err) == "error");
 

@@ -117,12 +117,7 @@ int gamut_exchange_model_get_text(const gamut_exchange_model* m, const char* key
                                   size_t size, size_t* length, int* present, gamut_error* err) {
   try {
     clear(err);
-    const auto* slot =
-        text_slot(model_of(m).metadata, text_in(key, ex::kMaxNameBytes, "the key"));
-    const std::string v = slot->has_value() ? **slot : std::string();
-    put(present, slot->has_value() ? 1 : 0);
-    put(length, v.size());
-    if (slot->has_value()) text_out(v, value, size, "the value");
+    metadata_out(model_of(m).metadata, key, value, size, length, present);
     return 0;
   } catch (...) {
     return fail(err);

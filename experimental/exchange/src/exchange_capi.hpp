@@ -172,6 +172,15 @@ auto text_slot(M& m, const std::string& key) -> decltype(&m.file_id) {
   throw Error("", "\"" + key + "\" is not a metadata key; the keys are file_id, note and marking");
 }
 
+// A short buffer leaves the text and both optional outputs untouched.
+inline void metadata_out(const Metadata& md, const char* key, char* value, std::size_t size,
+                         std::size_t* length, int* present) {
+  const auto& slot = *text_slot(md, text_in(key, kMaxNameBytes, "the key"));
+  if (slot) text_out(*slot, value, size, "the value");
+  put(present, slot ? 1 : 0);
+  put(length, slot ? slot->size() : std::size_t{0});
+}
+
 }  // namespace capi
 }  // namespace exchange
 }  // namespace gamut_core

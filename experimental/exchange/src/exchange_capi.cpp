@@ -657,12 +657,7 @@ int gamut_exchange_get_text(const gamut_exchange* s, const char* key, char* valu
                             size_t* length, int* present, gamut_error* err) {
   try {
     clear(err);
-    const ex::Study& study = study_of(s);
-    const auto* slot = text_slot(study.metadata, text_in(key, ex::kMaxNameBytes, "the key"));
-    const std::string v = slot->has_value() ? **slot : std::string();
-    put(present, slot->has_value() ? 1 : 0);
-    put(length, v.size());
-    if (slot->has_value()) text_out(v, value, size, "the value");
+    metadata_out(study_of(s).metadata, key, value, size, length, present);
     return 0;
   } catch (...) {
     return fail(err);

@@ -766,9 +766,12 @@ void test_model_outputs() {
   std::fill(std::begin(text), std::end(text), '#');
   CHECK(outcome(gamut_exchange_model_get_text(m.get(), "owner", text, sizeof text, nullptr,
                                               nullptr, &err), err) == "error");
-  CHECK(outcome(gamut_exchange_model_get_text(m.get(), "marking", text, 8, nullptr, nullptr,
+  std::size_t length = 42;
+  int present = -1;
+  CHECK(outcome(gamut_exchange_model_get_text(m.get(), "marking", text, 8, &length, &present,
                                               &err), err) == "error");
   CHECK(std::string(text, sizeof text) == std::string(sizeof text, '#'));
+  CHECK(length == 42 && present == -1);
 
   // Ports: only the two, and room for every site.
   for (const int which : {0, 3}) {
