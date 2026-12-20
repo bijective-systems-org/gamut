@@ -7,8 +7,8 @@ belong.
 
 - A **study** has one row per observation. Each **quantity** gives a
   scalar, an array or a field for each row and carries its own units.
-- A **support** holds sites, each with an integer ID and an (x, y)
-  position. A fixed support has the same sites in every row. A changing
+- A **support** holds sites, each with an integer ID and a position in
+  1D, 2D or 3D. A fixed support has the same sites in every row. A changing
   support has a catalog of site sets, its instances, and each row selects
   one. Row, instance and site IDs are nonnegative int64 values.
 - A **fixed axis** describes positions within a measurement. It can give
@@ -143,6 +143,26 @@ frequency missing from its shape. The Python interface rejects that array.
 Add `--out vibration-out` to keep `vibration-out/vibration.nc`.
 The file contains the coordinates, labels, units and missing reasons
 needed to repeat the query.
+
+## Where was the hottest probe?
+
+In [probes.py](examples/probes.py), one row holds two fields. Pressure
+taps have a distance along a duct. Temperature probes have positions in
+space. Both sets use IDs 4 and 8. To locate the highest temperature, read
+the support named by `temperature` and look up the site at the same
+position in its array.
+
+```bash
+python3 experimental/exchange/examples/probes.py build/libgamut.dylib
+```
+
+```text
+Probe 8 at [0.0, 0.0, 1.0] m measured 324 K
+Tap 4 at 0.15 m measured 105 Pa
+Tap 8 at 0.5 m measured 90 Pa
+```
+
+The file gives no correspondence between probe 8 and tap 8.
 
 ## Two coupled supports
 
@@ -303,7 +323,7 @@ See [the encodings](SPEC.md#31-reading-a-netcdf-writers-file).
 
 ## Running the examples as tests
 
-The four Python examples, and a test of the glue ([glue_test.py](examples/glue_test.py)),
+The Python examples and a test of the glue ([glue_test.py](examples/glue_test.py)),
 run as tests when CMake finds Python 3.11 or later with NumPy.
 `vibration.py` and `moving.py` also run under `python -O`, since their
 checks do not use `assert`. With h5py, CMake also runs
@@ -337,7 +357,14 @@ IDs are unique within a fixed support or one instance of a changing
 support, and mean nothing across supports or instances. Only a
 correspondence in the file relates sites of two fixed supports.
 
-**Axes.** Points are `[site, 2]` as (x, y). A quantity is `[row]`, then
+**Positions.** Pass points as `[sites, dimensions]`, including `[sites, 1]`
+for a line and `[0, 3]` for an empty set in space. Every instance of a
+changing support has the same coordinate count. In C, query
+`gamut_exchange_support_dimensions` or `gamut_exchange_model_port_dimensions`
+and use the `_nd` calls to transfer points. The original calls take two
+coordinates per site and refuse other counts.
+
+**Axes.** A quantity is `[row]`, then
 `[site]` when it has a fixed support, then its fixed axes in declared
 order, all in C order. On a changing support one `[sample]` dimension
 replaces `[row, site]`. Reason codes have exactly the shape of their
