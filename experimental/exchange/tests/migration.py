@@ -1,4 +1,4 @@
-"""Inspect, lift and restore a gamut/1 run table with exchange_migrate.
+"""Inspect, lift and restore gamut/1 tables and point sets with exchange_migrate.
 
 python3 migration.py /abs/path/exchange_migrate /abs/path/libgamut.dylib
 """
@@ -502,6 +502,96 @@ def missing_results(root):
     check(b"/mach" in refused("inspect", source, code=2), "a missing input was not refused")
 
 
+def point_sets(root):
+    def write(path, width, n, rows, *, cells=None, labels=False):
+        tags = {"surface": {"at": "node", "categories": ["left", "right"]}} if labels else {}
+        with gamut.create(str(path), writer=WRITER, portion_marking=MARKING, mesh="shared",
+                          per="fixed", coordinates={"units": "mm", "axes": width},
+                          parameters={"alpha": "degree"}, mesh_labels=tags,
+                          fields={"cp": {"units": "1", "at": "node"},
+                                  "pressure": {"units": "Pa", "at": "node"},
+                                  "scatter": {"units": "Pa", "at": "node", "of": "pressure",
+                                              "statistic": "std"}},
+                          precision={"cp": "float32"}) as s:
+            points = np.arange(n * width, dtype="<f8").reshape(n, width)
+            points[0, 0] = -0.
+            if cells is not None:
+                points[-1, 0] += 1.
+            s.set_mesh(points, cells, labels={"surface": np.arange(n) % 2} if labels else {})
+            if rows:
+                pressure = np.arange(rows * n, dtype="<f8").reshape(rows, n)
+                cp = pressure.astype("<f4") / 3
+                cp[0, 0] = -0.
+                if width == 3:
+                    cp[-1, -1] = np.nan
+                s.add_runs({"alpha": np.arange(rows, dtype="<f8")},
+                           fields={"cp": cp, "pressure": pressure, "scatter": pressure / 4})
+
+    for width, nodes, rows in [(1, 1, 2), (2, 3, 0), (3, 2, 2)]:
+        src, draft, copy = [root / f"{name}{width}.nc" for name in ("input", "draft", "copy")]
+        write(src, width, nodes, rows)
+        before = stamp(src)
+        status, receipt = succeeds("lift", src, draft, NEW_ID, records=RECEIPT - {"copy_bytes"})
+        check(status[b"/mesh/coordinates", b""] == "preserved", "coordinates")
+        check(status[b"/mesh/node_fields/cp", b""] == "preserved", "node field")
+        if width == 3:
+            check(warns(details(src)[b"/mesh/node_fields/cp"], "W3"), "missing field warning")
+        succeeds("restore", src, draft, copy, before[1], receipt["draft_bytes"][1], records=RECEIPT)
+        check(stamp(src) == before, "point set source changed")
+        with h5py.File(src) as a, h5py.File(draft) as b, h5py.File(copy) as c:
+            check(a["mesh"].attrs["support_id"] == c["mesh"].attrs["support_id"], "support ID")
+            check(b["mesh"].dtype == "<i8", "site ID type")
+            np.testing.assert_equal(b["mesh"][:], np.arange(nodes))
+            for field, name in [("coordinates", "gamut_points_mesh"),
+                                ("node_fields/cp", "cp"), ("node_fields/pressure", "pressure"),
+                                ("node_fields/scatter", "scatter")]:
+                original = a["mesh/" + field]
+                for mapped in [b[name], c["mesh/" + field]]:
+                    check(mapped.shape == original.shape and mapped.dtype == original.dtype, name)
+                    check(mapped[...].tobytes() == original[...].tobytes(), name + " bytes")
+                    check(mapped.attrs["units"] == original.attrs["units"], name + " units")
+                if field != "coordinates":
+                    check(b[name].attrs["gamut_support"] == b"mesh", name + " support")
+            for attr in ("of", "statistic"):
+                old = a["mesh/node_fields/scatter"].attrs[attr]
+                check(b["scatter"].attrs["gamut_" + attr] == old, "draft relation")
+                check(c["mesh/node_fields/scatter"].attrs[attr] == old, "restored relation")
+            if width == 3:
+                np.testing.assert_equal(b["gamut_reason_cp"][:], [[0, 0], [0, 4]])
+        with gamut.open(str(copy)) as f:
+            check(f.get_points().shape == (nodes, width), "point shape")
+            check(f.get_field("cp").shape == (rows, nodes), "node field shape")
+
+    # A sign change at zero compares equal numerically but changes the
+    # stored points. Even a fresh receipt cannot authorize a different study.
+    for column, index, value in (("gamut_points_mesh", (0, 0), 0.),
+                                 ("gamut_points_mesh", (1, 2), 13.),
+                                 ("mesh", 1, 13), ("cp", (0, 1), 13.)):
+        altered, out = root / "altered.nc", root / "wrong.gamut"
+        shutil.copyfile(draft, altered)
+        with h5py.File(altered, "r+") as f:
+            f[column][index] = value
+        refused("restore", src, altered, out, before[1], stamp(altered)[1], target=out)
+
+    for part in ("axis", "node", "node_fields/cp", "coordinates"):
+        other, out = root / "extra.nc", root / "unused.nc"
+        shutil.copyfile(src, other)
+        with h5py.File(other, "r+") as f:
+            obj = f["mesh/" + part]
+            if part in ("axis", "node"):
+                obj[:] = np.arange(obj.size)
+            else:
+                obj.attrs["calibration"] = np.bytes_("unspecified")
+        path = b"/mesh/" + part.encode()
+        check(path in inspected(other)[1], f"{part} content dropped")
+        refused("lift", other, out, NEW_ID, code=2, target=out)
+    for name, opts in [("topology", dict(cells=([5], [0, 3], [0, 1, 2]))),
+                       ("labels", dict(labels=True))]:
+        other = root / (name + ".nc")
+        write(other, 2, 3, 1, **opts)
+        refused("lift", other, out, NEW_ID, code=2, target=out)
+
+
 def main():
     with tempfile.TemporaryDirectory() as tmp:
         d = Path(tmp)
@@ -596,6 +686,8 @@ def main():
             refused("lift", path, out, NEW_ID, target=out, code=2)
             check(stamp(path) == kept, f"{tag}: source changed")
         checked = column_checks(d)
+        with tempfile.TemporaryDirectory(dir=d) as clouds:
+            point_sets(Path(clouds))
         with tempfile.TemporaryDirectory(dir=d) as grouped:
             grouped_runs(Path(grouped))
         with tempfile.TemporaryDirectory(dir=d) as holes:

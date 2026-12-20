@@ -1,6 +1,6 @@
 // The gamut/1 inventory and forward mapping of legacy.hpp. The gamut/1
 // validator decides the file first; a valid file is walked by name alone,
-// through hard links only, each object once; the one supported shape is
+// through hard links only, each object once; the supported shapes are
 // read with the core's Reader and handed to the draft's validation.
 #include "legacy.hpp"
 
@@ -13,10 +13,12 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <numeric>
 #include <set>
 #include <type_traits>
 #include <utility>
 
+#include "bare_dimension.hpp"
 #include "h5.hpp"
 #include "names.hpp"
 #include "reader.hpp"
@@ -81,13 +83,7 @@ std::string absolute(const std::string& where) {
   return "/" + where;
 }
 
-// The HDF5 path of a draft refusal's path.
-std::string draft_path(const std::string& path) {
-  if (path.compare(0, 6, "label/") == 0) return "/" + path.substr(6);
-  const std::string quantity = "quantity/";
-  if (path.compare(0, quantity.size(), quantity) == 0) return "/" + path.substr(quantity.size());
-  return path == "row" ? "/row" : "/";
-}
+const char kFields[] = "/mesh/node_fields/";
 
 bool accepted(const std::function<void()>& check) {
   try {
@@ -290,7 +286,7 @@ std::string other_attribute(const std::string& a) {
   static const std::map<std::string, const char*> known = {
       {"trained_on", "model lineage; models are not mapped"},
       {"evaluated_from", "model lineage; models are not mapped"},
-      {"axis", "a coordinate derivative or vector component is outside the table mapping"},
+      {"axis", "a coordinate derivative or vector component is outside this mapping"},
       {"vector", "declares a vector component; vectors are not mapped"},
       {"model", "names a model that computes the values; models are not mapped"},
       {"output", "names a model output; models are not mapped"},
@@ -312,6 +308,7 @@ class Mapper {
     for (const auto& p : s_.parameters) coordinates_.push_back(p.name);
     for (const auto& l : s_.labels) coordinates_.push_back(l.name);
     std::sort(coordinates_.begin(), coordinates_.end(), bytes_less);
+    mesh_problem_ = point_cloud_problem();
   }
 
   // Retain the first refusal for each object. Attribute entries stay distinct.
@@ -332,7 +329,7 @@ class Mapper {
     const bool top = !where.empty() && where.find('/') == std::string::npos && objects_.count(root);
     const std::string path = top ? root : absolute(where);
     notes_[path].insert(rule_text(rule));
-    if (top && values_.count(path) && kObservationWarnings.count(rule)) return;
+    if (values_.count(path) && kObservationWarnings.count(rule)) return;
     block(path, "a gamut/1 warning this mapping does not carry here");
   }
 
@@ -354,7 +351,9 @@ class Mapper {
     if (!n.known) return block(n.path, "an object whose identity or type cannot be read");
     const std::string name = n.path.substr(1);
     const bool plain = n.path == n.top && n.dataset && n.links == 1;
-    const internal::Result* r = plain ? s_.result(name) : nullptr;
+    const std::string field = node_field(n);
+    const internal::Result* r = plain ? s_.result(name)
+                                : field.empty() ? nullptr : s_.result("node_fields/" + field);
     const auto* label = plain ? s_.label(name) : nullptr;
     const auto* param = plain ? s_.parameter(name) : nullptr;
     const auto* array = plain ? s_.array(name) : nullptr;
@@ -396,34 +395,39 @@ class Mapper {
     } else if (plain && array_dimension(n.path)) {
       object = dimension(n.path, "a distinct axis of positions for this input");
       attribute = machinery({"CLASS", "NAME", "REFERENCE_LIST"});
-    } else if (param || array || constant || (r && r->where == "scalar")) {
+    } else if (param || array || constant || (r && (r->where == "scalar" || !field.empty()))) {
       const bool input = param || array;
       const auto dtype = param ? param->dtype : array ? array->dtype
                          : constant ? constant->dtype : r->dtype;
       const auto& units = param ? param->units : array ? array->units
                          : constant ? constant->units : r->units;
-      const auto path = quantity_path(name);
+      const std::string quantity = field.empty() ? name : field;
+      const auto path = quantity_path(quantity);
       const bool units_ok = accepted([&] { check_units(units, path); });
       const char* bad_units = "the units do not meet the draft's length or syntax rules";
       values_.insert(n.path);
       std::string why;
-      if (!accepted([&] { check_name(name, path); })) {
+      if (!accepted([&] { check_name(quantity, path); })) {
         why = "the quantity name is outside the draft's rules";
       } else if (!units_ok) {
         why = bad_units;
       } else if (dtype != DType::Float64 && !(dtype == DType::Int64 && (input || constant)) &&
                  !(dtype == DType::Float32 && (r || constant))) {
         why = "the source type cannot be restored for this role";
+      } else if (r && r->relation.with_respect_to == "coordinates") {
+        why = "a derivative with respect to node position, which the draft does not declare";
       } else {
         const hid_t type = dtype == DType::Int64 ? H5T_STD_I64LE
                            : dtype == DType::Float32 ? H5T_IEEE_F32LE : H5T_IEEE_F64LE;
         why = storage_problem(rd_.file(), n.path, type, !constant && rows_ == 0);
       }
-      object = why.empty() ? Verdict{kPreserved, "a quantity of the same name, shape and type"}
-                           : Verdict{kBlocked, why};
+      const char* kept = field.empty() ? "a quantity of the same name, shape and type"
+                                       : "a node quantity on mesh of the same name, type and "
+                                         "[row, node] values";
+      object = why.empty() ? Verdict{kPreserved, kept} : Verdict{kBlocked, why};
       const auto scales = machinery({"DIMENSION_LIST"});
       attribute = [=](const std::string& a) {
-        if (a == "role") {
+        if (a == "role" && field.empty()) {
           if (constant) return Verdict{kMapped, "one value for the study, independent of rows"};
           return input ? Verdict{kMapped, "the input role and its dimensions"}
                        : Verdict{kMapped, "a scalar result"};
@@ -434,13 +438,14 @@ class Mapper {
         if (input && (a == "lower" || a == "upper")) {
           return real_attribute(n.path, a, "the input bound in its declared units");
         }
-        if (r && a == "coordinates") return coordinates(n.path);
+        if (r && field.empty() && a == "coordinates") return coordinates(n.path);
         if (r) {
           const auto& rel = r->relation;
           if (a == "q" && rel.q) return real_attribute(n.path, a, "the quantile probability");
           if ((a == "of" && !rel.of.empty()) || (a == "statistic" && !rel.statistic.empty()) ||
               (a == "method" && !rel.method.empty()) ||
-              (a == "with_respect_to" && !rel.with_respect_to.empty())) {
+              (a == "with_respect_to" && !rel.with_respect_to.empty() &&
+               rel.with_respect_to != "coordinates")) {
             return Verdict{kPreserved, "the result relationship"};
           }
         }
@@ -450,6 +455,49 @@ class Mapper {
         }
         return scales(a);
       };
+    } else if (n.path == "/mesh" && n.group && n.links == 1) {
+      object = mesh_problem_.empty()
+                   ? Verdict{kMapped, "a shared point cloud with fixed coordinates; the fixed "
+                                      "support mesh, its site IDs the node positions from 0"}
+                   : Verdict{kBlocked, mesh_problem_};
+      const bool ok = mesh_problem_.empty();
+      attribute = [ok](const std::string& a) {
+        if (!ok) return Verdict{kBlocked, "on a mesh that is not mapped"};
+        if (a == "kind") return Verdict{kMapped, "shared: the same nodes in every row"};
+        if (a == "per") return Verdict{kMapped, "fixed: one set of coordinates for all rows"};
+        if (a == "support_id") {
+          return Verdict{kMapped, "the digest of the node count and coordinates, checked "
+                                  "against them and reproduced on restoration"};
+        }
+        return Verdict{kBlocked, other_attribute(a)};
+      };
+    } else if (cloud() && n.links == 1 && n.dataset &&
+               (n.path == "/mesh/node" || n.path == "/mesh/axis")) {
+      object = dimension(n.path, n.path == "/mesh/node"
+                                     ? "the number of sites of the support mesh"
+                                     : "the number of coordinates of each point of mesh");
+      attribute = machinery({"CLASS", "NAME", "REFERENCE_LIST"});
+    } else if (cloud() && n.links == 1 && n.dataset && n.path == "/mesh/coordinates") {
+      values_.insert(n.path);
+      const bool units_ok =
+          accepted([&] { check_units(s_.mesh.coordinate_units, support_path(kLegacySupport)); });
+      const char* bad_units = "the units do not meet the draft's length or syntax rules";
+      std::string why = s_.mesh.coordinate_dtype != DType::Float64
+                            ? "float32 coordinates; the draft's points are float64 and nothing "
+                              "is converted"
+                            : !units_ok ? bad_units
+                                        : storage_problem(rd_.file(), n.path, H5T_IEEE_F64LE, false);
+      object = why.empty() ? Verdict{kPreserved, "the points of mesh in node order, bit for bit"}
+                           : Verdict{kBlocked, why};
+      const auto scales = machinery({"DIMENSION_LIST"});
+      attribute = [=](const std::string& a) {
+        if (a != "units") return scales(a);
+        return units_ok ? Verdict{kPreserved, "carried verbatim as the support's units"}
+                        : Verdict{kBlocked, bad_units};
+      };
+    } else if (cloud() && n.links == 1 && n.group && n.path == "/mesh/node_fields") {
+      object = {kMapped, "the node fields, each a node quantity on mesh"};
+      attribute = machinery({});
     } else {
       object.detail = unsupported(n, name);
       const std::string why = n.top == "/private"
@@ -536,11 +584,40 @@ class Mapper {
       add_input(a).axes.push_back(axis.name);
       study.axes.push_back(std::move(axis));
     }
+    // The site IDs are the node positions, generated, never read: sized
+    // only once the counts fit, before any quantity refers to the support.
+    if (cloud()) {
+      const auto nodes = static_cast<std::uint64_t>(s_.mesh.n_nodes);
+      const auto width = static_cast<std::size_t>(s_.mesh.axes);
+      if (nodes > kMaxSites) {
+        block("/mesh/node", "more than " + std::to_string(kMaxSites) +
+                                " nodes, the most sites a draft support holds");
+        return unchecked("the study exceeds the draft's limits");
+      }
+      try {
+        check_bytes_with(study, Piece::Support, nodes, width);
+      } catch (const Error& e) {
+        block("/mesh/node", "the support it maps to is refused: " + rule_text(e.rule()));
+        return unchecked("the study exceeds the draft's limits");
+      }
+      Support mesh;
+      mesh.name = kLegacySupport;
+      mesh.units = s_.mesh.coordinate_units;
+      mesh.dimensions = width;
+      mesh.site_ids.resize(static_cast<std::size_t>(nodes));
+      std::iota(mesh.site_ids.begin(), mesh.site_ids.end(), std::int64_t(0));
+      study.supports.push_back(std::move(mesh));
+    }
     for (const internal::Result& r : s_.results) {
-      if (r.where != "scalar") continue;
+      const bool node = r.where == "node" && cloud();
+      if (r.where != "scalar" && !node) continue;
       Quantity q;
       q.name = r.name;
       q.units = r.units;
+      if (node) {
+        q.association = Association::Node;
+        q.support = kLegacySupport;
+      }
       q.values = QuantityValues::none(r.dtype);
       q.relation.of = r.relation.of;
       q.relation.statistic = r.relation.statistic;
@@ -565,7 +642,7 @@ class Mapper {
     try {
       check_row_limits(study, rows_);
     } catch (const Error& e) {
-      block(draft_path(e.path()), "the study it maps to is refused: " + rule_text(e.rule()));
+      block(item_path(e.path()), "the study it maps to is refused: " + rule_text(e.rule()));
       return unchecked("the study exceeds the draft's limits");
     }
     const std::size_t n = static_cast<std::size_t>(rows_);
@@ -596,23 +673,39 @@ class Mapper {
       }
       if (!keep) std::vector<std::int64_t>().swap(label.codes);
     }
+    // The points as stored, in (node, axis) order. The digest is decided
+    // here, so restoration never has to invent or trust one.
+    if (cloud() && eligible("/mesh/coordinates")) {
+      Support& mesh = study.supports.front();
+      try {
+        mesh.points.resize(mesh.site_ids.size() * mesh.dimensions);
+        rd_.read("coordinates", all, all, DType::Float64, mesh.points.data(),
+                 mesh.points.size() * sizeof(double));
+        check_numbers(mesh.points, "coordinate", support_path(mesh.name));
+      } catch (const Error& e) {
+        refuse("/mesh/coordinates", e);
+      }
+      if (!keep) std::vector<double>().swap(mesh.points);
+    }
     // Check each value directly. A single W3 may denote a mixture of
     // NaNs and infinities. Only a floating result can be missing. A NaN
     // gives no cause: kUnspecified, never one inferred from a row status.
     // Anything else not finite, an infinity included, is refused (X8).
     std::set<std::string> masked;   // results holding a NaN
     for (Quantity& q : study.quantities) {
-      const std::string at = "/" + q.name;
+      const bool node = q.association == Association::Node;
+      const std::string at = node ? kFields + q.name : "/" + q.name;
       if (!eligible(at)) continue;
       try {
         const auto count = static_cast<std::size_t>(shape_of(study, q, rows_).size.values());
         const auto type = q.values.dtype();
-        const bool result = q.association == Association::Row && q.role.empty();
+        const bool result = q.association != Association::Constant && q.role.empty();
         const std::string path = quantity_path(q.name);
         bool missing = false;
         q.values.visit([&](auto& values) {
           values.resize(count);
-          rd_.read(q.name, all, all, type, values.data(), count * dtype_size(type));
+          rd_.read(node ? "node_fields/" + q.name : q.name, all, all, type, values.data(),
+                   count * dtype_size(type));
           for (std::size_t i = 0; i < values.size(); ++i) {
             const bool nan = result && is_nan(values[i]);
             missing = missing || nan;
@@ -630,7 +723,7 @@ class Mapper {
     try {
       check_row_limits(study, rows_, masked);
     } catch (const Error& e) {
-      block(draft_path(e.path()), "the study it maps to is refused: " + rule_text(e.rule()));
+      block(item_path(e.path()), "the study it maps to is refused: " + rule_text(e.rule()));
       return;
     }
     for (Quantity& q : study.quantities) {
@@ -646,11 +739,66 @@ class Mapper {
       validate(study);
       plan_.study = std::move(study);
     } catch (const Error& e) {
-      block(draft_path(e.path()), "the study it maps to is refused: " + rule_text(e.rule()));
+      block(item_path(e.path()), "the study it maps to is refused: " + rule_text(e.rule()));
     }
   }
 
  private:
+  // Why the file's mesh cannot become a fixed support, or empty when it
+  // can: a shared mesh with fixed float64 coordinates computed by no model,
+  // at least one node, no cells, and the support's name free.
+  std::string point_cloud_problem() const {
+    const internal::Mesh& m = s_.mesh;
+    const File& f = rd_.file();
+    if (m.kind != "shared") {
+      return "not a shared mesh; only a shared point cloud with fixed coordinates is mapped";
+    }
+    if (m.per != "fixed") {
+      return "coordinates that change per run or per group; only fixed coordinates are mapped";
+    }
+    if (m.n_cells != 0 || m.n_conn != 0 || f.exists("/mesh/cell_types") ||
+        f.exists("/mesh/cell_offsets") || f.exists("/mesh/cell_connectivity")) {
+      return "cells; only a point cloud without connectivity is mapped";
+    }
+    if (!m.coordinate_model.empty() || !m.coordinate_output.empty()) {
+      return "coordinates computed by a model; models are not mapped";
+    }
+    if (m.n_nodes < 1) return "a mesh without nodes, which the gamut/1 writer cannot restore";
+    if (m.axes < 1 || static_cast<std::size_t>(m.axes) > kMaxDimensions) {
+      return "coordinates of a width the draft does not hold";
+    }
+    if (s_.name_taken(kLegacySupport)) {
+      return std::string("the study already uses the name ") + kLegacySupport +
+             ", which its support would take";
+    }
+    return {};
+  }
+
+  bool cloud() const { return mesh_problem_.empty(); }
+
+  // The name of the node field at `n`, a dataset of a mapped point cloud
+  // reached by one link; otherwise empty.
+  std::string node_field(const Node& n) const {
+    const std::size_t prefix = std::strlen(kFields);
+    if (!cloud() || !n.dataset || n.links != 1 || n.path.compare(0, prefix, kFields) != 0) {
+      return {};
+    }
+    const std::string name = n.path.substr(prefix);
+    return name.find('/') == std::string::npos ? name : std::string();
+  }
+
+  // The HDF5 path of a draft refusal's path.
+  std::string item_path(const std::string& path) const {
+    if (path.compare(0, 6, "label/") == 0) return "/" + path.substr(6);
+    if (path == support_path(kLegacySupport)) return "/mesh/coordinates";
+    const std::string quantity = "quantity/";
+    if (path.compare(0, quantity.size(), quantity) == 0) {
+      const std::string name = path.substr(quantity.size());
+      return cloud() && s_.result("node_fields/" + name) ? kFields + name : "/" + name;
+    }
+    return path == "row" ? "/row" : "/";
+  }
+
   // The version 1 writer gives a label and its dictionary the same name.
   // Refuse a different association rather than reproducing just its codes.
   bool label_table(const std::string& name) const {
@@ -669,19 +817,8 @@ class Mapper {
   // The writer recreates bare dimensions without writing their scales.
   // Treat a scale with data as a coordinate variable we cannot restore.
   Verdict dimension(const std::string& path, const char* detail) const {
-    Id dset(H5Dopen2(rd_.file().get(), path.c_str(), H5P_DEFAULT));
-    if (!dset.valid()) return {kBlocked, "cannot open the dimension scale"};
-    H5D_space_status_t status = H5D_SPACE_STATUS_ERROR;
-    if (H5Dget_space_status(dset.get(), &status) < 0 ||
-        status != H5D_SPACE_STATUS_NOT_ALLOCATED) {
-      return {kBlocked, "the mapping requires a dimension scale with no stored values"};
-    }
-    Id layout(H5Dget_create_plist(dset.get()));
-    H5D_fill_value_t fill = H5D_FILL_VALUE_ERROR;
-    if (!layout.valid() || H5Pfill_value_defined(layout.get(), &fill) < 0 ||
-        fill == H5D_FILL_VALUE_USER_DEFINED) {
-      return {kBlocked, "cannot restore a dimension scale with a custom fill value"};
-    }
+    const auto conflict = dimension_conflict(rd_.file(), path);
+    if (!conflict.empty()) return {kBlocked, conflict};
     return {kMapped, detail};
   }
 
@@ -779,6 +916,13 @@ class Mapper {
   std::string unsupported(const Node& n, const std::string& name) const {
     if (n.path != n.top) {
       if (n.top == "/categories") return "the draft requires a separate dictionary per row label";
+      if (n.top == "/mesh" && cloud()) {
+        if (n.path == "/mesh/node_labels" || n.path.compare(0, 18, "/mesh/node_labels/") == 0) {
+          return "node labels; mesh labels are not mapped";
+        }
+        if (n.links > 1) return "reached by more than one hard link; an aliased object is not carried";
+        return "not part of a point cloud the draft carries";
+      }
       return n.top == "/private" ? "inside /private: a producer's record, never interpreted or "
                                    "carried"
                                  : "inside " + n.top + ", which is not mapped";
@@ -811,6 +955,7 @@ class Mapper {
   std::set<std::string> values_;                  // columns with values to inspect
   std::map<std::string, std::size_t> objects_;    // object path -> its item
   std::map<std::string, std::set<std::string>> notes_;   // object path -> its warnings
+  std::string mesh_problem_;   // why the mesh is not mapped; empty when it is
 };
 
 }  // namespace
@@ -831,6 +976,9 @@ LegacyPlan inspect_legacy(const std::string& path) {
     plan.file_id = reader->schema().file_id;
     plan.writer = reader->schema().writer;
     plan.created = reader->schema().created;
+    // E11 already verified a shared support against the source geometry.
+    // Restoration must reproduce that identity through the original writer.
+    plan.support_id = reader->schema().mesh.support_id;
     Walk walk(reader->file());
     walk.run();
     Mapper mapper(plan, *reader);

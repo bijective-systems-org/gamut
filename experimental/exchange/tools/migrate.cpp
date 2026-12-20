@@ -68,9 +68,25 @@ void record(const char* kind, const Stamp& file) {
 }
 
 void write_legacy(const ex::Study& study, const ex::LegacyPlan& source, const string& path) {
-  auto writer = core::Writer::create(path, source.writer, "", "fixed");
+  // The study equals the source's projection, so a support is the one fixed
+  // point cloud the mapping makes. The writer derives its support_id.
+  const ex::Support* mesh = study.find_support(ex::kLegacySupport);
+  if (study.supports.size() != (mesh ? 1u : 0u) || (mesh && mesh->changing())) {
+    throw runtime_error("the draft holds a support gamut/1 cannot restore");
+  }
+  auto writer = core::Writer::create(path, source.writer, mesh ? "shared" : "", "fixed");
   try {
     writer->keep_identity(source.file_id, source.created);
+    if (mesh) {
+      const int axes = static_cast<int>(mesh->dimensions);
+      writer->declare_coordinates(mesh->units, DType::Float64, axes);
+      core::Geometry g;
+      g.n_nodes = static_cast<std::int64_t>(mesh->site_ids.size());
+      g.axes = axes;
+      g.points = core::Column::of(DType::Float64, mesh->points.data(),
+                                  static_cast<std::int64_t>(mesh->points.size()));
+      writer->set_mesh(g);
+    }
     if (study.metadata.marking) {
       writer->set_attribute("portion_marking", *study.metadata.marking);
     }
@@ -107,7 +123,7 @@ void write_legacy(const ex::Study& study, const ex::LegacyPlan& source, const st
       if (q.role.empty()) {
         core::Result r;
         r.name = q.name;
-        r.where = "scalar";
+        r.where = q.association == ex::Association::Node ? "node" : "scalar";
         r.units = q.units;
         r.dtype = type;
         r.relation.of = q.relation.of;
@@ -202,7 +218,8 @@ int run(int argc, char** argv) {
     if (lift) return ex::same_study(ex::read_study(staged), expected);
     auto back = ex::inspect_legacy(staged);
     return back.study && back.file_id == old_id && back.writer == plan.writer &&
-           back.created == plan.created && ex::same_study(*back.study, expected);
+           back.created == plan.created && back.support_id == plan.support_id &&
+           ex::same_study(*back.study, expected);
   };
   if (!std::cout.flush()) throw runtime_error("cannot write the migration report");
   ex::publish_checked(lift ? draft : argv[4], note, sizeof(note), write, matches);
