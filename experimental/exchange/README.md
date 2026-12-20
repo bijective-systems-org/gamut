@@ -17,6 +17,8 @@ belong.
   frequencies, direction names or just the number of positions.
 - A **row label** describes a case. For example, a label can identify
   the run a time step belongs to, or the split a producer assigned it.
+- A **mesh label** gives one identifier or category per fixed site or
+  cell. An inlet can be identified before there are any observations.
 - A **constant** belongs to the whole study. For example, reference
   area has one value, regardless of the number of runs.
 - A **result** can name the quantity it describes. A quantile gives its
@@ -205,6 +207,26 @@ Read the second dimension with `describe()`. For `sites`, pair the values
 from `block()` with the site IDs from `support()`. For `cells`, pair the
 values from `cell_block()` with `cells().ids`. Site 10 is third in its
 list. Face 10 is first in its own.
+
+## Which edge is the inlet?
+
+[regions.py](examples/regions.py) starts with an empty study. Its
+rectangular boundary has four sites and four line cells. The producer
+labels the cells by patch and the sites by vertex ID.
+
+```bash
+python3 experimental/exchange/examples/regions.py build/libgamut.dylib
+```
+
+```text
+0 runs recorded
+Inlet edge 70 joins vertices 302 and 301
+```
+
+Read `mesh_label("patch")`. Its dictionary lists `wall`, `outlet` and
+`inlet`, so the inlet has code 2. That code occurs at cell 70. Follow
+its site IDs to `mesh_label("vertex")`. This label has no dictionary,
+so its codes are the vertex IDs themselves.
 
 ## Two coupled supports
 
@@ -665,7 +687,7 @@ line, standalone validator or VTK conversion. It reads whole files and
 writes new files. Compression, in-place updates and automatic reading
 of `gamut/1` files are unavailable.
 
-Fields attach to sites or cells. The draft has no mesh labels.
+Fields attach to sites or cells. Mesh labels require a fixed support.
 Only fixed supports can have cells or correspondences. Model ports
 require fixed sites without cells or extra axes. Applications supply
 the model implementation, site alignment, unit conversions and any

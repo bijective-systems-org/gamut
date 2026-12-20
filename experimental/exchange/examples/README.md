@@ -12,6 +12,7 @@ Runnable examples of the `gamut-draft/2` C interface. The
 | [probes.py](probes.py) | a line of pressure taps and a set of 3D temperature probes in one row |
 | [cells.py](cells.py) | look up pressure at each corner of two cells that share an edge |
 | [face_flux.py](face_flux.py) | distinguish a site reading from a face reading with the same ID |
+| [regions.py](regions.py) | find inlet edges and their vertex IDs before the first run |
 | [coupled.py](coupled.py) | two supports, a revision and a fitted model for the C example |
 | [moving.py](moving.py) | two changing supports, the samples of chosen rows by row ID, and a revision that adds an instance |
 | [evaluate_model.c](evaluate_model.c) | the application that interprets `example.affine/1` and supplies predictions |
