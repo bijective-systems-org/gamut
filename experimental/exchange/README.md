@@ -432,8 +432,8 @@ output with the same care as the file.
 | `source` | Root attribute `file_id` | Retained with the original and listed in the receipt |
 | `blocked` | `/private` | No draft is written |
 
-Only plain tables of finite float64 scalar results qualify, including
-empty tables. The draft also excludes the finite netCDF fill value
+Tables can mix float32 and float64 scalar results. Each column keeps its
+precision, even in an empty table. Values must be finite. The draft also excludes the finite netCDF fill value
 `9.969209968386869e+36` because readers can interpret it as missing.
 The reader checks exact numeric types, row IDs and the limits of both
 writers. A nonempty portion marking becomes the draft marking byte for

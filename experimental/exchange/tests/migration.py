@@ -261,7 +261,8 @@ def main():
 
         cases = [("private", dict(mutate=private), b"/private/n%\t\xff/deep"),
                  ("attribute", dict(mutate=attribute), b"/lift"),
-                 ("precision", dict(precision={"drag": "float32"}), b"/drag"),
+                 ("fill32", dict(precision={"drag": "float32"},
+                                 drag=[0.0, float.fromhex("0x1.ep+122")]), b"/drag"),
                  ("missing", dict(drag=[0.0, float("nan")]), b"/drag")]
         for tag, options, where in cases:
             path, out = d / f"blocked_{tag}.nc", d / f"lifted_{tag}.nc"
@@ -275,6 +276,22 @@ def main():
             refused("lift", path, out, NEW_ID, target=out, code=2)
             check(stamp(path) == kept, f"{tag}: source changed")
         checked = column_checks(d)
+        with tempfile.TemporaryDirectory(dir=d) as tmp32:
+            root = Path(tmp32)
+            mixed, lifted32, restored = (root / s for s in ("mixed.gamut", "mixed.nc", "copy.gamut"))
+            make(mixed, precision={"drag": "float32"}, drag=[-0.0, 0.1])
+            before = stamp(mixed)
+            _, receipt = succeeds("lift", mixed, lifted32, NEW_ID,
+                                  records={"source_bytes", "legacy", "draft_bytes", "draft_id"})
+            succeeds("restore", mixed, lifted32, restored, before[1], receipt["draft_bytes"][1],
+                     records={"source_bytes", "legacy", "draft_bytes", "draft_id", "copy_bytes"})
+            check(stamp(mixed) == before, "mixed input changed")
+            for path in (mixed, lifted32, restored):
+                with h5py.File(path) as f:
+                    check(f["drag"].dtype == np.dtype("<f4"), "lost single precision")
+                    check(f["lift"].dtype == np.dtype("<f8"), "lost double precision")
+                    check(f["drag"][:].tobytes() == np.array([-0.0, 0.1], "<f4").tobytes(),
+                          "float32 bits changed")
 
         check(stamp(src) == source and stamp(draft) == lifted, "an input changed")
         names = {p.name for p in d.iterdir()}

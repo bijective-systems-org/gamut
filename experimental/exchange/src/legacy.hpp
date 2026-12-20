@@ -1,6 +1,6 @@
 // A read-only inventory of a gamut/1 file and its exact forward mapping to
 // a gamut-draft/2 study, for the one shape mapped so far: a plain table of
-// float64 scalar results. Internal; the caller holds the core's HDF5 lock.
+// float32 or float64 scalar results. Internal; the caller holds the core's HDF5 lock.
 #ifndef GAMUT_EXCHANGE_LEGACY_HPP
 #define GAMUT_EXCHANGE_LEGACY_HPP
 

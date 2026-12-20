@@ -345,14 +345,15 @@ class Mapper {
       const bool units_ok = accepted([&] { check_units(r->units, quantity_path(name)); });
       const char* bad_units = "the units do not meet the draft's length or syntax rules";
       std::string why;
-      if (r->dtype != DType::Float64) {
-        why = "only float64 values can be carried without conversion";
+      if (r->dtype != DType::Float64 && r->dtype != DType::Float32) {
+        why = "a scalar result needs float32 or float64 values";
       } else if (!accepted([&] { check_name(name, quantity_path(name)); })) {
         why = "the quantity name is outside the draft's rules";
       } else if (!units_ok) {
         why = bad_units;
       } else {
-        why = storage_problem(rd_.file(), n.path, H5T_IEEE_F64LE, rows_ == 0);
+        const hid_t type = r->dtype == DType::Float32 ? H5T_IEEE_F32LE : H5T_IEEE_F64LE;
+        why = storage_problem(rd_.file(), n.path, type, rows_ == 0);
       }
       object = why.empty() ? Verdict{kPreserved, "the values, exact and in row order, as a scalar "
                                                  "quantity of the same name"}
@@ -398,6 +399,7 @@ class Mapper {
       Quantity q;
       q.name = r.name;
       q.units = r.units;
+      q.values = QuantityValues::none(r.dtype);
       study.quantities.push_back(std::move(q));
     }
     if (study.quantities.size() > kMaxQuantities) {
@@ -431,10 +433,11 @@ class Mapper {
       const std::string at = "/" + q.name;
       if (!eligible(at)) continue;
       try {
-        std::vector<double> values(n);
-        rd_.read(q.name, all, all, DType::Float64, values.data(), n * sizeof(double));
-        check_numbers(values, "value", quantity_path(q.name));
-        q.values = std::move(values);
+        q.values.visit([&](auto& values) {
+          values.resize(n);
+          rd_.read(q.name, all, all, q.values.dtype(), values.data(), n * sizeof(*values.data()));
+        });
+        exchange::check_values(q, quantity_path(q.name));
       } catch (const Error& e) {
         refuse(at, e);
       }
