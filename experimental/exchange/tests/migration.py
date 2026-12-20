@@ -20,7 +20,7 @@ os.environ["GAMUT_LIBRARY"] = LIB
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "python"))
 import gamut  # noqa: E402
 
-ROWS = np.array([2**53 + 3, 17], dtype="<i8")    # first ID cannot be represented as float64
+ROWS = np.array([2**63 - 1, 17], dtype="<i8")    # no larger ID fits, even with gaps
 LIFT, DRAG = [-0.0, 1.5], [0.0, -2.25]
 WRITER = "tést 100%"
 MARKING = "Exämple — équipe A  "                  # trailing spaces are content
@@ -207,7 +207,7 @@ def main():
         refused("restore", src, draft, d / "r2.nc", source[1], source[1], target=d / "r2.nc")
         refused("restore", src2, draft, d / "r3.nc", stamp(src2)[1], lifted[1], target=d / "r3.nc")
         for tag, edit in (("sign", lambda f: f["lift"].__setitem__(0, 0.0)),
-                          ("row", lambda f: f["row"].__setitem__(0, 2**53 + 2))):
+                          ("row", lambda f: f["row"].__setitem__(0, 2**63 - 2))):
             tampered = d / f"tampered_{tag}.nc"
             shutil.copyfile(draft, tampered)
             with h5py.File(tampered, "r+") as f:

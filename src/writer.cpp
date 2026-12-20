@@ -37,6 +37,15 @@ void need(bool ok, const std::string& rule, const std::string& message,
   if (!ok) throw Error(rule, message, path);
 }
 
+// An append follows the largest retained id, even when ids have gaps.
+// The position after INT64_MAX fits in uint64_t but cannot name a row.
+constexpr std::uint64_t ids_end = static_cast<std::uint64_t>(INT64_MAX) + 1;
+
+std::uint64_t next_after(std::uint64_t next, std::int64_t id) {
+  if (id < 0) return next;
+  return std::max(next, static_cast<std::uint64_t>(id) + 1);
+}
+
 // "2 values given for 1 run": a column that is not one entry per run.
 std::string per_run(std::int64_t given, std::int64_t runs, std::string what = "values") {
   if (given == 1) what.pop_back();
@@ -493,7 +502,7 @@ std::unique_ptr<Writer> Writer::open_append(const std::string& path) {
       }
     }
     const std::vector<std::int64_t> ids = f.read_i64("/row");
-    for (const std::int64_t id : ids) w->next_id_ = std::max(w->next_id_, id + 1);
+    for (const std::int64_t id : ids) w->next_id_ = next_after(w->next_id_, id);
   }
   const std::string& copy = w->session_->copy();
   try {
@@ -1421,9 +1430,19 @@ std::int64_t Writer::commit(const Batch& batch, bool check_only) {
   const Mesh& m = s.mesh;
   const std::int64_t n = batch.runs;
   need(n >= 0, "", "a batch has zero or more runs");
-  if (n == 0) return next_id_;
+  // An empty batch assigns no id. Keep the hint when it is representable.
+  if (n == 0) return next_id_ < ids_end ? static_cast<std::int64_t>(next_id_) : 0;
   const std::size_t N = static_cast<std::size_t>(n);
   need(batch.ids.empty() || batch.ids.size() == N, "", "internal: one id per run to keep");
+  // Ids kept by a copy are its own; new ids must all fit, or none is given.
+  const bool new_ids = batch.ids.empty();
+  if (new_ids) {
+    const std::uint64_t left = ids_end - next_id_;
+    if (static_cast<std::uint64_t>(n) > left) {
+      throw Error("", "the batch needs " + std::to_string(n) + " row ids, but only " +
+                          std::to_string(left) + " remain in the int64 range");
+    }
+  }
   // --- check everything before writing anything --------------------------
   std::set<std::string> known;
   std::map<std::string, std::vector<unsigned char>> root_bytes;
@@ -1675,16 +1694,19 @@ std::int64_t Writer::commit(const Batch& batch, bool check_only) {
     }
     throw Error("E2", kv.first + " is given by name but is not a label", kv.first);
   }
-  if (check_only) return next_id_;   // the guard puts back what was resolved
+  // the guard puts back what was resolved
+  if (check_only) return new_ids ? static_cast<std::int64_t>(next_id_) : batch.ids.front();
   // --- write -----------------------------------------------------------------
   if (!datasets_ready_) {
     restore.active = false;
     ensure_datasets(nullptr);
   }
   for (const auto& kv : added) grow_table(kv.first, kv.second);
-  std::vector<std::int64_t> ids(N);
-  for (std::size_t i = 0; i < N; ++i) ids[i] = next_id_ + static_cast<std::int64_t>(i);
-  if (!batch.ids.empty()) ids = batch.ids;
+  std::vector<std::int64_t> ids = batch.ids;
+  if (new_ids) {
+    ids.resize(N);
+    for (std::size_t i = 0; i < N; ++i) ids[i] = static_cast<std::int64_t>(next_id_ + i);
+  }
   append_rows("/row", reinterpret_cast<const unsigned char*>(ids.data()), n, DType::Int64);
   for (const auto& p : s.parameters) append_rows(root(p.name), root_bytes[p.name].data(), n, p.dtype);
   for (const auto& a : s.arrays) append_rows(root(a.name), root_bytes[a.name].data(), n, a.dtype);
@@ -1766,8 +1788,7 @@ std::int64_t Writer::commit(const Batch& batch, bool check_only) {
     append_rows(field_path(r), field_bytes[r.name].data(), rows, r.dtype);
   }
   const std::int64_t first = ids.front();
-  next_id_ += n;
-  for (const std::int64_t id : ids) next_id_ = std::max(next_id_, id + 1);
+  for (const std::int64_t id : ids) next_id_ = next_after(next_id_, id);
   schema_.rows += n;
   schema_.mesh.n_instances = instances_written_;
   return first;

@@ -2726,6 +2726,50 @@ void test_coordinate_derivative_axes() {
   }
 }
 
+// A retained id can reach the int64 limit. Appends take consecutive ids
+// above it, never a gap in a subset or an id from the refused batch.
+void test_last_row_id() {
+  const std::string path = "wr_last_id.gamut", copy = "wr_last_copy.gamut";
+  const std::int64_t last = INT64_MAX;
+  Batch one;
+  one.runs = 1;
+  one.values["lift"] = f64({3.0});
+  {
+    auto w = Writer::create(path, "tests", "", "fixed");
+    w->declare_result(scalar("lift", "N"));
+    Batch kept = one;
+    kept.ids = {last - 1};
+    w->add_runs(kept);
+    kept.ids = {17};
+    w->add_runs(kept);
+    w->close();
+  }
+  {
+    auto w = Writer::open_append(path);
+    Batch two;
+    two.runs = 2;
+    two.values["lift"] = f64({1.0, 2.0});
+    CHECK(rule_of([&] { w->add_runs(two); }) == "error");
+    CHECK(w->add_runs(one, true) == last);
+    CHECK(w->add_runs(one) == last);
+    CHECK(rule_of([&] { w->add_runs(one); }) == "error");
+    w->close();
+  }
+  write_copy_file(path, copy);
+  {
+    auto w = Writer::open_append(copy);
+    w->add_runs(Batch{});
+    CHECK(rule_of([&] { w->add_runs(one); }) == "error");
+    w->close();
+  }
+  const std::vector<std::int64_t> expected = {last - 1, 17, last};
+  for (const auto& file : {path, copy}) {
+    CHECK(validate_file(file).findings.empty());
+    CHECK(read_i64(*Reader::open(file), "row") == expected);
+    if (!std::getenv("GAMUT_KEEP")) std::remove(file.c_str());
+  }
+}
+
 int main(int argc, char** argv) {
 #if !defined(_WIN32)
   if (argc > 1 && std::string(argv[1]) == "--child") return child_main(argc, argv);
@@ -2735,6 +2779,7 @@ int main(int argc, char** argv) {
 #endif
   const std::vector<std::pair<const char*, std::function<void()>>> tests = {
       {"table", test_table_run_at_a_time},
+      {"last_row_id", test_last_row_id},
       {"rejected_instance_counts", test_rejected_instance_counts_are_not_summed},
       {"shared_fixed", test_shared_fixed},
       {"shared_group", test_shared_per_group_out_of_order},

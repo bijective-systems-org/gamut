@@ -210,7 +210,7 @@ class Writer {
   bool model_ = false;
   bool created_ = false;
   bool datasets_ready_ = false;
-  std::int64_t next_id_ = 0;
+  std::uint64_t next_id_ = 0;            // one past the largest retained row id
   std::int64_t instances_written_ = 0;   // per-group or per-run geometries on disk
   std::int64_t node_values_ = 0;         // changing mesh: entries in node fields
   std::int64_t cell_values_ = 0;
