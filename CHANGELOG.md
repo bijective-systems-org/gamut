@@ -39,12 +39,13 @@ malformed files that previously passed validation now report E17.
   For a scalar output return an N-by-1 column, including `zeros(0,1)`
   for zero rows. A row vector with multiple values or `[]` fails with E5.
 
-### Exact bounds checks for integer inputs
+### Exact validation of integer inputs
 
 Validation now reports W4 when an int64 parameter or array entry lies
 outside the declared limits even by one count above 2^53. Earlier
-versions could round the value to the limit during validation. Stored
-values are unchanged.
+versions could round the value to the limit during validation. The duplicate-time
+check (W9) also keeps distinct integer ticks separate. Stored values
+are unchanged.
 
 ### MATLAB row ids are int64
 

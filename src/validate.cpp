@@ -1622,9 +1622,12 @@ void Validator::warnings() {
       return x < lo || x > hi;
     }
   };
-  const auto each_in_dtype = [&](const Object& o, const auto& f) {
+  const auto integer_input = [](const Object& o) {
     DType t = DType::Float64;
-    if (dtype_of(o.info.type, &t) && t == DType::Int64) {
+    return dtype_of(o.info.type, &t) && t == DType::Int64;
+  };
+  const auto each_in_dtype = [&](const Object& o, const auto& f) {
+    if (integer_input(o)) {
       each<std::int64_t>(o, f);
     } else {
       each<double>(o, f);
@@ -1719,15 +1722,24 @@ void Validator::warnings() {
   for (const auto& kv : parameters_) {
     const std::string rg = kv.second.text("run_group");
     if (kv.second.text("role") != "time" || rg.empty() || !labels_.count(rg)) continue;
-    const auto t = floats(kv.second);
     const auto g = ints(labels_[rg]);
-    std::set<std::pair<std::int64_t, double>> seen;
-    for (std::size_t r = 0; r < t.size() && r < g.size(); ++r) {
-      if (!seen.insert({g[r], t[r]}).second) {
-        add("W9", kv.first, "two rows of one run share the time " + format_f64(t[r]) + " (row " +
-                            std::to_string(r) + ")");
-        break;
+    // Consecutive integer ticks can coincide when rounded to double.
+    const auto check_times = [&](const auto& t, auto format) {
+      using Time = typename std::decay_t<decltype(t)>::value_type;
+      std::set<std::pair<std::int64_t, Time>> seen;
+      for (std::size_t r = 0; r < t.size() && r < g.size(); ++r) {
+        if (std::isnan(t[r])) continue;   // E5, not an observation time
+        if (!seen.insert({g[r], t[r]}).second) {
+          add("W9", kv.first, "two rows of one run share the time " + format(t[r]) +
+                              " (row " + std::to_string(r) + ")");
+          break;
+        }
       }
+    };
+    if (integer_input(kv.second)) {
+      check_times(ints(kv.second), format_i64);
+    } else {
+      check_times(floats(kv.second), format_f64);
     }
   }
 }

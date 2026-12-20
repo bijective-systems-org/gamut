@@ -26,6 +26,22 @@ def grid(nx, ny):
     return pts, (np.full(n, 9, np.uint8), np.arange(0, 4 * n + 1, 4), np.array(conn))
 
 
+def test_integer_time_is_exact_within_a_run(tmp_path):
+    path = str(tmp_path / "time.gamut")
+    tick = 2**53 + 1
+    with gamut.create(path, writer="test",
+                      parameters={"t": {"role": "time", "units": "ns",
+                                        "run_group": "run", "dtype": "int64"}},
+                      labels={"run": "group"}) as study:
+        study.add_runs({"t": [tick - 1, tick, tick], "run": ["a", "a", "b"]})
+    assert not gamut.validate(path).findings
+    with gamut.open(path, "a") as study:
+        study.add_run({"t": tick, "run": "a"})
+    finding, = gamut.validate(path).findings
+    assert (finding.rule, finding.path) == ("W9", "t")
+    assert str(tick) in finding.message and "row 3" in finding.message
+
+
 @pytest.fixture
 def table(tmp_path):
     p = str(tmp_path / "table.gamut")
