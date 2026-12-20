@@ -189,6 +189,13 @@ def test_as_given_float32_refuses_later_float64(tmp_path):
         assert f.row_count == 2
 
 
+@pytest.mark.parametrize("bits", [2**32 + 10, -2**32 + 3, 4.5, True, [10]])
+def test_round_bits_must_reach_the_core_unchanged(tmp_path, bits):
+    with pytest.raises(gamut.GamutError, match="round_bits"):
+        gamut.create(str(tmp_path / "b.gamut"), writer="t", scalars={"p": "Pa"},
+                     round_bits={"p": bits})
+
+
 def test_round_bits_checked_against_the_resolved_precision(tmp_path):
     p = str(tmp_path / "t.gamut")
     with gamut.create(p, writer="t", parameters={"x": "m"},
@@ -698,6 +705,59 @@ def test_bitround_keeps_the_largest_value_finite(tmp_path, dtype):
     with gamut.open(str(tmp_path / "b.gamut")) as f:
         y = f.get_scalar("y")
     assert np.all(np.isfinite(y)) and y[0] <= big and y[0] > big * 0.99 and y[1] == -y[0]
+
+
+@pytest.mark.parametrize("bits", [np.int32(2), np.int64(2), np.int64(2**32 + 2), np.int64(-1)])
+def test_stored_rounding_applies_only_to_new_rows(tmp_path, bits):
+    source = str(tmp_path / "observed.gamut")
+    key = "_QuantizeBitRoundNumberOfSignificantBits"
+    values = np.array([-0., 1.3125], dtype="float32")
+    with gamut.create(source, writer="t", scalars={"p": "Pa"}) as f:
+        f.add_runs({"p": values})
+    # A declaration from another writer may coexist with more precise samples.
+    with h5py.File(source, "r+") as f:
+        f["p"].attrs[key] = bits
+    with gamut.open(source) as f:
+        assert f.describe("p")["round_bits"] == str(bits)
+
+    copy = str(tmp_path / "copy.gamut")
+    subset = str(tmp_path / "subset.gamut")
+    gamut.write_copy(source, copy)
+    gamut.extract(source, subset, [1])
+    for path, expected in [(copy, values), (subset, values[1:])]:
+        with h5py.File(path) as f:
+            p = f["p"]
+            assert p.attrs[key] == bits and p.attrs.get_id(key).dtype == bits.dtype
+            assert p[:].tobytes() == expected.tobytes()
+
+    if bits == 2:
+        with gamut.open(copy, mode="a") as f:
+            f.add_runs({"p": values[1:]})
+        with gamut.open(copy) as f:
+            assert f.get_scalar("p").tobytes() == np.array([-0., 1.3125, 1.25], "f4").tobytes()
+    else:
+        with pytest.raises(gamut.GamutError, match="_QuantizeBitRoundNumberOfSignificantBits"):
+            with gamut.open(copy, mode="a") as f:
+                f.add_runs({"p": values[1:]})
+        with gamut.open(copy) as f:
+            assert f.get_scalar("p").tobytes() == values.tobytes()
+
+
+def test_model_rounding_applies_to_new_predictions(tmp_path):
+    source = str(tmp_path / "model.gamut")
+    key = "_QuantizeBitRoundNumberOfSignificantBits"
+    with _model_file(source) as model:
+        model.add_model("m", Affine("x", {"y": (1.3125, 0.)}), ["x"])
+    gamut.register_model_type(Affine)
+    with h5py.File(source, "r+") as f:
+        f["y"].attrs[key] = np.int32(2)
+    with gamut.evaluate(source, {"x": [0.5]}) as out:
+        assert out.get_scalar("y").tolist() == [1.25]
+        assert out.describe("y")["round_bits"] == "2"
+    with h5py.File(source, "r+") as f:
+        f["y"].attrs[key] = np.int64(2**32 + 2)
+    with pytest.raises(gamut.GamutError, match="_QuantizeBitRoundNumberOfSignificantBits"):
+        gamut.evaluate(source, {"x": [0.5]})
 
 
 def test_a_repeat_with_out_of_range_mesh_labels_is_not_taken_for_the_same(tmp_path):

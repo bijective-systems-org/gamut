@@ -118,6 +118,9 @@ struct RawAttr {
   AttrValue value;
   std::string raw_bytes;   // a string attribute's stored bytes
   bool too_large = false;  // declared more elements than this build reads
+  // A scalar whose type is exactly (H5Tequal) H5T_STD_I32LE or
+  // H5T_STD_I64LE, its value read without conversion loss.
+  bool exact_int = false;
 };
 
 struct DsetInfo {
@@ -284,6 +287,9 @@ class File {
   void make_group(const std::string& path);
   void write_attr(const std::string& path, const std::string& name,
                   const AttrValue& value);
+  // A scalar int32 attribute, for the one attribute spec section 9.2 lets
+  // be int32 when a copy keeps it so.
+  void write_int32_attr(const std::string& path, const std::string& name, std::int32_t value);
   void replace_attr(const std::string& path, const std::string& name,
                     const AttrValue& value);
   void write_raw_string_attr(const std::string& path, const std::string& name,

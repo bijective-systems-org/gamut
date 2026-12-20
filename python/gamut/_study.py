@@ -744,12 +744,17 @@ def create(path: str, *, writer: str, parameters: Mapping[str, Any] | None = Non
 
         def declare(name: str, spec: dict, where: str) -> None:
             q = spec.get("q")
+            # ctypes silently wraps values outside the C argument's range.
+            bits = _lib.int64_exactly(round_bits.get(name, spec.get("round_bits", -1)),
+                                      f"{name}: round_bits")
+            if bits.ndim or ctypes.c_int(int(bits)).value != int(bits):
+                raise GamutError("E4", f"{name}: round_bits must be one integer in C int range")
             call("gamut_declare_result", handle, b(name), b(where), b(spec.get("units")),
                  _precision(precision.get(name, spec.get("precision"))),
                  b(spec.get("of", "")), b(spec.get("statistic", "")), 0 if q is None else 1,
                  float(q or 0.0), b(spec.get("method", "")), b(spec.get("with_respect_to", "")),
                  b(spec.get("axis", "")), b(spec.get("vector", "")),
-                 int(round_bits.get(name, spec.get("round_bits", -1))),
+                 int(bits),
                  b(spec.get("model", "")), b(spec.get("output", "")))
 
         for name, value in (scalars or {}).items():

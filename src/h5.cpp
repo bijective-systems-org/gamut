@@ -621,6 +621,9 @@ std::vector<RawAttr> attributes_of(hid_t object_id) {
           a.value = AttrValue::boolean(values[0] != 0);
         } else {
           a.value = AttrValue::integer(values[0]);
+          a.exact_int = a.type.scalar_dataspace &&
+                        (H5Tequal(type.get(), H5T_STD_I32LE) > 0 ||
+                         H5Tequal(type.get(), H5T_STD_I64LE) > 0);
         }
       }
     } else if (a.type.klass == H5T_FLOAT && readable) {
@@ -1150,6 +1153,17 @@ void File::write_attr(const std::string& path, const std::string& name,
                      H5P_DEFAULT, H5P_DEFAULT));
   need(attr.valid(), "cannot create the attribute \"" + name + "\"");
   need(H5Awrite(attr.get(), mtype, data) >= 0,
+       "cannot write the attribute \"" + name + "\"");
+}
+
+void File::write_int32_attr(const std::string& path, const std::string& name,
+                            std::int32_t value) {
+  Id object = open_object(id_.get(), path, &failed_);
+  Id space(H5Screate(H5S_SCALAR));
+  Id attr(H5Acreate2(object.get(), name.c_str(), H5T_STD_I32LE, space.get(), H5P_DEFAULT,
+                     H5P_DEFAULT));
+  need(attr.valid(), "cannot create the attribute \"" + name + "\"");
+  need(H5Awrite(attr.get(), H5T_NATIVE_INT32, &value) >= 0,
        "cannot write the attribute \"" + name + "\"");
 }
 

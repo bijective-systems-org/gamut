@@ -56,6 +56,18 @@ struct Label {
   DType dtype = DType::Int32;
 };
 
+// A stored BitRound declaration (sections 9.2 and 11.3). Missing dtype
+// means the attribute was present but could not be read as a signed scalar.
+struct RoundDeclaration {
+  std::int64_t bits;
+  std::optional<DType> dtype;
+};
+
+inline bool valid_round_bits(DType dtype, std::int64_t bits) {
+  return bits >= 1 && ((dtype == DType::Float32 && bits <= 22) ||
+                       (dtype == DType::Float64 && bits <= 51));
+}
+
 // A scalar (where = "scalar") or a field (where = "node" | "cell").
 struct Result {
   std::string name;
@@ -68,7 +80,8 @@ struct Result {
   std::string vector;             // fields only
   std::string axis;               // fields only, with vector
   std::string model, output;      // served, in a model file
-  int round_bits = -1;            // _QuantizeBitRoundNumberOfSignificantBits
+  int round_bits = -1;                       // request for new values only
+  std::optional<RoundDeclaration> rounding;   // stored metadata, copied verbatim
   bool served() const { return !model.empty(); }
 };
 

@@ -78,10 +78,16 @@ Result result_from(const Attrs& a, const DsetInfo& info, const std::string& name
   }
   r.model = a.text("model");
   r.output = a.text("output");
-  const auto bits = a.integer("_QuantizeBitRoundNumberOfSignificantBits");
-  if (bits) r.round_bits = static_cast<int>(*bits);
   DType t;
   if (info.is_dataset && dtype_of(info.type, &t)) r.dtype = t;
+  if (const RawAttr* b = a.find("_QuantizeBitRoundNumberOfSignificantBits")) {
+    if (b->exact_int && b->value.kind() == AttrValue::Kind::Int) {
+      r.rounding = RoundDeclaration{b->value.as_int(),
+                                    b->type.size == 4 ? DType::Int32 : DType::Int64};
+    } else {
+      r.rounding = RoundDeclaration{0, std::nullopt};
+    }
+  }
   return r;
 }
 
@@ -400,7 +406,9 @@ std::vector<std::pair<std::string, std::string>> Reader::describe(
     add("vector", r->vector);
     add("model", r->model);
     add("output", r->output);
-    if (r->round_bits >= 0) add("round_bits", format_i64(r->round_bits));
+    if (r->rounding && r->rounding->dtype) {
+      add("round_bits", format_i64(r->rounding->bits));
+    }
   } else if (const MeshLabel* m = s.mesh_label(path)) {
     add("kind", "mesh_label");
     add("location", m->where);

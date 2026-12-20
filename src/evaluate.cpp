@@ -43,6 +43,7 @@ std::unique_ptr<Writer> begin_evaluation(const Reader& model, const std::string&
       Result copy = r;
       copy.model.clear();
       copy.output.clear();
+      use_declared_rounding(copy);
       w->declare_result(copy);
     }
     for (const auto& c : s.constants) w->set_constant(c);

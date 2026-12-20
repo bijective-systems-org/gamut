@@ -169,11 +169,11 @@ std::vector<std::int64_t> as_i64(const Column& c, const std::string& what) {
 
 // Spec section 11.3: keep `bits` explicit mantissa bits, round half to
 // even, NaN and infinities unchanged. A value that would round up into
-// infinity is cut toward zero instead, the largest finite value kept.
+// infinity is cut toward zero instead, the largest finite value kept. Any
+// count valid_round_bits refuses leaves the values as they are.
 void bitround(std::vector<unsigned char>* bytes, DType t, int bits) {
-  if (bits < 0) return;
+  if (!valid_round_bits(t, bits)) return;
   if (t == DType::Float32) {
-    if (bits >= 23) return;
     const int drop = 23 - bits;
     const std::uint32_t half = std::uint32_t(1) << (drop - 1);
     const std::uint32_t mask = ~((std::uint32_t(1) << drop) - 1);
@@ -186,7 +186,6 @@ void bitround(std::vector<unsigned char>* bytes, DType t, int bits) {
       std::memcpy(&(*bytes)[i], &r, 4);
     }
   } else if (t == DType::Float64) {
-    if (bits >= 52) return;
     const int drop = 52 - bits;
     const std::uint64_t half = std::uint64_t(1) << (drop - 1);
     const std::uint64_t mask = ~((std::uint64_t(1) << drop) - 1);
@@ -406,6 +405,19 @@ std::unique_ptr<Writer> Writer::create(const std::string& path,
   return w;
 }
 
+void use_declared_rounding(Result& r) {
+  if (!r.rounding) return;
+  const std::string path = result_path(r);
+  const std::string attr = path + ": _QuantizeBitRoundNumberOfSignificantBits ";
+  need(r.rounding->dtype.has_value(), "E3", attr + "must be an int32 or int64 scalar", path);
+  need(valid_round_bits(r.dtype, r.rounding->bits), "",
+       attr + "is " + std::to_string(r.rounding->bits) + ". New " + dtype_name(r.dtype) +
+           " values require a count from 1 to " + (r.dtype == DType::Float32 ? "22" : "51"),
+       path);
+  r.round_bits = static_cast<int>(r.rounding->bits);
+  r.rounding.reset();
+}
+
 std::unique_ptr<Writer> Writer::open_append(const std::string& path) {
   std::unique_ptr<Writer> w(new Writer());
   w->path_ = path;
@@ -465,8 +477,9 @@ std::unique_ptr<Writer> Writer::open_append(const std::string& path) {
       resume(root(x.name));
     }
     for (const auto& x : s.labels) resume(root(x.name));
-    for (const auto& r : s.results) {
+    for (auto& r : w->schema_.results) {
       resume(r.where == "scalar" ? root(r.name) : field_path(r));
+      use_declared_rounding(r);
     }
     const Mesh& m = s.mesh;
     if (m.kind == "shared" && m.per != "fixed") resume("/mesh/coordinates");
@@ -733,10 +746,17 @@ void Writer::declare_result(const Result& r) {
     need(a.empty() || a == "x" || a == "y" || a == "z", "E13",
          path + ": axis is x, y or z", path);
   }
-  need(r.round_bits < 0 ||
-           (r.round_bits >= 1 && r.round_bits < (!r.auto_dtype && r.dtype == DType::Float32 ? 23 : 52)),
+  // The bound for a precision "as given" is checked again once it is known.
+  need(r.round_bits < 0 || valid_round_bits(r.auto_dtype ? DType::Float64 : r.dtype, r.round_bits),
        "", path + ": round_bits keeps 1 to 22 bits of a float32, 1 to 51 of a "
                   "float64",
+       path);
+  need(!r.rounding || r.round_bits < 0, "",
+       path + ": cannot request rounding while copying a stored declaration", path);
+  need(!r.rounding || r.rounding->dtype == DType::Int64 ||
+           (r.rounding->dtype == DType::Int32 && r.rounding->bits >= INT32_MIN &&
+            r.rounding->bits <= INT32_MAX),
+       "E3", path + ": _QuantizeBitRoundNumberOfSignificantBits must be an int32 or int64 scalar",
        path);
   schema_.results.push_back(r);
 }
@@ -1038,7 +1058,7 @@ void Writer::resolve_autos(Schema& s, const Batch* first) {
     r.dtype = c != nullptr && c->dtype == DType::Float32 ? DType::Float32 : DType::Float64;
     r.auto_dtype = false;
     r.given_precision = true;
-    need(r.round_bits < 0 || r.round_bits < (r.dtype == DType::Float32 ? 23 : 52), "",
+    need(r.round_bits < 0 || valid_round_bits(r.dtype, r.round_bits), "",
          result_path(r) + ": round_bits keeps 1 to 22 bits of a float32, 1 to 51 of a float64",
          result_path(r));
   }
@@ -1106,9 +1126,13 @@ void Writer::ensure_datasets(const Batch* first) {
     if (!r.vector.empty()) f.write_attr(path, "vector", AttrValue::text(r.vector));
     if (!r.model.empty()) f.write_attr(path, "model", AttrValue::text(r.model));
     if (!r.output.empty()) f.write_attr(path, "output", AttrValue::text(r.output));
-    if (r.round_bits >= 0) {
-      f.write_attr(path, "_QuantizeBitRoundNumberOfSignificantBits",
-                   AttrValue::integer(r.round_bits));
+    const char* bits = "_QuantizeBitRoundNumberOfSignificantBits";
+    if (r.rounding && r.rounding->dtype == DType::Int32) {
+      f.write_int32_attr(path, bits, static_cast<std::int32_t>(r.rounding->bits));
+    } else if (r.rounding) {
+      f.write_attr(path, bits, AttrValue::integer(r.rounding->bits));
+    } else if (r.round_bits >= 0) {
+      f.write_attr(path, bits, AttrValue::integer(r.round_bits));
     }
   };
   for (const auto& r : s.results) {

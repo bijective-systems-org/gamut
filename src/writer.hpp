@@ -57,6 +57,10 @@ struct Column {
 // floats to integers.
 std::vector<unsigned char> converted(const Column& c, DType target, const std::string& what);
 
+// Only an append or a fresh prediction uses the declaration as an
+// instruction. Copying existing values always leaves it as metadata.
+void use_declared_rounding(Result& r);
+
 // One geometry: node positions, and for a changing mesh its cells and
 // mesh labels.
 struct Geometry {
