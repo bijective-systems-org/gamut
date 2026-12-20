@@ -257,8 +257,10 @@ data file does ([uncertainty](06-uncertainty-and-gradients.md)).
 | `(output, "quantile", q)` | `out[output]["quantiles"][q]` | `out.(output).quantiles(q)`, a `containers.Map` keyed by q |
 | `(output, "derivative", name)` | `out[output]["derivatives"][name]` | `out.(output).derivatives.(name)` |
 
-In MATLAB each item is a cell array, `{output, 'values'}`. A scalar's
-values are one per row. A field has rows × nodes (or cells).
+In MATLAB each item is a cell array, `{output, 'values'}`. Return a
+column for a scalar, one value per row. For zero rows, use `zeros(0,1)`.
+The empty matrix `[]` has zero columns and fails with E5. A field has
+rows × nodes (or cells).
 
 For a scalar's derivative with respect to `coordinates`, return one
 array of shape **rows × nodes × axes**, even if the file asks for only

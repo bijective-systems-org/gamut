@@ -34,6 +34,21 @@ end
 GamutFile.model_type(m::Stored) = m.type
 GamutFile.save(m::Stored) = m.numbers
 
+# A test-only model type: its field answer is the array it reads, rows ×
+# sites × 1, or sites × rows when its layout says so.
+struct Passthrough
+    input::String
+    layout::String
+end
+GamutFile.model_type(::Passthrough) = "test.passthrough"
+GamutFile.save(m::Passthrough) = Dict{String,Any}("input" => m.input, "layout" => m.layout)
+load_passthrough(n) = Passthrough(n["input"], n["layout"])
+function GamutFile.call(m::Passthrough, inputs, wanted)
+    v = inputs[m.input]
+    answer = m.layout == "sites first" ? permutedims(v) : reshape(v, size(v)..., 1)
+    return Dict{String,Any}(w[1] => Dict{String,Any}("values" => answer) for w in wanted)
+end
+
 # A test type registered while f runs, and removed after.
 function registered(f, name, loader)
     GamutFile.register_model_type(name, loader)
@@ -553,6 +568,31 @@ mktempdir() do tmp
             out = GamutFile.evaluate(mp, Dict("mach" => [0.5], "wall" => [300.0 320.0 330.0]))
             @test GamutFile.get_scalar(out, "q") == [-25.0]
             close(out)
+        end
+    end
+
+    @testset "a field answer is rows × sites" begin
+        pts, cells = grid(4, 2)                              # three cells
+        wall = [310.0 320.0 330.0; 340.0 350.0 360.0]        # two rows × three sites
+        model(path, layout) = GamutFile.create_model(path; writer="tests", mesh="shared", per="fixed",
+                                   coordinates=(units="m", axes=2),
+                                   arrays=Dict("wall" => (units="K", length=3, lower=200.0, upper=400.0)),
+                                   fields=Dict("t" => (units="K", at="cell", model="fit", output="t"))) do s
+            GamutFile.set_mesh!(s; points=pts, cells=cells)
+            GamutFile.add_model!(s, "fit", Passthrough("wall", layout), ["wall"])
+        end
+        rows_first, sites_first = joinpath(tmp, "rows_first.gamut"), joinpath(tmp, "sites_first.gamut")
+        model(rows_first, "rows first")
+        model(sites_first, "sites first")
+        @test isempty(GamutFile.validate(rows_first))
+        registered("test.passthrough", load_passthrough) do
+            out = GamutFile.evaluate(rows_first, Dict("wall" => wall))
+            @test GamutFile.get_field(out, "t") == wall      # given 2 × 3 × 1
+            close(out)
+            dst = joinpath(tmp, "sites_first_answer.gamut")
+            e = try GamutFile.evaluate(sites_first, Dict("wall" => wall); path=dst); nothing catch x; x end
+            @test e isa GamutError && e.rule == "E5"
+            @test !isfile(dst)
         end
     end
 

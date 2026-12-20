@@ -138,9 +138,11 @@ catch err
         ['unregistered type: ' err.message]);
 end
 ok(~isfile(dst), 'a refused evaluation leaves no answer');
-registrations = onCleanup(@() unregister({'test_linear', 'test.echo', 'example.polynomial'}));
+registrations = onCleanup(@() unregister({'test_linear', 'test.echo', 'test.passthrough', ...
+    'example.polynomial'}));
 gamut.registerModelType('testmodels.Linear');
 gamut.registerModelType('testmodels.Echo');
+gamut.registerModelType('testmodels.Passthrough');
 
 % A refused close keeps the file open to fix and close again.
 rp = fullfile(tmp, 'refused.gamut');
@@ -804,6 +806,34 @@ o.close();
 o = gamut.evaluate(amp, struct('mach', 0.5, 'wall', [300 320 330]));
 ok(isequal(o.getScalar('q'), 330), 'one row of an array is one row of its values');
 o.close();
+% A field answer is rows x sites (MATLAB drops the trailing 1); sites x
+% rows is refused and leaves no answer behind.
+[X, Y] = meshgrid(0:3, 0:1);
+wall = [310 320 330; 340 350 360];                % two rows x three cells
+for layout = {'rows first', 'sites first'}
+    fp = fullfile(tmp, [strrep(layout{1}, ' ', '_') '.gamut']);
+    s = gamut.createModel(fp, 'writer', 'matlab tests', 'mesh', 'shared', 'per', 'fixed', ...
+        'coordinates', struct('units', 'm', 'axes', 2), ...
+        'arrays', struct('wall', struct('units', 'K', 'length', 3, 'lower', 200, 'upper', 400)), ...
+        'fields', struct('t', struct('units', 'K', 'at', 'cell', 'model', 'fit', 'output', 't')));
+    s.setMesh([X(:) Y(:)], {uint8([9 9 9]), [0 4 8 12], [0 2 3 1 2 4 5 3 4 6 7 5]});
+    passthrough = testmodels.Passthrough(); passthrough.Input = 'wall'; passthrough.Layout = layout{1};
+    s.addModel('fit', passthrough, {'wall'});
+    s.close();
+end
+ok(isempty(gamut.validate(fullfile(tmp, 'rows_first.gamut'))), 'a model answering a field validates');
+o = gamut.evaluate(fullfile(tmp, 'rows_first.gamut'), struct('wall', wall));
+ok(isequal(o.getField('t'), wall), 'a field answer read back rows x sites');
+o.close();
+dst = fullfile(tmp, 'sites_first_answer.gamut');
+try
+    o = gamut.evaluate(fullfile(tmp, 'sites_first.gamut'), struct('wall', wall), 'path', dst);
+    o.close();
+    ok(false, 'a field answer given sites x rows refused');
+catch err
+    ok(strcmp(err.identifier, 'gamut:E5'), ['a field answer given sites x rows: ' err.message]);
+end
+ok(~isfile(dst), 'a refused field answer leaves no answer');
 % One stored point of a nearest table read by one array: x is that point's
 % row of values and its output one value, as the layout needs.
 op = fullfile(tmp, 'nearest_one_point.gamut');

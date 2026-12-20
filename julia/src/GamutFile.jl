@@ -1187,7 +1187,10 @@ function evaluate(model_path::AbstractString, inputs; path=nothing, coordinates=
         n = isempty(given) ? 0 : rows_of(first(values(given)))
         out_path = path === nothing ? tempname() * ".gamut" : String(path)
         # The core checks the inputs and writes the answer; this layer
-        # converts values and calls the registered types.
+        # converts values and calls the registered types. A core without
+        # either end of the exchange is refused before the answer file exists.
+        sym(:gamut_evaluation_begin_external)
+        sym(:gamut_evaluation_answer_array)
         ev = Ref{Ptr{Cvoid}}(C_NULL)
         @mes gamut_evaluation_begin_external (Ptr{Cvoid}, Int64, Cstring, Ref{Ptr{Cvoid}}) handle(m) n cs(out_path) ev
         try
