@@ -96,8 +96,8 @@ distribution statement only.
 
 ## How much precision did the solver report?
 
-In [precision.py](examples/precision.py), two sensors give the same
-pressure readings. Only the inlet solver reported rounding the results.
+In [precision.py](examples/precision.py), two solvers report identical
+pressures. Only the inlet solver reports rounding its results.
 
 ```bash
 python3 experimental/exchange/examples/precision.py build/libgamut.dylib

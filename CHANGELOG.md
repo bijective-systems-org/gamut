@@ -54,6 +54,17 @@ stored width of row and mesh labels. Earlier versions could narrow int64
 codes to int32 or refuse a mesh with larger identifiers. New labels still
 default to int32.
 
+### Rounding declarations on results
+
+Copying a study or extracting rows now keeps the stored result bits and
+the original int32 or int64 BitRound count. Earlier versions could round
+values again or report a large count as a smaller one.
+
+Python, Julia and MATLAB refuse requests that cannot reach the core as
+an exact integer. A stored count outside 1 to 22 for float32 or 1 to 51
+for float64 remains readable. Appending to that file or evaluating a
+model with that count now fails before adding values.
+
 ### MATLAB row ids are int64
 
 `Study.addRun` and `Study.addRuns` now return `int64` row ids, matching

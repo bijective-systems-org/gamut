@@ -737,6 +737,21 @@ def test_stored_rounding_applies_only_to_new_rows(tmp_path, bits):
             f.add_runs({"p": values[1:]})
         with gamut.open(copy) as f:
             assert f.get_scalar("p").tobytes() == np.array([-0., 1.3125, 1.25], "f4").tobytes()
+        with h5py.File(copy) as f:
+            assert f["p"].attrs.get_id(key).dtype == bits.dtype
+
+        # A file append uses the receiving file's setting, in both directions.
+        plain = str(tmp_path / "plain.gamut")
+        with gamut.create(plain, writer="t", scalars={"p": "Pa"}) as f:
+            f.add_runs({"p": values[1:]})
+        assert gamut.append(subset, plain) == 1
+        with h5py.File(subset) as f:
+            assert f["p"][:].tolist() == [1.3125, 1.25]
+            assert f["p"].attrs[key] == bits and f["p"].attrs.get_id(key).dtype == bits.dtype
+        assert gamut.append(plain, source) == 2
+        with h5py.File(plain) as f:
+            assert f["p"][:].tobytes() == values[1:].tobytes() + values.tobytes()
+            assert key not in f["p"].attrs
     else:
         with pytest.raises(gamut.GamutError, match="_QuantizeBitRoundNumberOfSignificantBits"):
             with gamut.open(copy, mode="a") as f:
