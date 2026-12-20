@@ -43,7 +43,8 @@ def write(path):
         put("gamut_points_wall", ("wall", "gamut_xy"), np.eye(2), gamut_kind="points", units="m")
         put("pressure", ("row", "wall"), VALUES, gamut_kind="node", units="Pa", gamut_support="wall")
         put("gamut_reason_pressure", ("row", "wall"), REASONS, gamut_kind="reasons")
-        put("cycles", ("row",), COUNTS, gamut_kind="scalar", units="1", gamut_dtype="int64")
+        put("cycles", ("row",), COUNTS, gamut_kind="scalar", units="1", gamut_dtype="int64",
+            gamut_role="design", gamut_lower=np.float64(-0.0), gamut_upper=np.float64(2**54))
         put("flux", ("row", "wall"), FLUX, gamut_kind="node", units="W m-2",
             gamut_support="wall", gamut_dtype="float32")
         put("gamut_reason_flux", ("row", "wall"), np.isnan(FLUX).astype("u1"), gamut_kind="reasons")
@@ -54,6 +55,8 @@ def check_copy(lib, src, dst):
         np.testing.assert_equal(study.rows(), ROWS)
         np.testing.assert_equal(study.text("marking"), MARKING)
         np.testing.assert_equal(study.revision(), (4, None))
+        np.testing.assert_equal(study.input("cycles"), ("design", (-0.0, 2**54)))
+        np.testing.assert_equal(study.input("pressure"), None)
         counts, codes = study.block("cycles", ROWS[::-1].copy())
         np.testing.assert_equal(counts.dtype, COUNTS.dtype)
         np.testing.assert_equal(counts, COUNTS[::-1])
@@ -66,6 +69,9 @@ def check_copy(lib, src, dst):
     with netCDF4.Dataset(dst) as f:
         f.set_auto_maskandscale(False)
         np.testing.assert_equal(f.marking, MARKING)
+        np.testing.assert_equal(f["cycles"].gamut_role, "design")
+        np.testing.assert_equal(np.signbit(f["cycles"].gamut_lower), True)
+        np.testing.assert_equal(f["cycles"].gamut_upper, 2**54)
         np.testing.assert_equal(f["row"][:], ROWS)
         np.testing.assert_equal(f["wall"][:], SITES)
         np.testing.assert_equal(f["pressure"].units, "Pa")
@@ -139,6 +145,13 @@ def check_conflicts(lib, src, dst):
         ("/", "revision", np.array([4], dtype=">i8"), "X4"),
         ("/", "marking", "variable text", "X4"),
         ("/", "revision", np.array([4, 5], dtype="i8"), "X4"),
+        ("cycles", "gamut_lower", None, "X2"),
+        ("cycles", "gamut_role", None, "X2"),
+        ("cycles", "gamut_lower", np.float32(0), "X4"),
+        ("cycles", "gamut_upper", np.array([1.0], dtype=">f8"), "X4"),
+        ("cycles", "gamut_upper", np.array([[1.0]]), "X4"),
+        ("cycles", "gamut_upper", np.float64(-1), "X7"),
+        ("cycles", "gamut_lower", np.float64(-np.inf), "X8"),
         ("pressure", "scale_factor", 1.0, "X2"),
         ("pressure", "_FillValue", 12.0, "X2"),
     ]:

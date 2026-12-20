@@ -336,6 +336,15 @@ def positions(lib: Library) -> None:
                   "an index has positions only")
         data = np.array([[2**53], [2**53 + 1]], dtype=np.int64)
         study.add_typed_quantity("count", "1", data, axes=("slot",))
+        study.declare_input("count", "design", (-0.0, 2.0**54))
+        for role, bounds in [("time", None), ("", None), ("design", (3.0, 1.0)),
+                             ("condition", (0.0, np.nan)), (None, (0.0, 1.0))]:
+            failed = refusal(lambda: study.declare_input("count", role, bounds))
+            check(isinstance(failed, ExchangeError), "invalid input declaration")
+            check(study.input("count") == ("design", (-0.0, 2.0**54)),
+                  "refused declaration leaves the input intact")
+        study.declare_input("count", None)
+        check(study.input("count") is None, "explicitly cleared role and bounds")
         values, _ = study.block("count", np.array([8, 4], dtype=np.int64))
         check(values.dtype == np.int64 and np.array_equal(values, data[::-1]),
               "a length-one array keeps its independent axis")

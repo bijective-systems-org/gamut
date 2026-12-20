@@ -77,6 +77,9 @@ _SPANP = C.POINTER(_Span)
 _TYPES = {4: np.int64, 5: np.float32, 6: np.float64}  # gamut.h
 
 _SIGNATURES = {
+    "gamut_exchange_declare_input": (C.c_int, [_H, _S, _S, C.c_int, C.c_double, C.c_double, _ERR]),
+    "gamut_exchange_quantity_input": (
+        C.c_int, [_H, _I64, _INTP, _BUF, _SZ, _INTP, _F64P, _F64P, _ERR]),
     "gamut_exchange_quantity_dtype": (C.c_int, [_H, _I64, _INTP, _ERR]),
     "gamut_exchange_add_typed_quantity": (
         C.c_int, [_H, _S, _S, _S, _SP, _I64, C.c_int, C.c_void_p, _I64, _U8P, _I64, _ERR]),
@@ -377,6 +380,24 @@ class Study:
                    _strings(encoded), len(encoded), code, values.ctypes.data, values.size,
                    None if reasons is None else _u8p(reasons),
                    0 if reasons is None else reasons.size)
+
+    def declare_input(self, name: str, role: str | None,
+                      bounds: tuple[float, float] | None = None) -> None:
+        """Declare an existing input, or clear its declaration with role=None."""
+        lo, hi = (0.0, 0.0) if bounds is None else bounds
+        self._call("gamut_exchange_declare_input", _text(name, "name"),
+                   None if role is None else _text(role, "role"), bounds is not None, lo, hi)
+
+    def input(self, name: str) -> tuple[str, tuple[float, float] | None] | None:
+        """Declared role and optional limits, or None when no role was given."""
+        present, limited = C.c_int(), C.c_int()
+        role = C.create_string_buffer(NAME_SIZE)
+        lo, hi = C.c_double(), C.c_double()
+        self._call("gamut_exchange_quantity_input", self._find(QUANTITIES, name),
+                   C.byref(present), role, NAME_SIZE, C.byref(limited), C.byref(lo), C.byref(hi))
+        if present.value:
+            return role.value.decode("utf-8"), (lo.value, hi.value) if limited.value else None
+        return None
 
     # Files
 
