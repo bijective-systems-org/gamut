@@ -635,15 +635,21 @@ For a mesh, each cell ID is its original zero-based position. Cells keep
 their VTK types, offsets and ordered node references. The restored file
 must reproduce the original `support_id`.
 
-Mesh labels, float32 coordinates, moving points, vector
-declarations, model references, empty descriptive fields and unknown
-attributes still block migration.
-A nested field can have a name such as `notes` that the original writer
-reserves. Inspection blocks that field before a draft is written.
+A node or cell label travels with its support, even in a file with
+no runs. Migration keeps the signed codes and their stored width
+(int32 or int64). A category table must have the label's name and at
+least one entry. All entries keep their order, including unused ones.
+A raw identifier stays a number. The ordinary legacy writer continues
+to create int32 mesh labels.
+
+Float32 coordinates, moving points, vector declarations, model references,
+empty descriptive fields and unknown attributes still block migration.
+A nested field or label can have a name such as `notes` that the original
+writer reserves. Inspection blocks it before a draft is written.
 
 For a scalar table the report checks each eligible column even when
-another column or an attribute prevents migration. If mesh labels or private
-records prevent a complete check, the report marks unchecked columns
+another column or an attribute prevents migration. If private records
+prevent a complete check, the report marks unchecked columns
 as blocked and explains why. A file that fails legacy
 validation gets the validation errors instead of a full inventory.
 

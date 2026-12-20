@@ -8,6 +8,10 @@
 // position, and its type and ordered node numbers are kept exactly, the node
 // numbers as site IDs. Node fields follow site order and cell fields follow
 // cell order. Both retain their units, type, missing values and relationships.
+// Node and cell labels become site and cell labels of the support: one code
+// per position, held once whatever the rows, exact at their stored int32 or
+// int64 width, with the label's same-named category table whole and in order
+// when it has one. Any other table reference is refused, never dropped.
 #ifndef GAMUT_EXCHANGE_LEGACY_HPP
 #define GAMUT_EXCHANGE_LEGACY_HPP
 

@@ -635,8 +635,25 @@ def point_sets(root):
         refused("lift", other, out, NEW_ID, code=2, target=out)
         check(stamp(other) == before, "source points changed")
 
-    other = root / "labels.nc"
-    write(other, 2, 3, 1, labels=True)
+    # A point set with no observations still holds a code at each site.
+    other, draft, copy = [root / n for n in ("labels.nc", "tags.nc", "back.nc")]
+    write(other, 2, 3, 0, labels=True)
+    before = stamp(other)
+    _, receipt = succeeds("lift", other, draft, NEW_ID, records=RECEIPT - {"copy_bytes"})
+    succeeds("restore", other, draft, copy, before[1], receipt["draft_bytes"][1], records=RECEIPT)
+    check(stamp(other) == before, "labelled point set changed")
+    with h5py.File(draft) as f:
+        tag = f["surface"]
+        check(tag.dims[0][0] == f["mesh"], "label scale")
+        check(tag.attrs["gamut_kind"] == b"node_label", "site label association")
+        check(tag.attrs["gamut_labels"] == b"left/right", "dictionary order")
+        np.testing.assert_equal(tag[:], [0, 1, 0])
+    with gamut.open(str(other)) as a, gamut.open(str(copy)) as b:
+        check(a.describe("surface") == b.describe("surface"), "surface declaration")
+        np.testing.assert_equal(b.get_mesh_label("surface"), [0, 1, 0])
+    with h5py.File(other, "r+") as f:
+        f["mesh/node_labels/surface"].attrs["origin"] = np.bytes_("instrument")
+    check(b"/mesh/node_labels/surface" in inspected(other)[1], "label attribute lost")
     refused("lift", other, out, NEW_ID, code=2, target=out)
 
 
@@ -779,12 +796,67 @@ def fixed_mesh(root):
         refused("lift", other, out, NEW_ID, code=2, target=out)
         check(stamp(other) == before, kind + " cell declaration changed")
 
-    for option, path in (("labels", b"/mesh/cell_labels/zone"),
-                         ("vector", b"/mesh/node_fields/vx")):
-        other = root / (option + ".gamut")
-        write(other, **{option: True})
-        check(path in inspected(other)[1], option + " missing from report")
+    other = root / "vector.gamut"
+    write(other, vector=True)
+    check(b"/mesh/node_fields/vx" in inspected(other)[1], "vector missing from report")
+    refused("lift", other, out, NEW_ID, code=2, target=out)
+
+    # A legal raw code in the legacy file can mean "missing" to netCDF.
+    # The draft reserves that value. It must never be silently masked.
+    for case in ("fill", "name", "empty"):
+        other = root / (case + "-labels.gamut")
+        write(other, labels=True)
+        path = "/mesh/cell_labels/zone"
+        with h5py.File(other, "r+") as f:
+            if case == "fill":
+                f[path][0] = -2147483647
+            elif case == "name":
+                renamed = "/mesh/cell_labels/notes"
+                f.move(path, renamed)
+                path = renamed
+            else:
+                path = "/mesh/node_labels"
+                f.create_group(path)
+        check(path.encode() in inspected(other)[1], case + " label was not reported")
         refused("lift", other, out, NEW_ID, code=2, target=out)
+
+    # Vary the width independently of the codes. int64 is significant
+    # even where every code happens to fit in int32.
+    for width, codes in (("i4", [-7, 42]), ("i8", [-7, 42]), ("i8", [2**53 + 1, -7])):
+        stem = width + str(codes[0])
+        other = root / ("zones-" + stem + ".gamut")
+        write(other, labels=True)
+        expected = np.array(codes, dtype=width)
+        with h5py.File(other, "r+") as f:
+            group = f["mesh/cell_labels"]
+            group["zone"].dims[0].detach_scale(f["mesh/cell"])
+            del group["zone"]
+            zone = group.create_dataset("zone", data=expected, track_order=True)
+            zone.dims[0].attach_scale(f["mesh/cell"])
+        check(gamut.validate(str(other)).ok, "independent legacy identifiers")
+        before = stamp(other)
+        draft, copy = root / (stem + ".nc"), root / (stem + ".gamut")
+        _, receipt = succeeds("lift", other, draft, NEW_ID, records=RECEIPT - {"copy_bytes"})
+        succeeds("restore", other, draft, copy, before[1], receipt["draft_bytes"][1],
+                 records=RECEIPT)
+        check(stamp(other) == before, "source label changed")
+        with h5py.File(draft) as f, h5py.File(copy) as b:
+            zone = f["zone"]
+            check(zone.attrs["gamut_kind"] == b"cell_label", "label location")
+            check(zone.attrs["gamut_support"] == b"mesh", "label support")
+            check("gamut_labels" not in zone.attrs, "invented dictionary")
+            check(zone.dims[0][0] == f["gamut_cells_mesh"], "cell dimension")
+            restored = b["mesh/cell_labels/zone"]
+            check(restored.dims[0][0] == b["mesh/cell"], "restored cell dimension")
+            for column in (zone, restored):
+                check(column.dtype == expected.dtype, "label width changed")
+                check(column[:].tobytes() == expected.tobytes(), "label codes changed")
+        with gamut.open(str(copy)) as f:
+            np.testing.assert_equal(f.get_mesh_label("zone"), expected)
+        # Alter only a label. The geometry and its support_id stay identical.
+        with h5py.File(draft, "r+") as f:
+            f["zone"][1] = 17
+        refused("restore", other, draft, out, before[1], stamp(draft)[1], target=out)
 
 
 def tables():

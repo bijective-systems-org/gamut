@@ -84,11 +84,14 @@ std::string absolute(const std::string& where) {
   return "/" + where;
 }
 
-// The two kinds of field of a mapped mesh. They share every rule but their
-// location: a node field becomes a node quantity on mesh, a cell field a
-// cell quantity on it with one value per cell in cell order. Each lies in
-// its own group, on its own mesh dimension, and keeps the units, type,
-// missing values and relationship of its source.
+// The two locations of a mapped mesh, for its fields and its mesh labels.
+// They share every rule but their location: a node field becomes a node
+// quantity on mesh, a cell field a cell quantity on it with one value per
+// cell in cell order. Each lies in its own group, on its own mesh dimension,
+// and keeps the units, type, missing values and relationship of its source.
+// A node label becomes a site label of mesh and a cell label a cell label of
+// it: one code per position, whatever the rows, at its stored width, with
+// its same-named dictionary when it has one.
 struct FieldKind {
   const char* where;          // the gamut/1 location, as a result declares it
   const char* group;          // the group holding the fields
@@ -96,15 +99,24 @@ struct FieldKind {
   Association association;    // what each field becomes
   const char* kept;           // what a carried field becomes
   const char* holds;          // what the carried group holds
+  const char* labels;         // the group holding the mesh labels
+  const char* label_kept;     // what a carried mesh label becomes
+  const char* label_holds;    // what the carried label group holds
 };
 
 const FieldKind kFieldKinds[] = {
     {"node", "/mesh/node_fields", "/mesh/node", Association::Node,
      "a node quantity on mesh of the same name, type and [row, node] values",
-     "the node fields, each a node quantity on mesh"},
+     "the node fields, each a node quantity on mesh", "/mesh/node_labels",
+     "a site label of mesh of the same name: one code per node in node order, at its stored "
+     "width",
+     "the node labels, each a site label of mesh"},
     {"cell", "/mesh/cell_fields", "/mesh/cell", Association::Cell,
      "a cell quantity on mesh of the same name, type and [row, cell] values, in cell order",
-     "the cell fields, each a cell quantity on mesh"}};
+     "the cell fields, each a cell quantity on mesh", "/mesh/cell_labels",
+     "a cell label of mesh of the same name: one code per cell in cell order, at its stored "
+     "width",
+     "the cell labels, each a cell label of mesh"}};
 
 // The kind of field at the gamut/1 location `where`; null for a scalar.
 const FieldKind* field_kind(const std::string& where) {
@@ -132,7 +144,17 @@ std::string field_object(const FieldKind& k, const std::string& name) {
   return std::string(k.group) + "/" + name;
 }
 
-// A field of a mapped mesh: its kind and name; no kind for anything else.
+// The same for the mesh label `name`.
+std::string label_concept(const FieldKind& k, const std::string& name) {
+  return std::string(k.where) + "_labels/" + name;
+}
+
+std::string label_object(const FieldKind& k, const std::string& name) {
+  return std::string(k.labels) + "/" + name;
+}
+
+// A field or mesh label of a mapped mesh: its kind and name; no kind for
+// anything else.
 struct Field {
   const FieldKind* kind = nullptr;
   std::string name;
@@ -449,13 +471,13 @@ class Mapper {
                            : Verdict{kBlocked, why};
       attribute = machinery({"CLASS", "NAME", "REFERENCE_LIST"});
     } else if (n.path == "/categories" && n.group && n.links == 1 && !s_.tables.empty()) {
-      object = {kMapped, "the dictionaries are stored with their row labels"};
+      object = {kMapped, "the dictionaries are stored with their labels"};
       attribute = machinery({});
     } else if (n.top == "/categories" && n.dataset && n.links == 1 &&
-               label_table(n.path.substr(n.top.size() + 1))) {
+               carried_table(n.path.substr(n.top.size() + 1))) {
       object = {kPreserved, "the label names in code order"};
       attribute = machinery({"DIMENSION_LIST"});
-    } else if (plain && name.compare(0, 9, "category_") == 0 && label_table(name.substr(9))) {
+    } else if (plain && name.compare(0, 9, "category_") == 0 && carried_table(name.substr(9))) {
       object = dimension(n.path, "the number of categories in the label's dictionary", true);
       attribute = machinery({"CLASS", "NAME", "REFERENCE_LIST"});
     } else if (label) {
@@ -600,6 +622,27 @@ class Mapper {
                    : Verdict{kBlocked, "a field group without fields, which the gamut/1 writer "
                                        "does not restore"};
       attribute = machinery({});
+    } else if (const Field ml = label_of(n); ml.kind) {
+      values_.insert(n.path);
+      // Present but empty, `category` names no table and is read as absent.
+      const bool category =
+          std::find(n.attrs.begin(), n.attrs.end(), "category") != n.attrs.end();
+      const std::string why = mesh_label_problem(*ml.kind, ml.name, category);
+      object = why.empty() ? Verdict{kPreserved, ml.kind->label_kept} : Verdict{kBlocked, why};
+      const bool table = mesh_table(ml.name);
+      const auto scales = machinery({"DIMENSION_LIST"});
+      attribute = [=](const std::string& a) {
+        if (a != "category") return scales(a);
+        return table ? Verdict{kMapped, "the label's dictionary"}
+                     : Verdict{kBlocked, "names no dictionary the label carries"};
+      };
+    } else if (const FieldKind* kind = label_group(n)) {
+      // The gamut/1 writer creates a label group only for its first label.
+      object = holds_labels(*kind)
+                   ? Verdict{kMapped, kind->label_holds}
+                   : Verdict{kBlocked, "a label group without labels, which the gamut/1 writer "
+                                       "does not restore"};
+      attribute = machinery({});
     } else {
       object.detail = unsupported(n, name);
       const std::string why = n.top == "/private"
@@ -732,6 +775,47 @@ class Mapper {
       c.node_ids.resize(refs);
       study.supports.front().cells = std::move(c);
     }
+    // Each carried mesh label's codes, like the cells, are counted and then
+    // held at full length, once whatever the rows, before check_row_limits.
+    // Its declaration is decided then with codes of 0, which any dictionary
+    // and either width hold, before any code is read.
+    if (fixed_mesh() && s_.mesh.labels.size() > kMaxMeshLabels) {
+      block("/mesh", "more than " + std::to_string(kMaxMeshLabels) +
+                         " mesh labels, the most the draft holds");
+      return unchecked("the study exceeds the draft's limits");
+    }
+    // Only a label on a mapped mesh is ever eligible.
+    for (const internal::MeshLabel& ml : s_.mesh.labels) {
+      const FieldKind* kind = field_kind(ml.where);
+      if (!kind || !eligible(label_object(*kind, ml.name))) continue;
+      const std::string at = label_object(*kind, ml.name);
+      MeshLabel label;
+      label.name = ml.name;
+      label.association = kind->association;
+      label.support = kLegacySupport;
+      label.dtype = ml.dtype;
+      if (!ml.category.empty()) label.categories = s_.tables.at(ml.category);
+      std::size_t codes = 0;
+      try {
+        codes = check_mesh_label_shape(study, label);
+        check_bytes_with(study, Piece::Label, codes);
+      } catch (const Error& e) {
+        block(at, "the mesh label it maps to is refused: " + rule_text(e.rule()));
+        return unchecked("the study exceeds the draft's limits");
+      }
+      label.codes.resize(codes);
+      try {
+        check_mesh_label(study, label);
+      } catch (const Error& e) {
+        if (!ml.category.empty()) {
+          block("/categories/" + ml.category, "the label declaration cannot be carried: " +
+                                                     rule_text(e.rule()));
+        }
+        block(at, "its label declaration is not representable: " + rule_text(e.rule()));
+        continue;
+      }
+      study.mesh_labels.push_back(std::move(label));
+    }
     for (const internal::Result& r : s_.results) {
       const FieldKind* kind = field_kind(r.where);
       if (kind ? !carries(*kind) : r.where != "scalar") continue;
@@ -837,6 +921,18 @@ class Mapper {
           }
         }
       }
+    }
+    // The codes exactly, read as int64 whatever their stored width.
+    for (MeshLabel& label : study.mesh_labels) {
+      const FieldKind& kind = *field_kind(label.association);
+      try {
+        rd_.read(label_concept(kind, label.name), all, all, DType::Int64, label.codes.data(),
+                 label.codes.size() * sizeof(std::int64_t));
+        check_mesh_label(study, label);
+      } catch (const Error& e) {
+        refuse(label_object(kind, label.name), e);
+      }
+      if (!keep) std::vector<std::int64_t>().swap(label.codes);
     }
     // Check each value directly. A single W3 may denote a mixture of
     // NaNs and infinities. Only a floating result can be missing. A NaN
@@ -952,22 +1048,30 @@ class Mapper {
     return k == 0 ? cells : k == 1 ? cells + 1 : static_cast<std::uint64_t>(s_.mesh.n_conn);
   }
 
+  // Why the dataset at `path` is not one fixed axis of `length` attached to
+  // the mesh dimension `dimension` alone, by object identity; or empty.
+  std::string one_axis(const std::string& path, std::uint64_t length,
+                       const char* dimension) const {
+    const File& f = rd_.file();
+    const internal::DsetInfo info = f.dataset_info(path);
+    if (info.shape != std::vector<hsize_t>{static_cast<hsize_t>(length)} ||
+        info.maxshape != info.shape) {
+      return "a length or layout other than the mesh states";
+    }
+    const std::string dim = std::string(dimension).substr(std::strlen("/mesh/"));
+    if (info.scales != std::vector<std::vector<std::string>>{{dim}} ||
+        info.scale_keys != std::vector<std::vector<std::string>>{{f.object_key(dimension)}}) {
+      return "not attached to its own dimension alone";
+    }
+    return {};
+  }
+
   // A cell array kept exactly: one fixed axis of the length the mesh
   // states, on its own dimension alone, stored in the draft's type.
   Verdict cell_array(const CellPart& p, std::size_t k) const {
-    const File& f = rd_.file();
-    const internal::DsetInfo info = f.dataset_info(p.array);
-    if (info.shape != std::vector<hsize_t>{static_cast<hsize_t>(cell_length(k))} ||
-        info.maxshape != info.shape) {
-      return {kBlocked, "a length or layout other than the mesh states"};
-    }
-    const std::string dim = std::string(p.dimension).substr(std::strlen("/mesh/"));
-    if (info.scales != std::vector<std::vector<std::string>>{{dim}} ||
-        info.scale_keys != std::vector<std::vector<std::string>>{{f.object_key(p.dimension)}}) {
-      return {kBlocked, "not attached to its own dimension alone"};
-    }
+    std::string why = one_axis(p.array, cell_length(k), p.dimension);
     const hid_t type = k == 0 ? H5T_STD_U8LE : H5T_STD_I64LE;
-    const std::string why = storage_problem(f, p.array, type, false);
+    if (why.empty()) why = storage_problem(rd_.file(), p.array, type, false);
     return why.empty() ? Verdict{kPreserved, p.holds} : Verdict{kBlocked, why};
   }
 
@@ -977,12 +1081,13 @@ class Mapper {
     return k.association == Association::Cell ? cells_ : fixed_mesh();
   }
 
-  // The field at `n`, a dataset directly inside a carried field group,
-  // reached by one link; otherwise no kind.
-  Field field_of(const Node& n) const {
+  // The field or mesh label at `n`, a dataset directly inside a carried
+  // group (`group`: FieldKind::group or FieldKind::labels), reached by one
+  // link; otherwise no kind.
+  Field member_of(const Node& n, const char* FieldKind::*group) const {
     if (!n.dataset || n.links != 1) return {};
     for (const FieldKind& k : kFieldKinds) {
-      const std::string prefix = std::string(k.group) + "/";
+      const std::string prefix = std::string(k.*group) + "/";
       if (!carries(k) || n.path.compare(0, prefix.size(), prefix) != 0) continue;
       const std::string name = n.path.substr(prefix.size());
       if (!name.empty() && name.find('/') == std::string::npos) return {&k, name};
@@ -991,18 +1096,67 @@ class Mapper {
     return {};
   }
 
-  // The carried field group at `n`, reached by one link; otherwise null.
-  const FieldKind* field_group(const Node& n) const {
+  Field field_of(const Node& n) const { return member_of(n, &FieldKind::group); }
+  Field label_of(const Node& n) const { return member_of(n, &FieldKind::labels); }
+
+  // The carried group at `n`, reached by one link; otherwise null.
+  const FieldKind* group_of(const Node& n, const char* FieldKind::*group) const {
     if (!n.group || n.links != 1) return nullptr;
     for (const FieldKind& k : kFieldKinds) {
-      if (carries(k) && n.path == k.group) return &k;
+      if (carries(k) && n.path == k.*group) return &k;
     }
     return nullptr;
   }
 
+  const FieldKind* field_group(const Node& n) const { return group_of(n, &FieldKind::group); }
+  const FieldKind* label_group(const Node& n) const { return group_of(n, &FieldKind::labels); }
+
   bool holds_fields(const FieldKind& k) const {
     return std::any_of(s_.results.begin(), s_.results.end(),
                        [&](const internal::Result& r) { return r.where == k.where; });
+  }
+
+  bool holds_labels(const FieldKind& k) const {
+    return std::any_of(s_.mesh.labels.begin(), s_.mesh.labels.end(),
+                       [&](const internal::MeshLabel& m) { return m.where == k.where; });
+  }
+
+  // The source's mesh label `name`, or null.
+  const internal::MeshLabel* mesh_label(const std::string& name) const {
+    for (const auto& m : s_.mesh.labels) {
+      if (m.name == name) return &m;
+    }
+    return nullptr;
+  }
+
+  // Why the mesh label `name` at location `k` cannot be restored exactly,
+  // or empty: a name both writers accept, its same-named dictionary when it
+  // has a `category` attribute, one fixed axis on its own mesh dimension and
+  // a stored type of exactly its width. Its codes are decided later.
+  std::string mesh_label_problem(const FieldKind& k, const std::string& name,
+                                 bool category) const {
+    const internal::MeshLabel* m = mesh_label(name);
+    if (m == nullptr || m->where != k.where) return "a mesh label the source schema does not list";
+    if (!accepted([&] { check_name(name, mesh_label_path(name)); })) {
+      return "the label name is outside the draft's rules";
+    }
+    // A nested label can be valid in the source even though the legacy
+    // writer reserves its name for a root object.
+    if (internal::reserved_root_name(name)) {
+      return "the gamut/1 writer reserves this name and cannot restore the label";
+    }
+    if (category && !mesh_table(name)) {
+      return "the label needs its own same-named, nonempty category table, as the gamut/1 "
+             "writer gives it";
+    }
+    const auto length = k.association == Association::Cell
+                            ? cell_length(0)
+                            : static_cast<std::uint64_t>(s_.mesh.n_nodes);
+    const std::string path = label_object(k, name);
+    const std::string why = one_axis(path, length, k.scale);
+    if (!why.empty()) return why;
+    return storage_problem(rd_.file(), path,
+                           m->dtype == DType::Int64 ? H5T_STD_I64LE : H5T_STD_I32LE, false);
   }
 
   // A field kept exactly: [row, node] or [row, cell] at the lengths the
@@ -1032,6 +1186,12 @@ class Mapper {
   // The HDF5 path of a draft refusal's path.
   std::string item_path(const std::string& path) const {
     if (path.compare(0, 6, "label/") == 0) return "/" + path.substr(6);
+    const std::string mesh_labels = "mesh_label/";
+    if (path.compare(0, mesh_labels.size(), mesh_labels) == 0) {
+      const internal::MeshLabel* m = mesh_label(path.substr(mesh_labels.size()));
+      const FieldKind* k = m ? field_kind(m->where) : nullptr;
+      return k ? label_object(*k, m->name) : "/mesh";
+    }
     if (path == support_path(kLegacySupport)) return "/mesh/coordinates";
     const std::string quantity = "quantity/";
     if (path.compare(0, quantity.size(), quantity) == 0) {
@@ -1049,6 +1209,20 @@ class Mapper {
   bool label_table(const std::string& name) const {
     const auto* label = s_.label(name);
     return label && label->category == name && s_.tables.count(name) != 0;
+  }
+
+  // The same for a mesh label on a mapped mesh. The writer writes no empty
+  // table for one: an empty dictionary is read back as none.
+  bool mesh_table(const std::string& name) const {
+    const internal::MeshLabel* m = mesh_label(name);
+    const FieldKind* k = m ? field_kind(m->where) : nullptr;
+    if (!k || !carries(*k) || m->category != name) return false;
+    const auto table = s_.tables.find(name);
+    return table != s_.tables.end() && !table->second.empty();
+  }
+
+  bool carried_table(const std::string& name) const {
+    return label_table(name) || mesh_table(name);
   }
 
   bool array_dimension(const std::string& path) const {
@@ -1165,12 +1339,15 @@ class Mapper {
   // Why an object outside the mapping is not carried.
   std::string unsupported(const Node& n, const std::string& name) const {
     if (n.path != n.top) {
-      if (n.top == "/categories") return "the draft requires a separate dictionary per row label";
+      if (n.top == "/categories") {
+        return "a dictionary carried only as the same-named table of the one label using it";
+      }
       if (n.top == "/mesh" && fixed_mesh()) {
-        if (within(n.path, "/mesh/node_labels")) return "node labels; mesh labels are not mapped";
-        if (within(n.path, "/mesh/cell_labels")) return "cell labels; mesh labels are not mapped";
         if (!cells_ && within(n.path, "/mesh/cell_fields")) {
           return "cell fields on a mesh without cells, which neither writer holds";
+        }
+        if (!cells_ && within(n.path, "/mesh/cell_labels")) {
+          return "cell labels on a mesh without cells, which neither writer holds";
         }
         if (n.links > 1) return "reached by more than one hard link; an aliased object is not carried";
         return cells_ ? "not part of a fixed mesh the draft carries"
@@ -1195,7 +1372,7 @@ class Mapper {
     }
     if (!n.dataset) return "neither a group nor a dataset; not carried";
     if (name.compare(0, 9, "category_") == 0) {
-      return "a category dimension without a corresponding row label";
+      return "a category dimension without a corresponding label";
     }
     return "not part of the study: it has no role, or one gamut/1 does not define; not carried";
   }

@@ -71,7 +71,8 @@ void record(const char* kind, const Stamp& file) {
 void write_legacy(ex::Study study, const ex::LegacyPlan& source, const string& path) {
   // The study equals the source's projection, so a support is the one fixed
   // mesh the mapping makes: site and cell IDs are positions, and a cell's
-  // site IDs are node numbers. The writer derives its support_id.
+  // site IDs are node numbers. The writer derives its support_id. Its mesh
+  // labels are on that support, one code per node or cell position.
   auto* mesh = study.supports.empty() ? nullptr : &study.supports.front();
   if (study.supports.size() > 1 ||
       (mesh && (mesh->name != ex::kLegacySupport || mesh->changing()))) {
@@ -92,6 +93,15 @@ void write_legacy(ex::Study study, const ex::LegacyPlan& source, const string& p
         g.types = std::move(mesh->cells->types);
         g.offsets = std::move(mesh->cells->offsets);
         g.connectivity = std::move(mesh->cells->node_ids);
+      }
+      // Mesh labels are declared before the mesh, each at its stored width,
+      // and a dictionary is declared only for a label that has one.
+      for (auto& l : study.mesh_labels) {
+        core::MeshLabel ml;
+        ml.name = l.name;
+        ml.where = l.association == ex::Association::Cell ? "cell" : "node";
+        writer->declare_mesh_label(ml, l.categories, l.dtype);
+        g.labels.emplace(l.name, std::move(l.codes));
       }
       writer->set_mesh(g);
     }
