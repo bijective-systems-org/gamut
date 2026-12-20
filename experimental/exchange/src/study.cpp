@@ -254,6 +254,7 @@ const char* reason_name(std::uint8_t code) {
     case kNotObserved: return "not observed";
     case kFailed: return "failed";
     case kWithheld: return "withheld";
+    case kUnspecified: return "unspecified";
     default: return "unknown";
   }
 }
@@ -301,7 +302,8 @@ void check_typed_value(T v, std::uint8_t code, std::uint64_t index, const std::s
     throw Error("X12",
                 path + ": value " + std::to_string(index) + " has the reason code " +
                     std::to_string(code) +
-                    "; a code is 0 (present), 1 (not observed), 2 (failed) or 3 (withheld)",
+                    "; a code is 0 (present), 1 (not observed), 2 (failed), 3 (withheld) or "
+                    "4 (unspecified)",
                 path);
   }
   if constexpr (std::is_integral<T>::value) {

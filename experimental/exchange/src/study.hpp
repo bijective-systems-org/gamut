@@ -76,13 +76,17 @@ const char kNameSeparator = '/';
 const std::size_t kMaxLabelsBytes = kMaxLabels * (kMaxLabelBytes + 1);
 const std::size_t kMaxAxesBytes = kMaxQuantityAxes * (kMaxNameBytes + 1);
 
-// Why a quantity's value is missing (SPEC.md 2.6), one code per value. 0 is
-// present; every other code is missing, and its value is NaN.
+// Why a quantity's value is missing (SPEC.md 2.6), one code per value, from
+// a closed set. 0 is present; every other code is missing, and its value is
+// NaN. kUnspecified is missing for certain with no cause given: what a
+// gamut/1 result NaN says (legacy SPEC.md 3.8). No code is inferred from a
+// row label.
 const std::uint8_t kPresent = 0;
 const std::uint8_t kNotObserved = 1;
 const std::uint8_t kFailed = 2;
 const std::uint8_t kWithheld = 3;
-const std::uint8_t kMaxReason = kWithheld;
+const std::uint8_t kUnspecified = 4;
+const std::uint8_t kMaxReason = kUnspecified;
 
 struct Metadata {
   std::optional<std::string> file_id;
@@ -686,7 +690,7 @@ QuantityShape check_quantity_shape(const Study& study, const Quantity& q);
 // `n` values are what `shape` holds (X5).
 void check_value_count(const QuantityShape& shape, std::uint64_t n, const std::string& path);
 // The values of `q` against its reasons (SPEC.md 2.6): without reasons every
-// value is present (X8); with them, one code of 0 to 3 per value, each
+// value is present (X8); with them, one code of 0 to 4 per value, each
 // present value finite and not the fill value (X8), each missing one NaN
 // and at least one missing (X12). The fill value is that of the values'
 // own type; an int64 quantity or a constant has no reasons (X12), and an
@@ -695,7 +699,7 @@ void check_values(const Quantity& q, const std::string& path);
 // Value `index` of a quantity, `v`, against its reason code, the rule
 // check_values applies to each value of a quantity with reasons: present
 // (0) and finite and not the fill value of its type (X8), or missing (1 to
-// 3) and NaN; any other code is refused (X12). An int64 value is present
+// 4) and NaN; any other code is refused (X12). An int64 value is present
 // and not NC_FILL_INT64 (X8); a missing one is refused (X12).
 void check_value(double v, std::uint8_t code, std::uint64_t index, const std::string& path);
 void check_value(float v, std::uint8_t code, std::uint64_t index, const std::string& path);

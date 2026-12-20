@@ -40,8 +40,8 @@ with:
   themselves: only a correspondence relates sites, and only within one
   file.
 - **metadata** (all optional): a `file_id`, a `revision`, the
-  `parent_revision` this file derives from directly, a `note`, and a
-  whole-file `marking`, plus the descriptive fields in section 2.3.
+  `parent_revision` this file derives from directly, a `note`, a
+  whole-file `marking`, and the descriptive fields in section 2.3.
 - **attribution** (only in a prediction, section 8): the model and query the producer names as sources.
 
 Nothing in the format gives a name a meaning; every name is the producer's.
@@ -147,8 +147,8 @@ axis no quantity uses is allowed.
 A producer can give a complete row quantity one role. Use `design` for
 what varies in the design, `condition` for the operating conditions and
 `time` for the time of an observation. Time has one value per row. The
-other two roles allow a scalar or an array. Omitting the role makes no
-claim about how a quantity should be used.
+other two roles allow a scalar or an array. A row quantity without an input
+role is a result. Declaring a role never selects a row for training.
 
 An input can have a lower and an upper bound in its own units. Give both
 as float64 values meeting section 2.2 with lower ≤ upper, or neither. For an array
@@ -219,6 +219,7 @@ quantity's dimensions in the same order, so code k qualifies value k:
 | 1 | not observed |
 | 2 | failed |
 | 3 | withheld |
+| 4 | missing, cause unspecified |
 
 - No plane means every value is present. A plane holds at least one
   nonzero code: an all-present quantity has one form, without a plane, so
@@ -232,9 +233,10 @@ quantity's dimensions in the same order, so code k qualifies value k:
   is silently dropped.
 - Any other code, including 255 (netCDF's default fill value for ubyte),
   is refused (X12).
-- A code says why a value is missing and nothing more: the draft defines no
-  conversion, substitution or policy for missing values, and a row has no
-  state of its own.
+- Use 4 when the value is known to be missing and its cause is unknown.
+  A row status describes the run as a whole. It cannot supply the cause
+  of an individual missing value. The draft defines no conversion,
+  substitution or policy for missing values.
 
 A file without planes is laid out exactly as before this section, and reads
 the same. A reader that does not know planes refuses one as unknown content
@@ -526,7 +528,7 @@ message.
 | X9 | missing or invalid units, or statistic units different from the target |
 | X10 | metadata outside section 2.3 |
 | X11 | a count above the limits of section 5; a caller's string longer than 65536 bytes |
-| X12 | a reason code other than 0 to 3; a missing value that is not NaN; a reason plane on an integer, on an input or with no missing value |
+| X12 | a reason code outside 0 to 4; a missing value that is not NaN; a reason plane on an integer, on an input or with no missing value |
 | X13 | invalid geometry offsets, instance selection or row offsets (section 2.9) |
 
 ## 5. Limits of this prototype

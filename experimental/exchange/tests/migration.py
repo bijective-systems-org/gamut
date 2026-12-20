@@ -77,7 +77,7 @@ def run(*args):
         kind = fields[0].decode()
         if kind in STATUSES:
             check(len(fields) == 4, f"{shown}; item {line!r} has {len(fields)} fields")
-            items.append((kind, unescape(fields[1]), unescape(fields[2])))
+            items.append((kind, unescape(fields[1]), unescape(fields[2]), unescape(fields[3])))
         else:
             check(kind in RECEIPT and kind not in receipt, f"{shown}; unexpected record {line!r}")
             receipt[kind] = [unescape(x).decode("utf-8") for x in fields[1:]]
@@ -88,8 +88,8 @@ def succeeds(*args, records):
     rc, items, receipt, shown = run(*args)
     check(rc == 0, shown)
     check(set(receipt) == records, f"{shown}; receipt records {sorted(receipt)}")
-    check(not any(s == "blocked" for s, _, _ in items), f"{shown}; blocked items {items}")
-    return {(p, a): s for s, p, a in items}, receipt
+    check(not any(s == "blocked" for s, _, _, _ in items), f"{shown}; blocked items {items}")
+    return {(p, a): s for s, p, a, _ in items}, receipt
 
 
 def refused(*args, target=None, code=1):
@@ -99,7 +99,7 @@ def refused(*args, target=None, code=1):
     check(code != 2 or not receipt, f"{shown}; blocked source printed {sorted(receipt)}")
     if target:
         check((stamp(target) if target.exists() else None) == before, f"{shown}; {target} touched")
-    return {p for s, p, _ in items if s == "blocked"}
+    return {p for s, p, _, _ in items if s == "blocked"}
 
 
 def inspected(path):
@@ -107,22 +107,37 @@ def inspected(path):
     check(gamut.validate(str(path)).ok, f"{path.name} must pass legacy validation")
     rc, items, receipt, shown = run("inspect", path)
     check(rc == 2 and not receipt, f"expected a blocked source: {shown}")
-    keys = [(p, a) for _, p, a in items]
+    keys = [(p, a) for _, p, a, _ in items]
     check(len(keys) == len(set(keys)), f"{shown}; an item is listed twice")
-    status = {(p, a): s for s, p, a in items}
+    status = {(p, a): s for s, p, a, _ in items}
     return status, {p for (p, _), s in status.items() if s == "blocked"}
+
+
+def details(path):
+    """Each object's inventory detail, from the inspect command."""
+    _, items, _, _ = run("inspect", path)
+    return {p: d.decode("utf-8", "replace") for _, p, a, d in items if a == b""}
+
+
+def warns(detail, rule):
+    """The detail reports the gamut/1 warning `rule` exactly once."""
+    return detail.count(rule) == 1 and "gamut/1 validation warns" in detail
 
 
 def column_checks(d):
     # A warning reaches its own object, even one named like a mesh part.
+    # W3 carries a NaN, never an infinity: the column is refused directly
+    # and keeps its warning beside the refusal.
     cells = d / "blocked_cells.nc"
     with gamut.create(str(cells), writer=WRITER, scalars={"cells": "N"}) as f:
-        f.add_run(dict(cells=1.0))
         f.add_run(dict(cells=float("nan")))
+        f.add_run(dict(cells=float("inf")))
     status, blocked = inspected(cells)
     check(blocked == {b"/cells"}, f"cells: blocked {sorted(blocked)}")
     check(not any(p.startswith(b"/mesh") for p, _ in status), "cells: an invented /mesh")
     check(status[(b"/row", b"")] == "preserved", "cells: rows not checked")
+    detail = details(cells)[b"/cells"]
+    check(warns(detail, "W3") and "X8" in detail, f"cells: detail {detail!r}")
 
     # Each column is checked whatever else blocks the file, and each
     # refusal names its column.
@@ -322,6 +337,82 @@ def grouped_runs(root):
           "slash in one name cannot become two categories")
 
 
+def missing_results(root):
+    """A gamut/1 result NaN is missing with no cause given: reason code 4.
+
+    A status says nothing about values: a failed row may miss none and a
+    converged row may miss one. The status label is carried unchanged; its
+    W2 and each result's W3 are noted on their own items, and both come back
+    on the restored file with every value byte.
+    """
+    nan = float("nan")
+    labels = {"status": {"role": "status", "categories": ["converged", "failed"]}}
+    tables = {"failed": {"status": ["failed", "converged"], "lift": [1.5, -0.0],
+                         "drag": [0.25, -0.0]},
+              "mixed": {"status": ["converged", "failed", "failed"], "lift": [nan, 1.5, -0.0],
+                        "drag": [-0.0, 0.25, nan]}}
+    for tag, runs in tables.items():
+        src, draft, copy = (root / f"{tag}{s}" for s in (".gamut", ".nc", "_copy.gamut"))
+        with gamut.create(str(src), writer=WRITER, labels=labels, precision={"drag": "float32"},
+                          scalars={"lift": "N", "drag": "N"}) as f:
+            f.add_runs(runs)
+        masked = {k for k in ("lift", "drag") if np.isnan(runs[k]).any()}
+        want = {("W2", "status")} | {("W3", k) for k in masked}
+        found = {(w.rule, w.path) for w in gamut.validate(str(src)).warnings}
+        check(want <= found, f"{tag}: source warnings {found}")
+        status, _ = succeeds("inspect", src, records={"source_bytes", "legacy"})
+        detail = details(src)
+        for k in ("status", "lift", "drag"):
+            check(status[(b"/" + k.encode(), b"")] == "preserved", f"{tag}: {k} not preserved")
+        check(warns(detail[b"/status"], "W2"), f"{tag}: status detail {detail[b'/status']!r}")
+        for k in ("lift", "drag"):
+            d = detail[b"/" + k.encode()]
+            check(warns(d, "W3") if k in masked else "W3" not in d, f"{tag}: {k} detail {d!r}")
+        before = stamp(src)
+        _, receipt = succeeds("lift", src, draft, NEW_ID, records=RECEIPT - {"copy_bytes"})
+        with h5py.File(src) as a, h5py.File(draft) as b:
+            check(text(b["status"].attrs["gamut_role"]) == "status" and
+                  a["status"].dtype == b["status"].dtype and
+                  np.array_equal(a["status"][:], b["status"][:]), f"{tag}: status changed")
+            for k in ("lift", "drag"):
+                check(a[k].dtype == b[k].dtype and a[k][:].tobytes() == b[k][:].tobytes(),
+                      f"{tag}: {k} bytes changed")
+                plane = "gamut_reason_" + k
+                check((plane in b) == (k in masked), f"{tag}: {plane} presence")
+                if k in masked:
+                    codes = np.where(np.isnan(a[k][:]), 4, 0).astype("u1")
+                    check(np.array_equal(b[plane][:], codes), f"{tag}: {plane} codes")
+        succeeds("restore", src, draft, copy, before[1], receipt["draft_bytes"][1], records=RECEIPT)
+        with h5py.File(src) as a, h5py.File(copy) as b:
+            for k in ("status", "lift", "drag"):
+                check(a[k].dtype == b[k].dtype and a[k][:].tobytes() == b[k][:].tobytes(),
+                      f"{tag}: restored {k} changed")
+        found = {(w.rule, w.path) for w in gamut.validate(str(copy)).warnings}
+        check(want <= found, f"{tag}: restored warnings {found}")
+        check(stamp(src) == before, f"{tag}: source changed")
+
+    # The mixed draft with another reason, a code outside the set, or a
+    # number where a value is missing is not restored.
+    for name, edit in (("reason", lambda f: f["gamut_reason_lift"].__setitem__(0, 2)),
+                       ("code", lambda f: f["gamut_reason_lift"].__setitem__(0, 5)),
+                       ("value", lambda f: f["lift"].__setitem__(0, 1.0))):
+        tampered = root / f"tampered_{name}.nc"
+        shutil.copyfile(draft, tampered)
+        with h5py.File(tampered, "r+") as f:
+            edit(f)
+        out = root / f"from_{name}.gamut"
+        refused("restore", src, tampered, out, before[1], stamp(tampered)[1], target=out)
+
+    # An input is never missing: gamut/1 validation itself refuses it.
+    source = root / "input.gamut"
+    with gamut.create(str(source), writer=WRITER, parameters={"mach": {"units": "1"}},
+                      scalars={"lift": "N"}) as f:
+        f.add_runs({"mach": [0.5, 0.6], "lift": [1.0, nan]})
+    with h5py.File(source, "r+") as f:
+        f["mach"][1] = nan
+    check(b"/mach" in refused("inspect", source, code=2), "a missing input was not refused")
+
+
 def main():
     with tempfile.TemporaryDirectory() as tmp:
         d = Path(tmp)
@@ -403,7 +494,7 @@ def main():
                  ("attribute", dict(mutate=attribute), b"/lift"),
                  ("fill32", dict(precision={"drag": "float32"},
                                  drag=[0.0, float.fromhex("0x1.ep+122")]), b"/drag"),
-                 ("missing", dict(drag=[0.0, float("nan")]), b"/drag")]
+                 ("infinite", dict(drag=[0.0, float("-inf")]), b"/drag")]
         for tag, options, where in cases:
             path, out = d / f"blocked_{tag}.nc", d / f"lifted_{tag}.nc"
             make(path, **options)
@@ -418,6 +509,8 @@ def main():
         checked = column_checks(d)
         with tempfile.TemporaryDirectory(dir=d) as grouped:
             grouped_runs(Path(grouped))
+        with tempfile.TemporaryDirectory(dir=d) as holes:
+            missing_results(Path(holes))
         for empty in (True, False):
             with tempfile.TemporaryDirectory(dir=d) as root:
                 input_table(Path(root), empty)

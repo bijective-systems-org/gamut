@@ -90,12 +90,16 @@ enum {
 enum { GAMUT_EXCHANGE_FIXED_SUPPORT = 1, GAMUT_EXCHANGE_CHANGING_SUPPORT = 2 };
 
 /* Why a quantity's value is missing, one uint8 code per value
- * (SPEC.md 2.6).  A missing value is NaN; a present one is finite. */
+ * (SPEC.md 2.6).  A missing value is NaN; a present one is finite.  The set
+ * is closed: any other code is refused (X12).  GAMUT_EXCHANGE_UNSPECIFIED
+ * says the value is certainly missing and gives no cause, as for a result
+ * migrated from a gamut/1 NaN; it is never inferred from a row status. */
 enum {
   GAMUT_EXCHANGE_PRESENT = 0,
   GAMUT_EXCHANGE_NOT_OBSERVED = 1,
   GAMUT_EXCHANGE_FAILED = 2,
-  GAMUT_EXCHANGE_WITHHELD = 3
+  GAMUT_EXCHANGE_WITHHELD = 3,
+  GAMUT_EXCHANGE_UNSPECIFIED = 4
 };
 
 typedef struct gamut_exchange gamut_exchange;

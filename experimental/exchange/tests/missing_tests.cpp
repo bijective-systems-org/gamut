@@ -11,6 +11,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <functional>
 #include <limits>
@@ -327,8 +328,8 @@ void test_builder_rules() {
     return c;
   };
 
-  // Codes: 0 to 3 only, netCDF's ubyte fill value among those refused.
-  CHECK(add({1, 2, kNan, 4, 5, 6}, hole(2, 4)) == "X12");
+  // Codes: 0 to 4 only, netCDF's ubyte fill value among those refused.
+  CHECK(add({1, 2, kNan, 4, 5, 6}, hole(2, 5)) == "X12");
   CHECK(std::string(err.path) == "quantity/q");
   CHECK(add({1, 2, kNan, 4, 5, 6}, hole(2, 255)) == "X12");
   // A missing value is NaN, never a number, an infinity or the fill value.
@@ -495,11 +496,18 @@ void test_wire() {
   std::string where;
   CHECK(opened(broken(good, "missing_copy.nc", [](hid_t) { return true; })) == "ok");
 
-  // Codes outside 0 to 3, netCDF's ubyte fill value among them.
+  // Codes outside 0 to 4, netCDF's ubyte fill value among them; 4 beside
+  // a NaN is another valid reason.
   CHECK(opened(broken(good, "code_7.nc", [](hid_t f) {
           return edit_code(f, "/gamut_reason_stress", 5, 7);
         }), &where) == "X12");
   CHECK(where == "quantity/stress");
+  CHECK(opened(broken(good, "code_5.nc", [](hid_t f) {
+          return edit_code(f, "/gamut_reason_stress", 5, 5);
+        })) == "X12");
+  CHECK(opened(broken(good, "code_4.nc", [](hid_t f) {
+          return edit_code(f, "/gamut_reason_stress", 5, GAMUT_EXCHANGE_UNSPECIFIED);
+        })) == "ok");
   CHECK(opened(broken(good, "code_255.nc", [](hid_t f) {
           return edit_code(f, "/gamut_reason_stress", 5, 255);
         })) == "X12");
@@ -1148,6 +1156,87 @@ void test_typed_quantities() {
   CHECK(codes == Codes({0, 0, 0, 0, 0, 2, 0, 0}));
 }
 
+template <class T>
+bool same_bits(const T* a, const T* b, std::size_t n) {
+  return std::memcmp(a, b, n * sizeof(T)) == 0;
+}
+
+// Code 4, unspecified: missing for certain, with no cause given. Mixed with
+// present float32 and float64 values, every bit kept (-0, a NaN payload).
+// A status label claims nothing about values: a failed row may miss none,
+// and a converged one may miss one.
+void test_unspecified() {
+  gamut_error e;
+  const int64_t rows[] = {1, 2, 3};
+  const char* statuses[] = {"converged", "failed"};
+  const int32_t status[] = {1, 0, 1};
+  double f64[] = {-0.0, kNan, 2.5};
+  const uint64_t payload = 0x7ff8000000000123ULL;
+  std::memcpy(&f64[1], &payload, sizeof(payload));
+  const float f32[] = {std::numeric_limits<float>::quiet_NaN(), -0.0f, 1.5f};
+  const Codes c64 = {0, GAMUT_EXCHANGE_UNSPECIFIED, 0};
+  const Codes c32 = {GAMUT_EXCHANGE_UNSPECIFIED, 0, 0};
+  const double complete[] = {1, 2, 3};
+  const auto typed = [&](Study& s, const char* name, int dtype, const void* values,
+                         const Codes& codes) {
+    return outcome(gamut_exchange_add_typed_quantity(s.get(), name, "N", nullptr, nullptr, 0,
+                                                     dtype, values, 3,
+                                                     codes.empty() ? nullptr : codes.data(),
+                                                     count(codes.size()), &e),
+                   e);
+  };
+  Study s = fresh();
+  CHECK(gamut_exchange_set_rows(s.get(), rows, 3, &e) == 0);
+  CHECK(gamut_exchange_add_row_label(s.get(), "status", "status", statuses, 2, GAMUT_INT32,
+                                     status, 3, &e) == 0);
+  CHECK(typed(s, "f64", GAMUT_FLOAT64, f64, c64) == "ok");
+  CHECK(typed(s, "f32", GAMUT_FLOAT32, f32, c32) == "ok");
+  CHECK(gamut_exchange_add_quantity(s.get(), "complete", "K", nullptr, complete, 3, &e) == 0);
+
+  // Still strict: 5 and 255, 4 beside a number or an infinity, a NaN with
+  // code 0 or no codes, 4 on int64.
+  const double finite[] = {1, 2, 3};
+  const double infinite[] = {1, kInf, 3};
+  const int64_t ints[] = {1, 2, 3};
+  CHECK(typed(s, "q", GAMUT_FLOAT64, f64, {0, 5, 0}) == "X12");
+  CHECK(typed(s, "q", GAMUT_FLOAT64, f64, {0, 255, 0}) == "X12");
+  CHECK(typed(s, "q", GAMUT_FLOAT64, finite, c64) == "X12");
+  CHECK(typed(s, "q", GAMUT_FLOAT64, infinite, c64) == "X12");
+  CHECK(typed(s, "q", GAMUT_FLOAT64, f64, {0, 0, 0}) == "X8");
+  CHECK(typed(s, "q", GAMUT_FLOAT64, f64, {}) == "X8");
+  CHECK(typed(s, "q", GAMUT_INT64, ints, c64) == "X12");
+
+  const std::string path = file("unspecified.nc");
+  CHECK(gamut_exchange_create(s.get(), path.c_str(), &e) == 0);
+  CHECK(has_link(path, "/gamut_reason_f64") && has_link(path, "/gamut_reason_f32"));
+  CHECK(!has_link(path, "/gamut_reason_complete"));
+  const Study read = open_study(path);
+  if (!read) return;
+  double v64[3] = {};
+  float v32[3] = {};
+  Codes r64(3, 99), r32(3, 99);
+  int64_t n = -1, missing = -1;
+  CHECK(gamut_exchange_quantity_typed_values(read.get(), quantity_index(read.get(), "f64"),
+                                             GAMUT_FLOAT64, v64, 3, r64.data(), 3, &n, &missing,
+                                             &e) == 0);
+  CHECK(n == 3 && missing == 1 && r64 == c64 && same_bits(v64, f64, 3));
+  CHECK(gamut_exchange_quantity_typed_values(read.get(), quantity_index(read.get(), "f32"),
+                                             GAMUT_FLOAT32, v32, 3, r32.data(), 3, &n, &missing,
+                                             &e) == 0);
+  CHECK(n == 3 && missing == 1 && r32 == c32 && same_bits(v32, f32, 3));
+  CHECK(same(data_of(read.get(), "complete"), Values{{1, 2, 3}, Codes(3, 0)}));
+
+  // A reader refuses the unknown code 5. It accepts 2 as a different
+  // declaration and must report it exactly as written.
+  CHECK(opened(broken(path, "unspecified_5.nc", [](hid_t f) {
+          return edit_code(f, "/gamut_reason_f64", 1, 5);
+        })) == "X12");
+  const Study failed = open_study(broken(path, "unspecified_2.nc", [](hid_t f) {
+    return edit_code(f, "/gamut_reason_f64", 1, GAMUT_EXCHANGE_FAILED);
+  }));
+  if (failed) CHECK(data_of(failed.get(), "f64").reasons == Codes({0, GAMUT_EXCHANGE_FAILED, 0}));
+}
+
 void test_blocks() {
   gamut_error err;
   Study built = block_fixture();
@@ -1176,6 +1265,7 @@ int main() {
   test_evaluate();
   test_blocks();
   test_typed_quantities();
+  test_unspecified();
   std::printf("exchange_missing_tests: %d checks, %d failures\n", g_checks, g_failures);
   return g_failures == 0 ? 0 : 1;
 }

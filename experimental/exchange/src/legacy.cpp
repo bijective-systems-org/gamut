@@ -7,12 +7,14 @@
 #include <hdf5.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <functional>
 #include <map>
 #include <memory>
 #include <set>
+#include <type_traits>
 #include <utility>
 
 #include "h5.hpp"
@@ -46,6 +48,16 @@ const std::size_t kMaxEntries = internal::kMaxIndexedObjects;
 
 // Warnings about how values are stored, never about what they are.
 const std::set<std::string> kStorageWarnings = {"W6", "W7"};
+
+// A gamut/1 result NaN: missing, its cause unspecified (legacy SPEC.md 3.8).
+template <class T>
+bool is_nan(T v) {
+  if constexpr (std::is_floating_point<T>::value) {
+    return std::isnan(v);
+  } else {
+    return false;
+  }
+}
 
 std::string rule_text(const std::string& rule) {
   if (rule.empty()) return "it cannot be read";
@@ -308,10 +320,32 @@ class Mapper {
     }
   }
 
-  void warn(const std::string& where, const std::string& why) {
+  // Every warning is noted once on its object, whatever else blocks it. A
+  // status label's W2 and a scalar result's W3 are carried: the label
+  // unchanged, the result's NaNs as missing values (check_values decides
+  // each value). Any other warning blocks its object.
+  void warn(const std::string& where, const std::string& rule) {
     // A root column such as "cells" can share a name with a mesh concept.
     const std::string root = "/" + where;
-    block(where.find('/') == std::string::npos && objects_.count(root) ? root : absolute(where), why);
+    const bool top = !where.empty() && where.find('/') == std::string::npos && objects_.count(root);
+    const std::string path = top ? root : absolute(where);
+    notes_[path].insert(rule_text(rule));
+    const auto* label = top ? s_.label(where) : nullptr;
+    const auto* result = top ? s_.result(where) : nullptr;
+    if ((rule == "W2" && label && label->role == kStatusRole) ||
+        (rule == "W3" && result && result->where == "scalar")) {
+      return;
+    }
+    block(path, "a gamut/1 warning this mapping does not carry here");
+  }
+
+  // Appends each object's warnings to its item, after any refusal.
+  void annotate() {
+    for (const auto& note : notes_) {
+      std::string rules;
+      for (const std::string& rule : note.second) rules += (rules.empty() ? "" : ", ") + rule;
+      plan_.items[objects_.at(note.first)].detail += "; gamut/1 validation warns: " + rules;
+    }
   }
 
   void classify(const Node& n) {
@@ -564,23 +598,52 @@ class Mapper {
       }
       if (!keep) std::vector<std::int64_t>().swap(label.codes);
     }
+    // Check each value directly. A single W3 may denote a mixture of
+    // NaNs and infinities. Only a floating result can be missing. A NaN
+    // gives no cause: kUnspecified, never one inferred from a row status.
+    // Anything else not finite, an infinity included, is refused (X8).
+    std::set<std::string> masked;   // results holding a NaN
     for (Quantity& q : study.quantities) {
       const std::string at = "/" + q.name;
       if (!eligible(at)) continue;
       try {
         const auto count = static_cast<std::size_t>(shape_of(study, q, rows_).size.values());
         const auto type = q.values.dtype();
+        const bool result = q.association == Association::Row && q.role.empty();
+        const std::string path = quantity_path(q.name);
+        bool missing = false;
         q.values.visit([&](auto& values) {
           values.resize(count);
           rd_.read(q.name, all, all, type, values.data(), count * dtype_size(type));
+          for (std::size_t i = 0; i < values.size(); ++i) {
+            const bool nan = result && is_nan(values[i]);
+            missing = missing || nan;
+            exchange::check_value(values[i], nan ? kUnspecified : kPresent, i, path);
+          }
         });
-        exchange::check_values(q, quantity_path(q.name));
+        if (missing) masked.insert(q.name);
       } catch (const Error& e) {
         refuse(at, e);
       }
       if (!keep) q.values = QuantityValues();  // hold one column at a time
     }
     if (!keep) return;
+    // The planes' bytes are decided before any plane is allocated.
+    try {
+      check_row_limits(study, rows_, masked);
+    } catch (const Error& e) {
+      block(draft_path(e.path()), "the study it maps to is refused: " + rule_text(e.rule()));
+      return;
+    }
+    for (Quantity& q : study.quantities) {
+      if (!masked.count(q.name)) continue;
+      q.values.visit([&](const auto& values) {
+        q.reasons.assign(values.size(), kPresent);
+        for (std::size_t i = 0; i < values.size(); ++i) {
+          if (is_nan(values[i])) q.reasons[i] = kUnspecified;
+        }
+      });
+    }
     try {
       validate(study);
       plan_.study = std::move(study);
@@ -717,6 +780,7 @@ class Mapper {
   std::vector<std::string> coordinates_;
   std::set<std::string> values_;                  // columns with values to inspect
   std::map<std::string, std::size_t> objects_;    // object path -> its item
+  std::map<std::string, std::set<std::string>> notes_;   // object path -> its warnings
 };
 
 }  // namespace
@@ -744,9 +808,10 @@ LegacyPlan inspect_legacy(const std::string& path) {
     if (!walk.stopped.empty()) mapper.block(walk.stopped_at, walk.stopped);
     for (const internal::Finding& f : report.findings) {
       if (f.severity == "error" || kStorageWarnings.count(f.rule)) continue;
-      mapper.warn(f.path, "gamut/1 validation warns: " + rule_text(f.rule));
+      mapper.warn(f.path, f.rule);
     }
     mapper.check_values(walk.stopped.empty());
+    mapper.annotate();
   } catch (const Error& e) {
     plan.items.push_back({absolute(e.path()), "", kBlocked,
                           "cannot be inspected: " + rule_text(e.rule())});

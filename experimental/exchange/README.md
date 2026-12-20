@@ -135,7 +135,8 @@ labels. The example uses those positions to request one value per row.
 
 The result keeps all three dimensions. Check the reason code before
 using a number. Code 0 means present, 1 means not observed, 2 means
-failed and 3 means withheld. A present value can come from a measurement,
+failed, 3 means withheld and 4 means missing for an unspecified reason.
+A present value can come from a measurement,
 a simulation or another source. The example also tries a response with one
 frequency missing from its shape. The Python interface rejects that array.
 
@@ -357,8 +358,8 @@ folds the 300 K centering back into the bias itself.
 
 **Missing values.** A missing value is NaN beside a nonzero reason code.
 The core refuses NaN with code 0 and a number with a nonzero code, so
-neither array is silently dropped. A code says why a value is missing and
-nothing more. The draft does not fill, interpolate or skip missing values.
+neither array is silently dropped. The code describes that one value.
+The draft does not fill, interpolate or skip missing values.
 A model is evaluated only for rows whose inputs are all present.
 
 **Blocks.** A block read selects rows by exact ID in the caller's order.
@@ -481,7 +482,14 @@ output with the same care as the file.
 | `blocked` | `/private` | No draft is written |
 
 Tables can mix float32 and float64 scalar results. Each column keeps its
-precision, even in an empty table. Values must be finite. The draft also excludes the finite netCDF fill value
+precision, even in an empty table. A legacy result NaN means missing.
+The draft carries that NaN with code 4 because the old format gives no
+per-value cause. A run marked `failed` keeps its label, including any
+other results the run did produce. Check the inventory for the original
+status and missing-result warnings (`W2` and `W3`).
+
+Infinities and missing inputs are refused. The draft also excludes
+the finite netCDF fill value
 `9.969209968386869e+36` because readers can interpret it as missing.
 The reader checks exact numeric types, row IDs and the limits of both
 writers. A nonempty portion marking becomes the draft marking byte for

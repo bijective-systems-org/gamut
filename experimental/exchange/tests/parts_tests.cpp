@@ -296,7 +296,7 @@ void test_refusals() {
   CHECK(outcome(write(s.get(), 5, 5, late, true, &err), err) == "X8");
   CHECK(std::string(err.path) == "quantity/stress" && says(err, "value 9 "));
   late.values[9] = 10;
-  late.reasons[9] = 4;
+  late.reasons[9] = 5;  // first unknown code
   CHECK(outcome(write(s.get(), 5, 5, late, true, &err), err) == "X12");
   late.reasons[9] = GAMUT_EXCHANGE_WITHHELD;
   CHECK(outcome(write(s.get(), 5, 5, late, true, &err), err) == "X12");
