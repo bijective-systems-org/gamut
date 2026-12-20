@@ -124,6 +124,54 @@ def warns(detail, rule):
     return detail.count(rule) == 1 and "gamut/1 validation warns" in detail
 
 
+def public_notes(root):
+    original, draft, copy = (root / n for n in ("original.gamut", "lifted.nc", "restored.gamut"))
+    values = {"marking": "paint  ", "note": "", "serial": 2**53 + 1, "offset": -0.0, "row": 5}
+    with gamut.create(str(original), writer=WRITER, portion_marking=MARKING,
+                      scalars={"p": "Pa"}) as f:
+        for key, value in values.items():
+            f.notes[key] = value
+        f.add_run({"p": 30.0})
+    before = stamp(original)
+    status, receipt = succeeds("lift", original, draft, NEW_ID,
+                               records={"source_bytes", "legacy", "draft_bytes", "draft_id"})
+    check(all(status[(b"/notes", k.encode())] in {"preserved", "mapped"} for k in values),
+          "missing note in the inventory")
+    with h5py.File(draft) as f:
+        check(text(f.attrs["marking"]) == MARKING, "the note changed the file marking")
+        check(text(f.attrs["gamut_note_marking"]) == "paint  ", "the note lost spaces")
+        check("note" not in f.attrs and text(f.attrs["gamut_note_note"]) == "", "empty text")
+        check(f.attrs["gamut_note_serial"] == 2**53 + 1, "wide integer lost precision")
+        check(np.signbit(f.attrs["gamut_note_offset"]), "zero lost its sign")
+    succeeds("restore", original, draft, copy, before[1], receipt["draft_bytes"][1],
+             records={"source_bytes", "legacy", "draft_bytes", "draft_id", "copy_bytes"})
+    with gamut.open(str(copy)) as f:
+        check(f.notes == values and np.signbit(f.notes["offset"]), "public notes changed")
+
+    # Even with new receipts, changing either the sign or the kind invalidates the copy.
+    for name, new in (("offset", 0.0), ("row", 5.0)):
+        changed = root / (name + ".nc")
+        shutil.copyfile(draft, changed)
+        with h5py.File(changed, "r+") as f:
+            f.attrs["gamut_note_" + name] = new
+        out = root / "mismatch.gamut"
+        refused("restore", original, changed, out, before[1], stamp(changed)[1], target=out)
+    check(stamp(original) == before, "the source changed")
+
+    # A convenience reader might skip these entries or report a converted scalar.
+    for i, value in enumerate((None, "text", np.uint64(7), np.float32(2), np.int32(7),
+                               np.array([7, 8], "<i8"), np.array([7], "<i8"),
+                               np.asarray(7, ">i8"), np.nan, np.int64(-9223372036854775806))):
+        src, out = root / f"source{i}.gamut", root / f"other{i}.nc"
+        make(src)
+        with h5py.File(src, "r+") as f:
+            attrs = f.create_group("notes").attrs
+            if value is not None:
+                attrs["sample"] = value
+        blocked = refused("lift", src, out, NEW_ID, code=2, target=out)
+        check(b"/notes" in blocked, f"no refusal at /notes for {value!r}")
+
+
 def column_checks(d):
     # A warning reaches its own object, even one named like a mesh part.
     # W3 carries a NaN, never an infinity: the column is refused directly
@@ -983,6 +1031,8 @@ def tables():
             check(where in blocked, f"{tag}: {where!r} not among blocked {sorted(blocked)}")
             refused("lift", path, out, NEW_ID, target=out, code=2)
             check(stamp(path) == kept, f"{tag}: source changed")
+        with tempfile.TemporaryDirectory(dir=d) as annotations:
+            public_notes(Path(annotations))
         checked = column_checks(d)
         with tempfile.TemporaryDirectory(dir=d) as grouped:
             grouped_runs(Path(grouped))

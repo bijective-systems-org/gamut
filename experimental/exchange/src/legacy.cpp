@@ -219,6 +219,42 @@ std::string storage_problem(const File& f, const std::string& path, hid_t type, 
   return {};
 }
 
+// A convenience reader may coerce an integer or skip an array. Inspect
+// the stored declaration first. Only the writer's scalar encodings can
+// be restored without guessing the producer's type.
+std::string stored_note(hid_t object, const std::string& key, NoteValue& value) {
+  Id attr(H5Aopen(object, key.c_str(), H5P_DEFAULT));
+  Id type(attr.valid() ? H5Aget_type(attr.get()) : H5I_INVALID_HID);
+  Id space(attr.valid() ? H5Aget_space(attr.get()) : H5I_INVALID_HID);
+  if (!type.valid() || !space.valid()) return "the attribute cannot be opened";
+  if (H5Sget_simple_extent_type(space.get()) != H5S_SCALAR) {
+    return "not one value; the gamut/1 writer stores each note as a scalar";
+  }
+  const bool integer = H5Tequal(type.get(), H5T_STD_I64LE) > 0;
+  if (integer || H5Tequal(type.get(), H5T_IEEE_F64LE) > 0) {
+    std::int64_t i = 0;
+    double d = 0.0;
+    if ((integer ? H5Aread(attr.get(), H5T_NATIVE_INT64, &i)
+                 : H5Aread(attr.get(), H5T_NATIVE_DOUBLE, &d)) < 0) {
+      return "the value cannot be read";
+    }
+    value = integer ? NoteValue(i) : NoteValue(d);
+    return {};
+  }
+  const auto bytes = H5Tget_size(type.get());
+  if (H5Tget_class(type.get()) != H5T_STRING || H5Tis_variable_str(type.get()) != 0 ||
+      bytes == 0 || H5Tequal(type.get(), internal::string_type(bytes).get()) <= 0) {
+    return "not little-endian int64, IEEE float64 or fixed-length NUL-padded UTF-8 text, the "
+           "types in which the gamut/1 writer stores a note";
+  }
+  if (bytes > kMaxTextBytes) return "a note too long for a draft root attribute";
+  std::string text(bytes, '\0');
+  if (H5Aread(attr.get(), type.get(), &text[0]) < 0) return "the value cannot be read";
+  if (text == std::string(1, '\0')) text.clear();
+  value = std::move(text);
+  return {};
+}
+
 // --- the walk --------------------------------------------------------------
 
 struct Node {
@@ -649,13 +685,17 @@ class Mapper {
         return table ? Verdict{kMapped, "the label's dictionary"}
                      : Verdict{kBlocked, "names no dictionary the label carries"};
       };
-    } else if (const FieldKind* kind = label_group(n)) {
+    } else if (const FieldKind* labels = label_group(n)) {
       // The gamut/1 writer creates a label group only for its first label.
-      object = holds_labels(*kind)
-                   ? Verdict{kMapped, kind->label_holds}
+      object = holds_labels(*labels)
+                   ? Verdict{kMapped, labels->label_holds}
                    : Verdict{kBlocked, "a label group without labels, which the gamut/1 writer "
                                        "does not restore"};
       attribute = machinery({});
+    } else if (n.path == "/notes" && n.group && n.links == 1) {
+      std::map<std::string, Verdict> verdicts;
+      object = public_notes(n, verdicts);
+      attribute = [verdicts = std::move(verdicts)](const std::string& a) { return verdicts.at(a); };
     } else {
       object.detail = unsupported(n, name);
       const std::string why = n.top == "/private"
@@ -687,6 +727,7 @@ class Mapper {
     if (!s_.license.empty()) study.metadata.license = s_.license;
     if (!s_.source.empty()) study.metadata.source = s_.source;
     if (!s_.references.empty()) study.metadata.references = s_.references;
+    study.metadata.keyed_notes = std::move(keyed_notes_);
     const auto add_input = [&](const auto& src) -> Quantity& {
       Quantity q;
       q.name = src.name;
@@ -1289,6 +1330,38 @@ class Mapper {
     return {kPreserved, detail};
   }
 
+  // A per-key verdict keeps the inspection useful even when some other
+  // entry blocks the transfer. Keep at most the draft's budget of values.
+  Verdict public_notes(const Node& n, std::map<std::string, Verdict>& verdicts) {
+    if (n.attrs.empty()) {
+      return {kBlocked, "an empty notes group, which the gamut/1 writer cannot restore"};
+    }
+    Id group(H5Oopen(rd_.file().get(), n.path.c_str(), H5P_DEFAULT));
+    if (!group.valid() || n.attrs.size() > kMaxKeyedNotes) {
+      const std::string why = !group.valid() ? "the notes group cannot be opened"
+                                              : "too many public notes for the draft";
+      for (const auto& key : n.attrs) verdicts[key] = {kBlocked, why};
+      return {kBlocked, why};
+    }
+    std::size_t bytes = 0;
+    for (const auto& key : n.attrs) {
+      NoteValue value;
+      std::string why = stored_note(group.get(), key, value);
+      if (why.empty()) {
+        try {
+          check_keyed_notes({{key, value}});
+          count_note_bytes(bytes, key, value);
+          keyed_notes_.emplace(key, std::move(value));
+        } catch (const Error& e) {
+          why = "the draft refuses this note: " + rule_text(e.rule());
+        }
+      }
+      verdicts[key] = why.empty() ? Verdict{kPreserved, "the note's key, type and value"}
+                                  : Verdict{kBlocked, why};
+    }
+    return {kMapped, "public notes on the study"};
+  }
+
   // A writer regenerates this optional CF list. It cannot restore a
   // producer's different set of references.
   Verdict coordinates(const std::string& path) const {
@@ -1383,6 +1456,9 @@ class Mapper {
         return cells_ ? "not part of a fixed mesh the draft carries"
                       : "not part of a point cloud the draft carries";
       }
+      if (n.top == "/notes") {
+        return "inside /notes, where the gamut/1 writer stores attributes only; not carried";
+      }
       return n.top == "/private" ? "inside /private: a producer's record, never interpreted or "
                                    "carried"
                                  : "inside " + n.top + ", which is not mapped";
@@ -1393,7 +1469,6 @@ class Mapper {
           {"categories", "a category container with no matching labels"},
           {"mesh", "a mesh and its fields; meshes are not mapped"},
           {"models", "models; models are not mapped"},
-          {"notes", "free-form public notes, which the draft does not carry"},
           {"private", "a producer's private records, never interpreted or carried"},
           {"VTKHDF", "a VTK view, which the draft does not carry"}};
       if (s_.result(name) != nullptr) return "a result computed by a model; models are not mapped";
@@ -1415,6 +1490,7 @@ class Mapper {
   std::set<std::string> values_;                  // columns with values to inspect
   std::map<std::string, std::size_t> objects_;    // object path -> its item
   std::map<std::string, std::set<std::string>> notes_;   // object path -> its warnings
+  KeyedNotes keyed_notes_;     // the accepted public notes; a refused one blocks the plan
   std::string mesh_problem_;   // why the mesh is not mapped; empty when it is
   bool cells_ = false;         // the mapped mesh has cells
 };

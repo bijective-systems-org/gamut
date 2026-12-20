@@ -672,6 +672,12 @@ For example, a category containing `/` would be ambiguous and blocks
 migration. A title, license, source description and references can
 travel with the table.
 
+Public notes in `/notes` retain each key and its text, int64 or float64
+value within the [draft limits](SPEC.md#keyed-public-notes). Empty text
+survives. An empty group, a nested object, a variable-length string or a
+different numeric type blocks migration. A key called `marking` never
+changes the distribution statement. Private records block migration.
+
 A constant keeps one value, even with no runs. A standard deviation
 or quantile keeps the name of the result it describes and any stated
 method. A derivative names both the result and the scalar input. No

@@ -114,6 +114,10 @@ void write_legacy(ex::Study study, const ex::LegacyPlan& source, const string& p
     if (m.license) writer->set_attribute("license", *m.license);
     if (m.source) writer->set_attribute("source", *m.source);
     if (m.references) writer->set_attribute("references", *m.references);
+    // Each keyed note in its own type; its key names nothing else.
+    for (const auto& note : m.keyed_notes) {
+      writer->set_note(note.first, ex::note_attribute(note.second));
+    }
     core::Batch batch;
     batch.runs = static_cast<std::int64_t>(study.rows.size());
     batch.ids = study.rows;

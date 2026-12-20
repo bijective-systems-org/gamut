@@ -17,6 +17,12 @@
 // per position, held once whatever the rows, exact at their stored int32 or
 // int64 width, with the label's same-named category table whole and in order
 // when it has one. Any other table reference is refused, never dropped.
+// Each attribute of /notes becomes the study's keyed note of the same key,
+// type and value, apart from its marking and description whatever the key:
+// a scalar of exactly little-endian int64 or IEEE float64, or fixed-length
+// NUL-padded UTF-8 text of exactly its bytes, one NUL for empty text, as
+// the gamut/1 writer stores them. Another encoding, an empty notes group,
+// a child object or a set beyond the draft's limits blocks migration.
 #ifndef GAMUT_EXCHANGE_LEGACY_HPP
 #define GAMUT_EXCHANGE_LEGACY_HPP
 
@@ -36,7 +42,7 @@ const char kLegacySupport[] = "mesh";
 // path ("/" for the root); `attribute` names an attribute of that object, or
 // is empty for the object itself. `status` is one of:
 //   "preserved"  carried into the study exactly (row IDs, values, units,
-//                a non-empty portion_marking);
+//                a non-empty portion_marking, a public note);
 //   "mapped"     represented by the draft's own layout instead (format and
 //                kind, role, dimension-scale machinery, an empty marking);
 //   "source"     file_id, writer and created, kept for restoration;
