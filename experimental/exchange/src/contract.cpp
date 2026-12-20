@@ -31,21 +31,33 @@ std::string count(std::uint64_t n) { return std::to_string(n); }
 std::string operation_path(const std::string& name) { return "operation/" + name; }
 
 bool is_constant(const Quantity& q) { return q.association == Association::Constant; }
-bool is_input(const Quantity& q) { return !q.role.empty(); }
-bool is_result(const Quantity& q) { return !is_constant(q) && !is_input(q); }
+bool has_input_role(const Quantity& q) { return !q.role.empty(); }
+bool is_field(const Quantity& q) {
+  return q.association == Association::Node || q.association == Association::Cell;
+}
 
-// The layout as a contract declares it: an identity, then nothing that
-// observes or places a value, decided before validate reads any of it;
-// then a valid study whose inputs carry their domain, whose labels are
-// categorical and whose axes are each used.
+// First apply the restrictions specific to a contract. The study owns
+// geometry, quantity shapes and the meaning of roles and relationships.
 void check_layout(const Study& s) {
   require_model_identity(s.metadata);
   need(s.rows.empty(), "M6",
        "the layout holds " + count(s.rows.size()) +
            " rows; a contract declares quantities and holds no observation",
        "row");
-  if (!s.supports.empty()) {
-    throw Error("M6", "a contract's quantities are on no support", support_path(s.supports[0].name));
+  std::set<std::string> carried;
+  for (const Quantity& q : s.quantities) {
+    if (is_field(q)) carried.insert(q.support);
+  }
+  for (const Support& p : s.supports) {
+    const std::string path = support_path(p.name);
+    need(p.fixed(), "M6",
+         path + " is a " + support_kind_name(p) +
+             " support; a contract has no rule selecting its geometry, so its supports are fixed",
+         path);
+    need(!p.site_ids.empty(), "M6", path + " has no site; a contract's support holds sites",
+         path);
+    need(carried.count(p.name) != 0, "M6",
+         path + " carries no field; a contract declares only what it uses", path);
   }
   if (!s.correspondences.empty()) {
     throw Error("M6", "a contract holds no correspondence",
@@ -66,7 +78,7 @@ void check_layout(const Study& s) {
     const std::string path = quantity_path(q.name);
     used_axes.insert(q.axes.begin(), q.axes.end());
     need(!q.round_bits, "M6", path + " declares round_bits, which a contract does not carry", path);
-    if (!is_input(q)) continue;
+    if (!has_input_role(q)) continue;
     need(q.lower && q.upper, "M6",
          path + " declares the role " + quoted(q.role) +
              " without limits; a contract's input declares its domain",
@@ -136,11 +148,13 @@ void check_storage(const Dict& d, std::uint64_t& bytes, const std::string& path)
   }
 }
 
-// What an operation takes, by name: an input quantity or a categorical row
-// label of the layout. Never a result or a constant.
+// What an operation takes, by name: an input quantity, a field or a
+// categorical row label of the layout. Never a row result or a constant.
+// Whether a field taken here is also given is decided once every operation
+// is read.
 void check_input(const Study& layout, const std::string& name, const std::string& path) {
   if (const Quantity* q = layout.find_quantity(name)) {
-    need(!is_result(*q), "M6",
+    need(q->association != Association::Row || has_input_role(*q), "M6",
          quantity_path(name) + " is a result; a result is never an input, so operations do not "
                                "chain",
          path);
@@ -191,7 +205,7 @@ void check_operation(const Study& layout, const std::string& name, const Operati
   for (const auto& out : op.outputs) {
     const std::string& result = out.first;
     const Quantity* q = layout.find_quantity(result);
-    need(q != nullptr && is_result(*q), "M6",
+    need(q && !is_constant(*q) && !has_input_role(*q), "M6",
          path + " gives " + quoted(result) + ", which is not a result of the layout", op_out);
     check_name(out.second, op_out);
     const auto owner = owners.emplace(result, name);
@@ -265,12 +279,19 @@ void validate_contract(const Contract& c) {
   for (const auto& op : c.operations) {
     check_operation(c.layout, op.first, op.second, owners, taken, bytes);
   }
+  // Only the bindings say which way a field is used. Check the complete
+  // set so the order of the operations cannot hide a chain.
   for (const Quantity& q : c.layout.quantities) {
+    if (is_constant(q)) continue;
     const std::string path = quantity_path(q.name);
-    if (is_input(q)) {
-      need(taken.count(q.name) != 0, "M6", path + " is an input no operation takes", path);
-    } else if (is_result(q)) {
-      need(owners.count(q.name) != 0, "M6", path + " is a result no operation gives", path);
+    const bool input = taken.count(q.name) != 0;
+    const bool result = owners.count(q.name) != 0;
+    need(input || result, "M6", path + " is unused by every operation", path);
+    need(!(input && result), "M6",
+         path + " is both an input and a result; operations cannot feed one another", path);
+    if (!q.relation.empty()) {
+      need(result && owners.count(q.relation.of) != 0, "M6",
+           path + " and the quantity it describes must both be results", path);
     }
   }
   for (const RowLabel& l : c.layout.labels) {

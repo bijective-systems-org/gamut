@@ -2,11 +2,13 @@
 // study of no rows, and operations naming what each takes and gives, with a
 // type and numbers the library never interprets. Validation and comparison
 // are decided in the core, before writing and again on readback.
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
 #include <cstring>
 #include <limits>
+#include <map>
 #include <string>
 #include <utility>
 #include <vector>
@@ -625,6 +627,325 @@ void test_storage() {
   CHECK(!std::filesystem::exists(bad));
 }
 
+// --- fields on fixed supports -------------------------------------------------
+// One operation takes a field on one boundary, a profile at three stations
+// and a speed, in that order, and gives a field on a second boundary of the
+// same length and a scalar heat flux. The boundaries' site IDs are distinct
+// and unsorted, and two exceed 2^53. Nothing but the bindings says which
+// field is taken and which is given.
+const std::int64_t kBig = 9007199254740993LL;  // 2^53 + 1, not a double
+
+ex::Support boundary(const std::string& name, const std::string& units,
+                     const std::vector<std::int64_t>& ids, const std::vector<double>& points) {
+  ex::Support s;
+  s.name = name;
+  s.units = units;
+  s.site_ids = ids;
+  s.points = points;
+  return s;
+}
+
+ex::Quantity field(const std::string& name, const std::string& units, const std::string& support,
+                   ex::Association association = ex::Association::Node,
+                   const std::vector<std::string>& axes = {}) {
+  ex::Quantity q = result_quantity(name, units, axes);
+  q.association = association;
+  q.support = support;
+  return q;
+}
+
+// Two line cells over the three sites of `s`, as given.
+void add_lines(ex::Support& s, const std::vector<std::int64_t>& ids) {
+  const auto& v = s.site_ids;
+  s.cells = ex::Cells{ids, {3, 3}, {0, 2, 4}, {v[0], v[1], v[1], v[2]}};
+}
+
+ex::Contract coupled() {
+  ex::Contract c;
+  ex::Study& s = c.layout;
+  s.metadata.file_id = "duct-wall";
+  s.metadata.revision = 2;
+  s.metadata.marking = "Example marking";
+  s.supports = {boundary("inlet_wall", "m", {kBig, 4, 17}, {0.0, 0.1, 0.5, 0.1, 1.0, 0.1}),
+                boundary("outlet_wall", "mm", {12, kBig + 2, 3}, {0, -0.0, 500, 0, 1000, 0})};
+  ex::Axis station;
+  station.name = "station";
+  station.units = "m";
+  station.coordinates = {0, 0.5, 1};
+  s.axes = {station};
+  ex::Quantity profile = input_quantity("pressure", "Pa", 9e4, 2e5, ex::kConditionRole);
+  profile.axes = {"station"};
+  s.quantities = {field("wall_temperature", "K", "inlet_wall"), profile,
+                  input_quantity("speed", "m/s", 0.5, 30),
+                  field("outlet_temperature", "K", "outlet_wall"),
+                  result_quantity("heat_flux", "W/m2")};
+  ex::Operation op;
+  op.type = "vendor.conjugate/1";
+  op.inputs = {"wall_temperature", "pressure", "speed"};
+  op.outputs = {{"outlet_temperature", "T"}, {"heat_flux", "q"}};
+  op.numbers["coefficients"] = packed<double>(DType::Float64, {3}, {0.25, -0.0, 1.5});
+  c.operations = {{"conduct", op}};
+  return c;
+}
+
+template <class F>
+std::string fields_checked(F f) {
+  ex::Contract c = coupled();
+  f(c);
+  return outcome([&] { ex::validate_contract(c); });
+}
+
+ex::Operation& conduct(ex::Contract& c) { return c.operations.at("conduct"); }
+
+ex::Support& support(ex::Contract& c, const std::string& name) {
+  for (ex::Support& s : c.layout.supports) {
+    if (s.name == name) return s;
+  }
+  throw gamut_core::Error("", "the example has no support " + name);
+}
+
+void test_fields_valid() {
+  CHECK(fields_checked([](ex::Contract&) {}) == "ok");
+  // Another operation shares the taken field and the speed, in its own order.
+  CHECK(fields_checked([](ex::Contract& c) {
+          c.layout.quantities.push_back(result_quantity("drag", "N"));
+          ex::Operation drag;
+          drag.type = "vendor.drag/1";
+          drag.inputs = {"speed", "wall_temperature"};
+          drag.outputs = {{"drag", "D"}};
+          c.operations["drag"] = drag;
+        }) == "ok");
+  // Several fields on one support, taken and given.
+  CHECK(fields_checked([](ex::Contract& c) {
+          c.layout.quantities.push_back(field("wall_heat", "W/m2", "inlet_wall"));
+          c.layout.quantities.push_back(field("outlet_pressure", "Pa", "outlet_wall"));
+          conduct(c).inputs.push_back("wall_heat");
+          conduct(c).outputs["outlet_pressure"] = "p";
+        }) == "ok");
+  // Vector components are taken by their own names.
+  const auto velocity = [](ex::Contract& c) {
+    ex::Quantity u = field("u", "m/s", "inlet_wall");
+    ex::Quantity v = field("v", "m/s", "inlet_wall");
+    u.component = {"velocity", "x"};
+    v.component = {"velocity", "y"};
+    c.layout.quantities.push_back(u);
+    c.layout.quantities.push_back(v);
+    conduct(c).inputs.push_back("u");
+    conduct(c).inputs.push_back("v");
+  };
+  CHECK(fields_checked(velocity) == "ok");
+  // A given field's uncertainty and derivative, the latter with respect to a
+  // scalar input the same operation takes.
+  CHECK(fields_checked([](ex::Contract& c) {
+          ex::Quantity spread = field("outlet_temperature_std", "K", "outlet_wall");
+          spread.relation.of = "outlet_temperature";
+          spread.relation.statistic = ex::kStdStatistic;
+          ex::Quantity slope = field("outlet_temperature_dspeed", "1", "outlet_wall");
+          slope.relation.of = "outlet_temperature";
+          slope.relation.with_respect_to = "speed";
+          c.layout.quantities.push_back(spread);
+          c.layout.quantities.push_back(slope);
+          conduct(c).outputs["outlet_temperature_std"] = "T";
+          conduct(c).outputs["outlet_temperature_dspeed"] = "dT";
+        }) == "ok");
+}
+
+void test_fields_refused() {
+  const auto spare = [](ex::Contract& c) {
+    c.layout.quantities.push_back(field("spare", "K", "inlet_wall"));
+  };
+  // A field neither taken nor given, and the example's own fields unbound.
+  CHECK(fields_checked(spare) == "M6");
+  CHECK(fields_checked([](ex::Contract& c) { conduct(c).outputs.erase("outlet_temperature"); }) ==
+        "M6");
+  CHECK(fields_checked([](ex::Contract& c) { conduct(c).inputs.erase(conduct(c).inputs.begin()); }) ==
+        "M6");
+  // Taken and given: by the same operation, or through a chain.
+  CHECK(fields_checked([](ex::Contract& c) { conduct(c).inputs.push_back("outlet_temperature"); }) ==
+        "M6");
+  CHECK(fields_checked([](ex::Contract& c) { conduct(c).outputs["wall_temperature"] = "w"; }) ==
+        "M6");
+  CHECK(fields_checked([](ex::Contract& c) {
+          c.layout.quantities.push_back(result_quantity("drag", "N"));
+          ex::Operation post;
+          post.type = "vendor.post/1";
+          post.inputs = {"outlet_temperature"};
+          post.outputs = {{"drag", "D"}};
+          c.operations["post"] = post;
+        }) == "M6");
+  // Two producers of one field; a row input or result on the wrong side.
+  CHECK(fields_checked([](ex::Contract& c) {
+          c.operations["again"] = conduct(c);
+        }) == "M6");
+  CHECK(fields_checked([](ex::Contract& c) { conduct(c).outputs["speed"] = "s"; }) == "M6");
+  CHECK(fields_checked([](ex::Contract& c) { conduct(c).inputs.push_back("heat_flux"); }) ==
+        "M6");
+  // A relationship and its target are given: neither is taken.
+  CHECK(fields_checked([](ex::Contract& c) {
+          ex::Quantity spread = field("wall_temperature_std", "K", "inlet_wall");
+          spread.relation.of = "wall_temperature";
+          spread.relation.statistic = ex::kStdStatistic;
+          c.layout.quantities.push_back(spread);
+          conduct(c).outputs["wall_temperature_std"] = "w";
+        }) == "M6");
+  CHECK(fields_checked([](ex::Contract& c) {
+          ex::Quantity spread = field("outlet_temperature_std", "K", "outlet_wall");
+          spread.relation.of = "outlet_temperature";
+          spread.relation.statistic = ex::kStdStatistic;
+          c.layout.quantities.push_back(spread);
+          conduct(c).inputs.push_back("outlet_temperature_std");
+        }) == "M6");
+  // A derivative with respect to an input its operation does not take, and
+  // with respect to what is not a scalar input (the study's own rule).
+  const auto slope = [](const std::string& wrt) {
+    return [wrt](ex::Contract& c) {
+      ex::Quantity d = field("outlet_temperature_d", "1", "outlet_wall");
+      d.relation.of = "outlet_temperature";
+      d.relation.with_respect_to = wrt;
+      c.layout.quantities.push_back(d);
+      conduct(c).outputs["outlet_temperature_d"] = "d";
+    };
+  };
+  CHECK(fields_checked(slope("speed")) == "ok");
+  CHECK(fields_checked([&](ex::Contract& c) {
+          slope("speed")(c);
+          conduct(c).inputs.pop_back();  // speed, still taken by another
+          c.layout.quantities.push_back(result_quantity("drag", "N"));
+          ex::Operation drag;
+          drag.type = "vendor.drag/1";
+          drag.inputs = {"speed"};
+          drag.outputs = {{"drag", "D"}};
+          c.operations["drag"] = drag;
+        }) == "M6");
+  CHECK(fields_checked(slope("pressure")) == "X3");
+  CHECK(fields_checked(slope("wall_temperature")) == "X3");
+  // Bad names: a binding to nothing, a vector's name in place of its
+  // components, a field on a support the layout lacks.
+  CHECK(fields_checked([](ex::Contract& c) { conduct(c).inputs.push_back("nowhere"); }) == "M6");
+  CHECK(fields_checked([](ex::Contract& c) { conduct(c).outputs["nowhere"] = "n"; }) == "M6");
+  CHECK(fields_checked([](ex::Contract& c) {
+          ex::Quantity u = field("u", "m/s", "inlet_wall");
+          u.component = {"velocity", "x"};
+          c.layout.quantities.push_back(u);
+          conduct(c).inputs.push_back("u");
+          conduct(c).inputs.push_back("velocity");
+        }) == "M6");
+  CHECK(fields_checked([](ex::Contract& c) {
+          c.layout.quantities.push_back(field("ghost", "K", "nowhere"));
+          conduct(c).inputs.push_back("ghost");
+        }) == "X3");
+  // A field keeps the study's rules: no input role, no precision declaration
+  // here, and no observation.
+  CHECK(fields_checked([](ex::Contract& c) {
+          quantity(c, "wall_temperature").role = ex::kConditionRole;
+          quantity(c, "wall_temperature").lower = 200;
+          quantity(c, "wall_temperature").upper = 400;
+        }) == "X2");
+  CHECK(fields_checked([](ex::Contract& c) { quantity(c, "outlet_temperature").round_bits = 20; }) ==
+        "M6");
+  CHECK(fields_checked([](ex::Contract& c) { c.layout.rows = {1}; }) == "M6");
+  CHECK(fields_checked([](ex::Contract& c) {
+          quantity(c, "wall_temperature").values = std::vector<double>{300, 301, 302};
+        }) == "X5");
+}
+
+void test_supports_refused() {
+  // A support without a field, even one whose study representation is
+  // incomplete, or without sites.
+  CHECK(fields_checked([](ex::Contract& c) {
+          c.layout.supports.push_back(boundary("unused", "m", {1}, {}));
+        }) == "M6");
+  CHECK(fields_checked([](ex::Contract& c) { support(c, "inlet_wall").site_ids.clear(); }) ==
+        "M6");
+  // Geometry a row selects has no meaning without rows.
+  for (const ex::SupportKind kind : {ex::SupportKind::Moving, ex::SupportKind::Changing}) {
+    CHECK(fields_checked([kind](ex::Contract& c) { support(c, "inlet_wall").kind = kind; }) ==
+          "M6");
+  }
+  // Relations between sites and labels on them stay out of a contract.
+  CHECK(fields_checked([](ex::Contract& c) {
+          c.layout.correspondences.push_back(
+              {"seam", "inlet_wall", "outlet_wall", {kBig}, {kBig + 2}});
+        }) == "M6");
+  CHECK(fields_checked([](ex::Contract& c) {
+          ex::MeshLabel m;
+          m.name = "zone";
+          m.support = "inlet_wall";
+          m.codes = {1, 1, 2};
+          c.layout.mesh_labels.push_back(m);
+        }) == "M6");
+  // The study still checks site identity and coordinate units.
+  CHECK(fields_checked([](ex::Contract& c) { support(c, "inlet_wall").site_ids[1] = kBig; }) ==
+        "X7");
+  CHECK(fields_checked([](ex::Contract& c) { support(c, "outlet_wall").units = ""; }) == "X9");
+}
+
+void test_fields_storage() {
+  const gamut_test::ScratchDir scratch("exchange_fields");
+  const std::string path = scratch.file("coupled.nc");
+  ex::Contract c = coupled();
+  // The same contract can also bind cell fields with an extra axis.
+  add_lines(support(c, "inlet_wall"), {5, 1});
+  add_lines(support(c, "outlet_wall"), {7, 2});
+  c.layout.quantities.push_back(
+      field("inlet_flux", "W/m2", "inlet_wall", ex::Association::Cell));
+  c.layout.quantities.push_back(
+      field("face_flux", "W/m2", "outlet_wall", ex::Association::Cell, {"station"}));
+  conduct(c).inputs.push_back("inlet_flux");
+  conduct(c).outputs["face_flux"] = "qf";
+  ex::publish_contract(c, path, nullptr, 0);
+  const ex::Contract back = ex::read_contract(path);
+  CHECK(ex::same_contract(c, back));
+
+  const auto* flux = back.layout.find_quantity("face_flux");
+  CHECK(flux && flux->association == ex::Association::Cell && flux->support == "outlet_wall" &&
+        flux->axes == std::vector<std::string>{"station"});
+  const auto* wall = back.layout.find_support("outlet_wall");
+  CHECK(wall && wall->cells && (wall->cells->ids == std::vector<std::int64_t>{7, 2}));
+
+  // Equal lengths do not make inputs or sites interchangeable.
+  ex::Contract changed = c;
+  std::swap(conduct(changed).inputs[0], conduct(changed).inputs[2]);
+  CHECK(!ex::same_contract(c, changed));
+  changed = c;
+  auto& inlet_ids = support(changed, "inlet_wall").site_ids;
+  std::swap(inlet_ids[0], inlet_ids[2]);
+  CHECK(!ex::same_contract(c, changed));
+
+  // Through C: the support behind each field, and a copy of the whole view.
+  gamut_error err{};
+  int reader = 0;
+  CHECK(gamut_exchange_identify(path.c_str(), &reader, &err) == 0 &&
+        reader == GAMUT_EXCHANGE_CONTRACT);
+  gamut_exchange_contract* handle = nullptr;
+  const gamut_exchange_contract_spec* view = nullptr;
+  CHECK(gamut_exchange_open_contract(path.c_str(), &handle, &err) == 0);
+  CHECK(gamut_exchange_contract_view(handle, &view, &err) == 0);
+  if (view) {
+    int64_t n = 0, index = -1, sites = 0;
+    CHECK(gamut_exchange_count(view->layout, GAMUT_EXCHANGE_SUPPORTS, &n, &err) == 0 && n == 2);
+    CHECK(gamut_exchange_find(view->layout, GAMUT_EXCHANGE_SUPPORTS, "outlet_wall", &index,
+                              &err) == 0);
+    char name[64], units[64];
+    CHECK(gamut_exchange_support(view->layout, index, name, sizeof name, units, sizeof units,
+                                 &sites, &err) == 0);
+    CHECK(std::string(units) == "mm" && sites == 3);
+    int64_t ids[3] = {};
+    double points[6] = {};
+    CHECK(gamut_exchange_support_sites(view->layout, index, ids, 3, points, 6, &err) == 0);
+    CHECK(ids[0] == 12 && ids[1] == kBig + 2 && ids[2] == 3);
+    CHECK(points[2] == 500 && std::signbit(points[1]));
+    CHECK(view->n_operations == 1 && view->operations[0].n_inputs == 4 &&
+          std::string(view->operations[0].inputs[0]) == "wall_temperature");
+    const std::string copy = scratch.file("copy.nc");
+    CHECK(gamut_exchange_create_contract(view, copy.c_str(), &err) == 0);
+    CHECK(ex::same_contract(c, ex::read_contract(copy)));
+  }
+  gamut_exchange_contract_release(handle);
+  CHECK(outcome([&] { ex::read_study(path); }) == "M1");
+  CHECK(outcome([&] { ex::read_model(path); }) == "M6");
+}
+
 }  // namespace
 
 int main() {
@@ -636,6 +957,10 @@ int main() {
   test_binding_refusals();
   test_limits();
   test_equality();
+  test_fields_valid();
+  test_fields_refused();
+  test_supports_refused();
+  test_fields_storage();
   std::printf("exchange_contract_tests: %d checks, %d failures\n", g_checks, g_failures);
   return g_failures == 0 ? 0 : 1;
 }

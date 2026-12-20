@@ -26,12 +26,13 @@ const std::size_t kMaxReprBytes = 4096;
 
 // One operation, keyed by a local name in a namespace of its own. `type` is
 // the application's identity for it, compared exactly and never resolved;
-// `repr` an optional description of it. `inputs` names input quantities and
-// categorical row labels of the layout in the order the operation takes
-// them, independent of any order in `numbers`. `outputs` maps each result
-// quantity it gives to the operation's own key for it; two results may
-// share a key. `numbers` is the operation's data as the codec of gamut/1
-// section 12 holds it, possibly empty, never interpreted.
+// `repr` an optional description of it. `inputs` names input quantities,
+// fields and categorical row labels of the layout in the order the
+// operation takes them, independent of any order in `numbers`. `outputs`
+// maps each result quantity or field it gives to the operation's own key
+// for it; two results may share a key. A field's direction is its binding
+// alone. `numbers` holds the operation's data as in gamut/1 section 12,
+// possibly empty, never interpreted.
 struct Operation {
   std::string type;
   std::optional<std::string> repr;
@@ -40,30 +41,19 @@ struct Operation {
   internal::Dict numbers;
 };
 
-// `layout` is a study of no rows declaring the inputs, results, constants,
-// axes and labels the operations use, with the contract's identity and
-// metadata. It holds no observation.
+// `layout` is a study of no rows declaring the inputs, results, fields,
+// fixed supports, constants, axes and labels the operations use, with the
+// contract's identity and metadata. It holds no observation.
 struct Contract {
   Study layout;
   std::map<std::string, Operation> operations;
 };
 
-// The one validation that decides a contract, before every write and after
-// every read; throws gamut_core::Error. The layout is a valid study (X, and
-// E for numbers, as the study and the codec decide) with a file_id and
-// revision (M5), no rows, supports, correspondences, mesh labels,
-// generalisation group, attribution or round_bits (M6). Each input declares
-// a role and both limits, each row label is categorical, each axis is used
-// by a quantity, each input and label is taken by an operation and each
-// result is given by exactly one (M6). One to kMaxOperations operations
-// (M6, X11), each with a legal name (X3), a type as check_operator decides
-// it (M2), a repr when present of 1 to kMaxReprBytes bytes of UTF-8 without
-// NUL (X11, M6), 1 to kMaxPorts distinct inputs and 1 to kMaxPorts outputs
-// (M6, X11), each output key a legal name (X3), and numbers the codec can
-// write (E8, E18, E26). An input is never a result or a constant, and a
-// derivative given by an operation is taken with respect to one of its own
-// inputs (M6). The numbers' arrays together hold at most kMaxTotalBytes as
-// stored (X11).
+// Before writing or after reading, validate the study and the operation
+// bindings together (section 7.4). Row inputs have a role and bounds.
+// Fields use fixed supports. Each nonconstant quantity is taken by one
+// or more operations or supplied by exactly one, never both. Both ends
+// of a result relationship must be results.
 void validate_contract(const Contract& c);
 
 // The same contract: the same layout as same_study decides it, the same

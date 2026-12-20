@@ -235,8 +235,9 @@ directly. A request for a row block of a constant is invalid.
 
 ### 2.5.4 Relationships between results
 
-A result is a row-dependent quantity with no input role. It may
-describe another result by name in `gamut_of`. The two results must be
+In a study, a result is a row-dependent quantity with no input role.
+In a model contract, the result bindings identify results (section 7.4).
+A result may describe another result by name in `gamut_of`. The two results must be
 distinct and have the same association, support and ordered axis names.
 The target must have no relation of its own. Resolve names against the
 whole study, regardless of declaration order. Use exactly one form.
@@ -715,7 +716,7 @@ use `[gamut_cells_S]` for every support kind.
 - Label codes use little-endian signed int32 by default. Use int64
   only with the matching explicit declaration. The optional group
   references in section 2.5.2 are text attributes.
-- Store an input's role in `gamut_role` and its optional bounds in
+- Store a row input's role in `gamut_role` and its optional bounds in
   `gamut_lower` and `gamut_upper`. Bounds are little-endian IEEE float64
   attributes, scalar or a one-element vector from a netCDF writer.
 - Store the names and descriptions in section 2.5.4 as text attributes
@@ -1117,7 +1118,7 @@ the evaluator and checks its input data before use.
 | M3 | for a field model, anything other than two distinct fixed supports without cells, a missing port, a port that is not a node quantity or has extra axes, a relationship, a vector or precision declaration, or both ports naming the same quantity |
 | M4 | a field model with a support with no sites or an empty payload |
 | M5 | a model missing `file_id` or `revision` |
-| M6 | a model opened through the interface for the other layout, a contract with unsupported declarations, missing or unused inputs, missing bounds, missing operations or data groups, an invalid description or inconsistent output bindings |
+| M6 | a model opened through the interface for the other layout, a contract with an unsupported or unused declaration, missing bounds, missing operations or data groups, an invalid description or inconsistent input or result bindings (section 7.4) |
 
 Names, units, shapes, scales and limits are subject to the X rules.
 
@@ -1133,19 +1134,35 @@ observation.
 The root has the metadata and identity of section 7.1. The presence
 of the group `/gamut_operators` selects this layout. The other members
 follow section 3, including a zero-length `row`. A contract can declare
-quantities, fixed axes, constants and categorical row labels. Every axis
-must be used. There are no supports, correspondences, mesh labels,
-precision declarations, generalisation group or prediction attribution.
+quantities, fixed axes, fixed supports with or without cells, constants
+and categorical row labels. Each support has at least one site. Every
+support and axis is used by a quantity. There are no correspondences,
+mesh labels, precision declarations, generalisation group or prediction
+attribution.
 
-- An input quantity has a role and both bounds. A label input has role
-  `categorical` and an ordered dictionary. Keep unused categories.
-  Every input is used by at least one operation.
-- Each remaining quantity, apart from constants, is a result. It has
-  exactly one producer. A result can describe another result (section
-  2.5). An operation giving a derivative must take the input named by
+An operation names the inputs it takes, in order, and the results it
+supplies. Each quantity apart from constants is either taken by one or
+more operations or supplied by exactly one. No result can feed an
+operation in the same contract.
+
+- A row input has a role and both bounds (section 2.5.1). A row quantity
+  without a role is a result. A label input has role `categorical` and an
+  ordered dictionary. Every such label is taken by an operation. Keep
+  unused categories.
+- A field names its support, its association with sites or cells and any
+  ordered axes. Its place in the operation declares whether it is an
+  input or a result. It has no row input role or bounds. The same
+  support can carry several fields.
+- Only a result can describe another result (section 2.5.4). An
+  operation supplying a derivative must take the input named by
   `gamut_with_respect_to`.
-- An operation takes only declared inputs. A constant is available with
-  the declarations. Results cannot feed another operation in this draft.
+- A constant is available with the declarations. It appears in neither
+  the input list nor the result bindings.
+
+For example, the shapes `[0, inlet]`, `[0, station]` and `[0, outlet]`
+can all be `[0, 3]`. The first and last use site IDs on different
+supports. The middle uses a fixed axis. No mapping between positions
+follows from the extents.
 
 The group has no attributes. It holds 1 to 64 groups, each named for
 one operation. Operation names follow section 2.1 in a namespace of their

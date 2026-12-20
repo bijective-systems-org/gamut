@@ -1008,7 +1008,10 @@ GAMUT_API int gamut_exchange_correspondence_pairs(const gamut_exchange* s, int64
 
 /* --- Model contracts (SPEC.md section 7) ---------------------------------
  * Operations bind quantities declared using the same builders as a study.
- * Each result has one producer. Input order belongs to the operation.
+ * Fields can share fixed supports. A field has no row input role. Look
+ * for its name in inputs or results to determine its direction. Apart
+ * from constants, every quantity is taken by at least one operation or
+ * supplied by exactly one. Input order belongs to the operation.
  * Results and outputs are paired by position; outputs are the keys the
  * application uses for those results. repr is descriptive text or NULL.
  * numbers is a data dictionary (gamut.h), never an evaluator. A NULL
