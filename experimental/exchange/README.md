@@ -480,12 +480,17 @@ gives the calls and the coverage checks.
 
 **Adding rows.** A revision combines a base study with a batch, an
 anonymous study holding only the new rows. The batch has no `file_id`,
-revision, note or descriptive text. It carries the base's marking, supports, quantities and
-correspondences. Fixed axes must match in name, kind, units and order,
-including every coordinate or label. The batch may list sites, cells
-and correspondence pairs in any order. Each cell must have the same
-type and the same sequence of site IDs. Swapping two corners changes
-the cell and stops the revision. A changing support keeps the base's
+revision, note or descriptive text. Repeat the base's marking, supports,
+quantities, correspondences and generalisation group. Row labels use
+the same declarations and supply codes for the new rows. Fixed axes
+must match in name, kind, units and order, including every coordinate
+or label.
+
+The batch may list sites, cells and correspondence pairs in any order.
+Repeat each mesh label with the same declaration and the same code at
+each site or cell ID. Each cell must have the same type and the same
+sequence of site IDs. Swapping two corners changes the cell and stops
+the revision. A changing support keeps the base's
 catalog and appends the batch's new instances. A shared instance must
 have the same sites at the same points. Model evaluation requires the
 input sites in the model's order, without cells (rule P2).

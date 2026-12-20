@@ -504,7 +504,7 @@ def missing_results(root):
 
 def point_sets(root):
     def write(path, width, n, rows, *, labels=False):
-        tags = {"surface": {"at": "node", "categories": ["left", "right"]}} if labels else {}
+        tags = {"surface": {"at": "node", "categories": ["left", "right", "top"]}} if labels else {}
         with gamut.create(str(path), writer=WRITER, portion_marking=MARKING, mesh="shared",
                           per="fixed", coordinates={"units": "mm", "axes": width},
                           parameters={"alpha": "degree"}, mesh_labels=tags,
@@ -646,10 +646,12 @@ def point_sets(root):
         tag = f["surface"]
         check(tag.dims[0][0] == f["mesh"], "label scale")
         check(tag.attrs["gamut_kind"] == b"node_label", "site label association")
-        check(tag.attrs["gamut_labels"] == b"left/right", "dictionary order")
+        check(tag.attrs["gamut_labels"] == b"left/right/top", "dictionary order")
         np.testing.assert_equal(tag[:], [0, 1, 0])
     with gamut.open(str(other)) as a, gamut.open(str(copy)) as b:
         check(a.describe("surface") == b.describe("surface"), "surface declaration")
+        check(a.categories("surface") == b.categories("surface") == ["left", "right", "top"],
+              "the table includes unused categories")
         np.testing.assert_equal(b.get_mesh_label("surface"), [0, 1, 0])
     with h5py.File(other, "r+") as f:
         f["mesh/node_labels/surface"].attrs["origin"] = np.bytes_("instrument")

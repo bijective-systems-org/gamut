@@ -455,8 +455,8 @@ GAMUT_API int gamut_exchange_add_correspondence(gamut_exchange* s, const char* n
  * (never holding '/'), in the caller's order.  role is "group",
  * "categorical", "split" or "status" (X2); a study holds at most one status
  * label (X2).  A label's name shares the one namespace of supports, axes,
- * quantities and correspondences; a study holds at most 64 labels.  The
- * library gives no category a meaning and selects no row by one.
+ * quantities and correspondences.  A study holds at most 64 row labels.
+ * The library gives no category a meaning and selects no row by one.
  *
  * dtype is the stored width of the codes, GAMUT_INT32 or GAMUT_INT64, and
  * the C type the codes buffer holds (int32_t or int64_t); any other code
@@ -573,7 +573,9 @@ GAMUT_API int gamut_exchange_open(const char* path, gamut_exchange** out, gamut_
  * generalisation group (rules R1 to R4).  Each row label takes base's
  * codes, then batch's.  Match fixed sites and cells by local ID in
  * any order, keeping the base order.  Each cell must have the same type
- * and ordered site IDs (R3).  For changing supports the
+ * and ordered site IDs (R3).  Repeat each mesh label with the same
+ * declaration and the same code at each site or cell ID (R3).
+ * For changing supports the
  * revision keeps the base catalog and appends new instances in batch
  * catalog order.  Match shared instances by ID and their sites by local
  * ID.  Each site must have the same point in both files.  Its values
