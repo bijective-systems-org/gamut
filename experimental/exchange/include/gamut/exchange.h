@@ -172,9 +172,9 @@ GAMUT_API int gamut_exchange_set_rows(gamut_exchange* s, const int64_t* ids, int
                                       gamut_error* err);
 /* The _nd functions take an explicit coordinate count per site (1, 2 or
  * 3), including for an empty support. Points have shape [n_sites, dimensions]
- * in C order, with one unit for all coordinates. The functions below that
- * transfer points without an _nd suffix take exactly two coordinates per
- * site. Reading with a different count fails before any output is written.
+ * in C order, with one unit for all coordinates. The short forms that
+ * omit the dimensions argument take exactly two coordinates per site.
+ * Reading with a different count fails before any output is written.
  *
  * A support of n_sites sites, possibly none: nonnegative unique site IDs,
  * and n_point_values = dimensions x n_sites coordinates in site order.

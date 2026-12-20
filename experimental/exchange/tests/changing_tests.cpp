@@ -1721,6 +1721,17 @@ void test_moving_supports() {
     track.selectors = name == "left" ? Ids{2, 2} : Ids{1, 0};
     ex::add_moving_support(batch, track);
   }
+  // The catalogs have no common instance. Sites and cells must
+  // still agree, even before the first observations arrive.
+  auto renamed = batch;
+  renamed.supports[0].site_ids[0] = 7;
+  CHECK(outcome([&] { ex::validate(renamed); }) == "ok");
+  CHECK(outcome([&] { ex::compose_revision(start, renamed, 2); }) == "R3");
+  start.supports[0].cells = ex::Cells{{7}, {3}, {0, 2}, {5, 6}};
+  batch.supports[0].cells = ex::Cells{{7}, {3}, {0, 2}, {6, 5}};
+  CHECK(outcome([&] { ex::validate(batch); }) == "ok");
+  CHECK(outcome([&] { ex::compose_revision(start, batch, 2); }) == "R3");
+  batch.supports[0].cells = start.supports[0].cells;
   const auto joined = ex::compose_revision(start, batch, 2);
   CHECK((joined.supports[0].selectors == Ids{2, 2}));
   CHECK((joined.supports[1].selectors == Ids{1, 0}));
