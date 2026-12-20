@@ -16,6 +16,7 @@
 #include "h5.hpp"
 #include "nearest.hpp"
 #include "names.hpp"
+#include "reader.hpp"
 #include "sha256.hpp"
 #include "types.hpp"
 #include "units.hpp"
@@ -1611,17 +1612,35 @@ void Validator::warnings() {
   };
   for (const auto& kv : scalars_) nonfinite(kv.second, true);
   for (const auto& kv : fields_) nonfinite(kv.second, false);
+  // Compare integers directly with the declared bounds. Converting to
+  // double first can hide a W4 beyond 2^53. Invalid NaN bounds get E16.
+  const auto beyond = [](auto x, double lo, double hi) {
+    if constexpr (std::is_same<decltype(x), std::int64_t>::value) {
+      return (!std::isnan(lo) && compare_int64(x, lo) < 0) ||
+             (!std::isnan(hi) && compare_int64(x, hi) > 0);
+    } else {
+      return x < lo || x > hi;
+    }
+  };
+  const auto each_in_dtype = [&](const Object& o, const auto& f) {
+    DType t = DType::Float64;
+    if (dtype_of(o.info.type, &t) && t == DType::Int64) {
+      each<std::int64_t>(o, f);
+    } else {
+      each<double>(o, f);
+    }
+  };
   for (const auto& kv : parameters_) {
     // A parameter is never missing (spec section 3.8): E5, as the writer
     // refuses it. Bounds give W4.
     const auto lo = kv.second.real("lower"), hi = kv.second.real("upper");
     bool missing = false, outside = false;
-    each<double>(kv.second, [&](std::size_t r, double x) {
+    each_in_dtype(kv.second, [&](std::size_t r, auto x) {
       if (std::isnan(x) && !missing) {
         missing = true;
         add("E5", kv.first, "row " + std::to_string(r) + " has no value; a parameter is never "
                             "missing (spec section 3.8)");
-      } else if (lo && hi && !outside && (x < *lo || x > *hi)) {
+      } else if (lo && hi && !outside && beyond(x, *lo, *hi)) {
         outside = true;
         add("W4", kv.first, "row " + std::to_string(r) + " is outside the bounds [" +
                             format_f64(*lo) + ", " + format_f64(*hi) + "]");
@@ -1636,12 +1655,12 @@ void Validator::warnings() {
         info.shape.size() == 2 && info.shape[1] > 0 ? static_cast<std::size_t>(info.shape[1]) : 1;
     const auto lo = kv.second.real("lower"), hi = kv.second.real("upper");
     bool missing = false, outside = false;
-    each<double>(kv.second, [&](std::size_t i, double x) {
+    each_in_dtype(kv.second, [&](std::size_t i, auto x) {
       const std::string at = "row " + std::to_string(i / width) + ", value " + std::to_string(i % width);
       if (std::isnan(x) && !missing) {
         missing = true;
         add("E5", kv.first, at + " is missing; an array is never missing (spec section 3.8)");
-      } else if (lo && hi && !outside && (x < *lo || x > *hi)) {
+      } else if (lo && hi && !outside && beyond(x, *lo, *hi)) {
         outside = true;
         add("W4", kv.first, at + " is outside the bounds [" + format_f64(*lo) + ", " +
                             format_f64(*hi) + "]");

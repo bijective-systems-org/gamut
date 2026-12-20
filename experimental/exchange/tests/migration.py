@@ -394,8 +394,11 @@ def observation_warnings(root):
                               "fold": {"role": "split", "categories": ["train", "test"]}},
                       parameters={"t": {"units": "s", "role": "time", "run_group": "run"},
                                   "x": {"units": "m", "lower": 0., "upper": 1.}},
+                      arrays={"counts": {"units": "1", "length": 2, "dtype": "int64",
+                                         "lower": 0., "upper": 2**53}},
                       scalars={"response": "N"}) as f:
         f.add_runs({"t": [0., 0.], "x": [0., 2.], "run": ["a", "a"],
+                    "counts": [[0, 2**53], [1, 2**53 + 1]],
                     "fold": ["train", "test"], "response": [1., 2.]})
 
     def warnings(path):
@@ -403,6 +406,8 @@ def observation_warnings(root):
 
     before = warnings(src)
     check({r for r, _, _ in before} == {"W1", "W4", "W9"}, f"source warnings {before}")
+    check({p for r, p, _ in before if r == "W4"} == {"x", "counts"},
+          f"missing out-of-domain warning {before}")
     report = details(src)
     for rule, path, _ in before:
         check(warns(report[b"/" + path.encode()], rule), f"missing warning {rule} on {path}")
@@ -412,6 +417,11 @@ def observation_warnings(root):
               "observations changed")
     succeeds("restore", src, draft, copy, stamp(src)[1], receipt["draft_bytes"][1], records=RECEIPT)
     check(warnings(copy) == before, "observation warnings changed on restore")
+    for path in (draft, copy):
+        with h5py.File(path) as f:
+            check(f["counts"].dtype == np.dtype("int64") and
+                  f["counts"][:].tolist() == [[0, 2**53], [1, 2**53 + 1]],
+                  "an integer outside the domain was rounded")
 
 
 def missing_results(root):

@@ -245,3 +245,32 @@ def test_a_registered_model_reads_an_int64_array_exactly(tmp_path):
             np.testing.assert_array_equal(r.get_scalar("total")[0], 3.0)
     assert [str(w.message) for w in caught] == \
         ["W4: plies is outside the model's domain [0, 9.0072e+15] in 1 of 2 rows (1 value)"]
+
+
+B = 2**53            # B + 1 rounds back to B in float64
+F = 2**51 + 0.5      # a float64 with a fraction
+
+
+@pytest.mark.parametrize("lower, upper, n, plies, first", [
+    # One past a bound: as float64 the value would round onto it.
+    (-B, B, [B, -B, B + 1], [[B, -B], [-B, B], [0, B + 1]], ("row 2", "row 2, value 1")),
+    (-B, B, [-B, B, -B - 1], [[-B, B], [-B - 1, 0], [0, -B - 1]], ("row 2", "row 1, value 0")),
+    (-B, B, [B, -B, 0], [[B, -B], [-B, B], [0, B]], None),                   # on the bounds
+    # Fractional bounds, and only the first value outside in each column.
+    (0.5, 2.5, [1, 2, 3], [[1, 2], [0, 2], [3, 3]], ("row 2", "row 1, value 0")),
+    (-F, F, [2**51, -2**51, -2**51 - 1], [[-2**51, 2**51], [2**51, 2**51 + 1], [-2**51 - 1, 0]],
+     ("row 2", "row 1, value 1")),
+])
+def test_validate_compares_int64_values_with_their_bounds_exactly(tmp_path, lower, upper, n, plies, first):
+    path = str(tmp_path / "b.gamut")
+    bounds = {"units": "1", "dtype": "int64", "lower": lower, "upper": upper}
+    with gamut.create(path, writer="t", parameters={"n": bounds},
+                      arrays={"plies": {**bounds, "length": 2}}) as s:
+        s.add_runs({"n": np.array(n, dtype=np.int64), "plies": np.array(plies, dtype=np.int64)})
+    with gamut.open(path) as s:                     # stored exactly
+        assert s.get_parameter("n").tolist() == n and s.get_array("plies").tolist() == plies
+    report = gamut.validate(path)
+    found = [(f.path, f.message.split(" is outside the bounds")[0])
+             for f in report.findings if f.rule == "W4"]
+    assert report.ok
+    assert found == ([] if first is None else [("n", first[0]), ("plies", first[1])])
