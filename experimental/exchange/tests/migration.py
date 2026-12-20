@@ -1,4 +1,4 @@
-"""Inspect, lift and restore gamut/1 tables and fixed supports with exchange_migrate.
+"""Inspect, lift and restore gamut/1 tables and shared meshes with exchange_migrate.
 
 python3 migration.py /abs/path/exchange_migrate /abs/path/libgamut.dylib [tables|points|cells]
 """
@@ -663,7 +663,7 @@ def point_sets(root):
         refused("lift", other, out, NEW_ID, code=2, target=out)
     out = root / "unused.nc"
     for per, dtype, expected in [("fixed", "float32", b"/mesh/coordinates"),
-                                 ("run", "float64", b"/mesh")]:
+                                 ("run", "float32", b"/mesh/coordinates")]:
         other = root / (per + ".gamut")
         points = np.array([[0., 0.], [1., 1.]], dtype=dtype)
         with gamut.create(str(other), writer=WRITER, mesh="shared", per=per,
@@ -705,6 +705,90 @@ def point_sets(root):
         f["mesh/node_labels/surface"].attrs["origin"] = np.bytes_("instrument")
     check(b"/mesh/node_labels/surface" in inspected(other)[1], "label attribute lost")
     refused("lift", other, out, NEW_ID, code=2, target=out)
+
+
+def moving_mesh(root):
+    # Two rows of member C share a geometry. The group codes, catalog
+    # positions and row IDs are intentionally different.
+    for per in ("run", "group:member"):
+        for count in (4, 0):
+            base = root / (per.split(":")[0] + str(count))
+            src, draft, copy = (base.with_suffix(x) for x in (".gamut", ".nc", ".copy"))
+            grouped = per.startswith("group:")
+            labels = {"member": {"role": "group", "categories": ["A", "B", "C", "unused"]}}
+            with gamut.create(str(src), writer=WRITER, mesh="shared", per=per, labels=labels,
+                              coordinates={"units": "m", "axes": 2, "precision": "float64"},
+                              mesh_labels={"region": {"at": "cell"}},
+                              fields={"force": {"at": "cell", "units": "N"},
+                                      "temp": {"at": "node", "units": "K"}}) as f:
+                f.set_mesh(n_nodes=2, cells=([3], [0, 2], [1, 0]), labels={"region": [7]})
+                for row, member in enumerate(["C", "C", "A", "B"][:count]):
+                    x = float("ABC".index(member) if grouped else row)
+                    f.add_run({"member": member}, points=np.array([[-0., x], [1., x]]),
+                              fields={"force": [row + .5], "temp": [300. + row, 320.]})
+            row_ids = [2**53 + 1, 4, 8, 99][:count]
+            with h5py.File(src, "r+") as f:
+                f["row"][:] = row_ids
+            check(gamut.validate(str(src)).ok, "invalid shared mesh fixture")
+            before = stamp(src)
+            status, receipt = succeeds("lift", src, draft, NEW_ID, records=RECEIPT - {"copy_bytes"})
+            if grouped:
+                check(status[b"/mesh/row_instance", b""] == "mapped", "group selectors")
+            succeeds("restore", src, draft, copy, before[1], receipt["draft_bytes"][1], records=RECEIPT)
+            check(stamp(src) == before and gamut.validate(str(copy)).ok, "shared mesh restore")
+            with h5py.File(src) as a, h5py.File(draft) as b, h5py.File(copy) as c:
+                check(b["mesh"].attrs["gamut_kind"] == b"moving", "support kind")
+                group = b["mesh"].attrs.get("gamut_group")
+                check(group == (b"member" if grouped else None), "link to member")
+                expected = [2, 0, 1][:count] if grouped else row_ids
+                np.testing.assert_equal(b["gamut_instances_mesh"][:], expected)
+                selectors = [0, 0, 1, 2][:count] if grouped else list(range(count))
+                np.testing.assert_equal(b["gamut_selector_mesh"][:], selectors)
+                for key in ("per", "support_id"):
+                    check(a["mesh"].attrs[key] == c["mesh"].attrs[key], key)
+                for data in (b["gamut_points_mesh"], c["mesh/coordinates"]):
+                    original = a["mesh/coordinates"]
+                    check(original.shape == data.shape and original.dtype == data.dtype and
+                          original[:].tobytes() == data[:].tobytes(), "positions changed")
+            with gamut.open(str(src)) as a, gamut.open(str(copy)) as c:
+                check(a.describe() == c.describe(), "study description")
+                np.testing.assert_equal(c.get_mesh_label("region"), [7])
+                for row in range(count):
+                    np.testing.assert_equal(a.get_points(row=row), c.get_points(row=row))
+                for field in ("force", "temp"):
+                    np.testing.assert_equal(a.get_field(field), c.get_field(field))
+            if not count:
+                continue
+            # Node and axis have the same length. Exchanging them would
+            # transpose positions without changing the shape.
+            other, out = root / "swapped.gamut", root / "unused.gamut"
+            shutil.copyfile(src, other)
+            with h5py.File(other, "r+") as f:
+                dims = f["mesh/coordinates"].dims
+                node, axis = f["mesh/node"], f["mesh/axis"]
+                dims[1].detach_scale(node)
+                dims[2].detach_scale(axis)
+                dims[1].attach_scale(axis)
+                dims[2].attach_scale(node)
+            refused("lift", other, out, NEW_ID, code=2, target=out)
+            # A new byte receipt cannot authorize a different draft.
+            for part in ("position", "selector", "id", "orientation", "link"):
+                if part == "link" and not grouped:
+                    continue
+                altered, out = root / "different.nc", root / "unused.gamut"
+                shutil.copyfile(draft, altered)
+                with h5py.File(altered, "r+") as f:
+                    if part == "position":
+                        f["gamut_points_mesh"][0, 0, 0] = 0.  # sign only
+                    elif part == "selector":
+                        f["gamut_selector_mesh"][0] = 1
+                    elif part == "id":
+                        f["gamut_instances_mesh"][0] = 3
+                    elif part == "orientation":
+                        f["gamut_cell_nodes_mesh"][:] = [0, 1]
+                    else:
+                        del f["mesh"].attrs["gamut_group"]
+                refused("restore", src, altered, out, before[1], stamp(altered)[1], target=out)
 
 
 def declared_precision(root):
@@ -1148,6 +1232,7 @@ if __name__ == "__main__":
             with tempfile.TemporaryDirectory() as tmp:
                 declared_precision(Path(tmp))
                 fixed_mesh(Path(tmp))
+                moving_mesh(Path(tmp))
             print("cell migration: ok")
         else:
             raise SystemExit(__doc__)

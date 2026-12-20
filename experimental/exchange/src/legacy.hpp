@@ -6,8 +6,24 @@
 // they claim no correspondence with any other support or file. Its cells, if
 // it has any, become the support's cells: each cell's ID is its zero-based
 // position, and its type and ordered node numbers are kept exactly, the node
-// numbers as site IDs. Node fields follow site order and cell fields follow
-// cell order. Both retain their units, type, missing values and relationships.
+// numbers as site IDs.
+//
+// A shared mesh whose stored float64 coordinates change per run or per
+// group becomes the moving support kLegacySupport instead, with the same
+// site IDs, cells and mesh labels. Only positions vary. Its catalog holds
+// the stored instances in stored order, positions bit for bit; float32 or
+// computed coordinates are never mapped. Per run, instance r belongs to row
+// r: its ID is that row's ID and its selector r. Per group:<label>, the
+// support links that group label; the selectors are /mesh/row_instance
+// exactly (mapped, never a quantity), and an instance's ID is the code of
+// the category that first takes it. A row ID, a code, a catalog position and
+// an instance ID stay distinct even where two of them coincide. Zero rows
+// give an empty catalog. Restoration hands each stored instance back to the
+// gamut/1 writer once, by row or by category, which numbers them again by
+// first appearance.
+//
+// Node fields follow site order and cell fields follow cell order. Both
+// retain their units, type, missing values and relationships.
 // A field's `vector` and `axis` become its Component, exactly; each component
 // stays its own named quantity, and a vector may hold only some directions.
 // A declaration missing either half, holding an empty string, naming an axis
@@ -63,10 +79,10 @@ struct LegacyItem {
 // draft's validation. The study has no identity. The last members belong to
 // the original, verbatim, once it passes gamut/1 validation. `support_id` is
 // its mesh's digest, empty without a mesh, which gamut/1 validation found
-// equal to the digest of the node count and either the coordinates or, for
-// a mesh with cells, the cells. A gamut/1 writer given the study's support
-// reproduces it. For each BitRound declaration, `round_widths` records
-// the original attribute type (int32 or int64) by quantity name.
+// equal to the digest of the node count, then the cells of a mesh with
+// cells or the coordinates of a fixed point cloud. The gamut/1 writer
+// reproduces it from the support. For each BitRound declaration,
+// `round_widths` records the original attribute type by quantity name.
 struct LegacyPlan {
   std::vector<LegacyItem> items;
   std::optional<Study> study;

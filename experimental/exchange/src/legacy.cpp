@@ -48,6 +48,11 @@ const char kBlocked[] = "blocked";
 // A result's stored BitRound declaration (gamut/1 SPEC.md 9.2 and 11.3).
 const char kRoundAttr[] = "_QuantizeBitRoundNumberOfSignificantBits";
 
+// The two objects a shared mesh with coordinates per group adds (gamut/1
+// SPEC.md 10.2): its instance dimension and each row's instance.
+const char kInstanceScale[] = "/mesh/instance";
+const char kRowInstance[] = "/mesh/row_instance";
+
 // Links, objects and attributes listed in one inventory: the core's bound
 // on the objects it indexes in a file.
 const std::size_t kMaxEntries = internal::kMaxIndexedObjects;
@@ -447,8 +452,8 @@ class Mapper {
     for (const auto& p : s_.parameters) coordinates_.push_back(p.name);
     for (const auto& l : s_.labels) coordinates_.push_back(l.name);
     std::sort(coordinates_.begin(), coordinates_.end(), bytes_less);
-    mesh_problem_ = fixed_mesh_problem();
-    cells_ = fixed_mesh() && rd_.file().exists(kCellParts[0].array);
+    mesh_problem_ = mesh_problem();
+    cells_ = mapped_mesh() && rd_.file().exists(kCellParts[0].array);
   }
 
   // Retain the first refusal for each object. Attribute entries stay distinct.
@@ -615,22 +620,23 @@ class Mapper {
         return scales(a);
       };
     } else if (n.path == "/mesh" && n.group && n.links == 1) {
-      object = !fixed_mesh() ? Verdict{kBlocked, mesh_problem_}
-               : cells_
-                   ? Verdict{kMapped, "a shared mesh with fixed coordinates and cells; the fixed "
-                                      "support mesh, its site IDs the node positions and its "
-                                      "cell IDs the cell positions, both from 0"}
-                   : Verdict{kMapped, "a shared point cloud with fixed coordinates; the fixed "
-                                      "support mesh, its site IDs the node positions from 0"};
-      const bool ok = fixed_mesh();
+      object = mapped_mesh() ? Verdict{kMapped, mesh_text()} : Verdict{kBlocked, mesh_problem_};
+      const bool ok = mapped_mesh();
+      // Only fixed point-cloud coordinates enter the digest (gamut/1 SPEC.md 14).
       const char* digest = cells_ ? "the digest of the node count and cells, checked against "
                                     "them and reproduced on restoration"
-                                  : "the digest of the node count and coordinates, checked "
-                                    "against them and reproduced on restoration";
-      attribute = [ok, digest](const std::string& a) {
+                           : fixed_mesh() ? "the digest of the node count and coordinates, checked "
+                                            "against them and reproduced on restoration"
+                                          : "the digest of the node count, checked against it "
+                                            "and reproduced on restoration";
+      const char* per = !moving_mesh() ? "fixed: one set of coordinates for all rows"
+                        : grouped_mesh() ? "per group: one instance per observed category of the "
+                                           "group label, which the support links"
+                                         : "per run: one stored instance per row";
+      attribute = [ok, digest, per](const std::string& a) {
         if (!ok) return Verdict{kBlocked, "on a mesh that is not mapped"};
         if (a == "kind") return Verdict{kMapped, "shared: the same nodes in every row"};
-        if (a == "per") return Verdict{kMapped, "fixed: one set of coordinates for all rows"};
+        if (a == "per") return Verdict{kMapped, per};
         if (a == "support_id") return Verdict{kMapped, digest};
         return Verdict{kBlocked, other_attribute(a)};
       };
@@ -644,13 +650,13 @@ class Mapper {
         object = cell_array(*part, k);
         attribute = machinery({"DIMENSION_LIST"});
       }
-    } else if (fixed_mesh() && n.links == 1 && n.dataset &&
+    } else if (mapped_mesh() && n.links == 1 && n.dataset &&
                (n.path == "/mesh/node" || n.path == "/mesh/axis")) {
       object = dimension(n.path, n.path == "/mesh/node"
                                      ? "the number of sites of the support mesh"
                                      : "the number of coordinates of each point of mesh");
       attribute = machinery({"CLASS", "NAME", "REFERENCE_LIST"});
-    } else if (fixed_mesh() && n.links == 1 && n.dataset && n.path == "/mesh/coordinates") {
+    } else if (mapped_mesh() && n.links == 1 && n.dataset && n.path == "/mesh/coordinates") {
       values_.insert(n.path);
       const bool units_ok =
           accepted([&] { check_units(s_.mesh.coordinate_units, support_path(kLegacySupport)); });
@@ -659,15 +665,35 @@ class Mapper {
                             ? "float32 coordinates; the draft's points are float64 and nothing "
                               "is converted"
                             : !units_ok ? bad_units
-                                        : storage_problem(rd_.file(), n.path, H5T_IEEE_F64LE, false);
-      object = why.empty() ? Verdict{kPreserved, "the points of mesh in node order, bit for bit"}
-                           : Verdict{kBlocked, why};
+                            : moving_mesh() ? coordinate_layout() : std::string();
+      if (why.empty()) {
+        why = storage_problem(rd_.file(), n.path, H5T_IEEE_F64LE,
+                              moving_mesh() && instances() == 0);
+      }
+      const char* kept = !moving_mesh() ? "the points of mesh in node order, bit for bit"
+                         : grouped_mesh() ? "the positions of mesh's catalog, one instance "
+                                            "after another in stored order, bit for bit"
+                                          : "the positions of mesh's catalog, one instance per "
+                                            "row in row order, bit for bit";
+      object = why.empty() ? Verdict{kPreserved, kept} : Verdict{kBlocked, why};
       const auto scales = machinery({"DIMENSION_LIST"});
       attribute = [=](const std::string& a) {
         if (a != "units") return scales(a);
         return units_ok ? Verdict{kPreserved, "carried verbatim as the support's units"}
                         : Verdict{kBlocked, bad_units};
       };
+    } else if (grouped_mesh() && n.links == 1 && n.dataset && n.path == kInstanceScale) {
+      object = dimension(n.path, "the number of instances in the catalog of mesh", true);
+      attribute = machinery({"CLASS", "NAME", "REFERENCE_LIST"});
+    } else if (grouped_mesh() && n.links == 1 && n.dataset && n.path == kRowInstance) {
+      // The support's own selectors, read and checked, never a quantity.
+      values_.insert(n.path);
+      std::string why = selector_layout();
+      if (why.empty()) why = storage_problem(rd_.file(), n.path, H5T_STD_I64LE, rows_ == 0);
+      object = why.empty() ? Verdict{kMapped, "each row's instance as its catalog position: the "
+                                              "selectors of mesh, exactly, not a quantity"}
+                           : Verdict{kBlocked, why};
+      attribute = machinery({"DIMENSION_LIST"});
     } else if (const FieldKind* kind = field_group(n)) {
       // The gamut/1 writer creates a field group only for its first field.
       object = holds_fields(*kind)
@@ -787,9 +813,8 @@ class Mapper {
       add_input(a).axes.push_back(axis.name);
       study.axes.push_back(std::move(axis));
     }
-    // The site IDs are the node positions, generated, never read: sized
-    // only once the counts fit, before any quantity refers to the support.
-    if (fixed_mesh()) {
+    // The site IDs are the node positions. Size them once the counts fit.
+    if (mapped_mesh()) {
       const auto nodes = static_cast<std::uint64_t>(s_.mesh.n_nodes);
       const auto width = static_cast<std::size_t>(s_.mesh.axes);
       if (nodes > kMaxSites) {
@@ -798,9 +823,24 @@ class Mapper {
         return unchecked("the study exceeds the draft's limits");
       }
       try {
-        check_bytes_with(study, Piece::Support, nodes, width);
+        if (moving_mesh()) {
+          // Count the row IDs and selectors together before allocating
+          // the catalog. The row count itself must fit first.
+          ExtentProduct positions;
+          positions.multiply(instances());
+          positions.multiply(nodes);
+          positions.multiply(width);
+          const MovingCounts counts{instances(), nodes, rows_, positions.values(), width};
+          const std::string path = support_path(kLegacySupport);
+          check_moving_counts(counts, path);
+          study.rows.resize(static_cast<std::size_t>(rows_));
+          check_moving_bytes_with(study, counts, path);
+        } else {
+          check_bytes_with(study, Piece::Support, nodes, width);
+        }
       } catch (const Error& e) {
-        block("/mesh/node", "the support it maps to is refused: " + rule_text(e.rule()));
+        block(moving_mesh() ? "/mesh/coordinates" : "/mesh/node",
+              "the support it maps to is refused: " + rule_text(e.rule()));
         return unchecked("the study exceeds the draft's limits");
       }
       Support mesh;
@@ -809,6 +849,18 @@ class Mapper {
       mesh.dimensions = width;
       mesh.site_ids.resize(static_cast<std::size_t>(nodes));
       std::iota(mesh.site_ids.begin(), mesh.site_ids.end(), std::int64_t(0));
+      // Per run row r takes catalog position r, generated. Per group the
+      // selectors and instance IDs are read with the rows, below.
+      if (moving_mesh()) {
+        mesh.kind = SupportKind::Moving;
+        mesh.instance_ids.resize(static_cast<std::size_t>(instances()));
+        mesh.selectors.resize(static_cast<std::size_t>(rows_));
+        if (grouped_mesh()) {
+          mesh.group = s_.mesh.per_group();
+        } else {
+          std::iota(mesh.selectors.begin(), mesh.selectors.end(), std::int64_t(0));
+        }
+      }
       study.supports.push_back(std::move(mesh));
     }
     // The cells' counts and bytes are decided before any of their vectors
@@ -837,7 +889,7 @@ class Mapper {
     // held at full length, once whatever the rows, before check_row_limits.
     // Its declaration is decided then with codes of 0, which any dictionary
     // and either width hold, before any code is read.
-    if (fixed_mesh() && s_.mesh.labels.size() > kMaxMeshLabels) {
+    if (mapped_mesh() && s_.mesh.labels.size() > kMaxMeshLabels) {
       block("/mesh", "more than " + std::to_string(kMaxMeshLabels) +
                          " mesh labels, the most the draft holds");
       return unchecked("the study exceeds the draft's limits");
@@ -942,8 +994,7 @@ class Mapper {
       }
       if (!keep) std::vector<std::int64_t>().swap(label.codes);
     }
-    // The points as stored, in (node, axis) order. The digest is decided
-    // here, so restoration never has to invent or trust one.
+    // Fixed positions are stored in (node, axis) order.
     if (fixed_mesh() && eligible("/mesh/coordinates")) {
       Support& mesh = study.supports.front();
       try {
@@ -955,6 +1006,41 @@ class Mapper {
         refuse("/mesh/coordinates", e);
       }
       if (!keep) std::vector<double>().swap(mesh.points);
+    }
+    // A moving catalog, then its positions as stored. Per run row r has its
+    // own instance, whose ID is the row's ID. Per group the selectors are
+    // /mesh/row_instance exactly, and each instance's ID is the code of the
+    // category that first takes it. The positions come from the dataset
+    // itself, since the gamut/1 reader repeats grouped coordinates per row.
+    if (moving_mesh()) {
+      Support& mesh = study.supports.front();
+      if (!grouped_mesh()) {
+        std::copy(study.rows.begin(), study.rows.end(), mesh.instance_ids.begin());
+      } else if (carried(kRowInstance)) {
+        const RowLabel* group = study.find_label(*mesh.group);
+        try {
+          if (n > 0) {
+            rd_.file().read(kRowInstance, DType::Int64, {all}, mesh.selectors.data(),
+                            n * sizeof(std::int64_t));
+          }
+          number_instances(mesh, group && group->codes.size() == n ? &group->codes : nullptr);
+        } catch (const Error& e) {
+          refuse(kRowInstance, e);
+        }
+      }
+      if (eligible("/mesh/coordinates")) {
+        try {
+          mesh.points.resize(mesh.instance_ids.size() * mesh.site_ids.size() * mesh.dimensions);
+          if (!mesh.points.empty()) {
+            rd_.file().read("/mesh/coordinates", DType::Float64, {all}, mesh.points.data(),
+                            mesh.points.size() * sizeof(double));
+          }
+          check_numbers(mesh.points, "coordinate", support_path(mesh.name));
+        } catch (const Error& e) {
+          refuse("/mesh/coordinates", e);
+        }
+        if (!keep) std::vector<double>().swap(mesh.points);
+      }
     }
     // Fill the cells already counted by check_row_limits. The field
     // declarations depend on this support retaining its cell dimension,
@@ -1052,18 +1138,32 @@ class Mapper {
   }
 
  private:
-  // Why the file's mesh cannot become a fixed support, or empty when it
-  // can: a shared mesh with fixed float64 coordinates computed by no model,
-  // at least one node, either no cell objects at all or all six of them
-  // with at least one cell, and the support's name free.
-  std::string fixed_mesh_problem() const {
+  // Why the file's mesh cannot become a support, or empty when it can: a
+  // shared mesh with stored coordinates computed by no model, at least one
+  // node, either no cell objects at all or all six of them with at least one
+  // cell, and the support's name free. Fixed coordinates become a fixed
+  // support; coordinates per run or per group a moving one. Per group the
+  // support links the group label, so that label must be carried, with its
+  // own table. The stored type is decided at /mesh/coordinates.
+  std::string mesh_problem() const {
     const internal::Mesh& m = s_.mesh;
     const File& f = rd_.file();
     if (m.kind != "shared") {
-      return "not a shared mesh; only a shared mesh with fixed coordinates is mapped";
+      return "not a shared mesh; only a shared mesh with stored coordinates is mapped";
     }
-    if (m.per != "fixed") {
-      return "coordinates that change per run or per group; only fixed coordinates are mapped";
+    const std::string group = m.per_group();
+    if (m.per != "fixed" && m.per != "run" && group.empty()) {
+      return "coordinates that change other than per run or per group";
+    }
+    if (!group.empty()) {
+      const internal::Label* l = s_.label(group);
+      if (l == nullptr || l->role != kGroupRole) {
+        return "coordinates per group of something other than a group label";
+      }
+      if (!label_table(group)) {
+        return "coordinates per group of a label without its own same-named category table, "
+               "which the support's group link needs";
+      }
     }
     std::size_t parts = 0;
     for (const CellPart& p : kCellParts) {
@@ -1090,7 +1190,113 @@ class Mapper {
     return {};
   }
 
-  bool fixed_mesh() const { return mesh_problem_.empty(); }
+  // The mesh becomes a support; with fixed coordinates a fixed one, with
+  // coordinates per run or per group a moving one.
+  bool mapped_mesh() const { return mesh_problem_.empty(); }
+  bool fixed_mesh() const { return mapped_mesh() && s_.mesh.per == "fixed"; }
+  bool moving_mesh() const { return mapped_mesh() && s_.mesh.per != "fixed"; }
+  bool grouped_mesh() const { return moving_mesh() && !s_.mesh.per_group().empty(); }
+
+  // The stored instances of a moving mesh: one per row, or per group the
+  // length of its instance dimension.
+  std::uint64_t instances() const {
+    return grouped_mesh() ? static_cast<std::uint64_t>(s_.mesh.n_instances) : rows_;
+  }
+
+  // What the mapped mesh becomes, for its inventory item.
+  std::string mesh_text() const {
+    if (fixed_mesh()) {
+      return cells_ ? "a shared mesh with fixed coordinates and cells; the fixed support mesh, "
+                      "its site IDs the node positions and its cell IDs the cell positions, both "
+                      "from 0"
+                    : "a shared point cloud with fixed coordinates; the fixed support mesh, its "
+                      "site IDs the node positions from 0";
+    }
+    std::string text = grouped_mesh() ? "a shared mesh whose coordinates change per group; "
+                                      : "a shared mesh whose coordinates change per run; ";
+    text += "the moving support mesh, its site IDs the node positions";
+    text += cells_ ? " and its cell IDs the cell positions, both from 0" : " from 0";
+    text += grouped_mesh() ? "; one catalog instance per stored instance, in stored order, its "
+                             "ID the code of the category that first takes it"
+                           : "; one catalog instance per row, in row order, its ID the row ID";
+    return text;
+  }
+
+  // Why the moving mesh's coordinates are not [instance, node, axis] at the
+  // lengths the file states, the first axis the rows per run or the
+  // instance dimension per group and the others fixed, each attached to its
+  // own dimension alone, by object identity; or empty. An equal length
+  // never stands in for the declared dimension.
+  std::string coordinate_layout() const {
+    const File& f = rd_.file();
+    const internal::DsetInfo info = f.dataset_info("/mesh/coordinates");
+    const bool grouped = grouped_mesh();
+    const auto nodes = static_cast<hsize_t>(s_.mesh.n_nodes);
+    const auto axes = static_cast<hsize_t>(s_.mesh.axes);
+    if (info.shape != std::vector<hsize_t>{static_cast<hsize_t>(instances()), nodes, axes} ||
+        info.maxshape.size() != 3 || info.maxshape[1] != nodes || info.maxshape[2] != axes) {
+      return grouped ? "a shape or layout other than [instance, node, axis] as the file states"
+                     : "a shape or layout other than [row, node, axis] as the file states";
+    }
+    const std::string first = f.object_key(grouped ? kInstanceScale : "/row");
+    const std::string node = f.object_key("/mesh/node"), axis = f.object_key("/mesh/axis");
+    if (first.empty() || node.empty() || axis.empty() ||
+        info.scales != std::vector<std::vector<std::string>>{
+                           {grouped ? "instance" : "row"}, {"node"}, {"axis"}} ||
+        info.scale_keys != std::vector<std::vector<std::string>>{{first}, {node}, {axis}}) {
+      return grouped ? "not attached to the instance, node and axis dimensions alone"
+                     : "not attached to the row, node and axis dimensions alone";
+    }
+    return {};
+  }
+
+  // Why each row's instance is not one value per row on the row dimension
+  // alone, by object identity; or empty.
+  std::string selector_layout() const {
+    const File& f = rd_.file();
+    const internal::DsetInfo info = f.dataset_info(kRowInstance);
+    if (info.shape != std::vector<hsize_t>{static_cast<hsize_t>(rows_)} ||
+        info.maxshape.size() != 1) {
+      return "a shape or layout other than [row] as the file states";
+    }
+    const std::string row = f.object_key("/row");
+    if (row.empty() || info.scales != std::vector<std::vector<std::string>>{{"row"}} ||
+        info.scale_keys != std::vector<std::vector<std::string>>{{row}}) {
+      return "not attached to the row dimension alone";
+    }
+    return {};
+  }
+
+  // Numbers a grouped catalog as gamut/1 does (its SPEC.md 4.2): each
+  // selector names a stored instance, and one not yet taken is the next by
+  // first appearance (X13), so the writer numbers it the same again. Its ID
+  // is the code of the row first taking it, when `codes` are known; whether
+  // every other row agrees is check_links' to decide. An instance no row
+  // takes has no code to be its ID (X13).
+  static void number_instances(Support& mesh, const std::vector<std::int64_t>* codes) {
+    const std::string path = support_path(mesh.name);
+    const std::uint64_t stored = mesh.instance_ids.size();
+    std::uint64_t next = 0;
+    for (std::size_t r = 0; r < mesh.selectors.size(); ++r) {
+      const std::int64_t k = mesh.selectors[r];
+      if (k < 0 || static_cast<std::uint64_t>(k) > next || static_cast<std::uint64_t>(k) >= stored) {
+        throw Error("X13",
+                    path + ": row position " + std::to_string(r) + " takes stored instance " +
+                        std::to_string(k) + "; it is one already taken or the next of " +
+                        std::to_string(stored) + " by first appearance",
+                    path);
+      }
+      if (static_cast<std::uint64_t>(k) < next) continue;
+      if (codes != nullptr) mesh.instance_ids[next] = (*codes)[r];
+      ++next;
+    }
+    if (next != stored) {
+      throw Error("X13",
+                  path + ": " + std::to_string(stored - next) +
+                      " stored instances no row takes, which have no group code for an ID",
+                  path);
+    }
+  }
 
   // The cell array or dimension at `n`, an object of a mapped mesh with
   // cells reached by one link; otherwise null.
@@ -1139,7 +1345,7 @@ class Mapper {
   // Whether fields of kind `k` are carried: node fields on a mapped mesh,
   // cell fields only on one with cells.
   bool carries(const FieldKind& k) const {
-    return k.association == Association::Cell ? cells_ : fixed_mesh();
+    return k.association == Association::Cell ? cells_ : mapped_mesh();
   }
 
   // The field or mesh label at `n`, a dataset directly inside a carried
@@ -1400,9 +1606,18 @@ class Mapper {
     return pos != objects_.end() && plan_.items[pos->second].status == kPreserved;
   }
 
+  // Whether the object at `path` is listed and not blocked.
+  bool carried(const std::string& path) const {
+    const auto pos = objects_.find(path);
+    return pos != objects_.end() && plan_.items[pos->second].status != kBlocked;
+  }
+
   void unchecked(const std::string& why) {
     for (const std::string& path : values_) {
-      if (eligible(path)) block(path, "its values were not checked: " + why);
+      // Each row's instance is mapped, not preserved, but still has values.
+      if (eligible(path) || (path == kRowInstance && carried(path))) {
+        block(path, "its values were not checked: " + why);
+      }
     }
   }
 
@@ -1464,7 +1679,7 @@ class Mapper {
       if (n.top == "/categories") {
         return "a dictionary carried only as the same-named table of the one label using it";
       }
-      if (n.top == "/mesh" && fixed_mesh()) {
+      if (n.top == "/mesh" && mapped_mesh()) {
         if (!cells_ && within(n.path, "/mesh/cell_fields")) {
           return "cell fields on a mesh without cells, which neither writer holds";
         }
@@ -1472,6 +1687,10 @@ class Mapper {
           return "cell labels on a mesh without cells, which neither writer holds";
         }
         if (n.links > 1) return "reached by more than one hard link; an aliased object is not carried";
+        if (moving_mesh()) {
+          return cells_ ? "not part of a moving mesh the draft carries"
+                        : "not part of a moving point cloud the draft carries";
+        }
         return cells_ ? "not part of a fixed mesh the draft carries"
                       : "not part of a point cloud the draft carries";
       }

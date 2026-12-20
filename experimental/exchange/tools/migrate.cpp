@@ -70,15 +70,19 @@ void record(const char* kind, const Stamp& file) {
 
 void write_legacy(ex::Study study, const ex::LegacyPlan& source, const string& path) {
   // The study equals the source's projection, so a support is the one fixed
-  // mesh the mapping makes: site and cell IDs are positions, and a cell's
-  // site IDs are node numbers. The writer derives its support_id. Its mesh
-  // labels are on that support, one code per node or cell position.
+  // or moving mesh the mapping makes: site and cell IDs are positions, and a
+  // cell's site IDs are node numbers. The writer derives its support_id. Its
+  // mesh labels are on that support, one code per node or cell position. A
+  // moving support's coordinates change per group when it links the group
+  // label and per run otherwise.
   auto* mesh = study.supports.empty() ? nullptr : &study.supports.front();
   if (study.supports.size() > 1 ||
       (mesh && (mesh->name != ex::kLegacySupport || mesh->changing()))) {
     throw runtime_error("the draft holds a support gamut/1 cannot restore");
   }
-  auto writer = core::Writer::create(path, source.writer, mesh ? "shared" : "", "fixed");
+  const bool moving = mesh && mesh->moving();
+  const string per = !moving ? "fixed" : mesh->group ? "group:" + *mesh->group : "run";
+  auto writer = core::Writer::create(path, source.writer, mesh ? "shared" : "", per);
   try {
     writer->keep_identity(source.file_id, source.created);
     if (mesh) {
@@ -87,8 +91,11 @@ void write_legacy(ex::Study study, const ex::LegacyPlan& source, const string& p
       core::Geometry g;
       g.n_nodes = static_cast<std::int64_t>(mesh->site_ids.size());
       g.axes = axes;
-      g.points = core::Column::of(DType::Float64, mesh->points.data(),
-                                  static_cast<std::int64_t>(mesh->points.size()));
+      // Coordinates that change come with the runs, never with the mesh.
+      if (!moving) {
+        g.points = core::Column::of(DType::Float64, mesh->points.data(),
+                                    static_cast<std::int64_t>(mesh->points.size()));
+      }
       if (mesh->cells) {
         g.types = std::move(mesh->cells->types);
         g.offsets = std::move(mesh->cells->offsets);
@@ -178,6 +185,34 @@ void write_legacy(ex::Study study, const ex::LegacyPlan& source, const string& p
           batch.values.emplace(q.name, core::Column::of(type, values.data(), n));
         });
       }
+    }
+    // Each catalog instance goes back once, from its own place in the
+    // catalog: per run under the row selecting it, per group under the name
+    // of the category its ID codes. The catalog is in first-appearance
+    // order, which the writer numbers again. Without rows it is empty, and
+    // the writer stores no instance.
+    if (moving && batch.runs) {
+      const std::size_t one = mesh->site_ids.size() * mesh->dimensions;
+      const auto instance = [&](std::size_t k) {
+        core::Geometry each;
+        each.n_nodes = static_cast<std::int64_t>(mesh->site_ids.size());
+        each.axes = static_cast<int>(mesh->dimensions);
+        each.points = core::Column::of(DType::Float64, mesh->points.data() + k * one,
+                                       static_cast<std::int64_t>(one));
+        return each;
+      };
+      if (mesh->group) {
+        const auto& names = study.find_label(*mesh->group)->categories;
+        for (std::size_t k = 0; k < mesh->instance_ids.size(); ++k) {
+          batch.member_geometry.emplace(
+              names.at(static_cast<std::size_t>(mesh->instance_ids[k])), instance(k));
+        }
+      } else {
+        for (const std::int64_t k : mesh->selectors) {
+          batch.run_geometry.push_back(instance(static_cast<std::size_t>(k)));
+        }
+      }
+      std::vector<double>().swap(mesh->points);  // the batch now holds the positions
     }
     if (batch.runs) writer->add_runs(batch);
     writer->close();
