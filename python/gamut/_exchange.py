@@ -576,15 +576,14 @@ class Library:
                 # would share, and retype, the one another binding uses.
                 fn = dll[name]
             except AttributeError:
-                raise ValueError(f"{path} lacks {name}: it is a build of an earlier commit. "
-                                 "Use a library built from the same checkout as this code.") from None
+                raise ValueError(f"{path} lacks {name}. Use the core from the same release "
+                                 "as this Python package.") from None
             fn.restype, fn.argtypes = restype, argtypes
             self._fn[name] = fn
         self.format = self._fn["gamut_exchange_format"]().decode("ascii", "replace")
         if self.format != FORMAT:
-            raise ValueError(f"{path} writes {safe(self.format)}, not {FORMAT}: it is a build of "
-                             "an earlier commit. Use a library built from the same checkout as "
-                             "this code.")
+            raise ValueError(f"{path} writes {safe(self.format)}, not {FORMAT}. "
+                             "Use the core from the same release as this Python package.")
 
     def call(self, name: str, *args) -> _Error:
         """Calls one function, adding the error argument; raises

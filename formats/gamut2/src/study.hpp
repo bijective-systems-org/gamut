@@ -23,7 +23,7 @@
 namespace gamut_core {
 namespace exchange {
 
-// The format this slice writes and reads, the value of the root attribute
+// The format the exchange interface reads and writes, the value of the root attribute
 // `format`, which a gamut/1 file holds as "gamut/1".
 extern const char kExchangeFormat[];
 

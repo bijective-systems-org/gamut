@@ -88,7 +88,7 @@ def test_a_core_of_an_earlier_commit_is_refused():
                          "writes gamut-draft/2, not gamut/2")):
         with pytest.raises(ImportError, match="GAMUT_LIBRARY") as refused:
             exchange._bind(core, _lib.path)
-        assert shown in str(refused.value) and "earlier commit" in str(refused.value)
+        assert shown in str(refused.value) and "same release" in str(refused.value)
 
 
 def write_sources(folder: Path) -> tuple[Path, Path]:

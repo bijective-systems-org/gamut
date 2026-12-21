@@ -554,7 +554,7 @@ std::string other_attribute(const std::string& a) {
       {"_QuantizeBitRoundNumberOfSignificantBits",
        "a BitRound declaration, carried only on a floating result this mapping carries"},
       {"_FillValue", "declares a fill value; gamut/2 holds no fill values"},
-      {"_NCProperties", "netCDF provenance, which gamut/2 writer does not carry"},
+      {"_NCProperties", "netCDF provenance, which the gamut/2 writer does not carry"},
       {"DIMENSION_LABELS", "netCDF machinery gamut/2 does not carry"},
       {"_nc3_strict", "netCDF machinery gamut/2 does not carry"}};
   const auto it = known.find(a);

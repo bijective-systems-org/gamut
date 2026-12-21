@@ -1,6 +1,6 @@
 function varargout = gamutexchange_mex(varargin) %#ok<STOUT,INUSD>
 %GAMUTEXCHANGE_MEX Stands in for the compiled gateway where there is none.
-%   The toolbox carries gateways for Linux, Windows and Apple silicon Macs,
+%   The release toolbox carries gateways for Linux, Windows and Apple silicon Macs,
 %   and build_mex compiles one in a checkout. MATLAB runs a compiled gateway
 %   in preference to this file, so this runs only when none was built for
 %   this computer.

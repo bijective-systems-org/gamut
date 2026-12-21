@@ -1,5 +1,5 @@
 // Choosing the one reader a local file needs, from its declared structure
-// alone. Internal. Defined with gamut/2 readers in study_file.cpp, whose
+// alone. Internal. Defined with the gamut/2 readers in study_file.cpp, whose
 // root check it shares.
 #ifndef GAMUT_EXCHANGE_IDENTIFY_HPP
 #define GAMUT_EXCHANGE_IDENTIFY_HPP

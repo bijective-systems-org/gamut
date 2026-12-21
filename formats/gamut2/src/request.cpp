@@ -124,8 +124,8 @@ void match_support(const Support& want, const Study& query) {
   const Cells& b = *want.cells;
   need(a.ids == b.ids && a.types == b.types && a.offsets == b.offsets && a.node_ids == b.node_ids,
        "P2",
-       sp + " has other cells in the query than in the model, or the same in another order; this "
-            "library does not realign cells",
+       sp + " has other cells in the query than in the model, or the same in another order; "
+            "gamut/2 does not realign cells",
        sp);
 }
 

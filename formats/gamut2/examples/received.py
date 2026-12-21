@@ -1,6 +1,6 @@
 """Report what a gamut/2 file declares without running a model.
 
-    python3 received.py FILE
+    python received.py FILE
 
 Use the installed gamut package and small, trusted local files.
 Gamut checks the whole file. The report omits observations and operator
@@ -14,7 +14,7 @@ from gamut import exchange
 from gamut.exchange import safe
 
 if len(sys.argv) != 2:
-    sys.exit("usage: python3 received.py FILE")
+    sys.exit("usage: python received.py FILE")
 path = sys.argv[1]
 try:
     reader = exchange.identify(path)  # the root declarations alone

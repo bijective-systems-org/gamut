@@ -23,7 +23,7 @@ namespace exchange {
 // UTF-8 bytes or the null of section 12 (X4); every array is int8,
 // int32, int64, float64, in a gamut/2 file also uint8 (internal::Codec), or
 // one-dimensional fixed-length UTF-8, by H5Tequal (X4), with every value
-// stored, no fill value of its own and only its zero axes growable. Gamut/2
+// stored, no fill value of its own and only its zero axes growable. In gamut/2,
 // arrays are unfiltered and contiguous, except that an empty array is
 // chunked (X5). Each axis carries the dimension without a
 // variable `gamut_<array>_d<axis>` beside it, by object identity, of the

@@ -1,4 +1,4 @@
-// The C interface of the gamut/2 exchange slice (gamut/exchange.h):
+// The C interface to gamut/2 (gamut/exchange.h):
 // each function checks the caller's counts and buffers, catches every
 // exception at the boundary and turns it into a gamut_error.
 #include "gamut/exchange.h"
