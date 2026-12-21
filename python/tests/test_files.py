@@ -289,6 +289,13 @@ def whole_source(path):
         s.set_private("blank", b"")
 
 
+def _text(value):
+    """A string attribute as spec section 9.2 encodes it."""
+    import h5py
+    raw = value.encode()
+    return np.array(raw, dtype=h5py.string_dtype("utf-8", max(1, len(raw))))
+
+
 def _unused_table(h):
     import h5py
     scale = h.create_dataset("category_extra", shape=(1,), maxshape=(None,), dtype=">f4",
@@ -332,6 +339,9 @@ UNCARRIED = {
         lambda h: h.__setitem__("private/alias", h["private/log"]), "private/alias", ""),
     "attribute on /categories": (
         lambda h: h["categories"].attrs.create("description", np.bytes_(b"codes")), "categories", ""),
+    "two names for a parameter": (lambda h: h.__setitem__("x2", h["x"]), "x", ""),
+    "coordinates other than a writer's": (
+        lambda h: h["y"].attrs.create("coordinates", _text("x")), "y", ""),
     "unknown root group": (lambda h: h.create_group("calibration"), "calibration", "W5"),
     "unknown attribute": (lambda h: h["x"].attrs.create("colour", np.int64(1)), "x", "W5"),
     "unknown root attribute": (lambda h: h.attrs.create("campaign", np.int64(1)), "", "W5"),
@@ -417,6 +427,16 @@ def shared_source(path):
     shared(path, grid(3, 2)[0], np.ones((1, 6)))
 
 
+def zoned_source(path):
+    """A changing mesh without runs: no zone code needs an entry of its table."""
+    zoned(path, ["in", "out"], None, rows=0)
+
+
+def _empty_zone_table(h):
+    h["categories/zone"].resize((0,))
+    h["category_zone"].resize((0,))
+
+
 def test_write_copy_keeps_model_data_descriptions(tmp_path):
     m, c = str(tmp_path / "m.gamut"), str(tmp_path / "c.gamut")
     described_model(m)
@@ -439,6 +459,27 @@ UNWRITTEN = {
     "attribute on /mesh/node_fields": (
         shared_source, lambda h: h["mesh/node_fields"].attrs.create("description", np.bytes_(b"fields")),
         "mesh/node_fields"),
+    "coordinates on a field": (
+        shared_source, lambda h: h["mesh/node_fields/p"].attrs.create("coordinates", _text("m")),
+        "node_fields/p"),
+    "two names for a field": (
+        shared_source, lambda h: h["mesh/node_fields"].__setitem__("q", h["mesh/node_fields/p"]),
+        "mesh/node_fields/p"),
+    "evaluated_from in a model file": (
+        described_model, lambda h: h.attrs.create("evaluated_from", _text("0f3a")), ""),
+    "empty evaluated_from in a model file": (
+        described_model, lambda h: h.attrs.create("evaluated_from", _text("")), ""),
+    "model-data boolean that is not a scalar": (
+        described_model, lambda h: h["models/fit"].attrs.create("flag", np.array([1], np.int8)),
+        "models/fit"),
+    "mesh label naming another table": (
+        zoned_source, lambda h: (_unused_table(h),
+                                 h["mesh/cell_labels/zone"].attrs.create("category", _text("extra"))),
+        "cell_labels/zone"),
+    "mesh label with an empty category": (
+        zoned_source, lambda h: h["mesh/cell_labels/zone"].attrs.create("category", _text("")),
+        "cell_labels/zone"),
+    "mesh label with an empty table": (zoned_source, _empty_zone_table, "cell_labels/zone"),
 }
 
 
@@ -456,6 +497,38 @@ def test_write_copy_refuses_attributes_it_does_not_write(tmp_path, source, chang
         gamut.write_copy(a, c)
     assert (e.value.rule, e.value.path) == ("", path)
     assert not os.path.exists(c)
+
+
+def test_write_copy_refuses_labels_on_each_others_tables(tmp_path):
+    """A copy names each label's table after its label, so it would point
+    these labels back at the tables of their own names."""
+    import h5py
+    a, c = str(tmp_path / "a.gamut"), str(tmp_path / "c.gamut")
+    with gamut.create(a, writer="t", parameters={"x": "m"}, scalars={"y": "1"},
+                       labels={"left": "categorical", "rear": "categorical"}) as s:
+        s.add_runs({"x": [1.0], "left": ["open"], "rear": ["shut"], "y": [2.0]})
+    with h5py.File(a, "r+") as h:
+        h["left"].attrs.create("category", _text("rear"))
+        h["rear"].attrs.create("category", _text("left"))
+    with gamut.open(a) as f:
+        assert f.get_label("left").tolist() == ["shut"]
+    assert not [f for f in gamut.validate(a).findings if f.severity == "error"]
+    with pytest.raises(gamut.GamutError, match="write_copy keeps the file's identity") as e:
+        gamut.write_copy(a, c)
+    assert (e.value.rule, e.value.path) == ("", "left") and '"rear"' in str(e.value)
+    assert not os.path.exists(c)
+
+
+def test_write_copy_gives_scalars_the_coordinates_a_writer_gives(tmp_path):
+    import h5py
+    a, c = str(tmp_path / "a.gamut"), str(tmp_path / "c.gamut")
+    whole_source(a)
+    with h5py.File(a, "r+") as h:
+        del h["y"].attrs["coordinates"]                     # optional (spec section 10.1)
+    gamut.write_copy(a, c)
+    with h5py.File(c, "r") as h:
+        assert h["y"].attrs["coordinates"] == b"case x"
+    assert not gamut.validate(c).findings
 
 
 def test_command_line_append_and_smaller_study(tmp_path, capsys):

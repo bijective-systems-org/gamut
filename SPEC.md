@@ -969,13 +969,21 @@ uses an addition needs a library that knows it.
 
 `write_copy` keeps the file's identity, so it copies a file whole or not at
 all. Before it creates the destination it refuses, naming the first path, a
-file holding anything W5 reports; a `/VTKHDF` group; a table no label uses;
+file holding anything W5 reports; a `/VTKHDF` group; in a model file,
+`evaluated_from`; an object at the root, in `/categories`, in `/mesh` or in
+its groups of labels and fields reachable by more than one hard link; a
+label whose `category` is not its own name, or a mesh label whose
+`category` is empty, is not its own name or names a table without entries
+(a copy names each table after its label); a `coordinates` attribute other
+than the one §10.1 has a writer give each scalar (a scalar without one
+gains it); a table no label uses;
 a dataset at the root that is not part of the study; a dimension scale
 other than `row` that holds values or has a user-defined fill value, or any
 scale carrying attributes beyond those of §9.1; attributes beyond §9.1's on
 `/categories`, `/models`, the groups of mesh labels and fields, and the
 mesh's cell, instance and start datasets; in model data, an attribute on an
-array, an attribute or object §12 does not read, or an array reachable by
+array, an attribute that is not a scalar, an attribute or object §12 does
+not read, or an array reachable by
 more than one hard link; an object in `/notes`, or a note that is not a
 scalar int64, float64 or string encoded as §9.2 gives; and in `/private` an
 attribute, a record reachable by more than one hard link, or anything but

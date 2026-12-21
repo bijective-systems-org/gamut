@@ -157,6 +157,10 @@ struct Schema {
   // "table" | "shared" | "changing"
   std::string type() const;
   std::vector<std::string> addons() const;
+  // The CF coordinates attribute a writer gives each scalar (spec section
+  // 10.1): the parameter and label names in byte order, separated by
+  // spaces; "" when there are none, and then a writer gives none.
+  std::string cf_coordinates() const;
 };
 
 // The concept path of a result or mesh label.

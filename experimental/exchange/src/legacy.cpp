@@ -567,9 +567,6 @@ class Mapper {
       : plan_(plan), rd_(reader), s_(reader.schema()),
         rows_(static_cast<std::uint64_t>(reader.schema().rows)),
         model_file_(reader.schema().kind == "model") {
-    for (const auto& p : s_.parameters) coordinates_.push_back(p.name);
-    for (const auto& l : s_.labels) coordinates_.push_back(l.name);
-    std::sort(coordinates_.begin(), coordinates_.end(), bytes_less);
     mesh_problem_ = mesh_problem();
     cells_ = mapped_mesh() && rd_.file().exists(kCellParts[0].array);
   }
@@ -2260,10 +2257,9 @@ class Mapper {
   // A writer regenerates this optional CF list. It cannot restore a
   // producer's different set of references.
   Verdict coordinates(const std::string& path) const {
+    const std::string expected = s_.cf_coordinates();
     for (const auto& a : rd_.file().attributes(path)) {
       if (a.name != "coordinates") continue;
-      std::string expected;
-      for (const auto& name : coordinates_) expected += (expected.empty() ? "" : " ") + name;
       if (!expected.empty() && a.value.as_text() == expected) {
         return {kMapped, "the list of parameter and label names, rebuilt on restoration"};
       }
@@ -2406,7 +2402,6 @@ class Mapper {
   const Schema& s_;
   std::uint64_t rows_;
   bool model_file_;            // a model file, projected to a contract
-  std::vector<std::string> coordinates_;
   std::set<std::string> values_;                  // columns with values to inspect
   std::map<std::string, std::size_t> objects_;    // object path -> its item
   std::map<std::string, std::set<std::string>> notes_;   // object path -> its warnings

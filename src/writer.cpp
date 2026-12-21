@@ -2035,12 +2035,7 @@ void Writer::write_pending() {
 }
 
 void Writer::write_cf_coordinates() {
-  std::vector<std::string> names;
-  for (const auto& p : schema_.parameters) names.push_back(p.name);
-  for (const auto& l : schema_.labels) names.push_back(l.name);
-  std::sort(names.begin(), names.end(), bytes_less);
-  std::string joined;
-  for (const auto& nm : names) joined += (joined.empty() ? "" : " ") + nm;
+  const std::string joined = schema_.cf_coordinates();
   if (joined.empty()) return;
   for (const auto& r : schema_.results) {
     if (r.where == "scalar") file_->replace_attr(root(r.name), "coordinates", AttrValue::text(joined));

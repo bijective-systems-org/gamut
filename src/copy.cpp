@@ -59,6 +59,63 @@ void need_whole(const Reader& r, const Report& report, const std::string& src) {
   const File& h = r.file();
   const Schema& s = r.schema();
   if (h.exists("/VTKHDF")) refuse("", "VTKHDF", "a VTKHDF view, which a copy does not carry");
+  // A data file's trained_on is W5, above.
+  if (s.kind == "model") {
+    for (const RawAttr& a : h.attributes("/")) {
+      if (a.name == "evaluated_from") refuse("", "", "evaluated_from belongs to data files");
+    }
+  }
+
+  // A copy writes each name of an object as an object of its own.
+  auto one_name = [&](const Member& m, const std::string& p) {
+    if (m.links > 1) refuse("", p, "it is one object under " + std::to_string(m.links) + " names");
+  };
+  for (const char* g : {"", "categories", "mesh", "mesh/node_labels", "mesh/cell_labels",
+                        "mesh/node_fields", "mesh/cell_fields"}) {
+    const std::string dir = g;
+    for (const Member& m : h.members("/" + dir)) one_name(m, (dir.empty() ? dir : dir + "/") + m.name);
+  }
+
+  // A copy names each label's table after its label, and gives a mesh label
+  // a table only when the table has entries.
+  for (const auto& l : s.labels) {
+    if (l.category != l.name) {
+      refuse("", l.name, "its category names the table \"" + l.category +
+                             "\", and a copy names each label's table after its label");
+    }
+  }
+  for (const auto& ml : s.mesh.labels) {
+    const std::string p = mesh_label_path(ml);
+    bool declared = false;
+    for (const RawAttr& a : h.attributes("/mesh/" + p)) declared = declared || a.name == "category";
+    if (!declared) continue;
+    const auto t = s.tables.find(ml.category);
+    if (ml.category.empty()) {
+      refuse("", p, "its category is empty, and a copy writes none");
+    } else if (ml.category != ml.name) {
+      refuse("", p, "its category names the table \"" + ml.category +
+                        "\", and a copy names each label's table after its label");
+    } else if (t == s.tables.end() || t->second.empty()) {
+      refuse("", p, "its table has no entries, and a copy gives a mesh label a table only "
+                    "when it has some");
+    }
+  }
+
+  // The CF coordinates attribute a writer gives each scalar and no field
+  // (spec section 10.1); a source without one gains it.
+  const std::string cf = s.cf_coordinates();
+  for (const auto& x : s.results) {
+    const std::string p = result_path(x);
+    const std::string want = x.where == "scalar" ? cf : "";
+    for (const RawAttr& a : h.attributes(x.where == "scalar" ? "/" + p : "/mesh/" + p)) {
+      if (a.name != "coordinates") continue;
+      const bool text = a.value.kind() == AttrValue::Kind::Str;
+      if (!want.empty() && text && a.value.as_text() == want) continue;
+      refuse("", p, "its CF coordinates attribute " +
+                        (text ? "reads \"" + a.value.as_text() + "\"" : std::string("is not text")) +
+                        ", and a copy writes " + (want.empty() ? "none" : "\"" + want + "\""));
+    }
+  }
 
   // Tables a label or mesh label uses; the copy writes only those.
   std::set<std::string> used;
@@ -106,10 +163,6 @@ void need_whole(const Reader& r, const Report& report, const std::string& src) {
     const std::string why = h.bare_scale_conflict("/" + p);
     if (!why.empty()) refuse("", p, why);
   };
-  // A copy writes each name of an object as an object of its own.
-  auto one_name = [&](const Member& m, const std::string& p) {
-    if (m.links > 1) refuse("", p, "it is one object under " + std::to_string(m.links) + " names");
-  };
   for (const std::string& p : scales) {
     if (!h.is_dataset("/" + p)) continue;
     if (p == "row") machinery_only(p, "the dimension scale");
@@ -130,6 +183,10 @@ void need_whole(const Reader& r, const Report& report, const std::string& src) {
     for (const RawAttr& a : h.attributes("/" + g)) {
       if (kMachinery.count(a.name) || reserved_name(a.name)) {
         refuse("", g, "model data does not read the attribute " + a.name);
+      }
+      // Read as its one value, and written back as a scalar.
+      if (!a.type.scalar_dataspace) {
+        refuse("", g, "the attribute " + a.name + " is not a scalar, as model data writes it");
       }
     }
     if (depth >= kMaxDictDepth) return;   // deeper is E26, which validation reports
