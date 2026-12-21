@@ -617,12 +617,14 @@ zero means the label has no dictionary.
 ## 3. HDF5 layout
 
 The file is HDF5 laid out as netCDF-4. Each object has one hard link.
-A study has only datasets in its root group. Its dimensions share one
-namespace. Section 7.4 defines the groups used for model operations.
+The root of an ordinary study contains only datasets. Its dimensions
+share one namespace. A prediction also has a `/gamut_operators` group
+for its bindings (section 8.3). Section 7.4 defines the contents of
+that group in a model.
 
 | Object | Type and axes | Attributes |
 |---|---|---|
-| `/` | | `gamut_draft` = `"gamut-draft/2"`; optional `file_id`, `revision`, `parent_revision`, `note`, `marking`, `title`, `source`, `license`, `references`, `generalisation_group`, `gamut_note_<key>`; in a prediction, the attribution of section 8.2 |
+| `/` | | `gamut_draft` = `"gamut-draft/2"`; optional `file_id`, `revision`, `parent_revision`, `note`, `marking`, `title`, `source`, `license`, `references`, `generalisation_group`, `gamut_note_<key>`; in a prediction, the attribution of section 8.3 |
 | `row` | int64 `[row]`, coordinate variable: the row IDs | |
 | `S` (fixed support) | int64 `[S]`, coordinate variable: the site IDs | `gamut_kind` = `"support"` |
 | `gamut_points_S` | float64 `[S, D]` | `gamut_kind` = `"points"`, `units` (of the coordinates) |
@@ -1263,7 +1265,8 @@ study, an ordered list of row IDs, and a new result ID and revision.
 study with the contract's declarations, the requested rows in caller
 order, their supports and axes, and the contract's constants. It has no
 file identity. The request also holds the three identities and a
-description of each expected result, in contract order, without values.
+description of each expected result, without values, in the quantity
+order of the contract layout.
 The request owns this snapshot. Both source files may be closed. An
 application that needs the operation data must read them before
 releasing the contract.
@@ -1302,8 +1305,9 @@ Record both sources with four root attributes. `gamut_model_id` and
 `results` and `outputs` as in section 7.4. Omit `repr` and the `data`
 group. A prediction is a study, so it has no `gamut_content` marker.
 
-`gamut_exchange_attribution_view` returns the source pairs and bindings,
-or NULL for an ordinary study. The record is the producer's claim. A
+On success, `gamut_exchange_attribution_view` sets `*out` to a borrowed
+pointer to the source pairs and bindings for a prediction, or to NULL
+for an ordinary study. The record is the producer's claim. A
 reader checks that it fits the study without opening either source. It
 cannot establish which software ran, check the calculation, or detect
 values permuted behind unchanged IDs.
