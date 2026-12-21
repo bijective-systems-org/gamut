@@ -36,6 +36,104 @@ The Python receiver imports the package. The other Python examples load
 the same layer directly from this checkout and take the path to the
 library as an argument.
 
+## Inspect a file you received
+
+With the draft enabled in the installed Python package, save this as
+`received.py` and run `python3 received.py FILE` on a trusted local
+file. You can inspect a model without installing its evaluator.
+
+```python
+import sys
+
+from gamut import exchange
+from gamut.exchange import safe
+
+if len(sys.argv) != 2:
+    sys.exit("usage: python3 received.py FILE")
+path = sys.argv[1]
+try:
+    reader = exchange.identify(path)  # the root declarations alone
+    if reader in (exchange.V1_DATA, exchange.V1_MODEL):
+        sys.exit("A gamut/1 file. Open it with gamut.open.")
+    if reader not in (exchange.STUDY, exchange.CONTRACT):
+        sys.exit(f"This package has no reader for code {reader}.")
+    opened = (exchange.open_study if reader == exchange.STUDY else exchange.open_contract)(path)
+except exchange.ExchangeError as e:
+    sys.exit(f"Stopped. {e}")
+
+with opened:
+    model = reader == exchange.CONTRACT
+    layout = opened.layout() if model else opened
+    marking = layout.text("marking")
+    print(f"Marking: {safe(marking)}" if marking is not None else "No marking declared")
+    if model:
+        file_id, revision = opened.identity()
+        print(f"{exchange.FORMAT} model contract {safe(file_id)} revision {revision}")
+        for op in opened.operations():
+            print(f"  {safe(op.name)} of type {safe(op.type)} takes {safe(', '.join(op.inputs))}")
+            for result, key in op.results.items():
+                print(f"    supplies {safe(result)} as output {safe(key)}")
+    else:
+        claim = opened.attribution()
+        file_id = safe(opened.text("file_id") or "(no file_id)")
+        revision, _ = opened.revision()
+        version = f"revision {revision}" if revision is not None else "(no revision)"
+        print(f"{exchange.FORMAT} study {file_id} {version}")
+        print("  no prediction claimed" if claim is None else
+              f"  prediction claimed from model {safe(claim.model[0])} revision {claim.model[1]}, "
+              f"query {safe(claim.query[0])} revision {claim.query[1]}")
+    for name in layout.names(exchange.QUANTITIES):
+        units, _, dims = layout.describe(name)
+        shape = ", ".join(f"{role} {safe(dim)} {n}" if role != "row" else f"rows {n}"
+                          for role, dim, n in dims) or "constant"
+        print(f"  {safe(name)} in {safe(units)}, {layout.dtype(name)} [{shape}]")
+        for what, found in (("input", layout.input(name)), ("describes", layout.relation(name)),
+                            ("component", layout.component(name)), ("round_bits", layout.round_bits(name))):
+            if found is not None:
+                print(f"    {what} {safe(repr(found))}")
+    for name in layout.names(exchange.MESH_LABELS):
+        label = layout.mesh_label(name)
+        kind = f"{len(label.categories)} categories" if label.categories else "signed identifiers"
+        print(f"  label {safe(name)} on {label.dimension} of {safe(label.support)}, {kind}")
+```
+
+`identify` reads the root declarations to choose a reader. Opening a
+draft file checks its contents before the script reports its marking.
+The script exits with status 1 for a rejected file or a `gamut/1` file.
+For the latter it directs you to `gamut.open`.
+See [choosing a reader](../SPEC.md#11-choosing-a-reader).
+
+Look for the operation type, ordered inputs and result keys. An unknown
+operator can still be inspected. Only evaluate types and declarations
+your application understands. A contract has zero rows because it
+describes the data a caller will supply.
+See [interpreting model data](../SPEC.md#72-interpreting-model-data).
+
+A prediction names its sources. A study without that claim can still
+contain calculated values. The script omits observations and operator
+data. Check the marking before sharing even the summary.
+
+The typed declarations carry the producer's scientific meaning.
+
+- An input role and bounds give the producer's domain. A reader still
+  returns values outside it ([inputs](../SPEC.md#251-inputs)).
+- A relation says a result is the standard deviation or a quantile of
+  another result, or its derivative with respect to a named input. Gamut
+  checks the declarations. The producer supplies the values
+  ([relationships](../SPEC.md#254-relationships-between-results)).
+- A component places a field in a named vector along `x`, `y` or `z` of
+  its support. Find components by this declaration, whatever the field
+  is called ([vector components](../SPEC.md#255-vector-components)).
+- A `group` row label, read with `row_label`, marks rows that belong
+  together, such as the steps of one run
+  ([row labels and groups](../SPEC.md#252-row-labels-and-groups)).
+- A correspondence, read with `correspondence`, pairs sites across
+  supports. Site IDs are local to each support ([what a file holds](../SPEC.md#1-what-a-file-holds)).
+- A mesh label with categories stores each code as a position in its
+  dictionary. Without one, each code is a signed identifier such as a
+  region number, which several sites or cells can share
+  ([labels on sites and cells](../SPEC.md#2101-labels-on-sites-and-cells)).
+
 ## Run the duct receiver in five languages
 
 Each receiver is one program that plays both sides of an exchange. As the
