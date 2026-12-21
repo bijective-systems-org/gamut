@@ -1,0 +1,206 @@
+classdef Study < handle
+    %STUDY A gamut-draft/2 study: a new one to build (gamutexchange.newStudy),
+    %   one read from a file (gamutexchange.openStudy), which the builders
+    %   refuse, or a read-only view of a contract's layout or a request's
+    %   inputs, which keeps its owner alive.
+    %
+    %   Values keep their class, double, single or int64, and the extents the
+    %   core plans for them, rows first: rows x 1 for one value per row,
+    %   rows x axes for an array, rows x sites x axes for a field. MATLAB
+    %   leaves a trailing extent of 1 off; nothing else is reshaped,
+    %   transposed or converted. Reason codes are uint8 of the same size,
+    %   NaN beside each nonzero code. Row, site and cell IDs are int64.
+    %   A refusal is the error gamutexchange:<rule>, or gamutexchange:usage
+    %   for what this interface refuses before the core sees it.
+
+    properties (Hidden, SetAccess = private)
+        Handle = []
+        Owner = []   % the contract or request a view reads
+    end
+
+    methods
+        function s = Study(handle, owner)
+            s.Handle = handle;
+            if nargin > 1, s.Owner = owner; end
+        end
+
+        function release(s)
+            %RELEASE Releases the study now; later calls refuse it. A view
+            %   releases nothing of its contract or request.
+            if isempty(s.Owner) && ~isempty(s.Handle)
+                gamutexchange_mex('release', s.Handle);
+            end
+            s.Handle = [];
+            s.Owner = [];
+        end
+
+        function delete(s)
+            s.release();
+        end
+
+        % --- building ------------------------------------------------------
+        % Each piece is checked as it is added; a refused piece leaves the
+        % study as it was.
+
+        function setText(s, key, value)
+            %SETTEXT file_id, title, license, source, references, note or
+            %   marking; value [] removes the key.
+            gamutexchange_mex('set_text', s.Handle, key, value);
+        end
+
+        function setRevision(s, revision, parent)
+            %SETREVISION The study's revision and, optionally, its parent's.
+            if nargin < 3, parent = []; end
+            gamutexchange_mex('set_revision', s.Handle, revision, parent);
+        end
+
+        function setRows(s, ids)
+            %SETROWS The row IDs, an int64 vector, in stored order.
+            gamutexchange_mex('set_rows', s.Handle, ids);
+        end
+
+        function addSupport(s, name, units, siteIds, points)
+            %ADDSUPPORT A fixed support: int64 site IDs and their points,
+            %   sites x dimensions, of 1, 2 or 3 columns.
+            gamutexchange_mex('add_support', s.Handle, name, units, siteIds, points);
+        end
+
+        function addCoordinateAxis(s, name, units, coordinates)
+            gamutexchange_mex('add_coordinate_axis', s.Handle, name, units, coordinates);
+        end
+
+        function addLabelAxis(s, name, labels)
+            gamutexchange_mex('add_label_axis', s.Handle, name, labels);
+        end
+
+        function addIndexAxis(s, name, length)
+            gamutexchange_mex('add_index_axis', s.Handle, name, length);
+        end
+
+        function addTypedQuantity(s, name, units, values, varargin)
+            %ADDTYPEDQUANTITY Values per row, or a node field on 'support'.
+            %   values is rows x axes..., or rows x sites x axes... on a
+            %   support, in the order of 'axes'. 'reasons' holds a uint8
+            %   code per value, of the same size; omit it when every value
+            %   is present.
+            p = inputParser;
+            p.addParameter('axes', {});
+            p.addParameter('support', '');
+            p.addParameter('reasons', []);
+            p.parse(varargin{:});
+            gamutexchange_mex('add_typed_quantity', s.Handle, name, units, values, ...
+                p.Results.axes, p.Results.support, p.Results.reasons);
+        end
+
+        function addConstant(s, name, units, value)
+            %ADDCONSTANT One value for the whole study, double, single or
+            %   int64, kept bit for bit.
+            gamutexchange_mex('add_constant', s.Handle, name, units, value);
+        end
+
+        function declareInput(s, name, role, bounds)
+            %DECLAREINPUT role 'design', 'condition' or 'time', with the
+            %   bounds [lower upper] the input lies in, if given; role []
+            %   clears the declaration. No value is checked against them.
+            if nargin < 4, bounds = []; end
+            gamutexchange_mex('declare_input', s.Handle, name, role, bounds);
+        end
+
+        % --- new files -----------------------------------------------------
+        % Each publishes a new file and never replaces one. It returns the
+        % library's notice after publication: '' or a cleanup notice
+        % beginning 'published; '. A refusal publishes nothing.
+
+        function notice = create(s, path)
+            notice = gamutexchange_mex('create', s.Handle, path);
+        end
+
+        function notice = createContract(s, modelId, revision, operations, path, parent)
+            %CREATECONTRACT A model contract whose layout is this study, of
+            %   no rows. operations is a struct array: name, type, inputs
+            %   (in the order the operation takes them), results (an n x 2
+            %   cell array of result and output key), and optionally numbers
+            %   (a struct only the application interprets: a vector is one
+            %   axis, uint8 raw bytes) and repr (descriptive text).
+            if nargin < 6, parent = []; end
+            notice = gamutexchange_mex('create_contract', s.Handle, modelId, revision, ...
+                operations, path, parent);
+        end
+
+        % --- reading -------------------------------------------------------
+
+        function [value, present] = text(s, key)
+            %TEXT file_id, title, license, source, references, note or
+            %   marking; present is false, and value '', when it is absent.
+            [value, present] = gamutexchange_mex('text', s.Handle, key);
+        end
+
+        function [number, parent] = revision(s)
+            %REVISION The revision and the parent revision, int64, each []
+            %   when not declared.
+            [number, parent] = gamutexchange_mex('revision', s.Handle);
+        end
+
+        function ids = rows(s)
+            %ROWS The row IDs, an int64 column, in stored order.
+            ids = gamutexchange_mex('rows', s.Handle);
+        end
+
+        function v = names(s, collection)
+            %NAMES The names in 'supports', 'quantities', 'correspondences',
+            %   'axes', 'row_labels' or 'mesh_labels', a cell column.
+            v = gamutexchange_mex('names', s.Handle, collection);
+        end
+
+        function d = describe(s, name)
+            %DESCRIBE A quantity's units, support ('' for none), dtype (its
+            %   MATLAB class) and dimensions, a struct array of role ('row',
+            %   'sites', 'axis', 'samples', 'cells' or 'cell_samples'), name
+            %   and extent, with size, the MATLAB size of its values.
+            d = gamutexchange_mex('describe', s.Handle, name);
+        end
+
+        function [v, reasons] = values(s, name)
+            %VALUES Every value of a constant, row quantity or field on a
+            %   fixed or moving support, as stored, with its reason codes.
+            [v, reasons] = gamutexchange_mex('values', s.Handle, name);
+        end
+
+        function [values, reasons] = block(s, name, rows)
+            %BLOCK Row values or a field on a fixed or moving support for
+            %   the int64 row IDs in rows, in that order, with their reason
+            %   codes. The block keeps every dimension.
+            [values, reasons] = gamutexchange_mex('block', s.Handle, name, rows);
+        end
+
+        function v = constant(s, name)
+            v = gamutexchange_mex('constant', s.Handle, name);
+        end
+
+        function p = support(s, name)
+            %SUPPORT A fixed support: units, dimensions, siteIds (int64, in
+            %   stored order) and points, sites x dimensions.
+            p = gamutexchange_mex('support', s.Handle, name);
+        end
+
+        function a = axis(s, name)
+            %AXIS A fixed axis: kind ('coordinates', 'labels' or 'index'),
+            %   units, length, and its coordinates or labels.
+            a = gamutexchange_mex('axis', s.Handle, name);
+        end
+
+        function i = input(s, name)
+            %INPUT A quantity's input declaration, role and bounds ([] for
+            %   none), or [] when it declares none.
+            i = gamutexchange_mex('input', s.Handle, name);
+        end
+
+        function a = attribution(s)
+            %ATTRIBUTION What a prediction claims made it, a claim no reader
+            %   verifies: the model's and the query's identities (fileId,
+            %   revision) and each operation's binding; [] for any other
+            %   study.
+            a = gamutexchange_mex('attribution', s.Handle);
+        end
+    end
+end

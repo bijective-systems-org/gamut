@@ -1,0 +1,925 @@
+// The MATLAB gateway to the opt-in exchange draft (experimental/exchange/
+// SPEC.md): one MEX function dispatching on a command name to the C++
+// interface of <gamut/exchange.hpp>.
+//
+// Each study, contract and request MATLAB holds is owned here, in a
+// registry keyed by a number never reused, so a released or forged handle
+// finds nothing rather than being dereferenced.  A contract's layout and a
+// request's inputs are reached through their owner's handle.  Every failure
+// becomes a MATLAB error gamutexchange:<rule>, raised once every C++ object
+// of the call is gone; what this gateway refuses itself is
+// gamutexchange:usage.
+//
+// Arrays cross in their exact class: values double, single or int64,
+// reason codes uint8, IDs int64.  Values are checked against the shape the
+// core requires before they are packed from MATLAB's column-major order to
+// C order: an extent MATLAB leaves off at the end is 1, and nothing else is
+// reshaped, transposed or converted.  The gateway computes nothing.
+#include <algorithm>
+#include <cctype>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <exception>
+#include <map>
+#include <optional>
+#include <string>
+#include <utility>
+#include <variant>
+#include <vector>
+
+#include <gamut/exchange.hpp>
+
+#include "mex.h"
+
+namespace {
+
+namespace gx = gamut::exchange;
+
+using Object = std::variant<gx::Study, gx::Contract, gx::Request>;
+
+std::map<std::uint64_t, Object> g_objects;
+std::uint64_t g_last = 0;
+
+// An error for MATLAB, thrown so the stack unwinds and every object below
+// releases what it holds; mexFunction reports it once nothing is left to
+// release (mexErrMsgIdAndTxt itself leaves without running destructors).
+struct Refusal {
+  std::string id, message;
+};
+
+[[noreturn]] void usage(const std::string& why) { throw Refusal{"gamutexchange:usage", why}; }
+
+void release_all() { g_objects.clear(); }
+
+// --- handles -------------------------------------------------------------------
+
+// The output is made before the object, so a MATLAB allocation failure, which
+// leaves the MEX function at once, cannot strand one.
+mxArray* new_handle() { return mxCreateNumericMatrix(1, 1, mxUINT64_CLASS, mxREAL); }
+
+// Live objects keep the gateway loaded, so clear mex cannot orphan them.
+mxArray* hold(mxArray* out, Object object) {
+  const std::uint64_t id = g_last + 1;
+  g_objects.emplace(id, std::move(object));
+  g_last = id;
+  if (g_objects.size() == 1) mexLock();
+  *static_cast<std::uint64_t*>(mxGetData(out)) = id;
+  return out;
+}
+
+Object& object(const mxArray* a) {
+  if (a == nullptr || !mxIsUint64(a) || mxGetNumberOfElements(a) != 1) {
+    usage("not an exchange handle, or one already released");
+  }
+  const auto it = g_objects.find(*static_cast<const std::uint64_t*>(mxGetData(a)));
+  if (it == g_objects.end()) usage("the object was released, or the handle is not one this gateway made");
+  return it->second;
+}
+
+template <class T>
+T& owned(const mxArray* a, const char* what) {
+  T* p = std::get_if<T>(&object(a));
+  if (p == nullptr) usage(std::string("the handle is not a ") + what);
+  return *p;
+}
+
+// Any study to read: one MATLAB holds, a contract's layout or a request's
+// inputs, valid while its owner is held.
+gx::StudyView study_view(const mxArray* a) {
+  Object& o = object(a);
+  if (auto* s = std::get_if<gx::Study>(&o)) return *s;
+  if (auto* c = std::get_if<gx::Contract>(&o)) return c->layout();
+  return std::get<gx::Request>(o).inputs();
+}
+
+gx::Study& builder(const mxArray* a) {
+  if (auto* s = std::get_if<gx::Study>(&object(a))) return *s;
+  usage("a contract's layout and a request's inputs are read-only");
+}
+
+// --- text ----------------------------------------------------------------------
+
+bool is_none(const mxArray* a) { return a == nullptr || (mxIsDouble(a) && mxIsEmpty(a)); }
+
+std::string text(const mxArray* a, const std::string& what) {
+  if (a == nullptr) usage(what + " is missing");
+  if (mxIsClass(a, "string")) {   // a string scalar, as a char row
+    if (mxGetNumberOfElements(a) != 1) usage(what + " must be one string");
+    mxArray* in = const_cast<mxArray*>(a);
+    mxArray* c = nullptr;
+    if (mexCallMATLABWithTrap(1, &c, 1, &in, "char") != nullptr) usage(what + " must be text");
+    const std::string out = text(c, what);
+    mxDestroyArray(c);
+    return out;
+  }
+  if (!mxIsChar(a)) usage(what + " must be text");
+  if (mxIsEmpty(a)) return std::string();
+  if (mxGetNumberOfDimensions(a) != 2 || mxGetM(a) != 1) usage(what + " must be one row of text");
+  // C reads up to the first NUL, so text holding one would arrive cut short.
+  const mxChar* chars = mxGetChars(a);
+  for (size_t i = 0, n = mxGetNumberOfElements(a); i < n; ++i) {
+    if (chars[i] == 0) usage(what + " contains a NUL character");
+  }
+  char* s = mxArrayToUTF8String(a);
+  if (s == nullptr) usage(what + " is not valid text");
+  const std::string out(s);
+  mxFree(s);
+  return out;
+}
+
+// [] for none.
+std::optional<std::string> text_or_none(const mxArray* a, const std::string& what) {
+  if (is_none(a)) return std::nullopt;
+  return text(a, what);
+}
+
+// Names as a cell array or string array, one char row for one name, [] or
+// {} for none.
+std::vector<std::string> texts(const mxArray* a, const std::string& what) {
+  std::vector<std::string> out;
+  if (is_none(a)) return out;
+  if (mxIsChar(a)) {
+    out.push_back(text(a, what));
+    return out;
+  }
+  if (mxIsClass(a, "string")) {
+    mxArray* in = const_cast<mxArray*>(a);
+    mxArray* cells = nullptr;
+    if (mexCallMATLABWithTrap(1, &cells, 1, &in, "cellstr") != nullptr) usage(what + " must be text");
+    for (size_t i = 0, n = mxGetNumberOfElements(cells); i < n; ++i) out.push_back(text(mxGetCell(cells, i), what));
+    mxDestroyArray(cells);
+    return out;
+  }
+  if (!mxIsCell(a)) usage(what + " must be a cell array or string array of text");
+  for (size_t i = 0, n = mxGetNumberOfElements(a); i < n; ++i) out.push_back(text(mxGetCell(a, i), what));
+  return out;
+}
+
+// (result, output key) pairs: an n x 2 cell array, one pair per row.
+std::vector<std::pair<std::string, std::string>> pairs(const mxArray* a, const std::string& what) {
+  std::vector<std::pair<std::string, std::string>> out;
+  if (is_none(a) || (mxIsCell(a) && mxIsEmpty(a))) return out;
+  if (!mxIsCell(a) || mxGetNumberOfDimensions(a) != 2 || mxGetN(a) != 2) {
+    usage(what + " must be an n x 2 cell array of result and output key");
+  }
+  const size_t m = mxGetM(a);
+  for (size_t i = 0; i < m; ++i) out.emplace_back(text(mxGetCell(a, i), what), text(mxGetCell(a, i + m), what));
+  return out;
+}
+
+// --- numbers -------------------------------------------------------------------
+
+// A vector, or empty: a list, which has no orientation.
+bool is_list(const mxArray* a) {
+  return mxGetNumberOfDimensions(a) == 2 && (mxGetM(a) <= 1 || mxGetN(a) <= 1);
+}
+
+// IDs exactly: a double cannot hold every int64 above 2^53.
+std::vector<int64_t> ids(const mxArray* a, const std::string& what) {
+  if (a == nullptr || !mxIsInt64(a) || mxIsComplex(a)) {
+    usage(what + " must be int64; a double cannot hold every ID exactly");
+  }
+  if (!is_list(a)) usage(what + " must be a vector");
+  const auto* p = static_cast<const int64_t*>(mxGetData(a));
+  const size_t n = mxGetNumberOfElements(a);
+  return n ? std::vector<int64_t>(p, p + n) : std::vector<int64_t>();
+}
+
+// One whole number: int64, or a double small enough to hold it exactly.
+int64_t whole(const mxArray* a, const std::string& what) {
+  if (a != nullptr && mxGetNumberOfElements(a) == 1 && !mxIsComplex(a)) {
+    if (mxIsInt64(a)) return *static_cast<const int64_t*>(mxGetData(a));
+    if (mxIsDouble(a)) {
+      const double x = mxGetScalar(a);
+      if (x == std::floor(x) && std::fabs(x) <= 9007199254740992.0) return static_cast<int64_t>(x);
+    }
+  }
+  usage(what + " must be one whole number, int64 or a double of magnitude at most 2^53");
+}
+
+std::optional<int64_t> whole_or_none(const mxArray* a, const std::string& what) {
+  if (is_none(a)) return std::nullopt;
+  return whole(a, what);
+}
+
+std::vector<double> doubles(const mxArray* a, const std::string& what) {
+  if (a == nullptr || !mxIsDouble(a) || mxIsComplex(a) || !is_list(a)) usage(what + " must be a real double vector");
+  const double* p = mxGetPr(a);
+  const size_t n = mxGetNumberOfElements(a);
+  return n ? std::vector<double>(p, p + n) : std::vector<double>();
+}
+
+// GAMUT_FLOAT64, _FLOAT32 or _INT64 for a full real double, single or int64
+// array; 0 for any other.
+int dtype_of(const mxArray* a) {
+  if (mxIsComplex(a) || mxIsSparse(a)) return 0;
+  switch (mxGetClassID(a)) {
+    case mxDOUBLE_CLASS: return GAMUT_FLOAT64;
+    case mxSINGLE_CLASS: return GAMUT_FLOAT32;
+    case mxINT64_CLASS: return GAMUT_INT64;
+    default: return 0;
+  }
+}
+
+const char* class_name(int dtype) {
+  switch (dtype) {
+    case GAMUT_FLOAT64: return "double";
+    case GAMUT_FLOAT32: return "single";
+    case GAMUT_INT64: return "int64";
+    default: return "unknown";
+  }
+}
+
+template <class T> mxClassID class_id();
+template <> mxClassID class_id<double>() { return mxDOUBLE_CLASS; }
+template <> mxClassID class_id<float>() { return mxSINGLE_CLASS; }
+template <> mxClassID class_id<int64_t>() { return mxINT64_CLASS; }
+template <> mxClassID class_id<int32_t>() { return mxINT32_CLASS; }
+template <> mxClassID class_id<uint8_t>() { return mxUINT8_CLASS; }
+
+// Calls f with a value of the C type of a quantity's element type.
+template <class F>
+auto by_dtype(int dtype, const std::string& what, F&& f) {
+  switch (dtype) {
+    case GAMUT_FLOAT64: return f(double());
+    case GAMUT_FLOAT32: return f(float());
+    case GAMUT_INT64: return f(int64_t());
+    default: usage(what + " must be double, single or int64");
+  }
+}
+
+// --- shapes --------------------------------------------------------------------
+
+const char* const kRoles[] = {"", "row", "sites", "axis", "samples", "cells", "cell_samples"};
+
+const char* role_name(int role) { return role >= 1 && role <= 6 ? kRoles[role] : "unknown"; }
+
+int role_code(const std::string& name, const std::string& what) {
+  for (int r = 1; r <= 6; ++r) {
+    if (name == kRoles[r]) return r;
+  }
+  usage(what + ": a dimension's role is row, sites, axis, samples, cells or cell_samples");
+}
+
+std::vector<int64_t> extents(const mxArray* a) {
+  const mwSize* d = mxGetDimensions(a);
+  return std::vector<int64_t>(d, d + mxGetNumberOfDimensions(a));
+}
+
+// Whether a MATLAB array has, one by one, the extents `shape` lists in C
+// order; an extent MATLAB leaves off at the end is 1.
+bool fits(const mxArray* a, const std::vector<int64_t>& shape) {
+  const std::vector<int64_t> have = extents(a);
+  for (size_t k = 0; k < std::max(have.size(), shape.size()); ++k) {
+    if ((k < have.size() ? have[k] : 1) != (k < shape.size() ? shape[k] : 1)) return false;
+  }
+  return true;
+}
+
+// A size as MATLAB writes it, "2x3x4".
+std::string shown(std::vector<int64_t> shape) {
+  while (shape.size() < 2) shape.push_back(1);
+  std::string out;
+  for (size_t k = 0; k < shape.size(); ++k) out += (k ? "x" : "") + std::to_string(shape[k]);
+  return out;
+}
+
+// visit(c, m) for each element of an array of extents `shape`: c is its
+// offset in C order, the last dimension fastest, and m its offset in
+// MATLAB's column-major order, the first fastest.
+template <class F>
+void each(const std::vector<int64_t>& shape, F&& visit) {
+  size_t total = 1;
+  for (const int64_t d : shape) total *= static_cast<size_t>(d);
+  const size_t rank = shape.size();
+  std::vector<size_t> stride(rank, 1), index(rank, 0);
+  for (size_t k = 1; k < rank; ++k) stride[k] = stride[k - 1] * static_cast<size_t>(shape[k - 1]);
+  size_t m = 0;
+  for (size_t c = 0; c < total; ++c) {
+    visit(c, m);
+    for (size_t k = rank; k-- > 0;) {
+      if (++index[k] < static_cast<size_t>(shape[k])) {
+        m += stride[k];
+        break;
+      }
+      m -= stride[k] * (index[k] - 1);
+      index[k] = 0;
+    }
+  }
+}
+
+// A MATLAB array of class T that fits `shape`, in C order.
+template <class T>
+std::vector<T> c_order(const mxArray* a, const std::vector<int64_t>& shape) {
+  std::vector<T> out(mxGetNumberOfElements(a));
+  const T* src = static_cast<const T*>(mxGetData(a));
+  each(shape, [&](size_t c, size_t m) { out[c] = src[m]; });
+  return out;
+}
+
+// Values in C order as a MATLAB array of the same extents: one axis is a
+// column, none a scalar.
+template <class T>
+mxArray* matlab_array(const std::vector<T>& values, const std::vector<int64_t>& shape) {
+  std::vector<mwSize> dims(shape.begin(), shape.end());
+  while (dims.size() < 2) dims.push_back(1);
+  mxArray* out = mxCreateNumericArray(dims.size(), dims.data(), class_id<T>(), mxREAL);
+  T* dst = static_cast<T*>(mxGetData(out));
+  each(shape, [&](size_t c, size_t m) { dst[m] = values[c]; });
+  return out;
+}
+
+mxArray* none() { return mxCreateDoubleMatrix(0, 0, mxREAL); }
+
+mxArray* int64_scalar(int64_t x) { return matlab_array(std::vector<int64_t>{x}, {}); }
+
+mxArray* int64_column(const std::vector<int64_t>& v) {
+  return matlab_array(v, {static_cast<int64_t>(v.size())});
+}
+
+mxArray* cell_column(const std::vector<std::string>& v) {
+  mxArray* out = mxCreateCellMatrix(v.size(), 1);
+  for (size_t i = 0; i < v.size(); ++i) mxSetCell(out, i, mxCreateString(v[i].c_str()));
+  return out;
+}
+
+// A MATLAB size row: at least two extents.
+mxArray* size_row(std::vector<int64_t> shape) {
+  while (shape.size() < 2) shape.push_back(1);
+  mxArray* out = mxCreateDoubleMatrix(1, shape.size(), mxREAL);
+  for (size_t k = 0; k < shape.size(); ++k) mxGetPr(out)[k] = static_cast<double>(shape[k]);
+  return out;
+}
+
+// --- structs -------------------------------------------------------------------
+
+const mxArray* field(const mxArray* s, size_t i, const char* name, const std::string& what) {
+  const mxArray* f = mxGetField(s, i, name);
+  if (f == nullptr) usage(what + " needs the field " + name);
+  return f;
+}
+
+mxArray* dimensions_out(const std::vector<gx::Dimension>& dims) {
+  const char* fields[] = {"role", "name", "extent"};
+  mxArray* out = mxCreateStructMatrix(1, dims.size(), 3, fields);
+  for (size_t k = 0; k < dims.size(); ++k) {
+    mxSetField(out, k, "role", mxCreateString(role_name(dims[k].role)));
+    mxSetField(out, k, "name", mxCreateString(dims[k].name.c_str()));
+    mxSetField(out, k, "extent", mxCreateDoubleScalar(static_cast<double>(dims[k].extent)));
+  }
+  return out;
+}
+
+std::vector<gx::Dimension> dimensions_in(const mxArray* a, const std::string& what) {
+  if (a == nullptr || !mxIsStruct(a)) usage(what + ": dimensions must be a struct array of role, name and extent");
+  std::vector<gx::Dimension> out;
+  for (size_t k = 0, n = mxGetNumberOfElements(a); k < n; ++k) {
+    gx::Dimension d;
+    d.role = role_code(text(field(a, k, "role", what), what + " dimension role"), what);
+    d.name = text(field(a, k, "name", what), what + " dimension name");
+    d.extent = whole(field(a, k, "extent", what), what + " dimension extent");
+    out.push_back(std::move(d));
+  }
+  return out;
+}
+
+mxArray* identity_out(const gx::Identity& id) {
+  const char* fields[] = {"fileId", "revision"};
+  mxArray* out = mxCreateStructMatrix(1, 1, 2, fields);
+  mxSetField(out, 0, "fileId", mxCreateString(id.file_id.c_str()));
+  mxSetField(out, 0, "revision", int64_scalar(id.revision));
+  return out;
+}
+
+mxArray* pairs_out(const std::vector<std::pair<std::string, std::string>>& v) {
+  mxArray* out = mxCreateCellMatrix(v.size(), 2);
+  for (size_t i = 0; i < v.size(); ++i) {
+    mxSetCell(out, i, mxCreateString(v[i].first.c_str()));
+    mxSetCell(out, i + v.size(), mxCreateString(v[i].second.c_str()));
+  }
+  return out;
+}
+
+mxArray* operations_out(const std::vector<gx::Operation>& ops) {
+  const char* fields[] = {"name", "type", "inputs", "results", "repr"};
+  mxArray* out = mxCreateStructMatrix(1, ops.size(), 5, fields);
+  for (size_t k = 0; k < ops.size(); ++k) {
+    mxSetField(out, k, "name", mxCreateString(ops[k].name.c_str()));
+    mxSetField(out, k, "type", mxCreateString(ops[k].type.c_str()));
+    mxSetField(out, k, "inputs", cell_column(ops[k].inputs));
+    mxSetField(out, k, "results", pairs_out(ops[k].results));
+    mxSetField(out, k, "repr", mxCreateString(ops[k].repr.value_or("").c_str()));
+  }
+  return out;
+}
+
+// --- operation data ------------------------------------------------------------
+
+void array_in(gx::Numbers& t, const std::string& key, const mxArray* v) {
+  const std::vector<int64_t> shape =
+      is_list(v) ? std::vector<int64_t>{static_cast<int64_t>(mxGetNumberOfElements(v))} : extents(v);
+  switch (mxGetClassID(v)) {
+    case mxDOUBLE_CLASS: t.set_array(key, shape, c_order<double>(v, shape)); break;
+    case mxINT64_CLASS: t.set_array(key, shape, c_order<int64_t>(v, shape)); break;
+    case mxINT32_CLASS: t.set_array(key, shape, c_order<int32_t>(v, shape)); break;
+    case mxUINT8_CLASS: t.set_array(key, shape, c_order<uint8_t>(v, shape)); break;
+    case mxLOGICAL_CLASS: {   // stored as int8 booleans
+      std::vector<int8_t> b(mxGetNumberOfElements(v));
+      const mxLogical* p = mxGetLogicals(v);
+      each(shape, [&](size_t c, size_t m) { b[c] = p[m] ? 1 : 0; });
+      t.set_array(key, shape, b);
+      break;
+    }
+    default: usage(key + ": an array of operation data is double, int64, int32, uint8 or logical");
+  }
+}
+
+// A scalar struct as an operation's data: a struct is a dictionary, text a
+// string, one double, int64 or logical a number of that kind, and any other
+// array keeps its class, a vector as one axis and a matrix in its extents.
+void fill(gx::Numbers& t, const std::string& prefix, const mxArray* s) {
+  if (!mxIsStruct(s) || mxGetNumberOfElements(s) != 1) {
+    usage((prefix.empty() ? std::string("numbers") : prefix) + " must be a scalar struct");
+  }
+  for (int i = 0, n = mxGetNumberOfFields(s); i < n; ++i) {
+    const std::string name = mxGetFieldNameByNumber(s, i);
+    const std::string key = prefix.empty() ? name : prefix + "/" + name;
+    const mxArray* v = mxGetFieldByNumber(s, 0, i);
+    if (v == nullptr) usage(key + " has no value");
+    if (mxIsStruct(v)) {
+      t.set_dict(key);
+      fill(t, key, v);
+    } else if (mxIsChar(v) || mxIsClass(v, "string")) {
+      t.set_string(key, text(v, key));
+    } else if (mxIsComplex(v) || mxIsSparse(v)) {
+      usage(key + " must be real and full");
+    } else if (mxGetNumberOfElements(v) == 1 && mxIsDouble(v)) {
+      t.set_float(key, mxGetScalar(v));
+    } else if (mxGetNumberOfElements(v) == 1 && mxIsInt64(v)) {
+      t.set_int(key, *static_cast<const int64_t*>(mxGetData(v)));
+    } else if (mxGetNumberOfElements(v) == 1 && mxIsLogical(v)) {
+      t.set_bool(key, mxIsLogicalScalarTrue(v));
+    } else {
+      array_in(t, key, v);
+    }
+  }
+}
+
+mxArray* numbers_out(const gx::NumbersView& t, const std::string& prefix);
+
+template <class T>
+mxArray* tree_array(const gx::NumbersView& t, const std::string& key) {
+  const gamut::Array<T> a = t.get_array<T>(key);
+  return matlab_array(a.values, a.shape);
+}
+
+mxArray* number_out(const gx::NumbersView& t, const std::string& key) {
+  switch (t.kind(key)) {
+    case GAMUT_TREE_INT: return int64_scalar(t.get_int(key));
+    case GAMUT_TREE_BOOL: return mxCreateLogicalScalar(t.get_bool(key));
+    case GAMUT_TREE_FLOAT: return mxCreateDoubleScalar(t.get_float(key));
+    case GAMUT_TREE_STRING: return mxCreateString(t.get_string(key).c_str());
+    case GAMUT_TREE_DICT: return numbers_out(t, key);
+    case GAMUT_TREE_NUMBERS: break;
+    default: usage(key + " holds a kind of value this interface does not read");
+  }
+  int dtype = 0, rank = 0;
+  int64_t shape[8] = {};
+  gamut_error e{};
+  if (gamut_tree_array_info(t.handle(), key.c_str(), &dtype, &rank, shape, 8, &e) != 0) throw gamut::Error(e);
+  switch (dtype) {
+    case GAMUT_FLOAT64: return tree_array<double>(t, key);
+    case GAMUT_INT64: return tree_array<int64_t>(t, key);
+    case GAMUT_INT32: return tree_array<int32_t>(t, key);
+    case GAMUT_UINT8: return tree_array<uint8_t>(t, key);
+    case GAMUT_INT8: {   // booleans
+      const gamut::Array<int8_t> a = t.get_array<int8_t>(key);
+      std::vector<mwSize> dims(a.shape.begin(), a.shape.end());
+      while (dims.size() < 2) dims.push_back(1);
+      mxArray* out = mxCreateLogicalArray(dims.size(), dims.data());
+      mxLogical* dst = mxGetLogicals(out);
+      each(a.shape, [&](size_t c, size_t m) { dst[m] = a.values[c] != 0; });
+      return out;
+    }
+    default: usage(key + " holds an array of a type this interface does not read");
+  }
+}
+
+bool is_field_name(const std::string& k) {
+  if (k.empty() || k.size() > 63 || !std::isalpha(static_cast<unsigned char>(k[0]))) return false;
+  return std::all_of(k.begin(), k.end(), [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_'; });
+}
+
+mxArray* numbers_out(const gx::NumbersView& t, const std::string& prefix) {
+  const std::vector<std::string> keys = t.keys(prefix);
+  std::vector<const char*> names;
+  for (const std::string& k : keys) {
+    if (!is_field_name(k)) {
+      usage("the key " + (prefix.empty() ? k : prefix + "/" + k) + " is not a MATLAB field name");
+    }
+    names.push_back(k.c_str());
+  }
+  mxArray* out = mxCreateStructMatrix(1, 1, static_cast<int>(names.size()), names.data());
+  for (size_t i = 0; i < keys.size(); ++i) {
+    mxSetFieldByNumber(out, 0, static_cast<int>(i), number_out(t, prefix.empty() ? keys[i] : prefix + "/" + keys[i]));
+  }
+  return out;
+}
+
+// --- reading -------------------------------------------------------------------
+
+// Values in their class and the uint8 reason codes, both of the block's
+// extents.
+template <class T>
+void block_out(const gx::Block<T>& b, int nlhs, mxArray* plhs[]) {
+  plhs[0] = matlab_array(b.values, b.shape);
+  if (nlhs > 1) plhs[1] = matlab_array(b.reasons, b.shape);
+}
+
+mxArray* description_out(const gx::Description& d) {
+  const char* fields[] = {"units", "support", "dtype", "dimensions", "size"};
+  mxArray* out = mxCreateStructMatrix(1, 1, 5, fields);
+  mxSetField(out, 0, "units", mxCreateString(d.units.c_str()));
+  mxSetField(out, 0, "support", mxCreateString(d.support.c_str()));
+  mxSetField(out, 0, "dtype", mxCreateString(class_name(d.dtype)));
+  mxSetField(out, 0, "dimensions", dimensions_out(d.dimensions));
+  mxSetField(out, 0, "size", size_row(d.shape()));
+  return out;
+}
+
+mxArray* expected_out(const std::vector<gx::Expected>& xs) {
+  const char* fields[] = {"result", "units", "dtype", "dimensions", "entities", "size"};
+  mxArray* out = mxCreateStructMatrix(1, xs.size(), 6, fields);
+  for (size_t k = 0; k < xs.size(); ++k) {
+    mxSetField(out, k, "result", mxCreateString(xs[k].result.c_str()));
+    mxSetField(out, k, "units", mxCreateString(xs[k].units.c_str()));
+    mxSetField(out, k, "dtype", mxCreateString(class_name(xs[k].dtype)));
+    mxSetField(out, k, "dimensions", dimensions_out(xs[k].dimensions));
+    mxSetField(out, k, "entities", int64_column(xs[k].entities));
+    mxSetField(out, k, "size", size_row(xs[k].shape()));
+  }
+  return out;
+}
+
+int collection(const std::string& what) {
+  if (what == "supports") return GAMUT_EXCHANGE_SUPPORTS;
+  if (what == "quantities") return GAMUT_EXCHANGE_QUANTITIES;
+  if (what == "correspondences") return GAMUT_EXCHANGE_CORRESPONDENCES;
+  if (what == "axes") return GAMUT_EXCHANGE_AXES;
+  if (what == "row_labels") return GAMUT_EXCHANGE_ROW_LABELS;
+  if (what == "mesh_labels") return GAMUT_EXCHANGE_MESH_LABELS;
+  usage("the collection is supports, quantities, correspondences, axes, row_labels or mesh_labels");
+}
+
+// --- writing -------------------------------------------------------------------
+
+std::string shape_refusal(const std::string& what, const mxArray* v, const gx::Plan& p) {
+  std::string roles;
+  for (const int r : p.roles) roles += (roles.empty() ? "" : ", ") + std::string(role_name(r));
+  return what + " of size " + shown(extents(v)) + " given, " + shown(p.shape) + " required (" + roles +
+         "); nothing is reshaped or transposed";
+}
+
+std::vector<gx::Answer> answers_in(const mxArray* a) {
+  if (a == nullptr || !mxIsStruct(a)) {
+    usage("answers must be a struct array of result, units, dimensions, entities and values");
+  }
+  std::vector<gx::Answer> out;
+  for (size_t k = 0, n = mxGetNumberOfElements(a); k < n; ++k) {
+    gx::Answer x;
+    x.result = text(field(a, k, "result", "an answer"), "an answer's result");
+    const std::string& what = x.result;
+    x.units = text(field(a, k, "units", what), what + " units");
+    x.dimensions = dimensions_in(field(a, k, "dimensions", what), what);
+    const mxArray* e = mxGetField(a, k, "entities");
+    if (!(e == nullptr || ((mxIsDouble(e) || mxIsInt64(e)) && mxIsEmpty(e)))) x.entities = ids(e, what + " entity IDs");
+    const mxArray* v = field(a, k, "values", what);
+    const std::vector<int64_t> shape = gx::shape_of(x.dimensions);
+    by_dtype(dtype_of(v), what + " values", [&](auto t) {
+      using T = decltype(t);
+      if (!fits(v, shape)) {
+        usage(what + ": values of size " + shown(extents(v)) + " given for the declared extents " + shown(shape) +
+              "; nothing is reshaped or transposed");
+      }
+      x.values = c_order<T>(v, shape);
+    });
+    out.push_back(std::move(x));
+  }
+  return out;
+}
+
+// --- commands ------------------------------------------------------------------
+
+void dispatch(int nlhs, mxArray* plhs[], int nrhs, const mxArray* prhs[]) {
+  if (nrhs < 1) usage("gamutexchange_mex(command, ...)");
+  const std::string cmd = text(prhs[0], "the command");
+  auto arg = [&](int i) -> const mxArray* { return i < nrhs ? prhs[i] : nullptr; };
+  for (int i = 1; i < nrhs; ++i) {
+    if (mxIsSparse(prhs[i])) usage("a sparse array is not taken; give full(...)");
+  }
+
+  // Files and objects.
+  if (cmd == "format") {
+    plhs[0] = mxCreateString(gx::format().c_str());
+  } else if (cmd == "identify") {
+    switch (gx::identify(text(arg(1), "the path"))) {
+      case GAMUT_EXCHANGE_V1_DATA: plhs[0] = mxCreateString("v1_data"); break;
+      case GAMUT_EXCHANGE_V1_MODEL: plhs[0] = mxCreateString("v1_model"); break;
+      case GAMUT_EXCHANGE_STUDY: plhs[0] = mxCreateString("study"); break;
+      case GAMUT_EXCHANGE_CONTRACT: plhs[0] = mxCreateString("contract"); break;
+      default: plhs[0] = mxCreateString("unknown"); break;
+    }
+  } else if (cmd == "new_study") {
+    mxArray* out = new_handle();
+    plhs[0] = hold(out, gx::Study());
+  } else if (cmd == "open_study" || cmd == "open_contract") {
+    const std::string path = text(arg(1), "the path");
+    mxArray* out = new_handle();
+    if (cmd == "open_study") {
+      plhs[0] = hold(out, gx::open(path));
+    } else {
+      plhs[0] = hold(out, gx::open_contract(path));
+    }
+  } else if (cmd == "release") {
+    const mxArray* a = arg(1);
+    if (a != nullptr && mxIsUint64(a) && mxGetNumberOfElements(a) == 1 &&
+        g_objects.erase(*static_cast<const std::uint64_t*>(mxGetData(a))) != 0 && g_objects.empty()) {
+      mexUnlock();
+    }
+
+  // Building a study.
+  } else if (cmd == "set_text") {
+    const std::string key = text(arg(2), "the key");
+    builder(arg(1)).set_text(key, text_or_none(arg(3), key));
+  } else if (cmd == "set_revision") {
+    builder(arg(1)).set_revision(whole(arg(2), "the revision"), whole_or_none(arg(3), "the parent revision"));
+  } else if (cmd == "set_rows") {
+    builder(arg(1)).set_rows(ids(arg(2), "row IDs"));
+  } else if (cmd == "add_support") {
+    // points: sites x dimensions
+    const mxArray* p = arg(5);
+    if (p == nullptr || dtype_of(p) != GAMUT_FLOAT64 || mxGetNumberOfDimensions(p) != 2) {
+      usage("points must be a real double matrix, sites x dimensions");
+    }
+    const std::vector<int64_t> shape = extents(p);
+    builder(arg(1)).add_support(text(arg(2), "the name"), text(arg(3), "the units"), shape[1],
+                                ids(arg(4), "site IDs"), c_order<double>(p, shape));
+  } else if (cmd == "add_coordinate_axis") {
+    builder(arg(1)).add_coordinate_axis(text(arg(2), "the name"), text(arg(3), "the units"),
+                                        doubles(arg(4), "the coordinates"));
+  } else if (cmd == "add_label_axis") {
+    builder(arg(1)).add_label_axis(text(arg(2), "the name"), texts(arg(3), "the labels"));
+  } else if (cmd == "add_index_axis") {
+    builder(arg(1)).add_index_axis(text(arg(2), "the name"), whole(arg(3), "the length"));
+  } else if (cmd == "add_typed_quantity") {
+    // s, name, units, values, axes, support ('' for row values), reasons ([] for none)
+    gx::Study& s = builder(arg(1));
+    const std::string name = text(arg(2), "the name"), units = text(arg(3), "the units");
+    const std::vector<std::string> axes = texts(arg(5), "the axes");
+    const std::string support = text(arg(6), "the support");
+    const mxArray* v = arg(4);
+    const mxArray* r = arg(7);
+    if (v == nullptr) usage(name + " values are missing");
+    const int dtype = dtype_of(v);
+    by_dtype(dtype, name + " values", [&](auto t) {
+      using T = decltype(t);
+      const gx::Plan plan = s.plan(name, units, support, axes, dtype,
+                                   support.empty() ? GAMUT_EXCHANGE_ROW_VALUES : GAMUT_EXCHANGE_SITE_VALUES);
+      if (!fits(v, plan.shape)) usage(shape_refusal(name + ": values", v, plan));
+      std::vector<uint8_t> reasons;
+      if (!is_none(r)) {
+        if (!mxIsUint8(r) || mxIsComplex(r)) usage(name + ": reasons must be uint8 codes");
+        if (!fits(r, plan.shape)) usage(shape_refusal(name + ": reasons", r, plan));
+        reasons = c_order<uint8_t>(r, plan.shape);
+      }
+      s.add_typed_quantity<T>(name, units, plan.shape, c_order<T>(v, plan.shape), axes, support, reasons);
+    });
+  } else if (cmd == "add_constant") {
+    gx::Study& s = builder(arg(1));
+    const std::string name = text(arg(2), "the name"), units = text(arg(3), "the units");
+    const mxArray* v = arg(4);
+    if (v == nullptr || mxGetNumberOfElements(v) != 1) usage(name + ": a constant is one value");
+    by_dtype(dtype_of(v), name, [&](auto t) {
+      using T = decltype(t);
+      s.add_constant<T>(name, units, *static_cast<const T*>(mxGetData(v)));
+    });
+  } else if (cmd == "declare_input") {
+    // s, name, role ([] clears), bounds ([] or [lower upper])
+    gx::Study& s = builder(arg(1));
+    const std::string name = text(arg(2), "the name");
+    const std::optional<std::string> role = text_or_none(arg(3), "the role");
+    const mxArray* b = arg(4);
+    if (is_none(b)) {
+      s.declare_input(name, role);
+    } else {
+      if (!role) usage(name + ": bounds need a role");
+      const std::vector<double> bounds = doubles(b, "the bounds");
+      if (bounds.size() != 2) usage(name + ": the bounds are [lower upper]");
+      s.declare_input(name, *role, bounds[0], bounds[1]);
+    }
+
+  // New files from any study.
+  } else if (cmd == "create") {
+    plhs[0] = mxCreateString(study_view(arg(1)).create(text(arg(2), "the path")).c_str());
+  } else if (cmd == "create_contract") {
+    // layout, model_id, revision, operations, path, parent ([] for none)
+    const gx::StudyView s = study_view(arg(1));
+    const std::string model = text(arg(2), "the model_id");
+    const int64_t revision = whole(arg(3), "the revision");
+    const mxArray* ops = arg(4);
+    const std::string path = text(arg(5), "the path");
+    const std::optional<int64_t> parent = whole_or_none(arg(6), "the parent revision");
+    if (ops == nullptr || !mxIsStruct(ops)) usage("operations must be a struct array of name, type, inputs and results");
+    const size_t n = mxGetNumberOfElements(ops);
+    std::vector<gx::Numbers> numbers;
+    numbers.reserve(n);   // the operations point into it
+    std::vector<gx::Operation> operations;
+    for (size_t k = 0; k < n; ++k) {
+      gx::Operation op;
+      op.name = text(field(ops, k, "name", "an operation"), "an operation's name");
+      op.type = text(field(ops, k, "type", op.name), op.name + " type");
+      op.inputs = texts(field(ops, k, "inputs", op.name), op.name + " inputs");
+      op.results = pairs(field(ops, k, "results", op.name), op.name + " results");
+      if (const mxArray* data = mxGetField(ops, k, "numbers"); !is_none(data)) {
+        numbers.emplace_back();
+        fill(numbers.back(), "", data);
+        op.numbers = &numbers.back();
+      }
+      if (const mxArray* r = mxGetField(ops, k, "repr"); !is_none(r)) op.repr = text(r, op.name + " repr");
+      operations.push_back(std::move(op));
+    }
+    plhs[0] = mxCreateString(s.create_contract(model, revision, operations, path, parent).c_str());
+
+  // Reading any study.
+  } else if (cmd == "text") {
+    const std::optional<std::string> v = study_view(arg(1)).text(text(arg(2), "the key"));
+    plhs[0] = mxCreateString(v.value_or("").c_str());
+    if (nlhs > 1) plhs[1] = mxCreateLogicalScalar(v.has_value());
+  } else if (cmd == "revision") {
+    const auto [revision, parent] = study_view(arg(1)).revision();
+    plhs[0] = revision ? int64_scalar(*revision) : none();
+    if (nlhs > 1) plhs[1] = parent ? int64_scalar(*parent) : none();
+  } else if (cmd == "rows") {
+    plhs[0] = int64_column(study_view(arg(1)).rows());
+  } else if (cmd == "names") {
+    plhs[0] = cell_column(study_view(arg(1)).names(collection(text(arg(2), "the collection"))));
+  } else if (cmd == "describe") {
+    plhs[0] = description_out(study_view(arg(1)).describe(text(arg(2), "the name")));
+  } else if (cmd == "values" || cmd == "block" || cmd == "constant") {
+    const gx::StudyView s = study_view(arg(1));
+    const std::string name = text(arg(2), "the name");
+    const std::vector<int64_t> rows = cmd == "block" ? ids(arg(3), "row IDs") : std::vector<int64_t>();
+    by_dtype(s.describe(name).dtype, name, [&](auto t) {
+      using T = decltype(t);
+      if (cmd == "constant") {
+        plhs[0] = matlab_array(std::vector<T>{s.constant<T>(name)}, {});
+      } else {
+        block_out(cmd == "values" ? s.typed_values<T>(name) : s.block<T>(name, rows), nlhs, plhs);
+      }
+    });
+  } else if (cmd == "support") {
+    const gx::Support p = study_view(arg(1)).support(text(arg(2), "the name"));
+    const char* fields[] = {"units", "dimensions", "siteIds", "points"};
+    plhs[0] = mxCreateStructMatrix(1, 1, 4, fields);
+    mxSetField(plhs[0], 0, "units", mxCreateString(p.units.c_str()));
+    mxSetField(plhs[0], 0, "dimensions", mxCreateDoubleScalar(static_cast<double>(p.dimensions)));
+    mxSetField(plhs[0], 0, "siteIds", int64_column(p.site_ids));
+    mxSetField(plhs[0], 0, "points",
+               matlab_array(p.points, {static_cast<int64_t>(p.site_ids.size()), p.dimensions}));
+  } else if (cmd == "axis") {
+    const gx::Axis x = study_view(arg(1)).axis(text(arg(2), "the name"));
+    const char* kind = x.kind == GAMUT_EXCHANGE_COORDINATES ? "coordinates"
+                       : x.kind == GAMUT_EXCHANGE_LABELS    ? "labels"
+                                                            : "index";
+    const char* fields[] = {"kind", "units", "length", "coordinates", "labels"};
+    plhs[0] = mxCreateStructMatrix(1, 1, 5, fields);
+    mxSetField(plhs[0], 0, "kind", mxCreateString(kind));
+    mxSetField(plhs[0], 0, "units", mxCreateString(x.units.c_str()));
+    mxSetField(plhs[0], 0, "length", mxCreateDoubleScalar(static_cast<double>(x.length)));
+    mxSetField(plhs[0], 0, "coordinates", matlab_array(x.coordinates, {static_cast<int64_t>(x.coordinates.size())}));
+    mxSetField(plhs[0], 0, "labels", cell_column(x.labels));
+  } else if (cmd == "input") {
+    const std::optional<gx::Input> in = study_view(arg(1)).input(text(arg(2), "the name"));
+    if (!in) {
+      plhs[0] = none();
+    } else {
+      const char* fields[] = {"role", "bounds"};
+      plhs[0] = mxCreateStructMatrix(1, 1, 2, fields);
+      mxSetField(plhs[0], 0, "role", mxCreateString(in->role.c_str()));
+      mxArray* bounds = none();
+      if (in->bounds) {
+        bounds = mxCreateDoubleMatrix(1, 2, mxREAL);
+        mxGetPr(bounds)[0] = in->bounds->first;
+        mxGetPr(bounds)[1] = in->bounds->second;
+      }
+      mxSetField(plhs[0], 0, "bounds", bounds);
+    }
+  } else if (cmd == "attribution") {
+    const std::optional<gx::Attribution> a = study_view(arg(1)).attribution();
+    if (!a) {
+      plhs[0] = none();
+    } else {
+      const char* fields[] = {"model", "query", "operations"};
+      plhs[0] = mxCreateStructMatrix(1, 1, 3, fields);
+      mxSetField(plhs[0], 0, "model", identity_out(a->model));
+      mxSetField(plhs[0], 0, "query", identity_out(a->query));
+      mxSetField(plhs[0], 0, "operations", operations_out(a->operations));
+    }
+
+  // Contracts.
+  } else if (cmd == "identity") {
+    plhs[0] = identity_out(owned<gx::Contract>(arg(1), "contract").identity());
+  } else if (cmd == "parent_revision") {
+    const std::optional<int64_t> parent = owned<gx::Contract>(arg(1), "contract").parent_revision();
+    plhs[0] = parent ? int64_scalar(*parent) : none();
+  } else if (cmd == "operations") {
+    plhs[0] = operations_out(owned<gx::Contract>(arg(1), "contract").operations());
+  } else if (cmd == "numbers") {
+    const gx::Contract& c = owned<gx::Contract>(arg(1), "contract");
+    const gx::NumbersView t = c.numbers(text(arg(2), "the operation"));
+    // An operation stored without data has no dictionary to read.
+    plhs[0] = t.handle() != nullptr ? numbers_out(t, "") : mxCreateStructMatrix(1, 1, 0, nullptr);
+  } else if (cmd == "copy") {
+    plhs[0] = mxCreateString(owned<gx::Contract>(arg(1), "contract").copy(text(arg(2), "the path")).c_str());
+  } else if (cmd == "prepare_request") {
+    // contract, query, rows, result_id, result_revision
+    const gx::Contract& c = owned<gx::Contract>(arg(1), "contract");
+    const gx::StudyView query = study_view(arg(2));
+    const std::vector<int64_t> rows = ids(arg(3), "row IDs");
+    const std::string id = text(arg(4), "the result_id");
+    const int64_t revision = whole(arg(5), "the result revision");
+    mxArray* out = new_handle();
+    plhs[0] = hold(out, c.prepare_request(query, rows, id, revision));
+
+  // Requests.
+  } else if (cmd == "request_rows") {
+    plhs[0] = int64_column(owned<gx::Request>(arg(1), "request").rows());
+  } else if (cmd == "expected") {
+    plhs[0] = expected_out(owned<gx::Request>(arg(1), "request").expected());
+  } else if (cmd == "request_identity") {
+    const gx::Request& r = owned<gx::Request>(arg(1), "request");
+    const std::string which = text(arg(2), "the identity");
+    if (which == "model") {
+      plhs[0] = identity_out(r.model());
+    } else if (which == "query") {
+      plhs[0] = identity_out(r.query());
+    } else if (which == "result") {
+      plhs[0] = identity_out(r.result());
+    } else {
+      usage("the identity is model, query or result");
+    }
+  } else if (cmd == "publish") {
+    // request, rows, answers, path
+    const gx::Request& r = owned<gx::Request>(arg(1), "request");
+    const std::vector<int64_t> rows = ids(arg(2), "row IDs");
+    const std::vector<gx::Answer> answers = answers_in(arg(3));
+    plhs[0] = mxCreateString(r.publish(rows, answers, text(arg(4), "the path")).c_str());
+  } else {
+    usage("unknown command \"" + cmd + "\"");
+  }
+}
+
+// The core's message, after the path it concerns; the rule is in the
+// identifier.
+std::string message_of(const gamut::Error& x) {
+  std::string m = x.what();
+  const std::string ruled = x.rule() + ": ";
+  if (!x.rule().empty() && m.compare(0, ruled.size(), ruled) == 0) m.erase(0, ruled.size());
+  return x.path().empty() ? m : x.path() + ": " + m;
+}
+
+}  // namespace
+
+void mexFunction(int nlhs, mxArray* plhs[], int nrhs, const mxArray* prhs[]) {
+  static const bool at_exit = (mexAtExit(release_all), true);
+  (void)at_exit;
+  // The error is copied to fixed storage and every C++ object of the call is
+  // gone before mexErrMsgIdAndTxt, which leaves without running destructors.
+  static char id[64];
+  static char message[4096];
+  bool failed = false;
+  {
+    std::string i, m;
+    try {
+      dispatch(nlhs, plhs, nrhs, prhs);
+    } catch (const Refusal& x) {
+      failed = true;
+      i = x.id;
+      m = x.message;
+    } catch (const gamut::Error& x) {
+      failed = true;
+      i = "gamutexchange:" + (x.rule().empty() ? std::string("error") : x.rule());
+      m = message_of(x);
+    } catch (const std::exception& x) {
+      failed = true;
+      i = "gamutexchange:error";
+      m = x.what();
+    }
+    if (failed) {
+      std::snprintf(id, sizeof id, "%s", i.c_str());
+      std::snprintf(message, sizeof message, "%s", m.c_str());
+    }
+  }
+  if (failed) mexErrMsgIdAndTxt(id, "%s", message);
+}
