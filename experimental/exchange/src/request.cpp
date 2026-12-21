@@ -392,10 +392,8 @@ Request::Request(const Contract& model, const Study& query, const std::vector<st
 
   std::set<std::string> given;
   for (const auto& op : model.operations) {
-    Operation& kept = operations_[op.first];
-    kept.type = op.second.type;
-    kept.inputs = op.second.inputs;
-    kept.outputs = op.second.outputs;
+    // The binding alone: the repr and the numbers stay in the contract.
+    operations_.emplace(op.first, static_cast<const Binding&>(op.second));
     for (const auto& out : op.second.outputs) given.insert(out.first);
   }
   std::set<std::string> supports;
@@ -463,6 +461,14 @@ Study Request::answered(Borrowed<std::int64_t> rows, const std::vector<Answer>& 
         by_result[k]->values);
     out.quantities.push_back(std::move(q));
   }
+  out.metadata.file_id = identity_.result_id;
+  out.metadata.revision = identity_.result_revision;
+  Attribution& a = out.attribution.emplace();
+  a.model_id = identity_.model_id;
+  a.model_revision = identity_.model_revision;
+  a.query_id = identity_.query_id;
+  a.query_revision = identity_.query_revision;
+  a.operations = operations_;
   validate(out);
   return out;
 }

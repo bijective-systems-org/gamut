@@ -1541,10 +1541,14 @@ bool operator==(const Relation& a, const Relation& b) {
          a.with_respect_to == b.with_respect_to && same_q;
 }
 
+bool operator==(const Binding& a, const Binding& b) {
+  return a.type == b.type && a.inputs == b.inputs && a.outputs == b.outputs;
+}
+
 bool operator==(const Attribution& a, const Attribution& b) {
   return a.op == b.op && a.model_id == b.model_id && a.model_revision == b.model_revision &&
          a.query_id == b.query_id && a.query_revision == b.query_revision &&
-         a.input == b.input && a.output == b.output;
+         a.input == b.input && a.output == b.output && a.operations == b.operations;
 }
 
 // The message is built only for the value refused.
@@ -1689,9 +1693,11 @@ void check_distinct_sources(const std::string& model_id, std::int64_t model_revi
        path);
 }
 
-// The shape a prediction has: its own identity, no parent, the two supports
-// and the two quantities it names, the input on one support and the output
-// on the other, and nothing else. The values are not recomputed.
+// The shape a prediction has: its own identity, no parent and its requested
+// rows. With bindings, what they bind and no missing value; in the one-field
+// form, the two supports and the two quantities it names, the input on one
+// support and the output on the other, and nothing else. The values are not
+// recomputed.
 void check_attribution(const Study& study) {
   if (!study.attribution) return;
   const Attribution& a = *study.attribution;
@@ -1702,7 +1708,7 @@ void check_attribution(const Study& study) {
              " bytes of UTF-8 without NUL",
          path);
   };
-  check_operator(a.op, "P7", path);
+  if (!a.operations) check_operator(a.op, "P7", path);
   identity(a.model_id, "the model's file_id");
   identity(a.query_id, "the query's file_id");
   need(a.model_revision >= 1 && a.query_revision >= 1, "P7",
@@ -1718,6 +1724,24 @@ void check_attribution(const Study& study) {
        "the prediction's file_id " + quoted(*m.file_id) +
            " is the model's or the query's; a prediction is a new study",
        "file_id");
+  if (a.operations) {
+    need(a.op.empty() && a.input.empty() && a.output.empty(), "P7",
+         "a prediction names the bindings of its operations or one operator and two quantities, "
+         "never both",
+         path);
+    check_bound_layout(study, "P7");
+    for (const Quantity& q : study.quantities) {
+      const std::string qp = quantity_path(q.name);
+      need(q.reasons.empty(), "P7",
+           qp + " misses a value; a prediction is made from present inputs only and holds no "
+                "missing value",
+           qp);
+    }
+    BindingCheck check(study, a.operations->size(), "P7", "P7");
+    for (const auto& op : *a.operations) check.add(op.first, op.second);
+    check.finish();
+    return;
+  }
   need(study.supports.size() == 2 && study.quantities.size() == 2 &&
            study.correspondences.empty() && study.axes.empty() && study.labels.empty() &&
            !study.generalisation_group,
@@ -1760,6 +1784,147 @@ void check_attribution(const Study& study) {
   need(!in->round_bits && !out->round_bits, "P7",
        "a prediction's input and output cannot declare round_bits",
        path);
+}
+
+void check_bound_layout(const Study& s, const char* rule) {
+  std::set<std::string> carried;
+  for (const Quantity& q : s.quantities) {
+    if (q.association == Association::Node || q.association == Association::Cell) {
+      carried.insert(q.support);
+    }
+  }
+  for (const Support& p : s.supports) {
+    const std::string sp = support_path(p.name);
+    need(p.fixed(), rule,
+         sp + " is a " + support_kind_name(p) +
+             " support; an operation has no rule selecting its geometry, so its supports are fixed",
+         sp);
+    need(!p.site_ids.empty(), rule, sp + " has no site; an operation's support holds sites", sp);
+    need(carried.count(p.name) != 0, rule,
+         sp + " carries no field; only what the operations use is declared", sp);
+  }
+  if (!s.correspondences.empty()) {
+    throw Error(rule, "operations take or give no correspondence",
+                correspondence_path(s.correspondences[0].name));
+  }
+  if (!s.mesh_labels.empty()) {
+    throw Error(rule, "operations take or give no mesh label",
+                mesh_label_path(s.mesh_labels[0].name));
+  }
+  need(!s.generalisation_group, rule,
+       "operations name no generalisation group: which rows trained them is not their claim",
+       kGeneralisationGroupPath);
+  std::set<std::string> used_axes;
+  for (const Quantity& q : s.quantities) {
+    const std::string qp = quantity_path(q.name);
+    used_axes.insert(q.axes.begin(), q.axes.end());
+    need(!q.round_bits, rule, qp + " declares round_bits, which an operation does not carry", qp);
+    // Half a domain is the study's own refusal (X2).
+    need(q.role.empty() || q.lower || q.upper, rule,
+         qp + " declares the role " + quoted(q.role) +
+             " without limits; an operation's input declares its domain",
+         qp);
+  }
+  for (const RowLabel& l : s.labels) {
+    need(l.role == kCategoricalRole, rule,
+         label_path(l.name) + " has the role " + quoted(l.role) +
+             "; an operation's row labels are categorical inputs",
+         label_path(l.name));
+  }
+  for (const Axis& x : s.axes) {
+    need(used_axes.count(x.name) != 0, rule,
+         axis_path(x.name) + " is used by no quantity; only what the operations use is declared",
+         axis_path(x.name));
+  }
+}
+
+BindingCheck::BindingCheck(const Study& layout, std::size_t operations, const char* rule,
+                           const char* type_rule)
+    : layout_(layout), rule_(rule), type_rule_(type_rule) {
+  need(operations != 0, rule, "no operation is bound; one or more are", "operation");
+  need(operations <= kMaxOperations, "X11",
+       std::to_string(operations) + " operations are bound; this draft reads at most " +
+           std::to_string(kMaxOperations),
+       "operation");
+}
+
+void BindingCheck::add(const std::string& name, const Binding& b) {
+  const std::string path = "operation/" + name;
+  check_name(name, path);
+  check_operator(b.type, type_rule_, path + "/type");
+
+  const std::string ip = path + "/inputs";
+  need(!b.inputs.empty(), rule_, path + " takes no input; an operation takes one or more", ip);
+  need(b.inputs.size() <= kMaxPorts, "X11",
+       path + " takes " + std::to_string(b.inputs.size()) + " inputs; this draft reads at most " +
+           std::to_string(kMaxPorts),
+       ip);
+  std::set<std::string> own;
+  for (const std::string& in : b.inputs) {
+    need(own.insert(in).second, rule_, path + " takes " + quoted(in) + " twice", ip);
+    // An input quantity, a field or a row label; never a row result or a
+    // constant. Whether a field taken here is also given is decided whole.
+    if (const Quantity* q = layout_.find_quantity(in)) {
+      need(q->association != Association::Row || !q->role.empty(), rule_,
+           quantity_path(in) + " is a result; a result is never an input, so operations do not "
+                               "chain",
+           ip);
+      need(q->association != Association::Constant, rule_,
+           quantity_path(in) + " is a constant; an operation takes declared inputs only", ip);
+    } else {
+      need(layout_.find_label(in) != nullptr, rule_,
+           "the layout has no input or row label " + quoted(in), ip);
+    }
+    taken_.insert(in);
+  }
+
+  const std::string op = path + "/outputs";
+  need(!b.outputs.empty(), rule_, path + " gives no result; an operation gives one or more", op);
+  need(b.outputs.size() <= kMaxPorts, "X11",
+       path + " gives " + std::to_string(b.outputs.size()) +
+           " results; this draft reads at most " + std::to_string(kMaxPorts),
+       op);
+  for (const auto& out : b.outputs) {
+    const std::string& result = out.first;
+    const Quantity* q = layout_.find_quantity(result);
+    need(q && q->association != Association::Constant && q->role.empty(), rule_,
+         path + " gives " + quoted(result) + ", which is not a result of the layout", op);
+    check_name(out.second, op);
+    const auto owner = owners_.emplace(result, name);
+    need(owner.second, rule_,
+         quoted(result) + " is given by both " + quoted(owner.first->second) + " and " +
+             quoted(name) + "; each result has one operation",
+         quantity_path(result));
+    // The input a derivative is taken with respect to is one the operation
+    // takes, never an implicit one.
+    const std::string& wrt = q->relation.with_respect_to;
+    need(wrt.empty() || own.count(wrt) != 0, rule_,
+         quantity_path(result) + " is a derivative with respect to " + quoted(wrt) + ", which " +
+             path + " does not take",
+         quantity_path(result));
+  }
+}
+
+// Only the bindings say which way a field is used. The complete set is
+// checked so the order of the operations cannot hide a chain.
+void BindingCheck::finish() const {
+  for (const Quantity& q : layout_.quantities) {
+    if (q.association == Association::Constant) continue;
+    const std::string qp = quantity_path(q.name);
+    const bool input = taken_.count(q.name) != 0;
+    const bool result = owners_.count(q.name) != 0;
+    need(input || result, rule_, qp + " is unused by every operation", qp);
+    need(!(input && result), rule_,
+         qp + " is both an input and a result; operations cannot feed one another", qp);
+    if (!q.relation.empty()) {
+      need(result && owners_.count(q.relation.of) != 0, rule_,
+           qp + " and the quantity it describes must both be results", qp);
+    }
+  }
+  for (const RowLabel& l : layout_.labels) {
+    need(taken_.count(l.name) != 0, rule_, label_path(l.name) + " is an input no operation takes",
+         label_path(l.name));
+  }
 }
 
 void check_rows(const std::vector<std::int64_t>& rows) {

@@ -326,6 +326,10 @@ int gamut_exchange_get_attribution(const gamut_exchange* s, int* present, char* 
       return 0;
     }
     const ex::Attribution& a = *study.attribution;
+    // One operator and two quantities cannot describe operation bindings.
+    need(!a.operations,
+         "the study is a prediction from a model contract; its attribution names the bindings of "
+         "its operations, not one operator, input and output");
     text_fits(a.op, op, op_size, "the operator");
     text_fits(a.model_id, model_id, model_id_size, "the model's file_id");
     text_fits(a.query_id, query_id, query_id_size, "the query's file_id");

@@ -84,9 +84,10 @@ const std::size_t kNotePrefixBytes = sizeof kKeyedNotePrefix - 1;
 // What a file holds: absent for a study, kModelContent for a model.
 const char kContentAttr[] = "gamut_content";
 const char kModelContent[] = "model";
+// A contract's operations; in a study, a prediction's bindings alone.
 const char kOperations[] = "gamut_operators";
 // A prediction's attribution at the root of its study; the operator and
-// the two ports also on a model's payload.
+// the two ports, only in the one-field form, also on a model's payload.
 const char kOperatorAttr[] = "gamut_operator";
 const char kModelIdAttr[] = "gamut_model_id";
 const char kModelRevisionAttr[] = "gamut_model_revision";
@@ -492,12 +493,36 @@ void write_axes(File& f, const std::vector<Axis>& axes) {
   }
 }
 
+// The group of the operation `name` below gamut_operators, with its
+// binding; returns its path. Results and their keys are paired by position.
+std::string write_binding(File& f, const std::string& name, const Binding& b) {
+  const std::string path = at_root(kOperations) + "/" + name;
+  f.make_group(path);
+  f.write_attr(path, "type", text(b.type));
+  f.write_attr(path, "inputs", text(join_names(b.inputs)));
+  std::vector<std::string> results, outputs;
+  for (const auto& binding : b.outputs) {
+    results.push_back(binding.first);
+    outputs.push_back(binding.second);
+  }
+  f.write_attr(path, "results", text(join_names(results)));
+  f.write_attr(path, "outputs", text(join_names(outputs)));
+  return path;
+}
+
+// The sources at the root; then the bindings, an operation group each and
+// nothing more, or in the one-field form the operator and both quantities.
 void write_attribution(File& f, const Attribution& a) {
-  f.write_attr("/", kOperatorAttr, text(a.op));
   f.write_attr("/", kModelIdAttr, text(a.model_id));
   f.write_attr("/", kModelRevisionAttr, AttrValue::integer(a.model_revision));
   f.write_attr("/", kQueryIdAttr, text(a.query_id));
   f.write_attr("/", kQueryRevisionAttr, AttrValue::integer(a.query_revision));
+  if (a.operations) {
+    f.make_group(at_root(kOperations));
+    for (const auto& op : *a.operations) write_binding(f, op.first, op.second);
+    return;
+  }
+  f.write_attr("/", kOperatorAttr, text(a.op));
   f.write_attr("/", kInputAttr, text(a.input));
   f.write_attr("/", kOutputAttr, text(a.output));
 }
@@ -660,19 +685,9 @@ void write_contract_layout(File& f, const Contract& c) {
   f.write_attr("/", kContentAttr, text(kModelContent));
   f.make_group(at_root(kOperations));
   for (const auto& entry : c.operations) {
-    const std::string path = at_root(kOperations) + "/" + entry.first;
     const Operation& op = entry.second;
-    f.make_group(path);
-    f.write_attr(path, "type", text(op.type));
+    const std::string path = write_binding(f, entry.first, op);
     if (op.repr) f.write_attr(path, "repr", text(*op.repr));
-    f.write_attr(path, "inputs", text(join_names(op.inputs)));
-    std::vector<std::string> results, outputs;
-    for (const auto& binding : op.outputs) {
-      results.push_back(binding.first);
-      outputs.push_back(binding.second);
-    }
-    f.write_attr(path, "results", text(join_names(results)));
-    f.write_attr(path, "outputs", text(join_names(outputs)));
     f.make_group(path + "/data");
     internal::write_dict_group(f, path + "/data", op.numbers, true, 0, internal::Codec::Draft);
   }
@@ -753,7 +768,24 @@ class Reader {
   // gamut_kind alone; a changing or moving one selects an instance for each
   // of `rows` rows.
   std::vector<Support> read_supports(const std::vector<Named>& supports, std::size_t rows);
+  // The sources complete with, in a study holding gamut_operators, nothing
+  // else at the root, or otherwise the operator and both quantities: all or
+  // none (X2). The bindings are read_bindings'.
   std::optional<Attribution> read_attribution(const Attrs& root) const;
+  // Each group below gamut_operators, which has no attributes (X2), at most
+  // kMaxOperations of them (X11), each a group linked once (X2) with a legal
+  // name (X3): `each(name, link_name, path)` with its own name, its link
+  // below the root and its path.
+  template <class Read>
+  void each_operation(Read each);
+  // The text attributes of the operation group `link_name`: type, inputs,
+  // results, outputs and, when `repr`, repr; any other is unknown (X2).
+  std::map<std::string, std::string> operation_attributes(const std::string& link_name,
+                                                          const std::string& path,
+                                                          bool repr) const;
+  // A prediction's bindings: each operation group holds its binding and no
+  // group (X2) or other attribute (X2), each list complete (P7).
+  Bindings read_bindings();
   void read_operator(Model& m);
 
   std::vector<RawAttr> raw_attributes(const std::string& name, const std::string& subject) const;
@@ -887,6 +919,7 @@ class Reader {
   };
 
   File f_;
+  bool bindings_ = false;             // a study's gamut_operators group
   std::set<std::string> unclaimed_;   // root members not yet accounted for
   std::size_t bytes_ = 0;             // bytes of values read so far
   DimensionIds dimension_ids_;
@@ -2047,8 +2080,8 @@ Attrs Reader::root_attributes(bool& is_model) {
 }
 
 Content Reader::root_members(bool is_model) {
-  // Only a typed model has an operation group. Its other root members
-  // are the same declarations that a study holds.
+  // Only a typed model and a prediction have an operation group. Their
+  // other root members are the declarations that any study holds.
   bool operations = false;
   H5G_info_t group;
   need(H5Gget_info(f_.get(), &group) >= 0, "X2", "cannot list the root group", "");
@@ -2064,7 +2097,7 @@ Content Reader::root_members(bool is_model) {
              "; a file holds only hard links",
          "");
     need(m.links == 1, "X2", quoted(m.name) + " is reached by more than one link", "");
-    if (is_model && m.name == kOperations) {
+    if (m.name == kOperations) {
       need(m.is_group, "X2", quoted(m.name) + " must be a group", m.name);
       operations = true;
       continue;
@@ -2072,7 +2105,10 @@ Content Reader::root_members(bool is_model) {
     need(m.is_dataset, "X2", quoted(m.name) + " must be a dataset", m.name);
     unclaimed_.insert(m.name);
   }
-  if (!is_model) return Content::Study;
+  if (!is_model) {
+    bindings_ = operations;
+    return Content::Study;
+  }
   return operations ? Content::Contract : Content::Model;
 }
 
@@ -2114,8 +2150,7 @@ ReaderKind Reader::identify() {
     claim(kRow, kRow);
     return ReaderKind::Contract;
   }
-  need(!payload && !unclaimed_.count(kOperations), "X2",
-       "a study cannot hold a model payload or operations", "the file");
+  need(!payload, "X2", "a study cannot hold a model payload", "the file");
   read_attribution(root);
   claim(kRow, kRow);
   return ReaderKind::Study;
@@ -2193,20 +2228,24 @@ std::vector<Support> Reader::read_supports(const std::vector<Named>& supports, s
 }
 
 std::optional<Attribution> Reader::read_attribution(const Attrs& root) const {
-  const char* const keys[] = {kOperatorAttr,      kModelIdAttr, kModelRevisionAttr, kQueryIdAttr,
-                              kQueryRevisionAttr, kInputAttr,   kOutputAttr};
-  std::size_t present = 0;
-  for (const char* key : keys) present += root.count(key);
-  if (present == 0) return std::nullopt;
-  need(present == sizeof keys / sizeof keys[0], "X2",
+  std::size_t sources = 0, ports = 0;
+  for (const char* key : {kModelIdAttr, kModelRevisionAttr, kQueryIdAttr, kQueryRevisionAttr}) {
+    sources += root.count(key);
+  }
+  for (const char* key : {kOperatorAttr, kInputAttr, kOutputAttr}) ports += root.count(key);
+  if (sources + ports == 0 && !bindings_) return std::nullopt;
+  // Bindings stand only beside both sources, and never beside the
+  // one-field form's operator and quantities.
+  need(sources == 4 && ports == (bindings_ ? 0u : 3u), "X2",
        "the file carries part of a prediction's attribution; it carries all of it or none",
        "attribution");
   Attribution a;
-  a.op = root.at(kOperatorAttr).as_text();
   a.model_id = root.at(kModelIdAttr).as_text();
   a.model_revision = root.at(kModelRevisionAttr).as_int();
   a.query_id = root.at(kQueryIdAttr).as_text();
   a.query_revision = root.at(kQueryRevisionAttr).as_int();
+  if (bindings_) return a;
+  a.op = root.at(kOperatorAttr).as_text();
   a.input = root.at(kInputAttr).as_text();
   a.output = root.at(kOutputAttr).as_text();
   return a;
@@ -2222,6 +2261,7 @@ Study Reader::read_layout(const Attrs& root) {
   Study study;
   study.metadata = read_metadata(root);
   study.attribution = read_attribution(root);
+  if (bindings_) study.attribution->operations = read_bindings();
   // As stored, an empty one included; validation decides what it names.
   const auto group = root.find(kGeneralisationGroupAttr);
   if (group != root.end()) study.generalisation_group = group->second.as_text();
@@ -2306,49 +2346,87 @@ std::vector<internal::Member> operation_groups(const File& f, const std::string&
   return members;
 }
 
+// An operation's binding from its attributes `attrs`: the type as given,
+// empty when absent, for validation to decide; each list present and
+// nonempty (`rule`), within the limits (X11); one output key per result and
+// each result once (`rule`).
+Binding read_binding(const std::map<std::string, std::string>& attrs, const std::string& path,
+                     const char* rule) {
+  const auto names = [&](const char* key) {
+    const auto it = attrs.find(key);
+    need(it != attrs.end() && !it->second.empty(), rule, path + " needs " + key, path);
+    need(it->second.size() <= kMaxPorts * (kMaxNameBytes + 1), "X11",
+         path + " has too long a list of " + key, path);
+    return split_names(it->second);
+  };
+  Binding b;
+  const auto type = attrs.find("type");
+  if (type != attrs.end()) b.type = type->second;
+  b.inputs = names("inputs");
+  const auto results = names("results"), outputs = names("outputs");
+  need(results.size() == outputs.size(), rule, path + " needs one output key per result", path);
+  for (std::size_t k = 0; k < results.size(); ++k) {
+    need(b.outputs.emplace(results[k], outputs[k]).second, rule,
+         path + " binds " + quoted(results[k]) + " more than once", path);
+  }
+  return b;
+}
+
+template <class Read>
+void Reader::each_operation(Read each) {
+  const std::string parent = at_root(kOperations);
+  need(raw_attributes(kOperations, parent).empty(), "X2",
+       parent + " must have no attributes", parent);
+  for (const auto& member : operation_groups(f_, parent, kMaxOperations)) {
+    const std::string link_name = std::string(kOperations) + "/" + member.name;
+    const std::string path = at_root(link_name);
+    check_name(member.name, path);
+    each(member.name, link_name, path);
+  }
+}
+
+std::map<std::string, std::string> Reader::operation_attributes(const std::string& link_name,
+                                                                const std::string& path,
+                                                                bool repr) const {
+  std::map<std::string, std::string> attrs;
+  for (const RawAttr& a : raw_attributes(link_name, path)) {
+    need(a.name == "type" || (repr && a.name == "repr") || a.name == "inputs" ||
+             a.name == "results" || a.name == "outputs",
+         "X2", path + " has an unexpected attribute " + quoted(a.name), path);
+    check_text(a, path, path);
+    attrs.emplace(a.name, a.value.as_text());
+  }
+  return attrs;
+}
+
+Bindings Reader::read_bindings() {
+  Bindings out;
+  each_operation([&](const std::string& name, const std::string& link_name,
+                     const std::string& path) {
+    need(operation_groups(f_, path, 1).empty(), "X2",
+         path + " holds a group; a prediction keeps no operation's numbers", path);
+    out.emplace(name, read_binding(operation_attributes(link_name, path, false), path, "P7"));
+  });
+  return out;
+}
+
 Contract Reader::read_contract() {
   const Attrs root = read_root(Content::Contract);
   Contract c;
   c.layout = read_layout(root);
   std::size_t data_bytes = 0;
-  const std::string parent = at_root(kOperations);
-  need(raw_attributes(kOperations, parent).empty(), "X2",
-       parent + " must have no attributes", parent);
-  for (const auto& member : operation_groups(f_, parent, kMaxOperations)) {
-    const std::string name = std::string(kOperations) + "/" + member.name;
-    const std::string path = at_root(name);
-    check_name(member.name, path);
+  each_operation([&](const std::string& name, const std::string& link_name,
+                     const std::string& path) {
     const auto children = operation_groups(f_, path, 1);
     need(children.size() == 1 && children.front().name == "data", "M6",
          path + " requires a data group, even for an empty dictionary", path);
-    std::map<std::string, std::string> attrs;
-    for (const RawAttr& a : raw_attributes(name, path)) {
-      need(a.name == "type" || a.name == "repr" || a.name == "inputs" ||
-               a.name == "results" || a.name == "outputs",
-           "X2", path + " has an unexpected attribute " + quoted(a.name), path);
-      check_text(a, path, path);
-      attrs.emplace(a.name, a.value.as_text());
-    }
-    const auto names = [&](const char* key) {
-      const auto it = attrs.find(key);
-      need(it != attrs.end() && !it->second.empty(), "M6", path + " needs " + key, path);
-      need(it->second.size() <= kMaxPorts * (kMaxNameBytes + 1), "X11",
-           path + " has too long a list of " + key, path);
-      return split_names(it->second);
-    };
-    Operation& op = c.operations[member.name];
-    op.type = attrs["type"];
-    if (attrs.count("repr")) op.repr = attrs.at("repr");
-    op.inputs = names("inputs");
-    const auto results = names("results"), outputs = names("outputs");
-    need(results.size() == outputs.size(), "M6",
-         path + " needs one output key per result", path);
-    for (std::size_t k = 0; k < results.size(); ++k) {
-      need(op.outputs.emplace(results[k], outputs[k]).second, "M6",
-           path + " binds " + quoted(results[k]) + " more than once", path);
-    }
+    const auto attrs = operation_attributes(link_name, path, true);
+    Operation& op = c.operations[name];
+    static_cast<Binding&>(op) = read_binding(attrs, path, "M6");
+    const auto repr = attrs.find("repr");
+    if (repr != attrs.end()) op.repr = repr->second;
     op.numbers = read_operation_data(f_, path + "/data", data_bytes);
-  }
+  });
   validate_contract(c);
   return c;
 }

@@ -18,27 +18,16 @@
 namespace gamut_core {
 namespace exchange {
 
-// Operations a contract holds, the inputs and the results of one operation
-// each, and the bytes of an operation's repr.
-const std::size_t kMaxOperations = 64;
-const std::size_t kMaxPorts = 256;
+// The bytes of an operation's repr.
 const std::size_t kMaxReprBytes = 4096;
 
-// One operation, keyed by a local name in a namespace of its own. `type` is
-// the application's identity for it, compared exactly and never resolved;
-// `repr` an optional description of it. `inputs` names input quantities,
-// fields and categorical row labels of the layout in the order the
-// operation takes them, independent of any order in `numbers`. `outputs`
-// maps each result quantity or field it gives to the operation's own key
-// for it; two results may share a key. A field's direction is its binding
-// alone. `numbers` holds the operation's data as in gamut/1 section 12,
-// which may also hold uint8 arrays of raw bytes (Codec::Draft), possibly
-// empty, never interpreted.
-struct Operation {
-  std::string type;
+// One operation, keyed by a local name in a namespace of its own: its
+// binding (study.hpp), whose inputs are independent of any order in
+// `numbers`; `repr` an optional description of it; and `numbers`, the
+// operation's data as in gamut/1 section 12, which may also hold uint8
+// arrays of raw bytes (Codec::Draft), possibly empty, never interpreted.
+struct Operation : Binding {
   std::optional<std::string> repr;
-  std::vector<std::string> inputs;
-  std::map<std::string, std::string> outputs;
   internal::Dict numbers;
 };
 

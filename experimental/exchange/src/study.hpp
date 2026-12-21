@@ -510,18 +510,47 @@ struct Correspondence {
   std::vector<std::int64_t> to_sites;
 };
 
+// What one operation of a model computes, as a contract (SPEC.md 7.4) and a
+// prediction made from it bind it. `type` is the application's identity
+// for it, compared exactly and never resolved. `inputs` names input
+// quantities, fields and categorical row labels in the order the operation
+// takes them. `outputs` maps each result quantity or field it gives to the
+// operation's own key for it; two results may share a key. A field's
+// direction is its binding alone. Names only: an operation's description
+// and numbers belong to the contract alone.
+struct Binding {
+  std::string type;
+  std::vector<std::string> inputs;
+  std::map<std::string, std::string> outputs;
+};
+
+// The same type, inputs in the same order and outputs.
+bool operator==(const Binding& a, const Binding& b);
+inline bool operator!=(const Binding& a, const Binding& b) { return !(a == b); }
+
+// Bindings by an operation's local name, in a namespace of its own.
+using Bindings = std::map<std::string, Binding>;
+
+// Operations bound, and the inputs and the results of one operation each.
+const std::size_t kMaxOperations = 64;
+const std::size_t kMaxPorts = 256;
+
 // What a predicted study declares about its making (SPEC.md section 8):
-// the operator, the revisions of the model and of the query it names, the
-// quantity taken from the query and the one computed. Claims a reader
-// records, never verifies.
+// the file_id and revision of the model and of the query it names, and the
+// bindings of the model's operations by their local names. The one-field
+// form instead names the operator, the quantity taken from the query and
+// the one computed, and holds no bindings. Claims a reader records, never
+// verifies.
 struct Attribution {
-  std::string op;
+  std::string op;  // one-field form
   std::string model_id;
   std::int64_t model_revision = 0;
   std::string query_id;
   std::int64_t query_revision = 0;
-  std::string input;
-  std::string output;
+  std::string input;   // one-field form
+  std::string output;  // one-field form
+  // Absent in the one-field form.
+  std::optional<Bindings> operations = std::nullopt;
 };
 
 bool operator==(const Attribution& a, const Attribution& b);
@@ -941,8 +970,40 @@ void check_distinct_sources(const std::string& model_id, std::int64_t model_revi
                             const std::string& query_id, std::int64_t query_revision,
                             const std::string& path);
 // A prediction's attribution fits its study (P1, P5, P7); nothing without
-// one.
+// one. A prediction with bindings holds only what they bind, as
+// check_bound_layout and BindingCheck decide it, and no reason plane.
 void check_attribution(const Study& study);
+// A study declaring only what operations bind: fixed supports, each with
+// sites and carrying a field; no correspondence, mesh label, generalisation
+// group or round_bits; each input role with its limits; categorical row
+// labels; every axis used. Throws `rule`. Names and declarations alone are
+// read, so it may precede validate.
+void check_bound_layout(const Study& s, const char* rule);
+
+// The bindings of a set of operations against their layout, valid: added
+// one at a time, then decided whole. Each operation: its name (X3), its type
+// (`type_rule`), one to kMaxPorts distinct inputs, each an input, a field or
+// a row label of the layout and never a row result or a constant; one to
+// kMaxPorts results, each a result of the layout that no other operation
+// gives, with a legal output key (X3); a derivative's with_respect_to among
+// its own inputs. Whole: one to kMaxOperations operations; each quantity but
+// a constant taken or given, never both; a relation given beside what it
+// describes; each row label taken. Counts above a limit are X11; every other
+// refusal is `rule`.
+class BindingCheck {
+ public:
+  BindingCheck(const Study& layout, std::size_t operations, const char* rule,
+               const char* type_rule);
+  void add(const std::string& name, const Binding& b);
+  void finish() const;
+
+ private:
+  const Study& layout_;
+  const char* rule_;
+  const char* type_rule_;
+  std::map<std::string, std::string> owners_;  // each result, the operation giving it
+  std::set<std::string> taken_;
+};
 void check_rows(const std::vector<std::int64_t>& rows);
 // A support's width, the coordinates of each point, is 1 to 3 (X5).
 void check_dimensions(std::size_t dimensions, const std::string& path);

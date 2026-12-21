@@ -84,9 +84,9 @@ struct Answer {
 // select_inputs selects, the results every operation is to give and the
 // identities a published prediction names. It owns all it holds, so it
 // outlives the model and the query, and nothing in it changes once made. It
-// keeps each operation's type, inputs and outputs, never its repr or
-// numbers, and each result's declaration, never a value. The evaluator is
-// the application's and runs outside.
+// keeps each operation's binding, never its repr or numbers, and each
+// result's declaration, never a value. The evaluator is the application's
+// and runs outside.
 class Request {
  public:
   // The sources' file_id and revision as they hold them, and the result's
@@ -111,7 +111,7 @@ class Request {
           const std::string& result_id, std::int64_t result_revision);
 
   const Identity& identity() const { return identity_; }
-  const std::map<std::string, Operation>& operations() const { return operations_; }
+  const Bindings& operations() const { return operations_; }
   // What select_inputs selects, held once.
   const Study& inputs() const { return inputs_; }
 
@@ -124,17 +124,18 @@ class Request {
   // answered (P9). Then every value is present: finite and not the netCDF
   // fill value of its type (P6). Nothing is converted or realigned.
   //
-  // Returns inputs(), then the supports and axes only results use and the
-  // results with the values given, each in the layout's order, validated.
-  // It has no file_id, revision or attribution: publication takes those
-  // from identity(). A refusal leaves the request as it was, to be answered
-  // again. Nothing shows which software computed the values or that they
-  // belong to the rows and entities beside them.
+  // Returns the prediction, validated: inputs(), then the supports and axes
+  // only results use and the results with the values given, each in the
+  // layout's order; the result's file_id and revision; and an attribution
+  // naming the model's and the query's file_id and revision and operations().
+  // Its builders and revisions refuse it (P7). A refusal leaves the request
+  // as it was, to be answered again. Nothing shows which software computed
+  // the values or that they belong to the rows and entities beside them.
   Study answered(Borrowed<std::int64_t> rows, const std::vector<Answer>& answers) const;
 
  private:
   Identity identity_;
-  std::map<std::string, Operation> operations_;
+  Bindings operations_;
   Study inputs_;
   // The results' declarations, and the supports and axes only they use.
   Study results_;
