@@ -127,6 +127,19 @@ failures = 0; checks = 0;
             && strcmp(got{5, 2}, 'a key, not the marking') && strcmp(got{6, 2}, 'rig 2');
     end
 
+    % Rows big, 3 and 8 on the plate and the changing pipe, each with its
+    % cells and more sites than cells, and no mesh label yet.
+    function st = unlabelled()
+        st = gamutexchange.newStudy();
+        st.setText('marking', marking);
+        st.setRows(geoRows);
+        st.addSupport('plate', 'm', plateSites, platePoints);
+        st.setCells('plate', plate.ids, plate.types, plate.offsets, plate.nodeIds);
+        st.addChangingSupport('pipe', 'm', pipeIds, pipeGeometry, pipeSites, pipePoints, pipeSelectors);
+        st.setChangingCells('pipe', pipeCells.instanceOffsets, pipeCells.ids, pipeCells.types, ...
+            pipeCells.offsets, pipeCells.nodeIds);
+    end
+
 ok(strcmp(gamutexchange.format(), 'gamut-draft/2'), 'the gateway calls an exchange core');
 
 % Row and site IDs above 2^53 stay exact: big is not a double.
@@ -681,6 +694,97 @@ ok(sameCells(empty.changingCells('pipe'), struct('instanceOffsets', int64(0), 'i
 pc = empty.catalog('pipe');
 ok(isequal(size(pc.points), [0 2]) && isequal(pc.geometry, int64(0)), 'an empty catalog keeps its coordinates');
 empty.release();
+
+% --- labels on sites and cells ------------------------------------------------
+% Vertex IDs on the plate's sites and a patch on its cells; a segment on the
+% pipe's catalog sites and end IDs on its cells. Repeated, negative and
+% extreme codes keep their value and width.
+
+patches = {'wall'; 'outlet'; 'inlet'};
+vertexIds = [int64(-3); big; int64(-3); -big];      % plate sites 10, 11, 12, big
+patchCodes = int32([2; 0]);                         % cell 7 the inlet, cell big + 4 a wall
+segments = {'upstream'; 'downstream'};
+segmentCodes = int64([0; 1; 1; 1; 0]);              % pipe catalog sites: instance big, then 4
+endIds = [intmin('int32'); intmax('int32')];        % pipe cells 9 and big
+% A label exactly: every field, and the class of its codes and dictionary.
+isLabel = @(l, support, dimension, categories, codes) isequal(l, struct('support', support, ...
+    'dimension', dimension, 'categories', {categories}, 'codes', codes)) && isa(l.codes, class(codes)) ...
+    && isa(l.categories, class(categories));
+
+lab = unlabelled();
+refused(@() lab.addMeshLabel('vertex', 'plate', 'sites', double(vertexIds)), 'gamutexchange:usage', ...
+    'double codes refused');
+refused(@() lab.addMeshLabel('vertex', 'plate', 'sites', reshape(vertexIds, 2, 2)), 'gamutexchange:usage', ...
+    'codes of 2 x 2 refused');
+refused(@() lab.addMeshLabel('vertex', 'plate', 'site', vertexIds), 'gamutexchange:usage', ...
+    'a dimension of no such name refused');
+refused(@() lab.addMeshLabel('vertex', 'plate', 'row', vertexIds), 'gamutexchange:error', ...
+    'a label on rows refused');
+refused(@() lab.addMeshLabel('vertex', 'beam', 'sites', vertexIds), 'gamutexchange:X3', ...
+    'a support the study lacks refused');
+refused(@() lab.addMeshLabel('vertex', 'plate', 'cells', vertexIds), 'gamutexchange:X5', ...
+    'a code per site refused on the cells');
+refused(@() lab.addMeshLabel('vertex', 'plate', 'sites', [vertexIds(1:3); intmin('int64') + int64(2)]), ...
+    'gamutexchange:X8', 'the int64 fill value refused');
+refused(@() lab.addMeshLabel('end', 'pipe', 'cells', [endIds(1) + int32(1); endIds(2)]), 'gamutexchange:X8', ...
+    'the int32 fill value refused');
+ok(isempty(lab.names('mesh_labels')), 'the refused labels left none');
+lab.addMeshLabel('vertex', 'plate', 'sites', vertexIds);
+refused(@() lab.addMeshLabel('patch', 'plate', 'cells', patchCodes, {}), 'gamutexchange:error', ...
+    'a dictionary of none refused, not read as identifiers');
+refused(@() lab.addMeshLabel('patch', 'plate', 'cells', int32([2; 3]), patches), 'gamutexchange:X7', ...
+    'a code past the dictionary refused');
+refused(@() lab.addMeshLabel('patch', 'plate', 'sites', patchCodes, patches), 'gamutexchange:X5', ...
+    'a code per cell refused on the sites');
+ok(isequal(lab.names('mesh_labels'), {'vertex'}) && isLabel(lab.meshLabel('vertex'), 'plate', 'sites', [], ...
+    vertexIds), 'the refused labels left the first as it was');
+lab.addMeshLabel('patch', 'plate', 'cells', patchCodes, patches);
+lab.addMeshLabel('segment', 'pipe', 'sites', segmentCodes, segments);
+lab.addMeshLabel('end', 'pipe', 'cells', endIds, []);
+labelsPath = fullfile(tmp, 'labels.nc');
+ok(isempty(lab.create(labelsPath)), 'labels created');
+lab.release();
+
+m = gamutexchange.openStudy(labelsPath);
+ok(isequal(sort(m.names('mesh_labels')), {'end'; 'patch'; 'segment'; 'vertex'}) ...
+    && isempty(m.names('row_labels')), 'mesh label names, none a row label');
+ok(isLabel(m.meshLabel('vertex'), 'plate', 'sites', [], vertexIds), ...
+    'site IDs repeated, negative and beyond 2^53: exact, int64, no dictionary');
+ok(isLabel(m.meshLabel('patch'), 'plate', 'cells', patches, patchCodes), ...
+    'a patch per cell: every category in order, int32 codes in cell order');
+ok(isLabel(m.meshLabel('segment'), 'pipe', 'sites', segments, segmentCodes), ...
+    'a changing support: a code per catalog site');
+ok(isLabel(m.meshLabel('end'), 'pipe', 'cells', [], endIds), ...
+    'a changing support''s cells: the int32 extremes exact');
+refused(@() m.meshLabel('plate'), 'gamutexchange:', 'a support is not a mesh label');
+refused(@() m.addMeshLabel('more', 'plate', 'sites', vertexIds), 'gamutexchange:', ...
+    'an opened study refuses a label');
+
+% What a reader gives, the builder takes.
+again = unlabelled();
+for ln = m.names('mesh_labels')'
+    l = m.meshLabel(ln{1});
+    again.addMeshLabel(ln{1}, l.support, l.dimension, l.codes, l.categories);
+    ok(isLabel(again.meshLabel(ln{1}), l.support, l.dimension, l.categories, l.codes), ...
+        [ln{1} ': the reader''s struct builds the same label']);
+end
+again.release();
+m.release();
+
+% A catalog of no instances: codes of no sites are typed, and no cell label
+% is taken before cells are declared.
+bare = gamutexchange.newStudy();
+bare.setRows(noIds);
+bare.addChangingSupport('pipe', 'm', noIds, int64(0), noIds, zeros(0, 2), noIds);
+refused(@() bare.addMeshLabel('tags', 'pipe', 'sites', []), 'gamutexchange:usage', '[] is not codes of no sites');
+refused(@() bare.addMeshLabel('tags', 'pipe', 'sites', zeros(0, 3, 'int64')), 'gamutexchange:usage', ...
+    'codes of 0 x 3 refused');
+refused(@() bare.addMeshLabel('tags', 'pipe', 'cells', zeros(0, 1, 'int64')), 'gamutexchange:X14', ...
+    'a cell label before any cells refused');
+bare.addMeshLabel('tags', 'pipe', 'sites', zeros(0, 1, 'int32'), {'spare'});
+ok(isLabel(bare.meshLabel('tags'), 'pipe', 'sites', {'spare'}, zeros(0, 1, 'int32')), ...
+    'a label of no sites keeps its width and dictionary');
+bare.release();
 
 % --- declarations and a revision ----------------------------------------------
 % Keyed notes, declared precision, relations, vector components, group links

@@ -13,8 +13,8 @@
 // gamutexchange:usage.
 //
 // Arrays cross in their exact class: values double, single or int64,
-// reason codes and cell types uint8, IDs, selectors and offsets int64, row-label
-// codes int32 or int64, the width stored.  Values and points are checked against
+// reason codes and cell types uint8, IDs, selectors and offsets int64, row- and
+// mesh-label codes int32 or int64, the width stored.  Values and points are checked against
 // the shape required before they are packed from MATLAB's column-major order to
 // C order: an extent MATLAB leaves off at the end is 1, and nothing else is
 // reshaped, transposed or converted.  The gateway computes nothing.
@@ -938,6 +938,21 @@ void dispatch(int nlhs, mxArray* plhs[], int nrhs, const mxArray* prhs[]) {
     } else {
       s.add_row_label(name, role, categories, list<int64_t>(c, name + " codes", "int32 or int64"));
     }
+  } else if (cmd == "add_mesh_label") {
+    // s, name, support, dimension ('sites' or 'cells'), codes (int32 or
+    // int64, the width stored), categories ([] for signed identifiers; {}
+    // is a dictionary of none, which the library refuses)
+    gx::Study& s = builder(arg(1));
+    const std::string name = text(arg(2), "the name"), support = text(arg(3), "the support");
+    const int dimension = role_code(text(arg(4), "the dimension"), name);
+    std::optional<std::vector<std::string>> categories;
+    if (!is_none(arg(6))) categories = texts(arg(6), "the categories");
+    const mxArray* c = arg(5);
+    if (c != nullptr && mxIsInt32(c)) {
+      s.add_mesh_label(name, support, dimension, list<int32_t>(c, name + " codes", "int32 or int64"), categories);
+    } else {
+      s.add_mesh_label(name, support, dimension, list<int64_t>(c, name + " codes", "int32 or int64"), categories);
+    }
   } else if (cmd == "set_generalisation_group") {
     // s, label ([] clears)
     builder(arg(1)).set_generalisation_group(text_or_none(arg(2), "the label"));
@@ -1084,6 +1099,16 @@ void dispatch(int nlhs, mxArray* plhs[], int nrhs, const mxArray* prhs[]) {
     plhs[0] = mxCreateStructMatrix(1, 1, 3, fields);
     mxSetField(plhs[0], 0, "role", mxCreateString(l.role.c_str()));
     mxSetField(plhs[0], 0, "categories", cell_column(l.categories));
+    mxSetField(plhs[0], 0, "codes", std::visit([](const auto& v) {
+      return matlab_array(v, {static_cast<int64_t>(v.size())});
+    }, l.codes));
+  } else if (cmd == "mesh_label") {
+    const gx::MeshLabel l = study_view(arg(1)).mesh_label(text(arg(2), "the name"));
+    const char* fields[] = {"support", "dimension", "categories", "codes"};
+    plhs[0] = mxCreateStructMatrix(1, 1, 4, fields);
+    mxSetField(plhs[0], 0, "support", mxCreateString(l.support.c_str()));
+    mxSetField(plhs[0], 0, "dimension", mxCreateString(role_name(l.dimension)));
+    mxSetField(plhs[0], 0, "categories", l.categories ? cell_column(*l.categories) : none());
     mxSetField(plhs[0], 0, "codes", std::visit([](const auto& v) {
       return matlab_array(v, {static_cast<int64_t>(v.size())});
     }, l.codes));

@@ -244,6 +244,16 @@ classdef Study < handle
             gamutexchange_mex('add_row_label', s.Handle, name, role, categories, codes);
         end
 
+        function addMeshLabel(s, name, support, dimension, codes, categories)
+            %ADDMESHLABEL A code per stored site (dimension 'sites') or cell
+            %   ('cells') of support, in its stored order, catalog order on a
+            %   changing support, int32 or int64, the width stored. Without
+            %   categories, or with [], each code is a signed identifier;
+            %   with ordered categories, a zero-based position in them.
+            if nargin < 6, categories = []; end
+            gamutexchange_mex('add_mesh_label', s.Handle, name, support, dimension, codes, categories);
+        end
+
         function setGeneralisationGroup(s, label)
             %SETGENERALISATIONGROUP Names a group label as the study's
             %   generalisation group; label [] clears it.
@@ -456,6 +466,14 @@ classdef Study < handle
             %   and codes, a column of one per row in stored order, int32 or
             %   int64 as stored.
             l = gamutexchange_mex('row_label', s.Handle, name);
+        end
+
+        function l = meshLabel(s, name)
+            %MESHLABEL A mesh label as addMeshLabel takes it: support,
+            %   dimension ('sites' or 'cells'), categories, a cell column in
+            %   order or [] for signed identifiers, and codes, a column of one
+            %   per site or cell in stored order, int32 or int64 as stored.
+            l = gamutexchange_mex('mesh_label', s.Handle, name);
         end
 
         function l = generalisationGroup(s)
