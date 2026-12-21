@@ -5,6 +5,8 @@ and diagnoses as they were."""
 from __future__ import annotations
 
 import json
+import os
+import sys
 
 import h5py
 import numpy as np
@@ -142,6 +144,22 @@ def test_info_describes_a_study(tmp_path, capsys):
     assert doc["correspondences"] == [{"name": "seam", "from_support": "probes",
                                        "to_support": "wing", "pairs": 1}]
     assert "101200" not in out                   # observations stay in the file
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX filenames can contain non-UTF-8 bytes")
+def test_exchange_info_displays_the_original_path_bytes(tmp_path, capsys):
+    path = write_study(tmp_path / "cell.nc")
+    doc = json.loads(run(capsys, "info", path, "--json")[1])
+    # Some filesystems refuse this name, so exercise display after the checked open.
+    doc["file"] = os.fsdecode(b"cell-\xff.nc")
+    prefix = r"cell-\xFF.nc: gamut/2 study"
+    assert cli._exchange_human(doc).startswith(prefix)
+    if sys.platform.startswith("linux"):
+        renamed = path.rename(tmp_path / doc["file"])
+        code, out, err = run(capsys, "info", renamed)
+        assert (code, err) == (0, "") and out.startswith(prefix)
+        assert json.loads(run(capsys, "info", renamed, "--json")[1])["file"] == str(renamed)
+        assert run(capsys, "validate", renamed)[0] == 0
 
 
 def test_info_counts_a_changing_support_and_states_what_is_absent(tmp_path, capsys):

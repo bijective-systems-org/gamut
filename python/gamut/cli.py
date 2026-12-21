@@ -235,7 +235,7 @@ def _exchange_quantity(q: dict, contract: bool) -> str:
 
 def _exchange_human(doc: dict) -> str:
     safe, contract = exchange.safe, doc["kind"] == "model contract"
-    lines = [f"{safe(os.path.basename(doc['file']))}: {doc['format']} {doc['kind']}" +
+    lines = [f"{safe(os.fsencode(os.path.basename(doc['file'])))}: {doc['format']} {doc['kind']}" +
              ("" if contract else f", {_counted(doc['row_count'], 'row')}")]
 
     def line(what: str, text: str) -> None:
