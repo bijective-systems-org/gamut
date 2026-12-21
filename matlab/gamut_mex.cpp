@@ -333,7 +333,7 @@ mxArray* from_c_order(const unsigned char* src, const std::vector<int64_t>& dims
   std::size_t total = 1;
   for (const auto d : dims) total *= static_cast<std::size_t>(d);
   if (dims.size() <= 1) {
-    std::memcpy(dst, src, total * item);
+    if (total) std::memcpy(dst, src, total * item);
     return out;
   }
   // index[k] runs over dims in C order; the MATLAB offset is column-major.
