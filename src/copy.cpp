@@ -293,10 +293,7 @@ std::set<std::string> need_whole(const Reader& r, const Report& report, const st
     }
     for (const RawAttr& a : h.attributes("/notes")) {
       const std::string path = "notes/" + a.name;
-      const std::string text = strip_nul(a.raw_bytes);
-      const bool str = is_spec_string(a.type) && valid_utf8(text) &&
-                       a.type.size == std::max<std::size_t>(1, text.size());
-      if (a.too_large || !(str || is_spec_int64(a.type) || is_spec_float64(a.type))) {
+      if (a.too_large || !(is_spec_text(a) || is_spec_int64(a.type) || is_spec_float64(a.type))) {
         refuse("", path, "a note is a scalar int64, float64 or fixed-length UTF-8 string "
                          "(spec section 9.2), and this one is not");
       }

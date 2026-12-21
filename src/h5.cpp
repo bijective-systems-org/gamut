@@ -357,8 +357,10 @@ bool is_spec_string(const AttrType& t) {
 
 bool is_spec_text(const RawAttr& a) {
   const std::string& text = a.value.as_text();
+  // A failed read leaves no bytes. Empty text still occupies one byte.
   return !a.too_large && is_spec_string(a.type) && a.value.kind() == AttrValue::Kind::Str &&
-         valid_utf8(text) && a.type.size == std::max<std::size_t>(1, text.size());
+         a.raw_bytes.size() == a.type.size && valid_utf8(text) &&
+         a.type.size == std::max<std::size_t>(1, text.size());
 }
 
 bool is_spec_int64(const AttrType& t) {

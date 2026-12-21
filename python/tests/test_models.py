@@ -665,6 +665,53 @@ def test_evaluation_needs_a_model_identity(tmp_path, monkeypatch, missing):
     assert not out.exists()
 
 
+@pytest.mark.parametrize("shape", [(), (1,)])
+def test_evaluation_records_only_a_scalar_model_identity(tmp_path, monkeypatch, shape):
+    # The same UUID in a one-element array decodes as the same text, but
+    # breaks spec section 9.2: it must not become an answer's evaluated_from.
+    import h5py
+    gamut.register_model_type(Echo)
+    model, out = tmp_path / "echo.gamut", tmp_path / "predictions.gamut"
+    _echo_model(str(model))
+    with gamut.open(str(model)) as m:
+        uuid = m.describe()["file_id"].encode()
+    with h5py.File(model, "r+") as f:
+        del f.attrs["file_id"]
+        f.attrs.create("file_id", np.full(shape, uuid), dtype=h5py.string_dtype("utf-8", len(uuid)))
+    if shape:
+        assert gamut.validate(str(model)).error_ids == ["E3"]
+        monkeypatch.setattr(Echo, "call", lambda *args: pytest.fail("model was called"))
+        with pytest.raises(gamut.GamutError, match="E3: file_id"):
+            gamut.evaluate(str(model), {"x": [1.0]}, path=str(out))
+        assert not out.exists()
+    else:
+        assert not gamut.validate(str(model)).findings
+        with gamut.evaluate(str(model), {"x": [1.0]}, path=str(out)) as a:
+            assert a.describe()["evaluated_from"] == uuid.decode()
+        assert not gamut.validate(str(out)).findings
+
+
+@pytest.mark.parametrize("marking", [np.int64(1), np.array([b"a", b"b"])])
+def test_evaluation_does_not_carry_a_malformed_marking_as_none(tmp_path, monkeypatch, marking):
+    import h5py
+    gamut.register_model_type(Echo)
+    model, out = tmp_path / "echo.gamut", tmp_path / "predictions.gamut"
+    _echo_model(str(model))
+    with h5py.File(model, "r+") as f:
+        f.attrs.create("portion_marking", marking)
+    with monkeypatch.context() as m:
+        m.setattr(Echo, "call", lambda *args: pytest.fail("model was called"))
+        with pytest.raises(gamut.GamutError, match="E3: portion_marking"):
+            gamut.evaluate(str(model), {"x": [1.0]}, path=str(out))
+    assert not out.exists()
+    raw = "Example marking".encode()
+    with h5py.File(model, "r+") as f:
+        del f.attrs["portion_marking"]
+        f.attrs.create("portion_marking", np.array(raw, dtype=h5py.string_dtype("utf-8", len(raw))))
+    with gamut.evaluate(str(model), {"x": [1.0]}, path=str(out)) as a:
+        assert a.describe()["portion_marking"] == "Example marking"
+
+
 def test_coordinates_can_supply_the_only_rows(tmp_path):
     gamut.register_model_type(Echo)
     path = str(tmp_path / "geometry.gamut")

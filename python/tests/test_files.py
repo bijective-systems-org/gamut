@@ -316,6 +316,27 @@ def test_unreadable_parent_is_not_an_ordinary_append_target(tmp_path, reference)
     assert gamut.append(str(dst), str(src)) == 1
 
 
+@pytest.mark.parametrize("marking", [np.int64(1), np.array([b"a", b"b"])])
+def test_append_refuses_a_malformed_destination_marking(tmp_path, marking):
+    import h5py
+    dst, src = tmp_path / "dst.gamut", tmp_path / "src.gamut"
+    for path in (dst, src):
+        whole_source(str(path))
+    with h5py.File(dst, "r+") as h:
+        h.attrs.create("portion_marking", marking)
+    before = dst.read_bytes()
+    for stated in (None, "replacement"):
+        with pytest.raises(gamut.GamutError, match="E3: portion_marking"):
+            gamut.append(str(dst), str(src), marking=stated)
+    assert dst.read_bytes() == before
+    with h5py.File(dst, "r+") as h:
+        del h.attrs["portion_marking"]
+        h.attrs.create("portion_marking", _text("Example marking"))
+    assert gamut.append(str(dst), str(src)) == 1
+    with gamut.open(str(dst)) as f:
+        assert f.describe()["portion_marking"] == "Example marking" and f.row_count == 2
+
+
 def _unused_table(h):
     import h5py
     scale = h.create_dataset("category_extra", shape=(1,), maxshape=(None,), dtype=">f4",

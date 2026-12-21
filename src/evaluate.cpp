@@ -18,13 +18,17 @@ std::unique_ptr<Writer> begin_evaluation(const Reader& model, const std::string&
   if (s.file_id.empty()) {
     throw Error("E2", "evaluation needs the model file's file_id to record evaluated_from", "file_id");
   }
+  // Check the stored encoding before copying a declaration into the answer.
+  const auto inherited = {std::make_pair("title", s.title), std::make_pair("license", s.license),
+                          std::make_pair("references", s.references),
+                          std::make_pair("source", s.source),
+                          std::make_pair("portion_marking", s.portion_marking)};
+  check_root_text(model.file(), "file_id");
+  for (const auto& kv : inherited) check_root_text(model.file(), kv.first);
   const std::string per = s.mesh.kind.empty() ? "fixed" : per_run ? "run" : s.mesh.per;
   auto w = Writer::create(out_path, "gamut evaluate", s.mesh.kind, per);
   try {
-    for (const auto& kv : {std::make_pair("title", s.title), std::make_pair("license", s.license),
-                           std::make_pair("references", s.references),
-                           std::make_pair("source", s.source),
-                           std::make_pair("portion_marking", s.portion_marking)}) {
+    for (const auto& kv : inherited) {
       if (!kv.second.empty()) w->set_attribute(kv.first, kv.second);
     }
     w->set_attribute("evaluated_from", s.file_id);

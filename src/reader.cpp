@@ -121,6 +121,15 @@ Schema load_root(const File& f, const std::string& path) {
   return s;
 }
 
+void check_root_text(const File& f, const std::string& name) {
+  const htri_t present = H5Aexists_by_name(f.get(), "/", name.c_str(), H5P_DEFAULT);
+  need(present >= 0, "E3", "cannot check " + name, name);
+  if (present == 0) return;
+  const auto a = f.attributes("/", name.c_str());
+  need(a.size() == 1 && is_spec_text(a.front()), "E3",
+       name + " must be a scalar UTF-8 string (spec section 9.2)", name);
+}
+
 Schema load_schema(const File& f, const std::string& path) {
   Schema s = load_root(f, path);
   const DsetInfo row = f.dataset_shape("/row");

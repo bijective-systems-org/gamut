@@ -29,6 +29,10 @@ Schema load_root(const File& f, const std::string& path);
 // file (spec section 8) as soon as the root is read.
 Schema load_schema(const File& f, const std::string& path);
 
+// Inspection alone can lose the distinction between an unreadable value
+// and an absent one. Check the stored text before relying on it (E3).
+void check_root_text(const File& f, const std::string& name);
+
 class Reader {
  public:
   static std::unique_ptr<Reader> open(const std::string& path);
