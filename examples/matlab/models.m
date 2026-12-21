@@ -41,18 +41,6 @@ valid = isempty(found) || ~any(startsWith({found.rule}, 'E'));
 answers = {'no', 'yes'};
 fprintf('the answer is a valid study file: %s\n', answers{valid + 1});
 
-% The built-in model: the closest run, evaluated by the core in every language.
-model = gamut.createModel('lift_nearest.gamut', 'writer', 'example fit', 'trainedOn', {sweepId}, ...
-    'parameters', struct('alpha', struct('units', 'degree', 'lower', 0, 'upper', 10)), ...
-    'scalars', struct('cl', struct('units', '1', 'model', 'fit', 'output', 'cl')));
-model.addModel('fit', gamut.Nearest({'alpha'}, 0, 10, alpha, struct('cl', cl)), {'alpha'});
-model.close();
-
-answer = gamut.evaluate('lift_nearest.gamut', struct('alpha', [2.2; 7.9]));
-lift = answer.getScalar('cl');
-answer.close();
-fprintf('the nearest run''s lift at 2.2 and 7.9 degrees: %s\n', strjoin(compose('%.2f', lift), ' '));
-
 % Inputs outside the range the model was fitted on are evaluated, with a
 % warning (W4), and the answer says for each row how far outside it lies.
 answer = gamut.evaluate('lift_model.gamut', struct('alpha', [5; 12]));
@@ -63,17 +51,17 @@ fprintf('the model''s lift at 5 and 12 degrees: %s\n', strjoin(compose('%.2f', l
 fprintf('degrees outside the fitted range: %s\n', strjoin(compose('%g', outside), ' '));
 
 % An input of many values: a wall temperature at four stations is one array.
-walls = [300 340 380 420; 500 540 580 620];
-model = gamut.createModel('heating_nearest.gamut', 'writer', 'example fit', ...
+model = gamut.createModel('heating_model.gamut', 'writer', 'example fit', ...
     'arrays', struct('wall_t', struct('units', 'K', 'length', 4, 'role', 'condition', ...
                                       'lower', 300, 'upper', 620)), ...
     'scalars', struct('q', struct('units', 'kW m-2', 'model', 'fit', 'output', 'q')));
-model.addModel('fit', gamut.Nearest({'wall_t'}, 300, 620, walls, struct('q', [41; 35]), 4), {'wall_t'});
+model.addModel('fit', Polynomial([-0.03 52]), {'wall_t'});
 model.close();
 
-answer = gamut.evaluate('heating_nearest.gamut', struct('wall_t', [320 350 390 430; 480 530 600 640]));
+profiles = [320 350 390 430; 480 530 600 640];
+answer = gamut.evaluate('heating_model.gamut', struct('wall_t', profiles));
 q = answer.getScalar('q');
 outside = answer.outside('wall_t');
 answer.close();
-fprintf('the nearest run''s heat flux for two walls: %s kW m-2\n', strjoin(compose('%g', q), ' '));
+fprintf('heat flux for two walls: %s kW m-2\n', strjoin(compose('%g', q), ' '));
 fprintf('kelvin outside the fitted range, second wall: %s\n', strjoin(compose('%g', outside(2, :)), ' '));

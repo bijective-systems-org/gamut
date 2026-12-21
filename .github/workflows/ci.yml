@@ -3,9 +3,14 @@ name: ci
 # What this repository keeps true, on every push to main and every pull
 # request: the core and its tests, the C++ interface's among them, also
 # under the address and undefined-behaviour sanitizers; only the C
-# interface leaving the library; the wheel and the Python suite on it
+# interface leaving the library; the core beside a second HDF5 in one Linux
+# process; the wheel and the Python suite on it
 # (which runs the examples and holds the guide to them); the corpus from
 # Python, Julia and MATLAB; and the core and the wheel on macOS and Windows.
+# On each OS, .github/scripts/check_exchange.sh runs every CTest test,
+# installs the core, and reads a C++ receiver's files with the installed
+# wheel. The Linux jobs compare files from the C++, Python, Julia, Rust and
+# MATLAB receivers.
 # Packages link HDF5 statically, so every job builds the core that way,
 # with tools/build_deps.sh.
 #
@@ -34,7 +39,7 @@ jobs:
   linux:
     name: linux (core, sanitizers, wheel, Python, corpus, Julia)
     runs-on: ubuntu-24.04
-    timeout-minutes: 75
+    timeout-minutes: 105
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -69,9 +74,9 @@ jobs:
 
       - name: Only the C interface leaves the library
         run: |
-          others=$(nm -D --defined-only build/libgamut.so | awk '{print $3}' | grep -v '^gamut_' || true)
+          others=$(nm -D --defined-only build/libgamut3.so | awk '{print $3}' | grep -v '^gamut_' || true)
           test -z "$others" || { echo "also exported: $others"; exit 1; }
-          if ldd build/libgamut.so | grep hdf5; then echo "links a shared HDF5"; exit 1; fi
+          if ldd build/libgamut3.so | grep hdf5; then echo "links a shared HDF5"; exit 1; fi
 
       - name: The core under the address and undefined-behaviour sanitizers
         run: |
@@ -94,12 +99,12 @@ jobs:
         run: |
           wheel=$(ls dist/*.whl)
           for v in 3.12 3.11 3.13 3.14; do
-            spec="$wheel"; extras="pytest h5py"
-            [ "$v" = 3.12 ] && { spec="$wheel[test]"; extras=""; }
+            spec="$wheel"; extras=(pytest h5py)
+            [ "$v" = 3.12 ] && { spec="${wheel}[test]"; extras=(); }
             # The oldest NumPy pyproject.toml allows is tested, not only the newest.
-            [ "$v" = 3.11 ] && extras="pytest h5py numpy==1.26.*"
+            [ "$v" = 3.11 ] && extras=(pytest h5py 'numpy==1.26.*')
             "python$v" -m venv "$RUNNER_TEMP/venv-$v"
-            "$RUNNER_TEMP/venv-$v/bin/python" -m pip install -q "$spec" $extras
+            "$RUNNER_TEMP/venv-$v/bin/python" -m pip install -q "$spec" "${extras[@]}"
             (cd "$RUNNER_TEMP" && "$RUNNER_TEMP/venv-$v/bin/python" -m pytest -q -p no:cacheprovider \
               "$GITHUB_WORKSPACE/python/tests")
           done
@@ -107,7 +112,7 @@ jobs:
       - name: The corpus from Python
         run: |
           python corpus/generate.py "$RUNNER_TEMP/corpus"
-          GAMUT_LIBRARY="$PWD/build/libgamut.so" python corpus/check.py "$RUNNER_TEMP/corpus" | tee "$RUNNER_TEMP/corpus.txt"
+          GAMUT_LIBRARY="$PWD/build/libgamut3.so" python corpus/check.py "$RUNNER_TEMP/corpus" | tee "$RUNNER_TEMP/corpus.txt"
           grep -qE '^[1-9][0-9]* cases' "$RUNNER_TEMP/corpus.txt"
 
       - uses: julia-actions/setup-julia@fa02766e078afaaf09b14210362cee14137e6a32 # v3.0.2
@@ -116,7 +121,7 @@ jobs:
 
       - name: Julia, its examples, and the corpus from Julia
         env:
-          GAMUT_LIBRARY: ${{ github.workspace }}/build/libgamut.so
+          GAMUT_LIBRARY: ${{ github.workspace }}/build/libgamut3.so
         run: |
           julia --project=julia -e 'using Pkg; Pkg.instantiate()'
           julia --project=julia -e 'include("julia/test/runtests.jl")'
@@ -126,11 +131,11 @@ jobs:
             mkdir -p "$RUNNER_TEMP/jexample/$example"
             (cd "$RUNNER_TEMP/jexample/$example" && julia --project="$GITHUB_WORKSPACE/julia" "$GITHUB_WORKSPACE/examples/julia/$example.jl") | tee "$RUNNER_TEMP/jprinted/$example.txt"
           done
-          # The nearest model fitted in Python evaluates in Julia to the lift the
+          # The polynomial fitted in Python evaluates in Julia to the lift the
           # models page shows, and to what the Julia page shows.
           (cd "$RUNNER_TEMP/jexample/models" && "$RUNNER_TEMP/venv-3.12/bin/python" "$GITHUB_WORKSPACE/examples/07_models.py" > /dev/null)
-          (cd "$RUNNER_TEMP/jexample/models" && julia --project="$GITHUB_WORKSPACE/julia" "$GITHUB_WORKSPACE/examples/julia/nearest.jl") | tee "$RUNNER_TEMP/jprinted/nearest.txt"
-          grep -qxF "$(grep -m1 "^the nearest run's lift" docs/guide/07-models.md)" "$RUNNER_TEMP/jprinted/nearest.txt"
+          (cd "$RUNNER_TEMP/jexample/models" && julia --project="$GITHUB_WORKSPACE/julia" "$GITHUB_WORKSPACE/examples/julia/models.jl") | tee "$RUNNER_TEMP/jprinted/models.txt"
+          grep -qxF "$(grep -m1 "^the model's lift" docs/guide/07-models.md)" "$RUNNER_TEMP/jprinted/models.txt"
           "$RUNNER_TEMP/venv-3.12/bin/python" python/tests/_pages.py julia "$RUNNER_TEMP/jprinted"
           julia --project="$RUNNER_TEMP/jcorpus" -e 'using Pkg; Pkg.add(name="JSON", version="1.10"); Pkg.develop(path="julia")'
           julia --project="$RUNNER_TEMP/jcorpus" julia/test/check_corpus.jl "$RUNNER_TEMP/corpus" | tee "$RUNNER_TEMP/jcorpus.txt"
@@ -138,12 +143,13 @@ jobs:
 
       - name: Rust, its examples, and the corpus from Rust
         # The runner's stable Rust; clippy holds the code to the crates'
-        # rust-version, and gamut-sys to the declarations of gamut.h.
+        # rust-version, and gamut-sys to both C headers.
         env:
           GAMUT_LIB_DIR: ${{ github.workspace }}/build
           GAMUT_CORPUS: ${{ runner.temp }}/corpus
         run: |
           python rust/gamut-sys/generate.py --check
+          python rust/gamut-sys/test_generate.py
           (cd rust && cargo clippy --all-targets -- -D warnings && cargo test)
           # What each example prints is kept, and held to the pages that show it.
           mkdir -p "$RUNNER_TEMP/rprinted"
@@ -151,26 +157,39 @@ jobs:
             mkdir -p "$RUNNER_TEMP/rexample/$example"
             (cd "$RUNNER_TEMP/rexample/$example" && "$GITHUB_WORKSPACE/rust/target/debug/examples/$example") | tee "$RUNNER_TEMP/rprinted/$example.txt"
           done
-          # The nearest model fitted in Python, in the folder the Julia step made.
-          (cd "$RUNNER_TEMP/jexample/models" && "$GITHUB_WORKSPACE/rust/target/debug/examples/nearest") | tee "$RUNNER_TEMP/rprinted/nearest.txt"
+          # The polynomial fitted in Python, in the folder the Julia step made.
+          (cd "$RUNNER_TEMP/jexample/models" && "$GITHUB_WORKSPACE/rust/target/debug/examples/models") | tee "$RUNNER_TEMP/rprinted/models.txt"
           "$RUNNER_TEMP/venv-3.12/bin/python" python/tests/_pages.py rust "$RUNNER_TEMP/rprinted"
 
+      - name: Compare Julia and Rust deliveries with the C++ and Python receivers
+        env:
+          GAMUT_LIBRARY: ${{ github.workspace }}/build/libgamut3.so
+        run: |
+          out="$RUNNER_TEMP/receivers"
+          mkdir "$out"
+          julia --project=julia formats/gamut2/examples/receiver.jl "$out/julia"
+          rust/target/debug/examples/receiver "$out/rust"
+          python formats/gamut2/tests/receivers.py "$GAMUT_LIBRARY" "$PWD/build/exchange_receiver" \
+            "$out/julia" "$out/rust"
+
       - name: Two HDF5 copies in one process
-        if: github.event_name == 'push'
         env:
           WORK: ${{ runner.temp }}/two-hdf5
           PYTHON: python
         run: |
           sudo apt-get install -y -q libhdf5-dev     # the foreign 1.10 the test preloads
-          python -m pip install -q pint xarray netCDF4 pyvista pandas
+          python -m pip install -q xarray netCDF4 pyvista pandas
           bash tests/two_hdf5_linux.sh
+
+      - name: The core and every CTest test, the install, and the installed wheel reading a C++ delivery
+        run: bash .github/scripts/check_exchange.sh "$RUNNER_TEMP/deps" "$(ls dist/*.whl)"
 
   # MATLAB on a GitHub-hosted runner is licensed by MathWorks for public
   # repositories, with no secret and no licence token.
   matlab:
     name: matlab (suite, examples, corpus)
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 80
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -180,14 +199,16 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: zlib, HDF5 and the core, static
+      - name: zlib, HDF5 and the core, static, and the C++ receiver's files
         # MATLAB loads its own HDF5; a core with HDF5 linked in never meets it.
         run: |
           sudo apt-get update -q && sudo apt-get install -y -q ninja-build
           bash tools/build_deps.sh "$RUNNER_TEMP/deps" > "$RUNNER_TEMP/deps.log" 2>&1 || { tail -50 "$RUNNER_TEMP/deps.log"; exit 1; }
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DGAMUT_BUILD_TESTS=OFF \
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
                 -DGAMUT_STATIC_HDF5=ON -DHDF5_ROOT="$RUNNER_TEMP/deps" -DZLIB_ROOT="$RUNNER_TEMP/deps"
-          cmake --build build -j2
+          cmake --build build -j2 --target gamut exchange_receiver
+          mkdir "$RUNNER_TEMP/receivers"
+          build/exchange_receiver "$RUNNER_TEMP/receivers/cpp"
 
       - name: The corpus, and the model files the MATLAB example evaluates, written by Python
         run: |
@@ -205,7 +226,7 @@ jobs:
           release: latest
           cache: true
 
-      - name: Build the gateway, then the suite (with the examples) and the corpus
+      - name: Build the gateways, then the suite (with the examples) and the corpus
         uses: matlab-actions/run-command@bfa857648f4895aa98a446fe41c85e0788421ed5 # v3.3.0
         with:
           command: "cd matlab; build_mex; addpath(fullfile(pwd, 'tests')); run_tests; corpus = getenv('CORPUS'); run(fullfile(pwd, 'tests', 'check_corpus.m'))"
@@ -213,10 +234,26 @@ jobs:
       - name: What the MATLAB examples printed, against their pages
         run: python python/tests/_pages.py matlab "$RUNNER_TEMP/printed"
 
+      # Each exchange step runs in a fresh MATLAB process.
+      - name: The exchange suite, reading the C++ receiver's files
+        uses: matlab-actions/run-command@bfa857648f4895aa98a446fe41c85e0788421ed5 # v3.3.0
+        with:
+          command: "addpath(fullfile(pwd, 'formats', 'gamut2', 'matlab', 'tests')); run_tests(fullfile(getenv('RUNNER_TEMP'), 'receivers', 'cpp'))"
+
+      - name: The MATLAB duct receiver
+        uses: matlab-actions/run-command@bfa857648f4895aa98a446fe41c85e0788421ed5 # v3.3.0
+        with:
+          command: "addpath(fullfile(pwd, 'matlab'), fullfile(pwd, 'formats', 'gamut2', 'matlab'), fullfile(pwd, 'formats', 'gamut2', 'examples')); receiver(fullfile(getenv('RUNNER_TEMP'), 'receivers', 'matlab'))"
+
+      - name: Compare the C++ and MATLAB deliveries
+        run: |
+          python formats/gamut2/tests/receivers.py "$PWD/build/libgamut3.so" \
+            "$PWD/build/exchange_receiver" "$RUNNER_TEMP/receivers/cpp" "$RUNNER_TEMP/receivers/matlab"
+
   macos:
     name: macos (core, wheel, Python)
     runs-on: macos-15
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -229,15 +266,6 @@ jobs:
       - name: zlib and HDF5, static
         run: bash tools/build_deps.sh "$RUNNER_TEMP/deps" > "$RUNNER_TEMP/deps.log" 2>&1 || { tail -50 "$RUNNER_TEMP/deps.log"; exit 1; }
 
-      - name: The core and its tests
-        run: |
-          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DGAMUT_STATIC_HDF5=ON \
-                -DHDF5_ROOT="$RUNNER_TEMP/deps" -DZLIB_ROOT="$RUNNER_TEMP/deps"
-          cmake --build build -j3
-          ./build/core_unit_tests
-          ./build/core_writer_reader_tests
-          (cd build && ./header_tests)
-
       - name: The wheel and the Python suite on it
         run: |
           python -m pip install -q build
@@ -247,10 +275,13 @@ jobs:
           "$RUNNER_TEMP/venv/bin/python" -m pip install -q "$(ls dist/*.whl)[test]"
           cd "$RUNNER_TEMP" && "$RUNNER_TEMP/venv/bin/python" -m pytest -q -p no:cacheprovider "$GITHUB_WORKSPACE/python/tests"
 
+      - name: The core and every CTest test, the install, and the installed wheel reading a C++ delivery
+        run: bash .github/scripts/check_exchange.sh "$RUNNER_TEMP/deps" "$(ls dist/*.whl)"
+
   windows:
     name: windows (core, wheel, Python)
     runs-on: windows-2022
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -266,15 +297,6 @@ jobs:
           echo "DEPS=$deps" >> "$GITHUB_ENV"
           bash tools/build_deps.sh "$deps" > "$RUNNER_TEMP/deps.log" 2>&1 || { tail -60 "$RUNNER_TEMP/deps.log"; exit 1; }
 
-      - name: The core and its tests (Release, with the static C runtime it ships with)
-        run: |
-          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DGAMUT_STATIC_HDF5=ON \
-                -DHDF5_ROOT="$DEPS" -DZLIB_ROOT="$DEPS"
-          cmake --build build --config Release --parallel 2
-          build/Release/core_unit_tests
-          build/Release/core_writer_reader_tests
-          (cd build/Release && ./header_tests)
-
       - name: The wheel and the Python suite on it
         run: |
           python -m pip install -q build
@@ -284,3 +306,18 @@ jobs:
           py="$RUNNER_TEMP/venv/Scripts/python"
           "$py" -m pip install -q "$(ls dist/*.whl)[test]"
           cd "$RUNNER_TEMP" && "$py" -m pytest -q -p no:cacheprovider "$GITHUB_WORKSPACE/python/tests"
+
+      - name: The core and every CTest test, the install, and the installed wheel reading a C++ delivery
+        # Release, with the static C runtime the core ships with.
+        run: bash .github/scripts/check_exchange.sh "$DEPS" "$(ls dist/*.whl)"
+
+      # A pull request keeps the wheel for a few days, to try without a
+      # compiler. It is a test build, never a release file: publish.yml takes
+      # only its own wheel-* artifacts, and a tag's run uploads none of this.
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: github.event_name == 'pull_request' && !github.event.repository.private
+        with:
+          name: test-wheel-windows
+          path: dist/*.whl
+          retention-days: 3
+          if-no-files-found: error

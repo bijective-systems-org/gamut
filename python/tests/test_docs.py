@@ -14,7 +14,7 @@ import pytest
 
 import gamut
 
-from _pages import ROOT
+from _pages import ROOT, matches, sessions
 
 PAGES = sorted([*ROOT.glob("*.md"), ROOT / "llms.txt", *(ROOT / "docs").rglob("*.md"),
                 *(ROOT / "bench").glob("*.md")]) if (ROOT / "docs").is_dir() else []
@@ -56,15 +56,33 @@ def test_benchmark_page_matches_its_results():
     assert result.returncode == 0, result.stdout + result.stderr
 
 
+def _version(path: str) -> str:
+    return re.search(r'^version = "(.+)"', (ROOT / path).read_text(), re.M)[1]
+
+
+def _released() -> str:
+    """The version the pages install: this one once released, the newest
+    release the changelog records while this one is in development."""
+    package = _version("pyproject.toml")
+    changes = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+    version, status = re.search(r"^## (\d+\.\d+\.\d+) \(([^)]+)\)$", changes, re.M).groups()
+    assert version == package, f"the package is {package}, the changelog starts with {version}"
+    assert status == "unreleased" or re.fullmatch(r"\d{4}-\d\d-\d\d", status)
+    released = re.search(r"^## (\d+\.\d+\.\d+) \(\d{4}-\d\d-\d\d\)$", changes, re.M)[1]
+    return released
+
+
 @pytest.mark.skipif(not PAGES, reason="the documentation is not beside this test (an installed package)")
 def test_julia_install_names_this_release():
-    # The Julia package is added from this release's tag, so that its layer
+    # The Julia package is added from a release's tag, so that its layer
     # matches the wheel's core; each release moves the tag the pages name.
-    version = re.search(r'^version = "(.+)"', (ROOT / "julia" / "Project.toml").read_text(), re.M)[1]
+    package, julia = _version("pyproject.toml"), _version("julia/Project.toml")
+    assert julia == package, f"the Julia package is {julia}, the package {package}"
+    released = _released()
     for page in (ROOT / "README.md", ROOT / "docs" / "install.md"):
         adds = set(re.findall(r'Pkg\.add\(url="https://github\.com/bijective-systems-org/gamut", subdir="julia", rev="v([^"]+)"\)',
                               page.read_text(encoding="utf-8")))
-        assert adds == {version}, f"{page.name} adds Julia at {sorted(adds)}, not {version}"
+        assert adds == {released}, f"{page.name} adds Julia at {sorted(adds)}, not {released}"
 
 
 @pytest.mark.skipif(not PAGES, reason="the documentation is not beside this test (an installed package)")
@@ -75,13 +93,37 @@ def test_julia_package_carries_the_licence():
 
 @pytest.mark.skipif(not PAGES, reason="the documentation is not beside this test (an installed package)")
 def test_rust_install_names_this_release():
-    # The crates carry the package's version and are added from its tag.
-    package = re.search(r'^version = "(.+)"', (ROOT / "pyproject.toml").read_text(), re.M)[1]
-    crates = re.search(r'^version = "(.+)"', (ROOT / "rust" / "Cargo.toml").read_text(), re.M)[1]
+    # The crates carry the package's version and are added from a release's tag.
+    package, crates = _version("pyproject.toml"), _version("rust/Cargo.toml")
     assert crates == package, f"the Rust crates are {crates}, the package {package}"
+    released = _released()
     for page in (ROOT / "README.md", ROOT / "docs" / "install.md"):
         tags = set(re.findall(r'gamut", tag = "v([^"]+)"', page.read_text(encoding="utf-8")))
-        assert tags <= {package}, f"{page.name} adds the Rust crate at {sorted(tags)}, not v{package}"
+        assert tags == {released}, f"{page.name} adds the Rust crate at {sorted(tags)}, not v{released}"
+
+
+@pytest.mark.skipif(not PAGES, reason="the exchange guide is not beside this test")
+def test_exchange_guide(tmp_path, monkeypatch, capsys):
+    page = (ROOT / "docs/guide/exchange.md").read_text(encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    blocks = re.findall(r"^```python\n(.*?)^```", page, re.M | re.S)
+    assert len(blocks) == 2
+    for block in blocks:
+        exec(block, {})  # The reader needs only the file, not the writer's variables.
+    expected = re.search(r"^```text\n(.*?)^```", page, re.M | re.S)[1]
+    assert capsys.readouterr().out == expected
+
+    from gamut import cli
+    first = (ROOT / "docs/first-file.md").read_text(encoding="utf-8")
+    exec(re.search(r"^```python\n(.*?)^```", first, re.M | re.S)[1], {})
+    capsys.readouterr()
+    steps = sessions((ROOT / "docs/inspect.md").read_text(encoding="utf-8"))
+    assert len(steps) == 5
+    for command, lines in steps:
+        assert cli.main(command.split()[1:]) == 0
+        actual = capsys.readouterr().out.splitlines()
+        assert len(actual) == len(lines) and all(map(matches, lines, actual))
+    assert (tmp_path / "lift.csv").read_text().splitlines() == ["row,cl", "0,0.0", "1,0.22", "2,0.44"]
 
 
 def test_the_package_overview_runs(tmp_path, monkeypatch):

@@ -23,8 +23,8 @@ julia/Manifest.toml
 bench/results/raw/
 
 .DS_Store
-matlab/libgamut.*
-matlab/gamut.dll
-matlab/gamut.lib
+matlab/libgamut*.*
+matlab/gamut*.dll
+matlab/gamut*.lib
 *.mltbx
 site/

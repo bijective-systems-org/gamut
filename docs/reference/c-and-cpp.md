@@ -6,15 +6,20 @@ The library every language uses is a C++ core behind a C interface,
 interface with the names of the Python package, exceptions for errors and
 standard containers for data; C programs, and other languages that call C,
 use `gamut.h` directly. Both are installed with the library
-([installing](../install.md)); with CMake, `find_package(gamut)`
-and `gamut::gamut` are all a project needs.
+([installing](../install.md)). Use `find_package(gamut 3.0 REQUIRED)`
+and link to `gamut::gamut`.
 
 An example written in C++ has a C++ tab, quoted from a program in
 `examples/cpp`; the [examples](../guide/README.md) say which are.
-[`nearest.cpp`](https://github.com/bijective-systems-org/gamut/blob/main/examples/cpp/nearest.cpp)
-evaluates a model fitted in Python. Without CMake, one builds as
-`c++ -std=c++17 run_table.cpp -I<prefix>/include -L<prefix>/lib -lgamut
--o run_table`, `<prefix>` being where the library is installed.
+[`models.cpp`](https://github.com/bijective-systems-org/gamut/blob/main/examples/cpp/models.cpp)
+evaluates a model fitted in Python. Run
+[`07_models.py`](https://github.com/bijective-systems-org/gamut/blob/main/examples/07_models.py)
+first in the same folder to write `lift_model.gamut`. Without CMake, one builds as
+`c++ -std=c++17 run_table.cpp -I<prefix>/include -L<prefix>/lib -lgamut3
+-o run_table`, `<prefix>` being where the library is installed. The
+library is named for its major version (`libgamut3.so`,
+`libgamut3.dylib`, `gamut3.dll`). A program linked against Gamut 3
+does not find a 2.x core by that name.
 
 ## C++
 
@@ -31,7 +36,7 @@ evaluates a model fitted in Python. Without CMake, one builds as
 | `study.outside("alpha", rows=r)` | `study.outside("alpha", r)` |
 | `study.related("cl")` | `study.related("cl")`: a `gamut::Related`, its std as `std_dev` |
 | `study.select("mach > 0.7")`, `study.get_label(...)`, `study.describe(...)` | the same names |
-| `gamut.append`, `extract`, `write_copy`, `validate` | `gamut::append`, `extract`, `write_copy`, `validate` |
+| `gamut.append`, `extract`, `write_copy`, `validate` | `gamut::append`, `extract`, [`write_copy`](../guide/09-combining-files.md#write-copy), `validate` |
 | `gamut.set_marking_notice(show)` | `gamut::set_marking_notice(function)`, empty for stderr |
 
 Model files, notes and private records are written and read through
@@ -68,42 +73,58 @@ silently. `abandon()` gives up on a file on purpose.
 
 ### A model file
 
-The built-in nearest model of [models](../guide/07-models.md#the-built-in-model),
-fitted in Python, is evaluated here by the core, from the model's stored
-numbers:
+The [example](../guide/07-models.md) uses a quadratic fitted in Python.
+Check its declared type and its input before interpreting the numbers.
+The application knows that this fit has three coefficients, highest
+power first.
 
 ```cpp
-const gamut::Study model = gamut::open("lift_nearest.gamut");
+const gamut::Study model = gamut::open("lift_model.gamut");
+const auto fit = model.describe("models/fit");
+if (fit.at("type") != "example.polynomial" || fit.at("inputs") != "alpha")
+  throw std::runtime_error("expected a polynomial in alpha");
+
 gamut_error err;
 gamut_tree* tree = nullptr;
 if (gamut_model_numbers(model.handle(), "fit", &tree, &err) != 0) throw gamut::Error(err);
 const std::unique_ptr<gamut_tree, void (*)(gamut_tree*)> numbers(tree, gamut_tree_free);
 
-const char* inputs[] = {"alpha"};
-const double alpha[] = {2.2, 7.9};
-const double* columns[] = {alpha};
-const int64_t lengths[] = {2};
-double lift[2];
-if (gamut_nearest_call(numbers.get(), inputs, columns, lengths, 1, 2, "cl", lift, 2, &err) != 0)
+int dtype, rank;
+int64_t shape[8];
+if (gamut_tree_array_info(tree, "coefficients", &dtype, &rank, shape, 8, &err) != 0)
   throw gamut::Error(err);
+if (dtype != GAMUT_FLOAT64 || rank != 1 || shape[0] != 3)
+  throw std::runtime_error("expected three float64 coefficients");
+
+double c[3];
+if (gamut_tree_array(tree, "coefficients", c, sizeof c, &err) != 0) throw gamut::Error(err);
+auto lift = [&](double alpha) { return (c[0] * alpha + c[1]) * alpha + c[2]; };
+std::printf("the model's lift at 2.2 and 7.9 degrees: %.2f %.2f\n", lift(2.2), lift(7.9));
 ```
 
 ```text
-the nearest run's lift at 2.2 and 7.9 degrees: 0.22 0.88
+the model's lift at 2.2 and 7.9 degrees: 0.24 0.87
 ```
 
-`gamut_model_numbers` gives any model's numbers, whatever its type, as a
-tree read with the `gamut_tree_*` calls, for a program that computes the
-model itself. `gamut_nearest_call` evaluates the built-in model on a
-column of values for each named input, a value per row. It returns values
-only: it neither checks the inputs against the parameters' bounds nor
-writes a data file.
+`gamut_model_numbers` returns a tree for any model type. Inspect each
+array's rank, dimensions and element type before reading into a buffer.
+In a `gamut/1` model, `GAMUT_INT8` represents booleans. The
+[`gamut/2` exchange](#gamut2-exchange) also accepts `GAMUT_UINT8` for
+raw bytes in an operation's data. A tree containing those bytes cannot be saved with
+`gamut_add_model`.
 
-`evaluate` in Python, MATLAB and Julia is the core's `gamut_evaluation_*`
-calls, which a C program can make itself. The core checks the inputs,
-runs the built-in models, asks the caller for the answers of each model
-of another type, and writes the data file; `gamut.h` describes the order
-of the calls.
+To save predictions as a study, start with `gamut_evaluation_begin_external`,
+supply input columns and call `gamut_evaluation_ready`. For each model
+it returns, read the requests and inputs, run the evaluator you trust
+and submit each array in C order with `gamut_evaluation_answer_array`.
+Give the number of elements, the rank (1 to 3) and the ordered extents,
+rows first. For a scalar per row, pass rank 1 and the row count as the
+single extent. Finish with `gamut_evaluation_finish`.
+Freeing an unfinished evaluation removes its output.
+
+For old files, `gamut_nearest_check` and `gamut_nearest_output_size`
+inspect the stored tables. To evaluate one, use the same external
+evaluator interface as for any other type.
 
 ## C
 
@@ -112,9 +133,15 @@ runs in C, with no wall label, and prints the last line.
 
 ### The conventions
 
-- Every call returns 0, or returns nonzero and fills a `gamut_error` with the
-  rule of the specification it concerns (when one applies), the path of
-  what it concerns, and a message. No call keeps a pointer it was given.
+- A function that returns `int` returns 0 on success and nonzero on failure.
+  The exception is `gamut_units_valid`, which returns 1 for valid units and
+  0 otherwise.
+- A failed call fills the `gamut_error` it was given with a message and, when
+  they apply, the rule of the specification and the path of what it concerns.
+- The library keeps no pointer it was given after a call returns, with two
+  exceptions. `gamut_set_marking_notice` keeps its function and context
+  ([notes](#notes)), and an evaluation uses its model file until
+  `gamut_evaluation_free`, so keep that file open.
 - Handles are opaque: `gamut_file` for an open file, `gamut_strings` for a
   list of names.
 - Arrays are the caller's, in C order. Positions count from 0. Each array
@@ -200,15 +227,66 @@ cp at the top of the cylinder, run by run: -3.00 -2.69 -2.39 -2.10 -1.83 -1.57 -
   and can delete a file the handle created.
 - `gamut_validate`, `gamut_append`, `gamut_extract` and `gamut_write_copy` work on
   paths, as in every language; `gamut_append_marked` states the marking
-  the result carries.
+  the result carries. Appending needs the same `evaluated_from` in both
+  files, a missing one counting as empty
+  ([`gamut append`](command-line.md#building-a-file)).
 - `gamut_set_marking_notice` gives the notice on opening a marked file to
   a function of yours, called after the call's work, outside its lock; it
-  must not throw or unwind. NULL restores the default, stderr.
+  must not throw or unwind. NULL restores the default, stderr. The library
+  keeps the function and its context until another call replaces them. A
+  call underway on another thread may still use the replaced pair, so keep
+  both valid until every call underway at the replacement has returned.
 - Only the `gamut_` functions leave the library. A build with
   `GAMUT_STATIC_HDF5` carries its own HDF5, so a program that also links
   HDF5 never meets a second copy.
 
-Build it: `cc one_mesh.c -I<prefix>/include -L<prefix>/lib -lgamut -lm`.
+Build it: `cc one_mesh.c -I<prefix>/include -L<prefix>/lib -lgamut3 -lm -o one_mesh`.
+Run `./one_mesh` in a folder without a `cylinder.gamut` file. The system's
+loader must be able to find the library in `<prefix>/lib`.
 The full program is [`examples/c/one_mesh.c`](https://github.com/bijective-systems-org/gamut/blob/main/examples/c/one_mesh.c).
+
+## gamut/2 exchange
+
+Gamut 3.0.0 installs two more headers for `gamut/2`
+studies, model contracts and predictions:
+[`gamut/exchange.h`](https://github.com/bijective-systems-org/gamut/blob/main/formats/gamut2/include/gamut/exchange.h)
+for C and
+[`gamut/exchange.hpp`](https://github.com/bijective-systems-org/gamut/blob/main/formats/gamut2/include/gamut/exchange.hpp),
+namespace `gamut::exchange`, for C++17. They use the same library and
+`gamut::gamut`. `gamut.h` and `gamut.hpp` keep `gamut/1`.
+
+| Step | C | C++ |
+|---|---|---|
+| Choose a reader from the file's root | `gamut_exchange_identify` | `gamut::exchange::identify` |
+| Open a study or prediction | `gamut_exchange_open` | `gamut::exchange::open` |
+| Open a model contract | `gamut_exchange_open_contract` | `gamut::exchange::open_contract` |
+| Build and publish a study | `gamut_exchange_new`, then `gamut_exchange_create` | `gamut::exchange::Study`, then `create` |
+| Add rows as a new revision | `gamut_exchange_create_revision` | `study.create_revision` |
+| Write a model contract | `gamut_exchange_create_contract` | `study.create_contract` |
+| Ask a model for chosen rows | `gamut_exchange_prepare_request`, then `gamut_exchange_request_view` | `contract.prepare_request`, then `request.inputs()` |
+| Publish the answers as a prediction | `gamut_exchange_publish_prediction` | `request.publish` |
+
+The core checks the request and the answers. Your application computes
+every answer, in the units the contract declares. C calls that return
+`int` return 0 on success, or nonzero and fill a `gamut_error`. C++ throws
+`gamut::Error`. Both give the rule when one applies. After a C call that
+publishes a file, read the error's `message` even on success, since it can
+carry a cleanup notice. Only C writes a quantity in parts. Each header
+comments its calls.
+
+- [`receiver.cpp`](https://github.com/bijective-systems-org/gamut/blob/main/formats/gamut2/examples/receiver.cpp)
+  writes a study and a contract, computes a prediction and reads it back
+  ([build and run](https://github.com/bijective-systems-org/gamut/blob/main/formats/gamut2/README.md#use-the-library-from-c-or-c)).
+- [`identify.c`](https://github.com/bijective-systems-org/gamut/blob/main/formats/gamut2/examples/identify.c)
+  chooses a reader
+  ([run](https://github.com/bijective-systems-org/gamut/blob/main/formats/gamut2/README.md#which-reader-opens-this-file)).
+- [`evaluate_model.c`](https://github.com/bijective-systems-org/gamut/blob/main/formats/gamut2/examples/evaluate_model.c)
+  evaluates a contract for chosen rows
+  ([run](https://github.com/bijective-systems-org/gamut/blob/main/formats/gamut2/README.md#two-coupled-supports)).
+
+The guide describes
+[model contracts and predictions](../guide/exchange.md#exchange-a-model-or-a-prediction).
+[`exchange_migrate`](command-line.md#gamut2-files) checks and
+converts `gamut/1` files.
 
 Next: [Rust](rust.md).

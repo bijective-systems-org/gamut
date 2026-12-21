@@ -118,6 +118,10 @@ struct RawAttr {
   AttrValue value;
   std::string raw_bytes;   // a string attribute's stored bytes
   bool too_large = false;  // declared more elements than this build reads
+  // A scalar whose type is exactly (H5Tequal) H5T_STD_I32LE or
+  // H5T_STD_I64LE, its value read without conversion loss.
+  bool exact_int = false;
+  bool exact_bool = false;  // a signed byte read as a boolean without changing its value
 };
 
 struct DsetInfo {
@@ -247,12 +251,21 @@ class File {
   // storage, a virtual dataset), or "" when it does not; such a dataset is
   // never read (E22).
   std::string stored_outside(const std::string& path) const;
+  // Why the dataset at `path` holds more than a dimension without a
+  // variable, which is a length alone: storage for values, or a
+  // user-defined fill value, which a read returns where nothing is stored.
+  // "" when it holds neither. A writer recreates such a dimension from its
+  // length, so either would be lost.
+  std::string bare_scale_conflict(const std::string& path) const;
   std::vector<Member> members(const std::string& path) const;
   // What identifies the object at `path` in this file, whatever link reaches
   // it; empty when it cannot be read.
   std::string object_key(const std::string& path) const;
 
-  std::vector<RawAttr> attributes(const std::string& path) const;
+  std::vector<RawAttr> attributes(const std::string& path, const char* only = nullptr) const;
+  // The first of `path`'s attribute names, or "" when it has none, reading
+  // no value: for a check that refuses any attribute at all.
+  std::string first_attribute(const std::string& path) const;
   // `scales = false` skips the dimension-scale lookups, for reads.
   DsetInfo dataset_info(const std::string& path, bool scales = true) const;
   // Only the type and the shape (with maxshape): what opening a file needs,
@@ -284,6 +297,9 @@ class File {
   void make_group(const std::string& path);
   void write_attr(const std::string& path, const std::string& name,
                   const AttrValue& value);
+  // A scalar int32 attribute, for the one attribute spec section 9.2 lets
+  // be int32 when a copy keeps it so.
+  void write_int32_attr(const std::string& path, const std::string& name, std::int32_t value);
   void replace_attr(const std::string& path, const std::string& name,
                     const AttrValue& value);
   void write_raw_string_attr(const std::string& path, const std::string& name,
@@ -323,6 +339,9 @@ class File {
 
   std::string dataset_link_name(hid_t object) const;
   void remove_link(const std::string& path);
+  // Renames the link `from` to `to`, where nothing is linked yet. The
+  // object keeps its attached scales, which refer to it, not to a name.
+  void move_link(const std::string& from, const std::string& to);
 
  private:
   void build_object_index() const;
@@ -359,6 +378,7 @@ FilterPipeline pipeline_of(const DsetInfo& info);
 Id string_type(std::size_t size);
 hid_t memory_type(DType t);
 bool is_spec_string(const AttrType& t);
+bool is_spec_text(const RawAttr& a);
 bool is_spec_int64(const AttrType& t);
 bool is_spec_int32(const AttrType& t);
 bool is_spec_float64(const AttrType& t);

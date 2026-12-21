@@ -4,6 +4,8 @@ the format holds, written with the library and read back with it."""
 from __future__ import annotations
 
 import os
+import subprocess
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -275,32 +277,89 @@ def test_select_where(tmp_path):
                 f.select(bad)
 
 
-def test_notes_private_and_units(tmp_path):
-    pytest.importorskip("pint")
+def test_notes_private_and_units_as_declared(tmp_path):
     p = str(tmp_path / "u.gamut")
     with gamut.create(p, writer="t", parameters={"altitude": "km", "speed": "m s-1"},
-                       scalars={"q": "kPa"}) as s:
+                       labels={"status": {"role": "status", "categories": ["converged"]}},
+                       scalars={"q": "kPa"}, constants={"area": (12.5, "m2")}) as s:
         s.notes["solver"] = "OpenFOAM v2406"
         s.notes["iterations"] = 4000
         s.notes["residual"] = 1.5e-6
         s.set_private("project", b"\x00\x01binary\xff")
-        s.add_run({"altitude": (35000.0, "ft"), "speed": 250.0, "q": (101325.0, "Pa")})
+        s.add_run({"altitude": 10.668, "speed": 250.0, "status": "converged", "q": 101.325})
     with gamut.open(p) as f:
         assert f.notes == {"iterations": 4000, "residual": 1.5e-6, "solver": "OpenFOAM v2406"}
         assert f.private_names() == ["project"]
         assert f.get_private("project") == b"\x00\x01binary\xff"
-        np.testing.assert_allclose(f.get_parameter("altitude"), [10.668])
-        np.testing.assert_allclose(f.get_parameter("altitude", units="ft"), [35000.0])
-        np.testing.assert_allclose(f.get_parameter("speed", units="km h-1"), [900.0])
-        np.testing.assert_allclose(f.get_scalar("q"), [101.325])
-        with pytest.raises(gamut.GamutError, match="convert"):
-            f.get_scalar("q", units="m")
+        assert f.row_count == 1
+        assert [f.describe(n)["units"] for n in ("altitude", "speed", "q", "area")] == \
+            ["km", "m s-1", "kPa", "m2"]
+        assert f.get_parameter("altitude").tolist() == [10.668]
+        assert f.get_parameter("speed").tolist() == [250.0]
+        assert f.get_scalar("q").tolist() == [101.325]
+        assert f.get_label("status", 0) == "converged"
+        assert f.get_constant("area") == 12.5
+        # Both ways of asking for a conversion must fail, even for the same units.
+        for read, args, units in ((f.get_parameter, ("altitude", None), "ft"),
+                                  (f.get_scalar, ("q", None), "kPa"),
+                                  (f.get_constant, ("area",), "cm2"),
+                                  (f.get_points, (None,), "mm"),
+                                  (f.get_field, ("q", None, None, None), "Pa")):
+            with pytest.raises(TypeError):
+                read(*args, units=units)
+            with pytest.raises(TypeError):
+                read(*args, units)
     assert gamut.validate(p).findings == ()
 
 
 def test_library_path_names_the_loaded_core():
     path = Path(gamut.library_path())
     assert path.is_file() and path.name == gamut._lib._library_name()
+
+
+def test_the_core_is_named_and_versioned_for_its_major_version():
+    # Gamut 2 looks for these names, beside it and in build/: it never finds this core.
+    assert gamut._lib._library_name() not in {"libgamut.so", "libgamut.dylib", "gamut.dll"}
+    assert gamut._lib.version().split(".")[0] == str(gamut._lib.MAJOR)
+    gamut._lib._check_major("core", f"{gamut._lib.MAJOR}.0.0.dev0")
+    gamut._lib._check_major("core", f"{gamut._lib.MAJOR}.1.0")
+
+
+@pytest.mark.parametrize("version", ["2.3.2", "30.0.0", "", "unknown"])
+def test_a_core_of_another_major_version_is_refused(version):
+    with pytest.raises(ImportError, match="GAMUT_LIBRARY") as refused:
+        gamut._lib._check_major("/elsewhere/libgamut.so", version)
+    assert f"/elsewhere/libgamut.so is the Gamut {version} core" in str(refused.value)
+
+
+def _import_gamut_with(library: str) -> subprocess.CompletedProcess:
+    """`import gamut` in a new process whose GAMUT_LIBRARY is `library`."""
+    env = dict(os.environ, GAMUT_LIBRARY=library)
+    package = Path(__file__).resolve().parents[1]
+    if Path(gamut.__file__).resolve().is_relative_to(package):
+        env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(package), env.get("PYTHONPATH")]))
+    return subprocess.run([sys.executable, "-c", "import gamut"], env=env, capture_output=True,
+                          text=True, timeout=120)
+
+
+def test_an_explicit_library_that_is_missing_is_refused_on_import(tmp_path, monkeypatch):
+    if sys.platform == "darwin":
+        monkeypatch.setenv("DYLD_LIBRARY_PATH", str(Path(gamut.library_path()).parent))
+    missing = str(tmp_path / gamut._lib._library_name())
+    result = _import_gamut_with(missing)
+    assert result.returncode != 0
+    assert missing in result.stderr
+    assert "could not be loaded" in result.stderr and "GAMUT_LIBRARY" in result.stderr
+
+
+def test_an_explicit_library_that_is_not_a_core_is_refused_on_import():
+    import _ctypes
+    other = getattr(_ctypes, "__file__", None)     # a shared library with no gamut_version
+    if other is None:
+        pytest.skip("this Python's ctypes is built in, not a shared library")
+    result = _import_gamut_with(other)
+    assert result.returncode != 0
+    assert "is not a Gamut core library: it has no gamut_version" in result.stderr
 
 
 def test_portion_marking_is_free_text_under_64_kib(tmp_path):

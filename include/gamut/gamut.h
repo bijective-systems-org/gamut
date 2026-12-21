@@ -3,10 +3,24 @@
  * caller-allocated buffers, UTF-8 strings, and an error record on every
  * failure.  No C++ type and no HDF5 identifier crosses it.
  *
+ * The calls of this header read and write gamut/1 files and refuse a
+ * gamut/2 file; gamut/exchange.h, in the same library, reads and writes
+ * gamut/2.  gamut_exchange_identify tells which a file is.
+ *
+ * Within a major version of the library the layout of every struct here
+ * (gamut_error, gamut_sel) and the value of every enumerator are fixed.
+ * What later versions add comes as new types and new functions; no struct
+ * grows.  A handle belongs to the caller from the call that returns it to
+ * the call that frees it.
+ *
  * Every function returning int returns 0 on success and nonzero on
- * failure, when it fills *err if err is not NULL.  The one exception is
- * gamut_units_valid, a test that returns 1 when its units parse.  No function keeps a
- * pointer the caller passed after it returns.
+ * failure, except gamut_units_valid, a test that returns 1 when its units
+ * parse and 0 otherwise.  On failure a function that takes err fills *err
+ * if err is not NULL.
+ *
+ * The library keeps no pointer the caller passed after a call returns, with
+ * two exceptions.  gamut_set_marking_notice keeps fn and context for later
+ * calls, and an evaluation uses its model file until gamut_evaluation_free.
  *
  * Any function may be called from any thread.  Calls that reach a file
  * take turns, one at a time across the process, so threads reading
@@ -63,8 +77,11 @@ typedef struct {
   int64_t count;
 } gamut_sel;
 
-/* The library's version ("2.3.2") and the format string it writes
- * ("gamut/1").  Static strings; never freed. */
+/* The library's version ("3.0.0") and the format the calls of this
+ * header write ("gamut/1"); gamut_exchange_format gives gamut/2's.  Static
+ * strings; never freed.  The version's first number is the major version
+ * the library file is named for (libgamut3, gamut3.dll); a caller that
+ * loads the library by path checks it before any other call. */
 GAMUT_API const char* gamut_version(void);
 GAMUT_API const char* gamut_format(void);
 /* 1 when `units` parses by the grammar of spec section 13, else 0. */
@@ -83,7 +100,8 @@ GAMUT_API int gamut_create(const char* path, const char* writer, const char* mes
 /* An existing data file, to add rows.  The rows go to a copy beside it that
  * replaces it on gamut_close, so a process stopped partway leaves the file
  * as it was (spec section 11.5); a file another process is appending to is
- * refused. */
+ * refused. For a file with nonempty evaluated_from use gamut_append
+ * with rows from a file naming the same model. */
 GAMUT_API int gamut_open_append(const char* path, gamut_file** out, gamut_error* err);
 
 /* A new model file (spec section 7).  mesh_kind: NULL or "" or "shared";
@@ -168,6 +186,8 @@ GAMUT_API int gamut_batch_names(gamut_file* f, const char* label, const char* co
  * to a group member appearing for the first time (per = group). */
 GAMUT_API int gamut_batch_geometry_for_row(gamut_file* f, gamut_error* err);
 GAMUT_API int gamut_batch_geometry_for_member(gamut_file* f, const char* member, gamut_error* err);
+/* On success first_id, if non-NULL, receives the first assigned row id.
+ * An empty batch assigns no ids. Ignore first_id in that case. */
 GAMUT_API int gamut_batch_commit(gamut_file* f, int64_t* first_id, gamut_error* err);
 GAMUT_API int gamut_flush(gamut_file* f, gamut_error* err);
 
@@ -209,12 +229,19 @@ GAMUT_API int gamut_open(const char* path, gamut_file** out, gamut_error* err);
  * text is the same block in every language, the marking whole, with CR and
  * CRLF as LF and U+FFFD in place of invalid UTF-8, control characters but
  * LF and TAB, C1 controls and bidirectional overrides and isolates; path is
- * the path the call was given, sanitised the same way.  The sink is called
+ * the path the call was given, sanitized the same way.  Both strings are
+ * valid only until the sink returns.  The sink is called
  * after the call's work, outside its lock, on failure too, so it may call
  * Gamut; it must not throw or unwind.  Setting a sink, NULL included,
  * forgets which files were shown.  NULL restores the default, text and a
  * line break on stderr; a sink that does nothing turns the notice off, and
- * the program then has any duty to show the marking itself. */
+ * the program then has any duty to show the marking itself.
+ *
+ * The library keeps fn and context until another call replaces them, and
+ * calls fn on the thread whose call opened the file.  A call underway on
+ * another thread may still use the replaced pair after
+ * gamut_set_marking_notice returns.  Keep fn and context valid until every
+ * call underway at the replacement has returned. */
 typedef void (*gamut_notice_fn)(const char* path, const char* text, void* context);
 GAMUT_API void gamut_set_marking_notice(gamut_notice_fn fn, void* context);
 /* Worker threads for reading fields: raw chunks come through HDF5 one at a
@@ -291,7 +318,9 @@ GAMUT_API int gamut_tree_set_int(gamut_tree* t, const char* key, int64_t value, 
 GAMUT_API int gamut_tree_set_float(gamut_tree* t, const char* key, double value, gamut_error* err);
 GAMUT_API int gamut_tree_set_string(gamut_tree* t, const char* key, const char* value, gamut_error* err);
 /* dtype GAMUT_INT8 (booleans), GAMUT_INT32, GAMUT_INT64 or GAMUT_FLOAT64; data
- * holds count values, the product of the shape, in C order. */
+ * holds count values, the product of the shape, in C order.  A tree can also
+ * hold GAMUT_UINT8 raw bytes, for a gamut/2 operation (gamut/exchange.h);
+ * gamut_add_model refuses them. */
 GAMUT_API int gamut_tree_set_array(gamut_tree* t, const char* key, int dtype, const void* data,
                                int64_t count, int rank, const int64_t* shape, gamut_error* err);
 GAMUT_API int gamut_tree_set_strings(gamut_tree* t, const char* key, const char* const* items,
@@ -324,38 +353,33 @@ GAMUT_API int gamut_add_model(gamut_file* f, const char* id, const char* type,
  * gamut_describe(f, "models/<id>"); its numbers from here. */
 GAMUT_API int gamut_model_numbers(const gamut_file* f, const char* id, gamut_tree** out, gamut_error* err);
 
-/* The built-in nearest-neighbor model (spec section 7.5), so every
- * binding gets the same answers. */
+/* The stored data of a model of type "nearest" (spec section 7.5).  These
+ * check the format only; the library computes no model of any type.
+ * gamut_nearest_check refuses numbers that break section 7.5 (E17).
+ * gamut_nearest_output_size gives the values per point an output holds, and
+ * refuses an output that does not exist (E17). */
 GAMUT_API int gamut_nearest_check(const gamut_tree* numbers, gamut_error* err);
 GAMUT_API int gamut_nearest_output_size(const gamut_tree* numbers, const char* output,
                                     int64_t* per_row, gamut_error* err);
-/* columns[j] holds column_lengths[j] values: n_rows for a parameter, n_rows
- * x length for an array (C order); out holds out_count. */
-GAMUT_API int gamut_nearest_call(const gamut_tree* numbers, const char* const* input_names,
-                             const double* const* columns, const int64_t* column_lengths,
-                             int n_inputs, int64_t n_rows, const char* output, double* out,
-                             int64_t out_count, gamut_error* err);
 
-/* Superseded by gamut_evaluation_* below, and kept for 2.0 callers: a data
- * file declaring what the open model file declares; the caller adds the
- * rows (inputs and the models' outputs) with gamut_batch_* and closes it. */
-GAMUT_API int gamut_evaluate_begin(const gamut_file* model, const char* out_path, gamut_file** out,
-                               gamut_error* err);
-
-/* Evaluation by the core (spec section 7.4), into a new data file at
- * out_path, which must not exist and is declared at once (a model file it
+/* Evaluation driven by the caller (spec section 7.4), into a new data file
+ * at out_path, which must not exist and is declared at once (a model file it
  * cannot declare is refused before any model runs).  Give the model file's
  * inputs for `rows` rows, then gamut_evaluation_ready checks them (every parameter and
  * label given, none unknown, each the same length, label names in the model
- * file's tables, numbers exact in their dtype), runs the built-in models,
- * and lists the W4 findings (inputs outside a parameter's bounds, which are
- * evaluated) and the models the caller runs.  For each of those, the caller
+ * file's tables, numbers exact in their dtype) and lists the W4 findings
+ * (inputs outside a parameter's bounds, which are evaluated) and the models
+ * the caller runs: every model a result or the coordinates name, whatever
+ * its type, as the library computes none.  For each of those, the caller
  * reads the inputs the model reads, calls it, and gives back each request's
  * answer; gamut_evaluation_finish then writes the data file.  The model file
  * stays open until gamut_evaluation_free. */
 typedef struct gamut_evaluation gamut_evaluation;
-GAMUT_API int gamut_evaluation_begin(const gamut_file* model, int64_t rows, const char* out_path,
-                                 gamut_evaluation** out, gamut_error* err);
+/* Start here. This symbol is absent from cores that can compute an
+ * answer internally and bypass the application's evaluator. */
+GAMUT_API int gamut_evaluation_begin_external(const gamut_file* model, int64_t rows,
+                                             const char* out_path, gamut_evaluation** out,
+                                             gamut_error* err);
 /* A parameter's values (rows of them, in dtype), or an array's (rows x
  * length, C order), or a label's names. */
 GAMUT_API int gamut_evaluation_values(gamut_evaluation* ev, const char* name, int dtype,
@@ -369,9 +393,17 @@ GAMUT_API int gamut_evaluation_array(gamut_evaluation* ev, const char* name, int
 GAMUT_API int gamut_evaluation_names(gamut_evaluation* ev, const char* name, const char* const* names,
                                  int64_t count, gamut_error* err);
 /* rows x nodes x axes, for a model that reads geometry the file does not
- * store for every row.  They are the data file's coordinates, per run. */
+ * store for every row.  They are the data file's coordinates, per run.
+ * values holds count values in C order; only the count is checked. */
 GAMUT_API int gamut_evaluation_coordinates(gamut_evaluation* ev, int dtype, const void* values,
                                        int64_t count, gamut_error* err);
+/* gamut_evaluation_coordinates, with the caller's array's `rank` (1 to 3)
+ * extents at `shape`, rows first. The extents must be rows x nodes x axes
+ * in order. Trailing extents of 1 may be added or omitted. A wrong count or
+ * shape gives E5 before reading `values`. */
+GAMUT_API int gamut_evaluation_coordinates_array(gamut_evaluation* ev, int dtype, const void* values,
+                                                 int64_t count, int rank, const int64_t* shape,
+                                                 gamut_error* err);
 GAMUT_API int gamut_evaluation_ready(gamut_evaluation* ev, gamut_strings** warnings,
                                  gamut_strings** models, gamut_error* err);
 /* What a model is asked for, as three parallel lists: outputs, kinds
@@ -389,12 +421,19 @@ GAMUT_API int gamut_evaluation_input_info(const gamut_evaluation* ev, const char
 GAMUT_API int gamut_evaluation_input(const gamut_evaluation* ev, const char* name, void* out,
                                  int64_t out_bytes, gamut_error* err);
 /* A model's answer to one request, in dtype: rows values for a scalar,
- * rows x sites for a field, rows x nodes x axes for coordinates.  It is
+ * rows x sites for a field, rows x nodes x axes for coordinates and
+ * a scalar's derivative with respect to coordinates.  It is
  * written at the result's declared precision, converted as written values
- * are (E4 for a value that is not exact there). */
-GAMUT_API int gamut_evaluation_answer(gamut_evaluation* ev, const char* model_id, const char* output,
-                                  const char* kind, const char* key, int dtype, const void* values,
-                                  int64_t count, gamut_error* err);
+ * are (E4 for a value that is not exact there). Supply `count` values
+ * in C order and the original array's `rank` (1 to 3)
+ * extents at `shape`, rows first. The extents must match the requested
+ * shape in order. Trailing extents of 1 may be added or omitted. A wrong
+ * count or shape gives E5 before reading `values`. A refusal leaves any
+ * previous answer intact and the caller may retry. */
+GAMUT_API int gamut_evaluation_answer_array(gamut_evaluation* ev, const char* model_id,
+                                        const char* output, const char* kind, const char* key,
+                                        int dtype, const void* values, int64_t count, int rank,
+                                        const int64_t* shape, gamut_error* err);
 /* Writes the rows and closes the data file.  A request left unanswered is
  * refused and can still be answered; a failure writing the rows removes
  * the file.  Freeing an evaluation that was not finished removes its file. */
@@ -406,9 +445,13 @@ GAMUT_API void gamut_evaluation_free(gamut_evaluation* ev);
  * first and checks everything before the first row is written.
  * gamut_append adds src's rows to dst in place (new ids continuing dst's,
  * tables merged by name); both need the same declarations, mesh and
- * member geometry.  gamut_extract writes the selected rows of src as a new
- * file, ids kept, tables whole.  gamut_write_copy rewrites src as dst with
- * the default layout, keeping its identity (file_id, created). */
+ * member geometry. Both must name the same model in evaluated_from, or
+ * both have no reference (absent or empty). gamut_extract writes the
+ * selected rows of src as a new file, ids kept, tables whole. It refuses
+ * private records it cannot copy whole.  gamut_write_copy rewrites src as dst with
+ * the default layout, keeping its identity (file_id, created); a source
+ * holding anything the copy would leave out (spec section 17) is refused,
+ * naming the first such object in the message, before dst is created. */
 GAMUT_API int gamut_append(const char* dst_path, const char* src_path, int64_t* rows_added,
                        gamut_error* err);
 /* gamut_append, and the result's portion marking (spec section 11.5).

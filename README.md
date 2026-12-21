@@ -32,17 +32,48 @@ and separate notes.
 
 Libraries for Python, MATLAB, Julia, C++, C and Rust use one core to read
 and write the format, so each reads what another wrote, value for value.
-Model files hold their definitions and state as plain data, without
-executable code. Declared inputs and outputs can be inspected without the
-model implementation. Interpreting its state and evaluating the model
-require an implementation of the recorded type in the consuming runtime.
+A model file holds its interface and state as data. You can inspect the
+inputs, outputs and units without the model software. To predict, your
+application supplies an evaluator for the recorded type. Gamut checks
+the inputs and answers and writes the predictions as an ordinary study.
+The [model example](https://github.com/bijective-systems-org/gamut/blob/main/docs/guide/07-models.md) shares one fit across five
+languages.
 
 <p align="center">
   <picture>
+    <source media="(max-width: 640px) and (prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/bijective-systems-org/gamut/main/docs/assets/languages-small-dark.svg">
+    <source media="(max-width: 640px)" srcset="https://raw.githubusercontent.com/bijective-systems-org/gamut/main/docs/assets/languages-small.svg">
     <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/bijective-systems-org/gamut/main/docs/assets/languages-dark.svg">
     <img src="https://raw.githubusercontent.com/bijective-systems-org/gamut/main/docs/assets/languages.svg" alt="Python (with the command line), MATLAB, Julia, C++, C and Rust each read and write a .gamut file through the C interface of the one C++ core; Fortran is planned." width="760">
   </picture>
 </p>
+
+## Inspect a file
+
+With the Python package installed, run `gamut info FILE` to see what a
+file declares and `gamut validate FILE` to check it. Both commands read
+either format. They leave the file unchanged and run no model.
+[Read the report](https://bijective-systems-org.github.io/gamut/inspect.html)
+or [write your first study](#first-file).
+
+## Which format fits the study?
+
+Gamut 3.0 includes both formats in one installation.
+
+- Use [`gamut/1`](https://github.com/bijective-systems-org/gamut/blob/main/SPEC.md) for run tables and studies with up to one mesh
+  per run. This is the default. It supports appending rows, compression
+  and reading selected parts of large fields.
+- Choose [`gamut/2`](https://github.com/bijective-systems-org/gamut/blob/main/formats/gamut2/README.md) to put several
+  supports on a row. A pressure field can live on wing cells, a temperature
+  field on probe sites and a spectrum on a frequency axis without a mesh.
+  A model can take fields and scalars together. A prediction records the
+  model and query revisions its producer names.
+
+Both formats carry units and distribution markings. Applications convert
+units and decide how to handle a marking. Gamut 3.0 reads a `gamut/2`
+study into memory and stores it uncompressed. Check the
+[limits](https://github.com/bijective-systems-org/gamut/blob/main/formats/gamut2/SPEC.md#5-limits) before choosing it for
+large campaigns. Opening a file leaves its format unchanged.
 
 ## First file
 
@@ -83,15 +114,23 @@ For a full study, see the
 
 ## Performance
 
+These are historical measurements of `gamut/1` files, made in October 2026
+from source commits that report Gamut 1.1.0. They do not measure Gamut 3.0.
+
 <p align="center">
-  <img src="https://raw.githubusercontent.com/bijective-systems-org/gamut/main/docs/assets/bench-study.svg" alt="File size and read times of Exodus II, CGNS and PhysicsNeMo-Mesh relative to Gamut, for a triangulated capsule geometry family and an XFOIL airfoil sweep. Every format uses the same mesh within each dataset." width="760">
+  <a href="https://raw.githubusercontent.com/bijective-systems-org/gamut/main/docs/assets/bench-study.svg"><img src="https://raw.githubusercontent.com/bijective-systems-org/gamut/main/docs/assets/bench-study.svg" alt="File size and read times of Exodus II, CGNS and PhysicsNeMo-Mesh relative to Gamut 1.1.0, for a triangulated capsule geometry family and an XFOIL airfoil sweep. Every format uses the same mesh within each dataset." width="760"></a>
 </p>
 
-On the triangulated capsule family, Gamut and compressed Exodus occupy
-about the same space, and Gamut is smaller and reads one run faster than
-PhysicsNeMo-Mesh, which writes faster; on the smaller airfoil sweep,
-PhysicsNeMo-Mesh reads faster and Gamut is smaller. PhysicsNeMo-Mesh needs
-triangles, so every format here uses the capsule converted to triangles.
+The single-field read retrieves the pressure coefficient at every node
+for one run. It excludes the coordinates and cells.
+
+On the triangulated capsule family, Gamut and compressed Exodus II occupy
+about the same space. Gamut is smaller than PhysicsNeMo-Mesh and reads that
+one field faster. PhysicsNeMo-Mesh writes faster, and it reads one node
+across every run faster than Gamut on one thread. On the smaller airfoil
+sweep, PhysicsNeMo-Mesh is faster in every read shown and Gamut is smaller.
+PhysicsNeMo-Mesh cannot hold the capsule's quadrilaterals, so every format
+here uses the capsule converted to triangles.
 The [benchmarks](https://bijective-systems-org.github.io/gamut/benchmarks.html) give the full timings, settings
 and machine, the original quadrilateral results, and the workloads where
 another approach is faster.
@@ -102,18 +141,31 @@ another approach is faster.
 |---|---|
 | Python 3.11 or later | `pip install bijective-gamut` |
 | MATLAB R2023b or later | open `Gamut.mltbx` from the [latest release](https://github.com/bijective-systems-org/gamut/releases/latest) |
-| Julia 1.10 or later | `Pkg.add(url="https://github.com/bijective-systems-org/gamut", subdir="julia", rev="v2.3.2")` |
-| C++ and C | CMake build and install, then `find_package(gamut)`; include `gamut/gamut.hpp` (C++17) or `gamut/gamut.h` (C) |
-| Rust 1.70 or later | `bijective-gamut = { git = "https://github.com/bijective-systems-org/gamut", tag = "v2.3.2" }`, with `GAMUT_LIB_DIR` at a release's core |
+| Julia 1.10 or later | `Pkg.add(url="https://github.com/bijective-systems-org/gamut", subdir="julia", rev="v3.0.0")`, with `GAMUT_LIBRARY` set to the 3.0.0 library file |
+| C++ and C | Build and install with CMake, then use `find_package(gamut 3.0 REQUIRED)` and link `gamut::gamut`. Include `gamut/gamut.hpp` (C++17) or `gamut/gamut.h` (C) |
+| Rust 1.70 or later | `bijective-gamut = { git = "https://github.com/bijective-systems-org/gamut", tag = "v3.0.0" }`, with `GAMUT_LIB_DIR` set to the 3.0.0 archive's `lib/` directory |
 
 In Python, install `bijective-gamut`, then `import gamut`; the PyPI project
 named `gamut` is a different package. [Installing](https://bijective-systems-org.github.io/gamut/install.html) has
 the details for each language, and [llms.txt](https://raw.githubusercontent.com/bijective-systems-org/gamut/main/llms.txt) gives coding
 agents a plain-text overview.
 
+## Moving to Gamut 3
+
+The [migration notes](https://github.com/bijective-systems-org/gamut/blob/main/CHANGELOG.md) cover changes to the model interface
+and the removal of unit conversion. For an existing file, the native
+[`exchange_migrate` tool](https://github.com/bijective-systems-org/gamut/blob/main/formats/gamut2/README.md) reports what
+can be represented before writing a separate file. Keep the original.
+
+If you built the 3.0.0 candidate from source, install the release in a
+fresh environment. Both report version 3.0.0, so pip may keep the
+candidate.
+
 ## License
 
 [Apache 2.0](https://github.com/bijective-systems-org/gamut/blob/main/LICENSE). Made by [Bijective Systems](https://github.com/bijective-systems-org).
-If you use Gamut in published work, please cite it ([CITATION.cff](https://github.com/bijective-systems-org/gamut/blob/main/CITATION.cff)).
+In published work, cite the project DOI [10.5281/zenodo.24541481](https://doi.org/10.5281/zenodo.24541481)
+and name the software and file format versions you used
+([CITATION.cff](https://github.com/bijective-systems-org/gamut/blob/main/CITATION.cff)).
 
 Gamut is developed in collaboration with AI coding agents (Claude Code and Codex).

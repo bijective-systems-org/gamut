@@ -8,9 +8,11 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "h5.hpp"
+#include "nearest.hpp"
 #include "schema.hpp"
 #include "session.hpp"
 #include "types.hpp"
@@ -56,6 +58,10 @@ struct Column {
 // floats to integers.
 std::vector<unsigned char> converted(const Column& c, DType target, const std::string& what);
 
+// Only an append or a fresh prediction uses the declaration as an
+// instruction. Copying existing values always leaves it as metadata.
+void use_declared_rounding(Result& r);
+
 // One geometry: node positions, and for a changing mesh its cells and
 // mesh labels.
 struct Geometry {
@@ -89,8 +95,16 @@ class Writer {
                                         const std::string& mesh_kind,
                                         const std::string& per);
   // An existing data file, to add runs: they are written to a copy that
-  // replaces the file on close (spec section 11.5).
+  // replaces the file on close (spec section 11.5).  A file evaluated from
+  // a model file (a nonempty evaluated_from) holds that model's answers,
+  // and is refused: rows join it only from a file evaluated from the same
+  // model file, through append_files.
   static std::unique_ptr<Writer> open_append(const std::string& path);
+  // open_append for rows evaluated from the model file `evaluated_from`
+  // (empty: rows of no model file).  The file must name the same one, which
+  // is checked under the lock, before the copy is made.
+  static std::unique_ptr<Writer> open_append(const std::string& path,
+                                             const std::string& evaluated_from);
   // A new model file (spec section 7): no runs; inputs with bounds; results
   // served by models.  `mesh_kind` is "" or "shared", `per` "fixed" or "run".
   static std::unique_ptr<Writer> create_model(const std::string& path,
@@ -105,9 +119,12 @@ class Writer {
   void set_attribute(const std::string& name, const std::string& value);
   void declare_parameter(const Parameter& p);
   void declare_array(const Array& a);
+  // New labels use int32. A lossless restoration may need int64 (§10.1).
   void declare_label(const std::string& name, const std::string& role,
-                     const std::vector<std::string>& categories);
+                     const std::vector<std::string>& categories, DType dtype = DType::Int32);
   void declare_result(const Result& r);
+  // Codes are stored at `m.dtype`, int32 or int64 (E4). A new MeshLabel is
+  // int32; a copy or a lossless restoration keeps its source's width (§11.1).
   void declare_mesh_label(const MeshLabel& m,
                           const std::vector<std::string>& categories);
   // The coordinates' units, precision and axis count (1 to 3), before
@@ -192,8 +209,19 @@ class Writer {
                    std::int64_t rows, DType mem);
   void grow_table(const std::string& table,
                   const std::vector<std::string>& added);
+  // A name's code in `table`, or a new code for it, kept in `added` (and
+  // `added_codes`) until the batch is written.
   std::int64_t code_of(const std::string& table, const std::string& name,
-                       std::vector<std::string>* added) const;
+                       std::vector<std::string>* added,
+                       std::unordered_map<std::string, std::int64_t>* added_codes) const;
+  // A table's codes by name, extended as the table grows, so that finding a
+  // name does not scan the table.
+  const std::unordered_map<std::string, std::int64_t>& table_codes(const std::string& table) const;
+  // The category tables are read when a file opens, under one budget (spec
+  // section 9.6): E26 when they would pass it with `more`, names not yet
+  // written, so that no file is written that cannot be opened.
+  void check_table_budget(const std::map<std::string, std::vector<std::string>>& more,
+                          const std::string& path) const;
   void write_mesh_labels_fixed(const Geometry& g);
   void check_relations() const;
   void write_cf_coordinates();
@@ -209,7 +237,12 @@ class Writer {
   bool model_ = false;
   bool created_ = false;
   bool datasets_ready_ = false;
-  std::int64_t next_id_ = 0;
+  struct TableCodes {
+    std::size_t indexed = 0;
+    std::unordered_map<std::string, std::int64_t> codes;
+  };
+  mutable std::map<std::string, TableCodes> table_codes_;
+  std::uint64_t next_id_ = 0;           // one past the largest retained row id
   std::int64_t instances_written_ = 0;   // per-group or per-run geometries on disk
   std::int64_t node_values_ = 0;         // changing mesh: entries in node fields
   std::int64_t cell_values_ = 0;
@@ -220,6 +253,9 @@ class Writer {
   std::map<std::int64_t, std::string> instance_print_;
   std::string instance_print(std::int64_t instance);
   std::map<std::string, std::unique_ptr<Pending>> pending_;
+  // A model file's nearest models, by id: what their outputs hold is
+  // checked on close against the results and coordinates they serve.
+  std::map<std::string, NearestLayout> nearest_;
 };
 
 // A random version 4 UUID, lower case.

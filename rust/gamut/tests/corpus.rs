@@ -90,7 +90,19 @@ fn evaluate(path: &str, given: &[(String, Column)], tmp: &Path) -> Result<Study,
     let out = tmp.join("answer.gamut");
     let _ = std::fs::remove_file(&out);
     let named: Vec<(&str, Column)> = given.iter().map(|(k, c)| (k.as_str(), c.clone())).collect();
-    Ok(gamut::evaluate(path, &named, out.to_str().unwrap())?.0)
+    Ok(gamut::evaluate(path, &named, out.to_str().unwrap(), |req| {
+        if req.model_type != "test.echo" || req.output != "answer" || req.kind != "values" {
+            return Err(gamut::Error::new("", format!("no evaluator for {}", req.model_type)));
+        }
+        let answer: Vec<f64> = if req.model.names("arrays")?.iter().any(|n| n == "wall") {
+            let wall = req.input::<f64>("wall")?;
+            assert_eq!(wall.shape, [2, 3]);
+            wall.values.chunks_exact(3).map(|row| row[2]).collect()
+        } else {
+            req.input::<f64>("alpha")?.values
+        };
+        Ok(answer.into())
+    })?.0)
 }
 
 // Each probe holds (Ok) or says what differed or what was refused (Err):
@@ -270,6 +282,38 @@ fn hostile(path: &str, e: &Json, tmp: &Path) -> Option<String> {
     }
 }
 
+// Use the legacy file as input data. Only the application can supply
+// predictions, including for a type earlier releases used to compute.
+fn external_answers(dir: &Path, tmp: &Path) -> gamut::Result<()> {
+    let model = dir.join("model_nearest.gamut");
+    let path = model.to_str().unwrap();
+    let dest = tmp.join("external.gamut");
+    let out = dest.to_str().unwrap();
+    let inputs = [("mach", vec![0.4, 0.5].into()), ("alpha", vec![1.0, 2.0].into())];
+    let failure = gamut::evaluate(path, &inputs, out, |r| {
+        assert_eq!((r.model_type, r.id, r.output, r.kind, r.key), ("nearest", "fit", "cl", "values", ""));
+        assert_eq!(r.input::<f64>("alpha")?.values, [1.0, 2.0]);
+        assert!(r.input::<i64>("alpha").is_err());
+        assert!(r.input::<f64>("other").is_err());
+        // The stored table has a different order from the inputs attribute.
+        assert_eq!(r.model.describe("models/fit")?["inputs"], "alpha mach");
+        assert_eq!(r.model.model_strings(r.id, "columns")?, ["mach", "alpha"]);
+        assert!(r.model.model_strings(r.id, "x").is_err());
+        assert_eq!(r.model.model_array::<f64>(r.id, "x")?.shape, [3, 2]);
+        assert!(r.model.model_array::<i64>(r.id, "x").is_err());
+        assert_eq!(r.model.model_array::<f64>(r.id, "outputs/cl")?.values, [0.0, 0.5, 0.4]);
+        Err(gamut::Error::new("", "declined by caller"))
+    });
+    assert_eq!(failure.err().unwrap().message(), "declined by caller");
+    assert!(!dest.exists());
+    let short = gamut::evaluate(path, &inputs, out, |_| Ok(vec![12.0].into()));
+    assert_eq!(short.err().unwrap().rule(), "E5");
+    assert!(!dest.exists());
+    let (answer, _) = gamut::evaluate(path, &inputs, out, |_| Ok(vec![12.0, 42.0].into()))?;
+    assert_eq!(answer.get_scalar("cl", ..)?, [12.0, 42.0]);
+    Ok(())
+}
+
 #[test]
 fn corpus() {
     let Ok(dir) = std::env::var("GAMUT_CORPUS") else {
@@ -323,6 +367,7 @@ fn corpus() {
             }
         }
     }
+    external_answers(dir, &tmp).unwrap();
     std::fs::remove_dir_all(&tmp).ok();
     let failed: BTreeSet<&str> = failures.iter().map(|f| f.split(':').next().unwrap()).collect();
     let total: usize = counts.iter().sum();

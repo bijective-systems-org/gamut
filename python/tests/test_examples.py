@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import os
 import pathlib
+import runpy
 import shlex
 import subprocess
 import sys
@@ -17,7 +18,23 @@ from _pages import DOCS, EXAMPLES, GUIDE, blocks, contiguous, matches, outputs, 
 from gamut import cli
 
 SCRIPTS = sorted(p for p in EXAMPLES.glob("[0-9][0-9]_*.py")) if EXAMPLES.is_dir() else []
-NEEDS = {"08_selecting_parts.py": "pint", "10_vtk.py": "pyvista"}
+NEEDS = {"10_vtk.py": "pyvista"}
+
+
+@pytest.mark.skipif(not SCRIPTS, reason="examples/ is not beside this test")
+@pytest.mark.parametrize("folder", ["runs", "back"])
+def test_vtk_example_preserves_existing_folders(folder, tmp_path, monkeypatch):
+    pytest.importorskip("pyvista")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.syspath_prepend(str(EXAMPLES))
+    existing = tmp_path / folder
+    existing.mkdir()
+    table = existing / "parameters.csv"
+    table.write_bytes(b"original")
+    with pytest.raises(FileExistsError):
+        runpy.run_path(str(EXAMPLES / "10_vtk.py"))
+    assert list(existing.iterdir()) == [table]
+    assert table.read_bytes() == b"original"
 
 
 @pytest.mark.skipif(not SCRIPTS, reason="examples/ is not beside this test (an installed package)")

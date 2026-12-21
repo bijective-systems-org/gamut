@@ -41,7 +41,7 @@ def test_examples_print_what_their_page_shows(tmp_path):
     if sys.platform.startswith("win") or not (shutil.which("cc") and shutil.which("c++")):
         pytest.skip("needs compilers named cc and c++")
     library = pathlib.Path(gamut.library_path())
-    # nearest.cpp evaluates the model file examples/07_models.py writes.
+    # models.cpp evaluates the model file examples/07_models.py writes.
     env = dict(os.environ)
     package = pathlib.Path(__file__).resolve().parents[1]
     if pathlib.Path(gamut.__file__).resolve().is_relative_to(package):
@@ -56,11 +56,11 @@ def test_examples_print_what_their_page_shows(tmp_path):
         program = tmp_path / f"{source.stem}_{source.suffix[1:]}"
         subprocess.run([compiler, *flags, "-Wall", "-Wextra", "-Werror", "-pedantic",
                         str(source), f"-I{ROOT / 'include'}",
-                        f"-L{library.parent}", "-lgamut", "-lm", f"-Wl,-rpath,{library.parent}",
+                        f"-L{library.parent}", "-lgamut3", "-lm", f"-Wl,-rpath,{library.parent}",
                         "-o", str(program)], check=True, capture_output=True)
         directory = tmp_path / (program.name + "_files")
         directory.mkdir()
-        if source.stem == "nearest":
+        if source.stem == "models":
             for model in tmp_path.glob("*.gamut"):
                 shutil.copy2(model, directory / model.name)
         result = subprocess.run([str(program)], cwd=directory, capture_output=True, text=True,

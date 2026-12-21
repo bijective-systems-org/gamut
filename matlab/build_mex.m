@@ -1,62 +1,73 @@
 function build_mex(library)
-%BUILD_MEX Builds the MATLAB gateway to the Gamut core.
+%BUILD_MEX Builds the MATLAB gateways to the Gamut core.
 %   build_mex                 % uses the core built in <checkout>/build
-%   build_mex(library)        % a libgamut.dylib, libgamut.so or gamut.dll
+%   build_mex(library)        % a libgamut3.dylib, libgamut3.so or gamut3.dll
 %
-%   The core library is copied beside the gateway, so this folder is all
-%   MATLAB needs on its path. A core built with GAMUT_STATIC_HDF5 (as the
-%   Python wheels are) carries its own HDF5 and never meets MATLAB's.
-%   Needs a C++ compiler that `mex -setup C++` accepts.
+%   Builds gamut_mex, for gamut/1 files (the gamut package), and
+%   gamutexchange_mex, for gamut/2 files (the gamutexchange package, in
+%   formats/gamut2/matlab), both in this folder. The core library is
+%   copied beside them, so both load the same copy, and this folder with
+%   formats/gamut2/matlab is all MATLAB needs on its path. The
+%   gateways look for a library named for Gamut 3. A core built with
+%   GAMUT_STATIC_HDF5 (as the Python wheels are) carries its own HDF5 and
+%   never meets MATLAB's. Needs a C++ compiler that `mex -setup C++` accepts.
 here = fileparts(mfilename('fullpath'));
+root = fileparts(here);
+names = {'libgamut3.dylib', 'libgamut3.so', 'gamut3.dll'};
 if nargin < 1 || isempty(library)
-    names = {'libgamut.dylib', 'libgamut.so', 'gamut.dll'};
     library = '';
     for k = 1:numel(names)
-        candidate = fullfile(here, '..', 'build', names{k});
+        candidate = fullfile(root, 'build', names{k});
         if isfile(candidate), library = candidate; break; end
-        candidate = fullfile(here, '..', 'build', 'Release', names{k});
+        candidate = fullfile(root, 'build', 'Release', names{k});
         if isfile(candidate), library = candidate; break; end
     end
     if isempty(library)
         error('gamut:usage', ['no core library in %s; build it first ' ...
             '(cmake -S . -B build && cmake --build build) or give its path'], ...
-            fullfile(here, '..', 'build'));
+            fullfile(root, 'build'));
     end
 end
 library = char(library);
 if ~isfile(library)
     error('gamut:usage', 'no file %s', library);
 end
-[libdir, ~, ext] = fileparts(library);
+[libdir, base, ext] = fileparts(library);
+if ~any(strcmp([base ext], names))
+    error('gamut:usage', ['%s is not named as a Gamut 3 core; give the %s ' ...
+        'built from this checkout'], library, strjoin(names, ', '));
+end
 copyfile(library, here);
 if ~strcmp(ext, '.dll')
     % Keep the library's own name for the loader (and its link name).
-    [~, base] = fileparts(library);
     linkname = regexprep(base, '^lib', '');
 else
-    linkname = 'gamut';
-    implib = fullfile(libdir, 'gamut.lib');
-    if ~isfile(implib)   % an installed core keeps the DLL in bin/ and gamut.lib in lib/
-        implib = fullfile(libdir, '..', 'lib', 'gamut.lib');
+    linkname = base;
+    implib = fullfile(libdir, [base '.lib']);
+    if ~isfile(implib)   % an installed core keeps the DLL in bin/ and its .lib in lib/
+        implib = fullfile(libdir, '..', 'lib', [base '.lib']);
     end
-end
-include = fullfile(here, '..', 'include');
-args = {'-largeArrayDims', ['-I' include], fullfile(here, 'gamut_mex.cpp'), ...
-        '-output', fullfile(here, 'gamut_mex')};
-if ismac
-    args = [args, {['-L' here], ['-l' linkname], ...
-            'CXXFLAGS=$CXXFLAGS -std=c++17', ...
-            'LDFLAGS=$LDFLAGS -Wl,-rpath,@loader_path'}];
-elseif isunix
-    args = [args, {['-L' here], ['-l' linkname], ...
-            'CXXFLAGS=$CXXFLAGS -std=c++17', ...
-            'LDFLAGS=$LDFLAGS -Wl,-rpath,''$ORIGIN'''}];
-else
     if ~isfile(implib)
-        error('gamut:usage', 'no import library gamut.lib beside %s or in ..\\lib', library);
+        error('gamut:usage', 'no import library %s.lib beside %s or in ..\\lib', base, library);
     end
-    args = [args, {'COMPFLAGS=$COMPFLAGS /std:c++17', implib}];
 end
-mex(args{:});
-fprintf('built %s with the core %s\n', fullfile(here, ['gamut_mex.' mexext]), library);
+includes = {['-I' fullfile(root, 'include')], ...
+            ['-I' fullfile(root, 'formats', 'gamut2', 'include')]};
+if ismac
+    link = {['-L' here], ['-l' linkname], ...
+            'CXXFLAGS=$CXXFLAGS -std=c++17', ...
+            'LDFLAGS=$LDFLAGS -Wl,-rpath,@loader_path'};
+elseif isunix
+    link = {['-L' here], ['-l' linkname], ...
+            'CXXFLAGS=$CXXFLAGS -std=c++17', ...
+            'LDFLAGS=$LDFLAGS -Wl,-rpath,''$ORIGIN'''};
+else
+    link = {'COMPFLAGS=$COMPFLAGS /std:c++17', implib};
+end
+sources = {fullfile(here, 'gamut_mex.cpp'), 'gamut_mex'
+           fullfile(root, 'formats', 'gamut2', 'matlab', 'gamutexchange_mex.cpp'), 'gamutexchange_mex'};
+for k = 1:size(sources, 1)
+    mex('-largeArrayDims', includes{:}, sources{k, 1}, '-output', fullfile(here, sources{k, 2}), link{:});
+    fprintf('built %s with the core %s\n', fullfile(here, [sources{k, 2} '.' mexext]), library);
+end
 end

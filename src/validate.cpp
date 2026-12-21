@@ -16,6 +16,7 @@
 #include "h5.hpp"
 #include "nearest.hpp"
 #include "names.hpp"
+#include "reader.hpp"
 #include "sha256.hpp"
 #include "types.hpp"
 #include "units.hpp"
@@ -113,14 +114,27 @@ class Validator {
   void add(const std::string& rule, const std::string& path, const std::string& message) {
     report_.findings.push_back({rule, rule[0] == 'E' ? "error" : "warning", path, message});
   }
-  void guarded(const std::string& path, const std::function<void()>& check) {
+  // Runs a check, and reports a failure under the path of the object that
+  // failed, or else `path` (E23 when it names no rule): false then, and the
+  // validator goes on.
+  bool guarded(const std::string& path, const std::function<void()>& check) {
     try {
       check();
+      return true;
     } catch (const Error& e) {
-      add(e.rule().empty() ? "E23" : e.rule(), path, e.what());
+      add_once(e.rule().empty() ? "E23" : e.rule(), e.path().empty() ? path : e.path(), e.what());
     } catch (const std::exception& e) {
-      add("E23", path, std::string("cannot be read: ") + e.what());
+      add_once("E23", path, std::string("cannot be read: ") + e.what());
     }
+    return false;
+  }
+  // A fault met again (an object read twice, a filter check_storage already
+  // reported) is reported once.
+  void add_once(const std::string& rule, const std::string& path, const std::string& message) {
+    for (const auto& f : report_.findings) {
+      if (f.rule == rule && f.path == path) return;
+    }
+    add(rule, path, message);
   }
 
   Object object(const std::string& h5, const std::string& concept, const std::string& name);
@@ -202,13 +216,7 @@ void Validator::check_attrs(const Object& o, const AttrSpec& spec) {
     }
     bool good = false;
     switch (it->second) {
-      case Kind::S: {
-        const std::string text = a.raw_bytes.empty() ? a.value.as_text() : strip_nul(a.raw_bytes);
-        // Sized to its UTF-8 bytes, 1 for the empty string (§9.2).
-        good = is_spec_string(a.type) && valid_utf8(text) &&
-               a.type.size == std::max<std::size_t>(1, text.size());
-        break;
-      }
+      case Kind::S: good = is_spec_text(a); break;
       case Kind::F: good = is_spec_float64(a.type); break;
       case Kind::I: good = is_spec_int64(a.type); break;
       case Kind::Bits: good = is_spec_int64(a.type) || is_spec_int32(a.type); break;
@@ -524,7 +532,7 @@ void Validator::root_attrs() {
   if (format != "gamut/1") {
     add("E1", "", format.empty() ? "the file has no format attribute; it is not a file of this "
                                    "format"
-                                 : "format is \"" + format + "\"; this version reads gamut/1");
+                                 : "format is \"" + format + "\"; this validator expects gamut/1");
   }
   kind_ = root.text("kind");
   if (kind_ != "data" && kind_ != "model") {
@@ -559,8 +567,8 @@ void Validator::walk_links() {
     const Group here = todo.back();
     todo.pop_back();
     if (here.depth > kMaxGroupDepth) {
-      add("E26", here.path, "nested deeper than this reader walks (" +
-                            std::to_string(kMaxGroupDepth) + ")");
+      add("E26", concept_path(here.path), "nested deeper than this reader walks (" +
+                                              std::to_string(kMaxGroupDepth) + ")");
       continue;
     }
     for (const Member& m : file_->members(here.path)) {
@@ -574,10 +582,10 @@ void Validator::walk_links() {
       }
       if (m.is_dataset) {
         // One dataset that cannot be opened is reported, and the walk goes on.
-        guarded(child, [&] {
+        guarded(concept_path(child), [&] {
           const std::string outside = file_->stored_outside(child);
           if (!outside.empty()) {
-            add("E22", child, outside);
+            add("E22", concept_path(child), outside);
             stored_outside_ = true;
           }
         });
@@ -818,11 +826,13 @@ void Validator::root_objects() {
       continue;
     }
     const std::int64_t size = static_cast<std::int64_t>(tables_[table].size());
-    each<std::int64_t>(o, [&](std::size_t i, std::int64_t c) {
-      if (c >= 0 && c < size) return true;
-      add("E9", kv.first, "row " + std::to_string(i) + " has code " + std::to_string(c) +
-                          ", outside its table of " + std::to_string(size));
-      return false;
+    guarded(kv.first, [&] {
+      each<std::int64_t>(o, [&](std::size_t i, std::int64_t c) {
+        if (c >= 0 && c < size) return true;
+        add("E9", kv.first, "row " + std::to_string(i) + " has code " + std::to_string(c) +
+                            ", outside its table of " + std::to_string(size));
+        return false;
+      });
     });
   }
   if (status > 1) add("E15", "", "a file has at most one status label");
@@ -1286,8 +1296,8 @@ void Validator::models() {
     only.attrs = named;
     check_attrs(only, kModelAttrs);
     if (o.text("type").empty()) add("E17", concept, "a model needs its type");
-    if (!o.has("inputs")) add("E17", concept, "a model lists its inputs");
     const auto inputs = split_spaces(o.text("inputs"));
+    if (inputs.empty()) add("E17", concept, "a model lists its inputs");
     for (const auto& in : inputs) {
       if (in != "coordinates" && !parameters_.count(in) && !arrays_.count(in) && !labels_.count(in)) {
         add("E17", concept, "the input \"" + in + "\" is not a parameter, an array, a label or "
@@ -1343,34 +1353,45 @@ void Validator::models() {
     guarded(concept, [&] {
       const Dict numbers = read_dict_group(*file_, o.h5, true);
       if (o.text("type") != "nearest") return;
-      const Nearest nm = nearest_from(numbers);
-      if (std::set<std::string>(nm.columns.begin(), nm.columns.end()) !=
-          std::set<std::string>(inputs.begin(), inputs.end())) {
-        add("E17", concept, "a nearest model's columns are exactly its inputs");
+      const NearestLayout nm = nearest_from(numbers);
+      const auto problems = nearest_input_problems(
+          nm, inputs, [&](const std::string& c) -> std::optional<NearestInput> {
+            if (auto it = parameters_.find(c); it != parameters_.end()) {
+              return NearestInput{false, 1, it->second.real("lower"), it->second.real("upper")};
+            }
+            const auto it = arrays_.find(c);
+            if (it == arrays_.end()) return std::nullopt;
+            const auto& shape = it->second.info.shape;
+            const auto width = shape.size() == 2 ? static_cast<std::int64_t>(shape[1]) : -1;
+            return NearestInput{true, width, it->second.real("lower"), it->second.real("upper")};
+          });
+      for (const auto& problem : problems) add("E17", concept, problem);
+      // Each output holds, for each point, what one row of the result or
+      // coordinates it serves holds, and only values are served.  An output
+      // left unnamed, or a mesh of unknown size, is reported by its own
+      // check and skipped here (the kind is still checked).
+      auto serves = [&](const std::string& kind, const std::string& what, const std::string& output,
+                        std::int64_t per_row) {
+        if (kind == "values" && (output.empty() || per_row < 0)) return;
+        const std::string problem = nearest_request_problem(nm, output, kind, per_row);
+        if (!problem.empty()) add("E17", concept, "a nearest model serving " + what + ": " + problem);
+      };
+      auto kind_of = [](const Object& o) {
+        return request_kind(o.text("statistic"), o.real("q").has_value(), o.text("with_respect_to"));
+      };
+      for (const auto& kv : scalars_) {
+        if (kv.second.text("model") != m.name) continue;
+        serves(kind_of(kv.second), kv.second.concept, kv.second.text("output"), 1);
       }
-      for (std::size_t j = 0; j < nm.columns.size(); ++j) {
-        const std::string& c = nm.columns[j];
-        auto it = parameters_.find(c);
-        const bool array = it == parameters_.end();
-        if (array) it = arrays_.find(c);
-        if (it == arrays_.end()) {
-          add("E17", concept, "a nearest model reads parameters and arrays only (" + c + ")");
-          continue;
-        }
-        const DsetInfo& info = it->second.info;
-        const std::int64_t width = !array ? 1
-                                   : info.shape.size() == 2 ? static_cast<std::int64_t>(info.shape[1])
-                                                            : -1;
-        if (nm.widths[j] != width) {
-          add("E17", concept, "a nearest model's width for " + c + " is " +
-                              std::to_string(nm.widths[j]) + ", and " + c +
-                              (array ? " has " + std::to_string(width) + " values"
-                                     : " is a parameter, of width 1"));
-        }
-        const auto lo = it->second.real("lower"), hi = it->second.real("upper");
-        if (!lo || !hi || *lo != nm.lower[j] || *hi != nm.upper[j]) {
-          add("E17", concept, "a nearest model's bounds equal its inputs' bounds (" + c + ")");
-        }
+      const bool sized = !mesh_kind_.empty() && n_nodes_ >= 0;
+      for (const auto& kv : fields_) {
+        if (kv.second.text("model") != m.name) continue;
+        const bool node = kv.second.concept.rfind("node_fields/", 0) == 0;
+        serves(kind_of(kv.second), kv.second.concept, kv.second.text("output"),
+               !sized ? -1 : node ? n_nodes_ : n_cells_);
+      }
+      if (sized && axes_ > 0 && coordinate_model_ == m.name) {
+        serves("values", "coordinates", coordinate_output_, n_nodes_ * axes_);
       }
     });
   }
@@ -1524,6 +1545,8 @@ void Validator::scales() {
 }
 
 void Validator::warnings() {
+  // Each object's values are read under its own path: one that cannot be
+  // read is reported there (spec section 9.6), and the rest are checked.
   // W2 status, W3 non-finite results, W4 bounds, W10 negative std.
   for (const auto& kv : labels_) {
     if (kv.second.text("role") != "status") continue;
@@ -1532,16 +1555,18 @@ void Validator::warnings() {
     const std::vector<std::string>& names = tables_[table];
     std::vector<std::int64_t> by_code(names.size(), 0);
     std::int64_t bad = 0, first = -1;
-    each<std::int64_t>(kv.second, [&](std::size_t r, std::int64_t c) {
-      if (c >= 0 && c < static_cast<std::int64_t>(names.size()) &&
-          names[static_cast<std::size_t>(c)] != "converged") {
-        if (first < 0) first = static_cast<std::int64_t>(r);
-        ++bad;
-        ++by_code[static_cast<std::size_t>(c)];
-      }
-      return true;
+    const bool read = guarded(kv.first, [&] {
+      each<std::int64_t>(kv.second, [&](std::size_t r, std::int64_t c) {
+        if (c >= 0 && c < static_cast<std::int64_t>(names.size()) &&
+            names[static_cast<std::size_t>(c)] != "converged") {
+          if (first < 0) first = static_cast<std::int64_t>(r);
+          ++bad;
+          ++by_code[static_cast<std::size_t>(c)];
+        }
+        return true;
+      });
     });
-    if (bad > 0) {
+    if (read && bad > 0) {
       std::string counts;
       for (std::size_t c = 0; c < names.size(); ++c) {
         if (by_code[c] == 0) continue;
@@ -1560,14 +1585,17 @@ void Validator::warnings() {
     if (!o.text("model").empty()) return;
     std::int64_t bad = 0, first = -1;
     bool negative = false;
-    each<double>(o, [&](std::size_t i, double x) {
-      if (!std::isfinite(x)) {
-        if (first < 0) first = static_cast<std::int64_t>(i);
-        ++bad;
-      }
-      negative = negative || x < 0;
-      return true;
+    const bool read = guarded(o.concept, [&] {
+      each<double>(o, [&](std::size_t i, double x) {
+        if (!std::isfinite(x)) {
+          if (first < 0) first = static_cast<std::int64_t>(i);
+          ++bad;
+        }
+        negative = negative || x < 0;
+        return true;
+      });
     });
+    if (!read) return;
     if (bad > 0) {
       // Where a reader would look: a row, and on a shared mesh the node or
       // cell; a changing mesh's values are stored end to end.
@@ -1583,8 +1611,9 @@ void Validator::warnings() {
       } else if (shape.size() == 1) {
         // A changing mesh: rows' values end to end, each row's start recorded.
         const std::string p = node ? "/mesh/row_node_start" : "/mesh/row_cell_start";
+        std::vector<std::int64_t> starts;
         if (file_->is_dataset(p)) {
-          const auto starts = ints(object(p, "", ""));
+          guarded(p.substr(1), [&] { starts = ints(object(p, p.substr(1), "")); });
           const auto it = std::upper_bound(starts.begin(), starts.end(), static_cast<std::int64_t>(f));
           if (it != starts.begin()) {
             const auto r = static_cast<std::size_t>(it - starts.begin() - 1);
@@ -1600,22 +1629,45 @@ void Validator::warnings() {
   };
   for (const auto& kv : scalars_) nonfinite(kv.second, true);
   for (const auto& kv : fields_) nonfinite(kv.second, false);
+  // Compare integers directly with the declared bounds. Converting to
+  // double first can hide a W4 beyond 2^53. Invalid NaN bounds get E16.
+  const auto beyond = [](auto x, double lo, double hi) {
+    if constexpr (std::is_same<decltype(x), std::int64_t>::value) {
+      return (!std::isnan(lo) && compare_int64(x, lo) < 0) ||
+             (!std::isnan(hi) && compare_int64(x, hi) > 0);
+    } else {
+      return x < lo || x > hi;
+    }
+  };
+  const auto integer_input = [](const Object& o) {
+    DType t = DType::Float64;
+    return dtype_of(o.info.type, &t) && t == DType::Int64;
+  };
+  const auto each_in_dtype = [&](const Object& o, const auto& f) {
+    if (integer_input(o)) {
+      each<std::int64_t>(o, f);
+    } else {
+      each<double>(o, f);
+    }
+  };
   for (const auto& kv : parameters_) {
     // A parameter is never missing (spec section 3.8): E5, as the writer
     // refuses it. Bounds give W4.
     const auto lo = kv.second.real("lower"), hi = kv.second.real("upper");
     bool missing = false, outside = false;
-    each<double>(kv.second, [&](std::size_t r, double x) {
-      if (std::isnan(x) && !missing) {
-        missing = true;
-        add("E5", kv.first, "row " + std::to_string(r) + " has no value; a parameter is never "
-                            "missing (spec section 3.8)");
-      } else if (lo && hi && !outside && (x < *lo || x > *hi)) {
-        outside = true;
-        add("W4", kv.first, "row " + std::to_string(r) + " is outside the bounds [" +
-                            format_f64(*lo) + ", " + format_f64(*hi) + "]");
-      }
-      return !(missing && (outside || !lo || !hi));
+    guarded(kv.first, [&] {
+      each_in_dtype(kv.second, [&](std::size_t r, auto x) {
+        if (std::isnan(x) && !missing) {
+          missing = true;
+          add("E5", kv.first, "row " + std::to_string(r) + " has no value; a parameter is never "
+                              "missing (spec section 3.8)");
+        } else if (lo && hi && !outside && beyond(x, *lo, *hi)) {
+          outside = true;
+          add("W4", kv.first, "row " + std::to_string(r) + " is outside the bounds [" +
+                              format_f64(*lo) + ", " + format_f64(*hi) + "]");
+        }
+        return !(missing && (outside || !lo || !hi));
+      });
     });
   }
   for (const auto& kv : arrays_) {
@@ -1625,17 +1677,19 @@ void Validator::warnings() {
         info.shape.size() == 2 && info.shape[1] > 0 ? static_cast<std::size_t>(info.shape[1]) : 1;
     const auto lo = kv.second.real("lower"), hi = kv.second.real("upper");
     bool missing = false, outside = false;
-    each<double>(kv.second, [&](std::size_t i, double x) {
-      const std::string at = "row " + std::to_string(i / width) + ", value " + std::to_string(i % width);
-      if (std::isnan(x) && !missing) {
-        missing = true;
-        add("E5", kv.first, at + " is missing; an array is never missing (spec section 3.8)");
-      } else if (lo && hi && !outside && (x < *lo || x > *hi)) {
-        outside = true;
-        add("W4", kv.first, at + " is outside the bounds [" + format_f64(*lo) + ", " +
-                            format_f64(*hi) + "]");
-      }
-      return !(missing && (outside || !lo || !hi));
+    guarded(kv.first, [&] {
+      each_in_dtype(kv.second, [&](std::size_t i, auto x) {
+        const std::string at = "row " + std::to_string(i / width) + ", value " + std::to_string(i % width);
+        if (std::isnan(x) && !missing) {
+          missing = true;
+          add("E5", kv.first, at + " is missing; an array is never missing (spec section 3.8)");
+        } else if (lo && hi && !outside && beyond(x, *lo, *hi)) {
+          outside = true;
+          add("W4", kv.first, at + " is outside the bounds [" + format_f64(*lo) + ", " +
+                              format_f64(*hi) + "]");
+        }
+        return !(missing && (outside || !lo || !hi));
+      });
     });
   }
   // W1: a published split dividing a generalisation group or a run.
@@ -1653,9 +1707,11 @@ void Validator::warnings() {
   }
   for (const auto& kv : labels_) {
     if (kv.second.text("role") != "split") continue;
-    const auto split = ints(kv.second);
+    std::vector<std::int64_t> split;
+    if (!guarded(kv.first, [&] { split = ints(kv.second); })) continue;
     for (const auto& u : units) {
-      const auto groups = ints(labels_[u]);
+      std::vector<std::int64_t> groups;
+      if (!guarded(u, [&] { groups = ints(labels_[u]); })) continue;
       std::map<std::int64_t, std::int64_t> side;
       std::set<std::int64_t> divided;
       std::int64_t first = 0;
@@ -1689,16 +1745,28 @@ void Validator::warnings() {
   for (const auto& kv : parameters_) {
     const std::string rg = kv.second.text("run_group");
     if (kv.second.text("role") != "time" || rg.empty() || !labels_.count(rg)) continue;
-    const auto t = floats(kv.second);
-    const auto g = ints(labels_[rg]);
-    std::set<std::pair<std::int64_t, double>> seen;
-    for (std::size_t r = 0; r < t.size() && r < g.size(); ++r) {
-      if (!seen.insert({g[r], t[r]}).second) {
-        add("W9", kv.first, "two rows of one run share the time " + format_f64(t[r]) + " (row " +
-                            std::to_string(r) + ")");
-        break;
+    std::vector<std::int64_t> g;
+    if (!guarded(rg, [&] { g = ints(labels_[rg]); })) continue;
+    // Consecutive integer ticks can coincide when rounded to double.
+    const auto check_times = [&](const auto& t, auto format) {
+      using Time = typename std::decay_t<decltype(t)>::value_type;
+      std::set<std::pair<std::int64_t, Time>> seen;
+      for (std::size_t r = 0; r < t.size() && r < g.size(); ++r) {
+        if (std::isnan(t[r])) continue;   // E5, not an observation time
+        if (!seen.insert({g[r], t[r]}).second) {
+          add("W9", kv.first, "two rows of one run share the time " + format(t[r]) +
+                              " (row " + std::to_string(r) + ")");
+          break;
+        }
       }
-    }
+    };
+    guarded(kv.first, [&] {
+      if (integer_input(kv.second)) {
+        check_times(ints(kv.second), format_i64);
+      } else {
+        check_times(floats(kv.second), format_f64);
+      }
+    });
   }
 }
 

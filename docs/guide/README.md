@@ -1,9 +1,9 @@
 # Examples
 
 Start with [First file](../first-file.md) to write, read and inspect a
-three-run table. Then pick the example that fits your study. Each page
-links to a [runnable program](https://github.com/bijective-systems-org/gamut/tree/main/examples)
-and shows what it prints.
+three-run table. Continue with [Run tables](01-run-tables.md), which adds
+a second input and run status. Then pick the example that fits your study.
+[Run the examples](#run-the-examples) covers the complete programs.
 
 | | Example | For a study with | Languages |
 |---|---|---|---|
@@ -13,11 +13,164 @@ and shows what it prints.
 | 4 | [Changing meshes](04-changing-meshes.md) | a different mesh per run | Python, MATLAB, Julia, C++, Rust |
 | 5 | [Time series](05-time-series.md) | transient runs, a row per saved step | Python, MATLAB, Julia, C++, Rust |
 | 6 | [Uncertainty and gradients](06-uncertainty-and-gradients.md) | a spread, quantiles or a derivative beside a result | Python, MATLAB, Julia, C++, Rust |
-| 7 | [Models](07-models.md) | a fitted model to share and evaluate on new inputs | Python, MATLAB; the built-in model in Julia, C++ and Rust too |
-| 8 | [Reading parts](08-reading-parts.md) | more data than memory, regions, other units | Python, MATLAB, Julia, C++, Rust |
+| 7 | [Models](07-models.md) | a fitted model to share and evaluate on new inputs | Python, MATLAB, Julia, C++, Rust |
+| 8 | [Reading parts](08-reading-parts.md) | selected runs, regions and units | Python, MATLAB, Julia, C++, Rust |
 | 9 | [Combining files](09-combining-files.md) | runs from several files, or a subset of one | Python, MATLAB, Julia, C++, Rust |
 | 10 | [VTK](10-vtk.md) | a folder of VTK files to bring in, or to write back out | Python, command line |
 
+These examples use `gamut/1`, the default format. For several supports per
+run or a model that takes fields as inputs, see
+[coupled studies in `gamut/2`](exchange.md).
+
+## Run the examples
+
+The code on each page comes from a complete program in the Gamut source.
+[Install Gamut](../install.md) for your language first, then get the source
+from the tag that matches the installed version. For 3.0.0, extract the
+[ZIP archive](https://github.com/bijective-systems-org/gamut/archive/refs/tags/v3.0.0.zip)
+or clone the tag.
+
+```bash
+git clone --depth 1 --branch v3.0.0 https://github.com/bijective-systems-org/gamut.git gamut-3.0.0
+```
+
+Keep the source folder whole. Some programs use helper files beside them,
+and the Rust programs build with the crate in `rust/gamut`. The source
+links on each page open the `main` branch, which can be newer than your
+installed version.
+
+Programs read and write files in the current folder. Start each example in
+a new, empty folder outside the source. In a terminal, use absolute paths
+and keep the quotes, which allow spaces. `GAMUT_SOURCE` is the folder that
+contains `examples`.
+
+On macOS or Linux:
+
+```bash
+mkdir run_table
+cd run_table
+GAMUT_SOURCE="/path/to/gamut-3.0.0"
+```
+
+In PowerShell on Windows:
+
+```powershell
+mkdir run_table
+cd run_table
+$GAMUT_SOURCE = "C:\path\to\gamut-3.0.0"
+```
+
+The Julia, C++ and Rust commands also use `GAMUT_CORE`, the extracted
+`gamut-core-<version>-<platform>` folder from the
+[same release](https://github.com/bijective-systems-org/gamut/releases).
+It contains `include` and `lib`. Run the commands for your language in the
+same terminal.
+
+/// tab | Python
+
+On every platform, in the environment where Gamut is installed:
+
+```bash
+python "$GAMUT_SOURCE/examples/01_run_table.py"
+```
+
+///
+
+/// tab | MATLAB
+
+Make the empty folder MATLAB's current folder. Add the programs to the path
+and call one by name, which leaves the current folder unchanged.
+
+```matlab
+addpath('/path/to/gamut-3.0.0/examples/matlab')
+run_table
+```
+
+///
+
+/// tab | Julia
+
+On Linux. On macOS the library is `libgamut3.dylib`.
+
+```bash
+GAMUT_CORE="/path/to/gamut-core"
+export GAMUT_LIBRARY="$GAMUT_CORE/lib/libgamut3.so"
+julia "$GAMUT_SOURCE/examples/julia/run_table.jl"
+```
+
+In PowerShell:
+
+```powershell
+$GAMUT_CORE = "C:\path\to\gamut-core"
+$env:GAMUT_LIBRARY = "$GAMUT_CORE\bin\gamut3.dll"
+julia "$GAMUT_SOURCE/examples/julia/run_table.jl"
+```
+
+///
+
+/// tab | C++
+
+On macOS or Linux:
+
+```bash
+GAMUT_CORE="/path/to/gamut-core"
+c++ -std=c++17 "$GAMUT_SOURCE/examples/cpp/run_table.cpp" \
+  -I"$GAMUT_CORE/include" -L"$GAMUT_CORE/lib" -lgamut3 \
+  -Wl,-rpath,"$GAMUT_CORE/lib" -o run_table
+./run_table
+```
+
+On Windows, open the x64 Native Tools Command Prompt for Visual Studio.
+Enter `powershell` and check that `cl` reports `for x64`. Use the
+[PowerShell setup](#run-the-examples) above in this window.
+
+```powershell
+$GAMUT_CORE = "C:\path\to\gamut-core"
+$env:PATH = "$GAMUT_CORE\bin;$env:PATH"
+cl /std:c++17 /EHsc "$GAMUT_SOURCE/examples/cpp/run_table.cpp" /I "$GAMUT_CORE\include" /link "/LIBPATH:$GAMUT_CORE\lib" gamut3.lib
+.\run_table.exe
+```
+
+///
+
+/// tab | Rust
+
+The first build downloads a dependency. On macOS or Linux:
+
+```bash
+GAMUT_CORE="/path/to/gamut-core"
+export GAMUT_LIB_DIR="$GAMUT_CORE/lib"
+export LD_LIBRARY_PATH="$GAMUT_LIB_DIR"   # DYLD_LIBRARY_PATH on macOS
+cargo run --manifest-path "$GAMUT_SOURCE/rust/gamut/Cargo.toml" --example run_table
+```
+
+In PowerShell:
+
+```powershell
+$GAMUT_CORE = "C:\path\to\gamut-core"
+$env:GAMUT_LIB_DIR = "$GAMUT_CORE\lib"
+$env:PATH = "$GAMUT_CORE\bin;$env:PATH"
+cargo run --manifest-path "$GAMUT_SOURCE/rust/gamut/Cargo.toml" --example run_table
+```
+
+///
+
+For another example, replace `01_run_table.py` in Python or every
+`run_table` in the other languages with the name below.
+
+| | Python | MATLAB, Julia, C++, Rust |
+|---|---|---|
+| 1 | `01_run_table.py` | `run_table` |
+| 2 | `02_one_mesh.py` | `one_mesh` |
+| 3 | `03_geometry_family.py` | `family` |
+| 4 | `04_changing_mesh.py` | `refinement` |
+| 5 | `05_time_series.py` | `transient` |
+| 6 | `06_uncertainty_gradients.py` | `uncertain` |
+| 7 | `07_models.py` | `models`, with [its prerequisites](07-models.md#using-the-same-model-in-another-language) |
+| 8 | `08_selecting_parts.py` | `parts` |
+| 9 | `09_combining_files.py` | `combining` |
+| 10 | `10_vtk.py`, with the [`vtk` extra](10-vtk.md) | |
+
 The [reference](../reference/command-line.md) has the command line and
-each language's spelling of the same calls; [how it works](../concepts/README.md)
+each language's spelling of the same calls. [How it works](../concepts/README.md)
 explains what the files hold and why.

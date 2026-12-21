@@ -1,7 +1,7 @@
 """Field reads with 1, 2, 4 and 8 decompression threads on a file written
 by read_speed.py --keep.  Warm reads, best of three.
 
-    GAMUT_LIBRARY=build-release/libgamut.dylib python bench/threads.py FILE
+    GAMUT_LIBRARY=build-release/libgamut3.dylib python bench/threads.py FILE
 """
 import json, os, sys, time
 import numpy as np

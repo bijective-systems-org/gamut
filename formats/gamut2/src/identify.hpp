@@ -1,0 +1,25 @@
+// Choosing the one reader a local file needs, from its declared structure
+// alone. Internal. Defined with the gamut/2 readers in study_file.cpp, whose
+// root check it shares.
+#ifndef GAMUT_EXCHANGE_IDENTIFY_HPP
+#define GAMUT_EXCHANGE_IDENTIFY_HPP
+
+#include <string>
+
+namespace gamut_core {
+namespace exchange {
+
+// A gamut/1 data or model file; a gamut/2 study (a prediction included)
+// or model contract.
+enum class ReaderKind { LegacyData, LegacyModel, Study, Contract };
+
+// Caller holds the HDF5 lock inside a notice scope. The value of the root
+// attribute format selects gamut/1 or gamut/2; any other value, none, or
+// the retired draft marker gamut_draft is refused (X1). Reads the root
+// once, leaving dataset contents and nested groups to the selected reader.
+ReaderKind identify(const std::string& path);
+
+}  // namespace exchange
+}  // namespace gamut_core
+
+#endif  // GAMUT_EXCHANGE_IDENTIFY_HPP

@@ -25,6 +25,12 @@ using Dict = std::map<std::string, Value, BytesOrder>;   // keys in UTF-8 byte o
 
 const int kMaxDictDepth = 64;
 
+// The arrays a dictionary may hold in a file. Original is section 12:
+// int8 (booleans), int32, int64 and float64. Exchange, chosen only by a
+// gamut/2 model contract, adds uint8 as raw bytes.
+enum class Codec { Original, Exchange };
+bool array_dtype(DType t, Codec c);
+
 class Value {
  public:
   enum class Kind { Null, Bool, Int, Float, Str, Numbers, Strings, Dict };
@@ -35,7 +41,8 @@ class Value {
   static Value integer(std::int64_t v);
   static Value real(double v);
   static Value text(std::string v);
-  // `dtype` is Int8 (booleans), Int32, Int64 or Float64; `bytes` packed in C order.
+  // `dtype` is one array_dtype allows for Codec::Exchange; `bytes` packed in C
+  // order. Writing a dictionary checks the dtype against its own codec.
   static Value numbers(DType dtype, std::vector<std::int64_t> shape,
                        std::vector<unsigned char> bytes);
   static Value strings(std::vector<std::int64_t> shape, std::vector<std::string> items);

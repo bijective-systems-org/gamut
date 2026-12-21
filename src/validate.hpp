@@ -12,7 +12,8 @@ namespace internal {
 struct Finding {
   std::string rule;       // "E7", "W2"
   std::string severity;   // "error" | "warning"
-  std::string path;       // concept path: "mach", "node_fields/p", "mesh", "" for the file
+  std::string path;       // concept path: "mach", "node_fields/p", "mesh", "" for the file;
+                          // a soft or external link's HDF5 path ("/alias", E22)
   std::string message;
 };
 

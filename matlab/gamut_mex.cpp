@@ -3,6 +3,7 @@
 // and the core's C order, keeps a registry of live handles so a stale or
 // forged handle is refused rather than dereferenced, and turns every core
 // error into a MATLAB error with identifier gamut:<rule>.
+#include <climits>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -332,7 +333,7 @@ mxArray* from_c_order(const unsigned char* src, const std::vector<int64_t>& dims
   std::size_t total = 1;
   for (const auto d : dims) total *= static_cast<std::size_t>(d);
   if (dims.size() <= 1) {
-    std::memcpy(dst, src, total * item);
+    if (total) std::memcpy(dst, src, total * item);
     return out;
   }
   // index[k] runs over dims in C order; the MATLAB offset is column-major.
@@ -484,10 +485,12 @@ void tree_from(gamut_tree* t, const std::string& prefix, const mxArray* value) {
   }
 }
 
-// The built-in nearest model's numbers with exact ranks, which a struct
-// cannot carry (MATLAB has no one-axis or one-element arrays): columns as
-// strings; lower and upper one axis; x points x columns; each output
-// points first, one axis when it holds one value per point.
+// The numbers of a stored nearest table (spec section 7.5), written with the
+// exact ranks its layout needs, which a struct cannot carry (MATLAB has no
+// one-axis or one-element arrays): columns as strings; lower and upper one
+// axis; x points x columns; each output points first, one axis when it
+// holds one value per point.  The core checks the layout; nothing here
+// computes the model.
 void nearest_tree(gamut_tree* t, const mxArray* numbers) {
   if (!mxIsStruct(numbers) || mxGetNumberOfElements(numbers) != 1) {
     usage("nearest numbers are a scalar struct");
@@ -544,6 +547,12 @@ void nearest_tree(gamut_tree* t, const mxArray* numbers) {
                              static_cast<int64_t>(mxGetNumberOfElements(v)), static_cast<int>(dims.size()),
                              dims.data(), &e),
           e);
+  }
+  // Only the fields above require ranks that MATLAB cannot express.
+  const std::set<std::string> table = {"columns", "lower", "upper", "widths", "x", "outputs"};
+  for (int i = 0; i < mxGetNumberOfFields(numbers); ++i) {
+    const std::string key = mxGetFieldNameByNumber(numbers, i);
+    if (!table.count(key)) tree_set(t, key, mxGetFieldByNumber(numbers, 0, i));
   }
 }
 
@@ -792,13 +801,16 @@ static void dispatch(int nlhs, mxArray* plhs[], int nrhs, const mxArray* prhs[])
     }
   } else if (cmd == "declare_result") {
     // f, name, where, units, dtype, of, statistic, hasQ, q, method, wrt, axis, vector, roundBits, model, output
+    const auto bits = integers(arg(14), "round_bits");
+    if (bits.size() != 1 || bits[0] < INT_MIN || bits[0] > INT_MAX)
+      usage("round_bits must be one integer in C int range");
     check(gamut_declare_result(file(arg(1)), text(arg(2), "name").c_str(), text(arg(3), "where").c_str(),
                              text(arg(4), "units").c_str(), static_cast<int>(scalar(arg(5), "dtype")),
                              text(arg(6), "of").c_str(), text(arg(7), "statistic").c_str(),
                              static_cast<int>(scalar(arg(8), "hasQ")), scalar(arg(9), "q"),
                              text(arg(10), "method").c_str(), text(arg(11), "with_respect_to").c_str(),
                              text(arg(12), "axis").c_str(), text(arg(13), "vector").c_str(),
-                             static_cast<int>(scalar(arg(14), "round_bits")), text(arg(15), "model").c_str(),
+                             static_cast<int>(bits[0]), text(arg(15), "model").c_str(),
                              text(arg(16), "output").c_str(), &e),
           e);
   } else if (cmd == "declare_coordinates") {
@@ -880,7 +892,9 @@ static void dispatch(int nlhs, mxArray* plhs[], int nrhs, const mxArray* prhs[])
   } else if (cmd == "batch_commit") {
     int64_t first = 0;
     check(gamut_batch_commit(file(arg(1)), &first, &e), e);
-    plhs[0] = mxCreateDoubleScalar(static_cast<double>(first));
+    // int64, as getRowIds reads it: a double would round an id past 2^53.
+    plhs[0] = mxCreateNumericMatrix(1, 1, mxINT64_CLASS, mxREAL);
+    *static_cast<int64_t*>(mxGetData(plhs[0])) = first;
   } else if (cmd == "flush") {
     check(gamut_flush(file(arg(1)), &e), e);
   } else if (cmd == "set_note") {
@@ -912,52 +926,6 @@ static void dispatch(int nlhs, mxArray* plhs[], int nrhs, const mxArray* prhs[])
     check(gamut_add_model(file(arg(1)), text(arg(2), "id").c_str(), text(arg(3), "type").c_str(),
                           p.data(), static_cast<int64_t>(p.size()), t.t, text(arg(6), "repr").c_str(), &e),
           e);
-  } else if (cmd == "nearest_check") {
-    Tree t;
-    check(gamut_tree_new(&t.t, &e), e);
-    nearest_tree(t.t, arg(1));
-    check(gamut_nearest_check(t.t, &e), e);
-  } else if (cmd == "nearest_call") {
-    // numbers (struct), inputNames (cell), columns (cell: a vector per
-    // parameter, rows x length per array), output, rows
-    Tree t;
-    check(gamut_tree_new(&t.t, &e), e);
-    nearest_tree(t.t, arg(1));
-    const std::vector<std::string> names = cellstr(arg(2), "input names");
-    std::vector<std::vector<double>> data;
-    const mxArray* cols = arg(3);
-    if (!mxIsCell(cols) || mxGetNumberOfElements(cols) != names.size()) {
-      usage("one column per input name");
-    }
-    for (std::size_t j = 0; j < names.size(); ++j) {
-      const mxArray* c = mxGetCell(cols, static_cast<mwIndex>(j));
-      if (c == nullptr || !mxIsDouble(c) || mxIsComplex(c) || mxIsSparse(c)) {
-        usage("input columns are real full double");
-      }
-      // An array's rows x length in C order: row by row, as the core reads it.
-      std::vector<int64_t> dims;
-      const auto bytes = to_c_order(c, mxGetNumberOfDimensions(c), &dims);
-      std::vector<double> v(mxGetNumberOfElements(c));
-      if (!v.empty()) std::memcpy(v.data(), bytes.data(), v.size() * sizeof(double));
-      data.push_back(std::move(v));
-    }
-    const int64_t rows = static_cast<int64_t>(scalar(arg(5), "rows"));
-    std::vector<const double*> ptrs;
-    std::vector<int64_t> lengths;
-    for (const auto& d : data) {
-      ptrs.push_back(d.data());
-      lengths.push_back(static_cast<int64_t>(d.size()));
-    }
-    const auto np = pointers(names);
-    const std::string output = text(arg(4), "output");
-    int64_t per = 0;
-    check(gamut_nearest_output_size(t.t, output.c_str(), &per, &e), e);
-    std::vector<double> out(static_cast<std::size_t>(rows * per));
-    check(gamut_nearest_call(t.t, np.data(), ptrs.data(), lengths.data(), static_cast<int>(names.size()), rows,
-                             output.c_str(), out.data(), static_cast<int64_t>(out.size()), &e),
-          e);
-    std::vector<int64_t> dims = {rows, per};
-    plhs[0] = from_c_order(reinterpret_cast<const unsigned char*>(out.data()), dims, GAMUT_FLOAT64);
   } else if (cmd == "marking_notice") {
     // The warning again, and every file shown anew (what a checker needs).
     gamut_set_marking_notice(warn_marking, nullptr);
@@ -986,12 +954,12 @@ static void dispatch(int nlhs, mxArray* plhs[], int nrhs, const mxArray* prhs[])
     check(gamut_extract(text(arg(1), "src").c_str(), text(arg(2), "dst").c_str(), rows.ptr(), &e), e);
   } else if (cmd == "write_copy") {
     check(gamut_write_copy(text(arg(1), "src").c_str(), text(arg(2), "dst").c_str(), &e), e);
-  } else if (cmd == "evaluation_begin") {
+  } else if (cmd == "evaluation_begin_external") {
     gamut_file* m = file(arg(1));
     const std::string path = text(arg(3), "path");
     mxArray* out = new_handle();
     gamut_evaluation* ev = nullptr;
-    check(gamut_evaluation_begin(m, one_integer(arg(2)), path.c_str(), &ev, &e), e);
+    check(gamut_evaluation_begin_external(m, one_integer(arg(2)), path.c_str(), &ev, &e), e);
     const std::uintptr_t p = reinterpret_cast<std::uintptr_t>(ev);
     try {
       g_evaluations[p] = reinterpret_cast<std::uintptr_t>(m);
@@ -1014,7 +982,8 @@ static void dispatch(int nlhs, mxArray* plhs[], int nrhs, const mxArray* prhs[])
     gamut_evaluation* ev = evaluation(arg(1));
     check(cmd == "evaluation_values"
               ? gamut_evaluation_values(ev, text(arg(2), "name").c_str(), code, bytes.data(), count, &e)
-              : gamut_evaluation_coordinates(ev, code, bytes.data(), count, &e),
+              : gamut_evaluation_coordinates_array(ev, code, bytes.data(), count,
+                                                   static_cast<int>(dims.size()), dims.data(), &e),
           e);
   } else if (cmd == "evaluation_array") {
     // ev, name, values: rows x length (a 1 x length row is one row)
@@ -1064,10 +1033,11 @@ static void dispatch(int nlhs, mxArray* plhs[], int nrhs, const mxArray* prhs[])
     if (code < 0 || mxIsLogical(v) || mxIsComplex(v) || mxIsSparse(v)) usage("an answer is real full numeric");
     std::vector<int64_t> dims;
     const auto bytes = to_c_order(v, mxGetNumberOfDimensions(v), &dims);
-    check(gamut_evaluation_answer(evaluation(arg(1)), text(arg(2), "model").c_str(),
-                                  text(arg(3), "output").c_str(), text(arg(4), "kind").c_str(),
-                                  text(arg(5), "key").c_str(), code, bytes.data(),
-                                  static_cast<int64_t>(mxGetNumberOfElements(v)), &e),
+    check(gamut_evaluation_answer_array(evaluation(arg(1)), text(arg(2), "model").c_str(),
+                                        text(arg(3), "output").c_str(), text(arg(4), "kind").c_str(),
+                                        text(arg(5), "key").c_str(), code, bytes.data(),
+                                        static_cast<int64_t>(mxGetNumberOfElements(v)),
+                                        static_cast<int>(dims.size()), dims.data(), &e),
           e);
   } else if (cmd == "evaluation_finish") {
     check(gamut_evaluation_finish(evaluation(arg(1)), &e), e);

@@ -13,6 +13,7 @@ import pytest
 
 import gamut
 from gamut import _lib
+from _model_types import Affine, legacy_nearest
 
 
 def grid(nx, ny):
@@ -186,6 +187,15 @@ def test_as_given_float32_refuses_later_float64(tmp_path):
         s.add_run({"x": 2.0, "s": np.float32(1.5)})
     with gamut.open(p) as f:
         assert f.row_count == 2
+
+
+@pytest.mark.parametrize("bits", [2**32 + 10, -2**32 + 3, 4.5, True, [10],
+                                  np.ma.array(2, mask=True), np.timedelta64(2, "ns")])
+def test_round_bits_must_reach_the_core_unchanged(tmp_path, bits):
+    path = tmp_path / "b.gamut"
+    with pytest.raises(gamut.GamutError, match="round_bits"):
+        gamut.create(str(path), writer="t", scalars={"p": "Pa"}, round_bits={"p": bits})
+    assert not path.exists()
 
 
 def test_round_bits_checked_against_the_resolved_precision(tmp_path):
@@ -366,8 +376,9 @@ def test_refused_model_adds_nothing(tmp_path):
         with pytest.raises(gamut.GamutError) as e:
             mf.add_model("m", _Bad({"v": 1.0, "w": np.arange(3), "zz": {"bad name": 1}}), ["x"])
         assert e.value.rule == "E8"
-        mf.add_model("m", gamut.Nearest(["x"], [0.0], [1.0], [[0.5]], {"y": [2.0]}), ["x"])
+        mf.add_model("m", Affine("x", {"y": (2.0, 0.0)}), ["x"])
     assert not gamut.validate(p).findings
+    gamut.register_model_type(Affine)
     with gamut.evaluate(p, {"x": [0.1]}) as out:
         assert out.get_scalar("y").tolist() == [2.0]
 
@@ -378,7 +389,7 @@ def test_refused_close_keeps_the_file_open(tmp_path):
     with pytest.raises(gamut.GamutError) as e:
         mf.close()
     assert e.value.rule == "E16"
-    mf.add_model("m", gamut.Nearest(["x"], [0.0], [1.0], [[0.5]], {"y": [2.0]}), ["x"])
+    mf.add_model("m", Affine("x", {"y": (2.0, 0.0)}), ["x"])
     mf.close()
     assert not gamut.validate(p).findings
 
@@ -603,6 +614,18 @@ def test_a_refused_threads_value_leaves_the_file_closed(tmp_path):
         assert f.row_count == 2
 
 
+def test_an_open_mode_other_than_r_or_a_is_refused_by_name(tmp_path):
+    p = str(tmp_path / "t.gamut")
+    with gamut.create(p, writer="w", parameters={"x": "m"}) as s:
+        s.add_run({"x": 1.0})
+    before = open(p, "rb").read()
+    with pytest.raises(gamut.GamutError, match="mode is 'r' or 'a', not 'w'"):
+        gamut.open(p, mode="w")
+    assert open(p, "rb").read() == before
+    with gamut.open(p) as f:
+        assert f.row_count == 1
+
+
 def test_a_member_repeated_with_equal_points_in_another_dtype_is_accepted(tmp_path):
     pts, cells = grid(2, 2)
     with gamut.create(str(tmp_path / "fam.gamut"), writer="t", mesh="shared", per="group:member",
@@ -691,11 +714,79 @@ def test_bitround_keeps_the_largest_value_finite(tmp_path, dtype):
     big = np.finfo(dtype).max
     with gamut.create(str(tmp_path / "b.gamut"), writer="t", parameters={"x": "1"},
                       scalars={"y": {"units": "1"}}, precision={"y": dtype},
-                      round_bits={"y": 10}) as s:
+                      round_bits={"y": np.int64(10)}) as s:
         s.add_runs({"x": [1.0, 2.0], "y": np.array([big, -big], dtype=dtype)})
     with gamut.open(str(tmp_path / "b.gamut")) as f:
         y = f.get_scalar("y")
     assert np.all(np.isfinite(y)) and y[0] <= big and y[0] > big * 0.99 and y[1] == -y[0]
+
+
+@pytest.mark.parametrize("bits", [np.int32(2), np.int64(2), np.int64(2**32 + 2), np.int64(-1)])
+def test_stored_rounding_applies_only_to_new_rows(tmp_path, bits):
+    source = str(tmp_path / "observed.gamut")
+    key = "_QuantizeBitRoundNumberOfSignificantBits"
+    values = np.array([-0., 1.3125], dtype="float32")
+    with gamut.create(source, writer="t", scalars={"p": "Pa"}) as f:
+        f.add_runs({"p": values})
+    # A declaration from another writer may coexist with more precise samples.
+    with h5py.File(source, "r+") as f:
+        f["p"].attrs[key] = bits
+    with gamut.open(source) as f:
+        assert f.describe("p")["round_bits"] == str(bits)
+
+    copy = str(tmp_path / "copy.gamut")
+    subset = str(tmp_path / "subset.gamut")
+    gamut.write_copy(source, copy)
+    gamut.extract(source, subset, [1])
+    for path, expected in [(copy, values), (subset, values[1:])]:
+        with h5py.File(path) as f:
+            p = f["p"]
+            assert p.attrs[key] == bits and p.attrs.get_id(key).dtype == bits.dtype
+            assert p[:].tobytes() == expected.tobytes()
+
+    if bits == 2:
+        with gamut.open(copy, mode="a") as f:
+            f.add_runs({"p": values[1:]})
+        with gamut.open(copy) as f:
+            assert f.get_scalar("p").tobytes() == np.array([-0., 1.3125, 1.25], "f4").tobytes()
+        with h5py.File(copy) as f:
+            assert f["p"].attrs.get_id(key).dtype == bits.dtype
+
+        # A file append uses the receiving file's setting, in both directions.
+        plain = str(tmp_path / "plain.gamut")
+        with gamut.create(plain, writer="t", scalars={"p": "Pa"}) as f:
+            f.add_runs({"p": values[1:]})
+        assert gamut.append(subset, plain) == 1
+        with h5py.File(subset) as f:
+            assert f["p"][:].tolist() == [1.3125, 1.25]
+            assert f["p"].attrs[key] == bits and f["p"].attrs.get_id(key).dtype == bits.dtype
+        assert gamut.append(plain, source) == 2
+        with h5py.File(plain) as f:
+            assert f["p"][:].tobytes() == values[1:].tobytes() + values.tobytes()
+            assert key not in f["p"].attrs
+    else:
+        with pytest.raises(gamut.GamutError, match="_QuantizeBitRoundNumberOfSignificantBits"):
+            with gamut.open(copy, mode="a") as f:
+                f.add_runs({"p": values[1:]})
+        with gamut.open(copy) as f:
+            assert f.get_scalar("p").tobytes() == values.tobytes()
+
+
+def test_model_rounding_applies_to_new_predictions(tmp_path):
+    source = str(tmp_path / "model.gamut")
+    key = "_QuantizeBitRoundNumberOfSignificantBits"
+    with _model_file(source) as model:
+        model.add_model("m", Affine("x", {"y": (1.3125, 0.)}), ["x"])
+    gamut.register_model_type(Affine)
+    with h5py.File(source, "r+") as f:
+        f["y"].attrs[key] = np.int32(2)
+    with gamut.evaluate(source, {"x": [0.5]}) as out:
+        assert out.get_scalar("y").tolist() == [1.25]
+        assert out.describe("y")["round_bits"] == "2"
+    with h5py.File(source, "r+") as f:
+        f["y"].attrs[key] = np.int64(2**32 + 2)
+    with pytest.raises(gamut.GamutError, match="_QuantizeBitRoundNumberOfSignificantBits"):
+        gamut.evaluate(source, {"x": [0.5]})
 
 
 def test_a_repeat_with_out_of_range_mesh_labels_is_not_taken_for_the_same(tmp_path):
@@ -726,7 +817,9 @@ def test_a_group_linked_twice_is_walked_once(tmp_path):
         _doubled_chain(f.require_group("private"), 30)      # /private may hold any structure
     t = time.time()
     assert not gamut.validate(p).findings
-    gamut.write_copy(p, q)
+    with pytest.raises(gamut.GamutError) as refused:
+        gamut.write_copy(p, q)
+    assert refused.value.path == "private/g0" and not os.path.exists(q)
     assert time.time() - t < 5
 
 
@@ -734,8 +827,7 @@ def test_model_data_with_a_group_linked_twice_is_refused(tmp_path):
     p = str(tmp_path / "m.gamut")
     with gamut.create_model(p, writer="t", parameters={"x": {"units": "1", "lower": 0, "upper": 1}},
                             scalars={"y": {"units": "1", "model": "fit", "output": "y"}}) as mf:
-        mf.add_model("fit", gamut.Nearest(["x"], [0.0], [1.0], [[0.1], [0.9]], {"y": [1.0, 2.0]}),
-                     ["x"])
+        mf.add_model("fit", legacy_nearest(), ["x"])
     with h5py.File(p, "r+") as f:
         _doubled_chain(f["models/fit"], 30)
     with gamut.open(p) as f:
@@ -762,7 +854,8 @@ def _widen_to_int64(f, path):
     """Rewrites an int32 dataset as int64, as another writer may store codes."""
     old = f[path]
     data = old[...].astype("<i8")
-    attrs = {k: v for k, v in old.attrs.items() if k != "DIMENSION_LIST"}
+    attrs = {k: (v, old.attrs.get_id(k).dtype) for k, v in old.attrs.items()
+             if k != "DIMENSION_LIST"}
     scales = [d[0] for d in old.dims]
     chunks = (max(1, old.chunks[0] // 2),) + old.chunks[1:]       # the same bytes a chunk
     kw = dict(chunks=chunks, maxshape=old.maxshape, compression=old.compression,
@@ -771,8 +864,8 @@ def _widen_to_int64(f, path):
         old.dims[i].detach_scale(sc)
     del f[path]
     new = f.create_dataset(path, data=data, **kw)
-    for k, v in attrs.items():
-        new.attrs[k] = v
+    for k, (v, dtype) in attrs.items():
+        new.attrs.create(k, v, dtype=dtype)
     for i, sc in enumerate(scales):
         new.dims[i].attach_scale(sc)
 
@@ -846,6 +939,52 @@ def test_appending_geometry_to_int64_mesh_labels_takes_wide_codes(tmp_path):
         assert f.get_mesh_label("zone", row=1).tolist() == [2**40]
 
 
+def test_extract_keeps_stored_label_widths(tmp_path):
+    src = str(tmp_path / "members.gamut")
+    _changing(src, labels=True)
+    with h5py.File(src, "r+") as f:
+        _widen_to_int64(f, "member")
+        _widen_to_int64(f, "mesh/cell_labels/zone")
+    for code in (7, 2**53 + 1):
+        with h5py.File(src, "r+") as f:
+            f["mesh/cell_labels/zone"][0] = code
+        assert gamut.validate(src).ok
+        dst = str(tmp_path / f"subset-{code}.gamut")
+        gamut.extract(src, dst, [0])
+        assert gamut.validate(dst).ok
+        with h5py.File(dst) as f:
+            assert f["member"].dtype == f["mesh/cell_labels/zone"].dtype == np.dtype("<i8")
+        with gamut.open(dst) as study:
+            assert list(study.get_label("member")) == ["a"]
+            assert study.get_mesh_label("zone", row=0).tolist() == [code]
+
+
+def test_prediction_preserves_label_widths(tmp_path):
+    gamut.register_model_type(Affine)
+    src = str(tmp_path / "model.gamut")
+    dst = str(tmp_path / "answer.gamut")
+    with gamut.create_model(src, writer="t", mesh="shared", per="fixed",
+                            coordinates={"axes": 1, "units": "m"}, labels={"on": bool},
+                            parameters={"x": {"units": "1", "lower": 0., "upper": 1.}},
+                            scalars={"y": {"units": "1", "model": "m", "output": "y"}}) as model:
+        model.set_mesh(np.array([[1.], [2.]]))
+        model.add_model("m", Affine("x", {"y": (0., 1.)}), ["x"])
+    ids = [2**53 + 1, -2]
+    with h5py.File(src, "r+") as f:
+        _widen_to_int64(f, "on")
+        labels = f.require_group("mesh/node_labels")
+        zone = labels.create_dataset("zone", data=ids, dtype="<i8", track_order=True)
+        zone.dims[0].attach_scale(f["mesh/node"])
+    assert gamut.validate(src).ok
+    with gamut.evaluate(src, {"x": [0.5], "on": ["true"]}, path=dst) as answer:
+        assert answer.get_scalar("y").tolist() == [0.5]
+        assert list(answer.get_label("on")) == ["true"]
+        assert answer.get_mesh_label("zone").tolist() == ids
+    assert gamut.validate(dst).ok
+    with h5py.File(dst) as f:
+        assert f["on"].dtype == f["mesh/node_labels/zone"].dtype == np.dtype("<i8")
+
+
 def test_rejected_instance_sizes_are_not_summed(tmp_path):
     # Differences of a rejected instance_nodes would overflow (UBSan sees it).
     p = str(tmp_path / "c.gamut")
@@ -884,10 +1023,11 @@ def test_int64_inputs_and_unsigned_values_convert_exactly_or_are_refused(tmp_pat
     with gamut.create_model(p, writer="t",
                             parameters={"n": {"units": "1", "dtype": "int64", "lower": 0, "upper": 10}},
                             scalars={"y": {"units": "1", "model": "fit", "output": "y"}}) as mf:
-        mf.add_model("fit", gamut.Nearest(["n"], [0.0], [10.0], [[1.0], [9.0]], {"y": [1.0, 2.0]}),
-                     ["n"])
+        mf.add_model("fit", Affine("n", {"y": (0.0, 0.5)}), ["n"])
+    gamut.register_model_type(Affine)
     with gamut.evaluate(p, {"n": [2.0, 8.0]}) as out:      # whole numbers given as floats
-        assert out.get_scalar("y").tolist() == [1.0, 2.0]
+        assert out.get_parameter("n").tolist() == [2, 8]
+        assert out.get_scalar("y").tolist() == [1.0, 4.0]
     with pytest.raises(gamut.GamutError, match="whole numbers") as e:
         gamut.evaluate(p, {"n": [2.5]})
     assert e.value.rule == "E4"
@@ -900,8 +1040,7 @@ def test_model_data_scales_are_checked_as_every_scale(tmp_path):
     p = str(tmp_path / "m.gamut")
     with gamut.create_model(p, writer="t", parameters={"x": {"units": "1", "lower": 0, "upper": 1}},
                             scalars={"y": {"units": "1", "model": "fit", "output": "y"}}) as mf:
-        mf.add_model("fit", gamut.Nearest(["x"], [0.0], [1.0], [[0.1], [0.9]], {"y": [1.0, 2.0]}),
-                     ["x"])
+        mf.add_model("fit", legacy_nearest(), ["x"])
     with h5py.File(p, "r+") as f:
         g = f["models/fit"]
         d = g.create_dataset("extra", data=np.arange(3.0))
@@ -1037,7 +1176,7 @@ def test_integers_past_2_53_are_refused_on_every_path_to_a_float64(tmp_path):
     model = str(tmp_path / "model.gamut")
     with gamut.create_model(model, writer="t", parameters={"x": {"units": "1", "lower": 0, "upper": 1}},
                             scalars={"y": {"units": "1", "model": "fit", "output": "y"}}) as m:
-        m.add_model("fit", gamut.Nearest(["x"], [0.], [1.], [[0.], [1.]], {"y": [0., 2.]}), ["x"])
+        m.add_model("fit", legacy_nearest(), ["x"])     # inputs are refused before any type is looked up
     for given in ([big], np.array([big]), np.array([big], dtype=object),
                   np.array([np.int64(big)], dtype=object)):
         with pytest.raises(gamut.GamutError, match="not exact as a float64") as e:
@@ -1047,22 +1186,34 @@ def test_integers_past_2_53_are_refused_on_every_path_to_a_float64(tmp_path):
         gamut.evaluate(model, {"x": [0.5]}, coordinates=np.array([[[big, 0]]]))
     p = str(tmp_path / "t.gamut")
     with gamut.create(p, writer="t", parameters={"x": {"units": "m"}, "n": {"units": "1", "dtype": "int64"}}) as s:
-        with pytest.raises(gamut.GamutError, match="not exact as a float64"):
-            s.add_run({"x": (big, "m"), "n": 1})
-        s.add_run({"x": (2, "m"), "n": (big, "1")})           # int64 in its own units is exact
+        for given in (big, np.int64(big), np.array(big)):
+            with pytest.raises(gamut.GamutError, match="not exact as a float64") as e:
+                s.add_run({"x": given, "n": 1})
+            assert e.value.rule == "E4"
+        s.add_run({"x": 2, "n": big})                          # an int64 parameter holds it exactly
+        s.add_run({"x": np.int64(3), "n": np.int64(2**63 - 1)})
     with gamut.open(p) as f:
-        assert f.get_parameter("x").tolist() == [2.0]
-        assert f.get_parameter("n").tolist() == [big]
+        assert f.get_parameter("x").tolist() == [2.0, 3.0]
+        n = f.get_parameter("n")
+        assert n.dtype == np.int64 and n.tolist() == [big, 2**63 - 1]
 
 
-def test_an_integer_past_2_53_is_refused_before_a_unit_conversion(tmp_path):
-    pytest.importorskip("pint")
-    with gamut.create(str(tmp_path / "t.gamut"), writer="t", parameters={"x": {"units": "m"}}) as s:
-        with pytest.raises(gamut.GamutError, match="not exact as a float64"):
-            s.add_run({"x": (2**53 + 1, "km")})
-        s.add_run({"x": (2, "km")})
-    with gamut.open(str(tmp_path / "t.gamut")) as f:
-        assert f.get_parameter("x").tolist() == [2000.0]
+def test_add_run_refuses_unit_pairs_before_writing(tmp_path):
+    p = str(tmp_path / "t.gamut")
+    with gamut.create(p, writer="t", parameters={"x": "m"},
+                      labels={"kind": {"categories": ["a", "b"]}}, scalars={"y": "1"}) as s:
+        s.add_run({"x": 2, "kind": "b", "y": 1.0})
+    with gamut.open(p, mode="a") as s:
+        row = {"x": 1.0, "kind": "a", "y": 1.0}
+        for name, pair in (("x", (2, "km")), ("x", (2**53 + 1, "m")), ("y", (1.0, "1"))):
+            with pytest.raises(gamut.GamutError, match="pass the value alone") as e:
+                s.add_run({**row, name: pair})
+            assert e.value.rule == "" and e.value.path == name
+        # A column of two labels still supplies two runs.
+        s.add_runs({"x": (3.0, 4.0), "kind": ("a", "b"), "y": (0.5, 0.25)})
+    with gamut.open(p) as f:
+        assert f.get_parameter("x").tolist() == [2.0, 3.0, 4.0]
+        assert f.get_label("kind").tolist() == ["b", "a", "b"]
 
 
 def test_integer_constants_and_notes_stay_exact_or_are_refused(tmp_path):

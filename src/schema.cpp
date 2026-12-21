@@ -89,5 +89,15 @@ std::vector<std::string> Schema::addons() const {
   return out;
 }
 
+std::string Schema::cf_coordinates() const {
+  std::vector<std::string> names;
+  for (const auto& p : parameters) names.push_back(p.name);
+  for (const auto& l : labels) names.push_back(l.name);
+  std::sort(names.begin(), names.end(), bytes_less);
+  std::string joined;
+  for (const auto& nm : names) joined += (joined.empty() ? "" : " ") + nm;
+  return joined;
+}
+
 }  // namespace internal
 }  // namespace gamut_core

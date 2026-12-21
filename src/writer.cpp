@@ -8,6 +8,7 @@
 #include <cstring>
 #include <ctime>
 #include <filesystem>
+#include <limits>
 #include <random>
 #include <set>
 
@@ -35,6 +36,15 @@ std::string given_text(const std::string& name, const char* kind,
 void need(bool ok, const std::string& rule, const std::string& message,
           const std::string& path = {}) {
   if (!ok) throw Error(rule, message, path);
+}
+
+// An append follows the largest retained id, even when ids have gaps.
+// The position after INT64_MAX fits in uint64_t but cannot name a row.
+constexpr std::uint64_t ids_end = static_cast<std::uint64_t>(INT64_MAX) + 1;
+
+std::uint64_t next_after(std::uint64_t next, std::int64_t id) {
+  if (id < 0) return next;
+  return std::max(next, static_cast<std::uint64_t>(id) + 1);
 }
 
 // "2 values given for 1 run": a column that is not one entry per run.
@@ -160,11 +170,11 @@ std::vector<std::int64_t> as_i64(const Column& c, const std::string& what) {
 
 // Spec section 11.3: keep `bits` explicit mantissa bits, round half to
 // even, NaN and infinities unchanged. A value that would round up into
-// infinity is cut toward zero instead, the largest finite value kept.
+// infinity is cut toward zero instead, the largest finite value kept. Any
+// count valid_round_bits refuses leaves the values as they are.
 void bitround(std::vector<unsigned char>* bytes, DType t, int bits) {
-  if (bits < 0) return;
+  if (!valid_round_bits(t, bits)) return;
   if (t == DType::Float32) {
-    if (bits >= 23) return;
     const int drop = 23 - bits;
     const std::uint32_t half = std::uint32_t(1) << (drop - 1);
     const std::uint32_t mask = ~((std::uint32_t(1) << drop) - 1);
@@ -177,7 +187,6 @@ void bitround(std::vector<unsigned char>* bytes, DType t, int bits) {
       std::memcpy(&(*bytes)[i], &r, 4);
     }
   } else if (t == DType::Float64) {
-    if (bits >= 52) return;
     const int drop = 52 - bits;
     const std::uint64_t half = std::uint64_t(1) << (drop - 1);
     const std::uint64_t mask = ~((std::uint64_t(1) << drop) - 1);
@@ -397,7 +406,25 @@ std::unique_ptr<Writer> Writer::create(const std::string& path,
   return w;
 }
 
+void use_declared_rounding(Result& r) {
+  if (!r.rounding) return;
+  const std::string path = result_path(r);
+  const std::string attr = path + ": _QuantizeBitRoundNumberOfSignificantBits ";
+  need(r.rounding->dtype.has_value(), "E3", attr + "must be an int32 or int64 scalar", path);
+  need(valid_round_bits(r.dtype, r.rounding->bits), "",
+       attr + "is " + std::to_string(r.rounding->bits) + ". New " + dtype_name(r.dtype) +
+           " values require a count from 1 to " + (r.dtype == DType::Float32 ? "22" : "51"),
+       path);
+  r.round_bits = static_cast<int>(r.rounding->bits);
+  r.rounding.reset();
+}
+
 std::unique_ptr<Writer> Writer::open_append(const std::string& path) {
+  return open_append(path, std::string());
+}
+
+std::unique_ptr<Writer> Writer::open_append(const std::string& path,
+                                            const std::string& evaluated_from) {
   std::unique_ptr<Writer> w(new Writer());
   w->path_ = path;
   // The lock first, so the file cannot change between these checks and the
@@ -410,6 +437,25 @@ std::unique_ptr<Writer> Writer::open_append(const std::string& path) {
     w->schema_ = load_schema(f, path);
     need(w->schema_.kind == "data", "E16",
          "runs are appended to data files, and \"" + path + "\" is a model file");
+    // A replacement marking still requires a readable original.
+    check_root_text(f, "evaluated_from");
+    check_root_text(f, "portion_marking");
+    // A model's answers take rows only from the same model file's answers,
+    // and other files take none of them.
+    const std::string& has = w->schema_.evaluated_from;
+    if (has != evaluated_from) {
+      throw Error("", evaluated_from.empty()
+                          ? "\"" + path + "\" holds answers evaluated from the model file \"" + has +
+                                "\" (its evaluated_from); runs join it only from a file evaluated "
+                                "from the same model file, through append"
+                          : "\"" + path + "\" names " +
+                                (has.empty() ? std::string("no model file")
+                                             : "the model file \"" + has + "\"") +
+                                " in evaluated_from, and the rows were evaluated from \"" +
+                                evaluated_from + "\"; append joins files evaluated from the same "
+                                "model file",
+                  "evaluated_from");
+    }
     w->filters_ = pipeline_of(f.dataset_info("/row", false));
     w->datasets_ready_ = true;
     w->schema_.mesh.set_done = !w->schema_.mesh.kind.empty();
@@ -456,8 +502,9 @@ std::unique_ptr<Writer> Writer::open_append(const std::string& path) {
       resume(root(x.name));
     }
     for (const auto& x : s.labels) resume(root(x.name));
-    for (const auto& r : s.results) {
+    for (auto& r : w->schema_.results) {
       resume(r.where == "scalar" ? root(r.name) : field_path(r));
+      use_declared_rounding(r);
     }
     const Mesh& m = s.mesh;
     if (m.kind == "shared" && m.per != "fixed") resume("/mesh/coordinates");
@@ -493,7 +540,7 @@ std::unique_ptr<Writer> Writer::open_append(const std::string& path) {
       }
     }
     const std::vector<std::int64_t> ids = f.read_i64("/row");
-    for (const std::int64_t id : ids) w->next_id_ = std::max(w->next_id_, id + 1);
+    for (const std::int64_t id : ids) w->next_id_ = next_after(w->next_id_, id);
   }
   const std::string& copy = w->session_->copy();
   try {
@@ -560,6 +607,9 @@ void Writer::set_attribute(const std::string& name, const std::string& value) {
   need(allowed.count(name) == 1 || special, "",
        "\"" + name + "\" is not one of title, license, references, source, portion_marking" +
            std::string(model_ ? ", trained_on" : ", evaluated_from"));
+  // The rows an append takes were checked against the file's evaluated_from.
+  need(!(session_ && name == "evaluated_from"), "",
+       "evaluated_from is set when a file is created, and an append keeps it", name);
   need(valid_utf8(value), "E3", name + " is not valid UTF-8");
   need(value.size() <= max_root_text_bytes(name), "",
        name + " is " + std::to_string(value.size()) + " bytes, and holds at most " +
@@ -649,8 +699,10 @@ void Writer::declare_array(const Array& a) {
 }
 
 void Writer::declare_label(const std::string& name, const std::string& role,
-                           const std::vector<std::string>& categories) {
+                           const std::vector<std::string>& categories, DType dtype) {
   need_open();
+  need(dtype == DType::Int32 || dtype == DType::Int64, "E4",
+       name + ": label codes must be int32 or int64", name);
   need_no_runs("declaring a label");
   check_new_root_name(name);
   need(kLabelRoles.count(role) == 1, "",
@@ -668,10 +720,12 @@ void Writer::declare_label(const std::string& name, const std::string& role,
     need(seen.insert(c).second, "E9",
          name + ": the category \"" + c + "\" is listed twice", name);
   }
+  check_table_budget({{name, categories}}, name);
   Label l;
   l.name = name;
   l.role = role;
   l.category = name;
+  l.dtype = dtype;
   schema_.labels.push_back(l);
   schema_.tables[name] = categories;
 }
@@ -721,10 +775,17 @@ void Writer::declare_result(const Result& r) {
     need(a.empty() || a == "x" || a == "y" || a == "z", "E13",
          path + ": axis is x, y or z", path);
   }
-  need(r.round_bits < 0 ||
-           (r.round_bits >= 1 && r.round_bits < (!r.auto_dtype && r.dtype == DType::Float32 ? 23 : 52)),
+  // The bound for a precision "as given" is checked again once it is known.
+  need(r.round_bits < 0 || valid_round_bits(r.auto_dtype ? DType::Float64 : r.dtype, r.round_bits),
        "", path + ": round_bits keeps 1 to 22 bits of a float32, 1 to 51 of a "
                   "float64",
+       path);
+  need(!r.rounding || r.round_bits < 0, "",
+       path + ": cannot request rounding while copying a stored declaration", path);
+  need(!r.rounding || r.rounding->dtype == DType::Int64 ||
+           (r.rounding->dtype == DType::Int32 && r.rounding->bits >= INT32_MIN &&
+            r.rounding->bits <= INT32_MAX),
+       "E3", path + ": _QuantizeBitRoundNumberOfSignificantBits must be an int32 or int64 scalar",
        path);
   schema_.results.push_back(r);
 }
@@ -737,9 +798,10 @@ void Writer::declare_mesh_label(const MeshLabel& m,
        "a mesh label is at nodes or cells");
   need(!schema_.mesh.set_done && !datasets_ready_, "",
        "mesh labels are declared before the mesh is set and before the first run");
+  need(m.dtype == DType::Int32 || m.dtype == DType::Int64, "E4",
+       m.name + ": mesh-label codes must be int32 or int64", m.name);
   check_new_root_name(m.name);
   MeshLabel copy = m;
-  copy.dtype = DType::Int32;
   if (!categories.empty()) {
     std::set<std::string> seen;
     for (const auto& c : categories) {
@@ -750,6 +812,7 @@ void Writer::declare_mesh_label(const MeshLabel& m,
     copy.category = m.name;
     need(schema_.tables.count(m.name) == 0, "E8",
          m.name + ": a table of that name already exists", m.name);
+    check_table_budget({{m.name, categories}}, m.name);
     schema_.tables[m.name] = categories;
   }
   schema_.mesh.labels.push_back(copy);
@@ -912,7 +975,8 @@ void Writer::check_mesh_labels_fixed(const Geometry& g, std::int64_t n_nodes,
     const std::size_t len = static_cast<std::size_t>(ml.where == "node" ? n_nodes : n_cells);
     need(it->second.size() == len, "E5", p + ": expected " + std::to_string(len) + " values", p);
     for (const std::int64_t x : it->second) {
-      need(x >= INT32_MIN && x <= INT32_MAX, "E4", p + ": a code does not fit in int32", p);
+      need(ml.dtype == DType::Int64 || (x >= INT32_MIN && x <= INT32_MAX), "E4",
+           p + ": a code does not fit in int32", p);
       if (!ml.category.empty()) {
         need(x >= 0 && static_cast<std::size_t>(x) < schema_.tables.at(ml.category).size(), "E9",
              p + ": a code is outside its table", p);
@@ -933,11 +997,17 @@ void Writer::write_mesh_labels_fixed(const Geometry& g) {
   for (const auto& ml : m.labels) {
     const std::vector<std::int64_t>& codes = g.labels.at(ml.name);
     const hsize_t len = static_cast<hsize_t>(codes.size());
-    std::vector<std::int32_t> v(codes.size());
-    for (std::size_t i = 0; i < v.size(); ++i) v[i] = static_cast<std::int32_t>(codes[i]);
     const std::string p = label_dataset(ml);
-    f.create_dataset(p, DType::Int32, 0, {len}, {}, end_to_end_chunk(4, {}), filters_);
-    if (len > 0) f.write(p, DType::Int32, {0}, {len}, v.data());
+    f.create_dataset(p, ml.dtype, 0, {len}, {}, end_to_end_chunk(dtype_size(ml.dtype), {}),
+                     filters_);
+    if (ml.dtype == DType::Int64) {
+      if (len > 0) f.write(p, DType::Int64, {0}, {len}, codes.data());
+    } else {
+      // Every code was checked to fit in int32.
+      std::vector<std::int32_t> v(codes.size());
+      for (std::size_t i = 0; i < v.size(); ++i) v[i] = static_cast<std::int32_t>(codes[i]);
+      if (len > 0) f.write(p, DType::Int32, {0}, {len}, v.data());
+    }
     f.attach_scale(p, ml.where == "node" ? "/mesh/node" : "/mesh/cell", 0);
     if (!ml.category.empty()) f.write_attr(p, "category", AttrValue::text(ml.category));
   }
@@ -1018,7 +1088,7 @@ void Writer::resolve_autos(Schema& s, const Batch* first) {
     r.dtype = c != nullptr && c->dtype == DType::Float32 ? DType::Float32 : DType::Float64;
     r.auto_dtype = false;
     r.given_precision = true;
-    need(r.round_bits < 0 || r.round_bits < (r.dtype == DType::Float32 ? 23 : 52), "",
+    need(r.round_bits < 0 || valid_round_bits(r.dtype, r.round_bits), "",
          result_path(r) + ": round_bits keeps 1 to 22 bits of a float32, 1 to 51 of a float64",
          result_path(r));
   }
@@ -1086,9 +1156,13 @@ void Writer::ensure_datasets(const Batch* first) {
     if (!r.vector.empty()) f.write_attr(path, "vector", AttrValue::text(r.vector));
     if (!r.model.empty()) f.write_attr(path, "model", AttrValue::text(r.model));
     if (!r.output.empty()) f.write_attr(path, "output", AttrValue::text(r.output));
-    if (r.round_bits >= 0) {
-      f.write_attr(path, "_QuantizeBitRoundNumberOfSignificantBits",
-                   AttrValue::integer(r.round_bits));
+    const char* bits = "_QuantizeBitRoundNumberOfSignificantBits";
+    if (r.rounding && r.rounding->dtype == DType::Int32) {
+      f.write_int32_attr(path, bits, static_cast<std::int32_t>(r.rounding->bits));
+    } else if (r.rounding) {
+      f.write_attr(path, bits, AttrValue::integer(r.rounding->bits));
+    } else if (r.round_bits >= 0) {
+      f.write_attr(path, bits, AttrValue::integer(r.round_bits));
     }
   };
   for (const auto& r : s.results) {
@@ -1169,7 +1243,7 @@ void Writer::ensure_datasets(const Batch* first) {
     }
     for (const auto& ml : m.labels) {
       const std::string p = label_dataset(ml);
-      end_to_end(p, DType::Int32, {}, ml.where == "node" ? "/mesh/node" : "/mesh/cell", {});
+      end_to_end(p, ml.dtype, {}, ml.where == "node" ? "/mesh/node" : "/mesh/cell", {});
       if (!ml.category.empty()) f.write_attr(p, "category", AttrValue::text(ml.category));
     }
     if (!group.empty()) create_root_dataset("/mesh/row_instance", DType::Int64, {}, {});
@@ -1229,17 +1303,67 @@ void Writer::append_rows(const std::string& path, const unsigned char* data,
 }
 
 std::int64_t Writer::code_of(const std::string& table, const std::string& name,
-                             std::vector<std::string>* added) const {
-  const auto& entries = schema_.tables.at(table);
-  for (std::size_t i = 0; i < entries.size(); ++i) {
-    if (entries[i] == name) return static_cast<std::int64_t>(i);
-  }
-  for (std::size_t i = 0; i < added->size(); ++i) {
-    if ((*added)[i] == name) return static_cast<std::int64_t>(entries.size() + i);
-  }
+                             std::vector<std::string>* added,
+                             std::unordered_map<std::string, std::int64_t>* added_codes) const {
+  const auto& known = table_codes(table);
+  const auto found = known.find(name);
+  if (found != known.end()) return found->second;
+  const auto fresh = added_codes->find(name);
+  if (fresh != added_codes->end()) return fresh->second;
   need(valid_utf8(name), "E4", table + ": a name is not valid UTF-8", table);
+  const auto code = static_cast<std::int64_t>(schema_.tables.at(table).size() + added->size());
   added->push_back(name);
-  return static_cast<std::int64_t>(entries.size() + added->size() - 1);
+  added_codes->emplace(name, code);
+  return code;
+}
+
+const std::unordered_map<std::string, std::int64_t>& Writer::table_codes(
+    const std::string& table) const {
+  // Tables only grow, so the index is extended by the entries it has not
+  // seen; the first of two equal entries keeps its code, as a scan found it.
+  const auto& entries = schema_.tables.at(table);
+  TableCodes& t = table_codes_[table];
+  if (t.indexed > entries.size()) t = TableCodes();
+  for (; t.indexed < entries.size(); ++t.indexed) {
+    t.codes.emplace(entries[t.indexed], static_cast<std::int64_t>(t.indexed));
+  }
+  return t.codes;
+}
+
+void Writer::check_table_budget(const std::map<std::string, std::vector<std::string>>& more,
+                                const std::string& path) const {
+  const std::size_t most = std::numeric_limits<std::size_t>::max();
+  std::size_t names = 0, bytes = 0;
+  auto count = [&](const std::string& table, const std::vector<std::string>* entries,
+                   const std::vector<std::string>* added) {
+    // A table is stored as fixed-length strings as wide as its longest name
+    // (or as the table already in the file), and read as count x width.
+    std::size_t n = 0, width = 1;
+    for (const std::vector<std::string>* v : {entries, added}) {
+      if (v == nullptr) continue;
+      n += v->size();
+      for (const auto& e : *v) width = std::max(width, e.size());
+    }
+    const std::string h5 = "/categories/" + table;
+    if (file_ && file_->exists(h5)) width = std::max(width, file_->dataset_info(h5, false).type.size);
+    names += n;
+    const std::size_t these = (n != 0 && width > most / n) ? most : n * width;
+    bytes = (these > most - bytes) ? most : bytes + these;
+  };
+  for (const auto& kv : schema_.tables) {
+    const auto it = more.find(kv.first);
+    count(kv.first, &kv.second, it == more.end() ? nullptr : &it->second);
+  }
+  for (const auto& kv : more) {
+    if (schema_.tables.count(kv.first) == 0) count(kv.first, nullptr, &kv.second);
+  }
+  need(names <= kMaxTableEntries && bytes <= kMaxTableBytes, "E26",
+       "the category tables would hold " + std::to_string(names) + " names in " +
+           (bytes == most ? std::string("more bytes than can be counted") : std::to_string(bytes) + " bytes") +
+           ", more than a reader reads when a file opens (" + std::to_string(kMaxTableEntries) +
+           " names, " + std::to_string(kMaxTableBytes) +
+           " bytes, spec section 9.6); use fewer or shorter names",
+       path);
 }
 
 void Writer::grow_table(const std::string& table, const std::vector<std::string>& added) {
@@ -1259,20 +1383,34 @@ void Writer::grow_table(const std::string& table, const std::vector<std::string>
   }
   const std::size_t old = entries.size();
   entries.insert(entries.end(), added.begin(), added.end());
-  f.set_scale_length(scale, entries.size());
-  if (wider) {
-    // A wider string type is a new dataset: detach, delete, recreate,
-    // reattach (spec section 11.5).
-    f.detach_scale(path, scale, 0);
-    f.remove_link(path);
-    f.create_dataset(path, DType::String, width, {entries.size()}, {H5S_UNLIMITED},
-                     table_chunk(width), filters_);
-    f.write_strings(path, 0, entries);
-    f.attach_scale(path, scale, 0);
-  } else {
+  if (!wider) {
+    f.set_scale_length(scale, entries.size());
     f.set_extent(path, {entries.size()});
     f.write_strings(path, old, added);
+    return;
   }
+  // A wider string type is a new dataset (spec section 11.5). It is written
+  // beside the old table and takes its place only once whole, so a failure
+  // leaves the old table. No table's name starts with a dot. A failed
+  // attachment has already lost the scale's REFERENCE_LIST, and its error
+  // says the file must be discarded, so it is not undone here.
+  const std::string next = "/categories/." + table;
+  bool made = false;
+  try {
+    f.create_dataset(next, DType::String, width, {entries.size()}, {H5S_UNLIMITED},
+                     table_chunk(width), filters_);
+    made = true;
+    f.write_strings(next, 0, entries);
+  } catch (...) {
+    entries.resize(old);
+    if (made && !f.failed()) f.remove_link(next);
+    throw;
+  }
+  f.attach_scale(next, scale, 0);
+  f.set_scale_length(scale, entries.size());
+  f.detach_scale(path, scale, 0);
+  f.remove_link(path);
+  f.move_link(next, path);
 }
 
 void Writer::check_relations() const {
@@ -1421,9 +1559,19 @@ std::int64_t Writer::commit(const Batch& batch, bool check_only) {
   const Mesh& m = s.mesh;
   const std::int64_t n = batch.runs;
   need(n >= 0, "", "a batch has zero or more runs");
-  if (n == 0) return next_id_;
+  // An empty batch assigns no id. Keep the hint when it is representable.
+  if (n == 0) return next_id_ < ids_end ? static_cast<std::int64_t>(next_id_) : 0;
   const std::size_t N = static_cast<std::size_t>(n);
   need(batch.ids.empty() || batch.ids.size() == N, "", "internal: one id per run to keep");
+  // Ids kept by a copy are its own; new ids must all fit, or none is given.
+  const bool new_ids = batch.ids.empty();
+  if (new_ids) {
+    const std::uint64_t left = ids_end - next_id_;
+    if (static_cast<std::uint64_t>(n) > left) {
+      throw Error("", "the batch needs " + std::to_string(n) + " row ids, but only " +
+                          std::to_string(left) + " remain in the int64 range");
+    }
+  }
   // --- check everything before writing anything --------------------------
   std::set<std::string> known;
   std::map<std::string, std::vector<unsigned char>> root_bytes;
@@ -1479,6 +1627,7 @@ std::int64_t Writer::commit(const Batch& batch, bool check_only) {
     }
   }
   std::map<std::string, std::vector<std::string>> added;
+  std::map<std::string, std::unordered_map<std::string, std::int64_t>> added_codes;
   std::map<std::string, std::vector<std::int64_t>> codes;
   for (const auto& l : s.labels) {
     known.insert(l.name);
@@ -1491,7 +1640,9 @@ std::int64_t Writer::commit(const Batch& batch, bool check_only) {
       need(byname->second.size() == N, "E5",
            l.name + ": " + per_run(static_cast<std::int64_t>(byname->second.size()), n, "names"),
            l.name);
-      for (const auto& nm : byname->second) c.push_back(code_of(l.category, nm, &added[l.category]));
+      for (const auto& nm : byname->second) {
+        c.push_back(code_of(l.category, nm, &added[l.category], &added_codes[l.category]));
+      }
     } else {
       need(bycode != batch.values.end(), "E2", l.name + ": every run needs a value", l.name);
       need(bycode->second.count == n, "E5", l.name + ": " + per_run(bycode->second.count, n, "codes"),
@@ -1675,16 +1826,20 @@ std::int64_t Writer::commit(const Batch& batch, bool check_only) {
     }
     throw Error("E2", kv.first + " is given by name but is not a label", kv.first);
   }
-  if (check_only) return next_id_;   // the guard puts back what was resolved
+  check_table_budget(added, "categories");
+  // the guard puts back what was resolved
+  if (check_only) return new_ids ? static_cast<std::int64_t>(next_id_) : batch.ids.front();
   // --- write -----------------------------------------------------------------
   if (!datasets_ready_) {
     restore.active = false;
     ensure_datasets(nullptr);
   }
   for (const auto& kv : added) grow_table(kv.first, kv.second);
-  std::vector<std::int64_t> ids(N);
-  for (std::size_t i = 0; i < N; ++i) ids[i] = next_id_ + static_cast<std::int64_t>(i);
-  if (!batch.ids.empty()) ids = batch.ids;
+  std::vector<std::int64_t> ids = batch.ids;
+  if (new_ids) {
+    ids.resize(N);
+    for (std::size_t i = 0; i < N; ++i) ids[i] = static_cast<std::int64_t>(next_id_ + i);
+  }
   append_rows("/row", reinterpret_cast<const unsigned char*>(ids.data()), n, DType::Int64);
   for (const auto& p : s.parameters) append_rows(root(p.name), root_bytes[p.name].data(), n, p.dtype);
   for (const auto& a : s.arrays) append_rows(root(a.name), root_bytes[a.name].data(), n, a.dtype);
@@ -1766,8 +1921,7 @@ std::int64_t Writer::commit(const Batch& batch, bool check_only) {
     append_rows(field_path(r), field_bytes[r.name].data(), rows, r.dtype);
   }
   const std::int64_t first = ids.front();
-  next_id_ += n;
-  for (const std::int64_t id : ids) next_id_ = std::max(next_id_, id + 1);
+  for (const std::int64_t id : ids) next_id_ = next_after(next_id_, id);
   schema_.rows += n;
   schema_.mesh.n_instances = instances_written_;
   return first;
@@ -1898,27 +2052,10 @@ void Writer::add_model(const std::string& id, const std::string& type,
                                 schema_.label(in) != nullptr),
          "E17", id + ": the input \"" + in + "\" is not a parameter, an array, a label or coordinates");
   }
+  NearestLayout nm;
   if (type == "nearest") {
-    const Nearest nm = nearest_from(numbers);
-    std::set<std::string> want(inputs.begin(), inputs.end());
-    std::set<std::string> have(nm.columns.begin(), nm.columns.end());
-    need(want == have, "E17", id + ": a nearest model's columns are exactly its inputs");
-    for (std::size_t j = 0; j < nm.columns.size(); ++j) {
-      const std::string& c = nm.columns[j];
-      const Parameter* p = schema_.parameter(c);
-      const Array* a = schema_.array(c);
-      need(p != nullptr || a != nullptr, "E17",
-           id + ": a nearest model reads parameters and arrays only, and " + c + " is neither");
-      const std::int64_t width = a != nullptr ? a->length : 1;
-      need(nm.widths[j] == width, "E17",
-           id + ": a nearest model's width for " + c + " is " + std::to_string(nm.widths[j]) +
-               ", and " + c + (a != nullptr ? " has " + std::to_string(width) + " values"
-                                            : " is a parameter, of width 1"));
-      const std::optional<double>& lo = a != nullptr ? a->lower : p->lower;
-      const std::optional<double>& hi = a != nullptr ? a->upper : p->upper;
-      need(lo && *lo == nm.lower[j] && *hi == nm.upper[j], "E17",
-           id + ": a nearest model's bounds equal its inputs' bounds (" + c + ")");
-    }
+    nm = nearest_from(numbers);
+    check_nearest_inputs(nm, inputs, schema_, id);
   }
   need(valid_utf8(type) && type.find('\0') == std::string::npos, "E3",
        id + ": the type is not valid UTF-8");
@@ -1949,6 +2086,7 @@ void Writer::add_model(const std::string& id, const std::string& type,
   m.inputs = inputs;
   m.repr = repr;
   schema_.models.push_back(m);
+  if (type == "nearest") nearest_[id] = std::move(nm);
 }
 
 void Writer::write_pending() {
@@ -1995,12 +2133,7 @@ void Writer::write_pending() {
 }
 
 void Writer::write_cf_coordinates() {
-  std::vector<std::string> names;
-  for (const auto& p : schema_.parameters) names.push_back(p.name);
-  for (const auto& l : schema_.labels) names.push_back(l.name);
-  std::sort(names.begin(), names.end(), bytes_less);
-  std::string joined;
-  for (const auto& nm : names) joined += (joined.empty() ? "" : " ") + nm;
+  const std::string joined = schema_.cf_coordinates();
   if (joined.empty()) return;
   for (const auto& r : schema_.results) {
     if (r.where == "scalar") file_->replace_attr(root(r.name), "coordinates", AttrValue::text(joined));
@@ -2046,6 +2179,24 @@ void Writer::finish() {
     }
     if (!schema_.mesh.coordinate_model.empty()) {
       need(has(schema_.mesh.coordinate_model), "E17", "coordinates: name a model that was added");
+    }
+    // A nearest model's output holds, for each point, what one row of the
+    // result or coordinates it serves holds (spec section 7.5).
+    const Mesh& mesh = schema_.mesh;
+    for (const auto& r : schema_.results) {
+      const auto it = nearest_.find(r.model);
+      if (it == nearest_.end()) continue;
+      const std::int64_t per_row = r.where == "scalar" ? 1 : r.where == "node" ? mesh.n_nodes : mesh.n_cells;
+      const Relation& rel = r.relation;
+      const std::string problem = nearest_request_problem(
+          it->second, r.output, request_kind(rel.statistic, rel.q.has_value(), rel.with_respect_to), per_row);
+      need(problem.empty(), "E17", result_path(r) + ": the nearest model " + r.model + " serves it, and " + problem);
+    }
+    if (const auto it = nearest_.find(mesh.coordinate_model); it != nearest_.end()) {
+      const std::string problem =
+          nearest_request_problem(it->second, mesh.coordinate_output, "values", mesh.n_nodes * mesh.axes);
+      need(problem.empty(), "E17", "coordinates: the nearest model " + mesh.coordinate_model +
+                                       " computes them, and " + problem);
     }
   }
   ensure_datasets(nullptr);

@@ -1,0 +1,450 @@
+"""gamut info and gamut validate on both formats: what a gamut/2 file
+declares, the one error its reader stops at, and the gamut/1 output, notices
+and diagnoses as they were."""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+
+import h5py
+import numpy as np
+import pytest
+
+import gamut
+from gamut import _notice, cli, exchange
+
+MARKING = "Example data for the design team"
+LARGE = 2**53 + 1   # not a float64
+HOSTILE = "a\x1b[2J\\b\nc\u202edé"   # clear screen, backslash, line feed, RLO, e acute
+BLOCK = "---- portion marking ----"
+
+
+def ids(*values):
+    return np.array(values, dtype=np.int64)
+
+
+def run(capsys, *argv):
+    code = cli.main([str(a) for a in argv])
+    out = capsys.readouterr()
+    return code, out.out, out.err
+
+
+def write_study(path, marking=MARKING, file_id="tunnel"):
+    with exchange.new_study() as s:
+        s.set_text("file_id", file_id)
+        s.set_revision(LARGE, 1)
+        s.set_text("marking", marking)
+        s.set_rows(ids(7, LARGE))
+        s.add_row_label("case", "group", ["A", "B", "C"], np.array([0, 1], dtype=np.int32))
+        s.set_generalisation_group("case")
+        s.add_typed_quantity("angle", "degree", np.array([1.0, 2.0]))
+        s.declare_input("angle", "condition", (0.0, 10.0))
+        s.add_constant("count", "1", np.array(LARGE, dtype=np.int64))
+        s.add_support("wing", "m", ids(10, 20, 30), np.array([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]))
+        s.set_cells("wing", ids(90), np.array([5], dtype=np.uint8), ids(0, 3), ids(10, 20, 30))
+        s.add_mesh_label("zone", "wing", "cells", np.array([0], dtype=np.int32), ["wall"])
+        s.add_cell_quantity("pressure", "Pa", np.array([[101200.0], [101300.0]]), "wing")
+        s.add_cell_quantity("pressure_std", "Pa", np.array([[3.0], [4.0]]), "wing")
+        s.set_relation("pressure_std", "pressure", statistic="std")
+        s.add_support("probes", "m", ids(9, 4), np.array([[0.0, 0.0], [0.3, 0.6]]))
+        s.add_correspondence("seam", "probes", "wing", ids(9), ids(10))
+        s.add_coordinate_axis("frequency", "Hz", np.array([10.0, 20.0]))
+        s.add_typed_quantity("spectrum", "Pa", np.array([[4, 5], [6, 7]], dtype=np.float32),
+                             ("frequency",))
+        s.create(path)
+    return path
+
+
+def write_contract(path, marking=MARKING, model_id="lift-model", type="example.lift/1"):
+    with exchange.new_study() as layout:
+        layout.set_text("marking", marking)
+        layout.add_typed_quantity("angle", "degree", np.empty(0))
+        layout.declare_input("angle", "condition", (0.0, 10.0))
+        layout.add_typed_quantity("lift", "N", np.empty(0))
+        layout.create_contract(model_id, 3, [exchange.Operation(
+            "fit", type, ["angle"], {"lift": "force"}, {"slope": np.array([987.25])})], path)
+    return path
+
+
+def write_prediction(path, study, contract):
+    with exchange.open_study(study) as s, exchange.open_contract(contract) as model:
+        request = model.prepare_request(s, ids(LARGE), "lift-answers", 1)
+    with request:
+        e, = request.expected()
+        request.publish(request.rows(), [exchange.Answer(e.result, e.units, e.dimensions, e.entities,
+                                                         np.array([0.5]))], path)
+    return path
+
+
+def write_gamut1(path, **settings):
+    with gamut.create(str(path), writer="tests", parameters={"alpha": "degree"},
+                      scalars={"cl": "1"}, **settings) as s:
+        s.add_runs({"alpha": [2.0, 3.0], "cl": [0.25, np.nan]})
+    return path
+
+
+def edited(path, edit):
+    with h5py.File(path, "r+") as f:
+        edit(f)
+    return path
+
+
+def refusal(call, *args):
+    with pytest.raises(exchange.ExchangeError) as e:
+        call(*args)
+    assert e.value.rule and e.value.path
+    return e.value
+
+
+def test_info_describes_a_study(tmp_path, capsys):
+    path = write_study(tmp_path / "tunnel.nc")
+    code, out, err = run(capsys, "info", path)
+    assert (code, err) == (0, "")
+    assert out.splitlines() == [
+        "tunnel.nc: gamut/2 study, 2 rows",
+        f"  identity        tunnel revision {LARGE}, parent revision 1",
+        f"  marking         {MARKING}",
+        "  support         probes [m] fixed, 2 dimensions, 2 sites",
+        "  support         wing [m] fixed, 2 dimensions, 3 sites, 1 cell",
+        "  axis            frequency [Hz] coordinates, 2 positions",
+        "  quantity        angle [degree] float64: 2 rows; input condition from 0.0 to 10.0",
+        f"  quantity        count [1] int64: constant {LARGE}",
+        "  quantity        pressure [Pa] float64: 2 rows, cells wing 1",
+        "  quantity        pressure_std [Pa] float64: 2 rows, cells wing 1; "
+        "relation of pressure, statistic std",
+        "  quantity        spectrum [Pa] float32: 2 rows, axis frequency 2",
+        "  row label       case (group; generalisation group): 3 categories",
+        "  mesh label      zone on cells of wing: 1 category",
+        "  correspondence  seam from probes to wing: 1 pair",
+    ]
+
+    code, out, err = run(capsys, "info", path, "--json")
+    doc = json.loads(out)
+    assert (code, err) == (0, "")
+    assert (doc["file"], doc["format"], doc["kind"]) == (str(path), "gamut/2", "study")
+    assert (doc["file_id"], doc["revision"], doc["parent_revision"]) == ("tunnel", LARGE, 1)
+    assert doc["row_count"] == 2 and doc["file_bytes"] == path.stat().st_size
+    assert doc["metadata"] == {"marking": MARKING, "generalisation_group": "case"}
+    assert "operations" not in doc and "attribution" not in doc
+    quantities = {q["name"]: q for q in doc["quantities"]}
+    assert quantities["angle"] == {
+        "name": "angle", "units": "degree", "dtype": "float64", "support": None,
+        "dimensions": [{"role": "row", "name": "row", "extent": 2}],
+        "role": "condition", "lower": 0.0, "upper": 10.0}
+    assert quantities["count"]["value"] == LARGE and isinstance(quantities["count"]["value"], int)
+    assert quantities["pressure_std"]["relation"] == {"of": "pressure", "statistic": "std"}
+    assert doc["supports"][1] == {"name": "wing", "kind": "fixed", "units": "m", "dimensions": 2,
+                                  "sites": 3, "cells": 1}
+    assert doc["axes"] == [{"name": "frequency", "kind": "coordinates", "units": "Hz", "length": 2}]
+    assert doc["row_labels"] == [{"name": "case", "role": "group", "categories": ["A", "B", "C"]}]
+    assert doc["mesh_labels"] == [{"name": "zone", "support": "wing", "dimension": "cells",
+                                   "categories": ["wall"]}]
+    assert doc["correspondences"] == [{"name": "seam", "from_support": "probes",
+                                       "to_support": "wing", "pairs": 1}]
+    assert "101200" not in out                   # observations stay in the file
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX filenames can contain non-UTF-8 bytes")
+def test_exchange_info_displays_the_original_path_bytes(tmp_path, capsys):
+    path = write_study(tmp_path / "cell.nc")
+    doc = json.loads(run(capsys, "info", path, "--json")[1])
+    # Some filesystems refuse this name, so exercise display after the checked open.
+    doc["file"] = os.fsdecode(b"cell-\xff.nc")
+    prefix = r"cell-\xFF.nc: gamut/2 study"
+    assert cli._exchange_human(doc).startswith(prefix)
+    if sys.platform.startswith("linux"):
+        renamed = path.rename(tmp_path / doc["file"])
+        code, out, err = run(capsys, "info", renamed)
+        assert (code, err) == (0, "") and out.startswith(prefix)
+        assert json.loads(run(capsys, "info", renamed, "--json")[1])["file"] == str(renamed)
+        assert run(capsys, "validate", renamed)[0] == 0
+
+
+def test_info_counts_a_changing_support_and_states_what_is_absent(tmp_path, capsys):
+    path = tmp_path / "pipe.nc"
+    with exchange.new_study() as s:
+        s.set_rows(ids(31, 52, 84))
+        s.add_row_label("grid", "group", ["coarse", "fine"], np.array([1, 0, 1], dtype=np.int32))
+        s.add_changing_support("pipe", "m", ids(0, 1), ids(0, 2, 5), ids(1, 2, 1, 2, 3),
+                               np.array([[0.0], [2.0], [0.0], [1.0], [2.0]]), ids(1, 0, 1), "grid")
+        s.add_quantity("p", "kPa", np.arange(8.0), "pipe")
+        s.create(path)
+    code, out, _ = run(capsys, "info", path)
+    assert code == 0
+    assert "  identity        no file_id declared\n  marking         none declared\n" in out
+    assert "pipe [m] changing, 1 dimension, 5 stored sites, 2 instances, group grid" in out
+    assert "p [kPa] float64: samples pipe 8" in out
+    doc = json.loads(run(capsys, "info", path, "--json")[1])
+    assert doc["file_id"] is None and doc["revision"] is None and doc["metadata"] == {}
+    assert doc["supports"] == [{"name": "pipe", "kind": "changing", "units": "m", "dimensions": 1,
+                                "sites": 5, "cells": 0, "instances": 2, "group": "grid"}]
+
+
+def test_info_counts_stored_arrays_without_copying_them(tmp_path, capsys, monkeypatch):
+    fixed, changing = write_study(tmp_path / "tunnel.nc"), tmp_path / "pipe.nc"
+    with exchange.new_study() as s:
+        s.set_rows(ids(31, 52, 84))
+        s.add_label_axis("side", ["left", "right"])
+        s.add_changing_support("pipe", "m", ids(0, 1), ids(0, 2, 5), ids(1, 2, 1, 2, 3),
+                               np.array([[0.0], [2.0], [0.0], [1.0], [2.0]]), ids(1, 0, 1))
+        s.set_changing_cells("pipe", ids(0, 1, 3), ids(4, 4, 9), np.array([3, 3, 3], dtype=np.uint8),
+                             ids(0, 2, 4, 6), ids(1, 2, 1, 2, 2, 3))
+        s.add_mesh_label("end", "pipe", "sites", ids(-1, -2, -1, -3, -2))
+        s.add_quantity("p", "kPa", np.arange(8.0), "pipe")
+        s.create(changing)
+
+    copies = {f"gamut_exchange_{name}" for name in (
+        "cells", "changing_cells", "axis_coordinates", "axis_label", "row_label_codes",
+        "mesh_label_codes", "correspondence_pairs")}
+    called, call = set(), exchange.Library.call
+
+    def recorded(library, name, *args):
+        called.add(name)
+        return call(library, name, *args)
+
+    monkeypatch.setattr(exchange.Library, "call", recorded)
+    assert run(capsys, "info", fixed)[0] == 0
+    code, out, _ = run(capsys, "info", changing, "--json")
+    assert code == 0 and "gamut_exchange_changing_cell_info" in called
+    assert not called & copies
+    doc = json.loads(out)
+    assert doc["supports"][0]["cells"] == 3
+    assert doc["axes"] == [{"name": "side", "kind": "labels", "units": None, "length": 2}]
+    assert doc["mesh_labels"] == [{"name": "end", "support": "pipe", "dimension": "sites",
+                                   "categories": None}]
+
+    # The readers share the counts and do make every one of these calls.
+    with exchange.open_study(fixed) as s:
+        assert s.cells("wing").node_ids.tolist() == [10, 20, 30]
+        assert s.axis("frequency")[2].tolist() == [10.0, 20.0]
+        assert s.row_label("case")[2].tolist() == [0, 1]
+        assert s.correspondence("seam").to_sites.tolist() == [10]
+        assert s.cells("probes") is None
+    with exchange.open_study(changing) as s:
+        assert s.changing_cells("pipe").node_ids.tolist() == [1, 2, 1, 2, 2, 3]
+        assert s.axis("side") == ("labels", "", ["left", "right"])
+        assert s.mesh_label("end").codes.tolist() == [-1, -2, -1, -3, -2]
+    assert copies <= called
+
+
+def test_info_describes_a_contract_and_a_prediction(tmp_path, capsys):
+    contract = write_contract(tmp_path / "model.nc")
+    operation = {"name": "fit", "type": "example.lift/1", "inputs": ["angle"],
+                 "results": {"lift": "force"}}
+    operation_line = ("  operation       fit of type example.lift/1 takes angle and supplies "
+                      "lift from output force")
+    code, out, err = run(capsys, "info", contract)
+    assert (code, err) == (0, "")
+    assert out.splitlines() == [
+        "model.nc: gamut/2 model contract",
+        "  identity        lift-model revision 3",
+        f"  marking         {MARKING}",
+        operation_line,
+        "  quantity        angle [degree] float64: per row; input condition from 0.0 to 10.0",
+        "  quantity        lift [N] float64: per row",
+    ]
+    code, out, _ = run(capsys, "info", contract, "--json")
+    doc = json.loads(out)
+    assert code == 0 and doc["kind"] == "model contract" and doc["row_count"] == 0
+    assert (doc["file_id"], doc["revision"], doc["parent_revision"]) == ("lift-model", 3, None)
+    assert doc["operations"] == [operation] and "987.25" not in out
+
+    prediction = write_prediction(tmp_path / "answers.nc", write_study(tmp_path / "s.nc"), contract)
+    code, out, _ = run(capsys, "info", prediction)
+    assert code == 0
+    assert out.splitlines()[:6] == [
+        "answers.nc: gamut/2 prediction, 1 row",
+        "  identity        lift-answers revision 1",
+        f"  marking         {MARKING}",
+        "  model           lift-model revision 3, as the prediction declares",
+        f"  query           tunnel revision {LARGE}, as the prediction declares",
+        operation_line,
+    ]
+    doc = json.loads(run(capsys, "info", prediction, "--json")[1])
+    assert doc["kind"] == "prediction" and "operations" not in doc
+    assert doc["attribution"] == {"model": {"file_id": "lift-model", "revision": 3},
+                                  "query": {"file_id": "tunnel", "revision": LARGE},
+                                  "operations": [operation]}
+
+
+def test_validate_accepts_each_gamut2_kind(tmp_path, capsys):
+    study, contract = write_study(tmp_path / "s.nc"), write_contract(tmp_path / "m.nc")
+    for path in (study, contract, write_prediction(tmp_path / "p.nc", study, contract)):
+        assert run(capsys, "validate", path) == (0, "gamut/2: no errors\n", "")
+        code, out, err = run(capsys, "validate", path, "--json")
+        assert (code, err) == (0, "")
+        assert json.loads(out) == {"file": str(path), "format": "gamut/2", "ok": True, "errors": 0,
+                                   "warnings": 0, "findings": []}
+
+
+def _unknown_kind(f):
+    f["angle"].attrs["gamut_kind"] = np.bytes_(b"edge")
+
+
+def _no_operation_data(f):
+    del next(iter(f["gamut_operators"].values()))["data"]
+
+
+def _unknown_root_attribute(f):
+    f.attrs["kind"] = np.bytes_(b"data")
+
+
+def _no_operations(f):
+    del f["gamut_operators"]
+
+
+def _unknown_content(f):
+    f.attrs["gamut_content"] = np.bytes_(HOSTILE.encode())
+
+
+@pytest.mark.parametrize("write, edit, opener, identified, rule", [
+    (write_study, _unknown_kind, exchange.open_study, exchange.STUDY, "X2"),
+    (write_contract, _no_operation_data, exchange.open_contract, exchange.CONTRACT, "M6"),
+    (write_study, _unknown_root_attribute, exchange.open_study, None, "X2"),
+    (write_contract, _no_operations, exchange.open_contract, None, "M6"),
+    (write_contract, _unknown_content, exchange.open_contract, None, "X2"),
+])
+def test_a_refused_gamut2_file_keeps_its_rule_and_path(tmp_path, capsys, write, edit, opener,
+                                                       identified, rule):
+    """The first two have a valid root, so only the open that follows
+    identification refuses them. The others fail identification itself."""
+    path = edited(write(tmp_path / "broken.nc"), edit)
+    if identified is None:
+        refusal(exchange.identify, path)
+    else:
+        assert exchange.identify(path) == identified
+    e = refusal(opener, path)
+    assert e.rule == rule
+    line = f"{e.rule} {exchange.safe(e.path)}: {exchange.safe(e.message)}\n"
+    problem = {"rule": e.rule, "path": e.path, "message": e.message}
+
+    head = "gamut/2" if identified else "cannot identify file"
+    assert run(capsys, "validate", path) == (1, f"{head}: stopped at the first error\n  {line}", "")
+    code, out, err = run(capsys, "validate", path, "--json")
+    assert (code, err) == (1, "")
+    expected = {"file": str(path), "ok": False, "errors": 1, "warnings": 0,
+                "findings": [{**problem, "severity": "error"}]}
+    if identified:
+        expected["format"] = "gamut/2"
+    assert json.loads(out) == expected
+    assert run(capsys, "info", path) == (1, "", f"error: {line}")
+    code, out, err = run(capsys, "info", path, "--json")
+    assert (code, err) == (1, "") and json.loads(out) == {"problems": [problem]}
+
+
+def test_gamut2_text_cannot_act_on_a_terminal(tmp_path, capsys):
+    path = write_contract(tmp_path / "m.nc", HOSTILE, HOSTILE, HOSTILE)
+    code, out, _ = run(capsys, "info", path)
+    shown = exchange.safe(HOSTILE)
+    assert code == 0
+    assert f"  identity        {shown} revision 3\n  marking         {shown}\n" in out
+    assert f"fit of type {shown} takes" in out
+    assert not any(c in out for c in "\x1b\u202e")
+    doc = json.loads(run(capsys, "info", path, "--json")[1])
+    assert doc["file_id"] == doc["metadata"]["marking"] == doc["operations"][0]["type"] == HOSTILE
+
+
+def _missing(folder):
+    return folder / "none.gamut"
+
+
+def _plain_text(folder):
+    (folder / "notes.gamut").write_text("not HDF5\n")
+    return folder / "notes.gamut"
+
+
+def _later_format(folder):
+    return edited(write_gamut1(folder / "later.gamut"), lambda f: f.attrs.update(format="gamut/3"))
+
+
+def _retired_draft(folder):
+    def edit(f):
+        del f.attrs["format"]
+        f.attrs["gamut_draft"] = np.bytes_(b"gamut-draft/2")
+    return edited(write_study(folder / "draft.nc"), edit)
+
+
+def _unknown_gamut1_kind(folder):
+    return edited(write_gamut1(folder / "kind.gamut"), lambda f: f.attrs.update(kind="other"))
+
+
+def _mixed_root(folder):
+    return edited(write_gamut1(folder / "both.nc"),
+                  lambda f: f.attrs.update(gamut_draft=np.bytes_(b"gamut-draft/2")))
+
+
+@pytest.mark.parametrize("write", [_plain_text, _later_format, _retired_draft, _mixed_root])
+def test_unrecognized_roots_cannot_pass_as_original_files(tmp_path, capsys, write):
+    path = write(tmp_path)
+    with pytest.raises(exchange.ExchangeError) as err:
+        exchange.identify(path)
+    assert (err.value.rule, err.value.path) == ("X1", "")
+    if write is _mixed_root:
+        assert gamut.validate(str(path)).ok  # The original reader alone would accept this.
+    for command, key in (("info", "problems"), ("validate", "findings")):
+        code, out, err = run(capsys, command, path, "--json")
+        assert (code, err) == (1, "")
+        doc = json.loads(out)
+        assert "format" not in doc
+        assert [entry["rule"] for entry in doc[key]] == ["X1"]
+        if command == "validate":
+            assert not doc["ok"] and doc["errors"] == 1
+
+
+@pytest.mark.parametrize("write", [_missing, _unknown_gamut1_kind])
+def test_original_missing_path_and_kind_diagnoses(tmp_path, capsys, write):
+    path = write(tmp_path)
+    report = gamut.validate(str(path))
+    first = next(f for f in report.errors if f.rule == "E1")
+    code, out, err = run(capsys, "validate", path, "--json")
+    assert (code, err) == (1, "")
+    assert json.loads(out) == {
+        "file": str(path), "ok": False, "errors": len(report.errors),
+        "warnings": len(report.warnings), "findings": [f.__dict__ for f in report.findings]}
+    code, out, _ = run(capsys, "validate", path)
+    assert code == 1 and f"  E1 (file): {first.message}" in out
+    with pytest.raises(gamut.GamutError) as e:
+        gamut.open(str(path))
+    code, out, _ = run(capsys, "info", path, "--json")
+    assert code == 1 and json.loads(out) == {"problems": [
+        {"rule": e.value.rule, "path": e.value.path, "message": e.value.message}]}
+    code, out, err = run(capsys, "info", path)
+    assert (code, out) == (1, "") and err == cli._text(f"error: {e.value}\n")
+
+
+def test_gamut1_reports_and_notices_are_unchanged(tmp_path, capsys):
+    path = write_gamut1(tmp_path / "polar.gamut", portion_marking=MARKING)
+    warning, = gamut.validate(str(path)).findings
+    gamut.set_marking_notice(True)
+    # validate shows no marking, and leaves the notice to the next open.
+    assert run(capsys, "validate", path) == (
+        0, f"no errors, 1 warning\n  {warning.rule} {warning.path}: {warning.message}\n", "")
+    code, out, err = run(capsys, "validate", path, "--json")
+    assert (code, err) == (0, "")
+    assert json.loads(out) == {"file": str(path), "ok": True, "errors": 0, "warnings": 1,
+                               "findings": [warning.__dict__]}
+    assert _notice._show is True
+
+    code, out, err = run(capsys, "info", path, "--json")
+    doc = json.loads(out)
+    assert code == 0 and doc["format"] == "gamut/1" and doc["kind"] == "data"
+    assert err.count(BLOCK) == 1 and MARKING in err
+    code, out, err = run(capsys, "info", path)
+    assert (code, err) == (0, "") and out.startswith("polar.gamut: table, 2 runs\n")
+    assert out.count(BLOCK) == 1
+    code, _, err = run(capsys, "--no-marking-notice", "info", path, "--json")
+    assert (code, err) == (0, "")
+
+
+def test_other_commands_refuse_gamut2_and_help_says_what_is_checked(tmp_path, capsys):
+    path, out_file = write_study(tmp_path / "s.nc"), tmp_path / "angle.csv"
+    code, out, _ = run(capsys, "get", path, "angle", "-o", out_file, "--json")
+    assert code == 1 and json.loads(out)["problems"][0]["rule"] == "E1" and not out_file.exists()
+    for command, says in (("validate", "the first error in a gamut/2 file"),
+                          ("info", "A gamut/2 file is read and checked whole first.")):
+        with pytest.raises(SystemExit) as stop:
+            cli.main([command, "--help"])
+        assert stop.value.code == 0
+        assert says in " ".join(capsys.readouterr().out.split())

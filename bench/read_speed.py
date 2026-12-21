@@ -1,7 +1,7 @@
 """Read and write speed of the core on a study shaped like the scale study's
 large case: 128 runs of 262,144 nodes, five float32 fields per run.
 
-    GAMUT_LIBRARY=build-release/libgamut.dylib \\
+    GAMUT_LIBRARY=build-release/libgamut3.dylib \\
         python bench/read_speed.py /path/to/scratch [--keep]
 
 Prints one JSON document.  Reads are warm (the file is in the page cache

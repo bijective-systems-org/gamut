@@ -9,6 +9,7 @@
 #include <thread>
 
 #include "h5.hpp"
+#include "names.hpp"
 
 namespace gamut_core {
 namespace internal {
@@ -127,19 +128,20 @@ void unshuffle(const unsigned char* in, unsigned char* out, std::size_t bytes,
 // elements of the stored size, which is what HDF5 records for it.
 std::vector<int> filters_of(const DsetInfo& info, const std::string& path) {
   if (info.filters.size() > 32) {
-    throw Error("E20", "\"" + path + "\" has more filters than HDF5 records", path);
+    throw Error("E20", "\"" + path + "\" has more filters than HDF5 records",
+                concept_path(path));
   }
   std::vector<int> ids;
   for (const auto& flt : info.filters) {
     if (flt.first == H5Z_FILTER_SHUFFLE) {
       if (flt.second.empty() || flt.second[0] != info.type.size) {
         throw Error("E20", "\"" + path + "\" shuffles elements of another size than it holds",
-                    path);
+                    concept_path(path));
       }
     } else if (flt.first != H5Z_FILTER_DEFLATE) {
       throw Error("E20", "\"" + path + "\" uses filter " + std::to_string(flt.first) +
                              "; only gzip and shuffle are read (spec section 11.2)",
-                  path);
+                  concept_path(path));
     }
     ids.push_back(flt.first);
   }
@@ -284,12 +286,14 @@ ChunkStore::Dataset& ChunkStore::state(hid_t dset, const std::string& path,
   for (std::size_t a = 0; a < rank; ++a) {
     const hsize_t c = info.chunk[a];
     if (c == 0 || d.whole == 0 || d.whole > kMaxChunkBytes / c) {
-      throw Error("E26", "a chunk of \"" + path + "\" is larger than this reader decodes", path);
+      throw Error("E26", "a chunk of \"" + path + "\" is larger than this reader decodes",
+                  concept_path(path));
     }
     d.whole *= static_cast<std::size_t>(c);
     const hsize_t g = info.shape[a] / c + (info.shape[a] % c != 0 ? 1 : 0);
     if (g != 0 && cells > kMaxChunkGrid / g) {
-      throw Error("E26", "\"" + path + "\" has more chunks than this reader indexes", path);
+      throw Error("E26", "\"" + path + "\" has more chunks than this reader indexes",
+                  concept_path(path));
     }
     d.grid.push_back(g);
     cells *= g;
@@ -299,14 +303,17 @@ ChunkStore::Dataset& ChunkStore::state(hid_t dset, const std::string& path,
   if (cells > 0) {
     Scan scan{&d.chunk, &d.grid, &d.stored, d.whole, d.filtered, ""};
     const herr_t done = H5Dchunk_iter(dset, H5P_DEFAULT, scan_chunk, &scan);
-    if (!scan.why.empty()) throw Error("E23", "\"" + path + "\" " + scan.why, path);
+    if (!scan.why.empty()) {
+      throw Error("E23", "\"" + path + "\" " + scan.why, concept_path(path));
+    }
     need(done >= 0, "cannot read the chunk index of \"" + path + "\"");
   }
   std::sort(d.stored.begin(), d.stored.end(),
             [](const StoredChunk& x, const StoredChunk& y) { return x.cell < y.cell; });
   for (std::size_t i = 1; i < d.stored.size(); ++i) {
     if (d.stored[i].cell == d.stored[i - 1].cell) {
-      throw Error("E23", "\"" + path + "\" lists a chunk twice in its index", path);
+      throw Error("E23", "\"" + path + "\" lists a chunk twice in its index",
+                  concept_path(path));
     }
   }
   d.all_whole = !d.filtered;
@@ -345,7 +352,8 @@ void ChunkStore::fetch(hid_t dset, const std::string& path, const Dataset& d,
                        StoredChunk& c, const std::vector<hsize_t>& offset,
                        std::vector<unsigned char>& raw, unsigned* mask) {
   if (!d.filtered && !c.checked) {
-    throw Error("E23", "a chunk of \"" + path + "\" is not stored whole", path);
+    throw Error("E23", "a chunk of \"" + path + "\" is not stored whole",
+                concept_path(path));
   }
   hsize_t size = d.filtered ? c.size : d.whole;
   if (size == 0) {
@@ -366,7 +374,7 @@ void ChunkStore::fetch(hid_t dset, const std::string& path, const Dataset& d,
   if (size == 0 || size > bound || (!deflate && size != d.whole)) {
     throw Error("E23", "a chunk of \"" + path + "\" " +
                            size_mismatch(static_cast<std::size_t>(size), d.whole),
-                path);
+                concept_path(path));
   }
   raw.resize(static_cast<std::size_t>(size));
   std::uint32_t got = 0;
@@ -379,7 +387,7 @@ void ChunkStore::fetch(hid_t dset, const std::string& path, const Dataset& d,
   if (room != raw.size()) {
     throw Error("E23", "a chunk of \"" + path + "\" is stored in " + std::to_string(room) +
                            " bytes, not the " + std::to_string(raw.size()) + " its index gives",
-                path);
+                concept_path(path));
   }
 #else
   need(H5Dread_chunk(dset, H5P_DEFAULT, offset.data(), &got, raw.data()) >= 0,
@@ -536,7 +544,7 @@ void ChunkStore::read(hid_t dset, const std::string& path, const DsetInfo& info,
     }
     if (failed) {
       for (auto& v : spare) give(std::move(v));
-      throw Error("E23", failure, path);
+      throw Error("E23", failure, concept_path(path));
     }
   }
   for (auto& v : spare) give(std::move(v));
@@ -593,7 +601,7 @@ void ChunkStore::before_write(hid_t dset, const std::string& path,
     fetch(dset, path, d, *c, offset, raw, &mask);
     std::string why;
     if (decode(filters, mask, d.item, d.whole, raw, one, two, &why) == nullptr) {
-      throw Error("E23", "a chunk of \"" + path + "\" " + why, path);
+      throw Error("E23", "a chunk of \"" + path + "\" " + why, concept_path(path));
     }
     c->checked = true;
   });

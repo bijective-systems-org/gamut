@@ -22,7 +22,7 @@ classdef Polynomial
 
         function out = call(m, inputs, wanted)
             names = fieldnames(inputs);
-            x = inputs.(names{1});
+            x = mean(inputs.(names{1}), 2);
             out = struct();
             for k = 1:numel(wanted)
                 out.(wanted{k}{1}).values = polyval(m.Coefficients, x);

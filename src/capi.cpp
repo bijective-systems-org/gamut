@@ -15,6 +15,7 @@
 #include <string>
 #include <vector>
 
+#include "capi_common.hpp"
 #include "copy.hpp"
 #include "evaluate.hpp"
 #include "h5.hpp"
@@ -38,6 +39,16 @@ using gamut_core::internal::Geometry;
 using gamut_core::internal::Reader;
 using gamut_core::internal::Schema;
 using gamut_core::internal::Writer;
+using gamut_core::internal::clear;
+using gamut_core::internal::fail;
+using gamut_core::internal::hdf5_mutex;
+using gamut_core::internal::Lock;
+
+// The library's one HDF5 lock (capi_common.hpp).
+std::recursive_mutex& gamut_core::internal::hdf5_mutex() {
+  static std::recursive_mutex* m = new std::recursive_mutex();
+  return *m;
+}
 
 struct gamut_file {
   std::unique_ptr<Writer> writer;
@@ -60,60 +71,12 @@ struct gamut_evaluation {
   std::unique_ptr<gamut_core::internal::Evaluation> e;
 };
 
-struct gamut_tree {
-  gamut_core::internal::Dict root;
-};
-
 namespace {
 
-const char kVersion[] = "2.3.2";
+// Its first number is the major version the library file is named for;
+// the bindings check it before calling anything else.
+const char kVersion[] = "3.0.0";
 const char kFormat[] = "gamut/1";
-
-// HDF5 keeps process-wide state and may be built without its thread-safety
-// option, so two handles are not independent: every call that reaches a
-// file holds this lock, and calls from several threads take turns.  Never
-// destroyed, so a handle closed during process exit still finds it.
-std::recursive_mutex& hdf5_mutex() {
-  static std::recursive_mutex* m = new std::recursive_mutex();
-  return *m;
-}
-
-// The lock, taken by every call that reaches HDF5; on the way in it turns
-// off HDF5's error printing on this thread (quiet_hdf5).
-struct Lock {
-  explicit Lock(std::recursive_mutex& m) : guard(m) { gamut_core::internal::quiet_hdf5(); }
-  std::lock_guard<std::recursive_mutex> guard;
-};
-
-void copy_into(char* dst, std::size_t size, const std::string& src) {
-  if (size == 0) return;
-  const std::size_t n = src.size() < size - 1 ? src.size() : size - 1;
-  std::memcpy(dst, src.data(), n);
-  dst[n] = '\0';
-}
-
-int fail(gamut_error* err) {
-  if (err == nullptr) return 1;
-  std::memset(err, 0, sizeof *err);
-  try {
-    throw;
-  } catch (const Error& e) {
-    copy_into(err->rule, sizeof err->rule, e.rule());
-    copy_into(err->path, sizeof err->path, e.path());
-    copy_into(err->message, sizeof err->message, e.what());
-  } catch (const std::bad_alloc&) {
-    copy_into(err->message, sizeof err->message, "out of memory");
-  } catch (const std::exception& e) {
-    copy_into(err->message, sizeof err->message, e.what());
-  } catch (...) {
-    copy_into(err->message, sizeof err->message, "unknown failure");
-  }
-  return 1;
-}
-
-void clear(gamut_error* err) {
-  if (err != nullptr) std::memset(err, 0, sizeof *err);
-}
 
 std::string str(const char* s) { return s == nullptr ? std::string() : std::string(s); }
 
@@ -1213,7 +1176,8 @@ int gamut_tree_set_array(gamut_tree* t, const char* key, int dtype_code, const v
                          std::to_string(n));
     need(n == 0 || data != nullptr, "the array's data is NULL");
     const auto* p = static_cast<const unsigned char*>(data);
-    std::vector<unsigned char> bytes(p, p + static_cast<std::size_t>(n) * gamut_core::dtype_size(d));
+    std::vector<unsigned char> bytes;
+    if (n != 0) bytes.assign(p, p + static_cast<std::size_t>(n) * gamut_core::dtype_size(d));
     gamut_core::internal::set_path(tree_of(t), str(key),
                                gamut_core::internal::Value::numbers(d, s, std::move(bytes)));
     return 0;
@@ -1329,7 +1293,10 @@ int gamut_tree_array(const gamut_tree* t, const char* key, void* out, int64_t ou
     need(out_bytes >= static_cast<int64_t>(v.bytes().size()),
          "the buffer holds " + std::to_string(out_bytes) + " bytes and the array " +
              std::to_string(v.bytes().size()));
-    if (out_bytes > 0) std::memcpy(out, v.bytes().data(), v.bytes().size());
+    if (!v.bytes().empty()) {
+      need(out != nullptr, "the array's output buffer is NULL");
+      std::memcpy(out, v.bytes().data(), v.bytes().size());
+    }
     return 0;
   } catch (...) {
     return fail(err);
@@ -1385,64 +1352,8 @@ int gamut_nearest_output_size(const gamut_tree* numbers, const char* output, int
   }
 }
 
-int gamut_nearest_call(const gamut_tree* numbers, const char* const* input_names,
-                     const double* const* columns, const int64_t* column_lengths, int n_inputs,
-                     int64_t n_rows, const char* output, double* out, int64_t out_count,
-                     gamut_error* err) {
-  try {
-    clear(err);
-    need(n_inputs >= 0 && n_rows >= 0, "a negative count");
-    need(n_inputs == 0 || (input_names != nullptr && columns != nullptr && column_lengths != nullptr),
-         "inputs are NULL");
-    const auto m = gamut_core::internal::nearest_from(tree_of(numbers));
-    std::map<std::string, const double*> table;
-    for (int j = 0; j < n_inputs; ++j) {
-      const std::string name = str(input_names[j]);
-      // Each input's width from the model: 1 for a parameter, an array's length.
-      std::int64_t width = 1;
-      for (std::size_t k = 0; k < m.columns.size(); ++k) {
-        if (m.columns[k] == name) width = m.widths[k];
-      }
-      // width >= 1 (nearest_from), so the division is exact or the count is wrong.
-      const bool fits = column_lengths[j] % width == 0 && column_lengths[j] / width == n_rows;
-      need(fits || width != 1, "E5",
-           "nearest needs " + std::to_string(n_rows) + " values of every input, one per row; " + name +
-               " has " + std::to_string(column_lengths[j]));
-      need(fits, "E5",
-           "nearest needs " + std::to_string(n_rows) + " x " + std::to_string(width) + " values of " + name +
-               ", rows x its length; " + name + " has " + std::to_string(column_lengths[j]));
-      table[name] = columns[j];
-    }
-    const auto idx = gamut_core::internal::nearest_indices(m, table, n_rows);
-    const auto values = gamut_core::internal::nearest_values(m, str(output), idx);
-    need(out_count == static_cast<int64_t>(values.size()),
-         "the output buffer holds " + std::to_string(out_count) + " values and the output needs " +
-             std::to_string(values.size()));
-    need(values.empty() || out != nullptr, "out is NULL");
-    if (!values.empty()) std::memcpy(out, values.data(), values.size() * sizeof(double));
-    return 0;
-  } catch (...) {
-    return fail(err);
-  }
-}
-
-int gamut_evaluate_begin(const gamut_file* model, const char* out_path, gamut_file** out,
-                       gamut_error* err) {
-  try {
-    const Lock lock(hdf5_mutex());
-    clear(err);
-    need(out != nullptr, "out is NULL");
-    auto f = std::make_unique<gamut_file>();
-    f->writer = gamut_core::internal::begin_evaluation(reader_of(model), str(out_path));
-    *out = f.release();
-    return 0;
-  } catch (...) {
-    return fail(err);
-  }
-}
-
-int gamut_evaluation_begin(const gamut_file* model, int64_t rows, const char* out_path,
-                           gamut_evaluation** out, gamut_error* err) {
+int gamut_evaluation_begin_external(const gamut_file* model, int64_t rows, const char* out_path,
+                                    gamut_evaluation** out, gamut_error* err) {
   try {
     const Lock lock(hdf5_mutex());
     clear(err);
@@ -1507,6 +1418,20 @@ int gamut_evaluation_coordinates(gamut_evaluation* ev, int dtype_code, const voi
     const Lock lock(hdf5_mutex());
     clear(err);
     evaluation_of(ev).coordinates(column(dtype_code, values, count));
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_evaluation_coordinates_array(gamut_evaluation* ev, int dtype_code, const void* values, int64_t count,
+                                       int rank, const int64_t* shape, gamut_error* err) {
+  try {
+    const Lock lock(hdf5_mutex());
+    clear(err);
+    auto& e = evaluation_of(ev);
+    e.coordinates_shape(count, rank, shape);   // before values is read
+    e.coordinates(column(dtype_code, values, count));
     return 0;
   } catch (...) {
     return fail(err);
@@ -1590,12 +1515,16 @@ int gamut_evaluation_input(const gamut_evaluation* ev, const char* name, void* o
   }
 }
 
-int gamut_evaluation_answer(gamut_evaluation* ev, const char* model_id, const char* output, const char* kind,
-                            const char* key, int dtype_code, const void* values, int64_t count, gamut_error* err) {
+int gamut_evaluation_answer_array(gamut_evaluation* ev, const char* model_id, const char* output,
+                                  const char* kind, const char* key, int dtype_code, const void* values,
+                                  int64_t count, int rank, const int64_t* shape, gamut_error* err) {
   try {
     const Lock lock(hdf5_mutex());
     clear(err);
-    evaluation_of(ev).answer(str(model_id), request(output, kind, key), column(dtype_code, values, count));
+    auto& e = evaluation_of(ev);
+    const auto r = request(output, kind, key);
+    e.answer_shape(str(model_id), r, count, rank, shape);   // before values is read
+    e.answer(str(model_id), r, column(dtype_code, values, count));
     return 0;
   } catch (...) {
     return fail(err);

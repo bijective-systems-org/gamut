@@ -5,8 +5,9 @@ message: >-
   `format`, for example "gamut/1").
 title: "Gamut: an open file format for simulation studies"
 type: software
-version: 2.3.2
-date-released: 2026-11-26
+version: 3.0.0
+date-released: 2026-12-21
+doi: 10.5281/zenodo.24541481
 authors:
   - name: "Bijective Systems"
 repository-code: "https://github.com/bijective-systems-org/gamut"
@@ -22,7 +23,9 @@ abstract: >-
   gradients beside the values they describe, and fitted models in the
   same terms as the data. One C++ core, with Python, MATLAB, Julia, C and
   Rust interfaces, implements the specification, and a shared corpus of
-  valid, broken and hostile files holds every language to it.
+  valid, broken and hostile files holds every language to it. Version
+  3.0 adds a second format, gamut/2, for exchanging studies, model
+  contracts and predictions.
 keywords:
   - simulation data
   - parametric study

@@ -1,7 +1,7 @@
 // Evaluation (spec section 7.4), driven by the binding: the core checks the
 // inputs, says which models the binding must run and what each is asked
-// for, runs the built-in nearest model itself, takes the answers and writes
-// the data file.  No callbacks cross the C interface.
+// for, takes the answers and writes the data file.  The core computes no
+// model of any type.  No callbacks cross the C interface.
 #ifndef GAMUT_CORE_EVALUATE_HPP
 #define GAMUT_CORE_EVALUATE_HPP
 
@@ -59,12 +59,17 @@ class Evaluation {
   // rows x nodes x axes, for a model that reads geometry the file does not
   // store for every row.  They are the data file's coordinates, per run.
   void coordinates(const Column& given);
+  // Checks, before any value is read, coordinates given as an array of
+  // `count` values with `rank` extents at `shape`: rows x nodes x axes in
+  // that order, an omitted or added trailing extent being 1 (E5).
+  // coordinates() then takes their values.
+  void coordinates_shape(std::int64_t count, int rank, const std::int64_t* shape);
   // Checks that every input is given and every model can read what it
-  // reads, runs the built-in models, and lists the W4 findings.
+  // reads, and lists the W4 findings and what each model is asked for.
   void ready();
 
   const std::vector<std::string>& warnings() const { return warnings_; }
-  // The models the caller runs (those not built in), in the order asked.
+  // The models the caller runs, every one asked for, in the order asked.
   std::vector<std::string> models() const;
   const std::vector<Request>& requests(const std::string& model_id) const;
   // An input as a model reads it: a parameter in its dtype, an array in its
@@ -74,10 +79,17 @@ class Evaluation {
   std::vector<std::int64_t> input_shape(const std::string& name) const;
   const std::vector<unsigned char>& input(const std::string& name) const;
   // A model's answer to one of its requests: rows values for a scalar,
-  // rows x sites for a field, rows x nodes x axes for coordinates.  It is
+  // rows x sites for a field, rows x nodes x axes for coordinates and
+  // a scalar's derivative with respect to coordinates.  It is
   // kept as given and written at the result's declared precision, by the
   // writer's rule for written values.
   void answer(const std::string& model_id, const Request& r, const Column& given);
+  // Checks, before any value is read, an answer given as an array of
+  // `count` values with `rank` extents at `shape`, rows first: 1 to 3 of
+  // them (shape read only then), each the asked shape's, an omitted or
+  // added trailing extent being 1 (E5).  answer() then takes its values.
+  void answer_shape(const std::string& model_id, const Request& r, std::int64_t count, int rank,
+                    const std::int64_t* shape);
   // Writes the rows and closes the data file.  A request left unanswered
   // is refused and can still be answered; a failure writing the rows
   // removes the file.
@@ -88,11 +100,15 @@ class Evaluation {
     std::string model;
     Request request;
     std::int64_t per_row = 0;            // values per row of the answer
+    std::vector<std::int64_t> axes;      // its axes after rows; none for a scalar
     Column answer;
     bool answered = false;
   };
   Asked& asked(const std::string& model_id, const Request& r);
+  Asked& counted(const std::string& model_id, const Request& r, std::int64_t count);   // E5 for another count
   const Asked* asked_for(const Result& r) const;
+  // rows x nodes x axes: E2 without a mesh, E5 for another count.
+  std::vector<std::int64_t> coordinates_extents(std::int64_t count) const;
   bool coordinates_available() const;
 
   const Reader& model_;

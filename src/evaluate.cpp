@@ -1,7 +1,6 @@
 #include "evaluate.hpp"
 
 #include <algorithm>
-#include <cmath>
 #include <cstdio>
 #include <cstring>
 
@@ -16,20 +15,27 @@ std::unique_ptr<Writer> begin_evaluation(const Reader& model, const std::string&
                                          bool per_run) {
   const Schema& s = model.schema();
   if (s.kind != "model") throw Error("E16", "only a model file is evaluated");
+  if (s.file_id.empty()) {
+    throw Error("E2", "evaluation needs the model file's file_id to record evaluated_from", "file_id");
+  }
+  // Check the stored encoding before copying a declaration into the answer.
+  const auto inherited = {std::make_pair("title", s.title), std::make_pair("license", s.license),
+                          std::make_pair("references", s.references),
+                          std::make_pair("source", s.source),
+                          std::make_pair("portion_marking", s.portion_marking)};
+  check_root_text(model.file(), "file_id");
+  for (const auto& kv : inherited) check_root_text(model.file(), kv.first);
   const std::string per = s.mesh.kind.empty() ? "fixed" : per_run ? "run" : s.mesh.per;
   auto w = Writer::create(out_path, "gamut evaluate", s.mesh.kind, per);
   try {
-    for (const auto& kv : {std::make_pair("title", s.title), std::make_pair("license", s.license),
-                           std::make_pair("references", s.references),
-                           std::make_pair("source", s.source),
-                           std::make_pair("portion_marking", s.portion_marking)}) {
+    for (const auto& kv : inherited) {
       if (!kv.second.empty()) w->set_attribute(kv.first, kv.second);
     }
-    if (!s.file_id.empty()) w->set_attribute("evaluated_from", s.file_id);
+    w->set_attribute("evaluated_from", s.file_id);
     for (const auto& l : s.labels) {
       const auto it = s.tables.find(l.category);
       w->declare_label(l.name, l.role,
-                       it == s.tables.end() ? std::vector<std::string>() : it->second);
+                       it == s.tables.end() ? std::vector<std::string>() : it->second, l.dtype);
     }
     for (const auto& p : s.parameters) w->declare_parameter(p);
     for (const auto& a : s.arrays) w->declare_array(a);
@@ -44,6 +50,7 @@ std::unique_ptr<Writer> begin_evaluation(const Reader& model, const std::string&
       Result copy = r;
       copy.model.clear();
       copy.output.clear();
+      use_declared_rounding(copy);
       w->declare_result(copy);
     }
     for (const auto& c : s.constants) w->set_constant(c);
@@ -85,12 +92,6 @@ std::unique_ptr<Writer> begin_evaluation(const Reader& model, const std::string&
 
 namespace {
 
-std::string number(double v) {
-  char b[32];
-  std::snprintf(b, sizeof b, "%g", v);
-  return b;
-}
-
 // q as text that reads back as the same double.
 std::string exact(double v) {
   char b[40];
@@ -111,12 +112,72 @@ std::vector<std::int64_t> integers(const Column& c) {
   return out;
 }
 
-// A parameter as the nearest model reads it: int64 taken as float64
-// (spec section 7.5), rounded where it must be.
-std::vector<double> as_float64(const Column& c, const std::string& what) {
-  if (c.dtype != DType::Int64) return doubles(c, what);
-  const std::vector<std::int64_t> v = integers(c);
-  return std::vector<double>(v.begin(), v.end());
+// The position along the coordinates' axis of a derivative with respect to
+// node position (spec section 6): E12 off the nodes or without an axis, E13
+// for an axis the coordinates do not have.
+std::size_t coordinate_axis(const Result& r, const Mesh& m) {
+  const std::string& axis = r.relation.axis;
+  if (r.where != "node") {
+    throw Error("E12", r.name + ": a derivative with respect to node position is a node field", r.name);
+  }
+  if (axis.empty()) throw Error("E12", r.name + ": a derivative with respect to coordinates names its axis", r.name);
+  const int index = axis == "x" ? 0 : axis == "y" ? 1 : axis == "z" ? 2 : -1;
+  if (index < 0 || index >= m.axes) {
+    throw Error("E13", r.name + ": axis " + axis + " is not among the coordinates' axes", r.name);
+  }
+  return static_cast<std::size_t>(index);
+}
+
+// One axis of a (row, node, axis) answer: a (row, node) field in the
+// answer's own dtype, which the writer converts as any written values.
+Column axis_of(const Column& c, std::size_t axis, int axes, const std::string& what) {
+  const std::size_t item = dtype_size(c.dtype);
+  const std::size_t n = static_cast<std::size_t>(c.count);
+  const std::size_t width = static_cast<std::size_t>(axes);
+  if (item == 0 || axes <= 0 || axis >= width || c.count < 0 || n % width != 0 ||
+      c.bytes.size() / item != n || c.bytes.size() % item != 0) {
+    throw Error("E5", what + ": the answer is not rows x nodes x " + std::to_string(axes) + " values", what);
+  }
+  Column out;
+  out.dtype = c.dtype;
+  out.count = static_cast<std::int64_t>(n / width);
+  out.bytes.resize(n / width * item);
+  for (std::size_t i = 0; i < n / width; ++i) {
+    std::memcpy(out.bytes.data() + i * item, c.bytes.data() + (i * width + axis) * item, item);
+  }
+  return out;
+}
+
+// An answer's axes after rows as text: "1" for a scalar's none.
+std::string extents(const std::vector<std::int64_t>& axes) {
+  std::string t;
+  for (const auto x : axes) t += (t.empty() ? "" : " x ") + std::to_string(x);
+  return t.empty() ? "1" : t;
+}
+
+// Axes compared as an answer's are: trailing extents of 1 are the same as
+// none, and nothing else is normalized.
+bool same_axes(const std::vector<std::int64_t>& a, const std::vector<std::int64_t>& b) {
+  for (std::size_t i = 0; i < std::max(a.size(), b.size()); ++i) {
+    if ((i < a.size() ? a[i] : 1) != (i < b.size() ? b[i] : 1)) return false;
+  }
+  return true;
+}
+
+// An array given rows first, checked before any value is read: 1 to 3
+// extents at `shape`, each `expected`'s, an omitted or added trailing
+// extent being 1 (E5).  `what` says who gave it, `layout` names the axes.
+void check_extents(const std::string& what, const std::string& layout, const std::vector<std::int64_t>& expected,
+                   int rank, const std::int64_t* shape, const std::string& subject) {
+  if (rank < 1 || rank > 3) {
+    throw Error("E5", what + " with " + std::to_string(rank) + " axes, not 1 to 3", subject);
+  }
+  if (shape == nullptr) throw Error("E5", what + " with no shape", subject);
+  const std::vector<std::int64_t> given(shape, shape + rank);
+  if (!same_axes(given, expected)) {
+    throw Error("E5", what + " as " + extents(given) + ", not " + layout + " (" + extents(expected) + ")",
+                subject);
+  }
 }
 
 }  // namespace
@@ -199,16 +260,27 @@ void Evaluation::names(const std::string& name, const std::vector<std::string>& 
   ready_ = false;
 }
 
-void Evaluation::coordinates(const Column& given) {
+std::vector<std::int64_t> Evaluation::coordinates_extents(std::int64_t count) const {
   const Mesh& m = model_.schema().mesh;
   if (m.kind.empty()) throw Error("E2", "this model file has no mesh, so it takes no coordinates", "coordinates");
-  const std::int64_t want = rows_ * m.n_nodes * m.axes;
-  if (given.count != want) {
-    throw Error("E5", "coordinates have " + std::to_string(given.count) + " values, not rows x nodes x axes (" +
+  const auto want = static_cast<std::int64_t>(checked_count("coordinates", 8, {rows_, m.n_nodes, m.axes}));
+  if (count != want) {
+    throw Error("E5", "coordinates have " + std::to_string(count) + " values, not rows x nodes x axes (" +
                           std::to_string(rows_) + " x " + std::to_string(m.n_nodes) + " x " +
                           std::to_string(m.axes) + ")",
                 "coordinates");
   }
+  return {rows_, m.n_nodes, m.axes};
+}
+
+void Evaluation::coordinates_shape(std::int64_t count, int rank, const std::int64_t* shape) {
+  check_extents("coordinates were given", "rows x nodes x axes", coordinates_extents(count), rank, shape,
+                "coordinates");
+}
+
+void Evaluation::coordinates(const Column& given) {
+  coordinates_extents(given.count);
+  const Mesh& m = model_.schema().mesh;
   std::vector<double> v = doubles(given, "coordinates");
   // Given coordinates are the data file's, per run (spec section 7.4): a
   // fixed mesh's file, declared with its stored ones, is declared again.
@@ -251,6 +323,7 @@ const Evaluation::Asked* Evaluation::asked_for(const Result& r) const {
 }
 
 void Evaluation::ready() {
+  ready_ = false;   // a refused ready exposes no models and no requests
   const Schema& s = model_.schema();
   for (const auto& p : s.parameters) {
     if (parameters_.count(p.name) == 0) throw Error("E2", "the input " + p.name + " is missing", p.name);
@@ -290,8 +363,8 @@ void Evaluation::ready() {
     if (rows == 0) return;
     std::string what = std::to_string(rows) + " of " + std::to_string(rows_) + " rows";
     if (width > 1) what += " (" + std::to_string(values) + (values == 1 ? " value)" : " values)");
-    warnings_.push_back("W4: " + name + " is outside the model's domain [" + number(*lower) + ", " +
-                        number(*upper) + "] in " + what);
+    warnings_.push_back("W4: " + name + " is outside the model's domain [" + format_f64(*lower) + ", " +
+                        format_f64(*upper) + "] in " + what);
   };
   for (const auto& p : s.parameters) outside(p.name, p.lower, p.upper, 1);
   for (const auto& a : s.arrays) outside(a.name, a.lower, a.upper, a.length);
@@ -301,6 +374,7 @@ void Evaluation::ready() {
     std::vector<double> pts(checked_count("coordinates", 8, {s.mesh.n_nodes, s.mesh.axes}));
     model_.read("coordinates", all, all, DType::Float64, pts.data(), pts.size() * 8);
     coordinates_.clear();
+    coordinates_.reserve(checked_count("coordinates", 8, {rows_, s.mesh.n_nodes, s.mesh.axes}));
     for (std::int64_t i = 0; i < rows_; ++i) coordinates_.insert(coordinates_.end(), pts.begin(), pts.end());
     coordinates_stored_ = true;
   }
@@ -309,23 +383,30 @@ void Evaluation::ready() {
   asked_.clear();
   requests_.clear();
   order_.clear();
-  auto ask = [&](const std::string& model, const Request& r, std::int64_t per_row) {
+  // axes: the answer's axes after rows, none for a scalar.
+  auto ask = [&](const std::string& model, const Request& r, const std::vector<std::int64_t>& axes) {
     for (const auto& a : asked_) {
       if (a.model != model || !(a.request == r)) continue;
-      // One answer cannot be read at two widths (a scalar and a field, say).
-      if (a.per_row != per_row) {
+      // One answer cannot be read in two shapes (a scalar and a field, or
+      // nodes and nodes x axes of the same product, say).
+      if (!same_axes(a.axes, axes)) {
         throw Error("E17", "the model " + model + "'s output " + r.output + " is read with " +
-                               std::to_string(a.per_row) + " and with " + std::to_string(per_row) +
-                               " values per row", model);
+                               extents(a.axes) + " and with " + extents(axes) + " values per row", model);
       }
       return;
     }
+    // Refuse an impossible answer before dispatch, including the product
+    // compared in answer(). The caller chooses the value type.
+    std::int64_t per_row = 1;
+    for (const auto x : axes) per_row *= x;   // nodes x axes checked by the caller
+    checked_count(r.output, 1, {rows_, per_row});
     if (requests_.count(model) == 0) order_.push_back(model);
     requests_[model].push_back(r);
     Asked a;
     a.model = model;
     a.request = r;
     a.per_row = per_row;
+    a.axes = axes;
     asked_.push_back(std::move(a));
   };
   for (const char* where : {"scalar", "node", "cell"}) {
@@ -345,73 +426,69 @@ void Evaluation::ready() {
       } else {
         q.kind = "values";
       }
-      ask(r.model, q, r.where == "scalar" ? 1 : r.where == "node" ? s.mesh.n_nodes : s.mesh.n_cells);
+      // A scalar's derivative with respect to node position is one answer,
+      // (row, node, axis), whichever axes its results declare (spec
+      // section 7.3); each result takes its axis on finish.
+      if (rel.with_respect_to == "coordinates") {
+        coordinate_axis(r, s.mesh);
+        checked_count(r.name, 8, {s.mesh.n_nodes, s.mesh.axes});
+        ask(r.model, q, {s.mesh.n_nodes, s.mesh.axes});
+        continue;
+      }
+      if (r.where == "scalar") {
+        ask(r.model, q, {});
+      } else {
+        ask(r.model, q, {r.where == "node" ? s.mesh.n_nodes : s.mesh.n_cells});
+      }
     }
   }
   if (!s.mesh.coordinate_model.empty()) {
-    ask(s.mesh.coordinate_model, Request{s.mesh.coordinate_output, "values", ""}, s.mesh.n_nodes * s.mesh.axes);
+    checked_count("coordinates", 8, {s.mesh.n_nodes, s.mesh.axes});
+    ask(s.mesh.coordinate_model, Request{s.mesh.coordinate_output, "values", ""},
+        {s.mesh.n_nodes, s.mesh.axes});
   }
-  // Each model can read what it reads; the built-in ones run here.
+  // Each model exists and can read what it reads.  The core runs none of
+  // them: whatever its type, the caller answers every request.
   for (const auto& id : order_) {
     const Model* m = nullptr;
     for (const auto& candidate : s.models) {
       if (candidate.id == id) m = &candidate;
     }
     if (m == nullptr) throw Error("E17", "a result names the model " + id + ", which does not exist", id);
+    if (m->type.empty() || m->inputs.empty()) {
+      throw Error("E17", "the model " + id + " must declare its type and inputs", id);
+    }
     for (const auto& in : m->inputs) {
+      if (in != "coordinates" && !parameters_.count(in) && !label_codes_.count(in)) {
+        throw Error("E17", "the model " + id + " names an undeclared input " + in, id);
+      }
       if (in == "coordinates" && !coordinates_available()) {
         throw Error("E2", "the model " + id + " reads coordinates, which were not given", id);
       }
     }
-    if (m->type != "nearest") continue;
-    const Nearest nm = nearest_from(model_.model_numbers(id));
-    std::map<std::string, std::vector<double>> columns;
-    std::map<std::string, const double*> pointers;
-    for (std::size_t j = 0; j < nm.columns.size(); ++j) {
-      const std::string& c = nm.columns[j];
-      const auto it = parameters_.find(c);
-      if (it == parameters_.end()) {
-        throw Error("E17", "the nearest model " + id + " reads " + c + ", which is not a parameter or an array", id);
+    // A legacy nearest model's stored data is format (spec section 7.5,
+    // E17), checked as the writer checks it whoever answers: the core
+    // computes nothing from it.
+    if (m->type == "nearest") {
+      NearestLayout nm;
+      try {
+        nm = nearest_from(model_.model_numbers(id));
+      } catch (const Error& e) {
+        throw Error(e.rule().empty() ? "E17" : e.rule(), "the model " + id + ": " + e.what(), id);
       }
-      const Array* a = s.array(c);
-      const std::int64_t width = a != nullptr ? a->length : 1;
-      if (nm.widths[j] != width) {
-        throw Error("E17", "the nearest model " + id + " reads " + std::to_string(nm.widths[j]) + " values of " + c +
-                               ", which has " + std::to_string(width), id);
+      check_nearest_inputs(nm, m->inputs, s, id);
+      for (const auto& a : asked_) {
+        if (a.model != id) continue;
+        const std::string problem = nearest_request_problem(nm, a.request.output, a.request.kind, a.per_row);
+        if (!problem.empty()) throw Error("E17", "the model " + id + ": " + problem, id);
       }
-      columns[c] = as_float64(it->second, c);
-      pointers[c] = columns[c].data();
-    }
-    // No rows: no queries (an empty column has no data to point at).
-    const std::vector<std::int64_t> index =
-        rows_ == 0 ? std::vector<std::int64_t>() : nearest_indices(nm, pointers, rows_);
-    for (auto& a : asked_) {
-      if (a.model != id) continue;
-      if (a.request.kind != "values") {
-        throw Error("", "the nearest model " + id + " gives values only, not the " + a.request.kind + " of " +
-                            a.request.output, id);
-      }
-      const std::int64_t per_row = nearest_output_size(nm, a.request.output);
-      if (per_row != a.per_row) {
-        throw Error("E17", "the nearest model " + id + " gives " + a.request.output + " with " +
-                               std::to_string(per_row) + " values per row, not " + std::to_string(a.per_row), id);
-      }
-      const std::vector<double> v = nearest_values(nm, a.request.output, index);
-      a.answer = Column::of(DType::Float64, v.data(), static_cast<std::int64_t>(v.size()));
-      a.answered = true;
     }
   }
   ready_ = true;
 }
 
 std::vector<std::string> Evaluation::models() const {
-  std::vector<std::string> out;
-  for (const auto& id : order_) {
-    for (const auto& m : model_.schema().models) {
-      if (m.id == id && m.type != "nearest") out.push_back(id);
-    }
-  }
-  return out;
+  return ready_ ? order_ : std::vector<std::string>();
 }
 
 const std::vector<Request>& Evaluation::requests(const std::string& model_id) const {
@@ -454,16 +531,29 @@ const std::vector<unsigned char>& Evaluation::input(const std::string& name) con
   throw Error("E2", name + " is not an input given to this evaluation", name);
 }
 
-void Evaluation::answer(const std::string& model_id, const Request& r, const Column& given) {
+Evaluation::Asked& Evaluation::counted(const std::string& model_id, const Request& r, std::int64_t count) {
   if (!ready_) throw Error("", "the evaluation is not ready: give the inputs and call ready");
   Asked& a = asked(model_id, r);
-  const std::int64_t count = given.count;
   if (count != rows_ * a.per_row) {
     throw Error("E5", "the model " + model_id + " gave " + std::to_string(count) + " values for the " +
                           r.kind + " of " + r.output + ", not " + std::to_string(rows_ * a.per_row) +
                           " (rows x " + std::to_string(a.per_row) + ")",
                 model_id);
   }
+  return a;
+}
+
+void Evaluation::answer_shape(const std::string& model_id, const Request& r, std::int64_t count, int rank,
+                              const std::int64_t* shape) {
+  const Asked& a = counted(model_id, r, count);
+  std::vector<std::int64_t> expected{rows_};
+  expected.insert(expected.end(), a.axes.begin(), a.axes.end());
+  check_extents("the model " + model_id + " gave the " + r.kind + " of " + r.output, "rows x " + extents(a.axes),
+                expected, rank, shape, model_id);
+}
+
+void Evaluation::answer(const std::string& model_id, const Request& r, const Column& given) {
+  Asked& a = counted(model_id, r, given.count);
   a.answer = given;   // converted as the writer converts written values, on finish
   a.answered = true;
 }
@@ -483,7 +573,9 @@ void Evaluation::finish() {
   for (const auto& r : s.results) {
     const Asked* a = asked_for(r);
     if (a == nullptr) throw Error("E17", r.name + " is computed by no model the file holds", r.name);
-    b.values[r.name] = a->answer;
+    b.values[r.name] = r.relation.with_respect_to == "coordinates"
+                           ? axis_of(a->answer, coordinate_axis(r, s.mesh), s.mesh.axes, r.name)
+                           : a->answer;
   }
   if (s.mesh.kind == "shared" && (s.mesh.per == "run" || coordinates_given_)) {
     Column source;

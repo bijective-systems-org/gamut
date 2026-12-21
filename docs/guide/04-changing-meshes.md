@@ -22,8 +22,8 @@ with gamut.create("refinement.gamut", writer="example refinement", mesh="changin
                    fields={"cp": {"units": "1", "at": "cell"}}) as study:
     for n in (24, 48, 96):
         points, cells, _, _ = ring(n_theta=n, n_r=n // 4)
-        centres = points[cells[2].reshape(-1, 4)].mean(axis=1)        # four nodes per quad
-        cp = pressure(np.arctan2(centres[:, 1], centres[:, 0]), np.hypot(*centres.T))
+        centers = points[cells[2].reshape(-1, 4)].mean(axis=1)        # four nodes per quad
+        cp = pressure(np.arctan2(centers[:, 1], centers[:, 0]), np.hypot(*centers.T))
         study.add_run({"cells_round": n, "cp_min": cp.min()}, fields={"cp": cp},
                       points=points, cells=cells)
 ```
@@ -239,7 +239,12 @@ Reads take one run at a time. The lowest cell value approaches the exact
 - The meshes and fields are stored end to end with offsets, the
   arrangement VTKHDF uses for meshes that change from step to step.
 
-Run it: `python examples/04_changing_mesh.py`, or `refinement` from
-`examples/matlab`, `examples/julia` and `examples/cpp`
-([installing](../install.md) says how to run each). Next:
-[time series](05-time-series.md).
+Source: [Python](https://github.com/bijective-systems-org/gamut/blob/main/examples/04_changing_mesh.py),
+[MATLAB](https://github.com/bijective-systems-org/gamut/blob/main/examples/matlab/refinement.m),
+[Julia](https://github.com/bijective-systems-org/gamut/blob/main/examples/julia/refinement.jl),
+[C++](https://github.com/bijective-systems-org/gamut/blob/main/examples/cpp/refinement.cpp),
+[Rust](https://github.com/bijective-systems-org/gamut/blob/main/examples/rust/refinement.rs).
+[Run the examples](README.md#run-the-examples) with
+`examples/04_changing_mesh.py` in Python or `refinement` in the other languages.
+
+Next: [time series](05-time-series.md).

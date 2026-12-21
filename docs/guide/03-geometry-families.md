@@ -1,14 +1,14 @@
 # 3. Geometry families
 
-A design study often runs several shapes, each at several conditions. When
-the shapes are meshed with one topology, node k is the same place on every
-shape (a correspondence, which a mapping or morphing tool builds for real
-geometry), so fields compare node by node across the whole family. The
-file keeps one mesh, stores each member's coordinates once, and keeps
-every field as one block of runs × nodes.
+A design study often runs several shapes at several conditions.
+Before sharing a topology, check that node *k* represents the same
+feature on every shape. The producer declares this correspondence.
+Matching connectivity alone cannot establish it. With that mapping,
+you can compare fields node by node. The file stores each member's
+coordinates once and keeps each field as one block of runs × nodes.
 
 The example is three cylinders of different radius, each run at three
-circulations. `ring` and `pressure` stand for the mesher and the solver:
+circulations at a free stream speed of 1 m/s. `ring` and `pressure` stand for the mesher and the solver:
 they build the ring of quadrilaterals around a cylinder and the pressure
 coefficient of the flow past it, and are beside each program in
 `examples/`.
@@ -271,7 +271,12 @@ cylinders as circulation grows.
   connectivity, the study is a [changing mesh](04-changing-meshes.md)
   instead, and fields no longer compare node by node.
 
-Run it: `python examples/03_geometry_family.py`, or `family` from
-`examples/matlab`, `examples/julia` and `examples/cpp`
-([installing](../install.md) says how to run each). Next:
-[changing meshes](04-changing-meshes.md).
+Source: [Python](https://github.com/bijective-systems-org/gamut/blob/main/examples/03_geometry_family.py),
+[MATLAB](https://github.com/bijective-systems-org/gamut/blob/main/examples/matlab/family.m),
+[Julia](https://github.com/bijective-systems-org/gamut/blob/main/examples/julia/family.jl),
+[C++](https://github.com/bijective-systems-org/gamut/blob/main/examples/cpp/family.cpp),
+[Rust](https://github.com/bijective-systems-org/gamut/blob/main/examples/rust/family.rs).
+[Run the examples](README.md#run-the-examples) with
+`examples/03_geometry_family.py` in Python or `family` in the other languages.
+
+Next: [changing meshes](04-changing-meshes.md).

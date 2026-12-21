@@ -2,9 +2,30 @@
 
 > Gamut is an open format for engineering studies and models whose definitions travel with their data: units, roles, relationships, results, and fields on shared or varying meshes. Python, MATLAB, Julia, C++, C and Rust use one core to read and write the format. Files are HDF5 laid out as netCDF-4. Model state contains data, not executable code. Declared model inputs and outputs can be inspected without its implementation; interpreting its state and evaluating it require an implementation of the recorded model type in the consuming runtime.
 
-Use Gamut when many runs of one simulation setup should live in one file that people using different languages read the same way, when the runs feed a surrogate, reduced-order or machine-learning model (a field on a shared mesh is one block of runs × nodes; a file can publish its train/test split and the group a fair test holds out), when a fitted model should travel as a file with its units, input bounds and provenance and no code (rather than a pickle), or when whoever receives the file must be able to check it (`gamut validate` names each broken rule). It is not a solver's output or restart format (use CGNS, VTK or Exodus for one run), and not a general array store (use Zarr or HDF5 directly).
+Use Gamut when many runs of one simulation setup should live in one file that people using different languages read the same way, when the runs feed a surrogate, reduced-order or machine-learning model (a field on a shared mesh is one block of runs × nodes; a file can publish its train/test split and the group a fair test holds out), when a fitted model should travel as a file with its units, input bounds and provenance and no code (rather than a pickle), or when whoever receives the file must be able to check it (`gamut validate` reports findings within the reader's limits). It is not a solver's output or restart format (use CGNS, VTK or Exodus for one run), and not a general array store (use Zarr or HDF5 directly).
 
 Install: `pip install bijective-gamut`, then `import gamut` (Python 3.11 or later; the wheel carries its own HDF5). The command line is `gamut`. MATLAB R2023b or later: open `Gamut.mltbx` from the latest GitHub release (no compiler). Julia, C, C++ and Rust use the same core library, from each release's `gamut-core-<version>-<platform>` archive: see the install page. The Julia package is `GamutFile` (`using GamutFile`).
+
+## Choose the reader before interpreting a file
+
+Install Gamut 3.0 for both formats. The 2.3.2 package has no
+`gamut.exchange`. Start with `gamut info FILE --json` and `gamut validate FILE --json`.
+Both commands select the reader from the declarations. For `gamut/2`,
+both load the whole file and stop at the first error. A failed identification
+has no format. Check `ok` and `findings` before using values. The remaining
+commands and the Python examples below use `gamut/1`. Opening a file does
+not upgrade it. For `gamut/2`, use `from gamut import exchange` with the
+3.0 package. `exchange.identify(path)` reads the declaration. Open with
+the selected reader before relying on any values. Use
+[the exchange guide](https://raw.githubusercontent.com/bijective-systems-org/gamut/main/formats/gamut2/README.md)
+and [the second specification](https://raw.githubusercontent.com/bijective-systems-org/gamut/main/formats/gamut2/SPEC.md).
+
+Keep row and site IDs as integers, including values above 2^53. Distinguish
+row positions from IDs. Read each field's support, node or cell association,
+axes, units and missing-value reasons. Equal IDs on different supports imply
+no correspondence. For a prediction, report the declared model and query
+revisions. State what the file declares and which facts are absent. Preserve any
+marking as data and escape it for display. The recipient decides how to handle it.
 
 ## Identity and authoritative sources
 
@@ -38,7 +59,7 @@ Every name is declared in `create`, with its units and role; then each run gives
 
 ## A fitted model as a file
 
-A model fitted to a study (a response surface, a reduced-order model, a Gaussian process) is saved as a model file: no runs; parameters with the bounds the model was fitted on; each result naming the model and output that computes it; the model's numbers as plain data, never code. The model's type is a class registered in each program that evaluates the file (Python with `gamut.register_model_type`, MATLAB with `gamut.registerModelType` and a class; Julia and Rust evaluate only the built-in nearest model). `evaluate` returns an ordinary data file. The example in `help(gamut.create_model)`:
+A model fitted to a study (a response surface, a reduced-order model, a Gaussian process) is saved as a model file: no runs; parameters with the bounds the model was fitted on; each result naming the model and output that computes it; the model's numbers as plain data, never code. You can inspect a model without the software that runs it. To obtain answers the application provides an evaluator for each type (for example, a class registered with `gamut.register_model_type` in Python or `gamut.registerModelType` in MATLAB). `evaluate` returns an ordinary data file. The example in `help(gamut.create_model)`:
 
 ```python
 import numpy as np
@@ -75,9 +96,9 @@ with gamut.evaluate("lift.gamut", {"alpha": [1.0, 5.0]}) as answer:   # an ordin
 
 ## Easy to get wrong
 
-- Units are required, in the UDUNITS grammar: `"1"` for dimensionless, `"degree"`, `"m s-1"`. The grammar is checked when writing; the unit names only when a read converts them.
+- Give every numeric quantity units such as `"1"`, `"degree"` or `"m/s"`. Gamut checks UDUNITS syntax when writing. It cannot detect misspelled unit names. Pass numbers in the declared units to `add_run`. Read `study.describe(name)["units"]` before using values. Convert units in your application.
 - Only the status category `converged` marks a run as usable; read usable runs with `select("status == converged")`.
-- A label's category name that was not declared is added, so a misspelt name becomes a new category.
+- A label's category name that was not declared is added, so a misspelled name becomes a new category.
 - Values must be numbers: text such as `"4.0"` from a CSV is refused for a parameter or result.
 - Rows are positions counted from 0 in Python, C++ and Rust and from 1 in MATLAB and Julia. Row ids (`get_row_ids`) are separate and survive extracting runs to another file.
 - A file from someone else: check it with `gamut validate FILE`, and open files nobody vouches for in a child process.
@@ -87,7 +108,7 @@ with gamut.evaluate("lift.gamut", {"alpha": [1.0, 5.0]}) as answer:   # an ordin
 - `call(inputs, wanted)` gets one array per input the model reads, a value per row, and returns `{output: {"values": array}}`; a scalar has a value per row, a field rows × nodes. `wanted` holds tuples `(output, "values")`, `(output, "std")`, `(output, "quantile", q)`, `(output, "derivative", name)`.
 - `evaluate` without `path=` returns a temporary file, removed when it closes: read inside the `with` block, or pass `path=` to keep it. An input outside the bounds is evaluated with a warning (W4), not refused.
 - A warning can be filtered and lost, so the answer also keeps the model's bounds: `answer.outside("alpha")` gives each row's distance outside them in the parameter's units, 0 inside or on a bound, negative below, positive above. A parameter with no bounds is refused, not reported as inside.
-- An input with a fixed number of values per run (a profile at 200 stations, 40 shape coefficients) with no mesh is an array, not 200 parameters: `arrays={"wall_t": {"units": "K", "length": 200}}`, one unit and one pair of bounds for every value, given and read (`get_array`) as runs × length. A model reads it as rows × length; `Nearest` takes `widths=[1, 200, ...]`, each input's number of values. An array's bounds are a range per value: they do not say whether a profile resembles those the model was fitted on.
+- An input with a fixed number of values per run (a profile at 200 stations, 40 shape coefficients) with no mesh is an array, not 200 parameters: `arrays={"wall_t": {"units": "K", "length": 200}}`, one unit and one pair of bounds for every value, given and read (`get_array`) as runs × length. A model reads it as rows × length. An array's bounds are a range per value: they do not say whether a profile resembles those the model was fitted on.
 
 ## Docs
 
@@ -101,7 +122,7 @@ with gamut.evaluate("lift.gamut", {"alpha": [1.0, 5.0]}) as answer:   # an ordin
 - [Time series](https://raw.githubusercontent.com/bijective-systems-org/gamut/main/docs/guide/05-time-series.md): transient runs, a row per saved step
 - [Uncertainty and gradients](https://raw.githubusercontent.com/bijective-systems-org/gamut/main/docs/guide/06-uncertainty-and-gradients.md): standard deviations, quantiles and derivatives beside a result
 - [Models](https://raw.githubusercontent.com/bijective-systems-org/gamut/main/docs/guide/07-models.md): a fitted model saved as a file and evaluated on new inputs; a model type of your own in Python and MATLAB
-- [Reading parts](https://raw.githubusercontent.com/bijective-systems-org/gamut/main/docs/guide/08-reading-parts.md): runs by condition, nodes by zone, values in other units
+- [Reading parts](https://raw.githubusercontent.com/bijective-systems-org/gamut/main/docs/guide/08-reading-parts.md): runs by condition, nodes by zone, values in their stored units
 - [Combining files](https://raw.githubusercontent.com/bijective-systems-org/gamut/main/docs/guide/09-combining-files.md): append, extract, rewrite
 - [VTK](https://raw.githubusercontent.com/bijective-systems-org/gamut/main/docs/guide/10-vtk.md): a folder of VTK files as one study, and back
 - [Command line](https://raw.githubusercontent.com/bijective-systems-org/gamut/main/docs/reference/command-line.md): inspect, validate, build from CSV and extract without code

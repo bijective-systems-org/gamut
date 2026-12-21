@@ -60,6 +60,7 @@ import pandas as pd
 import pyvista as pv
 
 import gamut
+from gamut._notice import shown as _text
 
 VTK_SUFFIXES = (".vtu", ".vtp", ".vtk")
 PARAMETER_ROLES = {"design", "condition", "time"}
@@ -496,7 +497,7 @@ def _cell(v: Any) -> str:
 
 def _counted(n: int, noun: str) -> str:
     """"1 run", "3 runs": a count with its noun agreeing."""
-    return f"{n:,} {noun if n == 1 else noun + 's'}"
+    return f"{n} {noun if n == 1 else noun + 's'}"
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -505,17 +506,20 @@ def main(argv: list[str] | None = None) -> int:
                     help="do not print a marked file's portion marking on stderr when it opens")
     sub = ap.add_subparsers(dest="command", required=True)
     imp = sub.add_parser("import", help="a folder of VTK runs to one study file")
-    imp.add_argument("folder")
-    imp.add_argument("-o", "--output", default=None)
-    imp.add_argument("--parameters")
-    imp.add_argument("--fields")
+    imp.add_argument("folder", help="the folder of runs, a .vtu, .vtp or .vtk file per run")
+    imp.add_argument("-o", "--output", default=None,
+                     help="the study file to write (default: the folder's name with .gamut)")
+    imp.add_argument("--parameters", help="the runs' table (default: parameters.csv in the folder)")
+    imp.add_argument("--fields", help="the units of the arrays and coordinates (default: "
+                                      "fields.csv in the folder)")
     imp.add_argument("--skip", default="", help="arrays to leave out, comma separated")
-    imp.add_argument("--round-bits", type=int)
-    imp.add_argument("--json", action="store_true")
+    imp.add_argument("--round-bits", type=int,
+                     help="the mantissa bits each field keeps (default: every bit)")
+    imp.add_argument("--json", action="store_true", help="print the report as one JSON document")
     exp = sub.add_parser("export", help="a study file to one .vtu per run")
-    exp.add_argument("study")
-    exp.add_argument("folder")
-    exp.add_argument("--json", action="store_true")
+    exp.add_argument("study", help="the study file to write out (.gamut)")
+    exp.add_argument("folder", help="where the .vtu files, parameters.csv and fields.csv go")
+    exp.add_argument("--json", action="store_true", help="print the report as one JSON document")
     a = ap.parse_args(argv)
     shown = gamut._notice._show
     if a.no_marking_notice:
@@ -534,7 +538,7 @@ def main(argv: list[str] | None = None) -> int:
         else:
             print(f"{_counted(len(problems), 'problem')}:", file=sys.stderr)
             for p in problems:
-                print(f"  {p}", file=sys.stderr)
+                print(_text(f"  {p}"), file=sys.stderr)
         return 1
     finally:
         if gamut._notice._show is not shown:
@@ -542,19 +546,19 @@ def main(argv: list[str] | None = None) -> int:
     if a.json:
         print(json.dumps(report, indent=1))
     elif "templates" in report:
-        print("wrote " + " and ".join(report["templates"]) + "; " + report["next"])
+        print(_text("wrote " + " and ".join(report["templates"]) + "; " + report["next"]))
     elif a.command == "import":
         geometry = {"fixed": "one fixed geometry", "per run": "a geometry per run"}.get(
             report["geometry"], report["geometry"])
-        print(f"{report['file']}: {_counted(report['rows'], 'run')}, {geometry}, "
-              f"{_counted(len(report['fields']), 'field')}, "
-              f"{_counted(len(report['mesh_labels']), 'mesh label')}")
+        print(_text(f"{report['file']}: {_counted(report['rows'], 'run')}, {geometry}, "
+                    f"{_counted(len(report['fields']), 'field')}, "
+                    f"{_counted(len(report['mesh_labels']), 'mesh label')}"))
         for line in report["notes"] + [f"left out (not in the CSV): {f}" for f in report["left_out"]]:
-            print(f"  {line}")
+            print(_text(f"  {line}"))
         for line in report["findings"]:
-            print(f"  {line}")
+            print(_text(f"  {line}"))
     else:
-        print(f"{report['folder']}: {_counted(len(report['files']), 'file')}, parameters.csv, fields.csv")
+        print(_text(f"{report['folder']}: {_counted(len(report['files']), 'file')}, parameters.csv, fields.csv"))
     if "templates" in report:
         return 2
     return 0 if report.get("ok") else 1

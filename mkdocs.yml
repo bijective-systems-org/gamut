@@ -85,7 +85,9 @@ markdown_extensions:
 
 nav:
   - Home: README.md
-  - Start here: first-file.md
+  - Start here:
+      - first-file.md
+      - inspect.md
   - Installing: install.md
   - How it works:
       - concepts/README.md
@@ -99,6 +101,7 @@ nav:
       - guide/README.md
       - guide/01-run-tables.md
       - guide/02-one-mesh.md
+      - guide/exchange.md
       - guide/03-geometry-families.md
       - guide/04-changing-meshes.md
       - guide/05-time-series.md

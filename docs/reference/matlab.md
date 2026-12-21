@@ -23,7 +23,7 @@ An example written in MATLAB has a MATLAB tab, quoted from a program in
 | `gamut.register_model_type(cls)` | `gamut.registerModelType(className)` |
 | `study.related("cl")` | `study.related('cl')`: a struct, its quantiles and derivatives as `containers.Map` |
 | `study.model_numbers("fit")` | `study.modelNumbers('fit')`: a struct |
-| `gamut.append`, `extract`, `write_copy`, `validate` | `gamut.append`, `extract`, `writeCopy`, `validate` |
+| `gamut.append`, `extract`, `write_copy`, `validate` | `gamut.append`, `extract`, [`writeCopy`](../guide/09-combining-files.md#write-copy), `validate` |
 | `gamut.set_marking_notice(False)` | `warning('off', 'gamut:marking')` |
 
 `help gamut.Study` describes the study object, and `methods(study)` lists
@@ -41,7 +41,12 @@ convention, as in every language, so the node numbers inside
 `connectivity` count from 0. The stored codes of a label or mesh label
 also count from 0 in every language: a zone's code is its place in
 `categories` minus one. A refusal is an error whose identifier names the
-rule, such as `gamut:E16`.
+rule, such as `gamut:E16`, or is `gamut:error` when no rule applies. An
+argument the interface cannot pass on gives `gamut:usage`.
+
+`addRun` returns a single row id. `addRuns` returns a row vector with one
+id per run. Both use `int64`, just like `getRowIds`. Keep that type to
+preserve distinct ids above 2^53.
 
 ## Reading without the package
 
@@ -70,7 +75,11 @@ answer, a study open to read. An input outside the range the model was
 fitted on is evaluated with a warning (`gamut:W4`), and the answer keeps
 the model's bounds, so it can say which rows lie outside and how far.
 [`evaluate_model.m`](https://github.com/bijective-systems-org/gamut/blob/main/examples/matlab/evaluate_model.m) asks the
-models page's quadratic about 5 and 12 degrees:
+models page's quadratic about 5 and 12 degrees. Run
+[`07_models.py`](https://github.com/bijective-systems-org/gamut/blob/main/examples/07_models.py)
+first to write `lift_model.gamut` in MATLAB's current folder, and keep
+[`Polynomial.m`](https://github.com/bijective-systems-org/gamut/blob/main/examples/matlab/Polynomial.m)
+on the MATLAB path.
 
 ```matlab
 answer = gamut.evaluate('lift_model.gamut', struct('alpha', [5; 12]));
@@ -85,6 +94,38 @@ degrees outside the fitted range: 0 2
 `outside` gives a number per row in the parameter's units: 0 inside the
 bounds or on one, negative below them, positive above.
 
+## gamut/2 exchange
+
+The `gamutexchange` package reads and writes `gamut/2` studies, model
+contracts and predictions. The 3.0 toolbox includes both `gamutexchange`
+and the original `gamut` package for `gamut/1`. When building from
+source, [build both gateways and set the MATLAB path](../install.md).
+
+| Python | MATLAB |
+|---|---|
+| `exchange.open_study(path)` | `gamutexchange.openStudy(path)` |
+| `exchange.open_contract(path)` | `gamutexchange.openContract(path)` |
+| `exchange.new_study()` | `gamutexchange.newStudy()` |
+| `exchange.identify(path)` | `gamutexchange.identify(path)`: `'study'`, `'contract'`, `'v1_data'` or `'v1_model'` |
+| `model.prepare_request(query, rows, result_id, result_revision)` | `model.prepareRequest(query, rows, resultId, resultRevision)` |
+| `request.publish(rows, answers, path)` | `request.publish(rows, answers, path)` |
+| `study.create_revision(batch, revision, path)` | `study.createRevision(batch, revision, path)` |
+| `study.block(name, rows)`, `study.attribution()` | `study.block(name, rows)`, `study.attribution()` |
+
+Values keep their class, `double`, `single` or `int64`, with rows first.
+Row, site and cell IDs are `int64`. File, model and result IDs are text.
+Selectors and offsets keep the stored
+convention and count from 0. A refusal is an error whose identifier names
+the rule, such as `gamutexchange:P9`, or is `gamutexchange:error` when no
+rule applies. An argument the interface cannot pass on gives
+`gamutexchange:usage`. `help gamutexchange.Study` describes
+the study object.
+[`receiver.m`](https://github.com/bijective-systems-org/gamut/blob/main/formats/gamut2/examples/receiver.m)
+writes a study and a contract, computes a prediction and reads it back
+([build and run](https://github.com/bijective-systems-org/gamut/blob/main/formats/gamut2/examples/README.md#run-each-receiver)).
+The guide describes
+[model contracts and predictions](../guide/exchange.md#exchange-a-model-or-a-prediction).
+
 ## Notes
 
 - A file written by MATLAB is the same file Python, Julia and C read: the
@@ -92,9 +133,8 @@ bounds or on one, negative below them, positive above.
 - MATLAB loads its own HDF5. The toolbox's library carries its own HDF5
   linked in, so the two never meet; a gateway built from a checkout needs
   such a core too ([installing](../install.md)).
-- Values arrive in the units they were stored in, which
-  `study.describe(name).units` names. Converting them is left to the
-  caller; only Python's reads convert, through pint.
+- Read a quantity's units with `study.describe(name).units`.
+  Values arrive in those units. Convert them in your application if needed.
 - Keep names, table entries and labels to ASCII if MATLAB will read the
   file; the format allows any UTF-8.
 

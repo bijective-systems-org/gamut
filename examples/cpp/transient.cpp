@@ -5,7 +5,7 @@
 // examples/05_time_series.py and the MATLAB and Julia examples are the same
 // program and print the same lines.
 //
-//   c++ -std=c++17 transient.cpp -I<prefix>/include -L<prefix>/lib -lgamut -o transient
+//   c++ -std=c++17 transient.cpp -I<prefix>/include -L<prefix>/lib -lgamut3 -o transient
 #include <cmath>
 #include <cstdio>
 #include <string>

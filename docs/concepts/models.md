@@ -14,7 +14,7 @@ lift_model.gamut: model file
   results     cl [1]
   model       fit: example.polynomial reading alpha
   trained on  ...
-  file        ... KB
+  file        ... kB
 ```
 
 That is the quadratic fitted in [the models example](../guide/07-models.md),
@@ -24,15 +24,16 @@ recording the study it was trained on by that file's id.
 
 A model has a type, naming the software that runs it; its inputs; and
 its own numbers, stored as plain arrays and values. The format
-standardizes the interface, never the internals: only the software that
-owns a type reads its numbers, and a file never holds executable code.
+standardizes the interface, never the internals: the software that
+owns a type interprets its numbers, and a file never holds executable code.
 Opening a model file from someone else runs nothing.
 
 A type is registered with the library as three operations: **load**, from
 the stored numbers to a working model; **call**, from a table of inputs
 to the outputs asked for, with their standard deviations, quantiles and
 derivatives when asked; and **save**, back to numbers. Python and MATLAB
-register types as classes.
+register classes. Julia registers a loader. Rust takes an evaluator
+at the call site.
 
 ## Evaluating
 
@@ -48,14 +49,23 @@ outside them and by how much. The bounds are a box, a range per input
 and per value of an array: an input inside every range may still be
 unlike anything the model was fitted on, and the bounds do not say so.
 
-## The built-in model
+## Sharing a model
 
-The type `nearest` returns, for each input row, the outputs of the
-closest stored run. It is a baseline ("the closest run we have") and the
-model every language can evaluate with no other software: its distance
-is defined to the order of each addition, so every implementation gives
-the same answer.
+Send the model file to share its interface and numbers. To let someone
+run it, also identify the software that understands the type and the
+version you used. To share predictions with someone who lacks that
+software, send the evaluated data file.
 
-Running a model of another type needs the software that owns it, and
-whatever license that software requires; licensing is not part of the
-format.
+The [model example](../guide/07-models.md) writes one set of coefficients
+in Python and uses them in several languages. Each program supplies the
+calculation.
+
+## Model contracts in gamut/2
+
+A `gamut/2` model contract also holds a model's type, inputs and numbers,
+never code. Its inputs can be scalars, arrays, categories and fields on a
+fixed support. An application prepares a request for chosen rows of a
+study, computes the answers, and the core checks them against the
+contract and publishes a prediction. The prediction records the model and
+study the application declares it came from. See
+[exchanging studies](../guide/exchange.md).

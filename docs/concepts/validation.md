@@ -1,13 +1,17 @@
 # Rules and validation
 
-Every rule of the format is numbered in the
+Every rule of `gamut/1` is numbered in the
 [specification](../reference/specification.md#16-validation).
 An **error** (`E`) makes a file invalid: units that do not parse, a name
 used twice, a label code outside its table, cells that point at a node
 the mesh does not have. A **warning** (`W`) says what a reader should
 know about a valid file: runs that failed, results that are missing, a
-parameter outside its bounds. One numbered rule is neither: E25 is the
-refusal to append to a valid file whose dimensions cannot grow.
+parameter outside its bounds. Two numbered rules only refuse an append and
+are never findings. E25 refuses a valid file whose dimensions cannot grow,
+and E27 refuses runs whose portion marking differs from the file's.
+
+A valid file follows the rules of its format. Validation cannot establish
+that its values are physically correct.
 
 ## Checked when written
 
@@ -18,8 +22,8 @@ where they are made, not when someone else opens the file.
 
 ## Checked when received
 
-`gamut validate` checks a file from anywhere, written by any tool, and
-reports every finding at once, not only the first:
+`gamut validate` checks a file from anywhere, written by any tool. For a
+`gamut/1` file it reports every finding it can decide at once:
 
 ```console
 $ gamut validate polar.gamut
@@ -36,19 +40,37 @@ reported, so whoever receives the file sees it without being told. A row
 in a finding is a position in the file, counted from 0. An array of more
 than 2²⁶ values is reported (W11) rather than checked value by
 value. `validate` is
-also a call in every language, and `gamut validate --json` gives the
+also a call in every language for `gamut/1`, and `gamut validate --json`
+gives the
 findings to a script. Readers make the checks a read needs on what they
 read, within the limits in [files from outside](../security.md).
 
+For a `gamut/2` file, `gamut validate` selects the reader the root
+declares and opens the file with it. The open reads the whole file, checks
+it against the
+[`gamut/2` rules](https://github.com/bijective-systems-org/gamut/blob/main/formats/gamut2/SPEC.md#4-rules)
+and stops at the first refusal. A corrected file can therefore meet
+another. The open calls of the exchange interfaces make the same checks.
+Opening a model contract does not run it.
+
 ## Versions
 
-A file says which version of the format it follows: `gamut/1`. Within
-version 1, additions only add. A reader that meets something newer than
+A file's root says which format it follows, `gamut/1` or `gamut/2`. Within
+`gamut/1`, additions only add. A reader that meets something newer than
 itself, an attribute or role it does not know, ignores it and goes on, so
 a file that uses a later addition stays readable; `validate` reports it
 (W5). A change that
-would make an existing file mean something else is version 2 of the
-format, and a reader refuses a version it does not know, naming it.
+would make an existing file mean something else needs a different format
+marker, and a reader refuses a marker it does not know, naming it.
+`gamut/2` takes no additions. Its reader refuses anything its
+specification does not define.
 
 The version of the format is not the version of the libraries: Gamut 2
-writes and reads `gamut/1` files, the same files Gamut 1 wrote.
+writes and reads `gamut/1` files, the same files Gamut 1 wrote. Gamut 3
+still does so by default. It also writes and reads `gamut/2` through
+separate interfaces that name that format. Neither reader opens the
+other's files, and files from the earlier `gamut-draft/2` prototype are
+refused. `gamut info` and `gamut validate` select the reader for either
+format. For at least two years
+after the 3.0 release, every `gamut/2` file Gamut writes must still open
+in the 3.0 reader ([exchanging studies](../guide/exchange.md)).

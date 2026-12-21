@@ -148,8 +148,14 @@ valid: yes
 
 ### Append
 
-Both files need the same declarations (bounds may differ) and
-the same mesh. Appended runs get new ids that continue the destination's.
+Both files need the same declarations and the same mesh. Bounds and
+rounding settings may differ. Appended runs get new ids that continue
+the destination's. The destination applies its own rounding settings
+to incoming values, including rows read from another file. It keeps
+its existing values and discards the source's rounding declaration.
+Copying a file or extracting rows preserves each stored result and its
+precision declaration.
+
 Category tables merge by name, so a status `failed` in one file is
 `failed` in the other whatever its code. A group member found in both
 files must have the same geometry in both.
@@ -175,6 +181,17 @@ that of appending them one by one, in order, but the destination is
 copied once rather than once per file, and it gets every file's runs or
 none; an error names the file it is about.
 
+A file that `evaluate` wrote records the `file_id` of its model file in
+`evaluated_from` ([models](07-models.md)). Append joins two such files
+only when both name the same model file. It refuses to add runs without
+that record to a prediction, and predictions to a file without one.
+Append never changes the destination's `evaluated_from`. Extract and
+write copy keep it.
+
+Extract and write copy preserve the producer's byte records in
+`/private` or refuse the operation. Append keeps the destination's
+private records. Retain the source if you need its private records.
+
 ### Extract
 
 The chosen runs keep their ids, so a run can be traced back
@@ -183,9 +200,17 @@ only the meshes the chosen runs use.
 
 ### Write copy
 
-The copy has the default chunk shapes and compression, as
-for a file another writer chunked finely, and keeps the original's
-identity: its `file_id` and creation time.
+Use `write_copy` to replace fine chunks with Gamut's default chunk
+shapes and compression in a new file. Choose a path that does not exist.
+The copy keeps the original `file_id` and creation time.
+
+A study can pass validation even when this writer cannot reproduce it.
+For example, a producer may store a nested group in `/private`. A reader
+can use the study, but this writer can copy only byte records there.
+It reports the first object it cannot carry and leaves the destination
+absent. Keep the original. To rewrite it, use a writer that understands
+that object. [Section 17](../reference/specification.md#17-versions-and-additions)
+lists the cases.
 
 ## Notes
 
@@ -223,6 +248,12 @@ identity: its `file_id` and creation time.
   C++ and Rust return a report with `ok`, `errors` and `warnings`, MATLAB and
   Julia the findings, each with its severity.
 
-Run it: `python examples/09_combining_files.py`, or `combining` from
-`examples/matlab`, `examples/julia` and `examples/cpp`
-([installing](../install.md) says how to run each). Next: [VTK](10-vtk.md).
+Source: [Python](https://github.com/bijective-systems-org/gamut/blob/main/examples/09_combining_files.py),
+[MATLAB](https://github.com/bijective-systems-org/gamut/blob/main/examples/matlab/combining.m),
+[Julia](https://github.com/bijective-systems-org/gamut/blob/main/examples/julia/combining.jl),
+[C++](https://github.com/bijective-systems-org/gamut/blob/main/examples/cpp/combining.cpp),
+[Rust](https://github.com/bijective-systems-org/gamut/blob/main/examples/rust/combining.rs).
+[Run the examples](README.md#run-the-examples) with
+`examples/09_combining_files.py` in Python or `combining` in the other languages.
+
+Next: [VTK](10-vtk.md).

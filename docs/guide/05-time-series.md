@@ -2,9 +2,9 @@
 
 A transient run saves its state many times. Each saved step is a row, with
 time as a parameter, and a group label says which run each row belongs to.
-The steps of one run then read like any other rows, and tools keep them
-together: a viewer animates one run, and a model trained on the study is
-tested on runs it has not seen rather than on steps between ones it has.
+A viewer can use the group to animate one run. For a test on unseen
+runs, the training application must keep all steps of each run together
+when it divides the data. The label records which steps belong together.
 
 The example is two runs at two speeds, each saved at 101 steps, with a
 lift coefficient that oscillates as vortex shedding behind a cylinder
@@ -207,7 +207,12 @@ study's `addons` lists in Python, MATLAB and Julia: `time` here;
   sampled at the same times in every run is rows too, not a separate case.
 - A single transient run needs no group label.
 
-Run it: `python examples/05_time_series.py`, or `transient` from
-`examples/matlab`, `examples/julia` and `examples/cpp`
-([installing](../install.md) says how to run each). Next:
-[uncertainty and gradients](06-uncertainty-and-gradients.md).
+Source: [Python](https://github.com/bijective-systems-org/gamut/blob/main/examples/05_time_series.py),
+[MATLAB](https://github.com/bijective-systems-org/gamut/blob/main/examples/matlab/transient.m),
+[Julia](https://github.com/bijective-systems-org/gamut/blob/main/examples/julia/transient.jl),
+[C++](https://github.com/bijective-systems-org/gamut/blob/main/examples/cpp/transient.cpp),
+[Rust](https://github.com/bijective-systems-org/gamut/blob/main/examples/rust/transient.rs).
+[Run the examples](README.md#run-the-examples) with
+`examples/05_time_series.py` in Python or `transient` in the other languages.
+
+Next: [uncertainty and gradients](06-uncertainty-and-gradients.md).

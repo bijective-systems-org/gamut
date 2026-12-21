@@ -25,19 +25,28 @@ const std::set<std::string> kTopLevel = {"type", "inputs", "repr"};
 // One budget for all of a model's arrays: each is capped as one read, and
 // together they are capped the same, so many arrays cannot add up (E26).
 Dict read_dict(const File& f, const std::string& path, bool top_level, int depth,
-               std::size_t* left);
+               std::size_t* left, Codec codec);
+
+// An array whose dtype the codec in use does not store.
+void check_array_dtype(const Value& v, const std::string& key, Codec codec) {
+  if (v.kind() == Value::Kind::Numbers && !array_dtype(v.dtype(), codec)) {
+    throw Error("E18", "the model-data array \"" + key + "\" is " + dtype_name(v.dtype()) +
+                           "; section 12 stores int8 (booleans), int32, int64 and float64 arrays");
+  }
+}
 
 }  // namespace
 
-Dict read_dict_group(const File& f, const std::string& path, bool top_level, int depth) {
+Dict read_dict_group(const File& f, const std::string& path, bool top_level, int depth,
+                     Codec codec) {
   std::size_t left = kMaxDatasetBytes;
-  return read_dict(f, path, top_level, depth, &left);
+  return read_dict(f, path, top_level, depth, &left, codec);
 }
 
 namespace {
 
 Dict read_dict(const File& f, const std::string& path, bool top_level, int depth,
-               std::size_t* left) {
+               std::size_t* left, Codec codec) {
   if (depth >= kMaxDictDepth) {
     throw Error("E26", "\"" + path + "\" is nested deeper than this reader walks");
   }
@@ -88,7 +97,7 @@ Dict read_dict(const File& f, const std::string& path, bool top_level, int depth
         throw Error("E18", "\"" + child + "\" is a group reachable by more than one hard link, "
                            "which model data, a tree, cannot represent");
       }
-      d[m.name] = Value::dict(read_dict(f, child, false, depth + 1, left));
+      d[m.name] = Value::dict(read_dict(f, child, false, depth + 1, left, codec));
       continue;
     }
     if (!m.is_dataset) continue;
@@ -99,9 +108,7 @@ Dict read_dict(const File& f, const std::string& path, bool top_level, int depth
     }
     std::vector<std::int64_t> shape(info.shape.begin(), info.shape.end());
     DType t;
-    if (!dtype_of(info.type, &t) ||
-        !(t == DType::String || t == DType::Int8 || t == DType::Int32 || t == DType::Int64 ||
-          t == DType::Float64)) {
+    if (!dtype_of(info.type, &t) || !(t == DType::String || array_dtype(t, codec))) {
       throw Error("E18", "\"" + child + "\" has a dtype model data may not hold");
     }
     if (t == DType::String) {
@@ -137,7 +144,8 @@ Dict read_dict(const File& f, const std::string& path, bool top_level, int depth
 
 }  // namespace
 
-void check_dict(const Dict& d, bool top_level, int depth, const std::string& where) {
+void check_dict(const Dict& d, bool top_level, int depth, const std::string& where,
+                Codec codec) {
   if (depth >= kMaxDictDepth) {
     throw Error("E26", "\"" + where + "\" is nested deeper than this writer walks");
   }
@@ -155,6 +163,7 @@ void check_dict(const Dict& d, bool top_level, int depth, const std::string& whe
       throw Error("E18", "the model data's top level may not use \"" + key +
                              "\", which is an attribute of the model");
     }
+    check_array_dtype(v, key, codec);
     if (v.kind() == Value::Kind::Str && !clean(v.as_text())) {
       throw Error("E18", "the model-data string \"" + key + "\" is not valid UTF-8 without "
                          "NUL bytes");
@@ -167,12 +176,14 @@ void check_dict(const Dict& d, bool top_level, int depth, const std::string& whe
         }
       }
     }
-    if (v.kind() == Value::Kind::Dict) check_dict(v.as_dict(), false, depth + 1, where + "/" + key);
+    if (v.kind() == Value::Kind::Dict) {
+      check_dict(v.as_dict(), false, depth + 1, where + "/" + key, codec);
+    }
   }
 }
 
 void write_dict_group(File& f, const std::string& path, const Dict& d, bool top_level,
-                      int depth) {
+                      int depth, Codec codec) {
   if (depth >= kMaxDictDepth) {
     throw Error("E26", "\"" + path + "\" is nested deeper than this writer walks");
   }
@@ -187,6 +198,7 @@ void write_dict_group(File& f, const std::string& path, const Dict& d, bool top_
       throw Error("E18", "the model data's top level may not use \"" + key +
                              "\", which is an attribute of the model");
     }
+    check_array_dtype(v, key, codec);
     const std::string child = path + "/" + key;
     switch (v.kind()) {
       case Value::Kind::Null: f.write_raw_string_attr(path, key, std::string(kNull, 5)); break;
@@ -240,7 +252,7 @@ void write_dict_group(File& f, const std::string& path, const Dict& d, bool top_
       }
       case Value::Kind::Dict:
         f.make_group(child);
-        write_dict_group(f, child, v.as_dict(), false, depth + 1);
+        write_dict_group(f, child, v.as_dict(), false, depth + 1, codec);
         break;
     }
   }

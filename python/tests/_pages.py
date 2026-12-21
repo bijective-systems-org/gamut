@@ -75,16 +75,16 @@ PROGRAMS = {
                                 "cpp": ["cpp/transient.cpp"], "rust": ["rust/transient.rs"]},
     "guide/06-uncertainty-and-gradients.md": {"matlab": ["matlab/uncertain.m"], "julia": ["julia/uncertain.jl"],
                                               "cpp": ["cpp/uncertain.cpp"], "rust": ["rust/uncertain.rs"]},
-    "guide/07-models.md": {"matlab": ["matlab/Polynomial.m", "matlab/models.m"], "julia": ["julia/nearest.jl"],
-                           "cpp": ["cpp/nearest.cpp"], "rust": ["rust/nearest.rs"]},
+    "guide/07-models.md": {"matlab": ["matlab/Polynomial.m", "matlab/models.m"], "julia": ["julia/models.jl"],
+                           "cpp": ["cpp/models.cpp"], "rust": ["rust/models.rs"]},
     "guide/08-reading-parts.md": {"matlab": ["matlab/parts.m"], "julia": ["julia/parts.jl"],
                                   "cpp": ["cpp/parts.cpp"], "rust": ["rust/parts.rs"]},
     "guide/09-combining-files.md": {"matlab": ["matlab/combining.m"], "julia": ["julia/combining.jl"],
                                     "cpp": ["cpp/combining.cpp"], "rust": ["rust/combining.rs"]},
     "reference/matlab.md": {"matlab": ["matlab/read_with_ncread.m", "matlab/evaluate_model.m"]},
-    "reference/julia.md": {"julia": ["julia/nearest.jl"]},
-    "reference/c-and-cpp.md": {"cpp": ["cpp/nearest.cpp"], "c": ["c/one_mesh.c"]},
-    "reference/rust.md": {"rust": ["rust/nearest.rs"]},
+    "reference/julia.md": {"julia": ["julia/models.jl"]},
+    "reference/c-and-cpp.md": {"cpp": ["cpp/models.cpp"], "c": ["c/one_mesh.c"]},
+    "reference/rust.md": {"rust": ["rust/models.rs"]},
 }
 QUOTED_ONLY = {"matlab/Polynomial.m"}       # a class the model example uses
 TABS = {"Python": "python", "MATLAB": "matlab", "Julia": "julia", "C++": "cpp", "Rust": "rust", "C": "c"}

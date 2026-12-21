@@ -12,7 +12,7 @@ build = "build.rs"
 name = "gamut"
 
 [dependencies]
-gamut-sys = { package = "bijective-gamut-sys", path = "../gamut-sys", version = "=2.3.2" }
+gamut-sys = { package = "bijective-gamut-sys", path = "../gamut-sys", version = "=3.0.0" }
 
 # The examples of the documentation, one program per page.
 [[example]]
@@ -40,8 +40,8 @@ name = "uncertain"
 path = "../../examples/rust/uncertain.rs"
 
 [[example]]
-name = "nearest"
-path = "../../examples/rust/nearest.rs"
+name = "models"
+path = "../../examples/rust/models.rs"
 
 [[example]]
 name = "parts"

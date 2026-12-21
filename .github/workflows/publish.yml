@@ -5,28 +5,35 @@ name: publish
 # 3.11 and later, and the sdist. It also attaches to the tag's GitHub release
 # the MATLAB toolbox, Gamut.mltbx, which installs with no compiler, and the
 # core on its own for each platform (gamut-core-<version>-<platform>, with
-# its headers and CMake package), for Julia, C and C++.
+# its headers, CMake package and exchange_migrate), for Julia, C and C++.
 #
 # `conformance` runs the whole of ci.yml at the tagged commit. `wheels`
 # builds on each platform's own runner with cibuildwheel (the settings are
 # in pyproject.toml), which installs each wheel in a fresh environment and
 # runs the test suite against it; the suite checks that the package
-# metadata, `gamut.__version__` and the core's own version agree. `sdist`
-# builds the source distribution and checks the tag against
-# pyproject.toml. Only `publish` holds a credential: an OpenID Connect
-# token minted for the `pypi` environment, which PyPI trusts for this
-# repository and this workflow file alone, so there is no API token
-# anywhere. Every action is pinned to a commit, as in ci.yml.
+# metadata, `gamut.__version__` and the core's own version agree. The job
+# then installs the wheel in another fresh environment and loads both
+# `gamut` and `gamut.exchange` from it. `sdist` builds the source
+# distribution and checks the tag against pyproject.toml; `publish` and
+# `release` both wait for that check. Only `publish` holds a credential: an
+# OpenID Connect token minted for the `pypi` environment, which PyPI trusts
+# for this repository and this workflow file alone, so there is no API
+# token anywhere. Every action is pinned to a commit, as in ci.yml.
 #
 # `cores` builds the core with tools/build_core.sh on each platform, the
-# Linux one in the manylinux image the Linux wheel is built in, and the
-# MATLAB gateway against it; `toolbox` packages the gateways and their cores
-# with matlab/package_toolbox.m, and `toolbox-test` installs the toolbox in
-# a fresh MATLAB, the oldest release it claims and the latest, runs the
-# MATLAB example with it and validates the file it writes. `release`
-# attaches the toolbox and the cores to the release, or to a draft release
-# when the release is not written yet; it holds the only other permission,
-# to write this repository's releases.
+# Linux one in the manylinux image the Linux wheel is built in, then uses
+# the installed core as another project would: CMake finds it and builds
+# the C++ and C examples against its headers, and exchange_migrate lifts
+# the gamut/1 file one of them writes. It builds both MATLAB gateways,
+# gamut_mex and gamutexchange_mex, against that core. `toolbox` packages
+# the gateways and their cores with matlab/package_toolbox.m, and
+# `toolbox-test` installs the toolbox in a fresh MATLAB, the oldest release
+# it claims and the latest, runs the MATLAB example with it and validates
+# the file it writes. `release` attaches the toolbox and the cores to a
+# draft release, which it starts when the tag has none. A rerun replaces
+# the files of that draft. A release already published is left as it is
+# and the job fails. It holds the only other permission, to write this
+# repository's releases.
 #
 # `julia` then asks the General registry's bot (JuliaRegistrator, a GitHub
 # App installed on this repository) to register the Julia package,
@@ -47,12 +54,15 @@ on:
   pull_request:
     paths:
       - .github/workflows/publish.yml
+      - .github/scripts/check_core.sh
       - pyproject.toml
       - CMakeLists.txt
       - tools/build_deps.sh
       - tools/build_core.sh
       - matlab/build_mex.m
       - matlab/gamut_mex.cpp
+      - formats/gamut2/exchange.cmake
+      - formats/gamut2/matlab/gamutexchange_mex.cpp
       - matlab/package_toolbox.m
       - matlab/tests/check_toolbox.m
   workflow_dispatch:
@@ -70,7 +80,7 @@ env:
   # runs in): the first to run natively on Apple silicon. MathWorks lists
   # Ubuntu 22.04 and macOS 14 as its newest systems; GitHub retires the
   # macOS 14 runners on 2 November 2026, so its macOS jobs run on macOS 15,
-  # where the gateway builds and the toolbox test installs it and runs the
+  # where the gateways build and the toolbox test installs them and runs the
   # example.
   MATLAB_RELEASE: R2023b
   MANYLINUX: quay.io/pypa/manylinux_2_28_x86_64:2026.10.16-1@sha256:1e7b8460ad8fb3fb0fbe1cd818845159ac896b4fd17452d56e892c291f3b97a8
@@ -106,6 +116,30 @@ jobs:
           python -m pip install -q "cibuildwheel==3.*"
           python -m cibuildwheel --platform ${{ matrix.platform }} --output-dir wheelhouse
           ls -l wheelhouse
+
+      - name: The installed wheel loads gamut and gamut.exchange from its own core
+        # Import from outside the checkout with no source or core override.
+        run: |
+          unset PYTHONPATH GAMUT_LIBRARY
+          python -m venv "$RUNNER_TEMP/venv"
+          py="$RUNNER_TEMP/venv/bin/python"
+          [ "$RUNNER_OS" = Windows ] && py="$RUNNER_TEMP/venv/Scripts/python.exe"
+          "$py" -m pip install -q wheelhouse/*.whl
+          cd "$RUNNER_TEMP"
+          "$py" -I -c '
+          import sys
+          from pathlib import Path
+          import gamut
+          from gamut import exchange
+          env = Path(sys.prefix).resolve()
+          package = Path(gamut.__file__).resolve().parent
+          core = Path(gamut.library_path()).resolve()
+          if env not in package.parents or core.parent != package / "_native":
+              sys.exit(f"package {package}, core {core}; expected both from the wheel in {env}")
+          if (gamut.FORMAT, exchange.FORMAT) != ("gamut/1", "gamut/2"):
+              sys.exit("expected both Gamut file formats")
+          print(f"gamut {gamut.__version__} and {exchange.FORMAT} from {core}")
+          '
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
@@ -157,10 +191,10 @@ jobs:
         include:
           # The Linux gateway is built on the oldest runner: built on glibc
           # 2.38 or later it would ask for symbols older systems lack.
-          - {platform: linux-x86_64, os: ubuntu-22.04, library: lib/libgamut.so, mex: mexa64}
-          - {platform: macos-arm64, os: macos-15, library: lib/libgamut.dylib, mex: mexmaca64}
+          - {platform: linux-x86_64, os: ubuntu-22.04, library: lib/libgamut3.so, mex: mexa64}
+          - {platform: macos-arm64, os: macos-15, library: lib/libgamut3.dylib, mex: mexmaca64}
           - {platform: macos-x86_64, os: macos-15-intel}
-          - {platform: windows-x86_64, os: windows-2022, library: bin/gamut.dll, mex: mexw64}
+          - {platform: windows-x86_64, os: windows-2022, library: bin/gamut3.dll, mex: mexw64}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
@@ -172,7 +206,8 @@ jobs:
         env:
           MACOSX_DEPLOYMENT_TARGET: '11.0'
         run: |
-          version=$(sed -n 's/^project(gamut VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)
+          version=$(sed -n 's/^version = "\([^"]*\)"$/\1/p' pyproject.toml)
+          test -n "$version"
           core=gamut-core-$version-${{ matrix.platform }}
           echo "CORE=$core" >> "$GITHUB_ENV"
           mkdir dist
@@ -189,6 +224,9 @@ jobs:
           if [ "$RUNNER_OS" = Windows ]; then 7z a "$core.zip" "$core" > /dev/null; else tar -czf "$core.tar.gz" "$core"; fi
           ls -l
 
+      - name: Build and run C and C++ clients with the unpacked archive
+        run: bash .github/scripts/check_core.sh "$CORE"
+
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: core-${{ matrix.platform }}
@@ -201,18 +239,44 @@ jobs:
           release: ${{ env.MATLAB_RELEASE }}
           cache: true
 
-      - name: The gateway, against that core
+      - name: Build the Linux gateways with GCC 10 for MATLAB R2023b
+        # The runner's default g++ 11 emits calls into a libstdc++ newer than
+        # the one MATLAB R2023b loads. mex ignores CXX and takes g++ from the
+        # PATH, so g++ here is g++-10 for this job alone.
+        if: runner.os == 'Linux' && matrix.mex
+        run: |
+          gxx=$(command -v g++-10)
+          mkdir "$RUNNER_TEMP/gcc10"
+          ln -s "$gxx" "$RUNNER_TEMP/gcc10/g++"
+          echo "$RUNNER_TEMP/gcc10" >> "$GITHUB_PATH"
+
+      - name: The gateways, against that core
         if: matrix.mex
         uses: matlab-actions/run-command@bfa857648f4895aa98a446fe41c85e0788421ed5 # v3.3.0
         with:
           command: "addpath('matlab'); build_mex(fullfile('dist', getenv('CORE'), '${{ matrix.library }}'))"
 
-      - name: The gateway asks for nothing newer than glibc 2.28, as the core
-        if: runner.os == 'Linux'
+      - name: Check both gateways and the Linux runtime requirements
+        if: matrix.mex
         run: |
-          newest=$(objdump -T matlab/gamut_mex.mexa64 | grep -o 'GLIBC_2\.[0-9]*' | sort -uV | tail -1)
-          echo "the gateway needs $newest"
-          [ "$(printf '%s\n' "$newest" GLIBC_2.28 | sort -V | tail -1)" = GLIBC_2.28 ]
+          set -- matlab/gamut_mex.${{ matrix.mex }} matlab/gamutexchange_mex.${{ matrix.mex }}
+          for gateway in "$@"; do
+            test -f "$gateway" || { echo "build_mex made no $gateway"; exit 1; }
+          done
+          [ "$RUNNER_OS" = Linux ] || exit 0
+
+          cxxversions() { objdump -T "$1" | grep -o '\(GLIBCXX\|CXXABI\)_[0-9A-Za-z_.]*' | sort -u; }
+          matlab=$(readlink -f "$(command -v matlab)")
+          runtime=$(dirname "$(dirname "$matlab")")/sys/os/glnxa64/libstdc++.so.6
+          test -f "$runtime" || { echo "no libstdc++ at $runtime"; exit 1; }
+          cxxversions "$runtime" > "$RUNNER_TEMP/runtime-versions"
+          for binary in "$@" "dist/$CORE/${{ matrix.library }}"; do
+            newest=$(objdump -T "$binary" | grep -o 'GLIBC_2\.[0-9]*' | sort -uV | tail -1)
+            echo "$binary needs $newest"
+            [ "$(printf '%s\n' "$newest" GLIBC_2.28 | sort -V | tail -1)" = GLIBC_2.28 ]
+            missing=$(cxxversions "$binary" | comm -23 - "$RUNNER_TEMP/runtime-versions")
+            [ -z "$missing" ] || { echo "$binary requires versions missing from MATLAB $MATLAB_RELEASE: $missing"; exit 1; }
+          done
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: matrix.mex
@@ -220,8 +284,9 @@ jobs:
           name: gateway-${{ matrix.platform }}
           path: |
             matlab/gamut_mex.${{ matrix.mex }}
-            matlab/libgamut.*
-            matlab/gamut.dll
+            matlab/gamutexchange_mex.${{ matrix.mex }}
+            matlab/libgamut3.*
+            matlab/gamut3.dll
           if-no-files-found: error
 
   toolbox:
@@ -328,7 +393,7 @@ jobs:
   release:
     name: attach to the GitHub release
     if: github.event_name == 'push' && github.ref_type == 'tag'
-    needs: [conformance, cores, toolbox-test]
+    needs: [conformance, wheels, sdist, cores, toolbox-test]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -355,10 +420,14 @@ jobs:
         # then a draft release holds the files, to be completed and published.
         # Publish it only after this job: File Exchange and Zenodo take the
         # release as it is when published, and a toolbox attached later is
-        # missed by File Exchange.
+        # missed by File Exchange. Files replaced on a published release
+        # would differ from the ones they took.
         run: |
-          gh release view "$TAG" > /dev/null 2>&1 ||
-            gh release create "$TAG" --draft --verify-tag --title "Gamut ${TAG#v}" --notes ""
+          case $(gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null || true) in
+            true) ;;
+            false) echo "the release $TAG is published; its files are left as they are" >&2; exit 1 ;;
+            *) gh release create "$TAG" --draft --verify-tag --title "Gamut ${TAG#v}" --notes "" ;;
+          esac
           gh release upload "$TAG" release/* --clobber
           ls -l release
 

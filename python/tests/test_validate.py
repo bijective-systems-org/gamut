@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 
 import gamut
+from _model_types import legacy_nearest
 
 h5py = pytest.importorskip("h5py")
 
@@ -23,6 +24,22 @@ def grid(nx, ny):
             conn += [a, a + 1, a + nx + 1, a + nx]
     n = (nx - 1) * (ny - 1)
     return pts, (np.full(n, 9, np.uint8), np.arange(0, 4 * n + 1, 4), np.array(conn))
+
+
+def test_integer_time_is_exact_within_a_run(tmp_path):
+    path = str(tmp_path / "time.gamut")
+    tick = 2**53 + 1
+    with gamut.create(path, writer="test",
+                      parameters={"t": {"role": "time", "units": "ns",
+                                        "run_group": "run", "dtype": "int64"}},
+                      labels={"run": "group"}) as study:
+        study.add_runs({"t": [tick - 1, tick, tick], "run": ["a", "a", "b"]})
+    assert not gamut.validate(path).findings
+    with gamut.open(path, "a") as study:
+        study.add_run({"t": tick, "run": "a"})
+    finding, = gamut.validate(path).findings
+    assert (finding.rule, finding.path) == ("W9", "t")
+    assert str(tick) in finding.message and "row 3" in finding.message
 
 
 @pytest.fixture
@@ -269,8 +286,18 @@ def _rules(p):
 def _model(p):
     with gamut.create_model(p, writer="t", parameters={"x": {"units": "1", "lower": 0, "upper": 1}},
                             scalars={"y": {"units": "1", "model": "fit", "output": "y"}}) as mf:
-        mf.add_model("fit", gamut.Nearest(["x"], [0.0], [1.0], [[0.1], [0.9]], {"y": [1.0, 2.0]}),
-                     ["x"])
+        mf.add_model("fit", legacy_nearest(), ["x"])
+
+
+def test_legacy_nearest_data_broken_on_disk_is_e17(tmp_path):
+    # The validator checks a "nearest" model's stored data against the
+    # format (spec section 7.5); it computes nothing.
+    p = str(tmp_path / "m.gamut")
+    _model(p)
+    assert not gamut.validate(p).findings
+    with h5py.File(p, "r+") as f:
+        f["models/fit/upper"][...] = [2.0]
+    assert "E17" in _rules(p)
 
 
 def _sweep(p, mesh=False):
@@ -525,9 +552,8 @@ def test_the_scale_attached_is_checked_not_a_namesake(tmp_path):
     p = str(tmp_path / "m.gamut")
     with gamut.create_model(p, writer="t", parameters={"x": {"units": "1", "lower": 0, "upper": 1}},
                             scalars={"y": {"units": "1", "model": "fit", "output": "y"}}) as mf:
-        mf.add_model("fit", gamut.Nearest(["x"], [0.0], [1.0], [[0.1], [0.9]], {"y": [1.0, 2.0]}),
-                     ["x"])
-    name = "This is a netCDF dimension but not a netCDF variable.%10d"
+        mf.add_model("fit", legacy_nearest(), ["x"])
+    name ="This is a netCDF dimension but not a netCDF variable.%10d"
     with h5py.File(p, "r+") as f:
         g = f["models/fit"]
         d = g.create_dataset("extra", data=np.arange(3.0))

@@ -236,6 +236,172 @@ void test_table_run_at_a_time() {
   if (!std::getenv("GAMUT_KEEP")) std::remove(path.c_str());
 }
 
+void test_label_width() {
+  const std::string path = "wr_label_width.gamut";
+  {
+    auto w = Writer::create(path, "tests", "", "fixed");
+    CHECK(rule_of([&] { w->declare_label("run", "group", {"a"}, DType::Float64); }) == "E4");
+    w->declare_label("run", "group", {"a", "b"}, DType::Int64);
+    w->declare_label("part", "split", {"train", "test"});
+    Batch b;
+    b.runs = 2;
+    b.names["run"] = {"b", "a"};
+    b.names["part"] = {"train", "test"};
+    w->add_runs(b);
+    w->close();
+  }
+  {
+    auto r = Reader::open(path);
+    CHECK(r->schema().label("run")->dtype == DType::Int64);
+    CHECK(r->schema().label("part")->dtype == DType::Int32);
+    CHECK(read_i64(*r, "run") == std::vector<std::int64_t>({1, 0}));
+  }
+  if (!std::getenv("GAMUT_KEEP")) std::remove(path.c_str());
+}
+
+// A mesh label is stored at its MeshLabel's dtype: int32 unless set, int64
+// when a restoration sets it; copies keep each label's width.
+void test_mesh_label_width() {
+  const std::string path = "wr_mesh_label_width.gamut";
+  const std::string part = "wr_mesh_label_width_part.gamut";
+  const std::string copy = "wr_mesh_label_width_copy.gamut";
+  const std::int64_t wide = 9007199254740993LL;
+  {
+    auto w = Writer::create(path, "tests", "shared", "fixed");
+    w->declare_label("run", "group", {"a", "b"}, DType::Int64);
+    w->declare_coordinates("m", DType::Float64, 2);
+    MeshLabel label;
+    label.where = "node";
+    label.name = "vertex";
+    for (const DType t : {DType::Float64, DType::Int8, DType::UInt8, DType::String}) {
+      label.dtype = t;
+      CHECK(rule_of([&] { w->declare_mesh_label(label, {}); }) == "E4");
+    }
+    label.dtype = DType::Int64;
+    w->declare_mesh_label(label, {});
+    MeshLabel zone;   // int32 unless set
+    zone.where = "cell";
+    zone.name = "zone";
+    w->declare_mesh_label(zone, {});
+    MeshLabel kind;   // int64 with a table
+    kind.where = "cell";
+    kind.name = "kind";
+    kind.dtype = DType::Int64;
+    w->declare_mesh_label(kind, {"fluid", "solid"});
+    Geometry g = grid(2, 2);
+    g.labels["vertex"] = {-7, wide, 32, -7};
+    g.labels["zone"] = {wide};
+    g.labels["kind"] = {1};
+    CHECK(rule_of([&] { w->set_mesh(g); }) == "E4");
+    g.labels["zone"] = {-7};
+    g.labels["kind"] = {2};
+    CHECK(rule_of([&] { w->set_mesh(g); }) == "E9");
+    g.labels["kind"] = {1};
+    w->set_mesh(g);
+    Batch b;
+    b.runs = 2;
+    b.names["run"] = {"b", "a"};
+    w->add_runs(b);
+    w->close();
+  }
+  CHECK(validate_file(path).errors() == 0);
+  extract_file(path, part, Selection::list({1}));
+  write_copy_file(path, copy);
+  for (const std::string& p : {path, part, copy}) {
+    auto r = Reader::open(p);
+    const Schema& s = r->schema();
+    CHECK(s.mesh_label("node_labels/vertex")->dtype == DType::Int64);
+    CHECK(s.mesh_label("cell_labels/zone")->dtype == DType::Int32);
+    CHECK(s.mesh_label("cell_labels/kind")->dtype == DType::Int64);
+    CHECK(s.label("run")->dtype == DType::Int64);
+    CHECK(read_i64(*r, "node_labels/vertex") == std::vector<std::int64_t>({-7, wide, 32, -7}));
+    CHECK(read_i64(*r, "cell_labels/zone") == std::vector<std::int64_t>({-7}));
+    CHECK(read_i64(*r, "cell_labels/kind") == std::vector<std::int64_t>({1}));
+    CHECK(r->table("kind") == std::vector<std::string>({"fluid", "solid"}));
+    CHECK(read_i64(*r, "run") == (p == part ? std::vector<std::int64_t>({0})
+                                            : std::vector<std::int64_t>({1, 0})));
+  }
+  CHECK(validate_file(part).errors() == 0 && validate_file(copy).errors() == 0);
+  if (!std::getenv("GAMUT_KEEP")) {
+    for (const std::string& p : {path, part, copy}) std::remove(p.c_str());
+  }
+}
+
+// A changing mesh allocates each mesh label at its dtype, appends at it, and
+// a copy keeps it.
+void test_changing_mesh_label_width() {
+  const std::string path = "wr_changing_label_width.gamut";
+  const std::string part = "wr_changing_label_width_part.gamut";
+  const std::int64_t wide = 9007199254740993LL;
+  {
+    auto w = Writer::create(path, "tests", "changing", "run");
+    w->declare_coordinates("m", DType::Float64, 2);
+    MeshLabel vertex;
+    vertex.where = "node";
+    vertex.name = "vertex";
+    vertex.dtype = DType::Int64;
+    w->declare_mesh_label(vertex, {});
+    MeshLabel zone;   // int32 unless set
+    zone.where = "cell";
+    zone.name = "zone";
+    w->declare_mesh_label(zone, {});
+    Batch b;
+    b.runs = 2;
+    Geometry one = grid(2, 2);
+    one.labels["vertex"] = {wide, -wide, 3, -4};
+    one.labels["zone"] = {wide};
+    Geometry two = grid(3, 2);
+    two.labels["vertex"] = {1, 2, 3, wide, 5, 6};
+    two.labels["zone"] = {7, -8};
+    b.run_geometry = {one, two};
+    CHECK(rule_of([&] { w->add_runs(b); }) == "E4");
+    b.run_geometry[0].labels["zone"] = {-9};
+    w->add_runs(b);
+    w->close();
+  }
+  {
+    auto w = Writer::open_append(path);
+    Batch b;
+    b.runs = 1;
+    Geometry three = grid(2, 2);
+    three.labels["vertex"] = {0, 0, 0, -wide};
+    three.labels["zone"] = {11};
+    b.run_geometry = {three};
+    w->add_runs(b);
+    w->close();
+  }
+  CHECK(validate_file(path).errors() == 0);
+  extract_file(path, part, Selection::list({1, 2}));
+  CHECK(validate_file(part).errors() == 0);
+  {
+    auto r = Reader::open(path);
+    CHECK(r->schema().rows == 3);
+    CHECK(r->schema().mesh_label("node_labels/vertex")->dtype == DType::Int64);
+    CHECK(r->schema().mesh_label("cell_labels/zone")->dtype == DType::Int32);
+    CHECK(read_i64(*r, "node_labels/vertex", Selection::list({0})) ==
+          std::vector<std::int64_t>({wide, -wide, 3, -4}));
+    CHECK(read_i64(*r, "cell_labels/zone", Selection::list({0})) ==
+          std::vector<std::int64_t>({-9}));
+    CHECK(read_i64(*r, "node_labels/vertex", Selection::list({2})) ==
+          std::vector<std::int64_t>({0, 0, 0, -wide}));
+  }
+  {
+    auto r = Reader::open(part);
+    CHECK(r->schema().rows == 2);
+    CHECK(r->schema().mesh_label("node_labels/vertex")->dtype == DType::Int64);
+    CHECK(r->schema().mesh_label("cell_labels/zone")->dtype == DType::Int32);
+    CHECK(read_i64(*r, "node_labels/vertex", Selection::list({0})) ==
+          std::vector<std::int64_t>({1, 2, 3, wide, 5, 6}));
+    CHECK(read_i64(*r, "cell_labels/zone", Selection::list({0})) ==
+          std::vector<std::int64_t>({7, -8}));
+    CHECK(read_i64(*r, "node_labels/vertex", Selection::list({1})) ==
+          std::vector<std::int64_t>({0, 0, 0, -wide}));
+  }
+  if (!std::getenv("GAMUT_KEEP")) {
+    for (const std::string& p : {path, part}) std::remove(p.c_str());
+  }
+}
+
 void test_shared_fixed() {
   const std::string path = "wr_shared.gamut";
   {
@@ -413,6 +579,114 @@ void test_refusals() {
   w.reset();
   if (!std::getenv("GAMUT_KEEP")) std::remove(path.c_str());
   std::remove("wr_bad.gamut");
+}
+
+// The category tables are read when a file opens, under one budget (spec
+// section 9.6). A writer refuses names that would pass it (E26), before the
+// batch's first write, rather than finish a file no reader opens; the refused
+// batch leaves nothing behind and the writer goes on.
+void test_category_table_budget() {
+  const std::string path = "wr_tables.gamut";
+  {
+    auto w = Writer::create(path, "tests", "", "fixed");
+    w->declare_parameter(param("a", "design", "1"));
+    {
+      const std::vector<std::string> wide{std::string(kMaxTableBytes + 1, 'x')};
+      CHECK(rule_of([&] { w->declare_label("too_wide", "categorical", wide); }) == "E26");
+    }
+    w->declare_label("case", "categorical", {"a"});
+    Batch b;
+    b.runs = 1;
+    b.values["a"] = f64({1.0});
+    // Two names as wide as this one pass the budget between them.
+    b.names["case"] = {std::string(kMaxTableBytes / 2 + 1, 'y')};
+    CHECK(rule_of([&] { w->add_runs(b); }) == "E26");
+    CHECK(rule_of([&] { w->add_runs(b); }) == "E26");   // refused again, as it was
+    b.names["case"] = {"b"};
+    CHECK(w->add_runs(b) == 0);
+    Batch many;
+    many.runs = 3;
+    many.values["a"] = f64({2.0, 3.0, 4.0});
+    many.names["case"] = {"c", "b", "c"};   // a new name, a known one, and the new one again
+    CHECK(w->add_runs(many) == 1);
+    w->close();
+  }
+  auto r = Reader::open(path);
+  CHECK(r->schema().rows == 4);
+  CHECK((r->schema().tables.at("case") == std::vector<std::string>{"a", "b", "c"}));
+  CHECK((read_i64(*r, "case") == std::vector<std::int64_t>{1, 2, 1, 2}));
+  CHECK(r->schema().label("too_wide") == nullptr);
+  r.reset();
+  if (!std::getenv("GAMUT_KEEP")) std::remove(path.c_str());
+}
+
+// A name wider than a chunk (spec section 11.4: one entry per chunk) makes
+// the table wider, in a create session and in an append session, and the
+// tables still stay within the budget they are opened with. A wider table
+// that cannot be made leaves the old one.
+void test_names_wider_than_a_chunk() {
+  const std::string path = "wr_long_names.gamut", empty = "wr_long_empty.gamut";
+  std::remove(path.c_str());
+  std::remove(empty.c_str());
+  const std::string longer(300000, 'n');
+  {
+    // Declared, with no rows: the table is written whole on close.
+    auto w = Writer::create(empty, "tests", "", "fixed");
+    w->declare_parameter(param("a", "design", "1"));
+    w->declare_label("case", "categorical", {"ok", longer});
+    w->close();
+  }
+  CHECK(validate_file(empty).findings.empty());
+  CHECK((Reader::open(empty)->schema().tables.at("case") == std::vector<std::string>{"ok", longer}));
+  auto add = [](Writer& w, const std::vector<std::string>& names) {
+    Batch b;
+    b.runs = static_cast<std::int64_t>(names.size());
+    b.values["a"] = f64(std::vector<double>(names.size(), 1.0));
+    b.names["case"] = names;
+    return w.add_runs(b);
+  };
+  {
+    auto w = Writer::create(path, "tests", "", "fixed");
+    w->declare_parameter(param("a", "design", "1"));
+    w->declare_label("case", "categorical", {});
+    add(*w, {"ok"});
+    add(*w, {longer});
+    add(*w, {"ok"});
+    w->close();
+  }
+  CHECK(validate_file(path).findings.empty());
+  {
+    auto w = Writer::open_append(path);
+    add(*w, {longer + "n"});
+    // At this width 892 more names would pass the budget.
+    std::vector<std::string> many;
+    for (int i = 0; i < 892; ++i) many.push_back(std::to_string(i));
+    CHECK(rule_of([&] { add(*w, many); }) == "E26");
+    w->close();
+  }
+  CHECK(validate_file(path).findings.empty());
+  {
+    // The place the wider table is written to first, taken.
+    File f = File::open_write(path);
+    f.make_group("/categories/.case");
+  }
+  {
+    auto w = Writer::open_append(path);
+    CHECK(rule_of([&] { add(*w, {longer + "nn"}); }) == "error");
+    CHECK(rule_of([&] { add(*w, {longer + "nn"}); }) == "error");   // and again, the same
+    add(*w, {"ok"});
+    w->close();
+  }
+  const Report rep = validate_file(path);
+  CHECK(rep.findings.size() == 1 && rep.findings[0].rule == "W5");   // the group
+  auto r = Reader::open(path);
+  CHECK((r->schema().tables.at("case") == std::vector<std::string>{"ok", longer, longer + "n"}));
+  CHECK((read_i64(*r, "case") == std::vector<std::int64_t>{0, 1, 0, 2, 0}));
+  r.reset();
+  if (!std::getenv("GAMUT_KEEP")) {
+    std::remove(path.c_str());
+    std::remove(empty.c_str());
+  }
 }
 
 // The portion marking (spec section 8): a root attribute read as written,
@@ -977,6 +1251,9 @@ void test_arrays_in_a_data_file() {
   const Report clean = validate_file(path);
   CHECK(clean.errors() == 0);
   CHECK(has_rule(clean, "W4", "wall_t"));
+  for (const auto& x : clean.findings) {
+    if (x.rule == "W4") CHECK(x.message == "row 2, value 0 is outside the bounds [200, 400]");
+  }
   if (clean.errors() != 0) {
     for (const auto& line : rules_of(clean)) std::fprintf(stderr, "  %s\n", line.c_str());
   }
@@ -987,7 +1264,8 @@ void test_arrays_in_a_data_file() {
     std::map<std::string, std::string> d;
     for (const auto& kv : r->describe("wall_t")) d[kv.first] = kv.second;
     CHECK(d["kind"] == "array" && d["role"] == "condition" && d["units"] == "K" &&
-          d["length"] == "3" && d["dtype"] == "float64" && !d["lower"].empty());
+          d["length"] == "3" && d["dtype"] == "float64" && d["lower"] == "200" &&
+          d["upper"] == "400");
     CHECK(r->shape("wall_t", Selection::all(), Selection::all()) == std::vector<std::int64_t>({3, 3}));
     CHECK(read_f64(*r, "wall_t") ==
           std::vector<double>({300, 310, 320, 330, 340, 350, 150, 300, 450}));
@@ -1150,25 +1428,57 @@ void test_array_rules() {
   if (!std::getenv("GAMUT_KEEP")) std::remove(path.c_str());
 }
 
-// A model of an array: nearest reads it value by value; evaluation takes it
-// as rows x length, reports values outside the domain, and writes it back.
+Value f64_value(const std::vector<double>& v, std::vector<std::int64_t> shape) {
+  std::vector<unsigned char> b(v.size() * 8);
+  if (!b.empty()) std::memcpy(b.data(), v.data(), b.size());
+  return Value::numbers(DType::Float64, std::move(shape), std::move(b));
+}
+
+// The stored data of a model of type nearest (spec section 7.5), as a file
+// holds it: columns, their widths (left out when empty) and bounds, x as
+// points x values, and each output's shape and values.  Data only.
+struct NearestData {
+  std::vector<std::string> columns;
+  std::vector<std::int64_t> widths;
+  std::vector<double> lower, upper;
+  std::vector<std::int64_t> x_shape;
+  std::vector<double> x;
+  std::map<std::string, std::pair<std::vector<std::int64_t>, std::vector<double>>> outputs;
+};
+
+Dict nearest_data(const NearestData& n) {
+  Dict d;
+  d["columns"] = Value::strings({static_cast<std::int64_t>(n.columns.size())}, n.columns);
+  if (!n.widths.empty()) {
+    std::vector<unsigned char> b(n.widths.size() * 8);
+    std::memcpy(b.data(), n.widths.data(), b.size());
+    d["widths"] = Value::numbers(DType::Int64, {static_cast<std::int64_t>(n.widths.size())}, std::move(b));
+  }
+  d["lower"] = f64_value(n.lower, {static_cast<std::int64_t>(n.lower.size())});
+  d["upper"] = f64_value(n.upper, {static_cast<std::int64_t>(n.upper.size())});
+  d["x"] = f64_value(n.x, n.x_shape);
+  Dict outputs;
+  for (const auto& kv : n.outputs) outputs[kv.first] = f64_value(kv.second.second, kv.second.first);
+  d["outputs"] = Value::dict(std::move(outputs));
+  return d;
+}
+
+// A model of type nearest over an array: its data is checked as the format
+// requires, and evaluation, which computes no model, asks the caller for its
+// answers as for any other type.  The array is taken as rows x length,
+// values outside the domain are reported, and the caller's answers written.
 void test_array_model_and_evaluation() {
   const std::string model = "wr_array_model.gamut", out = "wr_array_eval.gamut";
   for (const auto& p : {model, out}) std::remove(p.c_str());
-  Nearest nm;
+  NearestData nm;
   nm.columns = {"mach", "prof"};
   nm.widths = {1, 2};
-  nm.widths_stored = true;
   nm.lower = {0.0, 0.0};
   nm.upper = {1.0, 10.0};
-  nm.points = 2;
-  nm.values = 3;
+  nm.x_shape = {2, 3};
   nm.x = {0.5, 0.0, 0.0,     // point 0
           0.5, 10.0, 10.0};  // point 1
-  std::vector<unsigned char> o(16);
-  const double ov[2] = {1.0, 2.0};
-  std::memcpy(o.data(), ov, 16);
-  nm.outputs["q"] = Value::numbers(DType::Float64, {2}, o);
+  nm.outputs["q"] = {{2}, {1.0, 2.0}};
   {
     auto w = Writer::create_model(model, "tests", "", "fixed");
     Parameter mach = param("mach", "condition", "1");
@@ -1184,13 +1494,18 @@ void test_array_model_and_evaluation() {
     q.model = "nn";
     q.output = "q";
     w->declare_result(q);
-    Nearest wrong = nm;
+    NearestData wrong = nm;
     wrong.widths = {1, 1};
-    wrong.values = 2;
+    wrong.x_shape = {2, 2};
     wrong.x = {0.5, 0.0, 0.5, 10.0};
-    CHECK(rule_of([&] { w->add_model("nn", "nearest", {"mach", "prof"}, nearest_numbers(wrong), ""); }) ==
+    CHECK(rule_of([&] { w->add_model("nn", "nearest", {"mach", "prof"}, nearest_data(wrong), ""); }) ==
           "E17");
-    w->add_model("nn", "nearest", {"mach", "prof"}, nearest_numbers(nm), "");
+    NearestData narrow = nm;
+    narrow.lower = {0.0, 1.0};
+    CHECK(rule_of([&] { w->add_model("nn", "nearest", {"mach", "prof"}, nearest_data(narrow), ""); }) ==
+          "E17");
+    CHECK(rule_of([&] { w->add_model("nn", "nearest", {"mach"}, nearest_data(nm), ""); }) == "E17");
+    w->add_model("nn", "nearest", {"mach", "prof"}, nearest_data(nm), "");
     w->close();
   }
   const Report mrep = validate_file(model);
@@ -1198,24 +1513,44 @@ void test_array_model_and_evaluation() {
   if (mrep.errors() != 0) {
     for (const auto& line : rules_of(mrep)) std::fprintf(stderr, "  %s\n", line.c_str());
   }
+  const Request values{"q", "values", ""};
   {
     auto r = Reader::open(model);
+    // The stored data reads back as written.
+    const NearestLayout back = nearest_from(r->model_numbers("nn"));
+    CHECK(back.columns == std::vector<std::string>({"mach", "prof"}));
+    CHECK(back.widths == std::vector<std::int64_t>({1, 2}) && back.points == 2);
+    CHECK(back.outputs == (std::map<std::string, std::int64_t>{{"q", 1}}));
     Evaluation ev(*r, 3, out);
     ev.values("mach", f64({0.5, 0.5, 0.5}));
     // length x rows is refused: 2 x 3 is not 3 x 2.
     CHECK(rule_of([&] { ev.values("prof", f64({1, 2, 3, 4, 5, 6}), 2); }) == "E5");
     CHECK(rule_of([&] { ev.values("prof", f64({1, 2, 3, 4, 5})); }) == "E5");
+    CHECK(rule_of([&] { ev.values("wing", f64({1, 2, 3})); }) == "E2");
     ev.values("prof", f64({1, 2, 9, 9, 4, 12}), 3);
     ev.ready();
     CHECK(ev.warnings().size() == 1 &&
           ev.warnings()[0].find("prof is outside the model's domain [0, 10] in 1 of 3 rows (1 value)") !=
               std::string::npos);
     CHECK(ev.input_shape("prof") == std::vector<std::int64_t>({3, 2}));
+    // A nearest model is run by the caller, like any type: nothing is filled in.
+    CHECK(ev.models() == std::vector<std::string>({"nn"}));
+    CHECK(ev.requests("nn") == std::vector<Request>({values}));
+    CHECK(rule_of([&] { ev.finish(); }) == "error");
+    // Answers of another count, or to what was not asked, are refused and
+    // leave the request unanswered.
+    CHECK(rule_of([&] { ev.answer("nn", values, f64({7.0, 8.0})); }) == "E5");
+    CHECK(rule_of([&] { ev.answer("nn", values, f64({7.0, 8.0, 9.0, 10.0})); }) == "E5");
+    CHECK(rule_of([&] { ev.answer("nn", Request{"q", "std", ""}, f64({7.0, 8.0, 9.0})); }) == "error");
+    CHECK(rule_of([&] { ev.answer("other", values, f64({7.0, 8.0, 9.0})); }) == "error");
+    CHECK(rule_of([&] { ev.finish(); }) == "error");
+    ev.answer("nn", values, f64({7.0, 8.0, 9.0}));
     ev.finish();
   }
   {
     auto r = Reader::open(out);
-    CHECK(read_f64(*r, "q") == std::vector<double>({1.0, 2.0, 2.0}));
+    CHECK(read_i64(*r, "row") == std::vector<std::int64_t>({0, 1, 2}));
+    CHECK(read_f64(*r, "q") == std::vector<double>({7.0, 8.0, 9.0}));
     CHECK(read_f64(*r, "prof") == std::vector<double>({1, 2, 9, 9, 4, 12}));
     std::map<std::string, std::string> d;
     for (const auto& kv : r->describe("prof")) d[kv.first] = kv.second;
@@ -1223,21 +1558,138 @@ void test_array_model_and_evaluation() {
   }
   const Report erep = validate_file(out);
   CHECK(erep.errors() == 0 && has_rule(erep, "W4", "prof"));
-  // Nearest's numbers without widths read as one value per column.
-  Nearest flat = nm;
+  // A nearest model's data without widths reads as one value per column.
+  NearestData flat = nm;
   flat.columns = {"a", "b"};
-  flat.widths_stored = false;
-  flat.widths = {1, 1};
-  flat.values = 2;
+  flat.widths.clear();
+  flat.x_shape = {2, 2};
   flat.x = {0.0, 0.0, 1.0, 1.0};
-  CHECK(nearest_from(nearest_numbers(flat)).widths == std::vector<std::int64_t>({1, 1}));
-  CHECK(nearest_numbers(flat).count("widths") == 0);
-  Nearest zero = nm;
+  CHECK(nearest_from(nearest_data(flat)).widths == std::vector<std::int64_t>({1, 1}));
+  NearestData zero = nm;
   zero.widths = {1, 0};
-  CHECK(rule_of([&] { nearest_from(nearest_numbers(zero)); }) == "E17");
+  CHECK(rule_of([&] { nearest_from(nearest_data(zero)); }) == "E17");
+  NearestData none = nm;
+  none.x_shape = {0, 3};
+  none.x.clear();
+  none.outputs["q"] = {{0}, {}};
+  CHECK(rule_of([&] { nearest_from(nearest_data(none)); }) == "E17");
+  NearestData skewed = nm;
+  skewed.outputs["q"] = {{3}, {1.0, 2.0, 3.0}};
+  CHECK(rule_of([&] { nearest_from(nearest_data(skewed)); }) == "E17");
   if (!std::getenv("GAMUT_KEEP")) {
     for (const auto& p : {model, out}) std::remove(p.c_str());
   }
+}
+
+// A file written elsewhere can lack a declaration the writer requires.
+// Catch it before exposing any model request to application code.
+void test_model_declarations() {
+  const std::string model = "wr_declaration.gamut", out = "wr_declared_answer.gamut";
+  std::remove(model.c_str());
+  std::remove(out.c_str());
+  {
+    auto w = Writer::create_model(model, "tests", "", "fixed");
+    Parameter x = param("x", "condition", "1");
+    x.lower = 0.0;
+    x.upper = 1.0;
+    w->declare_parameter(x);
+    Result y = scalar("y", "1");
+    y.model = "fit";
+    y.output = "y";
+    w->declare_result(y);
+    w->add_model("fit", "test.external", {"x"}, {}, "");
+    w->close();
+  }
+  CHECK(validate_file(model).errors() == 0);
+  for (const std::string inputs : {" ", "unknown", "x"}) {
+    {
+      File f = File::open_write(model);
+      f.replace_attr("/models/fit", "inputs", AttrValue::text(inputs));
+      if (inputs == "x") f.replace_attr("/models/fit", "type", AttrValue::text(""));
+    }
+    CHECK(has_rule(validate_file(model), "E17", "models/fit"));
+    {
+      auto r = Reader::open(model);
+      Evaluation ev(*r, 1, out);
+      ev.values("x", f64({0.5}));
+      CHECK(rule_of([&] { ev.ready(); }) == "E17");
+    }
+    CHECK(!std::ifstream(out).good());
+  }
+  std::remove(model.c_str());
+}
+
+// Section 12 stores no uint8. A tree holds bytes exactly, for a gamut/2
+// contract, so the writer refuses them, nested or empty, before the model
+// exists and leaves the file writable. Reading and validation refuse a file
+// that holds them, and a nearest model does not take them as numbers.
+void test_model_bytes_refused() {
+  const std::string path = "wr_model_bytes.gamut";
+  std::remove(path.c_str());
+  gamut_error e{};
+  gamut_file* f = nullptr;
+  CHECK(gamut_create_model(path.c_str(), "tests", nullptr, nullptr, &f, &e) == 0);
+  CHECK(gamut_declare_parameter(f, "x", "design", "1", GAMUT_FLOAT64, 1, 0.0, 1.0, "", &e) == 0);
+  CHECK(gamut_declare_result(f, "y", "scalar", "1", GAMUT_FLOAT64, "", "", 0, 0.0, "", "", "", "",
+                             -1, "fit", "y", &e) == 0);
+  const unsigned char bytes[] = {0, 128, 255};
+  const int64_t three[] = {3}, empty[] = {0, 2};
+  const char* reads[] = {"x"};
+  for (const std::string key : {"raw", "nested/raw", "none"}) {
+    const bool none = key == "none";
+    gamut_tree* t = nullptr;
+    CHECK(gamut_tree_new(&t, &e) == 0);
+    CHECK(gamut_tree_set_array(t, key.c_str(), GAMUT_UINT8, none ? nullptr : bytes, none ? 0 : 3,
+                               none ? 2 : 1, none ? empty : three, &e) == 0);
+    int dtype = 0, rank = 0;
+    int64_t shape[8] = {};
+    unsigned char back[3] = {};
+    CHECK(gamut_tree_array_info(t, key.c_str(), &dtype, &rank, shape, 8, &e) == 0);
+    CHECK(dtype == GAMUT_UINT8 && rank == (none ? 2 : 1) && shape[0] == (none ? 0 : 3));
+    CHECK(gamut_tree_array(t, key.c_str(), back, sizeof back, &e) == 0);
+    CHECK(none ? back[0] == 0 : std::memcmp(back, bytes, sizeof bytes) == 0);
+    CHECK((gamut_tree_array(t, key.c_str(), nullptr, sizeof back, &e) == 0) == none);
+    CHECK(gamut_add_model(f, "fit", "linear", reads, 1, t, "", &e) != 0 &&
+          std::string(e.rule) == "E18");
+    gamut_tree_free(t);
+  }
+  gamut_tree* t = nullptr;
+  CHECK(gamut_tree_new(&t, &e) == 0);
+  const signed char flags[] = {0, 1};
+  const int64_t two[] = {2};
+  CHECK(gamut_tree_set_array(t, "flags", GAMUT_INT8, flags, 2, 1, two, &e) == 0);
+  CHECK(gamut_add_model(f, "fit", "linear", reads, 1, t, "", &e) == 0);
+  gamut_tree_free(t);
+  CHECK(gamut_close(f, &e) == 0);
+  CHECK(validate_file(path).errors() == 0);
+  {
+    const Dict numbers = Reader::open(path)->model_numbers("fit");
+    CHECK(numbers.size() == 1 && numbers.at("flags").dtype() == DType::Int8);
+  }
+  {
+    File h = File::open_write(path);
+    h.create_dataset("/models/fit/raw", DType::UInt8, 0, {3}, {}, {}, {});
+    h.write("/models/fit/raw", DType::UInt8, {0}, {3}, bytes);
+    h.make_scale("/models/fit/gamut_raw_d0", 3, false);
+    h.attach_scale("/models/fit/raw", "/models/fit/gamut_raw_d0", 0);
+  }
+  CHECK(rule_of([&] { Reader::open(path)->model_numbers("fit"); }) == "E18");
+  CHECK(has_rule(validate_file(path), "E18", "models/fit"));
+
+  const char* columns[] = {"x"};
+  const double half[] = {0.5}, one[] = {1.0};
+  const int64_t by_one[] = {1, 1};
+  CHECK(gamut_tree_new(&t, &e) == 0);
+  CHECK(gamut_tree_set_strings(t, "columns", columns, 1, &e) == 0);
+  CHECK(gamut_tree_set_array(t, "upper", GAMUT_FLOAT64, one, 1, 1, by_one, &e) == 0);
+  CHECK(gamut_tree_set_array(t, "x", GAMUT_FLOAT64, half, 1, 2, by_one, &e) == 0);
+  CHECK(gamut_tree_set_array(t, "outputs/y", GAMUT_FLOAT64, one, 1, 1, by_one, &e) == 0);
+  CHECK(gamut_tree_set_array(t, "lower", GAMUT_FLOAT64, half, 1, 1, by_one, &e) == 0);
+  CHECK(gamut_nearest_check(t, &e) == 0);
+  CHECK(gamut_tree_set_array(t, "lower", GAMUT_UINT8, bytes, 1, 1, by_one, &e) == 0);
+  CHECK(gamut_nearest_check(t, &e) != 0 && std::string(e.rule) == "E17");
+  gamut_tree_free(t);
+  if (!std::getenv("GAMUT_KEEP")) std::remove(path.c_str());
 }
 
 // A file of another major format version is refused by reading and by
@@ -1532,9 +1984,10 @@ void test_append_sessions() {
 // Many sources in one session (append_files): the result of appending
 // them one by one, one copy of the destination, all or none, and an error
 // that names its source.
-void xy_table(const std::string& path, std::vector<double> xs) {
+void xy_table(const std::string& path, std::vector<double> xs, const std::string& model = "") {
   std::remove(path.c_str());
   auto w = Writer::create(path, "tests", "", "fixed");
+  if (!model.empty()) w->set_attribute("evaluated_from", model);
   w->declare_parameter(param("x", "design", "1"));
   w->declare_result(scalar("y", "1"));
   for (const double x : xs) add_xy(*w, x);
@@ -1887,6 +2340,144 @@ void test_append_many() {
                           "am_m2", "am_m3", "am_ab", "am_a_only"}) {
       std::remove((std::string(p) + ".gamut").c_str());
     }
+  }
+}
+
+// A file evaluated from a model file (a nonempty evaluated_from) holds that
+// model's answers: append joins it only with answers of the same model file,
+// and refuses the rest, in either direction and among many sources, before
+// a copy is made.  It is never opened to add runs from elsewhere, and no
+// append session sets, changes or clears evaluated_from.  Files of no model
+// file append as before.
+void test_append_predictions() {
+  const std::string dst = "ap_answers.gamut", same = "ap_same.gamut", other = "ap_other.gamut";
+  const std::string plain = "ap_plain.gamut", blank = "ap_blank.gamut", part = "ap_part.gamut";
+  xy_table(dst, {1}, "a");
+  xy_table(same, {2}, "a");
+  xy_table(other, {3}, "b");
+  xy_table(plain, {4});
+  xy_table(blank, {5});
+  {
+    // An empty evaluated_from names no model file.
+    File f = File::open_write(blank);
+    f.write_attr("/", "evaluated_from", AttrValue::text(""));
+  }
+  auto lineage = [](const std::string& message) {
+    return message.find("evaluated_from") != std::string::npos;
+  };
+  const long long copies = AppendSession::copies_made();
+  const std::string answers = file_bytes(dst), study = file_bytes(plain);
+  const std::string many = refusal([&] { append_files(dst, {same, other}); });
+  CHECK(many.find("source 2 of 2") != std::string::npos && lineage(many));
+  CHECK(lineage(refusal([&] { append_file(dst, plain); })));
+  CHECK(lineage(refusal([&] { append_file(plain, dst); })));
+  CHECK(lineage(refusal([&] { append_files(plain, {blank, dst}); })));
+  // Opened to add runs directly, or for rows of another origin than its own
+  // (as when the file changed after the sources were checked).
+  CHECK(lineage(refusal([&] { Writer::open_append(dst); })));
+  CHECK(lineage(refusal([&] { Writer::open_append(dst, "b"); })));
+  CHECK(lineage(refusal([&] { Writer::open_append(plain, "a"); })));
+  gamut_file* f = nullptr;
+  gamut_error err{};
+  CHECK(gamut_open_append(dst.c_str(), &f, &err) != 0 && lineage(err.message));
+  CHECK(AppendSession::copies_made() == copies);
+  CHECK(file_bytes(dst) == answers && file_bytes(plain) == study);
+  CHECK(beside(dst).empty() && beside(plain).empty());
+
+  // Answers of the same model file join and keep their evaluated_from.
+  CHECK(append_file(dst, same) == 1);
+  {
+    auto r = Reader::open(dst);
+    CHECK(r->schema().evaluated_from == "a");
+    CHECK(read_f64(*r, "x") == std::vector<double>({1, 2}));
+  }
+  CHECK(validate_file(dst).findings.empty());
+  const std::string joined = file_bytes(dst);
+  for (const std::string value : {"b", ""}) {
+    auto w = Writer::open_append(dst, "a");
+    CHECK(lineage(refusal([&] { w->set_attribute("evaluated_from", value); })));
+    w->abandon(false);
+  }
+  {
+    auto w = Writer::open_append(plain);
+    CHECK(lineage(refusal([&] { w->set_attribute("evaluated_from", "a"); })));
+    w->abandon(false);
+  }
+  CHECK(file_bytes(dst) == joined && file_bytes(plain) == study);
+  CHECK(beside(dst).empty() && beside(plain).empty());
+
+  // Files of no model file, an empty evaluated_from among them, as before.
+  CHECK(append_files(plain, {blank}) == 1);
+  CHECK(Reader::open(plain)->schema().rows == 2);
+  // extract keeps evaluated_from.
+  std::remove(part.c_str());
+  extract_file(dst, part, Selection::list({1}));
+  CHECK(Reader::open(part)->schema().evaluated_from == "a");
+  if (!std::getenv("GAMUT_KEEP")) {
+    for (const auto& p : {dst, same, other, plain, blank, part}) std::remove(p.c_str());
+  }
+}
+
+// extract carries every private record: a file whose /private holds anything
+// else (a group, a link, an attribute) is refused before the new file is
+// made, and its bytes are as they were.  Flat records are copied, and what
+// this library does not know is left out (spec section 17).
+void test_extract_private_records() {
+  const std::string src = "wr_extract_private.gamut", out = "wr_extract_private_out.gamut";
+  const std::string nowhere = "wr_no_such_folder/out.gamut";   // a file made first would fail here
+  auto flat_source = [&] {
+    xy_table(src, {1, 2});
+    auto w = Writer::open_append(src);
+    w->set_private("notes", {1, 2, 3});
+    w->close();
+  };
+  flat_source();
+  {
+    File f = File::open_write(src);
+    f.make_group("/later_addition");
+  }
+  CHECK(has_rule(validate_file(src), "W5", "later_addition"));
+  std::remove(out.c_str());
+  extract_file(src, out, Selection::list({1}));
+  {
+    auto r = Reader::open(out);
+    CHECK(r->private_names() == std::vector<std::string>({"notes"}));
+    CHECK(r->private_record("notes") == std::vector<unsigned char>({1, 2, 3}));
+    CHECK(read_f64(*r, "x") == std::vector<double>({2}));
+  }
+  CHECK(!File::open_read(out).exists("/later_addition"));
+  CHECK(validate_file(out).errors() == 0);
+
+  auto refused_first = [&](const std::string& where, const std::function<void(File&)>& spoil) {
+    flat_source();
+    {
+      File f = File::open_write(src);
+      spoil(f);
+    }
+    CHECK(validate_file(src).errors() == 0);
+    const std::string was = file_bytes(src);
+    const std::string why = refusal([&] { extract_file(src, nowhere, Selection::all()); });
+    CHECK(why.find(where) != std::string::npos && why.find("writes nothing") != std::string::npos);
+    if (why.find("writes nothing") == std::string::npos) std::fprintf(stderr, "  %s\n", why.c_str());
+    CHECK(file_bytes(src) == was);
+  };
+  refused_first("private/", [](File& f) {   // a record in a group
+    const std::vector<unsigned char> bytes = {7, 0, 255};
+    f.make_group("/private/campaign");
+    f.create_dataset("/private/campaign/mesh", DType::UInt8, 0, {3}, {}, {}, {});
+    f.write("/private/campaign/mesh", DType::UInt8, {0}, {3}, bytes.data());
+  });
+  refused_first("private/", [](File& f) {   // a second name for a record
+    CHECK(H5Lcreate_soft("/private/notes", f.get(), "/private/alias", H5P_DEFAULT, H5P_DEFAULT) >= 0);
+  });
+  refused_first("private/notes: the private record carries the attribute solver", [](File& f) {
+    f.write_attr("/private/notes", "solver", AttrValue::text("SU2 8.1"));
+  });
+  refused_first(": private: it carries the attribute origin", [](File& f) {
+    f.write_attr("/private", "origin", AttrValue::text("campaign 4"));
+  });
+  if (!std::getenv("GAMUT_KEEP")) {
+    for (const auto& p : {src, out}) std::remove(p.c_str());
   }
 }
 
@@ -2297,6 +2888,378 @@ void test_rejected_instance_counts_are_not_summed() {
   std::remove(path.c_str());
 }
 
+// A nearest model's output holds, for each point, what one row of the result
+// or coordinates it serves holds (spec section 7.5), checked when the model
+// file is written and when it is validated, with no evaluation involved:
+// two points serving a scalar hold (2) values, not (2, 2); a node field
+// (2, nodes); computed coordinates (2, nodes x axes).  The same data under
+// a type the format does not define is that type's own business.
+void test_nearest_output_widths() {
+  const std::string path = "wr_nearest_widths.gamut";
+  std::remove(path.c_str());
+  NearestData base;
+  base.columns = {"alpha"};
+  base.lower = {0.0};
+  base.upper = {1.0};
+  base.x_shape = {2, 1};
+  base.x = {0.0, 1.0};
+  auto with = [&](const std::string& output, std::vector<std::int64_t> shape) {
+    NearestData d = base;
+    std::int64_t n = 1;
+    for (const std::int64_t e : shape) n *= e;
+    d.outputs[output] = {std::move(shape), std::vector<double>(static_cast<std::size_t>(n), 1.0)};
+    return nearest_data(d);
+  };
+  Parameter alpha = param("alpha", "design", "1");
+  alpha.lower = 0.0;
+  alpha.upper = 1.0;
+  // A model file serving the result `r` (or, without one, coordinates per
+  // run) from the model nn of `type`; the close's refusal, or "".
+  auto written = [&](const Result* r, const std::string& type, const Dict& numbers) {
+    std::remove(path.c_str());
+    const bool mesh = r == nullptr || r->where != "scalar";
+    auto w = Writer::create_model(path, "tests", mesh ? "shared" : "", r == nullptr ? "run" : "fixed");
+    w->declare_parameter(alpha);
+    if (mesh) {
+      Geometry g = grid(2, 2);   // 4 nodes, 1 cell
+      if (r == nullptr) {
+        w->declare_coordinates("m", DType::Float64, 2, "nn", "xy");
+        g.points = Column();   // coordinates come per run
+      } else {
+        w->declare_coordinates("m", DType::Float64, 2);
+      }
+      w->set_mesh(g);
+    }
+    if (r != nullptr) w->declare_result(*r);
+    w->add_model("nn", type, {"alpha"}, numbers, "");
+    std::string why;
+    try {
+      w->close();
+    } catch (const gamut_core::Error& e) {
+      why = e.rule() + ": " + e.what();
+      w->abandon(true);
+    }
+    return why;
+  };
+  Result cl = scalar("cl", "1");
+  cl.model = "nn";
+  cl.output = "cl";
+  Result p = field("p", "node", "Pa");
+  p.model = "nn";
+  p.output = "p";
+  Result q = field("q", "cell", "W m-2");
+  q.model = "nn";
+  q.output = "q";
+
+  // The case evaluation used to catch: refused on close, and no file left.
+  std::string why = written(&cl, "nearest", with("cl", {2, 2}));
+  CHECK(why.rfind("E17: ", 0) == 0 && why.find("the output cl holds 2 values a point, not 1") != std::string::npos);
+  CHECK(!exists(path));
+  why = written(&cl, "nearest", with("other", {2}));
+  CHECK(why.rfind("E17: ", 0) == 0 && why.find("there is no output called cl") != std::string::npos);
+  CHECK(!exists(path));
+  // One value a point serves a scalar, as (2) or (2, 1).
+  for (const auto& shape : {std::vector<std::int64_t>{2}, std::vector<std::int64_t>{2, 1}}) {
+    CHECK(written(&cl, "nearest", with("cl", shape)).empty());
+    CHECK(validate_file(path).errors() == 0);
+  }
+  // Fields: one value a node or a cell, for each point.
+  CHECK(written(&p, "nearest", with("p", {2, 4})).empty());
+  CHECK(validate_file(path).errors() == 0);
+  CHECK(written(&p, "nearest", with("p", {2})).rfind("E17: ", 0) == 0);
+  CHECK(written(&q, "nearest", with("q", {2, 1})).empty());
+  CHECK(written(&q, "nearest", with("q", {2, 4})).rfind("E17: ", 0) == 0);
+  // Computed coordinates: nodes x axes values a point.
+  CHECK(written(nullptr, "nearest", with("xy", {2, 8})).empty());
+  CHECK(validate_file(path).errors() == 0);
+  why = written(nullptr, "nearest", with("xy", {2, 4}));
+  CHECK(why.rfind("E17: coordinates: ", 0) == 0);
+
+  // Data a file already holds: written under another type, then named
+  // nearest.  It opens and its data reads; validation reports E17.
+  CHECK(written(&cl, "fitted", with("cl", {2, 2})).empty());
+  CHECK(validate_file(path).errors() == 0);
+  {
+    File f = File::open_write(path);
+    f.replace_attr("/models/nn", "type", AttrValue::text("nearest"));
+  }
+  const Report rep = validate_file(path);
+  CHECK(has_rule(rep, "E17", "models/nn") && rep.errors() == 1);
+  if (rep.errors() != 1) {
+    for (const auto& line : rules_of(rep)) std::fprintf(stderr, "  %s\n", line.c_str());
+  }
+  {
+    auto r = Reader::open(path);
+    const NearestLayout nm = nearest_from(r->model_numbers("nn"));
+    CHECK(nearest_output_size(nm, "cl") == 2);
+    CHECK(rule_of([&] { nearest_output_size(nm, "cd"); }) == "E17");
+  }
+  std::remove(path.c_str());
+}
+
+// A nearest model serves values only (spec section 7.5): a std of its
+// output is refused when the model file is written.  A file that already
+// holds a nearest model breaking section 7.5 (written under another type,
+// then renamed) is refused by readiness with E17 before any model or
+// request is exposed, whoever would answer; a well-formed one is asked of
+// the caller like any type.
+void test_nearest_refused_before_dispatch() {
+  const std::string path = "wr_nearest_dispatch.gamut", out = "wr_nearest_dispatch_out.gamut";
+  std::remove(path.c_str());
+  std::remove(out.c_str());
+  NearestData good;
+  good.columns = {"alpha"};
+  good.lower = {0.0};
+  good.upper = {1.0};
+  good.x_shape = {2, 1};
+  good.x = {0.0, 1.0};
+  good.outputs["cl"] = {{2}, {1.0, 2.0}};
+  Parameter alpha = param("alpha", "design", "1");
+  alpha.lower = 0.0;
+  alpha.upper = 1.0;
+  Result cl = scalar("cl", "1");
+  cl.model = "nn";
+  cl.output = "cl";
+  Result spread = scalar("cl_std", "1");
+  spread.relation.of = "cl";
+  spread.relation.statistic = "std";
+  spread.model = "nn";
+  spread.output = "cl";
+  // A model file serving cl (and its std, when asked) from nn of `type`;
+  // the close's refusal, or "".
+  auto written = [&](const std::string& type, bool with_std, const Dict& numbers) {
+    std::remove(path.c_str());
+    auto w = Writer::create_model(path, "tests", "", "fixed");
+    w->declare_parameter(alpha);
+    w->declare_result(cl);
+    if (with_std) w->declare_result(spread);
+    w->add_model("nn", type, {"alpha"}, numbers, "");
+    std::string why;
+    try {
+      w->close();
+    } catch (const gamut_core::Error& e) {
+      why = e.rule() + ": " + e.what();
+      w->abandon(true);
+    }
+    return why;
+  };
+  auto renamed = [&] {
+    File f = File::open_write(path);
+    f.replace_attr("/models/nn", "type", AttrValue::text("nearest"));
+  };
+  // Readiness refuses with E17 saying `says`, and nothing is exposed.
+  auto refused = [&](const std::string& says) {
+    CHECK(has_rule(validate_file(path), "E17", "models/nn"));
+    {
+      auto r = Reader::open(path);
+      Evaluation ev(*r, 1, out);
+      ev.values("alpha", f64({0.5}));
+      std::string why;
+      try {
+        ev.ready();
+      } catch (const gamut_core::Error& e) {
+        why = e.rule() + ": " + e.what();
+      }
+      CHECK(why.rfind("E17: the model nn: ", 0) == 0 && why.find(says) != std::string::npos);
+      if (why.find(says) == std::string::npos) std::fprintf(stderr, "  ready: %s\n", why.c_str());
+      CHECK(ev.models().empty());
+      CHECK(rule_of([&] { ev.requests("nn"); }) == "error");
+    }
+    CHECK(!exists(out));
+  };
+
+  // Values only, on write: no file is left.
+  const std::string why = written("nearest", true, nearest_data(good));
+  CHECK(why.rfind("E17: ", 0) == 0 && why.find("serves values only, not the std of cl") != std::string::npos);
+  CHECK(!exists(path));
+  // Legacy files: a std, bounds other than alpha's, a required field missing.
+  CHECK(written("fitted", true, nearest_data(good)).empty());
+  renamed();
+  refused("serves values only, not the std of cl");
+  NearestData wide = good;
+  wide.upper = {2.0};
+  CHECK(written("fitted", false, nearest_data(wide)).empty());
+  renamed();
+  refused("bounds equal its inputs' bounds (alpha)");
+  Dict missing = nearest_data(good);
+  missing.erase("upper");
+  CHECK(written("fitted", false, missing).empty());
+  renamed();
+  refused("lower and upper are required");
+  // Well formed: the caller is asked for cl's values.
+  CHECK(written("fitted", false, nearest_data(good)).empty());
+  renamed();
+  CHECK(validate_file(path).errors() == 0);
+  {
+    auto r = Reader::open(path);
+    Evaluation ev(*r, 1, out);
+    ev.values("alpha", f64({0.5}));
+    ev.ready();
+    CHECK(ev.models() == std::vector<std::string>({"nn"}));
+    CHECK(ev.requests("nn") == std::vector<Request>({Request{"cl", "values", ""}}));
+  }
+  std::remove(path.c_str());
+  std::remove(out.c_str());
+}
+
+// A scalar's derivative with respect to node position is one answer,
+// (row, node, axis), split into each result by its declared axis, whatever
+// the order the results are declared in, and kept in the answer's dtype
+// until the writer converts it.  A missing or foreign axis is refused.
+void test_coordinate_derivative_axes() {
+  const std::string model = "wr_coord_derivative.gamut", out = "wr_coord_derivative_eval.gamut";
+  std::remove(model.c_str());
+  std::remove(out.c_str());
+  {
+    auto w = Writer::create_model(model, "tests", "shared", "fixed");
+    Parameter a = param("a", "design", "1");
+    a.lower = 0.0;
+    a.upper = 1.0;
+    w->declare_parameter(a);
+    w->declare_coordinates("m", DType::Float64, 2);
+    w->set_mesh(grid(2, 2));   // 4 nodes, 1 cell
+    Result j = scalar("j", "1");
+    j.model = "adj";
+    j.output = "j";
+    w->declare_result(j);
+    for (const char* axis : {"y", "x"}) {   // y declared first
+      Result d = field(std::string("dj_d") + axis, "node", "1",
+                       axis[0] == 'y' ? DType::Float32 : DType::Float64);
+      d.relation.of = "j";
+      d.relation.with_respect_to = "coordinates";
+      d.relation.axis = axis;
+      d.model = "adj";
+      d.output = "j";
+      w->declare_result(d);
+    }
+    w->add_model("adj", "test.external", {"a"}, {}, "");
+    w->close();
+  }
+  CHECK(validate_file(model).errors() == 0);
+  const Request values{"j", "values", ""}, derivative{"j", "derivative", "coordinates"};
+  // 100 row + 10 node + axis, exact in float32.
+  std::vector<float> answer;
+  for (int row = 0; row < 2; ++row) {
+    for (int node = 0; node < 4; ++node) {
+      for (int axis = 0; axis < 2; ++axis) answer.push_back(static_cast<float>(100 * row + 10 * node + axis));
+    }
+  }
+  {
+    auto r = Reader::open(model);
+    Evaluation ev(*r, 2, out);
+    ev.values("a", f64({0.25, 0.75}));
+    ev.ready();
+    // One request for both axes.
+    CHECK(ev.requests("adj") == std::vector<Request>({values, derivative}));
+    // rows x nodes (one axis) is refused, not published as every axis.
+    CHECK(rule_of([&] { ev.answer("adj", derivative, f32(std::vector<float>(answer.begin(), answer.begin() + 8))); }) ==
+          "E5");
+    // An answer's array shape, rows first, is checked before its values:
+    // the same 16 values transposed, short, or counted wrong are refused;
+    // trailing extents of 1 may be omitted or added, and nothing else.
+    auto shaped = [&](const Request& q, std::int64_t count, std::vector<std::int64_t> s, int rank = -1) {
+      return rule_of([&] { ev.answer_shape("adj", q, count, rank < 0 ? static_cast<int>(s.size()) : rank, s.data()); });
+    };
+    CHECK(shaped(derivative, 16, {2, 2, 4}) == "E5");   // nodes and axes swapped
+    CHECK(shaped(derivative, 16, {4, 2, 2}) == "E5");
+    CHECK(shaped(derivative, 16, {2, 8}) == "E5");      // short
+    CHECK(shaped(derivative, 16, {2, 4, 2, 1}, 4) == "E5");
+    CHECK(shaped(derivative, 16, {2, 4, 2}, 0) == "E5");
+    CHECK(shaped(derivative, 15, {2, 4, 2}) == "E5");
+    CHECK(rule_of([&] { ev.answer_shape("adj", derivative, 16, 3, nullptr); }) == "E5");
+    CHECK(shaped(derivative, 16, {2, 4, 2}).empty());
+    CHECK(shaped(values, 2, {1, 2}) == "E5");           // (2, 1) transposed
+    CHECK(shaped(values, 2, {2}).empty() && shaped(values, 2, {2, 1}).empty() &&
+          shaped(values, 2, {2, 1, 1}).empty());
+    try {
+      ev.answer_shape("adj", derivative, 16, 3, std::vector<std::int64_t>({2, 2, 4}).data());
+      CHECK(false);
+    } catch (const gamut_core::Error& e) {
+      CHECK(std::string(e.what()).find("as 2 x 2 x 4, not rows x 4 x 2 (2 x 4 x 2)") != std::string::npos);
+    }
+    ev.answer("adj", values, f64({1.0, 2.0}));
+    ev.answer("adj", derivative, f32(answer));
+    ev.finish();
+  }
+  {
+    auto r = Reader::open(out);
+    std::vector<double> x, y;
+    for (int row = 0; row < 2; ++row) {
+      for (int node = 0; node < 4; ++node) {
+        x.push_back(100 * row + 10 * node);
+        y.push_back(100 * row + 10 * node + 1);
+      }
+    }
+    CHECK(read_f64(*r, "node_fields/dj_dx") == x);
+    CHECK(read_f64(*r, "node_fields/dj_dy") == y);
+    CHECK(r->schema().result("node_fields/dj_dy")->dtype == DType::Float32);
+  }
+  CHECK(validate_file(out).errors() == 0);
+  // An axis the coordinates do not have: refused before any request.
+  std::remove(out.c_str());
+  {
+    File f = File::open_write(model);
+    f.replace_attr("/mesh/node_fields/dj_dy", "axis", AttrValue::text("z"));
+  }
+  {
+    auto r = Reader::open(model);
+    CHECK(rule_of([&] {
+            Evaluation ev(*r, 2, out);
+            ev.values("a", f64({0.25, 0.75}));
+            ev.ready();
+          }) == "E13");
+  }
+  CHECK(!exists(out));
+  if (!std::getenv("GAMUT_KEEP")) {
+    std::remove(model.c_str());
+    std::remove(out.c_str());
+  }
+}
+
+// A retained id can reach the int64 limit. Appends take consecutive ids
+// above it, never a gap in a subset or an id from the refused batch.
+void test_last_row_id() {
+  const std::string path = "wr_last_id.gamut", copy = "wr_last_copy.gamut";
+  const std::int64_t last = INT64_MAX;
+  Batch one;
+  one.runs = 1;
+  one.values["lift"] = f64({3.0});
+  {
+    auto w = Writer::create(path, "tests", "", "fixed");
+    w->declare_result(scalar("lift", "N"));
+    Batch kept = one;
+    kept.ids = {last - 1};
+    w->add_runs(kept);
+    kept.ids = {17};
+    w->add_runs(kept);
+    w->close();
+  }
+  {
+    auto w = Writer::open_append(path);
+    Batch two;
+    two.runs = 2;
+    two.values["lift"] = f64({1.0, 2.0});
+    CHECK(rule_of([&] { w->add_runs(two); }) == "error");
+    CHECK(w->add_runs(one, true) == last);
+    CHECK(w->add_runs(one) == last);
+    CHECK(rule_of([&] { w->add_runs(one); }) == "error");
+    w->close();
+  }
+  write_copy_file(path, copy);
+  {
+    auto w = Writer::open_append(copy);
+    w->add_runs(Batch{});
+    CHECK(rule_of([&] { w->add_runs(one); }) == "error");
+    w->close();
+  }
+  const std::vector<std::int64_t> expected = {last - 1, 17, last};
+  for (const auto& file : {path, copy}) {
+    CHECK(validate_file(file).findings.empty());
+    CHECK(read_i64(*Reader::open(file), "row") == expected);
+    if (!std::getenv("GAMUT_KEEP")) std::remove(file.c_str());
+  }
+}
+
 int main(int argc, char** argv) {
 #if !defined(_WIN32)
   if (argc > 1 && std::string(argv[1]) == "--child") return child_main(argc, argv);
@@ -2306,7 +3269,11 @@ int main(int argc, char** argv) {
 #endif
   const std::vector<std::pair<const char*, std::function<void()>>> tests = {
       {"table", test_table_run_at_a_time},
+      {"label_width", test_label_width},
+      {"last_row_id", test_last_row_id},
       {"rejected_instance_counts", test_rejected_instance_counts_are_not_summed},
+      {"mesh_label_width", test_mesh_label_width},
+      {"changing_mesh_label_width", test_changing_mesh_label_width},
       {"shared_fixed", test_shared_fixed},
       {"shared_group", test_shared_per_group_out_of_order},
       {"changing", test_changing_per_run_and_group},
@@ -2318,13 +3285,22 @@ int main(int argc, char** argv) {
       {"bounds", test_outside_bounds},
       {"arrays", test_arrays_in_a_data_file},
       {"array_rules", test_array_rules},
+      {"table_budget", test_category_table_budget},
+      {"long_names", test_names_wider_than_a_chunk},
       {"array_model", test_array_model_and_evaluation},
+      {"nearest_widths", test_nearest_output_widths},
+      {"nearest_dispatch", test_nearest_refused_before_dispatch},
+      {"coordinate_derivative", test_coordinate_derivative_axes},
       {"bounds_int", test_outside_large_integers},
+      {"declarations", test_model_declarations},
+      {"model_bytes", test_model_bytes_refused},
       {"other_major", test_other_major_version},
       {"outside", test_values_stored_outside},
       {"growable", test_append_needs_growable_columns},
       {"append_sessions", test_append_sessions},
       {"append_many", test_append_many},
+      {"append_predictions", test_append_predictions},
+      {"extract_private", test_extract_private_records},
 #if !defined(_WIN32)
       {"no_room", test_write_without_room},
       {"given_up_file", test_given_up_file_is_the_one_created},

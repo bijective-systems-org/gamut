@@ -14,6 +14,7 @@ import pytest
 
 import gamut
 from gamut import cli
+from _model_types import legacy_nearest
 
 
 def run(capsys, *argv):
@@ -419,7 +420,7 @@ def test_rows_of_a_model_file_are_a_usage_error(tmp_path, capsys):
         s.add_runs({"x": [0.2, 0.8]})
     with gamut.create_model(model, writer="t", parameters={"x": {"units": "1", "lower": 0, "upper": 1}},
                             scalars={"y": {"units": "1", "model": "fit", "output": "y"}}) as s:
-        s.add_model("fit", gamut.Nearest(["x"], [0.], [1.], [[0.], [1.]], {"y": [0., 2.]}), ["x"])
+        s.add_model("fit", legacy_nearest(), ["x"])
     (tmp_path / "runs.csv").write_text("x\n0.5\n")
     (tmp_path / "add.json").write_text(json.dumps({"runs": "runs.csv"}))
     for argv in (["get", model, "-o", str(tmp_path / "sub.gamut")], ["append", data, model],
@@ -512,6 +513,21 @@ def test_marked_files_and_documents_meet_the_append_rule(tmp_path, capsys):
         assert f.describe()["portion_marking"] == "PLACEHOLDER-D" and f.row_count == 4
 
 
+def test_info_names_a_point_cloud_and_marks_the_generalisation_group(tmp_path, capsys):
+    p = str(tmp_path / "cloud.gamut")
+    with gamut.create(p, writer="t", mesh="shared", per="fixed", coordinates={"units": "m", "axes": 2},
+                      labels={"shape": "group", "split": "split"}, fields={"p": "Pa"},
+                      generalisation_group="shape") as s:
+        s.set_mesh(np.stack([np.arange(1500.0), np.zeros(1500)], axis=1))
+        s.add_runs({"shape": ["a", "b"], "split": ["train", "test"]}, fields={"p": np.zeros((2, 1500))})
+    code, out, _ = run(capsys, "info", p)
+    assert code == 0
+    assert "  mesh        1500 nodes, point cloud, fixed" in out
+    assert "  labels      shape (group; generalisation group): 1 a, 1 b" in out
+    assert "  labels      split (split): 1 train, 1 test" in out
+    assert out.rstrip().endswith(" kB")          # thousands of bytes: kB, not KB
+
+
 def test_arrays_are_built_appended_described_and_read(tmp_path, capsys):
     """An array in a build document: a column naming each run's .npy, as a
     field does; info shows it on its own line; get writes it runs x length."""
@@ -542,3 +558,57 @@ def test_arrays_are_built_appended_described_and_read(tmp_path, capsys):
     (tmp_path / "bad.json").write_text(json.dumps(doc))
     code, out, err = run(capsys, "build", str(tmp_path / "bad.json"), "-o", str(tmp_path / "b.gamut"))
     assert code != 0 and "arrays.wall.length" in out + err
+
+
+HOSTILE = "a\x1b[2Jb\x9bc\u202ed\re\x07f"   # clear screen, C1 CSI, RLO, CR, BEL
+RAW = "\x1b\x9b\u202e\r\x07"
+
+
+def test_info_shows_a_files_text_as_the_core_shows_a_marking(tmp_path, capsys):
+    """A category name is a file's free text: it cannot clear or move the
+    terminal, or reorder what is shown (docs/security.md)."""
+    path = tmp_path / "hostile.gamut"
+    with gamut.create(str(path), writer="tests", parameters={"mach": "1"}, labels={"case": {}},
+                      scalars={"cl": "1"}) as s:
+        s.add_runs({"mach": [0.3], "case": [HOSTILE], "cl": [0.1]})
+    code, out, _ = run(capsys, "info", str(path))
+    assert code == 0
+    assert "case (categorical): 1 a\ufffd[2Jb\ufffdc\ufffdd\ne\ufffdf" in out
+    assert not any(c in out for c in RAW)
+
+
+def test_a_documents_problems_show_its_text_as_the_core_shows_a_marking(tmp_path, capsys):
+    (tmp_path / "doc.json").write_text(json.dumps({"writer": "t", HOSTILE: 1, "runs": "runs.csv"}))
+    code, _, err = run(capsys, "build", str(tmp_path / "doc.json"), "-o", str(tmp_path / "s.gamut"))
+    assert code == 1
+    assert "  a\ufffd[2Jb\ufffdc\ufffdd\ne\ufffdf: is not a key of a build document" in err
+    assert not any(c in err for c in RAW)
+
+
+def test_gamut_vtk_shows_a_tables_text_as_the_core_shows_a_marking(tmp_path, capsys):
+    pytest.importorskip("pandas")
+    pytest.importorskip("pyvista")
+    column = HOSTILE.replace("\r", "")               # one line of a CSV header
+    (tmp_path / "parameters.csv").write_text(f"file,{column}\nunits,\nrun_000.vtu,\n", encoding="utf-8")
+    (tmp_path / "fields.csv").write_text("name,units\ncoordinates,m\n", encoding="utf-8")
+    code = cli.vtk_main(["import", str(tmp_path), "-o", str(tmp_path / "s.gamut")])
+    err = capsys.readouterr().err
+    assert code == 1
+    assert "column a\ufffd[2Jb\ufffdc\ufffdde\ufffdf: blank" in err
+    assert not any(c in err for c in RAW)
+
+
+@pytest.mark.parametrize("marking", [HOSTILE, "x\r\ny\rz", "\x01\x7f\x85\u2066\u2069\t\n", "plain"])
+def test_the_command_lines_show_text_as_the_core_composes_a_marking(tmp_path, marking):
+    path = tmp_path / "marked.gamut"
+    with gamut.create(str(path), writer="tests", parameters={"mach": "1"}, scalars={"cl": "1"},
+                      portion_marking=marking) as s:
+        s.add_runs({"mach": [0.3], "cl": [0.1]})
+    notices = []
+    gamut.set_marking_notice(lambda p, text: notices.append(text))
+    try:
+        gamut.open(str(path)).close()
+    finally:
+        gamut.set_marking_notice(True)
+    core = notices[0].split("---- portion marking ----\n", 1)[1].rsplit("\n---- end of portion marking ----", 1)[0]
+    assert cli._text(marking).rstrip("\n") == core.rstrip("\n")

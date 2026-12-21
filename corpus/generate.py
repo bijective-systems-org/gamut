@@ -20,6 +20,7 @@ import json
 import os
 import shutil
 import sys
+import zlib
 
 import h5py
 import numpy as np
@@ -508,9 +509,6 @@ def case_model_nearest(path):
     g.attrs.create("note", np.array(NULL, dtype=h5py.string_dtype("utf-8", 5)))
     s.finish()
     return {"probes": [
-        {"evaluate": {"mach": [0.31, 0.58], "alpha": [3.9, 0.1]}, "scalar": "cl", "values": [0.4, 0.0]},
-        {"evaluate": {"mach": [0.31, 0.58], "alpha": [3.9, 0.1]}, "describe": "portion_marking",
-         "value": None},
         {"info": "kind", "value": "model"},
     ]}
 
@@ -538,8 +536,7 @@ def case_arrays(path):
 
 
 def case_model_arrays(path):
-    # nearest reading a parameter and an array: widths [1, 3], distance over
-    # every value, each scaled by its input's bounds (§7.5).
+    # The legacy layout with one parameter and a three-value array (§7.5).
     s = Study(path, kind="model")
     s.row(0)
     s.parameter("mach", [], "condition", "1", 0.3, 0.6)
@@ -566,8 +563,6 @@ def case_model_arrays(path):
     y.dims[0].attach_scale(s.f["models/fit/outputs/gamut_q_d0"])
     s.finish()
     return {"probes": [
-        {"evaluate": {"mach": [0.31, 0.58], "wall": [[390.0, 395.0, 399.0], [210.0, 205.0, 201.0]]},
-         "scalar": "q", "values": [0.4, 0.0]},
         {"info": "kind", "value": "model"},
     ]}
 
@@ -671,19 +666,43 @@ def case_marked_empty(path):
     return e
 
 
+def case_echo(path, *, array=False):
+    """The checker supplies test.echo. Its answer is the last value of
+    each profile or the scalar input, so a row or axis swap is visible."""
+    s = Study(path, kind="model")
+    s.row(0)
+    s.parameter("mach", [], "condition", "1", 0.3, 0.6)
+    if array:
+        s.array("wall", np.zeros((0, 3)), "condition", "K", 200.0, 400.0)
+        inputs = {"mach": [0.31, 0.58], "wall": [[390.0, 395.0, 399.0], [210.0, 205.0, 201.0]]}
+        name, units, expected = "wall", "K", [399.0, 201.0]
+    else:
+        s.parameter("alpha", [], "condition", "degree", 0.0, 4.0)
+        inputs = {"mach": [0.31, 0.58], "alpha": [3.9, 0.1]}
+        name, units, expected = "alpha", "degree", [3.9, 0.1]
+    d = s.scalar("answer", [], units)
+    sattr(d, "model", "fit")
+    sattr(d, "output", "answer")
+    g = s.f.create_group("models/fit")
+    sattr(g, "type", "test.echo")
+    sattr(g, "inputs", "mach " + name)
+    s.finish()
+    return {"probes": [
+        {"evaluate": inputs, "scalar": "answer", "values": expected},
+        {"evaluate": inputs, "describe": "portion_marking", "value": None},
+    ]}
+
+
 def case_marked_model(path):
-    """A model file carrying `portion_marking`: copied into every file
-    evaluated from it (spec section 7.4), kept by write_copy."""
-    e = case_model_nearest(path)
+    """A model file carrying `portion_marking` into its answers and copies."""
+    e = case_echo(path)
     with h5py.File(path, "r+") as f:
         sattr(f, "portion_marking", MARKING)
-    e["probes"] = [
+    e["probes"][-1]["value"] = MARKING
+    e["probes"].extend([
         {"describe": "portion_marking", "value": MARKING},
-        {"evaluate": {"mach": [0.31, 0.58], "alpha": [3.9, 0.1]}, "scalar": "cl", "values": [0.4, 0.0]},
-        {"evaluate": {"mach": [0.31, 0.58], "alpha": [3.9, 0.1]},
-         "describe": "portion_marking", "value": MARKING},
         {"copy": "write_copy", "describe": "portion_marking", "value": MARKING},
-    ]
+    ])
     return e
 
 
@@ -694,7 +713,8 @@ VALID = {"table": case_table, "shared_fixed": case_shared_fixed, "point_cloud": 
          "marked_model": case_marked_model, "wide_integers": case_wide_integers,
          "fixed_layout": case_fixed_layout,
          "changing_group": case_changing_group, "arrays": case_arrays,
-         "model_arrays": case_model_arrays}
+         "model_arrays": case_model_arrays, "external_model": case_echo,
+         "external_array": lambda path: case_echo(path, array=True)}
 
 
 # --- rule cases: a valid file broken to break one rule ---------------------------------
@@ -737,6 +757,7 @@ RULES = {
     "E16_bounds": ("table", ("E16", "W4"), lambda f: fattr(f["mach"], "lower", 2.0)),
     "E16_model_attr": ("table", "E16", lambda f: sattr(f["cl"], "model", "m")),
     "E16_coordinate_model": ("shared_fixed", "E16", lambda f: sattr(f["mesh/coordinates"], "model", "m")),
+    "E17_empty_inputs": ("external_model", "E17", lambda f: sattr(f["models/fit"], "inputs", " ")),
     "E17_input": ("model_nearest", "E17", lambda f: sattr(f["models/fit"], "inputs", "alpha mach beta")),
     "E17_nearest_bounds": ("model_nearest", "E17", lambda f: f["models/fit/upper"].__setitem__(0, 9.0)),
     "E18_codec": ("model_nearest", ("E18", "E19"), lambda f: f["models/fit"].create_dataset("bad", data=np.zeros(2, "<f4"))),
@@ -748,6 +769,7 @@ RULES = {
     "E21_start": ("changing", "E21", lambda f: f["mesh/row_node_start"].__setitem__(1, 5)),
     "E22_soft": ("table", "E22", lambda f: f.__setitem__("alias", h5py.SoftLink("/cl"))),
     "E22_external": ("table", "E22", lambda f: f.__setitem__("ext", h5py.ExternalLink("x.h5", "/y"))),
+    "E23_short_inflate": ("table", "E23", lambda f: _short_inflate(f, "row")),
     "E24_four_axes": ("shared_fixed", "E24", lambda f: _four_axes(f)),
     "W1_split": ("table", "W1", lambda f: _add_split(f, [0, 1, 0, 0])),
     "W2_status": ("table", "W2", lambda f: f["status"].__setitem__(2, 1)),
@@ -854,6 +876,15 @@ def _second_status(f):
     d.dims[0].attach_scale(f["row"])
     sattr(d, "role", "status")
     sattr(d, "category", "state")
+
+
+def _short_inflate(f, name):
+    # The first chunk stored again as gzip of half as many zero bytes as it
+    # holds, its filters marked applied: a reader refuses a chunk that does
+    # not inflate to its size rather than read past its buffer (§9.6).
+    d = f[name]
+    whole = d.dtype.itemsize * int(np.prod(d.chunks))
+    d.id.write_direct_chunk((0,) * d.ndim, zlib.compress(bytes(whole // 2), 1))
 
 
 def _four_axes(f):
@@ -1036,6 +1067,41 @@ def hostile_cases(out):
             d.attrs.create(k, v)
         d.dims[0].attach_scale(f["row"])
     cases["hostile_tiny_chunks"] = {"rules": [], "reads": [{"scalar": "cl"}]}
+    # A scalar column in one chunk of 2**27 + 1 values, just over 1 GiB, none
+    # written: reading it, as the validator does, is refused (E26) before a
+    # buffer is sized for the chunk.
+    p = os.path.join(out, "hostile_chunk_huge.gamut")
+    shutil.copy(os.path.join(out, "table.gamut"), p)
+    with h5py.File(p, "r+") as f:
+        attrs = [(k, f["cl"].attrs[k], f["cl"].attrs.get_id(k).dtype)
+                 for k in f["cl"].attrs if k != "DIMENSION_LIST"]
+        n = f["cl"].shape[0]
+        f["cl"].dims[0].detach_scale(f["row"])
+        del f["cl"]
+        d = f.create_dataset("cl", shape=(n,), maxshape=(None,), chunks=((1 << 27) + 1,),
+                             dtype="<f8", compression="gzip", compression_opts=1, shuffle=True)
+        for k, v, t in attrs:
+            d.attrs.create(k, v, dtype=t)
+        d.dims[0].attach_scale(f["row"])
+    cases["hostile_chunk_huge"] = {"rules": ["E26"], "reads": [{"scalar": "cl"}]}
+    # A changing mesh's connectivity declared as 2**48 + 1 one-entry chunks,
+    # 36 of them written. One run's cells are a few entries, under every
+    # other read cap, so reading them reaches the cap on the chunk grid:
+    # refused (E26) before the chunk index is read. The validator does not
+    # walk a connectivity that long (E26).
+    p = os.path.join(out, "hostile_grid_huge.gamut")
+    shutil.copy(os.path.join(out, "changing.gamut"), p)
+    with h5py.File(p, "r+") as f:
+        n = (1 << 48) + 1
+        conn = f["mesh/cell_connectivity"][:]
+        f["mesh/cell_connectivity"].dims[0].detach_scale(f["mesh/index"])
+        del f["mesh/cell_connectivity"]
+        f["mesh/index"].resize((n,))
+        d = f.create_dataset("mesh/cell_connectivity", data=conn, maxshape=(None,), chunks=(1,),
+                             compression="gzip", compression_opts=1, shuffle=True)
+        d.resize((n,))
+        d.dims[0].attach_scale(f["mesh/index"])
+    cases["hostile_grid_huge"] = {"rules": ["E26"], "reads": [{"cells": 0}]}
     # A point cloud whose fixed coordinates claim 2**40 nodes, none written:
     # the support id hashes them, so a checker must refuse before reading.
     p = os.path.join(out, "hostile_points_huge.gamut")
@@ -1054,8 +1120,7 @@ def hostile_cases(out):
         d.dims[0].attach_scale(f["mesh/node"])
         d.dims[1].attach_scale(f["mesh/axis"])
     cases["hostile_points_huge"] = {"rules": ["E26"], "reads": []}
-    # A nearest model without its upper bounds: evaluating checks the stored
-    # numbers before it looks one up, and refuses (E17).
+    # An incomplete legacy table must still be diagnosed by the validator.
     p = os.path.join(out, "hostile_nearest_missing.gamut")
     shutil.copy(os.path.join(out, "model_nearest.gamut"), p)
     with h5py.File(p, "r+") as f:

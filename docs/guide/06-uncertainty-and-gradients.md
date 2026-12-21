@@ -213,7 +213,12 @@ names the producer chose.
   predicts a spread declares a `std` result exactly as data does.
 - A gradient over many parameters is one derivative per parameter.
 
-Run it: `python examples/06_uncertainty_gradients.py`, or `uncertain` from
-`examples/matlab`, `examples/julia` and `examples/cpp`
-([installing](../install.md) says how to run each). Next:
-[models](07-models.md).
+Source: [Python](https://github.com/bijective-systems-org/gamut/blob/main/examples/06_uncertainty_gradients.py),
+[MATLAB](https://github.com/bijective-systems-org/gamut/blob/main/examples/matlab/uncertain.m),
+[Julia](https://github.com/bijective-systems-org/gamut/blob/main/examples/julia/uncertain.jl),
+[C++](https://github.com/bijective-systems-org/gamut/blob/main/examples/cpp/uncertain.cpp),
+[Rust](https://github.com/bijective-systems-org/gamut/blob/main/examples/rust/uncertain.rs).
+[Run the examples](README.md#run-the-examples) with
+`examples/06_uncertainty_gradients.py` in Python or `uncertain` in the other languages.
+
+Next: [models](07-models.md).

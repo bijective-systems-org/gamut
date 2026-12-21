@@ -3,9 +3,11 @@
 A study file can be much larger than memory. Reads name what they want:
 runs by a condition, and nodes or cells by position or by zone.
 
-The example writes pressure on the cylinder of
-[one mesh](02-one-mesh.md) at three speeds and three circulations, then
-reads the wall pressure of some of the runs, in kilopascals.
+The example writes pressure around the cylinder of
+[one mesh](02-one-mesh.md) at three free stream speeds and three
+circulations, then reads the wall pressure of some of the runs and prints
+it in kilopascals. Pressure is relative to the free stream, so a negative
+value is below the free stream pressure.
 
 ## Reading
 
@@ -17,9 +19,9 @@ with gamut.open("parts.gamut") as study:
     print("chosen:", len(rows), "runs")
     wall = study.categories("surface").index("wall")
     on_wall = np.flatnonzero(study.get_mesh_label("surface") == wall)
-    p_wall = study.get_field("p", rows=rows, nodes=on_wall, units="kPa")
+    p_wall = study.get_field("p", rows=rows, nodes=on_wall) / 1000      # stored in Pa, shown in kPa
     print(f"wall pressure: {p_wall.shape[0]} runs x {p_wall.shape[1]} nodes, lowest {p_wall.min():.3f} kPa")
-    speeds = study.get_parameter("speed", rows=rows, units="km/h")
+    speeds = study.get_parameter("speed", rows=rows) * 3.6               # stored in m s-1, shown in km/h
     print("speeds in km/h:", " ".join(f"{v:.1f}" for v in speeds))
 ```
 
@@ -105,7 +107,7 @@ Each prints:
 
 ```text
 chosen: 4 runs
-wall pressure: 4 runs x 48 nodes, lowest -5.833 kPa
+wall pressure: 4 runs x 48 nodes, lowest -3.003 kPa
 speeds in km/h: 72.0 72.0 144.0 144.0
 ```
 
@@ -129,17 +131,21 @@ codes count from 0 in every language, so a name's code is its place in
 
 ### Units
 
-Values are stored in the units they were written in, which
-`describe(name)` names. In Python, every read takes `units` and converts
-from the stored units; this needs the `units` extra
-(`pip install "bijective-gamut[units]"`, which brings pint), and without it
-a read that asks for other units is refused. MATLAB, Julia, C++ and Rust
-return the stored units, and the programs above convert them.
+Gamut returns each value in its stored units. This example wrote
+`p` in pascals and `speed` in meters per second. The program divides
+pressure by 1000 to display kilopascals and multiplies speed by 3.6 to
+display kilometers per hour.
+
+For a file from someone else, check the declaration first. In Python,
+`study.describe("p")["units"]` gives the pressure unit as written.
+If it differs from what your calculation expects, convert it in your
+application or stop before using the values.
+
+Give `add_run` the numbers in the units you declared. Only a declaration
+pairs a number with its unit, as in `constants={"area": (12.5, "m2")}`.
 
 ## Notes
 
-- In Python, writing converts too: a value given as `(number, "units")`
-  in `add_run` is converted to the declared units before it is stored.
 - Opening a file with four threads (`threads=4` in Python and Julia,
   `'threads', 4` in MATLAB, `gamut::open(path, "r", 4)` in C++,
   `study.set_threads(4)` in Rust)
@@ -151,7 +157,12 @@ return the stored units, and the programs above convert them.
 - Opening a file reads its structure and attributes only. Nothing else is
   read until it is asked for.
 
-Run it: `python examples/08_selecting_parts.py`, or `parts` from
-`examples/matlab`, `examples/julia` and `examples/cpp`
-([installing](../install.md) says how to run each). Next:
-[combining files](09-combining-files.md).
+Source: [Python](https://github.com/bijective-systems-org/gamut/blob/main/examples/08_selecting_parts.py),
+[MATLAB](https://github.com/bijective-systems-org/gamut/blob/main/examples/matlab/parts.m),
+[Julia](https://github.com/bijective-systems-org/gamut/blob/main/examples/julia/parts.jl),
+[C++](https://github.com/bijective-systems-org/gamut/blob/main/examples/cpp/parts.cpp),
+[Rust](https://github.com/bijective-systems-org/gamut/blob/main/examples/rust/parts.rs).
+[Run the examples](README.md#run-the-examples) with
+`examples/08_selecting_parts.py` in Python or `parts` in the other languages.
+
+Next: [combining files](09-combining-files.md).

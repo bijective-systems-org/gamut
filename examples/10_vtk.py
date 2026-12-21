@@ -1,12 +1,12 @@
 """VTK files in and out (needs the `vtk` extra: pip install "bijective-gamut[vtk]").
 
+Run in an empty directory. The example creates runs/, from_vtk.gamut and back/.
 A folder of VTK runs becomes one study with `gamut-vtk import`; a study
 becomes one VTK file per run with `gamut-vtk export`. The same calls are
 available from Python. The first import writes two small tables to fill in:
 the parameters of each run, and the units of each array.
 """
 import os
-import shutil
 
 import numpy as np
 import pyvista as pv
@@ -16,8 +16,8 @@ from _cylinder import pressure, ring
 
 points, cells, t, r = ring()
 folder = "runs"
-shutil.rmtree(folder, ignore_errors=True)                  # start from a clean folder
-os.makedirs(folder)
+os.mkdir(folder)
+os.mkdir("back")
 for k, gamma in enumerate((0.0, 2.0, 4.0)):
     types, offsets, connectivity = cells
     legacy = np.insert(connectivity, offsets[:-1], np.diff(offsets))

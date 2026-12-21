@@ -78,17 +78,23 @@ Result result_from(const Attrs& a, const DsetInfo& info, const std::string& name
   }
   r.model = a.text("model");
   r.output = a.text("output");
-  const auto bits = a.integer("_QuantizeBitRoundNumberOfSignificantBits");
-  if (bits) r.round_bits = static_cast<int>(*bits);
   DType t;
   if (info.is_dataset && dtype_of(info.type, &t)) r.dtype = t;
+  if (const RawAttr* b = a.find("_QuantizeBitRoundNumberOfSignificantBits")) {
+    if (b->exact_int && b->value.kind() == AttrValue::Kind::Int) {
+      r.rounding = RoundDeclaration{b->value.as_int(),
+                                    b->type.size == 4 ? DType::Int32 : DType::Int64};
+    } else {
+      r.rounding = RoundDeclaration{0, std::nullopt};
+    }
+  }
   return r;
 }
 
 
 }  // namespace
 
-Schema load_schema(const File& f, const std::string& path) {
+Schema load_root(const File& f, const std::string& path) {
   Schema s;
   const Attrs root{f.attributes("/")};
   const std::string format = root.text("format");
@@ -96,7 +102,8 @@ Schema load_schema(const File& f, const std::string& path) {
        format.empty() ? "\"" + path + "\" has no format attribute; it is not a "
                                       "file of this format"
                       : "\"" + path + "\" is " + format +
-                            ", and this library reads gamut/1");
+                            ", but this reader expects gamut/1" +
+                            (format == "gamut/2" ? ". Use the exchange interface" : ""));
   s.kind = root.text("kind");
   s.writer = root.text("writer");
   s.created = root.text("created");
@@ -112,6 +119,20 @@ Schema load_schema(const File& f, const std::string& path) {
   // The notice is queued as soon as the root is read, so a file refused
   // below for its structure (E22, say) still shows its marking.
   marking_opened(s, path);
+  return s;
+}
+
+void check_root_text(const File& f, const std::string& name) {
+  const htri_t present = H5Aexists_by_name(f.get(), "/", name.c_str(), H5P_DEFAULT);
+  need(present >= 0, "E3", "cannot check " + name, name);
+  if (present == 0) return;
+  const auto a = f.attributes("/", name.c_str());
+  need(a.size() == 1 && is_spec_text(a.front()), "E3",
+       name + " must be a scalar UTF-8 string (spec section 9.2)", name);
+}
+
+Schema load_schema(const File& f, const std::string& path) {
+  Schema s = load_root(f, path);
   const DsetInfo row = f.dataset_shape("/row");
   s.rows = row.is_dataset && row.shape.size() == 1
                ? static_cast<std::int64_t>(row.shape[0])
@@ -138,7 +159,7 @@ Schema load_schema(const File& f, const std::string& path) {
     bytes_left -= s.tables[m.name].size() * f.dataset_info(p, false).type.size;
     for (const std::string& entry : s.tables[m.name]) {
       need(entry.find('\0') == std::string::npos && valid_utf8(entry), "E4",
-           p + ": a category name is not valid UTF-8 or holds a NUL", p);
+           p + ": a category name is not valid UTF-8 or holds a NUL", concept_path(p));
     }
   }
   for (const Member& m : f.members("/")) {
@@ -400,7 +421,9 @@ std::vector<std::pair<std::string, std::string>> Reader::describe(
     add("vector", r->vector);
     add("model", r->model);
     add("output", r->output);
-    if (r->round_bits >= 0) add("round_bits", format_i64(r->round_bits));
+    if (r->rounding && r->rounding->dtype) {
+      add("round_bits", format_i64(r->rounding->bits));
+    }
   } else if (const MeshLabel* m = s.mesh_label(path)) {
     add("kind", "mesh_label");
     add("location", m->where);
@@ -451,7 +474,7 @@ std::pair<std::int64_t, std::int64_t> Reader::span(const std::string& cumulative
 
 std::vector<std::int64_t> Reader::row_instances(const Selection& runs) const {
   const std::int64_t n = runs.count(schema_.rows, "rows");
-  std::vector<std::int64_t> out(checked_count("/mesh/row_instance", 8, {n}));
+  std::vector<std::int64_t> out(checked_count("mesh/row_instance", 8, {n}));
   if (n > 0) file_->read("/mesh/row_instance", DType::Int64, {runs}, out.data(), out.size() * 8);
   return out;
 }

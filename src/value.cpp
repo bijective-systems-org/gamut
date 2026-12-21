@@ -5,6 +5,11 @@
 namespace gamut_core {
 namespace internal {
 
+bool array_dtype(DType t, Codec c) {
+  return t == DType::Int8 || t == DType::Int32 || t == DType::Int64 || t == DType::Float64 ||
+         (c == Codec::Exchange && t == DType::UInt8);
+}
+
 Value Value::boolean(bool v) {
   Value x;
   x.kind_ = Kind::Bool;
@@ -35,10 +40,10 @@ Value Value::text(std::string v) {
 
 Value Value::numbers(DType dtype, std::vector<std::int64_t> shape,
                      std::vector<unsigned char> bytes) {
-  if (dtype != DType::Int8 && dtype != DType::Int32 && dtype != DType::Int64 &&
-      dtype != DType::Float64) {
+  if (!array_dtype(dtype, Codec::Exchange)) {
     throw Error("E18", std::string("model data arrays are int8 (booleans), int32, int64 or "
-                                   "float64, not ") + dtype_name(dtype));
+                                   "float64, or uint8 bytes in a gamut/2 contract, not ") +
+                           dtype_name(dtype));
   }
   Value x;
   x.kind_ = Kind::Numbers;

@@ -1,0 +1,2169 @@
+// The C interface to gamut/2 (gamut/exchange.h):
+// each function checks the caller's counts and buffers, catches every
+// exception at the boundary and turns it into a gamut_error.
+#include "gamut/exchange.h"
+
+#include <cstdint>
+#include <cstring>
+#include <exception>
+#include <iterator>
+#include <memory>
+#include <optional>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "capi_common.hpp"
+#include "exchange_capi.hpp"
+#include "identify.hpp"
+#include "notice.hpp"
+#include "publish.hpp"
+#include "revision.hpp"
+#include "study.hpp"
+#include "types.hpp"
+
+using gamut_core::DType;
+using gamut_core::Error;
+namespace ex = gamut_core::exchange;
+
+namespace {
+
+using gamut_core::internal::clear;
+using gamut_core::internal::fail;
+using gamut_core::internal::hdf5_mutex;
+using gamut_core::internal::Lock;
+using namespace gamut_core::exchange::capi;
+
+void room(std::size_t have, std::size_t most, const char* what) {
+  if (have >= most) {
+    throw Error("X11", std::string("the study already holds ") + std::to_string(have) + " " +
+                           what + ", the most gamut/2 takes");
+  }
+}
+
+// A caller's count of the elements of a piece the study is to hold, checked
+// against `most`, then against the bytes the study would hold with them
+// (ex::check_bytes_with), before any array of the piece is copied.
+void piece_room(const ex::Study& study, ex::Piece piece, int64_t n, std::size_t most,
+                const char* what) {
+  ex::check_bytes_with(study, piece, count_in(n, most, what));
+}
+
+template <class T>
+const T& at_index(const std::vector<T>& items, int64_t index, const char* what) {
+  need(index >= 0 && static_cast<std::uint64_t>(index) < items.size(),
+       std::string("there is no ") + what + " " + std::to_string(index) + "; the study has " +
+           std::to_string(items.size()));
+  return items[static_cast<std::size_t>(index)];
+}
+
+// A caller's array of n strings, the count checked against `most` before
+// any is read, and each string as text_in reads it.
+std::vector<std::string> names_in(const char* const* names, int64_t n, std::size_t most,
+                                  const char* what) {
+  const std::size_t count = count_in(n, most, what);
+  std::vector<std::string> out;
+  if (count == 0) return out;
+  need(names != nullptr, std::string("the pointer to the ") + what + " is NULL");
+  out.reserve(count);
+  for (std::size_t k = 0; k < count; ++k) {
+    need(names[k] != nullptr, std::string("entry ") + std::to_string(k) + " of the " + what +
+                                  " is NULL");
+    out.push_back(text_in(names[k], kMaxInputBytes, what));
+  }
+  return out;
+}
+
+// A new quantity from the caller's strings, declared to the study it joins
+// (ex::QuantitySupply), of values of `dtype`. No value is read.
+ex::QuantitySupply declare_quantity(const ex::Study& study, const char* name, const char* units,
+                                    const char* support, std::vector<std::string> axes,
+                                    DType dtype = DType::Float64,
+                                    std::optional<ex::Association> at = {}) {
+  room(study.quantities.size(), ex::kMaxQuantities, "quantities");
+  ex::Quantity q;
+  q.name = text_in(name, kMaxInputBytes, "the name");
+  q.units = text_in(units, kMaxInputBytes, "the units");
+  q.support = text_in(support, kMaxInputBytes, "the support");
+  q.association = at.value_or(q.support.empty() ? ex::Association::Row : ex::Association::Node);
+  q.axes = std::move(axes);
+  q.values = ex::QuantityValues::none(dtype);
+  return ex::QuantitySupply(study, std::move(q));
+}
+
+// A caller's stored width of label codes: GAMUT_INT32 or GAMUT_INT64,
+// the core's DType numbers. Any other is refused before anything else is
+// read.
+DType label_dtype_in(int code) {
+  DType t = DType::Int32;
+  need(gamut_core::dtype_from_int(code, &t) && (t == DType::Int32 || t == DType::Int64),
+       "dtype " + std::to_string(code) +
+           " is not a width of label codes; it is GAMUT_INT32 or GAMUT_INT64");
+  return t;
+}
+
+// The caller's n codes, read as T, the type its dtype names; each widens
+// exactly to the int64 the core holds.
+template <class T>
+std::vector<std::int64_t> codes_in(const void* codes, std::size_t n) {
+  if (n == 0) return {};
+  need(codes != nullptr, "the pointer to the codes is NULL");
+  const T* p = static_cast<const T*>(codes);
+  return std::vector<std::int64_t>(p, p + n);
+}
+
+// An optional link from the caller: NULL clears it; any other string,
+// "" included, is the name it gives.
+std::optional<std::string> link_in(const char* label) {
+  if (label == nullptr) return std::nullopt;
+  return text_in(label, kMaxInputBytes, "the label");
+}
+
+// Reports an optional link: present and filled, or absent and untouched.
+void link_out(const std::optional<std::string>& link, int* present, char* label,
+              std::size_t label_size) {
+  if (link) text_fits(*link, label, label_size, "the label");
+  put(present, link ? 1 : 0);
+  if (link) text_out(*link, label, label_size, "the label");
+}
+
+// The caller's values and codes, each pointer checked only when its count,
+// already decided, reads from it.
+void check_pointers(const void* values, std::size_t n, const void* reasons, std::size_t n_codes) {
+  need(n == 0 || values != nullptr, "the pointer to the values is NULL");
+  need(n_codes == 0 || reasons != nullptr, "the pointer to the reason codes is NULL");
+}
+
+// One quantity, of any shape, supplied whole as values of T, the type it is
+// declared with. Its shape and the caller's counts are decided before any
+// value or reason is read.
+template <class T>
+void add_quantity_to(ex::Study& study, const char* name, const char* units, const char* support,
+                     std::vector<std::string> axes, const T* values, int64_t n_values,
+                     const std::uint8_t* reasons = nullptr, int64_t n_reasons = 0,
+                     std::optional<ex::Association> at = {}) {
+  ex::QuantitySupply supply =
+      declare_quantity(study, name, units, support, std::move(axes), ex::value_dtype<T>(), at);
+  const std::size_t n = count_in(n_values, ex::kMaxValues, "values");
+  const std::size_t n_codes = count_in(n_reasons, ex::kMaxValues, "reason codes");
+  supply.check_whole(n, n_codes);
+  check_pointers(values, n, reasons, n_codes);
+  supply.append(values, n, n_codes == 0 ? nullptr : reasons);
+  supply.add_to(study);
+}
+
+// A constant: its one value read as T, the type it is declared with, once
+// its declaration is decided against the study.
+template <class T>
+void add_constant_to(ex::Study& study, const char* name, const char* units, const T* value) {
+  auto supply = declare_quantity(study, name, units, nullptr, {}, ex::value_dtype<T>(),
+                                 ex::Association::Constant);
+  supply.check_whole(1, 0);
+  need(value != nullptr, "the pointer to the value is NULL");
+  supply.append(value, 1, nullptr);
+  supply.add_to(study);
+}
+
+// An undeclared part is NULL. Reject an explicit empty string before
+// the core's internal representation would make them indistinguishable.
+std::string optional_text_in(const char* part, const char* what) {
+  if (part == nullptr) return std::string();
+  std::string given = text_in(part, kMaxInputBytes, what);
+  if (given.empty()) {
+    throw Error("X2", std::string(what) + " is empty. Use NULL to omit it");
+  }
+  return given;
+}
+
+std::size_t missing_in(const ex::Quantity& q) {
+  std::size_t n = 0;
+  for (const std::uint8_t code : q.reasons) {
+    if (code != ex::kPresent) ++n;
+  }
+  return n;
+}
+
+// Values are never read without their reasons when `missing` of those read
+// are missing, so a NaN is never taken for a number.
+void coupled(const ex::Quantity& q, const void* values, const void* reasons, std::size_t missing) {
+  need(values == nullptr || reasons != nullptr || missing == 0,
+       "\"" + q.name + "\" is missing " + std::to_string(missing) +
+           " of the values read; its values are read with their reasons");
+}
+
+// A caller's spans, the count checked before any is read: at most one per
+// dimension besides the rows.
+std::vector<ex::Span> spans_in(const gamut_exchange_span* spans, int64_t n) {
+  const std::size_t count = count_in(n, ex::kMaxQuantityAxes + 1, "spans");
+  std::vector<ex::Span> out;
+  if (count == 0) return out;
+  need(spans != nullptr, "the pointer to the spans is NULL");
+  out.reserve(count);
+  for (std::size_t k = 0; k < count; ++k) {
+    need(spans[k].dimension != nullptr,
+         "the dimension of span " + std::to_string(k) + " is NULL");
+    out.push_back({text_in(spans[k].dimension, kMaxInputBytes, "the dimension"), spans[k].start,
+                   spans[k].count});
+  }
+  return out;
+}
+
+// Room for one more axis of n positions, decided before they are copied.
+void axis_room(const ex::Study& study, int64_t n, std::size_t most, const char* what) {
+  room(study.axes.size(), ex::kMaxAxes, "axes");
+  piece_room(study, ex::Piece::Axis, n, most, what);
+}
+
+void add_axis_to(ex::Study& study, ex::Axis a) {
+  ex::check_unused(study, a.name, ex::axis_path(a.name));
+  ex::check_axis(a);
+  study.axes.push_back(std::move(a));
+}
+
+// A support for a call that describes fixed supports only (`call`): a
+// changing one is refused, never described as one set of sites.
+const ex::Support& fixed_support_at(const gamut_exchange* s, int64_t index, const char* call) {
+  const ex::Support& sup = at_index(study_of(s).supports, index, "support");
+  ex::check_fixed(sup, call);
+  return sup;
+}
+
+// A changing support for a call that describes its catalog or selection.
+const ex::Support& changing_support_at(const gamut_exchange* s, int64_t index, const char* call) {
+  const ex::Support& sup = at_index(study_of(s).supports, index, "support");
+  need(!sup.moving(), "\"" + sup.name + "\" has moving sites; use gamut_exchange_moving_support");
+  need(sup.changing(), "\"" + sup.name + "\" is a fixed support; " + call +
+                           " describes a changing support only, and "
+                           "gamut_exchange_support_sites reads a fixed one");
+  return sup;
+}
+
+// A quantity for a call that describes its values as [rows, sites, ...]
+// (`call`): cells and changing supports need their own readers.
+const ex::Quantity& fixed_quantity_at(const gamut_exchange* s, int64_t index, const char* call) {
+  const ex::Study& study = study_of(s);
+  const ex::Quantity& q = at_index(study.quantities, index, "quantity");
+  ex::check_fixed(study, q, call);
+  need(q.association != ex::Association::Cell,
+       q.name + " is a cell field; use gamut_exchange_cell_block");
+  return q;
+}
+
+const ex::Quantity& quantity_at(const gamut_exchange* s, int64_t index) {
+  return at_index(study_of(s).quantities, index, "quantity");
+}
+
+// A quantity for a float64 call whose description implies values per row
+// (`call`): a constant, one value without rows, is refused, never read as a
+// scalar of one row.
+const ex::Quantity& row_quantity_at(const gamut_exchange* s, int64_t index, const char* call) {
+  const ex::Quantity& q = fixed_quantity_at(s, index, call);
+  need(q.association != ex::Association::Constant,
+       "\"" + q.name + "\" is a constant, one value without rows; " + call +
+           " describes values per row. gamut_exchange_quantity_info gives its rank, 0, and "
+           "gamut_exchange_quantity_typed_values reads its value");
+  return q;
+}
+
+// The caller's outputs of a block, shared by every block call.
+struct BlockOut {
+  int64_t* extents;
+  int64_t extents_capacity;
+  void* values;
+  int64_t values_capacity;
+  uint8_t* reasons;
+  int64_t reasons_capacity;
+  int64_t* n_values;
+  int64_t* n_missing;
+};
+
+struct BlockCount {
+  std::size_t values = 0;
+  std::size_t missing = 0;
+};
+
+// Decide every requested output before writing any. A shape or count
+// alone needs no values buffer.
+BlockCount check_block_out(const ex::Quantity& q, const ex::Block& block, const BlockOut& o,
+                           DType dtype) {
+  need(o.values == nullptr || dtype == q.values.dtype(),
+       "the values buffer must match the quantity's element type");
+  BlockCount c;
+  // Within the quantity's own values, so within kMaxValues.
+  c.values = static_cast<std::size_t>(block.shape.size.values());
+  if (!q.reasons.empty() &&
+      (o.n_missing != nullptr || (o.values != nullptr && o.reasons == nullptr))) {
+    block.each_run([&](std::size_t from, std::size_t run) {
+      for (std::size_t k = from; k < from + run; ++k) {
+        if (q.reasons[k] != ex::kPresent) ++c.missing;
+      }
+    });
+  }
+  coupled(q, o.values, o.reasons, c.missing);
+  fits(o.extents, o.extents_capacity, block.shape.dims.size(), "the extents");
+  fits(o.values, o.values_capacity, c.values, "the values");
+  fits(o.reasons, o.reasons_capacity, c.values, "the reason codes");
+  return c;
+}
+
+// Writes what check_block_out decided; nothing here throws.
+void write_block(const ex::Quantity& q, const ex::Block& block, const BlockCount& c,
+                 const BlockOut& o) {
+  if (o.extents != nullptr) {
+    for (std::size_t d = 0; d < block.shape.dims.size(); ++d) {
+      o.extents[d] = static_cast<int64_t>(block.shape.dims[d].extent);
+    }
+  }
+  put(o.n_values, count_of(c.values));
+  put(o.n_missing, count_of(c.missing));
+  if (o.values == nullptr && o.reasons == nullptr) return;
+  auto* out = static_cast<unsigned char*>(o.values);
+  const std::size_t width = gamut_core::dtype_size(q.values.dtype());
+  const auto* data = q.values.visit([](const auto& v) {
+    return reinterpret_cast<const unsigned char*>(v.data());
+  });
+  std::size_t to = 0;
+  block.each_run([&](std::size_t from, std::size_t run) {
+    if (o.values != nullptr) {
+      std::memcpy(out + to * width, data + from * width, run * width);
+    }
+    if (o.reasons != nullptr) {
+      if (q.reasons.empty()) {
+        std::memset(o.reasons + to, ex::kPresent, run);
+      } else {
+        std::memcpy(o.reasons + to, q.reasons.data() + from, run);
+      }
+    }
+    to += run;
+  });
+}
+
+const ex::Axis& axis_of(const gamut_exchange* s, int64_t index, ex::AxisKind kind) {
+  const ex::Axis& a = at_index(study_of(s).axes, index, "axis");
+  need(a.kind == kind, "\"" + a.name + "\" is a " +
+                           (a.kind == ex::AxisKind::Coordinates ? "coordinate"
+                            : a.kind == ex::AxisKind::Index ? "positional" : "label") +
+                           " axis");
+  return a;
+}
+
+ex::Association mesh_association(int dimension) {
+  need(dimension == GAMUT_EXCHANGE_SITE_DIMENSION || dimension == GAMUT_EXCHANGE_CELL_DIMENSION,
+       "a mesh label needs GAMUT_EXCHANGE_SITE_DIMENSION or GAMUT_EXCHANGE_CELL_DIMENSION");
+  return dimension == GAMUT_EXCHANGE_CELL_DIMENSION ? ex::Association::Cell : ex::Association::Node;
+}
+
+template <class Label>
+void label_category_out(const Label& l, int64_t position, char* category, size_t category_size,
+                        size_t* length) {
+  need(position >= 0 && static_cast<std::uint64_t>(position) < l.categories.size(),
+       "there is no category " + std::to_string(position) + "; \"" + l.name + "\" has " +
+           std::to_string(l.categories.size()));
+  const std::string& v = l.categories[static_cast<std::size_t>(position)];
+  text_fits(v, category, category_size, "the category");
+  put(length, v.size());
+  text_out(v, category, category_size, "the category");
+}
+
+template <class Label>
+void label_codes_out(const Label& l, int dtype, void* codes, int64_t capacity, int64_t* n_codes) {
+  // The caller names the width its buffer holds; only the label's own
+  // fills it, so no code is given in another width.
+  const DType want = label_dtype_in(dtype);
+  need(want == l.dtype, "\"" + l.name + "\" stores " + gamut_core::dtype_name(l.dtype) +
+                            " codes and " + gamut_core::dtype_name(want) +
+                            " codes are asked for; use the declared width");
+  const std::size_t n = l.codes.size();
+  fits(codes, capacity, n, "the codes");
+  put(n_codes, count_of(n));
+  if (codes == nullptr) return;
+  if (l.dtype == DType::Int64) {
+    array_out(l.codes, static_cast<std::int64_t*>(codes), capacity, "the codes");
+  } else {
+    // The core checked every code against the declared width.
+    auto* out = static_cast<std::int32_t*>(codes);
+    for (std::size_t r = 0; r < n; ++r) out[r] = static_cast<std::int32_t>(l.codes[r]);
+  }
+}
+
+int add_typed_quantity(std::optional<ex::Association> at, gamut_exchange* s, const char* name,
+                       const char* units, const char* support, const char* const* axes,
+                       int64_t n_axes, int dtype, const void* values, int64_t n_values,
+                       const uint8_t* reasons, int64_t n_reasons, gamut_error* err) {
+  try {
+    clear(err);
+    ex::Study& study = buildable(s);
+    // The type first: it says what the caller's array holds, which is read
+    // as that type and no other.
+    const DType type = quantity_dtype_in(dtype);
+    std::vector<std::string> names = names_in(axes, n_axes, ex::kMaxQuantityAxes, "axes");
+    switch (type) {
+      case DType::Float32:
+        add_quantity_to(study, name, units, support, std::move(names),
+                        static_cast<const float*>(values), n_values, reasons, n_reasons, at);
+        break;
+      case DType::Int64:
+        add_quantity_to(study, name, units, support, std::move(names),
+                        static_cast<const std::int64_t*>(values), n_values, reasons, n_reasons, at);
+        break;
+      default:
+        add_quantity_to(study, name, units, support, std::move(names),
+                        static_cast<const double*>(values), n_values, reasons, n_reasons, at);
+        break;
+    }
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+const std::optional<ex::Cells>& shared_cells_at(const gamut_exchange* s, int64_t index) {
+  const auto& sup = at_index(study_of(s).supports, index, "support");
+  need(!sup.changing() || !sup.cells,
+       sup.name + " has cells local to each instance. Use gamut_exchange_changing_cells");
+  return sup.cells;
+}
+
+void copy_cells(const ex::Cells& cells, int64_t* cell_ids, int64_t ids_capacity,
+                uint8_t* types, int64_t types_capacity, int64_t* offsets, int64_t offsets_capacity,
+                int64_t* node_ids, int64_t nodes_capacity) {
+  fits(cell_ids, ids_capacity, cells.ids.size(), "the cell IDs");
+  fits(types, types_capacity, cells.types.size(), "the cell types");
+  fits(offsets, offsets_capacity, cells.offsets.size(), "the cell offsets");
+  fits(node_ids, nodes_capacity, cells.node_ids.size(), "the cell node IDs");
+  array_out(cells.ids, cell_ids, ids_capacity, "the cell IDs");
+  array_out(cells.types, types, types_capacity, "the cell types");
+  array_out(cells.offsets, offsets, offsets_capacity, "the cell offsets");
+  array_out(cells.node_ids, node_ids, nodes_capacity, "the cell node IDs");
+}
+
+// The dense row/node reader and both segmented readers use the same
+// buffer checks. A site-only reader must never return cell samples.
+int read_block(ex::Association expected, const gamut_exchange* s, int64_t index,
+               const char* support, const int64_t* row_ids, int64_t n_rows,
+               const gamut_exchange_span* spans, int64_t n_spans, int64_t* extents,
+               int64_t extents_capacity, int dtype, void* values, int64_t values_capacity,
+               uint8_t* reasons, int64_t reasons_capacity, int64_t* instance_ids,
+               int64_t ids_capacity, int64_t* row_offsets, int64_t offsets_capacity,
+               int64_t* n_values, int64_t* n_missing, gamut_error* err) {
+  try {
+    clear(err);
+    const ex::Study& study = study_of(s);
+    need(support || expected != ex::Association::Cell,
+         "a changing cell field requires the support name");
+    const ex::Quantity& q = support ? quantity_at(s, index)
+                                    : fixed_quantity_at(s, index, "gamut_exchange_quantity_block");
+    const DType type = quantity_dtype_in(dtype);
+    if (support == nullptr) {
+      need(!instance_ids && !row_offsets, "a dense block has no instance IDs or row offsets");
+    } else {
+      ex::check_changing(study, q, text_in(support, kMaxInputBytes, "the support"), expected);
+    }
+    const std::size_t n = count_in(n_rows, ex::kMaxRows, "row IDs");
+    // Samples leave only with the boundaries of the rows they were read for.
+    need(!support || (values == nullptr && reasons == nullptr) ||
+             (row_offsets != nullptr && (n == 0 || instance_ids != nullptr)),
+         "values and reason codes of \"" + q.name +
+             "\" are returned only with the row offsets and instance IDs of the same rows");
+    fits(instance_ids, ids_capacity, n, "the instance IDs");
+    fits(row_offsets, offsets_capacity, n + 1, "the row offsets");
+    const ex::Block block =
+        ex::select_block(study, q, array_in(row_ids, n_rows, ex::kMaxRows, "row IDs"),
+                         spans_in(spans, n_spans));
+    const BlockOut o{extents, extents_capacity, values,   values_capacity,
+                     reasons, reasons_capacity, n_values, n_missing};
+    write_block(q, block, check_block_out(q, block, o, type), o);
+    if (support == nullptr) return 0;
+    // The offsets and IDs of the block's own segments, in its row order.
+    array_out(block.instance_ids, instance_ids, ids_capacity, "the instance IDs");
+    if (row_offsets != nullptr) {
+      int64_t at = 0;
+      row_offsets[0] = 0;
+      for (std::size_t k = 0; k < block.segments.size(); ++k) {
+        at += static_cast<int64_t>(block.segments[k].count);
+        row_offsets[k + 1] = at;
+      }
+    }
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+}  // namespace
+
+namespace gamut_core {
+namespace exchange {
+namespace capi {
+
+KeyedNotes notes_in(const gamut_exchange_note* notes, int64_t count) {
+  const auto size = count_in(count, kMaxKeyedNotes, "public notes");
+  need(notes || !size, "the notes pointer is NULL");
+  KeyedNotes result;
+  std::size_t bytes = 0;
+  for (std::size_t i = 0; i < size; ++i) {
+    const auto& n = notes[i];
+    const auto key = text_in(n.key, kMaxNameBytes, "the note key");
+    auto entry = result.try_emplace(key);
+    if (!entry.second) throw Error("X3", "duplicate note key " + key, keyed_note_path(key));
+    auto& value = entry.first->second;
+    switch (n.kind) {
+      case GAMUT_EXCHANGE_NOTE_TEXT:
+        need(n.text != nullptr, "the note text is NULL");
+        value = text_in(n.text, kMaxInputBytes, "the note text");
+        break;
+      case GAMUT_EXCHANGE_NOTE_INT64: value = n.integer; break;
+      case GAMUT_EXCHANGE_NOTE_FLOAT64: value = n.real; break;
+      default: throw Error("", "unknown public note kind " + std::to_string(n.kind));
+    }
+    count_note_bytes(bytes, key, value);
+  }
+  check_keyed_notes(result);
+  return result;
+}
+
+void note_out(const KeyedNotes& notes, int64_t index, char* key, std::size_t key_size, int* kind,
+              char* text, std::size_t text_size, int64_t* integer, double* real) {
+  need(index >= 0 && index < count_of(notes.size()), "public note index out of range");
+  const auto& entry = *std::next(notes.begin(), index);
+  const auto* str = std::get_if<std::string>(&entry.second);
+  if (str) text_fits(*str, text, text_size, "the note text");
+  text_out(entry.first, key, key_size, "the note key");
+  if (str) {
+    put(kind, int{GAMUT_EXCHANGE_NOTE_TEXT});
+    text_out(*str, text, text_size, "the note text");
+  } else if (const auto* number = std::get_if<int64_t>(&entry.second)) {
+    put(kind, int{GAMUT_EXCHANGE_NOTE_INT64});
+    put(integer, *number);
+  } else {
+    put(kind, int{GAMUT_EXCHANGE_NOTE_FLOAT64});
+    put(real, std::get<double>(entry.second));
+  }
+}
+
+}  // namespace capi
+}  // namespace exchange
+}  // namespace gamut_core
+
+extern "C" {
+
+const char* gamut_exchange_format(void) { return ex::kExchangeFormat; }
+
+int gamut_exchange_identify(const char* path, int* reader, gamut_error* err) {
+  const gamut_core::internal::DeliverNotices notices;
+  try {
+    clear(err);
+    need(reader != nullptr, "reader is NULL");
+    *reader = 0;
+    const Lock lock(hdf5_mutex());
+    switch (ex::identify(text_in(path, kMaxPathBytes, "the path"))) {
+      case ex::ReaderKind::LegacyData:
+        *reader = GAMUT_EXCHANGE_V1_DATA;
+        break;
+      case ex::ReaderKind::LegacyModel:
+        *reader = GAMUT_EXCHANGE_V1_MODEL;
+        break;
+      case ex::ReaderKind::Study:
+        *reader = GAMUT_EXCHANGE_STUDY;
+        break;
+      case ex::ReaderKind::Contract:
+        *reader = GAMUT_EXCHANGE_CONTRACT;
+        break;
+    }
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_new(gamut_exchange** out, gamut_error* err) {
+  try {
+    clear(err);
+    need(out != nullptr, "out is NULL");
+    *out = new gamut_exchange();
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+void gamut_exchange_release(gamut_exchange* s) { delete s; }
+
+int gamut_exchange_set_text(gamut_exchange* s, const char* key, const char* value,
+                            gamut_error* err) {
+  try {
+    clear(err);
+    ex::Study& study = buildable(s);
+    ex::Metadata next = study.metadata;
+    auto* slot = text_slot(next, text_in(key, ex::kMaxNameBytes, "the key"));
+    if (value == nullptr) {
+      slot->reset();
+    } else {
+      *slot = text_in(value, kMaxInputBytes, "the value");
+    }
+    ex::check_metadata(next);
+    study.metadata = std::move(next);
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_set_notes(gamut_exchange* s, const gamut_exchange_note* notes,
+                             int64_t count, gamut_error* err) {
+  try {
+    clear(err);
+    ex::Study& study = buildable(s);
+    study.metadata.keyed_notes = notes_in(notes, count);
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_note_count(const gamut_exchange* s, int64_t* count, gamut_error* err) {
+  try {
+    clear(err);
+    put(count, count_of(study_of(s).metadata.keyed_notes.size()));
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_note_at(
+    const gamut_exchange* s, int64_t index, char* key, size_t key_size, int* kind,
+    char* text, size_t text_size, int64_t* integer, double* real, gamut_error* err) {
+  try {
+    clear(err);
+    note_out(study_of(s).metadata.keyed_notes, index, key, key_size, kind, text, text_size,
+             integer, real);
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_set_revision(gamut_exchange* s, int64_t revision, int has_parent,
+                                int64_t parent_revision, gamut_error* err) {
+  try {
+    clear(err);
+    ex::Study& study = buildable(s);
+    ex::Metadata next = study.metadata;
+    next.revision = revision;
+    next.parent_revision = has_parent != 0 ? std::optional<std::int64_t>(parent_revision)
+                                           : std::nullopt;
+    ex::check_metadata(next);
+    study.metadata = std::move(next);
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_set_rows(gamut_exchange* s, const int64_t* ids, int64_t n, gamut_error* err) {
+  try {
+    clear(err);
+    ex::Study& study = buildable(s);
+    ex::check_replacement_rows(study, count_in(n, ex::kMaxRows, "row IDs"));
+    std::vector<std::int64_t> rows = array_in(ids, n, ex::kMaxRows, "row IDs");
+    ex::check_rows(rows);
+    study.rows = std::move(rows);
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_add_support(gamut_exchange* s, const char* name, const char* units,
+                               const int64_t* site_ids, int64_t n_sites, const double* points,
+                               int64_t n_point_values, gamut_error* err) {
+  return gamut_exchange_add_support_nd(s, name, units, 2, site_ids, n_sites, points,
+                                       n_point_values, err);
+}
+
+int gamut_exchange_add_support_nd(
+    gamut_exchange* s, const char* name, const char* units, int64_t dimensions,
+    const int64_t* site_ids, int64_t n_sites, const double* points, int64_t n_point_values,
+    gamut_error* err) {
+  try {
+    clear(err);
+    ex::Study& study = buildable(s);
+    room(study.supports.size(), ex::kMaxSupports, "supports");
+    ex::Support sup;
+    sup.name = text_in(name, kMaxInputBytes, "the name");
+    sup.units = text_in(units, kMaxInputBytes, "the units");
+    const auto count = count_in(n_sites, ex::kMaxSites, "site IDs");
+    sup.dimensions = count_in(dimensions, SIZE_MAX, "dimensions");
+    ex::check_site_counts(count, count_in(n_point_values, ex::kMaxDimensions * ex::kMaxSites, "coordinates"),
+                          ex::support_path(sup.name), sup.dimensions);
+    ex::check_bytes_with(study, ex::Piece::Support, count, sup.dimensions);
+    sup.site_ids = array_in(site_ids, n_sites, ex::kMaxSites, "site IDs");
+    sup.points = array_in(points, n_point_values, ex::kMaxDimensions * ex::kMaxSites, "coordinates");
+    ex::check_unused(study, sup.name, ex::support_path(sup.name));
+    ex::check_support(sup);
+    study.supports.push_back(std::move(sup));
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_set_cells(
+    gamut_exchange* s, const char* support, const int64_t* cell_ids, int64_t n_cells,
+    const uint8_t* types, int64_t n_types, const int64_t* offsets, int64_t n_offsets,
+    const int64_t* node_ids, int64_t n_node_ids, gamut_error* err) {
+  try {
+    clear(err);
+    ex::Study& study = buildable(s);
+    const auto name = text_in(support, kMaxInputBytes, "the support");
+    const auto count = count_in(n_cells, ex::kMaxSites, "cell IDs");
+    const auto refs = count_in(n_node_ids, ex::kMaxValues, "cell node IDs");
+    ex::check_cell_counts(count, count_in(n_types, ex::kMaxSites, "cell types"),
+                          count_in(n_offsets, ex::kMaxSites + 1, "cell offsets"),
+                          refs, ex::support_path(name));
+    ex::check_cell_bytes_with(study, count, refs);
+    ex::set_cells(study, name, {array_in(cell_ids, n_cells, ex::kMaxSites, "cell IDs"),
+                                array_in(types, n_types, ex::kMaxSites, "cell types"),
+                                array_in(offsets, n_offsets, ex::kMaxSites + 1, "cell offsets"),
+                                array_in(node_ids, n_node_ids, ex::kMaxValues, "cell node IDs")});
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_set_changing_cells(
+    gamut_exchange* s, const char* support, const int64_t* instance_offsets, int64_t n_boundaries,
+    const int64_t* cell_ids, int64_t n_cells, const uint8_t* types, int64_t n_types,
+    const int64_t* offsets, int64_t n_offsets, const int64_t* node_ids, int64_t n_node_ids,
+    gamut_error* err) {
+  try {
+    clear(err);
+    ex::Study& study = buildable(s);
+    const auto name = text_in(support, kMaxInputBytes, "the support");
+    const ex::ChangingCellCounts counts{
+        count_in(n_cells, ex::kMaxSites, "cell IDs"),
+        count_in(n_types, ex::kMaxSites, "cell types"),
+        count_in(n_offsets, ex::kMaxSites + 1, "cell offsets"),
+        count_in(n_node_ids, ex::kMaxValues, "cell node IDs"),
+        count_in(n_boundaries, ex::kMaxSites + 1, "instance boundaries")};
+    ex::check_changing_cell_bytes_with(study, name, counts);
+    ex::set_changing_cells(
+        study, name, {array_in(cell_ids, n_cells, ex::kMaxSites, "cell IDs"),
+                      array_in(types, n_types, ex::kMaxSites, "cell types"),
+                      array_in(offsets, n_offsets, ex::kMaxSites + 1, "cell offsets"),
+                      array_in(node_ids, n_node_ids, ex::kMaxValues, "cell node IDs"),
+                      array_in(instance_offsets, n_boundaries, ex::kMaxSites + 1,
+                               "instance boundaries")});
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_add_moving_support(
+    gamut_exchange* s, const char* name, const char* units, int64_t dimensions,
+    const int64_t* instance_ids, int64_t n_instances, const int64_t* site_ids, int64_t n_sites,
+    const double* points, int64_t n_point_values, const int64_t* selectors, int64_t n_selectors,
+    const char* group, gamut_error* err) {
+  try {
+    clear(err);
+    ex::Study& study = buildable(s);
+    ex::Support sup;
+    sup.kind = ex::SupportKind::Moving;
+    room(study.supports.size(), ex::kMaxSupports, "supports");
+    sup.name = text_in(name, kMaxInputBytes, "the name");
+    sup.units = text_in(units, kMaxInputBytes, "the units");
+    sup.group = link_in(group);
+    sup.dimensions = count_in(dimensions, SIZE_MAX, "dimensions");
+    // Check the whole shape and the study budget before touching a buffer.
+    const ex::MovingCounts counts{count_in(n_instances, ex::kMaxSites, "instance IDs"),
+                                  count_in(n_sites, ex::kMaxSites, "site IDs"),
+                                  count_in(n_selectors, ex::kMaxRows, "selectors"),
+                                  count_in(n_point_values, ex::kMaxValues, "coordinates"),
+                                  sup.dimensions};
+    ex::check_moving_bytes_with(study, counts, ex::support_path(sup.name));
+    sup.instance_ids = array_in(instance_ids, n_instances, ex::kMaxSites, "instance IDs");
+    sup.site_ids = array_in(site_ids, n_sites, ex::kMaxSites, "site IDs");
+    sup.points = array_in(points, n_point_values, ex::kMaxValues, "coordinates");
+    sup.selectors = array_in(selectors, n_selectors, ex::kMaxRows, "selectors");
+    ex::add_moving_support(study, std::move(sup));
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_add_changing_support(gamut_exchange* s, const char* name, const char* units,
+                                        const int64_t* instance_ids, int64_t n_instances,
+                                        const int64_t* geometry, int64_t n_geometry,
+                                        const int64_t* site_ids, int64_t n_sites,
+                                        const double* points, int64_t n_point_values,
+                                        const int64_t* selectors, int64_t n_selectors,
+                                        gamut_error* err) {
+  return gamut_exchange_add_changing_support_nd(
+      s, name, units, 2, instance_ids, n_instances, geometry, n_geometry, site_ids, n_sites,
+      points, n_point_values, selectors, n_selectors, err);
+}
+
+int gamut_exchange_add_changing_support_nd(
+    gamut_exchange* s, const char* name, const char* units, int64_t dimensions,
+    const int64_t* instance_ids, int64_t n_instances, const int64_t* geometry, int64_t n_geometry,
+    const int64_t* site_ids, int64_t n_sites, const double* points, int64_t n_point_values,
+    const int64_t* selectors, int64_t n_selectors, gamut_error* err) {
+  return gamut_exchange_add_changing_support_with_group(
+      s, name, units, dimensions, instance_ids, n_instances, geometry, n_geometry, site_ids,
+      n_sites, points, n_point_values, selectors, n_selectors, nullptr, err);
+}
+
+int gamut_exchange_add_changing_support_with_group(
+    gamut_exchange* s, const char* name, const char* units, int64_t dimensions,
+    const int64_t* instance_ids, int64_t n_instances, const int64_t* geometry, int64_t n_geometry,
+    const int64_t* site_ids, int64_t n_sites, const double* points, int64_t n_point_values,
+    const int64_t* selectors, int64_t n_selectors, const char* group, gamut_error* err) {
+  try {
+    clear(err);
+    ex::Study& study = buildable(s);
+    room(study.supports.size(), ex::kMaxSupports, "supports");
+    std::string sup_name = text_in(name, kMaxInputBytes, "the name");
+    std::string sup_units = text_in(units, kMaxInputBytes, "the units");
+    const std::string path = ex::support_path(sup_name);
+    ex::check_unused(study, sup_name, path);
+    // Every length, and the bytes they make with the derived row offsets,
+    // before any array is read.
+    const ex::CatalogCounts c{count_in(n_instances, ex::kMaxSites, "instance IDs"),
+                              count_in(n_geometry, ex::kMaxSites + 1, "geometry offsets"),
+                              count_in(n_sites, ex::kMaxSites, "site IDs"),
+                              count_in(n_selectors, ex::kMaxRows, "selectors"),
+                              count_in(dimensions, SIZE_MAX, "dimensions")};
+    ex::check_site_counts(c.sites, count_in(n_point_values, ex::kMaxDimensions * ex::kMaxSites, "coordinates"),
+                          path, c.dimensions);
+    ex::check_catalog_bytes_with(study, c, path);
+    ex::Support sup = ex::changing_support(
+        std::move(sup_name), std::move(sup_units),
+        array_in(instance_ids, n_instances, ex::kMaxSites, "instance IDs"),
+        array_in(geometry, n_geometry, ex::kMaxSites + 1, "geometry offsets"),
+        array_in(site_ids, n_sites, ex::kMaxSites, "site IDs"),
+        array_in(points, n_point_values, ex::kMaxDimensions * ex::kMaxSites, "coordinates"),
+        array_in(selectors, n_selectors, ex::kMaxRows, "selectors"), c.dimensions, link_in(group));
+    ex::add_changing_support(study, std::move(sup));
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_add_quantity(gamut_exchange* s, const char* name, const char* units,
+                                const char* support, const double* values, int64_t n_values,
+                                gamut_error* err) {
+  try {
+    clear(err);
+    add_quantity_to(buildable(s), name, units, support, {}, values, n_values);
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_add_quantity_on_axes(gamut_exchange* s, const char* name, const char* units,
+                                        const char* support, const char* const* axes,
+                                        int64_t n_axes, const double* values, int64_t n_values,
+                                        gamut_error* err) {
+  try {
+    clear(err);
+    ex::Study& study = buildable(s);
+    add_quantity_to(study, name, units, support,
+                    names_in(axes, n_axes, ex::kMaxQuantityAxes, "axes"), values, n_values);
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_add_quantity_with_reasons(gamut_exchange* s, const char* name,
+                                             const char* units, const char* support,
+                                             const char* const* axes, int64_t n_axes,
+                                             const double* values, int64_t n_values,
+                                             const uint8_t* reasons, int64_t n_reasons,
+                                             gamut_error* err) {
+  try {
+    clear(err);
+    ex::Study& study = buildable(s);
+    add_quantity_to(study, name, units, support,
+                    names_in(axes, n_axes, ex::kMaxQuantityAxes, "axes"), values, n_values,
+                    reasons, n_reasons);
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_plan_quantity(
+    gamut_exchange* s, const char* name, const char* units, const char* support,
+    const char* const* axes, int64_t n_axes, int dtype, int association,
+    int* roles, int64_t* extents, int64_t capacity, int64_t* rank, int64_t* n_values,
+    gamut_error* err) {
+  try {
+    clear(err);
+    const ex::Study& study = buildable(s);
+    const DType type = quantity_dtype_in(dtype);
+    ex::Association at;
+    switch (association) {
+      case GAMUT_EXCHANGE_ROW_VALUES: at = ex::Association::Row; break;
+      case GAMUT_EXCHANGE_SITE_VALUES: at = ex::Association::Node; break;
+      case GAMUT_EXCHANGE_CELL_VALUES: at = ex::Association::Cell; break;
+      case GAMUT_EXCHANGE_CONSTANT: at = ex::Association::Constant; break;
+      default: throw Error("", "unknown quantity association " + std::to_string(association));
+    }
+    const auto supply = declare_quantity(
+        study, name, units, support, names_in(axes, n_axes, ex::kMaxQuantityAxes, "axes"), type, at);
+    const auto& dims = supply.shape().dims;
+    fits(roles, capacity, dims.size(), "the roles");
+    fits(extents, capacity, dims.size(), "the extents");
+    for (std::size_t k = 0; k < dims.size(); ++k) {
+      if (roles) roles[k] = role_of(dims[k].role);
+      if (extents) extents[k] = static_cast<int64_t>(dims[k].extent);
+    }
+    put(rank, count_of(dims.size()));
+    put(n_values, count_of(supply.expected()));
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_add_typed_quantity(gamut_exchange* s, const char* name, const char* units,
+                                      const char* support, const char* const* axes,
+                                      int64_t n_axes, int dtype, const void* values,
+                                      int64_t n_values, const uint8_t* reasons, int64_t n_reasons,
+                                      gamut_error* err) {
+  return add_typed_quantity(std::nullopt, s, name, units, support, axes, n_axes,
+                            dtype, values, n_values, reasons, n_reasons, err);
+}
+
+int gamut_exchange_add_cell_quantity(
+    gamut_exchange* s, const char* name, const char* units, const char* support,
+    const char* const* axes, int64_t n_axes, int dtype, const void* values, int64_t n_values,
+    const uint8_t* reasons, int64_t n_reasons, gamut_error* err) {
+  return add_typed_quantity(ex::Association::Cell, s, name, units, support, axes, n_axes,
+                            dtype, values, n_values, reasons, n_reasons, err);
+}
+
+int gamut_exchange_add_constant(gamut_exchange* s, const char* name, const char* units, int dtype,
+                                const void* value, gamut_error* err) {
+  try {
+    clear(err);
+    ex::Study& study = buildable(s);
+    // The type first: it says what the caller's value is, read as that type.
+    switch (quantity_dtype_in(dtype)) {
+      case DType::Float32:
+        add_constant_to(study, name, units, static_cast<const float*>(value));
+        break;
+      case DType::Int64:
+        add_constant_to(study, name, units, static_cast<const std::int64_t*>(value));
+        break;
+      default:
+        add_constant_to(study, name, units, static_cast<const double*>(value));
+        break;
+    }
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_set_relation(gamut_exchange* s, const char* quantity, const char* of,
+                                const char* statistic, const char* method, int has_q, double q,
+                                const char* with_respect_to, gamut_error* err) {
+  try {
+    clear(err);
+    ex::Study& study = buildable(s);
+    const std::string name = text_in(quantity, kMaxInputBytes, "the quantity");
+    ex::Relation r;
+    r.of = optional_text_in(of, "of");
+    r.statistic = optional_text_in(statistic, "the statistic");
+    r.method = optional_text_in(method, "the method");
+    r.with_respect_to = optional_text_in(with_respect_to, "with_respect_to");
+    if (has_q != 0) r.q = q;
+    // Every part NULL and no q clears it; anything else is decided whole.
+    ex::set_relation(study, name, std::move(r));
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_quantity_relation(const gamut_exchange* s, int64_t index, int* present,
+                                     char* of, size_t of_size, char* statistic,
+                                     size_t statistic_size, char* method, size_t method_size,
+                                     int* has_q, double* q, char* with_respect_to,
+                                     size_t with_respect_to_size, gamut_error* err) {
+  try {
+    clear(err);
+    const ex::Relation& r = quantity_at(s, index).relation;
+    const bool any = !r.empty();
+    if (any) {
+      text_fits(r.of, of, of_size, "of");
+      text_fits(r.statistic, statistic, statistic_size, "the statistic");
+      text_fits(r.method, method, method_size, "the method");
+      text_fits(r.with_respect_to, with_respect_to, with_respect_to_size, "with_respect_to");
+    }
+    put(present, any ? 1 : 0);
+    if (!any) return 0;
+    text_out(r.of, of, of_size, "of");
+    text_out(r.statistic, statistic, statistic_size, "the statistic");
+    text_out(r.method, method, method_size, "the method");
+    text_out(r.with_respect_to, with_respect_to, with_respect_to_size, "with_respect_to");
+    put(has_q, r.q ? 1 : 0);
+    if (r.q) put(q, *r.q);
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_set_round_bits(gamut_exchange* s, const char* quantity, int present,
+                                  int64_t bits, gamut_error* err) {
+  try {
+    clear(err);
+    ex::Study& study = buildable(s);
+    const std::string name = text_in(quantity, kMaxInputBytes, "the quantity");
+    ex::set_round_bits(study, name, present ? std::optional<std::int64_t>(bits) : std::nullopt);
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_quantity_round_bits(const gamut_exchange* s, int64_t index, int* present,
+                                       int64_t* bits, gamut_error* err) {
+  try {
+    clear(err);
+    const auto& count = quantity_at(s, index).round_bits;
+    put(present, count ? 1 : 0);
+    if (count) put(bits, *count);
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_set_component(gamut_exchange* s, const char* quantity,
+                                 const char* vector, const char* axis, gamut_error* err) {
+  try {
+    clear(err);
+    ex::Study& study = buildable(s);
+    const std::string name = text_in(quantity, kMaxInputBytes, "the quantity");
+    ex::set_component(study, name, {optional_text_in(vector, "the vector"),
+                                    optional_text_in(axis, "the component axis")});
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_quantity_component(const gamut_exchange* s, int64_t index, int* present,
+                                       char* vector, size_t vector_size, char* axis,
+                                       size_t axis_size, gamut_error* err) {
+  try {
+    clear(err);
+    const ex::Component& c = quantity_at(s, index).component;
+    if (c.empty()) {
+      put(present, 0);
+      return 0;
+    }
+    text_fits(c.vector, vector, vector_size, "the vector");
+    text_fits(c.axis, axis, axis_size, "the component axis");
+    put(present, 1);
+    text_out(c.vector, vector, vector_size, "the vector");
+    text_out(c.axis, axis, axis_size, "the component axis");
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_declare_input(gamut_exchange* s, const char* quantity, const char* role,
+                                 int has_limits, double lower, double upper, gamut_error* err) {
+  try {
+    clear(err);
+    ex::Study& study = buildable(s);
+    const std::string name = text_in(quantity, kMaxInputBytes, "the quantity");
+    // NULL and "" stay apart: the core refuses an empty role.
+    std::optional<std::string> given;
+    if (role != nullptr) given = text_in(role, kMaxInputBytes, "the role");
+    const bool limited = has_limits != 0;
+    ex::declare_input(study, name, given, limited ? std::optional<double>(lower) : std::nullopt,
+                      limited ? std::optional<double>(upper) : std::nullopt);
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_quantity_input(const gamut_exchange* s, int64_t index, int* declared,
+                                  char* role, size_t role_size, int* has_limits, double* lower,
+                                  double* upper, gamut_error* err) {
+  try {
+    clear(err);
+    const ex::Quantity& q = quantity_at(s, index);
+    const bool any = !q.role.empty();
+    if (any) text_fits(q.role, role, role_size, "the role");
+    put(declared, any ? 1 : 0);
+    if (!any) return 0;
+    text_out(q.role, role, role_size, "the role");
+    put(has_limits, q.lower ? 1 : 0);
+    if (q.lower) {
+      put(lower, *q.lower);
+      put(upper, *q.upper);
+    }
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_begin_quantity(gamut_exchange* s, const char* name, const char* units,
+                                  const char* support, const char* const* axes, int64_t n_axes,
+                                  int64_t* n_values, gamut_error* err) {
+  try {
+    clear(err);
+    const ex::Study& study = buildable(s);
+    ex::QuantitySupply supply = declare_quantity(
+        study, name, units, support, names_in(axes, n_axes, ex::kMaxQuantityAxes, "axes"));
+    const std::size_t expected = supply.expected();
+    s->pending.emplace(std::move(supply));
+    put(n_values, count_of(expected));
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_write_values(gamut_exchange* s, int64_t first, const double* values,
+                                int64_t n_values, const uint8_t* reasons, int64_t n_reasons,
+                                gamut_error* err) {
+  try {
+    clear(err);
+    ex::QuantitySupply& p = pending_of(s);
+    const std::size_t n = count_in(n_values, ex::kMaxValues, "values");
+    const std::size_t n_codes = count_in(n_reasons, ex::kMaxValues, "reason codes");
+    p.check_block(first, n, n_codes);
+    check_pointers(values, n, reasons, n_codes);
+    p.append(values, n, n_codes == 0 ? nullptr : reasons);
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_finish_quantity(gamut_exchange* s, gamut_error* err) {
+  try {
+    clear(err);
+    ex::QuantitySupply& supply = pending_of(s);
+    supply.add_to(s->study);
+    s->pending.reset();
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_discard_quantity(gamut_exchange* s, gamut_error* err) {
+  try {
+    clear(err);
+    pending_of(s);
+    s->pending.reset();
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_add_coordinate_axis(gamut_exchange* s, const char* name, const char* units,
+                                       const double* coordinates, int64_t n, gamut_error* err) {
+  try {
+    clear(err);
+    ex::Study& study = buildable(s);
+    ex::Axis a;
+    a.name = text_in(name, kMaxInputBytes, "the name");
+    a.units = text_in(units, kMaxInputBytes, "the units");
+    axis_room(study, n, ex::kMaxAxisLength, "coordinates");
+    a.coordinates = array_in(coordinates, n, ex::kMaxAxisLength, "coordinates");
+    add_axis_to(study, std::move(a));
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_add_index_axis(gamut_exchange* s, const char* name, int64_t n,
+                                  gamut_error* err) {
+  try {
+    clear(err);
+    ex::Study& study = buildable(s);
+    ex::Axis a;
+    a.name = text_in(name, kMaxInputBytes, "the name");
+    a.kind = ex::AxisKind::Index;
+    axis_room(study, n, ex::kMaxAxisLength, "positions");
+    a.length = static_cast<std::size_t>(n);
+    add_axis_to(study, std::move(a));
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_add_label_axis(gamut_exchange* s, const char* name, const char* const* labels,
+                                  int64_t n, gamut_error* err) {
+  try {
+    clear(err);
+    ex::Study& study = buildable(s);
+    ex::Axis a;
+    a.name = text_in(name, kMaxInputBytes, "the name");
+    a.kind = ex::AxisKind::Labels;
+    axis_room(study, n, ex::kMaxLabels, "labels");
+    a.labels = names_in(labels, n, ex::kMaxLabels, "labels");
+    add_axis_to(study, std::move(a));
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_add_correspondence(gamut_exchange* s, const char* name,
+                                      const char* from_support, const char* to_support,
+                                      const int64_t* from_sites, const int64_t* to_sites,
+                                      int64_t n_pairs, gamut_error* err) {
+  try {
+    clear(err);
+    ex::Study& study = buildable(s);
+    room(study.correspondences.size(), ex::kMaxCorrespondences, "correspondences");
+    ex::Correspondence c;
+    c.name = text_in(name, kMaxInputBytes, "the name");
+    c.from = text_in(from_support, kMaxInputBytes, "the from support");
+    c.to = text_in(to_support, kMaxInputBytes, "the to support");
+    piece_room(study, ex::Piece::Correspondence, n_pairs, ex::kMaxSites, "from site IDs");
+    c.from_sites = array_in(from_sites, n_pairs, ex::kMaxSites, "from site IDs");
+    c.to_sites = array_in(to_sites, n_pairs, ex::kMaxSites, "to site IDs");
+    ex::check_unused(study, c.name, ex::correspondence_path(c.name));
+    ex::check_correspondence(study, c);
+    study.correspondences.push_back(std::move(c));
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_add_row_label(gamut_exchange* s, const char* name, const char* role,
+                                 const char* const* categories, int64_t n_categories, int dtype,
+                                 const void* codes, int64_t n_codes, gamut_error* err) {
+  try {
+    clear(err);
+    ex::Study& study = buildable(s);
+    // The width first: it says what the caller's codes hold.
+    ex::RowLabel l;
+    l.dtype = label_dtype_in(dtype);
+    l.name = text_in(name, kMaxInputBytes, "the name");
+    l.role = text_in(role, kMaxInputBytes, "the role");
+    room(study.labels.size(), ex::kMaxRowLabels, "row labels");
+    l.categories = names_in(categories, n_categories, ex::kMaxLabels, "categories");
+    // One code per row and their bytes, before any code is read.
+    const std::size_t n = count_in(n_codes, ex::kMaxRows, "codes");
+    const std::string path = ex::label_path(l.name);
+    if (n != study.rows.size()) {
+      throw Error("X5",
+                  path + " is given " + std::to_string(n) + " codes for " +
+                      std::to_string(study.rows.size()) + " rows; it has one per row",
+                  path);
+    }
+    ex::check_bytes_with(study, ex::Piece::Label, n);
+    l.codes = l.dtype == DType::Int64 ? codes_in<std::int64_t>(codes, n)
+                                      : codes_in<std::int32_t>(codes, n);
+    ex::add_row_label(study, std::move(l));
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_row_label(const gamut_exchange* s, int64_t index, char* name,
+                             size_t name_size, char* role, size_t role_size,
+                             int64_t* n_categories, int* dtype, int64_t* n_codes,
+                             gamut_error* err) {
+  try {
+    clear(err);
+    const ex::RowLabel& l = at_index(study_of(s).labels, index, "row label");
+    text_fits(l.name, name, name_size, "the name");
+    text_fits(l.role, role, role_size, "the role");
+    text_out(l.name, name, name_size, "the name");
+    text_out(l.role, role, role_size, "the role");
+    put(n_categories, count_of(l.categories.size()));
+    put(dtype, static_cast<int>(l.dtype));
+    put(n_codes, count_of(l.codes.size()));
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_row_label_category(const gamut_exchange* s, int64_t index, int64_t position,
+                                      char* category, size_t category_size, size_t* length,
+                                      gamut_error* err) {
+  try {
+    clear(err);
+    const ex::RowLabel& l = at_index(study_of(s).labels, index, "row label");
+    label_category_out(l, position, category, category_size, length);
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_row_label_codes(const gamut_exchange* s, int64_t index, int dtype,
+                                   void* codes, int64_t capacity, int64_t* n_codes,
+                                   gamut_error* err) {
+  try {
+    clear(err);
+    const ex::RowLabel& l = at_index(study_of(s).labels, index, "row label");
+    label_codes_out(l, dtype, codes, capacity, n_codes);
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_add_mesh_label(
+    gamut_exchange* s, const char* name, const char* support, int dimension,
+    const char* const* categories, int64_t n_categories, int dtype, const void* codes,
+    int64_t n_codes, gamut_error* err) {
+  try {
+    clear(err);
+    ex::Study& study = buildable(s);
+    room(study.mesh_labels.size(), ex::kMaxMeshLabels, "mesh labels");
+    ex::MeshLabel l;
+    l.dtype = label_dtype_in(dtype);
+    l.name = text_in(name, kMaxInputBytes, "the name");
+    l.support = text_in(support, kMaxInputBytes, "the support");
+    l.association = mesh_association(dimension);
+    l.categories = names_in(categories, n_categories, ex::kMaxLabels, "categories");
+    const std::size_t n = count_in(n_codes, ex::kMaxSites, "codes");
+    const std::size_t expected = ex::check_mesh_label_shape(study, l);
+    if (n != expected) {
+      const std::string path = ex::mesh_label_path(l.name);
+      throw Error("X5", path + " is given " + std::to_string(n) + " codes and needs " +
+                            std::to_string(expected), path);
+    }
+    ex::check_bytes_with(study, ex::Piece::Label, n);
+    l.codes = l.dtype == DType::Int64 ? codes_in<std::int64_t>(codes, n)
+                                      : codes_in<std::int32_t>(codes, n);
+    ex::add_mesh_label(study, std::move(l));
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_mesh_label(
+    const gamut_exchange* s, int64_t index, char* name, size_t name_size, char* support,
+    size_t support_size, int* dimension, int64_t* n_categories, int* dtype,
+    int64_t* n_codes, gamut_error* err) {
+  try {
+    clear(err);
+    const auto& l = at_index(study_of(s).mesh_labels, index, "mesh label");
+    text_fits(l.name, name, name_size, "the name");
+    text_fits(l.support, support, support_size, "the support");
+    text_out(l.name, name, name_size, "the name");
+    text_out(l.support, support, support_size, "the support");
+    put(dimension, l.association == ex::Association::Cell ? int(GAMUT_EXCHANGE_CELL_DIMENSION)
+                                                         : int(GAMUT_EXCHANGE_SITE_DIMENSION));
+    put(n_categories, count_of(l.categories.size()));
+    put(dtype, static_cast<int>(l.dtype));
+    put(n_codes, count_of(l.codes.size()));
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_mesh_label_category(
+    const gamut_exchange* s, int64_t index, int64_t position, char* category,
+    size_t category_size, size_t* length, gamut_error* err) {
+  try {
+    clear(err);
+    const auto& l = at_index(study_of(s).mesh_labels, index, "mesh label");
+    label_category_out(l, position, category, category_size, length);
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_mesh_label_codes(
+    const gamut_exchange* s, int64_t index, const char* support, int dimension, int dtype,
+    void* codes, int64_t capacity, int64_t* n_codes, gamut_error* err) {
+  try {
+    clear(err);
+    const auto& l = at_index(study_of(s).mesh_labels, index, "mesh label");
+    need(l.support == text_in(support, kMaxInputBytes, "the support") &&
+             l.association == mesh_association(dimension),
+         l.name + " does not label the requested dimension of that support");
+    label_codes_out(l, dtype, codes, capacity, n_codes);
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_set_generalisation_group(gamut_exchange* s, const char* label,
+                                            gamut_error* err) {
+  try {
+    clear(err);
+    ex::set_generalisation_group(buildable(s), link_in(label));
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_get_generalisation_group(const gamut_exchange* s, int* present, char* label,
+                                            size_t label_size, gamut_error* err) {
+  try {
+    clear(err);
+    link_out(study_of(s).generalisation_group, present, label, label_size);
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_set_run_group(gamut_exchange* s, const char* quantity, const char* label,
+                                 gamut_error* err) {
+  try {
+    clear(err);
+    ex::Study& study = buildable(s);
+    ex::set_run_group(study, text_in(quantity, kMaxInputBytes, "the quantity"), link_in(label));
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_quantity_run_group(const gamut_exchange* s, int64_t index, int* present,
+                                      char* label, size_t label_size, gamut_error* err) {
+  try {
+    clear(err);
+    link_out(quantity_at(s, index).run_group, present, label, label_size);
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_create(const gamut_exchange* s, const char* path, gamut_error* err) {
+  try {
+    const Lock lock(hdf5_mutex());
+    clear(err);
+    const ex::Study& study = study_of(s);
+    // Once published, nothing here throws: what was left untidied goes
+    // straight into the cleared message.
+    ex::publish_study(study, text_in(path, kMaxPathBytes, "the path"), message_of(err),
+                      message_size(err));
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_open(const char* path, gamut_exchange** out, gamut_error* err) {
+  try {
+    const Lock lock(hdf5_mutex());
+    clear(err);
+    need(out != nullptr, "out is NULL");
+    *out = nullptr;
+    auto handle = std::make_unique<gamut_exchange>();
+    handle->study = ex::read_study(text_in(path, kMaxPathBytes, "the path"));
+    handle->opened = true;
+    *out = handle.release();
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_create_revision(const gamut_exchange* base, const gamut_exchange* batch,
+                                   int64_t revision, const char* path, int64_t* appended,
+                                   gamut_error* err) {
+  try {
+    const Lock lock(hdf5_mutex());
+    clear(err);
+    const std::string target = text_in(path, kMaxPathBytes, "the path");
+    need(!target.empty(), "the path is empty");
+    const ex::Study& rows = study_of(batch);
+    const ex::Study next = ex::compose_revision(study_of(base), rows, revision);
+    // Once published, nothing here throws: what was left untidied goes
+    // straight into the cleared message, and the count is set last.
+    ex::publish_study(next, target, message_of(err), message_size(err));
+    put(appended, count_of(rows.rows.size()));
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_count(const gamut_exchange* s, int what, int64_t* n, gamut_error* err) {
+  try {
+    clear(err);
+    const ex::Study& study = study_of(s);
+    switch (what) {
+      case GAMUT_EXCHANGE_SUPPORTS: put(n, count_of(study.supports.size())); break;
+      case GAMUT_EXCHANGE_QUANTITIES: put(n, count_of(study.quantities.size())); break;
+      case GAMUT_EXCHANGE_CORRESPONDENCES: put(n, count_of(study.correspondences.size())); break;
+      case GAMUT_EXCHANGE_AXES: put(n, count_of(study.axes.size())); break;
+      case GAMUT_EXCHANGE_ROW_LABELS: put(n, count_of(study.labels.size())); break;
+      case GAMUT_EXCHANGE_MESH_LABELS: put(n, count_of(study.mesh_labels.size())); break;
+      default: throw Error("", "collection " + std::to_string(what) + " is unknown");
+    }
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_find(const gamut_exchange* s, int what, const char* name, int64_t* index,
+                        gamut_error* err) {
+  try {
+    clear(err);
+    const ex::Study& study = study_of(s);
+    const std::string wanted = text_in(name, kMaxInputBytes, "the name");
+    const auto search = [&](const auto& items, const char* kind) {
+      for (std::size_t i = 0; i < items.size(); ++i) {
+        if (items[i].name == wanted) {
+          put(index, count_of(i));
+          return;
+        }
+      }
+      throw Error("", std::string("the study has no ") + kind + " \"" + wanted + "\"");
+    };
+    switch (what) {
+      case GAMUT_EXCHANGE_SUPPORTS: search(study.supports, "support"); break;
+      case GAMUT_EXCHANGE_QUANTITIES: search(study.quantities, "quantity"); break;
+      case GAMUT_EXCHANGE_CORRESPONDENCES:
+        search(study.correspondences, "correspondence");
+        break;
+      case GAMUT_EXCHANGE_AXES: search(study.axes, "axis"); break;
+      case GAMUT_EXCHANGE_ROW_LABELS: search(study.labels, "row label"); break;
+      case GAMUT_EXCHANGE_MESH_LABELS: search(study.mesh_labels, "mesh label"); break;
+      default: throw Error("", "collection " + std::to_string(what) + " is unknown");
+    }
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_get_text(const gamut_exchange* s, const char* key, char* value, size_t size,
+                            size_t* length, int* present, gamut_error* err) {
+  try {
+    clear(err);
+    metadata_out(study_of(s).metadata, key, value, size, length, present);
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_get_revision(const gamut_exchange* s, int* has_revision, int64_t* revision,
+                                int* has_parent, int64_t* parent_revision, gamut_error* err) {
+  try {
+    clear(err);
+    const ex::Metadata& m = study_of(s).metadata;
+    put(has_revision, m.revision ? 1 : 0);
+    put(revision, m.revision.value_or(0));
+    put(has_parent, m.parent_revision ? 1 : 0);
+    put(parent_revision, m.parent_revision.value_or(0));
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_rows(const gamut_exchange* s, int64_t* ids, int64_t capacity, int64_t* n,
+                        gamut_error* err) {
+  try {
+    clear(err);
+    const ex::Study& study = study_of(s);
+    put(n, count_of(study.rows.size()));
+    array_out(study.rows, ids, capacity, "the row IDs");
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_support(const gamut_exchange* s, int64_t index, char* name, size_t name_size,
+                           char* units, size_t units_size, int64_t* n_sites, gamut_error* err) {
+  try {
+    clear(err);
+    const ex::Support& sup = fixed_support_at(s, index, "gamut_exchange_support");
+    text_fits(sup.name, name, name_size, "the name");
+    text_fits(sup.units, units, units_size, "the units");
+    text_out(sup.name, name, name_size, "the name");
+    text_out(sup.units, units, units_size, "the units");
+    put(n_sites, count_of(sup.site_ids.size()));
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_support_dimensions(
+    const gamut_exchange* s, int64_t index, int64_t* dimensions, gamut_error* err) {
+  try {
+    clear(err);
+    const ex::Support& sup = at_index(study_of(s).supports, index, "support");
+    put(dimensions, count_of(sup.dimensions));
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_support_sites(const gamut_exchange* s, int64_t index, int64_t* site_ids,
+                                 int64_t ids_capacity, double* points, int64_t points_capacity,
+                                 gamut_error* err) {
+  return gamut_exchange_support_sites_nd(s, index, 2, site_ids, ids_capacity, points,
+                                         points_capacity, err);
+}
+
+int gamut_exchange_support_sites_nd(
+    const gamut_exchange* s, int64_t index, int64_t dimensions, int64_t* site_ids,
+    int64_t ids_capacity, double* points, int64_t points_capacity, gamut_error* err) {
+  try {
+    clear(err);
+    const ex::Support& sup = fixed_support_at(s, index, "gamut_exchange_support_sites");
+    expect_dimensions(sup, dimensions);
+    fits(site_ids, ids_capacity, sup.site_ids.size(), "the site IDs");
+    fits(points, points_capacity, sup.points.size(), "the coordinates");
+    array_out(sup.site_ids, site_ids, ids_capacity, "the site IDs");
+    array_out(sup.points, points, points_capacity, "the coordinates");
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_cell_counts(const gamut_exchange* s, int64_t index, int64_t* n_cells,
+                                int64_t* n_node_ids, gamut_error* err) {
+  try {
+    clear(err);
+    const auto& cells = shared_cells_at(s, index);
+    put(n_cells, cells ? count_of(cells->ids.size()) : 0);
+    put(n_node_ids, cells ? count_of(cells->node_ids.size()) : 0);
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_cells(
+    const gamut_exchange* s, int64_t index, int64_t* cell_ids, int64_t ids_capacity,
+    uint8_t* types, int64_t types_capacity, int64_t* offsets, int64_t offsets_capacity,
+    int64_t* node_ids, int64_t nodes_capacity, gamut_error* err) {
+  try {
+    clear(err);
+    const auto& cells = shared_cells_at(s, index);
+    need(cells.has_value(), "the support has no cells");
+    copy_cells(*cells, cell_ids, ids_capacity, types, types_capacity, offsets, offsets_capacity,
+               node_ids, nodes_capacity);
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_support_group(const gamut_exchange* s, int64_t index, int* has_group,
+                                           char* group, size_t group_size, gamut_error* err) {
+  try {
+    clear(err);
+    const auto& sup = at_index(study_of(s).supports, index, "support");
+    link_out(sup.group, has_group, group, group_size);
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_changing_cell_info(
+    const gamut_exchange* s, int64_t index, int* has_cells, int64_t* n_cells,
+    int64_t* n_node_ids, int64_t* n_samples, gamut_error* err) {
+  try {
+    clear(err);
+    const auto& c = changing_support_at(s, index, "gamut_exchange_changing_cell_info").cells;
+    put(has_cells, c ? 1 : 0);
+    put(n_cells, c ? count_of(c->ids.size()) : 0);
+    put(n_node_ids, c ? count_of(c->node_ids.size()) : 0);
+    put(n_samples, c ? c->row_offsets.back() : int64_t{0});
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_changing_cells(
+    const gamut_exchange* s, int64_t index, int64_t* instance_offsets, int64_t boundaries_capacity,
+    int64_t* cell_ids, int64_t ids_capacity, uint8_t* types, int64_t types_capacity,
+    int64_t* offsets, int64_t offsets_capacity, int64_t* node_ids, int64_t nodes_capacity,
+    gamut_error* err) {
+  try {
+    clear(err);
+    const auto& c = changing_support_at(s, index, "gamut_exchange_changing_cells").cells;
+    need(c.has_value(), "the support has no cells");
+    need(instance_offsets != nullptr, "local cells require the instance boundaries");
+    fits(instance_offsets, boundaries_capacity, c->instance_offsets.size(), "the cell boundaries");
+    copy_cells(*c, cell_ids, ids_capacity, types, types_capacity, offsets, offsets_capacity,
+               node_ids, nodes_capacity);
+    array_out(c->instance_offsets, instance_offsets, boundaries_capacity, "the cell boundaries");
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_support_info(const gamut_exchange* s, int64_t index, char* name,
+                                size_t name_size, char* units, size_t units_size, int* kind,
+                                int64_t* n_instances, int64_t* n_sites, int64_t* n_samples,
+                                gamut_error* err) {
+  try {
+    clear(err);
+    const ex::Support& sup = at_index(study_of(s).supports, index, "support");
+    const ex::ChangingCounts c = sup.changing() ? ex::changing_counts(sup) : ex::ChangingCounts();
+    text_fits(sup.name, name, name_size, "the name");
+    text_fits(sup.units, units, units_size, "the units");
+    text_out(sup.name, name, name_size, "the name");
+    text_out(sup.units, units, units_size, "the units");
+    const int code = sup.changing() ? GAMUT_EXCHANGE_CHANGING_SUPPORT
+                     : sup.moving() ? GAMUT_EXCHANGE_MOVING_SUPPORT
+                                    : GAMUT_EXCHANGE_FIXED_SUPPORT;
+    put(kind, code);
+    put(n_instances, count_of(sup.instance_ids.size()));
+    put(n_sites, count_of(sup.site_ids.size()));
+    put(n_samples, static_cast<int64_t>(c.samples));
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_moving_support(
+    const gamut_exchange* s, int64_t index, int64_t dimensions, int64_t* instance_ids,
+    int64_t instances_capacity, int64_t* site_ids, int64_t sites_capacity,
+    double* points, int64_t points_capacity, int64_t* selectors, int64_t selectors_capacity,
+    int* has_group, char* group, size_t group_size, gamut_error* err) {
+  try {
+    clear(err);
+    const ex::Support& sup = at_index(study_of(s).supports, index, "support");
+    need(sup.moving(), "gamut_exchange_moving_support requires a moving support");
+    expect_dimensions(sup, dimensions);
+    fits(instance_ids, instances_capacity, sup.instance_ids.size(), "the instance IDs");
+    fits(site_ids, sites_capacity, sup.site_ids.size(), "the site IDs");
+    fits(points, points_capacity, sup.points.size(), "the coordinates");
+    fits(selectors, selectors_capacity, sup.selectors.size(), "the selectors");
+    link_out(sup.group, has_group, group, group_size);
+    array_out(sup.instance_ids, instance_ids, instances_capacity, "the instance IDs");
+    array_out(sup.site_ids, site_ids, sites_capacity, "the site IDs");
+    array_out(sup.points, points, points_capacity, "the coordinates");
+    array_out(sup.selectors, selectors, selectors_capacity, "the selectors");
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_support_catalog(const gamut_exchange* s, int64_t index, int64_t* instance_ids,
+                                   int64_t instances_capacity, int64_t* geometry,
+                                   int64_t geometry_capacity, int64_t* site_ids,
+                                   int64_t sites_capacity, double* points,
+                                   int64_t points_capacity, gamut_error* err) {
+  return gamut_exchange_support_catalog_nd(
+      s, index, 2, instance_ids, instances_capacity, geometry, geometry_capacity, site_ids,
+      sites_capacity, points, points_capacity, err);
+}
+
+int gamut_exchange_support_catalog_nd(
+    const gamut_exchange* s, int64_t index, int64_t dimensions, int64_t* instance_ids,
+    int64_t instances_capacity, int64_t* geometry, int64_t geometry_capacity, int64_t* site_ids,
+    int64_t sites_capacity, double* points, int64_t points_capacity, gamut_error* err) {
+  try {
+    clear(err);
+    const ex::Support& sup = changing_support_at(s, index, "gamut_exchange_support_catalog");
+    expect_dimensions(sup, dimensions);
+    fits(instance_ids, instances_capacity, sup.instance_ids.size(), "the instance IDs");
+    fits(geometry, geometry_capacity, sup.geometry.size(), "the geometry offsets");
+    fits(site_ids, sites_capacity, sup.site_ids.size(), "the site IDs");
+    fits(points, points_capacity, sup.points.size(), "the coordinates");
+    array_out(sup.instance_ids, instance_ids, instances_capacity, "the instance IDs");
+    array_out(sup.geometry, geometry, geometry_capacity, "the geometry offsets");
+    array_out(sup.site_ids, site_ids, sites_capacity, "the site IDs");
+    array_out(sup.points, points, points_capacity, "the coordinates");
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_support_selection(const gamut_exchange* s, int64_t index,
+                                     const int64_t* row_ids, int64_t n_rows,
+                                     int64_t* instance_ids, int64_t ids_capacity,
+                                     int64_t* row_offsets, int64_t offsets_capacity,
+                                     int64_t* n_samples, gamut_error* err) {
+  try {
+    clear(err);
+    const ex::Study& study = study_of(s);
+    const ex::Support& sup = changing_support_at(s, index, "gamut_exchange_support_selection");
+    const std::size_t n = count_in(n_rows, ex::kMaxRows, "row IDs");
+    // The caller's capacities, for n rows, before their IDs are read.
+    fits(instance_ids, ids_capacity, n, "the instance IDs");
+    fits(row_offsets, offsets_capacity, n + 1, "the row offsets");
+    const ex::SupportSelection sel =
+        ex::select_support(study, sup.name, array_in(row_ids, n_rows, ex::kMaxRows, "row IDs"));
+    array_out(sel.instance_ids, instance_ids, ids_capacity, "the instance IDs");
+    array_out(sel.row_offsets, row_offsets, offsets_capacity, "the row offsets");
+    put(n_samples, sel.row_offsets.back());
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_quantity(const gamut_exchange* s, int64_t index, char* name, size_t name_size,
+                            char* units, size_t units_size, char* support, size_t support_size,
+                            int64_t* n_values, gamut_error* err) {
+  try {
+    clear(err);
+    const ex::Quantity& q = row_quantity_at(s, index, "gamut_exchange_quantity");
+    // Its values would read as a scalar or node quantity's, so it is never
+    // described as one.
+    need(q.axes.empty(), "\"" + q.name +
+                             "\" has fixed axes; gamut_exchange_quantity_info and "
+                             "gamut_exchange_quantity_dimension describe it");
+    text_fits(q.name, name, name_size, "the name");
+    text_fits(q.units, units, units_size, "the units");
+    text_fits(q.support, support, support_size, "the support");
+    text_out(q.name, name, name_size, "the name");
+    text_out(q.units, units, units_size, "the units");
+    text_out(q.support, support, support_size, "the support");
+    put(n_values, count_of(q.values.size()));
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_quantity_info(const gamut_exchange* s, int64_t index, char* name,
+                                 size_t name_size, char* units, size_t units_size, char* support,
+                                 size_t support_size, int64_t* rank, int64_t* n_values,
+                                 gamut_error* err) {
+  try {
+    clear(err);
+    const ex::Study& study = study_of(s);
+    const ex::Quantity& q = quantity_at(s, index);
+    const std::size_t dims = ex::shape_of(study, q).dims.size();
+    text_fits(q.name, name, name_size, "the name");
+    text_fits(q.units, units, units_size, "the units");
+    text_fits(q.support, support, support_size, "the support");
+    text_out(q.name, name, name_size, "the name");
+    text_out(q.units, units, units_size, "the units");
+    text_out(q.support, support, support_size, "the support");
+    put(rank, count_of(dims));
+    put(n_values, count_of(q.values.size()));
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_quantity_dimension(const gamut_exchange* s, int64_t index, int64_t d,
+                                      int* role, char* name, size_t name_size, int64_t* extent,
+                                      gamut_error* err) {
+  try {
+    clear(err);
+    const ex::Study& study = study_of(s);
+    const ex::Quantity& q = quantity_at(s, index);
+    const ex::QuantityShape shape = ex::shape_of(study, q);
+    const std::vector<ex::Dimension>& dims = shape.dims;
+    need(d >= 0 && static_cast<std::uint64_t>(d) < dims.size(),
+         "there is no dimension " + std::to_string(d) + "; \"" + q.name + "\" has " +
+             std::to_string(dims.size()));
+    const ex::Dimension& at = dims[static_cast<std::size_t>(d)];
+    // Everything decided before the first output is written.
+    const int what = role_of(at.role);
+    text_out(at.name, name, name_size, "the name");
+    put(role, what);
+    put(extent, static_cast<int64_t>(at.extent));
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_quantity_block(const gamut_exchange* s, int64_t index, const int64_t* row_ids,
+                                  int64_t n_rows, const gamut_exchange_span* spans,
+                                  int64_t n_spans, int64_t* extents, int64_t extents_capacity,
+                                  double* values, int64_t values_capacity, uint8_t* reasons,
+                                  int64_t reasons_capacity, int64_t* n_values,
+                                  int64_t* n_missing, gamut_error* err) {
+  return gamut_exchange_typed_block(s, index, nullptr, row_ids, n_rows, spans, n_spans,
+                                    extents, extents_capacity, GAMUT_FLOAT64, values, values_capacity,
+                                    reasons, reasons_capacity, nullptr, 0, nullptr, 0,
+                                    n_values, n_missing, err);
+}
+
+int gamut_exchange_changing_block(const gamut_exchange* s, int64_t index, const char* support,
+                                  const int64_t* row_ids, int64_t n_rows,
+                                  const gamut_exchange_span* spans, int64_t n_spans,
+                                  int64_t* extents, int64_t extents_capacity, double* values,
+                                  int64_t values_capacity, uint8_t* reasons,
+                                  int64_t reasons_capacity, int64_t* instance_ids,
+                                  int64_t ids_capacity, int64_t* row_offsets,
+                                  int64_t offsets_capacity, int64_t* n_values,
+                                  int64_t* n_missing, gamut_error* err) {
+  return gamut_exchange_typed_block(s, index, support ? support : "", row_ids, n_rows, spans,
+                                    n_spans, extents, extents_capacity, GAMUT_FLOAT64, values,
+                                    values_capacity, reasons, reasons_capacity, instance_ids,
+                                    ids_capacity, row_offsets, offsets_capacity, n_values, n_missing, err);
+}
+
+int gamut_exchange_typed_block(
+    const gamut_exchange* s, int64_t index, const char* support, const int64_t* row_ids,
+    int64_t n_rows, const gamut_exchange_span* spans, int64_t n_spans, int64_t* extents,
+    int64_t extents_capacity, int dtype, void* values, int64_t values_capacity, uint8_t* reasons,
+    int64_t reasons_capacity, int64_t* instance_ids, int64_t ids_capacity, int64_t* row_offsets,
+    int64_t offsets_capacity, int64_t* n_values, int64_t* n_missing, gamut_error* err) {
+  return read_block(ex::Association::Node, s, index, support, row_ids, n_rows, spans, n_spans,
+                    extents, extents_capacity, dtype, values, values_capacity, reasons,
+                    reasons_capacity, instance_ids, ids_capacity, row_offsets, offsets_capacity,
+                    n_values, n_missing, err);
+}
+
+int gamut_exchange_changing_cell_block(
+    const gamut_exchange* s, int64_t index, const char* support, const int64_t* row_ids,
+    int64_t n_rows, const gamut_exchange_span* spans, int64_t n_spans, int64_t* extents,
+    int64_t extents_capacity, int dtype, void* values, int64_t values_capacity, uint8_t* reasons,
+    int64_t reasons_capacity, int64_t* instance_ids, int64_t ids_capacity, int64_t* row_offsets,
+    int64_t offsets_capacity, int64_t* n_values, int64_t* n_missing, gamut_error* err) {
+  return read_block(ex::Association::Cell, s, index, support, row_ids, n_rows, spans, n_spans,
+                    extents, extents_capacity, dtype, values, values_capacity, reasons,
+                    reasons_capacity, instance_ids, ids_capacity, row_offsets, offsets_capacity,
+                    n_values, n_missing, err);
+}
+
+int gamut_exchange_cell_block(
+    const gamut_exchange* s, int64_t index, const char* support, const int64_t* row_ids,
+    int64_t n_rows, const gamut_exchange_span* spans, int64_t n_spans, int64_t* extents,
+    int64_t extents_capacity, int dtype, void* values, int64_t values_capacity, uint8_t* reasons,
+    int64_t reasons_capacity, int64_t* n_values, int64_t* n_missing, gamut_error* err) {
+  try {
+    clear(err);
+    const ex::Study& study = study_of(s);
+    const ex::Quantity& q = quantity_at(s, index);
+    need(q.association == ex::Association::Cell, q.name + " is not a cell field");
+    need(q.support == text_in(support, kMaxInputBytes, "the support"),
+         q.name + " is a cell field on " + q.support + ", not the requested support");
+    ex::check_fixed(study, q, "gamut_exchange_cell_block");
+    const DType type = quantity_dtype_in(dtype);
+    const ex::Block selected =
+        ex::select_block(study, q, array_in(row_ids, n_rows, ex::kMaxRows, "row IDs"),
+                         spans_in(spans, n_spans));
+    const BlockOut o{extents, extents_capacity, values,   values_capacity,
+                     reasons, reasons_capacity, n_values, n_missing};
+    write_block(q, selected, check_block_out(q, selected, o, type), o);
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_axis(const gamut_exchange* s, int64_t index, char* name, size_t name_size,
+                        int* kind, char* units, size_t units_size, int64_t* length,
+                        gamut_error* err) {
+  try {
+    clear(err);
+    const ex::Axis& a = at_index(study_of(s).axes, index, "axis");
+    text_fits(a.name, name, name_size, "the name");
+    text_fits(a.units, units, units_size, "the units");
+    text_out(a.name, name, name_size, "the name");
+    text_out(a.units, units, units_size, "the units");
+    put(kind, a.kind == ex::AxisKind::Coordinates ? int(GAMUT_EXCHANGE_COORDINATES)
+              : a.kind == ex::AxisKind::Index ? int(GAMUT_EXCHANGE_INDEX)
+                                               : int(GAMUT_EXCHANGE_LABELS));
+    put(length, count_of(a.size()));
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_axis_coordinates(const gamut_exchange* s, int64_t index, double* coordinates,
+                                    int64_t capacity, gamut_error* err) {
+  try {
+    clear(err);
+    const ex::Axis& a = axis_of(s, index, ex::AxisKind::Coordinates);
+    array_out(a.coordinates, coordinates, capacity, "the coordinates");
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_axis_label(const gamut_exchange* s, int64_t index, int64_t position,
+                              char* label, size_t label_size, size_t* length, gamut_error* err) {
+  try {
+    clear(err);
+    const ex::Axis& a = axis_of(s, index, ex::AxisKind::Labels);
+    need(position >= 0 && static_cast<std::uint64_t>(position) < a.labels.size(),
+         "there is no label " + std::to_string(position) + "; \"" + a.name + "\" has " +
+             std::to_string(a.labels.size()));
+    const std::string& v = a.labels[static_cast<std::size_t>(position)];
+    put(length, v.size());
+    text_out(v, label, label_size, "the label");
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_quantity_values(const gamut_exchange* s, int64_t index, double* values,
+                                   int64_t capacity, gamut_error* err) {
+  try {
+    clear(err);
+    const ex::Quantity& q = row_quantity_at(s, index, "gamut_exchange_quantity_values");
+    // Float64 only: another type is refused, never converted to double.
+    const std::vector<double>& f64 = ex::float64_values(q, "gamut_exchange_quantity_values");
+    // A caller unaware of missing values would take their NaNs for numbers.
+    need(q.reasons.empty(), "\"" + q.name + "\" is missing " + std::to_string(missing_in(q)) +
+                                " values; gamut_exchange_quantity_values_with_reasons reads "
+                                "them with their reasons");
+    array_out(f64, values, capacity, "the values");
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_quantity_values_with_reasons(const gamut_exchange* s, int64_t index,
+                                                double* values, int64_t values_capacity,
+                                                uint8_t* reasons, int64_t reasons_capacity,
+                                                int64_t* n_missing, gamut_error* err) {
+  try {
+    clear(err);
+    const char* call = "gamut_exchange_quantity_values_with_reasons";
+    const ex::Quantity& q = row_quantity_at(s, index, call);
+    // The values are float64 and are read from a float64 quantity only; the
+    // reasons and count of any quantity are read.
+    if (values != nullptr) ex::float64_values(q, call);
+    const std::size_t missing = missing_in(q);
+    coupled(q, values, reasons, missing);
+    fits(values, values_capacity, q.values.size(), "the values");
+    fits(reasons, reasons_capacity, q.values.size(), "the reason codes");
+    put(n_missing, count_of(missing));
+    if (values != nullptr) array_out(*q.values.as<double>(), values, values_capacity, "the values");
+    if (reasons != nullptr && q.reasons.empty()) {
+      std::memset(reasons, ex::kPresent, q.values.size());
+    } else {
+      array_out(q.reasons, reasons, reasons_capacity, "the reason codes");
+    }
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_quantity_dtype(const gamut_exchange* s, int64_t index, int* dtype,
+                                  gamut_error* err) {
+  try {
+    clear(err);
+    const ex::Quantity& q = quantity_at(s, index);
+    put(dtype, static_cast<int>(q.values.dtype()));
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_quantity_typed_values(const gamut_exchange* s, int64_t index, int dtype,
+                                         void* values, int64_t values_capacity, uint8_t* reasons,
+                                         int64_t reasons_capacity, int64_t* n_values,
+                                         int64_t* n_missing, gamut_error* err) {
+  try {
+    clear(err);
+    const ex::Quantity& q = fixed_quantity_at(s, index, "gamut_exchange_quantity_typed_values");
+    // The caller names the type its buffer holds; only a quantity of that
+    // type fills it, so no value is converted or read as another type.
+    const DType want = quantity_dtype_in(dtype);
+    const DType held = q.values.dtype();
+    need(want == held, "\"" + q.name + "\" holds " + gamut_core::dtype_name(held) +
+                           " values and " + gamut_core::dtype_name(want) +
+                           " values are asked for; values are never converted. "
+                           "gamut_exchange_quantity_dtype gives the type");
+    const std::size_t n = q.values.size();
+    const std::size_t missing = missing_in(q);
+    coupled(q, values, reasons, missing);
+    fits(values, values_capacity, n, "the values");
+    fits(reasons, reasons_capacity, n, "the reason codes");
+    put(n_values, count_of(n));
+    put(n_missing, count_of(missing));
+    if (values != nullptr) {
+      q.values.visit([&](const auto& v) {
+        if (!v.empty()) std::memcpy(values, v.data(), v.size() * sizeof v[0]);
+      });
+    }
+    if (reasons != nullptr && q.reasons.empty()) {
+      std::memset(reasons, ex::kPresent, n);
+    } else {
+      array_out(q.reasons, reasons, reasons_capacity, "the reason codes");
+    }
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_correspondence(const gamut_exchange* s, int64_t index, char* name,
+                                  size_t name_size, char* from_support, size_t from_size,
+                                  char* to_support, size_t to_size, int64_t* n_pairs,
+                                  gamut_error* err) {
+  try {
+    clear(err);
+    const ex::Correspondence& c =
+        at_index(study_of(s).correspondences, index, "correspondence");
+    text_fits(c.name, name, name_size, "the name");
+    text_fits(c.from, from_support, from_size, "the from support");
+    text_fits(c.to, to_support, to_size, "the to support");
+    text_out(c.name, name, name_size, "the name");
+    text_out(c.from, from_support, from_size, "the from support");
+    text_out(c.to, to_support, to_size, "the to support");
+    put(n_pairs, count_of(c.from_sites.size()));
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_correspondence_pairs(const gamut_exchange* s, int64_t index,
+                                        int64_t* from_sites, int64_t* to_sites, int64_t capacity,
+                                        gamut_error* err) {
+  try {
+    clear(err);
+    const ex::Correspondence& c =
+        at_index(study_of(s).correspondences, index, "correspondence");
+    array_out(c.from_sites, from_sites, capacity, "the from site IDs");
+    array_out(c.to_sites, to_sites, capacity, "the to site IDs");
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+}  // extern "C"

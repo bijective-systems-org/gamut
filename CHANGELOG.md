@@ -1,5 +1,170 @@
 # Changelog
 
+## 3.0.0 (2026-12-21)
+
+### Choose the file format
+
+The original APIs still read and write `gamut/1`. Opening a file leaves its
+format unchanged. Choose the exchange API to create `gamut/2` studies,
+model contracts and predictions. Both ship in the same C, C++, Python,
+Julia, Rust and MATLAB packages.
+
+- Inspect either format with `gamut info` and check it with
+  `gamut validate`. Both commands read a whole `gamut/2` file and stop
+  at the first refusal. An unrecognized format or retired draft now
+  gives X1 at identification. The other commands still use `gamut/1`.
+- Put fields on different supports in the same row, or give arrays
+  their own named axes. Keep site IDs, cell IDs, units, correspondence
+  and reasons for missing values with the observations.
+- Declare a model's field and row inputs and results. Your application
+  supplies the evaluator. The resulting prediction records the model and
+  query IDs and revisions the producer declares.
+- Use `exchange_migrate inspect` from the native package to check what
+  can move to a new file. Keep the original and the receipt. Files marked
+  `gamut-draft/2` need a fresh export.
+- The first 3.0 reader remains the compatibility baseline for `gamut/2`
+  for at least two years after release. Incompatible changes require a
+  new format marker. Review the storage limits before migrating.
+  The reader loads a whole study and its values are uncompressed.
+
+### Appending and copying gamut/1 files
+
+Append preserves `evaluated_from`. To extend a prediction, write another
+file with the same model file ID and append that file. An ordinary row
+append cannot set the reference or add rows to an existing prediction.
+Evaluation requires a model file ID. Evaluation and append refuse
+malformed prediction references or distribution markings. Extract
+refuses private records it cannot preserve.
+
+Writers check the combined category table size before growing tables.
+A name wider than the current table is written into a replacement before
+the previous table is removed. Validation keeps checking other columns
+when it encounters an unreadable one. Bounds in diagnostics retain the
+precision needed to recover their values.
+
+### Building against Gamut 3
+
+- The core library is named for its major version: `libgamut3.so`,
+  `libgamut3.dylib`, or `gamut3.dll` with the import library
+  `gamut3.lib`. Software built for Gamut 2 that finds its core by name
+  does not load this one. Link C and C++ programs with `-lgamut3`. The
+  CMake package is still `gamut::gamut`: `find_package(gamut 3.0)` finds
+  this core and `find_package(gamut 2.0)` does not.
+- Python and Julia read the core's version before any other call,
+  including for a core named by `GAMUT_LIBRARY`. A core of another major
+  version, a library that is not a Gamut core, or a missing file stops
+  with a message that names the file and says what to set. Python stops
+  on `import gamut`, Julia at the first call.
+- Python also stops on import when the core lacks any function it calls,
+  among them `gamut_evaluation_begin_external`, instead of when
+  `gamut.evaluate` is called.
+- MATLAB's `build_mex` takes only a core named for Gamut 3, and the Rust
+  crates link `gamut3`.
+
+### Rewriting an original study
+
+`write_copy` (`writeCopy` in MATLAB) now refuses a rewrite that would
+drop information while keeping the file's identity. Earlier versions
+could report success after omitting an unfamiliar record. A file may
+still open and pass validation. If the writer cannot reproduce a
+declaration, the error names the object and the destination stays
+absent. See section 17 of the specification.
+
+### Unsigned byte arrays
+
+`gamut_tree_set_array` now accepts `GAMUT_UINT8` for `gamut/2` model
+operations. In `gamut/1`, `gamut_add_model` rejects these arrays.
+Check the return value of both calls.
+
+### Breaking change to model evaluation
+
+Applications now supply the evaluator for every model type. The
+`gamut/1` layout is unchanged. Existing nearest-run models still open,
+validate and copy, and their saved predictions read as ordinary studies.
+
+- Python, MATLAB and Julia no longer supply a `Nearest` class. Register
+  the software for each type you evaluate. In Julia, use
+  `GamutFile.register_model_type(name, loader)`.
+- Rust's `gamut::evaluate` takes the evaluator as its fourth argument.
+  Return a `gamut::Answer` with the shape you computed. Use `.into()`
+  on a vector for a scalar per row or on a `gamut::Array` for a field.
+  Use `Study::model_array` and `Study::model_strings` to read stored data.
+- C callers start with `gamut_evaluation_begin_external` in place of
+  `gamut_evaluate_begin` or `gamut_evaluation_begin`. Answer every model
+  returned by `gamut_evaluation_ready`, including nearest tables. The
+  table inspection functions remain available. The library no longer
+  exports `gamut_nearest_call`.
+
+Validation now catches empty input declarations and legacy tables
+whose stored data or requested outputs violate section 7.5. Some
+malformed files that previously passed validation now report E17.
+
+### Corrections to model exchange
+
+- A position derivative now takes one rows × nodes × axes answer and
+  writes each field from its own axis. Earlier versions could repeat
+  the same values for different axes. Recompute affected predictions
+  from their original model and inputs.
+- Python, Julia and MATLAB pass the dimensions of evaluation coordinates
+  to the core. Give the values in row × node × axis order. C programs
+  can use `gamut_evaluation_coordinates_array` to check all three
+  dimensions or keep the flat buffer interface.
+- Every reply now includes its array dimensions. Reversed dimensions
+  or a flattened field can fail with E5 even if the element count
+  matches. Replace `gamut_evaluation_answer` with
+  `gamut_evaluation_answer_array` and supply the rank and extents.
+- MATLAB preserves extra application data alongside legacy tables.
+  For a scalar output return an N-by-1 column, including `zeros(0,1)`
+  for zero rows. A row vector with multiple values or `[]` fails with E5.
+
+### Exact validation of integer inputs
+
+Validation now reports W4 when an int64 parameter or array entry lies
+outside the declared limits even by one count above 2^53. Earlier
+versions could round the value to the limit during validation. The duplicate-time
+check (W9) also keeps distinct integer ticks separate. Stored values
+are unchanged.
+
+### Label widths in copies and predictions
+
+Selecting rows, copying a study or writing predictions now keeps the
+stored width of row and mesh labels. Earlier versions could narrow int64
+codes to int32 or refuse a mesh with larger identifiers. New labels still
+default to int32.
+
+### Rounding declarations on results
+
+Copying a study or extracting rows now keeps the stored result bits and
+the original int32 or int64 BitRound count. Earlier versions could round
+values again or report a large count as a smaller one.
+
+Python, Julia and MATLAB refuse requests that cannot reach the core as
+an exact integer. A stored count outside 1 to 22 for float32 or 1 to 51
+for float64 remains readable. Appending to that file or evaluating a
+model with that count now fails before adding values.
+
+### MATLAB row ids are int64
+
+`Study.addRun` and `Study.addRuns` now return `int64` row ids, matching
+`getRowIds`. The shapes stay the same. A single run returns a scalar
+and a batch returns a row vector, 1 × 0 for an empty batch. If existing
+code expects `double`, convert explicitly with `double(ids)` only when
+all ids are at most 2^53. Above that limit, distinct ids can round to
+the same value.
+
+### Python returns values in their stored units
+
+Python now leaves conversion to the caller, as the other bindings do.
+The file format and unit declarations are unchanged.
+
+- Remove the `units` argument from reads, whether passed by name or
+  position. Check `study.describe(name)["units"]` before converting.
+- Pass numbers or arrays in the declared units to `add_run`. A pair
+  such as `(35000, "ft")` is refused even when the file declares feet.
+  Keep `(number, "units")` when declaring constants in `create`.
+- Install `bijective-gamut` without the retired `units` extra. The
+  package no longer uses Pint.
+
 ## 2.3.2 (2026-11-26)
 
 The file format (`gamut/1`) and the C interface are unchanged.
@@ -39,7 +204,7 @@ The file format (`gamut/1`) and the C interface are unchanged.
   written as before, because Gamut sets HDF5's format bounds itself: Gamut
   2.3.0 and other readers on HDF5 1.14 read them, and this release reads
   theirs. Building HDF5 with `tools/build_deps.sh` now needs CMake 3.26 or
-  later. `licenses/hdf5.txt` is HDF5 2.2.0's licence, which carries the
+  later. `licenses/hdf5.txt` is HDF5 2.2.0's license, which carries the
   Lawrence Berkeley and Lawrence Livermore notices itself, so
   `licenses/hdf5-lbnl.txt` is gone.
 - Julia: GamutFile is not yet in Julia's General registry, as the 2.3.0

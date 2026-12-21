@@ -6,7 +6,8 @@
 // (create, open, add_run, get_field, select, describe), positions count
 // from 0, and arrays come back in C order.  Model files, notes and the
 // other calls this header does not cover are reached through gamut.h,
-// with Study::handle() for the open file.
+// with Study::handle() for the open file.  It reads and writes gamut/1
+// files; gamut/exchange.hpp reads and writes gamut/2.
 #ifndef GAMUT_HPP
 #define GAMUT_HPP
 
@@ -681,7 +682,7 @@ inline Study open(const std::string& path, const std::string& mode, int threads)
     if (threads != 1) s.set_threads(threads);
     return s;
   }
-  if (mode != "a") throw Error("", "mode \"" + mode + "\" is \"r\" or \"a\"");
+  if (mode != "a") throw Error("", "mode is \"r\" or \"a\", not \"" + mode + "\"");
   std::string per;
   int axes = 3;
   {
@@ -739,6 +740,8 @@ inline void extract(const std::string& src, const std::string& dst, const Select
   detail::check(gamut_extract(src.c_str(), dst.c_str(), &r, &e), e);
 }
 // Rewrites a file with the default layout, keeping its identity.
+// A source the writer cannot reproduce raises Error before dst is created.
+// The message identifies the first unsupported object (spec section 17).
 inline void write_copy(const std::string& src, const std::string& dst) {
   gamut_error e{};
   detail::check(gamut_write_copy(src.c_str(), dst.c_str(), &e), e);
@@ -821,6 +824,8 @@ inline void set_marking_notice(MarkingNotice show) {
 }
 
 inline std::string version() { return gamut_version(); }
+// The format this header writes, "gamut/1"; gamut::exchange::format() gives
+// gamut/2's.
 inline std::string format() { return gamut_format(); }
 
 }  // namespace gamut

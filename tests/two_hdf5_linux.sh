@@ -10,7 +10,7 @@
 #   WORK=/tmp/two-hdf5 PYTHON=python3 bash tests/two_hdf5_linux.sh
 #
 # Needs cmake, ninja, a C++17 compiler, the system HDF5 (libhdf5-dev),
-# zlib, curl, and numpy, h5py, pytest, pint, xarray, netCDF4 for PYTHON.
+# zlib, curl, and numpy, h5py, pytest, xarray, netCDF4 for PYTHON.
 # Writes WORK/report.md; exit status 0 when the static build passes every
 # case (the shared build's results are recorded, not required).
 set -uo pipefail
@@ -84,8 +84,8 @@ cmake -S "$core" -B "$work/static" -G Ninja -DCMAKE_BUILD_TYPE=Release \
   cmake --build "$work/static" -j2 > "$work/static-build.log" 2>&1 ||
   row "static build" "FAIL (see static-build.log)"
 
-shared_core="$work/shared/libgamut.so"
-static_core="$work/static/libgamut.so"
+shared_core="$work/shared/libgamut3.so"
+static_core="$work/static/libgamut3.so"
 status=0
 # The claim itself: no HDF5 symbol leaves the static core, and it needs no
 # shared HDF5.

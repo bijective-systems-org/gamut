@@ -26,7 +26,7 @@ cylinder.gamut: shared mesh, 9 runs
   parameters  gamma [m2 s-1] 0 to 4
   fields      cp [1] at nodes
   zones       surface: field, wall
-  file        ... KB
+  file        ... kB
 ```
 
 The connectivity and the mesh labels never change in a shared mesh. The
@@ -95,3 +95,7 @@ as extra training data.
 examples [3](../guide/03-geometry-families.md) to
 [6](../guide/06-uncertainty-and-gradients.md) cover families, changing
 meshes, time and uncertainty.
+
+In `gamut/2` a support takes the place of a mesh. It can be fixed, moving
+or changing, and a study is read whole
+([exchanging studies](../guide/exchange.md)).

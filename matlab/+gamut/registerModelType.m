@@ -4,8 +4,9 @@ function registerModelType(className)
 %   The class has a constant property Type (its name in model files), a
 %   static method load(numbers), and methods call(model, inputs, wanted)
 %   and save(model) (SPEC.md section 7.3).  numbers is the model's data as
-%   a struct of numbers, text, logicals, arrays and structs.  Registration
-%   lasts for the MATLAB session.
+%   a struct of numbers, text, logicals, arrays and structs.  No model type
+%   is built in; registration lasts for the MATLAB session, and opening a
+%   file never calls a registered class.
 %
 %   inputs has a field per input the model reads, the row first: a
 %   column with a value per row for a parameter or label, rows x nodes x
@@ -13,7 +14,9 @@ function registerModelType(className)
 %   {output, 'std'}, {output, 'quantile', q} or {output, 'derivative',
 %   name}.  call returns a struct with out.(output).values, .std,
 %   .quantiles (a containers.Map from q to values) or .derivatives.(name),
-%   as wanted: a value per row for a scalar, rows x nodes for a field.
+%   as wanted. Return a column for a scalar (zeros(0,1) for no rows),
+%   rows x sites for a field, rows x nodes x axes for coordinates or
+%   a scalar's derivative with respect to them.
 %   examples/matlab/Polynomial.m is a complete model type.
 className = char(className);
 mc = meta.class.fromName(className);

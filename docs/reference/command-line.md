@@ -1,9 +1,8 @@
 # Command line
 
-`gamut` inspects, checks, builds and extracts study files without code:
-for a quick look at a file someone sent, for shell scripts, and for tools
-in other languages. Data goes to files, and problems are reported all at
-once, each with what it concerns.
+Use [`gamut info` and `gamut validate`](../inspect.md) with either
+file format. Both commands choose a reader from the file's declarations.
+`get`, `build` and `append` work with `gamut/1` studies.
 
 The sessions below run in a folder holding the files of the first two
 examples (`polar.gamut`, `cylinder.gamut`) and the documents in
@@ -18,7 +17,7 @@ cylinder.gamut: shared mesh, 9 runs
   parameters  gamma [m2 s-1] 0 to 4
   fields      cp [1] at nodes
   zones       surface: field, wall
-  file        ... KB
+  file        ... kB
 $ gamut validate polar.gamut
 no errors, 3 warnings
   W2 status: 1 row is not converged (1 failed), the first row 17; tools that train on the file skip such rows unless told otherwise
@@ -26,12 +25,12 @@ no errors, 3 warnings
   W3 cl: 1 value is missing or not finite, the first at row 17
 ```
 
-`validate` checks the rules of the [specification](specification.md) and
-names each one it finds broken, within the [limits](../security.md#the-limits)
-of what it reads. Errors make a file invalid; warnings say
-what a reader should know, such as runs that failed. A row in a finding
-is a position in the file, counted from 0 as `select` counts, not a row
-id.
+For `gamut/1`, `validate` reports errors and warnings within the
+[limits](../security.md#the-limits) of what it reads. Warnings can
+describe failed runs or missing values in a valid file. W11 means
+some values were too large in number to check. A row in a finding is
+a position counted from 0, separate from the row ID.
+For `gamut/2`, see [whole-file checks](#gamut2-files).
 
 ## Taking data out
 
@@ -90,27 +89,71 @@ An appended document needs only its `runs`; `gamut append` also takes
 another study file and adds all of its runs. Runs whose portion marking is
 not the file's, from a document's `portion_marking` or another study
 file, are refused (E27) unless `--marking TEXT` states the marking the
-result carries. For fields, the document names
+result carries. A file evaluated from a model names that model's
+`file_id` in `evaluated_from`. Another study file is appended only when
+both files name the same model, or neither does, a missing
+`evaluated_from` counting as empty. A file evaluated from a model takes
+no runs from a document. For fields, the document names
 a mesh file (`.npz`), and each run's line names a `.npy` of its values;
 `gamut build --example` prints a complete document with the layout of
 both explained.
 
 ## For scripts
 
-- `--json` makes any command print one JSON document instead, of a shape
-  that stays the same across versions; `gamut get` still writes its data
-  to the output file. Every failure under `--json` is one shape,
-  `{"problems": [{"rule", "path", "message"}]}`, a misused command
-  included; `validate` always prints its findings, a file it cannot
-  open among them.
+- `--json` prints one report on stdout. `gamut get` writes the data
+  to the output file. A command error gives a `problems` list with
+  `rule`, `path` and `message` for each problem. A completed `validate`
+  gives a `findings` list, including when the file is invalid or
+  cannot be opened. Check `ok` and the exit status.
 - The exit status is 0 on success, 1 when a file or document has errors,
   and 2 for a command used wrongly, such as appending to a valid file that
   cannot grow (E25) or runs marked otherwise (E27).
-- Opening a file that carries a portion marking prints it on stderr, once
-  per file, so `--json` output is unchanged; `gamut --no-marking-notice
-  COMMAND ...` turns that off. `gamut info` shows the marking in its own
-  output instead.
-- `gamut --version` gives the package version and the format version it
-  writes.
+- A `gamut/1` portion marking appears on stderr when a file opens.
+  `info` in text mode shows it in the report instead. With `--json`,
+  the notice goes to stderr and the report to stdout.
+  `gamut --no-marking-notice COMMAND ...` suppresses the stderr notice.
+  `validate` shows no marking.
+- `gamut --version` gives the package version and formats the command
+  line can read and write.
+
+## gamut/2 files
+
+`info` and `validate` open the whole file in memory, including model state,
+and stop at the first error. Neither command evaluates a model.
+
+- `gamut info FILE --json` reports the file's `format`, `kind`,
+  identity, revision, metadata, supports, axes and quantities. Inspect
+  `metadata.marking` if present. A model contract lists `operations`.
+  A prediction names its model and query under `attribution`.
+  The summary omits user notes and observation arrays.
+- `gamut validate FILE --json` returns `file`, `ok`, `errors`,
+  `warnings` and `findings`. An identified `gamut/2` file adds
+  `"format": "gamut/2"`. A failed identification has no format.
+  For example, a retired draft gives X1. A successful check cannot
+  establish whether a model can run.
+
+Use the [exchange interface](../guide/exchange.md) to read individual
+values or create a study, model contract or prediction.
+
+### Move an existing file
+
+The native 3.0 package also installs `exchange_migrate`, which
+checks what a `gamut/1` study or model would keep in `gamut/2`.
+Inspect the inventory before converting.
+
+```bash
+exchange_migrate inspect loads.gamut
+exchange_migrate lift loads.gamut loads.nc loads-study-1 > loads.tsv
+```
+
+`inspect` changes nothing. Items marked `preserved` or `mapped` carry
+over. A `source` item, such as the original file ID, stays with the
+original and appears in the receipt. Any `blocked` item prevents conversion.
+
+`lift` writes a new `gamut/2` file under the ID you give and prints a
+receipt. Keep the original. `restore` checks both files against the
+receipt and writes a `gamut/1` copy with the same meaning. The exit
+status is 0 on success, 2 for a file that cannot be converted and 1
+for any other error.
 
 Next: [MATLAB](matlab.md).

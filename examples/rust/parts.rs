@@ -1,8 +1,9 @@
 // Reading only what you need: rows by condition, nodes by zone.
 //
 // Runs are chosen with a small expression language and nodes by a mesh
-// label. Values arrive in the units they were stored in; this program
-// converts them itself, where Python's reads convert on request.
+// label. Values arrive in the units they were stored in. This program
+// writes pressure relative to the free stream, and converts pressure to
+// kPa and speed to km/h for display.
 // examples/08_selecting_parts.py and the MATLAB, Julia and C++ examples are
 // the same program and print the same lines.
 //
@@ -26,7 +27,8 @@ fn main() -> Result<(), gamut::Error> {
     for speed in [10.0, 20.0, 40.0] {
         for gamma in [0.0, 2.0, 4.0] {
             let q = 0.5 * 1.225 * speed * speed;   // dynamic pressure, air at sea level
-            let p: Vec<f64> = pressure(&g.t, &g.r, 1.0, gamma).iter().map(|v| v * q).collect();
+            let cp = pressure(&g.t, &g.r, 1.0, gamma / speed);   // the helper has free stream speed 1
+            let p: Vec<f64> = cp.iter().map(|v| v * q).collect();   // relative to the free stream
             study.add_run(&[("gamma", gamma.into()), ("speed", speed.into()), ("status", "converged".into())],
                           &[("p", &p)])?;
         }

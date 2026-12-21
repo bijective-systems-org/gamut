@@ -4,6 +4,14 @@
 using JSON
 using GamutFile
 
+# The external evaluator for the test.echo cases, supplied by this checker
+# alone. Its numbers are empty; its one output, answer, is the last value of
+# each row's wall when the model reads one, else alpha.
+struct Echo end
+load_echo(numbers) = Echo()
+GamutFile.call(::Echo, inputs, wanted) = Dict{String,Any}("answer" => Dict{String,Any}(
+    "values" => haskey(inputs, "wall") ? inputs["wall"][:, end] : inputs["alpha"]))
+
 # A nested JSON list as an array in logical order (first index outermost).
 function nested(v, ::Type{T}) where {T}
     v isa AbstractVector || return T(v)
@@ -196,4 +204,11 @@ function main(corpus)
     return isempty(failures) ? 0 : 1
 end
 
-exit(main(ARGS[1]))
+# test.echo is registered for this check only.
+GamutFile.register_model_type("test.echo", load_echo)
+status = try
+    main(ARGS[1])
+finally
+    delete!(GamutFile.LOADERS, "test.echo")
+end
+exit(status)

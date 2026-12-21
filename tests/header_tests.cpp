@@ -2,6 +2,7 @@
 // library as a program using it would be: every declaration, the three mesh
 // arrangements, appending, reads, selections, the file copies, validation,
 // the errors, and calls from several threads at once.
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <filesystem>
@@ -259,6 +260,13 @@ void test_copies_and_errors() {
   CHECK(gamut::open("many.gamut").get_row_ids().size() == 6);
   CHECK(refused([] { gamut::open("no such file.gamut"); }) != "");
   CHECK(refused([] { gamut::open("table.gamut", "w"); }) == "error");
+  std::string mode;
+  try {
+    gamut::open("table.gamut", "w");
+  } catch (const gamut::Error& e) {
+    mode = e.what();
+  }
+  CHECK(mode == "mode is \"r\" or \"a\", not \"w\"");
   CHECK(refused([] {
           auto s = gamut::create("bad.gamut", "header tests");
           s.declare_parameter("speed", "condition", "m//s");
@@ -272,7 +280,8 @@ void test_copies_and_errors() {
   }
   CHECK(refused([] { gamut::open("unfinished.gamut"); }) != "");
   CHECK(gamut::format() == "gamut/1");
-  CHECK(!gamut::version().empty());
+  // The library named for a major version reports that major version.
+  CHECK(gamut::version().rfind(std::to_string(GAMUT_TEST_MAJOR) + ".", 0) == 0);
 }
 
 void test_integers_batches_and_reads() {
@@ -463,7 +472,7 @@ void test_evaluation_through_the_c_interface() {
   // Every request answered: the data file holds the inputs and the answers.
   {
     gamut_evaluation* ev = nullptr;
-    CHECK(ok(gamut_evaluation_begin(model.handle(), 3, "answer.gamut", &ev, &e)));
+    CHECK(ok(gamut_evaluation_begin_external(model.handle(), 3, "answer.gamut", &ev, &e)));
     CHECK(ok(gamut_evaluation_values(ev, "alpha", GAMUT_FLOAT64, alpha, 3, &e)));
     gamut::detail::Strings warnings, models;
     CHECK(ok(gamut_evaluation_ready(ev, &warnings.s, &models.s, &e)));
@@ -487,10 +496,25 @@ void test_evaluation_through_the_c_interface() {
     CHECK(ok(gamut_evaluation_input(ev, "alpha", read, sizeof read, &e)));
     double lift[3];
     for (int i = 0; i < 3; ++i) lift[i] = slope * read[i];
-    CHECK(gamut_evaluation_answer(ev, "fit", "cl", "values", "", GAMUT_FLOAT64, lift, 2, &e) != 0 &&
+    CHECK(gamut_evaluation_answer_array(ev, "fit", "cl", "values", "", GAMUT_FLOAT64, lift, 2, 1,
+                                        shape, &e) != 0 &&
           std::string(e.rule) == "E5");
+    // An array answer's shape is refused (E5) before its values are read:
+    // values is NULL here, and NULL is reported only for a good shape.
+    const int64_t transposed[2] = {1, 3}, column_shape[3] = {3, 1, 1};
+    CHECK(gamut_evaluation_answer_array(ev, "fit", "cl", "values", "", GAMUT_FLOAT64, nullptr, 3, 2,
+                                        transposed, &e) != 0 && std::string(e.rule) == "E5");
+    CHECK(gamut_evaluation_answer_array(ev, "fit", "cl", "values", "", GAMUT_FLOAT64, nullptr, 3, 4,
+                                        column_shape, &e) != 0 && std::string(e.rule) == "E5");
+    CHECK(gamut_evaluation_answer_array(ev, "fit", "cl", "values", "", GAMUT_FLOAT64, nullptr, 3, -1,
+                                        column_shape, &e) != 0 && std::string(e.rule) == "E5");
+    CHECK(gamut_evaluation_answer_array(ev, "fit", "cl", "values", "", GAMUT_FLOAT64, nullptr, 3, 2,
+                                        nullptr, &e) != 0 && std::string(e.rule) == "E5");
+    CHECK(gamut_evaluation_answer_array(ev, "fit", "cl", "values", "", GAMUT_FLOAT64, nullptr, 2, 1,
+                                        column_shape, &e) != 0 && std::string(e.rule) == "E5");
     CHECK(gamut_evaluation_finish(ev, &e) != 0);            // cl is not answered yet
-    CHECK(ok(gamut_evaluation_answer(ev, "fit", "cl", "values", "", GAMUT_FLOAT64, lift, 3, &e)));
+    CHECK(ok(gamut_evaluation_answer_array(ev, "fit", "cl", "values", "", GAMUT_FLOAT64, lift, 3, 3,
+                                           column_shape, &e)));
     CHECK(ok(gamut_evaluation_finish(ev, &e)));
     gamut_evaluation_free(ev);
     const auto answer = gamut::open("answer.gamut");
@@ -501,7 +525,7 @@ void test_evaluation_through_the_c_interface() {
   auto ready = [&](const std::string& name, int64_t rows, int64_t count) {
     gamut_evaluation* ev = nullptr;
     std::string rule;
-    if (gamut_evaluation_begin(model.handle(), rows, "refused.gamut", &ev, &e) != 0) return std::string(e.rule);
+    if (gamut_evaluation_begin_external(model.handle(), rows, "refused.gamut", &ev, &e) != 0) return std::string(e.rule);
     gamut_strings* warnings = nullptr;
     gamut_strings* models = nullptr;
     if (gamut_evaluation_values(ev, name.c_str(), GAMUT_FLOAT64, alpha, count, &e) != 0 ||
@@ -518,11 +542,141 @@ void test_evaluation_through_the_c_interface() {
   CHECK(!std::filesystem::exists("refused.gamut"));
   {
     gamut_evaluation* ev = nullptr;
-    CHECK(gamut_evaluation_begin(model.handle(), 3, "answer.gamut", &ev, &e) != 0);   // it exists
+    CHECK(gamut_evaluation_begin_external(model.handle(), 3, "answer.gamut", &ev, &e) != 0);   // it exists
     CHECK(ev == nullptr);
   }
   std::remove("answer.gamut");
   std::remove("lift_model.gamut");
+}
+
+// The library validates a saved nearest table. The application supplies
+// every answer, including those for the table.
+void test_nearest_through_the_c_interface() {
+  gamut_error e;
+  auto ok = [&](int status) {
+    if (status != 0) std::fprintf(stderr, "%s: %s\n", e.rule, e.message);
+    return status == 0;
+  };
+  // Two points of alpha in [0, 6], each with one value of cl.
+  gamut_tree* numbers = nullptr;
+  CHECK(ok(gamut_tree_new(&numbers, &e)));
+  const char* columns[] = {"alpha"};
+  const double lower[] = {0.0}, upper[] = {6.0}, x[] = {1.0, 5.0}, stored[] = {0.1, 0.5};
+  const int64_t one[] = {1}, points_by_one[] = {2, 1}, points[] = {2};
+  CHECK(ok(gamut_tree_set_strings(numbers, "columns", columns, 1, &e)));
+  CHECK(ok(gamut_tree_set_array(numbers, "lower", GAMUT_FLOAT64, lower, 1, 1, one, &e)));
+  CHECK(ok(gamut_tree_set_array(numbers, "upper", GAMUT_FLOAT64, upper, 1, 1, one, &e)));
+  CHECK(ok(gamut_tree_set_array(numbers, "x", GAMUT_FLOAT64, x, 2, 2, points_by_one, &e)));
+  CHECK(ok(gamut_tree_set_dict(numbers, "outputs", &e)));
+  CHECK(ok(gamut_tree_set_array(numbers, "outputs/cl", GAMUT_FLOAT64, stored, 2, 1, points, &e)));
+
+  // The format's checks.
+  CHECK(ok(gamut_nearest_check(numbers, &e)));
+  int64_t per_row = -1;
+  CHECK(ok(gamut_nearest_output_size(numbers, "cl", &per_row, &e)) && per_row == 1);
+  per_row = -1;
+  CHECK(gamut_nearest_output_size(numbers, "cd", &per_row, &e) != 0 && std::string(e.rule) == "E17" &&
+        per_row == -1);
+  CHECK(gamut_nearest_output_size(numbers, "cl", nullptr, &e) != 0);
+  {
+    gamut_tree* broken = nullptr;
+    CHECK(ok(gamut_tree_new(&broken, &e)));
+    CHECK(ok(gamut_tree_set_strings(broken, "columns", columns, 1, &e)));
+    CHECK(gamut_nearest_check(broken, &e) != 0 && std::string(e.rule) == "E17");
+    per_row = -1;
+    CHECK(gamut_nearest_output_size(broken, "cl", &per_row, &e) != 0 && per_row == -1);
+    gamut_tree_free(broken);
+  }
+
+  // A model file: cl from the nearest model, cd from a model of the caller's.
+  {
+    gamut_file* f = nullptr;
+    CHECK(ok(gamut_create_model("nearest_model.gamut", "header tests", nullptr, nullptr, &f, &e)));
+    CHECK(ok(gamut_declare_parameter(f, "alpha", "design", "degree", GAMUT_FLOAT64, 1, 0.0, 6.0, "", &e)));
+    CHECK(ok(gamut_declare_result(f, "cl", "scalar", "1", GAMUT_FLOAT64, "", "", 0, 0.0, "", "", "", "",
+                                  -1, "nn", "cl", &e)));
+    CHECK(ok(gamut_declare_result(f, "cd", "scalar", "1", GAMUT_FLOAT64, "", "", 0, 0.0, "", "", "", "",
+                                  -1, "drag", "cd", &e)));
+    const char* reads[] = {"alpha"};
+    CHECK(ok(gamut_add_model(f, "nn", "nearest", reads, 1, numbers, "", &e)));
+    gamut_tree* own = nullptr;
+    CHECK(ok(gamut_tree_new(&own, &e)));
+    CHECK(ok(gamut_tree_set_float(own, "k", 0.01, &e)));
+    CHECK(ok(gamut_add_model(f, "drag", "quadratic", reads, 1, own, "", &e)));
+    gamut_tree_free(own);
+    CHECK(ok(gamut_close(f, &e)));
+  }
+  gamut_tree_free(numbers);
+  CHECK(gamut::validate("nearest_model.gamut").ok);
+  const gamut::Study model = gamut::open("nearest_model.gamut");
+  const double alpha[] = {1.2, 4.9, 3.0};
+  const double cl[] = {10.0, 20.0, 30.0}, cd[] = {0.25, 0.5, 0.75};
+
+  // Begun and readied: both models are the caller's to run.  Returns the
+  // evaluation, or NULL.
+  auto readied = [&](const char* path) -> gamut_evaluation* {
+    gamut_evaluation* ev = nullptr;
+    if (!ok(gamut_evaluation_begin_external(model.handle(), 3, path, &ev, &e))) return nullptr;
+    gamut::detail::Strings warnings, models;
+    CHECK(ok(gamut_evaluation_values(ev, "alpha", GAMUT_FLOAT64, alpha, 3, &e)));
+    CHECK(ok(gamut_evaluation_ready(ev, &warnings.s, &models.s, &e)));
+    CHECK(warnings.take().empty());
+    std::vector<std::string> listed = models.take();
+    std::sort(listed.begin(), listed.end());
+    CHECK(listed == (std::vector<std::string>{"drag", "nn"}));
+    gamut::detail::Strings outputs, kinds, keys;
+    CHECK(ok(gamut_evaluation_requests(ev, "nn", &outputs.s, &kinds.s, &keys.s, &e)));
+    CHECK(outputs.take() == std::vector<std::string>{"cl"});
+    CHECK(kinds.take() == std::vector<std::string>{"values"});
+    CHECK(keys.take() == std::vector<std::string>{""});
+    return ev;
+  };
+
+  const int64_t scalar_shape[] = {3};
+  // Unanswered, answered short or long, or answered for one model only:
+  // nothing is written, and the file goes with the evaluation.
+  {
+    gamut_evaluation* ev = readied("nearest_refused.gamut");
+    CHECK(ev != nullptr);
+    if (ev == nullptr) return;
+    CHECK(gamut_evaluation_finish(ev, &e) != 0);
+    CHECK(gamut_evaluation_answer_array(ev, "nn", "cl", "values", "", GAMUT_FLOAT64, cl, 2, 1,
+                                        scalar_shape, &e) != 0 &&
+          std::string(e.rule) == "E5");
+    const double four[] = {1, 2, 3, 4};
+    CHECK(gamut_evaluation_answer_array(ev, "nn", "cl", "values", "", GAMUT_FLOAT64, four, 4, 1,
+                                        scalar_shape, &e) != 0 &&
+          std::string(e.rule) == "E5");
+    CHECK(gamut_evaluation_finish(ev, &e) != 0);
+    CHECK(gamut_evaluation_answer_array(ev, "nn", "cl", "std", "", GAMUT_FLOAT64, cl, 3, 1,
+                                        scalar_shape, &e) != 0);
+    CHECK(ok(gamut_evaluation_answer_array(ev, "nn", "cl", "values", "", GAMUT_FLOAT64, cl, 3, 1,
+                                           scalar_shape, &e)));
+    CHECK(gamut_evaluation_finish(ev, &e) != 0 && std::string(e.message).find("drag") != std::string::npos);
+    gamut_evaluation_free(ev);
+    CHECK(!std::filesystem::exists("nearest_refused.gamut"));
+  }
+
+  // Every request answered: the rows, in order, with the caller's answers.
+  {
+    gamut_evaluation* ev = readied("nearest_answer.gamut");
+    CHECK(ev != nullptr);
+    if (ev == nullptr) return;
+    CHECK(ok(gamut_evaluation_answer_array(ev, "drag", "cd", "values", "", GAMUT_FLOAT64, cd, 3, 1,
+                                           scalar_shape, &e)));
+    CHECK(ok(gamut_evaluation_answer_array(ev, "nn", "cl", "values", "", GAMUT_FLOAT64, cl, 3, 1,
+                                           scalar_shape, &e)));
+    CHECK(ok(gamut_evaluation_finish(ev, &e)));
+    gamut_evaluation_free(ev);
+    const auto answer = gamut::open("nearest_answer.gamut");
+    CHECK(answer.get_row_ids() == (std::vector<int64_t>{0, 1, 2}));
+    CHECK(answer.get_parameter<double>("alpha") == (std::vector<double>(alpha, alpha + 3)));
+    CHECK(answer.get_scalar("cl") == (std::vector<double>(cl, cl + 3)));
+    CHECK(answer.get_scalar("cd") == (std::vector<double>(cd, cd + 3)));
+    CHECK(gamut::validate("nearest_answer.gamut").ok);
+  }
+
+  for (const char* p : {"nearest_answer.gamut", "nearest_model.gamut"}) std::remove(p);
 }
 
 // Arrays through the C++ layer: declared, added one run and many at a time,
@@ -580,7 +734,7 @@ void test_arrays() {
   const gamut::Study model = gamut::open("array_model.gamut");
   const double prof[] = {1, 2, 3, 4, 5, 60};   // 3 rows x 2
   gamut_evaluation* ev = nullptr;
-  CHECK(ok(gamut_evaluation_begin(model.handle(), 3, "array_answer.gamut", &ev, &e)));
+  CHECK(ok(gamut_evaluation_begin_external(model.handle(), 3, "array_answer.gamut", &ev, &e)));
   CHECK(gamut_evaluation_array(ev, "prof", GAMUT_FLOAT64, prof, 2, 6, &e) != 0 &&
         std::string(e.rule) == "E5");
   CHECK(ok(gamut_evaluation_array(ev, "prof", GAMUT_FLOAT64, prof, 3, 6, &e)));
@@ -597,7 +751,9 @@ void test_arrays() {
   CHECK(ok(gamut_evaluation_input(ev, "prof", read, sizeof read, &e)));
   double q[3];
   for (int i = 0; i < 3; ++i) q[i] = read[2 * i] + read[2 * i + 1];
-  CHECK(ok(gamut_evaluation_answer(ev, "sum", "q", "values", "", GAMUT_FLOAT64, q, 3, &e)));
+  const int64_t scalar_shape[] = {3};
+  CHECK(ok(gamut_evaluation_answer_array(ev, "sum", "q", "values", "", GAMUT_FLOAT64, q, 3, 1,
+                                         scalar_shape, &e)));
   CHECK(ok(gamut_evaluation_finish(ev, &e)));
   gamut_evaluation_free(ev);
   const auto answer = gamut::open("array_answer.gamut");
@@ -668,6 +824,7 @@ int main() {
   test_refusals_before_the_library();
   test_calls_from_several_threads();
   test_evaluation_through_the_c_interface();
+  test_nearest_through_the_c_interface();
   test_arrays();
   test_marking();
   std::printf("%d checks, %d failures\n", g_checks, g_failures);

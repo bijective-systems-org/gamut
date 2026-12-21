@@ -15,6 +15,8 @@ p = inputParser;
 p.addParameter('path', '');
 p.addParameter('coordinates', []);
 p.parse(varargin{:});
+% Explicit coordinates must match the rows even when the array is empty.
+coordinatesGiven = ~any(strcmp(p.UsingDefaults, 'coordinates'));
 m = gamut.open(modelPath);
 closeModel = onCleanup(@() m.close());
 labels = m.names('labels');
@@ -25,6 +27,8 @@ n = 0;
 if ~isempty(given)
     first = inputs.(given{1});
     if any(strcmp(arrays, given{1})), n = size(first, 1); else, n = numel(first); end
+elseif coordinatesGiven
+    n = size(p.Results.coordinates, 1);
 end
 outPath = p.Results.path;
 temporary = isempty(outPath);
@@ -32,9 +36,9 @@ if temporary
     outPath = [tempname '.gamut'];
 end
 
-% The core checks the inputs, runs the built-in models and writes the
-% answer; this layer converts values and calls the registered types.
-ev = gamut_mex('evaluation_begin', m.Handle, n, outPath);
+% The core checks the inputs and writes the answer; this layer converts
+% values and calls the registered types.
+ev = gamut_mex('evaluation_begin_external', m.Handle, n, outPath);
 freeEvaluation = onCleanup(@() gamut_mex('evaluation_free', ev));
 for k = 1:numel(given)
     name = given{k};
@@ -54,32 +58,39 @@ for k = 1:numel(given)
         gamut_mex('evaluation_values', ev, name, exactDouble(inputs.(name)(:), name));
     end
 end
-if ~isempty(p.Results.coordinates)
+if coordinatesGiven
     gamut_mex('evaluation_coordinates', ev, exactDouble(p.Results.coordinates, 'coordinates'));
 end
 [found, models] = gamut_mex('evaluation_ready', ev);
+% Resolve every type before loading a model or calling application code.
+classes = cell(size(models));
+reads = cell(size(models));
+for k = 1:numel(models)
+    [classes{k}, reads{k}] = registered(m, models{k});
+end
 for k = 1:numel(found)
     warning('gamut:W4', '%s', regexprep(found{k}, '^W4: ', ''));
 end
 for k = 1:numel(models)
-    run(m, ev, models{k});
+    run(m, ev, models{k}, classes{k}, reads{k});
 end
 gamut_mex('evaluation_finish', ev);
 out = gamut.open(outPath);
 out.RemoveOnClose = temporary;
 end
 
-function run(m, ev, id)
-% Calls one model of a registered type with what it reads, and gives the
-% evaluation each answer it is asked for.
+function [cls, reads] = registered(m, id)
 dm = m.describe(['models/' id]);
 cls = gamut.internal.registry(dm.type);
 if isempty(cls)
     error('gamut:error', ['the model %s is of type ''%s'', whose software is not ' ...
         'registered here (gamut.registerModelType)'], id, dm.type);
 end
-model = feval([cls '.load'], m.modelNumbers(id));
 reads = strsplit(strtrim(dm.inputs), ' ');
+end
+
+function run(m, ev, id, cls, reads)
+model = feval([cls '.load'], m.modelNumbers(id));
 in = struct();
 for j = 1:numel(reads)
     in.(reads{j}) = gamut_mex('evaluation_input', ev, reads{j});
@@ -100,20 +111,19 @@ for j = 1:numel(outputs)
         error('gamut:error', 'the model %s gave no output %s', id, o);
     end
     record = got.(o);
-    values = [];
+    % A zero-row answer can be empty. The core checks its dimensions.
     switch kinds{j}
-        case 'values'
-            values = gamut.internal.field(record, 'values', []);
-        case 'std'
-            values = gamut.internal.field(record, 'std', []);
         case 'quantile'
             q = gamut.internal.field(record, 'quantiles', []);
-            if isa(q, 'containers.Map') && isKey(q, wanted{j}{3}), values = q(wanted{j}{3}); end
+            present = isa(q, 'containers.Map') && isKey(q, wanted{j}{3});
+            if present, values = q(wanted{j}{3}); end
         case 'derivative'
             dv = gamut.internal.field(record, 'derivatives', struct());
-            values = gamut.internal.field(dv, keys{j}, []);
+            [values, present] = gamut.internal.field(dv, keys{j}, []);
+        otherwise
+            [values, present] = gamut.internal.field(record, kinds{j}, []);
     end
-    if isempty(values)
+    if ~present
         error('gamut:error', 'the model %s gave no %s for %s', id, kinds{j}, o);
     end
     gamut_mex('evaluation_answer', ev, id, o, kinds{j}, keys{j}, values);   % converted by the core

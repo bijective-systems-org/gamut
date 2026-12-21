@@ -1,7 +1,10 @@
 # The Gamut file format, version 1
 
-A Gamut file holds one parametric simulation study, or one model fitted
-to such a study, and says what every number in it is. This document is the
+This document defines `gamut/1`. For the second format see the
+`gamut/2` specification in `formats/gamut2/SPEC.md`.
+
+A Gamut file holds one parametric simulation study, or one or more models
+fitted to such a study, and says what every number in it is. This document is the
 format's definition: the libraries in this repository implement it, and
 anyone may write another implementation from it.
 
@@ -332,15 +335,13 @@ its own numbers, stored as plain data by the codec of §12. The format
 standardizes the interface, never the internals: only the software that
 owns the type interprets the numbers. A file never holds executable code.
 
-Licensing is not part of the format or its libraries. Running a model needs
-its owning software and whatever license that software requires; a model
-of a user's own type runs with the user's registered code; the built-in
-`nearest` runs everywhere.
+Opening a file needs no evaluator. The application supplies the software
+for each model type it runs. Licensing belongs to that software.
 
 ### 7.3 The plug-in interface
 
-A model type is registered with a library (in Python and MATLAB at least)
-as three operations:
+The application supplies the operations below. It may register them by
+type or provide them directly for a request.
 
 - **load**: from the stored numbers to a working model;
 - **call**: given an input table and the outputs wanted, return each
@@ -365,6 +366,7 @@ coordinates (a model that reads `coordinates` evaluated on new
 geometries); otherwise they are the model file's stored coordinates, and a
 model that reads `coordinates` receives those. The data file records the model file's `file_id` in
 `evaluated_from`, and carries its `portion_marking` when it has one (§8).
+Evaluation requires a nonempty model `file_id` before it creates the data file.
 An input outside its bounds, for an array any of its values, is
 reported (W4), compared exactly in the input's dtype, and evaluated; refusing is the caller's choice. The data file keeps the
 model's bounds on its parameters and arrays, so a reader can tell which rows lie
@@ -379,12 +381,11 @@ when a model reads them, as n × nodes × axes in the coordinates' units.
 The data file's rows get ids 0 to n − 1. A label's codes are the model
 file's.
 
-### 7.5 The built-in model: nearest neighbor
+### 7.5 Legacy model type `nearest`
 
-Type `nearest` returns, for each input row, the outputs of the closest
-stored point. It exists so that model files can be tested in every
-language with no proprietary software, and as a baseline ("the closest run
-we have"). Its numbers (§12):
+Existing `gamut/1` files can declare `nearest`. Readers and writers check
+the layout below (E17). An external evaluator can reproduce the results
+using the convention in this section. The model's numbers (§12) are
 
 - `columns`: the input names, in the order their values have in `x`;
 - `widths`: an int64 dataset of shape (columns), one per entry of
@@ -784,6 +785,14 @@ several files can be appended in one session, one file after another: the
 result is that of appending them one by one, and the file gets all of them
 or none.
 
+An append preserves `evaluated_from`. A file with a nonempty
+`evaluated_from` accepts rows only from files with the same value.
+A file with no such reference accepts individual rows and files with
+no reference. An empty reference counts as absent. An application
+can write a new prediction file with the model file's ID and then
+join the files. Gamut compares the declarations without verifying
+which model produced the values.
+
 Rows appended from a file whose `portion_marking` is not empty and not,
 byte for byte, the destination's are refused (E27). Rows from an unmarked
 file take the destination's marking. The caller may instead state the
@@ -791,9 +800,9 @@ marking the result carries: it is not empty, the destination is marked with
 it, and the rows are appended whatever the two files carried. A stated
 marking is checked, and the markings compared, before the destination is
 opened to write. Rows from elsewhere that state a marking (a document) meet
-the same rule. A fixed-length string dataset whose
-new values need a wider width is recreated: its scale is detached, the
-dataset deleted, recreated and the scale reattached.
+the same rule. When a name needs a wider category table,
+the writer fills a replacement beside the old table and attaches the
+scale before removing the old table and renaming the replacement.
 
 ## 12. Model data codec
 
@@ -962,15 +971,47 @@ attribute, group, role or statistic word it does not know goes on,
 ignoring the object, and a validator reports it as W5. A result with an unknown `statistic` is read
 as a plain result, because what it describes is still a value with units;
 an object with an unknown role is ignored, because a future role is as
-likely an output as an input. A change that makes an existing file mean something else is
-version 2.
+likely an output as an input. A change that alters the meaning of an existing file requires
+a different format marker.
 
 A library that does not know an addition reads around it but cannot keep
 it in step when it writes: appending rows grows only the objects it knows,
-and a copy leaves out what it ignored. Appending to or copying a file that
-uses an addition needs a library that knows it. A model whose `inputs`
-name an addition still opens in a library that does not know it, but its
-validator reports E17 and it cannot evaluate the model.
+and `extract` leaves out what it ignored. Both `extract` and `write_copy`
+refuse private records they cannot preserve, including nested groups,
+attributes, aliases of records and custom fill values. Appending to or copying a file that
+uses an addition needs a library that knows it.
+
+`write_copy` rewrites a study with the default storage layout and keeps
+its identity. It preserves empty optional text at the root. A scalar
+without `coordinates` gains the list specified in §10.1. Before creating
+the destination, the writer refuses the first case below that it
+encounters and identifies the object.
+
+- **Unrepresented objects.** Anything W5 reports, a `/VTKHDF` view, a
+  root dataset outside the study, or a table no label uses.
+- **Empty declarations.** An empty `generalisation_group`, model `repr`,
+  or text attribute on a parameter, result or mesh coordinates, apart
+  from the machinery of §9.1. The writer would omit these attributes.
+- **References.** `evaluated_from` on
+  a model, a `coordinates` attribute different from the one §10.1 specifies,
+  or a label whose `category` differs from its name. A mesh label with a
+  declared category needs a nonempty table of the label's name.
+- **Storage.** Multiple hard links to one object, a user-defined fill
+  value, a dimension scale other than `row` that stores values, or
+  attributes beyond the machinery of §9.1 on scales, `/categories`,
+  `/models`, the groups of mesh labels and fields, or the mesh's cell,
+  instance and start datasets.
+- **Model data.** An attribute on an array, a nonscalar attribute, an
+  int8 scalar outside 0 and 1, two values for one dictionary key, or
+  an attribute or object the codec in §12 skips.
+- **Notes and private records.** In `/notes`, a child object or an
+  attribute other than a scalar int64, float64 or string as in §9.2.
+  In `/private`, any attribute or any record other than a one-dimensional
+  uint8 dataset.
+
+A model whose `inputs` name an addition still opens in a library that
+does not know it, but its validator reports E17 and it cannot evaluate
+the model.
 
 Arrays (§3.9) were added within version 1, in Gamut 2.3: earlier releases
 read a data file that has arrays and ignore them (W5), and cannot
@@ -1015,9 +1056,8 @@ Each of these is the simpler of the choices considered.
    evaluated files a traceable link to their data without embedding it.
 5. **A served result is a zero-length dataset** naming `model` and
    `output`, so a model file is a data file with no rows, plus models.
-6. **Model inputs are parameters, arrays, labels and `coordinates`**;
-   `nearest` takes parameters and arrays, with an exact evaluation order,
-   so every implementation gives the same answers.
+6. **Model inputs are parameters, arrays, labels and `coordinates`.** The
+   application supplies the implementation of each model type.
 7. **Instances are numbered by first appearance**, and `row_instance` maps
    rows to them when `per` names a group.
 8. **A changing mesh stores instances and fields end to end** with offsets,

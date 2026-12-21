@@ -21,15 +21,37 @@ loses its files when `gamut-format` is removed;
 Every language uses the same core library, written in C++. The Python
 wheels and the MATLAB toolbox carry it with HDF5 linked inside, so it
 never meets another HDF5 in the same process: h5py's, MATLAB's or a
-solver's. The oldest versions Gamut 2 supports are Python 3.11, NumPy
-1.26, MATLAB R2023b and Julia 1.10. Each is tested, and none of them
-rises within 2.x.
+solver's. The minimum versions for Gamut 3.0 are Python 3.11, NumPy
+1.26, MATLAB R2023b and Julia 1.10.
+
+**Gamut 3.0.0.** Use each language binding with a core from the same
+release. The core library is
+named for its major version (`libgamut3.so`, `libgamut3.dylib`,
+`gamut3.dll`), so software built for Gamut 2 does not find it by name.
+If Python or Julia finds a core of another major version, the error
+names the file to replace.
+
+**After the 3.0.0 candidate.** If you built the candidate from source,
+install the release in a fresh environment and use the release's core
+in place of the candidate's. Both report version 3.0.0, so neither pip
+nor a version check tells them apart.
+
+Gamut 3.0 reads and writes `gamut/1` by default. Model evaluation
+changed in every language, and Python no longer converts units. The
+[changelog](reference/changelog.md) lists each breaking change and
+how to update your code.
+
+For `gamut/2` studies, model contracts, requests and predictions, use
+the exchange interface in Python, MATLAB, Julia, C, C++ or Rust.
+Each tab below names the interface for that language.
+[Exchanging studies and models](guide/exchange.md) shows it in use.
+With the Python package, [inspect and validate](inspect.md) either
+format from the command line. `build`, `append` and `get` use `gamut/1`.
 
 /// tab | Python
 
 ```bash
 pip install bijective-gamut                 # Python 3.11 or later
-pip install "bijective-gamut[units]"        # with unit conversion on reads and writes (pint)
 pip install "bijective-gamut[vtk]"          # with VTK import and export (pyvista, pandas)
 ```
 
@@ -52,10 +74,10 @@ of the label's table, which `xr.open_dataset("polar.gamut",
 group="categories")` holds.
 
 **From a checkout.** On platforms without a wheel, or to build the core
-yourself:
+yourself, from the 3.0.0 release:
 
 ```bash
-git clone https://github.com/bijective-systems-org/gamut.git
+git clone --branch v3.0.0 https://github.com/bijective-systems-org/gamut.git
 cd gamut
 pip install .
 ```
@@ -71,6 +93,22 @@ later):
 bash tools/build_deps.sh deps                     # zlib and HDF5, static, in ./deps
 CMAKE_ARGS="-DGAMUT_STATIC_HDF5=ON -DHDF5_ROOT=$PWD/deps -DZLIB_ROOT=$PWD/deps" pip install .
 ```
+
+**Both formats in a fresh environment.** Start outside the checkout.
+Unset `GAMUT_LIBRARY` before testing. It overrides the bundled core
+even in a new environment.
+
+```bash
+python -m venv gamut-3.0.0
+source gamut-3.0.0/bin/activate    # gamut-3.0.0\Scripts\activate on Windows
+python -m pip install bijective-gamut==3.0.0
+python -I -c "import importlib.metadata as m, gamut; from gamut import exchange; print(m.version('bijective-gamut'), gamut.__version__, gamut.FORMAT, exchange.FORMAT)"
+```
+
+Expect `3.0.0 3.0.0 gamut/1 gamut/2`. The first two values identify the
+Python package and its core. The last two identify the default and
+exchange formats. `exchange.open_study`, `exchange.open_contract` and
+`exchange.new_study` are the entry points ([Python reference](reference/python.md#gamut2-exchange)).
 
 ///
 
@@ -88,15 +126,22 @@ It needs MATLAB R2023b or later on Linux, Windows or an Apple silicon Mac,
 and no compiler: it carries the library, with its own HDF5 linked in apart
 from MATLAB's. `matlab.addons.uninstall('Gamut')` removes it.
 
+Keep just one Gamut installation on the MATLAB path. If classes from an
+older toolbox still appear, check `which gamut.evaluate -all` and
+`which gamut.Nearest -all`. MATLAB can resolve members of the same
+package from different folders.
+
 To read a file only, MATLAB needs nothing installed: its own `ncread`
 reads every array ([reading without the package](reference/matlab.md#reading-without-the-package)).
 
 **Compiling the gateway.** For an earlier MATLAB or an Intel Mac, compile
 the gateway yourself. The package is the `matlab` folder of a checkout,
-and its gateway is compiled once against a core library with HDF5 linked
-in: a release's `gamut-core-<version>-<platform>` archive, or the Python
-wheel's, which `python -c "import gamut; print(gamut.library_path())"`
-prints. Then, in MATLAB, from the checkout:
+and its gateway is compiled once against a core library of the same
+version with HDF5 linked in: a release's `gamut-core-<version>-<platform>`
+archive, or the Python wheel's, which
+`python -c "import gamut; print(gamut.library_path())"` prints.
+`build_mex` takes only a core named for Gamut 3 (`libgamut3.so`,
+`libgamut3.dylib`, `gamut3.dll`). Then, in MATLAB, from the checkout:
 
 ```matlab
 cd matlab
@@ -105,21 +150,32 @@ addpath(pwd)                       % savepath keeps it for later sessions
 ```
 
 `build_mex` needs a C++ compiler MATLAB accepts (`mex -setup C++`; on
-macOS, Xcode). It copies the core beside the gateway, so the `matlab`
-folder is all MATLAB needs on its path.
+macOS, Xcode). It copies the core beside the compiled gateways.
+
+**Both formats.** `build_mex` builds two gateways in `matlab`, one for
+`gamut` and one for the `gamutexchange` package, which reads and writes
+`gamut/2`. The toolbox includes both packages. When building from
+source, add the second package to your MATLAB path as well.
+
+```matlab
+addpath(fullfile(pwd, '..', 'formats', 'gamut2', 'matlab'))
+```
+
+`gamutexchange.openStudy`, `gamutexchange.openContract` and
+`gamutexchange.newStudy` are the entry points
+([MATLAB reference](reference/matlab.md#gamut2-exchange)).
 
 ///
 
 /// tab | Julia
 
-Julia 1.10 or later. The package, `GamutFile`, is not yet in Julia's
-General registry: add it from this release's tag, so that it matches the
-core it calls, and point it at a core library:
+Julia 1.10 or later. Add the package, `GamutFile`, from the release
+tag and use the 3.0.0 core with it.
 
 ```julia
 using Pkg
-Pkg.add(url="https://github.com/bijective-systems-org/gamut", subdir="julia", rev="v2.3.2")
-ENV["GAMUT_LIBRARY"] = "/path/to/libgamut.dylib"   # .so on Linux, gamut.dll on Windows
+Pkg.add(url="https://github.com/bijective-systems-org/gamut", subdir="julia", rev="v3.0.0")
+ENV["GAMUT_LIBRARY"] = "/path/to/libgamut3.dylib"   # libgamut3.so on Linux, gamut3.dll on Windows
 using GamutFile
 GamutFile.version()
 ```
@@ -128,29 +184,52 @@ The core is in each release's `gamut-core-<version>-<platform>` archive
 (`lib/`, or `bin/` on Windows), and the Python wheel's serves too:
 `gamut.library_path()` prints its path. Set `GAMUT_LIBRARY` in the
 environment, or in `ENV` before the first call; `GamutFile.version()` says
-which core was loaded. From a checkout, `julia --project=julia` uses the
+which core was loaded. Use a core from the same build as the binding.
+From a checkout, `julia --project=julia` uses the
 package in place, and without `GAMUT_LIBRARY` it looks in `build/` at the
-top of the checkout.
+top of the checkout, for `libgamut3` or `gamut3.dll`.
+
+**Both formats.** The `GamutFile` functions read and write `gamut/1`
+and `GamutFile.Exchange` reads and writes `gamut/2`. Gamut 3
+removes `Nearest`. To evaluate a model, register its implementation
+with `GamutFile.register_model_type`
+([changelog](reference/changelog.md)).
+`GamutFile.Exchange.open_study`, `open_contract` and
+`new_study` are the entry points
+([Julia reference](reference/julia.md#gamut2-exchange)).
 
 ///
 
 /// tab | C++
 
-The core builds with CMake 3.16 or later, a C++17 compiler and HDF5 1.14
-or later:
+**Prebuilt core.** Download the `gamut-core-3.0.0` archive for your
+platform from [the release](https://github.com/bijective-systems-org/gamut/releases/tag/v3.0.0)
+and extract it. Use the folder containing `include` and `lib` as
+`PREFIX` in [First file](first-file.md). On Windows this folder also
+contains `bin` with the DLL. You need a C++17 compiler to build the example.
+
+**From source.** If you build the core yourself, use CMake 3.16 or later,
+a C++17 compiler and HDF5 1.14 or later. Start outside the checkout.
 
 ```bash
+git clone --depth 1 --branch v3.0.0 https://github.com/bijective-systems-org/gamut.git
+cd gamut
 cmake -S . -B build -DHDF5_ROOT=/path/to/hdf5
-cmake --build build
-cmake --install build --prefix /usr/local
+cmake --build build --config Release
+cmake --install build --config Release --prefix /path/to/gamut-core
 ```
 
 Installing it puts the library, the C++ header `include/gamut/gamut.hpp`
 (C++17), the C header `include/gamut/gamut.h` and a CMake package in the
-prefix, which accepts any 2.x core:
+prefix. Use headers and a core from the same build. The 3.0.0 library
+is named `gamut3` (`libgamut3.so`, `libgamut3.dylib`,
+`gamut3.dll`). The CMake version check accepts only 3.x, so a project
+that asks for Gamut 2 does not find it. The 2.3.2 core is named
+`gamut` and answers `find_package(gamut 2.0)`. CMake sees only the
+numeric version. Even `3.0.0 EXACT` can select a build of the candidate.
 
 ```cmake
-find_package(gamut 2.0 REQUIRED)
+find_package(gamut 3.0 REQUIRED)
 target_link_libraries(my_tool PRIVATE gamut::gamut)
 ```
 
@@ -161,16 +240,21 @@ program may load one, link HDF5 into the library with
 `-DGAMUT_STATIC_HDF5=ON -DHDF5_ROOT=$PWD/deps -DZLIB_ROOT=$PWD/deps`; the
 Python wheels are built that way.
 
+**Both formats.** The build also installs the `gamut/2` headers, `include/gamut/exchange.h` for C and `include/gamut/exchange.hpp`
+for C++17, and `bin/exchange_migrate`, which checks and converts
+`gamut/1` files. Link to the same `gamut::gamut`
+([C++ and C reference](reference/c-and-cpp.md#gamut2-exchange)).
+
 ///
 
 /// tab | Rust
 
-Rust 1.70 or later. Add the crate from this repository, at the release
-that matches the core it links, and point the build at a core library:
+Rust 1.70 or later. Add the crate from the release tag and link it to
+the 3.0.0 core.
 
 ```toml
 [dependencies]
-bijective-gamut = { git = "https://github.com/bijective-systems-org/gamut", tag = "v2.3.2" }
+bijective-gamut = { git = "https://github.com/bijective-systems-org/gamut", tag = "v3.0.0" }
 ```
 
 ```bash
@@ -182,7 +266,16 @@ each release's `gamut-core-<version>-<platform>` archive; `GAMUT_LIB_DIR`
 is its `lib/` folder. A program finds the library when it
 runs through the library path (`LD_LIBRARY_PATH` on Linux,
 `DYLD_LIBRARY_PATH` on macOS, `PATH` with the archive's `bin/` on Windows)
-or an rpath. From a checkout, `cargo test` and
-`cargo run --example run_table` in `rust/` find it without either.
+or an rpath. On Linux and macOS, the crate's tests and examples embed
+the directory set by `GAMUT_LIB_DIR`. On Windows keep the directory
+containing `gamut3.dll` on `PATH` when running them.
+
+**Both formats.** The crates link `gamut3` (`libgamut3.so`,
+`libgamut3.dylib`, `gamut3.dll`). The `gamut` calls read
+and write `gamut/1`, and `gamut::exchange` reads and writes `gamut/2`.
+`gamut::evaluate` takes the evaluator as a fourth argument
+([changelog](reference/changelog.md)).
+`gamut::exchange::open`, `open_contract` and `Study::new` are the entry
+points ([Rust reference](reference/rust.md#gamut2-exchange)).
 
 ///

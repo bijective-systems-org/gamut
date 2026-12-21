@@ -23,6 +23,9 @@ Meshes and fields, families of shapes, time series, uncertainty and fitted
 models build on the same calls; the documentation has an example of each,
 in Python, MATLAB, Julia and C++: https://bijective-systems-org.github.io/gamut/
 
+These calls write gamut/1 (FORMAT). gamut.exchange reads and writes
+gamut/2: coupled studies, model contracts and predictions.
+
 Every call goes to the shared core (a C library); this package is its
 Python face, with NumPy as its one dependency.
 """
@@ -30,9 +33,11 @@ Python face, with NumPy as its one dependency.
 from ._lib import GamutError, format_string as _format, path as _path, version as _version
 from ._study import Study, create, open
 from ._validate import Finding, Report, validate
-from ._models import Nearest, create_model, evaluate, register_model_type
+from ._models import create_model, evaluate, register_model_type
 from ._files import append, extract, write_copy
 from ._notice import set_marking_notice
+# Bound at import, as the rest of the core is: a core that lacks it is refused here.
+from . import exchange
 
 __version__ = _version()
 FORMAT = _format()
@@ -44,6 +49,6 @@ def library_path() -> str:
     return _path
 
 
-__all__ = ["FORMAT", "Finding", "GamutError", "Nearest", "Report", "Study", "append", "create",
+__all__ = ["FORMAT", "Finding", "GamutError", "Report", "Study", "append", "create",
            "create_model", "evaluate", "extract", "library_path", "open", "register_model_type",
            "set_marking_notice", "validate", "write_copy"]

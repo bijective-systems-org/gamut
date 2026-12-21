@@ -4,7 +4,9 @@
 //! call returns an [`Error`] with the rule of the specification it concerns,
 //! the path of what it concerns and a message. Names follow the Python
 //! package (`create`, `open`, `add_run`, `get_field`, `select`, `describe`),
-//! positions count from 0, and arrays come back in C order.
+//! positions count from 0, and arrays come back in C order. These read and
+//! write gamut/1 files; [`exchange`] reads and writes gamut/2 studies, model
+//! contracts and predictions with the same core.
 //!
 //! ```no_run
 //! let mut study = gamut::create("polar.gamut", "example sweep", "", "")?;
@@ -20,9 +22,10 @@
 //! # Ok::<(), gamut::Error>(())
 //! ```
 //!
-//! The core is a shared library this crate links: set `GAMUT_LIB_DIR` to the
-//! `lib` folder of a released core when building, and let the program find
-//! it when it runs (an rpath, or the library path).
+//! The core is a shared library this crate links by its major version's
+//! name, `gamut3` (`libgamut3.so`, `libgamut3.dylib`, `gamut3.dll`): set
+//! `GAMUT_LIB_DIR` to the folder that holds it when building, and let the
+//! program find it when it runs (an rpath, or the library path).
 
 use std::collections::BTreeMap;
 use std::ffi::{CStr, CString};
@@ -35,6 +38,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use gamut_sys as sys;
 
+pub mod exchange;
+
 /// A refused call: the rule of the specification it concerns ("E7", or
 /// empty), the path of what it concerns ("node_fields/p", or empty), and a
 /// message.
@@ -46,7 +51,8 @@ pub struct Error {
 }
 
 impl Error {
-    fn new(rule: &str, message: impl Into<String>) -> Error {
+    /// An application error, with an empty rule for a model-specific refusal.
+    pub fn new(rule: &str, message: impl Into<String>) -> Error {
         Error { rule: rule.into(), path: String::new(), message: message.into() }
     }
     fn from_c(e: &sys::gamut_error) -> Error {
@@ -116,6 +122,14 @@ fn count(n: usize) -> i64 {
 // A count the C interface takes as an int.
 fn int(n: usize, what: &str) -> Result<c_int> {
     c_int::try_from(n).map_err(|_| Error::new("", format!("{what} {n} is more than a C int holds")))
+}
+
+struct ModelData(*mut sys::gamut_tree);
+
+impl Drop for ModelData {
+    fn drop(&mut self) {
+        unsafe { sys::gamut_tree_free(self.0) }
+    }
 }
 
 // Owns a list of strings from the library until it is dropped.
@@ -446,7 +460,8 @@ impl From<Vec<&str>> for Column {
 }
 
 mod sealed {
-    pub trait Sealed {}
+    // 'static: an Answer holds its values whatever their element type.
+    pub trait Sealed: 'static {}
     impl Sealed for f64 {}
     impl Sealed for f32 {}
     impl Sealed for i64 {}
@@ -455,7 +470,8 @@ mod sealed {
     impl Sealed for i8 {}
 }
 
-/// An element type a read can return: f64, f32, i64, i32, u8 or i8.
+/// An element type a read can return, and an evaluator's answer can hold:
+/// f64, f32, i64, i32, u8 or i8.
 pub trait Element: sealed::Sealed + Copy + Default {
     #[doc(hidden)]
     const DTYPE: c_int;
@@ -1059,6 +1075,35 @@ impl Study {
         Ok(self.read(name, one(row), ..)?.values)
     }
 
+    fn model_data(&self, id: &str) -> Result<ModelData> {
+        let (f, id) = (self.reader()?, c(id)?);
+        let mut t = ModelData(ptr::null_mut());
+        call(|e| unsafe { sys::gamut_model_numbers(f, id.as_ptr(), &mut t.0, e) })?;
+        Ok(t)
+    }
+
+    /// Stored text in file order. A single string gives a one-element list.
+    /// Use a slash between keys of nested dictionaries.
+    pub fn model_strings(&self, id: &str, key: &str) -> Result<Vec<String>> {
+        let (t, key) = (self.model_data(id)?, c(key)?);
+        let mut values = Strings::new();
+        call(|e| unsafe { sys::gamut_tree_strings(t.0, key.as_ptr(), &mut values.0, e) })?;
+        Ok(values.take())
+    }
+
+    /// One numeric array from the model's stored data, without running an
+    /// evaluator. Use a slash between keys of nested dictionaries.
+    pub fn model_array<T: Element>(&self, id: &str, key: &str) -> Result<Array<T>> {
+        let (t, key) = (self.model_data(id)?, c(key)?);
+        let (mut dtype, mut rank, mut shape) = (0, 0, [0; 8]);
+        call(|e| unsafe {
+            sys::gamut_tree_array_info(t.0, key.as_ptr(), &mut dtype, &mut rank, shape.as_mut_ptr(), 8, e)
+        })?;
+        read_exact(dtype, &shape[..rank as usize], |out, bytes, e| unsafe {
+            sys::gamut_tree_array(t.0, key.as_ptr(), out, bytes, e)
+        })
+    }
+
     /// Any name, as any element type: the general read the others use.
     pub fn read<T: Element>(&self, name: &str, rows: impl Into<Selection>, sites: impl Into<Selection>)
                             -> Result<Array<T>> {
@@ -1121,7 +1166,11 @@ pub fn open(path: &str) -> Result<Study> {
     Ok(Study::new(f, false))
 }
 
-/// Opens a data file to add runs in place: Python's `gamut.open(path, mode="a")`.
+/// Opens a data file to add runs. The file keeps its group and coordinate
+/// axes. New row ids follow the largest existing id. Closing the study
+/// replaces the file with the extended copy. [`Study::abandon`] leaves the
+/// original unchanged. For predictions with a nonempty `evaluated_from`,
+/// use [`append`] with a file naming the same model.
 pub fn open_append(path: &str) -> Result<Study> {
     let (per, axes) = {
         let reader = open(path)?;
@@ -1142,9 +1191,10 @@ pub fn open_append(path: &str) -> Result<Study> {
     Ok(s)
 }
 
-/// Adds src's runs to dst; returns how many. A marked src whose
-/// portion marking is not dst's is refused (E27); [`append_marked`] states
-/// the result's marking.
+/// Adds the runs in `src` to `dst` and returns the count. The declarations,
+/// mesh and member geometry must agree. Both files must name the same model
+/// file in `evaluated_from`, or both must leave it empty or absent.
+/// If `src` carries a different portion marking, use [`append_marked`] (E27).
 pub fn append(dst: &str, src: &str) -> Result<usize> {
     let (dst, src) = (c(dst)?, c(src)?);
     let mut n = 0;
@@ -1152,8 +1202,8 @@ pub fn append(dst: &str, src: &str) -> Result<usize> {
     Ok(n as usize)
 }
 
-/// [`append`], with the marking the result carries: dst is marked with it
-/// and src's runs added, whatever the two files carried. It is not empty.
+/// Like [`append`], with an explicit nonempty portion marking for the result.
+/// Only the marking rule changes. The model references must still agree.
 pub fn append_marked(dst: &str, src: &str, marking: &str) -> Result<usize> {
     let (dst, src, marking) = (c(dst)?, c(src)?, c(marking)?);
     let mut n = 0;
@@ -1230,6 +1280,8 @@ pub fn extract(src: &str, dst: &str, rows: impl Into<Selection>) -> Result<()> {
 }
 
 /// Rewrites a file with the default layout, keeping its identity.
+/// Choose a new path. If the writer cannot reproduce a record, the error
+/// identifies it before `dst` is created (spec section 17).
 pub fn write_copy(src: &str, dst: &str) -> Result<()> {
     let (src, dst) = (c(src)?, c(dst)?);
     call(|e| unsafe { sys::gamut_write_copy(src.as_ptr(), dst.as_ptr(), e) })
@@ -1275,14 +1327,118 @@ pub fn validate(path: &str) -> Result<Report> {
     Ok(out)
 }
 
-/// Evaluates a model file on a column of inputs per parameter, array (runs x
-/// length) and label (a label's by name), all for the same rows, into a new
-/// data file at `path`,
-/// returned open to read with the W4 findings (inputs outside a
-/// parameter's bounds, which are evaluated). The core runs the built-in
-/// models; a model of another type is refused with its type's name, since
-/// its software is not registered in Rust.
-pub fn evaluate(model_path: &str, inputs: &[(&str, Column)], path: &str) -> Result<(Study, Vec<String>)> {
+// These calls copy the stored bytes directly, without type conversion.
+fn read_exact<T: Element>(dtype: c_int, dims: &[i64],
+                          read: impl FnOnce(*mut std::ffi::c_void, i64, *mut sys::gamut_error) -> c_int)
+                          -> Result<Array<T>> {
+    if dtype != T::DTYPE {
+        return Err(Error::new("", "the model array and requested element types differ"));
+    }
+    let too_large = || Error::new("", "the model array is too large");
+    let shape = dims.iter().map(|&n| usize::try_from(n).map_err(|_| too_large())).collect::<Result<Vec<_>>>()?;
+    let n = shape.iter().copied().try_fold(1usize, usize::checked_mul).ok_or_else(too_large)?;
+    let mut values = Vec::new();
+    values.try_reserve_exact(n).map_err(|_| too_large())?;
+    values.resize(n, T::default());
+    let bytes = count(std::mem::size_of_val(values.as_slice()));
+    call(|e| read(values.as_mut_ptr().cast(), bytes, e))?;
+    Ok(Array { shape, values })
+}
+
+/// One output the application must supply for all rows of a model evaluation.
+/// Inspect `model_type` before interpreting any numbers.
+pub struct ModelRequest<'a> {
+    pub model: &'a Study,
+    pub id: &'a str,
+    pub model_type: &'a str,
+    pub output: &'a str,
+    /// "values", "std", "quantile" or "derivative".
+    pub kind: &'a str,
+    /// The quantile or differentiation parameter, empty for values and std.
+    pub key: &'a str,
+    inputs: &'a str,
+    evaluation: *const sys::gamut_evaluation,
+}
+
+impl ModelRequest<'_> {
+    /// A declared input in row order. Labels are i64 codes, arrays are
+    /// rows x length, coordinates are rows x nodes x axes.
+    pub fn input<T: Element>(&self, name: &str) -> Result<Array<T>> {
+        if !self.inputs.split_ascii_whitespace().any(|s| s == name) {
+            return Err(Error::new("", format!("{} does not read {name}", self.id)));
+        }
+        let name = c(name)?;
+        let (mut dtype, mut rank, mut shape) = (0, 0, [0; 3]);
+        call(|e| unsafe {
+            sys::gamut_evaluation_input_info(self.evaluation, name.as_ptr(), &mut dtype, &mut rank,
+                                             shape.as_mut_ptr(), 3, e)
+        })?;
+        read_exact(dtype, &shape[..rank as usize], |out, bytes, e| unsafe {
+            sys::gamut_evaluation_input(self.evaluation, name.as_ptr(), out, bytes, e)
+        })
+    }
+}
+
+/// An evaluator's answer to one request: values in C order, in the element
+/// type the application computed them in, and their shape, rows first.
+/// Made with `.into()` from an [`Array`] (rows x sites for a field, rows x
+/// nodes x axes for coordinates or a derivative with respect to them), or
+/// from a `Vec` of one value per row.
+pub struct Answer {
+    dtype: c_int,
+    shape: Vec<usize>,
+    values: Box<dyn Storage>,
+}
+
+// An answer's values, whatever their element type.
+trait Storage {
+    fn len(&self) -> usize;
+    fn as_ptr(&self) -> *const c_void;
+}
+
+impl<T: Element> Storage for Vec<T> {
+    fn len(&self) -> usize {
+        Vec::len(self)
+    }
+    fn as_ptr(&self) -> *const c_void {
+        self.as_slice().as_ptr().cast()
+    }
+}
+
+impl<T: Element> From<Array<T>> for Answer {
+    fn from(a: Array<T>) -> Answer {
+        Answer { dtype: T::DTYPE, shape: a.shape, values: Box::new(a.values) }
+    }
+}
+
+impl<T: Element> From<Vec<T>> for Answer {
+    fn from(v: Vec<T>) -> Answer {
+        Answer { dtype: T::DTYPE, shape: vec![v.len()], values: Box::new(v) }
+    }
+}
+
+impl Answer {
+    // The shape as the C interface takes it, once it describes the values
+    // held; whether it is the shape asked for is the core's to say.
+    fn extents(&self, what: impl FnOnce() -> String) -> Result<Vec<i64>> {
+        let n = self.values.len();
+        let described = self.shape.iter().try_fold(1usize, |all, &d| all.checked_mul(d)) == Some(n);
+        let extents = self.shape.iter().map(|&d| i64::try_from(d)).collect::<std::result::Result<Vec<_>, _>>();
+        match extents {
+            Ok(extents) if described => Ok(extents),
+            _ => Err(Error::new("", format!("{} has {n} values, which its shape {:?} does not describe", what(),
+                                            self.shape))),
+        }
+    }
+}
+
+/// Evaluates a model file with the application's evaluator. Supply a
+/// parameter, array or label column for each input. For each request,
+/// return an [`Answer`] in the shape asked for, rows first.
+/// Returns the new study open to read and any W4 findings. An error from
+/// the evaluator abandons the output.
+pub fn evaluate(model_path: &str, inputs: &[(&str, Column)], path: &str,
+                mut evaluator: impl FnMut(&ModelRequest<'_>) -> Result<Answer>) -> Result<(Study, Vec<String>)> {
     struct Free(*mut sys::gamut_evaluation);
     impl Drop for Free {
         fn drop(&mut self) {
@@ -1293,7 +1449,7 @@ pub fn evaluate(model_path: &str, inputs: &[(&str, Column)], path: &str) -> Resu
     let rows = inputs.first().map_or(0, |(_, column)| column.len());
     let out = c(path)?;
     let mut ev = Free(ptr::null_mut());
-    call(|e| unsafe { sys::gamut_evaluation_begin(model.f, count(rows), out.as_ptr(), &mut ev.0, e) })?;
+    call(|e| unsafe { sys::gamut_evaluation_begin_external(model.f, count(rows), out.as_ptr(), &mut ev.0, e) })?;
     for (name, column) in inputs {
         let name = c(name)?;
         match column {
@@ -1320,16 +1476,37 @@ pub fn evaluate(model_path: &str, inputs: &[(&str, Column)], path: &str) -> Resu
     }
     let (mut warnings, mut models) = (Strings::new(), Strings::new());
     call(|e| unsafe { sys::gamut_evaluation_ready(ev.0, &mut warnings.0, &mut models.0, e) })?;
-    if let Some(id) = models.take().first() {
-        let kind = model.describe(&format!("models/{id}"))?.remove("type").unwrap_or_default();
-        return Err(Error::new("", format!("the model {id} is of type {kind:?}, whose software is not registered here")));
+    for id in models.take() {
+        let desc = model.describe(&format!("models/{id}"))?;
+        let declared = |key: &str| desc.get(key).ok_or_else(|| Error::new("E17", format!("{id} lacks {key}")));
+        let (model_type, inputs) = (declared("type")?, declared("inputs")?);
+        let name = c(&id)?;
+        let (mut outputs, mut kinds, mut keys) = (Strings::new(), Strings::new(), Strings::new());
+        call(|e| unsafe {
+            sys::gamut_evaluation_requests(ev.0, name.as_ptr(), &mut outputs.0, &mut kinds.0, &mut keys.0, e)
+        })?;
+        for ((output, kind), key) in outputs.take().iter().zip(kinds.take()).zip(keys.take()) {
+            let answer = evaluator(&ModelRequest {
+                model: &model, id: &id, model_type, inputs,
+                output, kind: &kind, key: &key, evaluation: ev.0,
+            })?;
+            let shape = answer.extents(|| format!("the {kind} of {output} from the model {id}"))?;
+            let rank = int(shape.len(), "an answer's axes")?;
+            let (output, kind, key) = (c(output)?, c(&kind)?, c(&key)?);
+            call(|e| unsafe {
+                sys::gamut_evaluation_answer_array(ev.0, name.as_ptr(), output.as_ptr(), kind.as_ptr(),
+                                                   key.as_ptr(), answer.dtype, answer.values.as_ptr(),
+                                                   count(answer.values.len()), rank, shape.as_ptr(), e)
+            })?;
+        }
     }
     call(|e| unsafe { sys::gamut_evaluation_finish(ev.0, e) })?;
     drop(ev);
     Ok((open(path)?, warnings.take()))
 }
 
-/// The library's version ("2.3.2").
+/// The library's version ("3.0.0"). Its first number is the major
+/// version the linked library, `gamut3`, is named for.
 pub fn version() -> String {
     unsafe { CStr::from_ptr(sys::gamut_version()) }.to_string_lossy().into_owned()
 }
