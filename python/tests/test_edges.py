@@ -805,7 +805,9 @@ def test_a_group_linked_twice_is_walked_once(tmp_path):
         _doubled_chain(f.require_group("private"), 30)      # /private may hold any structure
     t = time.time()
     assert not gamut.validate(p).findings
-    gamut.write_copy(p, q)
+    with pytest.raises(gamut.GamutError) as refused:
+        gamut.write_copy(p, q)
+    assert refused.value.path == "private/g0" and not os.path.exists(q)
     assert time.time() - t < 5
 
 

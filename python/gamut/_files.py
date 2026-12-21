@@ -56,5 +56,8 @@ def extract(src: str, dst: str, rows: Any) -> None:
 def write_copy(src: str, dst: str) -> None:
     """Rewrites `src` as `dst` with the default layout (chunks and
     compression), as for a file another writer chunked finely; the copy
-    keeps the file's identity (file_id, created). The destination must not exist."""
+    keeps the file's identity (file_id, created). The destination must not exist.
+    A source holding anything the copy would leave out (spec section 17)
+    is refused before `dst` is created; the error's path names the first
+    such object."""
     call("gamut_write_copy", _path(src), _path(dst))

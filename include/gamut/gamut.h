@@ -416,7 +416,9 @@ GAMUT_API void gamut_evaluation_free(gamut_evaluation* ev);
  * tables merged by name); both need the same declarations, mesh and
  * member geometry.  gamut_extract writes the selected rows of src as a new
  * file, ids kept, tables whole.  gamut_write_copy rewrites src as dst with
- * the default layout, keeping its identity (file_id, created). */
+ * the default layout, keeping its identity (file_id, created); a source
+ * holding anything the copy would leave out (spec section 17) is refused,
+ * naming the first such path, before dst is created. */
 GAMUT_API int gamut_append(const char* dst_path, const char* src_path, int64_t* rows_added,
                        gamut_error* err);
 /* gamut_append, and the result's portion marking (spec section 11.5).

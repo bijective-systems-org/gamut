@@ -274,6 +274,121 @@ def test_write_copy_of_a_model_file_evaluates_the_same(tmp_path):
     assert not gamut.validate(c).findings
 
 
+def whole_source(path):
+    """A valid one-row file holding, beside the study, what write_copy
+    carries: an array's scale, private records and each kind of note."""
+    with gamut.create(path, writer="t", parameters={"x": "m"}, scalars={"y": "1"},
+                       arrays={"wall": {"units": "K", "length": 2}}) as s:
+        s.add_runs({"x": [1.5], "wall": [[300.0, 310.0]], "y": [3.0]})
+        s.notes["solver"] = "v2"
+        s.notes["empty"] = ""
+        s.notes["iterations"] = 4000
+        s.notes["residual"] = 1.5e-6
+        s.set_private("log", b"\x00\x01raw")
+        s.set_private("blank", b"")
+
+
+def _unused_table(h):
+    import h5py
+    scale = h.create_dataset("category_extra", shape=(1,), maxshape=(None,), dtype=">f4",
+                             chunks=(1,), track_order=True)
+    scale.make_scale("This is a netCDF dimension but not a netCDF variable.%10d" % 1)
+    t = h.create_dataset("categories/extra", data=np.array([b"a"], dtype=h5py.string_dtype("utf-8", 1)),
+                         maxshape=(None,), chunks=(1,))
+    t.dims[0].attach_scale(scale)
+
+
+# Each changes whole_source into a valid file write_copy cannot copy whole:
+# the change, the path the refusal names, and its rule (W5 where validation
+# reports the object).
+UNCARRIED = {
+    "nested private dataset": (
+        lambda h: h.create_dataset("private/series/probe", data=np.arange(3.0)), "private/series", ""),
+    "attribute on a private record": (
+        lambda h: h["private/log"].attrs.create("encoding", np.int64(1)), "private/log", ""),
+    "attribute on /private": (lambda h: h["private"].attrs.create("owner", np.int64(1)), "private", ""),
+    "vector note": (lambda h: h["notes"].attrs.create("pair", np.array([1, 2], "<i8")), "notes/pair", ""),
+    "int32 note": (lambda h: h["notes"].attrs.create("count", np.int32(3)), "notes/count", ""),
+    "variable-length note": (lambda h: h["notes"].attrs.__setitem__("comment", "hi"), "notes/comment", ""),
+    "dataset in /notes": (lambda h: h.create_dataset("notes/table", data=np.arange(2.0)), "notes/table", ""),
+    "VTKHDF view": (lambda h: h.create_group("VTKHDF/Steps"), "VTKHDF", ""),
+    "table no label uses": (_unused_table, "categories/extra", ""),
+    "values on an array's scale": (
+        lambda h: h["gamut_wall_d1"].__setitem__(slice(None), [400.0, 500.0]), "gamut_wall_d1", ""),
+    "attribute on a scale": (
+        lambda h: h["gamut_wall_d1"].attrs.create("units", np.bytes_(b"nm")), "gamut_wall_d1", ""),
+    "unknown root group": (lambda h: h.create_group("calibration"), "calibration", "W5"),
+    "unknown attribute": (lambda h: h["x"].attrs.create("colour", np.int64(1)), "x", "W5"),
+    "unknown root attribute": (lambda h: h.attrs.create("campaign", np.int64(1)), "", "W5"),
+}
+
+
+@pytest.mark.parametrize("change, path, rule", UNCARRIED.values(), ids=list(UNCARRIED))
+def test_write_copy_refuses_a_file_it_cannot_copy_whole(tmp_path, change, path, rule):
+    import h5py
+    a, c = str(tmp_path / "a.gamut"), str(tmp_path / "c.gamut")
+    whole_source(a)
+    with h5py.File(a, "r+") as h:
+        change(h)
+    assert not [f for f in gamut.validate(a).findings if f.severity == "error"]
+    before = open(a, "rb").read()
+    with pytest.raises(gamut.GamutError, match="write_copy keeps the file's identity") as e:
+        gamut.write_copy(a, c)
+    assert (e.value.rule, e.value.path) == (rule, path)
+    assert not os.path.exists(c)
+    assert open(a, "rb").read() == before
+    with gamut.open(a) as f:                                # read as before
+        assert f.get_scalar("y").tolist() == [3.0] and f.get_private("log") == b"\x00\x01raw"
+
+
+def test_write_copy_names_the_first_object_it_would_leave_out(tmp_path):
+    import h5py
+    a, c = str(tmp_path / "a.gamut"), str(tmp_path / "c.gamut")
+    whole_source(a)
+    with h5py.File(a, "r+") as h:
+        h.create_group("private/zeta")
+        h.create_dataset("private/series/probe", data=np.arange(3.0))
+    with pytest.raises(gamut.GamutError) as e:
+        gamut.write_copy(a, c)
+    assert e.value.path == "private/series" and "zeta" not in str(e.value)
+    assert not os.path.exists(c)
+
+
+def test_write_copy_keeps_what_it_carries_beside_other_warnings(tmp_path):
+    import h5py
+    a, c = str(tmp_path / "a.gamut"), str(tmp_path / "c.gamut")
+    whole_source(a)
+    with h5py.File(a, "r+") as h:
+        h["y"][0] = np.nan                                  # W3, nothing a copy leaves out
+        h["notes"].attrs["added"] = np.int64(7)             # notes another tool wrote, as §9.2 encodes them
+        h["notes"].attrs["ratio"] = 0.25
+        h["notes"].attrs.create("tool", np.array(b"h5", dtype=h5py.string_dtype("utf-8", 2)))
+    assert {f.rule for f in gamut.validate(a).findings} == {"W3"}
+    gamut.write_copy(a, c)
+    with gamut.open(a) as f, gamut.open(c) as g:
+        assert g.describe()["file_id"] == f.describe()["file_id"]
+        assert g.notes == f.notes == {"solver": "v2", "empty": "", "iterations": 4000,
+                                      "residual": 1.5e-6, "added": 7, "ratio": 0.25, "tool": "h5"}
+        assert {n: g.get_private(n) for n in g.private_names()} == {"log": b"\x00\x01raw", "blank": b""}
+        assert g.get_parameter("x").tolist() == [1.5]
+        assert g.get_array("wall").tolist() == [[300.0, 310.0]]
+        assert np.isnan(g.get_scalar("y")).tolist() == [True]
+    assert {f.rule for f in gamut.validate(c).findings} == {"W3"}
+
+
+def test_write_copy_of_a_model_file_refuses_what_it_would_leave_out(tmp_path):
+    import h5py
+    m, c = str(tmp_path / "m.gamut"), str(tmp_path / "c.gamut")
+    with gamut.create_model(m, writer="t", parameters={"x": {"units": "1", "lower": 0, "upper": 1}},
+                             scalars={"y": {"units": "1", "model": "fit", "output": "y"}}) as mf:
+        mf.add_model("fit", Affine("x", {"y": (1.0, 5.0)}), ["x"])
+    with h5py.File(m, "r+") as h:
+        h.create_group("private/series")
+    with pytest.raises(gamut.GamutError) as e:
+        gamut.write_copy(m, c)
+    assert e.value.path == "private/series" and not os.path.exists(c)
+
+
 def test_command_line_append_and_smaller_study(tmp_path, capsys):
     import json
     from gamut import cli

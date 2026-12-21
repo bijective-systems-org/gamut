@@ -682,6 +682,11 @@ std::string File::stored_outside(const std::string& path) const {
   return outside_storage(dset.get(), path);
 }
 
+hsize_t File::stored_bytes(const std::string& path) const {
+  Id dset(open_dataset(path));
+  return H5Dget_storage_size(dset.get());
+}
+
 DsetInfo File::dataset_shape(const std::string& path) const {
   DsetInfo info;
   if (!is_dataset(path)) return info;

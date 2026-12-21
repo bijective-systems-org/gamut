@@ -964,8 +964,17 @@ version 2.
 
 A library that does not know an addition reads around it but cannot keep
 it in step when it writes: appending rows grows only the objects it knows,
-and a copy leaves out what it ignored. Appending to or copying a file that
-uses an addition needs a library that knows it. A model whose `inputs`
+and `extract` leaves out what it ignored. Appending to or copying a file that
+uses an addition needs a library that knows it.
+
+`write_copy` keeps the file's identity, so it copies a file whole or not at
+all. Before it creates the destination it refuses, naming the first path, a
+file holding anything W5 reports; a `/VTKHDF` group; a table no label uses;
+a dataset at the root that is not part of the study; a dimension scale
+other than `row` that holds values, or any scale carrying attributes beyond
+those of §9.1; an object in `/notes`, or a note that is not a scalar int64,
+float64 or string encoded as §9.2 gives; and in `/private` an attribute, or
+anything but one-dimensional uint8 datasets without attributes. A model whose `inputs`
 name an addition still opens in a library that does not know it, but its
 validator reports E17 and it cannot evaluate the model.
 

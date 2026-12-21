@@ -23,14 +23,125 @@ void need(bool ok, const std::string& rule, const std::string& message,
 }
 
 // A copy reads every row of its source; a source that breaks a rule could
-// be refused halfway, so it is refused before the first row.
-void need_valid(const std::string& path) {
-  const Report r = validate_file(path);
+// be refused halfway, so it is refused before the first row.  Returns the
+// source's findings.
+Report need_valid(const std::string& path) {
+  Report r = validate_file(path);
   for (const auto& f : r.findings) {
     if (f.severity != "error") continue;
     throw Error(f.rule, path + " is not a valid file (" + (f.path.empty() ? "" : f.path + ": ") +
                             f.message + "); it is not copied",
                 f.path);
+  }
+  return r;
+}
+
+// write_copy keeps the file's identity, so the copy must hold everything the
+// source does.  It writes what the schema declares, a note as a scalar
+// int64, float64 or fixed-length UTF-8 string (spec section 9.2) and a
+// private record as a one-dimensional uint8 dataset, and every dimension
+// scale afresh.  Anything else the source holds would be left out: the
+// source is refused, at the first such path, before the destination exists.
+// `report` is the source's validation; each W5 it holds is something the
+// copy would leave out (spec section 17).
+void need_whole(const Reader& r, const Report& report, const std::string& src) {
+  auto refuse = [&](const std::string& rule, const std::string& path, const std::string& why) {
+    throw Error(rule, src + ": " + (path.empty() ? "" : path + ": ") + why +
+                          "; write_copy keeps the file's identity and would leave it out, so it "
+                          "writes nothing",
+                path);
+  };
+  for (const auto& f : report.findings) {
+    if (f.rule == "W5") refuse("W5", f.path, f.message);
+  }
+  const File& h = r.file();
+  const Schema& s = r.schema();
+  if (h.exists("/VTKHDF")) refuse("", "VTKHDF", "a VTKHDF view, which a copy does not carry");
+
+  // Tables a label or mesh label uses; the copy writes only those.
+  std::set<std::string> used;
+  for (const auto& l : s.labels) used.insert(l.category);
+  for (const auto& ml : s.mesh.labels) {
+    if (!ml.category.empty()) used.insert(ml.category);
+  }
+  for (const auto& t : s.tables) {
+    if (!used.count(t.first)) refuse("", "categories/" + t.first, "a table no label uses");
+  }
+
+  // Root datasets: the study's and the scales the copy writes for them.
+  std::set<std::string> known = {"row"};
+  std::vector<std::string> scales = {"row"};
+  for (const auto& p : s.parameters) known.insert(p.name);
+  for (const auto& l : s.labels) known.insert(l.name);
+  for (const auto& c : s.constants) known.insert(c.name);
+  for (const auto& x : s.results) {
+    if (x.where == "scalar") known.insert(x.name);
+  }
+  for (const auto& a : s.arrays) {
+    known.insert(a.name);
+    scales.push_back(array_scale(a.name).substr(1));
+  }
+  for (const auto& t : used) scales.push_back("category_" + t);
+  known.insert(scales.begin(), scales.end());
+  for (const Member& m : h.members("/")) {
+    if (m.is_dataset && !known.count(m.name)) refuse("", m.name, "a dataset outside the study");
+  }
+  if (!s.mesh.kind.empty()) {
+    for (const char* n : {"node", "axis", "cell", "cell_plus_one", "index", "instance",
+                          "instance_plus_one", "node_value", "cell_value"}) {
+      if (h.is_dataset(std::string("/mesh/") + n)) scales.push_back(std::string("mesh/") + n);
+    }
+  }
+  // A scale is written with no values (row: the ids) and only the machinery
+  // of spec section 9.1.
+  for (const std::string& p : scales) {
+    if (!h.is_dataset("/" + p)) continue;
+    for (const RawAttr& a : h.attributes("/" + p)) {
+      if (!kMachinery.count(a.name)) refuse("", p, "the dimension scale carries the attribute " + a.name);
+    }
+    if (p != "row" && h.stored_bytes("/" + p) > 0) {
+      refuse("", p, "the dimension scale holds values, and a copy writes it without any");
+    }
+  }
+
+  if (h.is_group("/notes")) {
+    for (const Member& m : h.members("/notes")) {
+      refuse("", "notes/" + m.name, "notes are the attributes of /notes, and this is an object in it");
+    }
+    for (const RawAttr& a : h.attributes("/notes")) {
+      const std::string path = "notes/" + a.name;
+      const std::string text = strip_nul(a.raw_bytes);
+      const bool str = is_spec_string(a.type) && valid_utf8(text) &&
+                       a.type.size == std::max<std::size_t>(1, text.size());
+      if (a.too_large || !(str || is_spec_int64(a.type) || is_spec_float64(a.type))) {
+        refuse("", path, "a note is a scalar int64, float64 or fixed-length UTF-8 string "
+                         "(spec section 9.2), and this one is not");
+      }
+      if (!legal_netcdf_name(a.name) || reserved_name(a.name)) {
+        refuse("E8", path, "the note key is not a legal name; " + std::string(kLegalName));
+      }
+    }
+  }
+
+  if (h.is_group("/private")) {
+    for (const RawAttr& a : h.attributes("/private")) {
+      refuse("", "private", "it carries the attribute " + a.name + ", and private records are datasets");
+    }
+    for (const Member& m : h.members("/private")) {
+      const std::string path = "private/" + m.name;
+      if (m.kind != LinkKind::Hard) refuse("", path, std::string("it is ") + link_kind_name(m.kind));
+      DType t = DType::UInt8;
+      const DsetInfo info = m.is_dataset ? h.dataset_shape("/" + path) : DsetInfo();
+      if (!m.is_dataset || info.shape.size() != 1 || !dtype_of(info.type, &t) || t != DType::UInt8) {
+        refuse("", path, "a private record is a one-dimensional uint8 dataset, and this is not");
+      }
+      if (!legal_netcdf_name(m.name) || reserved_name(m.name)) {
+        refuse("E8", path, "the private record's name is not legal; " + std::string(kLegalName));
+      }
+      for (const RawAttr& a : h.attributes("/" + path)) {
+        refuse("", path, "the private record carries the attribute " + a.name);
+      }
+    }
   }
 }
 
@@ -574,8 +685,9 @@ void extract_file(const std::string& src, const std::string& dst, const Selectio
 
 void write_copy_file(const std::string& src, const std::string& dst) {
   need_distinct(src, dst);
-  need_valid(src);
+  const Report report = need_valid(src);
   const auto s = Reader::open(src);
+  need_whole(*s, report, src);
   auto w = declare_like(*s, dst);
   try {
     w->keep_identity(s->schema().file_id, s->schema().created);
