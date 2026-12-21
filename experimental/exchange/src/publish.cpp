@@ -1,4 +1,4 @@
-// Publishing a new gamut-draft/2 file (SPEC.md section 6.3): staged under a
+// Publishing a new gamut/2 file (SPEC.md section 6.3): staged under a
 // fresh name, read back and compared, flushed, then given its path in one
 // step that never replaces a file. One algorithm for studies and models.
 #include "publish.hpp"

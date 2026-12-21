@@ -1,7 +1,7 @@
-// The C++ interface to the experimental gamut-draft/2 exchange slice
+// The C++ interface to gamut/2 coupled-study files
 // (experimental/exchange/SPEC.md), header-only over gamut/exchange.h and
-// gamut/gamut.hpp.  Built only with GAMUT_EXPERIMENTAL_EXCHANGE=ON; it may
-// change with the draft.
+// gamut/gamut.hpp, linked to the same library.  gamut/gamut.hpp reads and
+// writes gamut/1; identify() tells which a file is.
 //
 // A Study owns an in-memory study, a Contract an open model contract, a
 // Request a prepared request and Numbers an operation's data dictionary;
@@ -10,7 +10,7 @@
 // lives.  The calls returning a view refuse a temporary owner at compile
 // time.
 //
-// A failure throws gamut::Error with the draft's rule ("X12", "P9") and
+// A failure throws gamut::Error with the rule of gamut/2 ("X12", "P9") and
 // path.  This header refuses, with no rule, only what C cannot see: a
 // string holding a NUL byte, which C would cut short; values whose shape
 // is not the one the core plans for them, or a moving support's points
@@ -25,7 +25,7 @@
 // prediction: the application reads a request, computes, and returns
 // answers for the core to check and publish.
 //
-// Names follow the draft's Python layer (python/gamut/_exchange.py).
+// Names follow the Python layer (python/gamut/_exchange.py).
 // Calls not covered here are reached through gamut/exchange.h with
 // handle(); the handle stays owned by its object.  An object is used by
 // one thread at a time.
@@ -1434,7 +1434,7 @@ class Study : public StudyView {
   }
 };
 
-// Reads a whole study file, checked against the draft, into a study the
+// Reads a whole study file, checked against gamut/2, into a study the
 // builders refuse.
 inline Study open(const std::string& path) {
   gamut_exchange* s = nullptr;
@@ -1654,7 +1654,8 @@ inline Contract open_contract(const std::string& path) {
 }
 
 // The reader a file declares (GAMUT_EXCHANGE_STUDY, _CONTRACT, ...), from
-// its root alone; open it to check its contents.
+// its root declarations, as gamut_exchange_identify selects it; open it
+// with that reader to check its contents.
 inline int identify(const std::string& path) {
   int reader = 0;
   gamut_error e{};
@@ -1662,7 +1663,7 @@ inline int identify(const std::string& path) {
   return reader;
 }
 
-// The draft's marker, "gamut-draft/2".
+// The format this header writes, "gamut/2"; gamut::format() gives gamut/1's.
 inline std::string format() { return gamut_exchange_format(); }
 
 }  // namespace exchange

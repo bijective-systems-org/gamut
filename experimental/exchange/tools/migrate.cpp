@@ -114,7 +114,7 @@ ex::Study& layout(ex::Projection& p) {
   return std::get<ex::Contract>(p).layout;
 }
 
-ex::Projection read_draft(const string& path, const ex::Projection& expected) {
+ex::Projection read_target(const string& path, const ex::Projection& expected) {
   if (std::holds_alternative<ex::Study>(expected)) return ex::read_study(path);
   return ex::read_contract(path);
 }
@@ -134,7 +134,7 @@ void write_legacy(ex::Projection actual, const ex::LegacyPlan& source, const str
   // local positions, and each instance is present in first-use order.
   auto* mesh = study.supports.empty() ? nullptr : &study.supports.front();
   if (study.supports.size() > 1 || (mesh && mesh->name != ex::kLegacySupport)) {
-    throw runtime_error("the draft holds a support gamut/1 cannot restore");
+    throw runtime_error("the target holds a support gamut/1 cannot restore");
   }
   const string kind = !mesh ? "" : mesh->changing() ? "changing" : "shared";
   const string per = !mesh || mesh->fixed() ? "fixed" : mesh->group ? "group:" + *mesh->group : "run";
@@ -290,8 +290,8 @@ int run(int argc, char** argv) {
   const bool restore = command == "restore" && argc == 7;
   if (!inspect && !lift && !restore) {
     std::cerr << "usage: exchange_migrate inspect SOURCE\n"
-                 "       exchange_migrate lift SOURCE NEW_DRAFT NEW_ID\n"
-                 "       exchange_migrate restore SOURCE DRAFT NEW_COPY SOURCE_SHA256 DRAFT_SHA256\n";
+                 "       exchange_migrate lift SOURCE NEW_TARGET NEW_ID\n"
+                 "       exchange_migrate restore SOURCE TARGET NEW_COPY SOURCE_SHA256 TARGET_SHA256\n";
     return 1;
   }
 
@@ -313,25 +313,25 @@ int run(int argc, char** argv) {
             << '\t' << field(plan.created) << '\n';
   if (inspect) return 0;
 
-  const string draft = argv[3];
+  const string target = argv[3];
   Stamp projection;
   ex::Projection actual;
   if (restore) {
-    projection = stamp(draft);
-    if (projection.digest != argv[6]) throw runtime_error("draft differs from receipt");
-    actual = read_draft(draft, expected);
+    projection = stamp(target);
+    if (projection.digest != argv[6]) throw runtime_error("target differs from receipt");
+    actual = read_target(target, expected);
   }
   const string new_id = lift ? argv[4] : layout(actual).metadata.file_id.value_or("");
-  if (new_id.empty() || new_id == old_id) throw runtime_error("the draft needs its own file ID");
-  std::cout << "draft_id\t" << field(new_id) << '\n';
+  if (new_id.empty() || new_id == old_id) throw runtime_error("the target needs its own file ID");
+  std::cout << "target_id\t" << field(new_id) << '\n';
   layout(expected).metadata.file_id = new_id;
   if (const auto* c = std::get_if<ex::Contract>(&expected)) ex::validate_contract(*c);
   else ex::validate(std::get<ex::Study>(expected));
   if (restore) {
     if (!same(actual, expected)) {
       throw runtime_error(std::holds_alternative<ex::Contract>(expected)
-                              ? "draft differs from source model"
-                              : "draft differs from source study");
+                              ? "target differs from source model"
+                              : "target differs from source study");
     }
     layout(expected).metadata.file_id.reset();
   }
@@ -344,22 +344,22 @@ int run(int argc, char** argv) {
     if (lift) {
       std::visit([&](const auto& content) { ex::write_fresh(content, staged); }, expected);
     } else {
-      // Release the verified draft before reading the staged copy.
+      // Release the verified target before reading the staged copy.
       write_legacy(std::move(actual), plan, staged);
     }
   };
   auto matches = [&](const string& staged) {
     output = stamp(staged);
-    if (lift) return same(read_draft(staged, expected), expected);
+    if (lift) return same(read_target(staged, expected), expected);
     auto back = ex::inspect_legacy(staged);
     return back.projection && back.file_id == old_id && back.writer == plan.writer &&
            back.created == plan.created && back.support_id == plan.support_id &&
            back.round_widths == plan.round_widths && same(*back.projection, expected);
   };
   if (!std::cout.flush()) throw runtime_error("cannot write the migration report");
-  ex::publish_checked(lift ? draft : argv[4], note, sizeof(note), write, matches);
+  ex::publish_checked(lift ? target : argv[4], note, sizeof(note), write, matches);
   if (*note) std::cerr << note << '\n';
-  record("draft_bytes", lift ? output : projection);
+  record("target_bytes", lift ? output : projection);
   if (restore) record("copy_bytes", output);
   return 0;
 }

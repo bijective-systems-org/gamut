@@ -1619,7 +1619,7 @@ void test_model_declarations() {
   std::remove(model.c_str());
 }
 
-// Section 12 stores no uint8. A tree holds bytes exactly, for a draft
+// Section 12 stores no uint8. A tree holds bytes exactly, for a gamut/2
 // contract, so the writer refuses them, nested or empty, before the model
 // exists and leaves the file writable. Reading and validation refuse a file
 // that holds them, and a nearest model does not take them as numbers.

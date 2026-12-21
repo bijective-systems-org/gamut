@@ -6,7 +6,8 @@
 // (create, open, add_run, get_field, select, describe), positions count
 // from 0, and arrays come back in C order.  Model files, notes and the
 // other calls this header does not cover are reached through gamut.h,
-// with Study::handle() for the open file.
+// with Study::handle() for the open file.  It reads and writes gamut/1
+// files; gamut/exchange.hpp reads and writes gamut/2.
 #ifndef GAMUT_HPP
 #define GAMUT_HPP
 
@@ -823,6 +824,8 @@ inline void set_marking_notice(MarkingNotice show) {
 }
 
 inline std::string version() { return gamut_version(); }
+// The format this header writes, "gamut/1"; gamut::exchange::format() gives
+// gamut/2's.
 inline std::string format() { return gamut_format(); }
 
 }  // namespace gamut

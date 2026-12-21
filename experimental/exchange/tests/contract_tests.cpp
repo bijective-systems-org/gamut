@@ -1,4 +1,4 @@
-// Model contracts of gamut-draft/2: typed inputs and results declared by a
+// Model contracts of gamut/2: typed inputs and results declared by a
 // study of no rows, and operations naming what each takes and gives, with a
 // type and numbers the library never interprets. Validation and comparison
 // are decided in the core, before writing and again on readback.

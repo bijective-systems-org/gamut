@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Builds the core as a release carries it: HDF5 and zlib linked in (built by
-# tools/build_deps.sh into DEPS), installed into PREFIX with its headers, its
-# CMake package (find_package(gamut) gives gamut::gamut), its licence and, from
-# licenses/, those of the libraries linked into it.
+# tools/build_deps.sh into DEPS), installed into PREFIX with the gamut/1 and
+# gamut/2 headers, exchange_migrate, its CMake package (find_package(gamut)
+# gives gamut::gamut), its licence and, from licenses/, those of the libraries
+# linked into it.
 #
 #   bash tools/build_core.sh PREFIX DEPS
 #
@@ -27,4 +28,4 @@ cmake --install "$build" --config Release --prefix "$prefix"
 
 cp "$top/LICENSE" "$prefix/"
 cp -R "$top/licenses" "$prefix/"
-echo "build_core: the core, its headers, CMake package and licences in $prefix"
+echo "build_core: the core, its headers, exchange_migrate, CMake package and licences in $prefix"

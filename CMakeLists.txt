@@ -1,9 +1,10 @@
 cmake_minimum_required(VERSION 3.16)
 project(gamut VERSION 3.0.0 LANGUAGES C CXX)
 
-# The shared core of spec version 1: one C++ library behind a plain C
-# interface (include/gamut/gamut.h).  Python, MATLAB and Julia bind to
-# that interface; nothing else is exported.
+# The shared core: one C++ library behind a plain C interface, gamut/1
+# files through include/gamut/gamut.h and gamut/2 files through
+# experimental/exchange/include/gamut/exchange.h.  The language layers bind
+# to that interface; nothing else is exported.
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -17,9 +18,6 @@ endif()
 
 option(GAMUT_BUILD_TESTS "Build the core's unit tests" ON)
 option(GAMUT_SANITIZE "Build with the address and undefined sanitizers" OFF)
-# The experimental gamut-draft/2 exchange slice (experimental/exchange/);
-# off, the build is unchanged.
-option(GAMUT_EXPERIMENTAL_EXCHANGE "Build the experimental gamut-draft/2 exchange slice" OFF)
 # A process may hold another HDF5 (h5py's, MATLAB's).  Where symbols share
 # one namespace (Linux), a core linked to a shared HDF5 can bind to the
 # other copy; linked statically, with only gamut_* exported, it cannot.
@@ -157,14 +155,13 @@ if(GAMUT_BUILD_TESTS)
   add_test(NAME header_tests COMMAND header_tests WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 endif()
 
-if(GAMUT_EXPERIMENTAL_EXCHANGE)
-  include(experimental/exchange/exchange.cmake)
-endif()
+include(experimental/exchange/exchange.cmake)
 
 # Installing.  A Python wheel (scikit-build-core) takes the library alone,
-# beside the package; otherwise the header, the library and a CMake package
-# (find_package(gamut) gives gamut::gamut).  Linked to a shared HDF5
-# outside the install (a source build), the library keeps the path to it.
+# beside the package; otherwise the headers, the library, exchange_migrate
+# and a CMake package (find_package(gamut) gives gamut::gamut, and the
+# component exchange is always found).  Linked to a shared HDF5 outside the
+# install (a source build), the library keeps the path to it.
 set_target_properties(gamut PROPERTIES INSTALL_RPATH_USE_LINK_PATH TRUE)
 if(SKBUILD)
   # On Windows the import library (gamut3.lib) goes too, so MATLAB's gateway
@@ -179,19 +176,17 @@ else()
           LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
           ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
           RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
-  install(FILES include/gamut/gamut.h include/gamut/gamut.hpp DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/gamut)
-  if(GAMUT_EXPERIMENTAL_EXCHANGE)
-    install(FILES experimental/exchange/include/gamut/exchange.h
-                  experimental/exchange/include/gamut/exchange.hpp
-            DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/gamut)
-    install(TARGETS exchange_migrate RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
-  endif()
+  install(FILES include/gamut/gamut.h include/gamut/gamut.hpp
+                experimental/exchange/include/gamut/exchange.h
+                experimental/exchange/include/gamut/exchange.hpp
+          DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/gamut)
+  install(TARGETS exchange_migrate RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
   install(EXPORT gamutTargets NAMESPACE gamut::
           DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/gamut)
   file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/gamutConfig.cmake.in
        "@PACKAGE_INIT@\n"
        "include(\"\${CMAKE_CURRENT_LIST_DIR}/gamutTargets.cmake\")\n"
-       "set(gamut_exchange_FOUND ${GAMUT_EXPERIMENTAL_EXCHANGE})\n"
+       "set(gamut_exchange_FOUND TRUE)\n"
        "check_required_components(gamut)\n")
   configure_package_config_file(${CMAKE_CURRENT_BINARY_DIR}/gamutConfig.cmake.in
                                 ${CMAKE_CURRENT_BINARY_DIR}/gamutConfig.cmake

@@ -1,4 +1,4 @@
-// Changing supports of the gamut-draft/2 coupled study: a catalog of point
+// Changing supports of the gamut/2 coupled study: a catalog of point
 // sets, each row selecting one, and quantities on it packed as [sampled
 // sites, A1, ..., Ak]. Shapes, supply, row and support selection and every
 // structural refusal are decided in the core; the paths that do not handle
@@ -863,7 +863,8 @@ void test_file_roundtrip() {
     CHECK(text_of(f, "/u", "gamut_kind") == "node");
     CHECK(text_of(f, "/u", "gamut_support") == "mesh");
     CHECK(H5Lexists(f, "/gamut_ids_wall", H5P_DEFAULT) == 0);
-    CHECK(text_of(f, "/", "gamut_draft") == "gamut-draft/2");
+    CHECK(text_of(f, "/", "format") == "gamut/2");
+    CHECK(H5Aexists_by_name(f, "/", "gamut_draft", H5P_DEFAULT) == 0);
     H5Fclose(f);
   }
 

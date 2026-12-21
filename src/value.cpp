@@ -7,7 +7,7 @@ namespace internal {
 
 bool array_dtype(DType t, Codec c) {
   return t == DType::Int8 || t == DType::Int32 || t == DType::Int64 || t == DType::Float64 ||
-         (c == Codec::Draft && t == DType::UInt8);
+         (c == Codec::Exchange && t == DType::UInt8);
 }
 
 Value Value::boolean(bool v) {
@@ -40,9 +40,9 @@ Value Value::text(std::string v) {
 
 Value Value::numbers(DType dtype, std::vector<std::int64_t> shape,
                      std::vector<unsigned char> bytes) {
-  if (!array_dtype(dtype, Codec::Draft)) {
+  if (!array_dtype(dtype, Codec::Exchange)) {
     throw Error("E18", std::string("model data arrays are int8 (booleans), int32, int64 or "
-                                   "float64, or uint8 bytes in a draft contract, not ") +
+                                   "float64, or uint8 bytes in a gamut/2 contract, not ") +
                            dtype_name(dtype));
   }
   Value x;

@@ -288,7 +288,10 @@ std::string prepared(F change, const std::vector<std::int64_t>& rows = {42, 40})
 // inputs alone, each with the model's declaration and the query's bits.
 void test_selection() {
   const ex::Contract model = duct();
-  const ex::Study query = runs();
+  ex::Study query = runs();
+  // Equivalent coordinates select the contract's original bit pattern.
+  item(query.axes, "station").coordinates[0] = -0.0;
+  item(query.supports, "inlet").points[0] = -0.0;
   CHECK(outcome([&] { ex::validate_contract(model); }) == "ok");
   CHECK(outcome([&] { ex::validate(query); }) == "ok");
   ex::Study in;
@@ -303,6 +306,8 @@ void test_selection() {
                                                           "thickness"}));
   CHECK((names(in.supports) == std::vector<std::string>{"inlet", "wall"}));
   CHECK((names(in.axes) == std::vector<std::string>{"station"}));
+  CHECK(!std::signbit(item(in.axes, "station").coordinates[0]));
+  CHECK(!std::signbit(item(in.supports, "inlet").points[0]));
   CHECK((names(in.labels) == std::vector<std::string>{"material"}));
   for (const auto& op : model.operations) {
     for (const std::string& name : op.second.inputs) {

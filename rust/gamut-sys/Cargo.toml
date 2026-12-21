@@ -14,9 +14,3 @@ build = "build.rs"
 name = "gamut_sys"
 test = false
 doctest = false
-
-# The draft coupled-study exchange, `gamut_sys::exchange`, declared from
-# exchange.h: it links a core built with GAMUT_EXPERIMENTAL_EXCHANGE=ON and
-# changes without notice.
-[features]
-exchange = []

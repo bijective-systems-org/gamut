@@ -3,6 +3,16 @@
  * caller-allocated buffers, UTF-8 strings, and an error record on every
  * failure.  No C++ type and no HDF5 identifier crosses it.
  *
+ * The calls of this header read and write gamut/1 files and refuse a
+ * gamut/2 file; gamut/exchange.h, in the same library, reads and writes
+ * gamut/2.  gamut_exchange_identify tells which a file is.
+ *
+ * Within a major version of the library the layout of every struct here
+ * (gamut_error, gamut_sel) and the value of every enumerator are fixed.
+ * What later versions add comes as new types and new functions; no struct
+ * grows.  A handle belongs to the caller from the call that returns it to
+ * the call that frees it.
+ *
  * Every function returning int returns 0 on success and nonzero on
  * failure, when it fills *err if err is not NULL.  The one exception is
  * gamut_units_valid, a test that returns 1 when its units parse.  No function keeps a
@@ -63,10 +73,11 @@ typedef struct {
   int64_t count;
 } gamut_sel;
 
-/* The library's version ("3.0.0.dev0") and the format string it writes
- * ("gamut/1").  Static strings; never freed.  The version's first number is
- * the major version the library file is named for (libgamut3, gamut3.dll);
- * a caller that loads the library by path checks it before any other call. */
+/* The library's version ("3.0.0.dev0") and the format the calls of this
+ * header write ("gamut/1"); gamut_exchange_format gives gamut/2's.  Static
+ * strings; never freed.  The version's first number is the major version
+ * the library file is named for (libgamut3, gamut3.dll); a caller that
+ * loads the library by path checks it before any other call. */
 GAMUT_API const char* gamut_version(void);
 GAMUT_API const char* gamut_format(void);
 /* 1 when `units` parses by the grammar of spec section 13, else 0. */
@@ -85,7 +96,8 @@ GAMUT_API int gamut_create(const char* path, const char* writer, const char* mes
 /* An existing data file, to add rows.  The rows go to a copy beside it that
  * replaces it on gamut_close, so a process stopped partway leaves the file
  * as it was (spec section 11.5); a file another process is appending to is
- * refused. */
+ * refused. For a file with nonempty evaluated_from use gamut_append
+ * with rows from a file naming the same model. */
 GAMUT_API int gamut_open_append(const char* path, gamut_file** out, gamut_error* err);
 
 /* A new model file (spec section 7).  mesh_kind: NULL or "" or "shared";
@@ -296,8 +308,8 @@ GAMUT_API int gamut_tree_set_float(gamut_tree* t, const char* key, double value,
 GAMUT_API int gamut_tree_set_string(gamut_tree* t, const char* key, const char* value, gamut_error* err);
 /* dtype GAMUT_INT8 (booleans), GAMUT_INT32, GAMUT_INT64 or GAMUT_FLOAT64; data
  * holds count values, the product of the shape, in C order.  A tree can also
- * hold GAMUT_UINT8 bytes for draft operations. gamut_add_model refuses
- * unsigned byte arrays in gamut/1. */
+ * hold GAMUT_UINT8 raw bytes, for a gamut/2 operation (gamut/exchange.h);
+ * gamut_add_model refuses them. */
 GAMUT_API int gamut_tree_set_array(gamut_tree* t, const char* key, int dtype, const void* data,
                                int64_t count, int rank, const int64_t* shape, gamut_error* err);
 GAMUT_API int gamut_tree_set_strings(gamut_tree* t, const char* key, const char* const* items,
@@ -422,8 +434,10 @@ GAMUT_API void gamut_evaluation_free(gamut_evaluation* ev);
  * first and checks everything before the first row is written.
  * gamut_append adds src's rows to dst in place (new ids continuing dst's,
  * tables merged by name); both need the same declarations, mesh and
- * member geometry.  gamut_extract writes the selected rows of src as a new
- * file, ids kept, tables whole.  gamut_write_copy rewrites src as dst with
+ * member geometry. Both must name the same model in evaluated_from, or
+ * both have no reference (absent or empty). gamut_extract writes the
+ * selected rows of src as a new file, ids kept, tables whole. It refuses
+ * private records it cannot copy whole.  gamut_write_copy rewrites src as dst with
  * the default layout, keeping its identity (file_id, created); a source
  * holding anything the copy would leave out (spec section 17) is refused,
  * naming the first such object in the message, before dst is created. */

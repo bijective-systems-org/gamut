@@ -1,13 +1,12 @@
-# The opt-in gamut-draft/2 exchange from Julia: a study written and read
-# back in its exact shapes, element types and IDs; row and mesh labels in
-# their dictionaries and code widths; keyed notes, quantity declarations, group
-# links and correspondences kept through a reopen and a revision; moving and changing supports, their
-# cells and packed fields read in the caller's row order; a model contract inspected without
-# running anything; a request answered by the test and published, with and
-# without a categorical input; and the refusals, which publish nothing. GAMUT_LIBRARY names a
-# core built with -DGAMUT_EXPERIMENTAL_EXCHANGE=ON. With
-# GAMUT_DEFAULT_LIBRARY naming a core built without it, a new process also
-# checks the package against that core.
+# The gamut/2 exchange from Julia, on the core gamut/1 uses: each reader
+# kept to its own format; a study written and read back in its exact shapes,
+# element types and IDs; row and mesh labels in their dictionaries and code
+# widths; keyed notes, quantity declarations, group links and
+# correspondences kept through a reopen and a revision; moving and changing
+# supports, their cells and packed fields read in the caller's row order; a
+# model contract inspected without running anything; a request answered by
+# the test and published, with and without a categorical input; and the
+# refusals, which publish nothing. runtests.jl includes it.
 using Test
 using GamutFile
 using GamutFile: GamutError
@@ -25,30 +24,24 @@ rule(f) = (e = refusal(f); e === nothing ? nothing : (e::GamutError).rule)
 published(notice) = isempty(notice) || startswith(notice, "published; ")
 
 mktempdir() do tmp
-    @testset "a core without the draft is named at the first draft call" begin
-        @test X.format() == "gamut-draft/2"
-        @test X.check_draft(GamutFile.HANDLE[], "core") === nothing
-        julia = first(filter(p -> startswith(basename(p), "libjulia"), GamutFile.Libdl.dllist()))
-        e = refusal(() -> X.check_draft(GamutFile.Libdl.dlopen(julia), julia))
-        @test e isa GamutError && occursin("-DGAMUT_EXPERIMENTAL_EXCHANGE=ON", e.message) &&
-              occursin("GAMUT_LIBRARY", e.message)
-        default = get(ENV, "GAMUT_DEFAULT_LIBRARY", "")
-        if isempty(default)
-            @info "GAMUT_DEFAULT_LIBRARY is not set: the check against a default core is skipped"
-        else
-            # gamut/1 works; the first draft call names the build option.
-            script = raw"""
-                using GamutFile
-                p = joinpath(mktempdir(), "t.gamut")
-                GamutFile.create(s -> GamutFile.add_run!(s, Dict("x" => 1.0)), p; writer="t",
-                                 parameters=Dict("x" => "1"))
-                GamutFile.open(f -> f.row_count, p) == 1 || exit(3)
-                e = try GamutFile.Exchange.new_study(); nothing catch x; x end
-                e isa GamutError && occursin("GAMUT_EXPERIMENTAL_EXCHANGE=ON", e.message) || exit(4)
-                """
-            cmd = `$(Base.julia_cmd()) --startup-file=no --project=$(pkgdir(GamutFile)) -e $script`
-            @test success(addenv(cmd, "GAMUT_LIBRARY" => default))
+    @testset "one core reads and writes both formats, each with its own reader" begin
+        @test X.format() == "gamut/2"
+        table, study = joinpath(tmp, "table.gamut"), joinpath(tmp, "study.nc")
+        GamutFile.create(s -> GamutFile.add_run!(s, Dict("x" => 1.0)), table; writer="t",
+                         parameters=Dict("x" => "1"))
+        @test X.identify(table) == X.V1_DATA
+        @test GamutFile.open(f -> f.row_count, table) == 1
+        X.new_study() do s
+            X.set_text!(s, "file_id", "study")
+            X.set_revision!(s, 1)
+            X.set_text!(s, "marking", MARKING)
+            X.set_rows!(s, Int64[1])
+            X.add_typed_quantity!(s, "x", "1", [1.0])
+            @test published(X.create(s, study))
         end
+        @test X.identify(study) == X.STUDY
+        @test refusal(() -> GamutFile.open(study)) isa GamutError       # another major format version
+        @test X.open_study(X.rows, study) == Int64[1]
     end
 
     @testset "a study keeps its shapes, element types and IDs" begin

@@ -1,12 +1,13 @@
 function run_tests(receiverDir)
-% MATLAB tests of the exchange package over an installed core. After
-% build_exchange, run with
+% MATLAB tests of the gamutexchange package over the gateway build_mex
+% built in matlab/. Run with
 %   matlab -batch "addpath('<abs>/experimental/exchange/matlab/tests'); run_tests"
 % With the folder exchange_receiver NEW_DIR wrote, the tests also read its
 % runs.nc, model.nc and prediction.nc:
 %   matlab -batch "addpath('<abs>/experimental/exchange/matlab/tests'); run_tests('<abs>/NEW_DIR')"
 here = fileparts(mfilename('fullpath'));
-addpath(fileparts(here));
+package = fileparts(here);
+addpath(package, fullfile(fileparts(fileparts(fileparts(package))), 'matlab'));
 tmp = tempname; mkdir(tmp);
 cleanup = onCleanup(@() rmdir(tmp, 's'));
 failures = 0; checks = 0;
@@ -140,7 +141,7 @@ failures = 0; checks = 0;
             pipeCells.offsets, pipeCells.nodeIds);
     end
 
-ok(strcmp(gamutexchange.format(), 'gamut-draft/2'), 'the gateway calls an exchange core');
+ok(strcmp(gamutexchange.format(), 'gamut/2'), 'the gateway calls a gamut/2 core');
 
 % Row and site IDs above 2^53 stay exact: big is not a double.
 big = int64(9007199254740992) + int64(1);
@@ -196,6 +197,14 @@ ok(isempty(s.create(p)), 'created without a notice');
 refused(@() s.create(p), 'gamutexchange:', 'an existing file is never replaced');
 ok(strcmp(gamutexchange.identify(p), 'study'), 'identified as a study');
 s.release();
+% The same study under the draft's root attribute.
+old = fullfile(tmp, 'draft.nc');
+copyfile(p, old);
+fid = H5F.open(old, 'H5F_ACC_RDWR', 'H5P_DEFAULT');
+H5A.delete(fid, 'format');
+H5F.close(fid);
+h5writeatt(old, '/', 'gamut_draft', 'gamut-draft/2');
+refused(@() gamutexchange.openStudy(old), 'gamutexchange:', 'a gamut-draft/2 file refused');
 
 r = gamutexchange.openStudy(p);
 [fileId, present] = r.text('file_id');
@@ -821,7 +830,7 @@ ok(isDeclaredNotes(base.notes()), 'the refused notes left the set as it was');
 [said, present] = base.text('marking');
 ok(present && strcmp(said, marking), 'the key marking is not the marking');
 
-refused(@() base.setRoundBits('p', 52), 'gamutexchange:X2', 'the draft limits round_bits to 51 on float64');
+refused(@() base.setRoundBits('p', 52), 'gamutexchange:X2', 'round_bits is at most 51 on float64');
 refused(@() base.setRoundBits('speed', 20), 'gamutexchange:X2', 'an input declares no precision');
 refused(@() base.setRoundBits('p', 20.5), 'gamutexchange:usage', 'a fractional count refused');
 base.setRoundBits('p_node', 12);

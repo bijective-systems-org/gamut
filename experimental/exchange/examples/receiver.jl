@@ -3,7 +3,7 @@
 #
 #   julia --project=julia experimental/exchange/examples/receiver.jl NEW_DIR
 #
-# GAMUT_LIBRARY names a core built with -DGAMUT_EXPERIMENTAL_EXCHANGE=ON.
+# GAMUT_LIBRARY names the core built from the same checkout.
 # The program first plays the producer and writes runs.nc and model.nc in
 # NEW_DIR, a new directory it creates. As the receiver it reads the study
 # back exactly, inspects the contract without running anything, asks for

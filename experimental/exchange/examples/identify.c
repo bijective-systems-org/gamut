@@ -23,10 +23,10 @@ int main(int argc, char** argv) {
       puts("gamut/1 model. Use gamut_open.");
       break;
     case GAMUT_EXCHANGE_STUDY:
-      puts("gamut-draft/2 study or prediction. Use gamut_exchange_open.");
+      puts("gamut/2 study or prediction. Use gamut_exchange_open.");
       break;
     case GAMUT_EXCHANGE_CONTRACT:
-      puts("gamut-draft/2 model contract. Use gamut_exchange_open_contract.");
+      puts("gamut/2 model contract. Use gamut_exchange_open_contract.");
       break;
     default:
       fputs("This example does not recognize the reader.\n", stderr);
@@ -35,6 +35,6 @@ int main(int argc, char** argv) {
   if (reader == GAMUT_EXCHANGE_V1_DATA || reader == GAMUT_EXCHANGE_V1_MODEL)
     puts("Contents unchecked.");
   else
-    puts("Contents unchecked. Draft marking not shown.");
+    puts("Contents unchecked. File marking not shown.");
   return 0;
 }

@@ -1,9 +1,9 @@
-"""The opt-in draft through the installed package: a contract applied to
-rows of a study after both are closed, answers checked by the core before
-publication, views that end with their owner, correspondences read back
-pair by pair, and the gamut/1 layer left
-as it was. Without the draft in the core, gamut still works and
-gamut.exchange says how to get it."""
+"""gamut/2 through the installed package: one core for both formats, told
+apart by their format attribute; a contract applied to rows of a study
+after both are closed, answers checked by the core before publication,
+views that end with their owner, correspondences read back pair by pair,
+and the gamut/1 layer left as it was. A core of an earlier commit, and a
+file of the earlier draft, are refused."""
 
 from __future__ import annotations
 
@@ -13,28 +13,12 @@ import importlib
 import sys
 from pathlib import Path
 
+import h5py
 import numpy as np
 import pytest
 
 import gamut
-from gamut import _lib, _models
-
-
-def _built_with_draft() -> bool:
-    try:
-        _lib._lib["gamut_exchange_format"]
-    except AttributeError:
-        return False
-    return True
-
-
-DRAFT = _built_with_draft()
-if DRAFT:
-    # A core with the draft but without one of its functions fails here.
-    from gamut import exchange
-
-needs_draft = pytest.mark.skipif(not DRAFT, reason="the core was built without the opt-in "
-                                                   "exchange component")
+from gamut import _lib, _models, exchange
 
 EXAMPLES = Path(__file__).resolve().parents[2] / "experimental" / "exchange" / "examples"
 MARKING = "Example data for the design team"
@@ -61,28 +45,50 @@ def gamut1_round_trip(folder: Path) -> Path:
     return path
 
 
-class _Without:
-    """A loaded core that lacks the named functions."""
+def root_text(path: Path, key: str) -> str | None:
+    with h5py.File(path, "r") as f:
+        value = f.attrs.get(key)
+    return value.decode("utf-8") if isinstance(value, bytes) else value
 
-    def __init__(self, dll, *missing: str):
-        self._dll, self._missing = dll, missing
+
+class _Earlier:
+    """A loaded core of an earlier commit: it lacks the named functions, or
+    its gamut_exchange_format names another format."""
+
+    def __init__(self, dll, *missing: str, format: bytes | None = None):
+        self._dll, self._missing, self._format = dll, missing, format
 
     def __getitem__(self, name: str):
         if name in self._missing:
             raise AttributeError(name)
+        if name == "gamut_exchange_format" and self._format is not None:
+            return _Returns(self._format)
         return self._dll[name]
 
 
-def test_gamut_works_without_the_draft_and_exchange_says_how_to_get_it(tmp_path):
-    gamut1_round_trip(tmp_path)
-    if not DRAFT:
-        with pytest.raises(ImportError, match="GAMUT_EXPERIMENTAL_EXCHANGE=ON"):
-            importlib.import_module("gamut.exchange")
-        return
-    with pytest.raises(ImportError, match="built without it.*GAMUT_EXPERIMENTAL_EXCHANGE=ON"):
-        exchange._bind(_Without(_lib._lib, "gamut_exchange_format"), _lib.path)
-    with pytest.raises(ImportError, match="lacks gamut_exchange_publish_prediction"):
-        exchange._bind(_Without(_lib._lib, "gamut_exchange_publish_prediction"), _lib.path)
+class _Returns:
+    def __init__(self, value: bytes):
+        self._value = value
+
+    def __call__(self) -> bytes:
+        return self._value
+
+
+def test_one_core_serves_both_formats():
+    assert gamut.exchange is exchange
+    assert exchange._library.path == gamut.library_path()
+    assert gamut.FORMAT == "gamut/1" and exchange.FORMAT == "gamut/2"
+
+
+def test_a_core_of_an_earlier_commit_is_refused():
+    for core, shown in ((_Earlier(_lib._lib, "gamut_exchange_format"), "lacks gamut_exchange_format"),
+                        (_Earlier(_lib._lib, "gamut_exchange_publish_prediction"),
+                         "lacks gamut_exchange_publish_prediction"),
+                        (_Earlier(_lib._lib, format=b"gamut-draft/2"),
+                         "writes gamut-draft/2, not gamut/2")):
+        with pytest.raises(ImportError, match="GAMUT_LIBRARY") as refused:
+            exchange._bind(core, _lib.path)
+        assert shown in str(refused.value) and "earlier commit" in str(refused.value)
 
 
 def write_sources(folder: Path) -> tuple[Path, Path]:
@@ -114,10 +120,27 @@ def write_sources(folder: Path) -> tuple[Path, Path]:
     return runs_path, model_path
 
 
-@needs_draft
+def test_both_formats_declare_themselves_in_one_attribute(tmp_path):
+    runs_path, model_path = write_sources(tmp_path)
+    legacy = gamut1_round_trip(tmp_path)
+    assert root_text(legacy, "format") == "gamut/1"
+    assert root_text(runs_path, "format") == root_text(model_path, "format") == "gamut/2"
+    with pytest.raises(gamut.GamutError):
+        gamut.open(str(runs_path))
+
+
+def test_a_file_of_the_earlier_draft_is_refused(tmp_path):
+    runs_path, _ = write_sources(tmp_path)
+    with h5py.File(runs_path, "r+") as f:     # the draft's root marker in place of format
+        del f.attrs["format"]
+        f.attrs["gamut_draft"] = np.bytes_(b"gamut-draft/2")
+    for read in (exchange.identify, exchange.open_study):
+        with pytest.raises(exchange.ExchangeError):
+            read(runs_path)
+
+
 def test_a_contract_reads_back_without_running_anything(tmp_path):
     runs_path, model_path = write_sources(tmp_path)
-    assert exchange.FORMAT == "gamut-draft/2"
     assert exchange.identify(runs_path) == exchange.STUDY
     assert exchange.identify(model_path) == exchange.CONTRACT
     assert exchange.identify(gamut1_round_trip(tmp_path)) == exchange.V1_DATA
@@ -145,7 +168,6 @@ def test_a_contract_reads_back_without_running_anything(tmp_path):
         assert copy.numbers("cooling")["table"].tobytes() == TABLE.tobytes()
 
 
-@needs_draft
 def test_answers_are_checked_against_the_request_before_publication(tmp_path):
     runs_path, model_path = write_sources(tmp_path)
     with exchange.open_study(runs_path) as runs, exchange.open_contract(model_path) as model:
@@ -229,7 +251,6 @@ def test_answers_are_checked_against_the_request_before_publication(tmp_path):
             [exchange.Operation(*COOLING), exchange.Operation(*OUTFLOW)])
 
 
-@needs_draft
 def test_views_end_with_their_owner(tmp_path):
     runs_path, model_path = write_sources(tmp_path)
     runs = exchange.open_study(runs_path)
@@ -270,7 +291,6 @@ def test_views_end_with_their_owner(tmp_path):
         runs.rows()
 
 
-@needs_draft
 def test_a_correspondence_keeps_its_pairs_by_id(tmp_path):
     # 5 and 9 are sites of both supports and are paired across, never with
     # themselves; inner's 2^53 + 1 is outlet's 4.
@@ -325,9 +345,8 @@ def gamut1_unchanged(folder: Path) -> None:
     gamut1_round_trip(folder)
 
 
-@needs_draft
-def test_gamut1_calls_are_unchanged_after_draft_calls(tmp_path, monkeypatch):
-    runs_path, _ = write_sources(tmp_path)   # draft calls, numbers trees included
+def test_gamut1_calls_are_unchanged_after_gamut2_calls(tmp_path, monkeypatch):
+    runs_path, _ = write_sources(tmp_path)   # gamut/2 calls, numbers trees included
     gamut1_unchanged(tmp_path / "after-package")
 
     # The examples' glue loads the same layer from the source tree, with

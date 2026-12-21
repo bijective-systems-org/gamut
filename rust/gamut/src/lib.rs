@@ -4,7 +4,9 @@
 //! call returns an [`Error`] with the rule of the specification it concerns,
 //! the path of what it concerns and a message. Names follow the Python
 //! package (`create`, `open`, `add_run`, `get_field`, `select`, `describe`),
-//! positions count from 0, and arrays come back in C order.
+//! positions count from 0, and arrays come back in C order. These read and
+//! write gamut/1 files; [`exchange`] reads and writes gamut/2 studies, model
+//! contracts and predictions with the same core.
 //!
 //! ```no_run
 //! let mut study = gamut::create("polar.gamut", "example sweep", "", "")?;
@@ -36,9 +38,6 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use gamut_sys as sys;
 
-// The draft coupled-study exchange, with the feature exchange, for a core
-// built with GAMUT_EXPERIMENTAL_EXCHANGE=ON.
-#[cfg(feature = "exchange")]
 pub mod exchange;
 
 /// A refused call: the rule of the specification it concerns ("E7", or

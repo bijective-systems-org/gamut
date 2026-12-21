@@ -24,9 +24,9 @@ ROWS = np.array([2**63 - 1, 17], dtype="<i8")    # no larger ID fits, even with 
 LIFT, DRAG = [-0.0, 1.5], [0.0, -2.25]
 WRITER = "tést 100%"
 MARKING = "Exämple — équipe A  "                  # trailing spaces are content
-NEW_ID = "draft-1"
+NEW_ID = "target-1"
 STATUSES = {"preserved", "mapped", "source", "blocked"}
-RECEIPT = {"source_bytes", "legacy", "draft_id", "draft_bytes", "copy_bytes"}
+RECEIPT = {"source_bytes", "legacy", "target_id", "target_bytes", "copy_bytes"}
 FIELD = re.compile(rb"(?:[\x20-\x24\x26-\x7e]|%[0-9A-F]{2})*")
 
 
@@ -127,7 +127,7 @@ def warns(detail, rule):
 
 
 def public_notes(root):
-    original, draft, copy = (root / n for n in ("original.gamut", "lifted.nc", "restored.gamut"))
+    original, target, copy = (root / n for n in ("original.gamut", "lifted.nc", "restored.gamut"))
     values = {"marking": "paint  ", "note": "", "serial": 2**53 + 1, "offset": -0.0, "row": 5}
     with gamut.create(str(original), writer=WRITER, portion_marking=MARKING,
                       scalars={"p": "Pa"}) as f:
@@ -135,25 +135,25 @@ def public_notes(root):
             f.notes[key] = value
         f.add_run({"p": 30.0})
     before = stamp(original)
-    status, receipt = succeeds("lift", original, draft, NEW_ID,
-                               records={"source_bytes", "legacy", "draft_bytes", "draft_id"})
+    status, receipt = succeeds("lift", original, target, NEW_ID,
+                               records={"source_bytes", "legacy", "target_bytes", "target_id"})
     check(all(status[(b"/notes", k.encode())] in {"preserved", "mapped"} for k in values),
           "missing note in the inventory")
-    with h5py.File(draft) as f:
+    with h5py.File(target) as f:
         check(text(f.attrs["marking"]) == MARKING, "the note changed the file marking")
         check(text(f.attrs["gamut_note_marking"]) == "paint  ", "the note lost spaces")
         check("note" not in f.attrs and text(f.attrs["gamut_note_note"]) == "", "empty text")
         check(f.attrs["gamut_note_serial"] == 2**53 + 1, "wide integer lost precision")
         check(np.signbit(f.attrs["gamut_note_offset"]), "zero lost its sign")
-    succeeds("restore", original, draft, copy, before[1], receipt["draft_bytes"][1],
-             records={"source_bytes", "legacy", "draft_bytes", "draft_id", "copy_bytes"})
+    succeeds("restore", original, target, copy, before[1], receipt["target_bytes"][1],
+             records={"source_bytes", "legacy", "target_bytes", "target_id", "copy_bytes"})
     with gamut.open(str(copy)) as f:
         check(f.notes == values and np.signbit(f.notes["offset"]), "public notes changed")
 
     # Even with new receipts, changing either the sign or the kind invalidates the copy.
     for name, new in (("offset", 0.0), ("row", 5.0)):
         changed = root / (name + ".nc")
-        shutil.copyfile(draft, changed)
+        shutil.copyfile(target, changed)
         with h5py.File(changed, "r+") as f:
             f.attrs["gamut_note_" + name] = new
         out = root / "mismatch.gamut"
@@ -235,10 +235,10 @@ def external_table(path, old, size, *, custom=False):
 def storage_limits(old):
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
-        source, draft, copy = root / "dense.nc", root / "draft.nc", root / "copy.nc"
+        source, target, copy = root / "dense.nc", root / "target.nc", root / "copy.nc"
         external_table(source, old, 65488)
-        succeeds("lift", source, draft, NEW_ID, records=RECEIPT - {"copy_bytes"})
-        succeeds("restore", source, draft, copy, stamp(source)[1], stamp(draft)[1], records=RECEIPT)
+        succeeds("lift", source, target, NEW_ID, records=RECEIPT - {"copy_bytes"})
+        succeeds("restore", source, target, copy, stamp(source)[1], stamp(target)[1], records=RECEIPT)
         with h5py.File(copy) as f:
             check(text(f.attrs["portion_marking"]) == "X" * 65488, "truncated marking")
             check(f["lift"].shape == (0,), "empty column changed")
@@ -254,7 +254,7 @@ def projection_limits(root):
     # All are readable as gamut/1. A scale can hold more than positions,
     # and the legacy reader can convert another numeric encoding.
     for case in ("positions", "categories", "fill", "encoding"):
-        source, draft = root / (case + ".gamut"), root / (case + ".nc")
+        source, target = root / (case + ".gamut"), root / (case + ".nc")
         with gamut.create(str(source), writer=WRITER,
                           parameters={"x": {"units": "m", "lower": 0., "upper": 1.}},
                           arrays={"wall": {"length": 2, "units": "K"}},
@@ -294,12 +294,12 @@ def projection_limits(root):
         before = stamp(source)
         status, _ = inspected(source)
         check(all(status.get(k) == "blocked" for k in expected), f"{case}: {status}")
-        refused("lift", source, draft, NEW_ID, code=2, target=draft)
+        refused("lift", source, target, NEW_ID, code=2, target=target)
         check(stamp(source) == before, f"{case}: source changed")
 
 
 def input_table(root, empty):
-    src, draft, copy = (root / n for n in ("inputs.gamut", "inputs.nc", "copy.gamut"))
+    src, target, copy = (root / n for n in ("inputs.gamut", "inputs.nc", "copy.gamut"))
     # A source named index_1 takes no axis name from an array.
     # Same-length arrays have no declared relationship to each other.
     with gamut.create(str(src), writer=WRITER, portion_marking=MARKING,
@@ -326,9 +326,9 @@ def input_table(root, empty):
                                wall=[280.0, 310.0], index_1=0.125, spread=0.25,
                                low=-0.25, gradient=0.075))
     before = stamp(src)
-    _, receipt = succeeds("lift", src, draft, NEW_ID,
-                          records={"source_bytes", "legacy", "draft_bytes", "draft_id"})
-    with h5py.File(src) as a, h5py.File(draft) as b:
+    _, receipt = succeeds("lift", src, target, NEW_ID,
+                          records={"source_bytes", "legacy", "target_bytes", "target_id"})
+    with h5py.File(src) as a, h5py.File(target) as b:
         for key in ("title", "source", "license", "references"):
             check(a.attrs[key] == b.attrs[key], f"lost {key}")
         seen = set()
@@ -354,8 +354,8 @@ def input_table(root, empty):
         for k in ("cycles", "mach", "wall", "plies", "single", "index_1"):
             check(a[k].shape == b[k].shape and a[k].dtype == b[k].dtype and
                   a[k][:].tobytes() == b[k][:].tobytes(), f"changed {k}")
-    succeeds("restore", src, draft, copy, before[1], receipt["draft_bytes"][1],
-             records={"source_bytes", "legacy", "draft_bytes", "draft_id", "copy_bytes"})
+    succeeds("restore", src, target, copy, before[1], receipt["target_bytes"][1],
+             records={"source_bytes", "legacy", "target_bytes", "target_id", "copy_bytes"})
     with gamut.open(str(src)) as a, gamut.open(str(copy)) as b:
         check(a.describe() == b.describe(), "changed file description")
         check(a.related("index_1") == b.related("index_1"), "result relationships changed")
@@ -370,7 +370,7 @@ def input_table(root, empty):
               "integer array changed")
     for key in ("reference", "low"):
         altered = root / f"different_{key}.nc"
-        shutil.copyfile(draft, altered)
+        shutil.copyfile(target, altered)
         with h5py.File(altered, "r+") as f:
             if key == "reference":
                 f[key][()] = 12.0
@@ -378,10 +378,10 @@ def input_table(root, empty):
                 f[key].attrs.modify("gamut_q", np.float64(0.1))
         out = root / f"different_{key}.gamut"
         refused("restore", src, altered, out, before[1], stamp(altered)[1], target=out)
-    with h5py.File(draft, "r+") as f:
+    with h5py.File(target, "r+") as f:
         f["mach"].attrs.modify("gamut_lower", np.float64(0.0))
     changed = root / "changed.gamut"
-    refused("restore", src, draft, changed, before[1], stamp(draft)[1], target=changed)
+    refused("restore", src, target, changed, before[1], stamp(target)[1], target=changed)
     check(stamp(src) == before, "input table changed")
     if not empty:
         with h5py.File(src, "r+") as f:
@@ -391,7 +391,7 @@ def input_table(root, empty):
 
 
 def grouped_runs(root):
-    src, draft, copy = (root / n for n in ("runs.gamut", "runs.nc", "copy.gamut"))
+    src, target, copy = (root / n for n in ("runs.gamut", "runs.nc", "copy.gamut"))
     # The two runs are interleaved. Code zero is the test split, not train.
     categories = {"run": ("group", ["b", "a"]), "fold": ("split", ["test", "train"]),
                   "solver": ("categorical", ["slow", "fast", "unused"]),
@@ -405,9 +405,9 @@ def grouped_runs(root):
                     "solver": ["fast", "slow", "fast", "slow"], "status": ["converged"] * 4,
                     "fold": ["train", "test", "train", "test"], "p": [5., 10., 6., 9.]})
     before = stamp(src)
-    _, receipt = succeeds("lift", src, draft, NEW_ID,
-                          records={"source_bytes", "legacy", "draft_bytes", "draft_id"})
-    with h5py.File(src) as a, h5py.File(draft) as b:
+    _, receipt = succeeds("lift", src, target, NEW_ID,
+                          records={"source_bytes", "legacy", "target_bytes", "target_id"})
+    with h5py.File(src) as a, h5py.File(target) as b:
         check(text(b.attrs["generalisation_group"]) == "run", "lost holdout group")
         check(text(b["time"].attrs["gamut_run_group"]) == "run", "lost time group")
         for name, (role, table) in categories.items():
@@ -416,18 +416,18 @@ def grouped_runs(root):
             check(text(v.attrs["gamut_role"]) == role, f"wrong role for {name}")
             check(text(v.attrs["gamut_labels"]).split("/") == table, "reordered categories")
             check(v.dtype == a[name].dtype and np.array_equal(v[:], a[name][:]), "changed codes")
-    succeeds("restore", src, draft, copy, before[1], receipt["draft_bytes"][1],
-             records={"source_bytes", "legacy", "draft_bytes", "draft_id", "copy_bytes"})
+    succeeds("restore", src, target, copy, before[1], receipt["target_bytes"][1],
+             records={"source_bytes", "legacy", "target_bytes", "target_id", "copy_bytes"})
     with gamut.open(str(src)) as a, gamut.open(str(copy)) as b:
         check(a.describe() == b.describe() and a.describe("time") == b.describe("time"),
               "changed root or time declaration")
         for name in categories:
             check(a.describe(name) == b.describe(name), "changed label declaration")
             check(np.array_equal(a.get_label(name), b.get_label(name)), "changed meaning of a code")
-    with h5py.File(draft, "r+") as f:
+    with h5py.File(target, "r+") as f:
         f["fold"].attrs.modify("gamut_labels", b"train/test")
     changed = root / "changed.gamut"
-    refused("restore", src, draft, changed, before[1], stamp(draft)[1], target=changed)
+    refused("restore", src, target, changed, before[1], stamp(target)[1], target=changed)
     check(stamp(src) == before, "grouped source changed")
     unsupported = root / "unsupported.gamut"
     with gamut.create(str(unsupported), writer=WRITER, labels={"kind": "categorical"}) as f:
@@ -439,7 +439,7 @@ def grouped_runs(root):
 def observation_warnings(root):
     # One run crosses a split and repeats a time. A value lies outside
     # its declared domain. No selection, repair or clipping on migration.
-    src, draft, copy = (root / n for n in ("raw.gamut", "raw.nc", "back.gamut"))
+    src, target, copy = (root / n for n in ("raw.gamut", "raw.nc", "back.gamut"))
     with gamut.create(str(src), writer=WRITER, generalisation_group="run",
                       labels={"run": {"role": "group", "categories": ["a"]},
                               "fold": {"role": "split", "categories": ["train", "test"]}},
@@ -462,13 +462,13 @@ def observation_warnings(root):
     report = details(src)
     for rule, path, _ in before:
         check(warns(report[b"/" + path.encode()], rule), f"missing warning {rule} on {path}")
-    _, receipt = succeeds("lift", src, draft, NEW_ID, records=RECEIPT - {"copy_bytes"})
-    with h5py.File(draft) as f:
+    _, receipt = succeeds("lift", src, target, NEW_ID, records=RECEIPT - {"copy_bytes"})
+    with h5py.File(target) as f:
         check(f["x"][:].tolist() == [0., 2.] and f["t"][:].tolist() == [0., 0.],
               "observations changed")
-    succeeds("restore", src, draft, copy, stamp(src)[1], receipt["draft_bytes"][1], records=RECEIPT)
+    succeeds("restore", src, target, copy, stamp(src)[1], receipt["target_bytes"][1], records=RECEIPT)
     check(warnings(copy) == before, "observation warnings changed on restore")
-    for path in (draft, copy):
+    for path in (target, copy):
         with h5py.File(path) as f:
             check(f["counts"].dtype == np.dtype("int64") and
                   f["counts"][:].tolist() == [[0, 2**53], [1, 2**53 + 1]],
@@ -490,7 +490,7 @@ def missing_results(root):
               "mixed": {"status": ["converged", "failed", "failed"], "lift": [nan, 1.5, -0.0],
                         "drag": [-0.0, 0.25, nan]}}
     for tag, runs in tables.items():
-        src, draft, copy = (root / f"{tag}{s}" for s in (".gamut", ".nc", "_copy.gamut"))
+        src, target, copy = (root / f"{tag}{s}" for s in (".gamut", ".nc", "_copy.gamut"))
         with gamut.create(str(src), writer=WRITER, labels=labels, precision={"drag": "float32"},
                           scalars={"lift": "N", "drag": "N"}) as f:
             f.add_runs(runs)
@@ -507,8 +507,8 @@ def missing_results(root):
             d = detail[b"/" + k.encode()]
             check(warns(d, "W3") if k in masked else "W3" not in d, f"{tag}: {k} detail {d!r}")
         before = stamp(src)
-        _, receipt = succeeds("lift", src, draft, NEW_ID, records=RECEIPT - {"copy_bytes"})
-        with h5py.File(src) as a, h5py.File(draft) as b:
+        _, receipt = succeeds("lift", src, target, NEW_ID, records=RECEIPT - {"copy_bytes"})
+        with h5py.File(src) as a, h5py.File(target) as b:
             check(text(b["status"].attrs["gamut_role"]) == "status" and
                   a["status"].dtype == b["status"].dtype and
                   np.array_equal(a["status"][:], b["status"][:]), f"{tag}: status changed")
@@ -520,7 +520,7 @@ def missing_results(root):
                 if k in masked:
                     codes = np.where(np.isnan(a[k][:]), 4, 0).astype("u1")
                     check(np.array_equal(b[plane][:], codes), f"{tag}: {plane} codes")
-        succeeds("restore", src, draft, copy, before[1], receipt["draft_bytes"][1], records=RECEIPT)
+        succeeds("restore", src, target, copy, before[1], receipt["target_bytes"][1], records=RECEIPT)
         with h5py.File(src) as a, h5py.File(copy) as b:
             for k in ("status", "lift", "drag"):
                 check(a[k].dtype == b[k].dtype and a[k][:].tobytes() == b[k][:].tobytes(),
@@ -537,7 +537,7 @@ def missing_results(root):
                        ("code", lambda f: f["gamut_reason_lift"].__setitem__(0, 5)),
                        ("value", lambda f: f["lift"].__setitem__(0, 1.0))):
         tampered = root / f"tampered_{name}.nc"
-        shutil.copyfile(draft, tampered)
+        shutil.copyfile(target, tampered)
         with h5py.File(tampered, "r+") as f:
             edit(f)
         out = root / f"from_{name}.gamut"
@@ -577,17 +577,17 @@ def point_sets(root):
                            fields={"cp": cp, "pressure": pressure, "scatter": pressure / 4})
 
     for width, nodes, rows in [(1, 1, 2), (2, 3, 0), (3, 2, 2)]:
-        src, draft, copy = [root / f"{name}{width}.nc" for name in ("input", "draft", "copy")]
+        src, target, copy = [root / f"{name}{width}.nc" for name in ("input", "target", "copy")]
         write(src, width, nodes, rows)
         before = stamp(src)
-        status, receipt = succeeds("lift", src, draft, NEW_ID, records=RECEIPT - {"copy_bytes"})
+        status, receipt = succeeds("lift", src, target, NEW_ID, records=RECEIPT - {"copy_bytes"})
         check(status[b"/mesh/coordinates", b""] == "preserved", "coordinates")
         check(status[b"/mesh/node_fields/cp", b""] == "preserved", "node field")
         if width == 3:
             check(warns(details(src)[b"/mesh/node_fields/cp"], "W3"), "missing field warning")
-        succeeds("restore", src, draft, copy, before[1], receipt["draft_bytes"][1], records=RECEIPT)
+        succeeds("restore", src, target, copy, before[1], receipt["target_bytes"][1], records=RECEIPT)
         check(stamp(src) == before, "point set source changed")
-        with h5py.File(src) as a, h5py.File(draft) as b, h5py.File(copy) as c:
+        with h5py.File(src) as a, h5py.File(target) as b, h5py.File(copy) as c:
             check(a["mesh"].attrs["support_id"] == c["mesh"].attrs["support_id"], "support ID")
             check(b["mesh"].dtype == "<i8", "site ID type")
             np.testing.assert_equal(b["mesh"][:], np.arange(nodes))
@@ -603,7 +603,7 @@ def point_sets(root):
                     check(b[name].attrs["gamut_support"] == b"mesh", name + " support")
             for attr in ("of", "statistic"):
                 old = a["mesh/node_fields/scatter"].attrs[attr]
-                check(b["scatter"].attrs["gamut_" + attr] == old, "draft relation")
+                check(b["scatter"].attrs["gamut_" + attr] == old, "target relation")
                 check(c["mesh/node_fields/scatter"].attrs[attr] == old, "restored relation")
             if width == 3:
                 np.testing.assert_equal(b["gamut_reason_cp"][:], [[0, 0], [0, 4]])
@@ -617,7 +617,7 @@ def point_sets(root):
                                  ("gamut_points_mesh", (1, 2), 13.),
                                  ("mesh", 1, 13), ("cp", (0, 1), 13.)):
         altered, out = root / "altered.nc", root / "wrong.gamut"
-        shutil.copyfile(draft, altered)
+        shutil.copyfile(target, altered)
         with h5py.File(altered, "r+") as f:
             f[column][index] = value
         refused("restore", src, altered, out, before[1], stamp(altered)[1], target=out)
@@ -687,13 +687,13 @@ def point_sets(root):
         check(stamp(other) == before, "source points changed")
 
     # A point set with no observations still holds a code at each site.
-    other, draft, copy = [root / n for n in ("labels.nc", "tags.nc", "back.nc")]
+    other, target, copy = [root / n for n in ("labels.nc", "tags.nc", "back.nc")]
     write(other, 2, 3, 0, labels=True)
     before = stamp(other)
-    _, receipt = succeeds("lift", other, draft, NEW_ID, records=RECEIPT - {"copy_bytes"})
-    succeeds("restore", other, draft, copy, before[1], receipt["draft_bytes"][1], records=RECEIPT)
+    _, receipt = succeeds("lift", other, target, NEW_ID, records=RECEIPT - {"copy_bytes"})
+    succeeds("restore", other, target, copy, before[1], receipt["target_bytes"][1], records=RECEIPT)
     check(stamp(other) == before, "labelled point set changed")
-    with h5py.File(draft) as f:
+    with h5py.File(target) as f:
         tag = f["surface"]
         check(tag.dims[0][0] == f["mesh"], "label scale")
         check(tag.attrs["gamut_kind"] == b"node_label", "site label association")
@@ -716,7 +716,7 @@ def moving_mesh(root):
     for per in ("run", "group:member"):
         for count in (4, 0):
             base = root / (per.split(":")[0] + str(count))
-            src, draft, copy = (base.with_suffix(x) for x in (".gamut", ".nc", ".copy"))
+            src, target, copy = (base.with_suffix(x) for x in (".gamut", ".nc", ".copy"))
             grouped = per.startswith("group:")
             labels = {"member": {"role": "group", "categories": ["A", "B", "C", "unused"]}}
             with gamut.create(str(src), writer=WRITER, mesh="shared", per=per, labels=labels,
@@ -734,12 +734,12 @@ def moving_mesh(root):
                 f["row"][:] = row_ids
             check(gamut.validate(str(src)).ok, "invalid shared mesh fixture")
             before = stamp(src)
-            status, receipt = succeeds("lift", src, draft, NEW_ID, records=RECEIPT - {"copy_bytes"})
+            status, receipt = succeeds("lift", src, target, NEW_ID, records=RECEIPT - {"copy_bytes"})
             if grouped:
                 check(status[b"/mesh/row_instance", b""] == "mapped", "group selectors")
-            succeeds("restore", src, draft, copy, before[1], receipt["draft_bytes"][1], records=RECEIPT)
+            succeeds("restore", src, target, copy, before[1], receipt["target_bytes"][1], records=RECEIPT)
             check(stamp(src) == before and gamut.validate(str(copy)).ok, "shared mesh restore")
-            with h5py.File(src) as a, h5py.File(draft) as b, h5py.File(copy) as c:
+            with h5py.File(src) as a, h5py.File(target) as b, h5py.File(copy) as c:
                 check(b["mesh"].attrs["gamut_kind"] == b"moving", "support kind")
                 group = b["mesh"].attrs.get("gamut_group")
                 check(group == (b"member" if grouped else None), "link to member")
@@ -774,12 +774,12 @@ def moving_mesh(root):
                 dims[1].attach_scale(axis)
                 dims[2].attach_scale(node)
             refused("lift", other, out, NEW_ID, code=2, target=out)
-            # A new byte receipt cannot authorize a different draft.
+            # A new byte receipt cannot authorize a different target.
             for part in ("position", "selector", "id", "orientation", "link"):
                 if part == "link" and not grouped:
                     continue
                 altered, out = root / "different.nc", root / "unused.gamut"
-                shutil.copyfile(draft, altered)
+                shutil.copyfile(target, altered)
                 with h5py.File(altered, "r+") as f:
                     if part == "position":
                         f["gamut_points_mesh"][0, 0, 0] = 0.  # sign only
@@ -800,7 +800,7 @@ def changing_mesh(root):
     for grouped in (False, True):
         for count in (3, 0):
             base = root / f"changing-{grouped}-{count}"
-            src, draft, copy = (base.with_suffix(x) for x in (".gamut", ".nc", ".copy"))
+            src, target, copy = (base.with_suffix(x) for x in (".gamut", ".nc", ".copy"))
             fields = {"temp": {"at": "node", "units": "K"}}
             labels = {"station": {"at": "node"}}
             if grouped:
@@ -827,10 +827,10 @@ def changing_mesh(root):
                 f["row"][:] = rows
             check(gamut.validate(str(src)).ok, "invalid changing mesh fixture")
             before = stamp(src)
-            _, receipt = succeeds("lift", src, draft, NEW_ID, records=RECEIPT - {"copy_bytes"})
-            succeeds("restore", src, draft, copy, before[1], receipt["draft_bytes"][1], records=RECEIPT)
+            _, receipt = succeeds("lift", src, target, NEW_ID, records=RECEIPT - {"copy_bytes"})
+            succeeds("restore", src, target, copy, before[1], receipt["target_bytes"][1], records=RECEIPT)
             check(stamp(src) == before and gamut.validate(str(copy)).ok, "changing mesh restore")
-            with h5py.File(src) as a, h5py.File(draft) as b, h5py.File(copy) as c:
+            with h5py.File(src) as a, h5py.File(target) as b, h5py.File(copy) as c:
                 check(b["mesh"].attrs["gamut_kind"] == b"changing", "support kind")
                 np.testing.assert_equal(b["mesh"][:], [1, 0][:count] if grouped else rows)
                 np.testing.assert_equal(b["gamut_selector_mesh"][:],
@@ -889,7 +889,7 @@ def changing_mesh(root):
                                        ("gamut_cell_nodes_mesh", slice(0, 2), [0, 1]),
                                        ("part", 1, 0), ("force", 3, .5)):
                 altered, out = root / "altered.nc", root / "unused.gamut"
-                shutil.copyfile(draft, altered)
+                shutil.copyfile(target, altered)
                 with h5py.File(altered, "r+") as f:
                     f[name][index] = value
                 refused("restore", src, altered, out, before[1], stamp(altered)[1], target=out)
@@ -899,30 +899,30 @@ def declared_precision(root):
     # Another writer may have preserved extra fraction bits. The source
     # supplies the attribute width again when the study is restored.
     key = "_QuantizeBitRoundNumberOfSignificantBits"
-    src, draft, copy = (root / ("rounded" + ext) for ext in (".gamut", ".nc", ".copy.gamut"))
+    src, target, copy = (root / ("rounded" + ext) for ext in (".gamut", ".nc", ".copy.gamut"))
     make(src, precision={"lift": "float32", "drag": "float64"})
     with h5py.File(src, "r+") as f:
         for name, count in (("lift", np.int32(2)), ("drag", np.int64(1))):
             f[name][0] = 1.3125
             f[name].attrs[key] = count
     before = stamp(src)
-    status, receipt = succeeds("lift", src, draft, NEW_ID, records=RECEIPT - {"copy_bytes"})
-    succeeds("restore", src, draft, copy, before[1], receipt["draft_bytes"][1], records=RECEIPT)
+    status, receipt = succeeds("lift", src, target, NEW_ID, records=RECEIPT - {"copy_bytes"})
+    succeeds("restore", src, target, copy, before[1], receipt["target_bytes"][1], records=RECEIPT)
     check(stamp(src) == before, "source rounding changed")
-    with h5py.File(src) as a, h5py.File(draft) as b, h5py.File(copy) as c:
+    with h5py.File(src) as a, h5py.File(target) as b, h5py.File(copy) as c:
         for name in ("lift", "drag"):
             check(status[b"/" + name.encode(), key.encode()] == "mapped", "rounding inventory")
             x, y, z = a[name], b[name], c[name]
             check(x.attrs[key] == y.attrs["gamut_round_bits"] == z.attrs[key], "bit count")
             check(key not in y.attrs and y.attrs.get_id("gamut_round_bits").dtype == "<i8",
-                  "draft precision encoding")
+                  "target precision encoding")
             check(x.attrs.get_id(key).dtype == z.attrs.get_id(key).dtype, "original count width")
             check(x.dtype == y.dtype == z.dtype, "declared precision changed storage type")
             check(x[:].tobytes() == y[:].tobytes() == z[:].tobytes(), "stored values rounded")
-    with h5py.File(draft, "r+") as f:
+    with h5py.File(target, "r+") as f:
         f["lift"].attrs.modify("gamut_round_bits", np.int64(3))
     out = root / "rejected.gamut"
-    refused("restore", src, draft, out, before[1], stamp(draft)[1], target=out)
+    refused("restore", src, target, out, before[1], stamp(target)[1], target=out)
     for count in (0, -1, 23, 2**32 + 2):
         with h5py.File(src, "r+") as f:
             f["lift"].attrs[key] = np.int64(count)
@@ -954,17 +954,17 @@ def fixed_mesh(root):
                 data.update(vx=np.arange(5.), vy=np.ones(5))
             s.add_run({}, fields=data)
 
-    src, draft, copy = [root / name for name in ("mesh.gamut", "draft.nc", "copy.gamut")]
+    src, target, copy = [root / name for name in ("mesh.gamut", "target.nc", "copy.gamut")]
     write(src)
     key = "_QuantizeBitRoundNumberOfSignificantBits"
     with h5py.File(src, "r+") as f:
         f["mesh/node_fields/p"].attrs[key] = np.int32(1)
         f["mesh/cell_fields/force"].attrs[key] = np.int64(2)
     before = stamp(src)
-    status, receipt = succeeds("lift", src, draft, NEW_ID, records=RECEIPT - {"copy_bytes"})
-    succeeds("restore", src, draft, copy, before[1], receipt["draft_bytes"][1], records=RECEIPT)
+    status, receipt = succeeds("lift", src, target, NEW_ID, records=RECEIPT - {"copy_bytes"})
+    succeeds("restore", src, target, copy, before[1], receipt["target_bytes"][1], records=RECEIPT)
     check(stamp(src) == before, "source mesh changed")
-    with h5py.File(src) as a, h5py.File(draft) as b, h5py.File(copy) as c:
+    with h5py.File(src) as a, h5py.File(target) as b, h5py.File(copy) as c:
         check(a["mesh"].attrs["support_id"] == c["mesh"].attrs["support_id"], "mesh identity")
         np.testing.assert_equal(b["gamut_cells_mesh"][:], [0, 1])
         np.testing.assert_equal(b["mesh"][:], np.arange(5))
@@ -990,7 +990,7 @@ def fixed_mesh(root):
             check(c[path][:].tobytes() == a[path][:].tobytes(), name + " restored values")
         for key in ("of", "statistic"):
             value = a["mesh/cell_fields/sigma"].attrs[key]
-            check(b["sigma"].attrs["gamut_" + key] == value, key + " in draft")
+            check(b["sigma"].attrs["gamut_" + key] == value, key + " in target")
             check(c["mesh/cell_fields/sigma"].attrs[key] == value, key + " in restored study")
         np.testing.assert_equal(b["gamut_reason_sigma"][:], [[4, 0]])
         check(b["gamut_reason_sigma"].dims[1][0] == b["gamut_cells_mesh"], "reason scale")
@@ -1016,7 +1016,7 @@ def fixed_mesh(root):
     for key, values in (("cells", [1, 0]), ("cell_types", [5, 7]),
                         ("cell_nodes", [1, 2, 4, 0, 1, 2, 3])):
         altered = root / "altered.nc"
-        shutil.copyfile(draft, altered)
+        shutil.copyfile(target, altered)
         with h5py.File(altered, "r+") as f:
             f["gamut_" + key + "_mesh"][:] = values
         refused("restore", src, altered, out, before[1], stamp(altered)[1], target=out)
@@ -1082,11 +1082,11 @@ def fixed_mesh(root):
     other = root / "vector.gamut"
     write(other, vector=True)
     before = stamp(other)
-    draft, copy = root / "velocity.nc", root / "velocity.gamut"
-    _, receipt = succeeds("lift", other, draft, NEW_ID, records=RECEIPT - {"copy_bytes"})
-    succeeds("restore", other, draft, copy, before[1], receipt["draft_bytes"][1], records=RECEIPT)
+    target, copy = root / "velocity.nc", root / "velocity.gamut"
+    _, receipt = succeeds("lift", other, target, NEW_ID, records=RECEIPT - {"copy_bytes"})
+    succeeds("restore", other, target, copy, before[1], receipt["target_bytes"][1], records=RECEIPT)
     check(stamp(other) == before, "source vector changed")
-    with gamut.open(str(other)) as a, gamut.open(str(copy)) as b, h5py.File(draft) as f:
+    with gamut.open(str(other)) as a, gamut.open(str(copy)) as b, h5py.File(target) as f:
         for axis in ("x", "y"):
             name = "v" + axis
             check(f[name].attrs["gamut_vector"] == b"velocity", "vector name")
@@ -1095,10 +1095,10 @@ def fixed_mesh(root):
             check(set(b.related(name)["vector"]) == {"vx", "vy"}, "other components")
             np.testing.assert_equal(a.get_field(name), b.get_field(name))
     # Another valid declaration, with identical arrays and a new byte receipt.
-    with h5py.File(draft, "r+") as f:
+    with h5py.File(target, "r+") as f:
         f["vx"].attrs.modify("gamut_component", b"y")
         f["vy"].attrs.modify("gamut_component", b"x")
-    refused("restore", other, draft, out, before[1], stamp(draft)[1], target=out)
+    refused("restore", other, target, out, before[1], stamp(target)[1], target=out)
 
     # Some original readers accept a vector without an axis on a 3D support.
     # Its direction cannot be recovered from the field name.
@@ -1115,7 +1115,7 @@ def fixed_mesh(root):
 
     # A derivative of a scalar with respect to node position uses the
     # same attribute name. Neither an axis alone nor an added vector
-    # makes a position derivative representable by the draft.
+    # makes a position derivative representable by the target.
     derivative = root / "position.gamut"
     fields = {"dp": {"at": "node", "units": "Pa m-1", "of": "p",
                      "with_respect_to": "coordinates", "axis": "x"}}
@@ -1134,7 +1134,7 @@ def fixed_mesh(root):
         check(path.encode() in blocked, "coordinate derivative not refused at its field")
 
     # A legal raw code in the legacy file can mean "missing" to netCDF.
-    # The draft reserves that value. It must never be silently masked.
+    # The target reserves that value. It must never be silently masked.
     for case in ("fill", "name", "empty"):
         other = root / (case + "-labels.gamut")
         write(other, labels=True)
@@ -1167,12 +1167,12 @@ def fixed_mesh(root):
             zone.dims[0].attach_scale(f["mesh/cell"])
         check(gamut.validate(str(other)).ok, "independent legacy identifiers")
         before = stamp(other)
-        draft, copy = root / (stem + ".nc"), root / (stem + ".gamut")
-        _, receipt = succeeds("lift", other, draft, NEW_ID, records=RECEIPT - {"copy_bytes"})
-        succeeds("restore", other, draft, copy, before[1], receipt["draft_bytes"][1],
+        target, copy = root / (stem + ".nc"), root / (stem + ".gamut")
+        _, receipt = succeeds("lift", other, target, NEW_ID, records=RECEIPT - {"copy_bytes"})
+        succeeds("restore", other, target, copy, before[1], receipt["target_bytes"][1],
                  records=RECEIPT)
         check(stamp(other) == before, "source label changed")
-        with h5py.File(draft) as f, h5py.File(copy) as b:
+        with h5py.File(target) as f, h5py.File(copy) as b:
             zone = f["zone"]
             check(zone.attrs["gamut_kind"] == b"cell_label", "label location")
             check(zone.attrs["gamut_support"] == b"mesh", "label support")
@@ -1186,15 +1186,15 @@ def fixed_mesh(root):
         with gamut.open(str(copy)) as f:
             np.testing.assert_equal(f.get_mesh_label("zone"), expected)
         # Alter only a label. The geometry and its support_id stay identical.
-        with h5py.File(draft, "r+") as f:
+        with h5py.File(target, "r+") as f:
             f["zone"][1] = 17
-        refused("restore", other, draft, out, before[1], stamp(draft)[1], target=out)
+        refused("restore", other, target, out, before[1], stamp(target)[1], target=out)
 
 
 def tables():
     with tempfile.TemporaryDirectory() as tmp:
         d = Path(tmp)
-        src, src2, draft, copy = d / "source.nc", d / "other.nc", d / "draft.nc", d / "copy.nc"
+        src, src2, target, copy = d / "source.nc", d / "other.nc", d / "target.nc", d / "copy.nc"
         make(src)
         make(src2, marking=MARKING.rstrip())
         source = stamp(src)
@@ -1212,28 +1212,28 @@ def tables():
             check(status.get(key) == want, f"inspect: {key} is {status.get(key)}, not {want}")
         check(r["source_bytes"] == source and r["legacy"] == legacy, f"inspect receipt {r}")
 
-        _, r = succeeds("lift", src, draft, NEW_ID,
-                        records={"source_bytes", "legacy", "draft_id", "draft_bytes"})
-        lifted = stamp(draft)
+        _, r = succeeds("lift", src, target, NEW_ID,
+                        records={"source_bytes", "legacy", "target_id", "target_bytes"})
+        lifted = stamp(target)
         check(r["source_bytes"] == source and r["legacy"] == legacy, f"lift receipt {r}")
-        check(r["draft_id"] == [NEW_ID] and r["draft_bytes"] == lifted, f"lift receipt {r}")
-        with h5py.File(draft, "r") as f:
+        check(r["target_id"] == [NEW_ID] and r["target_bytes"] == lifted, f"lift receipt {r}")
+        with h5py.File(target, "r") as f:
             attrs = {k: text(v) for k, v in f.attrs.items()}
-            check(attrs == {"gamut_draft": "gamut-draft/2", "file_id": NEW_ID, "revision": "1",
+            check(attrs == {"format": "gamut/2", "file_id": NEW_ID, "revision": "1",
                             "marking": MARKING},
-                  f"draft root attributes {attrs}")    # no parent, writer, created or old ID
-            check(set(f) == {"row", "lift", "drag"}, f"draft members {sorted(f)}")
-            check(f["row"].dtype == "<i8" and np.array_equal(f["row"][()], ROWS), "draft rows")
+                  f"target root attributes {attrs}")    # no parent, writer, created or old ID
+            check(set(f) == {"row", "lift", "drag"}, f"target members {sorted(f)}")
+            check(f["row"].dtype == "<i8" and np.array_equal(f["row"][()], ROWS), "target rows")
             for name, values in (("lift", LIFT), ("drag", DRAG)):
                 check(np.array_equal(bits(f[name]), np.array(values, "<f8").view("<u8")),
-                      f"draft {name} bits")
+                      f"target {name} bits")
                 check(text(f[name].attrs["units"]) == "N" and
-                      text(f[name].attrs["gamut_kind"]) == "scalar", f"draft {name} attributes")
+                      text(f[name].attrs["gamut_kind"]) == "scalar", f"target {name} attributes")
 
-        _, r = succeeds("restore", src, draft, copy, source[1], lifted[1],
-                        records={"source_bytes", "legacy", "draft_id", "draft_bytes", "copy_bytes"})
-        check(r["copy_bytes"] == stamp(copy) and r["draft_bytes"] == lifted, f"restore receipt {r}")
-        check(r["draft_id"] == [NEW_ID] and r["legacy"] == legacy, f"restore receipt {r}")
+        _, r = succeeds("restore", src, target, copy, source[1], lifted[1],
+                        records={"source_bytes", "legacy", "target_id", "target_bytes", "copy_bytes"})
+        check(r["copy_bytes"] == stamp(copy) and r["target_bytes"] == lifted, f"restore receipt {r}")
+        check(r["target_id"] == [NEW_ID] and r["legacy"] == legacy, f"restore receipt {r}")
         with h5py.File(src, "r") as a, h5py.File(copy, "r") as b:
             back = {k: text(v) for k, v in b.attrs.items() if k != "_NCProperties"}
             check(back == old, f"restored root attributes {back} != {old}")
@@ -1248,19 +1248,19 @@ def tables():
         occupied = d / "occupied.nc"
         occupied.write_bytes(b"occupied\n")
         refused("lift", src, occupied, "another-id", target=occupied)
-        refused("restore", src, draft, occupied, source[1], lifted[1], target=occupied)
+        refused("restore", src, target, occupied, source[1], lifted[1], target=occupied)
         refused("lift", src, d / "same.nc", old["file_id"], target=d / "same.nc")
         refused("lift", src, d / "empty.nc", "", target=d / "empty.nc")
-        refused("restore", src, draft, d / "r1.nc", lifted[1], lifted[1], target=d / "r1.nc")
-        refused("restore", src, draft, d / "r2.nc", source[1], source[1], target=d / "r2.nc")
-        refused("restore", src2, draft, d / "r3.nc", stamp(src2)[1], lifted[1], target=d / "r3.nc")
+        refused("restore", src, target, d / "r1.nc", lifted[1], lifted[1], target=d / "r1.nc")
+        refused("restore", src, target, d / "r2.nc", source[1], source[1], target=d / "r2.nc")
+        refused("restore", src2, target, d / "r3.nc", stamp(src2)[1], lifted[1], target=d / "r3.nc")
         for tag, edit in (("sign", lambda f: f["lift"].__setitem__(0, 0.0)),
                           ("row", lambda f: f["row"].__setitem__(0, 2**63 - 2))):
             tampered = d / f"tampered_{tag}.nc"
-            shutil.copyfile(draft, tampered)
+            shutil.copyfile(target, tampered)
             with h5py.File(tampered, "r+") as f:
                 edit(f)
-            out = d / f"from_{tag}.nc"   # receipt recomputed for the tampered draft
+            out = d / f"from_{tag}.nc"   # receipt recomputed for the tampered target
             refused("restore", src, tampered, out, source[1], stamp(tampered)[1], target=out)
 
         def private(f):
@@ -1303,9 +1303,9 @@ def tables():
             make(mixed, precision={"drag": "float32"}, drag=[-0.0, 0.1])
             before = stamp(mixed)
             _, receipt = succeeds("lift", mixed, lifted32, NEW_ID,
-                                  records={"source_bytes", "legacy", "draft_bytes", "draft_id"})
-            succeeds("restore", mixed, lifted32, restored, before[1], receipt["draft_bytes"][1],
-                     records={"source_bytes", "legacy", "draft_bytes", "draft_id", "copy_bytes"})
+                                  records={"source_bytes", "legacy", "target_bytes", "target_id"})
+            succeeds("restore", mixed, lifted32, restored, before[1], receipt["target_bytes"][1],
+                     records={"source_bytes", "legacy", "target_bytes", "target_id", "copy_bytes"})
             check(stamp(mixed) == before, "mixed input changed")
             for path in (mixed, lifted32, restored):
                 with h5py.File(path) as f:
@@ -1314,9 +1314,9 @@ def tables():
                     check(f["drag"][:].tobytes() == np.array([-0.0, 0.1], "<f4").tobytes(),
                           "float32 bits changed")
 
-        check(stamp(src) == source and stamp(draft) == lifted, "an input changed")
+        check(stamp(src) == source and stamp(target) == lifted, "an input changed")
         names = {p.name for p in d.iterdir()}
-        expected = {"source.nc", "other.nc", "draft.nc", "copy.nc", "occupied.nc",
+        expected = {"source.nc", "other.nc", "target.nc", "copy.nc", "occupied.nc",
                     "tampered_sign.nc", "tampered_row.nc"} | {f"blocked_{c[0]}.nc" for c in cases}
         expected |= checked
         check(names == expected, f"left behind: {sorted(names - expected)}; "
@@ -1338,7 +1338,7 @@ def model_declarations(root):
 
     def as_bytes(group):
         # Raw bytes 0 and 255 in place of the int32 counts, on the same
-        # scale: valid draft data with no gamut/1 form.
+        # scale: valid target data with no gamut/1 form.
         counts = group["counts"]
         scale = counts.dims[0][0]
         counts.dims[0].detach_scale(scale)
@@ -1368,7 +1368,7 @@ def model_declarations(root):
         def save(self):
             return {}
 
-    src, draft, restored = (root / name for name in ("source.gamut", "model.nc", "restored.gamut"))
+    src, target, restored = (root / name for name in ("source.gamut", "model.nc", "restored.gamut"))
     with gamut.create_model(
             str(src), writer=WRITER, title="Surface response", portion_marking=MARKING,
             parameters={"plies": {"units": "1", "dtype": "int64", "lower": 1, "upper": 10}},
@@ -1381,10 +1381,10 @@ def model_declarations(root):
         f.add_model("second", Stored(), ["coating", "wall"], repr="coated plate")
     check(gamut.validate(str(src)).ok, "invalid original model fixture")
     before = stamp(src)
-    _, receipt = succeeds("lift", src, draft, NEW_ID, records=RECEIPT - {"copy_bytes"})
-    succeeds("restore", src, draft, restored, before[1], receipt["draft_bytes"][1], records=RECEIPT)
+    _, receipt = succeeds("lift", src, target, NEW_ID, records=RECEIPT - {"copy_bytes"})
+    succeeds("restore", src, target, restored, before[1], receipt["target_bytes"][1], records=RECEIPT)
     check(before == stamp(src) and gamut.validate(str(restored)).ok, "model restore")
-    with h5py.File(draft) as d:
+    with h5py.File(target) as d:
         check(d.attrs["gamut_content"] == b"model" and d.attrs["revision"] == 1, "identity")
         check(d.attrs["marking"] == MARKING.encode(), "model marking")
         check(d["wall"].shape == (0, 1) and d["plies"].shape == (0,), "array or scalar")
@@ -1410,12 +1410,12 @@ def model_declarations(root):
               "boolean or integer")
         check(nums["lookup"]["table"].tobytes() == Stored().save()["lookup"]["table"].tobytes(),
               "typed data")
-    # Each altered draft has its own valid receipt. Its declarations or
+    # Each altered target has its own valid receipt. Its declarations or
     # stored numbers no longer agree with the original.
     for key in ("inputs", "outputs", "type", "value", "marking", "bound",
                 "columns", "dimensions", "missing_data", "extra_attribute", "bytes"):
         altered, out = root / "altered.nc", root / "unused.gamut"
-        shutil.copyfile(draft, altered)
+        shutil.copyfile(target, altered)
         with h5py.File(altered, "r+") as d:
             op = d["gamut_operators/second"]
             if key == "value":
@@ -1439,12 +1439,12 @@ def model_declarations(root):
                 op.attrs.modify(key, {"inputs": b"wall/coating", "outputs": b"loss",
                                       "type": b"example.surface/2"}[key])
         prior = stamp(altered)
-        message = "draft differs from source model" if key in (
+        message = "target differs from source model" if key in (
             "inputs", "outputs", "type", "value", "columns", "marking", "bound", "bytes") else None
         refused("restore", src, altered, out, before[1], prior[1], target=out, message=message)
         check(before == stamp(src) and prior == stamp(altered), f"{key}: changed an input")
 
-    # Repacking an original array is allowed. The draft writer and reader
+    # Repacking an original array is allowed. The target writer and reader
     # agree that a nonempty array is contiguous, even inside a dictionary.
     chunked = root / "chunked.gamut"
     shutil.copyfile(src, chunked)
@@ -1454,7 +1454,7 @@ def model_declarations(root):
     succeeds("lift", chunked, contiguous, NEW_ID, records=RECEIPT - {"copy_bytes"})
     with h5py.File(contiguous, "r+") as f:
         group = f["gamut_operators/second/data/lookup"]
-        check(group["table"].chunks is None, "nonempty draft array is chunked")
+        check(group["table"].chunks is None, "nonempty target array is chunked")
         chunked_table(group)
     refused("restore", chunked, contiguous, out, stamp(chunked)[1], stamp(contiguous)[1], target=out)
 
@@ -1483,7 +1483,7 @@ def model_declarations(root):
             check(b"/" in blocked and statuses[(b"/", b"trained_on")] == "blocked",
                   "training reference dropped")
         refused("lift", blocked_model, out, NEW_ID, target=out, code=2)
-        refused("lift", blocked_model, draft, NEW_ID, target=draft, code=2)
+        refused("lift", blocked_model, target, NEW_ID, target=target, code=2)
         check(stamp(blocked_model) == prior, f"changed {key} input")
 
 
@@ -1509,17 +1509,17 @@ def model_fields(root):
                        ([5, 9], [0, 3, 7], [1, 4, 2, 0, 1, 2, 3]))
             f.add_model("fit", Panel(), inputs)
 
-    src, draft, copy = (root / n for n in ("panel.gamut", "panel.nc", "panel-copy.gamut"))
+    src, target, copy = (root / n for n in ("panel.gamut", "panel.nc", "panel-copy.gamut"))
     write(src, ["alpha"], fields)
     before = stamp(src)
-    status, receipt = succeeds("lift", src, draft, NEW_ID, records=RECEIPT - {"copy_bytes"})
+    status, receipt = succeeds("lift", src, target, NEW_ID, records=RECEIPT - {"copy_bytes"})
     for path in (b"/mesh/coordinates", b"/mesh/node_fields/p", b"/mesh/cell_fields/load"):
         check(status[path, b""] == "preserved", path.decode())
-    succeeds("restore", src, draft, copy, before[1], receipt["draft_bytes"][1], records=RECEIPT)
+    succeeds("restore", src, target, copy, before[1], receipt["target_bytes"][1], records=RECEIPT)
     check(stamp(src) == before and gamut.validate(str(copy)).ok, "model mesh restore")
     geometry = {"coordinates": "points", "cell_types": "cell_types",
                 "cell_offsets": "cell_offsets", "cell_connectivity": "cell_nodes"}
-    with h5py.File(src) as a, h5py.File(draft) as b, h5py.File(copy) as c:
+    with h5py.File(src) as a, h5py.File(target) as b, h5py.File(copy) as c:
         check(a["mesh"].attrs["support_id"] == c["mesh"].attrs["support_id"], "mesh identity")
         np.testing.assert_equal(b["mesh"][:], np.arange(5))
         np.testing.assert_equal(b["gamut_cells_mesh"][:], np.arange(2))
@@ -1548,11 +1548,11 @@ def model_fields(root):
         for x, y in zip(a.get_cells(), c.get_cells(), strict=True):
             np.testing.assert_equal(x, y)
 
-    # Each altered draft is valid with its own receipt but no longer the source.
+    # Each altered target is valid with its own receipt but no longer the source.
     out = root / "unused.gamut"
     for key in ("points", "cells", "binding"):
         altered = root / "altered.nc"
-        shutil.copyfile(draft, altered)
+        shutil.copyfile(target, altered)
         with h5py.File(altered, "r+") as f:
             if key == "points":
                 f["gamut_points_mesh"][0, 0] = 0.                 # sign only
@@ -1565,7 +1565,7 @@ def model_fields(root):
                 outputs[b"p"], outputs[b"load"] = outputs[b"load"], outputs[b"p"]
                 op.attrs.modify("outputs", b"/".join(outputs[r] for r in results))
         refused("restore", src, altered, out, before[1], stamp(altered)[1], target=out,
-                message="draft differs from source model")
+                message="target differs from source model")
     check(stamp(src) == before, "model mesh source changed")
 
     # A model reading the stored coordinates takes geometry as an input.
@@ -1631,10 +1631,10 @@ def common_axes(root):
               "gamut_axes" not in q["index_1"].attrs, "index_1 stays a scalar")
         check({k for k in q if k.endswith("_d1")} == {"spar_d1", "wall_d1"}, "invented axes")
 
-    def restore(src, draft, out, **kw):
+    def restore(src, target, out, **kw):
         source_hash = kw.pop("source_hash", originals[src][1])
-        draft_hash = kw.pop("draft_hash", stamp(draft)[1])
-        args = ("restore", src, draft, out, source_hash, draft_hash)
+        target_hash = kw.pop("target_hash", stamp(target)[1])
+        args = ("restore", src, target, out, source_hash, target_hash)
         if kw.get("ok"):
             succeeds(*args, records=RECEIPT)
             with gamut.open(str(src)) as a, gamut.open(str(out)) as b:
@@ -1649,11 +1649,11 @@ def common_axes(root):
 
     for src in (model, study):
         restore(src, lifted[src], root / (src.stem + "-copy.gamut"), ok=True,
-                draft_hash=receipts[src]["draft_bytes"][1])
+                target_hash=receipts[src]["target_bytes"][1])
     out = root / "unused.gamut"
     # Receipts of the other transfer.
-    restore(study, lifted[study], out, draft_hash=receipts[model]["draft_bytes"][1],
-            message="draft differs from receipt")
+    restore(study, lifted[study], out, target_hash=receipts[model]["target_bytes"][1],
+            message="target differs from receipt")
     restore(study, lifted[study], out, source_hash=originals[model][1],
             message="source differs from receipt")
 
@@ -1688,18 +1688,18 @@ def common_axes(root):
         del f.attrs["file_id"]
         f.attrs.create("file_id", old, dtype=h5py.string_dtype("utf-8", len(old)))
 
-    differs = "draft differs from source study"
+    differs = "target differs from source study"
     for edit, message in ((parent, differs), (lambda f: f.attrs.__delitem__("revision"), differs),
                           (rename({"wall_d1": "index_3"}), differs),
                           (rename({"spar_d1": "index_3", "wall_d1": "index_2"}), differs),
                           (rename({"spar_d1": "index_2", "wall_d1": "index_3"}, True), differs),
-                          (source_id, "the draft needs its own file ID")):
+                          (source_id, "the target needs its own file ID")):
         restore(study, altered(study, edit), out, message=message)
     # A different mapping is not the content described by this lift.
     restore(study, altered(study, rename({"spar_d1": "index_2", "wall_d1": "index_3"})),
             out, message=differs)
     restore(model, altered(model, rename({"wall_d1": "index_1"}, True)),
-            out, message="draft differs from source model")
+            out, message="target differs from source model")
     for src in (model, study):
         check(stamp(src) == originals[src], f"{src.name} changed")
 
@@ -1719,13 +1719,13 @@ def common_axes(root):
         with gamut.create(str(path), writer=WRITER, arrays={name: wall}, scalars={"load": "N"}) as f:
             f.add_run({name: [280., 310.], "load": 1.})
         if length == 125:
-            draft = root / "long-axis.nc"
+            target = root / "long-axis.nc"
             copy = root / "long-axis.gamut"
-            _, receipt = succeeds("lift", path, draft, NEW_ID, records=RECEIPT - {"copy_bytes"})
-            with h5py.File(draft) as f:
+            _, receipt = succeeds("lift", path, target, NEW_ID, records=RECEIPT - {"copy_bytes"})
+            with h5py.File(target) as f:
                 check(text(f[name].attrs["gamut_axes"]) == name + "_d1", "axis name truncated")
-            succeeds("restore", path, draft, copy, receipt["source_bytes"][1],
-                     receipt["draft_bytes"][1], records=RECEIPT)
+            succeeds("restore", path, target, copy, receipt["source_bytes"][1],
+                     receipt["target_bytes"][1], records=RECEIPT)
             with gamut.open(str(copy)) as f:
                 check(np.array_equal(f.get_array(name), [[280., 310.]]), "long name round trip")
         else:

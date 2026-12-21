@@ -1,4 +1,4 @@
-// The HDF5 mapping of gamut-draft/2 files (SPEC.md sections 3 and 7.1).
+// The HDF5 mapping of gamut/2 files (SPEC.md sections 3 and 7.1).
 // Identification and the full readers share the root checks. The readers
 // check the rest of the layout and apply the same validation as the writers.
 #include "study.hpp"
@@ -35,8 +35,12 @@ using internal::Id;
 using internal::RawAttr;
 
 // The names of the layout.
-const char kMarkerAttr[] = "gamut_draft";
-const char kOriginalFormatAttr[] = "format";
+// The root attribute that names the format by its value: kExchangeFormat, or
+// kOriginalFormat in a gamut/1 file. The retired draft's marker is refused
+// wherever it appears.
+const char kFormatAttr[] = "format";
+const char kOriginalFormat[] = "gamut/1";
+const char kRetiredMarkerAttr[] = "gamut_draft";
 const char kKindAttr[] = "gamut_kind";
 const char kUnitsAttr[] = "units";
 const char kSupportAttr[] = "gamut_support";
@@ -193,7 +197,7 @@ void need(bool ok, const char* rule, const std::string& message, const std::stri
 std::string quoted(const std::string& s) { return "\"" + s + "\""; }
 
 // A text attribute: a scalar fixed-length string, read whole, either as
-// this draft writes it (UTF-8, NUL-padded, no NUL inside) or as netCDF-C
+// gamut/2 writes it (UTF-8, NUL-padded, no NUL inside) or as netCDF-C
 // writes NC_CHAR (ASCII-tagged, NUL-terminated, exactly its bytes and no
 // NUL at all); its bytes are valid UTF-8 either way. A variable-length
 // string (NC_STRING) is neither. A refusal names `subject` and carries
@@ -203,10 +207,10 @@ void check_text(const RawAttr& a, const std::string& subject, const std::string&
   const internal::AttrType& t = a.type;
   const bool whole = !a.too_large && t.klass == H5T_STRING && !t.variable_length &&
                      t.scalar_dataspace && a.raw_bytes.size() == t.size;
-  const bool draft = internal::is_spec_string(t) && !internal::embedded_nul(a.raw_bytes);
+  const bool fixed_text = internal::is_spec_string(t) && !internal::embedded_nul(a.raw_bytes);
   const bool nc_char = t.cset == H5T_CSET_ASCII && t.strpad == H5T_STR_NULLTERM &&
                        a.raw_bytes.find('\0') == std::string::npos;
-  need(whole && (draft || nc_char), "X4", where + " is not a scalar fixed-length UTF-8 string",
+  need(whole && (fixed_text || nc_char), "X4", where + " is not a scalar fixed-length UTF-8 string",
        path);
   need(internal::valid_utf8(a.value.as_text()), "X4", where + " is not valid UTF-8", path);
 }
@@ -286,6 +290,32 @@ hid_t stored_type(DType dtype) {
   }
 }
 
+// netCDF's default fill value for ubyte (NC_FILL_UBYTE), the type of reason
+// codes and cell types.
+const std::uint8_t kNetcdfFillUByte = 255;
+
+// Whether a dataset of exactly `type`, created with `dcpl`, has a fill value
+// this format allows: HDF5's default, none, as this library and netCDF-C
+// without fill leave it, or netCDF's default fill value for that very type,
+// as netCDF-C sets it in fill mode. Any other, zero and NaN included, is a
+// value the file never states.
+bool netcdf_fill(hid_t dcpl, hid_t type) {
+  H5D_fill_value_t state = H5D_FILL_VALUE_ERROR;
+  if (H5Pfill_value_defined(dcpl, &state) < 0) return false;
+  if (state == H5D_FILL_VALUE_DEFAULT || state == H5D_FILL_VALUE_UNDEFINED) return true;
+  if (state != H5D_FILL_VALUE_USER_DEFINED) return false;
+  const auto is = [&](hid_t memory, auto fill) {
+    decltype(fill) given{};
+    return H5Pget_fill_value(dcpl, memory, &given) >= 0 && given == fill;
+  };
+  if (type == H5T_STD_I64LE) return is(H5T_NATIVE_INT64, kNetcdfFillInt64);
+  if (type == H5T_STD_I32LE) return is(H5T_NATIVE_INT32, kNetcdfFillInt32);
+  if (type == H5T_STD_U8LE) return is(H5T_NATIVE_UINT8, kNetcdfFillUByte);
+  if (type == H5T_IEEE_F32LE) return is(H5T_NATIVE_FLOAT, kNetcdfFillFloat);
+  if (type == H5T_IEEE_F64LE) return is(H5T_NATIVE_DOUBLE, kNetcdfFillDouble);
+  return false;
+}
+
 // --- writing -------------------------------------------------------------
 
 // A coordinate variable: the dimension `name` and its n values.
@@ -320,9 +350,9 @@ void write_array(File& f, const std::string& name, DType dtype, const std::vecto
   }
 }
 
-// The marker and the metadata, which a study and a model share.
+// The format and the metadata, which a study and a model share.
 void write_root(File& f, const Metadata& m) {
-  f.write_attr("/", kMarkerAttr, text(kDraftFormat));
+  f.write_attr("/", kFormatAttr, text(kExchangeFormat));
   if (m.file_id) f.write_attr("/", kFileIdAttr, text(*m.file_id));
   if (m.revision) f.write_attr("/", kRevisionAttr, AttrValue::integer(*m.revision));
   if (m.parent_revision) f.write_attr("/", kParentAttr, AttrValue::integer(*m.parent_revision));
@@ -332,7 +362,7 @@ void write_root(File& f, const Metadata& m) {
   if (m.license) f.write_attr("/", "license", text(*m.license));
   if (m.references) f.write_attr("/", "references", text(*m.references));
   if (m.source) f.write_attr("/", "source", text(*m.source));
-  // Text as every draft text (one NUL for empty text), numbers as scalar
+  // Text as other text (one NUL for empty text), numbers as scalar
   // little-endian int64 or IEEE float64 with their bits; no group.
   for (const auto& note : m.keyed_notes) {
     f.write_attr("/", kKeyedNotePrefix + note.first, note_attribute(note.second));
@@ -648,7 +678,7 @@ void write_contract_layout(File& f, const Contract& c) {
     const std::string path = write_binding(f, entry.first, op);
     if (op.repr) f.write_attr(path, "repr", text(*op.repr));
     f.make_group(path + "/data");
-    internal::write_dict_group(f, path + "/data", op.numbers, true, 0, internal::Codec::Draft);
+    internal::write_dict_group(f, path + "/data", op.numbers, true, 0, internal::Codec::Exchange);
   }
 }
 
@@ -700,21 +730,47 @@ struct Named {
   std::vector<RawAttr> raw;
 };
 
+// Whether the root carries the attribute `name`, which is neither read nor
+// decided here; a root whose attributes cannot be listed is refused (X2).
+bool root_has(const File& f, const char* name) {
+  const htri_t present = H5Aexists_by_name(f.get(), "/", name, H5P_DEFAULT);
+  need(present >= 0, "X2", std::string("cannot look for the root attribute ") + quoted(name),
+       "");
+  return present > 0;
+}
+
+// The value of the root attribute format, read alone before any other
+// attribute so that it selects the reader: text in any encoding gamut/1
+// accepts, and empty for anything else; the selected reader decides the
+// encoding. A root with the retired draft marker, beside a format or not,
+// or without format is neither format's (X1).
+std::string declared_format(const File& f) {
+  need(!root_has(f, kRetiredMarkerAttr), "X1",
+       std::string("the file declares ") + kRetiredMarkerAttr +
+           ", the marker of a retired draft, which this library does not read",
+       "");
+  need(root_has(f, kFormatAttr), "X1",
+       std::string("the file has no ") + kFormatAttr + " attribute", "");
+  const auto attr = f.attributes("/", kFormatAttr);
+  need(attr.size() == 1, "X2", "cannot read the root attribute format", "");
+  return attr.front().value.as_text();
+}
+
 class Reader {
  public:
   explicit Reader(const std::string& path) : Reader(open(path)) {}
   explicit Reader(File f) : f_(std::move(f)) {}
-  // The file at `path`; one HDF5 cannot open is not a draft file (X1).
+  // The file at `path`; one HDF5 cannot open is not a gamut/2 file (X1).
   static File open(const std::string& path);
   Study read();
   Contract read_contract();
-  // The draft reader the root selects (identify.hpp); nothing is read
+  // The gamut/2 reader the root selects (identify.hpp); nothing is read
   // below the root.
   ReaderKind identify();
 
  private:
-  // The marker (X1), the root attributes that what the file holds allows,
-  // and the format (X1); `is_model` is set from gamut_content.
+  // The format (X1), then the root attributes that what the file holds
+  // allows; `is_model` is set from gamut_content.
   Attrs root_attributes(bool& is_model);
   // Check links and leave root datasets unclaimed for the selected reader.
   // A model holds gamut_operators (M6). No file holds the members of the
@@ -752,7 +808,7 @@ class Reader {
   // (X4 otherwise).
   AttrValue number(const std::string& name, const RawAttr& a, bool real,
                    const std::string& subject) const;
-  // The draft attributes in `rules` of the member `name` (the root for
+  // The gamut/2 attributes in `rules` of the member `name` (the root for
   // "/"), each of its exact type, and the machinery attributes; at the root
   // also each keyed note, text or a number by its stored class; anything
   // else is unknown (X2).
@@ -1016,7 +1072,7 @@ Attrs Reader::checked(const std::string& name, const std::vector<RawAttr>& raw,
       if (a.name == r.name) rule = &r;
     }
     need(rule != nullptr, "X2",
-         subject + " has the attribute " + quoted(a.name) + ", which this draft does not define",
+         subject + " has the attribute " + quoted(a.name) + ", which gamut/2 does not define",
          subject);
     if (rule->kind == AttrKind::Text) {
       check_text(a, subject, subject);
@@ -1155,6 +1211,10 @@ DsetInfo Reader::values(const std::string& name, hid_t type, std::size_t rank,
     Id dcpl(H5Dget_create_plist(dset.get()));
     need(dcpl.valid(), "X5", "cannot read how " + quoted(name) + " is stored", subject);
     layout = H5Pget_layout(dcpl.get());
+    need(netcdf_fill(dcpl.get(), type), "X5",
+         quoted(name) + " sets a fill value other than netCDF's default for its type; a value " +
+             "dataset sets none or that one",
+         subject);
   }
   const DsetInfo info = f_.dataset_info(path);
   need(info.shape.size() == rank, "X5",
@@ -1330,7 +1390,7 @@ std::vector<T> Reader::read_all(const std::string& name, const DsetInfo& info, D
   for (const hsize_t e : info.shape) size.multiply(e);
   need(size.fits(), "X11",
        quoted(name) + ": its nonzero extents multiply to more than " +
-           std::to_string(kMaxValues) + ", the most values this draft reads",
+           std::to_string(kMaxValues) + ", the most values gamut/2 reads",
        subject);
   const std::size_t n = static_cast<std::size_t>(size.values());
   const std::size_t bytes = n * sizeof(T);
@@ -1356,7 +1416,7 @@ std::vector<T> Reader::read_all(const std::string& name, const DsetInfo& info, D
 void Reader::charge(std::size_t bytes, const std::string& subject) {
   need(bytes <= kMaxTotalBytes - bytes_, "X11",
        "the file holds more than " + std::to_string(kMaxTotalBytes) +
-           " bytes of values, more than this draft reads",
+           " bytes of values, more than gamut/2 reads",
        subject);
   bytes_ += bytes;
 }
@@ -1401,7 +1461,7 @@ std::vector<std::int64_t> Reader::read_rows() {
   const DsetInfo info = values(kRow, H5T_STD_I64LE, 1, subject);
   check_coordinate(kRow, info, attrs, subject);
   need(info.shape[0] <= kMaxRows, "X11",
-       "the file has " + std::to_string(info.shape[0]) + " rows; this draft reads at most " +
+       "the file has " + std::to_string(info.shape[0]) + " rows; gamut/2 reads at most " +
            std::to_string(kMaxRows),
        subject);
   return read_all<std::int64_t>(kRow, info, DType::Int64, subject);
@@ -1417,7 +1477,7 @@ Support Reader::read_support(const std::string& name, const std::vector<RawAttr>
   check_coordinate(name, info, attrs, subject);
   const hsize_t sites = info.shape[0];
   need(sites <= kMaxSites, "X11",
-       subject + " has " + std::to_string(sites) + " sites; this draft reads at most " +
+       subject + " has " + std::to_string(sites) + " sites; gamut/2 reads at most " +
            std::to_string(kMaxSites),
        subject);
   s.site_ids = read_all<std::int64_t>(name, info, DType::Int64, subject);
@@ -1462,7 +1522,7 @@ void Reader::read_cells(Support& s, const std::string& subject) {
   need(n_cells <= kMaxSites && n_boundary <= kMaxSites + 1 && n_entry <= kMaxValues, "X11",
        subject + " has " + std::to_string(n_cells) + " cells, " + std::to_string(n_boundary) +
            " cell offsets and " + std::to_string(n_entry) +
-           " cell site references; this draft reads at most " + std::to_string(kMaxSites) +
+           " cell site references; gamut/2 reads at most " + std::to_string(kMaxSites) +
            " cells and " + std::to_string(kMaxValues) + " references",
        subject);
   Cells c;
@@ -1511,7 +1571,7 @@ Support Reader::read_changing_support(const std::string& name, const std::vector
   check_coordinate(name, info, attrs, subject);
   const hsize_t instances = info.shape[0];
   need(instances <= kMaxSites, "X11",
-       subject + " has " + std::to_string(instances) + " instances; this draft reads at most " +
+       subject + " has " + std::to_string(instances) + " instances; gamut/2 reads at most " +
            std::to_string(kMaxSites),
        subject);
   const std::string sites = sites_of(name);
@@ -1637,7 +1697,7 @@ Axis Reader::read_axis(const std::string& name, const std::string& kind,
     check_coordinate(name, info, attrs, subject);
     need(info.shape[0] <= kMaxAxisLength, "X11",
          subject + " has " + std::to_string(info.shape[0]) +
-             " coordinates; this draft reads at most " + std::to_string(kMaxAxisLength),
+             " coordinates; gamut/2 reads at most " + std::to_string(kMaxAxisLength),
          subject);
     a.coordinates = read_all<double>(name, info, DType::Float64, subject);
     return a;
@@ -1733,7 +1793,7 @@ Quantity Reader::read_quantity(const std::string& name, const std::string& kind,
     q.axes = split_names(joined);
     need(q.axes.size() <= kMaxQuantityAxes, "X11",
          subject + " has " + std::to_string(q.axes.size()) +
-             " fixed axes; this draft reads at most " + std::to_string(kMaxQuantityAxes),
+             " fixed axes; gamut/2 reads at most " + std::to_string(kMaxQuantityAxes),
          subject);
   }
   // The dimensions the quantity declares, in order, each with its scale and
@@ -1886,7 +1946,7 @@ Correspondence Reader::read_correspondence(const std::string& name,
 
   const DsetInfo info = values(name, H5T_STD_I64LE, 2, subject);
   need(info.shape[1] == 2, "X5", subject + " is not pairs x 2", subject);
-  need(info.shape[0] <= kMaxSites, "X11", subject + " has more pairs than this draft reads",
+  need(info.shape[0] <= kMaxSites, "X11", subject + " has more pairs than gamut/2 reads",
        subject);
   const std::string dim = pairs_of(name);
   claim(dim, subject);
@@ -1980,12 +2040,12 @@ MeshLabel Reader::read_mesh_label(const std::string& name, const std::string& ki
 }
 
 Attrs Reader::root_attributes(bool& is_model) {
-  // The marker first: a file without it is not a draft file at all (X1),
-  // whatever else it holds.
-  need(H5Aexists_by_name(f_.get(), "/", kMarkerAttr, H5P_DEFAULT) > 0, "X1",
-       std::string("the file has no ") + kMarkerAttr + " attribute; it is not a " + kDraftFormat +
-           " file",
-       "");
+  // The format first: a file of another format or of none is not this
+  // reader's at all (X1), whatever else it holds. Its encoding is decided
+  // with the other root attributes.
+  const std::string format = declared_format(f_);
+  need(format == kExchangeFormat, "X1",
+       "the file is " + quoted(format) + "; this reader reads " + kExchangeFormat + " only", "");
   const std::vector<RawAttr> root_raw = raw_attributes("/", "the file");
   // What the file holds decides which attributes its root may carry.
   is_model = false;
@@ -1999,7 +2059,7 @@ Attrs Reader::root_attributes(bool& is_model) {
     is_model = true;
   }
   const Attrs root = is_model ? checked("/", root_raw,
-                                        {{kMarkerAttr, AttrKind::Text},
+                                        {{kFormatAttr, AttrKind::Text},
                                          {kContentAttr, AttrKind::Text},
                                          {kFileIdAttr, AttrKind::Text},
                                          {kRevisionAttr, AttrKind::Int},
@@ -2012,7 +2072,7 @@ Attrs Reader::root_attributes(bool& is_model) {
                                          {kMarkingAttr, AttrKind::Text}},
                                         "the file")
                               : checked("/", root_raw,
-                                        {{kMarkerAttr, AttrKind::Text},
+                                        {{kFormatAttr, AttrKind::Text},
                                          {kFileIdAttr, AttrKind::Text},
                                          {kRevisionAttr, AttrKind::Int},
                                          {kParentAttr, AttrKind::Int},
@@ -2028,9 +2088,6 @@ Attrs Reader::root_attributes(bool& is_model) {
                                          {kQueryIdAttr, AttrKind::Text},
                                          {kQueryRevisionAttr, AttrKind::Int}},
                                         "the file");
-  const std::string format = root.at(kMarkerAttr).as_text();
-  need(format == kDraftFormat, "X1",
-       "the file is " + quoted(format) + "; this reader reads " + kDraftFormat + " only", "");
   return root;
 }
 
@@ -2041,7 +2098,7 @@ Content Reader::root_members(bool is_model) {
   H5G_info_t group;
   need(H5Gget_info(f_.get(), &group) >= 0, "X2", "cannot list the root group", "");
   need(group.nlinks <= kMaxRootLinks, "X11",
-       "the root holds " + std::to_string(group.nlinks) + " links; this draft reads at most " +
+       "the root holds " + std::to_string(group.nlinks) + " links; gamut/2 reads at most " +
            std::to_string(kMaxRootLinks),
        "");
   const auto members = f_.members("/");
@@ -2064,7 +2121,7 @@ Content Reader::root_members(bool is_model) {
   // every open refuse the earlier layout, alone or beside this one, alike.
   for (const char* name : kEarlierModelMembers) {
     need(!unclaimed_.count(name), is_model ? "M6" : "X2",
-         quoted(name) + " belongs to an earlier model layout, which this draft does not read",
+         quoted(name) + " belongs to an earlier model layout, which gamut/2 does not read",
          name);
   }
   if (!is_model) {
@@ -2227,7 +2284,7 @@ Study Reader::read_layout(const Attrs& root) {
       mesh_labels.push_back(std::move(n));
     } else {
       throw Error("X2", quoted(n.name) + " is of the kind " + quoted(n.kind) +
-                            ", which this draft does not define in a study", n.name);
+                            ", which gamut/2 does not define in a study", n.name);
     }
   }
   need(supports.size() <= kMaxSupports && axes.size() <= kMaxAxes &&
@@ -2235,11 +2292,11 @@ Study Reader::read_layout(const Attrs& root) {
            labels.size() <= kMaxRowLabels,
        "X11",
        "the file holds more supports, axes, quantities, correspondences or row labels than this "
-       "draft reads",
+       "format permits",
        "");
   need(mesh_labels.size() <= kMaxMeshLabels, "X11",
        "the file holds " + std::to_string(mesh_labels.size()) +
-           " mesh labels; this draft reads at most " + std::to_string(kMaxMeshLabels),
+           " mesh labels; gamut/2 reads at most " + std::to_string(kMaxMeshLabels),
        "");
 
   study.supports = read_supports(supports, study.rows.size());
@@ -2264,7 +2321,7 @@ Study Reader::read_layout(const Attrs& root) {
   need(unclaimed_.empty(), "X2",
        unclaimed_.empty() ? std::string()
                           : "the file holds " + quoted(*unclaimed_.begin()) +
-                                ", which this draft does not define",
+                                ", which gamut/2 does not define",
        "");
   check_dimension_ids();
   return study;
@@ -2397,24 +2454,16 @@ void write_new(const std::string& path, Layout layout) {
   throw Error(rule, message + "; " + internal::removed(path), where);
 }
 
-// Whether the root carries the attribute `name`, which is neither read nor
-// decided here; a root whose attributes cannot be listed is refused (X2).
-bool root_has(const File& f, const char* name) {
-  const htri_t present = H5Aexists_by_name(f.get(), "/", name, H5P_DEFAULT);
-  need(present >= 0, "X2", std::string("cannot look for the root attribute ") + quoted(name),
-       "");
-  return present > 0;
-}
-
 }  // namespace
 
 ReaderKind identify(const std::string& path) {
   File f = Reader::open(path);
-  const bool original = root_has(f, kOriginalFormatAttr);
-  const bool draft = root_has(f, kMarkerAttr);
-  need(!(original && draft), "X1", "the file declares both format and gamut_draft", "");
-  need(original || draft, "X1", "the file declares neither format nor gamut_draft", "");
-  if (draft) return Reader(std::move(f)).identify();
+  const std::string format = declared_format(f);
+  if (format == kExchangeFormat) return Reader(std::move(f)).identify();
+  need(format == kOriginalFormat, "X1",
+       "the file is " + quoted(format) + "; this library reads " + kOriginalFormat + " and " +
+           kExchangeFormat,
+       "");
   // The root alone, as every gamut/1 open loads it: the format (E1) and the
   // marking notice; then the kind, as gamut/1 validation decides it (E1).
   const internal::Schema root = internal::load_root(f, path);

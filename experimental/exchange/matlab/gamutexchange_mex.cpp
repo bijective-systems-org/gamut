@@ -1,6 +1,7 @@
-// The MATLAB gateway to the opt-in exchange draft (experimental/exchange/
-// SPEC.md): one MEX function dispatching on a command name to the C++
-// interface of <gamut/exchange.hpp>.
+// The MATLAB gateway to gamut/2 (experimental/exchange/SPEC.md): one MEX
+// function dispatching on a command name to the C++ interface of
+// <gamut/exchange.hpp>.  It links the same core as gamut_mex, from the same
+// folder.
 //
 // Each study, contract and request MATLAB holds is owned here, in a
 // registry keyed by a number never reused while the gateway is loaded, so a

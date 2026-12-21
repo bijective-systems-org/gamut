@@ -11,7 +11,8 @@ The core is found at `ENV["GAMUT_LIBRARY"]`, else beside this package in
 `build/` at the top of a checkout, and is used only when its version is
 3.x (its file is `libgamut3` or `gamut3.dll`). An application
 registers the software for each type it evaluates with
-`GamutFile.register_model_type`.
+`GamutFile.register_model_type`. `GamutFile.Exchange` reads and writes
+`gamut/2` studies, model contracts and predictions with the same core.
 """
 module GamutFile
 
@@ -1141,7 +1142,7 @@ function from_tree(t, prefix="")
             dtype, rank = Ref{Cint}(0), Ref{Cint}(0)
             shape = zeros(Int64, 8)
             @mes gamut_tree_array_info (Ptr{Cvoid}, Cstring, Ref{Cint}, Ref{Cint}, Ptr{Int64}, Cint) t cs(key) dtype rank shape length(shape)
-            # uint8 is raw bytes, which only a draft contract's numbers hold.
+            # uint8 is raw bytes, which only a gamut/2 contract's numbers hold.
             T = Dict(1 => UInt8, 2 => Int8, 3 => Int32, 4 => Int64, 6 => Float64)[dtype[]]
             dims = shape[1:rank[]]
             buf = Vector{T}(undef, prod(dims; init=1))
@@ -1322,7 +1323,7 @@ function run_model(m::Study, ev::Ptr{Cvoid}, id, loader, reads)
     end
 end
 
-# The opt-in gamut-draft/2 exchange; loading it calls nothing in the core.
+# The gamut/2 exchange; loading it calls nothing in the core.
 include("Exchange.jl")
 
 end # module

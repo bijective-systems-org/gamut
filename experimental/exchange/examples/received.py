@@ -1,8 +1,8 @@
-"""Report what a gamut-draft/2 file declares without running a model.
+"""Report what a gamut/2 file declares without running a model.
 
     python3 received.py FILE
 
-Use the exchange-enabled gamut package and small, trusted local files.
+Use the installed gamut package and small, trusted local files.
 Gamut checks the whole file. The report omits observations and operator
 data. The script exits 0 after the report and 1 for a file it cannot
 inspect, including gamut/1.

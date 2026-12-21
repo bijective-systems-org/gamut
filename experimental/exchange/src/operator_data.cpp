@@ -46,9 +46,9 @@ std::string count(std::uint64_t n) { return std::to_string(n); }
 
 bool exactly(hid_t type, hid_t want) { return H5Tequal(type, want) > 0; }
 
-// A draft operation's data may hold raw bytes; a stored gamut/1 model's may not.
+// A gamut/2 operation's data may hold raw bytes; a stored gamut/1 model's may not.
 internal::Codec codec_of(bool original) {
-  return original ? internal::Codec::Original : internal::Codec::Draft;
+  return original ? internal::Codec::Original : internal::Codec::Exchange;
 }
 
 // An array stored in the one encoding of a dtype `codec` allows.
@@ -165,16 +165,16 @@ void check_array(const File& f, const std::string& path, const std::string& name
   for (const hsize_t e : info.shape) size.multiply(e);
   need(size.fits(), "X11",
        quoted(child) + ": its nonzero extents multiply to more than " + count(kMaxValues) +
-           ", the most values this draft reads",
+           ", the most values gamut/2 reads",
        child);
   const std::uint64_t n = size.values();
   need(n <= (kMaxTotalBytes - bytes) / info.type.size, "X11",
        "the model data's arrays hold more than " + count(kMaxTotalBytes) +
-           " bytes as stored; this draft reads at most that",
+           " bytes as stored; gamut/2 reads at most that",
        child);
   bytes += static_cast<std::size_t>(n * info.type.size);
 
-  // The original codec can store chunks. A draft array uses them
+  // The original codec can store chunks. A gamut/2 array uses them
   // only when a zero extent requires an unlimited dimension.
   if (!original) {
     Id layout(H5Dget_create_plist(dset.get()));
@@ -279,7 +279,7 @@ Dict read_operation_data(const File& f, const std::string& path, std::size_t& by
                          bool original) {
   need(bytes <= kMaxTotalBytes, "X11",
        "the model data's arrays hold more than " + count(kMaxTotalBytes) +
-           " bytes as stored; this draft reads at most that",
+           " bytes as stored; gamut/2 reads at most that",
        path);
   std::size_t total = bytes;
   check_group(f, path, true, original, 0, total);

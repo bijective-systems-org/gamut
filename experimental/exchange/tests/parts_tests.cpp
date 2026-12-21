@@ -277,7 +277,7 @@ void test_refusals() {
   CHECK(attempt(3, present.values.data() + 3, 4, nullptr, 0) == "error");
   CHECK(attempt(-1, at5, 1, nullptr, 0) == "error");
   CHECK(attempt(kTop, at5, 1, nullptr, 0) == "error");
-  // Counts: empty, negative, beyond the draft, past the end without
+  // Counts: empty, negative, beyond gamut/2, past the end without
   // overflow; codes other than none or one per value; NULL arrays.
   const Codes codes(14, GAMUT_EXCHANGE_PRESENT);
   CHECK(attempt(5, at5, 0, nullptr, 0) == "error");

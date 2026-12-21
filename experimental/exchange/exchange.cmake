@@ -1,7 +1,7 @@
-# The experimental gamut-draft/2 exchange slice (SPEC.md beside this file),
-# included by the top-level CMakeLists.txt when GAMUT_EXPERIMENTAL_EXCHANGE
-# is on. Its sources join the core's objects, so the shared library carries
-# the gamut_exchange_* functions alongside the original study interface.
+# The gamut/2 exchange interface (SPEC.md beside this file), included by
+# the top-level CMakeLists.txt. Its sources join the core's objects, so the
+# shared library carries the gamut_exchange_* functions beside the gamut/1
+# interface.
 
 set(GAMUT_EXCHANGE_DIR ${CMAKE_CURRENT_LIST_DIR})
 
@@ -34,8 +34,8 @@ function(gamut_exchange_program target)
                         ZLIB::ZLIB Threads::Threads ${CMAKE_DL_LIBS})
 endfunction()
 
-# The migration program uses the core objects directly. A wheel only
-# needs the shared library.
+# The migration program uses the core objects directly; the native
+# installation carries it. A wheel only needs the shared library.
 if(NOT SKBUILD OR GAMUT_BUILD_TESTS)
   gamut_exchange_program(exchange_migrate
       ${GAMUT_EXCHANGE_DIR}/tools/migrate.cpp ${GAMUT_EXCHANGE_DIR}/src/legacy.cpp)

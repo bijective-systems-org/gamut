@@ -14,11 +14,6 @@ name = "gamut"
 [dependencies]
 gamut-sys = { package = "bijective-gamut-sys", path = "../gamut-sys", version = "=3.0.0-dev.0" }
 
-# The draft coupled-study exchange, `gamut::exchange`: it links a core built
-# with GAMUT_EXPERIMENTAL_EXCHANGE=ON and changes without notice.
-[features]
-exchange = ["gamut-sys/exchange"]
-
 # The examples of the documentation, one program per page.
 [[example]]
 name = "run_table"
@@ -62,13 +57,3 @@ serde_json = "1"
 [[example]]
 name = "sweep"
 path = "../../examples/rust/sweep.rs"
-
-# The draft exchange's tests and example, built with the feature exchange.
-[[test]]
-name = "exchange"
-required-features = ["exchange"]
-
-[[example]]
-name = "receiver"
-path = "examples/receiver.rs"
-required-features = ["exchange"]

@@ -1,11 +1,9 @@
 """
     GamutFile.Exchange
 
-The opt-in gamut-draft/2 coupled-study exchange
-(`experimental/exchange/SPEC.md`), over the core the rest of the package
-uses. Its functions need a core built with `-DGAMUT_EXPERIMENTAL_EXCHANGE=ON`;
-the first one called on another core says so. The `gamut/1` functions work
-with either core. The draft and these functions may change without notice.
+The `gamut/2` coupled-study exchange: studies, model contracts and
+predictions, over the core the rest of the package uses for `gamut/1`.
+`identify` names the reader a file needs.
 
 It converts types and positions, nothing more: every rule is the core's.
 Values keep the element type they are given, `Float64`, `Float32` or
@@ -29,7 +27,6 @@ the owner is released.
 """
 module Exchange
 
-using Libdl
 import ..GamutFile
 using ..GamutFile: GamutError
 
@@ -60,35 +57,14 @@ const CODE_TYPES = Dict(3 => Int32, 4 => Int64)      # a label's code width: GAM
 const ROW_VALUES, SITE_VALUES, CELL_VALUES = 1, 2, 3
 const NOTE_TEXT, NOTE_INT64, NOTE_FLOAT64 = 1, 2, 3
 
-# --- the draft in the core ----------------------------------------------------------------
+# --- the core -----------------------------------------------------------------------------
 
-# The draft is a build option: a core without it lacks every gamut_exchange_*
-# function, so the first draft call says how to get one.
-function check_draft(h::Ptr{Cvoid}, path)
-    Libdl.dlsym(h, :gamut_exchange_format; throw_error=false) === nothing &&
-        throw(GamutError("", "$path was built without the gamut-draft/2 exchange. Build the " *
-                             "core with -DGAMUT_EXPERIMENTAL_EXCHANGE=ON, set GAMUT_LIBRARY " *
-                             "to it and restart Julia"))
-    return nothing
-end
-
-const READY = Ref(false)
-
-function xsym(name::Symbol)
-    if !READY[]
-        GamutFile.sym(:gamut_version)       # loads the core and checks its major version
-        check_draft(GamutFile.HANDLE[], GamutFile.library_path())
-        READY[] = true
-    end
-    return GamutFile.sym(name)
-end
-
-# A status-returning draft call: @call name (argument types...) arguments...
+# A status-returning exchange call: @call name (argument types...) arguments...
 # Returns the error structure, whose message may carry a notice on success.
 macro call(name, types, args...)
     quote
         local err = Ref{CError}()
-        local status = ccall(xsym($(QuoteNode(name))), Cint, ($(types.args...), Ref{CError}),
+        local status = ccall(GamutFile.sym($(QuoteNode(name))), Cint, ($(types.args...), Ref{CError}),
                              $(map(esc, args)...), err)
         GamutFile.check(status, err)
         err
@@ -97,7 +73,8 @@ end
 
 notice(err) = GamutFile.text(err[].message)
 
-format() = unsafe_string(ccall(xsym(:gamut_exchange_format), Cstring, ()))
+"""    Exchange.format()    The format the exchange writes, "gamut/2"."""
+format() = unsafe_string(ccall(GamutFile.sym(:gamut_exchange_format), Cstring, ()))
 
 # --- the C structures ---------------------------------------------------------------------
 
@@ -334,7 +311,7 @@ free_symbol(::Request) = :gamut_exchange_request_release
 
 # The handle is released once: by release, or by the GC when nothing refers to x.
 function owns!(x)
-    free = xsym(free_symbol(x))
+    free = GamutFile.sym(free_symbol(x))
     finalizer(x) do y
         p = getfield(y, :handle)
         p == C_NULL || ccall(free, Cvoid, (Ptr{Cvoid},), p)
@@ -347,7 +324,7 @@ end
 function release(x::Union{Study,Contract,Request})
     h, x.handle = x.handle, C_NULL
     view = x isa Study && x.owner !== nothing
-    h == C_NULL || view || ccall(xsym(free_symbol(x)), Cvoid, (Ptr{Cvoid},), h)
+    h == C_NULL || view || ccall(GamutFile.sym(free_symbol(x)), Cvoid, (Ptr{Cvoid},), h)
     return nothing
 end
 
@@ -423,7 +400,7 @@ end
 
 function code_type(code)
     haskey(CODE_TYPES, Int(code)) ||
-        throw(GamutError("", "unknown code width $code; use a core from the same checkout"))
+        throw(GamutError("", "unknown code width $code. $(GamutFile.fix())"))
     return CODE_TYPES[Int(code)]
 end
 
@@ -490,7 +467,7 @@ new_study(f::Function) = with(f, new_study())
 """
     Exchange.open_study(path)
 
-A study or prediction file, checked against the draft, as a study the
+A study or prediction file, checked against `gamut/2`, as a study the
 builders refuse. With a function, released after it.
 """
 function open_study(path::AbstractString)
@@ -500,7 +477,7 @@ function open_study(path::AbstractString)
 end
 open_study(f::Function, path::AbstractString) = with(f, open_study(path))
 
-"""    Exchange.open_contract(path)    A model contract file, checked against the draft. Opening it runs nothing."""
+"""    Exchange.open_contract(path)    A model contract file, checked against `gamut/2`. Opening it runs nothing."""
 function open_contract(path::AbstractString)
     out = Ref{Ptr{Cvoid}}(C_NULL)
     @call gamut_exchange_open_contract (Cstring, Ref{Ptr{Cvoid}}) cs(path) out
@@ -862,7 +839,7 @@ function tree(numbers::AbstractDict, what)
             @call gamut_tree_set_array (Ptr{Cvoid}, Cstring, Cint, Ptr{Cvoid}, Int64, Cint, Ptr{Int64}) t cs(key) DTYPE[eltype(a)] buf length(buf) ndims(a) shape
         end
     catch
-        ccall(xsym(:gamut_tree_free), Cvoid, (Ptr{Cvoid},), t)
+        ccall(GamutFile.sym(:gamut_tree_free), Cvoid, (Ptr{Cvoid},), t)
         rethrow()
     end
     return t
@@ -904,7 +881,7 @@ function create_contract(layout::Study, model_id, revision, operations, path::Ab
         return notice(err)
     finally
         for t in trees
-            ccall(xsym(:gamut_tree_free), Cvoid, (Ptr{Cvoid},), t)
+            ccall(GamutFile.sym(:gamut_tree_free), Cvoid, (Ptr{Cvoid},), t)
         end
     end
 end
@@ -930,8 +907,8 @@ function notes(s::Study)
         out[from_buffer(key)] = kind[] == NOTE_TEXT ? from_buffer(value) :
                                 kind[] == NOTE_INT64 ? integer[] :
                                 kind[] == NOTE_FLOAT64 ? number[] :
-                                throw(GamutError("", "unknown public note kind $(kind[]); use a core " *
-                                                     "from the same checkout"))
+                                throw(GamutError("", "unknown public note kind $(kind[]). " *
+                                                     GamutFile.fix()))
     end
     return out
 end
@@ -998,7 +975,7 @@ function type_at(s::Study, i)
     code = Ref{Cint}(0)
     @call gamut_exchange_quantity_dtype (Ptr{Cvoid}, Int64, Ref{Cint}) s i code
     haskey(TYPES, Int(code[])) ||
-        throw(GamutError("", "unknown element type $(code[]); use a core from the same checkout"))
+        throw(GamutError("", "unknown element type $(code[]). $(GamutFile.fix())"))
     return TYPES[Int(code[])]
 end
 
@@ -1128,7 +1105,7 @@ function support_at(s::Study, i)
     @call gamut_exchange_support_info (Ptr{Cvoid}, Int64, Ptr{UInt8}, Csize_t, Ptr{UInt8}, Csize_t, Ref{Cint}, Ref{Int64}, Ref{Int64}, Ref{Int64}) s i C_NULL 0 units NAME_SIZE kind instances sites samples
     @call gamut_exchange_support_dimensions (Ptr{Cvoid}, Int64, Ref{Int64}) s i dims
     haskey(SUPPORT_KINDS, Int(kind[])) ||
-        throw(GamutError("", "unknown support kind $(kind[]); use a core from the same checkout"))
+        throw(GamutError("", "unknown support kind $(kind[]). $(GamutFile.fix())"))
     return (kind=SUPPORT_KINDS[Int(kind[])], units=from_buffer(units), instances=instances[], sites=sites[],
             samples=samples[], dimensions=dims[])
 end
@@ -1262,7 +1239,7 @@ function axis(s::Study, name)
     elseif k == "index"
         positions = collect(Int64, 1:n[])
     else
-        throw(GamutError("", "unknown axis kind $(kind[]); use a core from the same checkout"))
+        throw(GamutError("", "unknown axis kind $(kind[]). $(GamutFile.fix())"))
     end
     return (k, from_buffer(units), positions)
 end

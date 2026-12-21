@@ -3,9 +3,7 @@ evaluates the contract, and apply it to rows of the study.
 
     python3 receiver.py NEW_DIR
 
-It uses the installed gamut package with a core built with
--DGAMUT_EXPERIMENTAL_EXCHANGE=ON (set GAMUT_LIBRARY to it). The program
-first plays the producer and writes runs.nc and model.nc in NEW_DIR, a new
+It uses the installed gamut package. The program first plays the producer and writes runs.nc and model.nc in NEW_DIR, a new
 directory it creates. As the receiver it reads the study back exactly,
 inspects the contract without running anything, asks for two rows in its
 own order, computes example.duct/1 and publishes prediction.nc. The

@@ -1,5 +1,5 @@
 // A read-only inventory of a gamut/1 file and its exact forward mapping to
-// a gamut-draft/2 study, or for a model file to a model contract. Internal.
+// a gamut/2 study, or for a model file to a model contract. Internal.
 // The caller holds the core's HDF5 lock.
 //
 // A model file becomes a contract (contract.hpp) whose layout is the study
@@ -64,7 +64,7 @@
 // A field's `vector` and `axis` become its Component, exactly; each component
 // stays its own named quantity, and a vector may hold only some directions.
 // A declaration missing either half, holding an empty string, naming an axis
-// the mesh lacks or a vector name the draft refuses blocks that field. The
+// the mesh lacks or a vector name gamut/2 refuses blocks that field. The
 // axis of a derivative with respect to coordinates is never a component's.
 // Node and cell labels become site and cell labels of the support: one code
 // per position, held once whatever the rows, exact at their stored int32 or
@@ -75,7 +75,7 @@
 // a scalar of exactly little-endian int64 or IEEE float64, or fixed-length
 // NUL-padded UTF-8 text of exactly its bytes, one NUL for empty text, as
 // the gamut/1 writer stores them. Another encoding, an empty notes group,
-// a child object or a set beyond the draft's limits blocks migration.
+// a child object or a set beyond the format's limits blocks migration.
 // A floating result keeps its declared BitRound precision if the count
 // fits its type. The migration never rounds the stored values.
 #ifndef GAMUT_EXCHANGE_LEGACY_HPP
@@ -102,7 +102,7 @@ const char kLegacySupport[] = "mesh";
 //   "preserved"  carried into the study exactly (row IDs, values, units,
 //                a non-empty portion_marking, a public note; a model's
 //                type, inputs, repr and numbers);
-//   "mapped"     represented by the draft's own layout instead (format and
+//   "mapped"     represented by the format's own layout instead (format and
 //                kind, role, dimension-scale machinery, an empty marking,
 //                a model file's empty rows);
 //   "source"     file_id, writer and created, kept for restoration;
@@ -120,12 +120,12 @@ using Projection = std::variant<Study, Contract>;
 
 // Every item of a valid file, or the refusals of an invalid one.
 // `projection` is present only when no item is blocked and the projection
-// passed the draft's validation: a Study for a data file, a Contract for a
+// passed the format's validation: a Study for a data file, a Contract for a
 // model file, validated by validate_contract with the original file_id
 // standing in for its own. Neither has a file_id; both are at revision 1,
 // which the caller's file_id completes. Each array lies on an index axis of
 // its own named by the array alone: `wall`, stored on gamut_wall_d1, on
-// wall_d1. An axis name longer than a draft name, or one the file already
+// wall_d1. An axis name longer than a gamut/2 name, or one the file already
 // uses, blocks the array. The last members belong to
 // the original, verbatim, once it passes gamut/1 validation. `support_id` is
 // its mesh's digest, empty without a shared mesh, which gamut/1 validation found

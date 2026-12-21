@@ -172,7 +172,5 @@ extern "C" {
     pub fn gamut_strings_free(s: *mut gamut_strings);
 }
 
-// The draft coupled-study exchange of exchange.h, with the feature
-// exchange, for a core built with GAMUT_EXPERIMENTAL_EXCHANGE=ON.
-#[cfg(feature = "exchange")]
+// The gamut/2 exchange of exchange.h, in the same core.
 pub mod exchange;

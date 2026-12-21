@@ -1,4 +1,4 @@
-// The gamut-draft/2 coupled study (experimental/exchange/SPEC.md): its
+// The gamut/2 coupled study (experimental/exchange/SPEC.md): its
 // in-memory form, the one validation that decides it, and its HDF5 mapping.
 // Internal; the C interface is include/gamut/exchange.h.
 #ifndef GAMUT_EXCHANGE_STUDY_HPP
@@ -23,8 +23,9 @@
 namespace gamut_core {
 namespace exchange {
 
-// The draft's wire marker, the value of the root attribute `gamut_draft`.
-extern const char kDraftFormat[];
+// The format this slice writes and reads, the value of the root attribute
+// `format`, which a gamut/1 file holds as "gamut/1".
+extern const char kExchangeFormat[];
 
 // netCDF's default fill value for double (NC_FILL_DOUBLE), which netCDF
 // tools read as missing; no stored number may equal it (SPEC.md 2.2).

@@ -1,8 +1,8 @@
-"""The opt-in coupled-study draft, gamut-draft/2 (experimental/exchange/SPEC.md):
-studies, model contracts and the predictions an application computes from
-them. It needs a core built with -DGAMUT_EXPERIMENTAL_EXCHANGE=ON; the rest
-of the package, and gamut/1 files, work without it. The draft and this
-module may change without notice.
+"""gamut/2 (experimental/exchange/SPEC.md): coupled studies, model contracts
+and the predictions an application computes from them. A gamut/2 file
+declares format = "gamut/2" at its root, where a gamut/1 file declares
+"gamut/1": gamut.open reads gamut/1, this module reads gamut/2, and
+identify says which a file is.
 
     import numpy as np
     from gamut import exchange
@@ -35,15 +35,8 @@ from ._exchange import (AXES, CONTRACT, CORRESPONDENCES, FAILED, MESH_LABELS, NO
 
 
 def _bind(dll, path: str) -> Library:
-    """The draft of the core the package loaded, with its own function
-    objects, so the package's signatures stay as they are."""
-    try:
-        dll["gamut_exchange_format"]
-    except AttributeError:
-        raise ImportError(
-            f"gamut.exchange needs the core's opt-in exchange component, and {path} was built "
-            "without it. The rest of gamut works without it. Build the core with "
-            "-DGAMUT_EXPERIMENTAL_EXCHANGE=ON and set GAMUT_LIBRARY to that library.") from None
+    """The gamut/2 interface of the core the package loaded, with its own
+    function objects, so the package's signatures stay as they are."""
     try:
         return Library._loaded(dll, path)
     except ValueError as e:
@@ -52,7 +45,7 @@ def _bind(dll, path: str) -> Library:
 
 _library = _bind(_lib._lib, _lib.path)
 
-# The draft's wire marker, "gamut-draft/2".
+# "gamut/2", the format attribute of the files this module writes.
 FORMAT = _library.format
 
 
@@ -62,14 +55,13 @@ def new_study() -> Study:
 
 
 def open_study(path: str | os.PathLike[str]) -> Study:
-    """A study or prediction file, checked against the draft, as a study
-    the builders refuse."""
+    """A gamut/2 study or prediction file, checked, as a study the builders
+    refuse."""
     return _library.open_study(path)
 
 
 def open_contract(path: str | os.PathLike[str]) -> Contract:
-    """A model contract file, checked against the draft. Opening it runs
-    nothing."""
+    """A gamut/2 model contract file, checked. Opening it runs nothing."""
     return _library.open_contract(path)
 
 

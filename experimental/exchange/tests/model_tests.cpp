@@ -1,4 +1,4 @@
-// Model contracts and predictions of gamut-draft/2 through the C interface
+// Model contracts and predictions of gamut/2 through the C interface
 // (experimental/exchange/SPEC.md sections 7.4 and 8), for one operation
 // taking a field on one fixed support and giving a field on another. A
 // contract is written from a layout study of no rows and read back exactly,
@@ -74,7 +74,7 @@ const int64_t kBig = (int64_t(1) << 53) + 1;
 const double kNaN = std::numeric_limits<double>::quiet_NaN();
 const double kInf = std::numeric_limits<double>::infinity();
 const double kFill = 9.969209968386869e+36;
-// One more than the draft takes: of values, and of rows or sites.
+// One more than gamut/2 takes: of values, and of rows or sites.
 const int64_t kTooManyValues = (int64_t(1) << 28) + 1;
 const int64_t kTooManyRows = (int64_t(1) << 24) + 1;
 

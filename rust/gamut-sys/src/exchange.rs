@@ -1,9 +1,8 @@
 // Generated from experimental/exchange/include/gamut/exchange.h by generate.py; do not edit.
 //
-// The draft coupled-study exchange (experimental/exchange/SPEC.md), one
-// declaration per function of exchange.h, which documents each.  Its
-// functions are in a core built with GAMUT_EXPERIMENTAL_EXCHANGE=ON, and
-// the draft changes without notice.
+// The gamut/2 coupled-study exchange, one declaration per function of
+// exchange.h, which documents each.  Its functions are in the core
+// beside those of gamut.h.
 
 use std::os::raw::{c_char, c_int, c_void};
 

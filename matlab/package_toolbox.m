@@ -2,15 +2,17 @@ function package_toolbox(output)
 %PACKAGE_TOOLBOX Packages the gateways built here as the Gamut toolbox.
 %   package_toolbox('Gamut.mltbx')
 %
-%   The toolbox holds the gamut package and each gateway in this folder
-%   (gamut_mex.mexa64, .mexmaca64, .mexw64) with its core library beside
-%   it, so installing it needs no compiler; and the licenses of HDF5 and
-%   zlib, which the core links in. It claims the platforms of the gateways
-%   it holds and this MATLAB's release and later: a gateway runs in the
-%   release it was built with and later ones, so build the gateways with
-%   this MATLAB.
+%   The toolbox holds the gamut package (gamut/1) and the gamutexchange
+%   package (gamut/2), and for each platform built in this folder both
+%   gateways (gamut_mex and gamutexchange_mex, .mexa64, .mexmaca64, .mexw64)
+%   with the one core library they share beside them, so installing it
+%   needs no compiler; and the licenses of HDF5 and zlib, which the core
+%   links in. It claims the platforms of the gateways it holds and this
+%   MATLAB's release and later: a gateway runs in the release it was built
+%   with and later ones, so build the gateways with this MATLAB.
 here = fileparts(mfilename('fullpath'));
 root = fileparts(here);
+exchange = fullfile(root, 'experimental', 'exchange', 'matlab');
 
 stage = tempname;
 mkdir(stage);
@@ -19,20 +21,30 @@ cleanup = onCleanup(@() rmdir(stage, 's'));
 platforms = {'Glnxa64', 'mexa64', 'libgamut3.so'
              'Mac', 'mexmaca64', 'libgamut3.dylib'
              'Win64', 'mexw64', 'gamut3.dll'};
+gateways = {'gamut_mex', 'gamutexchange_mex'};
 present = false(size(platforms, 1), 1);
 for k = 1:numel(present)
-    gateway = fullfile(here, ['gamut_mex.' platforms{k, 2}]);
-    present(k) = isfile(gateway);
+    built = cellfun(@(g) isfile(fullfile(here, [g '.' platforms{k, 2}])), gateways);
+    if any(built) && ~all(built)
+        error('gamut:usage', 'only %s.%s in %s; build both gateways with build_mex', ...
+            gateways{built}, platforms{k, 2}, here);
+    end
+    present(k) = all(built);
     if present(k)
-        copyfile(gateway, stage);
+        for g = gateways
+            copyfile(fullfile(here, [g{1} '.' platforms{k, 2}]), stage);
+        end
         copyfile(fullfile(here, platforms{k, 3}), stage);
     end
 end
 if ~any(present)
-    error('gamut:usage', 'no gateway in %s; build one with build_mex', here);
+    error('gamut:usage', 'no gateway in %s; build them with build_mex', here);
 end
 copyfile(fullfile(here, '+gamut'), fullfile(stage, '+gamut'));
-copyfile(fullfile(here, 'gamut_mex.m'), stage);       % a clear error where no gateway fits
+copyfile(fullfile(exchange, '+gamutexchange'), fullfile(stage, '+gamutexchange'));
+% A clear error where no gateway fits.
+copyfile(fullfile(here, 'gamut_mex.m'), stage);
+copyfile(fullfile(here, 'gamutexchange_mex.m'), stage);
 copyfile(fullfile(root, 'licenses'), fullfile(stage, 'licenses'));
 copyfile(fullfile(root, 'LICENSE'), stage);
 mkdir(fullfile(stage, 'doc'));
@@ -54,7 +66,8 @@ opts.Description = ['Gamut is a file format for parametric simulation studies: t
     'results and status, and, when the runs have a mesh, the mesh and every field on ' ...
     'it, all with units. MATLAB, Python, Julia and C++ read and write it with the same ' ...
     'calls. The toolbox carries the compiled library, so it needs no compiler. Start ' ...
-    'with gamut.create and gamut.open; help gamut.Study lists what a study can do.'];
+    'with gamut.create and gamut.open; help gamut.Study lists what a study can do. ' ...
+    'gamutexchange.newStudy and gamutexchange.openStudy write and read gamut/2 studies.'];
 opts.ToolboxMatlabPath = stage;
 opts.ToolboxGettingStartedGuide = fullfile(stage, 'doc', 'GettingStarted.m');
 opts.MinimumMatlabRelease = ['R' version('-release')];

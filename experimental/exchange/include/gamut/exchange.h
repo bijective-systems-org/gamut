@@ -1,21 +1,40 @@
-/* Experimental: the gamut-draft/2 coupled-study exchange slice
- * (experimental/exchange/SPEC.md).  Built only with
- * GAMUT_EXPERIMENTAL_EXCHANGE=ON.  Use the exchange component of the
- * native installation from this build.  The draft format and these
- * functions may change without notice.
+/* The C interface to gamut/2 coupled-study files
+ * (experimental/exchange/SPEC.md), in the same library as gamut.h, which
+ * reads and writes gamut/1.  Each format has its own calls: these read and
+ * write gamut/2 alone, the calls of gamut.h refuse a gamut/2 file, and no
+ * call converts one format to the other; the exchange_migrate program
+ * does.
  *
  * Conventions are those of gamut.h: every function returning int returns 0
  * on success and nonzero on failure, when it fills *err if err is not NULL;
- * a refusal by the draft carries its rule ("X6") and the path of what it
+ * a refusal by gamut/2 carries its rule ("X6") and the path of what it
  * refuses ("quantity/p").  No function keeps a pointer the caller passed.
+ * Every effect comes from a call that names it: identifying a file opens
+ * no reader, reading a file writes none, a file is published only by the
+ * calls that create one, and the library runs no model's software.
+ *
+ * Binary interface.  Within a major version of the library the layout of
+ * every struct here (gamut_exchange_note, _span, _operation,
+ * _contract_spec, _dimension, _answer, _request_info, _attribution) and the
+ * value of every enumerator are fixed, and a retired value is never reused.
+ * What later versions add comes as new types and new functions; no struct
+ * grows, so a caller's struct is always read whole and no member is
+ * optional by its size.
+ *
+ * Lifetime.  A gamut_exchange, gamut_exchange_contract or
+ * gamut_exchange_request belongs to the caller from the call that returns
+ * it until its release.  A view (gamut_exchange_contract_view, _request_view,
+ * _attribution_view) and everything it points to belong to the object it
+ * was taken from: read-only, valid until that object is released, and never
+ * freed on its own.  The string gamut_exchange_format returns is static.
  *
  * Buffers.  Every input array comes with its element count, and every
  * output array with its capacity in elements; nothing is read or written
- * beyond them, and counts are checked against the draft's limits before
+ * beyond them, and counts are checked against the format's limits before
  * any input is read.  An output string buffer of `size` bytes must hold the
  * string and its NUL; nothing is ever truncated: an output that does not
  * fit fails.  An output pointer may be NULL to skip that output.  Input
- * strings are UTF-8 and NUL-terminated within the draft's limits.
+ * strings are UTF-8 and NUL-terminated within the format's limits.
  *
  * A handle is an in-memory study.  One made by gamut_exchange_new is built
  * with the builders.  One read by gamut_exchange_open is a snapshot of its
@@ -110,12 +129,14 @@ enum {
 
 typedef struct gamut_exchange gamut_exchange;
 
-/* The draft's wire marker, "gamut-draft/2".  A static string. */
+/* The format the calls of this header write, "gamut/2", the value of the
+ * root attribute format.  A static string.  gamut_format gives gamut/1's. */
 GAMUT_API const char* gamut_exchange_format(void);
 
-/* Declared file kinds. Both gamut/1 kinds use gamut_open. A draft
- * prediction is a study. Check gamut_exchange_attribution_view after
- * open. 4 named an earlier model layout and is never reported or reused. */
+/* The readers gamut_exchange_identify selects.  Both gamut/1 kinds use
+ * gamut_open.  A gamut/2 prediction is a study: check
+ * gamut_exchange_attribution_view after opening it.  4 named an earlier
+ * model layout and is never reported or reused. */
 enum {
   GAMUT_EXCHANGE_V1_DATA = 1,
   GAMUT_EXCHANGE_V1_MODEL = 2,
@@ -123,11 +144,16 @@ enum {
   GAMUT_EXCHANGE_CONTRACT = 5      /* gamut_exchange_open_contract */
 };
 
-/* Selects a reader from the root declarations. The required output is zero
- * on failure. This does not validate the file or read observations or model
- * values. Check the result of opening the file even after identification.
- * A gamut/1 root queues its usual portion marking notice. For the draft,
- * read "marking" from the opened study or contract layout. */
+/* Selects the one reader for the file at path from its root declarations:
+ * format "gamut/1" with its kind gives GAMUT_EXCHANGE_V1_DATA or _V1_MODEL;
+ * format "gamut/2" gives GAMUT_EXCHANGE_STUDY or, for a model contract,
+ * GAMUT_EXCHANGE_CONTRACT.  Any other format, none, or a root that
+ * declares no one reader fails, and *reader is then 0.  The file is not
+ * validated, and its values and model numbers are not read, so the
+ * selected reader can still refuse it.  The file is
+ * not opened for that reader; the caller calls it.  A gamut/1 root queues
+ * its usual portion marking notice; for gamut/2, read "marking" from the
+ * opened study or contract layout. */
 GAMUT_API int gamut_exchange_identify(const char* path, int* reader, gamut_error* err);
 
 /* An empty study: no rows, supports, quantities, correspondences or
@@ -686,7 +712,7 @@ GAMUT_API int gamut_exchange_quantity_run_group(const gamut_exchange* s, int64_t
 /* Publishes the study as a new file at path (see New files above).  A
  * success may report in err->message what could not be tidied away. */
 GAMUT_API int gamut_exchange_create(const gamut_exchange* s, const char* path, gamut_error* err);
-/* Reads a whole file, checked against the draft, into a new study. */
+/* Reads a whole file, checked against gamut/2, into a new study. */
 GAMUT_API int gamut_exchange_open(const char* path, gamut_exchange** out, gamut_error* err);
 
 /* --- Revisions (SPEC.md section 6) ----------------------------------------
@@ -1025,15 +1051,24 @@ GAMUT_API int gamut_exchange_correspondence_pairs(const gamut_exchange* s, int64
 
 /* --- Model contracts (SPEC.md section 7) ---------------------------------
  * Operations bind quantities declared using the same builders as a study.
- * Fields can share fixed supports. A field has no row input role. Look
- * for its name in inputs or results to determine its direction. Apart
- * from constants, every quantity is taken by at least one operation or
- * supplied by exactly one. Input order belongs to the operation.
- * Results and outputs are paired by position; outputs are the keys the
- * application uses for those results. repr is descriptive text or NULL.
- * numbers is a data dictionary (gamut.h), never an evaluator. Here its
- * arrays may also be GAMUT_UINT8, raw bytes kept exactly; a gamut/1 model
- * file refuses them. A NULL dictionary on input means an empty dictionary. */
+ * Fields can share fixed supports.
+ *
+ * Direction.  An operation's inputs are what it takes and its results what
+ * it gives; apart from constants, which are never bound, every quantity is
+ * one or the other, taken by at least one operation or given by exactly
+ * one, never both.  A row role (gamut_exchange_declare_input) describes a
+ * row input: a scalar or array quantity with a role, and limits, is an
+ * input, and one without a role is a result.  A field never has a role:
+ * whether it is an input or a result is read from the bindings alone, by
+ * finding its name in some operation's inputs or results.  A row label is
+ * an input, of the role "categorical".
+ *
+ * Input order belongs to the operation.  Results and outputs are paired by
+ * position; outputs are the keys the application uses for those results.
+ * repr is descriptive text or NULL.  numbers is a data dictionary
+ * (gamut.h), never an evaluator.  Here its arrays may also be GAMUT_UINT8,
+ * raw bytes kept exactly; a gamut/1 model file refuses them.  A NULL
+ * dictionary on input means an empty dictionary. */
 typedef struct {
   const char* name;
   const char* type;
@@ -1092,7 +1127,7 @@ GAMUT_API void gamut_exchange_contract_release(gamut_exchange_contract* c);
  * pair is not the contract's (P1); its marking is the contract's (P4).
  * Each row is a row of query, requested once, at least one (P3), with every
  * input value present (P8).  result_id is neither source's file_id (P5).
- * The result's size is within the draft's limits (X11).
+ * The result's size is within the format's limits (X11).
  *
  * The request is a snapshot that owns everything it holds.  It stays valid
  * after c and query are released and is never changed by a call.  Read
@@ -1165,7 +1200,7 @@ GAMUT_API int gamut_exchange_request_view(const gamut_exchange_request* r,
 /* Writes the application's answers as a new study file at path.  rows are
  * the request's row IDs in its order.  answers holds one answer per result
  * in any order: copy the request's descriptions and point each values at
- * the data.  Every count is checked against the draft's limits before the
+ * the data.  Every count is checked against the format's limits before the
  * array it describes is read (X11).  Then, before any value is read: the
  * rows (P9); each answer names a result once, with its units, dtype,
  * dimensions in order (role, name and extent each), entity IDs in order and

@@ -1,6 +1,6 @@
-# Draft examples
+# Exchange examples
 
-Runnable examples of the `gamut-draft/2` interfaces. Start with
+Runnable examples of the `gamut/2` interfaces. Start with
 [one file](../README.md#quickstart) or [the duct receiver](#run-the-duct-receiver-in-five-languages).
 
 | File | Shows |
@@ -33,27 +33,27 @@ Runnable examples of the `gamut-draft/2` interfaces. Start with
 | [exchange_ctypes.py](exchange_ctypes.py) | load the Python layer from this source tree |
 | [glue_test.py](glue_test.py) | checks that the glue refuses arrays it cannot pass faithfully, dense and packed |
 
-The Python receiver and `received.py` import the package. The other
-Python examples load the same layer directly from this checkout and take
-the path to the library as an argument.
+The Python receiver and `received.py` import the installed package. The
+other Python examples load the same layer directly from this checkout and
+take the path to the library as an argument.
 
 ## Inspect a file you received
 
-[received.py](received.py) reports what a draft file declares. You can
-inspect a model without its evaluator. Use only small, trusted files on
-a local filesystem. Gamut checks the whole file before printing a report.
+[received.py](received.py) reports what a `gamut/2` file declares. You
+can inspect a model without its evaluator. HDF5 can hang on a damaged
+file, so open files from others in a separate process
+([security](../../../docs/security.md)). Gamut checks the whole file
+before printing a report.
 
-Use the script and the exchange-enabled Python package from the same
-revision. If you built the core separately with
-`-DGAMUT_EXPERIMENTAL_EXCHANGE=ON`, set `GAMUT_LIBRARY` to its full path.
-From the script's directory, give it the path to the file.
+Use the script and the package installed from the same revision. From
+the script's directory, give it the path to the file.
 
 ```bash
-python3 received.py /path/to/prediction.nc
+python received.py /path/to/prediction.nc
 ```
 
 For the duct receiver's `prediction.nc` it prints the marking, the line
-`gamut-draft/2 study duct-flux revision 1`, the claim
+`gamut/2 study duct-flux revision 1`, the claim
 `prediction claimed from model duct-model revision 1, query duct-runs revision 1`
 and one line per quantity such as `heat_flux in W m-2, float64 [rows 2]`.
 For a model contract it lists each operation with its type, ordered
@@ -112,7 +112,7 @@ files go into a new folder named on the command line.
 
 The C interface has its own walk-through. [evaluate_model.c](evaluate_model.c)
 evaluates the affine model that [coupled.py](coupled.py) writes, as
-[the draft guide](../README.md#two-coupled-supports) shows.
+[the exchange guide](../README.md#two-coupled-supports) shows.
 
 ### The numbers
 
@@ -152,9 +152,10 @@ prediction duct-flux revision 1, rows in the requested order
 ### Build the core
 
 These commands use one shell at the repository root on macOS. You need
-a C++17 compiler and Python 3.11 or later with NumPy. The Rust example
-needs Rust 1.70 or later, the Julia example Julia 1.10 or later.
-On Linux use `libgamut3.so` in place of `libgamut3.dylib`.
+a C++17 compiler and the Python package installed as in the
+[quickstart](../README.md#quickstart). The Rust example needs Rust 1.70
+or later, the Julia example Julia 1.10 or later. On Linux use
+`libgamut3.so` in place of `libgamut3.dylib`.
 
 For all five receivers, use a build with its own copy of HDF5 so it
 can run inside MATLAB. If you already have the static dependencies,
@@ -168,25 +169,24 @@ bash tools/build_deps.sh "$deps"
 ```
 
 ```bash
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DGAMUT_EXPERIMENTAL_EXCHANGE=ON \
-  -DGAMUT_STATIC_HDF5=ON -DHDF5_ROOT="$deps" -DZLIB_ROOT="$deps"
+cmake -S . -B build -DGAMUT_STATIC_HDF5=ON -DHDF5_ROOT="$deps" -DZLIB_ROOT="$deps"
 cmake --build build -j2
 lib="$PWD/build/libgamut3.dylib"
 out=$(mktemp -d)
 echo "$out"
 ```
 
-If you already built the [quickstart](../README.md#quickstart), you
-can use that build for the first four receivers. Start with the line
-that sets `lib`. Each receiver creates a new folder inside `$out`.
+If you already have the CMake build from the
+[quickstart](../README.md#use-the-library-from-c-or-c), you can use it
+for the first four receivers. Start with the line that sets `lib`. Each
+receiver creates a new folder inside `$out`.
 
 ### Run each receiver
 
-Python uses the package in `python/` of this checkout.
+Python uses the installed package.
 
 ```bash
-GAMUT_LIBRARY="$lib" PYTHONPATH="$PWD/python" \
-  python3 experimental/exchange/examples/receiver.py "$out/python"
+python experimental/exchange/examples/receiver.py "$out/python"
 ```
 
 C++
@@ -195,34 +195,35 @@ C++
 build/exchange_receiver "$out/cpp"
 ```
 
-Rust links the core in `GAMUT_LIB_DIR` and records that folder as the
-program's library path.
+Rust uses the crate in `rust/gamut` of this checkout. The published
+2.3.2 crate has no `gamut::exchange`. Cargo links the core in
+`GAMUT_LIB_DIR` and records that folder as the program's library path.
 
 ```bash
 GAMUT_LIB_DIR="$PWD/build" cargo run --manifest-path rust/Cargo.toml \
-  -p bijective-gamut --features exchange --example receiver -- "$out/rust"
+  -p bijective-gamut --example receiver -- "$out/rust"
 ```
 
-Julia
+Julia uses the package in `julia/` of this checkout. The published
+2.3.2 package has no `GamutFile.Exchange`.
 
 ```bash
 GAMUT_LIBRARY="$lib" julia --project=julia \
   experimental/exchange/examples/receiver.jl "$out/julia"
 ```
 
-For MATLAB, install the static build under the temporary directory.
-Run the gateway build and the example in separate MATLAB processes.
+For MATLAB, build the gateways, then run the example in a separate
+MATLAB process. The `gamutexchange` package is in
+`experimental/exchange/matlab`. List it after `matlab` in `addpath`.
 
 ```bash
-cmake --install build --prefix "$out/prefix"
-GAMUT_OUT="$out" matlab -batch "addpath('experimental/exchange/matlab'); build_exchange(fullfile(getenv('GAMUT_OUT'),'prefix'))"
-GAMUT_OUT="$out" matlab -batch "addpath('experimental/exchange/matlab','experimental/exchange/examples'); receiver(fullfile(getenv('GAMUT_OUT'),'matlab'))"
+matlab -batch "cd matlab; build_mex"
+GAMUT_OUT="$out" matlab -batch "addpath('matlab','experimental/exchange/matlab','experimental/exchange/examples'); receiver(fullfile(getenv('GAMUT_OUT'),'matlab'))"
 ```
 
-[build_exchange](../matlab/build_exchange.m) needs a compiler that
-`mex -setup C++` accepts. It writes the gateway and a copy of the core
-into `experimental/exchange/matlab`. On Windows it takes `bin/gamut3.dll`
-and `lib/gamut3.lib` from the prefix.
+[build_mex](../../../matlab/build_mex.m) takes the core in `build/` and
+needs a compiler that `mex -setup C++` accepts. It writes both gateways
+and a copy of the core into `matlab`.
 
 Python, C++, Rust and Julia exit 0 after verifying the prediction.
 Exit 1 means no prediction was published. The study and model may
@@ -238,7 +239,7 @@ Python binding. Give it the core, the C++ receiver and the folders you made.
 Leave out any folder you did not make.
 
 ```bash
-python3 experimental/exchange/tests/receivers.py "$lib" "$PWD/build/exchange_receiver" \
+python experimental/exchange/tests/receivers.py "$lib" "$PWD/build/exchange_receiver" \
   "$out/python" "$out/cpp" "$out/rust" "$out/julia" "$out/matlab"
 ```
 
@@ -259,7 +260,7 @@ an existing prediction is refused. The corrected answer, 108 and
 132.5 W m⁻², is published.
 
 It runs [received.py](received.py) on the three files of the Python
-receiver and checks the `gamut-draft/2` header, marking, units,
+receiver and checks the `gamut/2` header, marking, units,
 `station` axis and prediction claim. It also checks that sample readings
 and operator data stay out of the report. The script must exit 1 for a
 `gamut/1` file and for a file that is not HDF5, leaving each file unchanged.
@@ -268,14 +269,14 @@ MATLAB can read one folder as a second client. This runs the MATLAB tests
 and then reads `runs.nc`, `model.nc` and `prediction.nc` from the folder.
 
 ```bash
-GAMUT_OUT="$out" matlab -batch "addpath('experimental/exchange/matlab/tests'); run_tests(fullfile(getenv('GAMUT_OUT'),'rust'))"
+GAMUT_OUT="$out" matlab -batch "addpath('matlab','experimental/exchange/matlab/tests'); run_tests(fullfile(getenv('GAMUT_OUT'),'rust'))"
 ```
 
 ### Inspect a result
 
 ```bash
 build/exchange_identify "$out/rust/prediction.nc"
-GAMUT_LIBRARY="$lib" PYTHONPATH="$PWD/python" python3 - "$out/rust/prediction.nc" <<'PY'
+python - "$out/rust/prediction.nc" <<'PY'
 import sys
 from gamut import exchange
 

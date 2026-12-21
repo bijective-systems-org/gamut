@@ -15,15 +15,15 @@ namespace gamut_core {
 namespace exchange {
 
 // Reads the dictionary on the hard-linked group `path` (absolute), possibly
-// empty. In a draft file it is /gamut_operators/<id>/data, and `type`,
+// empty. In a gamut/2 file it is /gamut_operators/<id>/data, and `type`,
 // `inputs` and `repr` there are refused (X2); with `original` it is
 // /models/<id>, whose attributes of those names belong to the caller and are
 // skipped. Before the codec reads anything: every attribute is a scalar of
 // one exact encoding, int64, float64, int8 (0 or 1, E18), text sized to its
 // UTF-8 bytes or the null of section 12 (X4); every array is int8,
-// int32, int64, float64, in a draft file also uint8 (internal::Codec), or
+// int32, int64, float64, in a gamut/2 file also uint8 (internal::Codec), or
 // one-dimensional fixed-length UTF-8, by H5Tequal (X4), with every value
-// stored, no fill value of its own and only its zero axes growable. Draft
+// stored, no fill value of its own and only its zero axes growable. Gamut/2
 // arrays are unfiltered and contiguous, except that an empty array is
 // chunked (X5). Each axis carries the dimension without a
 // variable `gamut_<array>_d<axis>` beside it, by object identity, of the

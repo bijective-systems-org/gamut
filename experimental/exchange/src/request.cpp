@@ -125,7 +125,7 @@ void match_support(const Support& want, const Study& query) {
   need(a.ids == b.ids && a.types == b.types && a.offsets == b.offsets && a.node_ids == b.node_ids,
        "P2",
        sp + " has other cells in the query than in the model, or the same in another order; this "
-            "draft does not realign cells",
+            "library does not realign cells",
        sp);
 }
 
@@ -145,7 +145,7 @@ void match_axis(const Axis& want, const Study& query) {
            got->labels == want.labels,
        "P2",
        ap + " has other positions in the query than in the model, or the same in another order; "
-            "this draft does not realign axes",
+            "gamut/2 does not realign axes",
        ap);
 }
 
@@ -164,7 +164,7 @@ const RowLabel& match_label(const RowLabel& want, const Study& query) {
        lp);
   need(got->categories == want.categories, "P2",
        lp + " has other categories in the query than in the model, or the same in another order; "
-            "this draft does not realign dictionaries",
+            "gamut/2 does not realign dictionaries",
        lp);
   return *got;
 }

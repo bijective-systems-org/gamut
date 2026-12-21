@@ -1,5 +1,5 @@
-//! The draft exchange from Rust, `gamut::exchange`, against a core built with
-//! GAMUT_EXPERIMENTAL_EXCHANGE=ON: a study read back exactly, the shapes the
+//! The gamut/2 exchange from Rust, `gamut::exchange`, on the core gamut/1
+//! uses: each reader kept to its own format, a study read back exactly, the shapes the
 //! core plans and this module holds values to, refusals that change nothing,
 //! a model contract inspected and applied, with a request that outlives its
 //! sources and answers corrected after a refusal, cells and row labels
@@ -67,6 +67,33 @@ fn quantities(s: &StudyView) -> usize {
     s.names(Collection::Quantities).unwrap().len()
 }
 
+// --- both formats -----------------------------------------------------------------
+
+#[test]
+fn one_core_reads_and_writes_both_formats() {
+    assert_eq!(exchange::format(), "gamut/2");
+    let dir = Folder::new("formats");
+    let (table, study) = (dir.path("table.gamut"), dir.path("study.nc"));
+    let mut t = gamut::create(&table, "tests", "", "").unwrap();
+    t.declare_parameter("x", "design", "1").unwrap();
+    t.add_run(&[("x", 1.0.into())], &[]).unwrap();
+    t.close().unwrap();
+    assert_eq!(exchange::identify(&table).unwrap(), Reader::V1Data);
+    assert_eq!(gamut::open(&table).unwrap().row_count().unwrap(), 1);
+    {
+        let mut s = Study::new().unwrap();
+        s.set_text("file_id", Some("study")).unwrap();
+        s.set_revision(1, None).unwrap();
+        s.set_text("marking", Some(MARKING)).unwrap();
+        s.set_rows(&[1]).unwrap();
+        s.quantity("x", "1").add(&[1], &[1.0]).unwrap();
+        assert!(published_notice(&s.create(&study).unwrap()));
+    }
+    assert_eq!(exchange::identify(&study).unwrap(), Reader::Study);
+    assert_ne!(refused(gamut::open(&study)), ""); // another major format version
+    assert_eq!(exchange::open(&study).unwrap().rows().unwrap(), [1]);
+}
+
 // --- a first study ----------------------------------------------------------------
 
 #[test]
@@ -119,7 +146,6 @@ fn a_study_reads_back_exactly() {
         assert_ne!(refused(s.create(&path)), ""); // never replaced
     }
     assert_eq!(exchange::identify(&path).unwrap(), Reader::Study);
-    assert_eq!(exchange::format(), "gamut-draft/2");
 
     let mut opened = exchange::open(&path).unwrap();
     let s: &StudyView = &opened;

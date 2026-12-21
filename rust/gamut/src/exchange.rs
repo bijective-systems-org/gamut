@@ -1,7 +1,6 @@
-//! The draft coupled-study exchange, gamut-draft/2
-//! (experimental/exchange/SPEC.md), with the feature `exchange`. It links a
-//! core built with GAMUT_EXPERIMENTAL_EXCHANGE=ON; the draft and this module
-//! may change without notice.
+//! The gamut/2 coupled-study exchange: studies, model contracts and
+//! predictions, over the core the rest of the crate uses for gamut/1.
+//! [`identify`] names the reader a file needs.
 //!
 //! A [`Study`] owns an in-memory study, a [`Contract`] an open model
 //! contract, a [`Request`] a prepared request and [`Numbers`] an operation's
@@ -12,7 +11,7 @@
 //! what it holds and outlives the contract and the query it was prepared
 //! from.
 //!
-//! A refused call returns an [`Error`] with the draft's rule ("X12", "P9")
+//! A refused call returns an [`Error`] with the format's rule ("X12", "P9")
 //! and path. This module refuses, with no rule, only what C cannot see: a
 //! string holding a NUL byte, which C would cut short; values whose shape is
 //! not the one the core plans for them, or a moving support's points not
@@ -28,7 +27,7 @@
 //! library computes no prediction: the application reads a request,
 //! computes, and returns answers for the core to check and publish.
 //!
-//! Names follow the draft's C++ interface. Calls not covered here are
+//! Names follow the exchange's C++ interface. Calls not covered here are
 //! reached through `gamut_sys::exchange` with `handle` or `handle_mut`; the
 //! handle stays owned by its object. An object is used by one thread at a
 //! time.
@@ -2346,7 +2345,7 @@ impl Study {
     }
 }
 
-/// Reads a whole study file, checked against the draft, into a study the
+/// Reads a whole study file, checked against gamut/2, into a study the
 /// builders refuse.
 pub fn open(path: &str) -> Result<Study> {
     let path = c(path)?;
@@ -3034,9 +3033,9 @@ pub enum Reader {
     V1Data,
     /// A gamut/1 model file: `gamut::open`.
     V1Model,
-    /// A draft study or prediction: [`open`].
+    /// A gamut/2 study or prediction: [`open`].
     Study,
-    /// A draft model contract: [`open_contract`].
+    /// A gamut/2 model contract: [`open_contract`].
     Contract,
 }
 
@@ -3055,7 +3054,7 @@ pub fn identify(path: &str) -> Result<Reader> {
     }
 }
 
-/// The draft's marker, "gamut-draft/2".
+/// The format the exchange writes, "gamut/2".
 pub fn format() -> String {
     unsafe { CStr::from_ptr(x::gamut_exchange_format()) }
         .to_string_lossy()

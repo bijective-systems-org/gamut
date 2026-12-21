@@ -1,9 +1,8 @@
 """Writes src/lib.rs, the Rust declarations of include/gamut/gamut.h, and
-src/exchange.rs, those of the draft's
-experimental/exchange/include/gamut/exchange.h behind the feature
-`exchange`, one for one.  Run it after changing either header; with
---check it changes nothing and fails when either file is not what it would
-write (CI runs that).
+src/exchange.rs, those of the gamut/2 exchange's
+experimental/exchange/include/gamut/exchange.h, one for one.  Run it after
+changing either header; with --check it changes nothing and fails when
+either file is not what it would write (CI runs that).
 
     python3 rust/gamut-sys/generate.py [--check]
 
@@ -270,18 +269,16 @@ def modules(gamut_h: str, exchange_h: str, link: str) -> tuple[str, str]:
                   "#![allow(non_camel_case_types)]",
                   ""],
                  [],
-                 ["// The draft coupled-study exchange of exchange.h, with the feature",
-                  "// exchange, for a core built with GAMUT_EXPERIMENTAL_EXCHANGE=ON.",
-                  '#[cfg(feature = "exchange")]',
+                 ["// The gamut/2 exchange of exchange.h, in the same core.",
                   "pub mod exchange;",
                   ""])
     exchange = render(draft, link,
-                      ["// Generated from experimental/exchange/include/gamut/exchange.h by generate.py; do not edit.",
+                      [f"// Generated from {EXCHANGE_HEADER.relative_to(HERE.parents[1]).as_posix()} "
+                       "by generate.py; do not edit.",
                        "//",
-                       "// The draft coupled-study exchange (experimental/exchange/SPEC.md), one",
-                       "// declaration per function of exchange.h, which documents each.  Its",
-                       "// functions are in a core built with GAMUT_EXPERIMENTAL_EXCHANGE=ON, and",
-                       "// the draft changes without notice.",
+                       "// The gamut/2 coupled-study exchange, one declaration per function of",
+                       "// exchange.h, which documents each.  Its functions are in the core",
+                       "// beside those of gamut.h.",
                        ""],
                       [f"use crate::{{{', '.join(shared)}}};", ""] if shared else [],
                       [])

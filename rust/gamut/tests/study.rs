@@ -1,4 +1,4 @@
-//! The crate's own behaviour over the core: what it converts, what it
+//! The crate's own behavior over the core: what it converts, what it
 //! refuses before the core, and what reaches the caller as an Error.
 use std::ffi::{CStr, CString};
 use std::os::raw::c_int;

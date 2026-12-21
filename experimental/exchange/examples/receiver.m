@@ -4,8 +4,9 @@ function receiver(folder)
 %
 %   receiver NEW_DIR
 %
-%   It uses the exchange package that experimental/exchange/matlab/
-%   build_exchange built; add that folder to the path. The function first
+%   It uses the gamutexchange package in experimental/exchange/matlab and
+%   the gateway that build_mex builds in matlab. Add both folders to the
+%   path, matlab first. The function first
 %   plays the producer and writes runs.nc and model.nc in NEW_DIR, a new
 %   folder it creates. As the receiver it reads the study back exactly,
 %   inspects the contract without running anything, asks for two rows in

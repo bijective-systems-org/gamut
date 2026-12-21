@@ -1,4 +1,4 @@
-// Missing values of gamut-draft/2 quantities through the C interface
+// Missing values of gamut/2 quantities through the C interface
 // (experimental/exchange/SPEC.md section 2.6): reason planes on scalar,
 // array and node quantities with fixed axes round-trip exactly and stay
 // coupled to their values; values and reasons that disagree are refused, in

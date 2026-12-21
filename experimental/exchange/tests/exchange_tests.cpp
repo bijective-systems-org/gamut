@@ -1,5 +1,5 @@
-// The gamut-draft/2 exchange slice through its C interface: a fixture study
-// round-trips exactly, and studies and files that break the draft are
+// The gamut/2 exchange slice through its C interface: a fixture study
+// round-trips exactly, and studies and files that break gamut/2 are
 // refused with the rule experimental/exchange/SPEC.md gives. Files are
 // broken with plain HDF5 calls on copies of the fixture's file.
 #include <atomic>
@@ -208,7 +208,7 @@ void check_fixture(const gamut_exchange* s) {
 // --- tests ------------------------------------------------------------------
 
 void test_roundtrip() {
-  CHECK(std::string(gamut_exchange_format()) == "gamut-draft/2");
+  CHECK(std::string(gamut_exchange_format()) == "gamut/2");
   Study s = fixture();
   check_fixture(s.get());
 
@@ -465,6 +465,24 @@ bool text_attr(hid_t f, const char* object, const char* name, const std::string&
   return ok;
 }
 
+// The same as a variable-length string (NC_STRING), replacing any of that name.
+bool variable_text_attr(hid_t f, const char* object, const char* name, const char* value) {
+  const hid_t obj = H5Oopen(f, object, H5P_DEFAULT);
+  if (obj < 0) return false;
+  if (H5Aexists(obj, name) > 0) H5Adelete(obj, name);
+  const hid_t type = H5Tcopy(H5T_C_S1);
+  H5Tset_size(type, H5T_VARIABLE);
+  H5Tset_cset(type, H5T_CSET_UTF8);
+  const hid_t space = H5Screate(H5S_SCALAR);
+  const hid_t attr = H5Acreate2(obj, name, type, space, H5P_DEFAULT, H5P_DEFAULT);
+  const bool ok = attr >= 0 && H5Awrite(attr, type, &value) >= 0;
+  if (attr >= 0) H5Aclose(attr);
+  H5Sclose(space);
+  H5Tclose(type);
+  H5Oclose(obj);
+  return ok;
+}
+
 // A scalar int64 attribute, replacing any of that name.
 bool int_attr(hid_t f, const char* object, const char* name, int64_t value) {
   const hid_t obj = H5Oopen(f, object, H5P_DEFAULT);
@@ -520,7 +538,7 @@ bool overwrite(hid_t f, const char* name, hid_t mem, const void* data) {
 // How a replaced dataset gets its values: zeros written; zeros HDF5 fills
 // in as it allocates the storage at creation; or never written, its
 // storage never allocated.
-enum class Storage { Written, AllocatedZero, Unwritten };
+enum class Storage { Written, AllocatedZero, Unwritten, NoFill, CustomZero };
 
 // Replaces the scalar quantity `name` by a contiguous dataset of `type` and
 // `length` holding zeros as `storage` says, with the attributes of a scalar
@@ -535,14 +553,18 @@ bool replace_scalar(hid_t f, const char* name, hid_t type, hsize_t length, bool 
   const hid_t space = H5Screate_simple(1, &length, nullptr);
   const hid_t dcpl = H5Pcreate(H5P_DATASET_CREATE);
   if (storage == Storage::AllocatedZero) {
-    const double zero = 0.0;
     ok = ok && H5Pset_alloc_time(dcpl, H5D_ALLOC_TIME_EARLY) >= 0 &&
-         H5Pset_fill_time(dcpl, H5D_FILL_TIME_ALLOC) >= 0 &&
-         H5Pset_fill_value(dcpl, H5T_NATIVE_DOUBLE, &zero) >= 0;
+         H5Pset_fill_time(dcpl, H5D_FILL_TIME_ALLOC) >= 0;
+  } else if (storage == Storage::NoFill) {
+    ok = ok && H5Pset_fill_time(dcpl, H5D_FILL_TIME_NEVER) >= 0 &&
+         H5Pset_fill_value(dcpl, H5T_NATIVE_DOUBLE, nullptr) >= 0;
+  } else if (storage == Storage::CustomZero) {
+    const double zero = 0.0;
+    ok = ok && H5Pset_fill_value(dcpl, H5T_NATIVE_DOUBLE, &zero) >= 0;
   }
   const hid_t d = ok ? H5Dcreate2(f, name, type, space, H5P_DEFAULT, dcpl, H5P_DEFAULT) : -1;
   ok = ok && d >= 0;
-  if (ok && storage == Storage::Written) {
+  if (ok && storage != Storage::AllocatedZero && storage != Storage::Unwritten) {
     const std::vector<double> zeros(static_cast<std::size_t>(length), 0.0);
     ok = H5Dwrite(d, H5T_NATIVE_DOUBLE, H5S_ALL, H5S_ALL, H5P_DEFAULT, zeros.data()) >= 0;
   }
@@ -681,10 +703,16 @@ void test_compact_storage(const std::string& good) {
 void test_identify() {
   gamut_error err{};
   int reader = -1;
-  const auto refused = [&](const std::string& path) {
+  const auto refused = [&](const std::string& path, const char* rule = nullptr) {
     reader = GAMUT_EXCHANGE_STUDY;
     CHECK(gamut_exchange_identify(path.c_str(), &reader, &err) != 0);
     CHECK(reader == 0 && err.message[0] != '\0');
+    if (rule != nullptr) {
+      if (std::string(err.rule) != rule) {
+        std::fprintf(stderr, "%s: wanted %s, got %s (%s)\n", path.c_str(), rule, err.rule, err.message);
+      }
+      CHECK(std::string(err.rule) == rule);
+    }
   };
   refused(file("absent"));
   CHECK(gamut_exchange_identify(nullptr, &reader, nullptr) != 0 && reader == 0);
@@ -694,13 +722,30 @@ void test_identify() {
   CHECK(gamut_exchange_identify(study.c_str(), nullptr, &err) != 0);
   CHECK(gamut_exchange_identify(study.c_str(), &reader, &err) == 0);
   CHECK(reader == GAMUT_EXCHANGE_STUDY && err.message[0] == '\0');
-  refused(broken(study, "dual", [](hid_t f) { return text_attr(f, "/", "format", "gamut/1"); }));
-  refused(broken(study, "future", [](hid_t f) {
-    return text_attr(f, "/", "gamut_draft", "gamut-draft/3");
-  }));
+  // Labelled gamut/1, the study goes to the gamut/1 reader, which refuses it.
+  refused(broken(study, "relabelled", [](hid_t f) { return text_attr(f, "/", "format", "gamut/1"); }),
+          "E1");
+  refused(broken(study, "future", [](hid_t f) { return text_attr(f, "/", "format", "gamut/3"); }),
+          "X1");
   refused(broken(study, "unmarked_format", [](hid_t f) {
-    return H5Adelete_by_name(f, "/", "gamut_draft", H5P_DEFAULT) >= 0;
-  }));
+    return H5Adelete_by_name(f, "/", "format", H5P_DEFAULT) >= 0;
+  }), "X1");
+  // The retired draft marker alone, beside this format or beside gamut/1.
+  refused(broken(study, "retired_marker", [](hid_t f) {
+    return H5Adelete_by_name(f, "/", "format", H5P_DEFAULT) >= 0 &&
+           text_attr(f, "/", "gamut_draft", "gamut-draft/2");
+  }), "X1");
+  refused(broken(study, "retired_beside", [](hid_t f) {
+    return text_attr(f, "/", "gamut_draft", "gamut-draft/2");
+  }), "X1");
+  refused(broken(study, "retired_beside_original", [](hid_t f) {
+    return text_attr(f, "/", "format", "gamut/1") &&
+           text_attr(f, "/", "gamut_draft", "gamut-draft/2");
+  }), "X1");
+  // The value selects the reader, which decides its encoding.
+  refused(broken(study, "variable_format", [](hid_t f) {
+    return variable_text_attr(f, "/", "format", "gamut/2");
+  }), "X4");
   refused(broken(study, "missing_row", [](hid_t f) {
     return H5Ldelete(f, "/row", H5P_DEFAULT) >= 0;
   }));
@@ -717,8 +762,37 @@ void test_identify() {
   CHECK(gamut_close(out, &err) == 0);
   CHECK(gamut_exchange_identify(data.c_str(), &reader, &err) == 0);
   CHECK(reader == GAMUT_EXCHANGE_V1_DATA);
-  refused(broken(data, "unknown_kind", [](hid_t f) { return text_attr(f, "/", "kind", "other"); }));
-  refused(broken(data, "other_format", [](hid_t f) { return text_attr(f, "/", "format", "other"); }));
+  refused(broken(data, "unknown_kind", [](hid_t f) { return text_attr(f, "/", "kind", "other"); }),
+          "E1");
+  refused(broken(data, "other_format", [](hid_t f) { return text_attr(f, "/", "format", "other"); }),
+          "X1");
+  // A supported format with unexpected root attributes (kind, created)
+  // fails the selected reader's layout check, not format identification.
+  refused(broken(data, "relabelled_data", [](hid_t f) {
+    return text_attr(f, "/", "format", "gamut/2");
+  }), "X2");
+  refused(broken(data, "retired_beside_data", [](hid_t f) {
+    return text_attr(f, "/", "gamut_draft", "gamut-draft/2");
+  }), "X1");
+  // gamut/1 reads its format as a variable-length string too.
+  const auto variable = broken(data, "variable_data", [](hid_t f) {
+    return variable_text_attr(f, "/", "format", "gamut/1");
+  });
+  CHECK(gamut_exchange_identify(variable.c_str(), &reader, &err) == 0);
+  CHECK(reader == GAMUT_EXCHANGE_V1_DATA);
+
+  // The gamut/1 reader refuses a study by its format, whatever gamut/1
+  // attributes it also carries.
+  const auto v1_refuses = [&](const std::string& path) {
+    gamut_file* in = nullptr;
+    CHECK(gamut_open(path.c_str(), &in, &err) != 0);
+    CHECK(std::string(err.rule) == "E1");
+  };
+  v1_refuses(study);
+  v1_refuses(broken(study, "study_as_data", [](hid_t f) {
+    return text_attr(f, "/", "kind", "data") && text_attr(f, "/", "writer", "tests") &&
+           text_attr(f, "/", "gamut_draft", "gamut-draft/2");
+  }));
 
   // Only the root declares a model here. Opening the same file must
   // not repeat the marking that identification already delivered.
@@ -749,7 +823,7 @@ void test_file_rules() {
   // The copying and editing alone break nothing.
   CHECK(opened(broken(good, "copy.nc", [](hid_t) { return true; })) == "ok");
 
-  // X1: not a draft file.
+  // X1: not a gamut/2 file.
   {
     const std::string path = file("not_hdf5.nc");
     std::ofstream(path) << "plain text\n";
@@ -757,10 +831,20 @@ void test_file_rules() {
   }
   CHECK(opened(file("missing.nc")) == "X1");
   CHECK(opened(broken(good, "no_marker.nc", [](hid_t f) {
-          return H5Adelete_by_name(f, "/", "gamut_draft", H5P_DEFAULT) >= 0;
+          return H5Adelete_by_name(f, "/", "format", H5P_DEFAULT) >= 0;
         })) == "X1");
   CHECK(opened(broken(good, "other_draft.nc", [](hid_t f) {
-          return text_attr(f, "/", "gamut_draft", "gamut-draft/3");
+          return text_attr(f, "/", "format", "gamut/3");
+        })) == "X1");
+  CHECK(opened(broken(good, "original.nc", [](hid_t f) {
+          return text_attr(f, "/", "format", "gamut/1");
+        })) == "X1");
+  CHECK(opened(broken(good, "retired_marker.nc", [](hid_t f) {
+          return H5Adelete_by_name(f, "/", "format", H5P_DEFAULT) >= 0 &&
+                 text_attr(f, "/", "gamut_draft", "gamut-draft/2");
+        })) == "X1");
+  CHECK(opened(broken(good, "retired_beside.nc", [](hid_t f) {
+          return text_attr(f, "/", "gamut_draft", "gamut-draft/2");
         })) == "X1");
 
   // X2: unknown content.
@@ -809,6 +893,14 @@ void test_file_rules() {
   });
   CHECK(space_status(allocated, "/scalar_b") == H5D_SPACE_STATUS_ALLOCATED);
   CHECK(opened(allocated) == "ok");
+  // The stored values are identical. A custom fill would give a real
+  // measurement a second meaning.
+  CHECK(opened(broken(good, "no_fill.nc", [](hid_t f) {
+          return replace_scalar(f, "/scalar_b", H5T_IEEE_F64LE, 3, true, Storage::NoFill);
+        })) == "ok");
+  CHECK(opened(broken(good, "custom_zero.nc", [](hid_t f) {
+          return replace_scalar(f, "/scalar_b", H5T_IEEE_F64LE, 3, true, Storage::CustomZero);
+        })) == "X5");
   {
     gamut_exchange* raw = nullptr;
     CHECK(gamut_exchange_open(allocated.c_str(), &raw, &err) == 0);

@@ -1,5 +1,8 @@
 # The Gamut file format, version 1
 
+This document defines `gamut/1`. For the second format see the
+`gamut/2` specification in `experimental/exchange/SPEC.md`.
+
 A Gamut file holds one parametric simulation study, or one model fitted
 to such a study, and says what every number in it is. This document is the
 format's definition: the libraries in this repository implement it, and
@@ -968,8 +971,8 @@ attribute, group, role or statistic word it does not know goes on,
 ignoring the object, and a validator reports it as W5. A result with an unknown `statistic` is read
 as a plain result, because what it describes is still a value with units;
 an object with an unknown role is ignored, because a future role is as
-likely an output as an input. A change that makes an existing file mean something else is
-version 2.
+likely an output as an input. A change that alters the meaning of an existing file requires
+a different format marker.
 
 A library that does not know an addition reads around it but cannot keep
 it in step when it writes: appending rows grows only the objects it knows,

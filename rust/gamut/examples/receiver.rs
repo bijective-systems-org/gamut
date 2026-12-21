@@ -1,7 +1,7 @@
 //! Receive a study and a model contract, decide whether this application
 //! evaluates the contract, and apply it to rows of the study.
 //!
-//!     cargo run --features exchange --example receiver -- NEW_DIR
+//!     cargo run --example receiver -- NEW_DIR
 //!
 //! The program first plays the producer and writes runs.nc and model.nc in
 //! NEW_DIR, a new directory it creates. As the receiver it reads the study

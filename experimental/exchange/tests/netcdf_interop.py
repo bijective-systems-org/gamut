@@ -23,10 +23,12 @@ VALUES = np.array([[0.0, -0.0], [12.0, np.nan]])
 REASONS = np.array([[0, 0], [0, 2]], dtype="u1")
 
 
-def write(path):
+def write(path, *, pressure_storage=None, fill=True, fills=None):
     # Equal extents ensure a reader cannot infer axis order from lengths.
     with netCDF4.Dataset(path, "w", format="NETCDF4", clobber=False) as f:
-        f.gamut_draft = "gamut-draft/2"
+        if not fill:
+            f.set_fill_off()
+        f.setncattr("format", "gamut/2")
         f.file_id = "duct"
         f.revision = np.int64(4)
         f.marking = MARKING.encode("utf-8")  # NC_CHAR, including the final space
@@ -35,7 +37,10 @@ def write(path):
             f.createDimension(name, 2)
 
         def put(name, dims, data, **attrs):
-            v = f.createVariable(name, data.dtype, dims, contiguous=True, endian="little")
+            storage = pressure_storage if name == "pressure" and pressure_storage else {"contiguous": True}
+            if fills and name in fills:
+                storage = {**storage, "fill_value": fills[name]}
+            v = f.createVariable(name, data.dtype, dims, endian="little", **storage)
             for key, value in attrs.items():
                 v.setncattr(key, value)
             v[...] = data
@@ -110,6 +115,8 @@ def check_copy(lib, src, dst):
         study.create(dst)
     with netCDF4.Dataset(dst) as f:
         f.set_auto_maskandscale(False)
+        np.testing.assert_equal(f.getncattr("format"), "gamut/2")
+        np.testing.assert_equal("gamut_draft" in f.ncattrs(), False)
         np.testing.assert_equal(f.marking, MARKING)
         np.testing.assert_equal(f["cycles"].gamut_role, "design")
         np.testing.assert_equal(np.signbit(f["cycles"].gamut_lower), True)
@@ -150,6 +157,55 @@ def check_copy(lib, src, dst):
         np.testing.assert_equal(f["gamut_reason_flux"][:], np.isnan(FLUX))
 
 
+def fill_state(dataset):
+    return dataset.id.get_create_plist().fill_value_defined()
+
+
+def check_fill(lib, folder):
+    # In fill mode netCDF-C sets each variable's HDF5 fill value to the
+    # default of its own type; without fill it leaves HDF5's default.
+    source = folder / "fill.nc"
+    write(source)
+    with h5py.File(source) as f:
+        for name, kind in (("row", "i8"), ("pressure", "f8"), ("flux", "f4"), ("cycles", "i8"),
+                           ("fold", "i4"), ("gamut_reason_pressure", "u1")):
+            np.testing.assert_equal(fill_state(f[name]), h5py.h5d.FILL_VALUE_USER_DEFINED)
+            np.testing.assert_equal(f[name].fillvalue, netCDF4.default_fillvals[kind])
+    with lib.open_study(source):
+        pass
+    unfilled = folder / "no-fill.nc"
+    write(unfilled, fill=False)
+    with h5py.File(unfilled) as f:
+        np.testing.assert_equal(fill_state(f["pressure"]), h5py.h5d.FILL_VALUE_DEFAULT)
+    check_copy(lib, unfilled, folder / "no-fill-copy.nc")
+
+    # Any other fill value, kept in the creation properties alone once its
+    # _FillValue is removed. Each variable holds a value equal to it, or the
+    # fill is the default of another type.
+    changed = folder / "custom-fill.nc"
+    for k, (name, value) in enumerate((
+            ("pressure", np.float64(0.)), ("pressure", np.float64(-0.)),
+            ("pressure", np.float64(np.nan)), ("flux", np.float32(-0.)),
+            ("cycles", np.int64(netCDF4.default_fillvals["i4"])),
+            ("fold", np.int32(0)), ("gamut_reason_pressure", np.uint8(0)))):
+        changed.unlink(missing_ok=True)
+        write(changed, fills={name: value})
+        if k == 0:
+            with np.testing.assert_raises(ExchangeError) as error:
+                with lib.open_study(changed):
+                    raise AssertionError("accepted _FillValue")
+            np.testing.assert_equal(error.exception.rule, "X2")
+        with h5py.File(changed, "r+") as f:
+            del f[name].attrs["_FillValue"]
+            np.testing.assert_equal(fill_state(f[name]), h5py.h5d.FILL_VALUE_USER_DEFINED)
+        with np.testing.assert_raises(ExchangeError) as error:
+            with lib.open_study(changed):
+                raise AssertionError(f"accepted {name} fill {value!r}")
+        np.testing.assert_equal(error.exception.rule, "X5")
+        if "fill value" not in error.exception.message:
+            raise AssertionError(error.exception.message)
+
+
 def check_support_dimensions(lib, folder):
     # Two supports share one coordinate scale. Equal lengths of the volume
     # and its site axis make a transposition invisible in the extents.
@@ -160,7 +216,7 @@ def check_support_dimensions(lib, folder):
     for variant in ("good", "unused", "swapped", "wrong", "populated", "fill"):
         src = folder / f"coordinates-{variant}.nc"
         with netCDF4.Dataset(src, "w", format="NETCDF4", clobber=False) as f:
-            f.gamut_draft = "gamut-draft/2"
+            f.setncattr("format", "gamut/2")
             f.createDimension("row", 1)
             f.createVariable("row", "i8", ("row",), contiguous=True)[:] = [17]
             f.createDimension("gamut_x", 1)
@@ -237,7 +293,7 @@ def check_cells(lib, folder):
     for variant in ("good", *failures):
         src = folder / f"cells-{variant}.nc"
         with netCDF4.Dataset(src, "w", format="NETCDF4", clobber=False) as f:
-            f.gamut_draft = "gamut-draft/2"
+            f.setncattr("format", "gamut/2")
             for name, size in (("row", 2), ("plate", 5), ("gamut_xy", 2),
                                (key("cells"), 2), (key("cell_boundary"), 3),
                                (key("cell_entry"), 7)):
@@ -529,7 +585,7 @@ def check_local_cells(lib, folder):
     high = 2**53 + 1
     rows = np.array([8, high, 0], dtype="i8")
     with netCDF4.Dataset(src, "w", clobber=False) as f:
-        f.gamut_draft = "gamut-draft/2"
+        f.setncattr("format", "gamut/2")
         for name, size in (("row", 3), ("rail", 2), ("gamut_x", 1), ("gamut_row_boundary", 4),
                            ("gamut_boundary_rail", 3), ("gamut_sites_rail", 3),
                            ("gamut_cells_rail", 3), ("gamut_cell_entry_rail", 3),
@@ -617,7 +673,7 @@ def check_moving(lib, folder):
     src, copy = folder / "moving.nc", folder / "moving-copy.nc"
     xyz = np.array([[[-0., 0.], [1., .5]], [[0., 0.], [1., 0.]]])
     with netCDF4.Dataset(src, "w", clobber=False) as f:
-        f.gamut_draft = "gamut-draft/2"
+        f.setncattr("format", "gamut/2")
         for name in ("row", "beam", "gamut_instances_beam", "gamut_xy"):
             f.createDimension(name, 2)
 
@@ -1077,6 +1133,7 @@ def check_model_inputs(program, path):
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == "wall takes 3 temperatures per run, each from 280 to 500 K."
     with netCDF4.Dataset(path) as ds:
+        assert ds.getncattr("format") == "gamut/2"
         assert (ds.gamut_content, ds.file_id, ds.revision) == ("model", "duct-model", 1)
         wall = ds.variables["wall"]
         assert wall.shape == (0, 3) and wall.units == "K"
@@ -1148,12 +1205,21 @@ if __name__ == "__main__":
                 result = subprocess.run([sys.argv[3], path], capture_output=True, text=True)
                 assert result.returncode == 0, result.stderr
                 assert result.stdout.splitlines() == [
-                    f"gamut-draft/2 {kind}. Use {reader}.",
-                    "Contents unchecked. Draft marking not shown.",
+                    f"gamut/2 {kind}. Use {reader}.",
+                    "Contents unchecked. File marking not shown.",
                 ]
         if len(sys.argv) > 4:
             check_boundary_model(sys.argv[4], Path(folder) / "boundary.nc")
         check_copy(library, source, Path(folder) / "copy.nc")
+        check_fill(library, Path(folder))
+        # Same values as the contiguous control above, with another layout.
+        for compressed in (False, True):
+            chunked = Path(folder) / ("deflated.nc" if compressed else "chunked.nc")
+            write(chunked, pressure_storage={"chunksizes": (1, 2), "zlib": compressed})
+            with np.testing.assert_raises(ExchangeError) as error:
+                with library.open_study(chunked):
+                    raise AssertionError("accepted chunked pressure")
+            np.testing.assert_equal(error.exception.rule, "X5")
         check_support_dimensions(library, Path(folder))
         check_cells(library, Path(folder))
         check_precision(library, Path(folder))

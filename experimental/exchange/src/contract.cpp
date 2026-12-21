@@ -1,4 +1,4 @@
-// The gamut-draft/2 model contract: its validation against its layout and
+// The gamut/2 model contract: its validation against its layout and
 // its comparison. Nothing here runs, resolves or converts an operation.
 #include "contract.hpp"
 
@@ -47,12 +47,12 @@ void add_bytes(std::uint64_t& bytes, std::uint64_t n, std::uint64_t width,
                const std::string& path) {
   need(width == 0 || n <= (kMaxTotalBytes - bytes) / width, "X11",
        "the operations' numbers hold more than " + count(kMaxTotalBytes) +
-           " bytes of arrays; this draft reads at most that",
+           " bytes of arrays; gamut/2 reads at most that",
        path);
   bytes += n * width;
 }
 
-// Apply the draft's layout limits to a dictionary accepted by the
+// Apply the format's layout limits to a dictionary accepted by the
 // codec. Scalars occupy attributes. Arrays and dictionaries
 // occupy links, in the same namespace as their generated dimensions.
 void check_storage(const Dict& d, std::uint64_t& bytes, const std::string& path) {
@@ -98,14 +98,14 @@ void check_stored(const std::string& name, const Operation& op, std::uint64_t& b
   if (op.repr) {
     const std::string rp = path + "/repr";
     need(op.repr->size() <= kMaxReprBytes, "X11",
-         rp + " holds " + count(op.repr->size()) + " bytes; this draft reads at most " +
+         rp + " holds " + count(op.repr->size()) + " bytes; gamut/2 reads at most " +
              count(kMaxReprBytes),
          rp);
     need(!op.repr->empty() && internal::valid_utf8(*op.repr), "M6",
          rp + " is 1 to " + count(kMaxReprBytes) + " bytes of UTF-8 without NUL", rp);
   }
   const std::string np = path + "/numbers";
-  internal::check_dict(op.numbers, true, 0, np, internal::Codec::Draft);
+  internal::check_dict(op.numbers, true, 0, np, internal::Codec::Exchange);
   check_storage(op.numbers, bytes, np);
 }
 

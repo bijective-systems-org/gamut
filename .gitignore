@@ -13,10 +13,6 @@ build/
 build-*/
 python/gamut/_native/
 matlab/*.mex*
-experimental/exchange/matlab/gamutexchange_mex.mex*
-experimental/exchange/matlab/libgamut3.dylib
-experimental/exchange/matlab/libgamut3.so
-experimental/exchange/matlab/gamut3.dll
 
 # Julia
 julia/Manifest.toml

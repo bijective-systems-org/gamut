@@ -1,15 +1,27 @@
-# gamut-draft/2: coupled-study exchange (draft)
+# gamut/2: coupled-study exchange
 
-Status: experimental, opt-in (`GAMUT_EXPERIMENTAL_EXCHANGE`), with the
-disposable wire marker `gamut-draft/2`. It is not the `gamut/1` format and
-will not become it unchanged: a later draft may change any part of it. A
-`gamut/1` reader does not open these files, and a draft reader does not
-open `gamut/1` files.
+Gamut 3.0.0 implements two file formats. This document defines `gamut/2`.
+A caller chooses the format explicitly when creating a file. Reading a
+`gamut/1` file leaves it in its original format (section 1.2).
+
+**Definitions taken from `gamut/1`.** Where this document cites `gamut/1`,
+it means [SPEC.md](../../SPEC.md) in the Gamut 3.0.0 edition. It uses that
+edition's legal names (section 9.3), model data codec (section 12), units
+grammar (section 13) and cell types (section 15), and rules E1 and E18
+(section 16). Later editions of that document do not change `gamut/2`.
+
+**What is normative.** The file rules define which files are valid. Every
+reader and writer follows them. They are sections 1 to 5, section 7,
+section 8.3 and rule P7, except for paragraphs on library calls.
+Sections 6.1, 6.2, 8.1 and 8.2 and the other P rules define the revision
+and prediction operations. They bind any implementation of those operations and add no
+condition for a file to be valid. Paragraphs that name C calls or describe
+builders, and section 6.3, describe this library and are informative.
 
 ## 1. What a file holds
 
-A study: zero or more rows (cases), each identified by an int64 row ID,
-with:
+A study has zero or more rows (cases), each identified by an int64 row ID.
+The following declarations describe the rows and their observations.
 
 - **supports** give the sites for a field. A fixed support has the same
   sites and positions in every row. A moving support keeps the sites
@@ -56,7 +68,7 @@ Nothing in the format gives a name a meaning; every name is the producer's.
 A quantity value may be missing, with its reason (section 2.6); every other
 number is present.
 
-A draft file holds a study or a model (section 7), never both. The root
+A `gamut/2` file holds a study or a model (section 7), never both. The root
 attribute `gamut_content` tells them apart: absent in a study, `"model"` in
 a model. A study read as a model, or a model read as a study, is refused
 (M1).
@@ -70,29 +82,44 @@ play no part. A caller must check the subsequent open separately.
 | Root marker | Declaration | Reader |
 |---|---|---|
 | `format = "gamut/1"` | `kind = "data"` or `"model"` | Original data or model reader |
-| `gamut_draft = "gamut-draft/2"` | No `gamut_content`, a `row` dataset. A prediction also declares both sources and its operation bindings. | Study |
-| Same draft marker | `gamut_content = "model"`, a `row` dataset and a `gamut_operators` group | Model contract |
+| `format = "gamut/2"` | No `gamut_content`, a `row` dataset. A prediction also declares both sources and its operation bindings. | Study |
+| `format = "gamut/2"` | `gamut_content = "model"`, a `row` dataset and a `gamut_operators` group | Model contract |
 
-Conflicting or absent markers give X1. An unknown marker value
-gives E1 for `format` and X1 for `gamut_draft`. The original reader checks
+A root without `format` gives X1. So does a root with a `gamut_draft`
+attribute, whether alone or beside `format`. Any other `format` value gives
+X1 during identification. The original reader checks
 the root format and reports a portion marking as on open. Identification
-requires an original kind (E1). The draft checks the root attributes
-and root members. An unknown `gamut_content`, unexpected attributes
-or incomplete prediction attribution give X2. The earlier draft members
+requires an original kind (E1). The `gamut/2` reader checks the root
+attributes and root members. An unknown `gamut_content`, unexpected
+attributes or incomplete prediction attribution give X2. The root members
 `gamut_payload` and `gamut_payload_bytes` are refused in a model (M6)
-or study (X2), even beside a current layout. A model must declare its
-identity (section 7). A draft marking is read as metadata. The application
+or study (X2), even beside a valid layout. A model must declare its
+identity (section 7). A `gamut/2` marking is metadata. The application
 retrieves it from the opened file. A study can carry prediction attribution
 (section 8).
 Identification reads no quantity values, operator data or category tables.
 It cannot establish that a file is valid or that a model can run.
 
+### 1.2 Versions
+
+`gamut/2` is closed. This document lists every object, attribute, value and
+limit that the format allows. A reader refuses anything else (X2, X11).
+There are no minor versions.
+
+A `gamut/2` writer writes only files that the reader of Gamut 3.0.0 accepts,
+with the same meaning. Gamut keeps that guarantee for at least two years
+from the release of 3.0.0. A change that this reader would refuse or read
+differently needs a new `format` value. Examples are compression, a new
+statistic, a raised limit and contracts on moving or changing supports.
+
+A `gamut/1` reader refuses a `gamut/2` file under its major-version rule
+(E1). A `gamut/2` reader refuses a `gamut/1` file with X1.
+
 ## 2. In-memory model and validation
 
-The core holds a study as `gamut_core::exchange::Study`
-(`src/study.hpp`). One validation decides a study, applied before every
-write and after every read, so a file that reads is one the writer could
-have written.
+One validation decides a study. The library applies it before every write
+and after every read, so a file that reads is one the writer could have
+written.
 
 ### 2.1 Names
 
@@ -196,13 +223,28 @@ axis no quantity uses is allowed.
 A producer can give a complete row quantity one role. Use `design` for
 what varies in the design, `condition` for the operating conditions and
 `time` for the time of an observation. Time has one value per row. The
-other two roles allow a scalar or an array. A row quantity without an input
-role is a result. Declaring a role never selects a row for training.
+other two roles allow a scalar or an array. Node and cell fields and
+constants take no role. Declaring a role never selects a row for training.
 
-An input can have a lower and an upper bound in its own units. Give both
-as float64 values meeting section 2.2 with lower ≤ upper, or neither. For an array
-the bounds apply to each entry. They describe the producer's domain.
-A reader returns observations outside that domain unchanged.
+An input with a role can have a lower and an upper bound in its own units.
+Give both as float64 values meeting section 2.2 with lower ≤ upper, or
+neither. For an array the bounds apply to each entry. They describe the
+producer's domain. A reader returns observations outside that domain
+unchanged.
+
+In a study without prediction attribution, a row quantity with a role is
+an input. Every other row-dependent quantity, including every node and
+cell field, is stored as a result. This classification decides only
+which declarations a quantity may carry. A result may have a reason plane
+(section 2.6), a relationship (section 2.5.4) and a precision declaration
+(section 2.5.6). An input has none of these. The classification says
+nothing about how a model uses the quantity.
+
+In a model contract and in a prediction, the operation bindings alone
+decide which quantities are inputs and which are results (sections 7.4
+and 8.3). A field that an operation takes is an input there. A row input
+in a contract or prediction has its role and bounds. A field input has
+neither.
 
 ### 2.5.2 Row labels and groups
 
@@ -235,9 +277,9 @@ directly. A request for a row block of a constant is invalid.
 
 ### 2.5.4 Relationships between results
 
-In a study, a result is a row-dependent quantity with no input role.
-In a model contract, the result bindings identify results (section 7.4).
-A result may describe another result by name in `gamut_of`. The two results must be
+A result (section 2.5.1) may describe another result by name in
+`gamut_of`. In a model contract or a prediction, both must be bound as
+results (section 7.4). The two results must be
 distinct and have the same association, support and ordered axis names.
 The target must have no relation of its own. Resolve names against the
 whole study, regardless of declaration order. Use exactly one form.
@@ -294,8 +336,9 @@ vector component. Absence makes no claim.
 
 The declaration never changes a value. Readers check the type and count
 without trying to infer precision or accuracy from the samples. Writers
-preserve the supplied values, including any extra bits. The declaration
-does not apply to inputs, constants, model ports or attributed predictions.
+preserve the supplied values, including any extra bits. Inputs and
+constants cannot carry the declaration (X2). Neither can any quantity in a
+model contract (M6) or a prediction (P7).
 
 ### 2.6 Missing values
 
@@ -326,12 +369,10 @@ quantity's dimensions in the same order, so code k qualifies value k:
   is refused (X12).
 - Use 4 when the value is known to be missing and its cause is unknown.
   A row status describes the run as a whole. It cannot supply the cause
-  of an individual missing value. The draft defines no conversion,
+  of an individual missing value. The format defines no conversion,
   substitution or policy for missing values.
 
-A file without planes is laid out exactly as before this section, and reads
-the same. A reader that does not know planes refuses one as unknown content
-(X2), never reading the quantity as complete. In C, a read that includes
+In C, a read that includes
 missing values requires a reason buffer. Choose the native buffer type
 with `gamut_exchange_quantity_dtype`. A request for another type fails
 before writing to the buffer. Use `gamut_exchange_quantity_typed_values`
@@ -624,7 +665,7 @@ that group in a model.
 
 | Object | Type and axes | Attributes |
 |---|---|---|
-| `/` | | `gamut_draft` = `"gamut-draft/2"`; optional `file_id`, `revision`, `parent_revision`, `note`, `marking`, `title`, `source`, `license`, `references`, `generalisation_group`, `gamut_note_<key>`; in a prediction, the attribution of section 8.3 |
+| `/` | | `format` = `"gamut/2"`; in a model, `gamut_content` = `"model"` (section 7.1); optional `file_id`, `revision`, `parent_revision`, `note`, `marking`, `title`, `source`, `license`, `references`, `generalisation_group`, `gamut_note_<key>`; in a prediction, the attribution of section 8.3 |
 | `row` | int64 `[row]`, coordinate variable: the row IDs | |
 | `S` (fixed support) | int64 `[S]`, coordinate variable: the site IDs | `gamut_kind` = `"support"` |
 | `gamut_points_S` | float64 `[S, D]` | `gamut_kind` = `"points"`, `units` (of the coordinates) |
@@ -733,9 +774,9 @@ use `[gamut_cells_S]` for every support kind.
   The dataset must have the indicated element type, even for zero rows.
   A conflict fails X4. This lets readers that understand only float64
   refuse other encodings before interpreting the values.
-- The draft writer stores text attributes as scalar, fixed-length,
-  NUL-padded UTF-8. Integer attributes are scalar little-endian int64.
-  A reader also accepts the equivalent netCDF encodings below. Dataset
+- This library writes text attributes as scalar, fixed-length,
+  NUL-padded UTF-8 and integer attributes as scalar little-endian int64.
+  A reader also accepts the equivalent netCDF encodings of section 3.1. Dataset
   values are little-endian int32, int64, IEEE float32 or IEEE float64, with uint8
   for reason codes and cell types. There is no numeric conversion.
 - A coordinate variable is a dimension scale whose `NAME` is its link name.
@@ -744,7 +785,7 @@ use `[gamut_cells_S]` for every support kind.
   writes it. The scale is one-dimensional, numeric and fixed in length.
   It has no allocated data and no custom fill value. A reader refuses
   either with X6, since writing the dimension again would discard values.
-  The draft writer uses big-endian float32 for this empty scale and
+  This library writes big-endian float32 for this empty scale and
   appends the length right-justified in ten columns to `NAME`. A reader
   accepts either byte order and checks only the prefix. The byte order
   of a scale with no values has no bearing on the variable it indexes.
@@ -769,7 +810,7 @@ use `[gamut_cells_S]` for every support kind.
   or label axis are stored so that netCDF tools see an ordinary coordinate
   variable; the reader checks them.
 - A netCDF reader can report a zero-length dimension as unlimited. The
-  draft stores a fixed snapshot even in that case. Updates create a new
+  file is a fixed snapshot even in that case. Updates create a new
   file (section 6).
 - Study value datasets are contiguous, unfiltered, fixed in size and keep their
   values in the file. A value dataset with one or more elements has its
@@ -826,11 +867,18 @@ the same.
 
 A refusal carries one of these identifiers (or of sections 6 to 8), the
 path of what it refuses (`quantity/p`, `support/inlet`, `row`) and a
-message.
+message. Two rules of `gamut/1` also apply: E1 for a `gamut/1` kind
+(section 1.1) and E18 for model data (section 7.4).
+
+A conforming reader accepts every valid file and refuses every invalid
+one. A file that breaks several rules may be refused under any one of
+them. No order of evaluation is defined, and the reported identifier
+names one rule the file breaks. Entries that cite sections 2.7 and 2.8,
+a builder or a caller's string concern library calls, not files.
 
 | Rule | Refused |
 |---|---|
-| X1 | not HDF5, missing or unsupported draft marker, or conflicting markers during identification (section 1.1) |
+| X1 | not HDF5, an absent or unsupported `format`, or a root with `gamut_draft` (section 1.1) |
 | X2 | a precision declaration on an ineligible quantity or a count outside its range, an incomplete or conflicting relationship or component, an invalid or repeated direction, a component on a non-field, unknown or unexpected content: attribute, member, group, link, `gamut_kind`, an object reached by more than one link, a missing required object; an invalid label or input role, a second status label, a run group on an input other than time, or unpaired bounds, an index axis with labels or units, a label axis without `gamut_labels`, or with units or coordinates; an empty `gamut_axes`; a scalar quantity with `gamut_axes`, or an array quantity without it; a reason plane of no quantity, or not marked `"reasons"` |
 | X3 | an invalid method, target or derivative input, a direction outside the coordinate dimensions, or mismatched associations, axes or supports in a relationship or vector; a group reference that does not name a group label, an illegal, reserved, too long or duplicate name; an illegal, empty or too long label; a correspondence on a changing support, a reference to a name that does not exist, including a fixed axis that is not an axis; a quantity using one axis twice |
 | X4 | a dataset or attribute not of its exact type |
@@ -845,11 +893,15 @@ message.
 | X13 | invalid geometry offsets, instance selection or row offsets, a moving support without sites or a catalog inconsistent with its group codes (section 2.9) |
 | X14 | invalid cell counts, offsets, type, number of sites or reference to a site, or a cell field or cell label on a support without cells, or a builder adding cells twice or attaching shared cells to a changing support (section 2.10) |
 
-## 5. Limits of this prototype
+## 5. Limits
 
-A file is read whole into memory, so every count is checked before it
-sizes a buffer. Names, units and metadata have the lengths of sections
-2.1 to 2.3.
+These limits are part of the format. A writer never exceeds them. A reader
+accepts every otherwise valid file within them and refuses a file beyond
+them (X11). Raising a limit requires a new marker (section 1.2). Names,
+units and metadata have the lengths of sections 2.1 to 2.3.
+
+This library reads a file whole into memory, so it checks every count
+before the count sizes a buffer.
 
 | Limit | Value |
 |---|---|
@@ -869,7 +921,7 @@ sizes a buffer. Names, units and metadata have the lengths of sections
 | quantities | 1024 |
 | values per array | 2^28 |
 | product of an array's nonzero extents (for a quantity rows, sites or cells, and fixed axes) | 2^28, even when another extent is 0 |
-| bytes of numeric values read in total | 2^31 |
+| bytes of numeric content, counted as below | 2^31 |
 | root links | 4096 |
 | attributes per object excluding keyed public notes and dictionary entries | 16 |
 | keyed public notes at the root | 1024 |
@@ -885,46 +937,46 @@ applies when there are no rows. A builder decides the shape before it reads any 
 and a revision decides the shape with its added rows before it builds
 anything.
 
-The byte limit applies before writing a study, before building a revision
-and as a file is read. Count 4 bytes per float32 value, 8 per float64 or
-int64 value and 1 per reason code. Count the other arrays as given below.
-Names, category text and metadata strings have separate limits. Peak
-process memory can be higher because the library, HDF5 and the caller
-each hold buffers of their own.
+The byte limit counts the numeric content of a study. Count 4 bytes per
+float32 value, 8 per float64 or int64 value and 1 per reason code. Count
+8 bytes per row ID, 8 per site ID, 8 per coordinate of its point, 8 per
+axis position and 16 per pair. The four vectors of section 2.9 count
+8 bytes per entry. On a moving support count site IDs once, every
+coordinate of every instance, 8 bytes per instance ID and 8 per selector.
+Cells count 8 bytes per ID, offset and site reference and 1 byte per type.
+Count 8 bytes per row or mesh label code, including int32 codes. Mesh
+labels count once regardless of row count. On a changing support with
+cells also count 8 bytes per entry in the cell geometry and cell sample
+offsets. Names, category text and metadata strings have separate limits.
 
-A builder keeps a study within the byte limit after every call. Setting
-the rows or adding a support, axis or correspondence checks the caller's
-counts before copying arrays. Count 8 bytes per row ID, 8 per site ID,
-8 per coordinate of its point, 8 per axis position and 16 per pair.
-The four vectors of section 2.9 count 8 bytes per entry. On a moving
-support count site IDs once, every coordinate of every instance,
-8 bytes per instance ID and 8 per selector. Cells count
-8 bytes per ID, offset and site reference and 1 byte per type. Count 8 bytes
-per row or mesh label code, including int32 codes held as int64 in memory.
-Mesh labels count once regardless of row count. On a changing support
-with cells also count 8 bytes per entry in the cell geometry and
-cell sample offsets.
-New rows replace the old ones in the count. The builder checks a
-quantity's shape at declaration and checks the total again when adding
-the quantity to the study (section 2.8). A refusal leaves the study
+The library applies the byte limit before writing a study, before building
+a revision and as a file is read. Peak process memory can be higher because
+the library, HDF5 and the caller each hold buffers of their own. A builder
+keeps a study within the byte limit after every call. Setting the rows or
+adding a support, axis or correspondence checks the caller's counts before
+copying arrays. New rows replace the old ones in the count. The builder
+checks a quantity's shape at declaration and checks the total again when
+adding the quantity to the study (section 2.8). A refusal leaves the study
 unchanged (X11).
 
-A file is written whole and read whole: there is no partial read, append
-in place or compression. Among value datasets, only an empty array in
-an operator dictionary uses chunked storage (section 7.4). A dimension
-without a variable can use chunks but holds no data. The interface is C.
-A revision is a new file (section 6), and so is a prediction (section 8).
-Section 7.4 gives the budget for model contracts. Every call that
-reaches HDF5 holds the library's one HDF5 lock, shared with the `gamut_*`
-calls of `gamut.h`. HDF5 itself can hang on a damaged file; as for
-`gamut/1`, the defense is a process boundary.
+There is no compression, and the only chunked value datasets are empty
+arrays in an operator dictionary (section 7.4). A dimension without a
+variable can use chunks but holds no data. A revision is a new file
+(section 6), and so is a prediction (section 8). Section 7.4 gives the
+budget for model contracts.
+
+This library writes and reads a file whole, with no partial read or append
+in place, through a C interface. Every call that reaches HDF5 holds the
+library's one HDF5 lock, shared with the `gamut_*` calls of `gamut.h`.
+HDF5 itself can hang on a damaged file; as for `gamut/1`, the defense is a
+process boundary.
 
 ## 6. Revisions
 
 A revision adds rows to a study by writing a new file
 (`gamut_exchange_create_revision`). It composes a **base**, an identified
 study, and a **batch**, a study of the new rows built without an identity,
-into revision `r` of the base's lineage. The draft keeps no log of
+into revision `r` of the base's lineage. The format keeps no log of
 revisions: each file names its own revision and its direct parent, and
 nothing more.
 
@@ -938,7 +990,7 @@ nothing more.
   point coordinates by numeric equality without tolerance. Positive and
   negative zero locate the same point. Keep the base's bits for existing
   points and the batch's bits for new ones. Copying a study or restoring
-  a legacy file preserves the stored bits, including the sign of zero.
+  a `gamut/1` file preserves the stored bits, including the sign of zero.
 - On fixed and moving supports compare cells by cell ID. Both inputs must have
   the same cell IDs with the same types and ordered site IDs. Even a
   cyclic shift changes that sequence. Keep the base's cell order.
@@ -1041,17 +1093,17 @@ automatic recovery. Inspect the destination before retrying. A second call
 cannot replace the file at an occupied path. The same `file_id` and revision
 can still be declared at another path.
 
-This prototype publishes to a local filesystem. On a network filesystem
+This library publishes to a local filesystem. On a network filesystem
 the step may fail after it took effect, or report success for a link
 the server did not keep, so after a failure the path may or may not hold
-the file; a caller must look before it retries. The draft makes no promise
-for such filesystems.
+the file; a caller must look before it retries. The library makes no
+promise for such filesystems.
 
 "Flushed" means the file, and then the folder, were passed to `fsync`
 (`FlushFileBuffers` and write-through on Windows) without an error. That
 asks the system to write them to its storage; whether they survive a crash
 or power loss depends on the system, the filesystem and the device, and the
-draft promises nothing beyond it. Publishing needs a filesystem with hard
+library promises nothing beyond it. Publishing needs a filesystem with hard
 links on systems other than Windows. Neither input changes.
 
 A prediction (section 8) has no parent and its rows are fixed; neither a
@@ -1096,7 +1148,7 @@ model never loads application code.
 | M6 | A model with an unsupported layout, unused declaration, missing bounds, missing operations or data groups, invalid description or inconsistent bindings (section 7.4) |
 
 Names, units, shapes, scales and limits are subject to the X rules.
-M3 and M4 belonged to an earlier draft and are reserved.
+M3 and M4 are not assigned.
 
 ### 7.4 Model contracts
 
@@ -1120,21 +1172,24 @@ quantities, fixed axes, fixed supports with or without cells, constants
 and categorical row labels. Each support has at least one site. Every
 support and axis is used by a quantity. There are no correspondences,
 mesh labels, precision declarations, generalisation group or prediction
-attribution.
+attribution. Contracts and predictions have no moving or changing
+supports. Models over such supports, such as point-cloud surrogates, need
+a new marker (section 1.2).
 
 An operation names the inputs it takes, in order, and the results it
-supplies. Each quantity apart from constants is either taken by one or
-more operations or supplied by exactly one. No result can feed an
-operation in the same contract.
+supplies. The bindings are the only authority on which quantities are
+inputs and which are results (section 2.5.1). Each quantity apart from
+constants is either taken by one or more operations or supplied by
+exactly one. No result can feed an operation in the same contract.
 
 - A row input has a role and both bounds (section 2.5.1). A row quantity
-  without a role is a result. A label input has role `categorical` and an
-  ordered dictionary. Every such label is taken by an operation. Keep
-  unused categories.
+  without a role can only be a result. A label input has role
+  `categorical` and an ordered dictionary. Every such label is taken by an
+  operation. Keep unused categories.
 - A field names its support, its association with sites or cells and any
   ordered axes. Its place in the operation declares whether it is an
-  input or a result. It has no row input role or bounds. The same
-  support can carry several fields.
+  input or a result. It has no role or bounds. The same support can
+  carry several fields.
 - Only a result can describe another result (section 2.5.4). An
   operation supplying a derivative must take the input named by
   `gamut_with_respect_to`.
@@ -1168,7 +1223,8 @@ Neither order follows from the order of datasets, or from any array
 inside `data`.
 
 Each `data` group holds a dictionary under the
-[original data codec](../../SPEC.md#12-model-data-codec). An empty group
+[model data codec](../../SPEC.md#12-model-data-codec) of `gamut/1`, with the
+additions below. An empty group
 specifies that the operation has no stored parameters. No entry at its
 top level may use `type`, `inputs` or `repr`. Child groups hold nested
 dictionaries. Each array has its own dimensions in the same group. The
@@ -1189,13 +1245,14 @@ cannot be an HDF5 or netCDF layout attribute (`CLASS`, `NAME`,
 
 Store scalars as scalar attributes. Use little-endian numbers. For a
 string, use fixed-length UTF-8 with NUL padding, sized to its bytes.
-Empty text occupies one NUL. A null occupies the five bytes in section
-12 of the original codec. A string has at most 65,504 bytes less the
+Empty text occupies one NUL. A null occupies the five bytes given in
+section 12 of `gamut/1`. A string has at most 65,504 bytes less the
 space for its key including the terminating NUL, rounded up to a multiple
 of eight. For a string list, pad each item with NUL to the stored width.
 
 A stored array has one to eight axes. The int8 encoding represents a
-boolean for both scalars and arrays. Any value other than 0 or 1 fails E18.
+boolean for both scalars and arrays. Any value other than 0 or 1 fails
+E18, the `gamut/1` rule for model data the codec cannot represent.
 An operation can also store a uint8 array. Every value from 0 to 255
 is a raw byte. A scalar cannot be uint8. A `gamut/1` model cannot
 represent unsigned byte arrays.
@@ -1232,32 +1289,60 @@ for each operation.
 
 ### 8.1 Matching the query
 
-Call `gamut_exchange_prepare_request` with an open contract, a query
-study, an ordered list of row IDs, and a new result ID and revision.
+A request takes an open contract, a valid query study, an ordered list of
+row IDs, and a new result `file_id` and revision
+(`gamut_exchange_prepare_request`). Every refusal below is P2 unless it
+names another rule.
 
-- **Identity.** Both sources have a `file_id` and a `revision`. Their
-  pairs differ. Two revisions of the same ID qualify. The result's
-  `file_id` differs from both source IDs, whatever the revision.
+- **Identity.** Both sources have a `file_id` and a `revision` (P1). Their
+  pairs differ (P1). Two revisions of the same ID qualify. The result's
+  `file_id` differs from both source IDs, whatever the revision (P5).
 - **Marking.** Both sources have the same marking, byte for byte, or
-  both omit it. The prediction carries that marking.
-- **Selection.** Request at least one existing row and each row at most
-  once. Take the union of the inputs of all operations. Every input value
-  on the requested rows must be present. Opening the query checks the
-  whole study. Selection ignores unrelated quantities, including any
-  measurements that share names with the results. Constants come from
-  the contract.
-- **Declarations.** Match each input by name. Its type, units, association,
-  vector component and ordered axes agree with the contract. A query row
-  input may omit its role and bounds. If supplied, its role must agree.
-  Bounds, when present, must match both endpoints including the sign of
-  zero. Bounds describe the model domain. Selection keeps observations
-  outside them. Inputs carry no result relationship, precision declaration
-  or run group. A label matches in role, code width and ordered categories.
-- **Location.** Each referenced support is fixed. Match its name,
-  coordinate units, width, ordered site IDs, points and complete cell
-  topology, even for a field on sites. Match an axis by name, kind,
-  units and positions in order. The request never realigns sites, axes
-  or labels.
+  both omit it (P4). The prediction carries that marking.
+- **Rows.** Request at least one row of the query and each row at most
+  once (P3). The request keeps the caller's order.
+- **Inputs.** The inputs are the union of the `inputs` of all operations,
+  each taken once. A prediction answers every result of every operation
+  (section 8.2). Each input is a quantity or row label of the query with
+  the same name.
+- **Input quantities.** The query quantity has the contract's association,
+  support name, ordered fixed axis names, element type and units. Its
+  vector name and direction are the contract's, or both are absent from
+  both. It may omit the role and bounds. A role it gives equals the
+  contract's. Bounds it gives equal the contract's, both endpoints and the
+  sign of zero included. A field input in the query therefore has no
+  bounds. A relationship, `gamut_round_bits` or `gamut_run_group` on the
+  query quantity is refused, even where the study rules allow it. Every
+  value on the requested rows is present (P8). Missing values on other
+  rows are ignored.
+- **Input labels.** The query row label has the contract's role, code
+  width and ordered categories.
+- **Supports.** Each support of a field input is fixed in the query. Its
+  coordinate units, width and ordered site IDs equal the contract's. Its
+  points equal the contract's by numeric equality, without tolerance;
+  positive and negative zero are equal, as in section 6.1. It has cells
+  exactly when the contract's support has them, with the same cell IDs,
+  types, offsets and site IDs in order. This applies even for a field on
+  sites.
+- **Axes.** Each fixed axis of an input has the contract's kind, units and
+  number of positions. Coordinates compare by numeric equality, with
+  positive and negative zero equal. Labels compare byte for byte, in order.
+- **Nothing is realigned.** Sites, cells, axis positions and categories
+  are matched in stored order, never by value or extent.
+
+The request ignores everything else in the query, which carries no
+further obligation. This includes quantities and labels no operation takes,
+even when one shares a name with a result. It also includes mesh labels
+and correspondences, supports and axes that no input uses, the
+generalisation group, metadata other than `file_id`, `revision` and
+`marking`, and any prediction attribution. Constants, and the supports and
+axes used only by results, come from the contract.
+
+Each selected input has the contract's declaration, including a row input's
+role and bounds, and the query's values for the requested rows, with
+their element type and bits. Supports and axes keep the contract's stored
+coordinates, including the sign of zero. Bounds describe the model domain.
+Selection keeps observations outside them.
 
 ### 8.2 The request and answers
 
@@ -1271,8 +1356,9 @@ The request owns this snapshot. Both source files may be closed. An
 application that needs the operation data must read them before
 releasing the contract.
 
-Call `gamut_exchange_publish_prediction` with the row IDs and one answer
-per result. Answers may arrive in any order within the call. Identify
+Publishing (`gamut_exchange_publish_prediction`) takes the row IDs and
+exactly one answer for every result of every operation (P9). Answers may
+arrive in any order within the call. Identify
 each by its **result name**. An output key can serve several results.
 Check each answer against the request before reading its values.
 
@@ -1305,12 +1391,32 @@ Record both sources with four root attributes. `gamut_model_id` and
 `results` and `outputs` as in section 7.4. Omit `repr` and the `data`
 group. A prediction is a study, so it has no `gamut_content` marker.
 
-On success, `gamut_exchange_attribution_view` sets `*out` to a borrowed
-pointer to the source pairs and bindings for a prediction, or to NULL
-for an ordinary study. The record is the producer's claim. A
-reader checks that it fits the study without opening either source. It
-cannot establish which software ran, check the calculation, or detect
-values permuted behind unchanged IDs.
+The bindings identify the prediction's inputs and results, as in a
+contract (section 2.5.1). A row input keeps its role and bounds. A field
+input has neither, and is an input although the study rules alone would
+store it as a result.
+
+A reader checks the record against the study without opening either
+source. A study with attribution is valid only when all of the following
+hold (P7 unless another rule is named):
+
+- Each source `file_id` is 1 to 255 bytes of UTF-8 without NUL, and each
+  source revision is at least 1. The two source pairs differ (P1).
+- The study has its own `file_id` and `revision`, differing from both
+  source IDs (P5), no parent revision, note, keyed notes or descriptive
+  metadata, and at least one row.
+- It declares only what a contract may declare (section 7.4): fixed
+  supports, each with a site and a field; every axis used; categorical row
+  labels; a role only with both bounds. It has no correspondence, mesh
+  label, generalisation group, precision declaration or reason plane.
+- Its bindings meet the binding rules of section 7.4 against the study's
+  own quantities and labels. An invalid operator type is P7 here.
+
+The record is the producer's claim. It cannot establish which software
+ran, check the calculation, or detect values permuted behind unchanged
+IDs. On success, `gamut_exchange_attribution_view` sets `*out` to a
+borrowed pointer to the source pairs and bindings for a prediction, or to
+NULL for an ordinary study.
 
 ### 8.4 Rules
 

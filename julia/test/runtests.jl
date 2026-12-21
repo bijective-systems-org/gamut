@@ -1,6 +1,7 @@
 # The Julia package over the shared core: each kind of study written with
 # the package and read back with it, the refusals, and model files evaluated
-# by test-only model types registered here.
+# by test-only model types registered here; then the gamut/2 exchange
+# (exchange.jl).
 using Test
 using GamutFile
 
@@ -651,3 +652,5 @@ mktempdir() do tmp
         @test isempty(GamutFile.LOADERS)
     end
 end
+
+include("exchange.jl")

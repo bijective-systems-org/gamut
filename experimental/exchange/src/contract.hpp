@@ -1,4 +1,4 @@
-// A gamut-draft/2 model contract: the typed inputs and results a set of
+// A gamut/2 model contract: the typed inputs and results a set of
 // operations takes and gives, and each operation's type and numbers. Inert
 // data: no operation is run, resolved or converted, and nothing says which
 // rows trained it. Internal.
@@ -24,7 +24,7 @@ const std::size_t kMaxReprBytes = 4096;
 // binding (study.hpp), whose inputs are independent of any order in
 // `numbers`; `repr` an optional description of it; and `numbers`, the
 // operation's data as in gamut/1 section 12, which may also hold uint8
-// arrays of raw bytes (Codec::Draft), possibly empty, never interpreted.
+// arrays of raw bytes (Codec::Exchange), possibly empty, never interpreted.
 struct Operation : Binding {
   std::optional<std::string> repr;
   internal::Dict numbers;

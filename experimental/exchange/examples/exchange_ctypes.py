@@ -1,8 +1,7 @@
-"""The draft's Python layer for the examples in this folder, without an
+"""The gamut/2 Python layer for the examples in this folder, without an
 installed package: python/gamut/_exchange.py of this checkout, loaded by
-path. Each example gives Library the path of a build with
--DGAMUT_EXPERIMENTAL_EXCHANGE=ON from the same checkout. An installed
-package offers the same calls as gamut.exchange.
+path. Each example gives Library the path of a core built from the same
+checkout. An installed package offers the same calls as gamut.exchange.
 """
 
 import importlib.util

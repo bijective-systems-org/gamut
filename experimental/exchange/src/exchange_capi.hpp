@@ -56,7 +56,7 @@ namespace exchange {
 namespace capi {
 
 // Longest input strings read, a path and any other; longer ones are
-// refused before they are copied, shorter ones by the draft's own limits.
+// refused before they are copied, shorter ones by the format's own limits.
 const std::size_t kMaxInputBytes = std::size_t(1) << 16;
 const std::size_t kMaxPathBytes = std::size_t(1) << 15;
 
@@ -80,7 +80,7 @@ inline std::string text_in(const char* s, std::size_t most, const char* what) {
 inline std::size_t count_in(int64_t n, std::size_t most, const char* what) {
   need(n >= 0, std::string("a negative count of ") + what);
   if (static_cast<std::uint64_t>(n) > most) {
-    throw Error("X11", std::to_string(n) + " " + what + " are more than this draft takes (" +
+    throw Error("X11", std::to_string(n) + " " + what + " are more than gamut/2 takes (" +
                            std::to_string(most) + ")");
   }
   return static_cast<std::size_t>(n);

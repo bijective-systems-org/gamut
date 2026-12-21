@@ -1,4 +1,4 @@
-"""The Python layer over the opt-in gamut-draft/2 C interface
+"""The Python layer over the gamut/2 C interface
 (experimental/exchange/include/gamut/exchange.h): gamut.exchange in an
 installed package, and Library for the examples of a source checkout,
 which load it through examples/exchange_ctypes.py with the path of their
@@ -31,6 +31,10 @@ from typing import NamedTuple, Self
 
 import numpy as np
 
+# The format this layer reads and writes. A library reporting another, such
+# as a development build of an earlier commit, would give its functions
+# other meanings.
+FORMAT = "gamut/2"
 NAME_SIZE = 256  # GAMUT_EXCHANGE_NAME_SIZE
 TEXT_SIZE = 65536  # GAMUT_EXCHANGE_TEXT_SIZE
 SUPPORTS, QUANTITIES, CORRESPONDENCES, AXES, ROW_LABELS, MESH_LABELS = 1, 2, 3, 4, 5, 6
@@ -399,7 +403,7 @@ def safe(text: str | bytes) -> str:
 
 
 class ExchangeError(Exception):
-    """A call the library refused: the draft's rule ("P2") when one applies,
+    """A call the library refused: the gamut/2 rule ("P2") when one applies,
     the path of what it refuses ("quantity/T_left"), and its message."""
 
     def __init__(self, call: str, err: _Error):
@@ -549,8 +553,7 @@ def _dimensions(dimensions, what: str) -> list[_Dimension]:
 
 
 class Library:
-    """The built shared library (libgamut3) with the draft, loaded from an
-    explicit path."""
+    """The built shared library (libgamut3), loaded from an explicit path."""
 
     def __init__(self, path: str | os.PathLike[str]):
         full = os.path.abspath(os.fspath(path))
@@ -560,7 +563,7 @@ class Library:
 
     @classmethod
     def _loaded(cls, dll: C.CDLL, path: str) -> Library:
-        """The draft of a library another binding has loaded."""
+        """The gamut/2 interface of a library another binding has loaded."""
         lib = cls.__new__(cls)
         lib._bind(dll, path)
         return lib
@@ -573,11 +576,15 @@ class Library:
                 # would share, and retype, the one another binding uses.
                 fn = dll[name]
             except AttributeError:
-                raise ValueError(f"{path} lacks {name}. Build the draft and use this code from "
-                                 "the same checkout.") from None
+                raise ValueError(f"{path} lacks {name}: it is a build of an earlier commit. "
+                                 "Use a library built from the same checkout as this code.") from None
             fn.restype, fn.argtypes = restype, argtypes
             self._fn[name] = fn
-        self.format = self._fn["gamut_exchange_format"]().decode("ascii")
+        self.format = self._fn["gamut_exchange_format"]().decode("ascii", "replace")
+        if self.format != FORMAT:
+            raise ValueError(f"{path} writes {safe(self.format)}, not {FORMAT}: it is a build of "
+                             "an earlier commit. Use a library built from the same checkout as "
+                             "this code.")
 
     def call(self, name: str, *args) -> _Error:
         """Calls one function, adding the error argument; raises
@@ -664,14 +671,14 @@ class Library:
         return Study(self, h)
 
     def open_study(self, path: str | os.PathLike[str]) -> Study:
-        """A study or prediction file, checked against the draft, as a study
-        the builders refuse."""
+        """A gamut/2 study or prediction file, checked, as a study the
+        builders refuse."""
         h = _H()
         self.call("gamut_exchange_open", _path(path), C.byref(h))
         return Study(self, h)
 
     def open_contract(self, path: str | os.PathLike[str]) -> Contract:
-        """A model contract file, checked against the draft. Opening it runs
+        """A gamut/2 model contract file, checked. Opening it runs
         nothing."""
         h = _H()
         self.call("gamut_exchange_open_contract", _path(path), C.byref(h))
@@ -679,7 +686,7 @@ class Library:
 
     def identify(self, path: str | os.PathLike[str]) -> int:
         """The reader a file declares, from its root alone: V1_DATA or
-        V1_MODEL (gamut/1, the gamut package), STUDY (open_study) or
+        V1_MODEL (gamut/1, gamut.open), STUDY (open_study) or
         CONTRACT (open_contract). Nothing else is checked: open the file
         before using it."""
         reader = C.c_int()

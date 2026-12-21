@@ -146,14 +146,14 @@ def check_received(python: str, folder: Path, work: Path) -> None:
                                for name in FILES)
     check(all(f"Marking: {MARKING}" in lines for lines in (runs, model, prediction)),
           "received.py: marking")
-    check({"gamut-draft/2 study duct-runs revision 1", "no prediction claimed",
+    check({"gamut/2 study duct-runs revision 1", "no prediction claimed",
            "speed in m/s, float64 [rows 3]", "wall in K, float64 [rows 3, axis station 3]"} <= runs,
           "received.py: runs.nc")
-    check({"gamut-draft/2 model contract duct-model revision 1",
+    check({"gamut/2 model contract duct-model revision 1",
            "cooling of type example.duct/1 takes speed, wall", "supplies heat_flux as output flux",
            "wall in K, float64 [rows 0, axis station 3]", "input condition from 280.0 to 500.0",
            "heat_flux in W m-2, float64 [rows 0]"} <= model, "received.py: model.nc")
-    check({"gamut-draft/2 study duct-flux revision 1",
+    check({"gamut/2 study duct-flux revision 1",
            "prediction claimed from model duct-model revision 1, query duct-runs revision 1",
            "heat_flux in W m-2, float64 [rows 2]"} <= prediction, "received.py: prediction.nc")
 

@@ -1,4 +1,4 @@
-// The C interface of the gamut-draft/2 exchange slice (gamut/exchange.h):
+// The C interface of the gamut/2 exchange slice (gamut/exchange.h):
 // each function checks the caller's counts and buffers, catches every
 // exception at the boundary and turns it into a gamut_error.
 #include "gamut/exchange.h"
@@ -37,7 +37,7 @@ using namespace gamut_core::exchange::capi;
 void room(std::size_t have, std::size_t most, const char* what) {
   if (have >= most) {
     throw Error("X11", std::string("the study already holds ") + std::to_string(have) + " " +
-                           what + ", the most this draft takes");
+                           what + ", the most gamut/2 takes");
   }
 }
 
@@ -547,7 +547,7 @@ void note_out(const KeyedNotes& notes, int64_t index, char* key, std::size_t key
 
 extern "C" {
 
-const char* gamut_exchange_format(void) { return ex::kDraftFormat; }
+const char* gamut_exchange_format(void) { return ex::kExchangeFormat; }
 
 int gamut_exchange_identify(const char* path, int* reader, gamut_error* err) {
   const gamut_core::internal::DeliverNotices notices;

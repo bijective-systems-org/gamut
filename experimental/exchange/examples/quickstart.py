@@ -1,4 +1,4 @@
-"""Three scalar observations, no supports: write a gamut-draft/2 study,
+"""Three scalar observations, no supports: write a gamut/2 study,
 reopen it, and read the row IDs, values and units back unchanged.
 
     python3 quickstart.py LIBRARY [--out NEW_DIR]
@@ -21,7 +21,7 @@ def output_dir(path: str | None):
     """A new directory at `path` that is kept, or a temporary one removed
     afterwards. An existing path is refused, never reused."""
     if path is None:
-        with tempfile.TemporaryDirectory(prefix="gamut-draft-") as tmp:
+        with tempfile.TemporaryDirectory(prefix="gamut-") as tmp:
             yield tmp
     else:
         os.mkdir(path)

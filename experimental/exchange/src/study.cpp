@@ -1,4 +1,4 @@
-// The validation of a gamut-draft/2 study (SPEC.md section 2), shared by
+// The validation of a gamut/2 study (SPEC.md section 2), shared by
 // the builder, the writer and the reader.
 #include "study.hpp"
 
@@ -18,7 +18,7 @@
 namespace gamut_core {
 namespace exchange {
 
-const char kDraftFormat[] = "gamut-draft/2";
+const char kExchangeFormat[] = "gamut/2";
 
 namespace {
 
@@ -63,7 +63,7 @@ void check_text(const std::optional<std::string>& value, const char* key, std::s
 
 void check_count(std::uint64_t n, std::size_t most, const std::string& what) {
   need(n <= most, "X11",
-       "the study holds " + std::to_string(n) + " " + what + "; this draft reads at most " +
+       "the study holds " + std::to_string(n) + " " + what + "; gamut/2 reads at most " +
            std::to_string(most),
        "");
 }
@@ -82,7 +82,7 @@ const T* find_named(const std::vector<T>& items, const std::string& name) {
 void check_size(const QuantityShape& shape, const std::string& path) {
   need(shape.size.fits(), "X11",
        path + ": its nonzero extents (rows, sites or cells, fixed axes) multiply to more than " +
-           std::to_string(kMaxValues) + ", the most values this draft reads",
+           std::to_string(kMaxValues) + ", the most values gamut/2 reads",
        path);
 }
 
@@ -312,7 +312,7 @@ PieceBytes piece_bytes(Piece piece, std::size_t dimensions) {
 // The cap on the bytes read in total.
 void check_bytes(std::uint64_t bytes) {
   need(bytes <= kMaxTotalBytes, "X11",
-       "the study holds " + std::to_string(bytes) + " bytes of values; this draft reads at most " +
+       "the study holds " + std::to_string(bytes) + " bytes of values; gamut/2 reads at most " +
            std::to_string(kMaxTotalBytes),
        "");
 }
@@ -497,7 +497,7 @@ void check_samples(std::uint64_t samples, const std::string& path,
                    const char* counted = "sites") {
   need(samples <= kMaxValues, "X11",
        path + " selects " + count_text(samples) + " " + counted +
-           " over its rows; this draft reads at most " + count_text(kMaxValues),
+           " over its rows; gamut/2 reads at most " + count_text(kMaxValues),
        path);
 }
 
@@ -597,7 +597,7 @@ void check_catalog_size(std::uint64_t instances, std::uint64_t sites, std::uint6
                         const std::string& path) {
   need(sites <= kMaxSites && instances <= kMaxSites, "X11",
        path + " has " + count_text(instances) + " instances of " + count_text(sites) +
-           " sites in all; this draft reads at most " + count_text(kMaxSites) + " sites",
+           " sites in all; gamut/2 reads at most " + count_text(kMaxSites) + " sites",
        path);
   need(instances <= sites, "X13",
        path + " has " + count_text(instances) + " instances and " + count_text(sites) +
@@ -624,7 +624,7 @@ void check_selecting_room(const Study& study, std::uint64_t rows, std::uint64_t 
   need(more <= kMaxTotalBytes - held, "X11",
        "the study holds " + std::to_string(held) + " bytes of values; " + path + " of " +
            std::to_string(more) + " bytes would take it past the " +
-           std::to_string(kMaxTotalBytes) + " this draft reads",
+           std::to_string(kMaxTotalBytes) + " gamut/2 reads",
        path);
 }
 
@@ -717,11 +717,11 @@ void check_moving_rows(const Support& s, std::size_t rows, const std::string& pa
 // At most kMaxSites cells and kMaxValues site references (X11).
 void check_cell_limits(std::uint64_t cells, std::uint64_t refs, const std::string& path) {
   need(cells <= kMaxSites, "X11",
-       path + " has " + count_text(cells) + " cells; this draft reads at most " +
+       path + " has " + count_text(cells) + " cells; gamut/2 reads at most " +
            count_text(kMaxSites),
        path);
   need(refs <= kMaxValues, "X11",
-       path + " has " + count_text(refs) + " cell site references; this draft reads at most " +
+       path + " has " + count_text(refs) + " cell site references; gamut/2 reads at most " +
            count_text(kMaxValues),
        path);
 }
@@ -933,7 +933,7 @@ void check_code_dtype(DType dtype, const std::string& path, const char* what) {
 void check_dictionary(const std::vector<std::string>& categories, const std::string& path) {
   need(categories.size() <= kMaxLabels, "X11",
        path + " has " + std::to_string(categories.size()) +
-           " categories; this draft reads at most " + std::to_string(kMaxLabels),
+           " categories; gamut/2 reads at most " + std::to_string(kMaxLabels),
        path);
   check_label_list(categories, path);
 }
@@ -1255,7 +1255,7 @@ MovingCounts moving_counts(const Support& s) {
 void check_moving_counts(const MovingCounts& c, const std::string& path) {
   need(c.instances <= kMaxSites && c.sites <= kMaxSites, "X11",
        path + " has " + count_text(c.instances) + " instances of " + count_text(c.sites) +
-           " sites; this draft reads at most " + count_text(kMaxSites) + " of each",
+           " sites; gamut/2 reads at most " + count_text(kMaxSites) + " of each",
        path);
   check_count(c.rows, kMaxRows, "rows");
   check_dimensions(c.dimensions, path);
@@ -1267,7 +1267,7 @@ void check_moving_counts(const MovingCounts& c, const std::string& path) {
   need(positions.fits(), "X11",
        path + ": its positions [instances, sites, dimensions] have nonzero extents multiplying "
               "to more than " +
-           count_text(kMaxValues) + ", the most values this draft reads",
+           count_text(kMaxValues) + ", the most values gamut/2 reads",
        path);
   need(c.sites >= 1, "X13", path + " has no sites; a moving support has at least one", path);
   need(c.rows == 0 || c.instances > 0, "X13",
@@ -1770,7 +1770,7 @@ void check_bound_layout(const Study& s, const char* rule) {
     // Half a domain is the study's own refusal (X2).
     need(q.role.empty() || q.lower || q.upper, rule,
          qp + " declares the role " + quoted(q.role) +
-             " without limits; an operation's input declares its domain",
+             " without limits; a row input requires both bounds",
          qp);
   }
   for (const RowLabel& l : s.labels) {
@@ -1791,7 +1791,7 @@ BindingCheck::BindingCheck(const Study& layout, std::size_t operations, const ch
     : layout_(layout), rule_(rule), type_rule_(type_rule) {
   need(operations != 0, rule, "no operation is bound; one or more are", "operation");
   need(operations <= kMaxOperations, "X11",
-       std::to_string(operations) + " operations are bound; this draft reads at most " +
+       std::to_string(operations) + " operations are bound; gamut/2 reads at most " +
            std::to_string(kMaxOperations),
        "operation");
 }
@@ -1804,7 +1804,7 @@ void BindingCheck::add(const std::string& name, const Binding& b) {
   const std::string ip = path + "/inputs";
   need(!b.inputs.empty(), rule_, path + " takes no input; an operation takes one or more", ip);
   need(b.inputs.size() <= kMaxPorts, "X11",
-       path + " takes " + std::to_string(b.inputs.size()) + " inputs; this draft reads at most " +
+       path + " takes " + std::to_string(b.inputs.size()) + " inputs; gamut/2 reads at most " +
            std::to_string(kMaxPorts),
        ip);
   std::set<std::string> own;
@@ -1830,7 +1830,7 @@ void BindingCheck::add(const std::string& name, const Binding& b) {
   need(!b.outputs.empty(), rule_, path + " gives no result; an operation gives one or more", op);
   need(b.outputs.size() <= kMaxPorts, "X11",
        path + " gives " + std::to_string(b.outputs.size()) +
-           " results; this draft reads at most " + std::to_string(kMaxPorts),
+           " results; gamut/2 reads at most " + std::to_string(kMaxPorts),
        op);
   for (const auto& out : b.outputs) {
     const std::string& result = out.first;
@@ -1898,7 +1898,7 @@ std::uint64_t site_bytes(std::size_t dimensions) {
 void check_site_counts(std::size_t sites, std::size_t coordinates, const std::string& path,
                        std::size_t dimensions) {
   need(sites <= kMaxSites, "X11",
-       path + " has " + std::to_string(sites) + " sites; this draft reads at most " +
+       path + " has " + std::to_string(sites) + " sites; gamut/2 reads at most " +
            std::to_string(kMaxSites),
        path);
   // The width first, so the product below is at most 3 x 2^24.
@@ -1933,7 +1933,7 @@ void check_support(const Support& s) {
     } else {
       need(s.instance_ids.size() <= kMaxSites, "X11",
            path + " has " + count_text(s.instance_ids.size()) +
-               " instances; this draft reads at most " + count_text(kMaxSites),
+               " instances; gamut/2 reads at most " + count_text(kMaxSites),
            path);
       check_geometry(s, path);
     }
@@ -1967,7 +1967,7 @@ void check_cell_bytes_with(const Study& study, std::size_t cells, std::size_t re
   // Bounded first, so the bytes below are exact and below 2^32.
   need(cells <= kMaxSites && refs <= kMaxValues, "X11",
        "a cell collection of " + count_text(cells) + " cells and " + count_text(refs) +
-           " site references is more than this draft reads: at most " + count_text(kMaxSites) +
+           " site references is more than gamut/2 reads: at most " + count_text(kMaxSites) +
            " cells and " + count_text(kMaxValues) + " references",
        "");
   const std::uint64_t held = total_bytes(study, study.rows.size(), has_reasons);
@@ -1977,7 +1977,7 @@ void check_cell_bytes_with(const Study& study, std::size_t cells, std::size_t re
        "the study holds " + std::to_string(held) + " bytes of values; " + count_text(cells) +
            " cells with " + count_text(refs) + " site references, " + std::to_string(more) +
            " bytes, would take it past the " + std::to_string(kMaxTotalBytes) +
-           " this draft reads",
+           " gamut/2 reads",
        "");
 }
 
@@ -2088,7 +2088,7 @@ void check_axis(const Axis& a) {
     need(a.labels.empty(), "X2", path + " is a coordinate axis and has no labels", path);
     need(a.coordinates.size() <= kMaxAxisLength, "X11",
          path + " has " + std::to_string(a.coordinates.size()) +
-             " coordinates; this draft reads at most " + std::to_string(kMaxAxisLength),
+             " coordinates; gamut/2 reads at most " + std::to_string(kMaxAxisLength),
          path);
     check_numbers(a.coordinates, "coordinate", path);
     // Equal coordinates are one position, however they are spelled: 0 and
@@ -2106,7 +2106,7 @@ void check_axis(const Axis& a) {
   need(a.units.empty() && a.coordinates.empty(), "X2",
        path + " is a label axis; it has labels, and neither coordinates nor units", path);
   need(a.labels.size() <= kMaxLabels, "X11",
-       path + " has " + std::to_string(a.labels.size()) + " labels; this draft reads at most " +
+       path + " has " + std::to_string(a.labels.size()) + " labels; gamut/2 reads at most " +
            std::to_string(kMaxLabels),
        path);
   check_label_list(a.labels, path);
@@ -2450,7 +2450,7 @@ QuantityShape check_quantity_shape(const Study& study, const Quantity& q) {
   }
   need(q.axes.size() <= kMaxQuantityAxes, "X11",
        path + " has " + std::to_string(q.axes.size()) +
-           " fixed axes; this draft reads at most " + std::to_string(kMaxQuantityAxes),
+           " fixed axes; gamut/2 reads at most " + std::to_string(kMaxQuantityAxes),
        path);
   std::set<std::string> seen;
   for (const std::string& axis : q.axes) {
@@ -2554,7 +2554,7 @@ void check_declaration(const Quantity& q, const std::string& role,
        path + ": the role" + named + " is not \"design\", \"condition\" or \"time\"", path);
   need(q.association == Association::Row, "X2",
        path + " is " + quantity_description(q) + " and declares the role" + named +
-           "; an input belongs to the rows alone, a scalar or array quantity",
+           "; only a row scalar or array can declare an input role",
        path);
   need(role != kTimeRole || q.axes.empty(), "X2",
        path + " has fixed axes and declares the role \"time\"; a time is a scalar quantity, one "
@@ -2664,7 +2664,7 @@ void check_correspondence(const Study& study, const Correspondence& c) {
            std::to_string(c.to_sites.size()) + " on the other",
        path);
   need(!c.from_sites.empty(), "X7", path + " has no pairs", path);
-  need(c.from_sites.size() <= kMaxSites, "X11", path + " has more pairs than this draft reads",
+  need(c.from_sites.size() <= kMaxSites, "X11", path + " has more pairs than gamut/2 reads",
        path);
   const auto check_side = [&](const std::vector<std::int64_t>& ids, const Support& s) {
     const std::vector<std::int64_t> known = sorted(s.site_ids);
@@ -2843,7 +2843,7 @@ void check_bytes_with(const Study& study, Piece piece, std::uint64_t n, std::siz
        "the study holds " + std::to_string(held) + " bytes of values; " + std::to_string(n) +
            " " + each.elements + " of " + std::to_string(each.unit) +
            " bytes each would take it past the " + std::to_string(kMaxTotalBytes) +
-           " this draft reads",
+           " gamut/2 reads",
        "");
 }
 

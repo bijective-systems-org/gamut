@@ -3,7 +3,7 @@
 // through hard links only, each object once; the supported shapes are
 // read with the core's Reader, or from the datasets themselves where it
 // takes one run of a changing mesh at a time, and a model's numbers by
-// read_operation_data, and handed to the draft's validation.
+// read_operation_data, and handed to the format's validation.
 #include "legacy.hpp"
 
 #include <hdf5.h>
@@ -302,7 +302,7 @@ std::string storage_problem(const File& f, const std::string& path, hid_t type, 
   if (!dset.valid()) return "cannot open the dataset";
   Id stored(H5Dget_type(dset.get()));
   if (!stored.valid() || H5Tequal(stored.get(), type) <= 0) {
-    return "the stored numeric type does not match the draft exactly";
+    return "the stored numeric type does not match gamut/2 exactly";
   }
   if (empty) return {};
   // Unallocated chunks can make unwritten cells look like observations.
@@ -341,7 +341,7 @@ std::string stored_note(hid_t object, const std::string& key, NoteValue& value) 
     return "not little-endian int64, IEEE float64 or fixed-length NUL-padded UTF-8 text, the "
            "types in which the gamut/1 writer stores a note";
   }
-  if (bytes > kMaxTextBytes) return "a note too long for a draft root attribute";
+  if (bytes > kMaxTextBytes) return "a note too long for a gamut/2 root attribute";
   std::string text(bytes, '\0');
   if (H5Aread(attr.get(), type.get(), &text[0]) < 0) return "the value cannot be read";
   if (text == std::string(1, '\0')) text.clear();
@@ -537,14 +537,14 @@ bool any_blocked(const LegacyPlan& plan) {
   return false;
 }
 
-const char kMachineryText[] = "dimension-scale machinery; the draft writes its own";
+const char kMachineryText[] = "dimension-scale machinery; gamut/2 writes its own";
 
 // Why an attribute outside the mapping is not carried.
 std::string other_attribute(const std::string& a) {
   static const std::map<std::string, const char*> known = {
       {"trained_on", "the data files a model was trained on: lineage the producing tool records, "
-                     "which the draft does not carry"},
-      {"evaluated_from", "the model file the data was evaluated from: lineage the draft does not "
+                     "which gamut/2 does not carry"},
+      {"evaluated_from", "the model file the data was evaluated from: lineage gamut/2 does not "
                          "carry"},
       {"axis", "the axis of a coordinate derivative or of a component this mapping does not "
                "carry"},
@@ -553,10 +553,10 @@ std::string other_attribute(const std::string& a) {
       {"output", "the output key belongs on a result in a model file"},
       {"_QuantizeBitRoundNumberOfSignificantBits",
        "a BitRound declaration, carried only on a floating result this mapping carries"},
-      {"_FillValue", "declares a fill value; the draft holds no fill values"},
-      {"_NCProperties", "netCDF provenance, which the draft writer does not carry"},
-      {"DIMENSION_LABELS", "netCDF machinery the draft does not carry"},
-      {"_nc3_strict", "netCDF machinery the draft does not carry"}};
+      {"_FillValue", "declares a fill value; gamut/2 holds no fill values"},
+      {"_NCProperties", "netCDF provenance, which gamut/2 writer does not carry"},
+      {"DIMENSION_LABELS", "netCDF machinery gamut/2 does not carry"},
+      {"_nc3_strict", "netCDF machinery gamut/2 does not carry"}};
   const auto it = known.find(a);
   return it != known.end() ? it->second : "an attribute this mapping does not carry";
 }
@@ -622,7 +622,7 @@ class Mapper {
     Verdict object{kBlocked, ""};
     std::function<Verdict(const std::string&)> attribute;
     if (n.path == "/") {
-      object = {kMapped, "the root group; the study's root in the draft"};
+      object = {kMapped, "the root group; the study's root in gamut/2"};
       attribute = [this](const std::string& a) { return root_attribute(a); };
     } else if (plain && name == "row") {
       values_.insert(n.path);
@@ -679,11 +679,11 @@ class Mapper {
           r && !position ? component_problem(n, *r, field.kind != nullptr) : std::string();
       const bool carried = r && field.kind && !position && !r->vector.empty() && component.empty();
       const bool units_ok = accepted([&] { check_units(units, path); });
-      const char* bad_units = "the units do not meet the draft's length or syntax rules";
+      const char* bad_units = "the units do not meet the format's length or syntax rules";
       values_.insert(n.path);
       std::string why;
       if (!accepted([&] { check_name(quantity, path); })) {
-        why = "the quantity name is outside the draft's rules";
+        why = "the quantity name is outside the format's rules";
       } else if (field.kind && internal::reserved_root_name(field.name)) {
         // A nested field can be valid in the source even though the
         // legacy writer reserves its name for a root object.
@@ -694,7 +694,7 @@ class Mapper {
                  !(dtype == DType::Float32 && (r || constant))) {
         why = "the source type cannot be restored for this role";
       } else if (position) {
-        why = "a derivative with respect to node position, which the draft does not declare";
+        why = "a derivative with respect to node position, which gamut/2 does not declare";
       } else if (!component.empty()) {
         why = component;
       } else if (model_file_ && input &&
@@ -835,9 +835,9 @@ class Mapper {
       values_.insert(n.path);
       const bool units_ok =
           accepted([&] { check_units(s_.mesh.coordinate_units, support_path(kLegacySupport)); });
-      const char* bad_units = "the units do not meet the draft's length or syntax rules";
+      const char* bad_units = "the units do not meet the format's length or syntax rules";
       std::string why = s_.mesh.coordinate_dtype != DType::Float64
-                            ? "float32 coordinates; the draft's points are float64 and nothing "
+                            ? "float32 coordinates; the format's points are float64 and nothing "
                               "is converted"
                             : !units_ok ? bad_units
                             : fixed_mesh() ? std::string() : coordinate_layout();
@@ -987,8 +987,8 @@ class Mapper {
     }
     if (!s_.generalisation_group.empty()) study.generalisation_group = s_.generalisation_group;
     if (s_.labels.size() > kMaxRowLabels) {
-      block("/", "too many row labels for this draft");
-      return unchecked("the study exceeds the draft limits");
+      block("/", "too many row labels for gamut/2");
+      return unchecked("the study exceeds gamut/2 limits");
     }
     for (const auto& l : s_.labels) {
       if (!label_table(l.name)) continue;
@@ -1016,8 +1016,8 @@ class Mapper {
     for (const auto& a : s_.arrays) {
       if (study.axes.size() >= kMaxAxes || a.length <= 0 ||
           static_cast<std::uint64_t>(a.length) > kMaxAxisLength) {
-        block("/" + a.name, "the number or length of array axes exceeds the draft limits");
-        return unchecked("the study exceeds the draft's limits");
+        block("/" + a.name, "the number or length of array axes exceeds gamut/2 limits");
+        return unchecked("the study exceeds the format's limits");
       }
       Axis axis;
       axis.kind = AxisKind::Index;
@@ -1026,7 +1026,7 @@ class Mapper {
       if (axis.name.size() > kMaxNameBytes) {
         block("/" + a.name, "the name of its index axis, the array's name followed by _d1, is "
                             "longer than the " + std::to_string(kMaxNameBytes) +
-                            " bytes a draft name holds");
+                            " bytes a gamut/2 name holds");
         continue;
       }
       if (s_.name_taken(axis.name)) {
@@ -1044,8 +1044,8 @@ class Mapper {
       const auto width = static_cast<std::size_t>(s_.mesh.axes);
       if (nodes > kMaxSites) {
         block("/mesh/node", "more than " + std::to_string(kMaxSites) +
-                                " nodes, the most sites a draft support holds");
-        return unchecked("the study exceeds the draft's limits");
+                                " nodes, the most sites a gamut/2 support holds");
+        return unchecked("the study exceeds the format's limits");
       }
       const std::string path = support_path(kLegacySupport);
       const ChangingCounts counts = changing_mesh() ? catalog_counts() : ChangingCounts();
@@ -1073,7 +1073,7 @@ class Mapper {
       } catch (const Error& e) {
         block(changing_mesh() ? "/mesh" : moving_mesh() ? "/mesh/coordinates" : "/mesh/node",
               "the support it maps to is refused: " + rule_text(e.rule()));
-        return unchecked("the study exceeds the draft's limits");
+        return unchecked("the study exceeds the format's limits");
       }
       Support mesh;
       mesh.name = kLegacySupport;
@@ -1130,7 +1130,7 @@ class Mapper {
         check_cell_bytes_with(study, cells, refs);
       } catch (const Error& e) {
         block("/mesh/cell", "the cells it maps to are refused: " + rule_text(e.rule()));
-        return unchecked("the study exceeds the draft's limits");
+        return unchecked("the study exceeds the format's limits");
       }
       Cells c;
       c.ids.resize(cells);
@@ -1146,8 +1146,8 @@ class Mapper {
     // and either width hold, before any code is read.
     if (mapped_mesh() && s_.mesh.labels.size() > kMaxMeshLabels) {
       block("/mesh", "more than " + std::to_string(kMaxMeshLabels) +
-                         " mesh labels, the most the draft holds");
-      return unchecked("the study exceeds the draft's limits");
+                         " mesh labels, the most gamut/2 holds");
+      return unchecked("the study exceeds the format's limits");
     }
     // Only a label on a mapped mesh is ever eligible.
     for (const internal::MeshLabel& ml : s_.mesh.labels) {
@@ -1166,7 +1166,7 @@ class Mapper {
         check_bytes_with(study, Piece::Label, codes);
       } catch (const Error& e) {
         block(at, "the mesh label it maps to is refused: " + rule_text(e.rule()));
-        return unchecked("the study exceeds the draft's limits");
+        return unchecked("the study exceeds the format's limits");
       }
       label.codes.resize(codes);
       try {
@@ -1212,14 +1212,14 @@ class Mapper {
     }
     if (study.quantities.size() > kMaxQuantities) {
       block("/", "more than " + std::to_string(kMaxQuantities) +
-                         " columns, the most quantities the draft holds");
-      return unchecked("the study exceeds the draft's limits");
+                         " columns, the most quantities gamut/2 holds");
+      return unchecked("the study exceeds the format's limits");
     }
     try {
       check_row_limits(study, rows_);
     } catch (const Error& e) {
       block(item_path(e.path()), "the study it maps to is refused: " + rule_text(e.rule()));
-      return unchecked("the study exceeds the draft's limits");
+      return unchecked("the study exceeds the format's limits");
     }
     const std::size_t n = static_cast<std::size_t>(rows_);
     const Selection all = Selection::all();
@@ -1580,7 +1580,7 @@ class Mapper {
                        : "");
     }
     if (parts != 0 && !changing && m.n_cells < 1) {
-      return "cell arrays without cells, which neither the draft nor the gamut/1 writer holds";
+      return "cell arrays without cells, which neither gamut/2 nor the gamut/1 writer holds";
     }
     const FieldKind& cell = *field_kind(Association::Cell);
     if (parts != 0 && changing && m.n_instances == 0 && !holds_fields(cell) &&
@@ -1593,7 +1593,7 @@ class Mapper {
              "writer stores them";
     }
     if (!m.coordinate_model.empty() || !m.coordinate_output.empty()) {
-      return "coordinates a model computes, which the draft does not declare";
+      return "coordinates a model computes, which gamut/2 does not declare";
     }
     if (model_file_ && !holds_fields(*field_kind(Association::Node)) && !holds_fields(cell)) {
       return "a mesh that locates no field result in this model";
@@ -1605,7 +1605,7 @@ class Mapper {
       return "a mesh without nodes, which the gamut/1 writer cannot restore";
     }
     if (m.axes < 1 || static_cast<std::size_t>(m.axes) > kMaxDimensions) {
-      return "coordinates of a width the draft does not hold";
+      return "coordinates of a width gamut/2 does not hold";
     }
     if (s_.name_taken(kLegacySupport)) {
       return std::string("the study already uses the name ") + kLegacySupport +
@@ -1835,7 +1835,7 @@ class Mapper {
   }
 
   // A cell array kept exactly: one axis of the length the mesh states, on
-  // its own dimension alone, stored in the draft's type. An empty changing
+  // its own dimension alone, stored in the format's type. An empty changing
   // catalog may hold no cell.
   Verdict cell_array(const CellPart& p, std::size_t k) const {
     std::string why = one_axis(p.array, cell_length(k), p.dimension);
@@ -1909,7 +1909,7 @@ class Mapper {
     const internal::MeshLabel* m = mesh_label(name);
     if (m == nullptr || m->where != k.where) return "a mesh label the source schema does not list";
     if (!accepted([&] { check_name(name, mesh_label_path(name)); })) {
-      return "the label name is outside the draft's rules";
+      return "the label name is outside the format's rules";
     }
     // A nested label can be valid in the source even though the legacy
     // writer reserves its name for a root object.
@@ -1972,7 +1972,7 @@ class Mapper {
     return {};
   }
 
-  // The HDF5 path of a draft refusal's path.
+  // The HDF5 path of a gamut/2 refusal's path.
   std::string item_path(const std::string& path) const {
     if (path.compare(0, 6, "label/") == 0) return "/" + path.substr(6);
     const std::string mesh_labels = "mesh_label/";
@@ -2074,7 +2074,7 @@ class Mapper {
   }
 
   // A per-key verdict keeps the inspection useful even when some other
-  // entry blocks the transfer. Keep at most the draft's budget of values.
+  // entry blocks the transfer. Keep at most the format's budget of values.
   Verdict public_notes(const Node& n, std::map<std::string, Verdict>& verdicts) {
     if (n.attrs.empty()) {
       return {kBlocked, "an empty notes group, which the gamut/1 writer cannot restore"};
@@ -2082,7 +2082,7 @@ class Mapper {
     Id group(H5Oopen(rd_.file().get(), n.path.c_str(), H5P_DEFAULT));
     if (!group.valid() || n.attrs.size() > kMaxKeyedNotes) {
       const std::string why = !group.valid() ? "the notes group cannot be opened"
-                                              : "too many public notes for the draft";
+                                              : "too many public notes for gamut/2";
       for (const auto& key : n.attrs) verdicts[key] = {kBlocked, why};
       return {kBlocked, why};
     }
@@ -2096,7 +2096,7 @@ class Mapper {
           count_note_bytes(bytes, key, value);
           keyed_notes_.emplace(key, std::move(value));
         } catch (const Error& e) {
-          why = "the draft refuses this note: " + rule_text(e.rule());
+          why = "gamut/2 refuses this note: " + rule_text(e.rule());
         }
       }
       verdicts[key] = why.empty() ? Verdict{kPreserved, "the note's key, type and value"}
@@ -2149,7 +2149,7 @@ class Mapper {
     if (model == nullptr) {
       why = "a model group the source schema does not list";
     } else if (!accepted([&] { check_name(id, "operation/" + id); })) {
-      why = "the model ID is outside the draft's rules for an operation name";
+      why = "the model ID is outside the format's rules for an operation name";
     } else {
       try {
         numbers_.emplace(id, read_operation_data(rd_.file(), n.path, model_bytes_, true));
@@ -2184,19 +2184,19 @@ class Mapper {
     if (text != read) return {kBlocked, "text the gamut/1 reader does not take as stored"};
     if (a == "type") {
       if (!accepted([&] { check_operator(text, "M2", path); })) {
-        return {kBlocked, "a type outside the draft's rules: 1 to " +
+        return {kBlocked, "a type outside the format's rules: 1 to " +
                               std::to_string(kMaxOperatorBytes) + " bytes of UTF-8 without NUL"};
       }
       return {kPreserved, "the operation's type, exactly; never resolved or run"};
     }
     if (a == "repr") {
       if (text.empty()) {
-        return {kBlocked, "an empty repr, which the gamut/1 reader takes as none and the draft "
+        return {kBlocked, "an empty repr, which the gamut/1 reader takes as none and gamut/2 "
                           "refuses"};
       }
       if (text.size() > kMaxReprBytes) {
         return {kBlocked, "a repr longer than the " + std::to_string(kMaxReprBytes) +
-                              " bytes the draft holds"};
+                              " bytes gamut/2 holds"};
       }
       return {kPreserved, "the operation's description, exactly"};
     }
@@ -2301,9 +2301,9 @@ class Mapper {
     if (a == "generalisation_group" && !s_.generalisation_group.empty()) {
       return {kPreserved, "the group label for holding out whole groups"};
     }
-    if (a == "format") return {kMapped, "gamut/1; the draft writes its own marker, gamut_draft"};
+    if (a == "format") return {kMapped, "gamut/1; gamut/2 declares gamut/2"};
     if (a == "kind") {
-      return s_.kind == "data" ? Verdict{kMapped, "a data file; a draft study has no content "
+      return s_.kind == "data" ? Verdict{kMapped, "a data file; a gamut/2 study has no content "
                                                   "attribute"}
                                : Verdict{kMapped, "a model file; a model contract: a layout of no "
                                                   "rows and an operation per model"};
@@ -2338,7 +2338,7 @@ class Mapper {
       }
       return s_.portion_marking.size() <= kMaxTextBytes
                  ? Verdict{kPreserved, "carried exactly as the study's marking"}
-                 : Verdict{kBlocked, "longer than a draft marking holds"};
+                 : Verdict{kBlocked, "longer than a gamut/2 marking holds"};
     }
     return {kBlocked, other_attribute(a)};
   }
@@ -2358,15 +2358,15 @@ class Mapper {
         }
         if (n.links > 1) return "reached by more than one hard link; an aliased object is not carried";
         if (moving_mesh()) {
-          return cells_ ? "not part of a moving mesh the draft carries"
-                        : "not part of a moving point cloud the draft carries";
+          return cells_ ? "not part of a moving mesh gamut/2 carries"
+                        : "not part of a moving point cloud gamut/2 carries";
         }
         if (changing_mesh()) {
-          return cells_ ? "not part of a changing mesh the draft carries"
-                        : "not part of a changing point cloud the draft carries";
+          return cells_ ? "not part of a changing mesh gamut/2 carries"
+                        : "not part of a changing point cloud gamut/2 carries";
         }
-        return cells_ ? "not part of a fixed mesh the draft carries"
-                      : "not part of a point cloud the draft carries";
+        return cells_ ? "not part of a fixed mesh gamut/2 carries"
+                      : "not part of a point cloud gamut/2 carries";
       }
       if (n.top == "/notes") {
         return "inside /notes, where the gamut/1 writer stores attributes only; not carried";
@@ -2385,7 +2385,7 @@ class Mapper {
           {"mesh", "a mesh and its fields; meshes are not mapped"},
           {"models", "models in a data file; only a model file's models become operations"},
           {"private", "a producer's private records, never interpreted or carried"},
-          {"VTKHDF", "a VTK view, which the draft does not carry"}};
+          {"VTKHDF", "a VTK view, which gamut/2 does not carry"}};
       if (s_.result(name) != nullptr) return "a result stored as a group, which this mapping does not carry";
       const auto it = groups.find(name);
       return it != groups.end() ? it->second : "a group gamut/1 does not define; not carried";

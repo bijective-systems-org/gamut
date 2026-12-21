@@ -1,5 +1,5 @@
 classdef Study < handle
-    %STUDY A gamut-draft/2 study: a new one to build (gamutexchange.newStudy),
+    %STUDY A gamut/2 study: a new one to build (gamutexchange.newStudy),
     %   one read from a file (gamutexchange.openStudy), which the builders
     %   refuse, or a read-only view of a contract's layout or a request's
     %   inputs, which keeps its owner alive.

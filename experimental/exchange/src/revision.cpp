@@ -1,4 +1,4 @@
-// A new revision of a gamut-draft/2 study (SPEC.md section 6): the rules
+// A new revision of a gamut/2 study (SPEC.md section 6): the rules
 // that decide whether a base and a batch compose, and the composition. Its
 // publication is publish.cpp's.
 #include "revision.hpp"
@@ -565,7 +565,7 @@ void same_axis(const Axis& base, const Axis& batch) {
   need(batch.size() == base.size() && batch.coordinates == base.coordinates &&
            batch.labels == base.labels, "R3",
        path + " has other positions in the batch than in the base, or the same in another "
-              "order; this draft does not realign axes",
+              "order; gamut/2 does not realign axes",
        path);
 }
 
@@ -628,7 +628,7 @@ void same_label(const RowLabel& base, const RowLabel& batch) {
        path);
   need(batch.categories == base.categories, "R3",
        path + " has other categories in the batch than in the base, or the same in another "
-              "order; this draft does not realign dictionaries",
+              "order; gamut/2 does not realign dictionaries",
        path);
 }
 
@@ -656,7 +656,7 @@ void same_mesh_label(const MeshLabel& base, const MeshLabel& batch, const Suppor
        path);
   need(batch.categories == base.categories, "R3",
        path + " has other categories in the batch than in the base, the same in another order, "
-              "or a dictionary in only one of them; this draft does not realign dictionaries",
+              "or a dictionary in only one of them; gamut/2 does not realign dictionaries",
        path);
   // Both inputs are valid and their sites or cells matched, so each label
   // holds one code per stored position and the map is a permutation of

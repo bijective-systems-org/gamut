@@ -39,7 +39,9 @@ class Generate(unittest.TestCase):
 
     def test_headers(self):
         lib, exchange = generate.modules(GAMUT_H, EXCHANGE_H, LINK)
-        self.assertTrue(lib.endswith('#[cfg(feature = "exchange")]\npub mod exchange;\n'))
+        # The exchange is always declared: no feature or build option gates it.
+        self.assertTrue(lib.endswith("\npub mod exchange;\n"))
+        self.assertNotIn("#[cfg(", lib + exchange)
         self.assertNotIn("gamut_exchange", lib)
         # gamut.h's types are imported, never declared a second time.
         self.assertIn("use crate::{gamut_error, gamut_tree};", exchange)

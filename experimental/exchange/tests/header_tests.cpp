@@ -1,4 +1,4 @@
-// Tests of the exchange draft's C++ interface, include/gamut/exchange.hpp,
+// Tests of the gamut/2 C++ interface, include/gamut/exchange.hpp,
 // linked to the shared library as a program using it would be: a first
 // study read back exactly, the shapes the core plans and the header holds
 // values to, zero and mixed shapes, refusals that change nothing, moving
@@ -166,7 +166,7 @@ void test_first_study() {
     CHECK(refused([&] { s.create(path); }) != "");   // never replaced
   }
   CHECK(gx::identify(path) == GAMUT_EXCHANGE_STUDY);
-  CHECK(gx::format() == "gamut-draft/2");
+  CHECK(gx::format() == "gamut/2");
 
   gx::Study opened = gx::open(path);
   const gx::StudyView s = opened;
