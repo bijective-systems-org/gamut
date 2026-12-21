@@ -6,6 +6,8 @@
   --gamut-blue: #0070dc;
   --gamut-ink: #16191d;
   --gamut-rule: #e3e7ec;
+  --gamut-row: #f3f3f5;
+  --gamut-column-rule: #e3e3e6;
   --md-primary-fg-color: #ffffff;          /* the header: the page's own white */
   --md-primary-fg-color--light: #ffffff;
   --md-primary-fg-color--dark: #ffffff;
@@ -21,6 +23,8 @@
   --gamut-blue: #74bff8;
   --gamut-ink: #e6edf3;
   --gamut-rule: #30363d;
+  --gamut-row: #161b22;
+  --gamut-column-rule: #30363d;
   --md-hue: 215;
   --md-default-bg-color: #0d1117;
   --md-primary-fg-color: #0d1117;
@@ -108,14 +112,45 @@
   color: var(--gamut-ink);
 }
 
-/* Tables: rules, not stripes. */
+/* Tables keep three horizontal rules as the rows wrap. */
 .md-typeset table:not([class]) {
-  border: 1px solid var(--gamut-rule);
+  border-collapse: collapse;
+  border: 0;
+  border-block: 1.5px solid var(--gamut-ink);
+  font-variant-numeric: tabular-nums;
   box-shadow: none;
 }
-.md-typeset table:not([class]) th {
-  background: var(--md-code-bg-color);
+.md-typeset table:not([class]) :is(th, td) {
+  padding: .36rem .6rem;
+  vertical-align: top;
+  border: 0;
+}
+.md-typeset table:not([class]) :is(th, td) + :is(th, td) {
+  border-inline-start: 1px solid var(--gamut-column-rule);
+}
+.md-typeset table:not([class]) thead th {
+  vertical-align: bottom;
+  border-bottom: 1px solid var(--gamut-ink);
   font-weight: 600;
+}
+.md-typeset table:not([class]) tbody tr:nth-child(even) {
+  background: var(--gamut-row);
+}
+.md-typeset table:not([class]) td[align="right"] {
+  white-space: nowrap;
+}
+.md-typeset p:has(> img[src*="/one-run"]) {
+  text-align: center;
+}
+
+/* At phone width use a stacked diagram so the type stays legible. */
+@media (max-width: 40em) {
+  .md-typeset img[src$="/languages.svg#only-light"] {
+    content: url("languages-small.svg");
+  }
+  .md-typeset img[src$="/languages-dark.svg#only-dark"] {
+    content: url("languages-small-dark.svg");
+  }
 }
 
 /* The footer: one line of copyright on the page's ground. */

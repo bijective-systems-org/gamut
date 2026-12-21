@@ -41,10 +41,20 @@ languages.
 
 <p align="center">
   <picture>
+    <source media="(max-width: 640px) and (prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/bijective-systems-org/gamut/main/docs/assets/languages-small-dark.svg">
+    <source media="(max-width: 640px)" srcset="https://raw.githubusercontent.com/bijective-systems-org/gamut/main/docs/assets/languages-small.svg">
     <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/bijective-systems-org/gamut/main/docs/assets/languages-dark.svg">
     <img src="https://raw.githubusercontent.com/bijective-systems-org/gamut/main/docs/assets/languages.svg" alt="Python (with the command line), MATLAB, Julia, C++, C and Rust each read and write a .gamut file through the C interface of the one C++ core; Fortran is planned." width="760">
   </picture>
 </p>
+
+## Inspect a file
+
+With the Python package installed, run `gamut info FILE` to see what a
+file declares and `gamut validate FILE` to check it. Both commands read
+either format. They leave the file unchanged and run no model.
+[Read the report](https://bijective-systems-org.github.io/gamut/inspect.html)
+or [write your first study](#first-file).
 
 ## Which format fits the study?
 
@@ -108,7 +118,7 @@ These are historical measurements of `gamut/1` files, made in October 2026
 from source commits that report Gamut 1.1.0. They do not measure Gamut 3.0.
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/bijective-systems-org/gamut/main/docs/assets/bench-study.svg" alt="File size and read times of Exodus II, CGNS and PhysicsNeMo-Mesh relative to Gamut 1.1.0, for a triangulated capsule geometry family and an XFOIL airfoil sweep. Every format uses the same mesh within each dataset." width="760">
+  <a href="https://raw.githubusercontent.com/bijective-systems-org/gamut/main/docs/assets/bench-study.svg"><img src="https://raw.githubusercontent.com/bijective-systems-org/gamut/main/docs/assets/bench-study.svg" alt="File size and read times of Exodus II, CGNS and PhysicsNeMo-Mesh relative to Gamut 1.1.0, for a triangulated capsule geometry family and an XFOIL airfoil sweep. Every format uses the same mesh within each dataset." width="760"></a>
 </p>
 
 The single-field read retrieves the pressure coefficient at every node

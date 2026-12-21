@@ -97,10 +97,10 @@ def draw(c: dict) -> str:
     o.append(f'<path d="M{CORE_X + STRIP} {core_y}v{core_h}" stroke="{c["edge"]}" stroke-width="1.5"/>')
     o.append(f'<text transform="translate({CORE_X + STRIP / 2 + 4.5:.1f} {H / 2:.1f}) rotate(-90)" '
              f'fill="{c["soft"]}" font-family="{FONT}" font-size="12.5" text-anchor="middle">'
-             f'C interface · gamut.h</text>')
+             f'C interface</text>')
     centre = CORE_X + STRIP + (CORE_W - STRIP) / 2
     o.append(text(centre, H / 2 - 4, "C++ core", c["ink"], size=18, weight=600))
-    o.append(text(centre, H / 2 + 18, "libgamut", c["soft"], size=12.5))
+    o.append(text(centre, H / 2 + 18, "Shared library", c["soft"], size=12.5))
     # The file, reached only through the core.
     o.append(arrow(CORE_X + CORE_W + 8, FILE_X - 8, H / 2, c["arrow"]))
     o.append(text((CORE_X + CORE_W + FILE_X) / 2, H / 2 - 12, "read · write", c["soft"], size=12.5))
@@ -111,7 +111,7 @@ def draw(c: dict) -> str:
     size = 76
     fx = FILE_X + (box_w - size) / 2
     o.append(mark(fx, top + 16, size))
-    o.append(text(FILE_X + box_w / 2, top + 16 + size + 26, ".gamut file", c["ink"], size=15, weight=600))
+    o.append(text(FILE_X + box_w / 2, top + 16 + size + 26, "gamut/1 · gamut/2", c["ink"], size=14, weight=600))
     o.append(text(FILE_X + box_w / 2, top + 16 + size + 46, "HDF5 as netCDF-4", c["soft"], size=12.5))
     o.append("</svg>")
     return "\n".join(o) + "\n"
