@@ -2309,8 +2309,8 @@ impl Study {
         name: &str,
         support: &str,
         dimension: Role,
-        categories: Option<&[&str]>,
         codes: &[C],
+        categories: Option<&[&str]>,
     ) -> Result<()> {
         // C reads a dictionary of no categories as no dictionary.
         if categories.is_some_and(<[&str]>::is_empty) {

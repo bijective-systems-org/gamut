@@ -1844,7 +1844,7 @@ fn mesh_labels_read_back_exactly() {
         // that is neither, the int32 fill value, a name holding a NUL, a
         // dictionary of no categories, which C would read as no dictionary.
         let zone = |s: &mut Study, at: &str, dimension: Role, codes: &[i32]| {
-            refused(s.add_mesh_label("zone", at, dimension, Some(&REGIONS), codes))
+            refused(s.add_mesh_label("zone", at, dimension, codes, Some(&REGIONS)))
         };
         assert_eq!(zone(&mut s, "plate", Role::Cell, &[2, 0, 1, 0]), "X5");
         assert_eq!(zone(&mut s, "plate", Role::Site, &[2, 0]), "X5");
@@ -1853,40 +1853,40 @@ fn mesh_labels_read_back_exactly() {
         assert_eq!(zone(&mut s, "hull", Role::Cell, &[2, 0]), "X3");
         assert_ne!(zone(&mut s, "plate", Role::Axis, &[2, 0]), "");
         assert_eq!(
-            refused(s.add_mesh_label("id", "plate", Role::Cell, None, &[-2147483647i32, 0])),
+            refused(s.add_mesh_label("id", "plate", Role::Cell, &[-2147483647i32, 0], None)),
             "X8"
         );
         assert_eq!(
-            refused(s.add_mesh_label("zone\0", "plate", Role::Cell, Some(&REGIONS), &[2i32, 0])),
+            refused(s.add_mesh_label("zone\0", "plate", Role::Cell, &[2i32, 0], Some(&REGIONS))),
             "error"
         );
         let no_categories = s
-            .add_mesh_label("zone", "plate", Role::Cell, Some(&[]), &[2i32, 0])
+            .add_mesh_label("zone", "plate", Role::Cell, &[2i32, 0], Some(&[]))
             .unwrap_err();
         assert_eq!(no_categories.rule(), "");
         assert!(no_categories.message().contains("no categories"));
         assert_eq!(mesh_labels(&s), 0);
 
-        s.add_mesh_label("zone", "plate", Role::Cell, Some(&REGIONS), &[2i32, 0])
+        s.add_mesh_label("zone", "plate", Role::Cell, &[2i32, 0], Some(&REGIONS))
             .unwrap();
-        s.add_mesh_label("region", "plate", Role::Site, None, &wide)
+        s.add_mesh_label("region", "plate", Role::Site, &wide, None)
             .unwrap();
-        s.add_mesh_label("tag", "plate", Role::Site, None, &narrow)
+        s.add_mesh_label("tag", "plate", Role::Site, &narrow, None)
             .unwrap();
-        s.add_mesh_label("probe", "probes", Role::Site, Some(&["only"]), &[0i64])
+        s.add_mesh_label("probe", "probes", Role::Site, &[0i64], Some(&["only"]))
             .unwrap();
         // Catalog order: five stored sites, three cells, IDs repeated.
-        s.add_mesh_label("station", "pipe", Role::Site, None, &STATIONS)
+        s.add_mesh_label("station", "pipe", Role::Site, &STATIONS, None)
             .unwrap();
-        s.add_mesh_label("part", "pipe", Role::Cell, Some(&REGIONS), &[1i32, 0, 1])
+        s.add_mesh_label("part", "pipe", Role::Cell, &[1i32, 0, 1], Some(&REGIONS))
             .unwrap();
         // A name is taken once, across labels and supports.
         assert_ne!(
-            refused(s.add_mesh_label("zone", "plate", Role::Site, None, &wide)),
+            refused(s.add_mesh_label("zone", "plate", Role::Site, &wide, None)),
             ""
         );
         assert_ne!(
-            refused(s.add_mesh_label("pipe", "plate", Role::Site, None, &wide)),
+            refused(s.add_mesh_label("pipe", "plate", Role::Site, &wide, None)),
             ""
         );
         assert_eq!(mesh_labels(&s), 6);
@@ -1956,13 +1956,13 @@ fn mesh_labels_read_back_exactly() {
             .set_changing_cells("none", &[0], &[], &[], &[0], &[])
             .unwrap();
         empty
-            .add_mesh_label("zone", "none", Role::Site, Some(&REGIONS), &[0i32; 0])
+            .add_mesh_label("zone", "none", Role::Site, &[0i32; 0], Some(&REGIONS))
             .unwrap();
         empty
-            .add_mesh_label("id", "none", Role::Cell, None, &[0i64; 0])
+            .add_mesh_label("id", "none", Role::Cell, &[0i64; 0], None)
             .unwrap();
         assert_eq!(
-            refused(empty.add_mesh_label("one", "none", Role::Cell, None, &[0i64])),
+            refused(empty.add_mesh_label("one", "none", Role::Cell, &[0i64], None)),
             "X5"
         );
         assert!(published_notice(&empty.create(&empty_path).unwrap()));
