@@ -716,8 +716,8 @@ meshes with cells. Run `ctest -R migration` in the build directory for all four.
 With `-DGAMUT_SANITIZE=ON`, preload the platform's sanitizer runtime
 when starting Python so it is active before Python opens the library.
 If you use a launcher for this, pass its absolute path to CMake as
-`Python3_EXECUTABLE`. CTest also supplies that path to the Python
-receiver through `GAMUT_TEST_PYTHON`.
+`Python3_EXECUTABLE`. CTest also supplies that path through
+`GAMUT_TEST_PYTHON` to both the Python receiver and `received.py`.
 
 ## Concepts
 

@@ -5,7 +5,9 @@ what they deliver as a separate client.
 
 Each DIR holds runs.nc, model.nc and prediction.nc delivered by another
 receiver (Rust, Julia, MATLAB); it is checked like the two run here and
-never written. Checks raise SystemExit, so they also hold under python -O.
+never written. examples/received.py then reports the Python receiver's
+files and refuses two it cannot inspect. Checks raise SystemExit, so they
+also hold under python -O.
 """
 
 from __future__ import annotations
@@ -23,9 +25,11 @@ SOURCE = str(Path(__file__).resolve().parents[3] / "python")
 os.environ["GAMUT_LIBRARY"] = LIB
 os.environ["PYTHONPATH"] = os.pathsep.join(filter(None, [SOURCE, os.environ.get("PYTHONPATH")]))
 sys.path.insert(0, SOURCE)
+import gamut  # noqa: E402
 from gamut import exchange  # noqa: E402
 
 PY_RECEIVER = Path(__file__).resolve().parents[1] / "examples" / "receiver.py"
+RECEIVED = PY_RECEIVER.with_name("received.py")
 FILES = ("runs.nc", "model.nc", "prediction.nc")
 
 MARKING = "Example data for the design team"
@@ -126,10 +130,47 @@ def check_delivered(folder: Path) -> None:
     check_prediction(prediction, "duct-flux", PREDICTED)
 
 
-def receive(command: list[str], folder: Path, status: int) -> None:
-    p = subprocess.run([*command, str(folder)], capture_output=True, timeout=300)
-    check(p.returncode == status, f"{command[-1]} {folder.name} exited {p.returncode}, not "
+def receive(command: list[str], path: Path, status: int) -> subprocess.CompletedProcess[bytes]:
+    p = subprocess.run([*command, str(path)], capture_output=True, timeout=300)
+    check(p.returncode == status, f"{command[-1]} {path.name} exited {p.returncode}, not "
           f"{status}; stderr: {p.stderr.decode(errors='replace')}")
+    return p
+
+
+def check_received(python: str, folder: Path, work: Path) -> None:
+    """examples/received.py reports each delivered file and stops at a file
+    it cannot inspect, changing none of them."""
+    command, kept = [python, str(RECEIVED)], snapshot(folder)
+    runs, model, prediction = ({line.strip() for line in
+                                receive(command, folder / name, 0).stdout.decode().splitlines()}
+                               for name in FILES)
+    check(all(f"Marking: {MARKING}" in lines for lines in (runs, model, prediction)),
+          "received.py: marking")
+    check({"gamut-draft/2 study duct-runs revision 1", "no prediction claimed",
+           "speed in m/s, float64 [rows 3]", "wall in K, float64 [rows 3, axis station 3]"} <= runs,
+          "received.py: runs.nc")
+    check({"gamut-draft/2 model contract duct-model revision 1",
+           "cooling of type example.duct/1 takes speed, wall", "supplies heat_flux as output flux",
+           "wall in K, float64 [rows 0, axis station 3]", "input ('condition', (280.0, 500.0))",
+           "heat_flux in W m-2, float64 [rows 0]"} <= model, "received.py: model.nc")
+    check({"gamut-draft/2 study duct-flux revision 1",
+           "prediction claimed from model duct-model revision 1, query duct-runs revision 1",
+           "heat_flux in W m-2, float64 [rows 2]"} <= prediction, "received.py: prediction.nc")
+
+    others = work / "received"
+    others.mkdir()
+    legacy, text = others / "legacy.gamut", others / "notes.txt"
+    with gamut.create(str(legacy), writer="receivers check", parameters={"x": "1"},
+                      scalars={"cl": "1"}) as study:
+        study.add_run({"x": 0.0, "cl": 0.0})
+    text.write_text("not a study\n")
+    unread = snapshot(others)
+    for path, says in ((legacy, "Open it with gamut.open."), (text, "Stopped.")):
+        p = receive(command, path, 1)
+        check(not p.stdout and says in p.stderr.decode(errors="replace"),
+              f"received.py refuses {path.name}")
+    check(snapshot(folder) == kept and snapshot(others) == unread,
+          "received.py leaves every file it reads unchanged")
 
 
 def answer(values: np.ndarray, units: str = "W m-2") -> exchange.Answer:
@@ -189,6 +230,7 @@ def main() -> None:
 
         for folder in (cpp, py, *map(Path, DELIVERED)):
             check_delivered(folder)
+        check_received(python, py, work)
         mixed(cpp, py, work)
 
 

@@ -18,6 +18,7 @@ Runnable examples of the `gamut-draft/2` interfaces. Start with
 | [regions.py](regions.py) | find inlet edges and their vertex IDs before the first run |
 | [components.py](components.py) | find the same vector component under two different field names |
 | [coupled.py](coupled.py) | two supports, a revision and a model contract for the C application |
+| [received.py](received.py) | what a file you received declares, without running its model |
 | [receiver.py](receiver.py) | the duct receiver in Python, through `gamut.exchange` |
 | [receiver.cpp](receiver.cpp) | the duct receiver in C++, through `gamut/exchange.hpp` |
 | [receiver.rs](../../../rust/gamut/examples/receiver.rs) | the duct receiver in Rust, through `gamut::exchange` |
@@ -32,81 +33,39 @@ Runnable examples of the `gamut-draft/2` interfaces. Start with
 | [exchange_ctypes.py](exchange_ctypes.py) | load the Python layer from this source tree |
 | [glue_test.py](glue_test.py) | checks that the glue refuses arrays it cannot pass faithfully, dense and packed |
 
-The Python receiver imports the package. The other Python examples load
-the same layer directly from this checkout and take the path to the
-library as an argument.
+The Python receiver and `received.py` import the package. The other
+Python examples load the same layer directly from this checkout and take
+the path to the library as an argument.
 
 ## Inspect a file you received
 
-With the draft enabled in the installed Python package, save this as
-`received.py` and run `python3 received.py FILE` on a trusted local
-file. You can inspect a model without installing its evaluator.
+[received.py](received.py) reports what a draft file declares. You can
+inspect a model without its evaluator. Save the script next to the file
+and use the exchange-enabled Python package from the same revision.
+If you built the core separately with `-DGAMUT_EXPERIMENTAL_EXCHANGE=ON`,
+set `GAMUT_LIBRARY` to its full path. From the folder with both files, run
 
-```python
-import sys
-
-from gamut import exchange
-from gamut.exchange import safe
-
-if len(sys.argv) != 2:
-    sys.exit("usage: python3 received.py FILE")
-path = sys.argv[1]
-try:
-    reader = exchange.identify(path)  # the root declarations alone
-    if reader in (exchange.V1_DATA, exchange.V1_MODEL):
-        sys.exit("A gamut/1 file. Open it with gamut.open.")
-    if reader not in (exchange.STUDY, exchange.CONTRACT):
-        sys.exit(f"This package has no reader for code {reader}.")
-    opened = (exchange.open_study if reader == exchange.STUDY else exchange.open_contract)(path)
-except exchange.ExchangeError as e:
-    sys.exit(f"Stopped. {e}")
-
-with opened:
-    model = reader == exchange.CONTRACT
-    layout = opened.layout() if model else opened
-    marking = layout.text("marking")
-    print(f"Marking: {safe(marking)}" if marking is not None else "No marking declared")
-    if model:
-        file_id, revision = opened.identity()
-        print(f"{exchange.FORMAT} model contract {safe(file_id)} revision {revision}")
-        for op in opened.operations():
-            print(f"  {safe(op.name)} of type {safe(op.type)} takes {safe(', '.join(op.inputs))}")
-            for result, key in op.results.items():
-                print(f"    supplies {safe(result)} as output {safe(key)}")
-    else:
-        claim = opened.attribution()
-        file_id = safe(opened.text("file_id") or "(no file_id)")
-        revision, _ = opened.revision()
-        version = f"revision {revision}" if revision is not None else "(no revision)"
-        print(f"{exchange.FORMAT} study {file_id} {version}")
-        print("  no prediction claimed" if claim is None else
-              f"  prediction claimed from model {safe(claim.model[0])} revision {claim.model[1]}, "
-              f"query {safe(claim.query[0])} revision {claim.query[1]}")
-    for name in layout.names(exchange.QUANTITIES):
-        units, _, dims = layout.describe(name)
-        shape = ", ".join(f"{role} {safe(dim)} {n}" if role != "row" else f"rows {n}"
-                          for role, dim, n in dims) or "constant"
-        print(f"  {safe(name)} in {safe(units)}, {layout.dtype(name)} [{shape}]")
-        for what, found in (("input", layout.input(name)), ("describes", layout.relation(name)),
-                            ("component", layout.component(name)), ("round_bits", layout.round_bits(name))):
-            if found is not None:
-                print(f"    {what} {safe(repr(found))}")
-    for name in layout.names(exchange.MESH_LABELS):
-        label = layout.mesh_label(name)
-        kind = f"{len(label.categories)} categories" if label.categories else "signed identifiers"
-        print(f"  label {safe(name)} on {label.dimension} of {safe(label.support)}, {kind}")
+```bash
+python3 received.py prediction.nc
 ```
 
+For the duct receiver's `prediction.nc` it prints the marking, the line
+`gamut-draft/2 study duct-flux revision 1`, the claim
+`prediction claimed from model duct-model revision 1, query duct-runs revision 1`
+and one line per quantity such as `heat_flux in W m-2, float64 [rows 2]`.
+For a model contract it lists each operation with its type, ordered
+inputs and result keys. The script exits with status 1 when it cannot
+inspect the file. For a `gamut/1` file it directs you to `gamut.open`.
+Read [opening files from outside](../../../docs/security.md) before you
+inspect a file you do not trust.
+
 `identify` reads the root declarations to choose a reader. Opening a
-draft file checks its contents before the script reports its marking.
-The script exits with status 1 for a rejected file or a `gamut/1` file.
-For the latter it directs you to `gamut.open`.
+draft file checks the whole file before the script reports anything.
 See [choosing a reader](../SPEC.md#11-choosing-a-reader).
 
-Look for the operation type, ordered inputs and result keys. An unknown
-operator can still be inspected. Only evaluate types and declarations
-your application understands. A contract has zero rows because it
-describes the data a caller will supply.
+An unknown operator can still be inspected. Only evaluate types and
+declarations your application understands. A contract has zero rows
+because it describes the data a caller will supply.
 See [interpreting model data](../SPEC.md#72-interpreting-model-data).
 
 A prediction names its sources. A study without that claim can still
@@ -290,6 +249,11 @@ to the Python study for rows 9007199254740993 and 7. An answer in
 `kW m-2` is refused by rule P9 and leaves no file. An attempt to replace
 an existing prediction is refused. The corrected answer, 108 and
 132.5 W m⁻², is published.
+
+It runs [received.py](received.py) on the three files of the Python
+receiver and checks the marker, marking, units, `station` axis and
+claim it reports. The script must exit 1 for a `gamut/1` file and for a
+file that is not HDF5, and leave every file it reads unchanged.
 
 MATLAB can read one folder as a second client. This runs the MATLAB tests
 and then reads `runs.nc`, `model.nc` and `prediction.nc` from the folder.
