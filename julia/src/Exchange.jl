@@ -41,9 +41,9 @@ cs(value) = throw(GamutError("", "text is required, not $(typeof(value))"))
 
 const NAME_SIZE = 256        # GAMUT_EXCHANGE_NAME_SIZE
 const TEXT_SIZE = 65536      # GAMUT_EXCHANGE_TEXT_SIZE
-# The collections names lists: GAMUT_EXCHANGE_SUPPORTS, _QUANTITIES, _AXES,
-# _ROW_LABELS, _MESH_LABELS
-const SUPPORTS, QUANTITIES, AXES, ROW_LABELS, MESH_LABELS = 1, 2, 4, 5, 6
+# The collections names lists: GAMUT_EXCHANGE_SUPPORTS, _QUANTITIES,
+# _CORRESPONDENCES, _AXES, _ROW_LABELS, _MESH_LABELS
+const SUPPORTS, QUANTITIES, CORRESPONDENCES, AXES, ROW_LABELS, MESH_LABELS = 1, 2, 3, 4, 5, 6
 # Why a value is missing: GAMUT_EXCHANGE_PRESENT, _NOT_OBSERVED, _FAILED,
 # _WITHHELD, _UNSPECIFIED
 const PRESENT, NOT_OBSERVED, FAILED, WITHHELD, UNSPECIFIED = 0x00, 0x01, 0x02, 0x03, 0x04
@@ -728,6 +728,34 @@ function declare_input!(s::Study, name, role; bounds=nothing)
     return nothing
 end
 
+"""    set_round_bits!(study, name, bits)    Records a result's BitRound mantissa count; `nothing` clears it. No value is rounded."""
+function set_round_bits!(s::Study, name, bits)
+    @call gamut_exchange_set_round_bits (Ptr{Cvoid}, Cstring, Cint, Int64) s cs(name) (bits === nothing ? 0 : 1) (bits === nothing ? 0 : int64(bits, "$name round_bits"))
+    return nothing
+end
+
+"""
+    set_relation!(study, name, of; statistic=nothing, q=nothing, method=nothing, with_respect_to=nothing)
+
+Declares the result `of` that quantity `name` describes, replacing any
+relation it had: a `statistic`, "std" or "quantile" with `q`, its
+probability, a `Float64`, and optionally the `method` that obtained it; or
+`with_respect_to`, the scalar input of a derivative. `of` and every part
+`nothing` clears it; a part given as "" is the core's to refuse.
+"""
+function set_relation!(s::Study, name, of; statistic=nothing, q=nothing, method=nothing, with_respect_to=nothing)
+    q === nothing || q isa Float64 ||
+        throw(GamutError("", "$name q: a Float64 is required, not $(repr(q)); nothing is converted"))
+    @call gamut_exchange_set_relation (Ptr{Cvoid}, Cstring, Ptr{UInt8}, Ptr{UInt8}, Ptr{UInt8}, Cint, Cdouble, Ptr{UInt8}) s cs(name) opt(of) opt(statistic) opt(method) (q === nothing ? 0 : 1) something(q, 0.0) opt(with_respect_to)
+    return nothing
+end
+
+"""    set_component!(study, name, vector, axis)    Names a field's vector and its component axis, "x", "y" or "z"; two `nothing`s clear both."""
+function set_component!(s::Study, name, vector, axis)
+    @call gamut_exchange_set_component (Ptr{Cvoid}, Cstring, Ptr{UInt8}, Ptr{UInt8}) s cs(name) opt(vector) opt(axis)
+    return nothing
+end
+
 """
     add_row_label!(study, name, role, categories, codes)
 
@@ -768,6 +796,29 @@ function add_mesh_label!(s::Study, name, support, dimension, codes; categories=n
     return nothing
 end
 
+"""    set_generalisation_group!(study, label)    Names a group row label as the study's generalisation group; `nothing` clears it."""
+set_generalisation_group!(s::Study, label) =
+    (@call gamut_exchange_set_generalisation_group (Ptr{Cvoid}, Ptr{UInt8}) s opt(label); nothing)
+
+"""    set_run_group!(study, name, label)    Names a group row label as a time input's run group; `nothing` clears it."""
+set_run_group!(s::Study, name, label) =
+    (@call gamut_exchange_set_run_group (Ptr{Cvoid}, Cstring, Ptr{UInt8}) s cs(name) opt(label); nothing)
+
+"""
+    add_correspondence!(study, name, from_support, to_support, from_sites, to_sites)
+
+The claim that site `from_sites[k]` of `from_support` is site `to_sites[k]`
+of `to_support`, Int64 site IDs paired by position, in the order given.
+"""
+function add_correspondence!(s::Study, name, from_support, to_support, from_sites, to_sites)
+    from, to = ids_of(from_sites, "$name from site IDs"), ids_of(to_sites, "$name to site IDs")
+    length(from) == length(to) ||
+        throw(GamutError("", "$name: $(length(from)) from site IDs and $(length(to)) to site IDs given; " *
+                             "each pair holds one of each"))
+    @call gamut_exchange_add_correspondence (Ptr{Cvoid}, Cstring, Cstring, Cstring, Ptr{Int64}, Ptr{Int64}, Int64) s cs(name) cs(from_support) cs(to_support) from to length(from)
+    return nothing
+end
+
 # --- new files ----------------------------------------------------------------------------
 
 """
@@ -778,6 +829,21 @@ publication ("" when it has none); a failure raises and publishes nothing.
 """
 create(s::Study, path::AbstractString) =
     notice(@call gamut_exchange_create (Ptr{Cvoid}, Cstring) s cs(path))
+
+"""
+    Exchange.create_revision(base, batch, revision, path)
+
+Publishes revision `revision` of `base` at a new path: its rows, then the
+rows of `batch`, a study of the same declarations without an identity.
+Returns `(appended, notice)`, the rows `batch` added and the core's notice
+after publication; a failure raises and publishes nothing. Neither study
+changes.
+"""
+function create_revision(base::Study, batch::Study, revision, path::AbstractString)
+    appended = Ref{Int64}(-1)
+    err = @call gamut_exchange_create_revision (Ptr{Cvoid}, Ptr{Cvoid}, Int64, Cstring, Ref{Int64}) base batch int64(revision, "revision") cs(path) appended
+    return (appended=appended[], notice=notice(err))
+end
 
 # An operation's numbers: named arrays kept in their type and packed in C
 # order with their size. An empty dictionary is C_NULL.
@@ -890,10 +956,11 @@ function rows(s::Study)
     return ids
 end
 
-"""    names(study, what)    The names of the SUPPORTS, QUANTITIES, AXES, ROW_LABELS or MESH_LABELS."""
+"""    names(study, what)    The names of the SUPPORTS, QUANTITIES, CORRESPONDENCES, AXES, ROW_LABELS or MESH_LABELS."""
 function names(s::Study, what::Integer)
-    what in (SUPPORTS, QUANTITIES, AXES, ROW_LABELS, MESH_LABELS) ||
-        throw(GamutError("", "names lists SUPPORTS, QUANTITIES, AXES, ROW_LABELS or MESH_LABELS, not $what"))
+    what in (SUPPORTS, QUANTITIES, CORRESPONDENCES, AXES, ROW_LABELS, MESH_LABELS) ||
+        throw(GamutError("", "names lists SUPPORTS, QUANTITIES, CORRESPONDENCES, AXES, ROW_LABELS or " *
+                             "MESH_LABELS, not $what"))
     n, buf, out = Ref{Int64}(0), zeros(UInt8, NAME_SIZE), String[]
     @call gamut_exchange_count (Ptr{Cvoid}, Cint, Ref{Int64}) s what n
     for i in 0:n[]-1
@@ -905,6 +972,8 @@ function names(s::Study, what::Integer)
             @call gamut_exchange_row_label (Ptr{Cvoid}, Int64, Ptr{UInt8}, Csize_t, Ptr{UInt8}, Csize_t, Ptr{Int64}, Ptr{Cint}, Ptr{Int64}) s i buf NAME_SIZE C_NULL 0 C_NULL C_NULL C_NULL
         elseif what == MESH_LABELS
             @call gamut_exchange_mesh_label (Ptr{Cvoid}, Int64, Ptr{UInt8}, Csize_t, Ptr{UInt8}, Csize_t, Ptr{Cint}, Ptr{Int64}, Ptr{Cint}, Ptr{Int64}) s i buf NAME_SIZE C_NULL 0 C_NULL C_NULL C_NULL C_NULL
+        elseif what == CORRESPONDENCES
+            @call gamut_exchange_correspondence (Ptr{Cvoid}, Int64, Ptr{UInt8}, Csize_t, Ptr{UInt8}, Csize_t, Ptr{UInt8}, Csize_t, Ptr{Int64}) s i buf NAME_SIZE C_NULL 0 C_NULL 0 C_NULL
         else
             @call gamut_exchange_axis (Ptr{Cvoid}, Int64, Ptr{UInt8}, Csize_t, Ptr{Cint}, Ptr{UInt8}, Csize_t, Ptr{Int64}) s i buf NAME_SIZE C_NULL C_NULL 0 C_NULL
         end
@@ -964,6 +1033,66 @@ function input(s::Study, name)
     @call gamut_exchange_quantity_input (Ptr{Cvoid}, Int64, Ref{Cint}, Ptr{UInt8}, Csize_t, Ref{Cint}, Ref{Cdouble}, Ref{Cdouble}) s find(s, QUANTITIES, name) declared role NAME_SIZE limited lower upper
     declared[] == 0 && return nothing
     return (from_buffer(role), limited[] == 0 ? nothing : (lower[], upper[]))
+end
+
+"""    round_bits(study, name)    The BitRound mantissa count declared for a result, or `nothing`."""
+function round_bits(s::Study, name)
+    present, bits = Ref{Cint}(0), Ref{Int64}(0)
+    @call gamut_exchange_quantity_round_bits (Ptr{Cvoid}, Int64, Ref{Cint}, Ref{Int64}) s find(s, QUANTITIES, name) present bits
+    return present[] == 0 ? nothing : bits[]
+end
+
+"""
+    relation(study, name)
+
+`(of, statistic, q, method, with_respect_to)` of the relation a quantity
+declares, each part `nothing` when not declared, or `nothing` without one.
+"""
+function relation(s::Study, name)
+    present, has_q, q = Ref{Cint}(0), Ref{Cint}(0), Ref{Cdouble}(0)
+    of, statistic, method, wrt = (zeros(UInt8, NAME_SIZE) for _ in 1:4)
+    @call gamut_exchange_quantity_relation (Ptr{Cvoid}, Int64, Ref{Cint}, Ptr{UInt8}, Csize_t, Ptr{UInt8}, Csize_t, Ptr{UInt8}, Csize_t, Ref{Cint}, Ref{Cdouble}, Ptr{UInt8}, Csize_t) s find(s, QUANTITIES, name) present of NAME_SIZE statistic NAME_SIZE method NAME_SIZE has_q q wrt NAME_SIZE
+    present[] == 0 && return nothing
+    # C writes "" for a part not declared; the core never holds an empty one.
+    part(buf) = (t = from_buffer(buf); isempty(t) ? nothing : t)
+    return (of=from_buffer(of), statistic=part(statistic), q=has_q[] == 0 ? nothing : q[], method=part(method),
+            with_respect_to=part(wrt))
+end
+
+"""    component(study, name)    `(vector, axis)` of a field's vector component, or `nothing`."""
+function component(s::Study, name)
+    present, vector, axis = Ref{Cint}(0), zeros(UInt8, NAME_SIZE), zeros(UInt8, NAME_SIZE)
+    @call gamut_exchange_quantity_component (Ptr{Cvoid}, Int64, Ref{Cint}, Ptr{UInt8}, Csize_t, Ptr{UInt8}, Csize_t) s find(s, QUANTITIES, name) present vector NAME_SIZE axis NAME_SIZE
+    return present[] == 0 ? nothing : (vector=from_buffer(vector), axis=from_buffer(axis))
+end
+
+"""    run_group(study, name)    The group row label a time input names as its run group, or `nothing`."""
+function run_group(s::Study, name)
+    present, label = Ref{Cint}(0), zeros(UInt8, NAME_SIZE)
+    @call gamut_exchange_quantity_run_group (Ptr{Cvoid}, Int64, Ref{Cint}, Ptr{UInt8}, Csize_t) s find(s, QUANTITIES, name) present label NAME_SIZE
+    return present[] == 0 ? nothing : from_buffer(label)
+end
+
+"""    generalisation_group(study)    The group row label the study names as its generalisation group, or `nothing`."""
+function generalisation_group(s::Study)
+    present, label = Ref{Cint}(0), zeros(UInt8, NAME_SIZE)
+    @call gamut_exchange_get_generalisation_group (Ptr{Cvoid}, Ref{Cint}, Ptr{UInt8}, Csize_t) s present label NAME_SIZE
+    return present[] == 0 ? nothing : from_buffer(label)
+end
+
+"""
+    correspondence(study, name)
+
+`(from_support, to_support, from_sites, to_sites)` of a correspondence, its
+Int64 site ID pairs in stored order.
+"""
+function correspondence(s::Study, name)
+    i = find(s, CORRESPONDENCES, name)
+    from, to, n = zeros(UInt8, NAME_SIZE), zeros(UInt8, NAME_SIZE), Ref{Int64}(0)
+    @call gamut_exchange_correspondence (Ptr{Cvoid}, Int64, Ptr{UInt8}, Csize_t, Ptr{UInt8}, Csize_t, Ptr{UInt8}, Csize_t, Ref{Int64}) s i C_NULL 0 from NAME_SIZE to NAME_SIZE n
+    from_sites, to_sites = Vector{Int64}(undef, n[]), Vector{Int64}(undef, n[])
+    @call gamut_exchange_correspondence_pairs (Ptr{Cvoid}, Int64, Ptr{Int64}, Ptr{Int64}, Int64) s i from_sites to_sites n[]
+    return (from_support=from_buffer(from), to_support=from_buffer(to), from_sites=from_sites, to_sites=to_sites)
 end
 
 """    constant(study, name)    A constant's one value in its stored type."""

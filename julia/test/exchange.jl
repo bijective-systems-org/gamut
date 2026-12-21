@@ -1,6 +1,7 @@
 # The opt-in gamut-draft/2 exchange from Julia: a study written and read
 # back in its exact shapes, element types and IDs; row and mesh labels in
-# their dictionaries and code widths; moving and changing supports, their
+# their dictionaries and code widths; keyed notes, quantity declarations, group
+# links and correspondences kept through a reopen and a revision; moving and changing supports, their
 # cells and packed fields read in the caller's row order; a model contract inspected without
 # running anything; a request answered by the test and published, with and
 # without a categorical input; and the refusals, which publish nothing. GAMUT_LIBRARY names a
@@ -200,6 +201,130 @@ mktempdir() do tmp
             @test zone.dimension == "cells" && zone.categories == ["inlet", "wall", "missing"]
             @test zone.codes == Int32[1, 0] && eltype(zone.codes) == Int32
             @test refusal(() -> X.row_label(s, "region")) isa GamutError
+        end
+    end
+
+    @testset "declarations are kept through publication and a revision" begin
+        first_path, second_path = joinpath(tmp, "flow-1.nc"), joinpath(tmp, "flow-2.nc")
+        # The base and its batch: the same declarations, the batch without an identity.
+        function flow(rows; identity=true, bits=20)
+            n = length(rows)
+            s = X.new_study()
+            if identity
+                X.set_text!(s, "file_id", "flow")
+                X.set_revision!(s, 1)
+                X.set_notes!(s, Dict("operator" => "", "serial" => BIG, "gain" => 0.5))
+            end
+            X.set_text!(s, "marking", MARKING)
+            X.set_rows!(s, rows)
+            X.add_row_label!(s, "rig", "group", ["a", "b"], Int32[k % 2 for k in 1:n])
+            X.add_support!(s, "inlet", "m", Int64[4, BIG], [0.0 0.0; 1.0 0.0])
+            X.add_support!(s, "outlet", "m", Int64[6, BIG + 1], [0.0 1.0; 1.0 1.0])
+            X.add_correspondence!(s, "across", "inlet", "outlet", Int64[BIG, 4], Int64[BIG + 1, 6])
+            X.add_typed_quantity!(s, "time", "s", collect(1.0:n))
+            X.declare_input!(s, "time", "time")
+            X.set_run_group!(s, "time", "rig")
+            X.add_typed_quantity!(s, "speed", "m/s", collect(2.0:n + 1))
+            X.declare_input!(s, "speed", "condition")
+            for name in ("lift", "lift_q90", "lift_dspeed")
+                X.add_typed_quantity!(s, name, "N", collect(10.0:n + 9))
+            end
+            X.set_round_bits!(s, "lift", bits)
+            X.set_relation!(s, "lift_q90", "lift"; statistic="quantile", q=0.9, method="bootstrap")
+            X.set_relation!(s, "lift_dspeed", "lift"; with_respect_to="speed")
+            for (name, axis) in (("u_x", "x"), ("u_y", "y"))
+                X.add_typed_quantity!(s, name, "m/s", fill(1.5, n, 2); support="inlet")
+                X.set_component!(s, name, "velocity", axis)
+            end
+            X.set_generalisation_group!(s, "rig")
+            return s
+        end
+        quantile = (of="lift", statistic="quantile", q=0.9, method="bootstrap", with_respect_to=nothing)
+        function declared(s)
+            notes = X.notes(s)
+            @test notes == Dict("operator" => "", "serial" => BIG, "gain" => 0.5)
+            @test notes["operator"] === "" && notes["serial"] === BIG
+            @test X.round_bits(s, "lift") === Int64(20)
+            @test X.relation(s, "lift_q90") == quantile
+            @test X.relation(s, "lift_dspeed") ==
+                  (of="lift", statistic=nothing, q=nothing, method=nothing, with_respect_to="speed")
+            @test X.component(s, "u_x") == (vector="velocity", axis="x")
+            @test X.component(s, "u_y") == (vector="velocity", axis="y")
+            @test X.run_group(s, "time") == "rig" && X.generalisation_group(s) == "rig"
+            # What a quantity does not declare reads as nothing.
+            @test X.round_bits(s, "lift_q90") === nothing && X.relation(s, "lift") === nothing
+            @test X.component(s, "speed") === nothing && X.run_group(s, "speed") === nothing
+            @test X.names(s, X.CORRESPONDENCES) == ["across"]
+            c = X.correspondence(s, "across")
+            # The pairs in the order given, neither side sorted, each ID exact.
+            @test c == (from_support="inlet", to_support="outlet", from_sites=Int64[BIG, 4], to_sites=Int64[BIG + 1, 6])
+            @test eltype(c.from_sites) == Int64 && eltype(c.to_sites) == Int64
+        end
+
+        s = flow(Int64[1, BIG])
+        declared(s)
+        # Each clears to nothing and is declared again.
+        X.set_round_bits!(s, "lift", nothing)
+        X.set_relation!(s, "lift_q90", nothing)
+        X.set_component!(s, "u_y", nothing, nothing)
+        X.set_run_group!(s, "time", nothing)
+        X.set_generalisation_group!(s, nothing)
+        @test X.round_bits(s, "lift") === nothing && X.relation(s, "lift_q90") === nothing
+        @test X.component(s, "u_y") === nothing && X.run_group(s, "time") === nothing
+        @test X.generalisation_group(s) === nothing
+        X.set_round_bits!(s, "lift", 20)
+        X.set_relation!(s, "lift_q90", "lift"; statistic="quantile", q=0.9, method="bootstrap")
+        X.set_component!(s, "u_y", "velocity", "y")
+        X.set_run_group!(s, "time", "rig")
+        X.set_generalisation_group!(s, "rig")
+        # Refused before the core reads anything.
+        for (bad, why) in ((() -> X.set_round_bits!(s, "lift", 20.0), "integer within Int64"),
+                           (() -> X.set_relation!(s, "lift_q90", "lift"; statistic="quantile", q=1), "Float64"),
+                           (() -> X.set_component!(s, "u_x", :velocity, "x"), "text is required"),
+                           (() -> X.set_run_group!(s, "time", "r\0g"), "NUL"),
+                           (() -> X.add_correspondence!(s, "back", "outlet", "inlet", Int64[6], Int64[4, BIG]), "each pair"),
+                           (() -> X.add_correspondence!(s, "back", "outlet", "inlet", Int32[6], Int32[4]), "Int64"),
+                           (() -> X.add_correspondence!(s, "back", "outlet", "inlet", Float64[6], Float64[4]), "Int64"))
+            e = refusal(bad)
+            @test e isa GamutError && isempty(e.rule) && occursin(why, e.message)
+        end
+        # An empty part is given, never taken for nothing: the core refuses it.
+        @test rule(() -> X.set_relation!(s, "lift_q90", "lift"; statistic="", q=0.9)) == "X2"
+        @test rule(() -> X.set_component!(s, "u_x", "", "x")) == "X2"
+        @test rule(() -> X.set_run_group!(s, "time", "")) == "X3"
+        @test rule(() -> X.set_generalisation_group!(s, "")) == "X3"
+        @test rule(() -> X.set_relation!(s, "lift_q90", "lift"; statistic="quantile", q=1.0)) == "X7"
+        @test rule(() -> X.set_round_bits!(s, "lift", 52)) == "X2"
+        @test rule(() -> X.set_round_bits!(s, "speed", 20)) == "X2"          # an input
+        @test X.names(s, X.CORRESPONDENCES) == ["across"]
+        declared(s)                                                            # each refusal changed nothing
+        @test published(X.create(s, first_path))
+        X.release(s)
+
+        X.open_study(first_path) do base
+            declared(base)
+            batch = flow(Int64[3]; identity=false)
+            @test rule(() -> X.create_revision(base, batch, 1, second_path)) == "R1"
+            other = flow(Int64[3]; identity=false, bits=21)
+            @test rule(() -> X.create_revision(base, other, 2, second_path)) == "R3"
+            X.release(other)
+            @test rule(() -> X.create_revision(base, batch, 2, first_path)) !== nothing     # occupied
+            @test !isfile(second_path)
+            appended, notice = X.create_revision(base, batch, 2, second_path)
+            @test appended === Int64(1) && published(notice)
+            @test rule(() -> X.create_revision(base, batch, 2, second_path)) !== nothing    # never replaced
+            X.release(batch)
+            e = refusal(() -> X.create_revision(base, batch, 3, joinpath(tmp, "flow-3.nc")))
+            @test e isa GamutError && occursin("released", e.message)
+        end
+        @test X.open_study(X.revision, first_path) == (1, nothing)
+
+        X.open_study(second_path) do r
+            @test X.revision(r) == (2, 1) && X.text(r, "file_id") == "flow"
+            @test X.rows(r) == Int64[1, BIG, 3]
+            @test X.row_label(r, "rig").codes == Int32[1, 0, 1]
+            @test X.block(r, "lift", X.rows(r)).values == [10.0, 11.0, 10.0]
+            declared(r)
         end
     end
 
