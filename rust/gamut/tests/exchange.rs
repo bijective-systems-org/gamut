@@ -4,16 +4,17 @@
 //! a model contract inspected and applied, with a request that outlives its
 //! sources and answers corrected after a refusal, cells and row labels
 //! carried exactly through a study and a request, moving and changing
-//! geometry with its cells and packed fields, and semantic declarations read
-//! back and carried through a revision.
+//! geometry with its cells and packed fields, mesh labels on sites and
+//! cells, and semantic declarations read back and carried through a
+//! revision.
 use std::collections::BTreeMap;
 use std::path::Path;
 
 use gamut::exchange::{
     self, Answer, Axis, Catalog, Cells, ChangingCells, Code, Codes, Collection, Component,
-    Correspondence, Dimension, Dtype, Identity, MovingSupport, Note, Numbers, NumbersView,
-    Operation, Reader, Reason, Relation, Role, RowLabel, Selection, Span, Study, StudyView,
-    SupportInfo, SupportKind,
+    Correspondence, Dimension, Dtype, Identity, MeshLabel, MovingSupport, Note, Numbers,
+    NumbersView, Operation, Reader, Reason, Relation, Role, RowLabel, Selection, Span, Study,
+    StudyView, SupportInfo, SupportKind,
 };
 
 // A folder of its own per test, removed at the end.
@@ -1782,6 +1783,199 @@ fn moving_and_changing_geometry_reads_back_exactly() {
     empty.add_changing_support("none", &nothing, &[]).unwrap();
     assert_eq!(empty.catalog("none").unwrap(), nothing);
     assert_eq!(empty.selection("none", &[]).unwrap().row_offsets, [0]);
+}
+
+// --- mesh labels -----------------------------------------------------------------------
+
+const REGIONS: [&str; 3] = ["wall", "inlet", "unused"];
+// One signed ID per stored site of the pipe's catalog.
+const STATIONS: [i64; 5] = [7, 7, -3, LARGE_ROW, 0];
+
+fn mesh_labels(s: &StudyView) -> usize {
+    s.names(Collection::MeshLabels).unwrap().len()
+}
+
+fn mesh_label(
+    support: &str,
+    dimension: Role,
+    categories: Option<&[&str]>,
+    codes: Codes,
+) -> MeshLabel {
+    MeshLabel {
+        support: support.into(),
+        dimension,
+        categories: categories.map(|c| c.iter().map(|&c| c.into()).collect()),
+        codes,
+    }
+}
+
+// Signed IDs and dictionary positions on the sites and cells of fixed and
+// changing supports, each in its width and the support's order. The plate's
+// cells are stored 7 then 3 and their codes differ, so no reordering passes.
+#[test]
+fn mesh_labels_read_back_exactly() {
+    let dir = Folder::new("mesh-labels");
+    let (path, empty_path) = (dir.path("labels.nc"), dir.path("empty.nc"));
+    // The ends of each width; i64::MIN is two below the int64 fill value.
+    let wide = [i64::MIN, -LARGE_ROW, LARGE_ROW, i64::MAX];
+    let narrow = [i32::MIN, -1, 0, i32::MAX];
+    {
+        let mut s = Study::new().unwrap();
+        s.set_text("marking", Some(MARKING)).unwrap();
+        s.set_rows(&[LARGE_ROW, 3, 8]).unwrap();
+        add_plate(&mut s, &plate_cells());
+        s.add_support("probes", "m", 2, &[1], &[0.5, 0.5]).unwrap();
+        s.add_changing_support("pipe", &pipe(), &PIPE_SELECTORS)
+            .unwrap();
+        let c = pipe_cells();
+        s.set_changing_cells(
+            "pipe",
+            &c.instance_offsets,
+            &c.cells.ids,
+            &c.cells.types,
+            &c.cells.offsets,
+            &c.cells.node_ids,
+        )
+        .unwrap();
+
+        // Each refusal adds nothing: the plate's four site codes given to its
+        // two cells and two cell codes to its sites, a position outside the
+        // dictionary, cells on a point set, an unknown support, a dimension
+        // that is neither, the int32 fill value, a name holding a NUL, a
+        // dictionary of no categories, which C would read as no dictionary.
+        let zone = |s: &mut Study, at: &str, dimension: Role, codes: &[i32]| {
+            refused(s.add_mesh_label("zone", at, dimension, Some(&REGIONS), codes))
+        };
+        assert_eq!(zone(&mut s, "plate", Role::Cell, &[2, 0, 1, 0]), "X5");
+        assert_eq!(zone(&mut s, "plate", Role::Site, &[2, 0]), "X5");
+        assert_eq!(zone(&mut s, "plate", Role::Cell, &[3, 0]), "X7");
+        assert_eq!(zone(&mut s, "probes", Role::Cell, &[0]), "X14");
+        assert_eq!(zone(&mut s, "hull", Role::Cell, &[2, 0]), "X3");
+        assert_ne!(zone(&mut s, "plate", Role::Axis, &[2, 0]), "");
+        assert_eq!(
+            refused(s.add_mesh_label("id", "plate", Role::Cell, None, &[-2147483647i32, 0])),
+            "X8"
+        );
+        assert_eq!(
+            refused(s.add_mesh_label("zone\0", "plate", Role::Cell, Some(&REGIONS), &[2i32, 0])),
+            "error"
+        );
+        let no_categories = s
+            .add_mesh_label("zone", "plate", Role::Cell, Some(&[]), &[2i32, 0])
+            .unwrap_err();
+        assert_eq!(no_categories.rule(), "");
+        assert!(no_categories.message().contains("no categories"));
+        assert_eq!(mesh_labels(&s), 0);
+
+        s.add_mesh_label("zone", "plate", Role::Cell, Some(&REGIONS), &[2i32, 0])
+            .unwrap();
+        s.add_mesh_label("region", "plate", Role::Site, None, &wide)
+            .unwrap();
+        s.add_mesh_label("tag", "plate", Role::Site, None, &narrow)
+            .unwrap();
+        s.add_mesh_label("probe", "probes", Role::Site, Some(&["only"]), &[0i64])
+            .unwrap();
+        // Catalog order: five stored sites, three cells, IDs repeated.
+        s.add_mesh_label("station", "pipe", Role::Site, None, &STATIONS)
+            .unwrap();
+        s.add_mesh_label("part", "pipe", Role::Cell, Some(&REGIONS), &[1i32, 0, 1])
+            .unwrap();
+        // A name is taken once, across labels and supports.
+        assert_ne!(
+            refused(s.add_mesh_label("zone", "plate", Role::Site, None, &wide)),
+            ""
+        );
+        assert_ne!(
+            refused(s.add_mesh_label("pipe", "plate", Role::Site, None, &wide)),
+            ""
+        );
+        assert_eq!(mesh_labels(&s), 6);
+        assert!(published_notice(&s.create(&path).unwrap()));
+    }
+
+    let s = exchange::open(&path).unwrap();
+    assert_eq!(
+        s.names(Collection::MeshLabels).unwrap(),
+        ["part", "probe", "region", "station", "tag", "zone"]
+    );
+    assert_eq!(
+        s.mesh_label("zone").unwrap(),
+        mesh_label(
+            "plate",
+            Role::Cell,
+            Some(&REGIONS),
+            Codes::Int32(vec![2, 0])
+        )
+    );
+    assert_eq!(
+        s.mesh_label("region").unwrap(),
+        mesh_label("plate", Role::Site, None, Codes::Int64(wide.to_vec()))
+    );
+    assert_eq!(
+        s.mesh_label("tag").unwrap(),
+        mesh_label("plate", Role::Site, None, Codes::Int32(narrow.to_vec()))
+    );
+    assert_eq!(
+        s.mesh_label("probe").unwrap(),
+        mesh_label("probes", Role::Site, Some(&["only"]), Codes::Int64(vec![0]))
+    );
+    assert_eq!(
+        s.mesh_label("station").unwrap(),
+        mesh_label("pipe", Role::Site, None, Codes::Int64(STATIONS.to_vec()))
+    );
+    assert_eq!(
+        s.mesh_label("part").unwrap(),
+        mesh_label(
+            "pipe",
+            Role::Cell,
+            Some(&REGIONS),
+            Codes::Int32(vec![1, 0, 1])
+        )
+    );
+    // A mesh label is no row label, and a support no mesh label.
+    assert_ne!(refused(s.row_label("zone")), "");
+    assert_ne!(refused(s.mesh_label("plate")), "");
+
+    // A catalog of no sites and no cells, which only a study of no rows
+    // holds: its labels hold no codes, with or without a dictionary.
+    {
+        let mut empty = Study::new().unwrap();
+        empty.set_text("marking", Some(MARKING)).unwrap();
+        empty.set_rows(&[]).unwrap();
+        let nothing = Catalog {
+            units: "m".into(),
+            dimensions: 2,
+            instance_ids: Vec::new(),
+            geometry: vec![0],
+            site_ids: Vec::new(),
+            points: Vec::new(),
+            group: None,
+        };
+        empty.add_changing_support("none", &nothing, &[]).unwrap();
+        empty
+            .set_changing_cells("none", &[0], &[], &[], &[0], &[])
+            .unwrap();
+        empty
+            .add_mesh_label("zone", "none", Role::Site, Some(&REGIONS), &[0i32; 0])
+            .unwrap();
+        empty
+            .add_mesh_label("id", "none", Role::Cell, None, &[0i64; 0])
+            .unwrap();
+        assert_eq!(
+            refused(empty.add_mesh_label("one", "none", Role::Cell, None, &[0i64])),
+            "X5"
+        );
+        assert!(published_notice(&empty.create(&empty_path).unwrap()));
+    }
+    let empty = exchange::open(&empty_path).unwrap();
+    assert_eq!(
+        empty.mesh_label("zone").unwrap(),
+        mesh_label("none", Role::Site, Some(&REGIONS), Codes::Int32(Vec::new()))
+    );
+    assert_eq!(
+        empty.mesh_label("id").unwrap(),
+        mesh_label("none", Role::Cell, None, Codes::Int64(Vec::new()))
+    );
 }
 
 // --- declarations and revisions --------------------------------------------------------

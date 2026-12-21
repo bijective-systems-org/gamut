@@ -17,12 +17,13 @@
 //! string holding a NUL byte, which C would cut short; values whose shape is
 //! not the one the core plans for them, or a moving support's points not
 //! arranged [instances, sites, dimensions]; a correspondence's site IDs in
-//! lists of different lengths, which C reads at one count; a dictionary
+//! lists of different lengths, which C reads at one count; a mesh label's
+//! dictionary of no categories, which C reads as no dictionary; a dictionary
 //! entry read as another kind or element type. The core decides everything
 //! else.
 //!
-//! Values keep their element type (f64, f32 or i64), and a row label's codes
-//! their width (i32 or i64). Values travel in C order with their shape, the
+//! Values keep their element type (f64, f32 or i64), and a row or mesh
+//! label's codes their width (i32 or i64). Values travel in C order with their shape, the
 //! last dimension fastest; row, site and cell IDs are exact i64. Nothing is converted, reshaped, reordered or filled in. The
 //! library computes no prediction: the application reads a request,
 //! computes, and returns answers for the core to check and publish.
@@ -88,7 +89,8 @@ mod code {
     impl Sealed for i64 {}
 }
 
-/// The width a row label stores its codes in, kept as given: i32 or i64.
+/// The width a row or mesh label stores its codes in, kept as given: i32 or
+/// i64.
 pub trait Code: Element + code::Sealed {}
 impl Code for i32 {}
 impl Code for i64 {}
@@ -450,8 +452,9 @@ pub struct ChangingCells {
     pub instance_offsets: Vec<i64>,
 }
 
-/// A row label's codes, one per row in row order, in the width they are
-/// stored with.
+/// A label's codes in the width they are stored with: a row label's one per
+/// row in row order, a mesh label's one per site or cell in its support's
+/// order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Codes {
     Int32(Vec<i32>),
@@ -464,6 +467,19 @@ pub enum Codes {
 pub struct RowLabel {
     pub role: String,
     pub categories: Vec<String>,
+    pub codes: Codes,
+}
+
+/// A mesh label: the support it labels, its sites ([`Role::Site`]) or its
+/// cells ([`Role::Cell`]), and a code for each stored site or cell in the
+/// support's order, catalog order on a changing support. With categories
+/// each code is the position of its category in the ordered dictionary;
+/// with none (`None`), a signed identifier.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MeshLabel {
+    pub support: String,
+    pub dimension: Role,
+    pub categories: Option<Vec<String>>,
     pub codes: Codes,
 }
 
@@ -1613,28 +1629,20 @@ impl StudyView {
                 e,
             )
         })?;
-        let categories = (0..n_categories)
-            .map(|k| {
-                let mut category = [0u8; NAME_SIZE];
-                call(|e| unsafe {
-                    x::gamut_exchange_row_label_category(
-                        s,
-                        index,
-                        k,
-                        category.as_mut_ptr().cast(),
-                        NAME_SIZE,
-                        ptr::null_mut(),
-                        e,
-                    )
-                })?;
-                Ok(string(&category))
-            })
-            .collect::<Result<_>>()?;
-        let codes = match dtype {
-            sys::GAMUT_INT32 => Codes::Int32(self.codes(index, n)?),
-            sys::GAMUT_INT64 => Codes::Int64(self.codes(index, n)?),
-            _ => return Err(unknown("code width", dtype)),
-        };
+        let categories = categories(n_categories, |k, category, e| unsafe {
+            x::gamut_exchange_row_label_category(
+                s,
+                index,
+                k,
+                category,
+                NAME_SIZE,
+                ptr::null_mut(),
+                e,
+            )
+        })?;
+        let codes = label_codes(dtype, n, &|width, codes, capacity, n, e| unsafe {
+            x::gamut_exchange_row_label_codes(s, index, width, codes, capacity, n, e)
+        })?;
         Ok(RowLabel {
             role: string(&role),
             categories,
@@ -1642,22 +1650,59 @@ impl StudyView {
         })
     }
 
-    // The n codes of row label `index`, in the width C it stores them in.
-    fn codes<C: Code>(&self, index: i64, n: i64) -> Result<Vec<C>> {
-        let mut codes = vec![C::default(); size(n)?];
-        let mut n = 0;
+    /// A mesh label, its codes in the width they are stored with.
+    pub fn mesh_label(&self, name: &str) -> Result<MeshLabel> {
+        let (s, index) = (self.handle(), self.find(Collection::MeshLabels, name)?);
+        let mut support = [0u8; NAME_SIZE];
+        let (mut dimension, mut n_categories, mut dtype, mut n) = (0, 0, 0, 0);
         call(|e| unsafe {
-            x::gamut_exchange_row_label_codes(
-                self.handle(),
+            x::gamut_exchange_mesh_label(
+                s,
                 index,
-                C::DTYPE,
-                out(&mut codes).cast(),
-                count(codes.len()),
+                ptr::null_mut(),
+                0,
+                support.as_mut_ptr().cast(),
+                NAME_SIZE,
+                &mut dimension,
+                &mut n_categories,
+                &mut dtype,
                 &mut n,
                 e,
             )
         })?;
-        Ok(codes)
+        let categories = categories(n_categories, |k, category, e| unsafe {
+            x::gamut_exchange_mesh_label_category(
+                s,
+                index,
+                k,
+                category,
+                NAME_SIZE,
+                ptr::null_mut(),
+                e,
+            )
+        })?;
+        // C counts no categories for a label without a dictionary.
+        let categories = (!categories.is_empty()).then_some(categories);
+        // The core gives the codes for the support and dimension it labels.
+        let codes = label_codes(dtype, n, &|width, codes, capacity, n, e| unsafe {
+            x::gamut_exchange_mesh_label_codes(
+                s,
+                index,
+                support.as_ptr().cast(),
+                dimension,
+                width,
+                codes,
+                capacity,
+                n,
+                e,
+            )
+        })?;
+        Ok(MeshLabel {
+            support: string(&support),
+            dimension: Role::of(dimension)?,
+            categories,
+            codes,
+        })
     }
 
     /// What a prediction from a contract claims made it; none for any other
@@ -2243,6 +2288,46 @@ impl Study {
                 self.s,
                 name.as_ptr(),
                 role.as_ptr(),
+                p.as_ptr(),
+                count(p.len()),
+                C::DTYPE,
+                codes.as_ptr().cast(),
+                count(codes.len()),
+                e,
+            )
+        })
+    }
+
+    /// A mesh label on the sites ([`Role::Site`]) or the cells
+    /// ([`Role::Cell`]) of `support`: a code for each stored site or cell in
+    /// the support's order, catalog order on a changing support, stored in
+    /// the width C. With categories each code is the position of its
+    /// category in the ordered dictionary; with none (`None`), a signed
+    /// identifier.
+    pub fn add_mesh_label<C: Code>(
+        &mut self,
+        name: &str,
+        support: &str,
+        dimension: Role,
+        categories: Option<&[&str]>,
+        codes: &[C],
+    ) -> Result<()> {
+        // C reads a dictionary of no categories as no dictionary.
+        if categories.is_some_and(<[&str]>::is_empty) {
+            return Err(Error::new(
+                "",
+                format!("{name}: a dictionary of no categories given; give at least one, or None for signed identifiers"),
+            ));
+        }
+        let (name, support) = (c(name)?, c(support)?);
+        let categories = c_all(categories.unwrap_or_default())?;
+        let p = pointers(&categories);
+        call(|e| unsafe {
+            x::gamut_exchange_add_mesh_label(
+                self.s,
+                name.as_ptr(),
+                support.as_ptr(),
+                dimension.code(),
                 p.as_ptr(),
                 count(p.len()),
                 C::DTYPE,
@@ -3023,6 +3108,43 @@ fn or_null(s: &Option<CString>) -> *const c_char {
 fn string(buffer: &[u8]) -> String {
     let end = buffer.iter().position(|&b| b == 0).unwrap_or(buffer.len());
     String::from_utf8_lossy(&buffer[..end]).into_owned()
+}
+
+// A label's n dictionary entries in order, as `read` copies entry k into a
+// buffer of NAME_SIZE bytes.
+fn categories(
+    n: i64,
+    read: impl Fn(i64, *mut c_char, *mut sys::gamut_error) -> c_int,
+) -> Result<Vec<String>> {
+    (0..n)
+        .map(|k| {
+            let mut category = [0u8; NAME_SIZE];
+            call(|e| read(k, category.as_mut_ptr().cast(), e))?;
+            Ok(string(&category))
+        })
+        .collect()
+}
+
+// A label's code reader: given the width asked for, a buffer of that width
+// and its capacity in elements, it copies the codes and sets their count.
+type CodeReader<'a> =
+    dyn Fn(c_int, *mut c_void, i64, *mut i64, *mut sys::gamut_error) -> c_int + 'a;
+
+// A label's n codes in the width dtype names, as `read` copies them.
+fn label_codes(dtype: c_int, n: i64, read: &CodeReader<'_>) -> Result<Codes> {
+    fn fill<C: Code>(n: i64, read: &CodeReader<'_>) -> Result<Vec<C>> {
+        let mut codes = vec![C::default(); size(n)?];
+        let capacity = count(codes.len());
+        let buffer = out(&mut codes).cast::<c_void>();
+        let mut written = 0i64;
+        call(|e| read(C::DTYPE, buffer, capacity, &mut written, e))?;
+        Ok(codes)
+    }
+    match dtype {
+        sys::GAMUT_INT32 => fill(n, read).map(Codes::Int32),
+        sys::GAMUT_INT64 => fill(n, read).map(Codes::Int64),
+        _ => Err(unknown("code width", dtype)),
+    }
 }
 
 // A string the core owns, or "" for NULL.
