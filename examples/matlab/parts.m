@@ -1,7 +1,8 @@
 %PARTS Reading only what you need: rows by condition, nodes by zone.
 %   Runs are chosen with a small expression language and nodes by a mesh
-%   label. Values arrive in the units they were stored in; this program
-%   converts pressure to kPa and speed to km/h for display.
+%   label. Values arrive in the units they were stored in. This program
+%   writes pressure relative to the free stream, and converts pressure to
+%   kPa and speed to km/h for display.
 %   examples/08_selecting_parts.py and the Julia and C++ examples are the
 %   same program and print the same lines. Positions count from 1.
 %   cylinderRing and cylinderPressure are beside this file.
@@ -19,8 +20,9 @@ study.setMesh(points, cells, struct('surface', surface));
 for speed = [10 20 40]
     for gamma = [0 2 4]
         q = 0.5 * 1.225 * speed^2;                              % dynamic pressure, air at sea level
+        cp = cylinderPressure(t, r, 1, gamma / speed);          % the helper has free stream speed 1
         study.addRun(struct('gamma', gamma, 'speed', speed, 'status', 'converged'), ...
-            'fields', struct('p', q * cylinderPressure(t, r, 1, gamma)));
+            'fields', struct('p', q * cp));                     % relative to the free stream
     end
 end
 study.close();

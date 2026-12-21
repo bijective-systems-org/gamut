@@ -1,8 +1,9 @@
 // Reading only what you need: rows by condition, nodes by zone.
 //
 // Runs are chosen with a small expression language and nodes by a mesh
-// label. Values arrive in the units they were stored in; this program
-// converts pressure to kPa and speed to km/h for display.
+// label. Values arrive in the units they were stored in. This program
+// writes pressure relative to the free stream, and converts pressure to
+// kPa and speed to km/h for display.
 // examples/08_selecting_parts.py and the MATLAB and Julia examples are the
 // same program and print the same lines.
 //
@@ -32,8 +33,8 @@ int main() {
   for (const double speed : {10.0, 20.0, 40.0}) {
     for (const double gamma : {0.0, 2.0, 4.0}) {
       const double q = 0.5 * 1.225 * speed * speed;  // dynamic pressure, air at sea level
-      std::vector<double> p = pressure(g.t, g.r, 1.0, gamma);
-      for (double& v : p) v *= q;
+      std::vector<double> p = pressure(g.t, g.r, 1.0, gamma / speed);  // the helper has free stream speed 1
+      for (double& v : p) v *= q;                    // relative to the free stream
       study.add_run({{"gamma", gamma}, {"speed", speed}, {"status", "converged"}}, {{"p", p}});
     }
   }

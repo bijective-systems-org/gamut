@@ -1,8 +1,9 @@
 # Reading only what you need: rows by condition, nodes by zone.
 #
 # Runs are chosen with a small expression language and nodes by a mesh
-# label. Values arrive in the units they were stored in; this program
-# converts pressure to kPa and speed to km/h for display.
+# label. Values arrive in the units they were stored in. This program
+# writes pressure relative to the free stream, and converts pressure to
+# kPa and speed to km/h for display.
 # examples/08_selecting_parts.py and the MATLAB and C++ examples are the
 # same program and print the same lines. Positions count from 1.
 using GamutFile
@@ -21,8 +22,9 @@ GamutFile.create("parts.gamut"; writer="example parts", mesh="shared", per="fixe
     GamutFile.set_mesh!(study; points, cells, labels=Dict("surface" => surface))
     for speed in (10.0, 20.0, 40.0), gamma in (0.0, 2.0, 4.0)
         q = 0.5 * 1.225 * speed^2                               # dynamic pressure, air at sea level
+        cp = pressure(t, r; gamma=gamma / speed)                # the helper has free stream speed 1
         GamutFile.add_run!(study, Dict("gamma" => gamma, "speed" => speed, "status" => "converged");
-                       fields=Dict("p" => q .* pressure(t, r; gamma)))
+                       fields=Dict("p" => q .* cp))             # relative to the free stream
     end
 end
 

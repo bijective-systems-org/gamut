@@ -3,9 +3,11 @@
 A study file can be much larger than memory. Reads name what they want:
 runs by a condition, and nodes or cells by position or by zone.
 
-The example writes pressure on the cylinder of
-[one mesh](02-one-mesh.md) at three speeds and three circulations, then
-reads the wall pressure of some of the runs and prints it in kilopascals.
+The example writes pressure around the cylinder of
+[one mesh](02-one-mesh.md) at three free stream speeds and three
+circulations, then reads the wall pressure of some of the runs and prints
+it in kilopascals. Pressure is relative to the free stream, so a negative
+value is below the free stream pressure.
 
 ## Reading
 
@@ -105,7 +107,7 @@ Each prints:
 
 ```text
 chosen: 4 runs
-wall pressure: 4 runs x 48 nodes, lowest -5.833 kPa
+wall pressure: 4 runs x 48 nodes, lowest -3.003 kPa
 speeds in km/h: 72.0 72.0 144.0 144.0
 ```
 
@@ -130,9 +132,9 @@ codes count from 0 in every language, so a name's code is its place in
 ### Units
 
 Gamut returns each value in its stored units. This example wrote
-`p` in pascals and `speed` in metres per second. The program divides
+`p` in pascals and `speed` in meters per second. The program divides
 pressure by 1000 to display kilopascals and multiplies speed by 3.6 to
-display kilometres per hour.
+display kilometers per hour.
 
 For a file from someone else, check the declaration first. In Python,
 `study.describe("p")["units"]` gives the pressure unit as written.
