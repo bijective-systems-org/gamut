@@ -15,6 +15,9 @@ std::unique_ptr<Writer> begin_evaluation(const Reader& model, const std::string&
                                          bool per_run) {
   const Schema& s = model.schema();
   if (s.kind != "model") throw Error("E16", "only a model file is evaluated");
+  if (s.file_id.empty()) {
+    throw Error("E2", "evaluation needs the model file's file_id to record evaluated_from", "file_id");
+  }
   const std::string per = s.mesh.kind.empty() ? "fixed" : per_run ? "run" : s.mesh.per;
   auto w = Writer::create(out_path, "gamut evaluate", s.mesh.kind, per);
   try {
@@ -24,7 +27,7 @@ std::unique_ptr<Writer> begin_evaluation(const Reader& model, const std::string&
                            std::make_pair("portion_marking", s.portion_marking)}) {
       if (!kv.second.empty()) w->set_attribute(kv.first, kv.second);
     }
-    if (!s.file_id.empty()) w->set_attribute("evaluated_from", s.file_id);
+    w->set_attribute("evaluated_from", s.file_id);
     for (const auto& l : s.labels) {
       const auto it = s.tables.find(l.category);
       w->declare_label(l.name, l.role,

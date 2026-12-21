@@ -419,6 +419,11 @@ void use_declared_rounding(Result& r) {
 }
 
 std::unique_ptr<Writer> Writer::open_append(const std::string& path) {
+  return open_append(path, std::string());
+}
+
+std::unique_ptr<Writer> Writer::open_append(const std::string& path,
+                                            const std::string& evaluated_from) {
   std::unique_ptr<Writer> w(new Writer());
   w->path_ = path;
   // The lock first, so the file cannot change between these checks and the
@@ -431,6 +436,22 @@ std::unique_ptr<Writer> Writer::open_append(const std::string& path) {
     w->schema_ = load_schema(f, path);
     need(w->schema_.kind == "data", "E16",
          "runs are appended to data files, and \"" + path + "\" is a model file");
+    // A model's answers take rows only from the same model file's answers,
+    // and other files take none of them.
+    const std::string& has = w->schema_.evaluated_from;
+    if (has != evaluated_from) {
+      throw Error("", evaluated_from.empty()
+                          ? "\"" + path + "\" holds answers evaluated from the model file \"" + has +
+                                "\" (its evaluated_from); runs join it only from a file evaluated "
+                                "from the same model file, through append"
+                          : "\"" + path + "\" names " +
+                                (has.empty() ? std::string("no model file")
+                                             : "the model file \"" + has + "\"") +
+                                " in evaluated_from, and the rows were evaluated from \"" +
+                                evaluated_from + "\"; append joins files evaluated from the same "
+                                "model file",
+                  "evaluated_from");
+    }
     w->filters_ = pipeline_of(f.dataset_info("/row", false));
     w->datasets_ready_ = true;
     w->schema_.mesh.set_done = !w->schema_.mesh.kind.empty();
@@ -582,6 +603,9 @@ void Writer::set_attribute(const std::string& name, const std::string& value) {
   need(allowed.count(name) == 1 || special, "",
        "\"" + name + "\" is not one of title, license, references, source, portion_marking" +
            std::string(model_ ? ", trained_on" : ", evaluated_from"));
+  // The rows an append takes were checked against the file's evaluated_from.
+  need(!(session_ && name == "evaluated_from"), "",
+       "evaluated_from is set when a file is created, and an append keeps it", name);
   need(valid_utf8(value), "E3", name + " is not valid UTF-8");
   need(value.size() <= max_root_text_bytes(name), "",
        name + " is " + std::to_string(value.size()) + " bytes, and holds at most " +

@@ -635,6 +635,22 @@ def _echo_model(path, per="fixed"):
         m.add_model("echo", Echo(), ["x", "coordinates"])
 
 
+@pytest.mark.parametrize("missing", [True, False])
+def test_evaluation_needs_a_model_identity(tmp_path, monkeypatch, missing):
+    import h5py
+    gamut.register_model_type(Echo)
+    model, out = tmp_path / "echo.gamut", tmp_path / "predictions.gamut"
+    _echo_model(str(model))
+    with h5py.File(model, "r+") as f:
+        del f.attrs["file_id"]
+        if not missing:
+            f.attrs.create("file_id", np.bytes_(""))
+    monkeypatch.setattr(Echo, "call", lambda *args: pytest.fail("model was called"))
+    with pytest.raises(gamut.GamutError, match="file_id"):
+        gamut.evaluate(str(model), {"x": [1.0]}, path=str(out))
+    assert not out.exists()
+
+
 def test_given_coordinates_are_the_answers_per_run(tmp_path):
     # Spec section 7.4: coordinates the caller gives are the data file's,
     # per run, though the model file's are fixed.

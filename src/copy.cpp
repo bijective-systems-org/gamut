@@ -38,6 +38,38 @@ Report need_valid(const std::string& path) {
   return r;
 }
 
+// Throws for a path a copy would leave out, given the rule, the path, why.
+using Refuse = std::function<void(const std::string&, const std::string&, const std::string&)>;
+
+// A copy writes each private record as a one-dimensional uint8 dataset of
+// that name, without attributes (spec section 17).  Anything else under
+// /private would be left out: `refuse` is called at the first such path,
+// before the destination exists.
+void need_private_copyable(const File& h, const Refuse& refuse) {
+  if (!h.is_group("/private")) return;
+  for (const RawAttr& a : h.attributes("/private")) {
+    refuse("", "private", "it carries the attribute " + a.name + ", and private records are datasets");
+  }
+  for (const Member& m : h.members("/private")) {
+    const std::string path = "private/" + m.name;
+    if (m.kind != LinkKind::Hard) refuse("", path, std::string("it is ") + link_kind_name(m.kind));
+    DType t = DType::UInt8;
+    const DsetInfo info = m.is_dataset ? h.dataset_info("/" + path, false) : DsetInfo();
+    if (!m.is_dataset || info.shape.size() != 1 || !dtype_of(info.type, &t) || t != DType::UInt8) {
+      refuse("", path, "a private record is a one-dimensional uint8 dataset, and this is not");
+    }
+    if (info.has_fill_value_set) refuse("", path, "it carries a custom fill value");
+    if (m.links > 1) refuse("", path, "it is one object under " + std::to_string(m.links) + " names");
+    checked_count(path, 1, {static_cast<std::int64_t>(info.shape[0])});   // read whole (E26)
+    if (!legal_netcdf_name(m.name) || reserved_name(m.name)) {
+      refuse("E8", path, "the private record's name is not legal; " + std::string(kLegalName));
+    }
+    for (const RawAttr& a : h.attributes("/" + path)) {
+      refuse("", path, "the private record carries the attribute " + a.name);
+    }
+  }
+}
+
 // write_copy keeps the file's identity, so the copy must hold everything the
 // source does.  It writes what the schema declares, a note as a scalar
 // int64, float64 or fixed-length UTF-8 string (spec section 9.2) and a
@@ -273,28 +305,7 @@ std::set<std::string> need_whole(const Reader& r, const Report& report, const st
     }
   }
 
-  if (h.is_group("/private")) {
-    for (const RawAttr& a : h.attributes("/private")) {
-      refuse("", "private", "it carries the attribute " + a.name + ", and private records are datasets");
-    }
-    for (const Member& m : h.members("/private")) {
-      const std::string path = "private/" + m.name;
-      if (m.kind != LinkKind::Hard) refuse("", path, std::string("it is ") + link_kind_name(m.kind));
-      DType t = DType::UInt8;
-      const DsetInfo info = m.is_dataset ? record(path) : DsetInfo();
-      if (!m.is_dataset || info.shape.size() != 1 || !dtype_of(info.type, &t) || t != DType::UInt8) {
-        refuse("", path, "a private record is a one-dimensional uint8 dataset, and this is not");
-      }
-      one_name(m, path);
-      checked_count(path, 1, {static_cast<std::int64_t>(info.shape[0])});   // read whole (E26)
-      if (!legal_netcdf_name(m.name) || reserved_name(m.name)) {
-        refuse("E8", path, "the private record's name is not legal; " + std::string(kLegalName));
-      }
-      for (const RawAttr& a : h.attributes("/" + path)) {
-        refuse("", path, "the private record carries the attribute " + a.name);
-      }
-    }
-  }
+  need_private_copyable(h, refuse);
   return declared;
 }
 
@@ -566,6 +577,16 @@ CodeMaps check_same(const Reader& dst, const Reader& src) {
                     "declarations",
                 path);
   };
+  // A model's answers join only the same model file's answers.
+  if (d.evaluated_from != s.evaluated_from) {
+    auto named = [](const std::string& id) {
+      return id.empty() ? std::string("none") : "\"" + id + "\"";
+    };
+    throw Error("", "the files differ in evaluated_from (the destination's is " +
+                        named(d.evaluated_from) + ", the source's " + named(s.evaluated_from) +
+                        "); append joins files evaluated from the same model file, or from none",
+                "evaluated_from");
+  }
   std::set<std::string> dn, sn;
   for (const auto& p : d.parameters) dn.insert(p.name);
   for (const auto& a : d.arrays) dn.insert(a.name);
@@ -774,34 +795,32 @@ std::int64_t append_files(const std::string& dst, const std::vector<std::string>
       need_valid(srcs[k]);
     });
   }
-  std::vector<std::string> entries;
+  std::string evaluated_from;   // the destination's, as the sources were checked against it
   {
     const auto d = Reader::open(dst);
     for (std::size_t k = 0; k < srcs.size(); ++k) {
       about(k, [&] { check(*d, *Reader::open(srcs[k])); });
     }
-    const std::string group = d->schema().mesh.per_group();
-    if (!group.empty()) {
-      const auto t = d->schema().tables.find(d->schema().label(group)->category);
-      if (t != d->schema().tables.end()) entries = t->second;
-    }
+    evaluated_from = d->schema().evaluated_from;
   }
-  // The destination as it was stays readable while the session writes its
-  // copy; each source is checked against it again and copied from the one
-  // reader that was checked, one source open at a time (a merge of many
-  // files stays within the limit on open files).
-  auto d = Reader::open(dst);
-  auto w = Writer::open_append(dst);
-  // The members with geometry before any source is added (a table may name
-  // members that have none).
-  std::set<std::string> known;
-  for (const std::string& e : entries) {
-    if (w->has_member(e)) known.insert(e);
-  }
+  // Check each source again against the locked destination, then copy
+  // from the same open source. Keep just one source open at a time.
+  auto w = Writer::open_append(dst, evaluated_from);
   // The rows go to a copy that replaces the destination only when every
   // source is in: a failure partway leaves the destination as it was.
   std::int64_t total = 0;
   try {
+    auto d = Reader::open(dst);
+    std::set<std::string> known;
+    const std::string group = d->schema().mesh.per_group();
+    if (!group.empty()) {
+      const auto t = d->schema().tables.find(d->schema().label(group)->category);
+      if (t != d->schema().tables.end()) {
+        for (const auto& e : t->second) {
+          if (w->has_member(e)) known.insert(e);
+        }
+      }
+    }
     if (marking) w->set_attribute("portion_marking", *marking);
     for (std::size_t k = 0; k < srcs.size(); ++k) {
       about(k, [&] {
@@ -826,6 +845,15 @@ void extract_file(const std::string& src, const std::string& dst, const Selectio
   need_valid(src);
   const auto s = Reader::open(src);
   need(s->schema().kind == "data", "E16", "a model file has no rows to extract");
+  // What this library does not know, extract leaves out (spec section 17);
+  // a producer's private records it carries, so it never leaves one out.
+  need_private_copyable(s->file(), [&](const std::string& rule, const std::string& path,
+                                       const std::string& why) {
+    throw Error(rule, src + ": " + path + ": " + why +
+                          "; extract would leave it out of the private records it copies, so it "
+                          "writes nothing",
+                path);
+  });
   const std::vector<std::int64_t> pos = positions(rows, s->schema().rows);
   auto w = declare_like(*s, dst);
   try {

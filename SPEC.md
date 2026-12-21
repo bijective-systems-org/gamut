@@ -363,6 +363,7 @@ coordinates (a model that reads `coordinates` evaluated on new
 geometries); otherwise they are the model file's stored coordinates, and a
 model that reads `coordinates` receives those. The data file records the model file's `file_id` in
 `evaluated_from`, and carries its `portion_marking` when it has one (§8).
+Evaluation requires a nonempty model `file_id` before it creates the data file.
 An input outside its bounds, for an array any of its values, is
 reported (W4), compared exactly in the input's dtype, and evaluated; refusing is the caller's choice. The data file keeps the
 model's bounds on its parameters and arrays, so a reader can tell which rows lie
@@ -781,6 +782,14 @@ several files can be appended in one session, one file after another: the
 result is that of appending them one by one, and the file gets all of them
 or none.
 
+An append preserves `evaluated_from`. A file with a nonempty
+`evaluated_from` accepts rows only from files with the same value.
+A file with no such reference accepts individual rows and files with
+no reference. An empty reference counts as absent. An application
+can write a new prediction file with the model file's ID and then
+join the files. Gamut compares the declarations without verifying
+which model produced the values.
+
 Rows appended from a file whose `portion_marking` is not empty and not,
 byte for byte, the destination's are refused (E27). Rows from an unmarked
 file take the destination's marking. The caller may instead state the
@@ -964,7 +973,9 @@ version 2.
 
 A library that does not know an addition reads around it but cannot keep
 it in step when it writes: appending rows grows only the objects it knows,
-and `extract` leaves out what it ignored. Appending to or copying a file that
+and `extract` leaves out what it ignored. Both `extract` and `write_copy`
+refuse private records they cannot preserve, including nested groups,
+attributes, aliases of records and custom fill values. Appending to or copying a file that
 uses an addition needs a library that knows it.
 
 `write_copy` rewrites a study with the default storage layout and keeps

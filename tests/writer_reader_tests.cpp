@@ -1872,9 +1872,10 @@ void test_append_sessions() {
 // Many sources in one session (append_files): the result of appending
 // them one by one, one copy of the destination, all or none, and an error
 // that names its source.
-void xy_table(const std::string& path, std::vector<double> xs) {
+void xy_table(const std::string& path, std::vector<double> xs, const std::string& model = "") {
   std::remove(path.c_str());
   auto w = Writer::create(path, "tests", "", "fixed");
+  if (!model.empty()) w->set_attribute("evaluated_from", model);
   w->declare_parameter(param("x", "design", "1"));
   w->declare_result(scalar("y", "1"));
   for (const double x : xs) add_xy(*w, x);
@@ -2227,6 +2228,141 @@ void test_append_many() {
                           "am_m2", "am_m3", "am_ab", "am_a_only"}) {
       std::remove((std::string(p) + ".gamut").c_str());
     }
+  }
+}
+
+// A file evaluated from a model file (a nonempty evaluated_from) holds that
+// model's answers: append joins it only with answers of the same model file,
+// and refuses the rest, in either direction and among many sources, before
+// a copy is made.  It is never opened to add runs from elsewhere, and no
+// append session sets, changes or clears evaluated_from.  Files of no model
+// file append as before.
+void test_append_predictions() {
+  const std::string dst = "ap_answers.gamut", same = "ap_same.gamut", other = "ap_other.gamut";
+  const std::string plain = "ap_plain.gamut", blank = "ap_blank.gamut", part = "ap_part.gamut";
+  xy_table(dst, {1}, "a");
+  xy_table(same, {2}, "a");
+  xy_table(other, {3}, "b");
+  xy_table(plain, {4});
+  xy_table(blank, {5});
+  {
+    // An empty evaluated_from names no model file.
+    File f = File::open_write(blank);
+    f.write_attr("/", "evaluated_from", AttrValue::text(""));
+  }
+  auto lineage = [](const std::string& message) {
+    return message.find("evaluated_from") != std::string::npos;
+  };
+  const long long copies = AppendSession::copies_made();
+  const std::string answers = file_bytes(dst), study = file_bytes(plain);
+  const std::string many = refusal([&] { append_files(dst, {same, other}); });
+  CHECK(many.find("source 2 of 2") != std::string::npos && lineage(many));
+  CHECK(lineage(refusal([&] { append_file(dst, plain); })));
+  CHECK(lineage(refusal([&] { append_file(plain, dst); })));
+  CHECK(lineage(refusal([&] { append_files(plain, {blank, dst}); })));
+  // Opened to add runs directly, or for rows of another origin than its own
+  // (as when the file changed after the sources were checked).
+  CHECK(lineage(refusal([&] { Writer::open_append(dst); })));
+  CHECK(lineage(refusal([&] { Writer::open_append(dst, "b"); })));
+  CHECK(lineage(refusal([&] { Writer::open_append(plain, "a"); })));
+  gamut_file* f = nullptr;
+  gamut_error err{};
+  CHECK(gamut_open_append(dst.c_str(), &f, &err) != 0 && lineage(err.message));
+  CHECK(AppendSession::copies_made() == copies);
+  CHECK(file_bytes(dst) == answers && file_bytes(plain) == study);
+  CHECK(beside(dst).empty() && beside(plain).empty());
+
+  // Answers of the same model file join and keep their evaluated_from.
+  CHECK(append_file(dst, same) == 1);
+  {
+    auto r = Reader::open(dst);
+    CHECK(r->schema().evaluated_from == "a");
+    CHECK(read_f64(*r, "x") == std::vector<double>({1, 2}));
+  }
+  CHECK(validate_file(dst).findings.empty());
+  const std::string joined = file_bytes(dst);
+  for (const std::string value : {"b", ""}) {
+    auto w = Writer::open_append(dst, "a");
+    CHECK(lineage(refusal([&] { w->set_attribute("evaluated_from", value); })));
+    w->abandon(false);
+  }
+  {
+    auto w = Writer::open_append(plain);
+    CHECK(lineage(refusal([&] { w->set_attribute("evaluated_from", "a"); })));
+    w->abandon(false);
+  }
+  CHECK(file_bytes(dst) == joined && file_bytes(plain) == study);
+  CHECK(beside(dst).empty() && beside(plain).empty());
+
+  // Files of no model file, an empty evaluated_from among them, as before.
+  CHECK(append_files(plain, {blank}) == 1);
+  CHECK(Reader::open(plain)->schema().rows == 2);
+  // extract keeps evaluated_from.
+  std::remove(part.c_str());
+  extract_file(dst, part, Selection::list({1}));
+  CHECK(Reader::open(part)->schema().evaluated_from == "a");
+  if (!std::getenv("GAMUT_KEEP")) {
+    for (const auto& p : {dst, same, other, plain, blank, part}) std::remove(p.c_str());
+  }
+}
+
+// extract carries every private record: a file whose /private holds anything
+// else (a group, a link, an attribute) is refused before the new file is
+// made, and its bytes are as they were.  Flat records are copied, and what
+// this library does not know is left out (spec section 17).
+void test_extract_private_records() {
+  const std::string src = "wr_extract_private.gamut", out = "wr_extract_private_out.gamut";
+  const std::string nowhere = "wr_no_such_folder/out.gamut";   // a file made first would fail here
+  auto flat_source = [&] {
+    xy_table(src, {1, 2});
+    auto w = Writer::open_append(src);
+    w->set_private("notes", {1, 2, 3});
+    w->close();
+  };
+  flat_source();
+  {
+    File f = File::open_write(src);
+    f.make_group("/later_addition");
+  }
+  CHECK(has_rule(validate_file(src), "W5", "later_addition"));
+  std::remove(out.c_str());
+  extract_file(src, out, Selection::list({1}));
+  {
+    auto r = Reader::open(out);
+    CHECK(r->private_names() == std::vector<std::string>({"notes"}));
+    CHECK(r->private_record("notes") == std::vector<unsigned char>({1, 2, 3}));
+    CHECK(read_f64(*r, "x") == std::vector<double>({2}));
+  }
+  CHECK(!File::open_read(out).exists("/later_addition"));
+  CHECK(validate_file(out).errors() == 0);
+
+  auto refused_first = [&](const std::function<void(File&)>& spoil) {
+    flat_source();
+    {
+      File f = File::open_write(src);
+      spoil(f);
+    }
+    CHECK(validate_file(src).errors() == 0);
+    const std::string was = file_bytes(src);
+    const std::string why = refusal([&] { extract_file(src, nowhere, Selection::all()); });
+    CHECK(why.find("private/") != std::string::npos && why.find("writes nothing") != std::string::npos);
+    if (why.find("writes nothing") == std::string::npos) std::fprintf(stderr, "  %s\n", why.c_str());
+    CHECK(file_bytes(src) == was);
+  };
+  refused_first([](File& f) {   // a record in a group
+    const std::vector<unsigned char> bytes = {7, 0, 255};
+    f.make_group("/private/campaign");
+    f.create_dataset("/private/campaign/mesh", DType::UInt8, 0, {3}, {}, {}, {});
+    f.write("/private/campaign/mesh", DType::UInt8, {0}, {3}, bytes.data());
+  });
+  refused_first([](File& f) {   // a second name for a record
+    CHECK(H5Lcreate_soft("/private/notes", f.get(), "/private/alias", H5P_DEFAULT, H5P_DEFAULT) >= 0);
+  });
+  refused_first([](File& f) {   // an attribute on a record
+    f.write_attr("/private/notes", "solver", AttrValue::text("SU2 8.1"));
+  });
+  if (!std::getenv("GAMUT_KEEP")) {
+    for (const auto& p : {src, out}) std::remove(p.c_str());
   }
 }
 
@@ -3046,6 +3182,8 @@ int main(int argc, char** argv) {
       {"growable", test_append_needs_growable_columns},
       {"append_sessions", test_append_sessions},
       {"append_many", test_append_many},
+      {"append_predictions", test_append_predictions},
+      {"extract_private", test_extract_private_records},
 #if !defined(_WIN32)
       {"no_room", test_write_without_room},
       {"given_up_file", test_given_up_file_is_the_one_created},

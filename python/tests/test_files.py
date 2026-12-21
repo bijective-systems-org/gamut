@@ -467,6 +467,18 @@ def _fill_record(h, path):
         record.dims[0].attach_scale(scale)
 
 
+def test_extract_refuses_private_fill_before_creating_output(tmp_path):
+    import h5py
+    src, out = tmp_path / "study.gamut", tmp_path / "subset.gamut"
+    whole_source(str(src))
+    with h5py.File(src, "r+") as h:
+        _fill_record(h, "private/log")
+    with pytest.raises(gamut.GamutError, match="custom fill value") as e:
+        gamut.extract(str(src), str(out), [0])
+    assert e.value.path == "private/log"
+    assert not out.exists()
+
+
 def _nested_collision(h):
     meta = h["models/fit/meta"]
     meta.attrs["option"] = np.int64(17)

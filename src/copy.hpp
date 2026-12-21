@@ -16,6 +16,7 @@ namespace internal {
 // The rows of `src` added to `dst`, with new ids continuing
 // dst's; tables merge by name. Both need the same declarations (bounds may
 // differ), the same mesh and, for members in both, the same geometry.
+// If either names a model file in evaluated_from, both must name the same one.
 // Everything is checked before the first row is written. Returns the rows
 // added.  A marked source whose marking is not dst's is refused (E27)
 // unless `marking` states the result's, which dst then carries (spec
@@ -41,6 +42,8 @@ void check_marking(const std::string& file_marking, const std::string& rows_mark
 
 // The selected rows of `src` as a new file `dst`: ids kept, every table
 // whole, a changing mesh's instances reduced to those the rows use.
+// /private is copied whole or, when it holds anything but private records
+// without attributes, refused before dst is made.
 void extract_file(const std::string& src, const std::string& dst, const Selection& rows);
 
 // `src` rewritten as `dst` with the default layout (chunks, compression);

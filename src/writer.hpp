@@ -94,8 +94,16 @@ class Writer {
                                         const std::string& mesh_kind,
                                         const std::string& per);
   // An existing data file, to add runs: they are written to a copy that
-  // replaces the file on close (spec section 11.5).
+  // replaces the file on close (spec section 11.5).  A file evaluated from
+  // a model file (a nonempty evaluated_from) holds that model's answers,
+  // and is refused: rows join it only from a file evaluated from the same
+  // model file, through append_files.
   static std::unique_ptr<Writer> open_append(const std::string& path);
+  // open_append for rows evaluated from the model file `evaluated_from`
+  // (empty: rows of no model file).  The file must name the same one, which
+  // is checked under the lock, before the copy is made.
+  static std::unique_ptr<Writer> open_append(const std::string& path,
+                                             const std::string& evaluated_from);
   // A new model file (spec section 7): no runs; inputs with bounds; results
   // served by models.  `mesh_kind` is "" or "shared", `per` "fixed" or "run".
   static std::unique_ptr<Writer> create_model(const std::string& path,
