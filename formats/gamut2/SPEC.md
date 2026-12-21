@@ -944,8 +944,8 @@ accepts every otherwise valid file within them and refuses a file beyond
 them (X11). Raising a limit requires a new marker (section 1.2). Names,
 units and metadata have the lengths of sections 2.1 to 2.3.
 
-This library reads a file whole into memory, so it checks every count
-before the count sizes a buffer.
+This library reads a file into memory. The limits bound the content
+of the file. Holding the decoded values can take more memory.
 
 | Limit | Value |
 |---|---|
@@ -966,6 +966,8 @@ before the count sizes a buffer.
 | values per array | 2^28 |
 | product of an array's nonzero extents (for a quantity rows, sites or cells, and fixed axes) | 2^28, even when another extent is 0 |
 | bytes of numeric content, counted as below | 2^31 |
+| dictionary entries across all operations (section 7.4) | 2^16 |
+| bytes of dictionary keys and values across all operations (section 7.4) | 2^31 |
 | root links | 4096 |
 | attributes per object excluding keyed public notes and dictionary entries | 16 |
 | keyed public notes at the root | 1024 |
@@ -1315,12 +1317,27 @@ int32 value −2147483647 is data. Disable automatic masking when reading
 these arrays through netCDF. Only the application can interpret such
 values. The model's declared quantities and bounds still obey X8.
 
-The limit of 2²⁸ values per array applies to the product of nonzero
-extents. Count the stored arrays of all operations together against
-2³¹ bytes, separately from the layout. For string lists count all items
-at the stored width. The stored type, shape, input
-order, output bindings, category order and stored values all belong to
-the model. An unknown type remains inspectable.
+The product of an array's nonzero extents is at most 2²⁸. Across all
+operations together, allow at most 65,536 dictionary entries and 2³¹
+bytes of keys and values (X11), separate from the layout. Count one
+entry for every key at every depth, including a key for an empty array
+or a nested dictionary. Exclude the `data` groups themselves and
+dimension scales.
+
+Count each key's UTF-8 bytes and the following bytes for its value.
+
+| Value | Bytes |
+|---|---|
+| Boolean | 1 |
+| Integer or floating-point number | 8 |
+| Null | 5 |
+| Text | UTF-8 byte length, or 1 for empty text |
+| Array or string list | Element count times stored element width, including padding |
+| Dictionary | Its entries, counted once by these same rules |
+
+The stored type, shape, input order, output bindings, category order
+and stored values all belong to the model. An unknown type remains
+inspectable.
 
 Use `gamut_exchange_open_contract` and `gamut_exchange_contract_view`.
 The view and all its members belong to the open handle. Inspect the

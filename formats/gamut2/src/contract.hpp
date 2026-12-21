@@ -42,7 +42,8 @@ struct Contract {
 // bindings together (section 7.4). Row inputs have a role and bounds.
 // Fields use fixed supports. Each nonconstant quantity is taken by one
 // or more operations or supplied by exactly one, never both. Both ends
-// of a result relationship must be results.
+// of a result relationship must be results. All operations' numbers
+// together stay within the limits of DataBudget (operator_data.hpp, X11).
 void validate_contract(const Contract& c);
 
 // The same contract: the same layout as same_study decides it, the same

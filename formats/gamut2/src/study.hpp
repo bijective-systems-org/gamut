@@ -60,6 +60,9 @@ const std::size_t kMaxQuantities = 1024;
 const std::size_t kMaxCorrespondences = 64;
 const std::size_t kMaxValues = std::size_t(1) << 28;
 const std::size_t kMaxTotalBytes = std::size_t(1) << 31;
+// The entries the data of a contract's operations hold together, at any
+// depth (DataBudget, operator_data.hpp).
+const std::size_t kMaxDataEntries = std::size_t(1) << 16;
 const std::size_t kMaxRootLinks = 4096;
 const std::size_t kMaxAttributes = 16;
 // Fixed axes (SPEC.md 2.5): how many a study holds, the positions of a

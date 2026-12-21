@@ -9,6 +9,7 @@
 
 #include "codec.hpp"
 #include "names.hpp"
+#include "operator_data.hpp"
 #include "publish.hpp"
 #include "types.hpp"
 #include "writer.hpp"
@@ -41,21 +42,10 @@ void check_layout(const Study& s) {
   validate(s);
 }
 
-// Adds `n` items of `width` bytes to `bytes`, at most kMaxTotalBytes before
-// and after; refused before anything overflows.
-void add_bytes(std::uint64_t& bytes, std::uint64_t n, std::uint64_t width,
-               const std::string& path) {
-  need(width == 0 || n <= (kMaxTotalBytes - bytes) / width, "X11",
-       "the operations' numbers hold more than " + count(kMaxTotalBytes) +
-           " bytes of arrays; gamut/2 reads at most that",
-       path);
-  bytes += n * width;
-}
-
 // Apply the format's layout limits to a dictionary accepted by the
 // codec. Scalars occupy attributes. Arrays and dictionaries
 // occupy links, in the same namespace as their generated dimensions.
-void check_storage(const Dict& d, std::uint64_t& bytes, const std::string& path) {
+void check_storage(const Dict& d, DataBudget& budget, const std::string& path) {
   for (const auto& entry : d) {
     const Value& v = entry.second;
     const auto& key = entry.first;
@@ -76,24 +66,17 @@ void check_storage(const Dict& d, std::uint64_t& bytes, const std::string& path)
       for (const auto n : v.shape()) count.multiply(static_cast<std::uint64_t>(n));
       need(count.fits(), "X11", "an array exceeds the value limit", path + "/" + entry.first);
     }
-    if (v.kind() == Value::Kind::Numbers) {
-      if (v.dtype() == DType::Int8) {
-        need(std::all_of(v.bytes().begin(), v.bytes().end(), [](unsigned char x) { return x <= 1; }),
-             "E18", "a boolean array holds only 0 and 1", path + "/" + entry.first);
-      }
-      add_bytes(bytes, v.bytes().size(), 1, path);
-    } else if (v.kind() == Value::Kind::Strings) {
-      std::size_t width = 1;
-      for (const std::string& s : v.items()) width = std::max(width, s.size());
-      add_bytes(bytes, v.items().size(), width, path);
-    } else if (v.kind() == Value::Kind::Dict) {
-      check_storage(v.as_dict(), bytes, path + "/" + entry.first);
+    if (v.kind() == Value::Kind::Numbers && v.dtype() == DType::Int8) {
+      need(std::all_of(v.bytes().begin(), v.bytes().end(), [](unsigned char x) { return x <= 1; }),
+           "E18", "a boolean array holds only 0 and 1", path + "/" + entry.first);
     }
+    budget.add(key, v, path + "/" + key);
+    if (v.kind() == Value::Kind::Dict) check_storage(v.as_dict(), budget, path + "/" + key);
   }
 }
 
 // What an operation holds beside its binding: its repr and its numbers.
-void check_stored(const std::string& name, const Operation& op, std::uint64_t& bytes) {
+void check_stored(const std::string& name, const Operation& op, DataBudget& budget) {
   const std::string path = "operation/" + name;
   if (op.repr) {
     const std::string rp = path + "/repr";
@@ -106,7 +89,7 @@ void check_stored(const std::string& name, const Operation& op, std::uint64_t& b
   }
   const std::string np = path + "/numbers";
   internal::check_dict(op.numbers, true, 0, np, internal::Codec::Exchange);
-  check_storage(op.numbers, bytes, np);
+  check_storage(op.numbers, budget, np);
 }
 
 // Bit for bit: 0 and -0 differ, and so do two NaNs of different payloads.
@@ -151,10 +134,10 @@ bool same_operation(const Operation& a, const Operation& b) {
 void validate_contract(const Contract& c) {
   check_layout(c.layout);
   BindingCheck bindings(c.layout, c.operations.size(), "M6", "M2");
-  std::uint64_t bytes = 0;
+  DataBudget data;
   for (const auto& op : c.operations) {
     bindings.add(op.first, op.second);
-    check_stored(op.first, op.second, bytes);
+    check_stored(op.first, op.second, data);
   }
   bindings.finish();
 }

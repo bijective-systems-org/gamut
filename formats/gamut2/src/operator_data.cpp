@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <exception>
 #include <map>
 #include <set>
 #include <string>
@@ -60,6 +61,32 @@ bool stored_dtype(hid_t type, internal::Codec codec) {
     if (exactly(type, e.first)) return internal::array_dtype(e.second, codec);
   }
   return false;
+}
+
+// Count stored scalar bytes before loading values. Stop at the first
+// refusal and propagate it only after the HDF5 iterator has returned.
+void count_scalars(const File& f, const std::string& path, bool top, DataBudget& budget) {
+  struct State {
+    const std::string& path;
+    bool top;
+    DataBudget& budget;
+    std::exception_ptr error;
+  } state{path, top, budget, {}};
+  const auto visit = [](hid_t, const char* name, const H5A_info_t* info, void* context) -> herr_t {
+    auto& s = *static_cast<State*>(context);
+    try {
+      if (!s.top || !kModelAttributes.count(name)) s.budget.add(name, info->data_size, s.path);
+      return 0;
+    } catch (...) {
+      s.error = std::current_exception();
+      return 1;
+    }
+  };
+  hsize_t at = 0;
+  const herr_t rc = H5Aiterate_by_name(f.get(), path.c_str(), H5_INDEX_NAME, H5_ITER_INC, &at,
+                                       visit, &state, H5P_DEFAULT);
+  if (state.error) std::rethrow_exception(state.error);
+  need(rc == 0, "X2", "cannot read all attributes of " + path, path);
 }
 
 // A partial list would silently remove a dictionary entry on the next write.
@@ -131,9 +158,9 @@ void check_scale(const File& f, const std::string& scale, hsize_t length) {
 
 // An array as the codec writes it, holding nothing the codec does not read.
 // The scales of its axes are taken out of `scales`, the group's gamut_
-// members, and its stored bytes added to `bytes`.
+// members, and its values as stored added to `budget`.
 void check_array(const File& f, const std::string& path, const std::string& name,
-                 std::map<std::string, Member>& scales, std::size_t& bytes, bool original) {
+                 std::map<std::string, Member>& scales, DataBudget& budget, bool original) {
   const std::string child = path + "/" + name;
   const DsetInfo info = f.dataset_info(child);   // E22 for values kept elsewhere
   for (const RawAttr& a : all_attributes(f, child)) {
@@ -168,11 +195,7 @@ void check_array(const File& f, const std::string& path, const std::string& name
            ", the most values gamut/2 reads",
        child);
   const std::uint64_t n = size.values();
-  need(n <= (kMaxTotalBytes - bytes) / info.type.size, "X11",
-       "the model data's arrays hold more than " + count(kMaxTotalBytes) +
-           " bytes as stored; gamut/2 reads at most that",
-       child);
-  bytes += static_cast<std::size_t>(n * info.type.size);
+  budget.add_values(n, info.type.size, child);
 
   // The original codec can store chunks. A gamut/2 array uses them
   // only when a zero extent requires an unlimited dimension.
@@ -214,11 +237,12 @@ void check_array(const File& f, const std::string& path, const std::string& name
 
 // Everything on and below the group `path`, as deep as the codec reads.
 void check_group(const File& f, const std::string& path, bool top, bool original, int depth,
-                 std::size_t& bytes) {
+                 DataBudget& budget) {
   if (depth >= internal::kMaxDictDepth) {
     throw Error("E26", quoted(path) + " is nested deeper than this reader walks",
                 path.substr(1));
   }
+  count_scalars(f, path, top, budget);
   std::set<std::string> names;
   for (const RawAttr& a : all_attributes(f, path)) {
     if (top && kModelAttributes.count(a.name)) {
@@ -236,10 +260,12 @@ void check_group(const File& f, const std::string& path, bool top, bool original
   std::map<std::string, Member> scales;
   std::set<std::string> arrays;
   H5G_info_t info;
+  need(H5Gget_info_by_name(f.get(), path.c_str(), &info, H5P_DEFAULT) >= 0, "X2",
+       "cannot count the members of " + path, path);
+  // At most one link for the entry and eight for its dimension scales.
+  need(info.nlinks <= 9 * kMaxDataEntries, "X11", "too many links in " + path, path);
   const auto members = f.members(path);
-  need(H5Gget_info_by_name(f.get(), path.c_str(), &info, H5P_DEFAULT) >= 0 &&
-           members.size() == info.nlinks,
-       "X2", "cannot read all members of " + path, path);
+  need(members.size() == info.nlinks, "X2", "cannot read all members of " + path, path);
   for (const Member& m : members) {
     const std::string child = path + "/" + m.name;
     if (m.kind != internal::LinkKind::Hard) {
@@ -259,13 +285,14 @@ void check_group(const File& f, const std::string& path, bool top, bool original
     }
     need(names.insert(m.name).second, "X2",
          path + " holds " + quoted(m.name) + " both as an attribute and as a member", child);
+    budget.add(m.name, 0, child);
     if (m.is_group) {
-      check_group(f, child, false, original, depth + 1, bytes);
+      check_group(f, child, false, original, depth + 1, budget);
     } else {
       arrays.insert(m.name);
     }
   }
-  for (const std::string& name : arrays) check_array(f, path, name, scales, bytes, original);
+  for (const std::string& name : arrays) check_array(f, path, name, scales, budget, original);
   if (!scales.empty()) {
     const std::string extra = path + "/" + scales.begin()->first;
     throw Error("X6", quoted(extra) + " is not the dimension scale of an axis of an array beside it",
@@ -275,17 +302,58 @@ void check_group(const File& f, const std::string& path, bool top, bool original
 
 }  // namespace
 
-Dict read_operation_data(const File& f, const std::string& path, std::size_t& bytes,
-                         bool original) {
-  need(bytes <= kMaxTotalBytes, "X11",
-       "the model data's arrays hold more than " + count(kMaxTotalBytes) +
+void DataBudget::add(const std::string& key, std::uint64_t payload, const std::string& path) {
+  need(entries_ < kMaxDataEntries, "X11",
+       "the operations' data hold more than " + count(kMaxDataEntries) +
+           " entries; gamut/2 reads at most that",
+       path);
+  need(key.size() <= kMaxTotalBytes - bytes_ && payload <= kMaxTotalBytes - bytes_ - key.size(),
+       "X11",
+       "the operations' data hold more than " + count(kMaxTotalBytes) +
            " bytes as stored; gamut/2 reads at most that",
        path);
-  std::size_t total = bytes;
-  check_group(f, path, true, original, 0, total);
+  ++entries_;
+  bytes_ += key.size() + payload;
+}
+
+void DataBudget::add(const std::string& key, const internal::Value& v, const std::string& path) {
+  using Kind = internal::Value::Kind;
+  switch (v.kind()) {
+    case Kind::Null: add(key, sizeof kNull, path); return;
+    case Kind::Bool: add(key, 1, path); return;
+    case Kind::Int:
+    case Kind::Float: add(key, 8, path); return;
+    case Kind::Str: add(key, std::max<std::uint64_t>(1, v.as_text().size()), path); return;
+    case Kind::Numbers:
+      add(key, 0, path);
+      add_values(v.bytes().size(), 1, path);
+      return;
+    case Kind::Strings: {
+      std::uint64_t width = 1;
+      for (const std::string& s : v.items()) width = std::max<std::uint64_t>(width, s.size());
+      add(key, 0, path);
+      add_values(v.items().size(), width, path);
+      return;
+    }
+    case Kind::Dict: add(key, 0, path); return;
+  }
+}
+
+void DataBudget::add_values(std::uint64_t n, std::uint64_t width, const std::string& path) {
+  need(width == 0 || n <= (kMaxTotalBytes - bytes_) / width, "X11",
+       "the operations' data hold more than " + count(kMaxTotalBytes) +
+           " bytes as stored; gamut/2 reads at most that",
+       path);
+  bytes_ += n * width;
+}
+
+Dict read_operation_data(const File& f, const std::string& path, DataBudget& budget,
+                         bool original) {
+  DataBudget counted = budget;
+  check_group(f, path, true, original, 0, counted);
   Dict d = internal::read_dict_group(f, path, true, 0, codec_of(original));
   // validate_contract checks keys, text and boolean values for both readers and writers.
-  bytes = total;
+  budget = counted;
   return d;
 }
 

@@ -856,6 +856,19 @@ void test_contract_refusals() {
   CHECK(outcome(gamut_exchange_contract_view(nullptr, &view, &err), err) == "error");
   CHECK(view == nullptr);
 
+  // One entry more than all operations' data may hold, refused before
+  // anything is written.
+  gamut_tree* many = nullptr;
+  CHECK(gamut_tree_new(&many, &err) == 0);
+  for (int k = 0; k <= 65536; ++k) {
+    CHECK(gamut_tree_set_int(many, ("v" + std::to_string(k)).c_str(), k, &err) == 0);
+  }
+  a = ContractArgs();
+  a.op.numbers = many;
+  CHECK(create(layout.get(), a, "many_entries.nc", &where) == "X11");
+  CHECK(where == "operation/conduct/numbers/v9999");
+  gamut_tree_free(many);
+
   // An existing file is never replaced.
   const std::string taken = file("taken_model.nc");
   std::ofstream(taken) << "keep";
@@ -913,6 +926,27 @@ void test_contract_file_rules() {
   CHECK(opened_contract(broken(good, "no_data.nc", [](hid_t f) {
           return H5Ldelete(f, "gamut_operators/conduct/data", H5P_DEFAULT) >= 0;
         })) == "M6");
+
+  // X11: the data's bytes as stored, keys and scalars included, counted
+  // before any value is read. Beside the text "t", an array "w" of
+  // 2^28 - 1 float64 values that were never stored: 1 + 6 + 1 + 8 (2^28 - 1)
+  // bytes is exactly the limit, so the array is examined and refused as
+  // unstored (X5); a seventh byte of text refuses it unread.
+  const auto unstored = [&](const std::string& name, const std::string& text) {
+    return broken(good, name, [&](hid_t f) {
+      const hsize_t n = (hsize_t(1) << 28) - 1;
+      const hid_t space = H5Screate_simple(1, &n, nullptr);
+      const hid_t dset = H5Dcreate2(f, "gamut_operators/conduct/data/w", H5T_IEEE_F64LE, space,
+                                    H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT);
+      const bool ok = dset >= 0 && text_attr(f, "gamut_operators/conduct/data", "t", text);
+      if (dset >= 0) H5Dclose(dset);
+      H5Sclose(space);
+      return ok;
+    });
+  };
+  CHECK(opened_contract(unstored("data_at_limit.nc", "abcdef")) == "X5");
+  CHECK(opened_contract(unstored("data_past_limit.nc", "abcdefg"), &where) == "X11");
+  CHECK(where == "gamut_operators/conduct/data/w");
 
   // M1 and X2: what the file holds.
   const std::string unlabeled = broken(

@@ -2136,7 +2136,7 @@ class Mapper {
   }
 
   // A model becomes the operation of its ID: its numbers are read now, by
-  // read_operation_data with every model's arrays counted together, and
+  // read_operation_data with every model's data counted together, and
   // kept for the contract. `type`, `inputs` and `repr` are decided apart
   // (model_attribute); any other attribute is one of its numbers.
   Verdict model_group(const Node& n, std::map<std::string, Verdict>& verdicts) {
@@ -2152,7 +2152,7 @@ class Mapper {
       why = "the model ID is outside the format's rules for an operation name";
     } else {
       try {
-        numbers_.emplace(id, read_operation_data(rd_.file(), n.path, model_bytes_, true));
+        numbers_.emplace(id, read_operation_data(rd_.file(), n.path, model_data_, true));
       } catch (const Error& e) {
         why = "its numbers cannot be carried: " + rule_text(e.rule());
       }
@@ -2410,7 +2410,7 @@ class Mapper {
   bool cells_ = false;         // the mapped mesh has cells
   std::map<std::string, internal::Dict> numbers_;        // model ID -> its numbers, accepted
   std::map<std::string, std::string> refused_models_;    // model ID -> why its numbers are not
-  std::size_t model_bytes_ = 0;    // the accepted models' arrays as stored, together
+  DataBudget model_data_;          // the accepted models' data as stored, together
   std::set<std::string> decided_;  // model objects whose verdict is their own content's
 };
 

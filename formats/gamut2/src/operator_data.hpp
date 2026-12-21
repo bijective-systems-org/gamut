@@ -6,6 +6,7 @@
 #define GAMUT_EXCHANGE_OPERATOR_DATA_HPP
 
 #include <cstddef>
+#include <cstdint>
 #include <string>
 
 #include "h5.hpp"
@@ -13,6 +14,23 @@
 
 namespace gamut_core {
 namespace exchange {
+
+// Count keys and stored values across operations (section 7.4). Readers,
+// writers and migration share this limit, separate from the study layout.
+class DataBudget {
+ public:
+  // One more entry, `key`, whose value stores `payload` bytes.
+  void add(const std::string& key, std::uint64_t payload, const std::string& path);
+  // One more entry, `key`, holding `v`; a dictionary's entries are added
+  // one by one.
+  void add(const std::string& key, const internal::Value& v, const std::string& path);
+  // `n` values of `width` bytes each, of an array already added.
+  void add_values(std::uint64_t n, std::uint64_t width, const std::string& path);
+
+ private:
+  std::uint64_t entries_ = 0;
+  std::uint64_t bytes_ = 0;
+};
 
 // Reads the dictionary on the hard-linked group `path` (absolute), possibly
 // empty. In a gamut/2 file it is /gamut_operators/<id>/data, and `type`,
@@ -29,12 +47,13 @@ namespace exchange {
 // variable `gamut_<array>_d<axis>` beside it, by object identity, of the
 // axis's length, attached nowhere else (X6); nothing else is present, no
 // object is reached twice and no name is both an attribute and a member
-// (X2). At most kMaxValues values per array, and `bytes`, the arrays already
-// counted, plus these arrays as stored, at most kMaxTotalBytes (X11);
-// `bytes` is updated only on success. The caller validates the resulting
-// contract, including keys, text and boolean values.
+// (X2). At most kMaxValues values per array (X11). Every entry is added to
+// `budget`, the entries already read, before its value is read, an
+// attribute by its stored size and an array by its shape (X11); `budget` is
+// updated only on success. The caller validates the resulting contract,
+// including keys, text and boolean values.
 internal::Dict read_operation_data(const internal::File& f, const std::string& path,
-                                   std::size_t& bytes, bool original = false);
+                                   DataBudget& budget, bool original = false);
 
 }  // namespace exchange
 }  // namespace gamut_core

@@ -466,6 +466,114 @@ void test_limits() {
   CHECK(outcome([&] { ex::validate_contract(c); }) == "X11");
 }
 
+// --- the operations' data together -------------------------------------------
+// Two operations taking x, each giving its own result, with no numbers.
+ex::Contract two_operations() {
+  ex::Contract c;
+  c.layout.metadata.file_id = "budget";
+  c.layout.metadata.revision = 1;
+  c.layout.quantities.push_back(input_quantity("x", "1", 0, 1));
+  for (int k = 0; k < 2; ++k) {
+    const std::string result = "r" + std::to_string(k);
+    c.layout.quantities.push_back(result_quantity(result, "1"));
+    ex::Operation op;
+    op.type = "t";
+    op.inputs = {"x"};
+    op.outputs = {{result, "y"}};
+    c.operations["op" + std::to_string(k)] = op;
+  }
+  return c;
+}
+
+// 128 dictionaries of 255 integers each: 32768 entries, half of
+// kMaxDataEntries, in groups small enough to write quickly.
+Dict half_of_entries() {
+  Dict d;
+  for (int g = 0; g < 128; ++g) {
+    Dict inner;
+    for (int k = 0; k < 255; ++k) inner["v" + std::to_string(k)] = Value::integer(k);
+    d["g" + std::to_string(g)] = Value::dict(inner);
+  }
+  return d;
+}
+
+// Exactly kMaxDataEntries: half in each operation, one integer replaced by
+// an empty array of two axes. Built afresh each time, since a copied
+// dictionary shares its nested ones.
+ex::Contract at_entry_limit() {
+  ex::Contract c = two_operations();
+  c.operations.at("op0").numbers = half_of_entries();
+  c.operations.at("op1").numbers = half_of_entries();
+  Dict& g0 = c.operations.at("op1").numbers.at("g0").as_dict();
+  g0.erase("v0");
+  g0["empty"] = Value::numbers(DType::Int64, {0, 3}, {});
+  return c;
+}
+
+// Every key counts once, at any depth and of any kind, across all
+// operations; the data groups and the dimension scales count nothing.
+void test_data_entries() {
+  CHECK(std::size_t(2 * 128 * (1 + 255)) == ex::kMaxDataEntries);
+  const ex::Contract c = at_entry_limit();
+  CHECK(outcome([&] { ex::validate_contract(c); }) == "ok");
+  // One more, though each operation alone holds half the limit.
+  for (const Value& v : {Value::integer(1), Value::numbers(DType::Float64, {0}, {}), Value::dict({})}) {
+    ex::Contract more = at_entry_limit();
+    more.operations.at("op1").numbers["extra"] = v;
+    CHECK(outcome([&] { ex::validate_contract(more); }) == "X11");
+  }
+  ex::Contract nested = at_entry_limit();
+  nested.operations.at("op0").numbers.at("g5").as_dict()["extra"] = Value::text("");
+  CHECK(outcome([&] { ex::validate_contract(nested); }) == "X11");
+
+  // At the limit through a file; one more attribute there is refused as read.
+  const gamut_test::ScratchDir scratch("exchange_data_entries");
+  const std::string path = scratch.file("limit.nc");
+  ex::publish_contract(c, path, nullptr, 0);
+  CHECK(ex::same_contract(c, ex::read_contract(path)));
+  const std::string over = scratch.file("over.nc");
+  std::filesystem::copy_file(path, over);
+  {
+    auto file = gamut_core::internal::File::open_write(over);
+    gamut_core::internal::Id group(H5Gopen2(file.get(), "/gamut_operators/op1/data", H5P_DEFAULT));
+    gamut_core::internal::Id space(H5Screate(H5S_SCALAR));
+    gamut_core::internal::Id attr(
+        H5Acreate2(group.get(), "extra", H5T_STD_I64LE, space.get(), H5P_DEFAULT, H5P_DEFAULT));
+    const std::int64_t value = 1;
+    CHECK(attr.valid() && H5Awrite(attr.get(), H5T_NATIVE_INT64, &value) >= 0);
+  }
+  CHECK(outcome([&] { ex::read_contract(over); }) == "X11");
+}
+
+// The bytes all operations' data store, keys included: a list of strings
+// at its widest item's width in one operation; raw bytes and a scalar of
+// each kind in the other, at their stored widths. Exactly at the limit,
+// then one byte past it.
+void test_data_bytes() {
+  const std::uint64_t mib = std::uint64_t(1) << 20;
+  std::vector<std::string> items(2046);
+  items.push_back(std::string(mib, 's'));
+  const auto with = [&](std::uint64_t raw) {
+    ex::Contract c = two_operations();
+    c.operations.at("op0").numbers["a"] = strings(items);
+    Dict& d = c.operations.at("op1").numbers;
+    d["b"] = Value::numbers(DType::UInt8, {static_cast<std::int64_t>(raw)},
+                            std::vector<unsigned char>(raw));
+    d["n"] = Value::null();
+    d["t"] = Value::boolean(true);
+    d["e"] = Value::text("");
+    d["i"] = Value::integer(7);
+    d["f"] = Value::real(0.5);
+    return outcome([&] { ex::validate_contract(c); });
+  };
+  // Keys of one byte each; 2047 items of 2^20 bytes; 5 + 1 + 1 + 8 + 8 for
+  // the null, the boolean, the empty text, the integer and the number.
+  const std::uint64_t fits = ex::kMaxTotalBytes - 7 - 2047 * mib - 23;
+  CHECK(fits == mib - 30);
+  CHECK(with(fits) == "ok");
+  CHECK(with(fits + 1) == "X11");
+}
+
 void test_equality() {
   // Metadata.
   CHECK(!same_after([](ex::Contract& c) { c.layout.metadata.title = "Beam"; }));
@@ -1160,6 +1268,8 @@ int main() {
   test_layout_refusals();
   test_binding_refusals();
   test_limits();
+  test_data_entries();
+  test_data_bytes();
   test_equality();
   test_fields_valid();
   test_fields_refused();

@@ -2460,7 +2460,7 @@ Contract Reader::read_contract() {
   const Attrs root = read_root(Content::Contract);
   Contract c;
   c.layout = read_layout(root);
-  std::size_t data_bytes = 0;
+  DataBudget data;
   each_operation([&](const std::string& name, const std::string& link_name,
                      const std::string& path) {
     const auto children = operation_groups(f_, path, 1);
@@ -2471,7 +2471,7 @@ Contract Reader::read_contract() {
     static_cast<Binding&>(op) = read_binding(attrs, path, "M6");
     const auto repr = attrs.find("repr");
     if (repr != attrs.end()) op.repr = repr->second;
-    op.numbers = read_operation_data(f_, path + "/data", data_bytes);
+    op.numbers = read_operation_data(f_, path + "/data", data);
   });
   validate_contract(c);
   return c;
