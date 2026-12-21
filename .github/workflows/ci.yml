@@ -138,12 +138,14 @@ jobs:
 
       - name: Rust, its examples, and the corpus from Rust
         # The runner's stable Rust; clippy holds the code to the crates'
-        # rust-version, and gamut-sys to the declarations of gamut.h.
+        # rust-version, and gamut-sys to both C headers.
         env:
           GAMUT_LIB_DIR: ${{ github.workspace }}/build
           GAMUT_CORPUS: ${{ runner.temp }}/corpus
         run: |
           python rust/gamut-sys/generate.py --check
+          python rust/gamut-sys/test_generate.py
+          (cd rust && cargo check -p bijective-gamut-sys --features exchange)
           (cd rust && cargo clippy --all-targets -- -D warnings && cargo test)
           # What each example prints is kept, and held to the pages that show it.
           mkdir -p "$RUNNER_TEMP/rprinted"

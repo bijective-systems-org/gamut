@@ -63,7 +63,7 @@ julia --project=<an environment with JSON and GamutFile> julia/test/check_corpus
 ```
 
 Rust's tests, the corpus from Rust, and the check that `bijective-gamut-sys`
-declares what `gamut.h` does, from `rust/` with the core built in
+matches the C headers, from `rust/` with the core built in
 `build/` (`_pages.py rust FOLDER` checks the examples' output against
 their pages, as for MATLAB and Julia):
 
@@ -71,7 +71,12 @@ their pages, as for MATLAB and Julia):
 GAMUT_LIB_DIR=$PWD/../build GAMUT_CORPUS=/tmp/corpus cargo test
 GAMUT_LIB_DIR=$PWD/../build cargo run --example run_table
 python gamut-sys/generate.py --check
+python gamut-sys/test_generate.py
+cargo check -p bijective-gamut-sys --features exchange
 ```
+
+The last command checks the draft declarations. A program that calls
+`gamut_sys::exchange` needs a core built with `-DGAMUT_EXPERIMENTAL_EXCHANGE=ON`.
 
 In MATLAB, from `matlab/`: `build_mex`, then `run_tests`, then
 `corpus='/tmp/corpus'; run('tests/check_corpus.m')`. `run_tests` also

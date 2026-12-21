@@ -1,0 +1,81 @@
+"""Holds generate.py to the headers it reads and to what it refuses.
+
+    python3 rust/gamut-sys/test_generate.py
+"""
+import importlib.util
+import pathlib
+import unittest
+
+HERE = pathlib.Path(__file__).resolve().parent
+_spec = importlib.util.spec_from_file_location("generate", HERE / "generate.py")
+generate = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(generate)
+GAMUT_H = generate.HEADER.read_text()
+EXCHANGE_H = generate.EXCHANGE_HEADER.read_text()
+OPAQUE = "typedef struct gamut_exchange gamut_exchange;"
+
+
+def edited(text: str, old: str, new: str) -> str:
+    assert old in text, old
+    return text.replace(old, new, 1)
+
+
+class Generate(unittest.TestCase):
+    def refused(self, what: str, gamut_h: str = GAMUT_H, exchange_h: str = EXCHANGE_H) -> None:
+        with self.assertRaises(generate.Refused) as caught:
+            generate.modules(gamut_h, exchange_h)
+        self.assertIn(what, str(caught.exception))
+
+    def test_headers(self):
+        lib, exchange = generate.modules(GAMUT_H, EXCHANGE_H)
+        self.assertTrue(lib.endswith('#[cfg(feature = "exchange")]\npub mod exchange;\n'))
+        self.assertNotIn("gamut_exchange", lib)
+        # gamut.h's types are imported, never declared a second time.
+        self.assertIn("use crate::{gamut_error, gamut_tree};", exchange)
+        self.assertNotIn("pub struct gamut_error", exchange)
+        self.assertNotIn("pub struct gamut_tree", exchange)
+        self.assertIn("pub const GAMUT_EXCHANGE_NAME_SIZE: c_int = 256;", exchange)
+        self.assertIn("#[derive(Clone, Copy)]\npub struct gamut_exchange_note {", exchange)
+        self.assertIn("    pub type_: *const c_char,", exchange)
+        self.assertIn("    pub fn gamut_exchange_contract_view(c: *const gamut_exchange_contract, "
+                      "out: *mut *const gamut_exchange_contract_spec, err: *mut gamut_error) -> c_int;",
+                      exchange)
+
+    def test_a_tag_other_than_the_name(self):
+        self.refused("the struct gamut_exchange_notes named gamut_exchange_note", exchange_h=edited(
+            EXCHANGE_H, "typedef struct gamut_exchange_note {", "typedef struct gamut_exchange_notes {"))
+
+    def test_declarations_inside_conditional_blocks(self):
+        self.refused("inside #ifdef __cplusplus", exchange_h=edited(
+            EXCHANGE_H, '#ifdef __cplusplus\nextern "C" {\n',
+            '#ifdef __cplusplus\nextern "C" {\nGAMUT_API int gamut_exchange_extra(void);\n'))
+        self.refused("inside #ifdef GAMUT_EXTRA", exchange_h=edited(
+            EXCHANGE_H, OPAQUE, "#ifdef GAMUT_EXTRA\nGAMUT_API int gamut_exchange_extra(void);\n#endif\n" + OPAQUE))
+        self.refused("inside #if defined(GAMUT_BUILDING)", gamut_h=edited(
+            GAMUT_H, "#    define GAMUT_API __declspec(dllimport)\n",
+            "#    define GAMUT_API __declspec(dllimport)\nGAMUT_API int gamut_extra(void);\n"))
+
+    def test_other_preprocessor_lines(self):
+        self.refused("preprocessor lines other than its own: #pragma once",
+                     exchange_h=edited(EXCHANGE_H, OPAQUE, "#pragma once\n" + OPAQUE))
+        self.refused("preprocessor lines other than its own: #define GAMUT_EXCHANGE_NAME_SIZE 0400",
+                     exchange_h=edited(EXCHANGE_H, "NAME_SIZE 256", "NAME_SIZE 0400"))
+
+    def test_constants(self):
+        self.refused("(a decimal int is read)",
+                     exchange_h=edited(EXCHANGE_H, "TEXT_SIZE 65536", "TEXT_SIZE 4294967296"))
+        self.refused("the constant GAMUT_EXCHANGE_NAME_SIZE in a declaration", exchange_h=edited(
+            EXCHANGE_H, "identify(const char* path,", "identify(const char* GAMUT_EXCHANGE_NAME_SIZE,"))
+
+    def test_types(self):
+        self.refused("no Rust type for 'long'",
+                     exchange_h=edited(EXCHANGE_H, "identify(const char* path, int* reader,",
+                                       "identify(const char* path, long* reader,"))
+        self.refused("exchange.h uses gamut_forest",
+                     exchange_h=edited(EXCHANGE_H, "const gamut_tree* numbers;", "const gamut_forest* numbers;"))
+        self.refused("exchange.h declares gamut_tree, which gamut.h declares",
+                     exchange_h=edited(EXCHANGE_H, OPAQUE, "typedef struct gamut_tree gamut_tree;\n" + OPAQUE))
+
+
+if __name__ == "__main__":
+    unittest.main()

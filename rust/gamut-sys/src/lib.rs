@@ -174,3 +174,8 @@ extern "C" {
     pub fn gamut_strings_get(s: *const gamut_strings, i: i64) -> *const c_char;
     pub fn gamut_strings_free(s: *mut gamut_strings);
 }
+
+// The draft coupled-study exchange of exchange.h, with the feature
+// exchange, for a core built with GAMUT_EXPERIMENTAL_EXCHANGE=ON.
+#[cfg(feature = "exchange")]
+pub mod exchange;
