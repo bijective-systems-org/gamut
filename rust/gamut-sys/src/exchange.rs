@@ -1,4 +1,4 @@
-// Generated from experimental/exchange/include/gamut/exchange.h by generate.py; do not edit.
+// Generated from formats/gamut2/include/gamut/exchange.h by generate.py; do not edit.
 //
 // The gamut/2 coupled-study exchange, one declaration per function of
 // exchange.h, which documents each.  Its functions are in the core

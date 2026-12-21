@@ -1,5 +1,5 @@
 """The Python layer over the gamut/2 C interface
-(experimental/exchange/include/gamut/exchange.h): gamut.exchange in an
+(formats/gamut2/include/gamut/exchange.h): gamut.exchange in an
 installed package, and Library for the examples of a source checkout,
 which load it through examples/exchange_ctypes.py with the path of their
 build. It imports nothing from the package, so they need none installed.

@@ -103,7 +103,7 @@ IDs are `Int64`. A span selects positions counted from 1, and selectors
 and offsets keep the stored convention, counted from 0. A `do` block
 releases what it opened. A refusal throws a `GamutError` that names the
 rule.
-[`receiver.jl`](https://github.com/bijective-systems-org/gamut/blob/main/experimental/exchange/examples/receiver.jl)
+[`receiver.jl`](https://github.com/bijective-systems-org/gamut/blob/main/formats/gamut2/examples/receiver.jl)
 writes a study and a contract, computes a prediction and reads it back.
 [Exchanging studies and models](../guide/exchange.md) explains each step.
 

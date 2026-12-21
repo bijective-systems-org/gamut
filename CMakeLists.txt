@@ -3,7 +3,7 @@ project(gamut VERSION 3.0.0 LANGUAGES C CXX)
 
 # The shared core: one C++ library behind a plain C interface, gamut/1
 # files through include/gamut/gamut.h and gamut/2 files through
-# experimental/exchange/include/gamut/exchange.h.  The language layers bind
+# formats/gamut2/include/gamut/exchange.h.  The language layers bind
 # to that interface; nothing else is exported.
 
 set(CMAKE_CXX_STANDARD 17)
@@ -155,7 +155,7 @@ if(GAMUT_BUILD_TESTS)
   add_test(NAME header_tests COMMAND header_tests WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 endif()
 
-include(experimental/exchange/exchange.cmake)
+include(formats/gamut2/exchange.cmake)
 
 # Installing.  A Python wheel (scikit-build-core) takes the library alone,
 # beside the package; otherwise the headers, the library, exchange_migrate
@@ -177,8 +177,8 @@ else()
           ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
           RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
   install(FILES include/gamut/gamut.h include/gamut/gamut.hpp
-                experimental/exchange/include/gamut/exchange.h
-                experimental/exchange/include/gamut/exchange.hpp
+                formats/gamut2/include/gamut/exchange.h
+                formats/gamut2/include/gamut/exchange.hpp
           DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/gamut)
   install(TARGETS exchange_migrate RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
   install(EXPORT gamutTargets NAMESPACE gamut::

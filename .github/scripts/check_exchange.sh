@@ -77,7 +77,7 @@ delivery=$tmp/check-delivery
 "$programs/exchange_receiver$exe" "$delivery"
 received() {   # FILE, a line its report must hold
   local report
-  report=$("$py" -I "$top/experimental/exchange/examples/received.py" "$delivery/$1" | tr -d '\r')
+  report=$("$py" -I "$top/formats/gamut2/examples/received.py" "$delivery/$1" | tr -d '\r')
   grep -qxF "$2" <<<"$report" || { printf '%s\n' "$report"; fail "received.py $1 does not report: $2"; }
 }
 received runs.nc "gamut/2 study duct-runs revision 1"

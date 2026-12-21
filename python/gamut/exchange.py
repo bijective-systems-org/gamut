@@ -1,4 +1,4 @@
-"""gamut/2 (experimental/exchange/SPEC.md): coupled studies, model contracts
+"""gamut/2 (formats/gamut2/SPEC.md): coupled studies, model contracts
 and the predictions an application computes from them. A gamut/2 file
 declares format = "gamut/2" at its root, where a gamut/1 file declares
 "gamut/1": gamut.open reads gamut/1, this module reads gamut/2, and

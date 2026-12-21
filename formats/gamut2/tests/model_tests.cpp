@@ -1,5 +1,5 @@
 // Model contracts and predictions of gamut/2 through the C interface
-// (experimental/exchange/SPEC.md sections 7.4 and 8), for one operation
+// (formats/gamut2/SPEC.md sections 7.4 and 8), for one operation
 // taking a field on one fixed support and giving a field on another. A
 // contract is written from a layout study of no rows and read back exactly,
 // whatever its type names; the library checks its form, never its meaning.

@@ -237,9 +237,9 @@ The full program is [`examples/c/one_mesh.c`](https://github.com/bijective-syste
 
 A build of the 3.0.0 candidate installs two more headers for `gamut/2`
 studies, model contracts and predictions:
-[`gamut/exchange.h`](https://github.com/bijective-systems-org/gamut/blob/main/experimental/exchange/include/gamut/exchange.h)
+[`gamut/exchange.h`](https://github.com/bijective-systems-org/gamut/blob/main/formats/gamut2/include/gamut/exchange.h)
 for C and
-[`gamut/exchange.hpp`](https://github.com/bijective-systems-org/gamut/blob/main/experimental/exchange/include/gamut/exchange.hpp),
+[`gamut/exchange.hpp`](https://github.com/bijective-systems-org/gamut/blob/main/formats/gamut2/include/gamut/exchange.hpp),
 namespace `gamut::exchange`, for C++17. They use the same library and
 `gamut::gamut`. `gamut.h` and `gamut.hpp` keep `gamut/1`.
 
@@ -258,11 +258,11 @@ The core checks the request and the answers. Your application computes
 every answer, in the units the contract declares. C calls return 0 or
 fill a `gamut_error` with the rule, and C++ throws `gamut::Error`. Only C
 writes a quantity in parts. Each header comments its calls.
-[`receiver.cpp`](https://github.com/bijective-systems-org/gamut/blob/main/experimental/exchange/examples/receiver.cpp)
+[`receiver.cpp`](https://github.com/bijective-systems-org/gamut/blob/main/formats/gamut2/examples/receiver.cpp)
 writes a study and a contract, computes a prediction and reads it back.
-[`identify.c`](https://github.com/bijective-systems-org/gamut/blob/main/experimental/exchange/examples/identify.c)
+[`identify.c`](https://github.com/bijective-systems-org/gamut/blob/main/formats/gamut2/examples/identify.c)
 chooses a reader, and
-[`evaluate_model.c`](https://github.com/bijective-systems-org/gamut/blob/main/experimental/exchange/examples/evaluate_model.c)
+[`evaluate_model.c`](https://github.com/bijective-systems-org/gamut/blob/main/formats/gamut2/examples/evaluate_model.c)
 evaluates a contract for chosen rows.
 [Exchanging studies and models](../guide/exchange.md) explains each step,
 and [`exchange_migrate`](command-line.md#gamut2-files) checks and

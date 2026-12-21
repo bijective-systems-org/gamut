@@ -148,7 +148,7 @@ toolbox includes both packages. When building from source, add the
 second package to your MATLAB path as well.
 
 ```matlab
-addpath(fullfile(pwd, '..', 'experimental', 'exchange', 'matlab'))
+addpath(fullfile(pwd, '..', 'formats', 'gamut2', 'matlab'))
 ```
 
 `gamutexchange.openStudy`, `gamutexchange.openContract` and

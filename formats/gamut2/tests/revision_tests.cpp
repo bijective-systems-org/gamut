@@ -1,5 +1,5 @@
 // New revisions of gamut/2 studies through the C interface
-// (experimental/exchange/SPEC.md section 6): a base and a batch compose into
+// (formats/gamut2/SPEC.md section 6): a base and a batch compose into
 // a new file, and a batch that does not compose is refused with its rule and
 // leaves nothing behind. New studies and contracts are published the same way
 // (section 6.3), refusals included. Changing supports are composed in the

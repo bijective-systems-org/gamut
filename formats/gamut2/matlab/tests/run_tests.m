@@ -1,10 +1,10 @@
 function run_tests(receiverDir)
 % MATLAB tests of the gamutexchange package over the gateway build_mex
 % built in matlab/. Run with
-%   matlab -batch "addpath('<abs>/experimental/exchange/matlab/tests'); run_tests"
+%   matlab -batch "addpath('<abs>/formats/gamut2/matlab/tests'); run_tests"
 % With the folder exchange_receiver NEW_DIR wrote, the tests also read its
 % runs.nc, model.nc and prediction.nc:
-%   matlab -batch "addpath('<abs>/experimental/exchange/matlab/tests'); run_tests('<abs>/NEW_DIR')"
+%   matlab -batch "addpath('<abs>/formats/gamut2/matlab/tests'); run_tests('<abs>/NEW_DIR')"
 here = fileparts(mfilename('fullpath'));
 package = fileparts(here);
 addpath(package, fullfile(fileparts(fileparts(fileparts(package))), 'matlab'));

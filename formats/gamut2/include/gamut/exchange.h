@@ -1,5 +1,5 @@
 /* The C interface to gamut/2 coupled-study files
- * (experimental/exchange/SPEC.md), in the same library as gamut.h, which
+ * (formats/gamut2/SPEC.md), in the same library as gamut.h, which
  * reads and writes gamut/1.  Each format has its own calls: these read and
  * write gamut/2 alone, the calls of gamut.h refuse a gamut/2 file, and no
  * call converts one format to the other; the exchange_migrate program

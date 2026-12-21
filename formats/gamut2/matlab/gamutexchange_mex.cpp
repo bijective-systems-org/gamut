@@ -1,4 +1,4 @@
-// The MATLAB gateway to gamut/2 (experimental/exchange/SPEC.md): one MEX
+// The MATLAB gateway to gamut/2 (formats/gamut2/SPEC.md): one MEX
 // function dispatching on a command name to the C++ interface of
 // <gamut/exchange.hpp>.  It links the same core as gamut_mex, from the same
 // folder.

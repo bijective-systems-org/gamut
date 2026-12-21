@@ -20,7 +20,7 @@ import pytest
 import gamut
 from gamut import _lib, _models, exchange
 
-EXAMPLES = Path(__file__).resolve().parents[2] / "experimental" / "exchange" / "examples"
+EXAMPLES = Path(__file__).resolve().parents[2] / "formats" / "gamut2" / "examples"
 MARKING = "Example data for the design team"
 LARGE = 2**53 + 1   # not a float64
 ROWS = np.array([7, LARGE, 12], dtype=np.int64)

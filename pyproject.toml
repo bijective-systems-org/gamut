@@ -55,7 +55,7 @@ build.verbose = false
 wheel.py-api = "py3"
 wheel.packages = ["python/gamut"]
 sdist.exclude = [".github", "AGENTS.md", "matlab", "julia", "bench", "docs", "corpus",
-                 "experimental/exchange/*.png", "experimental/exchange/tests",
+                 "formats/gamut2/*.png", "formats/gamut2/tests",
                  "tests/two_hdf5_linux.sh"]
 
 [tool.scikit-build.cmake.define]

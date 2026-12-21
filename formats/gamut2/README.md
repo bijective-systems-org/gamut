@@ -81,7 +81,7 @@ installed.
 
 ```bash
 lib=$(python -c "import gamut; print(gamut.library_path())")
-python experimental/exchange/examples/quickstart.py "$lib"
+python formats/gamut2/examples/quickstart.py "$lib"
 ```
 
 The [quickstart](examples/quickstart.py) writes three scalar observations
@@ -153,7 +153,7 @@ and checks the same two rows with the installed package. Use a new
 directory for each run.
 
 ```bash
-python experimental/exchange/examples/receiver.py python-out
+python formats/gamut2/examples/receiver.py python-out
 ```
 
 Use `from gamut import exchange`. Open the study with
@@ -170,7 +170,7 @@ reader to call. Try the study from the quickstart and a model that takes
 three wall temperatures per run. Choose a new directory for the files.
 
 ```bash
-python experimental/exchange/examples/quickstart.py "$lib" --out incoming
+python formats/gamut2/examples/quickstart.py "$lib" --out incoming
 build/exchange_model_inputs incoming/duct.nc
 build/exchange_identify incoming/observations.nc
 build/exchange_identify incoming/duct.nc
@@ -205,7 +205,7 @@ Gamut records the text. Your application decides how to handle the file.
 on a probe, alongside its serial number and gain.
 
 ```bash
-python experimental/exchange/examples/notes.py "$lib"
+python formats/gamut2/examples/notes.py "$lib"
 ```
 
 ```text
@@ -235,7 +235,7 @@ In [precision.py](examples/precision.py), two solvers report identical
 pressures. Only the inlet solver reports rounding its results.
 
 ```bash
-python experimental/exchange/examples/precision.py "$lib"
+python formats/gamut2/examples/precision.py "$lib"
 ```
 
 ```text
@@ -258,7 +258,7 @@ category names, check that each run is wholly in one partition, then
 select the latest time in the held-out run.
 
 ```bash
-python experimental/exchange/examples/runs.py "$lib"
+python formats/gamut2/examples/runs.py "$lib"
 ```
 
 ```text
@@ -281,7 +281,7 @@ probability. It requires one match, checks the units and reads the
 limit once for the whole study. A value equal to the limit passes.
 
 ```bash
-python experimental/exchange/examples/limits.py "$lib"
+python formats/gamut2/examples/limits.py "$lib"
 ```
 
 ```text
@@ -294,7 +294,7 @@ comparison and checks that every row has a value.
 ## Fixed axes and missing values
 
 ```bash
-python experimental/exchange/examples/vibration.py "$lib"
+python formats/gamut2/examples/vibration.py "$lib"
 ```
 
 [vibration.py](examples/vibration.py) writes a synthetic bench study
@@ -338,7 +338,7 @@ the support named by `temperature` and look up the site at the same
 position in its array.
 
 ```bash
-python experimental/exchange/examples/probes.py "$lib"
+python formats/gamut2/examples/probes.py "$lib"
 ```
 
 ```text
@@ -356,7 +356,7 @@ an edge. Pressure is measured at five sites. The two shared corners
 each have one reading.
 
 ```bash
-python experimental/exchange/examples/cells.py "$lib"
+python formats/gamut2/examples/cells.py "$lib"
 ```
 
 ```text
@@ -376,7 +376,7 @@ and heat flux on four triangular faces. Both arrays have shape `(1, 4)`.
 Both lists of IDs include 10.
 
 ```bash
-python experimental/exchange/examples/face_flux.py "$lib"
+python formats/gamut2/examples/face_flux.py "$lib"
 ```
 
 ```text
@@ -396,7 +396,7 @@ rectangular boundary has four sites and four line cells. The producer
 labels the cells by patch and the sites by vertex ID.
 
 ```bash
-python experimental/exchange/examples/regions.py "$lib"
+python formats/gamut2/examples/regions.py "$lib"
 ```
 
 ```text
@@ -416,7 +416,7 @@ The probe calls it `channel7`. The solver calls it `v`. Both declare
 that pair in each study.
 
 ```bash
-python experimental/exchange/examples/components.py "$lib"
+python formats/gamut2/examples/components.py "$lib"
 ```
 
 ```text
@@ -526,7 +526,7 @@ temperatures in K from a manufactured formula, so every answer has an
 exact reference for the exchange test.
 
 ```bash
-python experimental/exchange/examples/coupled.py "$lib" build/exchange_evaluate_model
+python formats/gamut2/examples/coupled.py "$lib" build/exchange_evaluate_model
 ```
 
 [coupled.py](examples/coupled.py) writes seven cases, fits a model from
@@ -586,7 +586,7 @@ back or lacks its attribution. With exit 3 it prints no result.
 **Which cases used the bent beam, and how hot was its tip?**
 
 ```bash
-python experimental/exchange/examples/moving_grid.py "$lib"
+python formats/gamut2/examples/moving_grid.py "$lib"
 ```
 
 [moving_grid.py](examples/moving_grid.py) records three cases on
@@ -616,7 +616,7 @@ a changing support for the new point sets.
 **Which wall and probe samples belong to row 42?**
 
 ```bash
-python experimental/exchange/examples/moving.py "$lib"
+python formats/gamut2/examples/moving.py "$lib"
 ```
 
 [moving.py](examples/moving.py) writes a synthetic study, `moving-r1.nc`,
@@ -685,7 +685,7 @@ dimension takes no span.
 **What pressure did each case report in the cell next to the outlet?**
 
 ```bash
-python experimental/exchange/examples/remeshing.py "$lib"
+python formats/gamut2/examples/remeshing.py "$lib"
 ```
 
 [remeshing.py](examples/remeshing.py) divides a two-metre pipe into one

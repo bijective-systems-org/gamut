@@ -5,9 +5,9 @@ function build_mex(library)
 %
 %   Builds gamut_mex, for gamut/1 files (the gamut package), and
 %   gamutexchange_mex, for gamut/2 files (the gamutexchange package, in
-%   experimental/exchange/matlab), both in this folder. The core library is
+%   formats/gamut2/matlab), both in this folder. The core library is
 %   copied beside them, so both load the same copy, and this folder with
-%   experimental/exchange/matlab is all MATLAB needs on its path. The
+%   formats/gamut2/matlab is all MATLAB needs on its path. The
 %   gateways look for a library named for Gamut 3. A core built with
 %   GAMUT_STATIC_HDF5 (as the Python wheels are) carries its own HDF5 and
 %   never meets MATLAB's. Needs a C++ compiler that `mex -setup C++` accepts.
@@ -52,7 +52,7 @@ else
     end
 end
 includes = {['-I' fullfile(root, 'include')], ...
-            ['-I' fullfile(root, 'experimental', 'exchange', 'include')]};
+            ['-I' fullfile(root, 'formats', 'gamut2', 'include')]};
 if ismac
     link = {['-L' here], ['-l' linkname], ...
             'CXXFLAGS=$CXXFLAGS -std=c++17', ...
@@ -65,7 +65,7 @@ else
     link = {'COMPFLAGS=$COMPFLAGS /std:c++17', implib};
 end
 sources = {fullfile(here, 'gamut_mex.cpp'), 'gamut_mex'
-           fullfile(root, 'experimental', 'exchange', 'matlab', 'gamutexchange_mex.cpp'), 'gamutexchange_mex'};
+           fullfile(root, 'formats', 'gamut2', 'matlab', 'gamutexchange_mex.cpp'), 'gamutexchange_mex'};
 for k = 1:size(sources, 1)
     mex('-largeArrayDims', includes{:}, sources{k, 1}, '-output', fullfile(here, sources{k, 2}), link{:});
     fprintf('built %s with the core %s\n', fullfile(here, [sources{k, 2} '.' mexext]), library);

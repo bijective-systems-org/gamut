@@ -186,7 +186,7 @@ receiver creates a new folder inside `$out`.
 Python uses the installed package.
 
 ```bash
-python experimental/exchange/examples/receiver.py "$out/python"
+python formats/gamut2/examples/receiver.py "$out/python"
 ```
 
 C++
@@ -209,16 +209,16 @@ Julia uses the package in `julia/` of this checkout. The published
 
 ```bash
 GAMUT_LIBRARY="$lib" julia --project=julia \
-  experimental/exchange/examples/receiver.jl "$out/julia"
+  formats/gamut2/examples/receiver.jl "$out/julia"
 ```
 
 For MATLAB, build the gateways, then run the example in a separate
 MATLAB process. The `gamutexchange` package is in
-`experimental/exchange/matlab`. List it after `matlab` in `addpath`.
+`formats/gamut2/matlab`. List it after `matlab` in `addpath`.
 
 ```bash
 matlab -batch "cd matlab; build_mex"
-GAMUT_OUT="$out" matlab -batch "addpath('matlab','experimental/exchange/matlab','experimental/exchange/examples'); receiver(fullfile(getenv('GAMUT_OUT'),'matlab'))"
+GAMUT_OUT="$out" matlab -batch "addpath('matlab','formats/gamut2/matlab','formats/gamut2/examples'); receiver(fullfile(getenv('GAMUT_OUT'),'matlab'))"
 ```
 
 [build_mex](../../../matlab/build_mex.m) takes the core in `build/` and
@@ -239,7 +239,7 @@ Python binding. Give it the core, the C++ receiver and the folders you made.
 Leave out any folder you did not make.
 
 ```bash
-python experimental/exchange/tests/receivers.py "$lib" "$PWD/build/exchange_receiver" \
+python formats/gamut2/tests/receivers.py "$lib" "$PWD/build/exchange_receiver" \
   "$out/python" "$out/cpp" "$out/rust" "$out/julia" "$out/matlab"
 ```
 
@@ -269,7 +269,7 @@ MATLAB can read one folder as a second client. This runs the MATLAB tests
 and then reads `runs.nc`, `model.nc` and `prediction.nc` from the folder.
 
 ```bash
-GAMUT_OUT="$out" matlab -batch "addpath('matlab','experimental/exchange/matlab/tests'); run_tests(fullfile(getenv('GAMUT_OUT'),'rust'))"
+GAMUT_OUT="$out" matlab -batch "addpath('matlab','formats/gamut2/matlab/tests'); run_tests(fullfile(getenv('GAMUT_OUT'),'rust'))"
 ```
 
 ### Inspect a result

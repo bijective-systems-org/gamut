@@ -1,5 +1,5 @@
 // The C++ interface to gamut/2 coupled-study files
-// (experimental/exchange/SPEC.md), header-only over gamut/exchange.h and
+// (formats/gamut2/SPEC.md), header-only over gamut/exchange.h and
 // gamut/gamut.hpp, linked to the same library.  gamut/gamut.hpp reads and
 // writes gamut/1; identify() tells which a file is.
 //

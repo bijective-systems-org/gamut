@@ -14,8 +14,8 @@ use `gamut/1`. Its reader and writer stay available. Opening a file does
 not upgrade it. For `gamut/2`, use `from gamut import exchange` with the
 3.0 package. `exchange.identify(path)` reads the declaration. Open with
 the selected reader before relying on any values. Use
-[the exchange guide](https://raw.githubusercontent.com/bijective-systems-org/gamut/main/experimental/exchange/README.md)
-and [the second specification](https://raw.githubusercontent.com/bijective-systems-org/gamut/main/experimental/exchange/SPEC.md).
+[the exchange guide](https://raw.githubusercontent.com/bijective-systems-org/gamut/main/formats/gamut2/README.md)
+and [the second specification](https://raw.githubusercontent.com/bijective-systems-org/gamut/main/formats/gamut2/SPEC.md).
 
 Keep row and site IDs as integers, including values above 2^53. Distinguish
 row positions from IDs. Read each field's support, node or cell association,

@@ -54,7 +54,7 @@ covers builds from this checkout. Published packages still provide 2.3.2.
 - Use [`gamut/1`](SPEC.md) for run tables and studies with up to one mesh
   per run. This is the default. It supports appending rows, compression
   and reading selected parts of large fields.
-- Choose [`gamut/2`](experimental/exchange/README.md) to put several
+- Choose [`gamut/2`](formats/gamut2/README.md) to put several
   supports on a row. A pressure field can live on wing cells, a temperature
   field on probe sites and a spectrum on a frequency axis without a mesh.
   A model can take fields and scalars together. A prediction records the
@@ -63,7 +63,7 @@ covers builds from this checkout. Published packages still provide 2.3.2.
 Both formats carry units and distribution markings. Applications convert
 units and decide how to handle a marking. Gamut 3.0 reads a `gamut/2`
 study into memory and stores it uncompressed. Check the
-[limits](experimental/exchange/SPEC.md#5-limits) before choosing it for
+[limits](formats/gamut2/SPEC.md#5-limits) before choosing it for
 large campaigns. Opening a file leaves its format unchanged.
 
 ## First file
@@ -139,7 +139,7 @@ agents a plain-text overview.
 
 The [migration notes](CHANGELOG.md) cover changes to the model interface
 and the removal of unit conversion. For an existing file, the native
-[`exchange_migrate` tool](experimental/exchange/README.md) reports what
+[`exchange_migrate` tool](formats/gamut2/README.md) reports what
 can be represented before writing a separate file. Keep the original.
 
 ## License

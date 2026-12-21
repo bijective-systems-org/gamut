@@ -1,7 +1,7 @@
 # Receive a study and a model contract, decide whether this application
 # evaluates the contract, and apply it to rows of the study.
 #
-#   julia --project=julia experimental/exchange/examples/receiver.jl NEW_DIR
+#   julia --project=julia formats/gamut2/examples/receiver.jl NEW_DIR
 #
 # GAMUT_LIBRARY names the core built from the same checkout.
 # The program first plays the producer and writes runs.nc and model.nc in

@@ -167,9 +167,9 @@ jobs:
         run: |
           out="$RUNNER_TEMP/receivers"
           mkdir "$out"
-          julia --project=julia experimental/exchange/examples/receiver.jl "$out/julia"
+          julia --project=julia formats/gamut2/examples/receiver.jl "$out/julia"
           rust/target/debug/examples/receiver "$out/rust"
-          python experimental/exchange/tests/receivers.py "$GAMUT_LIBRARY" "$PWD/build/exchange_receiver" \
+          python formats/gamut2/tests/receivers.py "$GAMUT_LIBRARY" "$PWD/build/exchange_receiver" \
             "$out/julia" "$out/rust"
 
       - name: Two HDF5 copies in one process
@@ -238,16 +238,16 @@ jobs:
       - name: The exchange suite, reading the C++ receiver's files
         uses: matlab-actions/run-command@bfa857648f4895aa98a446fe41c85e0788421ed5 # v3.3.0
         with:
-          command: "addpath(fullfile(pwd, 'experimental', 'exchange', 'matlab', 'tests')); run_tests(fullfile(getenv('RUNNER_TEMP'), 'receivers', 'cpp'))"
+          command: "addpath(fullfile(pwd, 'formats', 'gamut2', 'matlab', 'tests')); run_tests(fullfile(getenv('RUNNER_TEMP'), 'receivers', 'cpp'))"
 
       - name: The MATLAB duct receiver
         uses: matlab-actions/run-command@bfa857648f4895aa98a446fe41c85e0788421ed5 # v3.3.0
         with:
-          command: "addpath(fullfile(pwd, 'matlab'), fullfile(pwd, 'experimental', 'exchange', 'matlab'), fullfile(pwd, 'experimental', 'exchange', 'examples')); receiver(fullfile(getenv('RUNNER_TEMP'), 'receivers', 'matlab'))"
+          command: "addpath(fullfile(pwd, 'matlab'), fullfile(pwd, 'formats', 'gamut2', 'matlab'), fullfile(pwd, 'formats', 'gamut2', 'examples')); receiver(fullfile(getenv('RUNNER_TEMP'), 'receivers', 'matlab'))"
 
       - name: Compare the C++ and MATLAB deliveries
         run: |
-          python experimental/exchange/tests/receivers.py "$PWD/build/libgamut3.so" \
+          python formats/gamut2/tests/receivers.py "$PWD/build/libgamut3.so" \
             "$PWD/build/exchange_receiver" "$RUNNER_TEMP/receivers/cpp" "$RUNNER_TEMP/receivers/matlab"
 
   macos:

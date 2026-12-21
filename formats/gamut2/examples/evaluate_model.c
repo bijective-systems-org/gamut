@@ -1,5 +1,5 @@
 /* Evaluates a gamut/2 model contract for rows of a query study file and
- * writes the prediction to a new study file (experimental/exchange/SPEC.md
+ * writes the prediction to a new study file (formats/gamut2/SPEC.md
  * sections 7.4 and 8), through the C interface alone.
  *
  *   evaluate_model MODEL QUERY RESULT RESULT_ID RESULT_REVISION ROW_ID [ROW_ID...]

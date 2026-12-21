@@ -12,7 +12,7 @@ function package_toolbox(output)
 %   with and later ones, so build the gateways with this MATLAB.
 here = fileparts(mfilename('fullpath'));
 root = fileparts(here);
-exchange = fullfile(root, 'experimental', 'exchange', 'matlab');
+exchange = fullfile(root, 'formats', 'gamut2', 'matlab');
 
 stage = tempname;
 mkdir(stage);

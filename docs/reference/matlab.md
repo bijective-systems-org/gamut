@@ -112,7 +112,7 @@ Row, site and cell IDs are `int64`. Selectors and offsets keep the stored
 convention and count from 0. A refusal is an error whose identifier names
 the rule, such as `gamutexchange:P9`. `help gamutexchange.Study` describes
 the study object.
-[`receiver.m`](https://github.com/bijective-systems-org/gamut/blob/main/experimental/exchange/examples/receiver.m)
+[`receiver.m`](https://github.com/bijective-systems-org/gamut/blob/main/formats/gamut2/examples/receiver.m)
 writes a study and a contract, computes a prediction and reads it back.
 [Exchanging studies and models](../guide/exchange.md) explains each step.
 

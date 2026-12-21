@@ -35,7 +35,7 @@ formats. The published 2.3.2 package has no `gamut.exchange`.
   memory. Study values are uncompressed. The numeric content is limited
   to 2 GiB, and peak memory can exceed that. A support has at most
   16,777,216 stored sites, summed over instances for changing sites.
-  Check [all limits](https://github.com/bijective-systems-org/gamut/blob/main/experimental/exchange/SPEC.md#5-limits)
+  Check [all limits](https://github.com/bijective-systems-org/gamut/blob/main/formats/gamut2/SPEC.md#5-limits)
   before collecting a large study.
 
 ## Write two runs
@@ -112,7 +112,7 @@ can be an input even though it has no row parameter role. Contracts
 use fixed supports. A study can also describe moving points or a
 changing set of sites.
 
-The [duct example](https://github.com/bijective-systems-org/gamut/tree/main/experimental/exchange/examples)
+The [duct example](https://github.com/bijective-systems-org/gamut/tree/main/formats/gamut2/examples)
 shows how to inspect a contract, request two rows in a chosen order and
 publish the application's answers. Gamut checks shapes, units and IDs.
 The prediction names the declared model and query revisions. It cannot

@@ -1,5 +1,5 @@
 // Quantities supplied in parts through the C interface
-// (experimental/exchange/SPEC.md section 2.8): blocks written in order
+// (formats/gamut2/SPEC.md section 2.8): blocks written in order
 // build exactly the quantity the one-shot builder adds, reasons included;
 // a refused block changes nothing; only full coverage finishes; while a
 // quantity is pending no other call reads, builds, publishes or evaluates

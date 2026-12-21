@@ -1,4 +1,4 @@
-// A new revision of a gamut/2 study (experimental/exchange/SPEC.md
+// A new revision of a gamut/2 study (formats/gamut2/SPEC.md
 // section 6): an identified base study and a batch of further rows composed
 // into the study a new file holds; publish.hpp writes it. Internal; the C
 // interface is include/gamut/exchange.h.

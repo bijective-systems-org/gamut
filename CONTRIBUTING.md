@@ -1,7 +1,7 @@
 # Contributing
 
 The [specification](SPEC.md) and the [corpus](corpus) define `gamut/1`.
-The [`gamut/2` specification](experimental/exchange/SPEC.md) and its tests
+The [`gamut/2` specification](formats/gamut2/SPEC.md) and its tests
 define `gamut/2`. The C++ core implements them once; Python, MATLAB, Julia, Rust and
 the C++ header are thin layers over its C interface. A change of behavior starts from the
 specification and its tests, never from one language.
@@ -54,8 +54,8 @@ the `gamut/2` tests and examples, use
 `(cd build && ctest --output-on-failure)`. CMake adds the Python tests
 only when it finds Python 3.11 or later with NumPy, and the migration and
 netCDF checks only with h5py and netCDF4, so install those before
-configuring. See [the `gamut/2` tests](experimental/exchange/README.md#running-the-examples-as-tests)
-and [the receivers](experimental/exchange/examples/README.md#run-the-duct-receiver-in-five-languages),
+configuring. See [the `gamut/2` tests](formats/gamut2/README.md#running-the-examples-as-tests)
+and [the receivers](formats/gamut2/examples/README.md#run-the-duct-receiver-in-five-languages),
 which exchange files across languages.
 
 Python finds the core in `build/` when run from the checkout:
@@ -109,7 +109,7 @@ licenses.
 
 MATLAB's `gamut/2` tests run in a new session from the top of the
 checkout, after `build_mex`, with
-`addpath('matlab', 'experimental/exchange/matlab/tests'); run_tests`.
+`addpath('matlab', 'formats/gamut2/matlab/tests'); run_tests`.
 Given a folder the C++ receiver wrote, `run_tests(FOLDER)` also reads its
 files.
 

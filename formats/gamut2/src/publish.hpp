@@ -1,4 +1,4 @@
-// Publishing a new gamut/2 file (experimental/exchange/SPEC.md
+// Publishing a new gamut/2 file (formats/gamut2/SPEC.md
 // section 6.3), the one way every C call writes a study or a model.
 // Internal; the C interface is include/gamut/exchange.h.
 #ifndef GAMUT_EXCHANGE_PUBLISH_HPP

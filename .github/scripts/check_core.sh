@@ -16,8 +16,8 @@ case $(uname -s) in
   *) tar -xzf "dist/$core.tar.gz" -C "$work" ;;
 esac
 prefix=$work/$core
-cp examples/cpp/one_mesh.cpp experimental/exchange/examples/receiver.cpp \
-   experimental/exchange/examples/identify.c "$work/"
+cp examples/cpp/one_mesh.cpp formats/gamut2/examples/receiver.cpp \
+   formats/gamut2/examples/identify.c "$work/"
 cat > "$work/CMakeLists.txt" <<'CMAKE'
 cmake_minimum_required(VERSION 3.16)
 project(consumer LANGUAGES C CXX)

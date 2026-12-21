@@ -19,7 +19,7 @@ interface in each language.
 |---|---|
 | `SPEC.md` | the `gamut/1` format: meaning, layout, validation rules (E1-E27, W1-W11), versions |
 | `corpus/` | valid, rule-breaking and hostile `gamut/1` files (`generate.py`) and their expected outcomes, checked from every language (`check.py`, `julia/test/check_corpus.jl`, `matlab/tests/check_corpus.m`) |
-| `include/gamut/gamut.h` | the C interface; with `experimental/exchange/include/gamut/exchange.h`, the only surface any language uses |
+| `include/gamut/gamut.h` | the C interface; with `formats/gamut2/include/gamut/exchange.h`, the only surface any language uses |
 | `include/gamut/gamut.hpp` | the C++ layer, header-only over `gamut.h`; tested by `tests/header_tests.cpp` against the shared library |
 | `src/` | the core: writer, reader, validator, selector, copies, units grammar |
 | `tests/` | the core's C++ tests; `two_hdf5_linux.sh`, two HDF5 copies in one process |
@@ -31,14 +31,14 @@ interface in each language.
 | `bench/` | benchmark scripts and results, all for `gamut/1`; `bench/figures.py` writes the page's tables and figures |
 | `tools/` | `build_deps.sh` (static zlib and HDF5), `build_core.sh` (the core as a release carries it), `damaged_files.py` |
 | `licenses/` | the licenses of HDF5 and zlib, which packages link in and carry |
-| [experimental/exchange/](experimental/exchange/README.md) | `gamut/2`: its [specification](experimental/exchange/SPEC.md), core sources, C and C++ interface (`exchange.h`, `exchange.hpp`), migration tool, MATLAB package `+gamutexchange`, examples and tests |
+| [formats/gamut2/](formats/gamut2/README.md) | `gamut/2`: its [specification](formats/gamut2/SPEC.md), core sources, C and C++ interface (`exchange.h`, `exchange.hpp`), migration tool, MATLAB package `+gamutexchange`, examples and tests |
 
 ## Who owns what
 
 | Subject | Authority |
 |---|---|
-| What a file means, what is valid | `SPEC.md` for `gamut/1`, `experimental/exchange/SPEC.md` for `gamut/2` |
-| The expected outcome of a case, in every language | the corpus for `gamut/1`; the core's exchange tests and the receivers' comparison (`experimental/exchange/tests/receivers.py`) for `gamut/2` |
+| What a file means, what is valid | `SPEC.md` for `gamut/1`, `formats/gamut2/SPEC.md` for `gamut/2` |
+| The expected outcome of a case, in every language | the corpus for `gamut/1`; the core's exchange tests and the receivers' comparison (`formats/gamut2/tests/receivers.py`) for `gamut/2` |
 | Behavior | the core; a language layer converts types and positions, nothing more |
 | Names and argument order across languages | the [Python](docs/reference/python.md), [MATLAB](docs/reference/matlab.md), [Julia](docs/reference/julia.md), [C and C++](docs/reference/c-and-cpp.md) and [Rust](docs/reference/rust.md) references and each layer's docstrings, which follow the Python names |
 | Which rows train a model, how a model computes, file lineage | the producing or consuming tool, never Gamut |

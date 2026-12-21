@@ -61,8 +61,8 @@ on:
       - tools/build_core.sh
       - matlab/build_mex.m
       - matlab/gamut_mex.cpp
-      - experimental/exchange/exchange.cmake
-      - experimental/exchange/matlab/gamutexchange_mex.cpp
+      - formats/gamut2/exchange.cmake
+      - formats/gamut2/matlab/gamutexchange_mex.cpp
       - matlab/package_toolbox.m
       - matlab/tests/check_toolbox.m
   workflow_dispatch:

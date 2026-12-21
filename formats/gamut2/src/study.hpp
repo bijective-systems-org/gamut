@@ -1,4 +1,4 @@
-// The gamut/2 coupled study (experimental/exchange/SPEC.md): its
+// The gamut/2 coupled study (formats/gamut2/SPEC.md): its
 // in-memory form, the one validation that decides it, and its HDF5 mapping.
 // Internal; the C interface is include/gamut/exchange.h.
 #ifndef GAMUT_EXCHANGE_STUDY_HPP

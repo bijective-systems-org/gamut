@@ -1,6 +1,6 @@
 // The gamut/2 exchange slice through its C interface: a fixture study
 // round-trips exactly, and studies and files that break gamut/2 are
-// refused with the rule experimental/exchange/SPEC.md gives. Files are
+// refused with the rule formats/gamut2/SPEC.md gives. Files are
 // broken with plain HDF5 calls on copies of the fixture's file.
 #include <atomic>
 #include <chrono>

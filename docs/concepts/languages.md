@@ -56,7 +56,7 @@ interface in each language. The `gamut/1` calls above are unchanged.
 | Language | `gamut/2` interface |
 |---|---|
 | Python | `gamut.exchange` |
-| MATLAB | the `gamutexchange` package in `experimental/exchange/matlab`, through the gateway `build_mex` builds |
+| MATLAB | the `gamutexchange` package in `formats/gamut2/matlab`, through the gateway `build_mex` builds |
 | Julia | `GamutFile.Exchange` |
 | C++ | `gamut/exchange.hpp` |
 | C | `gamut/exchange.h` |

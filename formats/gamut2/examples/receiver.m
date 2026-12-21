@@ -4,7 +4,7 @@ function receiver(folder)
 %
 %   receiver NEW_DIR
 %
-%   It uses the gamutexchange package in experimental/exchange/matlab and
+%   It uses the gamutexchange package in formats/gamut2/matlab and
 %   the gateway that build_mex builds in matlab. Add both folders to the
 %   path, matlab first. The function first
 %   plays the producer and writes runs.nc and model.nc in NEW_DIR, a new

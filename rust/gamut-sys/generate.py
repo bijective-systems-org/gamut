@@ -1,6 +1,6 @@
 """Writes src/lib.rs, the Rust declarations of include/gamut/gamut.h, and
 src/exchange.rs, those of the gamut/2 exchange's
-experimental/exchange/include/gamut/exchange.h, one for one.  Run it after
+formats/gamut2/include/gamut/exchange.h, one for one.  Run it after
 changing either header; with --check it changes nothing and fails when
 either file is not what it would write (CI runs that).
 
@@ -21,7 +21,7 @@ from types import SimpleNamespace
 
 HERE = pathlib.Path(__file__).resolve().parent
 HEADER = HERE.parents[1] / "include" / "gamut" / "gamut.h"
-EXCHANGE_HEADER = HERE.parents[1] / "experimental" / "exchange" / "include" / "gamut" / "exchange.h"
+EXCHANGE_HEADER = HERE.parents[1] / "formats" / "gamut2" / "include" / "gamut" / "exchange.h"
 CMAKE = HERE.parents[1] / "CMakeLists.txt"
 BASE = {"char": "c_char", "int": "c_int", "int64_t": "i64", "uint8_t": "u8", "double": "f64",
         "size_t": "usize", "void": "c_void"}

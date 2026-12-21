@@ -1,7 +1,7 @@
 # The Gamut file format, version 1
 
 This document defines `gamut/1`. For the second format see the
-`gamut/2` specification in `experimental/exchange/SPEC.md`.
+`gamut/2` specification in `formats/gamut2/SPEC.md`.
 
 A Gamut file holds one parametric simulation study, or one model fitted
 to such a study, and says what every number in it is. This document is the
