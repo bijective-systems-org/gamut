@@ -174,9 +174,9 @@ end
 """
     Operation(name, type, inputs, results; numbers=nothing, repr=nothing)
 
-One operation of a model contract: the inputs it takes, in order, and each
-result it supplies with the application's output key, `"heat_flux" =>
-"flux"`. `numbers` maps keys to `UInt8`, `Int32`, `Int64` or `Float64`
+Supply input names in order as a vector or tuple. Give each result
+with its output key, e.g. `["heat_flux" => "flux"]`. The dictionary
+`numbers` maps keys to `UInt8`, `Int32`, `Int64` or `Float64`
 arrays only the application interprets; `repr` is descriptive text. Read
 back, `numbers` is `nothing` (`numbers(contract, name)` reads them). An
 attribution carries neither.
@@ -188,12 +188,31 @@ struct Operation
     results::Vector{Pair{String,String}}
     numbers::Union{Nothing,Dict{String,Any}}
     repr::Union{Nothing,String}
+
+    function Operation(name, type, inputs, results; numbers=nothing, repr=nothing)
+        ins = String[cs(item) for item in ordered_names(inputs, "$name inputs")]
+        results isa Union{AbstractDict,AbstractVector,Tuple} ||
+            throw(GamutError("", "$name results: expected result and output pairs"))
+        outs = Pair{String,String}[]
+        for pair in results
+            pair isa Union{Pair,Tuple{Any,Any}} ||
+                throw(GamutError("", "$name results: each entry needs one result and one output key"))
+            push!(outs, cs(first(pair)) => cs(last(pair)))
+        end
+        data = nothing
+        if numbers !== nothing
+            numbers isa AbstractDict ||
+                throw(GamutError("", "$name numbers: a dictionary of arrays is required"))
+            data = Dict{String,Any}()
+            for (key, value) in numbers
+                k = cs(key)
+                haskey(data, k) && throw(GamutError("", "$name numbers: duplicate key $(Base.repr(k))"))
+                data[k] = value
+            end
+        end
+        return new(cs(name), cs(type), ins, outs, data, repr === nothing ? nothing : cs(repr))
+    end
 end
-Operation(name, type, inputs, results; numbers=nothing, repr=nothing) =
-    Operation(string(name), string(type), String[string(x) for x in inputs],
-              Pair{String,String}[string(k) => string(v) for (k, v) in results],
-              numbers === nothing ? nothing : Dict{String,Any}(string(k) => v for (k, v) in numbers),
-              repr === nothing ? nothing : string(repr))
 
 """
 What a prediction claims made it: the `(file_id, revision)` of the model
@@ -368,11 +387,13 @@ ids_of(v, what) = v isa AbstractVector{Int64} ? Vector{Int64}(v) :
     throw(GamutError("", "$what: a vector of Int64 is required, not $(typeof(v)); nothing is converted"))
 
 # Names in their order, as `const char* const*`; keep the strings alive.
-function ordered(items, what)
+function ordered_names(items, what)
     items isa Union{AbstractVector,Tuple} ||
         throw(GamutError("", "$what: an ordered vector or tuple of names is required, not $(typeof(items))"))
-    return GamutFile.cstrings(items)
+    return items
 end
+
+ordered(items, what) = GamutFile.cstrings(ordered_names(items, what))
 
 function element_type(values, what)
     values isa AbstractArray && eltype(values) in (Float64, Float32, Int64) ||
@@ -408,8 +429,8 @@ copied(p::Ptr{Int64}, n) = Int64[unsafe_load(p, k) for k in 1:n]
 function operation(op::COperation)
     results, outputs = strings_at(op.results, op.n_outputs), strings_at(op.outputs, op.n_outputs)
     return Operation(unsafe_string(op.name), unsafe_string(op.type), strings_at(op.inputs, op.n_inputs),
-                     Pair{String,String}[k => v for (k, v) in zip(results, outputs)], nothing,
-                     op.repr == C_NULL ? nothing : unsafe_string(op.repr))
+                     Pair{String,String}[k => v for (k, v) in zip(results, outputs)];
+                     repr=op.repr == C_NULL ? nothing : unsafe_string(op.repr))
 end
 
 # --- opening ------------------------------------------------------------------------------

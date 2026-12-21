@@ -160,6 +160,12 @@ mktempdir() do tmp
                 X.Operation("cooling", "duct.table/1", ["wall", "speed"], results; numbers,
                             repr="a table in station order")
             both = ["heat_flux" => "flux", "cycles" => "n"]
+            for inputs in ("xy", Set(["wall", "speed"]))
+                @test_throws GamutError X.Operation("cooling", "duct.table/1", inputs, both)
+            end
+            @test_throws GamutError cooling([("heat_flux", "flux", "unused")])
+            @test_throws GamutError cooling(both; numbers=[:scale => [1.0], :scale => [2.0]])
+            @test_throws GamutError cooling(both; numbers=Dict(:scale => [1.0], "scale" => [2.0]))
             @test rule(() -> X.create_contract(layout, "duct-model", 2, [cooling(both[1:1])], model_path)) == "M6"
             e = refusal(() -> X.create_contract(layout, "duct-model", 2,
                                                 [cooling(both; numbers=Dict("weights" => Float32.(WEIGHTS)))], model_path))
