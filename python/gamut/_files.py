@@ -7,7 +7,6 @@ import ctypes
 import os
 from typing import Any
 
-from . import _lib
 from ._lib import Selection, b, call
 
 
@@ -19,7 +18,9 @@ def append(dst: str, src: Any, marking: str | None = None) -> int:
     """Adds the rows of `src` to `dst` and returns how many. The rows get
     new ids continuing dst's; category tables merge by name. Both files
     need the same declarations and mesh, with one geometry for a group
-    member found in both. Bounds and rounding may differ. Appended rows
+    member found in both. The model file IDs in `evaluated_from` must
+    match. An empty reference and a missing one both mean no model.
+    Bounds and rounding may differ. Appended rows
     use the rounding settings of `dst`. They do not carry over the
     settings of `src`. A marked `src` whose
     portion marking is not dst's is refused (E27); `marking` states the
@@ -44,7 +45,8 @@ def append(dst: str, src: Any, marking: str | None = None) -> int:
 def extract(src: str, dst: str, rows: Any) -> None:
     """Writes the selected rows of `src` (positions, a slice, or a strictly
     increasing array) as a new file `dst` (which must not exist): ids kept, every table whole, a
-    changing mesh's instances reduced to those the rows use."""
+    changing mesh's instances reduced to those the rows use. Extraction
+    refuses a file whose private records it cannot copy whole."""
     sel = Selection(rows, "rows")
     if isinstance(rows, slice):
         from ._study import open as _open

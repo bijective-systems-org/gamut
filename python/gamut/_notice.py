@@ -27,6 +27,21 @@ def _deliver(path: bytes, text: bytes, _context: Any) -> None:
 
 _SINK = _lib.NOTICE_FN(_deliver)   # kept here, so the core's pointer stays valid
 
+# The core composes a marking this way before it is shown (docs/security.md):
+# line ends become line feeds, and each control character but the line feed
+# and the tab, each C1 control and each bidirectional override or isolate
+# becomes U+FFFD (as does a lone surrogate, which is not UTF-8). The command
+# lines show every text that comes from a file or a document the same way,
+# so it cannot move or clear a terminal or reorder what is shown.
+_HIDDEN = {c: "\ufffd" for c in (*range(0x20), *range(0x7F, 0xA0), *range(0x202A, 0x202F),
+                                  *range(0x2066, 0x206A), *range(0xD800, 0xE000))
+           if c not in (0x09, 0x0A)}
+
+
+def shown(text: str) -> str:
+    """text as the core shows a marking: safe to print to a terminal."""
+    return text.replace("\r\n", "\n").replace("\r", "\n").translate(_HIDDEN)
+
 
 def set_marking_notice(show: Union[bool, Callable[[str, str], Any]] = True) -> None:
     """Where the notice on opening a marked file goes: True (the default)
