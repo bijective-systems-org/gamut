@@ -1,6 +1,12 @@
 //! The crate's own behaviour over the core: what it converts, what it
 //! refuses before the core, and what reaches the caller as an Error.
-use gamut::{quantile_of, std_of, Column, Parameter, Selection};
+use std::ffi::{CStr, CString};
+use std::os::raw::c_int;
+use std::path::Path;
+use std::ptr;
+
+use gamut::{quantile_of, std_of, Answer, Array, Column, ModelRequest, Parameter, Selection};
+use gamut_sys as sys;
 
 // A folder of its own per test, removed at the end.
 struct Folder(std::path::PathBuf);
@@ -112,6 +118,139 @@ fn only_a_model_file_is_evaluated() {
                              |_| panic!("the data file reached the evaluator")).err().unwrap();
     assert_eq!(e.rule(), "E16");
     assert!(!std::path::Path::new(&dir.path("a.gamut")).exists());
+}
+
+// A call of the C interface that must succeed.
+fn ok(f: impl FnOnce(*mut sys::gamut_error) -> c_int) {
+    let mut e = sys::gamut_error { rule: [0; 8], path: [0; 512], message: [0; 2048] };
+    let status = f(&mut e);
+    assert_eq!(status, 0, "{:?}", unsafe { CStr::from_ptr(e.message.as_ptr()) });
+}
+
+// A model file of this test's own type: from x, a scalar s, a node field p,
+// and s's derivative with respect to node position along x and y, on a
+// fixed mesh of three nodes in two axes. The crate writes data files only,
+// so this one is written through the C interface.
+fn probe_model(path: &str) {
+    let c = |s: &str| CString::new(s).unwrap();
+    let [path, writer, shared, fixed, none] = [path, "tests", "shared", "fixed", ""].map(c);
+    let [x, design, one, metre, fit, model_type] = ["x", "design", "1", "m", "fit", "test.probe"].map(c);
+    let mut f = ptr::null_mut();
+    ok(|e| unsafe { sys::gamut_create_model(path.as_ptr(), writer.as_ptr(), shared.as_ptr(), fixed.as_ptr(), &mut f, e) });
+    ok(|e| unsafe {
+        sys::gamut_declare_parameter(f, x.as_ptr(), design.as_ptr(), one.as_ptr(), sys::GAMUT_FLOAT64, 1, 0.0, 1.0,
+                                     none.as_ptr(), e)
+    });
+    ok(|e| unsafe { sys::gamut_declare_coordinates(f, metre.as_ptr(), sys::GAMUT_AS_GIVEN, 2, none.as_ptr(), none.as_ptr(), e) });
+    for (name, at, units, of, with_respect_to, axis, output) in [
+        ("s", "scalar", "1", "", "", "", "s"),
+        ("p", "node", "Pa", "", "", "", "p"),
+        ("dx", "node", "m-1", "s", "coordinates", "x", "s"),
+        ("dy", "node", "m-1", "s", "coordinates", "y", "s"),
+    ] {
+        let [name, at, units, of, wrt, axis, output] = [name, at, units, of, with_respect_to, axis, output].map(c);
+        ok(|e| unsafe {
+            sys::gamut_declare_result(f, name.as_ptr(), at.as_ptr(), units.as_ptr(), sys::GAMUT_FLOAT64, of.as_ptr(),
+                                      none.as_ptr(), 0, 0.0, none.as_ptr(), wrt.as_ptr(), axis.as_ptr(), none.as_ptr(),
+                                      -1, fit.as_ptr(), output.as_ptr(), e)
+        });
+    }
+    let points = [0.0, 0.0, 1.0, 0.0, 0.0, 1.0];
+    let (types, offsets, connectivity) = ([5u8], [0i64, 3], [0i64, 1, 2]);   // one triangle
+    ok(|e| unsafe { sys::gamut_geometry_begin(f, e) });
+    ok(|e| unsafe { sys::gamut_geometry_points(f, sys::GAMUT_FLOAT64, points.as_ptr().cast(), 6, 3, 2, e) });
+    ok(|e| unsafe { sys::gamut_geometry_cells(f, types.as_ptr(), 1, offsets.as_ptr(), 2, connectivity.as_ptr(), 3, e) });
+    ok(|e| unsafe { sys::gamut_set_mesh(f, e) });
+    let (mut numbers, k) = (ptr::null_mut(), c("k"));
+    ok(|e| unsafe { sys::gamut_tree_new(&mut numbers, e) });
+    ok(|e| unsafe { sys::gamut_tree_set_float(numbers, k.as_ptr(), 1.0, e) });
+    let reads = [x.as_ptr()];
+    ok(|e| unsafe { sys::gamut_add_model(f, fit.as_ptr(), model_type.as_ptr(), reads.as_ptr(), 1, numbers, none.as_ptr(), e) });
+    unsafe { sys::gamut_tree_free(numbers) };
+    ok(|e| unsafe { sys::gamut_close(f, e) });
+}
+
+// The probe model's answers, each in its own element type: s = x, one value
+// per row; p as rows x nodes; s's derivative as rows x nodes x axes.
+fn probe(r: &ModelRequest<'_>) -> gamut::Result<Answer> {
+    let x = r.input::<f64>("x")?.values;
+    let rows = x.len();
+    Ok(match (r.output, r.kind, r.key) {
+        ("s", "values", "") => x.into(),
+        ("p", "values", "") => Array { shape: vec![rows, 3], values: (0..rows * 3).map(|i| i as f32).collect() }.into(),
+        ("s", "derivative", "coordinates") => Array { shape: vec![rows, 3, 2], values: (0..rows as i32 * 6).collect() }.into(),
+        _ => return Err(gamut::Error::new("", format!("no answer for the {} of {}", r.kind, r.output))),
+    })
+}
+
+// Evaluates the probe model on two rows, with the answer for the `kind` of
+// `output` replaced by `given`.
+fn probe_with(model: &str, out: &str, output: &str, kind: &str, given: impl Fn() -> Answer)
+              -> gamut::Result<gamut::Study> {
+    let inputs = [("x", vec![0.25, 0.75].into())];
+    let (study, _) = gamut::evaluate(model, &inputs, out, |r| {
+        if r.output == output && r.kind == kind { Ok(given()) } else { probe(r) }
+    })?;
+    Ok(study)
+}
+
+// Answers of one, two and three axes, in their own element types, written
+// at the results' declared precision; a trailing extent of 1 is the same
+// as none; and no rows give no rows.
+#[test]
+fn answers_keep_their_shape_and_type() -> Result<(), gamut::Error> {
+    let dir = Folder::new("answers");
+    let model = dir.path("probe.gamut");
+    probe_model(&model);
+    let out = gamut::evaluate(&model, &[("x", vec![0.25, 0.75].into())], &dir.path("out.gamut"), probe)?.0;
+    assert_eq!(out.get_scalar("s", ..)?, [0.25, 0.75]);
+    let p = out.get_field("p", .., ..)?;
+    assert_eq!((p.shape, p.values), (vec![2, 3], vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0]));
+    // Each declared axis takes its own column of (row, node, axis).
+    assert_eq!(out.get_field("dx", .., ..)?.values, [0.0, 2.0, 4.0, 6.0, 8.0, 10.0]);
+    assert_eq!(out.get_field("dy", .., ..)?.values, [1.0, 3.0, 5.0, 7.0, 9.0, 11.0]);
+
+    let column = probe_with(&model, &dir.path("column.gamut"), "s", "values",
+                            || Array { shape: vec![2, 1], values: vec![0.5, 1.5] }.into())?;
+    assert_eq!(column.get_scalar("s", ..)?, [0.5, 1.5]);
+
+    let none = gamut::evaluate(&model, &[("x", Vec::<f64>::new().into())], &dir.path("none.gamut"), probe)?.0;
+    assert_eq!(none.row_count()?, 0);
+    assert_eq!(none.get_scalar("s", ..)?, Vec::<f64>::new());
+    Ok(())
+}
+
+// The right number of values in another shape is refused by the core (E5),
+// a flat answer for a field among them: the crate adds no axes. An array
+// whose shape does not describe its values is refused here, before the
+// core reads them. Either way no file is left.
+#[test]
+fn an_answer_in_another_shape_is_refused() {
+    let dir = Folder::new("shapes");
+    let model = dir.path("probe.gamut");
+    probe_model(&model);
+    let out = dir.path("out.gamut");
+    let six = || (0..6).map(f64::from).collect::<Vec<_>>();
+    let cases: [(&str, &str, Vec<usize>, Vec<f64>); 5] = [
+        ("p", "values", vec![3, 2], six()),               // nodes x rows
+        ("p", "values", vec![6], six()),                  // flat
+        ("s", "derivative", vec![2, 2, 3], vec![0.0; 12]), // axes before nodes
+        ("s", "values", vec![2, 1, 1, 1], vec![0.0; 2]),   // more axes than an answer has
+        ("s", "values", vec![], vec![0.0]),                // none
+    ];
+    for (output, kind, shape, values) in cases {
+        let given = || Array { shape: shape.clone(), values: values.clone() };
+        let e = probe_with(&model, &out, output, kind, || given().into()).err().unwrap();
+        assert_eq!(e.rule(), "E5", "{output} {kind} as {shape:?}: {e}");
+        assert!(!Path::new(&out).exists());
+    }
+    for (shape, n) in [(vec![2, 3], 5), (vec![usize::MAX, 2], 0), (vec![0, usize::MAX], 0)] {
+        let given = || Array { shape: shape.clone(), values: vec![1.0; n] };
+        let e = probe_with(&model, &out, "p", "values", || given().into()).err().unwrap();
+        assert_eq!(e.rule(), "", "{shape:?} holding {n}: {e}");
+        assert!(e.message().contains("does not describe"), "{e}");
+        assert!(!Path::new(&out).exists());
+    }
 }
 
 #[test]

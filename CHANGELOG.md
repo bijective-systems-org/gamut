@@ -42,6 +42,8 @@ validate and copy, and their saved predictions read as ordinary studies.
   the software for each type you evaluate. In Julia, use
   `GamutFile.register_model_type(name, loader)`.
 - Rust's `gamut::evaluate` takes the evaluator as its fourth argument.
+  Return a `gamut::Answer` with the shape you computed. Use `.into()`
+  on a vector for a scalar per row or on a `gamut::Array` for a field.
   Use `Study::model_array` and `Study::model_strings` to read stored data.
 - `gamut_evaluation_ready` returns every required model to the caller.
   `gamut_nearest_call` remains linkable and returns an error without

@@ -456,7 +456,8 @@ impl From<Vec<&str>> for Column {
 }
 
 mod sealed {
-    pub trait Sealed {}
+    // 'static: an Answer holds its values whatever their element type.
+    pub trait Sealed: 'static {}
     impl Sealed for f64 {}
     impl Sealed for f32 {}
     impl Sealed for i64 {}
@@ -465,7 +466,8 @@ mod sealed {
     impl Sealed for i8 {}
 }
 
-/// An element type a read can return: f64, f32, i64, i32, u8 or i8.
+/// An element type a read can return, and an evaluator's answer can hold:
+/// f64, f32, i64, i32, u8 or i8.
 pub trait Element: sealed::Sealed + Copy + Default {
     #[doc(hidden)]
     const DTYPE: c_int;
@@ -1366,13 +1368,66 @@ impl ModelRequest<'_> {
     }
 }
 
+/// An evaluator's answer to one request: values in C order, in the element
+/// type the application computed them in, and their shape, rows first.
+/// Made with `.into()` from an [`Array`] (rows x sites for a field, rows x
+/// nodes x axes for coordinates or a derivative with respect to them), or
+/// from a `Vec` of one value per row.
+pub struct Answer {
+    dtype: c_int,
+    shape: Vec<usize>,
+    values: Box<dyn Storage>,
+}
+
+// An answer's values, whatever their element type.
+trait Storage {
+    fn len(&self) -> usize;
+    fn as_ptr(&self) -> *const c_void;
+}
+
+impl<T: Element> Storage for Vec<T> {
+    fn len(&self) -> usize {
+        Vec::len(self)
+    }
+    fn as_ptr(&self) -> *const c_void {
+        self.as_slice().as_ptr().cast()
+    }
+}
+
+impl<T: Element> From<Array<T>> for Answer {
+    fn from(a: Array<T>) -> Answer {
+        Answer { dtype: T::DTYPE, shape: a.shape, values: Box::new(a.values) }
+    }
+}
+
+impl<T: Element> From<Vec<T>> for Answer {
+    fn from(v: Vec<T>) -> Answer {
+        Answer { dtype: T::DTYPE, shape: vec![v.len()], values: Box::new(v) }
+    }
+}
+
+impl Answer {
+    // The shape as the C interface takes it, once it describes the values
+    // held; whether it is the shape asked for is the core's to say.
+    fn extents(&self, what: impl FnOnce() -> String) -> Result<Vec<i64>> {
+        let n = self.values.len();
+        let described = self.shape.iter().try_fold(1usize, |all, &d| all.checked_mul(d)) == Some(n);
+        let extents = self.shape.iter().map(|&d| i64::try_from(d)).collect::<std::result::Result<Vec<_>, _>>();
+        match extents {
+            Ok(extents) if described => Ok(extents),
+            _ => Err(Error::new("", format!("{} has {n} values, which its shape {:?} does not describe", what(),
+                                            self.shape))),
+        }
+    }
+}
+
 /// Evaluates a model file with the application's evaluator. Supply a
 /// parameter, array or label column for each input. For each request,
-/// return a flat numeric column in row order (sites then axes within a row).
+/// return an [`Answer`] in the shape asked for, rows first.
 /// Returns the new study open to read and any W4 findings. An error from
 /// the evaluator abandons the output.
 pub fn evaluate(model_path: &str, inputs: &[(&str, Column)], path: &str,
-                mut evaluator: impl FnMut(&ModelRequest<'_>) -> Result<Column>) -> Result<(Study, Vec<String>)> {
+                mut evaluator: impl FnMut(&ModelRequest<'_>) -> Result<Answer>) -> Result<(Study, Vec<String>)> {
     struct Free(*mut sys::gamut_evaluation);
     impl Drop for Free {
         fn drop(&mut self) {
@@ -1424,15 +1479,13 @@ pub fn evaluate(model_path: &str, inputs: &[(&str, Column)], path: &str,
                 model: &model, id: &id, model_type, inputs,
                 output, kind: &kind, key: &key, evaluation: ev.0,
             })?;
+            let shape = answer.extents(|| format!("the {kind} of {output} from the model {id}"))?;
+            let rank = int(shape.len(), "an answer's axes")?;
             let (output, kind, key) = (c(output)?, c(&kind)?, c(&key)?);
-            let (dtype, values, n) = match &answer {
-                Column::Float(v) => (sys::GAMUT_FLOAT64, v.as_ptr().cast(), v.len()),
-                Column::Int(v) => (sys::GAMUT_INT64, v.as_ptr().cast(), v.len()),
-                _ => return Err(Error::new("", "return a flat Float or Int column in row order")),
-            };
             call(|e| unsafe {
-                sys::gamut_evaluation_answer(ev.0, name.as_ptr(), output.as_ptr(), kind.as_ptr(), key.as_ptr(),
-                                             dtype, values, count(n), e)
+                sys::gamut_evaluation_answer_array(ev.0, name.as_ptr(), output.as_ptr(), kind.as_ptr(),
+                                                   key.as_ptr(), answer.dtype, answer.values.as_ptr(),
+                                                   count(answer.values.len()), rank, shape.as_ptr(), e)
             })?;
         }
     }

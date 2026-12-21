@@ -54,7 +54,7 @@ Pass your evaluator as the fourth argument to `gamut::evaluate`. The
 reads the coefficients saved by [the Python example](../guide/07-models.md).
 
 ```rust
-fn polynomial(request: &gamut::ModelRequest<'_>) -> gamut::Result<gamut::Column> {
+fn polynomial(request: &gamut::ModelRequest<'_>) -> gamut::Result<gamut::Answer> {
     if request.model_type != "example.polynomial" || request.kind != "values" || request.output != "cl" {
         return Err(gamut::Error::new("", format!("unsupported request for {}", request.model_type)));
     }
@@ -64,15 +64,20 @@ fn polynomial(request: &gamut::ModelRequest<'_>) -> gamut::Result<gamut::Column>
         return Err(gamut::Error::new("", "expected three coefficients and one angle per row"));
     }
     let lift = alpha.values.iter().map(|x| (c.values[0] * x + c.values[1]) * x + c.values[2]);
-    Ok(gamut::Column::Float(lift.collect()))
+    Ok(lift.collect::<Vec<f64>>().into())
 }
 ```
 
 The application receives one `ModelRequest` per requested output and
 statistic. Inspect the type, output, kind and key before computing.
 Read a numeric array with `model_array` using its stored element type.
-Return a flat `Column::Float` or `Column::Int` in row order. Returning
-an error abandons the study.
+Return a `gamut::Answer`, made with `.into()`: from a `Vec` for one value
+per row, or from a `gamut::Array` in the shape asked for, rows first (rows
+× sites for a field, rows × nodes × axes for coordinates and a derivative
+with respect to them). Any element type a read returns will do. Extents
+of 1 at the end may be given or left out; any other shape is refused
+(E5), even with the right number of values. Returning an error abandons
+the study.
 
 Here 12 degrees is outside the model's domain. The answer keeps the input
 bounds and the caller gets a W4 warning.

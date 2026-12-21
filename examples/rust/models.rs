@@ -1,7 +1,7 @@
 // Run examples/07_models.py in this folder first. This application
 // evaluates the stored quadratic. Gamut writes the answers as studies.
 
-fn polynomial(request: &gamut::ModelRequest<'_>) -> gamut::Result<gamut::Column> {
+fn polynomial(request: &gamut::ModelRequest<'_>) -> gamut::Result<gamut::Answer> {
     if request.model_type != "example.polynomial" || request.kind != "values" || request.output != "cl" {
         return Err(gamut::Error::new("", format!("unsupported request for {}", request.model_type)));
     }
@@ -11,7 +11,7 @@ fn polynomial(request: &gamut::ModelRequest<'_>) -> gamut::Result<gamut::Column>
         return Err(gamut::Error::new("", "expected three coefficients and one angle per row"));
     }
     let lift = alpha.values.iter().map(|x| (c.values[0] * x + c.values[1]) * x + c.values[2]);
-    Ok(gamut::Column::Float(lift.collect()))
+    Ok(lift.collect::<Vec<f64>>().into())
 }
 
 fn main() -> Result<(), gamut::Error> {

@@ -94,14 +94,14 @@ fn evaluate(path: &str, given: &[(String, Column)], tmp: &Path) -> Result<Study,
         if req.model_type != "test.echo" || req.output != "answer" || req.kind != "values" {
             return Err(gamut::Error::new("", format!("no evaluator for {}", req.model_type)));
         }
-        let answer = if req.model.names("arrays")?.iter().any(|n| n == "wall") {
+        let answer: Vec<f64> = if req.model.names("arrays")?.iter().any(|n| n == "wall") {
             let wall = req.input::<f64>("wall")?;
             assert_eq!(wall.shape, [2, 3]);
             wall.values.chunks_exact(3).map(|row| row[2]).collect()
         } else {
             req.input::<f64>("alpha")?.values
         };
-        Ok(Column::Float(answer))
+        Ok(answer.into())
     })?.0)
 }
 
