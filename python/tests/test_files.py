@@ -448,6 +448,12 @@ def test_write_copy_keeps_model_data_descriptions(tmp_path):
     assert not gamut.validate(c).findings
 
 
+def timed_source(path):
+    with gamut.create(path, writer="t", parameters={"t": {"units": "s", "role": "time"}},
+                       scalars={"p": "Pa", "spread": {"units": "Pa", "of": "p", "statistic": "std"}}) as s:
+        s.add_runs({"t": [0.0], "p": [10.0], "spread": [1.0]})
+
+
 def _fill_record(h, path):
     """Replace one record with a partially written one of the same type."""
     d = h[path]
@@ -469,6 +475,11 @@ def _nested_collision(h):
 
 # Accepted sources whose extra declarations the writer cannot represent.
 UNWRITTEN = {
+    "empty model description": (
+        described_model, lambda h: h["models/fit"].attrs.create("repr", _text("")), "models/fit"),
+    "empty time group": (timed_source, lambda h: h["t"].attrs.create("run_group", _text("")), "t"),
+    "empty statistic method": (
+        timed_source, lambda h: h["spread"].attrs.create("method", _text("")), "spread"),
     "array hides a scalar": (
         described_model, lambda h: h["models/fit"].attrs.create("coeffs", np.int64(17)),
         "models/fit/coeffs"),

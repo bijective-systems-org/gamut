@@ -968,14 +968,17 @@ and `extract` leaves out what it ignored. Appending to or copying a file that
 uses an addition needs a library that knows it.
 
 `write_copy` rewrites a study with the default storage layout and keeps
-its identity. It preserves empty optional text attributes. A scalar
+its identity. It preserves empty optional text at the root. A scalar
 without `coordinates` gains the list specified in §10.1. Before creating
 the destination, the writer refuses the first case below that it
 encounters and identifies the object.
 
 - **Unrepresented objects.** Anything W5 reports, a `/VTKHDF` view, a
   root dataset outside the study, or a table no label uses.
-- **References.** An empty `generalisation_group`, `evaluated_from` on
+- **Empty declarations.** An empty `generalisation_group`, model `repr`,
+  or text attribute on a parameter, result or mesh coordinates, apart
+  from the machinery of §9.1. The writer would omit these attributes.
+- **References.** `evaluated_from` on
   a model, a `coordinates` attribute different from the one §10.1 specifies,
   or a label whose `category` differs from its name. A mesh label with a
   declared category needs a nonempty table of the label's name.

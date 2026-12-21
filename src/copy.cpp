@@ -107,6 +107,21 @@ std::set<std::string> need_whole(const Reader& r, const Report& report, const st
     }
   }
 
+  // Optional text in a declaration has no presence bit in the schema.
+  // The writer omits it when empty. User dictionary values can be empty.
+  auto check_text = [&](const std::string& path, const RawAttr& a) {
+    if (!kMachinery.count(a.name) && a.value.kind() == AttrValue::Kind::Str &&
+        a.value.as_text().empty()) {
+      refuse("", path, "the writer omits the empty " + a.name + " attribute");
+    }
+  };
+  for (const auto& p : s.parameters) {
+    for (const RawAttr& a : h.attributes("/" + p.name)) check_text(p.name, a);
+  }
+  if (!s.mesh.kind.empty()) {
+    for (const RawAttr& a : h.attributes("/mesh/coordinates")) check_text("coordinates", a);
+  }
+
   // The CF coordinates attribute a writer gives each scalar and no field
   // (spec section 10.1); a source without one gains it.
   const std::string cf = s.cf_coordinates();
@@ -114,6 +129,7 @@ std::set<std::string> need_whole(const Reader& r, const Report& report, const st
     const std::string p = result_path(x);
     const std::string want = x.where == "scalar" ? cf : "";
     for (const RawAttr& a : h.attributes(x.where == "scalar" ? "/" + p : "/mesh/" + p)) {
+      check_text(p, a);
       if (a.name != "coordinates") continue;
       const bool text = a.value.kind() == AttrValue::Kind::Str;
       if (!want.empty() && text && a.value.as_text() == want) continue;
@@ -194,6 +210,7 @@ std::set<std::string> need_whole(const Reader& r, const Report& report, const st
   std::function<void(const std::string&, int)> model_data = [&](const std::string& g, int depth) {
     std::set<std::string> keys;
     for (const RawAttr& a : h.attributes("/" + g)) {
+      if (depth == 0 && a.name == "repr") check_text(g, a);
       keys.insert(a.name);
       if (a.value.kind() == AttrValue::Kind::Bool && !a.exact_bool) {
         refuse("", g + "/" + a.name, "a model boolean must be 0 or 1");
