@@ -87,10 +87,19 @@ Use the declarations to interpret what you see.
   region number, which several sites or cells can share
   ([labels on sites and cells](../SPEC.md#2101-labels-on-sites-and-cells)).
 
-For details beyond the report, use `row_label` to find
-[rows in the same group](../SPEC.md#252-row-labels-and-groups) and
-`correspondence` to find [paired sites](../SPEC.md#1-what-a-file-holds)
-on different supports. Site IDs are local to each support.
+To find test rows, look for a [row label](../SPEC.md#252-row-labels-and-groups)
+with the role `split`. The producer chooses its name. In [runs.py](runs.py)
+the name is `fold`.
+
+In Python, use `from gamut import exchange`. On an open study, list the
+names with `study.names(exchange.ROW_LABELS)`. For each name, read
+`role, categories, codes = study.row_label(name)`. Choose the relevant
+label with `role == "split"`. If its categories include `test`,
+`study.rows()[codes == categories.index("test")]` gives the test row IDs.
+
+Use the role `group` to find rows in the same group and `correspondence` to
+find [paired sites](../SPEC.md#1-what-a-file-holds) on different supports.
+Site IDs are local to each support.
 
 ## Run the duct receiver in five languages
 
