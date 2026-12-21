@@ -18,6 +18,7 @@
 #include <hdf5.h>
 
 #include "gamut/exchange.h"
+#include "one_operation.hpp"
 #include "scratch_dir.hpp"
 #include "study.hpp"
 #include "types.hpp"
@@ -328,20 +329,20 @@ void test_pending() {
   CHECK(gamut_exchange_add_quantity(s.get(), "x", "Pa", "mesh", x.data(), 6, &err) == 0);
   CHECK(gamut_exchange_set_text(s.get(), "file_id", "query", &err) == 0);
   CHECK(gamut_exchange_set_revision(s.get(), 1, 0, 0, &err) == 0);
-  // A one-site support, the output a model of this study needs.
+  // A contract taking x from this study and giving y on a one-site support.
+  const Study layout = fresh();
   const int64_t site = 1;
   const double point[] = {0, 0};
-  const std::vector<double> y = {1, 2, 3};
-  CHECK(gamut_exchange_add_support(s.get(), "probe", "m", &site, 1, point, 2, &err) == 0);
-  CHECK(gamut_exchange_add_quantity(s.get(), "y", "Pa", "probe", y.data(), 3, &err) == 0);
-  const uint8_t payload[] = {0, 7};
+  CHECK(gamut_exchange_set_rows(layout.get(), nullptr, 0, &err) == 0);
+  CHECK(gamut_exchange_add_support(layout.get(), "mesh", "m", kSites.data(), 2, kPoints.data(), 4,
+                                   &err) == 0);
+  CHECK(gamut_exchange_add_support(layout.get(), "probe", "m", &site, 1, point, 2, &err) == 0);
+  CHECK(gamut_exchange_add_quantity(layout.get(), "x", "Pa", "mesh", nullptr, 0, &err) == 0);
+  CHECK(gamut_exchange_add_quantity(layout.get(), "y", "Pa", "probe", nullptr, 0, &err) == 0);
+  const gamut_test::OneOperation op{"probe", "test.probe/1", {"x"}, {"y"}, nullptr};
   const std::string model_path = file("model.nc");
-  CHECK(gamut_exchange_create_model(s.get(), "x", "y", "model", 1, "test.probe/1", payload, 2,
-                                    model_path.c_str(), &err) == 0);
-  gamut_exchange_model* raw_model = nullptr;
-  CHECK(gamut_exchange_open_model(model_path.c_str(), &raw_model, &err) == 0);
-  const std::unique_ptr<gamut_exchange_model, void (*)(gamut_exchange_model*)> model(
-      raw_model, gamut_exchange_model_release);
+  CHECK(gamut_test::create_contract(layout.get(), "model", 1, op, model_path, &err) == 0);
+  const gamut_test::Contract model = gamut_test::open_contract(model_path, &err);
 
   // All zeros, all written, never finished.
   int64_t expected = -1;
@@ -370,22 +371,25 @@ void test_pending() {
   CHECK(refused(gamut_exchange_create(s.get(), path.c_str(), &err)));
   CHECK(refused(gamut_exchange_create_revision(s.get(), batch.get(), 2, path.c_str(), &n, &err)));
   CHECK(refused(gamut_exchange_create_revision(batch.get(), s.get(), 2, path.c_str(), &n, &err)));
-  CHECK(refused(gamut_exchange_create_model(s.get(), "x", "y", "model", 2, "test.probe/1",
-                                            payload, 2, path.c_str(), &err)));
-  gamut_exchange_prediction* request = nullptr;
-  CHECK(refused(gamut_exchange_prepare_prediction(model.get(), s.get(), &kRows[0], 1,
-                                                  "result", 1, &request, &err)));
+  // Neither a layout nor a query.
+  const gamut_exchange_operation pending_op = {"probe", "test.probe/1", nullptr, nullptr, 0,
+                                               nullptr, nullptr, 0, nullptr};
+  const gamut_exchange_contract_spec pending_layout = {s.get(), "model", 2, 0, 0, &pending_op, 1};
+  CHECK(refused(gamut_exchange_create_contract(&pending_layout, path.c_str(), &err)));
+  gamut_exchange_request* request = nullptr;
+  CHECK(refused(gamut_exchange_prepare_request(model.get(), s.get(), &kRows[0], 1, "result", 1,
+                                               &request, &err)));
   CHECK(request == nullptr);
   CHECK(n == -7 && !std::filesystem::exists(path));
 
   // Discarded: the study is as it was, and the name is free again.
   CHECK(gamut_exchange_discard_quantity(s.get(), &err) == 0);
   CHECK(outcome(gamut_exchange_discard_quantity(s.get(), &err), err) == "error");
-  CHECK(gamut_exchange_count(s.get(), GAMUT_EXCHANGE_QUANTITIES, &n, &err) == 0 && n == 2);
+  CHECK(gamut_exchange_count(s.get(), GAMUT_EXCHANGE_QUANTITIES, &n, &err) == 0 && n == 1);
   CHECK(gamut_exchange_create(s.get(), path.c_str(), &err) == 0);
   const Study read = open_study(path);
   if (read != nullptr) {
-    CHECK(gamut_exchange_count(read.get(), GAMUT_EXCHANGE_QUANTITIES, &n, &err) == 0 && n == 2);
+    CHECK(gamut_exchange_count(read.get(), GAMUT_EXCHANGE_QUANTITIES, &n, &err) == 0 && n == 1);
   }
 
   // Finished: usable again, as a query too.
@@ -393,13 +397,11 @@ void test_pending() {
   CHECK(write(s.get(), 0, 3, kZeros, false, &err) == 0);
   CHECK(gamut_exchange_finish_quantity(s.get(), &err) == 0);
   CHECK(same(data_of(s.get(), "zeros"), kZeros));
-  const std::string result = file("result.nc");
-  CHECK(gamut_exchange_prepare_prediction(model.get(), s.get(), &kRows[0], 1, "result", 1,
-                                          &request, &err) == 0);
+  const gamut_test::Request ready =
+      gamut_test::prepare_request(model.get(), s.get(), {kRows[0]}, "result", 1, &err);
+  CHECK(ready != nullptr);
   const double answer = 42;
-  CHECK(gamut_exchange_write_prediction(request, "y", "probe", &kRows[0], 1, &site, 1,
-                                        &answer, 1, result.c_str(), &err) == 0);
-  gamut_exchange_prediction_release(request);
+  CHECK(gamut_test::publish_answers(ready.get(), {{"y", &answer}}, file("result.nc"), &err) == 0);
 
   // Released while pending.
   Study dropped = base();

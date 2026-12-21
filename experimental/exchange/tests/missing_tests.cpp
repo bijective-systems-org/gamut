@@ -25,6 +25,7 @@
 #include <hdf5_hl.h>
 
 #include "gamut/exchange.h"
+#include "one_operation.hpp"
 #include "scratch_dir.hpp"
 #include "study.hpp"
 #include "types.hpp"
@@ -753,8 +754,8 @@ void test_reason_bytes() {
 }
 
 // --- evaluation -----------------------------------------------------------------
-// A model from temp_left on left to temp_right on right, three sites each:
-// y[o] = 0.5 + x[o], every product exact.
+// A contract taking temp_left on left and giving temp_right on right, three
+// sites each.
 
 const std::vector<int64_t> kLeftSites = {1, 2, 3};
 const std::vector<int64_t> kRightSites = {4, 5, 6};
@@ -784,12 +785,15 @@ Values site_values(const std::vector<int64_t>& rows, const std::vector<int64_t>&
   return out;
 }
 
+// A study of `rows`, identified unless file_id is NULL, as a layout is.
 Study eval_study(const char* file_id, int64_t revision, const std::vector<int64_t>& rows,
                  SiteMask left_mask, SiteMask right_mask) {
   gamut_error err;
   Study s = fresh();
-  CHECK(gamut_exchange_set_text(s.get(), "file_id", file_id, &err) == 0);
-  CHECK(gamut_exchange_set_revision(s.get(), revision, 0, 0, &err) == 0);
+  if (file_id != nullptr) {
+    CHECK(gamut_exchange_set_text(s.get(), "file_id", file_id, &err) == 0);
+    CHECK(gamut_exchange_set_revision(s.get(), revision, 0, 0, &err) == 0);
+  }
   CHECK(gamut_exchange_set_rows(s.get(), rows.data(), count(rows.size()), &err) == 0);
   for (const char* side : {"left", "right"}) {
     const std::vector<int64_t>& sites = side[0] == 'l' ? kLeftSites : kRightSites;
@@ -812,19 +816,16 @@ Study eval_study(const char* file_id, int64_t revision, const std::vector<int64_
 
 void test_evaluate() {
   gamut_error err;
-  const uint8_t payload[] = {0, 255};
   const std::string model_path = file("model.nc");
-  CHECK(gamut_exchange_create_model(eval_study("training", 1, {1}, complete, complete).get(),
-                                    "temp_left", "temp_right", "conductance", 1, "test.temp/1",
-                                    payload, 2, model_path.c_str(), &err) == 0);
-  gamut_exchange_model* raw = nullptr;
-  CHECK(gamut_exchange_open_model(model_path.c_str(), &raw, &err) == 0);
-  const std::unique_ptr<gamut_exchange_model, void (*)(gamut_exchange_model*)> model(
-      raw, gamut_exchange_model_release);
+  const gamut_test::OneOperation op{"conduct", "test.temp/1", {"temp_left"}, {"temp_right"},
+                                    nullptr};
+  CHECK(gamut_test::create_contract(eval_study(nullptr, 0, {}, complete, complete).get(),
+                                    "conductance", 1, op, model_path, &err) == 0);
+  const gamut_test::Contract model = gamut_test::open_contract(model_path, &err);
   if (model == nullptr) return;
 
   // The query misses an input value of row 11, and every value of its
-  // output's namesake in row 10. Neither stops rows 12 and 10.
+  // result's namesake in row 10. Neither stops rows 12 and 10.
   const std::string query_path = file("query.nc");
   const Study observed = eval_study("observed", 4, {10, 11, 12}, row_11_site_2, row_10);
   CHECK(gamut_exchange_create(observed.get(), query_path.c_str(), &err) == 0);
@@ -832,14 +833,12 @@ void test_evaluate() {
   if (query == nullptr) return;
   const std::vector<int64_t> rows = {12, 10};
   const std::string path = file("prediction.nc");
-  gamut_exchange_prediction* request = nullptr;
-  CHECK(gamut_exchange_prepare_prediction(model.get(), query.get(), rows.data(), 2, "forecast",
-                                          1, &request, &err) == 0);
+  const gamut_test::Request request =
+      gamut_test::prepare_request(model.get(), query.get(), rows, "forecast", 1, &err);
+  CHECK(request != nullptr);
   const Values out = site_values(rows, kRightSites, complete);
-  CHECK(gamut_exchange_write_prediction(request, "temp_right", "right", rows.data(), 2,
-                                        kRightSites.data(), 3, out.values.data(), 6,
-                                        path.c_str(), &err) == 0);
-  gamut_exchange_prediction_release(request);
+  CHECK(gamut_test::publish_answers(request.get(), {{"temp_right", out.values.data()}}, path,
+                                    &err) == 0);
   const Study prediction = open_study(path);
   if (prediction == nullptr) return;
   CHECK(same(data_of(prediction.get(), "temp_left"), site_values(rows, kLeftSites, complete)));
@@ -851,12 +850,12 @@ void test_evaluate() {
   // computed or written, wherever it stands among the rows.
   for (const std::vector<int64_t>& with_hole : {std::vector<int64_t>{10, 11},
                                                 std::vector<int64_t>{11}}) {
-    request = nullptr;
-    CHECK(outcome(gamut_exchange_prepare_prediction(model.get(), query.get(), with_hole.data(),
-                                                    count(with_hole.size()), "forecast", 2,
-                                                    &request, &err), err) == "P8");
+    gamut_exchange_request* refused = nullptr;
+    CHECK(outcome(gamut_exchange_prepare_request(model.get(), query.get(), with_hole.data(),
+                                                 count(with_hole.size()), "forecast", 2, &refused,
+                                                 &err), err) == "P8");
     CHECK(std::string(err.path) == "quantity/temp_left");
-    CHECK(request == nullptr);
+    CHECK(refused == nullptr);
   }
 
   // A prediction holds no missing value: one given a plane is refused,

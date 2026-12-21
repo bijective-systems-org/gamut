@@ -24,6 +24,7 @@
 
 #include "capi_common.hpp"
 #include "gamut/exchange.h"
+#include "one_operation.hpp"
 #include "scratch_dir.hpp"
 
 namespace {
@@ -1100,33 +1101,40 @@ void test_opened_read_only() {
                                                        &has_parent, &parent, &err) == 0);
   CHECK(has_revision == 1 && revision == 3 && has_parent == 1 && parent == 2);
 
-  // A layout read from a file makes a model, which the snapshot is a query
-  // for.
-  Study layout = fixture();
-  const std::vector<double> field_b(12, 1.0);
-  CHECK(gamut_exchange_add_quantity(layout.get(), "field_b", "K", "support_b", field_b.data(),
-                                    count(field_b.size()), &err) == 0);
+  // A layout of no rows read from a file makes a contract, which the
+  // snapshot is a query for.
+  raw = nullptr;
+  CHECK(gamut_exchange_new(&raw, &err) == 0);
+  Study layout = adopt(raw);
+  CHECK(gamut_exchange_set_text(layout.get(), "marking", "public", &err) == 0);
+  CHECK(gamut_exchange_set_rows(layout.get(), nullptr, 0, &err) == 0);
+  CHECK(gamut_exchange_add_support(layout.get(), "support_a", "m", kSitesA.data(),
+                                   count(kSitesA.size()), kPointsA.data(),
+                                   count(kPointsA.size()), &err) == 0);
+  CHECK(gamut_exchange_add_support(layout.get(), "support_b", "m", kSitesB.data(),
+                                   count(kSitesB.size()), kPointsB.data(),
+                                   count(kPointsB.size()), &err) == 0);
+  CHECK(gamut_exchange_add_quantity(layout.get(), "field_a", "K", "support_a", nullptr, 0,
+                                    &err) == 0);
+  CHECK(gamut_exchange_add_quantity(layout.get(), "field_b", "K", "support_b", nullptr, 0,
+                                    &err) == 0);
   const std::string layout_path = file("snapshot_layout.nc");
   CHECK(gamut_exchange_create(layout.get(), layout_path.c_str(), &err) == 0);
   raw = nullptr;
   CHECK(gamut_exchange_open(layout_path.c_str(), &raw, &err) == 0);
   Study read_layout = adopt(raw);
   if (read_layout == nullptr) return;
-  const uint8_t payload[] = {1, 2};
   const std::string model_path = file("snapshot_model.nc");
-  CHECK(gamut_exchange_create_model(read_layout.get(), "field_a", "field_b", "fixture-model", 1,
-                                    "test.map/1", payload, 2, model_path.c_str(), &err) == 0);
-  gamut_exchange_model* model = nullptr;
-  CHECK(gamut_exchange_open_model(model_path.c_str(), &model, &err) == 0);
-  const int64_t rows[1] = {3};
-  gamut_exchange_prediction* request = nullptr;
-  CHECK(gamut_exchange_prepare_prediction(model, read.get(), rows, 1, "fixture-forecast", 1,
-                                          &request, &err) == 0);
-  CHECK(gamut_exchange_write_prediction(request, "field_b", "support_b", rows, 1, kSitesB.data(),
-                                        4, field_b.data(), 4, file("snapshot_forecast.nc").c_str(),
-                                        &err) == 0);
-  gamut_exchange_prediction_release(request);
-  gamut_exchange_model_release(model);
+  const gamut_test::OneOperation op{"map", "test.map/1", {"field_a"}, {"field_b"}, nullptr};
+  CHECK(gamut_test::create_contract(read_layout.get(), "fixture-model", 1, op, model_path,
+                                    &err) == 0);
+  const gamut_test::Contract model = gamut_test::open_contract(model_path, &err);
+  const gamut_test::Request request =
+      gamut_test::prepare_request(model.get(), read.get(), {3}, "fixture-forecast", 1, &err);
+  CHECK(request != nullptr);
+  const std::vector<double> field_b(4, 1.0);
+  CHECK(gamut_test::publish_answers(request.get(), {{"field_b", field_b.data()}},
+                                    file("snapshot_forecast.nc"), &err) == 0);
   check_fixture(read.get());
 }
 

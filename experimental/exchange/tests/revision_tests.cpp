@@ -1,7 +1,7 @@
 // New revisions of gamut-draft/2 studies through the C interface
 // (experimental/exchange/SPEC.md section 6): a base and a batch compose into
 // a new file, and a batch that does not compose is refused with its rule and
-// leaves nothing behind. New studies and models are published the same way
+// leaves nothing behind. New studies and contracts are published the same way
 // (section 6.3), refusals included. Changing supports are composed in the
 // core, their catalogs remapped by instance ID, and once through the C
 // interface. Two internal seams are checked directly: the size preflight, at
@@ -24,6 +24,7 @@
 #include <vector>
 
 #include "gamut/exchange.h"
+#include "one_operation.hpp"
 #include "publish.hpp"
 #include "revision.hpp"
 #include "scratch_dir.hpp"
@@ -746,40 +747,39 @@ void test_publish_once() {
   }
 }
 
-// --- new studies and models -------------------------------------------------------
+// --- new studies and contracts ----------------------------------------------------
 
-using Model = std::unique_ptr<gamut_exchange_model, void (*)(gamut_exchange_model*)>;
-
-const std::vector<uint8_t> kPayload = {0, 255, 17, 0, 42};
-
-// A model from temp on left to flux on right, three sites each.
-int create_model_at(const gamut_exchange* layout, const std::string& path, gamut_error* err,
-                    const std::vector<uint8_t>& payload = kPayload) {
-  return gamut_exchange_create_model(layout, "temp", "flux", "conductance", 1, "test.flux/1",
-                                     payload.data(), count(payload.size()), path.c_str(), err);
+// The base's schema with no rows and no correspondence, its load declared an
+// input: the layout of a contract taking load and temp and giving flux.
+Study contract_layout() {
+  Spec s;
+  s.with_pairs = false;
+  Study layout = build(s);
+  gamut_error err;
+  CHECK(gamut_exchange_declare_input(layout.get(), "load", "design", 1, 0, 1e4, &err) == 0);
+  return layout;
 }
 
-Model open_model(const std::string& path) {
-  gamut_error err;
-  gamut_exchange_model* raw = nullptr;
-  CHECK(gamut_exchange_open_model(path.c_str(), &raw, &err) == 0);
-  return Model(raw, gamut_exchange_model_release);
+int create_contract_at(const gamut_exchange* layout, const std::string& path, gamut_error* err,
+                       const char* type = "test.flux/1") {
+  const gamut_test::OneOperation op{"conduct", type, {"load", "temp"}, {"flux"}, nullptr};
+  return gamut_test::create_contract(layout, "conductance", 1, op, path, err);
 }
 
-void check_model(const std::string& path) {
-  const Model m = open_model(path);
-  if (m == nullptr) return;
+// The contract create_contract_at writes by default, as read back.
+void check_contract(const std::string& path) {
   gamut_error err;
-  std::vector<uint8_t> payload(kPayload.size());
-  CHECK(gamut_exchange_model_payload(m.get(), payload.data(), count(payload.size()), nullptr,
-                                     &err) == 0);
-  CHECK(payload == kPayload);
-  char quantity[GAMUT_EXCHANGE_NAME_SIZE];
-  char support[GAMUT_EXCHANGE_NAME_SIZE];
-  CHECK(gamut_exchange_model_port(m.get(), GAMUT_EXCHANGE_OUTPUT, quantity, sizeof quantity,
-                                  nullptr, 0, support, sizeof support, nullptr, 0, nullptr,
-                                  &err) == 0);
-  CHECK(std::string(quantity) == "flux" && std::string(support) == "right");
+  const gamut_test::Contract c = gamut_test::open_contract(path, &err);
+  const gamut_exchange_contract_spec* view = nullptr;
+  CHECK(gamut_exchange_contract_view(c.get(), &view, &err) == 0);
+  if (view == nullptr || view->n_operations != 1) {
+    CHECK(false);
+    return;
+  }
+  const gamut_exchange_operation& op = view->operations[0];
+  CHECK(std::string(view->file_id) == "conductance" && view->revision == 1);
+  CHECK(std::string(op.type) == "test.flux/1" && op.n_inputs == 2 && op.n_outputs == 1);
+  CHECK(std::string(op.results[0]) == "flux");
 }
 
 std::string contents(const std::string& path) {
@@ -818,10 +818,11 @@ bool names_end_between(const std::string& fits, const std::string& over) {
   return fits_ok && !over_ok;
 }
 
-// gamut_exchange_create and gamut_exchange_create_model publish as a
+// gamut_exchange_create and gamut_exchange_create_contract publish as a
 // revision does: staged beside the path, never written in place.
 void test_new_files() {
   const Study study = build(base_spec());
+  const Study layout = contract_layout();
   gamut_error err;
 
   // Controls: published, nothing reported, one name; read back exactly.
@@ -832,28 +833,28 @@ void test_new_files() {
   if (first != nullptr) CHECK(rows_of(first.get()) == std::vector<int64_t>({7, kBig}));
   const std::string model_path = file("new_model.nc");
   std::memset(err.message, 'x', sizeof err.message);
-  check_published(create_model_at(study.get(), model_path, &err), err, model_path);
-  check_model(model_path);
+  check_published(create_contract_at(layout.get(), model_path, &err), err, model_path);
+  check_contract(model_path);
   CHECK(gamut_exchange_create(study.get(), file("no_record.nc").c_str(), nullptr) == 0);
-  CHECK(create_model_at(study.get(), file("no_record_model.nc"), nullptr) == 0);
+  CHECK(create_contract_at(layout.get(), file("no_record_model.nc"), nullptr) == 0);
 
   // No clobber: other content at a published path is refused and the file
   // is as first written.
   Spec other = base_spec();
   other.rows = {40};
-  const std::vector<uint8_t> other_payload(9, 1);
   CHECK(outcome(gamut_exchange_create(build(other).get(), study_path.c_str(), &err), err) ==
         "error");
   CHECK(std::strstr(err.message, "never replaced") != nullptr);
   const Study kept = open_study(study_path);
   if (kept != nullptr) CHECK(rows_of(kept.get()) == std::vector<int64_t>({7, kBig}));
-  CHECK(outcome(create_model_at(study.get(), model_path, &err, other_payload), err) == "error");
-  check_model(model_path);
+  CHECK(outcome(create_contract_at(layout.get(), model_path, &err, "test.flux/2"), err) ==
+        "error");
+  check_contract(model_path);
 
-  // Refuse an invalid payload before considering an occupied path.
+  // Refuse an invalid contract before considering an occupied path.
   const std::string taken = file("taken_by_text.nc");
   std::ofstream(taken) << "keep";
-  CHECK(outcome(create_model_at(study.get(), taken, &err, {}), err) == "M4");
+  CHECK(outcome(create_contract_at(layout.get(), taken, &err, ""), err) == "M2");
   CHECK(outcome(gamut_exchange_create(study.get(), taken.c_str(), &err), err) == "error");
   CHECK(contents(taken) == "keep");
 
@@ -867,7 +868,7 @@ void test_new_files() {
   const std::string after_model = file("after_crash_model.nc");
   const std::string model_orphan = after_model + ".staging-0badf00d";
   std::ofstream(model_orphan, std::ios::binary) << "partial";
-  check_published(create_model_at(study.get(), after_model, &err), err, after_model);
+  check_published(create_contract_at(layout.get(), after_model, &err), err, after_model);
   CHECK(contents(model_orphan) == "partial");
   std::filesystem::remove(orphan);
   std::filesystem::remove(model_orphan);
@@ -881,7 +882,7 @@ void test_new_files() {
     check_unpublished(gamut_exchange_create(study.get(), long_study.c_str(), &err), err,
                       long_study);
     const std::string long_model = file(prefix + "_m");
-    check_unpublished(create_model_at(study.get(), long_model, &err), err, long_model);
+    check_unpublished(create_contract_at(layout.get(), long_model, &err), err, long_model);
     for (const auto& entry : std::filesystem::directory_iterator(g_dir->path())) {
       CHECK(entry.path().filename().string().compare(0, prefix.size(), prefix) != 0);
     }
@@ -899,7 +900,7 @@ void test_new_files() {
     std::error_code ec;
     std::filesystem::create_symlink(nowhere, occupied, ec);
     if (ec) continue;
-    const int status = model ? create_model_at(study.get(), occupied, &err)
+    const int status = model ? create_contract_at(layout.get(), occupied, &err)
                              : gamut_exchange_create(study.get(), occupied.c_str(), &err);
     CHECK(outcome(status, err) == "error");
     CHECK(std::strstr(err.message, "never replaced; nothing was published at") != nullptr);

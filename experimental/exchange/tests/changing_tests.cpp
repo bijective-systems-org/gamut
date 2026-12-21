@@ -24,9 +24,10 @@
 #include <hdf5.h>
 #include <hdf5_hl.h>
 
+#include "contract.hpp"
 #include "gamut/exchange.h"
-#include "model.hpp"
 #include "publish.hpp"
+#include "request.hpp"
 #include "revision.hpp"
 #include "scratch_dir.hpp"
 #include "study.hpp"
@@ -623,18 +624,27 @@ void test_counts() {
 
 // --- paths that hold fixed supports only ----------------------------------------
 
-// A layout of two fixed supports, "in" (sites 1 and 2) and "out" (site 3),
-// and the model from x on in to y on out.
-ex::Model fixed_model() {
-  ex::Study layout;
+// The binding of an operation taking x and giving y.
+ex::Binding map_binding() { return {"test.map/1", {"x"}, {{"y", "y"}}}; }
+
+// A contract of two fixed supports, "in" (sites 1 and 2) and "out" (site
+// 3), and one operation taking x on in and giving y on out.
+ex::Contract fixed_contract() {
+  ex::Contract c;
+  ex::Study& layout = c.layout;
+  layout.metadata.file_id = "model";
+  layout.metadata.revision = 1;
   layout.supports = {fixed("in", {1, 2}, {0, 0, 1, 0}), fixed("out", {3}, {9, 9})};
   layout.quantities = {declared("x", "K", "in", {}), declared("y", "K", "out", {})};
-  ex::Model m = ex::model_ports(layout, "x", "y");
-  m.metadata.file_id = "model";
-  m.metadata.revision = 1;
-  m.op = "test.map/1";
-  m.payload = {0, 1};
-  return m;
+  ex::Operation op;
+  static_cast<ex::Binding&>(op) = map_binding();
+  c.operations = {{"map", op}};
+  return c;
+}
+
+// The outcome of requesting row 10 of `query` from the fixed contract.
+std::string requested(const ex::Study& query) {
+  return outcome([&] { ex::Request(fixed_contract(), query, {10}, "result", 1); });
 }
 
 // A query of row 10 holding x on "in", fixed or, with the same site IDs,
@@ -668,17 +678,15 @@ void test_fixed_only() {
   c.to = "probe";
   CHECK(outcome([&] { ex::check_correspondence(s, c); }) == "X3");
 
-  // Models and predictions.
-  CHECK(outcome([&] { ex::model_ports(s, "t", "h"); }) == "M3");
-  CHECK(outcome([&] { ex::model_ports(s, "h", "t"); }) == "M3");
-  const ex::Model m = fixed_model();
-  CHECK(outcome([&] { ex::validate_model(m); }) == "ok");
-  ex::Model changed = m;
-  changed.supports[0] =
+  // Contracts and their requests: the same site IDs and points in a
+  // catalog are not a fixed support.
+  CHECK(outcome([&] { ex::validate_contract(fixed_contract()); }) == "ok");
+  ex::Contract changed = fixed_contract();
+  changed.layout.supports[0] =
       ex::changing_support("in", "m", {7}, {0, 2}, {1, 2}, {0, 0, 1, 0}, {});
-  CHECK(outcome([&] { ex::validate_model(changed); }) == "M3");
-  CHECK(outcome([&] { ex::Prediction(m, query(false), {10}, "result", 1); }) == "ok");
-  CHECK(outcome([&] { ex::Prediction(m, query(true), {10}, "result", 1); }) == "P2");
+  CHECK(outcome([&] { ex::validate_contract(changed); }) == "M6");
+  CHECK(requested(query(false)) == "ok");
+  CHECK(requested(query(true)) == "P2");
 
   // Revisions remap two compatible catalogs by instance ID: the same catalog
   // twice is the base's, its selections taken by both inputs' rows. A
@@ -1629,8 +1637,8 @@ void test_c_two_supports() {
 }
 
 // The same site IDs in all instances are a stronger claim than equal
-// point counts. Dense fields and correspondences use those IDs. Model
-// ports require the positions themselves to be fixed as well.
+// point counts. Dense fields and correspondences use those IDs. A
+// contract's fields require the positions themselves to be fixed as well.
 void test_moving_supports() {
   ex::Study s = query(false);
   auto& grid = s.supports[0];
@@ -1638,17 +1646,26 @@ void test_moving_supports() {
   grid.instance_ids = {kBig};
   grid.selectors = {0};
   CHECK(outcome([&] { ex::validate(s); }) == "ok");
-  CHECK(outcome([&] { ex::Prediction(fixed_model(), s, {10}, "result", 1); }) == "P2");
+  CHECK(requested(s) == "P2");
   s.supports.push_back(fixed("out", {3}, {9, 9}));
   s.quantities.push_back(declared("y", "K", "out", {}));
   s.quantities.back().values = std::vector<double>{9};
-  CHECK(outcome([&] { ex::model_ports(s, "x", "y"); }) == "M3");
-  CHECK(outcome([&] { ex::model_ports(s, "y", "x"); }) == "M3");
-  auto model = fixed_model();
-  model.supports[0] = s.supports[0];
-  model.supports[0].selectors.clear();
-  CHECK(outcome([&] { ex::validate_model(model); }) == "M3");
-  s.attribution = ex::Attribution{"test.map/1", "model", 1, "source", 1, "x", "y"};
+  auto model = fixed_contract();
+  model.layout.supports[0] = s.supports[0];
+  model.layout.supports[0].selectors.clear();
+  CHECK(outcome([&] { ex::validate_contract(model); }) == "M6");
+  auto turned = fixed_contract();
+  ex::Support& out = turned.layout.supports[1];
+  out.kind = ex::SupportKind::Moving;
+  out.instance_ids = {kBig};
+  CHECK(outcome([&] { ex::validate_contract(turned); }) == "M6");
+  ex::Attribution claim;
+  claim.model_id = "model";
+  claim.model_revision = 1;
+  claim.query_id = "source";
+  claim.query_revision = 1;
+  claim.operations = ex::Bindings{{"map", map_binding()}};
+  s.attribution = claim;
   CHECK(outcome([&] { ex::validate(s); }) == "P7");
   s.attribution.reset();
   s.correspondences = {{"tip", "in", "out", {2}, {3}}};
