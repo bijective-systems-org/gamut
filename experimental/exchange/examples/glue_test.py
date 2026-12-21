@@ -20,7 +20,7 @@ from pathlib import Path
 import numpy as np
 
 from exchange_ctypes import (AXES, PRESENT, QUANTITIES, SUPPORTS, WITHHELD, ExchangeError,
-                             Library, Study)
+                             Library, Operation, Study)
 
 
 def check(ok: bool, what: str) -> None:
@@ -454,6 +454,41 @@ def moving_revision(lib: Library) -> None:
             np.testing.assert_equal(reasons[:, 0], [[0, 0], [0, WITHHELD], [0, 0]])
 
 
+def contract(lib: Library) -> None:
+    """A layout without rows and one operation. Its numbers cross as typed
+    arrays, every byte value data; the binding is the library's to judge."""
+    data = np.array([0, 128, 255], dtype=np.uint8)
+    with tempfile.TemporaryDirectory() as folder, lib.new_study() as layout:
+        layout.add_quantity("speed", "m/s", np.empty(0))
+        layout.declare_input("speed", "condition", (1.0, 50.0))
+        layout.add_quantity("flux", "W m-2", np.empty(0))
+        path = Path(folder) / "model.nc"
+
+        def publish(numbers=None, inputs=("speed",), results=None):
+            op = Operation("cooling", "example.duct/1", inputs,
+                           {"flux": "flux"} if results is None else results,
+                           {"calibration": data} if numbers is None else numbers)
+            return refusal(lambda: layout.create_contract("duct-model", 1, [op], path))
+
+        swapped = np.arange(2.0).astype(np.dtype(np.float64).newbyteorder())
+        cases = [
+            ("float32 numbers", publish({"c": data.astype(np.float32)}), TypeError),
+            ("swapped byte order", publish({"c": swapped}), TypeError),
+            ("a list of numbers", publish({"c": [0, 128, 255]}), TypeError),
+            ("Fortran order", publish({"c": np.asfortranarray(np.eye(2))}), ValueError),
+            ("inputs as one string", publish(inputs="speed"), TypeError),
+            ("unordered inputs", publish(inputs={"speed"}), TypeError),
+            ("results as pairs", publish(results=[("flux", "flux")]), TypeError),
+        ]
+        for what, e, kind in cases:
+            check(type(e) is kind, f"contract refused by the glue: {what}")
+        e = publish(results={"speed": "flux"})
+        check(isinstance(e, ExchangeError) and not path.exists(),
+              "the library refuses an input supplied as a result, publishing nothing")
+        check(publish() is None and path.exists(), "bytes 0, 128 and 255 published as data")
+        check(layout.attribution() is None, "a study that is not a prediction claims nothing")
+
+
 def main() -> None:
     if len(sys.argv) != 2:
         raise SystemExit("usage: python3 glue_test.py LIBRARY")
@@ -465,6 +500,7 @@ def main() -> None:
     moving(lib)
     moving_revision(lib)
     positions(lib)
+    contract(lib)
     print("all checks passed")
 
 

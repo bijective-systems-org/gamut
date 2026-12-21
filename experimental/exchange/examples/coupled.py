@@ -1,6 +1,6 @@
-"""Two coupled supports end to end: write a study and an affine model fitted
-to it, append rows as a new revision, evaluate the model with the C example
-program, and check the prediction against exact values.
+"""Two coupled supports end to end: write a study and an affine model contract
+fitted to it, append rows as a new revision, evaluate the model with the C
+example program, and check the prediction against exact values.
 
     python3 coupled.py LIBRARY EVALUATE_MODEL [--out NEW_DIR]
 
@@ -20,7 +20,7 @@ import tempfile
 
 import numpy as np
 
-from exchange_ctypes import QUANTITIES, SUPPORTS, Library, safe
+from exchange_ctypes import QUANTITIES, SUPPORTS, Attribution, Library, Operation, safe
 
 OPERATOR = "example.affine/1"
 MARKING = "EXAMPLE DATA - manufactured values"
@@ -96,6 +96,22 @@ def build(lib: Library, cases: np.ndarray, left: np.ndarray, right: np.ndarray):
     return study
 
 
+def contract(lib: Library, path: str, model_id: str, operator: str, coefficients: np.ndarray,
+             *, take: str = "T_left", supply: str = "T_right", units: str = "K") -> str:
+    """Publishes a model contract: both fields declared on their grids with
+    no rows, and one operation taking `take` and supplying `supply`, its
+    coefficients the application's bytes."""
+    with lib.new_study() as layout:
+        layout.set_text("marking", MARKING)
+        layout.add_support("left", "m", SITE_IDS, LEFT)
+        layout.add_support("right", "m", SITE_IDS, RIGHT)
+        layout.add_quantity("T_left", "K", np.empty((0, SITE_IDS.size)), "left")
+        layout.add_quantity("T_right", units, np.empty((0, SITE_IDS.size)), "right")
+        op = Operation("affine", operator, [take], {supply: "temperature"},
+                       {"coefficients": coefficients})
+        return layout.create_contract(model_id, 1, [op], path)
+
+
 def on_grid(study, quantity: str, support: str, points: np.ndarray) -> np.ndarray:
     """The values of `quantity` after checking that it is in K on `support`,
     whose units, site IDs in order and points are those of the intended grid.
@@ -147,11 +163,10 @@ def main() -> None:
             bias = 300.0 - weights @ np.full(SITE_IDS.size, 300.0)
             # Only this program and evaluate_model.c share this encoding.
             # Two little-endian uint64 extents, then the matrix and bias in binary64.
-            payload = np.frombuffer(struct.pack("<QQ", *weights.shape)
-                                    + weights.astype("<f8").tobytes()
-                                    + bias.astype("<f8").tobytes(), dtype=np.uint8)
-            notice = base.create_model("T_left", "T_right", MODEL_ID, 1, OPERATOR, payload,
-                                       at("model.nc"))
+            coefficients = np.frombuffer(struct.pack("<QQ", *weights.shape)
+                                         + weights.astype("<f8").tobytes()
+                                         + bias.astype("<f8").tobytes(), dtype=np.uint8)
+            notice = contract(lib, at("model.nc"), MODEL_ID, OPERATOR, coefficients)
             check(rank == 4, f"{weights.shape[0]} x {weights.shape[1]} weights, centered input rank 4")
             notify(notice)
 
@@ -199,9 +214,9 @@ def main() -> None:
             check(np.array_equal(result.rows(), ROW_IDS[cases]), "rows in the requested order")
             check(result.text("file_id") == RESULT_ID and result.revision() == (1, None)
                   and result.text("marking") == MARKING, "own identity, no parent, marking")
-            check(result.attribution() == {
-                "operator": OPERATOR, "model": (MODEL_ID, 1), "query": (STUDY_ID, 2),
-                "input": "T_left", "output": "T_right"}, "attribution, as claimed")
+            binding = Operation("affine", OPERATOR, ["T_left"], {"T_right": "temperature"})
+            check(result.attribution() == Attribution((MODEL_ID, 1), (STUDY_ID, 2), [binding]),
+                  "attribution, as claimed: both sources and the binding")
 
             # Both supports have 117 sites, so matching dimensions prove nothing.
             print("7. prediction.nc assessed against the intended grids and the formula")
@@ -230,26 +245,30 @@ def main() -> None:
         check(run.returncode == 1 and "not published [P2] at quantity/T_left" in reason
               and not os.path.exists(at("refused.nc")), "refused by rule P2, nothing written")
         run = evaluate(program, folder, "model.nc", "study-r2.nc", "unused.nc", RESULT_ID, "1")
-        check(run.returncode == 2 and "no ROW_ID given" in run.stderr,
-              "no ROW_ID is a usage error")
+        check(run.returncode == 2 and "no ROW_ID given" in run.stderr
+              and not os.path.exists(at("unused.nc")), "no ROW_ID is a usage error")
 
-        # An unfamiliar operator is a valid file. Only this example's
-        # evaluator declines it. It must also reject its own malformed data.
-        with lib.open_study(at("study-r1.nc")) as base:
-            invalid_shape = payload.copy()
-            invalid_shape[:8] = 0  # same length, wrong output extent
-            short = np.array([0, 255, 0], dtype=np.uint8)
-            for stem, operator, data, message in (
-                ("unknown", "other.solver/7", payload, "unsupported operator"),
-                ("short", OPERATOR, short, "invalid coefficient data"),
-                ("shape", OPERATOR, invalid_shape, "invalid coefficient data for these ports"),
-            ):
-                model = stem + ".nc"
-                answer = stem + "-answer.nc"
-                notify(base.create_model("T_left", "T_right", stem, 1, operator, data, at(model)))
-                run = evaluate(program, folder, model, "study-r2.nc", answer, RESULT_ID, "1", "85")
-                check(run.returncode == 1 and message in run.stderr and not os.path.exists(at(answer)),
-                      f"{stem}: the application refused the model without publishing")
+        # Each is a valid contract. Only this example's application declines
+        # it: an unfamiliar operator, its own malformed coefficients, or a
+        # binding or units it was not fitted for.
+        print("9. models the application declines")
+        invalid_shape = coefficients.copy()
+        invalid_shape[:8] = 0  # same length, wrong output extent
+        short = np.array([0, 255, 0], dtype=np.uint8)
+        for stem, operator, data, options, message in (
+            ("unknown", "other.solver/7", coefficients, {}, "unsupported operator"),
+            ("short", OPERATOR, short, {}, "invalid coefficient data"),
+            ("shape", OPERATOR, invalid_shape, {}, "invalid coefficient data for these ports"),
+            ("swapped", OPERATOR, coefficients, {"take": "T_right", "supply": "T_left"},
+             "unsupported binding"),
+            ("units", OPERATOR, coefficients, {"units": "degC"}, "unsupported declaration"),
+        ):
+            model = stem + ".nc"
+            answer = stem + "-answer.nc"
+            notify(contract(lib, at(model), stem, operator, data, **options))
+            run = evaluate(program, folder, model, "study-r2.nc", answer, RESULT_ID, "1", "85")
+            check(run.returncode == 1 and message in run.stderr and not os.path.exists(at(answer)),
+                  f"{stem}: the application declined the model without publishing")
 
         print("all checks passed")
         if args.out is not None:

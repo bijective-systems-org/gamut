@@ -9,7 +9,7 @@ have shape (sites, dimensions), with one, two or three coordinates per
 site. Other quantities have rows, sites if any and fixed axes in
 declared order. On a changing support one packed sample
 dimension replaces the rows and sites. Reason codes have exactly the
-values' shape. Model data is a vector of bytes. Shapes
+values' shape. An operation's numbers are named arrays. Shapes
 are compared with the extents the library reports, so an array of the
 right size but another shape is refused. Anything else is refused before
 a call. The library is
@@ -101,8 +101,49 @@ class ChangingBlock(NamedTuple):
     row_offsets: np.ndarray
 
 
+class Operation(NamedTuple):
+    """One operation of a model contract: the inputs it takes, in order, and
+    each result it supplies with the application's output key. numbers maps
+    keys to arrays only the application interprets. An attribution carries
+    none."""
+
+    name: str
+    type: str
+    inputs: list[str]
+    results: dict[str, str]
+    numbers: dict[str, np.ndarray] | None = None
+
+
+class Attribution(NamedTuple):
+    """What a prediction claims made it: the (file_id, revision) of the
+    model and of the query, and each operation's binding in name order."""
+
+    model: tuple[str, int]
+    query: tuple[str, int]
+    operations: list[Operation]
+
+
 class _Error(C.Structure):
     _fields_ = [("rule", C.c_char * 8), ("path", C.c_char * 512), ("message", C.c_char * 2048)]
+
+
+class _Operation(C.Structure):  # gamut_exchange_operation
+    _fields_ = [("name", C.c_char_p), ("type", C.c_char_p), ("repr", C.c_char_p),
+                ("inputs", C.POINTER(C.c_char_p)), ("n_inputs", C.c_int64),
+                ("results", C.POINTER(C.c_char_p)), ("outputs", C.POINTER(C.c_char_p)),
+                ("n_outputs", C.c_int64), ("numbers", C.c_void_p)]
+
+
+class _ContractSpec(C.Structure):  # gamut_exchange_contract_spec
+    _fields_ = [("layout", C.c_void_p), ("file_id", C.c_char_p), ("revision", C.c_int64),
+                ("has_parent", C.c_int), ("parent_revision", C.c_int64),
+                ("operations", C.POINTER(_Operation)), ("n_operations", C.c_int64)]
+
+
+class _Attribution(C.Structure):  # gamut_exchange_attribution
+    _fields_ = [("model_id", C.c_char_p), ("model_revision", C.c_int64),
+                ("query_id", C.c_char_p), ("query_revision", C.c_int64),
+                ("operations", C.POINTER(_Operation)), ("n_operations", C.c_int64)]
 
 
 class _Note(C.Structure):  # gamut_exchange_note
@@ -123,6 +164,10 @@ _SPANP = C.POINTER(_Span)
 _TYPES = {4: np.int64, 5: np.float32, 6: np.float64}  # gamut.h
 
 _CODES = {3: np.int32, 4: np.int64}
+
+# Arrays an operation's numbers may hold; GAMUT_UINT8 is raw bytes (gamut.h).
+_NUMBERS = {np.dtype(np.uint8): 1, np.dtype(np.int32): 3, np.dtype(np.int64): 4,
+            np.dtype(np.float64): 6}
 
 _SIGNATURES = {
     "gamut_exchange_add_row_label": (
@@ -237,13 +282,12 @@ _SIGNATURES = {
     "gamut_exchange_axis": (C.c_int, [_H, _I64, _BUF, _SZ, _INTP, _BUF, _SZ, _I64P, _ERR]),
     "gamut_exchange_axis_coordinates": (C.c_int, [_H, _I64, _F64P, _I64, _ERR]),
     "gamut_exchange_axis_label": (C.c_int, [_H, _I64, _I64, _BUF, _SZ, _SZP, _ERR]),
-    "gamut_exchange_create_model": (
-        C.c_int, [_H, _S, _S, _S, _I64, _S, _U8P, _I64, _S, _ERR]),
-    "gamut_exchange_create_model_with_notes": (
-        C.c_int, [_H, _S, _S, _S, _I64, _S, _U8P, _I64, C.POINTER(_Note), _I64, _S, _ERR]),
-    "gamut_exchange_get_attribution": (
-        C.c_int,
-        [_H, _INTP, _BUF, _SZ, _BUF, _SZ, _I64P, _BUF, _SZ, _I64P, _BUF, _SZ, _BUF, _SZ, _ERR]),
+    "gamut_tree_new": (C.c_int, [_HP, _ERR]),
+    "gamut_tree_free": (None, [_H]),
+    "gamut_tree_set_array": (C.c_int, [_H, _S, C.c_int, C.c_void_p, _I64, C.c_int, _I64P, _ERR]),
+    "gamut_exchange_create_contract": (C.c_int, [C.POINTER(_ContractSpec), _S, _ERR]),
+    "gamut_exchange_attribution_view": (
+        C.c_int, [_H, C.POINTER(C.POINTER(_Attribution)), _ERR]),
 }
 
 
@@ -369,6 +413,17 @@ def _strings(encoded: list[bytes]):
     return (C.c_char_p * len(encoded))(*encoded) if encoded else None
 
 
+def _operation(op: _Operation) -> Operation:
+    """A binding the library holds, without numbers."""
+    def names(items, n):
+        return [items[k].decode("utf-8") for k in range(n)]
+
+    results = names(op.results, op.n_outputs)
+    return Operation(op.name.decode("utf-8"), op.type.decode("utf-8"),
+                     names(op.inputs, op.n_inputs),
+                     dict(zip(results, names(op.outputs, op.n_outputs))))
+
+
 class Library:
     """The built shared library (libgamut3), loaded from an explicit path."""
 
@@ -393,6 +448,30 @@ class Library:
         if getattr(self._dll, name)(*args, C.byref(err)) != 0:
             raise ExchangeError(name, err)
         return err
+
+    def _tree(self, numbers: dict[str, np.ndarray]) -> int | None:
+        """A gamut_tree holding the named arrays, for the caller to free, or
+        None, an empty dictionary, when there are none."""
+        if type(numbers) is not dict:
+            raise TypeError("numbers: supply a dictionary of arrays")
+        if not numbers:
+            return None
+        h = _H()
+        self.call("gamut_tree_new", C.byref(h))
+        try:
+            for key, a in numbers.items():
+                what = f"numbers {key}"
+                if type(a) is not np.ndarray or a.dtype not in _NUMBERS:
+                    raise TypeError(f"{what}: a native uint8, int32, int64 or float64 array "
+                                    "is required")
+                _array(a, a.dtype, a.ndim, what)
+                shape = np.array(a.shape, dtype=np.int64)
+                self.call("gamut_tree_set_array", h, _text(key, "numbers key"), _NUMBERS[a.dtype],
+                          a.ctypes.data, a.size, a.ndim, _i64p(shape))
+        except BaseException:
+            self._dll.gamut_tree_free(h)
+            raise
+        return h.value
 
     def new_study(self) -> Study:
         h = _H()
@@ -758,17 +837,40 @@ class Study:
                          _int64(revision, "revision"), _path(path), C.byref(appended))
         return appended.value, err.message.decode("utf-8", "replace")
 
-    def create_model(self, input: str, output: str, model_id: str, revision: int,
-                     operator: str, payload: np.ndarray,
-                     path: str | os.PathLike[str], *,
-                     notes: dict[str, str | int | float] | None = None) -> str:
-        """Store the application's operator, bytes and its own optional notes."""
-        _array(payload, np.uint8, 1, "payload")
-        entries = _notes({} if notes is None else notes)
-        err = self._call("gamut_exchange_create_model_with_notes", _text(input, "input"),
-                         _text(output, "output"), _text(model_id, "model_id"),
-                         _int64(revision, "revision"), _text(operator, "operator"),
-                         _u8p(payload), payload.size, entries, len(entries), _path(path))
+    def create_contract(self, model_id: str, revision: int,
+                        operations: list[Operation] | tuple[Operation, ...],
+                        path: str | os.PathLike[str], *, parent: int | None = None) -> str:
+        """Publishes a model contract at a new path. This study, without rows
+        or identity, is its layout, and each operation binds its quantities
+        by name. Returns the library's notice after publication ("" when it
+        has none); a failure raises and publishes nothing."""
+        if type(operations) not in (list, tuple):
+            raise TypeError("operations: supply an ordered list or tuple")
+        trees = []
+        try:
+            ops = (_Operation * len(operations))()
+            for slot, op in zip(ops, operations):
+                if type(op) is not Operation or type(op.results) is not dict:
+                    raise TypeError("each operation is an Operation, its results a dictionary")
+                inputs = _names(op.inputs, f"{op.name} inputs")
+                results = _names(list(op.results), f"{op.name} results")
+                outputs = _names(list(op.results.values()), f"{op.name} outputs")
+                tree = self._lib._tree({} if op.numbers is None else op.numbers)
+                if tree is not None:
+                    trees.append(tree)
+                slot.name = _text(op.name, "operation name")
+                slot.type = _text(op.type, "operation type")
+                slot.inputs, slot.n_inputs = _strings(inputs), len(inputs)
+                slot.results, slot.outputs = _strings(results), _strings(outputs)
+                slot.n_outputs, slot.numbers = len(results), tree
+            spec = _ContractSpec(self.handle.value, _text(model_id, "model_id"),
+                                 _int64(revision, "revision"), parent is not None,
+                                 0 if parent is None else _int64(parent, "parent"),
+                                 ops, len(ops))
+            err = self._lib.call("gamut_exchange_create_contract", C.byref(spec), _path(path))
+        finally:
+            for tree in trees:
+                self._lib._dll.gamut_tree_free(tree)
         return err.message.decode("utf-8", "replace")
 
     # Inspecting
@@ -1122,17 +1224,15 @@ class Study:
             values = values.reshape(tuple(n for _, _, n in self._dimensions(on, [])))
         return units.value.decode("utf-8"), on, values
 
-    def attribution(self) -> dict | None:
-        """What a prediction declares made it, or None for any other study."""
-        present = C.c_int()
-        op, model, query, inp, out = (C.create_string_buffer(NAME_SIZE) for _ in range(5))
-        model_rev, query_rev = _I64(), _I64()
-        self._call("gamut_exchange_get_attribution", C.byref(present), op, NAME_SIZE, model,
-                   NAME_SIZE, C.byref(model_rev), query, NAME_SIZE, C.byref(query_rev), inp,
-                   NAME_SIZE, out, NAME_SIZE)
-        if not present.value:
+    def attribution(self) -> Attribution | None:
+        """What a prediction from a model contract claims made it, or None
+        for any other study. The claim is its producer's; no reader
+        verifies it."""
+        view = C.POINTER(_Attribution)()
+        self._call("gamut_exchange_attribution_view", C.byref(view))
+        if not view:
             return None
-        return {"operator": op.value.decode("utf-8"),
-                "model": (model.value.decode("utf-8"), model_rev.value),
-                "query": (query.value.decode("utf-8"), query_rev.value),
-                "input": inp.value.decode("utf-8"), "output": out.value.decode("utf-8")}
+        a = view.contents
+        return Attribution((a.model_id.decode("utf-8"), a.model_revision),
+                           (a.query_id.decode("utf-8"), a.query_revision),
+                           [_operation(a.operations[k]) for k in range(a.n_operations)])
