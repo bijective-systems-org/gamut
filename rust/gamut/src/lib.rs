@@ -36,6 +36,11 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use gamut_sys as sys;
 
+// The draft coupled-study exchange, with the feature exchange, for a core
+// built with GAMUT_EXPERIMENTAL_EXCHANGE=ON.
+#[cfg(feature = "exchange")]
+pub mod exchange;
+
 /// A refused call: the rule of the specification it concerns ("E7", or
 /// empty), the path of what it concerns ("node_fields/p", or empty), and a
 /// message.
