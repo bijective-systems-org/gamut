@@ -1,9 +1,15 @@
 # 10. VTK
 
-Many studies today are a folder of VTK files, one per run. `gamut-vtk`
-turns such a folder into one study file, and a study file back into a
-folder of `.vtu` files. It needs the `vtk` extra:
-`pip install "bijective-gamut[vtk]"`.
+`gamut-vtk` imports a folder of VTK files into a `gamut/1` study.
+Install it with `python -m pip install "bijective-gamut[vtk]"`.
+
+Export writes one `.vtu` file per run with geometry, fields and mesh
+labels. Two tables describe the parameters, run labels and units.
+Use a new output folder. Export can replace files with matching names.
+
+Keep the original study. Scalar results, input arrays, constants,
+prediction attribution and distribution markings do not travel with
+the export. Check the marking before sharing the VTK files.
 
 ## From the command line
 
@@ -25,8 +31,8 @@ it finds is listed at once, with the file it concerns.
 
 ## From Python
 
-The example writes three runs as `.vtu` files with PyVista, then imports
-them:
+Run the example in an empty directory. It creates `runs/` with three
+PyVista grids, imports them into `from_vtk.gamut` and exports to `back/`.
 
 ```python
 first = vtk.import_folder(folder, "from_vtk.gamut")         # writes two tables, then stops
