@@ -36,6 +36,7 @@ static const char kUsage[] =
 static const char kType[] = "example.affine/1";
 static const char kInput[] = "T_left";
 static const char kResult[] = "T_right";
+static const char kOutput[] = "temperature";
 static const char kUnits[] = "K";
 static const char kCoefficients[] = "coefficients";
 
@@ -228,9 +229,9 @@ static int recognize(const gamut_exchange_contract_spec* spec, affine* m, gamut_
     return 1;
   }
   if (op->n_inputs != 1 || op->n_outputs != 1 || strcmp(op->inputs[0], kInput) != 0 ||
-      strcmp(op->results[0], kResult) != 0) {
-    fprintf(stderr, "evaluate_model: unsupported binding: %s takes %s and supplies %s\n", kType,
-            kInput, kResult);
+      strcmp(op->results[0], kResult) != 0 || strcmp(op->outputs[0], kOutput) != 0) {
+    fprintf(stderr, "evaluate_model: unsupported binding: %s takes %s and supplies %s as %s\n",
+            kType, kInput, kResult, kOutput);
     return 1;
   }
   m->n_in = field_sites(spec->layout, kInput);
@@ -355,6 +356,9 @@ static void print_claim(const gamut_exchange_attribution* a) {
     for (i = 0; i < op->n_outputs; ++i) {
       fputc(' ', stdout);
       put_text(stdout, op->results[i]);
+      fputs(" (", stdout);
+      put_text(stdout, op->outputs[i]);
+      fputc(')', stdout);
     }
     fputc('\n', stdout);
   }

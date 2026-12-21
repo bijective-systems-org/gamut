@@ -97,7 +97,8 @@ def build(lib: Library, cases: np.ndarray, left: np.ndarray, right: np.ndarray):
 
 
 def contract(lib: Library, path: str, model_id: str, operator: str, coefficients: np.ndarray,
-             *, take: str = "T_left", supply: str = "T_right", units: str = "K") -> str:
+             *, take: str = "T_left", supply: str = "T_right", units: str = "K",
+             key: str = "temperature") -> str:
     """Publishes a model contract: both fields declared on their grids with
     no rows, and one operation taking `take` and supplying `supply`, its
     coefficients the application's bytes."""
@@ -107,7 +108,7 @@ def contract(lib: Library, path: str, model_id: str, operator: str, coefficients
         layout.add_support("right", "m", SITE_IDS, RIGHT)
         layout.add_quantity("T_left", "K", np.empty((0, SITE_IDS.size)), "left")
         layout.add_quantity("T_right", units, np.empty((0, SITE_IDS.size)), "right")
-        op = Operation("affine", operator, [take], {supply: "temperature"},
+        op = Operation("affine", operator, [take], {supply: key},
                        {"coefficients": coefficients})
         return layout.create_contract(model_id, 1, [op], path)
 
@@ -261,6 +262,7 @@ def main() -> None:
             ("shape", OPERATOR, invalid_shape, {}, "invalid coefficient data for these ports"),
             ("swapped", OPERATOR, coefficients, {"take": "T_right", "supply": "T_left"},
              "unsupported binding"),
+            ("key", OPERATOR, coefficients, {"key": "residual"}, "unsupported binding"),
             ("units", OPERATOR, coefficients, {"units": "degC"}, "unsupported declaration"),
         ):
             model = stem + ".nc"
