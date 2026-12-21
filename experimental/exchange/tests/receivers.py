@@ -176,7 +176,8 @@ def main() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
         cpp, py = work / "cpp", work / "python"
-        cpp_command, py_command = [RECEIVER], [sys.executable, str(PY_RECEIVER)]
+        python = os.environ.get("GAMUT_TEST_PYTHON", sys.executable)
+        cpp_command, py_command = [RECEIVER], [python, str(PY_RECEIVER)]
         receive(cpp_command, cpp, 0)
         receive(py_command, py, 0)
         # Neither receiver reuses a directory, its own or the other's.
