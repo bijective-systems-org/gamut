@@ -165,8 +165,9 @@ mktempdir() do tmp
             @test rule(() -> X.add_row_label!(s, "solver", "categorical", ["slow", "fast", "unused"], Int32[0, 1])) == "X5"
             @test rule(() -> X.add_row_label!(s, "solver", "categorical", ["slow", "fast"], Int32[0, 2, 1])) == "X7"
             @test rule(() -> X.add_row_label!(s, "solver", "kind", ["slow"], Int32[0, 0, 0])) == "X2"
+            @test_throws GamutError X.add_row_label!(s, "solver", "categorical", ["slow", missing], Int32[1, 0, 1])
             @test isempty(X.names(s, X.ROW_LABELS))
-            X.add_row_label!(s, "solver", "categorical", ["slow", "fast", "unused"], Int32[1, 0, 1])
+            X.add_row_label!(s, "solver", "categorical", ["slow", "fast", "missing"], Int32[1, 0, 1])
             X.add_row_label!(s, "fold", "split", ("test", "train"), Int64[0, 1, 1])
             e = refusal(() -> X.add_mesh_label!(s, "region", "face", "nodes", Int64[1, 2, 3, 4]))
             @test e isa GamutError && occursin("\"sites\" or \"cells\"", e.message)
@@ -176,14 +177,16 @@ mktempdir() do tmp
             @test e isa GamutError && occursin("ordered vector or tuple", e.message)
             @test rule(() -> X.add_mesh_label!(s, "region", "face", "sites", Int64[1, 2, 3])) == "X5"
             X.add_mesh_label!(s, "region", "face", "sites", Int64[-1, 7, 7, BIG])
-            X.add_mesh_label!(s, "zone", "face", "cells", Int32[1, 0]; categories=["inlet", "wall", "spare"])
+            @test_throws GamutError X.add_mesh_label!(s, "zone", "face", "cells", Int32[1, 0]; categories=["inlet", missing])
+            @test X.names(s, X.MESH_LABELS) == ["region"]
+            X.add_mesh_label!(s, "zone", "face", "cells", Int32[1, 0]; categories=["inlet", "wall", "missing"])
             @test published(X.create(s, path))
         end
 
         X.open_study(path) do s
             @test X.names(s, X.ROW_LABELS) == ["fold", "solver"]
             role, categories, codes = X.row_label(s, "solver")
-            @test role == "categorical" && categories == ["slow", "fast", "unused"]
+            @test role == "categorical" && categories == ["slow", "fast", "missing"]
             @test codes == Int32[1, 0, 1] && eltype(codes) == Int32
             fold = X.row_label(s, "fold")
             @test fold.role == "split" && fold.categories == ["test", "train"]
@@ -193,7 +196,7 @@ mktempdir() do tmp
             @test region.support == "face" && region.dimension == "sites" && region.categories === nothing
             @test region.codes == Int64[-1, 7, 7, BIG] && eltype(region.codes) == Int64
             zone = X.mesh_label(s, "zone")
-            @test zone.dimension == "cells" && zone.categories == ["inlet", "wall", "spare"]
+            @test zone.dimension == "cells" && zone.categories == ["inlet", "wall", "missing"]
             @test zone.codes == Int32[1, 0] && eltype(zone.codes) == Int32
             @test refusal(() -> X.row_label(s, "region")) isa GamutError
         end

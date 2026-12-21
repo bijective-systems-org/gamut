@@ -32,7 +32,9 @@ using ..GamutFile: GamutError
 
 const CError = GamutFile.CError
 const DTYPE = GamutFile.DTYPE
-const cs = GamutFile.cs
+# A missing category and the literal category "missing" have different meanings.
+cs(value::AbstractString) = GamutFile.cs(value)
+cs(value) = throw(GamutError("", "text is required, not $(typeof(value))"))
 
 const NAME_SIZE = 256        # GAMUT_EXCHANGE_NAME_SIZE
 const TEXT_SIZE = 65536      # GAMUT_EXCHANGE_TEXT_SIZE
@@ -393,6 +395,8 @@ ids_of(v, what) = v isa AbstractVector{Int64} ? Vector{Int64}(v) :
 function ordered_names(items, what)
     items isa Union{AbstractVector,Tuple} ||
         throw(GamutError("", "$what: an ordered vector or tuple of names is required, not $(typeof(items))"))
+    all(item -> item isa AbstractString, items) ||
+        throw(GamutError("", "$what: each entry must be text"))
     return items
 end
 
@@ -439,7 +443,7 @@ function spans_of(spans)
     for (d, r) in (spans isa NamedTuple ? pairs(spans) : spans)
         r isa AbstractUnitRange{<:Integer} ||
             throw(GamutError("", "span $(repr(d)): a range of 1-based positions is required, not $(repr(r))"))
-        name = cs(d)
+        name = cs(d isa Symbol ? String(d) : d)   # NamedTuple keys are symbols
         push!(keep, name)
         push!(out, CSpan(pointer(name), int64(first(r), "span $name") - 1, length(r)))
     end
@@ -1059,7 +1063,7 @@ operations(c::Contract) =
 
 """    numbers(contract, operation)    A copy of the operation's data, which only the application interprets."""
 function numbers(c::Contract, operation_name)
-    want = string(operation_name)
+    want = cs(operation_name)
     found = GC.@preserve c begin
         v = load(c)
         k = findfirst(j -> unsafe_string(unsafe_load(v.operations, j).name) == want, 1:v.n_operations)
