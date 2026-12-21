@@ -1,7 +1,7 @@
 # The experimental gamut-draft/2 exchange slice (SPEC.md beside this file),
 # included by the top-level CMakeLists.txt when GAMUT_EXPERIMENTAL_EXCHANGE
 # is on. Its sources join the core's objects, so the shared library carries
-# its gamut_exchange_* functions; its header is not installed.
+# the gamut_exchange_* functions alongside the original study interface.
 
 set(GAMUT_EXCHANGE_DIR ${CMAKE_CURRENT_LIST_DIR})
 
@@ -20,33 +20,38 @@ target_sources(gamut_core_objects PRIVATE
 )
 target_include_directories(gamut_core_objects PRIVATE ${GAMUT_EXCHANGE_DIR}/include)
 
+target_include_directories(gamut INTERFACE $<BUILD_INTERFACE:${GAMUT_EXCHANGE_DIR}/include>)
+
+# Share the core's HDF5 instance with programs that need the stored
+# layout as well as the public interface.
+function(gamut_exchange_program target)
+  add_executable(${target} ${ARGN} $<TARGET_OBJECTS:gamut_core_objects>)
+  target_include_directories(${target} PRIVATE
+    ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src
+    ${GAMUT_EXCHANGE_DIR}/include ${GAMUT_EXCHANGE_DIR}/src ${HDF5_INCLUDE_DIRS})
+  target_compile_definitions(${target} PRIVATE ${HDF5_DEFINITIONS} ${GAMUT_OWN_HDF5})
+  target_compile_options(${target} PRIVATE ${GAMUT_WARNINGS} ${GAMUT_FP_FLAGS}
+                         ${GAMUT_SANITIZER_FLAGS})
+  target_link_libraries(${target} PRIVATE ${HDF5_HL_LIBRARIES} ${HDF5_C_LIBRARIES}
+                        ZLIB::ZLIB Threads::Threads ${CMAKE_DL_LIBS})
+endfunction()
+
+# The migration program uses the core objects directly. A wheel only
+# needs the shared library.
+if(NOT SKBUILD OR GAMUT_BUILD_TESTS)
+  gamut_exchange_program(exchange_migrate
+      ${GAMUT_EXCHANGE_DIR}/tools/migrate.cpp ${GAMUT_EXCHANGE_DIR}/src/legacy.cpp)
+  set_target_properties(exchange_migrate PROPERTIES INSTALL_RPATH_USE_LINK_PATH TRUE)
+endif()
+
 if(GAMUT_BUILD_TESTS)
   # These example applications are built for tests and never installed.
   foreach(example IN ITEMS evaluate_model model_inputs identify boundary_model)
     add_executable(exchange_${example} ${GAMUT_EXCHANGE_DIR}/examples/${example}.c)
-    target_include_directories(exchange_${example} PRIVATE ${GAMUT_EXCHANGE_DIR}/include)
     target_compile_options(exchange_${example} PRIVATE ${GAMUT_WARNINGS} ${GAMUT_FP_FLAGS}
                            ${GAMUT_SANITIZER_FLAGS})
     target_link_libraries(exchange_${example} PRIVATE gamut)
   endforeach()
-
-  # The tests share the core's HDF5 instance so they can also check the
-  # stored layout directly and hold the same lock while editing fixtures.
-  function(gamut_exchange_program target)
-    add_executable(${target} ${ARGN} $<TARGET_OBJECTS:gamut_core_objects>)
-    target_include_directories(${target} PRIVATE
-      ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src
-      ${GAMUT_EXCHANGE_DIR}/include ${GAMUT_EXCHANGE_DIR}/src ${HDF5_INCLUDE_DIRS})
-    target_compile_definitions(${target} PRIVATE ${HDF5_DEFINITIONS} ${GAMUT_OWN_HDF5})
-    target_compile_options(${target} PRIVATE ${GAMUT_WARNINGS} ${GAMUT_FP_FLAGS}
-                           ${GAMUT_SANITIZER_FLAGS})
-    target_link_libraries(${target} PRIVATE ${HDF5_HL_LIBRARIES} ${HDF5_C_LIBRARIES}
-                          ZLIB::ZLIB Threads::Threads)
-  endfunction()
-
-  # The one-way mappings and their verification stay out of the library.
-  gamut_exchange_program(exchange_migrate
-      ${GAMUT_EXCHANGE_DIR}/tools/migrate.cpp ${GAMUT_EXCHANGE_DIR}/src/legacy.cpp)
 
   function(gamut_exchange_test target source)
     gamut_exchange_program(${target} ${GAMUT_EXCHANGE_DIR}/tests/${source})

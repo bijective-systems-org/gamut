@@ -180,10 +180,18 @@ else()
           ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
           RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
   install(FILES include/gamut/gamut.h include/gamut/gamut.hpp DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/gamut)
+  if(GAMUT_EXPERIMENTAL_EXCHANGE)
+    install(FILES experimental/exchange/include/gamut/exchange.h
+            DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/gamut)
+    install(TARGETS exchange_migrate RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+  endif()
   install(EXPORT gamutTargets NAMESPACE gamut::
           DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/gamut)
   file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/gamutConfig.cmake.in
-       "@PACKAGE_INIT@\ninclude(\"\${CMAKE_CURRENT_LIST_DIR}/gamutTargets.cmake\")\n")
+       "@PACKAGE_INIT@\n"
+       "include(\"\${CMAKE_CURRENT_LIST_DIR}/gamutTargets.cmake\")\n"
+       "set(gamut_exchange_FOUND ${GAMUT_EXPERIMENTAL_EXCHANGE})\n"
+       "check_required_components(gamut)\n")
   configure_package_config_file(${CMAKE_CURRENT_BINARY_DIR}/gamutConfig.cmake.in
                                 ${CMAKE_CURRENT_BINARY_DIR}/gamutConfig.cmake
                                 INSTALL_DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/gamut)

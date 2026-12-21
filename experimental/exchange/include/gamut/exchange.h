@@ -1,8 +1,8 @@
 /* Experimental: the gamut-draft/2 coupled-study exchange slice
  * (experimental/exchange/SPEC.md).  Built only with
- * GAMUT_EXPERIMENTAL_EXCHANGE=ON, never installed, and not part of the
- * stable interface of gamut.h: the draft format and these functions will
- * change without notice.
+ * GAMUT_EXPERIMENTAL_EXCHANGE=ON.  Use the exchange component of the
+ * native installation from this build.  The draft format and these
+ * functions may change without notice.
  *
  * Conventions are those of gamut.h: every function returning int returns 0
  * on success and nonzero on failure, when it fills *err if err is not NULL;

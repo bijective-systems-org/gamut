@@ -51,6 +51,20 @@ python3 experimental/exchange/examples/quickstart.py build/libgamut3.dylib
 
 On Linux the library is `build/libgamut3.so`.
 
+To use the draft from another project, install this build into a
+separate directory with `cmake --install build --prefix /path/to/prefix`.
+The native install includes `gamut/exchange.h` and
+`bin/exchange_migrate` even when built with `GAMUT_BUILD_TESTS=OFF`.
+Set `CMAKE_PREFIX_PATH` to the prefix and request the component.
+
+```cmake
+find_package(gamut 3.0 REQUIRED COMPONENTS exchange)
+target_link_libraries(my_reader PRIVATE gamut::gamut)
+```
+
+A default build omits the component. CMake then stops before compiling
+the reader. Keep draft programs and their library at the same revision.
+
 [quickstart.py](examples/quickstart.py) writes three scalar observations
 without any support, reopens the file and reads the IDs, values and units
 back unchanged.
@@ -655,10 +669,8 @@ reader opens the other's files. Use the draft library and example
 adapter from the same checkout. Earlier example adapters cannot
 interpret the moving support kind. Readers predating instance-local
 cells reject changing supports that declare cells, mesh labels or a
-group link. The draft is built only with
-`GAMUT_EXPERIMENTAL_EXCHANGE=ON`, its header is not installed, and the
-released library, Python package and documentation are unchanged by it. A
-file's `revision` numbers its own lineage. Each application versions
+group link. Building the draft requires `GAMUT_EXPERIMENTAL_EXCHANGE=ON`.
+A file's `revision` numbers its own lineage. Each application versions
 its own operator names and data.
 
 **One case or two?** Keep readings in one row when their pairing is
@@ -808,12 +820,12 @@ this prototype. Treat model bytes as untrusted data in your application.
 
 ## Check a legacy study or model
 
-The test build includes [exchange_migrate](tools/migrate.cpp). Use it to
+The native build includes [exchange_migrate](tools/migrate.cpp). Use it to
 find out what a `gamut/1` file would lose. Inspection reads the file without
 changing it. An ordinary open never upgrades a file.
 
-Try a table with two scalar results. After the quickstart build with
-`GAMUT_BUILD_TESTS=ON` (the default), run all three blocks in one shell
+Try a table with two scalar results. After the quickstart build,
+run all three blocks in one shell
 from the repository root. On Linux change the library suffix to `.so`.
 The first block prints the path to a new temporary directory for the
 study and its reports.
@@ -1017,8 +1029,8 @@ overwrite an existing file.
 ## Not available
 
 The C interface, local glue in [examples/](examples) and test programs
-are experimental. The draft has no installed language packages, command
-line, standalone validator or VTK conversion. It reads whole files and
+are experimental. The draft has no standalone validator or VTK conversion.
+It reads whole files and
 writes new files. Compression, in-place updates and automatic reading
 of `gamut/1` files are unavailable.
 
