@@ -3,14 +3,17 @@
 //! core plans and this module holds values to, refusals that change nothing,
 //! a model contract inspected and applied, with a request that outlives its
 //! sources and answers corrected after a refusal, cells and row labels
-//! carried exactly through a study and a request, and moving and changing
-//! geometry with its cells and packed fields.
+//! carried exactly through a study and a request, moving and changing
+//! geometry with its cells and packed fields, and semantic declarations read
+//! back and carried through a revision.
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use gamut::exchange::{
-    self, Answer, Axis, Catalog, Cells, ChangingCells, Code, Codes, Collection, Dimension, Dtype,
-    Identity, MovingSupport, Numbers, NumbersView, Operation, Reader, Reason, Role, RowLabel,
-    Selection, Span, Study, StudyView, SupportInfo, SupportKind,
+    self, Answer, Axis, Catalog, Cells, ChangingCells, Code, Codes, Collection, Component,
+    Correspondence, Dimension, Dtype, Identity, MovingSupport, Note, Numbers, NumbersView,
+    Operation, Reader, Reason, Relation, Role, RowLabel, Selection, Span, Study, StudyView,
+    SupportInfo, SupportKind,
 };
 
 // A folder of its own per test, removed at the end.
@@ -1779,4 +1782,272 @@ fn moving_and_changing_geometry_reads_back_exactly() {
     empty.add_changing_support("none", &nothing, &[]).unwrap();
     assert_eq!(empty.catalog("none").unwrap(), nothing);
     assert_eq!(empty.selection("none", &[]).unwrap().row_offsets, [0]);
+}
+
+// --- declarations and revisions --------------------------------------------------------
+
+// Pairs from the inlet to the outlet, in neither support's stored order.
+const FROM: [i64; 2] = [2, LARGE_ROW];
+const TO: [i64; 2] = [LARGE_ROW + 2, 7];
+
+fn velocity(axis: &str) -> Component {
+    Component {
+        vector: "velocity".into(),
+        axis: axis.into(),
+    }
+}
+
+// u's spread, its 90th percentile and its rate of change.
+fn relations() -> [(&'static str, Relation); 3] {
+    let of_u = || Relation {
+        of: "u".into(),
+        ..Relation::default()
+    };
+    [
+        (
+            "u_std",
+            Relation {
+                statistic: Some("std".into()),
+                method: Some("ensemble of 8".into()),
+                ..of_u()
+            },
+        ),
+        (
+            "u_q90",
+            Relation {
+                statistic: Some("quantile".into()),
+                q: Some(0.9),
+                ..of_u()
+            },
+        ),
+        (
+            "du_dt",
+            Relation {
+                with_respect_to: Some("time".into()),
+                ..of_u()
+            },
+        ),
+    ]
+}
+
+fn notes() -> BTreeMap<String, Note> {
+    BTreeMap::from([
+        ("empty".into(), Note::Text(String::new())),
+        ("operator".into(), Note::Text("  two spaces  ".into())),
+        ("seed".into(), Note::Int64(LARGE_ROW)),
+        ("offset".into(), Note::Float64(-0.0)),
+    ])
+}
+
+// Velocity on an inlet of two sites, one above 2^53, that corresponds to an
+// outlet; u's relations; the time of each row, in runs "a" and "b". No
+// identity or notes, as a revision's batch.
+fn declared(rows: &[i64]) -> Study {
+    let n = rows.len();
+    let mut s = Study::new().unwrap();
+    s.set_text("marking", Some(MARKING)).unwrap();
+    s.set_rows(rows).unwrap();
+    let runs: Vec<i32> = (0..n).map(|r| (r % 2) as i32).collect();
+    s.add_row_label("run", "group", &["a", "b"], &runs).unwrap();
+    s.set_generalisation_group(Some("run")).unwrap();
+    s.add_support("inlet", "m", 2, &[LARGE_ROW, 2], &[0.0, 0.0, 1.0, 0.0])
+        .unwrap();
+    s.add_support("outlet", "m", 2, &[7, LARGE_ROW + 2], &[0.0, 1.0, 1.0, 1.0])
+        .unwrap();
+    s.add_correspondence("across", "inlet", "outlet", &FROM, &TO)
+        .unwrap();
+    let time: Vec<f64> = (0..n).map(|r| 0.5 * r as f64).collect();
+    s.quantity("time", "s").add(&[n], &time).unwrap();
+    s.declare_input("time", Some("time"), None).unwrap();
+    s.set_run_group("time", Some("run")).unwrap();
+    let field: Vec<f64> = (0..2 * n).map(|k| 0.25 * k as f64).collect();
+    for (name, units) in [
+        ("u", "m/s"),
+        ("v", "m/s"),
+        ("u_std", "m/s"),
+        ("u_q90", "m/s"),
+        ("du_dt", "m s-2"),
+    ] {
+        s.quantity(name, units)
+            .on("inlet")
+            .add(&[n, 2], &field)
+            .unwrap();
+    }
+    s.set_component("u", Some(&velocity("x"))).unwrap();
+    s.set_component("v", Some(&velocity("y"))).unwrap();
+    s.set_round_bits("u", Some(30)).unwrap();
+    for (name, relation) in relations() {
+        s.set_relation(name, Some(&relation)).unwrap();
+    }
+    s
+}
+
+// Every declaration `declared` makes, as s reads it.
+fn assert_declared(s: &StudyView) {
+    for (name, relation) in relations() {
+        assert_eq!(s.relation(name).unwrap(), Some(relation), "{name}");
+    }
+    assert_eq!(s.component("u").unwrap(), Some(velocity("x")));
+    assert_eq!(s.component("v").unwrap(), Some(velocity("y")));
+    assert_eq!(s.round_bits("u").unwrap(), Some(30));
+    assert_eq!(s.run_group("time").unwrap().as_deref(), Some("run"));
+    assert_eq!(s.generalisation_group().unwrap().as_deref(), Some("run"));
+    assert_eq!(
+        s.correspondence("across").unwrap(),
+        Correspondence {
+            from_support: "inlet".into(),
+            to_support: "outlet".into(),
+            from_sites: FROM.to_vec(),
+            to_sites: TO.to_vec(),
+        }
+    );
+    // What is not declared reads as absent.
+    assert_eq!(s.relation("u").unwrap(), None);
+    assert_eq!(s.component("u_std").unwrap(), None);
+    assert_eq!(s.round_bits("v").unwrap(), None);
+    assert_eq!(s.run_group("u").unwrap(), None);
+}
+
+#[test]
+fn declarations_read_back_exactly() {
+    let dir = Folder::new("declarations");
+    let path = dir.path("declared.nc");
+    let empty = Study::new().unwrap();
+    assert!(empty.notes().unwrap().is_empty());
+    assert_eq!(empty.generalisation_group().unwrap(), None);
+    {
+        let mut s = declared(&[1, LARGE_ROW]);
+        assert!(s.notes().unwrap().is_empty());
+        s.set_notes(&notes()).unwrap();
+
+        // Each refusal leaves every declaration as it was.
+        let keyed = |key: &str| BTreeMap::from([(key.to_string(), Note::Int64(1))]);
+        assert_eq!(refused(s.set_notes(&keyed("a\0b"))), "error");
+        assert_ne!(refused(s.set_notes(&keyed("a/b"))), "");
+        let text = BTreeMap::from([("k".to_string(), Note::Text("a\0b".into()))]);
+        assert_eq!(refused(s.set_notes(&text)), "error");
+        // u_std's relation with one part changed.
+        let spread = |change: fn(&mut Relation)| {
+            let mut r = relations()[0].1.clone();
+            change(&mut r);
+            r
+        };
+        let relate = |s: &mut Study, r: Relation| refused(s.set_relation("u_std", Some(&r)));
+        assert_eq!(
+            relate(&mut s, spread(|r| r.statistic = Some(String::new()))),
+            "X2"
+        );
+        assert_eq!(
+            relate(&mut s, spread(|r| r.with_respect_to = Some("time".into()))),
+            "X2"
+        );
+        assert_eq!(
+            relate(
+                &mut s,
+                spread(|r| {
+                    r.statistic = Some("quantile".into());
+                    r.q = Some(1.0);
+                })
+            ),
+            "X7"
+        );
+        assert_eq!(
+            refused(s.set_relation("u_std\0", Some(&relations()[0].1))),
+            "error"
+        );
+        assert_ne!(refused(s.set_component("v", Some(&velocity("z")))), "");
+        assert_ne!(refused(s.set_component("v", Some(&velocity("")))), "");
+        assert_ne!(refused(s.set_round_bits("u", Some(52))), "");
+        assert_eq!(refused(s.set_run_group("u", Some("run"))), "X2");
+        assert_eq!(refused(s.set_run_group("time", Some("nowhere"))), "X3");
+        assert_eq!(refused(s.set_generalisation_group(Some(""))), "X3");
+        assert_eq!(
+            refused(s.add_correspondence("back", "outlet", "inlet", &TO, &FROM[..1])),
+            "error"
+        );
+        assert_eq!(
+            refused(s.add_correspondence("back", "outlet", "inlet", &[8], &[2])),
+            "X7"
+        );
+        assert_eq!(s.notes().unwrap(), notes());
+        assert_declared(&s);
+        assert_eq!(s.names(Collection::Correspondences).unwrap(), ["across"]);
+
+        // Cleared, then declared again.
+        s.set_round_bits("u", None).unwrap();
+        s.set_component("v", None).unwrap();
+        s.set_relation("u_q90", None).unwrap();
+        assert_eq!(s.round_bits("u").unwrap(), None);
+        assert_eq!(s.component("v").unwrap(), None);
+        assert_eq!(s.relation("u_q90").unwrap(), None);
+        s.set_round_bits("u", Some(30)).unwrap();
+        s.set_component("v", Some(&velocity("y"))).unwrap();
+        s.set_relation("u_q90", Some(&relations()[1].1)).unwrap();
+        assert!(published_notice(&s.create(&path).unwrap()));
+    }
+
+    let mut s = exchange::open(&path).unwrap();
+    assert_declared(&s);
+    // Empty text stays a value, and each note keeps its type exactly.
+    let read = s.notes().unwrap();
+    assert_eq!(read, notes());
+    assert_eq!(read["empty"], Note::Text(String::new()));
+    assert_eq!(read["seed"], Note::Int64(LARGE_ROW));
+    match read["offset"] {
+        Note::Float64(v) => assert_eq!(v.to_bits(), (-0.0f64).to_bits()),
+        ref other => panic!("offset read as {other:?}"),
+    }
+    assert_eq!(s.text("note").unwrap(), None);
+    assert_eq!(refused(s.set_notes(&BTreeMap::new())), "error");
+    assert_eq!(s.notes().unwrap(), notes());
+}
+
+#[test]
+fn a_revision_appends_rows_with_the_same_declarations() {
+    let dir = Folder::new("revision");
+    let (base_path, path) = (dir.path("base.nc"), dir.path("revision.nc"));
+    {
+        let mut base = declared(&[1, LARGE_ROW]);
+        base.set_text("file_id", Some("inlet-runs")).unwrap();
+        base.set_revision(1, None).unwrap();
+        base.set_notes(&notes()).unwrap();
+        base.create(&base_path).unwrap();
+    }
+    // A base read from a file, which the builders refuse, still composes.
+    let base = exchange::open(&base_path).unwrap();
+    let batch = declared(&[LARGE_ROW + 4]);
+
+    // A declaration of one input but not the other, or notes the revision
+    // would drop: nothing is published.
+    let mut finer = declared(&[LARGE_ROW + 4]);
+    finer.set_round_bits("u", Some(31)).unwrap();
+    assert_eq!(refused(base.create_revision(&finer, 2, &path)), "R3");
+    let mut noted = declared(&[LARGE_ROW + 4]);
+    noted.set_notes(&notes()).unwrap();
+    assert_eq!(refused(base.create_revision(&noted, 2, &path)), "R2");
+    assert_eq!(refused(base.create_revision(&batch, 1, &path)), "R1");
+    assert_eq!(
+        refused(base.create_revision(&batch, 2, "bad\0path")),
+        "error"
+    );
+    assert!(!Path::new(&path).exists());
+
+    let (appended, notice) = base.create_revision(&batch, 2, &path).unwrap();
+    assert_eq!(appended, 1);
+    assert!(published_notice(&notice));
+    // Never replaced.
+    let original = std::fs::read(&path).unwrap();
+    assert_ne!(refused(base.create_revision(&batch, 3, &path)), "");
+    assert_eq!(std::fs::read(&path).unwrap(), original);
+
+    let s = exchange::open(&path).unwrap();
+    assert_eq!(s.rows().unwrap(), [1, LARGE_ROW, LARGE_ROW + 4]);
+    assert_eq!(s.revision().unwrap(), (Some(2), Some(1)));
+    assert_eq!(s.text("file_id").unwrap().as_deref(), Some("inlet-runs"));
+    assert_eq!(s.notes().unwrap(), notes());
+    assert_declared(&s);
+    assert_eq!(
+        s.row_label("run").unwrap().codes,
+        Codes::Int32(vec![0, 1, 0])
+    );
 }

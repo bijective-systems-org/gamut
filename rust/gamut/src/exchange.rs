@@ -16,8 +16,10 @@
 //! and path. This module refuses, with no rule, only what C cannot see: a
 //! string holding a NUL byte, which C would cut short; values whose shape is
 //! not the one the core plans for them, or a moving support's points not
-//! arranged [instances, sites, dimensions]; a dictionary entry read as
-//! another kind or element type. The core decides everything else.
+//! arranged [instances, sites, dimensions]; a correspondence's site IDs in
+//! lists of different lengths, which C reads at one count; a dictionary
+//! entry read as another kind or element type. The core decides everything
+//! else.
 //!
 //! Values keep their element type (f64, f32 or i64), and a row label's codes
 //! their width (i32 or i64). Values travel in C order with their shape, the
@@ -31,6 +33,7 @@
 //! time.
 
 use std::cell::UnsafeCell;
+use std::collections::BTreeMap;
 use std::ffi::{CStr, CString};
 use std::fmt;
 use std::marker::PhantomData;
@@ -484,6 +487,47 @@ pub struct Input {
     pub bounds: Option<(f64, f64)>,
 }
 
+/// The value of a keyed note: text, possibly empty, an int64 or a float64,
+/// each kept exactly.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Note {
+    Text(String),
+    Int64(i64),
+    Float64(f64),
+}
+
+/// The result a quantity describes, `of`, and how: a statistic, "std" or
+/// "quantile" with q, its probability, and optionally the method that
+/// obtained it; or with_respect_to, the scalar input of a derivative. A part
+/// not declared is `None`; "" is a part given, which the core refuses.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Relation {
+    pub of: String,
+    pub statistic: Option<String>,
+    pub q: Option<f64>,
+    pub method: Option<String>,
+    pub with_respect_to: Option<String>,
+}
+
+/// A field's place in a vector: the vector's name and the coordinate axis,
+/// "x", "y" or "z", of its component.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Component {
+    pub vector: String,
+    pub axis: String,
+}
+
+/// The claim that site `from_sites[k]` of `from_support` is site
+/// `to_sites[k]` of `to_support`. Pairs relate sites by ID; supports of
+/// equal size are never matched by position.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Correspondence {
+    pub from_support: String,
+    pub to_support: String,
+    pub from_sites: Vec<i64>,
+    pub to_sites: Vec<i64>,
+}
+
 /// A file_id and revision, by the producers' convention one artifact.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Identity {
@@ -615,6 +659,42 @@ impl StudyView {
             (has != 0).then_some(revision),
             (has_parent != 0).then_some(parent),
         ))
+    }
+
+    /// The keyed notes; the unkeyed note and the marking are read with
+    /// [`StudyView::text`].
+    pub fn notes(&self) -> Result<BTreeMap<String, Note>> {
+        let s = self.handle();
+        let mut n = 0;
+        call(|e| unsafe { x::gamut_exchange_note_count(s, &mut n, e) })?;
+        let mut text = vec![0u8; TEXT_SIZE];
+        (0..n)
+            .map(|i| {
+                let mut key = [0u8; NAME_SIZE];
+                let (mut kind, mut integer, mut real) = (0, 0, 0.0);
+                call(|e| unsafe {
+                    x::gamut_exchange_note_at(
+                        s,
+                        i,
+                        key.as_mut_ptr().cast(),
+                        NAME_SIZE,
+                        &mut kind,
+                        text.as_mut_ptr().cast(),
+                        text.len(),
+                        &mut integer,
+                        &mut real,
+                        e,
+                    )
+                })?;
+                let value = match kind {
+                    x::GAMUT_EXCHANGE_NOTE_TEXT => Note::Text(string(&text)),
+                    x::GAMUT_EXCHANGE_NOTE_INT64 => Note::Int64(integer),
+                    x::GAMUT_EXCHANGE_NOTE_FLOAT64 => Note::Float64(real),
+                    _ => return Err(unknown("note kind", kind)),
+                };
+                Ok((string(&key), value))
+            })
+            .collect()
     }
 
     pub fn row_count(&self) -> Result<usize> {
@@ -1371,6 +1451,149 @@ impl StudyView {
         }))
     }
 
+    /// The BitRound mantissa count the producer declared for a result, when
+    /// declared. No value is rounded or checked against it.
+    pub fn round_bits(&self, name: &str) -> Result<Option<i64>> {
+        let index = self.find(Collection::Quantities, name)?;
+        let (mut present, mut bits) = (0, 0);
+        call(|e| unsafe {
+            x::gamut_exchange_quantity_round_bits(self.handle(), index, &mut present, &mut bits, e)
+        })?;
+        Ok((present != 0).then_some(bits))
+    }
+
+    /// The result a quantity describes, when it declares one.
+    pub fn relation(&self, name: &str) -> Result<Option<Relation>> {
+        let index = self.find(Collection::Quantities, name)?;
+        let (mut of, mut statistic) = ([0u8; NAME_SIZE], [0u8; NAME_SIZE]);
+        let (mut method, mut with_respect_to) = ([0u8; NAME_SIZE], [0u8; NAME_SIZE]);
+        let (mut present, mut has_q, mut q) = (0, 0, 0.0);
+        call(|e| unsafe {
+            x::gamut_exchange_quantity_relation(
+                self.handle(),
+                index,
+                &mut present,
+                of.as_mut_ptr().cast(),
+                NAME_SIZE,
+                statistic.as_mut_ptr().cast(),
+                NAME_SIZE,
+                method.as_mut_ptr().cast(),
+                NAME_SIZE,
+                &mut has_q,
+                &mut q,
+                with_respect_to.as_mut_ptr().cast(),
+                NAME_SIZE,
+                e,
+            )
+        })?;
+        // C writes "" for a part not declared; the core never holds an empty one.
+        let part = |buffer: &[u8]| Some(string(buffer)).filter(|s| !s.is_empty());
+        Ok((present != 0).then(|| Relation {
+            of: string(&of),
+            statistic: part(&statistic),
+            q: (has_q != 0).then_some(q),
+            method: part(&method),
+            with_respect_to: part(&with_respect_to),
+        }))
+    }
+
+    /// A field's vector component, when it declares one.
+    pub fn component(&self, name: &str) -> Result<Option<Component>> {
+        let index = self.find(Collection::Quantities, name)?;
+        let (mut vector, mut axis) = ([0u8; NAME_SIZE], [0u8; NAME_SIZE]);
+        let mut present = 0;
+        call(|e| unsafe {
+            x::gamut_exchange_quantity_component(
+                self.handle(),
+                index,
+                &mut present,
+                vector.as_mut_ptr().cast(),
+                NAME_SIZE,
+                axis.as_mut_ptr().cast(),
+                NAME_SIZE,
+                e,
+            )
+        })?;
+        Ok((present != 0).then(|| Component {
+            vector: string(&vector),
+            axis: string(&axis),
+        }))
+    }
+
+    /// The group label a time input names as its run group, when it names
+    /// one.
+    pub fn run_group(&self, name: &str) -> Result<Option<String>> {
+        let index = self.find(Collection::Quantities, name)?;
+        let mut label = [0u8; NAME_SIZE];
+        let mut present = 0;
+        call(|e| unsafe {
+            x::gamut_exchange_quantity_run_group(
+                self.handle(),
+                index,
+                &mut present,
+                label.as_mut_ptr().cast(),
+                NAME_SIZE,
+                e,
+            )
+        })?;
+        Ok((present != 0).then(|| string(&label)))
+    }
+
+    /// The group label the study names as its generalisation group, when it
+    /// names one.
+    pub fn generalisation_group(&self) -> Result<Option<String>> {
+        let mut label = [0u8; NAME_SIZE];
+        let mut present = 0;
+        call(|e| unsafe {
+            x::gamut_exchange_get_generalisation_group(
+                self.handle(),
+                &mut present,
+                label.as_mut_ptr().cast(),
+                NAME_SIZE,
+                e,
+            )
+        })?;
+        Ok((present != 0).then(|| string(&label)))
+    }
+
+    /// A correspondence, its pairs in stored order.
+    pub fn correspondence(&self, name: &str) -> Result<Correspondence> {
+        let (s, index) = (self.handle(), self.find(Collection::Correspondences, name)?);
+        let (mut from, mut to) = ([0u8; NAME_SIZE], [0u8; NAME_SIZE]);
+        let mut n = 0;
+        call(|e| unsafe {
+            x::gamut_exchange_correspondence(
+                s,
+                index,
+                ptr::null_mut(),
+                0,
+                from.as_mut_ptr().cast(),
+                NAME_SIZE,
+                to.as_mut_ptr().cast(),
+                NAME_SIZE,
+                &mut n,
+                e,
+            )
+        })?;
+        let mut pairs = Correspondence {
+            from_support: string(&from),
+            to_support: string(&to),
+            from_sites: vec![0; size(n)?],
+            to_sites: vec![0; size(n)?],
+        };
+        call(|e| unsafe {
+            x::gamut_exchange_correspondence_pairs(
+                s,
+                index,
+                out(&mut pairs.from_sites),
+                out(&mut pairs.to_sites),
+                n,
+                e,
+            )
+        })?;
+        Ok(pairs)
+    }
+
     /// A row label, its codes in the width they are stored with.
     pub fn row_label(&self, name: &str) -> Result<RowLabel> {
         let (s, index) = (self.handle(), self.find(Collection::RowLabels, name)?);
@@ -1472,6 +1695,29 @@ impl StudyView {
     pub fn create(&self, path: &str) -> Result<String> {
         let path = c(path)?;
         published(|e| unsafe { x::gamut_exchange_create(self.handle(), path.as_ptr(), e) })
+    }
+
+    /// Revision `revision` of this study with batch's rows after its own:
+    /// the number of rows batch added, and the notice.
+    pub fn create_revision(
+        &self,
+        batch: &StudyView,
+        revision: i64,
+        path: &str,
+    ) -> Result<(i64, String)> {
+        let path = c(path)?;
+        let mut appended = 0;
+        let notice = published(|e| unsafe {
+            x::gamut_exchange_create_revision(
+                self.handle(),
+                batch.handle(),
+                revision,
+                path.as_ptr(),
+                &mut appended,
+                e,
+            )
+        })?;
+        Ok((appended, notice))
     }
 
     /// A model contract whose layout is this study, of no rows and no
@@ -1582,6 +1828,42 @@ impl Study {
         let (key, value) = (c(key)?, value.map(c).transpose()?);
         let value = value.as_ref().map_or(ptr::null(), |v| v.as_ptr());
         call(|e| unsafe { x::gamut_exchange_set_text(self.s, key.as_ptr(), value, e) })
+    }
+
+    /// Replaces every keyed note; an empty map clears them. A key never sets
+    /// the marking or other [`StudyView::text`].
+    pub fn set_notes(&mut self, notes: &BTreeMap<String, Note>) -> Result<()> {
+        let strings = notes
+            .iter()
+            .map(|(key, value)| {
+                let text = match value {
+                    Note::Text(t) => Some(c(t)?),
+                    _ => None,
+                };
+                Ok((c(key)?, text))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let given: Vec<_> = notes
+            .values()
+            .zip(&strings)
+            .map(|(value, (key, text))| {
+                let (kind, integer, real) = match *value {
+                    Note::Text(_) => (x::GAMUT_EXCHANGE_NOTE_TEXT, 0, 0.0),
+                    Note::Int64(i) => (x::GAMUT_EXCHANGE_NOTE_INT64, i, 0.0),
+                    Note::Float64(r) => (x::GAMUT_EXCHANGE_NOTE_FLOAT64, 0, r),
+                };
+                x::gamut_exchange_note {
+                    key: key.as_ptr(),
+                    kind,
+                    text: or_null(text),
+                    integer,
+                    real,
+                }
+            })
+            .collect();
+        call(|e| unsafe {
+            x::gamut_exchange_set_notes(self.s, given.as_ptr(), count(given.len()), e)
+        })
     }
 
     pub fn set_revision(&mut self, revision: i64, parent: Option<i64>) -> Result<()> {
@@ -1843,6 +2125,107 @@ impl Study {
         })
     }
 
+    /// Records a result's BitRound mantissa count; `None` clears it. No value
+    /// is rounded.
+    pub fn set_round_bits(&mut self, name: &str, bits: Option<i64>) -> Result<()> {
+        let name = c(name)?;
+        call(|e| unsafe {
+            x::gamut_exchange_set_round_bits(
+                self.s,
+                name.as_ptr(),
+                c_int::from(bits.is_some()),
+                bits.unwrap_or(0),
+                e,
+            )
+        })
+    }
+
+    /// Declares the result a quantity describes, replacing any relation it
+    /// had; `None` clears it.
+    pub fn set_relation(&mut self, name: &str, relation: Option<&Relation>) -> Result<()> {
+        let none = Relation::default();
+        let r = relation.unwrap_or(&none);
+        let (name, of) = (c(name)?, relation.map(|r| c(&r.of)).transpose()?);
+        let statistic = r.statistic.as_deref().map(c).transpose()?;
+        let method = r.method.as_deref().map(c).transpose()?;
+        let with_respect_to = r.with_respect_to.as_deref().map(c).transpose()?;
+        call(|e| unsafe {
+            x::gamut_exchange_set_relation(
+                self.s,
+                name.as_ptr(),
+                or_null(&of),
+                or_null(&statistic),
+                or_null(&method),
+                c_int::from(r.q.is_some()),
+                r.q.unwrap_or(0.0),
+                or_null(&with_respect_to),
+                e,
+            )
+        })
+    }
+
+    /// Names a field's vector and component axis; `None` clears both.
+    pub fn set_component(&mut self, name: &str, component: Option<&Component>) -> Result<()> {
+        let name = c(name)?;
+        let (vector, axis) = match component {
+            Some(k) => (Some(c(&k.vector)?), Some(c(&k.axis)?)),
+            None => (None, None),
+        };
+        call(|e| unsafe {
+            x::gamut_exchange_set_component(
+                self.s,
+                name.as_ptr(),
+                or_null(&vector),
+                or_null(&axis),
+                e,
+            )
+        })
+    }
+
+    /// Names a group label as a time input's run group; `None` clears it.
+    pub fn set_run_group(&mut self, name: &str, label: Option<&str>) -> Result<()> {
+        let (name, label) = (c(name)?, label.map(c).transpose()?);
+        call(|e| unsafe {
+            x::gamut_exchange_set_run_group(self.s, name.as_ptr(), or_null(&label), e)
+        })
+    }
+
+    /// Pair k claims that site `from_sites[k]` of from_support is site
+    /// `to_sites[k]` of to_support.
+    pub fn add_correspondence(
+        &mut self,
+        name: &str,
+        from_support: &str,
+        to_support: &str,
+        from_sites: &[i64],
+        to_sites: &[i64],
+    ) -> Result<()> {
+        // C reads both lists at one count.
+        if from_sites.len() != to_sites.len() {
+            return Err(Error::new(
+                "",
+                format!(
+                    "{name}: {} from site IDs and {} to site IDs given; each pair holds one of each",
+                    from_sites.len(),
+                    to_sites.len()
+                ),
+            ));
+        }
+        let (name, from, to) = (c(name)?, c(from_support)?, c(to_support)?);
+        call(|e| unsafe {
+            x::gamut_exchange_add_correspondence(
+                self.s,
+                name.as_ptr(),
+                from.as_ptr(),
+                to.as_ptr(),
+                from_sites.as_ptr(),
+                to_sites.as_ptr(),
+                count(from_sites.len()),
+                e,
+            )
+        })
+    }
+
     /// A row label, once the rows are set: role "group", "categorical",
     /// "split" or "status", an ordered dictionary, and for each row the
     /// position of its category, stored in the width C.
@@ -1868,6 +2251,13 @@ impl Study {
                 e,
             )
         })
+    }
+
+    /// Names a group label as the study's generalisation group; `None`
+    /// clears it.
+    pub fn set_generalisation_group(&mut self, label: Option<&str>) -> Result<()> {
+        let label = label.map(c).transpose()?;
+        call(|e| unsafe { x::gamut_exchange_set_generalisation_group(self.s, or_null(&label), e) })
     }
 }
 
@@ -2622,6 +3012,11 @@ fn out<T>(v: &mut [T]) -> *mut T {
     } else {
         v.as_mut_ptr()
     }
+}
+
+// An optional string as C takes it: NULL when absent.
+fn or_null(s: &Option<CString>) -> *const c_char {
+    s.as_ref().map_or(ptr::null(), |s| s.as_ptr())
 }
 
 // A string the core wrote into a buffer, up to its NUL.
