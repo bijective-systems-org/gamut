@@ -830,6 +830,8 @@ refused(@() base.setRoundBits('p_node', zeros(0, 2)), 'gamutexchange:usage', ...
 ok(isequal(base.roundBits('p_node'), int64(12)), 'the refused precision left the declaration intact');
 base.setRoundBits('p_node', []);
 base.setRoundBits('p', 20);
+refused(@() base.setRoundBits('p', zeros(2, 0)), 'gamutexchange:usage', ...
+    'an empty column selection cannot clear the precision saved to disk');
 ok(isa(base.roundBits('p'), 'int64') && base.roundBits('p') == 20 && isempty(base.roundBits('p_node')), ...
     'round_bits declared and cleared');
 
@@ -892,7 +894,7 @@ ok(isDeclaredNotes(decl.notes()), 'notes reopened: empty text, an int64 above 2^
 [said, present] = decl.text('marking');
 ok(present && strcmp(said, marking), 'the marking reopened apart from the notes');
 ok(isa(decl.roundBits('p'), 'int64') && decl.roundBits('p') == 20 && isempty(decl.roundBits('p_node')) ...
-    && isempty(decl.roundBits('p_std')), 'round_bits reopened where declared alone');
+    && isempty(decl.roundBits('p_std')), 'the original precision survived refusal and reopening');
 q90 = struct('of', 'p', 'statistic', 'quantile', 'q', 0.9, 'method', 'bootstrap', 'withRespectTo', []);
 derivative = decl.describe('dp_dspeed');
 ok(strcmp(derivative.units, 'Pa s m-1'), 'pressure derivative per unit speed');
@@ -937,7 +939,7 @@ kept = rev.correspondence('same');
 ok(isequal(kept.fromSites, pairFrom) && isequal(kept.toSites, pairTo), 'the base''s pair order kept');
 ok(rev.roundBits('p') == 20 && isequal(rev.relation('p_q90'), q90) && strcmp(rev.runGroup('time'), 'batch') ...
     && strcmp(rev.generalisationGroup(), 'batch') && isequal(rev.component('v'), ...
-    struct('vector', 'velocity', 'axis', 'y')), 'the declarations carried to the revision');
+    struct('vector', 'velocity', 'axis', 'y')), 'the original precision and related declarations survived revision');
 rev.release();
 
 % --- files another client wrote -----------------------------------------------
