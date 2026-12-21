@@ -17,7 +17,8 @@ void need(bool ok, const std::string& rule, const std::string& message) {
 }
 
 std::vector<double> as_doubles(const Value& v, const std::string& what) {
-  need(v.kind() == Value::Kind::Numbers, "E17", "nearest: " + what + " is a numeric array");
+  need(v.kind() == Value::Kind::Numbers && array_dtype(v.dtype(), Codec::Original), "E17",
+       "nearest: " + what + " is a numeric array");
   std::vector<double> out(static_cast<std::size_t>(v.size()));
   const auto& b = v.bytes();
   for (std::size_t i = 0; i < out.size(); ++i) {

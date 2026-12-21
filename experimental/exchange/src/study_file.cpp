@@ -674,7 +674,7 @@ void write_contract_layout(File& f, const Contract& c) {
     f.write_attr(path, "results", text(join_names(results)));
     f.write_attr(path, "outputs", text(join_names(outputs)));
     f.make_group(path + "/data");
-    internal::write_dict_group(f, path + "/data", op.numbers, true);
+    internal::write_dict_group(f, path + "/data", op.numbers, true, 0, internal::Codec::Draft);
   }
 }
 

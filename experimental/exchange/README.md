@@ -409,6 +409,11 @@ Read the operation's `inputs` in order. Here they are `T_in`, `wall` and
 an operation input even though it has no row parameter role. Look up its
 support by name. A profile uses an axis instead.
 
+The operation stores an integer `order` and three `calibration` bytes.
+Their meaning belongs to the application. When reading the bytes with
+netCDF4 in Python, call `calibration.set_auto_maskandscale(False)` on
+the variable so that 255 comes back as data.
+
 A model contract can use fixed supports, including cells. The example
 stores zero observations and runs no model. The prediction interface
 below still takes one field and returns one field.

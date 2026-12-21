@@ -2,6 +2,7 @@
 // study of no rows, and operations naming what each takes and gives, with a
 // type and numbers the library never interprets. Validation and comparison
 // are decided in the core, before writing and again on readback.
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -627,6 +628,149 @@ void test_storage() {
   CHECK(!std::filesystem::exists(bad));
 }
 
+// The bytes and shape of the array at `key`, if it is uint8.
+bool bytes_at(const gamut_tree* t, const char* key, const std::vector<std::int64_t>& shape,
+              const std::vector<unsigned char>& bytes) {
+  gamut_error err{};
+  int dtype = 0, rank = 0;
+  int64_t extents[8] = {};
+  std::vector<unsigned char> out(bytes.size() + 1, 7);
+  return gamut_tree_array_info(t, key, &dtype, &rank, extents, 8, &err) == 0 &&
+         dtype == GAMUT_UINT8 && std::vector<std::int64_t>(extents, extents + rank) == shape &&
+         gamut_tree_array(t, key, out.data(), static_cast<int64_t>(out.size()), &err) == 0 &&
+         std::equal(bytes.begin(), bytes.end(), out.begin());
+}
+
+// Raw bytes: uint8 arrays in the data of each operation, nested or empty,
+// keep every value and their dtype through a file and the C interface.
+// int8 still means a boolean, a scalar is never uint8, and a gamut/1 model
+// file refuses the bytes before it changes.
+void test_bytes() {
+  const gamut_test::ScratchDir scratch("exchange_bytes");
+  const std::string path = scratch.file("bytes.nc");
+  const std::vector<unsigned char> raw = {0, 128, 255, 1};
+  auto c = example();
+  auto& stiffness = c.operations.at("stiffness").numbers;
+  stiffness["blob"] = Value::numbers(DType::UInt8, {2, 2}, raw);
+  stiffness["solver"].as_dict()["state"] = Value::numbers(DType::UInt8, {4}, raw);
+  stiffness["none"] = Value::numbers(DType::UInt8, {0, 3}, {});
+  c.operations.at("modes").numbers["table"] = Value::numbers(DType::UInt8, {1}, {255});
+  ex::publish_contract(c, path, nullptr, 0);
+  CHECK(ex::same_contract(c, ex::read_contract(path)));
+  {
+    // Stored as netCDF's unsigned byte, with no fill value to mask 255.
+    auto file = gamut_core::internal::File::open_read(path);
+    const auto info = file.dataset_info("/gamut_operators/stiffness/data/solver/state");
+    gamut_core::internal::Id dset(
+        H5Dopen2(file.get(), "/gamut_operators/stiffness/data/solver/state", H5P_DEFAULT));
+    gamut_core::internal::Id type(H5Dget_type(dset.get()));
+    CHECK(H5Tequal(type.get(), H5T_STD_U8LE) > 0 && !info.has_fill_value_set);
+  }
+
+  // The dtype and every byte belong to the contract.
+  const auto flag = [](DType dtype, unsigned char value) {
+    return changed([&](ex::Contract& x) {
+      x.operations.at("modes").numbers["flag"] = Value::numbers(dtype, {1}, {value});
+    });
+  };
+  CHECK(ex::same_contract(flag(DType::UInt8, 1), flag(DType::UInt8, 1)));
+  CHECK(!ex::same_contract(flag(DType::UInt8, 1), flag(DType::Int8, 1)));
+  CHECK(!ex::same_contract(flag(DType::UInt8, 255), flag(DType::UInt8, 254)));
+  CHECK(checked([](ex::Contract& x) {
+          x.operations.at("modes").numbers["empty"] =
+              Value::numbers(DType::UInt8, {0, ex::kMaxValues + 1}, {});
+        }) == "X11");
+
+  gamut_error err{};
+  gamut_exchange_contract* handle = nullptr;
+  const gamut_exchange_contract_spec* view = nullptr;
+  CHECK(gamut_exchange_open_contract(path.c_str(), &handle, &err) == 0);
+  CHECK(gamut_exchange_contract_view(handle, &view, &err) == 0);
+  CHECK(view && view->n_operations == 2);
+  if (view && view->n_operations == 2) {
+    const gamut_tree* modes = view->operations[0].numbers;
+    const gamut_tree* numbers = view->operations[1].numbers;
+    CHECK(bytes_at(modes, "table", {1}, {255}));
+    CHECK(bytes_at(numbers, "blob", {2, 2}, raw));
+    CHECK(bytes_at(numbers, "solver/state", {4}, raw));
+    CHECK(bytes_at(numbers, "none", {0, 3}, {}));
+
+    // Dictionaries built through the C interface: bytes in both operations.
+    // Signed bytes other than 0 and 1 are not booleans, and nothing is written.
+    const int64_t four[] = {4};
+    gamut_tree* a = nullptr;
+    gamut_tree* b = nullptr;
+    CHECK(gamut_tree_new(&a, &err) == 0 && gamut_tree_new(&b, &err) == 0);
+    CHECK(gamut_tree_set_array(a, "nested/bytes", GAMUT_UINT8, raw.data(), 4, 1, four, &err) == 0);
+    CHECK(gamut_tree_set_array(b, "bytes", GAMUT_UINT8, raw.data(), 4, 1, four, &err) == 0);
+    gamut_exchange_operation ops[] = {view->operations[0], view->operations[1]};
+    ops[0].numbers = a;
+    ops[1].numbers = b;
+    auto spec = *view;
+    spec.operations = ops;
+    const std::string refused = scratch.file("refused.nc");
+    const unsigned char not_booleans[] = {128, 255};
+    for (const unsigned char value : not_booleans) {
+      gamut_tree* flags = nullptr;
+      const unsigned char stored[] = {0, value};
+      const int64_t two[] = {2};
+      CHECK(gamut_tree_new(&flags, &err) == 0);
+      CHECK(gamut_tree_set_array(flags, "flags", GAMUT_INT8, stored, 2, 1, two, &err) == 0);
+      ops[1].numbers = flags;
+      CHECK(gamut_exchange_create_contract(&spec, refused.c_str(), &err) != 0 &&
+            std::string(err.rule) == "E18");
+      CHECK(!std::filesystem::exists(refused));
+      gamut_tree_free(flags);
+    }
+    ops[1].numbers = b;
+    const std::string copy = scratch.file("copy.nc");
+    CHECK(gamut_exchange_create_contract(&spec, copy.c_str(), &err) == 0);
+    gamut_tree_free(a);
+    gamut_tree_free(b);
+    auto expected = c;
+    Dict nested;
+    nested["bytes"] = Value::numbers(DType::UInt8, {4}, raw);
+    expected.operations.at("modes").numbers = {{"nested", Value::dict(nested)}};
+    expected.operations.at("stiffness").numbers = {{"bytes", Value::numbers(DType::UInt8, {4}, raw)}};
+    CHECK(ex::same_contract(expected, ex::read_contract(copy)));
+
+    // The original writer takes an operation's numbers only without bytes.
+    const std::string original = scratch.file("original.gamut");
+    gamut_file* f = nullptr;
+    gamut_tree* plain = nullptr;
+    const char* reads[] = {"x"};
+    CHECK(gamut_create_model(original.c_str(), "tests", nullptr, nullptr, &f, &err) == 0);
+    CHECK(gamut_declare_parameter(f, "x", "design", "1", GAMUT_FLOAT64, 1, 0.0, 1.0, "", &err) ==
+          0);
+    CHECK(gamut_declare_result(f, "y", "scalar", "1", GAMUT_FLOAT64, "", "", 0, 0.0, "", "", "",
+                               "", -1, "fit", "y", &err) == 0);
+    for (const gamut_tree* t : {modes, numbers}) {
+      CHECK(gamut_add_model(f, "fit", "linear", reads, 1, t, "", &err) != 0 &&
+            std::string(err.rule) == "E18");
+    }
+    CHECK(gamut_tree_new(&plain, &err) == 0);
+    CHECK(gamut_add_model(f, "fit", "linear", reads, 1, plain, "", &err) == 0);
+    gamut_tree_free(plain);
+    CHECK(gamut_close(f, &err) == 0);
+  }
+  gamut_exchange_contract_release(handle);
+
+  // A byte attribute is not data.
+  const std::string scalar = scratch.file("scalar.nc");
+  std::filesystem::copy_file(path, scalar);
+  {
+    auto file = gamut_core::internal::File::open_write(scalar);
+    gamut_core::internal::Id group(
+        H5Gopen2(file.get(), "/gamut_operators/stiffness/data", H5P_DEFAULT));
+    gamut_core::internal::Id space(H5Screate(H5S_SCALAR));
+    gamut_core::internal::Id attr(
+        H5Acreate2(group.get(), "byte", H5T_STD_U8LE, space.get(), H5P_DEFAULT, H5P_DEFAULT));
+    const unsigned char value = 255;
+    CHECK(attr.valid() && H5Awrite(attr.get(), H5T_NATIVE_UCHAR, &value) >= 0);
+  }
+  CHECK(outcome([&] { ex::read_contract(scalar); }) == "X4");
+}
+
 // --- fields on fixed supports -------------------------------------------------
 // One operation takes a field on one boundary, a profile at three stations
 // and a speed, in that order, and gives a field on a second boundary of the
@@ -950,6 +1094,7 @@ void test_fields_storage() {
 
 int main() {
   test_storage();
+  test_bytes();
   test_valid();
   test_parameterless();
   test_ordered_inputs();

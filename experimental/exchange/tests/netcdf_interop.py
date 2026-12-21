@@ -1126,6 +1126,11 @@ def check_boundary_model(program, path):
         pairs = zip(op.results.split("/"), op.outputs.split("/"), strict=True)
         assert dict(pairs) == {"T_out": "temperature", "heat_flux": "flux"}
         assert op.groups["data"].getncattr("order") == 2
+        calibration = op.groups["data"]["calibration"]
+        calibration.set_auto_maskandscale(False)
+        assert calibration.dtype == np.dtype("u1")
+        assert calibration.dimensions == ("gamut_calibration_d0",)
+        assert calibration[:].tobytes() == bytes([0, 128, 255])
 
 
 if __name__ == "__main__":

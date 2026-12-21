@@ -9,6 +9,7 @@
 #include <map>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "bare_dimension.hpp"
@@ -44,6 +45,22 @@ std::string quoted(const std::string& s) { return "\"" + s + "\""; }
 std::string count(std::uint64_t n) { return std::to_string(n); }
 
 bool exactly(hid_t type, hid_t want) { return H5Tequal(type, want) > 0; }
+
+// A draft operation's data may hold raw bytes; a stored gamut/1 model's may not.
+internal::Codec codec_of(bool original) {
+  return original ? internal::Codec::Original : internal::Codec::Draft;
+}
+
+// An array stored in the one encoding of a dtype `codec` allows.
+bool stored_dtype(hid_t type, internal::Codec codec) {
+  const std::pair<hid_t, DType> encodings[] = {
+      {H5T_STD_U8LE, DType::UInt8}, {H5T_STD_I8LE, DType::Int8}, {H5T_STD_I32LE, DType::Int32},
+      {H5T_STD_I64LE, DType::Int64}, {H5T_IEEE_F64LE, DType::Float64}};
+  for (const auto& e : encodings) {
+    if (exactly(type, e.first)) return internal::array_dtype(e.second, codec);
+  }
+  return false;
+}
 
 // A partial list would silently remove a dictionary entry on the next write.
 std::vector<RawAttr> all_attributes(const File& f, const std::string& path) {
@@ -138,9 +155,9 @@ void check_array(const File& f, const std::string& path, const std::string& name
              info.type.strpad == H5T_STR_NULLPAD && info.type.size > 0,
          "X4", quoted(child) + " is not a list of fixed-length, NUL-padded UTF-8 strings", child);
   } else {
-    need(exactly(type.get(), H5T_STD_I8LE) || exactly(type.get(), H5T_STD_I32LE) ||
-             exactly(type.get(), H5T_STD_I64LE) || exactly(type.get(), H5T_IEEE_F64LE),
-         "X4", quoted(child) + " is not int8, int32, int64 or float64, the arrays section 12 stores",
+    need(stored_dtype(type.get(), codec_of(original)), "X4",
+         quoted(child) + " is not int8, int32, int64 or float64, the arrays section 12 stores" +
+             (original ? "" : ", or uint8 bytes"),
          child);
   }
 
@@ -266,7 +283,7 @@ Dict read_operation_data(const File& f, const std::string& path, std::size_t& by
        path);
   std::size_t total = bytes;
   check_group(f, path, true, original, 0, total);
-  Dict d = internal::read_dict_group(f, path, true);
+  Dict d = internal::read_dict_group(f, path, true, 0, codec_of(original));
   // validate_contract checks keys, text and boolean values for both readers and writers.
   bytes = total;
   return d;

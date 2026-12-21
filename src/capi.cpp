@@ -1174,7 +1174,8 @@ int gamut_tree_set_array(gamut_tree* t, const char* key, int dtype_code, const v
                          std::to_string(n));
     need(n == 0 || data != nullptr, "the array's data is NULL");
     const auto* p = static_cast<const unsigned char*>(data);
-    std::vector<unsigned char> bytes(p, p + static_cast<std::size_t>(n) * gamut_core::dtype_size(d));
+    std::vector<unsigned char> bytes;
+    if (n != 0) bytes.assign(p, p + static_cast<std::size_t>(n) * gamut_core::dtype_size(d));
     gamut_core::internal::set_path(tree_of(t), str(key),
                                gamut_core::internal::Value::numbers(d, s, std::move(bytes)));
     return 0;
@@ -1290,7 +1291,10 @@ int gamut_tree_array(const gamut_tree* t, const char* key, void* out, int64_t ou
     need(out_bytes >= static_cast<int64_t>(v.bytes().size()),
          "the buffer holds " + std::to_string(out_bytes) + " bytes and the array " +
              std::to_string(v.bytes().size()));
-    if (out_bytes > 0) std::memcpy(out, v.bytes().data(), v.bytes().size());
+    if (!v.bytes().empty()) {
+      need(out != nullptr, "the array's output buffer is NULL");
+      std::memcpy(out, v.bytes().data(), v.bytes().size());
+    }
     return 0;
   } catch (...) {
     return fail(err);

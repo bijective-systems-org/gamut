@@ -109,7 +109,7 @@ void add_bytes(std::uint64_t& bytes, std::uint64_t n, std::uint64_t width,
 }
 
 // Apply the draft's layout limits to a dictionary accepted by the
-// original codec. Scalars occupy attributes. Arrays and dictionaries
+// codec. Scalars occupy attributes. Arrays and dictionaries
 // occupy links, in the same namespace as their generated dimensions.
 void check_storage(const Dict& d, std::uint64_t& bytes, const std::string& path) {
   for (const auto& entry : d) {
@@ -223,7 +223,7 @@ void check_operation(const Study& layout, const std::string& name, const Operati
   }
 
   const std::string np = path + "/numbers";
-  internal::check_dict(op.numbers, true, 0, np);
+  internal::check_dict(op.numbers, true, 0, np, internal::Codec::Draft);
   check_storage(op.numbers, bytes, np);
 }
 

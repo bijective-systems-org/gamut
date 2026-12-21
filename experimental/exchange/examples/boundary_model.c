@@ -12,6 +12,8 @@ static int write_model(gamut_exchange* s, gamut_tree* data, const char* path, ga
   const double in_xy[] = {0, 0, 0, 0.5, 0, 1};
   const double out_xy[] = {2, 0, 2, 0.5, 2, 1};
   const double positions[] = {0.25, 1, 1.75};
+  const uint8_t calibration[] = {0, 128, 255};
+  const int64_t shape[] = {3};
   const char* axes[] = {"station"};
   const char* inputs[] = {"T_in", "wall", "speed"};
   const char* results[] = {"heat_flux", "T_out"};
@@ -32,6 +34,7 @@ static int write_model(gamut_exchange* s, gamut_tree* data, const char* path, ga
          gamut_exchange_add_quantity(s, "T_out", "K", "outlet", NULL, 0, err) ||
          gamut_exchange_add_quantity(s, "heat_flux", "W m-2", NULL, NULL, 0, err) ||
          gamut_tree_set_int(data, "order", 2, err) ||
+         gamut_tree_set_array(data, "calibration", GAMUT_UINT8, calibration, 3, 1, shape, err) ||
          gamut_exchange_create_contract(&spec, path, err);
 }
 

@@ -32,7 +32,8 @@ const std::size_t kMaxReprBytes = 4096;
 // maps each result quantity or field it gives to the operation's own key
 // for it; two results may share a key. A field's direction is its binding
 // alone. `numbers` holds the operation's data as in gamut/1 section 12,
-// possibly empty, never interpreted.
+// which may also hold uint8 arrays of raw bytes (Codec::Draft), possibly
+// empty, never interpreted.
 struct Operation {
   std::string type;
   std::optional<std::string> repr;

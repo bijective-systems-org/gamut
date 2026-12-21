@@ -1334,6 +1334,15 @@ def model_declarations(root):
         for dim, scale in zip(copy.dims, scales):
             dim.attach_scale(scale)
 
+    def as_bytes(group):
+        # Raw bytes 0 and 255 in place of the int32 counts, on the same
+        # scale: valid draft data with no gamut/1 form.
+        counts = group["counts"]
+        scale = counts.dims[0][0]
+        counts.dims[0].detach_scale(scale)
+        del group["counts"]
+        group.create_dataset("counts", data=np.array([0, 255], dtype="u1")).dims[0].attach_scale(scale)
+
     def swap_dimensions(table):
         x, y = table.dims[0][0], table.dims[1][0]
         table.dims[0].detach_scale(x)
@@ -1402,13 +1411,15 @@ def model_declarations(root):
     # Each altered draft has its own valid receipt. Its declarations or
     # stored numbers no longer agree with the original.
     for key in ("inputs", "outputs", "type", "value", "marking", "bound",
-                "columns", "dimensions", "missing_data", "extra_attribute"):
+                "columns", "dimensions", "missing_data", "extra_attribute", "bytes"):
         altered, out = root / "altered.nc", root / "unused.gamut"
         shutil.copyfile(draft, altered)
         with h5py.File(altered, "r+") as d:
             op = d["gamut_operators/second"]
             if key == "value":
                 op["data/lookup/table"][0, 1] = 0.
+            elif key == "bytes":
+                as_bytes(op["data"])
             elif key == "columns":
                 op["data/column"][:] = [b"coating", b"wall"]
             elif key == "dimensions":
@@ -1427,7 +1438,7 @@ def model_declarations(root):
                                       "type": b"example.surface/2"}[key])
         prior = stamp(altered)
         message = "draft differs from source model" if key in (
-            "inputs", "outputs", "type", "value", "columns", "marking", "bound") else None
+            "inputs", "outputs", "type", "value", "columns", "marking", "bound", "bytes") else None
         refused("restore", src, altered, out, before[1], prior[1], target=out, message=message)
         check(before == stamp(src) and prior == stamp(altered), f"{key}: changed an input")
 
@@ -1446,13 +1457,16 @@ def model_declarations(root):
     refused("restore", chunked, contiguous, out, stamp(chunked)[1], stamp(contiguous)[1], target=out)
 
     # A model can be valid for the original reader yet not representable
-    # in full. Preserve the original even when the output path is occupied.
+    # in full; one holding bytes is not valid at all. Preserve the original
+    # even when the output path is occupied.
     blocked_model = root / "blocked.gamut"
-    for key in ("trained_on", "annotation", "empty_description", "axes"):
+    for key in ("trained_on", "annotation", "empty_description", "axes", "bytes"):
         shutil.copyfile(src, blocked_model)
         with h5py.File(blocked_model, "r+") as f:
             op = f["models/second"]
-            if key == "trained_on":
+            if key == "bytes":
+                as_bytes(op)
+            elif key == "trained_on":
                 f.attrs.create(key, b"parent", dtype=h5py.string_dtype("utf-8", 6))
             elif key == "annotation":
                 op["column"].attrs["comment"] = np.bytes_("important")

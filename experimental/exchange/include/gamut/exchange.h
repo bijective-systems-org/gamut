@@ -1014,8 +1014,9 @@ GAMUT_API int gamut_exchange_correspondence_pairs(const gamut_exchange* s, int64
  * supplied by exactly one. Input order belongs to the operation.
  * Results and outputs are paired by position; outputs are the keys the
  * application uses for those results. repr is descriptive text or NULL.
- * numbers is a data dictionary (gamut.h), never an evaluator. A NULL
- * dictionary on input means an empty dictionary. */
+ * numbers is a data dictionary (gamut.h), never an evaluator. Here its
+ * arrays may also be GAMUT_UINT8, raw bytes kept exactly; a gamut/1 model
+ * file refuses them. A NULL dictionary on input means an empty dictionary. */
 typedef struct {
   const char* name;
   const char* type;

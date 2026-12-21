@@ -21,9 +21,9 @@ namespace exchange {
 // skipped. Before the codec reads anything: every attribute is a scalar of
 // one exact encoding, int64, float64, int8 (0 or 1, E18), text sized to its
 // UTF-8 bytes or the null of section 12 (X4); every array is int8,
-// int32, int64, float64 or one-dimensional fixed-length UTF-8, by H5Tequal
-// (X4), with every value stored, no fill value of its own and only its zero
-// axes growable. Draft arrays are unfiltered and contiguous, except that
+// int32, int64, float64, in a draft file also uint8 (internal::Codec), or
+// one-dimensional fixed-length UTF-8, by H5Tequal (X4), with every value
+// stored, no fill value of its own and only its zero axes growable. Draft arrays are unfiltered and contiguous, except that
 // an empty array is chunked (X5). Each axis carries the dimension without a
 // variable `gamut_<array>_d<axis>` beside it, by object identity, of the
 // axis's length, attached nowhere else (X6); nothing else is present, no

@@ -1507,6 +1507,79 @@ void test_model_declarations() {
   std::remove(model.c_str());
 }
 
+// Section 12 stores no uint8. A tree holds bytes exactly, for a draft
+// contract, so the writer refuses them, nested or empty, before the model
+// exists and leaves the file writable. Reading and validation refuse a file
+// that holds them, and a nearest model does not take them as numbers.
+void test_model_bytes_refused() {
+  const std::string path = "wr_model_bytes.gamut";
+  std::remove(path.c_str());
+  gamut_error e{};
+  gamut_file* f = nullptr;
+  CHECK(gamut_create_model(path.c_str(), "tests", nullptr, nullptr, &f, &e) == 0);
+  CHECK(gamut_declare_parameter(f, "x", "design", "1", GAMUT_FLOAT64, 1, 0.0, 1.0, "", &e) == 0);
+  CHECK(gamut_declare_result(f, "y", "scalar", "1", GAMUT_FLOAT64, "", "", 0, 0.0, "", "", "", "",
+                             -1, "fit", "y", &e) == 0);
+  const unsigned char bytes[] = {0, 128, 255};
+  const int64_t three[] = {3}, empty[] = {0, 2};
+  const char* reads[] = {"x"};
+  for (const std::string key : {"raw", "nested/raw", "none"}) {
+    const bool none = key == "none";
+    gamut_tree* t = nullptr;
+    CHECK(gamut_tree_new(&t, &e) == 0);
+    CHECK(gamut_tree_set_array(t, key.c_str(), GAMUT_UINT8, none ? nullptr : bytes, none ? 0 : 3,
+                               none ? 2 : 1, none ? empty : three, &e) == 0);
+    int dtype = 0, rank = 0;
+    int64_t shape[8] = {};
+    unsigned char back[3] = {};
+    CHECK(gamut_tree_array_info(t, key.c_str(), &dtype, &rank, shape, 8, &e) == 0);
+    CHECK(dtype == GAMUT_UINT8 && rank == (none ? 2 : 1) && shape[0] == (none ? 0 : 3));
+    CHECK(gamut_tree_array(t, key.c_str(), back, sizeof back, &e) == 0);
+    CHECK(none ? back[0] == 0 : std::memcmp(back, bytes, sizeof bytes) == 0);
+    CHECK((gamut_tree_array(t, key.c_str(), nullptr, sizeof back, &e) == 0) == none);
+    CHECK(gamut_add_model(f, "fit", "linear", reads, 1, t, "", &e) != 0 &&
+          std::string(e.rule) == "E18");
+    gamut_tree_free(t);
+  }
+  gamut_tree* t = nullptr;
+  CHECK(gamut_tree_new(&t, &e) == 0);
+  const signed char flags[] = {0, 1};
+  const int64_t two[] = {2};
+  CHECK(gamut_tree_set_array(t, "flags", GAMUT_INT8, flags, 2, 1, two, &e) == 0);
+  CHECK(gamut_add_model(f, "fit", "linear", reads, 1, t, "", &e) == 0);
+  gamut_tree_free(t);
+  CHECK(gamut_close(f, &e) == 0);
+  CHECK(validate_file(path).errors() == 0);
+  {
+    const Dict numbers = Reader::open(path)->model_numbers("fit");
+    CHECK(numbers.size() == 1 && numbers.at("flags").dtype() == DType::Int8);
+  }
+  {
+    File h = File::open_write(path);
+    h.create_dataset("/models/fit/raw", DType::UInt8, 0, {3}, {}, {}, {});
+    h.write("/models/fit/raw", DType::UInt8, {0}, {3}, bytes);
+    h.make_scale("/models/fit/gamut_raw_d0", 3, false);
+    h.attach_scale("/models/fit/raw", "/models/fit/gamut_raw_d0", 0);
+  }
+  CHECK(rule_of([&] { Reader::open(path)->model_numbers("fit"); }) == "E18");
+  CHECK(has_rule(validate_file(path), "E18", "models/fit"));
+
+  const char* columns[] = {"x"};
+  const double half[] = {0.5}, one[] = {1.0};
+  const int64_t by_one[] = {1, 1};
+  CHECK(gamut_tree_new(&t, &e) == 0);
+  CHECK(gamut_tree_set_strings(t, "columns", columns, 1, &e) == 0);
+  CHECK(gamut_tree_set_array(t, "upper", GAMUT_FLOAT64, one, 1, 1, by_one, &e) == 0);
+  CHECK(gamut_tree_set_array(t, "x", GAMUT_FLOAT64, half, 1, 2, by_one, &e) == 0);
+  CHECK(gamut_tree_set_array(t, "outputs/y", GAMUT_FLOAT64, one, 1, 1, by_one, &e) == 0);
+  CHECK(gamut_tree_set_array(t, "lower", GAMUT_FLOAT64, half, 1, 1, by_one, &e) == 0);
+  CHECK(gamut_nearest_check(t, &e) == 0);
+  CHECK(gamut_tree_set_array(t, "lower", GAMUT_UINT8, bytes, 1, 1, by_one, &e) == 0);
+  CHECK(gamut_nearest_check(t, &e) != 0 && std::string(e.rule) == "E17");
+  gamut_tree_free(t);
+  if (!std::getenv("GAMUT_KEEP")) std::remove(path.c_str());
+}
+
 // A file of another major format version is refused by reading and by
 // appending alike (spec section 17), and appending changes nothing first.
 void test_other_major_version() {
@@ -2967,6 +3040,7 @@ int main(int argc, char** argv) {
       {"coordinate_derivative", test_coordinate_derivative_axes},
       {"bounds_int", test_outside_large_integers},
       {"declarations", test_model_declarations},
+      {"model_bytes", test_model_bytes_refused},
       {"other_major", test_other_major_version},
       {"outside", test_values_stored_outside},
       {"growable", test_append_needs_growable_columns},
