@@ -103,6 +103,27 @@ prediction duct-flux revision 1, rows in the requested order
 
 The second ID is one above 2⁵³. Keep it as an integer throughout.
 
+### Use the same contract from Python
+
+The [Python receiver](examples/receiver.py) writes the same three files
+and checks the same two rows. Use a new directory for each run. Point
+the package at the core built above. From the repository root on macOS,
+run
+
+```bash
+PYTHONPATH=python GAMUT_LIBRARY="$PWD/build/libgamut3.dylib" \
+  python3 experimental/exchange/examples/receiver.py python-out
+```
+
+Use `from gamut import exchange` for this build. Open the study with
+`exchange.open_study` and the model with `exchange.open_contract`.
+After you prepare a request, you can close both files. The request owns
+its inputs. The application chooses which operations it understands,
+computes the answers and checks for a notice on publication.
+
+With the default core, importing `gamut.exchange` explains how to enable
+the draft. Ordinary `gamut.open` and `gamut.create` still use `gamut/1`.
+
 ## Which reader opens this file?
 
 Use [identify.c](examples/identify.c) when a collaborator sends a file.

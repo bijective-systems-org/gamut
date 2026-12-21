@@ -1,0 +1,299 @@
+"""The opt-in draft through the installed package: a contract applied to
+rows of a study after both are closed, answers checked by the core before
+publication, views that end with their owner, and the gamut/1 layer left
+as it was. Without the draft in the core, gamut still works and
+gamut.exchange says how to get it."""
+
+from __future__ import annotations
+
+import ctypes
+import importlib
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+import gamut
+from gamut import _lib, _models
+
+
+def _built_with_draft() -> bool:
+    try:
+        _lib._lib["gamut_exchange_format"]
+    except AttributeError:
+        return False
+    return True
+
+
+DRAFT = _built_with_draft()
+if DRAFT:
+    # A core with the draft but without one of its functions fails here.
+    from gamut import exchange
+
+needs_draft = pytest.mark.skipif(not DRAFT, reason="the core was built without the opt-in "
+                                                   "exchange component")
+
+EXAMPLES = Path(__file__).resolve().parents[2] / "experimental" / "exchange" / "examples"
+MARKING = "Example data for the design team"
+LARGE = 2**53 + 1   # not a float64
+ROWS = np.array([7, LARGE, 12], dtype=np.int64)
+SPEED = np.array([2.5, 4.0, 3.0])
+WALL = np.array([[310.0, 312.0, 315.0], [305.0, 306.0, 308.0], [320.0, 318.0, 316.0]])
+OUTLET = np.array([5, 9, 4], dtype=np.int64)
+CONDUCTANCE = np.array([2.0, 1.5, 1.0])
+TABLE = np.frombuffer(b"\x00\xff\x7fG\x00", dtype=np.uint8)
+REPR = "velocity = speed x (1, 2, 3)"
+COOLING = ("cooling", "example.duct/1", ["speed", "wall"], {"heat_flux": "flux", "cycles": "count"})
+OUTFLOW = ("outlet", "example.outlet/1", ["speed"], {"outflow": "velocity"})
+
+
+def gamut1_round_trip(folder: Path) -> Path:
+    path = folder / "polar.gamut"
+    with gamut.create(str(path), writer="tests", parameters={"alpha": "degree"},
+                      scalars={"cl": "1"}) as s:
+        s.add_run({"alpha": 2.0, "cl": 0.25})
+    with gamut.open(str(path)) as f:
+        assert f.get_scalar("cl").tolist() == [0.25]
+    assert gamut.validate(str(path)).ok
+    return path
+
+
+class _Without:
+    """A loaded core that lacks the named functions."""
+
+    def __init__(self, dll, *missing: str):
+        self._dll, self._missing = dll, missing
+
+    def __getitem__(self, name: str):
+        if name in self._missing:
+            raise AttributeError(name)
+        return self._dll[name]
+
+
+def test_gamut_works_without_the_draft_and_exchange_says_how_to_get_it(tmp_path):
+    gamut1_round_trip(tmp_path)
+    if not DRAFT:
+        with pytest.raises(ImportError, match="GAMUT_EXPERIMENTAL_EXCHANGE=ON"):
+            importlib.import_module("gamut.exchange")
+        return
+    with pytest.raises(ImportError, match="built without it.*GAMUT_EXPERIMENTAL_EXCHANGE=ON"):
+        exchange._bind(_Without(_lib._lib, "gamut_exchange_format"), _lib.path)
+    with pytest.raises(ImportError, match="lacks gamut_exchange_publish_prediction"):
+        exchange._bind(_Without(_lib._lib, "gamut_exchange_publish_prediction"), _lib.path)
+
+
+def write_sources(folder: Path) -> tuple[Path, Path]:
+    runs_path, model_path = folder / "runs.nc", folder / "model.nc"
+    with exchange.new_study() as runs:
+        runs.set_text("file_id", "duct-runs")
+        runs.set_revision(1)
+        runs.set_text("marking", MARKING)
+        runs.set_rows(ROWS)
+        runs.add_index_axis("station", 3)
+        runs.add_typed_quantity("speed", "m/s", SPEED)
+        runs.add_typed_quantity("wall", "K", WALL, ("station",))
+        runs.create(runs_path)
+    with exchange.new_study() as layout:
+        layout.set_text("marking", MARKING)
+        layout.add_index_axis("station", 3)
+        layout.add_support("outlet", "m", OUTLET, np.array([[0.0, 0.0], [1.0, 0.0], [2.0, 0.0]]))
+        layout.add_typed_quantity("speed", "m/s", np.empty(0))
+        layout.declare_input("speed", "condition", (0.5, 50.0))
+        layout.add_typed_quantity("wall", "K", np.empty((0, 3)), ("station",))
+        layout.declare_input("wall", "condition", (280.0, 500.0))
+        layout.add_typed_quantity("heat_flux", "W m-2", np.empty(0))
+        layout.add_typed_quantity("cycles", "1", np.empty(0, dtype=np.int64))
+        layout.add_typed_quantity("outflow", "m/s", np.empty((0, 3), dtype=np.float32),
+                                  support="outlet")
+        operations = [exchange.Operation(*COOLING, {"conductance": CONDUCTANCE, "table": TABLE}),
+                      exchange.Operation(*OUTFLOW, repr=REPR)]
+        layout.create_contract("duct-model", 1, operations, model_path)
+    return runs_path, model_path
+
+
+@needs_draft
+def test_a_contract_reads_back_without_running_anything(tmp_path):
+    runs_path, model_path = write_sources(tmp_path)
+    assert exchange.FORMAT == "gamut-draft/2"
+    assert exchange.identify(runs_path) == exchange.STUDY
+    assert exchange.identify(model_path) == exchange.CONTRACT
+    assert exchange.identify(gamut1_round_trip(tmp_path)) == exchange.V1_DATA
+    with exchange.open_contract(model_path) as model:
+        assert model.identity() == ("duct-model", 1) and model.parent_revision() is None
+        layout = model.layout()
+        assert layout.text("marking") == MARKING and layout.row_count() == 0
+        assert layout.input("speed") == ("condition", (0.5, 50.0))
+        assert layout.describe("outflow") == ("m/s", "outlet",
+                                              [("row", "row", 0), ("sites", "outlet", 3)])
+        assert layout.dtype("outflow") == np.float32 and layout.dtype("cycles") == np.int64
+        assert model.operations() == [exchange.Operation(*COOLING), exchange.Operation(*OUTFLOW,
+                                                                                    repr=REPR)]
+        numbers = model.numbers("cooling")
+        assert sorted(numbers) == ["conductance", "table"]
+        assert numbers["table"].dtype == np.uint8 and numbers["table"].tobytes() == TABLE.tobytes()
+        assert numbers["conductance"].dtype == np.float64
+        assert numbers["conductance"].tobytes() == CONDUCTANCE.tobytes()
+        assert model.numbers("outlet") == {}
+        with pytest.raises(ValueError, match="no operation heating"):
+            model.numbers("heating")
+        model.copy(tmp_path / "copy.nc")
+    with exchange.open_contract(tmp_path / "copy.nc") as copy:
+        assert copy.identity() == ("duct-model", 1)
+        assert copy.numbers("cooling")["table"].tobytes() == TABLE.tobytes()
+
+
+@needs_draft
+def test_answers_are_checked_against_the_request_before_publication(tmp_path):
+    runs_path, model_path = write_sources(tmp_path)
+    with exchange.open_study(runs_path) as runs, exchange.open_contract(model_path) as model:
+        request = model.prepare_request(runs, np.array([12, LARGE], dtype=np.int64),
+                                        "duct-flux", 1)
+    # Both sources are released: the request is a snapshot.
+    path = tmp_path / "prediction.nc"
+    with request:
+        assert request.model() == ("duct-model", 1) and request.query() == ("duct-runs", 1)
+        assert request.result() == ("duct-flux", 1)
+        rows = request.rows()
+        assert rows.dtype == np.int64 and rows.tolist() == [12, LARGE]
+        inputs = request.inputs()
+        assert inputs.text("file_id") is None and inputs.rows().tolist() == [12, LARGE]
+        speed, _ = inputs.block("speed", rows)
+        wall, _ = inputs.block("wall", rows)
+        assert speed.tolist() == [3.0, 4.0] and wall.tolist() == [WALL[2].tolist(), WALL[1].tolist()]
+
+        expected = {e.result: e for e in request.expected()}
+        assert sorted(expected) == ["cycles", "heat_flux", "outflow"]
+        outflow = expected["outflow"]
+        assert outflow.units == "m/s" and outflow.dtype == np.float32 and outflow.shape == (2, 3)
+        assert outflow.dimensions == [("row", "row", 2), ("sites", "outlet", 3)]
+        assert outflow.entities.tolist() == OUTLET.tolist()
+        assert expected["cycles"].dtype == np.int64 and expected["cycles"].entities is None
+        assert expected["heat_flux"].dimensions == [("row", "row", 2)]
+
+        # The application computes; the library never does.
+        values = {"heat_flux": speed * ((wall - 300.0) @ CONDUCTANCE),
+                  "cycles": np.array([3, 1], dtype=np.int64),
+                  "outflow": (speed[:, None] * np.array([1.0, 2.0, 3.0])).astype(np.float32)}
+        answers = {name: exchange.Answer(e.result, e.units, e.dimensions, e.entities, values[name])
+                   for name, e in expected.items()}
+
+        def refused(changes: dict, given_rows=rows) -> Exception:
+            given = [answers[name]._replace(**changes.get(name, {})) for name in answers]
+            with pytest.raises((exchange.ExchangeError, ValueError, TypeError)) as e:
+                request.publish(given_rows, given, path)
+            assert not path.exists()
+            return e.value
+
+        def rule(e: Exception) -> str:
+            return e.rule if isinstance(e, exchange.ExchangeError) else ""
+
+        assert rule(refused({"heat_flux": {"units": "kW m-2"}})) == "P9"
+        assert rule(refused({"outflow": {"entities": OUTLET[[1, 0, 2]]}})) == "P9"
+        assert rule(refused({}, rows[::-1].copy())) == "P9"
+        assert rule(refused({"outflow": {"values": values["outflow"].astype(np.float64)}})) == "P9"
+        # The same count transposed: refused here when it contradicts the
+        # declared extents, and by the core when the declaration follows it.
+        transposed = np.ascontiguousarray(values["outflow"].T)
+        e = refused({"outflow": {"values": transposed}})
+        assert isinstance(e, ValueError) and "(3, 2)" in str(e) and "(2, 3)" in str(e)
+        swapped = [outflow.dimensions[1], outflow.dimensions[0]]
+        assert rule(refused({"outflow": {"values": transposed, "dimensions": swapped}})) == "P9"
+        e = refused({"outflow": {"values": np.asfortranarray(np.ones((2, 3), np.float32))}})
+        assert isinstance(e, ValueError)
+        e = refused({"cycles": {"values": values["cycles"].astype(np.int32)}})
+        assert isinstance(e, TypeError)
+        with pytest.raises(exchange.ExchangeError) as missing:
+            request.publish(rows, [answers["heat_flux"], answers["outflow"]], path)
+        assert missing.value.rule == "P9" and not path.exists()
+
+        # The request is unchanged by every refusal.
+        assert request.publish(rows, list(answers.values()), path) == ""
+        with pytest.raises(exchange.ExchangeError):
+            request.publish(rows, list(answers.values()), path)   # never replaced
+
+    assert exchange.identify(path) == exchange.STUDY
+    with exchange.open_study(path) as result:
+        assert result.text("file_id") == "duct-flux" and result.revision() == (1, None)
+        assert result.text("marking") == MARKING
+        assert result.rows().tolist() == [12, LARGE]
+        for name, given in values.items():
+            stored, reasons = result.block(name, rows)
+            assert stored.dtype == given.dtype and stored.tobytes() == given.tobytes()
+            assert not reasons.any()
+        assert result.support("outlet")[1].tolist() == OUTLET.tolist()
+        assert result.attribution() == exchange.Attribution(
+            ("duct-model", 1), ("duct-runs", 1),
+            [exchange.Operation(*COOLING), exchange.Operation(*OUTFLOW)])
+
+
+@needs_draft
+def test_views_end_with_their_owner(tmp_path):
+    runs_path, model_path = write_sources(tmp_path)
+    runs = exchange.open_study(runs_path)
+    model = exchange.open_contract(model_path)
+    with model.layout() as layout:    # releasing a view releases nothing
+        assert "outflow" in layout.names(exchange.QUANTITIES)
+    layout = model.layout()
+    request = model.prepare_request(runs, np.array([7], dtype=np.int64), "duct-flux", 1)
+    model.release()
+    model.release()
+    with pytest.raises(ValueError, match="contract has been released"):
+        layout.names(exchange.QUANTITIES)
+    with pytest.raises(ValueError, match="contract has been released"):
+        model.operations()
+    with pytest.raises(ValueError, match="contract has been released"):
+        model.layout()
+
+    inputs = request.inputs()
+    assert inputs.rows().tolist() == [7]
+    request.release()
+    request.release()
+    for use in (inputs.rows, request.rows, request.expected,
+                lambda: request.publish(np.array([7], dtype=np.int64), [], tmp_path / "x.nc")):
+        with pytest.raises(ValueError, match="request has been released"):
+            use()
+    assert not (tmp_path / "x.nc").exists()
+
+    runs.release()
+    runs.release()
+    with pytest.raises(ValueError, match="study has been released"):
+        runs.rows()
+
+
+def gamut1_unchanged(folder: Path) -> None:
+    tree_new = _lib._lib.gamut_tree_new
+    assert tuple(tree_new.argtypes) == (ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(_lib._Error))
+    tree = _models._to_tree({"w": np.arange(3.0), "n": 2})
+    try:
+        numbers = _models._from_tree(tree)
+    finally:
+        _lib._lib.gamut_tree_free(tree)
+    assert numbers["n"] == 2 and numbers["w"].tolist() == [0.0, 1.0, 2.0]
+    folder.mkdir()
+    gamut1_round_trip(folder)
+
+
+@needs_draft
+def test_gamut1_calls_are_unchanged_after_draft_calls(tmp_path, monkeypatch):
+    runs_path, _ = write_sources(tmp_path)   # draft calls, numbers trees included
+    gamut1_unchanged(tmp_path / "after-package")
+
+    # The examples' glue loads the same layer from the source tree, with
+    # function objects of its own.
+    if not (EXAMPLES / "exchange_ctypes.py").is_file():
+        pytest.skip("the examples are not in this tree")
+    monkeypatch.syspath_prepend(str(EXAMPLES))
+    sys.modules.pop("exchange_ctypes", None)
+    try:
+        glue = importlib.import_module("exchange_ctypes")
+        layer = importlib.import_module("gamut._exchange")
+        assert glue is not layer
+        assert Path(glue.__file__).resolve() == EXAMPLES.parents[2] / "python/gamut/_exchange.py"
+        with glue.Library(gamut.library_path()).open_study(runs_path) as study:
+            assert study.rows().tolist() == ROWS.tolist()
+    finally:
+        sys.modules.pop("exchange_ctypes", None)
+    with exchange.open_study(runs_path) as study:
+        assert study.quantity("speed")[2].tolist() == SPEED.tolist()
+    gamut1_unchanged(tmp_path / "after-glue")

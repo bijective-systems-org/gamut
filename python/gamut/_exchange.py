@@ -1,0 +1,1598 @@
+"""The Python layer over the opt-in gamut-draft/2 C interface
+(experimental/exchange/include/gamut/exchange.h): gamut.exchange in an
+installed package, and Library for the examples of a source checkout,
+which load it through examples/exchange_ctypes.py with the path of their
+build. It imports nothing from the package, so they need none installed.
+
+It converts types and nothing more: every rule is the library's. Arrays
+cross as they are, never converted or flattened. Use plain native-order,
+C-contiguous numpy.ndarray values. IDs are int64, quantities float32,
+int64 or float64, reason codes uint8. A constant has rank zero. Points
+have shape (sites, dimensions), with one, two or three coordinates per
+site. Other quantities have rows, sites if any and fixed axes in
+declared order. On a changing support one packed sample
+dimension replaces the rows and sites. Reason codes have exactly the
+values' shape. An operation's numbers are named arrays. Shapes
+are compared with the extents the library reports, so an array of the
+right size but another shape is refused. Anything else is refused before
+a call. An answer's values have exactly the extents it declares. The
+functions a Library calls are its own objects, so another binding of the
+same library, such as the package's gamut/1 layer, keeps its signatures.
+Studies, contracts and requests are released explicitly, by release() or
+a with block. A view, such as a contract's layout or a request's inputs,
+is valid only while its owner is.
+"""
+
+from __future__ import annotations
+
+import ctypes as C
+import os
+from typing import NamedTuple, Self
+
+import numpy as np
+
+NAME_SIZE = 256  # GAMUT_EXCHANGE_NAME_SIZE
+TEXT_SIZE = 65536  # GAMUT_EXCHANGE_TEXT_SIZE
+SUPPORTS, QUANTITIES, AXES, ROW_LABELS, MESH_LABELS = 1, 2, 4, 5, 6
+# GAMUT_EXCHANGE_PRESENT, _NOT_OBSERVED, _FAILED, _WITHHELD, _UNSPECIFIED
+PRESENT, NOT_OBSERVED, FAILED, WITHHELD, UNSPECIFIED = 0, 1, 2, 3, 4
+REASON_NAMES = {PRESENT: "present", NOT_OBSERVED: "not observed", FAILED: "failed",
+                WITHHELD: "withheld", UNSPECIFIED: "unspecified"}
+_AXIS_KINDS = {1: "coordinates", 2: "labels", 3: "index"}
+_ROW_VALUES, _SITE_VALUES, _CELL_VALUES = 1, 2, 3
+_ROLES = {1: "row", 2: "sites", 3: "axis", 4: "samples", 5: "cells", 6: "cell_samples"}
+_ROLE_CODES = {name: code for code, name in _ROLES.items()}
+# GAMUT_EXCHANGE_FIXED_SUPPORT, _CHANGING_SUPPORT, _MOVING_SUPPORT
+_SUPPORT_KINDS = {1: "fixed", 2: "changing", 3: "moving"}
+# The readers identify() names: GAMUT_EXCHANGE_V1_DATA, _V1_MODEL, _STUDY, _CONTRACT
+V1_DATA, V1_MODEL, STUDY, CONTRACT = 1, 2, 3, 5
+
+_H = C.c_void_p
+_HP = C.POINTER(C.c_void_p)
+_S = C.c_char_p
+_BUF = C.POINTER(C.c_char)
+_I64 = C.c_int64
+_I64P = C.POINTER(C.c_int64)
+_F64P = C.POINTER(C.c_double)
+_U8P = C.POINTER(C.c_uint8)
+_SP = C.POINTER(C.c_char_p)
+_INTP = C.POINTER(C.c_int)
+_SZ = C.c_size_t
+_SZP = C.POINTER(C.c_size_t)
+
+
+class MovingSupport(NamedTuple):
+    """Row r uses points[selectors[r]] and instance_ids[selectors[r]]."""
+
+    units: str
+    instance_ids: np.ndarray
+    site_ids: np.ndarray
+    points: np.ndarray
+    selectors: np.ndarray
+    group: str | None
+
+
+class Cells(NamedTuple):
+    ids: np.ndarray
+    types: np.ndarray
+    offsets: np.ndarray
+    node_ids: np.ndarray
+
+
+class ChangingCells(NamedTuple):
+    """Instance i owns cells [instance_offsets[i], instance_offsets[i + 1])."""
+
+    instance_offsets: np.ndarray
+    ids: np.ndarray
+    types: np.ndarray
+    offsets: np.ndarray
+    node_ids: np.ndarray
+
+
+class MeshLabel(NamedTuple):
+    """One signed ID or dictionary position per site or cell."""
+
+    support: str
+    dimension: str
+    categories: list[str] | None
+    codes: np.ndarray
+
+
+class ChangingBlock(NamedTuple):
+    """Samples in request order. A row's slice applies to both arrays."""
+
+    values: np.ndarray
+    reasons: np.ndarray
+    instance_ids: np.ndarray
+    row_offsets: np.ndarray
+
+
+class Operation(NamedTuple):
+    """One operation of a model contract: the inputs it takes, in order, and
+    each result it supplies with the application's output key. numbers maps
+    keys to arrays only the application interprets, and repr is descriptive
+    text. Read back, numbers is None (Contract.numbers reads them). An
+    attribution carries neither."""
+
+    name: str
+    type: str
+    inputs: list[str]
+    results: dict[str, str]
+    numbers: dict[str, np.ndarray] | None = None
+    repr: str | None = None
+
+
+class Attribution(NamedTuple):
+    """What a prediction claims made it: the (file_id, revision) of the
+    model and of the query, and each operation's binding in name order."""
+
+    model: tuple[str, int]
+    query: tuple[str, int]
+    operations: list[Operation]
+
+
+class Expected(NamedTuple):
+    """One result a request expects: its units, element type, dimensions
+    (role, name, extent) with the rows first, and its site or cell IDs in
+    the support's order (None for a row result)."""
+
+    result: str
+    units: str
+    dtype: np.dtype
+    dimensions: list[tuple[str, str, int]]
+    entities: np.ndarray | None
+
+    @property
+    def shape(self) -> tuple[int, ...]:
+        return tuple(extent for _, _, extent in self.dimensions)
+
+
+class Answer(NamedTuple):
+    """The application's values for one result and the declaration it
+    claims for them: units, dimensions (role, name, extent) with the rows
+    first, and int64 site or cell IDs in order (None for a row result).
+    values has exactly the declared extents, in the result's element type.
+    The library compares every part with the request before it reads a
+    value."""
+
+    result: str
+    units: str
+    dimensions: list[tuple[str, str, int]]
+    entities: np.ndarray | None
+    values: np.ndarray
+
+
+class _Error(C.Structure):
+    _fields_ = [("rule", C.c_char * 8), ("path", C.c_char * 512), ("message", C.c_char * 2048)]
+
+
+class _Operation(C.Structure):  # gamut_exchange_operation
+    _fields_ = [("name", C.c_char_p), ("type", C.c_char_p), ("repr", C.c_char_p),
+                ("inputs", C.POINTER(C.c_char_p)), ("n_inputs", C.c_int64),
+                ("results", C.POINTER(C.c_char_p)), ("outputs", C.POINTER(C.c_char_p)),
+                ("n_outputs", C.c_int64), ("numbers", C.c_void_p)]
+
+
+class _ContractSpec(C.Structure):  # gamut_exchange_contract_spec
+    _fields_ = [("layout", C.c_void_p), ("file_id", C.c_char_p), ("revision", C.c_int64),
+                ("has_parent", C.c_int), ("parent_revision", C.c_int64),
+                ("operations", C.POINTER(_Operation)), ("n_operations", C.c_int64)]
+
+
+class _Attribution(C.Structure):  # gamut_exchange_attribution
+    _fields_ = [("model_id", C.c_char_p), ("model_revision", C.c_int64),
+                ("query_id", C.c_char_p), ("query_revision", C.c_int64),
+                ("operations", C.POINTER(_Operation)), ("n_operations", C.c_int64)]
+
+
+class _Note(C.Structure):  # gamut_exchange_note
+    _fields_ = [("key", _S), ("kind", C.c_int), ("text", _S), ("integer", _I64),
+                ("real", C.c_double)]
+
+
+_NOTE_TEXT, _NOTE_INT64, _NOTE_FLOAT64 = 1, 2, 3
+
+
+class _Span(C.Structure):  # gamut_exchange_span
+    _fields_ = [("dimension", C.c_char_p), ("start", C.c_int64), ("count", C.c_int64)]
+
+
+class _Dimension(C.Structure):  # gamut_exchange_dimension
+    _fields_ = [("role", C.c_int), ("name", C.c_char_p), ("extent", C.c_int64)]
+
+
+class _Answer(C.Structure):  # gamut_exchange_answer
+    _fields_ = [("result", C.c_char_p), ("units", C.c_char_p),
+                ("dimensions", C.POINTER(_Dimension)), ("rank", C.c_int64),
+                ("entities", C.POINTER(C.c_int64)), ("n_entities", C.c_int64),
+                ("dtype", C.c_int), ("n_values", C.c_int64), ("values", C.c_void_p)]
+
+
+class _RequestInfo(C.Structure):  # gamut_exchange_request_info
+    _fields_ = [("inputs", C.c_void_p), ("rows", C.POINTER(C.c_int64)), ("n_rows", C.c_int64),
+                ("answers", C.POINTER(_Answer)), ("n_answers", C.c_int64),
+                ("model_id", C.c_char_p), ("model_revision", C.c_int64),
+                ("query_id", C.c_char_p), ("query_revision", C.c_int64),
+                ("result_id", C.c_char_p), ("result_revision", C.c_int64)]
+
+
+_ERR = C.POINTER(_Error)
+_SPANP = C.POINTER(_Span)
+
+_TYPES = {4: np.int64, 5: np.float32, 6: np.float64}  # gamut.h
+
+_CODES = {3: np.int32, 4: np.int64}
+
+# Arrays an operation's numbers may hold; GAMUT_UINT8 is raw bytes (gamut.h).
+_NUMBERS = {np.dtype(np.uint8): 1, np.dtype(np.int32): 3, np.dtype(np.int64): 4,
+            np.dtype(np.float64): 6}
+# Arrays read from numbers: GAMUT_INT8 holds booleans, as in gamut/1 model data.
+_TREE_ARRAYS = {1: np.uint8, 2: np.int8, 3: np.int32, 4: np.int64, 6: np.float64}
+# GAMUT_TREE_NULL, _BOOL, _INT, _FLOAT, _STRING, _NUMBERS, _STRINGS, _DICT
+_TREE_NULL, _TREE_BOOL, _TREE_INT, _TREE_FLOAT = 0, 1, 2, 3
+_TREE_STRING, _TREE_NUMBERS, _TREE_STRINGS, _TREE_DICT = 4, 5, 6, 7
+
+_SIGNATURES = {
+    "gamut_exchange_add_row_label": (
+        C.c_int, [_H, _S, _S, _SP, _I64, C.c_int, C.c_void_p, _I64, _ERR]),
+    "gamut_exchange_row_label": (
+        C.c_int, [_H, _I64, _BUF, _SZ, _BUF, _SZ, _I64P, _INTP, _I64P, _ERR]),
+    "gamut_exchange_row_label_category": (
+        C.c_int, [_H, _I64, _I64, _BUF, _SZ, _SZP, _ERR]),
+    "gamut_exchange_row_label_codes": (
+        C.c_int, [_H, _I64, C.c_int, C.c_void_p, _I64, _I64P, _ERR]),
+    "gamut_exchange_add_mesh_label": (
+        C.c_int, [_H, _S, _S, C.c_int, _SP, _I64, C.c_int, C.c_void_p, _I64, _ERR]),
+    "gamut_exchange_mesh_label": (
+        C.c_int, [_H, _I64, _BUF, _SZ, _BUF, _SZ, _INTP, _I64P, _INTP, _I64P, _ERR]),
+    "gamut_exchange_mesh_label_category": (
+        C.c_int, [_H, _I64, _I64, _BUF, _SZ, _SZP, _ERR]),
+    "gamut_exchange_mesh_label_codes": (
+        C.c_int, [_H, _I64, _S, C.c_int, C.c_int, C.c_void_p, _I64, _I64P, _ERR]),
+    "gamut_exchange_set_generalisation_group": (C.c_int, [_H, _S, _ERR]),
+    "gamut_exchange_get_generalisation_group": (C.c_int, [_H, _INTP, _BUF, _SZ, _ERR]),
+    "gamut_exchange_set_run_group": (C.c_int, [_H, _S, _S, _ERR]),
+    "gamut_exchange_quantity_run_group": (C.c_int, [_H, _I64, _INTP, _BUF, _SZ, _ERR]),
+    "gamut_exchange_declare_input": (C.c_int, [_H, _S, _S, C.c_int, C.c_double, C.c_double, _ERR]),
+    "gamut_exchange_quantity_input": (
+        C.c_int, [_H, _I64, _INTP, _BUF, _SZ, _INTP, _F64P, _F64P, _ERR]),
+    "gamut_exchange_add_constant": (C.c_int, [_H, _S, _S, C.c_int, C.c_void_p, _ERR]),
+    "gamut_exchange_quantity_typed_values": (
+        C.c_int, [_H, _I64, C.c_int, C.c_void_p, _I64, _U8P, _I64, _I64P, _I64P, _ERR]),
+    "gamut_exchange_set_round_bits": (C.c_int, [_H, _S, C.c_int, _I64, _ERR]),
+    "gamut_exchange_quantity_round_bits": (C.c_int, [_H, _I64, _INTP, _I64P, _ERR]),
+    "gamut_exchange_set_component": (C.c_int, [_H, _S, _S, _S, _ERR]),
+    "gamut_exchange_quantity_component": (
+        C.c_int, [_H, _I64, _INTP, _BUF, _SZ, _BUF, _SZ, _ERR]),
+    "gamut_exchange_set_relation": (
+        C.c_int, [_H, _S, _S, _S, _S, C.c_int, C.c_double, _S, _ERR]),
+    "gamut_exchange_quantity_relation": (
+        C.c_int, [_H, _I64, _INTP, _BUF, _SZ, _BUF, _SZ, _BUF, _SZ, _INTP, _F64P,
+                  _BUF, _SZ, _ERR]),
+    "gamut_exchange_quantity_dtype": (C.c_int, [_H, _I64, _INTP, _ERR]),
+    "gamut_exchange_plan_quantity": (
+        C.c_int, [_H, _S, _S, _S, _SP, _I64, C.c_int, C.c_int, _INTP, _I64P, _I64,
+                  _I64P, _I64P, _ERR]),
+    "gamut_exchange_add_typed_quantity": (
+        C.c_int, [_H, _S, _S, _S, _SP, _I64, C.c_int, C.c_void_p, _I64, _U8P, _I64, _ERR]),
+    "gamut_exchange_add_cell_quantity": (
+        C.c_int, [_H, _S, _S, _S, _SP, _I64, C.c_int, C.c_void_p, _I64, _U8P, _I64, _ERR]),
+    "gamut_exchange_changing_cell_block": (
+        C.c_int, [_H, _I64, _S, _I64P, _I64, _SPANP, _I64, _I64P, _I64, C.c_int, C.c_void_p,
+                  _I64, _U8P, _I64, _I64P, _I64, _I64P, _I64, _I64P, _I64P, _ERR]),
+    "gamut_exchange_typed_block": (
+        C.c_int, [_H, _I64, _S, _I64P, _I64, _SPANP, _I64, _I64P, _I64, C.c_int, C.c_void_p,
+                  _I64, _U8P, _I64, _I64P, _I64, _I64P, _I64, _I64P, _I64P, _ERR]),
+    "gamut_exchange_cell_block": (
+        C.c_int, [_H, _I64, _S, _I64P, _I64, _SPANP, _I64, _I64P, _I64, C.c_int, C.c_void_p,
+                  _I64, _U8P, _I64, _I64P, _I64P, _ERR]),
+    "gamut_exchange_format": (_S, []),
+    "gamut_exchange_new": (C.c_int, [_HP, _ERR]),
+    "gamut_exchange_release": (None, [_H]),
+    "gamut_exchange_set_notes": (C.c_int, [_H, C.POINTER(_Note), _I64, _ERR]),
+    "gamut_exchange_note_count": (C.c_int, [_H, _I64P, _ERR]),
+    "gamut_exchange_note_at": (
+        C.c_int, [_H, _I64, _BUF, _SZ, _INTP, _BUF, _SZ, _I64P, _F64P, _ERR]),
+    "gamut_exchange_set_text": (C.c_int, [_H, _S, _S, _ERR]),
+    "gamut_exchange_set_revision": (C.c_int, [_H, _I64, C.c_int, _I64, _ERR]),
+    "gamut_exchange_set_rows": (C.c_int, [_H, _I64P, _I64, _ERR]),
+    "gamut_exchange_add_support_nd": (C.c_int, [_H, _S, _S, _I64, _I64P, _I64, _F64P, _I64, _ERR]),
+    "gamut_exchange_support_group": (C.c_int, [_H, _I64, _INTP, _BUF, _SZ, _ERR]),
+    "gamut_exchange_changing_cell_info": (C.c_int, [_H, _I64, _INTP, _I64P, _I64P, _I64P, _ERR]),
+    "gamut_exchange_changing_cells": (
+        C.c_int, [_H, _I64, _I64P, _I64, _I64P, _I64, _U8P, _I64, _I64P, _I64, _I64P, _I64, _ERR]),
+    "gamut_exchange_set_changing_cells": (
+        C.c_int, [_H, _S, _I64P, _I64, _I64P, _I64, _U8P, _I64, _I64P, _I64, _I64P, _I64, _ERR]),
+    "gamut_exchange_set_cells": (
+        C.c_int, [_H, _S, _I64P, _I64, _U8P, _I64, _I64P, _I64, _I64P, _I64, _ERR]),
+    "gamut_exchange_add_moving_support": (
+        C.c_int, [_H, _S, _S, _I64, _I64P, _I64, _I64P, _I64, _F64P, _I64, _I64P, _I64,
+                  _S, _ERR]),
+    "gamut_exchange_add_changing_support_with_group": (
+        C.c_int, [_H, _S, _S, _I64, _I64P, _I64, _I64P, _I64, _I64P, _I64, _F64P, _I64, _I64P, _I64,
+                  _S, _ERR]),
+    "gamut_exchange_add_coordinate_axis": (C.c_int, [_H, _S, _S, _F64P, _I64, _ERR]),
+    "gamut_exchange_add_index_axis": (C.c_int, [_H, _S, _I64, _ERR]),
+    "gamut_exchange_add_label_axis": (C.c_int, [_H, _S, _SP, _I64, _ERR]),
+    "gamut_exchange_create": (C.c_int, [_H, _S, _ERR]),
+    "gamut_exchange_open": (C.c_int, [_S, _HP, _ERR]),
+    "gamut_exchange_create_revision": (C.c_int, [_H, _H, _I64, _S, _I64P, _ERR]),
+    "gamut_exchange_count": (C.c_int, [_H, C.c_int, _I64P, _ERR]),
+    "gamut_exchange_find": (C.c_int, [_H, C.c_int, _S, _I64P, _ERR]),
+    "gamut_exchange_get_text": (C.c_int, [_H, _S, _BUF, _SZ, _SZP, _INTP, _ERR]),
+    "gamut_exchange_get_revision": (C.c_int, [_H, _INTP, _I64P, _INTP, _I64P, _ERR]),
+    "gamut_exchange_rows": (C.c_int, [_H, _I64P, _I64, _I64P, _ERR]),
+    "gamut_exchange_support": (C.c_int, [_H, _I64, _BUF, _SZ, _BUF, _SZ, _I64P, _ERR]),
+    "gamut_exchange_support_dimensions": (C.c_int, [_H, _I64, _I64P, _ERR]),
+    "gamut_exchange_support_sites_nd": (C.c_int, [_H, _I64, _I64, _I64P, _I64, _F64P, _I64, _ERR]),
+    "gamut_exchange_cell_counts": (C.c_int, [_H, _I64, _I64P, _I64P, _ERR]),
+    "gamut_exchange_cells": (
+        C.c_int, [_H, _I64, _I64P, _I64, _U8P, _I64, _I64P, _I64, _I64P, _I64, _ERR]),
+    "gamut_exchange_support_info": (
+        C.c_int, [_H, _I64, _BUF, _SZ, _BUF, _SZ, _INTP, _I64P, _I64P, _I64P, _ERR]),
+    "gamut_exchange_moving_support": (
+        C.c_int, [_H, _I64, _I64, _I64P, _I64, _I64P, _I64, _F64P, _I64, _I64P, _I64,
+                  _INTP, _BUF, _SZ, _ERR]),
+    "gamut_exchange_support_catalog_nd": (
+        C.c_int, [_H, _I64, _I64, _I64P, _I64, _I64P, _I64, _I64P, _I64, _F64P, _I64, _ERR]),
+    "gamut_exchange_support_selection": (
+        C.c_int, [_H, _I64, _I64P, _I64, _I64P, _I64, _I64P, _I64, _I64P, _ERR]),
+    "gamut_exchange_quantity": (
+        C.c_int, [_H, _I64, _BUF, _SZ, _BUF, _SZ, _BUF, _SZ, _I64P, _ERR]),
+    "gamut_exchange_quantity_values": (C.c_int, [_H, _I64, _F64P, _I64, _ERR]),
+    "gamut_exchange_quantity_info": (
+        C.c_int, [_H, _I64, _BUF, _SZ, _BUF, _SZ, _BUF, _SZ, _I64P, _I64P, _ERR]),
+    "gamut_exchange_quantity_dimension": (
+        C.c_int, [_H, _I64, _I64, _INTP, _BUF, _SZ, _I64P, _ERR]),
+    "gamut_exchange_axis": (C.c_int, [_H, _I64, _BUF, _SZ, _INTP, _BUF, _SZ, _I64P, _ERR]),
+    "gamut_exchange_axis_coordinates": (C.c_int, [_H, _I64, _F64P, _I64, _ERR]),
+    "gamut_exchange_axis_label": (C.c_int, [_H, _I64, _I64, _BUF, _SZ, _SZP, _ERR]),
+    "gamut_tree_new": (C.c_int, [_HP, _ERR]),
+    "gamut_tree_free": (None, [_H]),
+    "gamut_tree_set_array": (C.c_int, [_H, _S, C.c_int, C.c_void_p, _I64, C.c_int, _I64P, _ERR]),
+    "gamut_tree_keys": (C.c_int, [_H, _S, _HP, _ERR]),
+    "gamut_tree_kind": (C.c_int, [_H, _S, _INTP, _ERR]),
+    "gamut_tree_scalar": (C.c_int, [_H, _S, _I64P, _F64P, _ERR]),
+    "gamut_tree_strings": (C.c_int, [_H, _S, _HP, _ERR]),
+    "gamut_tree_array_info": (C.c_int, [_H, _S, _INTP, _INTP, _I64P, C.c_int, _ERR]),
+    "gamut_tree_array": (C.c_int, [_H, _S, C.c_void_p, _I64, _ERR]),
+    "gamut_strings_count": (_I64, [_H]),
+    "gamut_strings_get": (_S, [_H, _I64]),
+    "gamut_strings_free": (None, [_H]),
+    "gamut_exchange_identify": (C.c_int, [_S, _INTP, _ERR]),
+    "gamut_exchange_create_contract": (C.c_int, [C.POINTER(_ContractSpec), _S, _ERR]),
+    "gamut_exchange_open_contract": (C.c_int, [_S, _HP, _ERR]),
+    "gamut_exchange_contract_view": (
+        C.c_int, [_H, C.POINTER(C.POINTER(_ContractSpec)), _ERR]),
+    "gamut_exchange_contract_release": (None, [_H]),
+    "gamut_exchange_prepare_request": (C.c_int, [_H, _H, _I64P, _I64, _S, _I64, _HP, _ERR]),
+    "gamut_exchange_request_view": (C.c_int, [_H, C.POINTER(C.POINTER(_RequestInfo)), _ERR]),
+    "gamut_exchange_publish_prediction": (
+        C.c_int, [_H, _I64P, _I64, C.POINTER(_Answer), _I64, _S, _ERR]),
+    "gamut_exchange_request_release": (None, [_H]),
+    "gamut_exchange_attribution_view": (
+        C.c_int, [_H, C.POINTER(C.POINTER(_Attribution)), _ERR]),
+}
+
+
+def safe(text: str | bytes) -> str:
+    """Text from a file, shown so that a terminal does not act on it:
+    printable ASCII as is, backslash and every other byte as \\xNN."""
+    data = text.encode("utf-8") if isinstance(text, str) else bytes(text)
+    return "".join(chr(b) if 0x20 <= b < 0x7F and b != 0x5C else f"\\x{b:02X}" for b in data)
+
+
+class ExchangeError(Exception):
+    """A call the library refused: the draft's rule ("P2") when one applies,
+    the path of what it refuses ("quantity/T_left"), and its message."""
+
+    def __init__(self, call: str, err: _Error):
+        self.call = call
+        self.rule = err.rule.decode("ascii", "replace")
+        self.path = err.path.decode("utf-8", "replace")
+        self.message = err.message.decode("utf-8", "replace")
+        where = (f" [{safe(err.rule)}]" if err.rule else "") + (
+            f" at {safe(err.path)}" if err.path else "")
+        super().__init__(f"{call}{where}: {safe(err.message)}")
+
+
+def _optional_text(value: str | None, what: str) -> bytes | None:
+    return None if value is None else _text(value, what)
+
+
+def _text(value: str, what: str) -> bytes:
+    if not isinstance(value, str):
+        raise TypeError(f"{what}: a str is required, not {type(value).__name__}")
+    if "\0" in value:
+        raise ValueError(f"{what}: contains a NUL character")
+    return value.encode("utf-8")
+
+
+def _path(value: str | os.PathLike[str]) -> bytes:
+    data = os.fsencode(os.fspath(value))
+    if b"\0" in data:
+        raise ValueError("a path contains a NUL byte")
+    return data
+
+
+def _int64(value: int, what: str) -> int:
+    if isinstance(value, (bool, np.timedelta64)) or not isinstance(value, (int, np.integer)):
+        raise TypeError(f"{what}: an integer is required, not {type(value).__name__}")
+    if not -(2**63) <= int(value) < 2**63:
+        raise ValueError(f"{what}: {int(value)} is outside int64")
+    return int(value)
+
+
+def _notes(entries: dict[str, str | int | float]):
+    def entry(key, value):
+        name = _text(key, "note key")
+        if isinstance(value, str):
+            return _Note(name, _NOTE_TEXT, _text(value, "note text"))
+        if isinstance(value, (float, np.float64)):
+            return _Note(name, _NOTE_FLOAT64, real=value)
+        return _Note(name, _NOTE_INT64, integer=_int64(value, "note"))
+
+    return (_Note * len(entries))(*(entry(k, v) for k, v in entries.items()))
+
+
+def _array(a: np.ndarray, dtype: type, ndim: int, what: str) -> np.ndarray:
+    # Exactly ndarray: a subclass may carry meaning the raw buffer does not,
+    # such as a masked array's mask, which would be dropped silently.
+    if type(a) is not np.ndarray:
+        raise TypeError(f"{what}: a plain numpy.ndarray is required, not "
+                        f"{type(a).__module__}.{type(a).__name__} (a mask would be "
+                        "dropped, give reason codes as their own uint8 array)")
+    if a.dtype != np.dtype(dtype):
+        raise TypeError(f"{what}: dtype {a.dtype} given, native {np.dtype(dtype)} required "
+                        "(nothing is converted)")
+    if a.ndim != ndim:
+        raise ValueError(f"{what}: {a.ndim} axes given, {ndim} required (nothing is reshaped)")
+    if not (a.flags.c_contiguous and a.flags.aligned):
+        raise ValueError(f"{what}: an aligned C-contiguous array is required")
+    return a
+
+
+def _points(name, site_ids, points):
+    _array(points, np.float64, 2, f"{name} points")
+    if points.shape[0] != site_ids.size:
+        raise ValueError(f"{name} points: shape {points.shape} given, "
+                         f"expected one row per site ({site_ids.size})")
+
+
+def _dtype_code(name, values):
+    if type(values) is not np.ndarray or values.dtype not in _TYPES.values():
+        raise TypeError(f"{name}: expected a native float32, int64 or float64 array")
+    return next(k for k, t in _TYPES.items() if t == values.dtype)
+
+
+def _code_dtype(name, codes):
+    if type(codes) is not np.ndarray or codes.dtype not in _CODES.values():
+        raise TypeError(f"{name}: expected a native int32 or int64 array")
+    dtype = next(k for k, t in _CODES.items() if t == codes.dtype)
+    _array(codes, _CODES[dtype], 1, name)
+    return dtype
+
+
+def _i64p(a: np.ndarray):
+    return a.ctypes.data_as(_I64P)
+
+
+def _f64p(a: np.ndarray):
+    return a.ctypes.data_as(_F64P)
+
+
+def _u8p(a: np.ndarray):
+    return a.ctypes.data_as(_U8P)
+
+
+def _names(values, what: str) -> list[bytes]:
+    # Preserve order, and require the same axes for encoding and shape checks.
+    if type(values) not in (list, tuple):
+        raise TypeError(f"{what}: supply an ordered list or tuple of names")
+    return [_text(v, what) for v in values]
+
+
+def _strings(encoded: list[bytes]):
+    """A const char* const* array, or NULL when empty."""
+    return (C.c_char_p * len(encoded))(*encoded) if encoded else None
+
+
+def _operation(op: _Operation) -> Operation:
+    """A binding the library holds, without numbers."""
+    def names(items, n):
+        return [items[k].decode("utf-8") for k in range(n)]
+
+    results = names(op.results, op.n_outputs)
+    return Operation(op.name.decode("utf-8"), op.type.decode("utf-8"),
+                     names(op.inputs, op.n_inputs),
+                     dict(zip(results, names(op.outputs, op.n_outputs))),
+                     repr=None if op.repr is None else op.repr.decode("utf-8"))
+
+
+def _copied(items, n: int) -> np.ndarray:
+    """n int64 values the library owns, copied."""
+    if n == 0:
+        return np.empty(0, dtype=np.int64)
+    return np.ctypeslib.as_array(items, shape=(n,)).copy()
+
+
+def _dimensions(dimensions, what: str) -> list[_Dimension]:
+    if type(dimensions) not in (list, tuple):
+        raise TypeError(f"{what} dimensions: supply an ordered list of (role, name, extent)")
+    out = []
+    for d in dimensions:
+        if type(d) not in (list, tuple) or len(d) != 3:
+            raise TypeError(f"{what}: each dimension is (role, name, extent)")
+        role, name, extent = d
+        if not isinstance(role, str) or role not in _ROLE_CODES:
+            raise ValueError(f"{what}: dimension role {role!r} given, one of "
+                             f"{', '.join(_ROLE_CODES)} required")
+        out.append(_Dimension(_ROLE_CODES[role], _text(name, f"{what} dimension name"),
+                              _int64(extent, f"{what} extent")))
+    return out
+
+
+class Library:
+    """The built shared library (libgamut3) with the draft, loaded from an
+    explicit path."""
+
+    def __init__(self, path: str | os.PathLike[str]):
+        full = os.path.abspath(os.fspath(path))
+        if not os.path.isfile(full):
+            raise FileNotFoundError(f"no library at {full}")
+        self._bind(C.CDLL(full), full)
+
+    @classmethod
+    def _loaded(cls, dll: C.CDLL, path: str) -> Library:
+        """The draft of a library another binding has loaded."""
+        lib = cls.__new__(cls)
+        lib._bind(dll, path)
+        return lib
+
+    def _bind(self, dll: C.CDLL, path: str) -> None:
+        self._dll, self.path, self._fn = dll, path, {}
+        for name, (restype, argtypes) in _SIGNATURES.items():
+            try:
+                # Indexing makes a new function object: attribute access
+                # would share, and retype, the one another binding uses.
+                fn = dll[name]
+            except AttributeError:
+                raise ValueError(f"{path} lacks {name}. Build the draft and use this code from "
+                                 "the same checkout.") from None
+            fn.restype, fn.argtypes = restype, argtypes
+            self._fn[name] = fn
+        self.format = self._fn["gamut_exchange_format"]().decode("ascii")
+
+    def call(self, name: str, *args) -> _Error:
+        """Calls one function, adding the error argument; raises
+        ExchangeError on failure. A success returns the error structure,
+        whose message may hold a notice."""
+        err = _Error()
+        if self._fn[name](*args, C.byref(err)) != 0:
+            raise ExchangeError(name, err)
+        return err
+
+    def _strings(self, name: str, *args) -> list[str]:
+        """Calls a function whose last output is a gamut_strings list."""
+        h = _H()
+        self.call(name, *args, C.byref(h))
+        try:
+            return [self._fn["gamut_strings_get"](h, k).decode("utf-8")
+                    for k in range(self._fn["gamut_strings_count"](h))]
+        finally:
+            self._fn["gamut_strings_free"](h)
+
+    def _numbers(self, tree: int, prefix: str = "") -> dict:
+        """A copy of the data dictionary at `prefix` of a tree the caller
+        keeps alive: arrays as stored, uint8 as raw bytes."""
+        out = {}
+        for key in self._strings("gamut_tree_keys", tree, _text(prefix, "numbers key")):
+            path = f"{prefix}/{key}" if prefix else key
+            at, kind = _text(path, "numbers key"), C.c_int()
+            self.call("gamut_tree_kind", tree, at, C.byref(kind))
+            if kind.value == _TREE_NULL:
+                out[key] = None
+            elif kind.value in (_TREE_BOOL, _TREE_INT, _TREE_FLOAT):
+                integer, real = _I64(), C.c_double()
+                self.call("gamut_tree_scalar", tree, at, C.byref(integer), C.byref(real))
+                out[key] = {_TREE_BOOL: bool(integer.value), _TREE_INT: integer.value,
+                            _TREE_FLOAT: real.value}[kind.value]
+            elif kind.value == _TREE_STRING:
+                out[key] = self._strings("gamut_tree_strings", tree, at)[0]
+            elif kind.value == _TREE_STRINGS:
+                out[key] = self._strings("gamut_tree_strings", tree, at)
+            elif kind.value == _TREE_DICT:
+                out[key] = self._numbers(tree, path)
+            elif kind.value == _TREE_NUMBERS:
+                dtype, rank, shape = C.c_int(), C.c_int(), (_I64 * 8)()
+                self.call("gamut_tree_array_info", tree, at, C.byref(dtype), C.byref(rank), shape,
+                          len(shape))
+                if dtype.value not in _TREE_ARRAYS:
+                    raise ValueError(f"numbers {safe(path)}: unknown element type {dtype.value}. "
+                                     "Use this code with a library from the same checkout.")
+                a = np.empty(tuple(shape[:rank.value]), dtype=_TREE_ARRAYS[dtype.value])
+                self.call("gamut_tree_array", tree, at, a.ctypes.data, a.nbytes)
+                out[key] = a.astype(bool) if a.dtype == np.int8 else a
+            else:
+                raise ValueError(f"numbers {safe(path)}: unknown kind {kind.value}. Use this "
+                                 "code with a library from the same checkout.")
+        return out
+
+    def _tree(self, numbers: dict[str, np.ndarray]) -> int | None:
+        """A gamut_tree holding the named arrays, for the caller to free, or
+        None, an empty dictionary, when there are none."""
+        if type(numbers) is not dict:
+            raise TypeError("numbers: supply a dictionary of arrays")
+        if not numbers:
+            return None
+        h = _H()
+        self.call("gamut_tree_new", C.byref(h))
+        try:
+            for key, a in numbers.items():
+                what = f"numbers {key}"
+                if type(a) is not np.ndarray or a.dtype not in _NUMBERS:
+                    raise TypeError(f"{what}: a native uint8, int32, int64 or float64 array "
+                                    "is required")
+                _array(a, a.dtype, a.ndim, what)
+                shape = np.array(a.shape, dtype=np.int64)
+                self.call("gamut_tree_set_array", h, _text(key, "numbers key"), _NUMBERS[a.dtype],
+                          a.ctypes.data, a.size, a.ndim, _i64p(shape))
+        except BaseException:
+            self._fn["gamut_tree_free"](h)
+            raise
+        return h.value
+
+    def new_study(self) -> Study:
+        h = _H()
+        self.call("gamut_exchange_new", C.byref(h))
+        return Study(self, h)
+
+    def open_study(self, path: str | os.PathLike[str]) -> Study:
+        """A study or prediction file, checked against the draft, as a study
+        the builders refuse."""
+        h = _H()
+        self.call("gamut_exchange_open", _path(path), C.byref(h))
+        return Study(self, h)
+
+    def open_contract(self, path: str | os.PathLike[str]) -> Contract:
+        """A model contract file, checked against the draft. Opening it runs
+        nothing."""
+        h = _H()
+        self.call("gamut_exchange_open_contract", _path(path), C.byref(h))
+        return Contract(self, h)
+
+    def identify(self, path: str | os.PathLike[str]) -> int:
+        """The reader a file declares, from its root alone: V1_DATA or
+        V1_MODEL (gamut/1, the gamut package), STUDY (open_study) or
+        CONTRACT (open_contract). Nothing else is checked: open the file
+        before using it."""
+        reader = C.c_int()
+        self.call("gamut_exchange_identify", _path(path), C.byref(reader))
+        return reader.value
+
+
+class Study:
+    """One in-memory study (gamut_exchange*). A view, such as a contract's
+    layout or a request's inputs, reads what its owner holds: it is valid
+    while the owner is, and releasing it releases nothing."""
+
+    def __init__(self, lib: Library, handle: C.c_void_p, owner: Contract | Request | None = None):
+        self._lib, self._h, self._owner = lib, handle, owner
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.release()
+
+    def __del__(self) -> None:
+        if getattr(self, "_h", None) is not None:
+            self.release()
+
+    def release(self) -> None:
+        """Releases the study, once; later calls do nothing."""
+        h, self._h = self._h, None
+        if h is not None and self._owner is None:
+            self._lib._fn["gamut_exchange_release"](h)
+
+    @property
+    def handle(self) -> C.c_void_p:
+        if self._owner is not None:
+            self._owner._live()
+        if self._h is None:
+            raise ValueError("this study has been released")
+        return self._h
+
+    def _call(self, name: str, *args) -> _Error:
+        return self._lib.call(name, self.handle, *args)
+
+    # Building
+
+    def set_notes(self, entries: dict[str, str | int | float]) -> None:
+        """Replace all public notes. An empty dictionary clears them."""
+        notes = _notes(entries)
+        self._call("gamut_exchange_set_notes", notes, len(notes))
+
+    def set_text(self, key: str, value: str | None) -> None:
+        self._call("gamut_exchange_set_text", _text(key, "key"),
+                   None if value is None else _text(value, key))
+
+    def set_revision(self, revision: int, parent: int | None = None) -> None:
+        self._call("gamut_exchange_set_revision", _int64(revision, "revision"),
+                   0 if parent is None else 1, 0 if parent is None else _int64(parent, "parent"))
+
+    def set_rows(self, ids: np.ndarray) -> None:
+        _array(ids, np.int64, 1, "row IDs")
+        self._call("gamut_exchange_set_rows", _i64p(ids), ids.size)
+
+    def add_support(self, name: str, units: str, site_ids: np.ndarray,
+                    points: np.ndarray) -> None:
+        _array(site_ids, np.int64, 1, f"{name} site IDs")
+        _points(name, site_ids, points)
+        self._call("gamut_exchange_add_support_nd", _text(name, "name"), _text(units, "units"),
+                   points.shape[1], _i64p(site_ids), site_ids.size, _f64p(points), points.size)
+
+    def add_moving_support(self, name: str, units: str, instance_ids: np.ndarray,
+                           site_ids: np.ndarray, points: np.ndarray, selectors: np.ndarray,
+                           group: str | None = None) -> None:
+        """Absolute positions [instances, sites, dimensions], one selector per row.
+        With a group, the selected instance ID equals the row's dictionary code."""
+        _array(instance_ids, np.int64, 1, f"{name} instance IDs")
+        _array(site_ids, np.int64, 1, f"{name} site IDs")
+        _array(selectors, np.int64, 1, f"{name} selectors")
+        _array(points, np.float64, 3, f"{name} points")
+        if points.shape[:2] != (instance_ids.size, site_ids.size):
+            raise ValueError(f"{name} points: expected one point per instance and site")
+        self._call("gamut_exchange_add_moving_support", _text(name, "name"), _text(units, "units"),
+                   points.shape[2], _i64p(instance_ids), instance_ids.size,
+                   _i64p(site_ids), site_ids.size, _f64p(points), points.size,
+                   _i64p(selectors), selectors.size, None if group is None else _text(group, "group"))
+
+    def set_cells(self, support: str, ids: np.ndarray, types: np.ndarray,
+                  offsets: np.ndarray, node_ids: np.ndarray) -> None:
+        """Add ordered cells to a fixed or moving support. Each node ID refers to a site."""
+        self._set_cells(support, ids, types, offsets, node_ids, None)
+
+    def set_changing_cells(self, support: str, instance_offsets: np.ndarray, ids: np.ndarray,
+                           types: np.ndarray, offsets: np.ndarray, node_ids: np.ndarray) -> None:
+        """Cell boundaries by instance, then incidence by local site ID."""
+        _array(instance_offsets, np.int64, 1, "instance offsets")
+        self._set_cells(support, ids, types, offsets, node_ids, instance_offsets)
+
+    def _set_cells(self, support, ids, types, offsets, node_ids, instance_offsets):
+        for a, what in ((ids, "cell IDs"), (offsets, "cell offsets"), (node_ids, "node IDs")):
+            _array(a, np.int64, 1, what)
+        _array(types, np.uint8, 1, "cell types")
+        call, prefix = "gamut_exchange_set_cells", ()
+        if instance_offsets is not None:
+            call = "gamut_exchange_set_changing_cells"
+            prefix = (_i64p(instance_offsets), instance_offsets.size)
+        self._call(call, _text(support, "support"), *prefix, _i64p(ids), ids.size,
+                   _u8p(types), types.size, _i64p(offsets), offsets.size,
+                   _i64p(node_ids), node_ids.size)
+
+    def add_changing_support(self, name: str, units: str, instance_ids: np.ndarray,
+                             geometry: np.ndarray, site_ids: np.ndarray, points: np.ndarray,
+                             selectors: np.ndarray, group: str | None = None) -> None:
+        """A changing support, after the rows are set: a catalog of instance
+        IDs, geometry offsets into the concatenated site IDs and points
+        [sites, dimensions], and one zero-based catalog position per row. The library
+        derives the row offsets and decides every structural rule."""
+        for what, a in (("instance IDs", instance_ids), ("geometry offsets", geometry),
+                        ("site IDs", site_ids), ("selectors", selectors)):
+            _array(a, np.int64, 1, f"{name} {what}")
+        _points(name, site_ids, points)
+        self._call("gamut_exchange_add_changing_support_with_group", _text(name, "name"),
+                   _text(units, "units"), points.shape[1], _i64p(instance_ids), instance_ids.size,
+                   _i64p(geometry), geometry.size, _i64p(site_ids), site_ids.size,
+                   _f64p(points), points.size, _i64p(selectors), selectors.size,
+                   None if group is None else _text(group, "group"))
+
+    def add_quantity(self, name: str, units: str, values: np.ndarray,
+                     support: str | None = None) -> None:
+        """A scalar quantity (values [rows]) or, on a support, a node quantity:
+        values [rows, sites] on a fixed or moving support, [samples] on a changing
+        one."""
+        self._add_values(name, units, values, (), support, None, 6)
+
+    def add_coordinate_axis(self, name: str, units: str, coordinates: np.ndarray) -> None:
+        """A fixed numeric axis, its coordinates kept in the given order."""
+        _array(coordinates, np.float64, 1, f"{name} coordinates")
+        self._call("gamut_exchange_add_coordinate_axis", _text(name, "name"),
+                   _text(units, "units"), _f64p(coordinates), coordinates.size)
+
+    def add_index_axis(self, name: str, length: int) -> None:
+        """Positions with no physical coordinates or labels."""
+        self._call("gamut_exchange_add_index_axis", _text(name, "name"), _int64(length, "length"))
+
+    def add_label_axis(self, name: str, labels: list[str] | tuple[str, ...]) -> None:
+        """A fixed labeled axis, its labels kept in the given order."""
+        encoded = _names(labels, f"{name} labels")
+        self._call("gamut_exchange_add_label_axis", _text(name, "name"), _strings(encoded),
+                   len(encoded))
+
+    def add_typed_quantity(self, name: str, units: str, values: np.ndarray,
+                           axes: tuple[str, ...] = (), support: str | None = None,
+                           reasons: np.ndarray | None = None) -> None:
+        """Supply native float32, int64 or float64 values per row or per node."""
+        self._add_values(name, units, values, axes, support, reasons, _dtype_code(name, values))
+
+    def add_cell_quantity(self, name: str, units: str, values: np.ndarray, support: str,
+                          axes: tuple[str, ...] = (), reasons: np.ndarray | None = None) -> None:
+        """Values [rows, cells, axes...] or [cell samples, axes...] on changing cells."""
+        self._add_values(name, units, values, axes, support, reasons, _dtype_code(name, values),
+                         cells=True)
+
+    def add_constant(self, name: str, units: str, value: np.ndarray) -> None:
+        """One native value for the entire study, including a study with zero rows."""
+        code = _dtype_code(name, value)
+        _array(value, _TYPES[code], 0, name)
+        self._call("gamut_exchange_add_constant", _text(name, "name"), _text(units, "units"),
+                   code, value.ctypes.data)
+
+    def dtype(self, name: str) -> np.dtype:
+        """The element type a quantity stores: float64, float32 or int64."""
+        code = C.c_int()
+        self._call("gamut_exchange_quantity_dtype", self._find(QUANTITIES, name), C.byref(code))
+        return np.dtype(_TYPES[code.value])
+
+    def constant(self, name: str) -> np.ndarray:
+        """Return a rank-zero array with the recorded precision."""
+        if self.describe(name)[2]:
+            raise ValueError(f"{name} has dimensions, expected a constant")
+        i, code = self._find(QUANTITIES, name), C.c_int()
+        self._call("gamut_exchange_quantity_dtype", i, C.byref(code))
+        value = np.empty((), dtype=_TYPES[code.value])
+        self._call("gamut_exchange_quantity_typed_values", i, code.value, value.ctypes.data,
+                   1, None, 0, None, None)
+        return value
+
+    def set_round_bits(self, name: str, bits: int | None) -> None:
+        """Record a prior BitRound declaration or clear it. Values stay unchanged."""
+        self._call("gamut_exchange_set_round_bits", _text(name, "name"),
+                   int(bits is not None), 0 if bits is None else _int64(bits, "round_bits"))
+
+    def round_bits(self, name: str) -> int | None:
+        """Return the declared mantissa count, if any."""
+        present, bits = C.c_int(), _I64()
+        self._call("gamut_exchange_quantity_round_bits", self._find(QUANTITIES, name),
+                   C.byref(present), C.byref(bits))
+        return bits.value if present.value else None
+
+    def set_component(self, name: str, vector: str | None, axis: str | None) -> None:
+        """Name a field's vector and direction. Pass two None values to clear both."""
+        self._call("gamut_exchange_set_component", _text(name, "name"),
+                   _optional_text(vector, "vector"), _optional_text(axis, "axis"))
+
+    def component(self, name: str) -> tuple[str, str] | None:
+        """Return (vector name, axis) if the producer declared both."""
+        vector = C.create_string_buffer(NAME_SIZE)
+        axis = C.create_string_buffer(NAME_SIZE)
+        present = C.c_int()
+        self._call("gamut_exchange_quantity_component", self._find(QUANTITIES, name),
+                   C.byref(present), vector, NAME_SIZE, axis, NAME_SIZE)
+        if not present.value:
+            return None
+        return vector.value.decode("utf-8"), axis.value.decode("utf-8")
+
+    def set_relation(self, name: str, of: str | None, *, statistic: str | None = None,
+                     q: float | None = None, method: str | None = None,
+                     with_respect_to: str | None = None) -> None:
+        """Describe a result by name. Pass only of=None to clear a declaration."""
+        self._call("gamut_exchange_set_relation", _text(name, "name"), _optional_text(of, "of"),
+                   _optional_text(statistic, "statistic"), _optional_text(method, "method"),
+                   q is not None, 0. if q is None else q,
+                   _optional_text(with_respect_to, "with_respect_to"))
+
+    def relation(self, name: str) -> dict[str, str | float] | None:
+        """Return only the fields the producer declared."""
+        fields = {k: C.create_string_buffer(NAME_SIZE)
+                  for k in ("of", "statistic", "method", "with_respect_to")}
+        present, has_q, q = C.c_int(), C.c_int(), C.c_double()
+        self._call("gamut_exchange_quantity_relation", self._find(QUANTITIES, name),
+                   C.byref(present), fields["of"], NAME_SIZE, fields["statistic"], NAME_SIZE,
+                   fields["method"], NAME_SIZE, C.byref(has_q), C.byref(q),
+                   fields["with_respect_to"], NAME_SIZE)
+        if not present.value:
+            return None
+        result = {k: v.value.decode("utf-8") for k, v in fields.items() if v.value}
+        if has_q.value:
+            result["q"] = q.value
+        return result
+
+    def add_quantity_on_axes(self, name: str, units: str, values: np.ndarray,
+                             axes: list[str] | tuple[str, ...], support: str | None = None,
+                             reasons: np.ndarray | None = None) -> None:
+        """A quantity with fixed axes: values [rows, axes...] or, on a support,
+        [rows, sites, axes...] (fixed or moving) or [samples, axes...] (changing), C
+        order. reasons, when given, is uint8 of the same shape, a reason code
+        per value. None means every value is present. The library decides
+        whether values and codes agree."""
+        self._add_values(name, units, values, axes, support, reasons, 6)
+
+    def _add_values(self, name, units, values, axes, support, reasons, code, *, cells=False):
+        encoded = _names(axes, f"{name} axes")
+        declaration = (_text(name, "name"), _text(units, "units"),
+                       None if support is None else _text(support, "support"),
+                       _strings(encoded), len(encoded), code)
+        association = _CELL_VALUES if cells else _ROW_VALUES if support is None else _SITE_VALUES
+        capacity = len(encoded) + 2
+        roles, extents, rank = (C.c_int * capacity)(), (_I64 * capacity)(), _I64()
+        self._call("gamut_exchange_plan_quantity", *declaration, association,
+                   roles, extents, capacity, C.byref(rank), None)
+        want = tuple(extents[:rank.value])
+        _array(values, _TYPES[code], len(want), name)
+        if values.shape != want:
+            shown = ", ".join(_ROLES[r] for r in roles[:rank.value])
+            raise ValueError(f"{name}: shape {values.shape} given, {want} required for "
+                             f"{shown} (nothing is reshaped)")
+        if reasons is not None:
+            _array(reasons, np.uint8, len(want), f"{name} reasons")
+            if reasons.shape != values.shape:
+                raise ValueError(f"{name} reasons: shape {reasons.shape} given, the values' "
+                                 f"{values.shape} required")
+        writer = "gamut_exchange_add_cell_quantity" if cells else "gamut_exchange_add_typed_quantity"
+        self._call(writer, *declaration, values.ctypes.data, values.size,
+                   None if reasons is None else _u8p(reasons),
+                   0 if reasons is None else reasons.size)
+
+    def declare_input(self, name: str, role: str | None,
+                      bounds: tuple[float, float] | None = None) -> None:
+        """Declare an existing input, or clear its declaration with role=None."""
+        lo, hi = (0.0, 0.0) if bounds is None else bounds
+        self._call("gamut_exchange_declare_input", _text(name, "name"),
+                   None if role is None else _text(role, "role"), bounds is not None, lo, hi)
+
+    def input(self, name: str) -> tuple[str, tuple[float, float] | None] | None:
+        """Declared role and optional limits, or None when no role was given."""
+        present, limited = C.c_int(), C.c_int()
+        role = C.create_string_buffer(NAME_SIZE)
+        lo, hi = C.c_double(), C.c_double()
+        self._call("gamut_exchange_quantity_input", self._find(QUANTITIES, name),
+                   C.byref(present), role, NAME_SIZE, C.byref(limited), C.byref(lo), C.byref(hi))
+        if present.value:
+            return role.value.decode("utf-8"), (lo.value, hi.value) if limited.value else None
+        return None
+
+    def add_row_label(self, name: str, role: str, categories: list[str], codes: np.ndarray) -> None:
+        """One code per row, each indexing the supplied list of categories."""
+        dtype = _code_dtype(name, codes)
+        entries = _names(categories, "categories")
+        self._call("gamut_exchange_add_row_label", _text(name, "name"), _text(role, "role"),
+                   _strings(entries), len(entries), dtype, codes.ctypes.data, codes.size)
+
+    def row_label(self, name: str) -> tuple[str, list[str], np.ndarray]:
+        """The role, ordered dictionary and native codes in row order."""
+        i = self._find(ROW_LABELS, name)
+        role = C.create_string_buffer(NAME_SIZE)
+        n, dtype, size = _I64(), C.c_int(), _I64()
+        self._call("gamut_exchange_row_label", i, None, 0, role, NAME_SIZE, C.byref(n),
+                   C.byref(dtype), C.byref(size))
+        categories = self._categories("gamut_exchange_row_label_category", i, n.value)
+        codes = np.empty(size.value, dtype=_CODES[dtype.value])
+        self._call("gamut_exchange_row_label_codes", i, dtype.value, codes.ctypes.data, size, None)
+        return role.value.decode("utf-8"), categories, codes
+
+    def _categories(self, reader, i, count):
+        entry = C.create_string_buffer(NAME_SIZE)
+        categories = []
+        for k in range(count):
+            self._call(reader, i, k, entry, NAME_SIZE, None)
+            categories.append(entry.value.decode("utf-8"))
+        return categories
+
+    def add_mesh_label(self, name: str, support: str, dimension: str, codes: np.ndarray,
+                       categories: list[str] | None = None) -> None:
+        """Label stored "sites" or "cells" in catalog order. Omit categories for signed IDs."""
+        if dimension not in ("sites", "cells"):
+            raise ValueError(f"{name}: dimension must be 'sites' or 'cells'")
+        role = next(k for k, v in _ROLES.items() if v == dimension)
+        dtype = _code_dtype(name, codes)
+        entries = [] if categories is None else _names(categories, "categories")
+        if categories is not None and not entries:
+            raise ValueError(f"{name}: give at least one category or omit the dictionary")
+        self._call("gamut_exchange_add_mesh_label", _text(name, "name"), _text(support, "support"),
+                   role, _strings(entries), len(entries), dtype, codes.ctypes.data, codes.size)
+
+    def mesh_label(self, name: str) -> MeshLabel:
+        """The support, dimension, optional ordered dictionary and native codes."""
+        i = self._find(MESH_LABELS, name)
+        support = C.create_string_buffer(NAME_SIZE)
+        role, n, dtype, size = C.c_int(), _I64(), C.c_int(), _I64()
+        self._call("gamut_exchange_mesh_label", i, None, 0, support, NAME_SIZE, C.byref(role),
+                   C.byref(n), C.byref(dtype), C.byref(size))
+        categories = self._categories("gamut_exchange_mesh_label_category", i, n.value)
+        codes = np.empty(size.value, dtype=_CODES[dtype.value])
+        self._call("gamut_exchange_mesh_label_codes", i, support.value, role.value, dtype.value,
+                   codes.ctypes.data, size, None)
+        return MeshLabel(support.value.decode("utf-8"), _ROLES[role.value], categories or None, codes)
+
+    def set_generalisation_group(self, label: str | None) -> None:
+        self._call("gamut_exchange_set_generalisation_group",
+                   None if label is None else _text(label, "label"))
+
+    def generalisation_group(self) -> str | None:
+        present, label = C.c_int(), C.create_string_buffer(NAME_SIZE)
+        self._call("gamut_exchange_get_generalisation_group", C.byref(present), label, NAME_SIZE)
+        return label.value.decode("utf-8") if present.value else None
+
+    def set_run_group(self, name: str, label: str | None) -> None:
+        self._call("gamut_exchange_set_run_group", _text(name, "name"),
+                   None if label is None else _text(label, "label"))
+
+    def run_group(self, name: str) -> str | None:
+        present, label = C.c_int(), C.create_string_buffer(NAME_SIZE)
+        self._call("gamut_exchange_quantity_run_group", self._find(QUANTITIES, name),
+                   C.byref(present), label, NAME_SIZE)
+        return label.value.decode("utf-8") if present.value else None
+
+    # Files
+
+    def create(self, path: str | os.PathLike[str]) -> str:
+        """Publishes this study at a new path. Returns the library's notice
+        after publication ("" when it has none); a failure raises and
+        publishes nothing."""
+        err = self._call("gamut_exchange_create", _path(path))
+        return err.message.decode("utf-8", "replace")
+
+    def create_revision(self, batch: Study, revision: int,
+                        path: str | os.PathLike[str]) -> tuple[int, str]:
+        """Publishes revision `revision` of this study with batch's rows at a
+        new path. Returns the rows added and the library's notice after
+        publication ("" when it has none); a failure raises and publishes
+        nothing."""
+        appended = _I64(-1)
+        err = self._call("gamut_exchange_create_revision", batch.handle,
+                         _int64(revision, "revision"), _path(path), C.byref(appended))
+        return appended.value, err.message.decode("utf-8", "replace")
+
+    def create_contract(self, model_id: str, revision: int,
+                        operations: list[Operation] | tuple[Operation, ...],
+                        path: str | os.PathLike[str], *, parent: int | None = None) -> str:
+        """Publishes a model contract at a new path. This study, without rows
+        or identity, is its layout, and each operation binds its quantities
+        by name. Returns the library's notice after publication ("" when it
+        has none); a failure raises and publishes nothing."""
+        if type(operations) not in (list, tuple):
+            raise TypeError("operations: supply an ordered list or tuple")
+        trees = []
+        try:
+            ops = (_Operation * len(operations))()
+            for slot, op in zip(ops, operations):
+                if type(op) is not Operation or type(op.results) is not dict:
+                    raise TypeError("each operation is an Operation, its results a dictionary")
+                inputs = _names(op.inputs, f"{op.name} inputs")
+                results = _names(list(op.results), f"{op.name} results")
+                outputs = _names(list(op.results.values()), f"{op.name} outputs")
+                tree = self._lib._tree({} if op.numbers is None else op.numbers)
+                if tree is not None:
+                    trees.append(tree)
+                slot.name = _text(op.name, "operation name")
+                slot.type = _text(op.type, "operation type")
+                slot.repr = _optional_text(op.repr, f"{op.name} repr")
+                slot.inputs, slot.n_inputs = _strings(inputs), len(inputs)
+                slot.results, slot.outputs = _strings(results), _strings(outputs)
+                slot.n_outputs, slot.numbers = len(results), tree
+            spec = _ContractSpec(self.handle.value, _text(model_id, "model_id"),
+                                 _int64(revision, "revision"), parent is not None,
+                                 0 if parent is None else _int64(parent, "parent"),
+                                 ops, len(ops))
+            err = self._lib.call("gamut_exchange_create_contract", C.byref(spec), _path(path))
+        finally:
+            for tree in trees:
+                self._lib._fn["gamut_tree_free"](tree)
+        return err.message.decode("utf-8", "replace")
+
+    # Inspecting
+
+    def notes(self) -> dict[str, str | int | float]:
+        """Producer annotations. Read the file's marking separately with text("marking")."""
+        count = _I64()
+        self._call("gamut_exchange_note_count", C.byref(count))
+        key, text = C.create_string_buffer(NAME_SIZE), C.create_string_buffer(TEXT_SIZE)
+        kind, integer, real = C.c_int(), _I64(), C.c_double()
+        result = {}
+        for i in range(count.value):
+            self._call("gamut_exchange_note_at", i, key, NAME_SIZE, C.byref(kind), text,
+                       TEXT_SIZE, C.byref(integer), C.byref(real))
+            if kind.value == _NOTE_TEXT:
+                value = text.value.decode("utf-8")
+            elif kind.value == _NOTE_INT64:
+                value = integer.value
+            elif kind.value == _NOTE_FLOAT64:
+                value = real.value
+            else:
+                raise ValueError(f"unknown public note kind {kind.value}")
+            result[key.value.decode("utf-8")] = value
+        return result
+
+    def text(self, key: str) -> str | None:
+        buf = C.create_string_buffer(TEXT_SIZE)
+        length, present = _SZ(), C.c_int()
+        self._call("gamut_exchange_get_text", _text(key, "key"), buf, TEXT_SIZE,
+                   C.byref(length), C.byref(present))
+        return buf.raw[: length.value].decode("utf-8") if present.value else None
+
+    def revision(self) -> tuple[int | None, int | None]:
+        has, rev, has_parent, parent = C.c_int(), _I64(), C.c_int(), _I64()
+        self._call("gamut_exchange_get_revision", C.byref(has), C.byref(rev),
+                   C.byref(has_parent), C.byref(parent))
+        return (rev.value if has.value else None, parent.value if has_parent.value else None)
+
+    def row_count(self) -> int:
+        n = _I64()
+        self._call("gamut_exchange_rows", None, 0, C.byref(n))
+        return n.value
+
+    def rows(self) -> np.ndarray:
+        ids = np.empty(self.row_count(), dtype=np.int64)
+        n = _I64()
+        self._call("gamut_exchange_rows", _i64p(ids), ids.size, C.byref(n))
+        return ids
+
+    def names(self, what: int) -> list[str]:
+        """The names of the supports (SUPPORTS), quantities (QUANTITIES) or
+        fixed axes (AXES), row labels (ROW_LABELS) or mesh labels (MESH_LABELS)."""
+        fn, rest = {
+            SUPPORTS: ("gamut_exchange_support_info", [None, 0, None, None, None, None]),
+            QUANTITIES: ("gamut_exchange_quantity_info", [None, 0, None, 0, None, None]),
+            ROW_LABELS: ("gamut_exchange_row_label", [None, 0, None, None, None]),
+            MESH_LABELS: ("gamut_exchange_mesh_label", [None, 0, None, None, None, None]),
+            AXES: ("gamut_exchange_axis", [None, None, 0, None]),
+        }[what]
+        n = _I64()
+        self._call("gamut_exchange_count", what, C.byref(n))
+        out = []
+        for i in range(n.value):
+            name = C.create_string_buffer(NAME_SIZE)
+            self._call(fn, i, name, NAME_SIZE, *rest)
+            out.append(name.value.decode("utf-8"))
+        return out
+
+    def _find(self, what: int, name: str) -> int:
+        index = _I64()
+        self._call("gamut_exchange_find", what, _text(name, "name"), C.byref(index))
+        return index.value
+
+    def _site_dimensions(self, index: int) -> int:
+        dimensions = _I64()
+        self._call("gamut_exchange_support_dimensions", index, C.byref(dimensions))
+        return dimensions.value
+
+    def support_info(self, name: str) -> tuple[str, str, int, int, int]:
+        """(kind, units, instances, stored sites, samples) of any support:
+        kind "fixed", "moving" or "changing". Only changing supports count
+        packed samples. Fixed supports have zero instances."""
+        kind, units = C.c_int(), C.create_string_buffer(NAME_SIZE)
+        n_instances, n_sites, n_samples = _I64(), _I64(), _I64()
+        self._call("gamut_exchange_support_info", self._find(SUPPORTS, name), None, 0, units,
+                   NAME_SIZE, C.byref(kind), C.byref(n_instances), C.byref(n_sites),
+                   C.byref(n_samples))
+        if kind.value not in _SUPPORT_KINDS:
+            raise ValueError(f"Unknown support kind {kind.value}. Use the examples from "
+                             "the same checkout as the library.")
+        return (_SUPPORT_KINDS[kind.value], units.value.decode("utf-8"), n_instances.value,
+                n_sites.value, n_samples.value)
+
+    def support_group(self, name: str) -> str | None:
+        """The row label whose codes identify instances, if declared."""
+        present, group = C.c_int(), C.create_string_buffer(NAME_SIZE)
+        self._call("gamut_exchange_support_group", self._find(SUPPORTS, name),
+                   C.byref(present), group, NAME_SIZE)
+        return group.value.decode("utf-8") if present.value else None
+
+    def _changing_counts(self, name):
+        present, n, refs, samples = C.c_int(), _I64(), _I64(), _I64()
+        self._call("gamut_exchange_changing_cell_info", self._find(SUPPORTS, name),
+                   C.byref(present), C.byref(n), C.byref(refs), C.byref(samples))
+        return bool(present.value), n.value, refs.value, samples.value
+
+    def cells(self, name: str) -> Cells | None:
+        """Shared cell IDs, VTK types, offsets and ordered node IDs, or None for a point set."""
+        i = self._find(SUPPORTS, name)
+        n, refs = _I64(), _I64()
+        self._call("gamut_exchange_cell_counts", i, C.byref(n), C.byref(refs))
+        if not n.value:
+            return None
+        return self._cells(i, n.value, refs.value, None)
+
+    def changing_cells(self, name: str) -> ChangingCells | None:
+        """All cells in catalog order. Cell and node IDs are local to each instance."""
+        present, n, refs, _ = self._changing_counts(name)
+        if not present:
+            return None
+        boundaries = np.empty(self.support_info(name)[2] + 1, dtype=np.int64)
+        cells = self._cells(self._find(SUPPORTS, name), n, refs, boundaries)
+        return ChangingCells(boundaries, *cells)
+
+    def _cells(self, i, n, refs, boundaries):
+        ids = np.empty(n, dtype=np.int64)
+        types = np.empty(n, dtype=np.uint8)
+        offsets = np.empty(n + 1, dtype=np.int64)
+        nodes = np.empty(refs, dtype=np.int64)
+        call, prefix = "gamut_exchange_cells", ()
+        if boundaries is not None:
+            call = "gamut_exchange_changing_cells"
+            prefix = (_i64p(boundaries), boundaries.size)
+        self._call(call, i, *prefix, _i64p(ids), ids.size, _u8p(types), types.size,
+                   _i64p(offsets), offsets.size, _i64p(nodes), nodes.size)
+        return Cells(ids, types, offsets, nodes)
+
+    def moving_support(self, name: str) -> MovingSupport:
+        """Return the position catalog and each row's zero-based catalog position."""
+        i = self._find(SUPPORTS, name)
+        kind, units, n_instances, n_sites, _ = self.support_info(name)
+        # The dimensions of a changing catalog never form a rectangle.
+        if kind != "moving":
+            raise ValueError(f"{name} is a {kind} support")
+        instances = np.empty(n_instances, dtype=np.int64)
+        sites = np.empty(n_sites, dtype=np.int64)
+        points = np.empty((n_instances, n_sites, self._site_dimensions(i)), dtype=np.float64)
+        selectors = np.empty(self.row_count(), dtype=np.int64)
+        present, group = C.c_int(), C.create_string_buffer(NAME_SIZE)
+        self._call("gamut_exchange_moving_support", i, points.shape[2], _i64p(instances),
+                   instances.size, _i64p(sites), sites.size, _f64p(points), points.size,
+                   _i64p(selectors), selectors.size, C.byref(present), group, NAME_SIZE)
+        return MovingSupport(units, instances, sites, points, selectors,
+                             group.value.decode("utf-8") if present.value else None)
+
+    def catalog(self, name: str) -> tuple[str, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        """(units, instance IDs, geometry offsets, site IDs, points [sites, dimensions])
+        of a changing support, in catalog order. Instance k holds the sites
+        [geometry[k], geometry[k + 1]). A fixed support is refused."""
+        i = self._find(SUPPORTS, name)
+        _, units, n_instances, n_sites, _ = self.support_info(name)
+        ids = np.empty(n_instances, dtype=np.int64)
+        geometry = np.empty(n_instances + 1, dtype=np.int64)
+        site_ids = np.empty(n_sites, dtype=np.int64)
+        points = np.empty((n_sites, self._site_dimensions(i)), dtype=np.float64)
+        self._call("gamut_exchange_support_catalog_nd", i, points.shape[1],
+                   _i64p(ids), ids.size, _i64p(geometry),
+                   geometry.size, _i64p(site_ids), site_ids.size, _f64p(points), points.size)
+        return units, ids, geometry, site_ids, points
+
+    def selection(self, name: str, rows: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """Inspect geometry by row, even for a support without fields.
+        Read changing_block() for nodes or changing_cell_block() for cells.
+        Each field block has its own instance IDs and row offsets."""
+        _array(rows, np.int64, 1, "row IDs")
+        i = self._find(SUPPORTS, name)
+        ids = np.empty(rows.size, dtype=np.int64)
+        offsets = np.empty(rows.size + 1, dtype=np.int64)
+        self._call("gamut_exchange_support_selection", i, _i64p(rows), rows.size, _i64p(ids),
+                   ids.size, _i64p(offsets), offsets.size, None)
+        return ids, offsets
+
+    def axis(self, name: str) -> tuple[str, str, np.ndarray | list[str]]:
+        """("coordinates", units, float64 coordinates) or ("labels", "",
+        labels) or ("index", "", integer positions) in stored order."""
+        i = self._find(AXES, name)
+        kind, units, n = C.c_int(), C.create_string_buffer(NAME_SIZE), _I64()
+        self._call("gamut_exchange_axis", i, None, 0, C.byref(kind), units, NAME_SIZE,
+                   C.byref(n))
+        kind_name = _AXIS_KINDS[kind.value]
+        if kind_name == "index":
+            positions = np.arange(n.value, dtype=np.int64)
+        elif kind_name == "coordinates":
+            positions = np.empty(n.value, dtype=np.float64)
+            self._call("gamut_exchange_axis_coordinates", i, _f64p(positions), positions.size)
+        else:
+            positions, label, length = [], C.create_string_buffer(NAME_SIZE), _SZ()
+            for k in range(n.value):
+                self._call("gamut_exchange_axis_label", i, k, label, NAME_SIZE, C.byref(length))
+                positions.append(label.raw[: length.value].decode("utf-8"))
+        return kind_name, units.value.decode("utf-8"), positions
+
+    def describe(self, name: str) -> tuple[str, str | None, list[tuple[str, str, int]]]:
+        """(units, support or None, dimensions) of any quantity. Each
+        dimension is (role, name, extent), role "row", "sites", "cells", "samples", "cell_samples"
+        (a changing support's, in place of rows and sites) or "axis", in
+        stored order."""
+        i = self._find(QUANTITIES, name)
+        units, support = C.create_string_buffer(NAME_SIZE), C.create_string_buffer(NAME_SIZE)
+        rank = _I64()
+        self._call("gamut_exchange_quantity_info", i, None, 0, units, NAME_SIZE, support,
+                   NAME_SIZE, C.byref(rank), None)
+        dims = []
+        for d in range(rank.value):
+            role, dim, extent = C.c_int(), C.create_string_buffer(NAME_SIZE), _I64()
+            self._call("gamut_exchange_quantity_dimension", i, d, C.byref(role), dim,
+                       NAME_SIZE, C.byref(extent))
+            dims.append((_ROLES[role.value], dim.value.decode("utf-8"), extent.value))
+        return units.value.decode("utf-8"), support.value.decode("utf-8") or None, dims
+
+    def block(self, name: str, rows: np.ndarray,
+              spans: dict[str, tuple[int, int]] | None = None) -> tuple[np.ndarray, np.ndarray]:
+        """Row or node values and reason codes in the requested row order.
+        Each span gives (start, count) along a named dimension."""
+        return self._read_block(name, None, rows, spans)
+
+    def cell_block(self, name: str, support: str, rows: np.ndarray,
+                   spans: dict[str, tuple[int, int]] | None = None) -> tuple[np.ndarray, np.ndarray]:
+        """Cell values and reason codes. A span on the support selects cells in storage order."""
+        return self._read_block(name, _text(support, "support"), rows, spans, cells=True)
+
+    def changing_block(self, name: str, support: str, rows: np.ndarray,
+                       spans: dict[str, tuple[int, int]] | None = None) -> ChangingBlock:
+        """Read one field on the expected support. Row k occupies samples
+        [row_offsets[k], row_offsets[k+1]) in instance_ids[k] site order.
+        Spans select only the fixed axes after the sample dimension."""
+        return self._read_block(name, _text(support, "support"), rows, spans)
+
+    def changing_cell_block(self, name: str, support: str, rows: np.ndarray,
+                            spans: dict[str, tuple[int, int]] | None = None) -> ChangingBlock:
+        """Read entire cell segments in request order with their instance IDs and offsets."""
+        return self._read_block(name, _text(support, "support"), rows, spans,
+                                cells=True, packed=True)
+
+    def _read_block(self, name, support, rows, spans, *, cells=False, packed=False):
+        _array(rows, np.int64, 1, "row IDs")
+        i = self._find(QUANTITIES, name)
+        rank = _I64()
+        self._call("gamut_exchange_quantity_info", i, None, 0, None, 0, None, 0,
+                   C.byref(rank), None)
+        if spans is None:
+            spans = {}
+        if type(spans) is not dict:
+            raise TypeError("spans must be a dictionary keyed by dimension")
+        items = []
+        for d, pair in spans.items():
+            if type(pair) not in (list, tuple) or len(pair) != 2:
+                raise TypeError(f"{d}: supply a (start, count) pair")
+            start, count = pair
+            items.append((_text(d, "dimension"), _int64(start, f"{d} start"),
+                          _int64(count, f"{d} count")))
+        span_array = (_Span * len(items))(*(_Span(*item) for item in items)) if items else None
+        extents = np.empty(rank.value, dtype=np.int64)
+        # Ask for dimensions before allocating either value plane.
+        dense = (cells and not packed) or support is None
+        reader = "gamut_exchange_typed_block"
+        if cells:
+            reader = "gamut_exchange_changing_cell_block" if packed else "gamut_exchange_cell_block"
+        tail = (None, None) if cells and dense else (None, 0, None, 0, None, None)
+        dtype = C.c_int()
+        self._call("gamut_exchange_quantity_dtype", i, C.byref(dtype))
+        args = (i, support, _i64p(rows), rows.size, span_array, len(items),
+                _i64p(extents), extents.size, dtype.value)
+        self._call(reader, *args, None, 0, None, 0, *tail)
+        shape = tuple(int(e) for e in extents)
+        values = np.empty(shape, dtype=_TYPES[dtype.value])
+        reasons = np.empty(shape, dtype=np.uint8)
+        output = (values.ctypes.data, values.size, _u8p(reasons), reasons.size)
+        if dense:
+            self._call(reader, *args, *output, *tail)
+            return values, reasons
+        ids = np.empty(rows.size, dtype=np.int64)
+        offsets = np.empty(rows.size + 1, dtype=np.int64)
+        self._call(reader, *args, *output, _i64p(ids), ids.size, _i64p(offsets), offsets.size,
+                   None, None)
+        return ChangingBlock(values, reasons, ids, offsets)
+
+    def support(self, name: str) -> tuple[str, np.ndarray, np.ndarray]:
+        """(units, site IDs, points [sites, dimensions]) of a fixed support. A
+        catalog needs moving_support() or catalog(), depending on its kind."""
+        i = self._find(SUPPORTS, name)
+        units, n = C.create_string_buffer(NAME_SIZE), _I64()
+        self._call("gamut_exchange_support", i, None, 0, units, NAME_SIZE, C.byref(n))
+        ids = np.empty(n.value, dtype=np.int64)
+        points = np.empty((n.value, self._site_dimensions(i)), dtype=np.float64)
+        self._call("gamut_exchange_support_sites_nd", i, points.shape[1],
+                   _i64p(ids), ids.size, _f64p(points),
+                   points.size)
+        return units.value.decode("utf-8"), ids, points
+
+    def quantity(self, name: str) -> tuple[str, str | None, np.ndarray]:
+        """(units, support or None, values [rows] or [rows, sites]) of a
+        scalar or a node field with no trailing axes on a fixed or moving support.
+        Use describe() and the corresponding block read for other shapes."""
+        i = self._find(QUANTITIES, name)
+        units, support = C.create_string_buffer(NAME_SIZE), C.create_string_buffer(NAME_SIZE)
+        n = _I64()
+        self._call("gamut_exchange_quantity", i, None, 0, units, NAME_SIZE, support, NAME_SIZE,
+                   C.byref(n))
+        values = np.empty(n.value, dtype=np.float64)
+        self._call("gamut_exchange_quantity_values", i, _f64p(values), values.size)
+        on = support.value.decode("utf-8") or None
+        if on is not None:
+            values = values.reshape(tuple(n for _, _, n in self.describe(name)[2]))
+        return units.value.decode("utf-8"), on, values
+
+    def attribution(self) -> Attribution | None:
+        """What a prediction from a model contract claims made it, or None
+        for any other study. The claim is its producer's; no reader
+        verifies it."""
+        view = C.POINTER(_Attribution)()
+        self._call("gamut_exchange_attribution_view", C.byref(view))
+        if not view:
+            return None
+        a = view.contents
+        return Attribution((a.model_id.decode("utf-8"), a.model_revision),
+                           (a.query_id.decode("utf-8"), a.query_revision),
+                           [_operation(a.operations[k]) for k in range(a.n_operations)])
+
+
+class _Owner:
+    """A handle released once, by release() or a with block, whose views
+    refuse every call afterwards."""
+
+    _release: str
+    _what: str
+
+    def __init__(self, lib: Library, handle: C.c_void_p, view, viewer: str):
+        self._lib, self._h, self._view = lib, handle, view
+        try:
+            lib.call(viewer, handle, C.byref(view))
+        except BaseException:
+            self.release()
+            raise
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.release()
+
+    def __del__(self) -> None:
+        if getattr(self, "_h", None) is not None:
+            self.release()
+
+    def release(self) -> None:
+        """Releases the handle and everything its views read, once; later
+        calls do nothing."""
+        h, self._h = self._h, None
+        if h is not None:
+            self._lib._fn[self._release](h)
+
+    def _live(self) -> C.c_void_p:
+        if self._h is None:
+            raise ValueError(f"this {self._what} has been released")
+        return self._h
+
+    def _contents(self):
+        self._live()
+        return self._view.contents
+
+
+class Contract(_Owner):
+    """An open model contract (gamut_exchange_contract*): a layout of no
+    rows and the operations that bind its quantities. Opening, reading or
+    copying it runs nothing."""
+
+    _release, _what = "gamut_exchange_contract_release", "contract"
+
+    def __init__(self, lib: Library, handle: C.c_void_p):
+        super().__init__(lib, handle, C.POINTER(_ContractSpec)(), "gamut_exchange_contract_view")
+
+    def identity(self) -> tuple[str, int]:
+        """The model's (file_id, revision)."""
+        spec = self._contents()
+        return spec.file_id.decode("utf-8"), spec.revision
+
+    def parent_revision(self) -> int | None:
+        spec = self._contents()
+        return spec.parent_revision if spec.has_parent else None
+
+    def layout(self) -> Study:
+        """A view of the declarations: quantities, supports, axes, labels and
+        constants, with the model's marking and notes."""
+        return Study(self._lib, C.c_void_p(self._contents().layout), self)
+
+    def operations(self) -> list[Operation]:
+        """Each operation's binding in name order, numbers None."""
+        spec = self._contents()
+        return [_operation(spec.operations[k]) for k in range(spec.n_operations)]
+
+    def numbers(self, operation: str) -> dict:
+        """A copy of the named operation's data, which only the application
+        interprets: arrays as stored, uint8 as raw bytes."""
+        spec = self._contents()
+        for k in range(spec.n_operations):
+            op = spec.operations[k]
+            if op.name.decode("utf-8") == operation:
+                return {} if not op.numbers else self._lib._numbers(op.numbers)
+        raise ValueError(f"the contract has no operation {safe(operation)}")
+
+    def copy(self, path: str | os.PathLike[str]) -> str:
+        """Publishes the whole contract unchanged at a new path. Returns the
+        library's notice after publication ("" when it has none)."""
+        self._live()
+        err = self._lib.call("gamut_exchange_create_contract", self._view, _path(path))
+        return err.message.decode("utf-8", "replace")
+
+    def prepare_request(self, query: Study, rows: np.ndarray, result_id: str,
+                        result_revision: int) -> Request:
+        """Checks a request to apply every operation to the rows of query
+        whose int64 IDs rows holds, in that order, for a result identified
+        as (result_id, result_revision). Nothing is computed. The request
+        stays valid after this contract and query are released."""
+        _array(rows, np.int64, 1, "row IDs")
+        h = _H()
+        self._lib.call("gamut_exchange_prepare_request", self._live(), query.handle, _i64p(rows),
+                       rows.size, _text(result_id, "result_id"),
+                       _int64(result_revision, "result_revision"), C.byref(h))
+        return Request(self._lib, h)
+
+
+class Request(_Owner):
+    """A checked request (gamut_exchange_request*): a snapshot that owns
+    everything it holds. The application computes from it and publishes
+    its answers; the library computes nothing."""
+
+    _release, _what = "gamut_exchange_request_release", "request"
+
+    def __init__(self, lib: Library, handle: C.c_void_p):
+        super().__init__(lib, handle, C.POINTER(_RequestInfo)(), "gamut_exchange_request_view")
+
+    def inputs(self) -> Study:
+        """A view of the selected study: the requested rows in order, each
+        input with the contract's declaration and the query's values, the
+        supports, axes and labels they use, and the contract's constants.
+        It has no identity and is read-only."""
+        return Study(self._lib, C.c_void_p(self._contents().inputs), self)
+
+    def rows(self) -> np.ndarray:
+        """The requested row IDs in the requested order."""
+        info = self._contents()
+        return _copied(info.rows, info.n_rows)
+
+    def expected(self) -> list[Expected]:
+        """Each result in the contract layout's order, as an answer must
+        declare it."""
+        info = self._contents()
+        out = []
+        for k in range(info.n_answers):
+            a = info.answers[k]
+            dims = [a.dimensions[d] for d in range(a.rank)]
+            out.append(Expected(a.result.decode("utf-8"), a.units.decode("utf-8"),
+                                np.dtype(_TYPES[a.dtype]),
+                                [(_ROLES[d.role], d.name.decode("utf-8"), d.extent) for d in dims],
+                                _copied(a.entities, a.n_entities) if a.n_entities else None))
+        return out
+
+    def model(self) -> tuple[str, int]:
+        info = self._contents()
+        return info.model_id.decode("utf-8"), info.model_revision
+
+    def query(self) -> tuple[str, int]:
+        info = self._contents()
+        return info.query_id.decode("utf-8"), info.query_revision
+
+    def result(self) -> tuple[str, int]:
+        info = self._contents()
+        return info.result_id.decode("utf-8"), info.result_revision
+
+    def publish(self, rows: np.ndarray, answers: list[Answer] | tuple[Answer, ...],
+                path: str | os.PathLike[str]) -> str:
+        """Publishes one answer per result, in any order, for the request's
+        rows in its order, with an attribution naming both sources and every
+        binding. Returns the library's notice after publication ("" when it
+        has none). A refusal publishes nothing and leaves the request as it
+        was, to answer again."""
+        _array(rows, np.int64, 1, "row IDs")
+        if type(answers) not in (list, tuple):
+            raise TypeError("answers: supply an ordered list or tuple")
+        given, keep = (_Answer * len(answers))(), []
+        for slot, a in zip(given, answers):
+            if type(a) is not Answer:
+                raise TypeError("each answer is an Answer")
+            what = _text(a.result, "result").decode("utf-8")
+            code = _dtype_code(what, a.values)
+            dims = _dimensions(a.dimensions, what)
+            shape = tuple(d.extent for d in dims)
+            _array(a.values, _TYPES[code], len(shape), f"{what} values")
+            if a.values.shape != shape:
+                raise ValueError(f"{what}: values of shape {a.values.shape} given for the declared "
+                                 f"extents {shape} (nothing is reshaped)")
+            dimensions = (_Dimension * len(dims))(*dims) if dims else None
+            entities = a.entities
+            if entities is not None:
+                _array(entities, np.int64, 1, f"{what} entity IDs")
+            slot.result, slot.units = _text(a.result, "result"), _text(a.units, f"{what} units")
+            slot.dimensions, slot.rank = dimensions, len(dims)
+            slot.entities = None if entities is None or not entities.size else _i64p(entities)
+            slot.n_entities = 0 if entities is None else entities.size
+            slot.dtype, slot.n_values, slot.values = code, a.values.size, a.values.ctypes.data
+            keep.append((dims, dimensions, entities, a.values))
+        err = self._lib.call("gamut_exchange_publish_prediction", self._live(), _i64p(rows),
+                             rows.size, given, len(given), _path(path))
+        return err.message.decode("utf-8", "replace")

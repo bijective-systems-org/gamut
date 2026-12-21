@@ -18,6 +18,7 @@ Runnable examples of the `gamut-draft/2` interfaces. The
 | [regions.py](regions.py) | find inlet edges and their vertex IDs before the first run |
 | [components.py](components.py) | find the same vector component under two different field names |
 | [coupled.py](coupled.py) | two supports, a revision and a model contract for the C application |
+| [receiver.py](receiver.py) | request the same rows and check the prediction through `gamut.exchange` |
 | [receiver.cpp](receiver.cpp) | create a study and a model contract, compute heat flux in C++ and check the saved prediction |
 | [moving_grid.py](moving_grid.py) | find temperatures at a beam tip across cases that share two shapes |
 | [remeshing.py](remeshing.py) | find the outlet cell on two pipe grids and read its pressure in three cases |
@@ -25,8 +26,9 @@ Runnable examples of the `gamut-draft/2` interfaces. The
 | [model_inputs.c](model_inputs.c) | read the length, units and bounds of a model input without running it |
 | [boundary_model.c](boundary_model.c) | distinguish two boundary fields from a wall profile of the same length |
 | [evaluate_model.c](evaluate_model.c) | the application that interprets `example.affine/1` and supplies predictions |
-| [exchange_ctypes.py](exchange_ctypes.py) | the ctypes glue the Python examples share |
+| [exchange_ctypes.py](exchange_ctypes.py) | load the Python layer from this source tree |
 | [glue_test.py](glue_test.py) | checks that the glue refuses arrays it cannot pass faithfully, dense and packed |
 
-The glue converts types and nothing more. Gamut checks the exchange. Each example checks its own model data.
-It is written for these examples and is not a Python package.
+Start with [the Python receiver](../README.md#use-the-same-contract-from-python)
+to use the package. The other Python examples load the same layer directly
+from this checkout and take the path to the library as an argument.
