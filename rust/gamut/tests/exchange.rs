@@ -2,13 +2,15 @@
 //! GAMUT_EXPERIMENTAL_EXCHANGE=ON: a study read back exactly, the shapes the
 //! core plans and this module holds values to, refusals that change nothing,
 //! a model contract inspected and applied, with a request that outlives its
-//! sources and answers corrected after a refusal, and cells and row labels
-//! carried exactly through a study and a request.
+//! sources and answers corrected after a refusal, cells and row labels
+//! carried exactly through a study and a request, and moving and changing
+//! geometry with its cells and packed fields.
 use std::path::Path;
 
 use gamut::exchange::{
-    self, Answer, Axis, Cells, Code, Codes, Collection, Dimension, Dtype, Identity, Numbers,
-    NumbersView, Operation, Reader, Reason, Role, RowLabel, Span, Study, StudyView,
+    self, Answer, Axis, Catalog, Cells, ChangingCells, Code, Codes, Collection, Dimension, Dtype,
+    Identity, MovingSupport, Numbers, NumbersView, Operation, Reader, Reason, Role, RowLabel,
+    Selection, Span, Study, StudyView, SupportInfo, SupportKind,
 };
 
 // A folder of its own per test, removed at the end.
@@ -1269,4 +1271,512 @@ fn a_request_carries_cells_and_categories() {
         Codes::Int64(vec![0, 1])
     );
     assert_eq!(prediction.cells("plate").unwrap(), Some(plate_cells()));
+}
+
+// --- moving and changing geometry ------------------------------------------------------
+
+const LINE: u8 = 3; // VTK_LINE
+const VERTEX: u8 = 1; // VTK_VERTEX
+const SHAPES: [&str; 2] = ["straight", "bent"];
+const PIPE_SELECTORS: [i64; 3] = [1, 0, 1];
+
+// A beam of four sites in three coordinates at two instances; rows take
+// catalog positions 0, 1, 0, whose IDs 1, 0, 1 are their codes in "shape".
+// Position i, site j, coordinate d: 100 i + 10 j + d.
+fn beam() -> MovingSupport {
+    MovingSupport {
+        units: "m".into(),
+        shape: vec![2, 4, 3],
+        instance_ids: vec![1, 0],
+        site_ids: vec![10, 15, 20, LARGE_ROW],
+        points: (0..24)
+            .map(|n| f64::from(100 * (n / 12) + 10 * (n / 3 % 4) + n % 3))
+            .collect(),
+        selectors: vec![0, 1, 0],
+        group: Some("shape".into()),
+    }
+}
+
+// A pipe of instance LARGE_ROW (sites 1, 2) and instance 4 (sites 1, 2, 3);
+// rows LARGE_ROW, 3 and 8 take positions 1, 0, 1: 3 + 2 + 3 sampled sites.
+fn pipe() -> Catalog {
+    Catalog {
+        units: "m".into(),
+        dimensions: 1,
+        instance_ids: vec![LARGE_ROW, 4],
+        geometry: vec![0, 2, 5],
+        site_ids: vec![1, 2, 1, 2, 3],
+        points: vec![0.0, 2.0, 0.0, 1.0, 2.0],
+        group: None,
+    }
+}
+
+// Instance LARGE_ROW owns one line, instance 4 two: 2 + 1 + 2 sampled cells.
+// Cell 4 recurs, local to each instance.
+fn pipe_cells() -> ChangingCells {
+    ChangingCells {
+        cells: Cells {
+            ids: vec![4, 4, 9],
+            types: vec![LINE; 3],
+            offsets: vec![0, 2, 4, 6],
+            node_ids: vec![1, 2, 1, 2, 2, 3],
+        },
+        instance_offsets: vec![0, 1, 3],
+    }
+}
+
+// Probes of one site in two coordinates, the one instance every row takes.
+fn probes() -> Catalog {
+    Catalog {
+        units: "m".into(),
+        dimensions: 2,
+        instance_ids: vec![0],
+        geometry: vec![0, 1],
+        site_ids: vec![LARGE_ROW],
+        points: vec![0.5, 0.25],
+        group: None,
+    }
+}
+
+fn supports(s: &StudyView) -> usize {
+    s.names(Collection::Supports).unwrap().len()
+}
+
+// No two extents a transposition could swap are equal, instances are reused,
+// rows are read in other orders, and IDs above 2^53 stay exact.
+#[test]
+fn moving_and_changing_geometry_reads_back_exactly() {
+    let dir = Folder::new("geometry");
+    let path = dir.path("geometry.nc");
+    let rows = [LARGE_ROW, 3, 8];
+    // row r, site j: 300 + 10 r + j
+    let temperature: Vec<f64> = (0..3)
+        .flat_map(|r| (0..4).map(move |j| f64::from(300 + 10 * r + j)))
+        .collect();
+    // sample n, station k: 10 n + k
+    let t_pipe: Vec<f32> = (0..8)
+        .flat_map(|n| (0..2).map(move |k| (10 * n + k) as f32))
+        .collect();
+    let stress = [1.5f32, 2.5, 3.5, 4.5, 5.5, 6.5];
+    let pressure = [108.0, 103.0, f64::NAN, 114.0, 106.0];
+    {
+        let mut s = Study::new().unwrap();
+        s.set_text("marking", Some(MARKING)).unwrap();
+        s.set_rows(&rows).unwrap();
+        s.add_row_label("shape", "group", &SHAPES, &[1i64, 0, 1])
+            .unwrap();
+        s.add_index_axis("k", 2).unwrap();
+        s.add_coordinate_axis("band", "Hz", &[]).unwrap();
+
+        // This module holds the points' arrangement; the core, their count.
+        let add_beam = |s: &mut Study, shape: &[usize], points: &[f64]| {
+            let moved = MovingSupport {
+                shape: shape.to_vec(),
+                points: points.to_vec(),
+                ..beam()
+            };
+            refused(s.add_moving_support("beam", &moved))
+        };
+        let points = beam().points;
+        assert_eq!(add_beam(&mut s, &[4, 2, 3], &points), "error");
+        assert_eq!(add_beam(&mut s, &[2, 12], &points), "error");
+        assert_ne!(add_beam(&mut s, &[2, 4, 2], &points), "");
+        assert_ne!(add_beam(&mut s, &[2, 4, 3], &points[1..]), "");
+        assert_eq!(supports(&s), 0);
+        s.add_moving_support("beam", &beam()).unwrap();
+        assert_eq!(s.cells("beam").unwrap(), None);
+        s.set_cells(
+            "beam",
+            &[5, LARGE_ROW],
+            &[LINE, VERTEX],
+            &[0, 2, 3],
+            &[20, 10, LARGE_ROW],
+        )
+        .unwrap();
+
+        let add_pipe = |s: &mut Study, catalog: &Catalog, selectors: &[i64]| {
+            refused(s.add_changing_support("pipe", catalog, selectors))
+        };
+        let short = Catalog {
+            geometry: vec![0, 5],
+            ..pipe()
+        };
+        assert_ne!(add_pipe(&mut s, &short, &PIPE_SELECTORS), "");
+        let few = Catalog {
+            points: vec![0.0, 2.0, 0.0, 1.0],
+            ..pipe()
+        };
+        assert_ne!(add_pipe(&mut s, &few, &PIPE_SELECTORS), "");
+        assert_ne!(add_pipe(&mut s, &pipe(), &PIPE_SELECTORS[..2]), "");
+        assert_eq!(supports(&s), 1);
+        s.add_changing_support("pipe", &pipe(), &PIPE_SELECTORS)
+            .unwrap();
+        let set_pipe_cells = |s: &mut Study, bounds: &[i64], types: &[u8]| {
+            let c = pipe_cells().cells;
+            refused(s.set_changing_cells("pipe", bounds, &c.ids, types, &c.offsets, &c.node_ids))
+        };
+        assert_ne!(set_pipe_cells(&mut s, &[0, 3], &[LINE; 3]), "");
+        assert_ne!(set_pipe_cells(&mut s, &[0, 1, 3], &[LINE; 2]), "");
+        assert_ne!(
+            refused(s.set_cells("pipe", &[4], &[LINE], &[0, 2], &[1, 2])),
+            ""
+        );
+        assert_eq!(s.changing_cells("pipe").unwrap(), None);
+        assert_eq!(set_pipe_cells(&mut s, &[0, 1, 3], &[LINE; 3]), "");
+        s.add_changing_support("probes", &probes(), &[0, 0, 0])
+            .unwrap();
+
+        // Packed values have no row dimension: samples or cell samples, then
+        // axes.
+        let cell_samples = s
+            .quantity("pressure", "kPa")
+            .on_cells("pipe")
+            .plan::<f64>()
+            .unwrap();
+        assert_eq!(cell_samples.roles, [Role::CellSample]);
+        assert_eq!(cell_samples.shape, [5]);
+        let samples = s
+            .quantity("T_pipe", "K")
+            .on("pipe")
+            .axes(&["k"])
+            .plan::<f32>()
+            .unwrap();
+        assert_eq!(samples.roles, [Role::Sample, Role::Axis]);
+        assert_eq!(samples.shape, [8, 2]);
+        let t = |s: &mut Study, shape: &[usize], values: &[f32]| {
+            refused(
+                s.quantity("T_pipe", "K")
+                    .on("pipe")
+                    .axes(&["k"])
+                    .add(shape, values),
+            )
+        };
+        assert_eq!(t(&mut s, &[2, 8], &t_pipe), "error");
+        assert_ne!(t(&mut s, &[8, 2], &t_pipe[1..]), "");
+        assert_eq!(
+            refused(
+                s.quantity("pressure", "kPa")
+                    .on_cells("pipe")
+                    .add(&[8], &[1.0f64; 8])
+            ),
+            "error"
+        );
+        assert_ne!(
+            refused(
+                s.quantity("pressure", "kPa")
+                    .on_cells("pipe")
+                    .add(&[5], &pressure)
+            ),
+            ""
+        );
+        assert_eq!(
+            refused(
+                s.quantity("temperature", "K")
+                    .on("beam")
+                    .add(&[4, 3], &temperature)
+            ),
+            "error"
+        );
+        assert_eq!(
+            refused(
+                s.quantity("stress", "Pa")
+                    .on_cells("beam")
+                    .add(&[2, 3], &stress)
+            ),
+            "error"
+        );
+        assert_eq!(quantities(&s), 0);
+        s.quantity("temperature", "K")
+            .on("beam")
+            .add(&[3, 4], &temperature)
+            .unwrap();
+        s.quantity("stress", "Pa")
+            .on_cells("beam")
+            .add(&[3, 2], &stress)
+            .unwrap();
+        assert_eq!(t(&mut s, &[8, 2], &t_pipe), "");
+        let failed = [
+            Reason::Present,
+            Reason::Present,
+            Reason::Failed,
+            Reason::Present,
+            Reason::Present,
+        ];
+        s.quantity("pressure", "kPa")
+            .on_cells("pipe")
+            .add_with_reasons(&[5], &pressure, &failed)
+            .unwrap();
+        s.quantity("silent", "Pa")
+            .on("pipe")
+            .axes(&["band"])
+            .add::<f64>(&[8, 0], &[])
+            .unwrap();
+        assert!(published_notice(&s.create(&path).unwrap()));
+    }
+
+    let s = exchange::open(&path).unwrap();
+    assert_eq!(
+        s.support_info("beam").unwrap(),
+        SupportInfo {
+            kind: SupportKind::Moving,
+            units: "m".into(),
+            dimensions: 3,
+            n_instances: 2,
+            n_sites: 4,
+            n_samples: 0
+        }
+    );
+    assert_eq!(
+        s.support_info("pipe").unwrap(),
+        SupportInfo {
+            kind: SupportKind::Changing,
+            units: "m".into(),
+            dimensions: 1,
+            n_instances: 2,
+            n_sites: 5,
+            n_samples: 8
+        }
+    );
+
+    let beam_read = s.moving_support("beam").unwrap();
+    assert_eq!(bits64(&beam_read.points), bits64(&beam().points));
+    assert_eq!(beam_read, beam());
+    assert_eq!(s.catalog("pipe").unwrap(), pipe());
+    assert_eq!(s.catalog("probes").unwrap(), probes());
+    // Each kind has its own reader.
+    assert_ne!(refused(s.moving_support("pipe")), "");
+    assert_ne!(refused(s.catalog("beam")), "");
+    assert_ne!(refused(s.support("beam")), "");
+    assert_ne!(refused(s.support("pipe")), "");
+
+    // The geometry of rows in the caller's order, with or without a field.
+    let picked = s.selection("pipe", &[3, 8]).unwrap();
+    assert_eq!(
+        picked,
+        Selection {
+            instance_ids: vec![LARGE_ROW, 4],
+            row_offsets: vec![0, 2, 5]
+        }
+    );
+    assert_eq!(
+        s.selection("pipe", &[8, 3]).unwrap(),
+        Selection {
+            instance_ids: vec![4, LARGE_ROW],
+            row_offsets: vec![0, 3, 5]
+        }
+    );
+    assert_eq!(
+        s.selection("probes", &rows).unwrap(),
+        Selection {
+            instance_ids: vec![0; 3],
+            row_offsets: vec![0, 1, 2, 3]
+        }
+    );
+    assert_eq!(
+        s.selection("pipe", &[]).unwrap(),
+        Selection {
+            instance_ids: Vec::new(),
+            row_offsets: vec![0]
+        }
+    );
+    assert_ne!(refused(s.selection("pipe", &[3, 3])), "");
+    assert_ne!(refused(s.selection("pipe", &[5])), "");
+    assert_ne!(refused(s.selection("beam", &[3])), "");
+
+    assert_eq!(
+        s.cells("beam").unwrap(),
+        Some(Cells {
+            ids: vec![5, LARGE_ROW],
+            types: vec![LINE, VERTEX],
+            offsets: vec![0, 2, 3],
+            node_ids: vec![20, 10, LARGE_ROW],
+        })
+    );
+    assert_eq!(s.changing_cells("pipe").unwrap(), Some(pipe_cells()));
+    assert_eq!(s.changing_cells("probes").unwrap(), None);
+    assert_ne!(refused(s.cells("pipe")), "");
+    assert_ne!(refused(s.changing_cells("beam")), "");
+
+    let d = s.describe("T_pipe").unwrap();
+    assert_eq!(
+        d.dimensions,
+        [
+            Dimension {
+                role: Role::Sample,
+                name: "pipe".into(),
+                extent: 8
+            },
+            Dimension {
+                role: Role::Axis,
+                name: "k".into(),
+                extent: 2
+            }
+        ]
+    );
+
+    // Fields in their support's order; a packed block carries its own
+    // selection.
+    let tip = s
+        .block::<f64>(
+            "temperature",
+            &[8, LARGE_ROW],
+            &[Span {
+                dimension: "beam",
+                start: 3,
+                count: 1,
+            }],
+        )
+        .unwrap();
+    assert_eq!(tip.shape, [2, 1]);
+    assert_eq!(tip.values, [323.0, 303.0]);
+    let load = s
+        .cell_block::<f32>(
+            "stress",
+            "beam",
+            &[3],
+            &[Span {
+                dimension: "beam",
+                start: 1,
+                count: 1,
+            }],
+        )
+        .unwrap();
+    assert_eq!(load.shape, [1, 1]);
+    assert_eq!(load.values, [4.5]);
+    let wall = s
+        .changing_block::<f32>(
+            "T_pipe",
+            "pipe",
+            &[3, 8],
+            &[Span {
+                dimension: "k",
+                start: 1,
+                count: 1,
+            }],
+        )
+        .unwrap();
+    assert_eq!(wall.block.shape, [5, 1]);
+    assert_eq!(wall.block.values, [31.0, 41.0, 51.0, 61.0, 71.0]);
+    assert_eq!(wall.selection, picked);
+    // Two rows on instance 4, the later first: each row's samples stay whole.
+    let ends = s
+        .changing_block::<f32>("T_pipe", "pipe", &[8, LARGE_ROW], &[])
+        .unwrap();
+    assert_eq!(ends.block.shape, [6, 2]);
+    assert_eq!(
+        ends.block.values,
+        [50.0, 51.0, 60.0, 61.0, 70.0, 71.0, 0.0, 1.0, 10.0, 11.0, 20.0, 21.0]
+    );
+    assert_eq!(
+        ends.selection,
+        Selection {
+            instance_ids: vec![4, 4],
+            row_offsets: vec![0, 3, 6]
+        }
+    );
+    // Cell fields have their own offsets, in cell samples.
+    let lost = s
+        .changing_cell_block::<f64>("pressure", "pipe", &[8, 3], &[])
+        .unwrap();
+    assert_eq!(lost.block.shape, [3]);
+    assert_eq!(lost.block.n_missing, 1);
+    assert_eq!(lost.block.values[..2], [114.0, 106.0]);
+    assert!(lost.block.values[2].is_nan());
+    assert_eq!(
+        lost.block.reasons,
+        [Reason::Present, Reason::Present, Reason::Failed]
+    );
+    assert_eq!(
+        lost.selection,
+        Selection {
+            instance_ids: vec![4, LARGE_ROW],
+            row_offsets: vec![0, 2, 3]
+        }
+    );
+    // Zero rows keep the one offset and the fixed axes; an axis of no
+    // positions still gives each row its place.
+    let none = s.changing_block::<f32>("T_pipe", "pipe", &[], &[]).unwrap();
+    assert_eq!(none.block.shape, [0, 2]);
+    assert!(none.block.values.is_empty());
+    assert_eq!(none.selection, s.selection("pipe", &[]).unwrap());
+    let silent = s
+        .changing_block::<f64>("silent", "pipe", &[3, 8], &[])
+        .unwrap();
+    assert_eq!(silent.block.shape, [5, 0]);
+    assert!(silent.block.values.is_empty());
+    assert_eq!(silent.selection, picked);
+
+    // Each reader takes its own kind of field, on its own support, in its own
+    // type, for whole rows each named once.
+    let first_sample = [Span {
+        dimension: "pipe",
+        start: 0,
+        count: 1,
+    }];
+    assert_ne!(
+        refused(s.changing_block::<f32>("T_pipe", "pipe", &[3], &first_sample)),
+        ""
+    );
+    assert_ne!(
+        refused(s.changing_block::<f32>("T_pipe", "pipe", &[3, 3], &[])),
+        ""
+    );
+    assert_ne!(
+        refused(s.changing_block::<f64>("T_pipe", "pipe", &[3], &[])),
+        ""
+    );
+    assert_ne!(
+        refused(s.changing_block::<f32>("T_pipe", "probes", &[3], &[])),
+        ""
+    );
+    assert_ne!(
+        refused(s.changing_block::<f64>("pressure", "pipe", &[3], &[])),
+        ""
+    );
+    assert_ne!(
+        refused(s.changing_cell_block::<f32>("T_pipe", "pipe", &[3], &[])),
+        ""
+    );
+    assert_ne!(
+        refused(s.changing_cell_block::<f64>("pressure", "probes", &[3], &[])),
+        ""
+    );
+    assert_ne!(
+        refused(s.cell_block::<f64>("pressure", "pipe", &[3], &[])),
+        ""
+    );
+    assert_ne!(refused(s.block::<f32>("T_pipe", &[3], &[])), "");
+    assert_ne!(
+        refused(s.changing_block::<f64>("temperature", "beam", &[3], &[])),
+        ""
+    );
+
+    // What a reader gives, the builder takes.
+    let mut again = Study::new().unwrap();
+    again.set_rows(&rows).unwrap();
+    again
+        .add_row_label("shape", "group", &SHAPES, &[1i64, 0, 1])
+        .unwrap();
+    again.add_moving_support("beam", &beam_read).unwrap();
+    again
+        .add_changing_support("pipe", &s.catalog("pipe").unwrap(), &PIPE_SELECTORS)
+        .unwrap();
+    assert_eq!(again.moving_support("beam").unwrap(), beam());
+    assert_eq!(again.catalog("pipe").unwrap(), pipe());
+
+    // An empty catalog, which only a study of no rows holds.
+    let mut empty = Study::new().unwrap();
+    empty.set_rows(&[]).unwrap();
+    let nothing = Catalog {
+        units: "m".into(),
+        dimensions: 2,
+        instance_ids: Vec::new(),
+        geometry: vec![0],
+        site_ids: Vec::new(),
+        points: Vec::new(),
+        group: None,
+    };
+    empty.add_changing_support("none", &nothing, &[]).unwrap();
+    assert_eq!(empty.catalog("none").unwrap(), nothing);
+    assert_eq!(empty.selection("none", &[]).unwrap().row_offsets, [0]);
 }

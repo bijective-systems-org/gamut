@@ -15,8 +15,9 @@
 //! A refused call returns an [`Error`] with the draft's rule ("X12", "P9")
 //! and path. This module refuses, with no rule, only what C cannot see: a
 //! string holding a NUL byte, which C would cut short; values whose shape is
-//! not the one the core plans for them; a dictionary entry read as another
-//! kind or element type. The core decides everything else.
+//! not the one the core plans for them, or a moving support's points not
+//! arranged [instances, sites, dimensions]; a dictionary entry read as
+//! another kind or element type. The core decides everything else.
 //!
 //! Values keep their element type (f64, f32 or i64), and a row label's codes
 //! their width (i32 or i64). Values travel in C order with their shape, the
@@ -311,6 +312,24 @@ impl<T> Block<T> {
     }
 }
 
+/// The rows requested of a changing support, in the request's order: row k
+/// takes the instance `instance_ids[k]` and the positions
+/// `row_offsets[k]..row_offsets[k + 1]` of the packed dimension, its sites
+/// for [`StudyView::selection`] and a node field, its cells for a cell field.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Selection {
+    pub instance_ids: Vec<i64>,
+    pub row_offsets: Vec<i64>,
+}
+
+/// A block of a field on a changing support, with the selection that copied
+/// it: its first dimension is the requested rows' samples or cell samples.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChangingBlock<T> {
+    pub block: Block<T>,
+    pub selection: Selection,
+}
+
 /// Positions `start..start + count` of the dimension named `dimension`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Span<'a> {
@@ -328,6 +347,74 @@ pub struct Support {
     pub points: Vec<f64>,
 }
 
+/// What varies between the rows of a support: nothing, the positions of
+/// its sites, or the sites themselves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SupportKind {
+    /// Read with [`StudyView::support`].
+    Fixed,
+    /// Read with [`StudyView::moving_support`].
+    Moving,
+    /// Read with [`StudyView::catalog`].
+    Changing,
+}
+
+impl SupportKind {
+    fn of(code: c_int) -> Result<SupportKind> {
+        match code {
+            x::GAMUT_EXCHANGE_FIXED_SUPPORT => Ok(SupportKind::Fixed),
+            x::GAMUT_EXCHANGE_MOVING_SUPPORT => Ok(SupportKind::Moving),
+            x::GAMUT_EXCHANGE_CHANGING_SUPPORT => Ok(SupportKind::Changing),
+            _ => Err(unknown("support kind", code)),
+        }
+    }
+}
+
+/// Any support, to choose its reader: its kind, units and coordinates per
+/// site. A moving or changing support has `n_instances` instances, a fixed
+/// one none; `n_sites` counts the site IDs stored; `n_samples`, on a
+/// changing support alone, the sites its rows select in all.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SupportInfo {
+    pub kind: SupportKind,
+    pub units: String,
+    pub dimensions: usize,
+    pub n_instances: usize,
+    pub n_sites: usize,
+    pub n_samples: usize,
+}
+
+/// A moving support: one set of site IDs and, per instance, a position for
+/// each, points of shape [instances, sites, dimensions] in C order. Row r
+/// takes the positions at catalog position `selectors[r]`. With a group,
+/// that instance's ID is the row's code in the group's row label.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MovingSupport {
+    pub units: String,
+    pub shape: Vec<usize>,
+    pub instance_ids: Vec<i64>,
+    pub site_ids: Vec<i64>,
+    pub points: Vec<f64>,
+    pub selectors: Vec<i64>,
+    pub group: Option<String>,
+}
+
+/// A changing support's catalog: instance k, with the ID `instance_ids[k]`,
+/// holds the sites `site_ids[geometry[k]..geometry[k + 1]]`, points as
+/// sites x dimensions in C order. A site ID has meaning within its instance
+/// alone. With a group, each row's code in it is the ID of the instance the
+/// row selects.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Catalog {
+    pub units: String,
+    pub dimensions: usize,
+    pub instance_ids: Vec<i64>,
+    pub geometry: Vec<i64>,
+    pub site_ids: Vec<i64>,
+    pub points: Vec<f64>,
+    pub group: Option<String>,
+}
+
 /// The cells of a fixed or moving support in stored order: cell k, with the
 /// ID `ids[k]` and the VTK type `types[k]`, joins the site IDs
 /// `node_ids[offsets[k]..offsets[k + 1]]` in order.
@@ -337,6 +424,27 @@ pub struct Cells {
     pub types: Vec<u8>,
     pub offsets: Vec<i64>,
     pub node_ids: Vec<i64>,
+}
+
+impl Cells {
+    // Buffers for n cells joining refs site IDs.
+    fn sized(n: usize, refs: usize) -> Cells {
+        Cells {
+            ids: vec![0; n],
+            types: vec![0; n],
+            offsets: vec![0; n + 1],
+            node_ids: vec![0; refs],
+        }
+    }
+}
+
+/// The cells of a changing support in catalog order: instance i owns the
+/// cells `instance_offsets[i]..instance_offsets[i + 1]`. Cell and node IDs
+/// are local to their instance.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChangingCells {
+    pub cells: Cells,
+    pub instance_offsets: Vec<i64>,
 }
 
 /// A row label's codes, one per row in row order, in the width they are
@@ -435,6 +543,17 @@ pub struct Attribution {
 #[derive(Debug)]
 pub struct StudyView {
     _opaque: PhantomData<UnsafeCell<*mut ()>>,
+}
+
+// How a block is read: row values or a node field on fixed or moving sites,
+// a cell field on the named fixed or moving support, or a node or cell field
+// packed on the named changing support.
+#[derive(Clone, Copy)]
+enum BlockReader<'a> {
+    Dense,
+    Cells(&'a str),
+    Changing(&'a str),
+    ChangingCells(&'a str),
 }
 
 impl StudyView {
@@ -724,7 +843,9 @@ impl StudyView {
         rows: &[i64],
         spans: &[Span<'_>],
     ) -> Result<Block<T>> {
-        self.read_block(name, None, rows, spans)
+        Ok(self
+            .read_block(name, BlockReader::Dense, rows, spans)?
+            .block)
     }
 
     /// A cell field on `support`, the fixed or moving support it must be on,
@@ -737,19 +858,59 @@ impl StudyView {
         rows: &[i64],
         spans: &[Span<'_>],
     ) -> Result<Block<T>> {
-        self.read_block(name, Some(support), rows, spans)
+        Ok(self
+            .read_block(name, BlockReader::Cells(support), rows, spans)?
+            .block)
     }
 
-    // A block of row values or a node field, or of a cell field on `cells`.
+    /// A node field on `support`, the changing support it must be on, for
+    /// the rows whose IDs `rows` holds, in that order. Each row brings all
+    /// its sampled sites, so a span selects a fixed axis only.
+    pub fn changing_block<T: Value>(
+        &self,
+        name: &str,
+        support: &str,
+        rows: &[i64],
+        spans: &[Span<'_>],
+    ) -> Result<ChangingBlock<T>> {
+        self.read_block(name, BlockReader::Changing(support), rows, spans)
+    }
+
+    /// A cell field on `support`, the changing support it must be on, as
+    /// [`StudyView::changing_block`], with its own offsets in cell samples.
+    pub fn changing_cell_block<T: Value>(
+        &self,
+        name: &str,
+        support: &str,
+        rows: &[i64],
+        spans: &[Span<'_>],
+    ) -> Result<ChangingBlock<T>> {
+        self.read_block(name, BlockReader::ChangingCells(support), rows, spans)
+    }
+
+    // A block as `how` reads it; the selection is empty unless packed.
     fn read_block<T: Value>(
         &self,
         name: &str,
-        cells: Option<&str>,
+        how: BlockReader<'_>,
         rows: &[i64],
         spans: &[Span<'_>],
-    ) -> Result<Block<T>> {
+    ) -> Result<ChangingBlock<T>> {
         let (s, index) = (self.handle(), self.find(Collection::Quantities, name)?);
-        let cells = cells.map(c).transpose()?;
+        let support = match how {
+            BlockReader::Dense => None,
+            BlockReader::Cells(on) => Some(on),
+            BlockReader::Changing(on) => Some(on),
+            BlockReader::ChangingCells(on) => Some(on),
+        };
+        let support = support.map(c).transpose()?;
+        let on = support.as_ref().map_or(ptr::null(), |s| s.as_ptr());
+        let packed = !matches!(how, BlockReader::Dense | BlockReader::Cells(_));
+        let reader = if matches!(how, BlockReader::ChangingCells(_)) {
+            x::gamut_exchange_changing_cell_block
+        } else {
+            x::gamut_exchange_typed_block
+        };
         let mut rank = 0;
         call(|e| unsafe {
             x::gamut_exchange_quantity_info(
@@ -782,40 +943,17 @@ impl StudyView {
                 })
             })
             .collect::<Result<Vec<_>>>()?;
-        // The shape first, with no buffers, then the values into buffers of
-        // exactly that size.
-        let read = |values: &mut [T], reasons: &mut [u8]| -> Result<(Vec<i64>, i64, i64)> {
+        // The shape first, with no buffers, then the values, and the selection
+        // of a packed block, into buffers of exactly that size.
+        let read = |values: &mut [T], reasons: &mut [u8], ids: &mut [i64], offsets: &mut [i64]| {
             let mut extents = vec![0; rank];
             let (mut n, mut missing) = (0, 0);
             call(|e| unsafe {
-                match &cells {
-                    None => x::gamut_exchange_typed_block(
+                if let BlockReader::Cells(_) = how {
+                    return x::gamut_exchange_cell_block(
                         s,
                         index,
-                        ptr::null(),
-                        rows.as_ptr(),
-                        count(rows.len()),
-                        spans.as_ptr(),
-                        count(spans.len()),
-                        extents.as_mut_ptr(),
-                        count(rank),
-                        T::DTYPE,
-                        out(values).cast(),
-                        count(values.len()),
-                        out(reasons),
-                        count(reasons.len()),
-                        ptr::null_mut(),
-                        0,
-                        ptr::null_mut(),
-                        0,
-                        &mut n,
-                        &mut missing,
-                        e,
-                    ),
-                    Some(support) => x::gamut_exchange_cell_block(
-                        s,
-                        index,
-                        support.as_ptr(),
+                        on,
                         rows.as_ptr(),
                         count(rows.len()),
                         spans.as_ptr(),
@@ -830,17 +968,55 @@ impl StudyView {
                         &mut n,
                         &mut missing,
                         e,
-                    ),
+                    );
                 }
-            })?;
-            Ok((extents, n, missing))
+                reader(
+                    s,
+                    index,
+                    on,
+                    rows.as_ptr(),
+                    count(rows.len()),
+                    spans.as_ptr(),
+                    count(spans.len()),
+                    extents.as_mut_ptr(),
+                    count(rank),
+                    T::DTYPE,
+                    out(values).cast(),
+                    count(values.len()),
+                    out(reasons),
+                    count(reasons.len()),
+                    out(ids),
+                    count(ids.len()),
+                    out(offsets),
+                    count(offsets.len()),
+                    &mut n,
+                    &mut missing,
+                    e,
+                )
+            })
+            .map(|()| (extents, n, missing))
         };
-        let (_, n, _) = read(&mut [], &mut [])?;
+        let (_, n, _) = read(&mut [], &mut [], &mut [], &mut [])?;
         let mut values = vec![T::default(); size(n)?];
         let mut reasons = vec![0u8; values.len()];
-        let (extents, _, missing) = read(&mut values, &mut reasons)?;
+        // Zero rows still take the one offset; values of no extent still
+        // take the selection.
+        let mut selection = Selection::default();
+        if packed {
+            selection.instance_ids.resize(rows.len(), 0);
+            selection.row_offsets.resize(rows.len() + 1, 0);
+        }
+        let (extents, _, missing) = read(
+            &mut values,
+            &mut reasons,
+            &mut selection.instance_ids,
+            &mut selection.row_offsets,
+        )?;
         let shape = extents.into_iter().map(size).collect::<Result<_>>()?;
-        Block::from_core(shape, values, reasons, missing)
+        Ok(ChangingBlock {
+            block: Block::from_core(shape, values, reasons, missing)?,
+            selection,
+        })
     }
 
     /// A fixed support.
@@ -891,13 +1067,7 @@ impl StudyView {
         if n == 0 {
             return Ok(None);
         }
-        let n = size(n)?;
-        let mut cells = Cells {
-            ids: vec![0; n],
-            types: vec![0; n],
-            offsets: vec![0; n + 1],
-            node_ids: vec![0; size(refs)?],
-        };
+        let mut cells = Cells::sized(size(n)?, size(refs)?);
         call(|e| unsafe {
             x::gamut_exchange_cells(
                 s,
@@ -914,6 +1084,216 @@ impl StudyView {
             )
         })?;
         Ok(Some(cells))
+    }
+
+    /// Any support, to choose its reader.
+    pub fn support_info(&self, name: &str) -> Result<SupportInfo> {
+        self.support_at(self.find(Collection::Supports, name)?)
+    }
+
+    fn support_at(&self, index: i64) -> Result<SupportInfo> {
+        let s = self.handle();
+        let mut units = [0u8; NAME_SIZE];
+        let (mut kind, mut instances, mut sites, mut samples, mut dimensions) = (0, 0, 0, 0, 0);
+        call(|e| unsafe {
+            x::gamut_exchange_support_info(
+                s,
+                index,
+                ptr::null_mut(),
+                0,
+                units.as_mut_ptr().cast(),
+                NAME_SIZE,
+                &mut kind,
+                &mut instances,
+                &mut sites,
+                &mut samples,
+                e,
+            )
+        })?;
+        call(|e| unsafe { x::gamut_exchange_support_dimensions(s, index, &mut dimensions, e) })?;
+        Ok(SupportInfo {
+            kind: SupportKind::of(kind)?,
+            units: string(&units),
+            dimensions: size(dimensions)?,
+            n_instances: size(instances)?,
+            n_sites: size(sites)?,
+            n_samples: size(samples)?,
+        })
+    }
+
+    /// A moving support.
+    pub fn moving_support(&self, name: &str) -> Result<MovingSupport> {
+        let (s, index) = (self.handle(), self.find(Collection::Supports, name)?);
+        let about = self.support_at(index)?;
+        let dimensions = extent(about.dimensions)?;
+        // A changing catalog is no rectangle: the core refuses any other kind
+        // before buffers are sized for it.
+        call(|e| unsafe {
+            x::gamut_exchange_moving_support(
+                s,
+                index,
+                dimensions,
+                ptr::null_mut(),
+                0,
+                ptr::null_mut(),
+                0,
+                ptr::null_mut(),
+                0,
+                ptr::null_mut(),
+                0,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                0,
+                e,
+            )
+        })?;
+        let mut m = MovingSupport {
+            shape: vec![about.n_instances, about.n_sites, about.dimensions],
+            instance_ids: vec![0; about.n_instances],
+            site_ids: vec![0; about.n_sites],
+            points: vec![0.0; about.n_instances * about.n_sites * about.dimensions],
+            selectors: vec![0; self.row_count()?],
+            units: about.units,
+            group: None,
+        };
+        let mut group = [0u8; NAME_SIZE];
+        let mut has_group = 0;
+        call(|e| unsafe {
+            x::gamut_exchange_moving_support(
+                s,
+                index,
+                dimensions,
+                out(&mut m.instance_ids),
+                count(m.instance_ids.len()),
+                out(&mut m.site_ids),
+                count(m.site_ids.len()),
+                out(&mut m.points),
+                count(m.points.len()),
+                out(&mut m.selectors),
+                count(m.selectors.len()),
+                &mut has_group,
+                group.as_mut_ptr().cast(),
+                NAME_SIZE,
+                e,
+            )
+        })?;
+        m.group = (has_group != 0).then(|| string(&group));
+        Ok(m)
+    }
+
+    /// A changing support's catalog.
+    pub fn catalog(&self, name: &str) -> Result<Catalog> {
+        let (s, index) = (self.handle(), self.find(Collection::Supports, name)?);
+        let about = self.support_at(index)?;
+        let dimensions = extent(about.dimensions)?;
+        let mut k = Catalog {
+            dimensions: about.dimensions,
+            instance_ids: vec![0; about.n_instances],
+            geometry: vec![0; about.n_instances + 1],
+            site_ids: vec![0; about.n_sites],
+            points: vec![0.0; about.n_sites * about.dimensions],
+            units: about.units,
+            group: None,
+        };
+        call(|e| unsafe {
+            x::gamut_exchange_support_catalog_nd(
+                s,
+                index,
+                dimensions,
+                out(&mut k.instance_ids),
+                count(k.instance_ids.len()),
+                out(&mut k.geometry),
+                count(k.geometry.len()),
+                out(&mut k.site_ids),
+                count(k.site_ids.len()),
+                out(&mut k.points),
+                count(k.points.len()),
+                e,
+            )
+        })?;
+        let mut group = [0u8; NAME_SIZE];
+        let mut has_group = 0;
+        call(|e| unsafe {
+            x::gamut_exchange_support_group(
+                s,
+                index,
+                &mut has_group,
+                group.as_mut_ptr().cast(),
+                NAME_SIZE,
+                e,
+            )
+        })?;
+        k.group = (has_group != 0).then(|| string(&group));
+        Ok(k)
+    }
+
+    /// The instance each row whose ID `rows` holds selects on a changing
+    /// support, in that order, even one that holds no field. A field's block
+    /// carries its own selection.
+    pub fn selection(&self, support: &str, rows: &[i64]) -> Result<Selection> {
+        let index = self.find(Collection::Supports, support)?;
+        let mut picked = Selection {
+            instance_ids: vec![0; rows.len()],
+            row_offsets: vec![0; rows.len() + 1],
+        };
+        call(|e| unsafe {
+            x::gamut_exchange_support_selection(
+                self.handle(),
+                index,
+                rows.as_ptr(),
+                count(rows.len()),
+                out(&mut picked.instance_ids),
+                count(picked.instance_ids.len()),
+                out(&mut picked.row_offsets),
+                count(picked.row_offsets.len()),
+                ptr::null_mut(),
+                e,
+            )
+        })?;
+        Ok(picked)
+    }
+
+    /// The cells of a changing support; none when it declares none.
+    pub fn changing_cells(&self, support: &str) -> Result<Option<ChangingCells>> {
+        let (s, index) = (self.handle(), self.find(Collection::Supports, support)?);
+        let (mut has_cells, mut n, mut refs) = (0, 0, 0);
+        call(|e| unsafe {
+            x::gamut_exchange_changing_cell_info(
+                s,
+                index,
+                &mut has_cells,
+                &mut n,
+                &mut refs,
+                ptr::null_mut(),
+                e,
+            )
+        })?;
+        if has_cells == 0 {
+            return Ok(None);
+        }
+        let mut changing = ChangingCells {
+            cells: Cells::sized(size(n)?, size(refs)?),
+            instance_offsets: vec![0; self.support_at(index)?.n_instances + 1],
+        };
+        let (bounds, cells) = (&mut changing.instance_offsets, &mut changing.cells);
+        call(|e| unsafe {
+            x::gamut_exchange_changing_cells(
+                s,
+                index,
+                out(bounds),
+                count(bounds.len()),
+                out(&mut cells.ids),
+                count(cells.ids.len()),
+                out(&mut cells.types),
+                count(cells.types.len()),
+                out(&mut cells.offsets),
+                count(cells.offsets.len()),
+                out(&mut cells.node_ids),
+                count(cells.node_ids.len()),
+                e,
+            )
+        })?;
+        Ok(Some(changing))
     }
 
     pub fn axis(&self, name: &str) -> Result<Axis> {
@@ -1264,6 +1644,108 @@ impl Study {
             x::gamut_exchange_set_cells(
                 self.s,
                 support.as_ptr(),
+                cell_ids.as_ptr(),
+                count(cell_ids.len()),
+                types.as_ptr(),
+                count(types.len()),
+                offsets.as_ptr(),
+                count(offsets.len()),
+                node_ids.as_ptr(),
+                count(node_ids.len()),
+                e,
+            )
+        })
+    }
+
+    /// A moving support, once the rows are set, as [`StudyView::moving_support`]
+    /// reads it. `shape` must be [instances, sites, dimensions] for the IDs
+    /// given.
+    pub fn add_moving_support(&mut self, name: &str, support: &MovingSupport) -> Result<()> {
+        let m = support;
+        let (shape, instances, sites) = (&m.shape, m.instance_ids.len(), m.site_ids.len());
+        // The flat points cannot show whether instances or sites come first.
+        if shape.len() != 3 || shape[0] != instances || shape[1] != sites {
+            return Err(Error::new(
+                "",
+                format!("{name}: points of shape {shape:?} given, [{instances}, {sites}, dimensions] required for instances, sites, coordinates; nothing is reshaped"),
+            ));
+        }
+        let (name, units, dimensions) = (c(name)?, c(&m.units)?, extent(m.shape[2])?);
+        let group = m.group.as_deref().map(c).transpose()?;
+        call(|e| unsafe {
+            x::gamut_exchange_add_moving_support(
+                self.s,
+                name.as_ptr(),
+                units.as_ptr(),
+                dimensions,
+                m.instance_ids.as_ptr(),
+                count(m.instance_ids.len()),
+                m.site_ids.as_ptr(),
+                count(m.site_ids.len()),
+                m.points.as_ptr(),
+                count(m.points.len()),
+                m.selectors.as_ptr(),
+                count(m.selectors.len()),
+                group.as_ref().map_or(ptr::null(), |g| g.as_ptr()),
+                e,
+            )
+        })
+    }
+
+    /// A changing support, once the rows are set: a catalog, as
+    /// [`StudyView::catalog`] reads it, and the catalog position each row
+    /// selects, in row order.
+    pub fn add_changing_support(
+        &mut self,
+        name: &str,
+        catalog: &Catalog,
+        selectors: &[i64],
+    ) -> Result<()> {
+        let k = catalog;
+        let (name, units, dimensions) = (c(name)?, c(&k.units)?, extent(k.dimensions)?);
+        let group = k.group.as_deref().map(c).transpose()?;
+        call(|e| unsafe {
+            x::gamut_exchange_add_changing_support_with_group(
+                self.s,
+                name.as_ptr(),
+                units.as_ptr(),
+                dimensions,
+                k.instance_ids.as_ptr(),
+                count(k.instance_ids.len()),
+                k.geometry.as_ptr(),
+                count(k.geometry.len()),
+                k.site_ids.as_ptr(),
+                count(k.site_ids.len()),
+                k.points.as_ptr(),
+                count(k.points.len()),
+                selectors.as_ptr(),
+                count(selectors.len()),
+                group.as_ref().map_or(ptr::null(), |g| g.as_ptr()),
+                e,
+            )
+        })
+    }
+
+    /// Cells, once, on a changing support: instance i owns the cells
+    /// `instance_offsets[i]..instance_offsets[i + 1]`, and cell k joins the
+    /// site IDs `node_ids[offsets[k]..offsets[k + 1]]` of its own instance.
+    /// Cell and node IDs are local to their instance.
+    pub fn set_changing_cells(
+        &mut self,
+        support: &str,
+        instance_offsets: &[i64],
+        cell_ids: &[i64],
+        types: &[u8],
+        offsets: &[i64],
+        node_ids: &[i64],
+    ) -> Result<()> {
+        let support = c(support)?;
+        call(|e| unsafe {
+            x::gamut_exchange_set_changing_cells(
+                self.s,
+                support.as_ptr(),
+                instance_offsets.as_ptr(),
+                count(instance_offsets.len()),
                 cell_ids.as_ptr(),
                 count(cell_ids.len()),
                 types.as_ptr(),
