@@ -971,10 +971,15 @@ uses an addition needs a library that knows it.
 all. Before it creates the destination it refuses, naming the first path, a
 file holding anything W5 reports; a `/VTKHDF` group; a table no label uses;
 a dataset at the root that is not part of the study; a dimension scale
-other than `row` that holds values, or any scale carrying attributes beyond
-those of §9.1; an object in `/notes`, or a note that is not a scalar int64,
-float64 or string encoded as §9.2 gives; and in `/private` an attribute, or
-anything but one-dimensional uint8 datasets without attributes. A model whose `inputs`
+other than `row` that holds values or has a user-defined fill value, or any
+scale carrying attributes beyond those of §9.1; attributes beyond §9.1's on
+`/categories`, `/models`, the groups of mesh labels and fields, and the
+mesh's cell, instance and start datasets; in model data, an attribute on an
+array, an attribute or object §12 does not read, or an array reachable by
+more than one hard link; an object in `/notes`, or a note that is not a
+scalar int64, float64 or string encoded as §9.2 gives; and in `/private` an
+attribute, a record reachable by more than one hard link, or anything but
+one-dimensional uint8 datasets without attributes. A model whose `inputs`
 name an addition still opens in a library that does not know it, but its
 validator reports E17 and it cannot evaluate the model.
 

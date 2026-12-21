@@ -250,9 +250,12 @@ class File {
   // storage, a virtual dataset), or "" when it does not; such a dataset is
   // never read (E22).
   std::string stored_outside(const std::string& path) const;
-  // The bytes the dataset at `path` stores for its values: 0 when none was
-  // ever written, as for a dimension scale without values.
-  hsize_t stored_bytes(const std::string& path) const;
+  // Why the dataset at `path` holds more than a dimension without a
+  // variable, which is a length alone: storage for values, or a
+  // user-defined fill value, which a read returns where nothing is stored.
+  // "" when it holds neither. A writer recreates such a dimension from its
+  // length, so either would be lost.
+  std::string bare_scale_conflict(const std::string& path) const;
   std::vector<Member> members(const std::string& path) const;
   // What identifies the object at `path` in this file, whatever link reaches
   // it; empty when it cannot be read.

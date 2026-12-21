@@ -3,10 +3,12 @@
 #include <algorithm>
 #include <cstring>
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <memory>
 #include <set>
 
+#include "codec.hpp"
 #include "names.hpp"
 #include "reader.hpp"
 #include "validate.hpp"
@@ -92,16 +94,72 @@ void need_whole(const Reader& r, const Report& report, const std::string& src) {
       if (h.is_dataset(std::string("/mesh/") + n)) scales.push_back(std::string("mesh/") + n);
     }
   }
-  // A scale is written with no values (row: the ids) and only the machinery
-  // of spec section 9.1.
+  // The objects below are written with only the machinery of spec section
+  // 9.1, and a scale other than row (the ids) as a length alone.
+  auto machinery_only = [&](const std::string& p, const std::string& what) {
+    for (const RawAttr& a : h.attributes("/" + p)) {
+      if (!kMachinery.count(a.name)) refuse("", p, what + " carries the attribute " + a.name);
+    }
+  };
+  auto bare_scale = [&](const std::string& p) {
+    machinery_only(p, "the dimension scale");
+    const std::string why = h.bare_scale_conflict("/" + p);
+    if (!why.empty()) refuse("", p, why);
+  };
+  // A copy writes each name of an object as an object of its own.
+  auto one_name = [&](const Member& m, const std::string& p) {
+    if (m.links > 1) refuse("", p, "it is one object under " + std::to_string(m.links) + " names");
+  };
   for (const std::string& p : scales) {
     if (!h.is_dataset("/" + p)) continue;
-    for (const RawAttr& a : h.attributes("/" + p)) {
-      if (!kMachinery.count(a.name)) refuse("", p, "the dimension scale carries the attribute " + a.name);
+    if (p == "row") machinery_only(p, "the dimension scale");
+    else bare_scale(p);
+  }
+  // Groups and mesh datasets whose attributes validation does not report.
+  for (const char* p : {"categories", "models", "mesh/node_labels", "mesh/cell_labels",
+                        "mesh/node_fields", "mesh/cell_fields", "mesh/cell_types",
+                        "mesh/cell_offsets", "mesh/cell_connectivity", "mesh/row_instance",
+                        "mesh/instance_nodes", "mesh/instance_cells", "mesh/row_node_start",
+                        "mesh/row_cell_start"}) {
+    machinery_only(p, "it");
+  }
+
+  // Model data as the codec of spec section 12 reads it back: it skips
+  // machinery and gamut_ names, and writes each array's scales afresh.
+  std::function<void(const std::string&, int)> model_data = [&](const std::string& g, int depth) {
+    for (const RawAttr& a : h.attributes("/" + g)) {
+      if (kMachinery.count(a.name) || reserved_name(a.name)) {
+        refuse("", g, "model data does not read the attribute " + a.name);
+      }
     }
-    if (p != "row" && h.stored_bytes("/" + p) > 0) {
-      refuse("", p, "the dimension scale holds values, and a copy writes it without any");
+    if (depth >= kMaxDictDepth) return;   // deeper is E26, which validation reports
+    const std::vector<Member> members = h.members("/" + g);
+    std::set<std::string> array_scales;
+    for (const Member& m : members) {
+      if (!m.is_dataset || reserved_name(m.name)) continue;
+      const std::size_t rank = h.dataset_shape("/" + g + "/" + m.name).shape.size();
+      for (std::size_t a = 0; a < rank; ++a) array_scales.insert(scale_name(m.name, a));
     }
+    for (const Member& m : members) {
+      const std::string p = g + "/" + m.name;
+      one_name(m, p);
+      if (reserved_name(m.name)) {
+        if (!m.is_dataset || !array_scales.count(m.name)) refuse("", p, "model data does not read it");
+        bare_scale(p);
+      } else if (m.is_group) {
+        model_data(p, depth + 1);
+      } else if (m.is_dataset) {
+        machinery_only(p, "the model-data array");
+      } else {
+        refuse("", p, "model data does not read it");
+      }
+    }
+  };
+  for (const Member& m : h.members("/models")) {
+    const std::string p = "models/" + m.name;
+    if (!m.is_group) refuse("", p, "it is not a model");
+    one_name(m, p);
+    model_data(p, 0);
   }
 
   if (h.is_group("/notes")) {
@@ -135,6 +193,8 @@ void need_whole(const Reader& r, const Report& report, const std::string& src) {
       if (!m.is_dataset || info.shape.size() != 1 || !dtype_of(info.type, &t) || t != DType::UInt8) {
         refuse("", path, "a private record is a one-dimensional uint8 dataset, and this is not");
       }
+      one_name(m, path);
+      checked_count(path, 1, {static_cast<std::int64_t>(info.shape[0])});   // read whole (E26)
       if (!legal_netcdf_name(m.name) || reserved_name(m.name)) {
         refuse("E8", path, "the private record's name is not legal; " + std::string(kLegalName));
       }

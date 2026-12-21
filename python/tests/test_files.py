@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 
 import gamut
-from _model_types import Affine, legacy_nearest
+from _model_types import Affine, Stored, legacy_nearest
 
 
 def grid(nx, ny, scale=1.0):
@@ -276,10 +276,11 @@ def test_write_copy_of_a_model_file_evaluates_the_same(tmp_path):
 
 def whole_source(path):
     """A valid one-row file holding, beside the study, what write_copy
-    carries: an array's scale, private records and each kind of note."""
+    carries: an array's scale, a table, private records and each kind of note."""
     with gamut.create(path, writer="t", parameters={"x": "m"}, scalars={"y": "1"},
+                       labels={"case": "categorical"},
                        arrays={"wall": {"units": "K", "length": 2}}) as s:
-        s.add_runs({"x": [1.5], "wall": [[300.0, 310.0]], "y": [3.0]})
+        s.add_runs({"x": [1.5], "case": ["a"], "wall": [[300.0, 310.0]], "y": [3.0]})
         s.notes["solver"] = "v2"
         s.notes["empty"] = ""
         s.notes["iterations"] = 4000
@@ -296,6 +297,15 @@ def _unused_table(h):
     t = h.create_dataset("categories/extra", data=np.array([b"a"], dtype=h5py.string_dtype("utf-8", 1)),
                          maxshape=(None,), chunks=(1,))
     t.dims[0].attach_scale(scale)
+
+
+def _filled_scale(h):
+    """The array's scale again without values, now with a fill value."""
+    h["wall"].dims[1].detach_scale(h["gamut_wall_d1"])
+    del h["gamut_wall_d1"]
+    scale = h.create_dataset("gamut_wall_d1", shape=(2,), dtype=">f4", fillvalue=-1, track_order=True)
+    scale.make_scale("This is a netCDF dimension but not a netCDF variable.%10d" % 2)
+    h["wall"].dims[1].attach_scale(scale)
 
 
 # Each changes whole_source into a valid file write_copy cannot copy whole:
@@ -317,6 +327,11 @@ UNCARRIED = {
         lambda h: h["gamut_wall_d1"].__setitem__(slice(None), [400.0, 500.0]), "gamut_wall_d1", ""),
     "attribute on a scale": (
         lambda h: h["gamut_wall_d1"].attrs.create("units", np.bytes_(b"nm")), "gamut_wall_d1", ""),
+    "fill value on an array's scale": (_filled_scale, "gamut_wall_d1", ""),
+    "two names for a private record": (
+        lambda h: h.__setitem__("private/alias", h["private/log"]), "private/alias", ""),
+    "attribute on /categories": (
+        lambda h: h["categories"].attrs.create("description", np.bytes_(b"codes")), "categories", ""),
     "unknown root group": (lambda h: h.create_group("calibration"), "calibration", "W5"),
     "unknown attribute": (lambda h: h["x"].attrs.create("colour", np.int64(1)), "x", "W5"),
     "unknown root attribute": (lambda h: h.attrs.create("campaign", np.int64(1)), "", "W5"),
@@ -370,7 +385,7 @@ def test_write_copy_keeps_what_it_carries_beside_other_warnings(tmp_path):
         assert g.notes == f.notes == {"solver": "v2", "empty": "", "iterations": 4000,
                                       "residual": 1.5e-6, "added": 7, "ratio": 0.25, "tool": "h5"}
         assert {n: g.get_private(n) for n in g.private_names()} == {"log": b"\x00\x01raw", "blank": b""}
-        assert g.get_parameter("x").tolist() == [1.5]
+        assert g.get_parameter("x").tolist() == [1.5] and g.get_label("case").tolist() == ["a"]
         assert g.get_array("wall").tolist() == [[300.0, 310.0]]
         assert np.isnan(g.get_scalar("y")).tolist() == [True]
     assert {f.rule for f in gamut.validate(c).findings} == {"W3"}
@@ -387,6 +402,60 @@ def test_write_copy_of_a_model_file_refuses_what_it_would_leave_out(tmp_path):
     with pytest.raises(gamut.GamutError) as e:
         gamut.write_copy(m, c)
     assert e.value.path == "private/series" and not os.path.exists(c)
+
+
+def described_model(path):
+    """A model file whose model data holds an array and descriptions, at its
+    top level and in a nested dictionary."""
+    with gamut.create_model(path, writer="t", parameters={"x": {"units": "1", "lower": 0, "upper": 1}},
+                             scalars={"y": {"units": "1", "model": "fit", "output": "y"}}) as mf:
+        mf.add_model("fit", Stored("tests.stored", {"description": "a line", "coeffs": np.array([1.0, 2.0]),
+                                                   "meta": {"description": "nested"}}), ["x"])
+
+
+def shared_source(path):
+    shared(path, grid(3, 2)[0], np.ones((1, 6)))
+
+
+def test_write_copy_keeps_model_data_descriptions(tmp_path):
+    m, c = str(tmp_path / "m.gamut"), str(tmp_path / "c.gamut")
+    described_model(m)
+    gamut.write_copy(m, c)
+    with gamut.open(c) as g:
+        numbers = g.model_numbers("fit")
+    assert numbers["description"] == "a line" and numbers["meta"] == {"description": "nested"}
+    assert np.asarray(numbers["coeffs"]).tolist() == [1.0, 2.0]
+    assert not gamut.validate(c).findings
+
+
+# Attributes validation does not report and write_copy does not write: the
+# source, the change and the path the refusal names.
+UNWRITTEN = {
+    "attribute on /models": (
+        described_model, lambda h: h["models"].attrs.create("description", np.bytes_(b"fits")), "models"),
+    "attribute on a model-data array": (
+        described_model, lambda h: h["models/fit/coeffs"].attrs.create("description", np.bytes_(b"slope")),
+        "models/fit/coeffs"),
+    "attribute on /mesh/node_fields": (
+        shared_source, lambda h: h["mesh/node_fields"].attrs.create("description", np.bytes_(b"fields")),
+        "mesh/node_fields"),
+}
+
+
+@pytest.mark.parametrize("source, change, path", UNWRITTEN.values(), ids=list(UNWRITTEN))
+def test_write_copy_refuses_attributes_it_does_not_write(tmp_path, source, change, path):
+    import h5py
+    a, c = str(tmp_path / "a.gamut"), str(tmp_path / "c.gamut")
+    source(a)
+    gamut.write_copy(a, c)                                  # copied before the change
+    os.remove(c)
+    with h5py.File(a, "r+") as h:
+        change(h)
+    assert not [f for f in gamut.validate(a).findings if f.severity == "error"]
+    with pytest.raises(gamut.GamutError, match="write_copy keeps the file's identity") as e:
+        gamut.write_copy(a, c)
+    assert (e.value.rule, e.value.path) == ("", path)
+    assert not os.path.exists(c)
 
 
 def test_command_line_append_and_smaller_study(tmp_path, capsys):
