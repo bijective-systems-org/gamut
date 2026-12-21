@@ -79,6 +79,34 @@ degrees outside the fitted range: 0 2
 `outside` gives a number per row in the parameter's units: 0 inside the
 bounds or on one, negative below them, positive above.
 
+## gamut/2 exchange
+
+`GamutFile.Exchange` reads and writes `gamut/2` studies, model contracts
+and predictions, with the package and a core from a checkout of the 3.0.0
+candidate ([installing](../install.md)). The functions above keep
+`gamut/1`.
+
+| Python | Julia, in `GamutFile.Exchange` |
+|---|---|
+| `exchange.open_study(path)` | `open_study(path) do study` |
+| `exchange.open_contract(path)` | `open_contract(path) do model` |
+| `exchange.new_study()` | `new_study() do study` |
+| `exchange.identify(path)` | `identify(path)` |
+| `model.prepare_request(query, rows, result_id, result_revision)` | `prepare_request(model, query, rows, result_id, result_revision)` |
+| `request.publish(rows, answers, path)` | `publish(request, rows, answers, path)` |
+| `study.create_revision(batch, revision, path)` | `create_revision(study, batch, revision, path)` |
+| `study.block(name, rows)`, `study.attribution()` | `block(study, name, rows)`, `attribution(study)` |
+
+Values keep their element type, `Float64`, `Float32` or `Int64`, with
+their axes in logical order, `values[row, site, k]`. Row, site and cell
+IDs are `Int64`. A span selects positions counted from 1, and selectors
+and offsets keep the stored convention, counted from 0. A `do` block
+releases what it opened. A refusal throws a `GamutError` that names the
+rule.
+[`receiver.jl`](https://github.com/bijective-systems-org/gamut/blob/main/experimental/exchange/examples/receiver.jl)
+writes a study and a contract, computes a prediction and reads it back.
+[Exchanging studies and models](../guide/exchange.md) explains each step.
+
 ## Notes
 
 - Read a quantity's units with `GamutFile.describe(study, name)["units"]`.

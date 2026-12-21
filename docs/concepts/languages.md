@@ -47,3 +47,20 @@ Every language reads and writes values in the declared units. The
 application handles any conversion and supplies its own
 model code. The core prepares the inputs, checks the returned arrays
 and writes the results. See [models](../guide/07-models.md).
+
+## Exchanging studies
+
+Gamut 3 reads and writes `gamut/2` through the same core, with a separate
+interface in each language. The `gamut/1` calls above are unchanged.
+
+| Language | `gamut/2` interface |
+|---|---|
+| Python | `gamut.exchange` |
+| MATLAB | the `gamutexchange` package in `experimental/exchange/matlab`, through the gateway `build_mex` builds |
+| Julia | `GamutFile.Exchange` |
+| C++ | `gamut/exchange.hpp` |
+| C | `gamut/exchange.h` |
+| Rust | `gamut::exchange` |
+
+The interfaces do not all offer the same calls, and the command line
+does not read `gamut/2`. See [exchanging studies](../guide/exchange.md).

@@ -98,6 +98,35 @@ degrees outside the fitted range: 0 2
 `outside` gives a number per row in the parameter's units: 0 inside the
 bounds or on one, negative below them, positive above.
 
+## gamut/2 exchange
+
+`gamut::exchange` reads and writes `gamut/2` studies, model contracts and
+predictions, in the crate of a checkout of the 3.0.0 candidate
+([installing](../install.md)). The calls above keep `gamut/1`.
+
+| Python | Rust, in `gamut::exchange` |
+|---|---|
+| `exchange.open_study(path)` | `open(path)?` |
+| `exchange.open_contract(path)` | `open_contract(path)?` |
+| `exchange.new_study()` | `Study::new()?` |
+| `exchange.identify(path)` | `identify(path)?` |
+| `model.prepare_request(query, rows, result_id, result_revision)` | `model.prepare_request(&query, &rows, result_id, result_revision)?` |
+| `request.publish(rows, answers, path)` | `request.publish(&rows, &answers, path)?` |
+| `study.create_revision(batch, revision, path)` | `study.create_revision(&batch, revision, path)?`: the rows added and the notice |
+| `study.block(name, rows)`, `study.attribution()` | `study.block::<f64>(name, &rows, &[])?`, `study.attribution()?` |
+
+Values keep their element type, `f64`, `f32` or `i64`, in C order with
+their shape, and row, site and cell IDs are `i64`. A study, contract or
+request releases its handle when dropped, and a request outlives the
+contract and the query it was prepared from. A refused call returns a
+`gamut::Error` with the rule. Calls the module does not cover are
+reached through `gamut_sys::exchange` with `handle`.
+[`receiver.rs`](https://github.com/bijective-systems-org/gamut/blob/main/rust/gamut/examples/receiver.rs)
+writes a study and a contract, computes a prediction and reads it back.
+Run it from `rust/` with `cargo run --example receiver -- duct-out`, giving
+a new folder. [Exchanging studies and models](../guide/exchange.md)
+explains each step.
+
 ## Notes
 
 - Read a quantity's units with `study.describe(name)?["units"]`.
@@ -106,9 +135,10 @@ bounds or on one, negative below them, positive above.
   `study.model_strings`. In a legacy table, `study.model_strings("fit", "columns")?`
   gives the order of the columns in `x`. The model's `inputs` may list the
   same names in a different order.
-- The crate writes data files. Use the C interface to create model files
-  or access other kinds of model data.
+- For `gamut/1`, the crate writes data files. Use the C interface to
+  create `gamut/1` model files or access other kinds of model data.
 - `study.handle()` gives the open file to the calls of `gamut.h` the
   crate does not cover, through `bijective-gamut-sys` (`gamut_sys`).
 - The crates carry the version of the core they are made for, and are
-  added from the same release tag.
+  added from the same release tag, or for the untagged 3.0.0 candidate
+  from the same checkout.

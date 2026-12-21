@@ -11,6 +11,8 @@ and Rust read and write the same format.
 **[Start here](first-file.md)** to write three runs, read them back and
 check what's inside the file.
 
+- [Choose a format](guide/exchange.md) for a coupled study, an array
+  without a mesh or a prediction that names its model and query.
 - [Examples](guide/README.md) add run status, meshes, time series and
   models to the basic workflow.
 - [How it works](concepts/README.md) describes how a file represents a

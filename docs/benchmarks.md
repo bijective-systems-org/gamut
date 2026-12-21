@@ -12,6 +12,12 @@ reads the **same Gamut file**, with identical arrays, chunks and filters.
 It measures direct storage access beside the study interface. The older
 "HDF5, a group per run" result measures one custom layout, not HDF5's limits.
 
+Every Gamut file on this page is a `gamut/1` file, the format each language
+writes by default. A `gamut/2` file stores its values uncompressed and is
+written and read whole, within the limits of its specification, so these
+partial-read and size results do not apply to it. To choose between the
+formats, see [exchanging studies](guide/exchange.md).
+
 ## Native simulation formats — 20 October 2026
 
 Exodus II and CGNS are measured through their native C libraries, called

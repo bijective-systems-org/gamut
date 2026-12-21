@@ -181,6 +181,17 @@ that of appending them one by one, in order, but the destination is
 copied once rather than once per file, and it gets every file's runs or
 none; an error names the file it is about.
 
+A file that `evaluate` wrote records the `file_id` of its model file in
+`evaluated_from` ([models](07-models.md)). Append joins two such files
+only when both name the same model file. It refuses to add runs without
+that record to a prediction, and predictions to a file without one.
+Append never changes the destination's `evaluated_from`. Extract and
+write copy keep it.
+
+Extract and write copy preserve the producer's byte records in
+`/private` or refuse the operation. Append keeps the destination's
+private records. Retain the source if you need its private records.
+
 ### Extract
 
 The chosen runs keep their ids, so a run can be traced back

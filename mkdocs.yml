@@ -106,6 +106,7 @@ nav:
       - guide/07-models.md
       - guide/08-reading-parts.md
       - guide/09-combining-files.md
+      - guide/exchange.md
       - guide/10-vtk.md
   - Reference:
       - reference/python.md

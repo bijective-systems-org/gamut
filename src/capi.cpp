@@ -75,7 +75,7 @@ namespace {
 
 // Its first number is the major version the library file is named for;
 // the bindings check it before calling anything else.
-const char kVersion[] = "3.0.0.dev0";
+const char kVersion[] = "3.0.0";
 const char kFormat[] = "gamut/1";
 
 std::string str(const char* s) { return s == nullptr ? std::string() : std::string(s); }

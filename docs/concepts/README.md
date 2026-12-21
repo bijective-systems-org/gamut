@@ -8,6 +8,11 @@ and how it is stored; the
 [specification](../reference/specification.md)
 defines it exactly, rule by rule.
 
+These pages describe `gamut/1`, the format each language reads and writes
+by default. Gamut 3 also reads and writes `gamut/2`, through separate
+interfaces, to exchange studies, model contracts and predictions between
+applications. [Exchanging studies](../guide/exchange.md) describes it.
+
 ## The run table
 
 Every file is a table with a row per run. A run is located by its

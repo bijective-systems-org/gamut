@@ -1,5 +1,9 @@
 # Examples
 
+For several supports per run or a model that takes fields as inputs,
+start with [coupled studies in `gamut/2`](exchange.md). The examples
+below use the original `gamut/1` interface.
+
 Start with [First file](../first-file.md) to write, read and inspect a
 three-run table. Then pick the example that fits your study. Each page
 links to a [runnable program](https://github.com/bijective-systems-org/gamut/tree/main/examples)

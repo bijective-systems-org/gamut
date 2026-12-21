@@ -4,7 +4,7 @@ build-backend = "scikit_build_core.build"
 
 [project]
 name = "bijective-gamut"
-version = "3.0.0.dev0"
+version = "3.0.0"
 description = "Gamut by Bijective Systems: an open file format for parametric simulation studies and fitted models"
 readme = "README.md"
 license = "Apache-2.0"
@@ -55,8 +55,7 @@ build.verbose = false
 wheel.py-api = "py3"
 wheel.packages = ["python/gamut"]
 sdist.exclude = [".github", "AGENTS.md", "matlab", "julia", "bench", "docs", "corpus",
-                 "experimental/exchange/*.png", "experimental/exchange/examples",
-                 "experimental/exchange/tests", "experimental/exchange/README.md",
+                 "experimental/exchange/*.png", "experimental/exchange/tests",
                  "tests/two_hdf5_linux.sh"]
 
 [tool.scikit-build.cmake.define]

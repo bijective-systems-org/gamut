@@ -1,6 +1,28 @@
 # Exchanging studies and models
 
-This guide covers the opt-in `gamut-draft/2` format.
+Gamut 3.0 adds the `gamut/2` format for exchanging studies, model
+contracts and the predictions an application computes from them.
+`gamut.open` and `gamut.create` still read and write `gamut/1` files
+unchanged. To write `gamut/2`, call the exchange interface of your
+language.
+
+| Language | Exchange interface |
+|---|---|
+| Python | `from gamut import exchange` ([python/gamut/exchange.py](../../python/gamut/exchange.py)) |
+| C | `#include <gamut/exchange.h>` ([exchange.h](include/gamut/exchange.h)) |
+| C++ | `#include <gamut/exchange.hpp>`, namespace `gamut::exchange` ([exchange.hpp](include/gamut/exchange.hpp)) |
+| Rust | `gamut::exchange` in the crate in `rust/gamut` ([exchange.rs](../../rust/gamut/src/exchange.rs)) |
+| Julia | `GamutFile.Exchange` ([Exchange.jl](../../julia/src/Exchange.jl)) |
+| MATLAB | the `gamutexchange` package in [matlab/](matlab/) beside this guide |
+
+The languages cover different parts of the interface. The file linked
+for each lists what it offers.
+
+Gamut 3.0.0 is a release candidate built from source. It is the first
+release that reads `gamut/2`. For at least two years after its release,
+files that later versions write as `gamut/2` stay readable by the 3.0.0
+reader. Files that earlier development builds marked `gamut-draft/2`
+are refused. Ask the producer to write them again.
 
 Start with the observation. A run can give one pressure, a spectrum at
 several frequencies and temperatures on two conductors. These belong in
@@ -28,7 +50,8 @@ floating-point result is missing, store a NaN and a
 [reason](#fixed-axes-and-missing-values).
 
 A **model contract** describes the inputs, results and application data.
-You can inspect it without running the model. The [duct example](examples/README.md#run-the-duct-receiver-in-five-languages)
+You can inspect it without running the model. A model contract can take
+fields on fixed supports. The [duct example](examples/README.md#run-the-duct-receiver-in-five-languages)
 follows two rows through a request. Here is one of them.
 
 ![For row 12, Gamut checks the study against the model contract. The application computes heat flux of 249 W per square meter. A new prediction records both source revisions.](duct.png)
@@ -39,31 +62,34 @@ the request. A saved prediction reports which sources the producer
 declared. That record alone cannot establish how the numbers were
 calculated.
 
-Use small, trusted files on a local filesystem. Later drafts may change
-any part of the format. For the released library, start with
-[your first file](../../docs/first-file.md).
+For `gamut/1`, start with [your first file](../../docs/first-file.md).
 
 ## Quickstart
 
-Use Python 3.11 or later with NumPy, CMake 3.16 or later, a C++17 compiler
-and HDF5 1.14 or later. See the [build requirements](../../CONTRIBUTING.md)
-and [installation guide](../../docs/install.md). From the repository root
-on macOS, supply your HDF5 installation directory.
+You need Python 3.11 or later, a C++17 compiler, CMake 3.16 or later
+and HDF5 1.14 or later. See the [installation guide](../../docs/install.md)
+and the [build requirements](../../CONTRIBUTING.md). In an activated
+virtual environment at the repository root, install the package.
 
 ```bash
-cmake -S . -B build -DGAMUT_EXPERIMENTAL_EXCHANGE=ON -DHDF5_ROOT=/path/to/hdf5
-cmake --build build -j2
-python3 experimental/exchange/examples/quickstart.py build/libgamut3.dylib
+python -m pip install .
 ```
 
-On Linux the library is `build/libgamut3.so`.
+If CMake cannot find HDF5, add `CMAKE_ARGS="-DHDF5_ROOT=/path/to/hdf5"`
+before that command. Then run the quickstart with the core the package
+installed.
+
+```bash
+lib=$(python -c "import gamut; print(gamut.library_path())")
+python experimental/exchange/examples/quickstart.py "$lib"
+```
 
 The [quickstart](examples/quickstart.py) writes three scalar observations
 without any support, reopens the file and reads the IDs, values and units
 back unchanged.
 
 ```text
-wrote observations.nc (gamut-draft/2)
+wrote observations.nc (gamut/2)
 study quickstart revision 1, 3 rows
   row 7: inlet_pressure 101.3 kPa
   row 9007199254740993: inlet_pressure 99.8 kPa
@@ -73,24 +99,32 @@ read back exactly
 
 The file goes to a temporary directory that is removed afterwards. With
 `--out DIR` it is kept in `DIR`, a new directory the example creates. An
-existing directory is refused.
+existing directory is refused. The Python commands on this page run in
+the same shell and use `lib`.
 
 ### Use the library from C or C++
 
-To use the draft from another project, install this build into a
-separate directory with `cmake --install build --prefix /path/to/prefix`.
-The native install includes `gamut/exchange.h`, `gamut/exchange.hpp`
-and `bin/exchange_migrate` even when built with `GAMUT_BUILD_TESTS=OFF`.
-Set `CMAKE_PREFIX_PATH` to the prefix and request the component.
+Build the core and the example programs with CMake.
+
+```bash
+cmake -S . -B build -DHDF5_ROOT=/path/to/hdf5
+cmake --build build -j2
+```
+
+The programs on this page are then in `build/`. To use the library from
+another project, install this build into a separate directory with
+`cmake --install build --prefix /path/to/prefix`. The native install
+includes `gamut/exchange.h`, `gamut/exchange.hpp` and
+`bin/exchange_migrate` even when built with `GAMUT_BUILD_TESTS=OFF`.
+Set `CMAKE_PREFIX_PATH` to the prefix.
 
 ```cmake
-find_package(gamut 3.0 REQUIRED COMPONENTS exchange)
+find_package(gamut 3.0 REQUIRED)
 target_link_libraries(my_reader PRIVATE gamut::gamut)
 ```
 
-A default build omits the component. CMake then stops before compiling
-the reader. Keep draft programs and their library at the same revision.
-Include `<gamut/exchange.h>` from C or `<gamut/exchange.hpp>` from C++17.
+Use headers and a core from the same build. Include `<gamut/exchange.h>`
+from C or `<gamut/exchange.hpp>` from C++17.
 
 The [C++ receiver](examples/receiver.cpp) first creates a study and a
 contract. It then opens both as a recipient, requests two rows, computes
@@ -115,23 +149,18 @@ The second ID is one above 2⁵³. Keep it as an integer throughout.
 ### Use the same contract from Python
 
 The [Python receiver](examples/receiver.py) writes the same three files
-and checks the same two rows. Use a new directory for each run. Point
-the package at the core built above. From the repository root on macOS,
-run
+and checks the same two rows with the installed package. Use a new
+directory for each run.
 
 ```bash
-PYTHONPATH=python GAMUT_LIBRARY="$PWD/build/libgamut3.dylib" \
-  python3 experimental/exchange/examples/receiver.py python-out
+python experimental/exchange/examples/receiver.py python-out
 ```
 
-Use `from gamut import exchange` for this build. Open the study with
+Use `from gamut import exchange`. Open the study with
 `exchange.open_study` and the model with `exchange.open_contract`.
 After you prepare a request, you can close both files. The request owns
 its inputs. The application chooses which operations it understands,
 computes the answers and checks for a notice on publication.
-
-With the default core, importing `gamut.exchange` explains how to enable
-the draft. Ordinary `gamut.open` and `gamut.create` still use `gamut/1`.
 
 ## Which reader opens this file?
 
@@ -141,7 +170,7 @@ reader to call. Try the study from the quickstart and a model that takes
 three wall temperatures per run. Choose a new directory for the files.
 
 ```bash
-python3 experimental/exchange/examples/quickstart.py build/libgamut3.dylib --out incoming
+python experimental/exchange/examples/quickstart.py "$lib" --out incoming
 build/exchange_model_inputs incoming/duct.nc
 build/exchange_identify incoming/observations.nc
 build/exchange_identify incoming/duct.nc
@@ -150,10 +179,10 @@ build/exchange_identify incoming/duct.nc
 The last two commands print
 
 ```text
-gamut-draft/2 study or prediction. Use gamut_exchange_open.
-Contents unchecked. Draft marking not shown.
-gamut-draft/2 model contract. Use gamut_exchange_open_contract.
-Contents unchecked. Draft marking not shown.
+gamut/2 study or prediction. Use gamut_exchange_open.
+Contents unchecked. File marking not shown.
+gamut/2 model contract. Use gamut_exchange_open_contract.
+Contents unchecked. File marking not shown.
 ```
 
 `gamut_exchange_identify` reads the root declarations. Check the selected
@@ -176,7 +205,7 @@ Gamut records the text. Your application decides how to handle the file.
 on a probe, alongside its serial number and gain.
 
 ```bash
-python3 experimental/exchange/examples/notes.py build/libgamut3.dylib
+python experimental/exchange/examples/notes.py "$lib"
 ```
 
 ```text
@@ -189,10 +218,10 @@ Probe 9007199254740993 (blue stripe), gain 0.125
 `study.notes()["marking"]` gives the stripe. These public notes hold
 text, int64 or float64. Keep measurements with units in quantities.
 Use `set_notes` to replace the entire collection on a new study.
-The original `gamut/1` notice applies during identification. With draft
-files, open first and read the `marking` key explicitly.
+The original `gamut/1` notice applies during identification. With
+`gamut/2` files, open first and read the `marking` key explicitly.
 
-| Draft file | Where to read the distribution statement in C |
+| `gamut/2` file | Where to read the distribution statement in C |
 |---|---|
 | Study or prediction | `gamut_exchange_get_text` on the study |
 | Model contract | `gamut_exchange_get_text` on `view->layout` |
@@ -206,7 +235,7 @@ In [precision.py](examples/precision.py), two solvers report identical
 pressures. Only the inlet solver reports rounding its results.
 
 ```bash
-python3 experimental/exchange/examples/precision.py build/libgamut3.dylib
+python experimental/exchange/examples/precision.py "$lib"
 ```
 
 ```text
@@ -229,7 +258,7 @@ category names, check that each run is wholly in one partition, then
 select the latest time in the held-out run.
 
 ```bash
-python3 experimental/exchange/examples/runs.py build/libgamut3.dylib
+python experimental/exchange/examples/runs.py "$lib"
 ```
 
 ```text
@@ -252,7 +281,7 @@ probability. It requires one match, checks the units and reads the
 limit once for the whole study. A value equal to the limit passes.
 
 ```bash
-python3 experimental/exchange/examples/limits.py build/libgamut3.dylib
+python experimental/exchange/examples/limits.py "$lib"
 ```
 
 ```text
@@ -265,7 +294,7 @@ comparison and checks that every row has a value.
 ## Fixed axes and missing values
 
 ```bash
-python3 experimental/exchange/examples/vibration.py build/libgamut3.dylib
+python experimental/exchange/examples/vibration.py "$lib"
 ```
 
 [vibration.py](examples/vibration.py) writes a synthetic bench study
@@ -309,7 +338,7 @@ the support named by `temperature` and look up the site at the same
 position in its array.
 
 ```bash
-python3 experimental/exchange/examples/probes.py build/libgamut3.dylib
+python experimental/exchange/examples/probes.py "$lib"
 ```
 
 ```text
@@ -327,7 +356,7 @@ an edge. Pressure is measured at five sites. The two shared corners
 each have one reading.
 
 ```bash
-python3 experimental/exchange/examples/cells.py build/libgamut3.dylib
+python experimental/exchange/examples/cells.py "$lib"
 ```
 
 ```text
@@ -347,7 +376,7 @@ and heat flux on four triangular faces. Both arrays have shape `(1, 4)`.
 Both lists of IDs include 10.
 
 ```bash
-python3 experimental/exchange/examples/face_flux.py build/libgamut3.dylib
+python experimental/exchange/examples/face_flux.py "$lib"
 ```
 
 ```text
@@ -367,7 +396,7 @@ rectangular boundary has four sites and four line cells. The producer
 labels the cells by patch and the sites by vertex ID.
 
 ```bash
-python3 experimental/exchange/examples/regions.py build/libgamut3.dylib
+python experimental/exchange/examples/regions.py "$lib"
 ```
 
 ```text
@@ -387,7 +416,7 @@ The probe calls it `channel7`. The solver calls it `v`. Both declare
 that pair in each study.
 
 ```bash
-python3 experimental/exchange/examples/components.py build/libgamut3.dylib
+python experimental/exchange/examples/components.py "$lib"
 ```
 
 ```text
@@ -497,8 +526,7 @@ temperatures in K from a manufactured formula, so every answer has an
 exact reference for the exchange test.
 
 ```bash
-python3 experimental/exchange/examples/coupled.py \
-  build/libgamut3.dylib build/exchange_evaluate_model
+python experimental/exchange/examples/coupled.py "$lib" build/exchange_evaluate_model
 ```
 
 [coupled.py](examples/coupled.py) writes seven cases, fits a model from
@@ -558,7 +586,7 @@ back or lacks its attribution. With exit 3 it prints no result.
 **Which cases used the bent beam, and how hot was its tip?**
 
 ```bash
-python3 experimental/exchange/examples/moving_grid.py build/libgamut3.dylib
+python experimental/exchange/examples/moving_grid.py "$lib"
 ```
 
 [moving_grid.py](examples/moving_grid.py) records three cases on
@@ -588,7 +616,7 @@ a changing support for the new point sets.
 **Which wall and probe samples belong to row 42?**
 
 ```bash
-python3 experimental/exchange/examples/moving.py build/libgamut3.dylib
+python experimental/exchange/examples/moving.py "$lib"
 ```
 
 [moving.py](examples/moving.py) writes a synthetic study, `moving-r1.nc`,
@@ -657,7 +685,7 @@ dimension takes no span.
 **What pressure did each case report in the cell next to the outlet?**
 
 ```bash
-python3 experimental/exchange/examples/remeshing.py build/libgamut3.dylib
+python experimental/exchange/examples/remeshing.py "$lib"
 ```
 
 [remeshing.py](examples/remeshing.py) divides a two-metre pipe into one
@@ -682,7 +710,7 @@ you which part of the pipe a reading describes.
 
 ## Exchanging a study with netCDF
 
-A netCDF-4 producer can write a draft study directly. See the
+A netCDF-4 producer can write a `gamut/2` study directly. See the
 [small producer and round trip](tests/netcdf_interop.py). It writes
 two rows and two wall sites. Those dimensions have the same length,
 so only their names and order distinguish which pressure belongs where.
@@ -721,14 +749,13 @@ If you use a launcher for this, pass its absolute path to CMake as
 
 ## Concepts
 
-**Versions.** `gamut-draft/2` and `gamut/1` are separate formats. Neither
-reader opens the other's files. Use the draft library and example
-adapter from the same checkout. Earlier example adapters cannot
-interpret the moving support kind. Readers predating instance-local
-cells reject changing supports that declare cells, mesh labels or a
-group link. Building the draft requires `GAMUT_EXPERIMENTAL_EXCHANGE=ON`.
-A file's `revision` numbers its own lineage. Each application versions
-its own operator types and data.
+**Versions.** `gamut/2` and `gamut/1` are separate formats. Neither
+reader opens the other's files. To carry a `gamut/1` file forward, use
+the [migration tool](#check-a-legacy-study-or-model). Files that earlier
+development builds marked `gamut-draft/2` are refused. Use the example
+glue and the library from the same checkout. A file's `revision` numbers
+its own lineage. Each application versions its own operator types and
+data.
 
 **One case or two?** Keep readings in one row when their pairing is
 part of the observation. Use separate rows for independent runs from
@@ -784,7 +811,7 @@ folds the 300 K centering back into the bias itself.
 **Missing values.** A missing value is NaN beside a nonzero reason code.
 The core refuses NaN with code 0 and a number with a nonzero code, so
 neither array is silently dropped. The code describes that one value.
-The draft does not fill, interpolate or skip missing values.
+Gamut does not fill, interpolate or skip missing values.
 A model is evaluated only for rows whose inputs are all present.
 
 **Blocks.** A block read selects rows by exact ID in the caller's order.
@@ -873,8 +900,9 @@ without changing Gamut. Document the encoding and evaluator alongside a
 model you intend to share.
 
 **File handling.** Files are read whole, within the limits of the spec.
-HDF5 itself can hang on a damaged file, so use small, trusted files for
-this prototype. Treat model bytes as untrusted data in your application.
+HDF5 itself can hang on a damaged file. Open files from others in a
+separate process, as [security](../../docs/security.md) describes. Treat
+model bytes as untrusted data in your application.
 
 ## Check a legacy study or model
 
@@ -882,17 +910,15 @@ The native build includes [exchange_migrate](tools/migrate.cpp). Use it to
 find out what a `gamut/1` file would lose. Inspection reads the file without
 changing it. An ordinary open never upgrades a file.
 
-Try a table with two scalar results. After the quickstart build,
-run all three blocks in one shell
-from the repository root. On Linux change the library suffix to `.so`.
-The first block prints the path to a new temporary directory for the
-study and its reports.
+Try a table with two scalar results. After the quickstart and the CMake
+build, run all three blocks in one shell from the repository root. The
+first block prints the path to a new temporary directory for the study
+and its reports.
 
 ```bash
-export GAMUT_LIBRARY="$PWD/build/libgamut3.dylib"
 work=$(mktemp -d)
 echo "$work"
-PYTHONPATH=python python3 - "$work/loads.gamut" <<'PY'
+python - "$work/loads.gamut" <<'PY'
 import sys
 import gamut
 
@@ -914,13 +940,13 @@ output with the same care as the file.
 | Status | Example | Meaning |
 |---|---|---|
 | `preserved` | `/lift` | Same name, values, units and row order |
-| `mapped` | `/lift` attribute `role` | The draft declares a scalar quantity |
+| `mapped` | `/lift` attribute `role` | The `gamut/2` file declares a scalar quantity |
 | `source` | Root attribute `file_id` | Retained with the original and listed in the receipt |
-| `blocked` | `/private` | No draft is written |
+| `blocked` | `/private` | No `gamut/2` file is written |
 
 Tables can mix float32 and float64 scalar results. Each column keeps its
 precision, even in an empty table. A legacy result NaN means missing.
-The draft carries that NaN with code 4 because the old format gives no
+The new file carries that NaN with code 4 because the old format gives no
 per-value cause. A run marked `failed` keeps its label, including any
 other results the run did produce.
 
@@ -937,12 +963,12 @@ outside the declared domain (`W4`) or a repeated time in one run
 (`W9`) can travel unchanged. The report names the warning on the
 affected column. The application decides which observations to use.
 
-Infinities and missing inputs are refused. The draft also excludes
+Infinities and missing inputs are refused. `gamut/2` also excludes
 the finite netCDF fill value
 `9.969209968386869e+36` because readers can interpret it as missing.
 The reader checks exact numeric types, row IDs and the limits of both
-writers. A nonempty portion marking becomes the draft marking byte for
-byte. An empty marking means none.
+writers. A nonempty portion marking becomes the `gamut/2` marking byte
+for byte. An empty marking means none.
 
 Parameters and array inputs keep their roles, bounds, types and units.
 Each array gets its own index axis, including arrays of length one. The
@@ -967,7 +993,7 @@ migration. A title, license, source description and references can
 travel with the table.
 
 Public notes in `/notes` retain each key and its text, int64 or float64
-value within the [draft limits](SPEC.md#keyed-public-notes). Empty text
+value within the [limits](SPEC.md#keyed-public-notes). Empty text
 survives. An empty group, a nested object, a variable-length string or a
 different numeric type blocks migration. A key called `marking` never
 changes the distribution statement. Private records block migration.
@@ -1040,7 +1066,7 @@ on a study), private records, float32 coordinates, empty descriptive
 fields or unknown attributes.
 
 A nested field or label can have a name such as `notes` that the original
-writer reserves. Inspection blocks it before a draft is written.
+writer reserves. Inspection blocks it before a file is written.
 
 For a scalar table the report checks each eligible column even when
 another column or an attribute prevents migration. If private records
@@ -1050,30 +1076,30 @@ validation gets the validation errors instead of a full inventory.
 
 A successful inspection ends with the source byte count, SHA-256,
 original file ID, writer and creation time. Choose an unused ID for the
-draft. Keep the original and save the output of a successful lift.
+new file. Keep the original and save the output of a successful lift.
 
 ```bash
 build/exchange_migrate lift "$work/loads.gamut" "$work/loads.nc" \
   loads-study-1 > "$work/loads.tsv"
 ```
 
-The receipt adds `draft_id` and `draft_bytes`. A study, like a model,
-starts at revision 1 under the ID you supply.
+The receipt adds `target_id` and `target_bytes` for the new file. A study,
+like a model, starts at revision 1 under the ID you supply.
 Use the two lowercase digests as printed to restore a legacy copy.
 
 ```bash
 source_hash=$(awk -F '\t' '$1 == "source_bytes" {print $3}' "$work/loads.tsv")
-draft_hash=$(awk -F '\t' '$1 == "draft_bytes" {print $3}' "$work/loads.tsv")
+target_hash=$(awk -F '\t' '$1 == "target_bytes" {print $3}' "$work/loads.tsv")
 build/exchange_migrate restore "$work/loads.gamut" "$work/loads.nc" \
-  "$work/restored.gamut" "$source_hash" "$draft_hash"
+  "$work/restored.gamut" "$source_hash" "$target_hash"
 ```
 
-Restore checks both files against the receipt and the draft against the
-source declarations and values. Even a change to the bits of a NaN prevents
-restoration. Use the tool that made the receipt. Builds that assigned
-ordinal axis names or omitted the study revision used a different mapping.
-To transfer the same source with this build, lift the original again under
-a new ID. A restored file carries the source ID, writer and
+Restore checks both files against the receipt and the new file against
+the source declarations and values. Even a change to the bits of a NaN
+prevents restoration. Use the tool that made the receipt. Receipts from
+earlier development builds used a different mapping. To transfer the
+same source with this build, lift the original again under a new ID. A
+restored file carries the source ID, writer and
 creation time. The restored file has the same meaning and may have a
 different byte layout. Both commands reopen and compare the staged file
 before taking a new path. Keep inputs unchanged throughout each command.
@@ -1086,12 +1112,12 @@ overwrite an existing file.
 
 ## Not available
 
-The opt-in interfaces are experimental. No released language package
-includes them. The draft has no standalone validator or VTK conversion.
-It reads whole files and writes new files. Compression, in-place updates
-and automatic transfer of `gamut/1` files are unavailable. A file from
-the earlier draft with a separate field-model payload needs its original
-tool. Ask the producer for a model contract and a new prediction.
+The published 2.3.2 packages do not include `gamut/2`. It has no
+standalone validator or VTK conversion. It reads whole files and writes
+new files. Compression, in-place updates and automatic transfer of
+`gamut/1` files are unavailable. A file from an earlier development
+build is refused. Ask the producer for a model contract and a new
+prediction.
 
 Fields and mesh labels attach to sites or cells. Correspondences
 require stable sites on fixed or moving supports. Model contracts can combine
@@ -1107,7 +1133,7 @@ For what version 1 offers, see the
 
 ## Reference
 
-- [SPEC.md](SPEC.md), the draft format and its rules
+- [SPEC.md](SPEC.md), the `gamut/2` format and its rules
 - [include/gamut/exchange.h](include/gamut/exchange.h), the C interface
 - [include/gamut/exchange.hpp](include/gamut/exchange.hpp), the C++17 interface
 - [Examples](examples/README.md), including the same prediction in five languages

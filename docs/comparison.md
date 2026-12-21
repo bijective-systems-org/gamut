@@ -11,6 +11,13 @@ its storage foundations. The comparison with another simulation format is
 about the data model and the operations it offers; a custom HDF5 layout
 is a storage baseline, not another simulation standard.
 
+This page describes `gamut/1`, the format each language reads and writes
+by default. Gamut 3 adds `gamut/2` for exchanging studies, model
+contracts and predictions between applications. A `gamut/2` file is
+written and read whole, within fixed limits, with no compression,
+partial reads or appending. Adding rows makes a new file. See
+[exchanging studies](guide/exchange.md) to choose between them.
+
 ## Beside each format
 
 | Format | Built for | Keep it when | With Gamut |
@@ -81,12 +88,13 @@ terms as the data, and evaluating it produces an ordinary study.
 Gamut is not a solver's file. It holds results and the inputs that
 produced them, not solver state, so keep the solver's own files for
 restarts. A study is one file read locally; there is no object-store or
-server access, and a very large study is read a part at a time.
+server access, and a very large `gamut/1` study is read a part at a time.
 
 Version 1 leaves out polyhedral cells (export them decomposed), declared
 tensors (store their components) and fields as model inputs. The
 [specification](reference/specification.md#18-additions-planned-within-version-1) lists
-what is planned within version 1. All bindings return values in the
+what is planned within version 1. A `gamut/2` model contract can take
+fields on a fixed support as inputs. All bindings return values in the
 stored units. Applications handle conversions.
 
 ## Moving between them

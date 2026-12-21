@@ -1,9 +1,10 @@
 # Contributing
 
-The [specification](SPEC.md) and the [corpus](corpus) define Gamut. The
-C++ core in `src/` implements them once; Python, MATLAB, Julia, Rust and
+The [specification](SPEC.md) and the [corpus](corpus) define `gamut/1`.
+The [`gamut/2` specification](experimental/exchange/SPEC.md) and its tests
+define `gamut/2`. The C++ core implements them once; Python, MATLAB, Julia, Rust and
 the C++ header are thin layers over its C interface. A change of behavior starts from the
-specification and the corpus, never from one language.
+specification and its tests, never from one language.
 
 ## A bug
 
@@ -25,7 +26,10 @@ Open an issue first, with:
    major version;
 4. the corpus cases that pin it.
 
-The specification, the corpus and the core change together.
+The specification, the corpus and the core change together. A change to
+`gamut/2` names the section of its specification and the core's tests
+that pin it. For at least two years after the 3.0 release, its files must
+still open in the 3.0 reader.
 
 ## Building and running the checks
 
@@ -45,13 +49,14 @@ The library is named for its major version: `build/libgamut3.so`
 load only a core whose `gamut_version` has that major version, and
 `build_mex` takes only a library of that name.
 
-To test the [exchange draft](experimental/exchange/README.md), add
-`-DGAMUT_EXPERIMENTAL_EXCHANGE=ON` to the configure command. After
-building, run `(cd build && ctest --output-on-failure)`. The number of
-tests depends on which optional dependencies CMake found. See
-[testing the draft](experimental/exchange/README.md#running-the-examples-as-tests)
-for optional checks and [the receivers](experimental/exchange/examples/README.md#run-the-duct-receiver-in-five-languages)
-to exchange files across languages.
+Every build includes `gamut/2`. To run all of the core's tests, including
+the `gamut/2` tests and examples, use
+`(cd build && ctest --output-on-failure)`. CMake adds the Python tests
+only when it finds Python 3.11 or later with NumPy, and the migration and
+netCDF checks only with h5py and netCDF4, so install those before
+configuring. See [the `gamut/2` tests](experimental/exchange/README.md#running-the-examples-as-tests)
+and [the receivers](experimental/exchange/examples/README.md#run-the-duct-receiver-in-five-languages),
+which exchange files across languages.
 
 Python finds the core in `build/` when run from the checkout:
 
@@ -60,13 +65,15 @@ pip install numpy pytest h5py xarray netCDF4 pyvista pandas
 cd python && python -m pytest -q tests
 ```
 
-The tests also run every script in `examples/`, check that each page of
+The tests include `gamut.exchange`. They also run every script in
+`examples/`, check that each page of
 `docs/guide/` quotes its example and shows what it prints, run the
 command-line page's sessions, and build the C example. Change an example
 and its page together.
 
-Julia's tests, and the corpus from Python and Julia (the Julia check needs
-the JSON package in its environment):
+Julia's tests, which include `GamutFile.Exchange`, and the corpus from
+Python and Julia (the Julia check needs the JSON package in its
+environment):
 
 ```bash
 julia --project=julia -e 'include("julia/test/runtests.jl")'
@@ -75,24 +82,22 @@ GAMUT_LIBRARY=build/libgamut3.so python corpus/check.py /tmp/corpus
 julia --project=<an environment with JSON and GamutFile> julia/test/check_corpus.jl /tmp/corpus
 ```
 
-Rust's tests, the corpus from Rust, and the check that `bijective-gamut-sys`
-matches the C headers, from `rust/` with the core built in
-`build/` (`_pages.py rust FOLDER` checks the examples' output against
-their pages, as for MATLAB and Julia):
+Rust's tests, which include `gamut::exchange`, the corpus from Rust, and
+the check that `bijective-gamut-sys` matches the C headers, from `rust/`
+with the core built in `build/` (`_pages.py rust FOLDER` checks the
+examples' output against their pages, as for MATLAB and Julia):
 
 ```bash
 GAMUT_LIB_DIR=$PWD/../build GAMUT_CORPUS=/tmp/corpus cargo test
 GAMUT_LIB_DIR=$PWD/../build cargo run --example run_table
 python gamut-sys/generate.py --check
 python gamut-sys/test_generate.py
-cargo check -p bijective-gamut-sys --features exchange
 ```
 
-The last command checks the draft declarations. A program that calls
-`gamut_sys::exchange` needs a core built with `-DGAMUT_EXPERIMENTAL_EXCHANGE=ON`.
-
 In MATLAB, from `matlab/`: `build_mex`, then `run_tests`, then
-`corpus='/tmp/corpus'; run('tests/check_corpus.m')`. `run_tests` also
+`corpus='/tmp/corpus'; run('tests/check_corpus.m')`. `build_mex` builds
+both gateways, `gamut_mex` and `gamutexchange_mex`, in `matlab/`.
+`run_tests` also
 evaluates the model `examples/07_models.py` writes when the environment
 variable `MODEL_FILES` names the folder that script ran in; the Julia
 example `examples/julia/models.jl` runs in such a folder too.
@@ -101,6 +106,12 @@ toolbox, and `tests/check_toolbox.m` installs it in a clean session and
 runs an example with it. `bash tools/build_core.sh PREFIX DEPS` installs
 the core as a release carries it, with its headers, CMake package and
 licenses.
+
+MATLAB's `gamut/2` tests run in a new session from the top of the
+checkout, after `build_mex`, with
+`addpath('matlab', 'experimental/exchange/matlab/tests'); run_tests`.
+Given a folder the C++ receiver wrote, `run_tests(FOLDER)` also reads its
+files.
 
 `tools/damaged_files.py` measures how readers meet damaged files, and
 `bench/` holds the benchmarks (`bench/figures.py` rebuilds the benchmark

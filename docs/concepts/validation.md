@@ -51,4 +51,11 @@ would make an existing file mean something else is version 2 of the
 format, and a reader refuses a version it does not know, naming it.
 
 The version of the format is not the version of the libraries: Gamut 2
-writes and reads `gamut/1` files, the same files Gamut 1 wrote.
+writes and reads `gamut/1` files, the same files Gamut 1 wrote. Gamut 3
+still does so by default. It also writes and reads `gamut/2` through
+separate interfaces that name that format. Neither reader opens the
+other's files, and files from the earlier `gamut-draft/2` prototype are
+refused. `gamut validate` checks `gamut/1` files. A `gamut/2` file is
+checked against its own rules when it is opened. For at least two years
+after the 3.0 release, `gamut/2` files will still open in the 3.0
+reader ([exchanging studies](../guide/exchange.md)).

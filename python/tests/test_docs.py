@@ -64,16 +64,12 @@ def _released() -> str:
     """The version the pages install: this one once released, the newest
     release the changelog records while this one is in development."""
     package = _version("pyproject.toml")
-    released = re.search(r"^## (\d+\.\d+\.\d+) \(", (ROOT / "CHANGELOG.md").read_text(encoding="utf-8"),
-                         re.M)[1]
-    if not re.search(r"\.dev\d+$", package):
-        assert released == package, f"the package is {package}, the changelog's newest release {released}"
+    changes = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+    version, status = re.search(r"^## (\d+\.\d+\.\d+) \(([^)]+)\)$", changes, re.M).groups()
+    assert version == package, f"the package is {package}, the changelog starts with {version}"
+    assert status == "unreleased" or re.fullmatch(r"\d{4}-\d\d-\d\d", status)
+    released = re.search(r"^## (\d+\.\d+\.\d+) \(\d{4}-\d\d-\d\d\)$", changes, re.M)[1]
     return released
-
-
-def _cargo_spelling(version: str) -> str:
-    """The package's version as Cargo and Julia spell it: 3.0.0.dev0 is 3.0.0-dev.0."""
-    return re.sub(r"\.dev(\d+)$", r"-dev.\1", version)
 
 
 @pytest.mark.skipif(not PAGES, reason="the documentation is not beside this test (an installed package)")
@@ -81,7 +77,7 @@ def test_julia_install_names_this_release():
     # The Julia package is added from a release's tag, so that its layer
     # matches the wheel's core; each release moves the tag the pages name.
     package, julia = _version("pyproject.toml"), _version("julia/Project.toml")
-    assert julia == _cargo_spelling(package), f"the Julia package is {julia}, the package {package}"
+    assert julia == package, f"the Julia package is {julia}, the package {package}"
     released = _released()
     for page in (ROOT / "README.md", ROOT / "docs" / "install.md"):
         adds = set(re.findall(r'Pkg\.add\(url="https://github\.com/bijective-systems-org/gamut", subdir="julia", rev="v([^"]+)"\)',
@@ -99,11 +95,22 @@ def test_julia_package_carries_the_licence():
 def test_rust_install_names_this_release():
     # The crates carry the package's version and are added from a release's tag.
     package, crates = _version("pyproject.toml"), _version("rust/Cargo.toml")
-    assert crates == _cargo_spelling(package), f"the Rust crates are {crates}, the package {package}"
+    assert crates == package, f"the Rust crates are {crates}, the package {package}"
     released = _released()
     for page in (ROOT / "README.md", ROOT / "docs" / "install.md"):
         tags = set(re.findall(r'gamut", tag = "v([^"]+)"', page.read_text(encoding="utf-8")))
-        assert tags <= {released}, f"{page.name} adds the Rust crate at {sorted(tags)}, not v{released}"
+        assert tags == {released}, f"{page.name} adds the Rust crate at {sorted(tags)}, not v{released}"
+
+
+@pytest.mark.skipif(not PAGES, reason="the exchange guide is not beside this test")
+def test_exchange_guide(tmp_path, monkeypatch, capsys):
+    page = (ROOT / "docs/guide/exchange.md").read_text(encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    blocks = re.findall(r"^```python\n(.*?)^```", page, re.M | re.S)
+    assert len(blocks) == 2
+    exec("\n".join(blocks), {})
+    expected = re.search(r"^```text\n(.*?)^```", page, re.M | re.S)[1]
+    assert capsys.readouterr().out == expected
 
 
 def test_the_package_overview_runs(tmp_path, monkeypatch):

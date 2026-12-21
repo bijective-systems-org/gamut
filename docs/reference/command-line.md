@@ -3,7 +3,8 @@
 `gamut` inspects, checks, builds and extracts study files without code:
 for a quick look at a file someone sent, for shell scripts, and for tools
 in other languages. Data goes to files, and problems are reported all at
-once, each with what it concerns.
+once, each with what it concerns. Its commands work on `gamut/1` files
+([`gamut/2` files](#gamut2-files)).
 
 The sessions below run in a folder holding the files of the first two
 examples (`polar.gamut`, `cylinder.gamut`) and the documents in
@@ -90,7 +91,11 @@ An appended document needs only its `runs`; `gamut append` also takes
 another study file and adds all of its runs. Runs whose portion marking is
 not the file's, from a document's `portion_marking` or another study
 file, are refused (E27) unless `--marking TEXT` states the marking the
-result carries. For fields, the document names
+result carries. A file evaluated from a model names that model's
+`file_id` in `evaluated_from`. Another study file is appended only when
+both files name the same model, or neither does, a missing
+`evaluated_from` counting as empty. A file evaluated from a model takes
+no runs from a document. For fields, the document names
 a mesh file (`.npz`), and each run's line names a `.npy` of its values;
 `gamut build --example` prints a complete document with the layout of
 both explained.
@@ -112,5 +117,26 @@ both explained.
   output instead.
 - `gamut --version` gives the package version and the format version it
   writes.
+
+## gamut/2 files
+
+`gamut` does not open `gamut/2` studies, model contracts or predictions.
+Read and write them through the exchange interface of a language
+([exchanging studies and models](../guide/exchange.md)).
+
+The native 3.0 package also installs `exchange_migrate`, which
+checks what a `gamut/1` study or model would keep in `gamut/2` and
+converts it when everything it holds can be represented:
+
+```bash
+exchange_migrate inspect loads.gamut
+exchange_migrate lift loads.gamut loads.nc loads-study-1 > loads.tsv
+```
+
+`inspect` gives each object a status such as `preserved`, `mapped` or
+`blocked` and changes nothing. `lift` writes a new `gamut/2` file under
+the ID you give and prints a receipt. `restore` checks both files against
+that receipt and writes a `gamut/1` copy with the same meaning. The exit status is 0 on success, 2 for a file that cannot be
+converted and 1 for any other error.
 
 Next: [MATLAB](matlab.md).

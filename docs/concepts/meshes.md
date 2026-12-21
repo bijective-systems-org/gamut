@@ -95,3 +95,7 @@ as extra training data.
 examples [3](../guide/03-geometry-families.md) to
 [6](../guide/06-uncertainty-and-gradients.md) cover families, changing
 meshes, time and uncertainty.
+
+In `gamut/2` a support takes the place of a mesh. It can be fixed, moving
+or changing, and a study is read whole
+([exchanging studies](../guide/exchange.md)).

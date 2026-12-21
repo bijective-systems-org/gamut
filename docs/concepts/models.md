@@ -59,3 +59,13 @@ software, send the evaluated data file.
 The [model example](../guide/07-models.md) writes one set of coefficients
 in Python and uses them in several languages. Each program supplies the
 calculation.
+
+## Model contracts in gamut/2
+
+A `gamut/2` model contract also holds a model's type, inputs and numbers,
+never code. Its inputs can be scalars, arrays, categories and fields on a
+fixed support. An application prepares a request for chosen rows of a
+study, computes the answers, and the core checks them against the
+contract and publishes a prediction. The prediction records the model and
+study the application declares it came from. See
+[exchanging studies](../guide/exchange.md).

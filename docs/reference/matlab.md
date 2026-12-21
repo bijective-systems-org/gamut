@@ -89,6 +89,33 @@ degrees outside the fitted range: 0 2
 `outside` gives a number per row in the parameter's units: 0 inside the
 bounds or on one, negative below them, positive above.
 
+## gamut/2 exchange
+
+The `gamutexchange` package reads and writes `gamut/2` studies, model
+contracts and predictions. The 3.0 toolbox includes both `gamutexchange`
+and the original `gamut` package for `gamut/1`. When building from
+source, [build both gateways and set the MATLAB path](../install.md).
+
+| Python | MATLAB |
+|---|---|
+| `exchange.open_study(path)` | `gamutexchange.openStudy(path)` |
+| `exchange.open_contract(path)` | `gamutexchange.openContract(path)` |
+| `exchange.new_study()` | `gamutexchange.newStudy()` |
+| `exchange.identify(path)` | `gamutexchange.identify(path)`: `'study'`, `'contract'`, `'v1_data'` or `'v1_model'` |
+| `model.prepare_request(query, rows, result_id, result_revision)` | `model.prepareRequest(query, rows, resultId, resultRevision)` |
+| `request.publish(rows, answers, path)` | `request.publish(rows, answers, path)` |
+| `study.create_revision(batch, revision, path)` | `study.createRevision(batch, revision, path)` |
+| `study.block(name, rows)`, `study.attribution()` | `study.block(name, rows)`, `study.attribution()` |
+
+Values keep their class, `double`, `single` or `int64`, with rows first.
+Row, site and cell IDs are `int64`. Selectors and offsets keep the stored
+convention and count from 0. A refusal is an error whose identifier names
+the rule, such as `gamutexchange:P9`. `help gamutexchange.Study` describes
+the study object.
+[`receiver.m`](https://github.com/bijective-systems-org/gamut/blob/main/experimental/exchange/examples/receiver.m)
+writes a study and a contract, computes a prediction and reads it back.
+[Exchanging studies and models](../guide/exchange.md) explains each step.
+
 ## Notes
 
 - A file written by MATLAB is the same file Python, Julia and C read: the

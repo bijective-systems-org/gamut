@@ -25,15 +25,21 @@ solver's. The oldest versions Gamut 2 supports are Python 3.11, NumPy
 1.26, MATLAB R2023b and Julia 1.10. Each is tested, and none of them
 rises within 2.x.
 
-**Working from source.** The release downloads and versioned examples
-below install the released 2.3.2. This checkout builds 3.0.0.dev0, an
-unreleased development version; build the core and language binding from
-the same commit. Its core library is named for its major version
-(`libgamut3.so`, `libgamut3.dylib`, `gamut3.dll`), so software built for
-Gamut 2 does not find it by name. If Python or Julia finds a core of
-another major version, the error names the file to replace.
-In Julia, start with `julia --project=julia` from the
-repository root. For Rust, use the local crate in `rust/gamut`.
+**Released 2.3.2 and the 3.0.0 candidate.** The PyPI wheels, the
+toolbox, the release archives and the versioned examples below install
+the released 2.3.2. Gamut 3.0.0 is a release candidate. For a source build, use the
+core and each language binding from the same commit. Its core library is
+named for its major version (`libgamut3.so`, `libgamut3.dylib`,
+`gamut3.dll`), so software built for Gamut 2 does not find it by name.
+If Python or Julia finds a core of another major version, the error
+names the file to replace.
+
+3.0.0 reads and writes `gamut/1` by default, as 2.3.2 does. It adds
+`gamut/2` for studies, model contracts, requests and predictions through
+a separate exchange interface in Python, MATLAB, Julia, C, C++ and Rust.
+The command line stays with `gamut/1`. The end of each tab below names
+the exchange interface, and
+[exchanging studies and models](guide/exchange.md) shows it in use.
 
 /// tab | Python
 
@@ -81,6 +87,17 @@ bash tools/build_deps.sh deps                     # zlib and HDF5, static, in ./
 CMAKE_ARGS="-DGAMUT_STATIC_HDF5=ON -DHDF5_ROOT=$PWD/deps -DZLIB_ROOT=$PWD/deps" pip install .
 ```
 
+**The 3.0.0 candidate.** Installed from a checkout of the candidate, the
+package keeps `gamut.open` and `gamut.create` on `gamut/1` and adds
+`gamut.exchange` for `gamut/2`:
+
+```bash
+python -c "from gamut import exchange; print(exchange.FORMAT)"
+```
+
+`exchange.open_study`, `exchange.open_contract` and `exchange.new_study`
+are the entry points ([Python reference](reference/python.md#gamut2-exchange)).
+
 ///
 
 /// tab | MATLAB
@@ -111,9 +128,9 @@ and its gateway is compiled once against a core library of the same
 version with HDF5 linked in: a release's `gamut-core-<version>-<platform>`
 archive, or the Python wheel's, which
 `python -c "import gamut; print(gamut.library_path())"` prints. In a
-checkout of 3.0.0.dev0, `build_mex` takes only a core named for Gamut 3
-(`libgamut3.so`, `libgamut3.dylib`, `gamut3.dll`). Then, in MATLAB, from
-the checkout:
+checkout of the 3.0.0 candidate, `build_mex` takes only a core named for
+Gamut 3 (`libgamut3.so`, `libgamut3.dylib`, `gamut3.dll`) built from the
+same checkout. Then, in MATLAB, from the checkout:
 
 ```matlab
 cd matlab
@@ -122,8 +139,21 @@ addpath(pwd)                       % savepath keeps it for later sessions
 ```
 
 `build_mex` needs a C++ compiler MATLAB accepts (`mex -setup C++`; on
-macOS, Xcode). It copies the core beside the gateway, so the `matlab`
-folder is all MATLAB needs on its path.
+macOS, Xcode). It copies the core beside the compiled gateways.
+
+**The 3.0.0 candidate.** In a checkout of the candidate, `build_mex`
+builds two gateways in `matlab`, one for `gamut` and one for the
+`gamutexchange` package, which reads and writes `gamut/2`. The 3.0
+toolbox includes both packages. When building from source, add the
+second package to your MATLAB path as well.
+
+```matlab
+addpath(fullfile(pwd, '..', 'experimental', 'exchange', 'matlab'))
+```
+
+`gamutexchange.openStudy`, `gamutexchange.openContract` and
+`gamutexchange.newStudy` are the entry points
+([MATLAB reference](reference/matlab.md#gamut2-exchange)).
 
 ///
 
@@ -149,7 +179,13 @@ which core was loaded. Use a core from the same build as the binding.
 From a checkout, `julia --project=julia` uses the
 package in place, and without `GAMUT_LIBRARY` it looks in `build/` at the
 top of the checkout, for `libgamut3` or `gamut3.dll` in a checkout of
-3.0.0.dev0.
+the 3.0.0 candidate.
+
+**The 3.0.0 candidate.** Used this way from a checkout of the candidate,
+with a core built from it, the `gamut/1` functions are unchanged and
+`GamutFile.Exchange` reads and writes `gamut/2`. `GamutFile.Exchange.open_study`, `open_contract` and
+`new_study` are the entry points
+([Julia reference](reference/julia.md#gamut2-exchange)).
 
 ///
 
@@ -167,12 +203,12 @@ cmake --install build --prefix /usr/local
 Installing it puts the library, the C++ header `include/gamut/gamut.hpp`
 (C++17), the C header `include/gamut/gamut.h` and a CMake package in the
 prefix. Use headers and a core from the same build. A core built from
-this checkout is version 3.0.0 to CMake and its library is named
-`gamut3` (`libgamut3.so`, `libgamut3.dylib`, `gamut3.dll`). The CMake
-version check accepts only 3.x, so a project that asks for Gamut 2 does
-not find it. The released 2.3.2 core is named `gamut` and answers
-`find_package(gamut 2.0)`. CMake sees only the numeric version.
-Even `3.0.0 EXACT` can select a 3.0.0 development build.
+a checkout of the 3.0.0 candidate is version 3.0.0 to CMake and its
+library is named `gamut3` (`libgamut3.so`, `libgamut3.dylib`,
+`gamut3.dll`). The CMake version check accepts only 3.x, so a project
+that asks for Gamut 2 does not find it. The released 2.3.2 core is named
+`gamut` and answers `find_package(gamut 2.0)`. CMake sees only the
+numeric version. Even `3.0.0 EXACT` can select a build of the candidate.
 
 ```cmake
 find_package(gamut 3.0 REQUIRED)
@@ -185,6 +221,12 @@ program may load one, link HDF5 into the library with
 `bash tools/build_deps.sh deps`, then configure with
 `-DGAMUT_STATIC_HDF5=ON -DHDF5_ROOT=$PWD/deps -DZLIB_ROOT=$PWD/deps`; the
 Python wheels are built that way.
+
+**The 3.0.0 candidate.** A candidate build also installs the `gamut/2`
+headers, `include/gamut/exchange.h` for C and `include/gamut/exchange.hpp`
+for C++17, and `bin/exchange_migrate`, which checks and converts
+`gamut/1` files. Link to the same `gamut::gamut`
+([C++ and C reference](reference/c-and-cpp.md#gamut2-exchange)).
 
 ///
 
@@ -208,8 +250,15 @@ is its `lib/` folder. A program finds the library when it
 runs through the library path (`LD_LIBRARY_PATH` on Linux,
 `DYLD_LIBRARY_PATH` on macOS, `PATH` with the archive's `bin/` on Windows)
 or an rpath. From a checkout, `cargo test` and
-`cargo run --example run_table` in `rust/` find it without either. The
-crates of a checkout of 3.0.0.dev0 link `gamut3`: set `GAMUT_LIB_DIR` to
-the folder that holds the core built from it, such as `build/`.
+`cargo run --example run_table` in `rust/` find it without either.
+
+**The 3.0.0 candidate.** The candidate has no tag. Depend on the crate
+in `rust/gamut` of a checkout by path, such as
+`bijective-gamut = { path = "/path/to/gamut/rust/gamut" }`. Its crates
+link `gamut3`: set `GAMUT_LIB_DIR` to the folder that holds the core
+built from the same checkout, such as `build/`. The `gamut/1` calls are
+unchanged, and `gamut::exchange` reads and writes `gamut/2`.
+`gamut::exchange::open`, `open_contract` and `Study::new` are the entry
+points ([Rust reference](reference/rust.md#gamut2-exchange)).
 
 ///

@@ -6,8 +6,9 @@ The library every language uses is a C++ core behind a C interface,
 interface with the names of the Python package, exceptions for errors and
 standard containers for data; C programs, and other languages that call C,
 use `gamut.h` directly. Both are installed with the library
-([installing](../install.md)). For this checkout, use
-`find_package(gamut 3.0 REQUIRED)` and link to `gamut::gamut`.
+([installing](../install.md)). For the 3.0.0 candidate built from
+source, use `find_package(gamut 3.0 REQUIRED)` and link to
+`gamut::gamut`.
 
 An example written in C++ has a C++ tab, quoted from a program in
 `examples/cpp`; the [examples](../guide/README.md) say which are.
@@ -106,9 +107,9 @@ the model's lift at 2.2 and 7.9 degrees: 0.24 0.87
 
 `gamut_model_numbers` returns a tree for any model type. Inspect each
 array's rank, dimensions and element type before reading into a buffer.
-In a `gamut/1` model, `GAMUT_INT8` represents booleans. The draft
-exchange interface also accepts `GAMUT_UINT8` for raw bytes in an
-operation's data. A tree containing those bytes cannot be saved with
+In a `gamut/1` model, `GAMUT_INT8` represents booleans. The
+[`gamut/2` exchange](#gamut2-exchange) also accepts `GAMUT_UINT8` for
+raw bytes in an operation's data. A tree containing those bytes cannot be saved with
 `gamut_add_model`.
 
 To save predictions as a study, start with `gamut_evaluation_begin_external`,
@@ -219,7 +220,9 @@ cp at the top of the cylinder, run by run: -3.00 -2.69 -2.39 -2.10 -1.83 -1.57 -
   and can delete a file the handle created.
 - `gamut_validate`, `gamut_append`, `gamut_extract` and `gamut_write_copy` work on
   paths, as in every language; `gamut_append_marked` states the marking
-  the result carries.
+  the result carries. Appending needs the same `evaluated_from` in both
+  files, a missing one counting as empty
+  ([`gamut append`](command-line.md#building-a-file)).
 - `gamut_set_marking_notice` gives the notice on opening a marked file to
   a function of yours, called after the call's work, outside its lock; it
   must not throw or unwind. NULL restores the default, stderr.
@@ -229,5 +232,40 @@ cp at the top of the cylinder, run by run: -3.00 -2.69 -2.39 -2.10 -1.83 -1.57 -
 
 Build it: `cc one_mesh.c -I<prefix>/include -L<prefix>/lib -lgamut3 -lm`.
 The full program is [`examples/c/one_mesh.c`](https://github.com/bijective-systems-org/gamut/blob/main/examples/c/one_mesh.c).
+
+## gamut/2 exchange
+
+A build of the 3.0.0 candidate installs two more headers for `gamut/2`
+studies, model contracts and predictions:
+[`gamut/exchange.h`](https://github.com/bijective-systems-org/gamut/blob/main/experimental/exchange/include/gamut/exchange.h)
+for C and
+[`gamut/exchange.hpp`](https://github.com/bijective-systems-org/gamut/blob/main/experimental/exchange/include/gamut/exchange.hpp),
+namespace `gamut::exchange`, for C++17. They use the same library and
+`gamut::gamut`. `gamut.h` and `gamut.hpp` keep `gamut/1`.
+
+| Step | C | C++ |
+|---|---|---|
+| Choose a reader from the file's root | `gamut_exchange_identify` | `gamut::exchange::identify` |
+| Open a study or prediction | `gamut_exchange_open` | `gamut::exchange::open` |
+| Open a model contract | `gamut_exchange_open_contract` | `gamut::exchange::open_contract` |
+| Build and publish a study | `gamut_exchange_new`, then `gamut_exchange_create` | `gamut::exchange::Study`, then `create` |
+| Add rows as a new revision | `gamut_exchange_create_revision` | `study.create_revision` |
+| Write a model contract | `gamut_exchange_create_contract` | `study.create_contract` |
+| Ask a model for chosen rows | `gamut_exchange_prepare_request`, then `gamut_exchange_request_view` | `contract.prepare_request`, then `request.inputs()` |
+| Publish the answers as a prediction | `gamut_exchange_publish_prediction` | `request.publish` |
+
+The core checks the request and the answers. Your application computes
+every answer, in the units the contract declares. C calls return 0 or
+fill a `gamut_error` with the rule, and C++ throws `gamut::Error`. Only C
+writes a quantity in parts. Each header comments its calls.
+[`receiver.cpp`](https://github.com/bijective-systems-org/gamut/blob/main/experimental/exchange/examples/receiver.cpp)
+writes a study and a contract, computes a prediction and reads it back.
+[`identify.c`](https://github.com/bijective-systems-org/gamut/blob/main/experimental/exchange/examples/identify.c)
+chooses a reader, and
+[`evaluate_model.c`](https://github.com/bijective-systems-org/gamut/blob/main/experimental/exchange/examples/evaluate_model.c)
+evaluates a contract for chosen rows.
+[Exchanging studies and models](../guide/exchange.md) explains each step,
+and [`exchange_migrate`](command-line.md#gamut2-files) checks and
+converts `gamut/1` files.
 
 Next: [Rust](rust.md).

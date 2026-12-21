@@ -1,13 +1,43 @@
 # Changelog
 
-## Unreleased
+## 3.0.0 (unreleased)
+
+### Choose the file format
+
+The original APIs still read and write `gamut/1`. Opening a file leaves its
+format unchanged. Choose the exchange API to create `gamut/2` studies,
+model contracts and predictions. Both ship in the same C, C++, Python,
+Julia, Rust and MATLAB packages.
+
+- Put fields on different supports in the same row, or give arrays
+  their own named axes. Keep site IDs, cell IDs, units, correspondence
+  and reasons for missing values with the observations.
+- Declare a model's field and row inputs and results. Your application
+  supplies the evaluator. The resulting prediction records the model and
+  query IDs and revisions the producer declares.
+- Use `exchange_migrate inspect` from the native package to check what
+  can move to a new file. Keep the original and the receipt. Files marked
+  `gamut-draft/2` need a fresh export.
+- The first 3.0 reader remains the compatibility baseline for `gamut/2`
+  for at least two years after release. Incompatible changes require a
+  new format marker. Review the storage limits before migrating.
+  The reader loads a whole study and its values are uncompressed.
+
+### Appending and copying gamut/1 files
+
+Append preserves `evaluated_from`. To extend a prediction, write another
+file with the same model file ID and append that file. An ordinary row
+append cannot set the reference or add rows to an existing prediction.
+Evaluation requires a model file ID. Extract refuses private records it
+cannot preserve.
+
+Writers check the combined category table size before growing tables.
+A name wider than the current table is written into a replacement before
+the previous table is removed. Validation keeps checking other columns
+when it encounters an unreadable one. Bounds in diagnostics retain the
+precision needed to recover their values.
 
 ### Building against Gamut 3
-
-This is a development version, 3.0.0.dev0 (3.0.0-dev.0 for the Rust
-crates and the Julia package), and the core's `gamut_version` reports
-3.0.0.dev0. The default reader and writer still use `gamut/1`.
-Opening a file leaves its format unchanged.
 
 - The core library is named for its major version: `libgamut3.so`,
   `libgamut3.dylib`, or `gamut3.dll` with the import library
@@ -37,7 +67,7 @@ absent. See section 17 of the specification.
 
 ### Unsigned byte arrays
 
-`gamut_tree_set_array` now accepts `GAMUT_UINT8` for draft model
+`gamut_tree_set_array` now accepts `GAMUT_UINT8` for `gamut/2` model
 operations. In `gamut/1`, `gamut_add_model` rejects these arrays.
 Check the return value of both calls.
 
@@ -70,6 +100,10 @@ malformed files that previously passed validation now report E17.
   writes each field from its own axis. Earlier versions could repeat
   the same values for different axes. Recompute affected predictions
   from their original model and inputs.
+- Python, Julia and MATLAB pass the dimensions of evaluation coordinates
+  to the core. Give the values in row × node × axis order. C programs
+  can use `gamut_evaluation_coordinates_array` to check all three
+  dimensions or keep the flat buffer interface.
 - Every reply now includes its array dimensions. Reversed dimensions
   or a flattened field can fail with E5 even if the element count
   matches. Replace `gamut_evaluation_answer` with
