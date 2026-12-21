@@ -171,6 +171,12 @@ herr_t collect_attr_name(hid_t /*object*/, const char* name,
   return 0;
 }
 
+herr_t first_attr_name(hid_t /*object*/, const char* name, const H5A_info_t* /*info*/,
+                       void* data) {
+  if (name != nullptr) *static_cast<std::string*>(data) = name;
+  return 1;
+}
+
 AttrType type_of(hid_t type_id, hid_t space_id) {
   AttrType t;
   t.klass = H5Tget_class(type_id);
@@ -654,6 +660,16 @@ std::vector<RawAttr> attributes_of(hid_t object_id, const char* only = nullptr) 
 std::vector<RawAttr> File::attributes(const std::string& path, const char* only) const {
   if (link_kind(path) != LinkKind::Hard) return {};
   return attributes_of(open_object(id_.get(), path, &failed_).get(), only);
+}
+
+std::string File::first_attribute(const std::string& path) const {
+  if (link_kind(path) != LinkKind::Hard) return {};
+  Id object = open_object(id_.get(), path, &failed_);
+  std::string name;
+  hsize_t at = 0;
+  need(H5Aiterate2(object.get(), H5_INDEX_NAME, H5_ITER_INC, &at, first_attr_name, &name) >= 0,
+       "cannot list the attributes of \"" + path + "\"");
+  return name;
 }
 
 

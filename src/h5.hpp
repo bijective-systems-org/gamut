@@ -263,6 +263,9 @@ class File {
   std::string object_key(const std::string& path) const;
 
   std::vector<RawAttr> attributes(const std::string& path, const char* only = nullptr) const;
+  // The first of `path`'s attribute names, or "" when it has none, reading
+  // no value: for a check that refuses any attribute at all.
+  std::string first_attribute(const std::string& path) const;
   // `scales = false` skips the dimension-scale lookups, for reads.
   DsetInfo dataset_info(const std::string& path, bool scales = true) const;
   // Only the type and the shape (with maxshape): what opening a file needs,

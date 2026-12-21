@@ -48,8 +48,9 @@ using Refuse = std::function<void(const std::string&, const std::string&, const 
 void need_private_copyable(const File& h, const Refuse& refuse) {
   if (!h.exists("/private")) return;
   if (!h.is_group("/private")) refuse("", "private", "private records require a group");
-  for (const RawAttr& a : h.attributes("/private")) {
-    refuse("", "private", "it carries the attribute " + a.name + ", and private records are datasets");
+  const std::string group_attr = h.first_attribute("/private");
+  if (!group_attr.empty()) {
+    refuse("", "private", "it carries the attribute " + group_attr + ", and private records are datasets");
   }
   for (const Member& m : h.members("/private")) {
     const std::string path = "private/" + m.name;
@@ -65,9 +66,8 @@ void need_private_copyable(const File& h, const Refuse& refuse) {
     if (!legal_netcdf_name(m.name) || reserved_name(m.name)) {
       refuse("E8", path, "the private record's name is not legal; " + std::string(kLegalName));
     }
-    for (const RawAttr& a : h.attributes("/" + path)) {
-      refuse("", path, "the private record carries the attribute " + a.name);
-    }
+    const std::string attr = h.first_attribute("/" + path);
+    if (!attr.empty()) refuse("", path, "the private record carries the attribute " + attr);
   }
 }
 

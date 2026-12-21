@@ -2448,7 +2448,7 @@ void test_extract_private_records() {
   CHECK(!File::open_read(out).exists("/later_addition"));
   CHECK(validate_file(out).errors() == 0);
 
-  auto refused_first = [&](const std::function<void(File&)>& spoil) {
+  auto refused_first = [&](const std::string& where, const std::function<void(File&)>& spoil) {
     flat_source();
     {
       File f = File::open_write(src);
@@ -2457,21 +2457,24 @@ void test_extract_private_records() {
     CHECK(validate_file(src).errors() == 0);
     const std::string was = file_bytes(src);
     const std::string why = refusal([&] { extract_file(src, nowhere, Selection::all()); });
-    CHECK(why.find("private/") != std::string::npos && why.find("writes nothing") != std::string::npos);
+    CHECK(why.find(where) != std::string::npos && why.find("writes nothing") != std::string::npos);
     if (why.find("writes nothing") == std::string::npos) std::fprintf(stderr, "  %s\n", why.c_str());
     CHECK(file_bytes(src) == was);
   };
-  refused_first([](File& f) {   // a record in a group
+  refused_first("private/", [](File& f) {   // a record in a group
     const std::vector<unsigned char> bytes = {7, 0, 255};
     f.make_group("/private/campaign");
     f.create_dataset("/private/campaign/mesh", DType::UInt8, 0, {3}, {}, {}, {});
     f.write("/private/campaign/mesh", DType::UInt8, {0}, {3}, bytes.data());
   });
-  refused_first([](File& f) {   // a second name for a record
+  refused_first("private/", [](File& f) {   // a second name for a record
     CHECK(H5Lcreate_soft("/private/notes", f.get(), "/private/alias", H5P_DEFAULT, H5P_DEFAULT) >= 0);
   });
-  refused_first([](File& f) {   // an attribute on a record
+  refused_first("private/notes: the private record carries the attribute solver", [](File& f) {
     f.write_attr("/private/notes", "solver", AttrValue::text("SU2 8.1"));
+  });
+  refused_first(": private: it carries the attribute origin", [](File& f) {
+    f.write_attr("/private", "origin", AttrValue::text("campaign 4"));
   });
   if (!std::getenv("GAMUT_KEEP")) {
     for (const auto& p : {src, out}) std::remove(p.c_str());
