@@ -372,17 +372,28 @@ Prepared prepare(const gamut_exchange_contract* c, const gamut_exchange* query,
                  int64_t revision = 1) {
   gamut_error err;
   int placeholder = 0;
-  auto* raw = reinterpret_cast<gamut_exchange_request*>(&placeholder);
+  auto* const untouched = reinterpret_cast<gamut_exchange_request*>(&placeholder);
+  auto* raw = untouched;
   const int status = gamut_exchange_prepare_request(c, query, rows.data(), count(rows.size()), id,
                                                     revision, &raw, &err);
   Prepared p;
   p.outcome = outcome(status, err);
   p.where = err.path;
   if (status == 0) {
-    p.request.reset(raw);
+    CHECK(raw != nullptr && raw != untouched);
+    if (raw != untouched) p.request.reset(raw);
   } else {
     CHECK(raw == nullptr);
   }
+  return p;
+}
+
+// A failed positive case must count as a failure before its caller skips
+// the checks that require a live request.
+Prepared checked_request(const gamut_exchange_contract* c, const gamut_exchange* query,
+                         const std::vector<int64_t>& rows) {
+  Prepared p = prepare(c, query, rows);
+  CHECK(p.outcome == "ok" && p.request != nullptr);
   return p;
 }
 
@@ -586,8 +597,7 @@ void test_public_notes() {
                                &err) == 0);
   CHECK(std::string(key) == "step" && kind == GAMUT_EXCHANGE_NOTE_INT64 && step == kBig);
 
-  const Prepared p = prepare(stepped.get(), build(query_spec()).get(), {10});
-  CHECK(p.outcome == "ok");
+  const Prepared p = checked_request(stepped.get(), build(query_spec()).get(), {10});
   const gamut_exchange_request_info* info = p.request ? info_of(p.request.get()) : nullptr;
   if (info == nullptr) return;
   CHECK(notes_of(info->inputs) == 0);
@@ -764,7 +774,7 @@ void test_widths() {
   CHECK(prepare(c.get(), meshed("right", right).get(), {row}).outcome == "ok");
 
   // The prediction keeps each support's width, and no builder adds cells.
-  p = prepare(c.get(), make(one, 6, 1).get(), {row});
+  p = checked_request(c.get(), make(one, 6, 1).get(), {row});
   if (p.request == nullptr) return;
   const std::vector<double> answer = {10, 15};
   CHECK(publish(p.request.get(), one, flux(p.request.get(), answer), "mixed_output.nc") == "ok");
@@ -940,9 +950,8 @@ void test_prediction() {
     const Contract c = open_contract(file("eval_model.nc"));
     const Study query = open_study(query_path);
     if (c == nullptr || query == nullptr) return;
-    p = prepare(c.get(), query.get(), rows);
+    p = checked_request(c.get(), query.get(), rows);
   }
-  CHECK(p.outcome == "ok");
   if (p.request == nullptr) return;
 
   // The rows in the requested order, their inputs in left's site order,
@@ -1041,13 +1050,13 @@ void test_prediction() {
   const Contract c = open_contract(file("eval_model.nc"));
   const Study built = build(query_spec());
   if (c == nullptr) return;
-  const Prepared same = prepare(c.get(), built.get(), rows);
+  const Prepared same = checked_request(c.get(), built.get(), rows);
   if (same.request != nullptr) CHECK(inputs_of(same.request.get()).values == in.values);
-  const Prepared sorted = prepare(c.get(), built.get(), {10, 12, kBig});
+  const Prepared sorted = checked_request(c.get(), built.get(), {10, 12, kBig});
   if (sorted.request != nullptr) {
     CHECK(inputs_of(sorted.request.get()).values == temps({10, 12, kBig}, {1, 2, 3}));
   }
-  const Prepared single = prepare(c.get(), built.get(), {kBig});
+  const Prepared single = checked_request(c.get(), built.get(), {kBig});
   if (single.request != nullptr) CHECK(inputs_of(single.request.get()).rows.size() == 1);
 
   // A received prediction holds no note and is apart from its sources.
@@ -1087,7 +1096,7 @@ void test_answer_refusals() {
   const Contract c = open_contract(file("answer_model.nc"));
   const Study query = build(query_spec());
   if (c == nullptr) return;
-  const Prepared prepared = prepare(c.get(), query.get(), {11, 10});
+  const Prepared prepared = checked_request(c.get(), query.get(), {11, 10});
   const gamut_exchange_request* r = prepared.request.get();
   if (r == nullptr) return;
   const Inputs before = inputs_of(r);
@@ -1216,8 +1225,8 @@ void test_same_shaped_supports() {
   const Study query = build(q);
   if (c == nullptr) return;
 
-  const Prepared first = prepare(c.get(), query.get(), {11, 10});
-  const Prepared second = prepare(c.get(), query.get(), {10, 11});
+  const Prepared first = checked_request(c.get(), query.get(), {11, 10});
+  const Prepared second = checked_request(c.get(), query.get(), {10, 11});
   if (first.request == nullptr || second.request == nullptr) return;
   const Inputs in = inputs_of(first.request.get());
   CHECK(in.values == temps({11, 10}, {1, 2, 3}));
@@ -1344,7 +1353,7 @@ void test_distinct_sources() {
   Spec s = query_spec();
   s.file_id = "example";
   s.revision = 6;
-  const Prepared p = prepare(c.get(), build(s).get(), {10, 11});
+  const Prepared p = checked_request(c.get(), build(s).get(), {10, 11});
   if (p.request == nullptr) return;
   const std::vector<double> values = {1, 2, 3, 4};
   CHECK(publish(p.request.get(), {10, 11}, flux(p.request.get(), values), "other_revision.nc") ==
@@ -1399,7 +1408,7 @@ void test_fixed_axes() {
 
   q = query_spec();
   q.with_axes = true;
-  p = prepare(plain.get(), build(q).get(), {10, 11});
+  p = checked_request(plain.get(), build(q).get(), {10, 11});
   if (p.request == nullptr) return;
   const std::vector<double> values = {0.5, -0.5, 8, 9};
   CHECK(publish(p.request.get(), {10, 11}, flux(p.request.get(), values), "query_with_axes.nc") ==
@@ -1423,7 +1432,7 @@ void test_fixed_axes() {
   CHECK(create(layout.get(), two_results, "result_on_axis.nc") == "ok");
   const Contract on_freq = open_contract(file("result_on_axis.nc"));
   if (on_freq == nullptr) return;
-  p = prepare(on_freq.get(), build(query_spec()).get(), {10, 11});
+  p = checked_request(on_freq.get(), build(query_spec()).get(), {10, 11});
   const gamut_exchange_request_info* info = p.request ? info_of(p.request.get()) : nullptr;
   if (info == nullptr) return;
   const gamut_exchange_answer* described = nullptr;
