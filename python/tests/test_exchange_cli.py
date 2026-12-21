@@ -164,6 +164,53 @@ def test_info_counts_a_changing_support_and_states_what_is_absent(tmp_path, caps
                                 "sites": 5, "cells": 0, "instances": 2, "group": "grid"}]
 
 
+def test_info_counts_stored_arrays_without_copying_them(tmp_path, capsys, monkeypatch):
+    fixed, changing = write_study(tmp_path / "tunnel.nc"), tmp_path / "pipe.nc"
+    with exchange.new_study() as s:
+        s.set_rows(ids(31, 52, 84))
+        s.add_label_axis("side", ["left", "right"])
+        s.add_changing_support("pipe", "m", ids(0, 1), ids(0, 2, 5), ids(1, 2, 1, 2, 3),
+                               np.array([[0.0], [2.0], [0.0], [1.0], [2.0]]), ids(1, 0, 1))
+        s.set_changing_cells("pipe", ids(0, 1, 3), ids(4, 4, 9), np.array([3, 3, 3], dtype=np.uint8),
+                             ids(0, 2, 4, 6), ids(1, 2, 1, 2, 2, 3))
+        s.add_mesh_label("end", "pipe", "sites", ids(-1, -2, -1, -3, -2))
+        s.add_quantity("p", "kPa", np.arange(8.0), "pipe")
+        s.create(changing)
+
+    copies = {f"gamut_exchange_{name}" for name in (
+        "cells", "changing_cells", "axis_coordinates", "axis_label", "row_label_codes",
+        "mesh_label_codes", "correspondence_pairs")}
+    called, call = set(), exchange.Library.call
+
+    def recorded(library, name, *args):
+        called.add(name)
+        return call(library, name, *args)
+
+    monkeypatch.setattr(exchange.Library, "call", recorded)
+    assert run(capsys, "info", fixed)[0] == 0
+    code, out, _ = run(capsys, "info", changing, "--json")
+    assert code == 0 and "gamut_exchange_changing_cell_info" in called
+    assert not called & copies
+    doc = json.loads(out)
+    assert doc["supports"][0]["cells"] == 3
+    assert doc["axes"] == [{"name": "side", "kind": "labels", "units": None, "length": 2}]
+    assert doc["mesh_labels"] == [{"name": "end", "support": "pipe", "dimension": "sites",
+                                   "categories": None}]
+
+    # The readers share the counts and do make every one of these calls.
+    with exchange.open_study(fixed) as s:
+        assert s.cells("wing").node_ids.tolist() == [10, 20, 30]
+        assert s.axis("frequency")[2].tolist() == [10.0, 20.0]
+        assert s.row_label("case")[2].tolist() == [0, 1]
+        assert s.correspondence("seam").to_sites.tolist() == [10]
+        assert s.cells("probes") is None
+    with exchange.open_study(changing) as s:
+        assert s.changing_cells("pipe").node_ids.tolist() == [1, 2, 1, 2, 2, 3]
+        assert s.axis("side") == ("labels", "", ["left", "right"])
+        assert s.mesh_label("end").codes.tolist() == [-1, -2, -1, -3, -2]
+    assert copies <= called
+
+
 def test_info_describes_a_contract_and_a_prediction(tmp_path, capsys):
     contract = write_contract(tmp_path / "model.nc")
     operation = {"name": "fit", "type": "example.lift/1", "inputs": ["angle"],

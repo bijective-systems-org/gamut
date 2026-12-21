@@ -20,8 +20,9 @@ gamut/2 file and stop at its first error. Neither runs a model.
 
 Opening a marked gamut/1 file prints its portion marking on stderr, once per
 file; `gamut --no-marking-notice COMMAND ...` turns that off. `gamut info`
-shows the marking in its own output instead. A gamut/2 marking is shown by
-`gamut info` alone, under --json too.
+shows the marking in its text output instead, and `gamut info --json` still
+prints the notice on stderr. A gamut/2 marking is shown by `gamut info`
+alone, under --json too.
 """
 
 from __future__ import annotations
@@ -141,8 +142,8 @@ def _exchange_operations(operations: list) -> list[dict]:
 
 
 def _exchange_summary(path: str, opened: Any) -> dict:
-    """What an open gamut/2 file declares, without observations, positions or
-    an operation's numbers."""
+    """What an open gamut/2 file declares, from metadata, counts and constants.
+    Notes, other stored arrays and an operation's numbers are left out."""
     if isinstance(opened, exchange.Contract):
         layout, claim, kind = opened.layout(), None, "model contract"
         (file_id, revision), parent = opened.identity(), opened.parent_revision()
@@ -169,17 +170,15 @@ def _exchange_summary(path: str, opened: Any) -> dict:
         doc["operations"] = _exchange_operations(opened.operations())
     for i, name in enumerate(layout.names(exchange.SUPPORTS)):
         kind, units, instances, sites, _ = layout.support_info(name)
-        cells = layout.changing_cells(name) if kind == "changing" else layout.cells(name)
+        cells = layout._changing_counts(name)[1] if kind == "changing" else layout._cell_counts(i)[0]
         entry = {"name": name, "kind": kind, "units": units,
-                 "dimensions": layout._site_dimensions(i), "sites": sites,
-                 "cells": 0 if cells is None else cells.ids.size}
+                 "dimensions": layout._site_dimensions(i), "sites": sites, "cells": cells}
         if kind != "fixed":
             entry.update(instances=instances, group=layout.support_group(name))
         doc["supports"].append(entry)
-    for name in layout.names(exchange.AXES):
-        kind, units, positions = layout.axis(name)
-        doc["axes"].append({"name": name, "kind": kind, "units": units or None,
-                            "length": len(positions)})
+    for i, name in enumerate(layout.names(exchange.AXES)):
+        kind, units, length = layout._axis_info(i)
+        doc["axes"].append({"name": name, "kind": kind, "units": units or None, "length": length})
     for name in layout.names(exchange.QUANTITIES):
         units, support, dims = layout.describe(name)
         entry = {"name": name, "units": units, "dtype": str(layout.dtype(name)), "support": support,
@@ -197,17 +196,17 @@ def _exchange_summary(path: str, opened: Any) -> dict:
             if value is not None:
                 entry[key] = dict(zip(("vector", "axis"), value)) if key == "component" else value
         doc["quantities"].append(entry)
-    for name in layout.names(exchange.ROW_LABELS):
-        role, categories, _ = layout.row_label(name)
+    for i, name in enumerate(layout.names(exchange.ROW_LABELS)):
+        role, categories, *_ = layout._row_label_info(i)
         doc["row_labels"].append({"name": name, "role": role, "categories": categories})
-    for name in layout.names(exchange.MESH_LABELS):
-        label = layout.mesh_label(name)
-        doc["mesh_labels"].append({"name": name, "support": label.support,
-                                   "dimension": label.dimension, "categories": label.categories})
-    for name in layout.names(exchange.CORRESPONDENCES):
-        c = layout.correspondence(name)
-        doc["correspondences"].append({"name": name, "from_support": c.from_support,
-                                       "to_support": c.to_support, "pairs": c.from_sites.size})
+    for i, name in enumerate(layout.names(exchange.MESH_LABELS)):
+        support, dimension, categories, *_ = layout._mesh_label_info(i)
+        doc["mesh_labels"].append({"name": name, "support": support, "dimension": dimension,
+                                   "categories": categories})
+    for i, name in enumerate(layout.names(exchange.CORRESPONDENCES)):
+        start, end, pairs = layout._correspondence_info(i)
+        doc["correspondences"].append({"name": name, "from_support": start, "to_support": end,
+                                       "pairs": pairs})
     return doc
 
 
@@ -526,7 +525,9 @@ def cmd_info(args: argparse.Namespace) -> int:
     from_support, to_support, pairs}], "operations"?: [{name, type, inputs,
     results, repr?}], "attribution"?: {model, query, operations}}. A null
     stands for something the file does not declare. `value` is a constant's.
-    A model contract has "operations", a prediction "attribution"."""
+    A model contract has "operations", a prediction "attribution". This is a
+    summary. It omits notes and an operation's numbers, and gives counts or
+    extents in place of axis positions and other stored arrays."""
     # Read with the notice caught, so the marking is shown in the output, as
     # the core composes it, and not again on stderr. --json carries it as data.
     # Identification opens a gamut/1 file too, and its notice comes only once.
@@ -557,9 +558,10 @@ def cmd_info(args: argparse.Namespace) -> int:
 
 def cmd_validate(args: argparse.Namespace) -> int:
     """--json: {"file", "ok", "errors", "warnings", "findings": [{rule, severity,
-    path, message}]}. A gamut/2 file adds "format" and has at most one finding:
-    its reader checks the whole file and stops at the first error. gamut/2
-    defines no warnings."""
+    path, message}]}. A file identified as gamut/2 adds "format" and has at most
+    one finding: its reader checks the whole file and stops at the first error.
+    "format" is absent when the file cannot be identified. gamut/2 defines no
+    warnings."""
     # Identification reads a gamut/1 file's marking, which validate never shows.
     set_marking_notice(False)
     try:
@@ -1192,8 +1194,8 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
     as_json = "print one JSON document in place of the text"
     readable = "a gamut/1 data or model file, or a gamut/2 study, prediction or model contract"
-    p = sub.add_parser("info", help="describe a file", description="Describe a file. A gamut/2 file "
-                       "is read and checked whole first. No model is run.")
+    p = sub.add_parser("info", help="describe a file", description="Summarize a file. A gamut/2 file "
+                       "is read and checked whole first. Its notes are not shown. No model is run.")
     p.add_argument("file", help=readable)
     p.add_argument("--json", action="store_true", help=as_json)
     p.set_defaults(func=cmd_info)

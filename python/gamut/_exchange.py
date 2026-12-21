@@ -1018,14 +1018,19 @@ class Study(_Handle):
     def row_label(self, name: str) -> tuple[str, list[str], np.ndarray]:
         """The role, ordered dictionary and native codes in row order."""
         i = self._find(ROW_LABELS, name)
+        role, categories, dtype, size = self._row_label_info(i)
+        codes = np.empty(size, dtype=_CODES[dtype])
+        self._call("gamut_exchange_row_label_codes", i, dtype, codes.ctypes.data, size, None)
+        return role, categories, codes
+
+    def _row_label_info(self, i: int) -> tuple[str, list[str], int, int]:
+        """(role, categories, code type, codes) of row label i, the codes counted."""
         role = C.create_string_buffer(NAME_SIZE)
         n, dtype, size = _I64(), C.c_int(), _I64()
         self._call("gamut_exchange_row_label", i, None, 0, role, NAME_SIZE, C.byref(n),
                    C.byref(dtype), C.byref(size))
         categories = self._categories("gamut_exchange_row_label_category", i, n.value)
-        codes = np.empty(size.value, dtype=_CODES[dtype.value])
-        self._call("gamut_exchange_row_label_codes", i, dtype.value, codes.ctypes.data, size, None)
-        return role.value.decode("utf-8"), categories, codes
+        return role.value.decode("utf-8"), categories, dtype.value, size.value
 
     def _categories(self, reader, i, count):
         entry = C.create_string_buffer(NAME_SIZE)
@@ -1051,15 +1056,22 @@ class Study(_Handle):
     def mesh_label(self, name: str) -> MeshLabel:
         """The support, dimension, optional ordered dictionary and native codes."""
         i = self._find(MESH_LABELS, name)
+        support, dimension, categories, dtype, size = self._mesh_label_info(i)
+        codes = np.empty(size, dtype=_CODES[dtype])
+        self._call("gamut_exchange_mesh_label_codes", i, _text(support, "support"),
+                   _ROLE_CODES[dimension], dtype, codes.ctypes.data, size, None)
+        return MeshLabel(support, dimension, categories, codes)
+
+    def _mesh_label_info(self, i: int) -> tuple[str, str, list[str] | None, int, int]:
+        """(support, dimension, categories, code type, codes) of mesh label i, the
+        codes counted. Signed IDs have no categories (None)."""
         support = C.create_string_buffer(NAME_SIZE)
         role, n, dtype, size = C.c_int(), _I64(), C.c_int(), _I64()
         self._call("gamut_exchange_mesh_label", i, None, 0, support, NAME_SIZE, C.byref(role),
                    C.byref(n), C.byref(dtype), C.byref(size))
         categories = self._categories("gamut_exchange_mesh_label_category", i, n.value)
-        codes = np.empty(size.value, dtype=_CODES[dtype.value])
-        self._call("gamut_exchange_mesh_label_codes", i, support.value, role.value, dtype.value,
-                   codes.ctypes.data, size, None)
-        return MeshLabel(support.value.decode("utf-8"), _ROLES[role.value], categories or None, codes)
+        return (support.value.decode("utf-8"), _ROLES[role.value], categories or None,
+                dtype.value, size.value)
 
     def set_generalisation_group(self, label: str | None) -> None:
         self._call("gamut_exchange_set_generalisation_group",
@@ -1246,11 +1258,14 @@ class Study(_Handle):
     def cells(self, name: str) -> Cells | None:
         """Shared cell IDs, VTK types, offsets and ordered node IDs, or None for a point set."""
         i = self._find(SUPPORTS, name)
+        n, refs = self._cell_counts(i)
+        return self._cells(i, n, refs, None) if n else None
+
+    def _cell_counts(self, i: int) -> tuple[int, int]:
+        """(cells, node references) of fixed or moving support i."""
         n, refs = _I64(), _I64()
         self._call("gamut_exchange_cell_counts", i, C.byref(n), C.byref(refs))
-        if not n.value:
-            return None
-        return self._cells(i, n.value, refs.value, None)
+        return n.value, refs.value
 
     def changing_cells(self, name: str) -> ChangingCells | None:
         """All cells in catalog order. Cell and node IDs are local to each instance."""
@@ -1323,35 +1338,42 @@ class Study(_Handle):
         """("coordinates", units, float64 coordinates) or ("labels", "",
         labels) or ("index", "", integer positions) in stored order."""
         i = self._find(AXES, name)
-        kind, units, n = C.c_int(), C.create_string_buffer(NAME_SIZE), _I64()
-        self._call("gamut_exchange_axis", i, None, 0, C.byref(kind), units, NAME_SIZE,
-                   C.byref(n))
-        kind_name = _AXIS_KINDS[kind.value]
-        if kind_name == "index":
-            positions = np.arange(n.value, dtype=np.int64)
-        elif kind_name == "coordinates":
-            positions = np.empty(n.value, dtype=np.float64)
+        kind, units, n = self._axis_info(i)
+        if kind == "index":
+            positions = np.arange(n, dtype=np.int64)
+        elif kind == "coordinates":
+            positions = np.empty(n, dtype=np.float64)
             self._call("gamut_exchange_axis_coordinates", i, _f64p(positions), positions.size)
         else:
             positions, label, length = [], C.create_string_buffer(NAME_SIZE), _SZ()
-            for k in range(n.value):
+            for k in range(n):
                 self._call("gamut_exchange_axis_label", i, k, label, NAME_SIZE, C.byref(length))
                 positions.append(label.raw[: length.value].decode("utf-8"))
-        return kind_name, units.value.decode("utf-8"), positions
+        return kind, units, positions
+
+    def _axis_info(self, i: int) -> tuple[str, str, int]:
+        """(kind, units, length) of axis i."""
+        kind, units, n = C.c_int(), C.create_string_buffer(NAME_SIZE), _I64()
+        self._call("gamut_exchange_axis", i, None, 0, C.byref(kind), units, NAME_SIZE,
+                   C.byref(n))
+        return _AXIS_KINDS[kind.value], units.value.decode("utf-8"), n.value
 
     def correspondence(self, name: str) -> Correspondence:
         """A correspondence, its pairs in stored order."""
         i = self._find(CORRESPONDENCES, name)
+        start, end, n = self._correspondence_info(i)
+        from_sites = np.empty(n, dtype=np.int64)
+        to_sites = np.empty(n, dtype=np.int64)
+        self._call("gamut_exchange_correspondence_pairs", i, _i64p(from_sites), _i64p(to_sites), n)
+        return Correspondence(start, end, from_sites, to_sites)
+
+    def _correspondence_info(self, i: int) -> tuple[str, str, int]:
+        """(from support, to support, pairs) of correspondence i, the pairs counted."""
         start, end = C.create_string_buffer(NAME_SIZE), C.create_string_buffer(NAME_SIZE)
         n = _I64()
         self._call("gamut_exchange_correspondence", i, None, 0, start, NAME_SIZE, end, NAME_SIZE,
                    C.byref(n))
-        from_sites = np.empty(n.value, dtype=np.int64)
-        to_sites = np.empty(n.value, dtype=np.int64)
-        self._call("gamut_exchange_correspondence_pairs", i, _i64p(from_sites), _i64p(to_sites),
-                   n.value)
-        return Correspondence(start.value.decode("utf-8"), end.value.decode("utf-8"),
-                              from_sites, to_sites)
+        return start.value.decode("utf-8"), end.value.decode("utf-8"), n.value
 
     def describe(self, name: str) -> tuple[str, str | None, list[tuple[str, str, int]]]:
         """(units, support or None, dimensions) of any quantity. Each
