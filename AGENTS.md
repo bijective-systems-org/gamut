@@ -45,8 +45,8 @@ interface in each language.
 
 ## Boundaries worth knowing before an edit
 
-Every build carries both formats. The default readers and writers use
-`gamut/1` and are unchanged. `gamut/2` is reached only through the
+Every build carries both formats. The default readers and writers still
+use `gamut/1`. `gamut/2` is reached only through the
 exchange interfaces, which name it explicitly. Neither reader opens the
 other's files. `exchange_migrate` moves a `gamut/1` file to `gamut/2`
 where the content can be represented. Files of the retired draft,

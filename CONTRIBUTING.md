@@ -58,6 +58,22 @@ configuring. See [the `gamut/2` tests](formats/gamut2/README.md#running-the-exam
 and [the receivers](formats/gamut2/examples/README.md#run-the-duct-receiver-in-five-languages),
 which exchange files across languages.
 
+For a change to the `gamut/2` writer, keep a separate build of the
+original 3.0.0 release. Compare values and declarations with that reader.
+For example, run this from the newer checkout with `first` set to the
+absolute path of the 3.0.0 checkout and `output` to a new directory.
+
+```bash
+./build/exchange_receiver "$output"
+python "$first/formats/gamut2/tests/receivers.py" \
+    "$first/build/libgamut3.so" "$first/build/exchange_receiver" "$output"
+```
+
+Use the library name for your platform. The second command uses the
+original Python binding, core and expected results. It covers the duct
+study, contract and prediction. Include a file exercising the specific
+feature you changed in the compatibility check.
+
 Python finds the core in `build/` when run from the checkout:
 
 ```bash
