@@ -51,21 +51,7 @@ python3 experimental/exchange/examples/quickstart.py build/libgamut3.dylib
 
 On Linux the library is `build/libgamut3.so`.
 
-To use the draft from another project, install this build into a
-separate directory with `cmake --install build --prefix /path/to/prefix`.
-The native install includes `gamut/exchange.h` and
-`bin/exchange_migrate` even when built with `GAMUT_BUILD_TESTS=OFF`.
-Set `CMAKE_PREFIX_PATH` to the prefix and request the component.
-
-```cmake
-find_package(gamut 3.0 REQUIRED COMPONENTS exchange)
-target_link_libraries(my_reader PRIVATE gamut::gamut)
-```
-
-A default build omits the component. CMake then stops before compiling
-the reader. Keep draft programs and their library at the same revision.
-
-[quickstart.py](examples/quickstart.py) writes three scalar observations
+The [quickstart](examples/quickstart.py) writes three scalar observations
 without any support, reopens the file and reads the IDs, values and units
 back unchanged.
 
@@ -81,6 +67,41 @@ read back exactly
 The file goes to a temporary directory that is removed afterwards. With
 `--out DIR` it is kept in `DIR`, a new directory the example creates. An
 existing directory is refused.
+
+### Use the library from C or C++
+
+To use the draft from another project, install this build into a
+separate directory with `cmake --install build --prefix /path/to/prefix`.
+The native install includes `gamut/exchange.h` and
+`bin/exchange_migrate` even when built with `GAMUT_BUILD_TESTS=OFF`.
+Set `CMAKE_PREFIX_PATH` to the prefix and request the component.
+
+```cmake
+find_package(gamut 3.0 REQUIRED COMPONENTS exchange)
+target_link_libraries(my_reader PRIVATE gamut::gamut)
+```
+
+A default build omits the component. CMake then stops before compiling
+the reader. Keep draft programs and their library at the same revision.
+Include `<gamut/exchange.h>` from C or `<gamut/exchange.hpp>` from C++17.
+
+The [C++ receiver](examples/receiver.cpp) first creates a study and a
+contract. It then opens both as a recipient, requests two rows, computes
+the answer in the application and reads back the prediction. Give it a
+new directory.
+
+```bash
+build/exchange_receiver duct-out
+```
+
+```text
+prediction duct-flux revision 1, rows in the requested order
+  row 12: heat_flux 249 W m-2
+  row 9007199254740993: heat_flux 108 W m-2
+  claims model duct-model revision 1, query duct-runs revision 1
+```
+
+The second ID is one above 2⁵³. Keep it as an integer throughout.
 
 ## Which reader opens this file?
 
@@ -110,7 +131,7 @@ reader's return value before using the file. A study can declare the
 expected layout and still have a quantity with the wrong shape. For a
 `gamut/1` file, use `gamut_validate` for a full report. If identification
 fails, check the reported rule before asking the sender for a new file.
-For a study, call `gamut_exchange_get_attribution` after opening to check
+For a study, call `gamut_exchange_attribution_view` after opening to check
 whether the producer declared a prediction. Its absence cannot establish
 that the values were measured. A model declaration says nothing about
 which evaluators are installed.
@@ -144,10 +165,8 @@ files, open first and read the `marking` key explicitly.
 | Draft file | Where to read the distribution statement in C |
 |---|---|
 | Study or prediction | `gamut_exchange_get_text` on the study |
-| Field model | `gamut_exchange_model_get_text` on the model |
 | Model contract | `gamut_exchange_get_text` on `view->layout` |
 
-A field model inherits the layout's statement and takes its own notes.
 A contract keeps the statement and notes on the layout. Its identity
 belongs to the model. Read `view->file_id` and `view->revision`.
 
@@ -387,8 +406,7 @@ Open with `gamut_exchange_open_contract`. The view from
 `gamut_exchange_contract_view` stays valid until you release the model.
 Its layout answers ordinary quantity and axis queries. The model owns the
 identity. Pass the entire view to `gamut_exchange_create_contract` to
-make a copy. Gamut loads no implementation. For predictions on fixed sites,
-see the field model in the coupled supports example.
+make a copy. No evaluator is needed for any of these steps.
 
 ## A field and a profile in one operation
 
@@ -427,9 +445,14 @@ The operation stores an integer `order` and three `calibration` bytes.
 Their meaning belongs to the application. All byte values from 0 to
 255 are data.
 
-A model contract can use fixed supports, including cells. The example
-stores zero observations and runs no model. The prediction interface
-below still takes one field and returns one field.
+The same [request interface](SPEC.md#8-predictions) accepts one field
+or a mixture of fields, arrays, scalars and categorical inputs. A field
+can use sites or cells on a fixed support. To prepare a prediction,
+select row IDs with `gamut_exchange_prepare_request`. Read the selected
+inputs and expected answers through `gamut_exchange_request_view`.
+After computing each result, pass its actual units, ordered dimensions,
+IDs and values to `gamut_exchange_publish_prediction`. A refusal leaves
+the request available for correction.
 
 ## Two coupled supports
 
@@ -480,10 +503,11 @@ that the output has the right grid's units, ordered site IDs and points.
 ```
 
 The second query gives degrees Celsius where the model requires kelvin.
-Gamut refuses it during preparation. Three more models open successfully.
-The C program declines an unfamiliar operator, a truncated coefficient
-table and a table of the correct length with the wrong dimensions.
-None produces a prediction.
+Gamut refuses it during preparation. Six more contracts open successfully.
+The C program declines an unfamiliar operator, truncated coefficients,
+a table of the right length with the wrong dimensions, reversed field
+bindings, a different output key and units the evaluator does not
+understand. None produces a prediction.
 
 Add `--out coupled-out` to keep the files. The C program then runs on them
 directly, here for the held-out rows 11 and 85.
@@ -689,7 +713,7 @@ sites across supports. Both ends must have stable site IDs.
 for a line and `[0, 3]` for an empty set in space. For moving sites
 pass `[instances, sites, dimensions]`. Every instance of one support
 has the same coordinate width. In C, query
-`gamut_exchange_support_dimensions` or `gamut_exchange_model_port_dimensions`
+`gamut_exchange_support_dimensions` on a study or a contract layout
 and use `gamut_exchange_moving_support` for a moving grid or the
 `_nd` calls for other kinds. The original calls take two
 coordinates per site and refuse other counts.
@@ -763,8 +787,9 @@ and append new instances in batch order. A shared instance must have
 the same positions by site ID, even if the site order differs.
 For changing supports, compare cells and mesh labels within each shared
 instance and append the cells and labels of new instances. Both kinds of
-catalog keep their group link, if present. Model evaluation requires the
-input sites in the model's order, without cells (rule P2).
+catalog keep their group link, if present. A model request requires
+the input site's fixed support to match the model, including site
+order, positions and any cells (rule P2).
 
 **Units.** The core checks the syntax and compares unit strings exactly.
 The application owns any conversion, including the new values and units.
@@ -799,13 +824,13 @@ as `\xNN`.
 
 **Application data.** The operator name is an identifier. Gamut never
 uses it as a module, library or command to load. The application chooses
-which names to accept and checks its own data before use. To add a field model,
-supply a name and a byte vector to `gamut_exchange_create_model` along
-with the layout and the two quantity names. Another process can inspect
-the ports and read the bytes with `gamut_exchange_model_payload` without
-the producer's software.
+which types to accept and checks its own data before use. Give each
+operation its inputs, the results it supplies, the output key of each
+result and a dictionary of application data. A recipient can inspect
+the bindings and data through `gamut_exchange_contract_view`.
 
-Only the two example programs define `example.affine/1`. Its data starts
+Only the two coupled example programs define `example.affine/1`.
+Their `coefficients` entry is a uint8 array. It starts
 with two little-endian unsigned 64-bit integers, output and input site
 counts. The rest is little-endian binary64, first a row-major matrix
 `[output site, input site]`, then one bias per output site. The C program
@@ -1028,15 +1053,15 @@ overwrite an existing file.
 
 ## Not available
 
-The C interface, local glue in [examples/](examples) and test programs
-are experimental. The draft has no standalone validator or VTK conversion.
-It reads whole files and
-writes new files. Compression, in-place updates and automatic reading
-of `gamut/1` files are unavailable.
+The opt-in interfaces are experimental. No released language package
+includes them. The draft has no standalone validator or VTK conversion.
+It reads whole files and writes new files. Compression, in-place updates
+and automatic transfer of `gamut/1` files are unavailable. A file from
+the earlier draft with a separate field-model payload needs its original
+tool. Ask the producer for a model contract and a new prediction.
 
 Fields and mesh labels attach to sites or cells. Correspondences
-require stable sites on fixed or moving supports. Field models require
-fixed sites without cells or extra axes. Model contracts can combine
+require stable sites on fixed or moving supports. Model contracts can combine
 scalars, arrays, categorical inputs and fields on fixed supports.
 Applications supply the model implementation, site alignment, unit
 conversions and any estimates for missing values.

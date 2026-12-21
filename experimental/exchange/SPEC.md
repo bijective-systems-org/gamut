@@ -70,17 +70,17 @@ play no part. A caller must check the subsequent open separately.
 | Root marker | Declaration | Reader |
 |---|---|---|
 | `format = "gamut/1"` | `kind = "data"` or `"model"` | Original data or model reader |
-| `gamut_draft = "gamut-draft/2"` | No `gamut_content`, a `row` dataset and no model layout | Study, including a prediction |
-| Same draft marker | `gamut_content = "model"`, `gamut_payload` and its `gamut_payload_bytes` dimension, no `row` or `gamut_operators` | Field model |
-| Same draft marker | `gamut_content = "model"`, a `row` dataset and a `gamut_operators` group without the field model's payload or byte dimension | Model contract |
+| `gamut_draft = "gamut-draft/2"` | No `gamut_content`, a `row` dataset. A prediction also declares both sources and its operation bindings. | Study |
+| Same draft marker | `gamut_content = "model"`, a `row` dataset and a `gamut_operators` group | Model contract |
 
 Conflicting or absent markers give X1. An unknown marker value
 gives E1 for `format` and X1 for `gamut_draft`. The original reader checks
 the root format and reports a portion marking as on open. Identification
 requires an original kind (E1). The draft checks the root attributes
-and root members. An unknown `gamut_content`, model parts in a study or a
-missing required dataset gives X2. A contract carrying field payload data
-or a field model carrying `row` gives M6. A draft model must declare its
+and root members. An unknown `gamut_content`, unexpected attributes
+or incomplete prediction attribution give X2. The earlier draft members
+`gamut_payload` and `gamut_payload_bytes` are refused in a model (M6)
+or study (X2), even beside a current layout. A model must declare its
 identity (section 7). A draft marking is read as metadata. The application
 retrieves it from the opened file. A study can carry prediction attribution
 (section 8).
@@ -912,9 +912,7 @@ in place or compression. Among value datasets, only an empty array in
 an operator dictionary uses chunked storage (section 7.4). A dimension
 without a variable can use chunks but holds no data. The interface is C.
 A revision is a new file (section 6), and so is a prediction (section 8).
-A field model's byte vector counts as one value array. Both supports and
-the payload count toward the limit on total bytes. Section 7.4 gives
-the budget for model contracts. Every call that
+Section 7.4 gives the budget for model contracts. Every call that
 reaches HDF5 holds the library's one HDF5 lock, shared with the `gamut_*`
 calls of `gamut.h`. HDF5 itself can hang on a damaged file; as for
 `gamut/1`, the defense is a process boundary.
@@ -1020,8 +1018,7 @@ revision, model or prediction.
    metadata, supports, axes and each quantity's axes and reasons.
    Compare each quantity's type and all its value bits, including signed
    zeros and NaN payloads. A payload gives no additional reason for
-   missingness. For a field model, compare the operator, ports and every
-   payload byte as well. For a contract, compare the operation names,
+   missingness. For a contract, compare the operation names,
    types, descriptions, ordered inputs, result bindings and dictionaries.
    Compare values by type, shape and content, including all numeric bits.
 3. Flush the file. Publish it in one step that refuses an occupied path.
@@ -1060,73 +1057,44 @@ base nor a batch may be one (P7).
 
 ## 7. Models
 
-A model declares inputs, results and the operations that supply them.
-A reader needs no evaluator to inspect it. The draft supports two
-layouts. A field model (7.1) has a byte payload. A model contract
-(7.4) uses study declarations and typed dictionaries. The two layouts
-cannot be combined in one file.
+A model is a contract. It declares the inputs and results of each
+operation and holds the data an application needs to interpret it.
+The same declaration works for a single field, several fields on
+different supports, or a mixture of fields, scalars, labels and arrays.
 
-### 7.1 Field models
+### 7.1 Identity
 
-- **Identity.** The required `file_id` and `revision` identify this model.
-  The file may carry `parent_revision`, `note`, `marking`, descriptive text and keyed notes as in section 2.3.
-- **Ports.** Each port names a quantity, its units and its fixed support.
-  The two quantities are distinct float64 node quantities with one value
-  per site. Neither port carries an input role, a result relationship,
-  a vector component or a precision declaration.
-  They use different supports. Both supports have at least one site and no cells.
-  The four names share the namespace in section 2.1.
-- **Operator.** The application supplies an identifier of 1 to 255 bytes
-  of UTF-8 without NUL. Names are compared exactly. An unfamiliar name
-  is valid. The identifier is never resolved as a command or path.
-- **Payload.** One vector of 1 to 2^28 bytes. All byte values are data,
-  including zero and 255. No byte denotes a missing value.
+The root declares `gamut_content = "model"`. The required `file_id`
+and `revision` identify the model. It may carry `parent_revision`,
+`note`, `marking`, descriptive text and keyed notes as in section 2.3.
 
-`gamut_exchange_create_model` takes the ports, both complete supports and
-the marking from a layout study. The caller supplies the model identity,
-operator and payload. With `gamut_exchange_create_model_with_notes` the
-caller can also supply notes for the model. The new file has no parent.
-It takes no rows, field
-values, row or mesh labels, group references, other quantities, axes,
-correspondences, description, note or keyed notes from the layout.
-It records no assumption about which observations trained the model.
-
-| Object | Type and axes | Attributes |
-|---|---|---|
-| `/` | | `gamut_draft`, `gamut_content` = `"model"`, `file_id`, `revision`, optionally `parent_revision`, `note`, `marking`, `title`, `source`, `license`, `references`, `gamut_note_<key>` |
-| `S`, `gamut_points_S`, `D` | as section 3 | as section 3 |
-| `gamut_payload_bytes` | byte dimension | as section 3 |
-| `gamut_payload` | uint8 `[gamut_payload_bytes]` | `gamut_kind` = `"payload"`, `gamut_operator`, `gamut_input`, `gamut_input_units`, `gamut_input_support`, `gamut_output`, `gamut_output_units`, `gamut_output_support` |
-
-Section 3 applies to these objects. Read the payload as raw bytes.
-Disable automatic masking and scaling in clients that would otherwise
-interpret 255 as netCDF's default fill value for an unsigned byte.
+Each operation has a name in the contract and an operator type chosen
+by the application. The type is 1 to 255 bytes of UTF-8 without NUL.
+Compare the bytes exactly. An unfamiliar type is valid. A reader never
+resolves it as a command or path.
 
 ### 7.2 Interpreting model data
 
-A producer should document the operator name, the payload encoding and
-its version independently of the model's file revision. Gamut checks the
-envelope and preserves the bytes. Only the application can decide whether
-it supports that version and whether those bytes describe a usable model.
-Opening, checking or copying the data never loads application code.
+Document the meaning of the operation's entries and the version of
+their encoding independently of the model revision. For example, a
+producer can store an application-specific file as a uint8 array in
+the operation's dictionary. Every byte value from 0 to 255 is data.
 
-For example, an application can use a different operator name for each
-incompatible representation. A recipient can route an evaluation to a
-separate process without changing the model file. The recipient chooses
-the evaluator and checks its input data before use.
+Only the application can decide whether it understands an operation
+and whether its data are fit for use. Opening, checking or copying a
+model never loads application code.
 
 ### 7.3 Rules
 
 | Rule | Refused |
 |---|---|
-| M1 | a model read as a study or a study read as a model |
-| M2 | an invalid operator identity |
-| M3 | for a field model, anything other than two distinct fixed supports without cells, a missing port, a port that is not a node quantity or has extra axes, a relationship, a vector or precision declaration, or both ports naming the same quantity |
-| M4 | a field model with a support with no sites or an empty payload |
-| M5 | a model missing `file_id` or `revision` |
-| M6 | a model opened through the interface for the other layout, a contract with an unsupported or unused declaration, missing bounds, missing operations or data groups, an invalid description or inconsistent input or result bindings (section 7.4) |
+| M1 | A model opened as a study or a study opened as a model |
+| M2 | An invalid operator type |
+| M5 | A model missing `file_id` or `revision` |
+| M6 | A model with an unsupported layout, unused declaration, missing bounds, missing operations or data groups, invalid description or inconsistent bindings (section 7.4) |
 
 Names, units, shapes, scales and limits are subject to the X rules.
+M3 and M4 belonged to an earlier draft and are reserved.
 
 ### 7.4 Model contracts
 
@@ -1137,9 +1105,10 @@ example, a profile of length one has shape `[0, 1]`. A scalar has shape
 axis of the profile describes the input a caller must supply for each
 observation.
 
-The root has the metadata and identity of section 7.1. The presence
-of the group `/gamut_operators` selects this layout. The other members
-follow section 3. Store `row` and the quantities that use it as contiguous
+The root has the metadata and identity of section 7.1. The group
+`/gamut_operators` holds the operations. Its presence alone cannot
+identify a model, since a prediction records its bindings in a group
+of the same name (section 8.3). The other members follow section 3. Store `row` and the quantities that use it as contiguous
 HDF5 datasets with a fixed row extent of zero. For example, `wall` with
 three stations has current and maximum shape `[0, 3]`. The rules for
 empty arrays inside `data` are different (below).
@@ -1248,112 +1217,111 @@ The view and all its members belong to the open handle. Inspect the
 quantities and labels through its layout. Identity belongs to the model
 alone. To write the entire contract to a new file, pass the view to
 `gamut_exchange_create_contract` before releasing the handle. Opening or
-copying a contract does not run it. Section 8 covers only field models.
+copying a contract does not run it.
 
 ## 8. Predictions
 
-`gamut_exchange_prepare_prediction` checks a request against a field model and
-a query study. The application obtains inputs in the requested row order,
-runs its own evaluator and supplies the answer to
-`gamut_exchange_write_prediction`. Only the latter call can publish a
-study. The library neither interprets model bytes nor computes predictions.
+A prediction is a study with a statement of origin. One model contract
+and one query supply the declarations and input values. An application
+supplies every result. For example, a temperature field on an inlet,
+an ambient temperature and a material label can be the inputs for a wall
+profile and a total force. The application may use a different evaluator
+for each operation.
 
 ### 8.1 Matching the query
 
-The request takes only the declared input quantity from the query, even
-when the query also holds the output quantity. Data in the query that
-looks like the output, under the output's name or not, is not an input:
-it is deliberately ignored, never compared, and has no implied
-correspondence to the model's output. A consumer comparing the two
-verifies the supports' geometry, units and site IDs itself.
+Call `gamut_exchange_prepare_request` with an open contract, a query
+study, an ordered list of row IDs, and a new result ID and revision.
 
-- The query has a `file_id` and a `revision`, and the pair is not the
-  model's (P1, path `file_id`). By convention a `file_id` and revision
-  name one artifact (section 2.4), so a model and a study given both are
-  refused. The query may have
-  the model's `file_id` at another revision: that is another artifact,
-  and the draft does not forbid it.
-- The input support is fixed, has no cells and is found by name.
-  It has the model's units, the
-  model's site IDs in the model's order, and the model's points. Compare
-  coordinates as in section 6.1. The result keeps the model's points.
-  A query listing the same sites in another order is refused: this draft
-  does not realign sites. Supports are never matched by size (P2).
-- The input is a float64 node quantity with the declared name, support
-  and units and no relation, vector component or precision declaration (P2). An extra axis, even one of length 1, changes the input. Opening
-  the file checks the whole study. Evaluation uses only the input.
-- The requested rows are one or more row IDs of the query, each requested
-  once; the result holds them in the caller's order (P3).
-- Every input value of a requested row is present (P8), decided before
-  anything is computed: evaluation never uses incomplete data. A row not
-  requested may miss values, and any other quantity of the query, the
-  output's namesake included, may too; neither stops the evaluation.
-- The query's marking is the model's: both absent, or byte for byte equal
-  (P4).
+- **Identity.** Both sources have a `file_id` and a `revision`. Their
+  pairs differ. Two revisions of the same ID qualify. The result's
+  `file_id` differs from both source IDs, whatever the revision.
+- **Marking.** Both sources have the same marking, byte for byte, or
+  both omit it. The prediction carries that marking.
+- **Selection.** Request at least one existing row and each row at most
+  once. Take the union of the inputs of all operations. Every input value
+  on the requested rows must be present. Opening the query checks the
+  whole study. Selection ignores unrelated quantities, including any
+  measurements that share names with the results. Constants come from
+  the contract.
+- **Declarations.** Match each input by name. Its type, units, association,
+  vector component and ordered axes agree with the contract. A query row
+  input may omit its role and bounds. If supplied, its role must agree.
+  Bounds, when present, must match both endpoints including the sign of
+  zero. Bounds describe the model domain. Selection keeps observations
+  outside them. Inputs carry no result relationship, precision declaration
+  or run group. A label matches in role, code width and ordered categories.
+- **Location.** Each referenced support is fixed. Match its name,
+  coordinate units, width, ordered site IDs, points and complete cell
+  topology, even for a field on sites. Match an axis by name, kind,
+  units and positions in order. The request never realigns sites, axes
+  or labels.
 
-### 8.2 The prediction
+### 8.2 The request and answers
 
-- Metadata: `file_id` and `revision` as the caller gives them, neither
-  `file_id` the model's nor the query's (P5); no parent; the marking of
-  8.1; no note.
-- Rows: the requested IDs, in order.
-- Supports: the model's two.
-- Quantities: the input, the query's values for the requested rows; the
-  output, supplied by the application. Every output value is finite and differs from the
-  netCDF float64 default fill value (P6). Neither has a reason plane: a
-  prediction misses no value.
-- Attribution, root attributes: `gamut_operator` (the model's operator),
-  `gamut_model_id` and `gamut_model_revision`, `gamut_query_id` and
-  `gamut_query_revision`, `gamut_input` and `gamut_output` (the two
-  quantity names). Strings as section 3; revisions int64 >= 1.
+`gamut_exchange_request_view` exposes the selected inputs as a read-only
+study with the contract's declarations, the requested rows in caller
+order, their supports and axes, and the contract's constants. It has no
+file identity. The request also holds the three identities and a
+description of each expected result, in contract order, without values.
+The request owns this snapshot. Both source files may be closed. An
+application that needs the operation data must read them before
+releasing the contract.
 
-The attribution records what the evaluator asserts. A reader checks that
-it fits its study, not that it is true: it does not open the model or the
-query, nor recompute any value. It does check that the model's and the
-query's `file_id` and revision are two pairs, as 8.1 requires before
-evaluation (P1, path `attribution`).
+Call `gamut_exchange_publish_prediction` with the row IDs and one answer
+per result. Answers may arrive in any order within the call. Identify
+each by its **result name**. An output key can serve several results.
+Check each answer against the request before reading its values.
 
-A study with an attribution has at least one row and exactly two fixed
-supports, each with at least one site and no cells. Its only quantities are the input
-and output, node quantities on different supports without fixed axes or
-reason planes or precision declarations. It has its own `file_id` and `revision`, with no parent,
-note, keyed notes, description, row label, mesh label, axis or correspondence
-(P7). The builders refuse to change it
-and a revision refuses to extend it
-(P7); it may be inspected and written to a new file unchanged. Part of an
-attribution without the rest is refused (X2).
+- Row IDs are in the requested order. For a field, supply the site or
+  cell IDs in the order of the declared support. A row quantity has no
+  entity IDs.
+- Units, element type and each dimension's role, name and extent agree.
+  Keep singleton and zero-length dimensions. The element count equals
+  the product of the extents. Supply values in C order.
+- Every value is present, finite and different from the netCDF default
+  fill value for its type. Ordinary study rules still apply.
 
-### 8.3 Publication
+An application can correct a refused answer and retry on the same
+request. A successful call publishes a complete study under section 6.3.
+Neither source changes.
 
-The request owns its snapshot of the selected input, both supports, the
-expected output and the identities of the model, query and result. The
-model and query may be released once the request is ready.
-`gamut_exchange_prediction_input` returns the row IDs and a dense
-`[row, input site]` table. Read the model's data and site IDs before
-releasing the model if the evaluator needs them.
+### 8.3 What the prediction records
 
-The answer names the output quantity and support and supplies row IDs,
-site IDs and a dense `[row, output site]` table in C order. Both ordered
-ID lists must match the request exactly. The number of values must
-equal the product of those two extents (P9). Each value must be finite
-and differ from the netCDF default fill value (P6). A caller can correct
-an answer after a refusal and submit it again on the same request.
+The prediction has the result identity, requested rows, selected inputs,
+constants, results and the supports and axes they use. All quantities
+follow the contract. There are no missing values or reason planes.
+The prediction has no parent revision, note, keyed notes or descriptive
+metadata. A reader can inspect it and write an unchanged copy. A builder
+cannot edit it or use it as either side of a revision.
 
-A complete result is published under section 6.3. The library checks
-the declarations against the request. It cannot detect a producer
-who permutes values while leaving the IDs in place, or verify which
-software produced the values. Neither source file changes.
+Record both sources with four root attributes. `gamut_model_id` and
+`gamut_query_id` are text. `gamut_model_revision` and
+`gamut_query_revision` are positive int64 values. Under
+`/gamut_operators/<name>`, keep each operation's `type`, `inputs`,
+`results` and `outputs` as in section 7.4. Omit `repr` and the `data`
+group. A prediction is a study, so it has no `gamut_content` marker.
+
+`gamut_exchange_attribution_view` returns the source pairs and bindings,
+or NULL for an ordinary study. The record is the producer's claim. A
+reader checks that it fits the study without opening either source. It
+cannot establish which software ran, check the calculation, or detect
+values permuted behind unchanged IDs.
 
 ### 8.4 Rules
 
 | Rule | Refused |
 |---|---|
-| P1 | a query without `file_id` and `revision`; a query whose `file_id` and `revision` are both the model's; an attribution naming the same `file_id` and revision for the model and the query |
-| P2 | a query without the input support by name, or with cells, in other units, with another coordinate count, with other site IDs, the same ones in another order, or a site at another point; without the input quantity, or with it not a node quantity on that support, with fixed axes, a relationship, a vector or precision declaration, or in other units |
-| P3 | no rows requested; a row requested twice; a row the query does not hold |
-| P4 | a query whose marking is not the model's |
-| P5 | a result `file_id` that is the model's or the query's |
-| P6 | a returned value that is not finite or equals the netCDF float64 default fill value |
-| P7 | cells on a prediction support; a builder call on a prediction; a prediction as the base or batch of a revision; an attribution that does not fit its study, including a prediction quantity with another type than float64, a precision declaration or a reason plane |
-| P8 | a requested row whose input misses a value |
-| P9 | an answer with the wrong output or support name, row IDs, site IDs, order or count |
+| P1 | Missing query identity or identical source pairs |
+| P2 | An absent input or disagreement in a declaration, support, axis or label under section 8.1 |
+| P3 | An empty row selection, an unknown row or a repeated row |
+| P4 | Different markings, including a marking on only one source |
+| P5 | A result ID used by either source |
+| P6 | A missing, nonfinite or default fill value in an answer |
+| P7 | Attribution incompatible with the study, a builder edit, or a revision using a prediction |
+| P8 | A missing value in a selected input |
+| P9 | An absent, repeated or unexpected result, or a mismatch in units, type, dimensions, IDs, order or count |
+
+An incomplete set of source attributes is a layout error (X2).
+The limits in section 5 apply to the complete request including its
+expected results (X11).

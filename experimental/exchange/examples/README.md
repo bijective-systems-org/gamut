@@ -1,6 +1,6 @@
 # Draft examples
 
-Runnable examples of the `gamut-draft/2` C interface. The
+Runnable examples of the `gamut-draft/2` interfaces. The
 [draft guide](../README.md) shows how to build the library and run each one.
 
 | File | Shows |
@@ -17,7 +17,8 @@ Runnable examples of the `gamut-draft/2` C interface. The
 | [face_flux.py](face_flux.py) | distinguish a site reading from a face reading with the same ID |
 | [regions.py](regions.py) | find inlet edges and their vertex IDs before the first run |
 | [components.py](components.py) | find the same vector component under two different field names |
-| [coupled.py](coupled.py) | two supports, a revision and a fitted model for the C example |
+| [coupled.py](coupled.py) | two supports, a revision and a model contract for the C application |
+| [receiver.cpp](receiver.cpp) | create a study and a model contract, compute heat flux in C++ and check the saved prediction |
 | [moving_grid.py](moving_grid.py) | find temperatures at a beam tip across cases that share two shapes |
 | [remeshing.py](remeshing.py) | find the outlet cell on two pipe grids and read its pressure in three cases |
 | [moving.py](moving.py) | two changing supports, the samples of chosen rows by row ID, and a revision that adds an instance |
