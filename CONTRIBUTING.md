@@ -45,9 +45,10 @@ The library is named for its major version: `build/libgamut3.so`
 load only a core whose `gamut_version` has that major version, and
 `build_mex` takes only a library of that name.
 
-The [exchange draft](experimental/exchange/README.md) has its own
-build option. With it enabled, run `(cd build && ctest --output-on-failure)`.
-Check which dependencies CMake found before relying on the count. See
+To test the [exchange draft](experimental/exchange/README.md), add
+`-DGAMUT_EXPERIMENTAL_EXCHANGE=ON` to the configure command. After
+building, run `(cd build && ctest --output-on-failure)`. The number of
+tests depends on which optional dependencies CMake found. See
 [testing the draft](experimental/exchange/README.md#running-the-examples-as-tests)
 for optional checks and [the receivers](experimental/exchange/examples/README.md#run-the-duct-receiver-in-five-languages)
 to exchange files across languages.

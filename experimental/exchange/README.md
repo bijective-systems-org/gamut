@@ -31,7 +31,7 @@ A **model contract** describes the inputs, results and application data.
 You can inspect it without running the model. The [duct example](examples/README.md#run-the-duct-receiver-in-five-languages)
 follows two rows through a request. Here is one of them.
 
-![For row 12, Gamut checks the study against the model contract. The application computes heat flux of 249 W per square metre. A new prediction records both source revisions.](duct.png)
+![For row 12, Gamut checks the study against the model contract. The application computes heat flux of 249 W per square meter. A new prediction records both source revisions.](duct.png)
 
 Gamut compares declared units exactly. The application decides whether
 to convert values, accept inputs outside the model bounds or decline

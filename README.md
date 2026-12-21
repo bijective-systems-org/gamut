@@ -36,7 +36,7 @@ A model file holds its interface and state as data. You can inspect the
 inputs, outputs and units without the model software. To predict, your
 application supplies an evaluator for the recorded type. Gamut checks
 the inputs and answers and writes the predictions as an ordinary study.
-The [model example](docs/guide/07-models.md) shares one fit across five
+The [model example](https://github.com/bijective-systems-org/gamut/blob/main/docs/guide/07-models.md) shares one fit across five
 languages.
 
 <p align="center">
@@ -116,7 +116,7 @@ agents a plain-text overview.
 ## Working from source
 
 The 3.0 development library reads and writes `gamut/1` by default.
-The [exchange draft](experimental/exchange/README.md) adds an opt-in
+The [exchange draft](https://github.com/bijective-systems-org/gamut/blob/main/experimental/exchange/README.md) adds an opt-in
 format for studies with several supports and explicit model contracts.
 Opening an existing file leaves its format unchanged.
 

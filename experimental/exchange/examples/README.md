@@ -159,11 +159,12 @@ GAMUT_OUT="$out" matlab -batch "addpath('experimental/exchange/matlab','experime
 into `experimental/exchange/matlab`. On Windows it takes `bin/gamut3.dll`
 and `lib/gamut3.lib` from the prefix.
 
-The Python, C++, Rust and Julia receivers exit 0 for a verified
-prediction, 1 when nothing was published, 2 for a usage error such as an
-existing folder and 3 when a published prediction failed readback. The
-MATLAB function raises `receiver:usage`, `receiver:unpublished` or
-`receiver:unverified`, and `matlab -batch` then exits with a nonzero status.
+Python, C++, Rust and Julia exit 0 after verifying the prediction.
+Exit 1 means no prediction was published. The study and model may
+already exist. Exit 2 signals a usage error such as an existing folder.
+Exit 3 means publication succeeded and readback failed. MATLAB raises
+`receiver:usage`, `receiver:unpublished` or `receiver:unverified`,
+and `matlab -batch` then exits with a nonzero status.
 
 ### Compare the delivered files
 
@@ -176,10 +177,10 @@ python3 experimental/exchange/tests/receivers.py "$lib" "$PWD/build/exchange_rec
   "$out/python" "$out/cpp" "$out/rust" "$out/julia" "$out/matlab"
 ```
 
-It prints nothing and exits 0 when every check passes. A failure prints
+It prints nothing and exits 0 when every check passes. A failed comparison prints
 `receivers: check failed:` and the check. For each folder it checks
 
-- the file kinds, a study, a contract and a study
+- that `runs.nc` and `prediction.nc` are studies and `model.nc` is a contract
 - `runs.nc` with its identity, marking, exact row IDs, units, the `station` axis and every value
 - `model.nc` with its identity, the `cooling` binding, input bounds of 0.5 to 50 m/s and 280 to 500 K, and the conductances
 - `prediction.nc` with rows 12 and 9007199254740993 in that order, `heat_flux` in `W m-2`, the values above bit for bit and an attribution naming `duct-model` and `duct-runs` at revision 1
@@ -221,8 +222,7 @@ PY
 `exchange_identify` reports a study or prediction from the root
 declarations. The script prints the units, then each row ID, its value
 and its reason code, where 0 means present. The attribution names the
-model and study the receiver used. This is the producer’s claim. Checking the calculation requires
-independent evidence.
+model and study the receiver declared.
 
 ### What Gamut checks
 
@@ -234,8 +234,7 @@ layout even after both files close.
 The application chooses the operator types it understands and interprets
 the stored numbers. It handles any unit conversion and decides what to do
 outside the declared bounds. Gamut checks the answer against the contract
-before writing a new study. A correctly shaped answer can still be
-scientifically wrong. For the example, check it against
+before writing a new study. Check the values separately against
 [the calculation above](#the-numbers).
 
 Use a fresh output folder for another run. The core refuses an existing
