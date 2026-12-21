@@ -10,14 +10,18 @@ Readable text by default; `--json` prints one document of the shape given
 in each command's docstring, kept stable across versions for scripts and
 agents, and every failure as {"problems": [{"rule", "path", "message"}]};
 `validate` always prints its findings, a file it cannot open among them.
-Big data goes to files; every problem is reported at once with where it is
-and what to do.  Exit status: 0 success, 1 the file or document has errors,
+Big data goes to files. Exit status: 0 success, 1 the file or document has errors,
 2 a usage error, appending to a valid read-only file (E25) or rows marked
 otherwise (E27) among them.
 
-Opening a marked file prints its portion marking on stderr, once per file;
-`gamut --no-marking-notice COMMAND ...` turns that off. `gamut info` shows
-the marking in its own output instead.
+`info` and `validate` also read gamut/2 studies, predictions and model
+contracts; the other commands take gamut/1 files only. Both check the whole
+gamut/2 file and stop at its first error. Neither runs a model.
+
+Opening a marked gamut/1 file prints its portion marking on stderr, once per
+file; `gamut --no-marking-notice COMMAND ...` turns that off. `gamut info`
+shows the marking in its own output instead. A gamut/2 marking is shown by
+`gamut info` alone, under --json too.
 """
 
 from __future__ import annotations
@@ -33,7 +37,7 @@ from typing import Any
 
 import numpy as np
 
-from . import _lib
+from . import _lib, exchange
 from ._lib import GamutError
 from ._study import create, open as open_file
 from ._files import append as gamut_append, extract as gamut_extract
@@ -104,6 +108,201 @@ def _jsonable(x: Any) -> Any:
     if isinstance(x, np.ndarray):
         return x.tolist()
     raise TypeError(type(x))
+
+
+# --- gamut/2 files --------------------------------------------------------------------
+
+
+def _exchange_opener(path: str) -> Any:
+    """Return the exchange opener, or None for original files and their diagnostics."""
+    try:
+        reader = exchange.identify(path)
+    except ValueError:  # A path the binding cannot represent.
+        return None
+    except exchange.ExchangeError as e:
+        # Preserve original findings for an invalid gamut/1 kind and a missing path.
+        # Never retry an unrecognized root as gamut/1. A draft may also declare format.
+        if e.rule.startswith("E") or (e.rule == "X1" and not os.path.exists(path)):
+            return None
+        raise
+    return {exchange.STUDY: exchange.open_study,
+            exchange.CONTRACT: exchange.open_contract}.get(reader)
+
+
+def _refusal(e: exchange.ExchangeError) -> str:
+    """A gamut/2 refusal on one line: its rule, what it concerns and why."""
+    where = exchange.safe(e.path) or "(file)"
+    return f"{exchange.safe(e.rule)} {where}: {exchange.safe(e.message)}".lstrip()
+
+
+def _exchange_operations(operations: list) -> list[dict]:
+    return [{"name": op.name, "type": op.type, "inputs": op.inputs, "results": op.results,
+             **({} if op.repr is None else {"repr": op.repr})} for op in operations]
+
+
+def _exchange_summary(path: str, opened: Any) -> dict:
+    """What an open gamut/2 file declares, without observations, positions or
+    an operation's numbers."""
+    if isinstance(opened, exchange.Contract):
+        layout, claim, kind = opened.layout(), None, "model contract"
+        (file_id, revision), parent = opened.identity(), opened.parent_revision()
+    else:
+        layout, claim = opened, opened.attribution()
+        kind = "study" if claim is None else "prediction"
+        file_id, (revision, parent) = opened.text("file_id"), opened.revision()
+    metadata = {k: layout.text(k) for k in ("marking", "title", "license", "references", "source")}
+    metadata["generalisation_group"] = layout.generalisation_group()
+    doc: dict[str, Any] = {
+        "file": path, "format": exchange.FORMAT, "kind": kind, "file_id": file_id,
+        "revision": revision, "parent_revision": parent, "row_count": layout.row_count(),
+        "file_bytes": os.path.getsize(path),
+        "metadata": {k: v for k, v in metadata.items() if v is not None},
+        "supports": [], "axes": [], "quantities": [], "row_labels": [], "mesh_labels": [],
+        "correspondences": [],
+    }
+    if claim is not None:
+        doc["attribution"] = {
+            "model": dict(zip(("file_id", "revision"), claim.model)),
+            "query": dict(zip(("file_id", "revision"), claim.query)),
+            "operations": _exchange_operations(claim.operations)}
+    elif layout is not opened:
+        doc["operations"] = _exchange_operations(opened.operations())
+    for i, name in enumerate(layout.names(exchange.SUPPORTS)):
+        kind, units, instances, sites, _ = layout.support_info(name)
+        cells = layout.changing_cells(name) if kind == "changing" else layout.cells(name)
+        entry = {"name": name, "kind": kind, "units": units,
+                 "dimensions": layout._site_dimensions(i), "sites": sites,
+                 "cells": 0 if cells is None else cells.ids.size}
+        if kind != "fixed":
+            entry.update(instances=instances, group=layout.support_group(name))
+        doc["supports"].append(entry)
+    for name in layout.names(exchange.AXES):
+        kind, units, positions = layout.axis(name)
+        doc["axes"].append({"name": name, "kind": kind, "units": units or None,
+                            "length": len(positions)})
+    for name in layout.names(exchange.QUANTITIES):
+        units, support, dims = layout.describe(name)
+        entry = {"name": name, "units": units, "dtype": str(layout.dtype(name)), "support": support,
+                 "dimensions": [{"role": r, "name": n, "extent": x} for r, n, x in dims]}
+        if not dims:
+            entry["value"] = layout.constant(name).item()
+        if declared := layout.input(name):
+            entry["role"], bounds = declared
+            if bounds:
+                entry["lower"], entry["upper"] = bounds
+        for key, value in (("run_group", layout.run_group(name)),
+                           ("relation", layout.relation(name)),
+                           ("component", layout.component(name)),
+                           ("round_bits", layout.round_bits(name))):
+            if value is not None:
+                entry[key] = dict(zip(("vector", "axis"), value)) if key == "component" else value
+        doc["quantities"].append(entry)
+    for name in layout.names(exchange.ROW_LABELS):
+        role, categories, _ = layout.row_label(name)
+        doc["row_labels"].append({"name": name, "role": role, "categories": categories})
+    for name in layout.names(exchange.MESH_LABELS):
+        label = layout.mesh_label(name)
+        doc["mesh_labels"].append({"name": name, "support": label.support,
+                                   "dimension": label.dimension, "categories": label.categories})
+    for name in layout.names(exchange.CORRESPONDENCES):
+        c = layout.correspondence(name)
+        doc["correspondences"].append({"name": name, "from_support": c.from_support,
+                                       "to_support": c.to_support, "pairs": c.from_sites.size})
+    return doc
+
+
+def _exchange_quantity(q: dict, contract: bool) -> str:
+    """A quantity's shape and declarations, as `gamut info` prints them."""
+    safe = exchange.safe
+    if "value" in q:
+        return f"constant {q['value']}"
+    # A contract holds no rows: its quantities have one value or array per row asked for.
+    dims = [("per row" if contract else _counted(d["extent"], "row")) if d["role"] == "row" else
+            f"{d['role'].replace('_', ' ')} {safe(d['name'])} {d['extent']}" for d in q["dimensions"]]
+    parts = [", ".join(dims)]
+    if "role" in q:
+        parts.append(f"input {safe(q['role'])}" +
+                     (f" from {q['lower']} to {q['upper']}" if "lower" in q else ""))
+    if "run_group" in q:
+        parts.append(f"run group {safe(q['run_group'])}")
+    if "relation" in q:
+        parts.append("relation " + ", ".join(f"{k} {safe(str(v))}" for k, v in q["relation"].items()))
+    if "component" in q:
+        parts.append(f"component {safe(q['component']['axis'])} of {safe(q['component']['vector'])}")
+    if "round_bits" in q:
+        parts.append(f"round_bits {q['round_bits']}")
+    return "; ".join(parts)
+
+
+def _exchange_human(doc: dict) -> str:
+    safe, contract = exchange.safe, doc["kind"] == "model contract"
+    lines = [f"{safe(os.path.basename(doc['file']))}: {doc['format']} {doc['kind']}" +
+             ("" if contract else f", {_counted(doc['row_count'], 'row')}")]
+
+    def line(what: str, text: str) -> None:
+        lines.append(f"  {what:<14}  {text}")
+
+    metadata, claim = doc["metadata"], doc.get("attribution")
+    identity = "no file_id declared" if doc["file_id"] is None else safe(doc["file_id"])
+    if doc["file_id"] is not None:
+        identity += " revision " + str(doc["revision"]) if doc["revision"] is not None \
+            else ", no revision declared"
+    if doc["parent_revision"] is not None:
+        identity += f", parent revision {doc['parent_revision']}"
+    line("identity", identity)
+    line("marking", safe(metadata["marking"]) if "marking" in metadata else "none declared")
+    if claim:
+        for source in ("model", "query"):
+            line(source, f"{safe(claim[source]['file_id'])} revision {claim[source]['revision']}, "
+                         "as the prediction declares")
+    for op in (claim or doc).get("operations", []):
+        results = ", ".join(f"{safe(r)} from output {safe(k)}" for r, k in op["results"].items())
+        line("operation", f"{safe(op['name'])} of type {safe(op['type'])} takes "
+                          f"{', '.join(map(safe, op['inputs']))} and supplies {results}")
+    for s in doc["supports"]:
+        # A changing support's sites and cells are counted over its instances.
+        stored = "stored " if s["kind"] == "changing" else ""
+        parts = [s["kind"], _counted(s["dimensions"], "dimension"), _counted(s["sites"], stored + "site")]
+        if s["cells"]:
+            parts.append(_counted(s["cells"], stored + "cell"))
+        if "instances" in s:
+            parts.append(_counted(s["instances"], "instance"))
+        if s.get("group") is not None:
+            parts.append(f"group {safe(s['group'])}")
+        line("support", f"{safe(s['name'])} [{safe(s['units'])}] {', '.join(parts)}")
+    for a in doc["axes"]:
+        units = f" [{safe(a['units'])}]" if a["units"] else ""
+        line("axis", f"{safe(a['name'])}{units} {a['kind']}, {_counted(a['length'], 'position')}")
+    for q in doc["quantities"]:
+        line("quantity", f"{safe(q['name'])} [{safe(q['units'])}] {q['dtype']}: "
+                         f"{_exchange_quantity(q, contract)}")
+    for label in doc["row_labels"]:
+        held_out = label["name"] == metadata.get("generalisation_group")
+        role = safe(label["role"]) + ("; generalisation group" if held_out else "")
+        line("row label", f"{safe(label['name'])} ({role}): "
+                          f"{_counted(len(label['categories']), 'category', 'categories')}")
+    for m in doc["mesh_labels"]:
+        what = _counted(len(m["categories"]), "category", "categories") if m["categories"] else "signed IDs"
+        line("mesh label", f"{safe(m['name'])} on {m['dimension']} of {safe(m['support'])}: {what}")
+    for c in doc["correspondences"]:
+        line("correspondence", f"{safe(c['name'])} from {safe(c['from_support'])} to "
+                               f"{safe(c['to_support'])}: {_counted(c['pairs'], 'pair')}")
+    return "\n".join(lines)
+
+
+def _exchange_validated(args: argparse.Namespace, refused: exchange.ExchangeError | None,
+                        *, identified: bool = True) -> int:
+    """Recognition alone does not validate a file or establish a model can run."""
+    findings = [] if refused is None else [{"rule": refused.rule, "severity": "error",
+                                            "path": refused.path, "message": refused.message}]
+    doc = {"file": args.file, "ok": refused is None, "errors": len(findings),
+           "warnings": 0, "findings": findings}
+    if identified:
+        doc["format"] = exchange.FORMAT
+    head = exchange.FORMAT if identified else "cannot identify file"
+    _emit(args, doc, f"{head}: no errors" if refused is None else
+          f"{head}: stopped at the first error\n  {_refusal(refused)}")
+    return 0 if refused is None else 1
 
 
 # --- info ---------------------------------------------------------------------------
@@ -313,12 +512,33 @@ def cmd_info(args: argparse.Namespace) -> int:
     upper?, range?}], "labels": [{name, role, categories, counts?}],
     "scalars": [{name, ...describe}], "constants": [...], "mesh"?: {kind, per,
     coordinate_units, axes, precision, nodes?, cells?, support_id?, node_fields,
-    cell_fields, mesh_labels}, "models": [{id, type, inputs, repr?}]}"""
+    cell_fields, mesh_labels}, "models": [{id, type, inputs, repr?}]}
+
+    For a gamut/2 file: {"file", "format", "kind" ("study", "prediction" or
+    "model contract"), "file_id", "revision", "parent_revision", "row_count",
+    "file_bytes", "metadata": {marking?, title?, license?, references?, source?,
+    generalisation_group?}, "supports": [{name, kind, units, dimensions, sites,
+    cells, instances?, group?}], "axes": [{name, kind, units, length}],
+    "quantities": [{name, units, dtype, support, dimensions: [{role, name,
+    extent}], value?, role?, lower?, upper?, run_group?, relation?, component?,
+    round_bits?}], "row_labels": [{name, role, categories}], "mesh_labels":
+    [{name, support, dimension, categories}], "correspondences": [{name,
+    from_support, to_support, pairs}], "operations"?: [{name, type, inputs,
+    results, repr?}], "attribution"?: {model, query, operations}}. A null
+    stands for something the file does not declare. `value` is a constant's.
+    A model contract has "operations", a prediction "attribution"."""
     # Read with the notice caught, so the marking is shown in the output, as
     # the core composes it, and not again on stderr. --json carries it as data.
+    # Identification opens a gamut/1 file too, and its notice comes only once.
     shown: list[str] = []
     if not args.json:
         set_marking_notice(lambda path, text: shown.append(text))
+    opener = _exchange_opener(args.file)
+    if opener is not None:
+        with opener(args.file) as opened:
+            doc = _exchange_summary(args.file, opened)
+        _emit(args, doc, "" if args.json else _exchange_human(doc))
+        return 0
     try:
         doc = _summary(args.file)
         text = "" if args.json else "\n".join([_human(doc)] + shown)
@@ -337,7 +557,22 @@ def cmd_info(args: argparse.Namespace) -> int:
 
 def cmd_validate(args: argparse.Namespace) -> int:
     """--json: {"file", "ok", "errors", "warnings", "findings": [{rule, severity,
-    path, message}]}"""
+    path, message}]}. A gamut/2 file adds "format" and has at most one finding:
+    its reader checks the whole file and stops at the first error. gamut/2
+    defines no warnings."""
+    # Identification reads a gamut/1 file's marking, which validate never shows.
+    set_marking_notice(False)
+    try:
+        opener = _exchange_opener(args.file)
+    except exchange.ExchangeError as e:
+        return _exchange_validated(args, e, identified=False)
+    if opener is not None:
+        try:
+            with opener(args.file):
+                pass
+        except exchange.ExchangeError as e:
+            return _exchange_validated(args, e)
+        return _exchange_validated(args, None)
     r = validate(args.file)
     doc = {"file": args.file, "ok": r.ok, "errors": len(r.errors), "warnings": len(r.warnings),
            "findings": [f.__dict__ for f in r.findings]}
@@ -951,20 +1186,23 @@ def main(argv: list[str] | None = None) -> int:
     parser = _Parser(prog="gamut", description=__doc__.split("\n\n")[0])
     from . import __version__, FORMAT
     parser.add_argument("--version", action="version",
-                        version=f"gamut {__version__} (files {FORMAT})")
+                        version=f"gamut {__version__} (reads {FORMAT} and {exchange.FORMAT}, writes {FORMAT})")
     parser.add_argument("--no-marking-notice", action="store_true",
                         help="do not print a marked file's portion marking on stderr when it opens")
     sub = parser.add_subparsers(dest="command", required=True)
     as_json = "print one JSON document in place of the text"
-    p = sub.add_parser("info", help="describe a file")
-    p.add_argument("file", help="a data or model file (.gamut)")
+    readable = "a gamut/1 data or model file, or a gamut/2 study, prediction or model contract"
+    p = sub.add_parser("info", help="describe a file", description="Describe a file. A gamut/2 file "
+                       "is read and checked whole first. No model is run.")
+    p.add_argument("file", help=readable)
     p.add_argument("--json", action="store_true", help=as_json)
     p.set_defaults(func=cmd_info)
-    p = sub.add_parser("validate", help="report every rule a file breaks")
-    p.add_argument("file", help="a data or model file (.gamut)")
+    checks = "report gamut/1 findings or the first error in a gamut/2 file"
+    p = sub.add_parser("validate", help=checks, description=f"Check a file and {checks}.")
+    p.add_argument("file", help=readable)
     p.add_argument("--json", action="store_true", help=as_json)
     p.set_defaults(func=cmd_validate)
-    p = sub.add_parser("build", help="build a file from a JSON document")
+    p = sub.add_parser("build", help="build a gamut/1 file from a JSON document")
     p.add_argument("document", nargs="?",
                    help="the JSON document declaring the file and naming its runs' CSV")
     p.add_argument("-o", "--output", help="the study file to write (.gamut), which must not exist")
@@ -973,7 +1211,7 @@ def main(argv: list[str] | None = None) -> int:
     p.set_defaults(func=cmd_build)
     p = sub.add_parser("append", help="add runs to a file, from a JSON document or every row "
                                       "of other study files (.gamut), all of them or none")
-    p.add_argument("file", help="the study file to add runs to")
+    p.add_argument("file", help="the gamut/1 study file to add runs to")
     p.add_argument("document", nargs="+", metavar="document",
                    help="a JSON document, or one or more study files (.gamut)")
     p.add_argument("--marking", help="the portion marking the result carries, whatever the "
@@ -981,7 +1219,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--json", action="store_true", help=as_json)
     p.set_defaults(func=cmd_append)
     p = sub.add_parser("get", help="write selected data to a file")
-    p.add_argument("file", help="the study file to read")
+    p.add_argument("file", help="the gamut/1 study file to read")
     p.add_argument("names", nargs="*", help="what to write; none for a smaller study file")
     p.add_argument("--where", help='the runs that meet a condition: "status == converged"')
     p.add_argument("--rows", help="a:b or i,j,k")
@@ -1006,7 +1244,13 @@ def main(argv: list[str] | None = None) -> int:
         # E25 is a valid file this command cannot grow, and E27 rows it may not
         # add as they are: the command's, as a usage error is.
         return 2 if isinstance(e, _Usage) or e.rule in ("E25", "E27") else 1
-    except OSError as e:             # a file named that cannot be read or written: which, and why
+    except exchange.ExchangeError as e:      # a gamut/2 file its reader refuses
+        if _Parser.wants_json:
+            print(_problems_json([(e.rule, e.path, e.message)]))
+        else:
+            print(f"error: {_refusal(e)}", file=sys.stderr)
+        return 1
+    except OSError as e:            # a file named that cannot be read or written: which, and why
         where = str(e.filename or "")
         message = f"{where}: {e.strerror}" if where else str(e)
         if _Parser.wants_json:

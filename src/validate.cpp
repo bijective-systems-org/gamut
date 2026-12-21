@@ -532,7 +532,7 @@ void Validator::root_attrs() {
   if (format != "gamut/1") {
     add("E1", "", format.empty() ? "the file has no format attribute; it is not a file of this "
                                    "format"
-                                 : "format is \"" + format + "\"; this version reads gamut/1");
+                                 : "format is \"" + format + "\"; this validator expects gamut/1");
   }
   kind_ = root.text("kind");
   if (kind_ != "data" && kind_ != "model") {

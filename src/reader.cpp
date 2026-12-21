@@ -102,7 +102,8 @@ Schema load_root(const File& f, const std::string& path) {
        format.empty() ? "\"" + path + "\" has no format attribute; it is not a "
                                       "file of this format"
                       : "\"" + path + "\" is " + format +
-                            ", and this library reads gamut/1");
+                            ", but this reader expects gamut/1" +
+                            (format == "gamut/2" ? ". Use the exchange interface" : ""));
   s.kind = root.text("kind");
   s.writer = root.text("writer");
   s.created = root.text("created");
