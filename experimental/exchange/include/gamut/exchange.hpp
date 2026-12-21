@@ -13,8 +13,9 @@
 // A failure throws gamut::Error with the draft's rule ("X12", "P9") and
 // path.  This header refuses, with no rule, only what C cannot see: a
 // string holding a NUL byte, which C would cut short; values whose shape
-// is not the one the core plans for them; a read into another C++ type.
-// The core decides everything else.
+// is not the one the core plans for them, or a moving support's points
+// not arranged [instances, sites, dimensions]; a read into another C++
+// type.  The core decides everything else.
 //
 // Values keep their element type (double, float or int64_t) and travel in
 // C order with their shape, the last dimension fastest.  Nothing is
@@ -22,7 +23,7 @@
 // prediction: the application reads a request, computes, and returns
 // answers for the core to check and publish.
 //
-// Names follow the draft's Python glue (examples/exchange_ctypes.py).
+// Names follow the draft's Python layer (python/gamut/_exchange.py).
 // Calls not covered here are reached through gamut/exchange.h with
 // handle(); the handle stays owned by its object.  An object is used by
 // one thread at a time.
@@ -184,6 +185,62 @@ struct Support {
   int64_t dimensions = 0;
   std::vector<int64_t> site_ids;
   std::vector<double> points;
+};
+
+// What any support is: GAMUT_EXCHANGE_FIXED_SUPPORT, _MOVING_SUPPORT or
+// _CHANGING_SUPPORT, with its units and coordinates per site.  A moving or
+// changing support has n_instances instances, a fixed one none; n_sites
+// counts the site IDs stored; n_samples, on a changing support alone, the
+// sites its rows select in all.
+struct SupportInfo {
+  int kind = 0;
+  std::string units;
+  int64_t dimensions = 0, n_instances = 0, n_sites = 0, n_samples = 0;
+};
+
+// A moving support: one set of site IDs and, per instance, a position for
+// each, points of shape [instances, sites, dimensions].  Row r takes the
+// positions at catalog position selectors[r].  With a group, that
+// instance's ID is the row's code in the group's row label.
+struct MovingSupport {
+  std::string units;
+  std::vector<int64_t> shape, instance_ids, site_ids;
+  std::vector<double> points;
+  std::vector<int64_t> selectors;
+  std::optional<std::string> group;
+};
+
+// A changing support's catalog: instance k holds the sites
+// [geometry[k], geometry[k + 1]) of site_ids, points [sites, dimensions].
+// A site ID has meaning within its instance alone.
+struct Catalog {
+  std::string units;
+  int64_t dimensions = 0;
+  std::vector<int64_t> instance_ids, geometry, site_ids;
+  std::vector<double> points;
+  std::optional<std::string> group;
+};
+
+// The geometry requested rows select on a changing support: row k takes
+// instance instance_ids[k], whose sites are samples [row_offsets[k],
+// row_offsets[k + 1]).  A field's block carries its own offsets.
+struct Selection {
+  std::vector<int64_t> instance_ids, row_offsets;
+};
+
+// Cell k, of VTK type types[k], joins the site IDs
+// node_ids[offsets[k]..offsets[k + 1]) in order.
+struct Cells {
+  std::vector<int64_t> ids;
+  std::vector<uint8_t> types;
+  std::vector<int64_t> offsets, node_ids;
+};
+
+// The cells of a changing support in catalog order: instance i owns cells
+// [instance_offsets[i], instance_offsets[i + 1]).  Cell and node IDs are
+// local to their instance.
+struct ChangingCells : Cells {
+  std::vector<int64_t> instance_offsets;
 };
 
 // A fixed axis: GAMUT_EXCHANGE_COORDINATES with coordinates and units,
@@ -569,6 +626,107 @@ class StudyView {
                                                   out.points.data(), detail::count(out.points.size()), &e), e);
     return out;
   }
+  // Any support, to choose its reader: support, moving_support or catalog.
+  SupportInfo support_info(const std::string& name) const {
+    return support_at(find(GAMUT_EXCHANGE_SUPPORTS, name));
+  }
+  MovingSupport moving_support(const std::string& name) const {
+    const int64_t index = find(GAMUT_EXCHANGE_SUPPORTS, name);
+    const SupportInfo about = support_at(index);
+    gamut_error e{};
+    // A changing catalog is no rectangle: the core refuses any other kind
+    // before buffers are sized for it.
+    detail::check(gamut_exchange_moving_support(s_, index, about.dimensions, nullptr, 0, nullptr, 0, nullptr, 0,
+                                                nullptr, 0, nullptr, nullptr, 0, &e), e);
+    MovingSupport out;
+    out.units = about.units;
+    out.shape = {about.n_instances, about.n_sites, about.dimensions};
+    out.instance_ids.resize(static_cast<size_t>(about.n_instances));
+    out.site_ids.resize(static_cast<size_t>(about.n_sites));
+    out.points.resize(static_cast<size_t>(about.n_instances * about.n_sites * about.dimensions));
+    out.selectors.resize(static_cast<size_t>(row_count()));
+    char group[GAMUT_EXCHANGE_NAME_SIZE] = "";
+    int has_group = 0;
+    detail::check(gamut_exchange_moving_support(s_, index, about.dimensions, out.instance_ids.data(),
+                                                detail::count(out.instance_ids.size()), out.site_ids.data(),
+                                                detail::count(out.site_ids.size()), out.points.data(),
+                                                detail::count(out.points.size()), out.selectors.data(),
+                                                detail::count(out.selectors.size()), &has_group, group,
+                                                sizeof group, &e), e);
+    if (has_group) out.group = group;
+    return out;
+  }
+  // A changing support's catalog.
+  Catalog catalog(const std::string& name) const {
+    const int64_t index = find(GAMUT_EXCHANGE_SUPPORTS, name);
+    const SupportInfo about = support_at(index);
+    Catalog out;
+    out.units = about.units;
+    out.dimensions = about.dimensions;
+    out.instance_ids.resize(static_cast<size_t>(about.n_instances));
+    out.geometry.resize(static_cast<size_t>(about.n_instances) + 1);
+    out.site_ids.resize(static_cast<size_t>(about.n_sites));
+    out.points.resize(static_cast<size_t>(about.n_sites * about.dimensions));
+    char group[GAMUT_EXCHANGE_NAME_SIZE] = "";
+    int has_group = 0;
+    gamut_error e{};
+    detail::check(gamut_exchange_support_catalog_nd(s_, index, out.dimensions, out.instance_ids.data(),
+                                                    detail::count(out.instance_ids.size()), out.geometry.data(),
+                                                    detail::count(out.geometry.size()), out.site_ids.data(),
+                                                    detail::count(out.site_ids.size()), out.points.data(),
+                                                    detail::count(out.points.size()), &e), e);
+    detail::check(gamut_exchange_support_group(s_, index, &has_group, group, sizeof group, &e), e);
+    if (has_group) out.group = group;
+    return out;
+  }
+  // The instance each row named in `rows`, in that order, selects on a
+  // changing support, even one that holds no field.
+  Selection selection(const std::string& support, const std::vector<int64_t>& rows) const {
+    const int64_t index = find(GAMUT_EXCHANGE_SUPPORTS, support);
+    Selection out;
+    out.instance_ids.resize(rows.size());
+    out.row_offsets.resize(rows.size() + 1);
+    gamut_error e{};
+    detail::check(gamut_exchange_support_selection(s_, index, rows.data(), detail::count(rows.size()),
+                                                   out.instance_ids.data(), detail::count(out.instance_ids.size()),
+                                                   out.row_offsets.data(), detail::count(out.row_offsets.size()),
+                                                   nullptr, &e), e);
+    return out;
+  }
+  // The cells of a fixed or moving support; none for a point set.
+  std::optional<Cells> cells(const std::string& support) const {
+    const int64_t index = find(GAMUT_EXCHANGE_SUPPORTS, support);
+    int64_t n = 0, refs = 0;
+    gamut_error e{};
+    detail::check(gamut_exchange_cell_counts(s_, index, &n, &refs, &e), e);
+    if (n == 0) return std::nullopt;
+    Cells out;
+    sized(out, n, refs);
+    detail::check(gamut_exchange_cells(s_, index, out.ids.data(), detail::count(out.ids.size()), out.types.data(),
+                                       detail::count(out.types.size()), out.offsets.data(),
+                                       detail::count(out.offsets.size()), out.node_ids.data(),
+                                       detail::count(out.node_ids.size()), &e), e);
+    return out;
+  }
+  // The cells of a changing support; none when it declares none.
+  std::optional<ChangingCells> changing_cells(const std::string& support) const {
+    const int64_t index = find(GAMUT_EXCHANGE_SUPPORTS, support);
+    int has_cells = 0;
+    int64_t n = 0, refs = 0;
+    gamut_error e{};
+    detail::check(gamut_exchange_changing_cell_info(s_, index, &has_cells, &n, &refs, nullptr, &e), e);
+    if (!has_cells) return std::nullopt;
+    ChangingCells out;
+    sized(out, n, refs);
+    out.instance_offsets.resize(static_cast<size_t>(support_at(index).n_instances) + 1);
+    detail::check(gamut_exchange_changing_cells(s_, index, out.instance_offsets.data(),
+                                                detail::count(out.instance_offsets.size()), out.ids.data(),
+                                                detail::count(out.ids.size()), out.types.data(),
+                                                detail::count(out.types.size()), out.offsets.data(),
+                                                detail::count(out.offsets.size()), out.node_ids.data(),
+                                                detail::count(out.node_ids.size()), &e), e);
+    return out;
+  }
   Axis axis(const std::string& name) const {
     const int64_t index = find(GAMUT_EXCHANGE_AXES, name);
     char units[GAMUT_EXCHANGE_NAME_SIZE] = "";
@@ -708,6 +866,23 @@ class StudyView {
 
   enum class Reader { dense, cells, changing, changing_cells };
 
+  SupportInfo support_at(int64_t index) const {
+    char units[GAMUT_EXCHANGE_NAME_SIZE] = "";
+    SupportInfo out;
+    gamut_error e{};
+    detail::check(gamut_exchange_support_info(s_, index, nullptr, 0, units, sizeof units, &out.kind,
+                                              &out.n_instances, &out.n_sites, &out.n_samples, &e), e);
+    detail::check(gamut_exchange_support_dimensions(s_, index, &out.dimensions, &e), e);
+    out.units = units;
+    return out;
+  }
+  static void sized(Cells& c, int64_t n, int64_t refs) {
+    c.ids.resize(static_cast<size_t>(n));
+    c.types.resize(static_cast<size_t>(n));
+    c.offsets.resize(static_cast<size_t>(n) + 1);
+    c.node_ids.resize(static_cast<size_t>(refs));
+  }
+
   // Asks for the shape, then copies into buffers of exactly that size.
   template <class T>
   ChangingBlock<T> read_block(Reader how, const std::string& name, const std::string* support,
@@ -821,6 +996,62 @@ class Study : public StudyView {
                                            detail::count(types.size()), offsets.data(),
                                            detail::count(offsets.size()), node_ids.data(),
                                            detail::count(node_ids.size()), &e), e);
+  }
+  // A moving support, once the rows are set: one set of site IDs and, per
+  // instance, a position for each, points of shape [instances, sites,
+  // dimensions] in C order, and a catalog position per row in selectors.
+  // A group names a row label whose code for each row is the ID of the
+  // instance the row selects.
+  void add_moving_support(const std::string& name, const std::string& units, const std::vector<int64_t>& shape,
+                          const std::vector<int64_t>& instance_ids, const std::vector<int64_t>& site_ids,
+                          const std::vector<double>& points, const std::vector<int64_t>& selectors,
+                          const std::optional<std::string>& group = std::nullopt) {
+    // The flat points cannot show whether instances or sites come first.
+    if (shape.size() != 3 || shape[0] != detail::count(instance_ids.size()) ||
+        shape[1] != detail::count(site_ids.size()))
+      throw Error("", name + ": points of shape " + detail::shown(shape) + " given, [" +
+                          std::to_string(instance_ids.size()) + ", " + std::to_string(site_ids.size()) +
+                          ", dimensions] required for instances, sites, coordinates; nothing is reshaped");
+    gamut_error e{};
+    detail::check(gamut_exchange_add_moving_support(handle(), detail::text(name, "the name"),
+                                                    detail::text(units, "the units"), shape[2], instance_ids.data(),
+                                                    detail::count(instance_ids.size()), site_ids.data(),
+                                                    detail::count(site_ids.size()), points.data(),
+                                                    detail::count(points.size()), selectors.data(),
+                                                    detail::count(selectors.size()),
+                                                    detail::text_or_null(group, "the group"), &e), e);
+  }
+  // A changing support, once the rows are set: a catalog whose instance k
+  // holds the sites [geometry[k], geometry[k + 1]) of site_ids, points
+  // [sites, dimensions] in C order, and a catalog position per row in
+  // selectors.  A group as for add_moving_support.
+  void add_changing_support(const std::string& name, const std::string& units, int64_t dimensions,
+                            const std::vector<int64_t>& instance_ids, const std::vector<int64_t>& geometry,
+                            const std::vector<int64_t>& site_ids, const std::vector<double>& points,
+                            const std::vector<int64_t>& selectors,
+                            const std::optional<std::string>& group = std::nullopt) {
+    gamut_error e{};
+    detail::check(gamut_exchange_add_changing_support_with_group(
+                      handle(), detail::text(name, "the name"), detail::text(units, "the units"), dimensions,
+                      instance_ids.data(), detail::count(instance_ids.size()), geometry.data(),
+                      detail::count(geometry.size()), site_ids.data(), detail::count(site_ids.size()),
+                      points.data(), detail::count(points.size()), selectors.data(),
+                      detail::count(selectors.size()), detail::text_or_null(group, "the group"), &e), e);
+  }
+  // Cells on a changing support: instance i owns cells
+  // [instance_offsets[i], instance_offsets[i + 1]), and cell k joins the
+  // site IDs node_ids[offsets[k]..offsets[k + 1]) of its own instance.
+  // Cell and node IDs are local to their instance.
+  void set_changing_cells(const std::string& support, const std::vector<int64_t>& instance_offsets,
+                          const std::vector<int64_t>& cell_ids, const std::vector<uint8_t>& types,
+                          const std::vector<int64_t>& offsets, const std::vector<int64_t>& node_ids) {
+    gamut_error e{};
+    detail::check(gamut_exchange_set_changing_cells(handle(), detail::text(support, "the support"),
+                                                    instance_offsets.data(), detail::count(instance_offsets.size()),
+                                                    cell_ids.data(), detail::count(cell_ids.size()), types.data(),
+                                                    detail::count(types.size()), offsets.data(),
+                                                    detail::count(offsets.size()), node_ids.data(),
+                                                    detail::count(node_ids.size()), &e), e);
   }
   void add_coordinate_axis(const std::string& name, const std::string& units,
                            const std::vector<double>& coordinates) {

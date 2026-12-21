@@ -1,9 +1,9 @@
 // Tests of the exchange draft's C++ interface, include/gamut/exchange.hpp,
 // linked to the shared library as a program using it would be: a first
 // study read back exactly, the shapes the core plans and the header holds
-// values to, zero and mixed shapes, refusals that change nothing, and a
-// model contract inspected and applied, with the lifetimes of what each
-// object owns.
+// values to, zero and mixed shapes, refusals that change nothing, moving
+// and changing geometry with its cells and fields, and a model contract
+// inspected and applied, with the lifetimes of what each object owns.
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -117,7 +117,7 @@ static_assert(!std::is_copy_constructible_v<gx::Study> && std::is_nothrow_move_c
 // Every kind this header writes, in one study of three rows: row values of
 // each element type, missing reasons, a status label, a fixed support with
 // a cell, a label axis, an empty coordinate axis, constants, and a changing
-// support added through the C handle.
+// support.
 void test_first_study() {
   const gamut_test::ScratchDir scratch("exchange_header_first");
   const std::string path = scratch.file("bench.nc");
@@ -151,13 +151,9 @@ void test_first_study() {
     s.add_constant("area", "m2", 12.5);
     s.add_constant("seed", "1", kLargeRow);
 
-    // A changing support through the C interface: rows 42, 7 and 2^53 + 1
-    // select catalog positions 1, 0, 0, so 1 + 2 + 2 sampled sites.
-    const int64_t instances[] = {4, 9}, geometry[] = {0, 2, 3}, sites[] = {10, 11, 20}, selectors[] = {1, 0, 0};
-    const double positions[] = {0.0, 1.0, 0.5};
-    gamut_error e{};
-    CHECK(gamut_exchange_add_changing_support_nd(s.handle(), "probes", "m", 1, instances, 2, geometry, 3, sites, 3,
-                                                 positions, 3, selectors, 3, &e) == 0);
+    // Rows 42, 7 and 2^53 + 1 select catalog positions 1, 0, 0, so
+    // 1 + 2 + 2 sampled sites.
+    s.add_changing_support("probes", "m", 1, {4, 9}, {0, 2, 3}, {10, 11, 20}, {0.0, 1.0, 0.5}, {1, 0, 0});
     const gx::Plan probes = s.plan("p_probe", "kPa", "probes", {}, GAMUT_FLOAT64, GAMUT_EXCHANGE_SITE_VALUES);
     CHECK(probes.shape == std::vector<int64_t>{5} &&
           probes.roles == std::vector<int>{GAMUT_EXCHANGE_SAMPLE_DIMENSION});
@@ -341,6 +337,197 @@ void test_shapes() {
   gx::Study moved = std::move(s);
   CHECK(moved.count(GAMUT_EXCHANGE_QUANTITIES) == 2);
   CHECK(refused([&] { s.row_count(); }) == "error");   // NOLINT(bugprone-use-after-move)
+}
+
+// --- moving and changing geometry ------------------------------------------------
+
+// Three rows on a moving beam (two instances, four sites, three
+// coordinates, two cells), a changing pipe (instances of two and three
+// sites, one and two line cells) and changing probes whose one instance
+// every row selects.  No two extents a transposition could swap are equal,
+// instances are reused, and IDs above 2^53 stay exact.
+void test_geometry() {
+  const gamut_test::ScratchDir scratch("exchange_header_geometry");
+  const std::string path = scratch.file("geometry.nc");
+  const std::vector<int64_t> rows = {kLargeRow, 3, 8};
+  std::vector<double> beam_points;   // catalog position i, site j, coordinate d: 100 i + 10 j + d
+  for (int i = 0; i < 2; ++i)
+    for (int j = 0; j < 4; ++j)
+      for (int d = 0; d < 3; ++d) beam_points.push_back(100.0 * i + 10.0 * j + d);
+  std::vector<double> temperature;   // row r, site j: 300 + 10 r + j
+  for (int r = 0; r < 3; ++r)
+    for (int j = 0; j < 4; ++j) temperature.push_back(300.0 + 10.0 * r + j);
+  std::vector<float> t_pipe;   // sample n, station k: 10 n + k
+  for (int n = 0; n < 8; ++n)
+    for (int k = 0; k < 2; ++k) t_pipe.push_back(static_cast<float>(10 * n + k));
+  const std::vector<float> stress = {1.5f, 2.5f, 3.5f, 4.5f, 5.5f, 6.5f};
+  const std::vector<double> pressure = {108, 103, kNan, 114, 106};
+  const std::vector<double> pipe_points = {0, 2, 0, 1, 2};
+  {
+    gx::Study s;
+    s.set_text("marking", kMarking);
+    s.set_rows(rows);
+    s.add_row_label("shape", "group", {"straight", "bent"}, std::vector<int64_t>{1, 0, 1});
+    s.add_index_axis("k", 2);
+    const auto supports = [&] { return s.count(GAMUT_EXCHANGE_SUPPORTS); };
+    const auto quantities = [&] { return s.count(GAMUT_EXCHANGE_QUANTITIES); };
+
+    // The header holds the points' arrangement; the core, their count.
+    const auto add_beam = [&](const std::vector<int64_t>& shape, const std::vector<double>& points) {
+      s.add_moving_support("beam", "m", shape, {1, 0}, {10, 15, 20, kLargeRow}, points, {0, 1, 0}, "shape");
+    };
+    CHECK(refused([&] { add_beam({4, 2, 3}, beam_points); }) == "error");
+    CHECK(refused([&] { add_beam({2, 12}, beam_points); }) == "error");
+    CHECK(refused([&] { add_beam({2, 4, 2}, beam_points); }) != "");
+    CHECK(refused([&] { add_beam({2, 4, 3}, std::vector<double>(beam_points.begin(), beam_points.end() - 1)); }) !=
+          "");
+    CHECK(supports() == 0);
+    add_beam({2, 4, 3}, beam_points);
+    CHECK(!s.cells("beam"));
+    s.set_cells("beam", {5, kLargeRow}, {3, 1}, {0, 2, 3}, {20, 10, kLargeRow});
+
+    // Rows kLargeRow, 3 and 8 select pipe instances 4, kLargeRow, 4: 3 + 2 + 3
+    // sampled sites, 2 + 1 + 2 sampled cells.
+    const auto add_pipe = [&](const std::vector<int64_t>& geometry, const std::vector<double>& points,
+                              const std::vector<int64_t>& selectors) {
+      s.add_changing_support("pipe", "m", 1, {kLargeRow, 4}, geometry, {1, 2, 1, 2, 3}, points, selectors);
+    };
+    CHECK(refused([&] { add_pipe({0, 5}, pipe_points, {1, 0, 1}); }) != "");
+    CHECK(refused([&] { add_pipe({0, 2, 5}, {0, 2, 0, 1}, {1, 0, 1}); }) != "");
+    CHECK(refused([&] { add_pipe({0, 2, 5}, pipe_points, {1, 0}); }) != "");
+    CHECK(supports() == 1);
+    add_pipe({0, 2, 5}, pipe_points, {1, 0, 1});
+    const auto set_pipe_cells = [&](const std::vector<int64_t>& instance_offsets, const std::vector<uint8_t>& types) {
+      s.set_changing_cells("pipe", instance_offsets, {4, 4, 9}, types, {0, 2, 4, 6}, {1, 2, 1, 2, 2, 3});
+    };
+    CHECK(refused([&] { set_pipe_cells({0, 3}, {3, 3, 3}); }) != "");
+    CHECK(refused([&] { set_pipe_cells({0, 1, 3}, {3, 3}); }) != "");
+    CHECK(refused([&] { s.set_cells("pipe", {4}, {3}, {0, 2}, {1, 2}); }) != "");
+    CHECK(!s.changing_cells("pipe"));
+    set_pipe_cells({0, 1, 3}, {3, 3, 3});
+    s.add_changing_support("probes", "m", 2, {0}, {0, 1}, {kLargeRow}, {0.5, 0.25}, {0, 0, 0});
+
+    // Packed values have no row dimension: samples or cell samples, then axes.
+    const gx::Plan cell_samples = s.plan("pressure", "kPa", "pipe", {}, GAMUT_FLOAT64, GAMUT_EXCHANGE_CELL_VALUES);
+    CHECK(cell_samples.shape == std::vector<int64_t>{5} &&
+          cell_samples.roles == std::vector<int>{GAMUT_EXCHANGE_CELL_SAMPLE_DIMENSION});
+    CHECK(s.plan("T_pipe", "K", "pipe", {"k"}, GAMUT_FLOAT32, GAMUT_EXCHANGE_SITE_VALUES).shape ==
+          (std::vector<int64_t>{8, 2}));
+    CHECK(refused([&] { s.add_typed_quantity("T_pipe", "K", {2, 8}, t_pipe, {"k"}, "pipe"); }) == "error");
+    CHECK(refused([&] {
+            s.add_typed_quantity("T_pipe", "K", {8, 2}, std::vector<float>(t_pipe.begin(), t_pipe.end() - 1), {"k"},
+                                 "pipe");
+          }) != "");
+    CHECK(refused([&] { s.add_cell_quantity("pressure", "kPa", {8}, std::vector<double>(8, 1.0), "pipe"); }) ==
+          "error");
+    CHECK(refused([&] { s.add_cell_quantity("pressure", "kPa", {5}, pressure, "pipe"); }) != "");
+    CHECK(refused([&] { s.add_typed_quantity("temperature", "K", {4, 3}, temperature, {}, "beam"); }) == "error");
+    CHECK(refused([&] { s.add_cell_quantity("stress", "Pa", {2, 3}, stress, "beam"); }) == "error");
+    CHECK(quantities() == 0);
+    s.add_typed_quantity("temperature", "K", {3, 4}, temperature, {}, "beam");
+    s.add_cell_quantity("stress", "Pa", {3, 2}, stress, "beam");
+    s.add_typed_quantity("T_pipe", "K", {8, 2}, t_pipe, {"k"}, "pipe");
+    s.add_cell_quantity("pressure", "kPa", {5}, pressure, "pipe", {}, {0, 0, GAMUT_EXCHANGE_FAILED, 0, 0});
+    CHECK(published_notice(s.create(path)));
+  }
+
+  const gx::Study opened = gx::open(path);
+  const gx::StudyView s = opened;
+  const gx::SupportInfo beam_info = s.support_info("beam");
+  CHECK(beam_info.kind == GAMUT_EXCHANGE_MOVING_SUPPORT && beam_info.units == "m" && beam_info.dimensions == 3);
+  CHECK(beam_info.n_instances == 2 && beam_info.n_sites == 4 && beam_info.n_samples == 0);
+  const gx::SupportInfo pipe_info = s.support_info("pipe");
+  CHECK(pipe_info.kind == GAMUT_EXCHANGE_CHANGING_SUPPORT && pipe_info.dimensions == 1);
+  CHECK(pipe_info.n_instances == 2 && pipe_info.n_sites == 5 && pipe_info.n_samples == 8);
+
+  const gx::MovingSupport beam = s.moving_support("beam");
+  CHECK(beam.units == "m" && beam.shape == (std::vector<int64_t>{2, 4, 3}));
+  CHECK(beam.instance_ids == (std::vector<int64_t>{1, 0}) &&
+        beam.site_ids == (std::vector<int64_t>{10, 15, 20, kLargeRow}));
+  CHECK(same_bits(beam.points, beam_points) && beam.selectors == (std::vector<int64_t>{0, 1, 0}));
+  CHECK(beam.group == std::optional<std::string>("shape"));
+  CHECK(refused([&] { s.moving_support("pipe"); }) != "");
+  CHECK(refused([&] { s.catalog("beam"); }) != "");
+  CHECK(refused([&] { s.support("beam"); }) != "");
+
+  const gx::Catalog pipe = s.catalog("pipe");
+  CHECK(pipe.units == "m" && pipe.dimensions == 1 && !pipe.group);
+  CHECK(pipe.instance_ids == (std::vector<int64_t>{kLargeRow, 4}) && pipe.geometry == (std::vector<int64_t>{0, 2, 5}));
+  CHECK(pipe.site_ids == (std::vector<int64_t>{1, 2, 1, 2, 3}) && pipe.points == pipe_points);
+  const gx::Catalog probes = s.catalog("probes");
+  CHECK(probes.dimensions == 2 && probes.site_ids == std::vector<int64_t>{kLargeRow} &&
+        probes.points == (std::vector<double>{0.5, 0.25}));
+
+  // The geometry of rows in the caller's order, with or without a field.
+  const gx::Selection picked = s.selection("pipe", {3, 8});
+  CHECK(picked.instance_ids == (std::vector<int64_t>{kLargeRow, 4}) &&
+        picked.row_offsets == (std::vector<int64_t>{0, 2, 5}));
+  const gx::Selection every = s.selection("probes", rows);
+  CHECK(every.instance_ids == (std::vector<int64_t>{0, 0, 0}) &&
+        every.row_offsets == (std::vector<int64_t>{0, 1, 2, 3}));
+  const gx::Selection none = s.selection("pipe", {});
+  CHECK(none.instance_ids.empty() && none.row_offsets == std::vector<int64_t>{0});
+  CHECK(refused([&] { s.selection("pipe", {3, 3}); }) != "");
+  CHECK(refused([&] { s.selection("pipe", {5}); }) != "");
+  CHECK(refused([&] { s.selection("beam", {3}); }) != "");
+
+  const std::optional<gx::Cells> beam_cells = s.cells("beam");
+  CHECK(beam_cells.has_value());
+  if (beam_cells) {
+    CHECK(beam_cells->ids == (std::vector<int64_t>{5, kLargeRow}) && beam_cells->types == (std::vector<uint8_t>{3, 1}));
+    CHECK(beam_cells->offsets == (std::vector<int64_t>{0, 2, 3}) &&
+          beam_cells->node_ids == (std::vector<int64_t>{20, 10, kLargeRow}));
+  }
+  const std::optional<gx::ChangingCells> pipe_cells = s.changing_cells("pipe");
+  CHECK(pipe_cells.has_value());
+  if (pipe_cells) {
+    CHECK(pipe_cells->instance_offsets == (std::vector<int64_t>{0, 1, 3}) &&
+          pipe_cells->ids == (std::vector<int64_t>{4, 4, 9}));
+    CHECK(pipe_cells->types == (std::vector<uint8_t>{3, 3, 3}) &&
+          pipe_cells->offsets == (std::vector<int64_t>{0, 2, 4, 6}));
+    CHECK(pipe_cells->node_ids == (std::vector<int64_t>{1, 2, 1, 2, 2, 3}));
+  }
+  CHECK(!s.changing_cells("probes"));
+  CHECK(refused([&] { s.cells("pipe"); }) != "");
+  CHECK(refused([&] { s.changing_cells("beam"); }) != "");
+
+  // Fields in their support's order; a packed block carries its own offsets.
+  const gx::Block<double> tip = s.block<double>("temperature", {8, kLargeRow}, {{"beam", 3, 1}});
+  CHECK(tip.shape == (std::vector<int64_t>{2, 1}) && tip.values == (std::vector<double>{323, 303}));
+  const gx::Block<float> load = s.cell_block<float>("stress", "beam", {3}, {{"beam", 1, 1}});
+  CHECK(load.shape == (std::vector<int64_t>{1, 1}) && load.values == std::vector<float>{4.5f});
+  const gx::ChangingBlock<float> wall = s.changing_block<float>("T_pipe", "pipe", {3, 8}, {{"k", 1, 1}});
+  CHECK(wall.shape == (std::vector<int64_t>{5, 1}) && wall.values == (std::vector<float>{31, 41, 51, 61, 71}));
+  CHECK(wall.instance_ids == picked.instance_ids && wall.row_offsets == picked.row_offsets);
+  const gx::ChangingBlock<double> drop = s.changing_cell_block<double>("pressure", "pipe", {8, 3});
+  CHECK(drop.shape == std::vector<int64_t>{3} && drop.n_missing == 1 && drop.values.size() == 3);
+  if (drop.values.size() == 3)
+    CHECK(drop.values[0] == 114 && drop.values[1] == 106 && std::isnan(drop.values[2]));
+  CHECK(drop.reasons == (std::vector<uint8_t>{0, 0, GAMUT_EXCHANGE_FAILED}));
+  CHECK(drop.instance_ids == (std::vector<int64_t>{4, kLargeRow}) && drop.row_offsets == (std::vector<int64_t>{0, 2, 3}));
+  CHECK(refused([&] { s.changing_block<float>("T_pipe", "pipe", {3}, {{"pipe", 0, 1}}); }) != "");
+  CHECK(refused([&] { s.changing_block<double>("pressure", "pipe", {3}); }) != "");
+  CHECK(refused([&] { s.changing_cell_block<float>("T_pipe", "pipe", {3}); }) != "");
+  CHECK(refused([&] { s.changing_cell_block<double>("pressure", "probes", {3}); }) != "");
+  CHECK(refused([&] { s.cell_block<double>("pressure", "pipe", {3}); }) != "");
+
+  // What a reader gives, the builder takes.
+  gx::Study again;
+  again.set_rows(rows);
+  again.add_row_label("shape", "group", {"straight", "bent"}, std::vector<int64_t>{1, 0, 1});
+  again.add_moving_support("beam", beam.units, beam.shape, beam.instance_ids, beam.site_ids, beam.points,
+                           beam.selectors, beam.group);
+  CHECK(same_bits(again.moving_support("beam").points, beam_points));
+
+  // An empty catalog, which only a study of no rows holds: empty buffers
+  // still reach C.
+  gx::Study empty;
+  empty.set_rows({});
+  empty.add_changing_support("none", "m", 2, {}, {0}, {}, {}, {});
+  const gx::Catalog nothing = empty.catalog("none");
+  CHECK(nothing.instance_ids.empty() && nothing.geometry == std::vector<int64_t>{0} && nothing.site_ids.empty() &&
+        nothing.points.empty());
+  CHECK(empty.selection("none", {}).row_offsets == std::vector<int64_t>{0});
 }
 
 // --- a model contract -------------------------------------------------------------
@@ -570,6 +757,7 @@ int main() {
     test_first_study();
     test_revision();
     test_shapes();
+    test_geometry();
     test_contract_request();
   } catch (const std::exception& e) {
     ++g_failures;
