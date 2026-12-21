@@ -1,0 +1,568 @@
+// Tests of the exchange draft's C++ interface, include/gamut/exchange.hpp,
+// linked to the shared library as a program using it would be: a first
+// study read back exactly, the shapes the core plans and the header holds
+// values to, zero and mixed shapes, refusals that change nothing, and a
+// model contract inspected and applied, with the lifetimes of what each
+// object owns.
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <limits>
+#include <optional>
+#include <string>
+#include <type_traits>
+#include <utility>
+#include <variant>
+#include <vector>
+
+#include <gamut/exchange.hpp>
+
+#include "scratch_dir.hpp"
+
+namespace {
+
+namespace gx = gamut::exchange;
+
+int g_failures = 0;
+int g_checks = 0;
+
+#define CHECK(cond)                                                                 \
+  do {                                                                              \
+    ++g_checks;                                                                     \
+    if (!(cond)) {                                                                  \
+      ++g_failures;                                                                 \
+      std::fprintf(stderr, "%s:%d: CHECK failed: %s\n", __FILE__, __LINE__, #cond); \
+    }                                                                               \
+  } while (0)
+
+// The rule a call is refused with ("error" when it names none), or "" when
+// it succeeds.
+template <class F>
+std::string refused(F f) {
+  try {
+    f();
+  } catch (const gamut::Error& e) {
+    return e.rule().empty() ? std::string("error") : e.rule();
+  }
+  return std::string();
+}
+
+const char kMarking[] = "Example data for the design team";
+const int64_t kLargeRow = (int64_t(1) << 53) + 1;   // not a float64
+const double kNan = std::numeric_limits<double>::quiet_NaN();
+
+template <class T>
+bool same_bits(const std::vector<T>& a, const std::vector<T>& b) {
+  return a.size() == b.size() && (a.empty() || std::memcmp(a.data(), b.data(), a.size() * sizeof(T)) == 0);
+}
+
+bool published_notice(const std::string& notice) {
+  return notice.empty() || notice.rfind("published; ", 0) == 0;
+}
+
+// --- lifetimes, decided at compile time ---------------------------------------
+
+template <class T, class = void>
+struct GivesLayout : std::false_type {};
+template <class T>
+struct GivesLayout<T, std::void_t<decltype(std::declval<T>().layout())>> : std::true_type {};
+template <class T, class = void>
+struct GivesNumbers : std::false_type {};
+template <class T>
+struct GivesNumbers<T, std::void_t<decltype(std::declval<T>().numbers(std::string()))>> : std::true_type {};
+template <class T, class = void>
+struct GivesInputs : std::false_type {};
+template <class T>
+struct GivesInputs<T, std::void_t<decltype(std::declval<T>().inputs())>> : std::true_type {};
+
+static_assert(GivesLayout<const gx::Contract&>::value && !GivesLayout<gx::Contract>::value,
+              "a view of a temporary contract's layout would dangle");
+static_assert(GivesNumbers<const gx::Contract&>::value && !GivesNumbers<gx::Contract>::value,
+              "a view of a temporary contract's numbers would dangle");
+static_assert(GivesInputs<const gx::Request&>::value && !GivesInputs<gx::Request>::value,
+              "a view of a temporary request's inputs would dangle");
+static_assert(std::is_constructible_v<gx::StudyView, gx::Study&> &&
+                  !std::is_constructible_v<gx::StudyView, gx::Study&&>,
+              "a study that lives can be viewed, a temporary one cannot");
+static_assert(!std::is_constructible_v<gx::NumbersView, gx::Numbers&&>,
+              "a temporary dictionary cannot be viewed");
+static_assert(!std::is_assignable_v<gx::StudyView&, const gx::StudyView&> &&
+                  !std::is_assignable_v<gx::NumbersView&, const gx::NumbersView&>,
+              "a view must not rebind an owner's handle");
+static_assert(!std::is_constructible_v<gx::StudyView, const gx::Study&&> &&
+                  !std::is_constructible_v<gx::NumbersView, const gx::Numbers&&>,
+              "a const temporary cannot back a view");
+static_assert(!std::is_constructible_v<gx::Study, const gamut_exchange*>,
+              "a viewed handle is never owned");
+static_assert(!std::is_copy_constructible_v<gx::Study> && std::is_nothrow_move_constructible_v<gx::Study> &&
+                  !std::is_copy_constructible_v<gx::Contract> &&
+                  std::is_nothrow_move_constructible_v<gx::Contract> &&
+                  !std::is_copy_constructible_v<gx::Request> &&
+                  std::is_nothrow_move_constructible_v<gx::Request> &&
+                  !std::is_copy_constructible_v<gx::Numbers> && std::is_nothrow_move_constructible_v<gx::Numbers>,
+              "each owner has one owner");
+
+// --- a first study --------------------------------------------------------------
+
+// Every kind this header writes, in one study of three rows: row values of
+// each element type, missing reasons, a status label, a fixed support with
+// a cell, a label axis, an empty coordinate axis, constants, and a changing
+// support added through the C handle.
+void test_first_study() {
+  const gamut_test::ScratchDir scratch("exchange_header_first");
+  const std::string path = scratch.file("bench.nc");
+  const std::vector<int64_t> rows = {42, 7, kLargeRow};
+  const std::vector<double> speed = {-0.0, 2.5, 3.25};
+  const std::vector<int64_t> counts = {1, 2, kLargeRow};
+  std::vector<float> wall;   // [row, site, station]: 100 row + 10 site + station
+  for (int r = 0; r < 3; ++r)
+    for (int s = 0; s < 3; ++s)
+      for (int k = 0; k < 2; ++k) wall.push_back(static_cast<float>(100 * r + 10 * s + k));
+  {
+    gx::Study s;
+    s.set_text("file_id", "bench");
+    s.set_revision(1);
+    s.set_text("marking", kMarking);
+    s.set_text("title", "Probe bench");
+    s.set_text("note", "replaced");
+    s.set_text("note", std::nullopt);
+    s.set_rows(rows);
+    s.add_row_label("status", "status", {"converged", "failed"}, std::vector<int32_t>{0, 1, 0});
+    s.add_typed_quantity("speed", "m/s", {3}, speed);
+    s.add_typed_quantity("drag", "N", {3}, std::vector<double>{1.25, kNan, 1.5}, {}, "", {0, GAMUT_EXCHANGE_WITHHELD, 0});
+    s.add_typed_quantity("count", "1", {3}, counts);
+    s.add_support("face", "m", 2, {3, 9, 11}, {0, 0, 1, 0, 0, 1});
+    s.set_cells("face", {7}, {5}, {0, 3}, {3, 9, 11});
+    s.add_label_axis("station", {"inlet", "outlet"});
+    s.add_typed_quantity("wall", "K", {3, 3, 2}, wall, {"station"}, "face");
+    s.add_cell_quantity("flux", "W m-2", {3, 1}, std::vector<double>{1.5, 2.5, 3.5}, "face");
+    s.add_coordinate_axis("band", "Hz", {});
+    s.add_typed_quantity("spectrum", "Pa", {3, 0}, std::vector<double>{}, {"band"});
+    s.add_constant("area", "m2", 12.5);
+    s.add_constant("seed", "1", kLargeRow);
+
+    // A changing support through the C interface: rows 42, 7 and 2^53 + 1
+    // select catalog positions 1, 0, 0, so 1 + 2 + 2 sampled sites.
+    const int64_t instances[] = {4, 9}, geometry[] = {0, 2, 3}, sites[] = {10, 11, 20}, selectors[] = {1, 0, 0};
+    const double positions[] = {0.0, 1.0, 0.5};
+    gamut_error e{};
+    CHECK(gamut_exchange_add_changing_support_nd(s.handle(), "probes", "m", 1, instances, 2, geometry, 3, sites, 3,
+                                                 positions, 3, selectors, 3, &e) == 0);
+    const gx::Plan probes = s.plan("p_probe", "kPa", "probes", {}, GAMUT_FLOAT64, GAMUT_EXCHANGE_SITE_VALUES);
+    CHECK(probes.shape == std::vector<int64_t>{5} &&
+          probes.roles == std::vector<int>{GAMUT_EXCHANGE_SAMPLE_DIMENSION});
+    s.add_typed_quantity("p_probe", "kPa", {5}, std::vector<double>{99.5, 101.0, 101.5, 102.0, 102.5}, {}, "probes");
+
+    CHECK(published_notice(s.create(path)));
+    CHECK(refused([&] { s.create(path); }) != "");   // never replaced
+  }
+  CHECK(gx::identify(path) == GAMUT_EXCHANGE_STUDY);
+  CHECK(gx::format() == "gamut-draft/2");
+
+  gx::Study opened = gx::open(path);
+  const gx::StudyView s = opened;
+  CHECK(s.text("marking") == std::optional<std::string>(kMarking));
+  CHECK(s.text("title") == std::optional<std::string>("Probe bench"));
+  CHECK(!s.text("note"));
+  CHECK(s.revision().first == std::optional<int64_t>(1) && !s.revision().second);
+  CHECK(s.rows() == rows && s.row_count() == 3);
+  CHECK(!s.attribution());
+  CHECK((s.names(GAMUT_EXCHANGE_QUANTITIES) ==
+         std::vector<std::string>{"area", "count", "drag", "flux", "p_probe", "seed", "spectrum", "speed", "wall"}));
+  CHECK((s.names(GAMUT_EXCHANGE_SUPPORTS) == std::vector<std::string>{"face", "probes"}));
+
+  // Exact: the sign of a zero, an int64 above 2^53, a float32.
+  const gx::Block<double> v = s.typed_values<double>("speed");
+  CHECK(same_bits(v.values, speed) && std::signbit(v.values.at(0)) && v.shape == std::vector<int64_t>{3});
+  CHECK(v.n_missing == 0 && v.reasons == std::vector<uint8_t>(3, 0));
+  CHECK(s.typed_values<int64_t>("count").values == counts);
+  CHECK(same_bits(s.typed_values<float>("wall").values, wall));
+  CHECK(s.constant<double>("area") == 12.5 && s.constant<int64_t>("seed") == kLargeRow);
+  CHECK(s.describe("area").dimensions.empty() && s.describe("area").support.empty());
+  // Never read as another type, or a quantity as a constant.
+  CHECK(refused([&] { s.typed_values<float>("speed"); }) != "");
+  CHECK(refused([&] { s.constant<double>("speed"); }) == "error");
+  CHECK(refused([&] { s.block<double>("wall", rows); }) != "");
+
+  const gx::Description d = s.describe("wall");
+  CHECK(d.dtype == GAMUT_FLOAT32 && d.units == "K" && d.support == "face");
+  CHECK(d.shape() == (std::vector<int64_t>{3, 3, 2}) && d.dimensions.size() == 3);
+  if (d.dimensions.size() == 3) {
+    CHECK(d.dimensions[0].role == GAMUT_EXCHANGE_ROW_DIMENSION && d.dimensions[0].name == "row");
+    CHECK(d.dimensions[1].role == GAMUT_EXCHANGE_SITE_DIMENSION && d.dimensions[1].name == "face");
+    CHECK(d.dimensions[2].role == GAMUT_EXCHANGE_AXIS_DIMENSION && d.dimensions[2].name == "station");
+  }
+
+  // Rows by ID in the caller's order; spans keep every dimension.
+  const gx::Block<float> b = s.block<float>("wall", {kLargeRow, 42}, {{"station", 1, 1}, {"face", 2, 1}});
+  CHECK(b.shape == (std::vector<int64_t>{2, 1, 1}) && b.values == (std::vector<float>{221, 21}));
+  CHECK(s.block<float>("wall", {}).shape == (std::vector<int64_t>{0, 3, 2}));
+  CHECK(s.block<float>("wall", {}).values.empty());
+  CHECK(refused([&] { s.block<float>("wall", {42}, {{"depth", 0, 1}}); }) != "");
+  CHECK(refused([&] { s.block<float>("wall", {5}); }) != "");
+
+  // A dimension of extent zero still has its place.
+  CHECK(s.describe("spectrum").shape() == (std::vector<int64_t>{3, 0}));
+  CHECK(s.block<double>("spectrum", {7}).shape == (std::vector<int64_t>{1, 0}));
+  CHECK(s.typed_values<double>("spectrum").values.empty());
+  const gx::Axis band = s.axis("band");
+  CHECK(band.kind == GAMUT_EXCHANGE_COORDINATES && band.length == 0 && band.units == "Hz");
+  const gx::Axis station = s.axis("station");
+  CHECK(station.kind == GAMUT_EXCHANGE_LABELS && station.labels == (std::vector<std::string>{"inlet", "outlet"}));
+
+  // A missing value: NaN beside its reason.
+  const gx::Block<double> drag = s.block<double>("drag", {7, 42});
+  CHECK(drag.n_missing == 1 && std::isnan(drag.values.at(0)) && drag.values.at(1) == 1.25);
+  CHECK(drag.reasons == (std::vector<uint8_t>{GAMUT_EXCHANGE_WITHHELD, GAMUT_EXCHANGE_PRESENT}));
+
+  const gx::Block<double> flux = s.cell_block<double>("flux", "face", {42});
+  CHECK(flux.shape == (std::vector<int64_t>{1, 1}) && flux.values == std::vector<double>{1.5});
+  CHECK(refused([&] { s.cell_block<double>("flux", "probes", {42}); }) != "");
+  CHECK(refused([&] { s.block<double>("flux", {42}); }) != "");
+
+  const gx::ChangingBlock<double> c = s.changing_block<double>("p_probe", "probes", {7, 42});
+  CHECK(c.shape == std::vector<int64_t>{3} && c.values == (std::vector<double>{101.0, 101.5, 99.5}));
+  CHECK(c.instance_ids == (std::vector<int64_t>{4, 9}) && c.row_offsets == (std::vector<int64_t>{0, 2, 3}));
+  const gx::ChangingBlock<double> none = s.changing_block<double>("p_probe", "probes", {});
+  CHECK(none.shape == std::vector<int64_t>{0} && none.values.empty() && none.instance_ids.empty() &&
+        none.row_offsets == std::vector<int64_t>{0});
+  CHECK(refused([&] { s.changing_block<double>("p_probe", "face", {7}); }) != "");
+  CHECK(refused([&] { s.block<double>("p_probe", {7}); }) != "");
+
+  const gx::Support face = s.support("face");
+  CHECK(face.units == "m" && face.dimensions == 2 && face.site_ids == (std::vector<int64_t>{3, 9, 11}));
+  CHECK(face.points == (std::vector<double>{0, 0, 1, 0, 0, 1}));
+  CHECK(refused([&] { s.support("probes"); }) != "");   // a changing support is not fixed
+
+  const gx::RowLabel status = s.row_label("status");
+  CHECK(status.role == "status" && status.categories == (std::vector<std::string>{"converged", "failed"}));
+  CHECK(std::get_if<std::vector<int32_t>>(&status.codes) &&
+        std::get<std::vector<int32_t>>(status.codes) == (std::vector<int32_t>{0, 1, 0}));
+
+  // A study read from a file is not changed by a builder.
+  CHECK(refused([&] { opened.set_text("title", "edited"); }) == "error");
+  CHECK(opened.text("title") == std::optional<std::string>("Probe bench"));
+}
+
+// New rows make a new revision of a study read from a file.
+void test_revision() {
+  const gamut_test::ScratchDir scratch("exchange_header_revision");
+  const std::string first = scratch.file("r1.nc"), second = scratch.file("r2.nc");
+  {
+    gx::Study s;
+    s.set_text("file_id", "quickstart");
+    s.set_revision(1);
+    s.set_text("marking", kMarking);
+    s.set_rows({7, 12});
+    s.add_typed_quantity("inlet_pressure", "kPa", {2}, std::vector<double>{101.3, 100.4});
+    s.create(first);
+  }
+  const gx::Study base = gx::open(first);
+  gx::Study batch;
+  batch.set_text("marking", kMarking);
+  batch.set_rows({kLargeRow});
+  batch.add_typed_quantity("inlet_pressure", "kPa", {1}, std::vector<double>{99.8});
+  CHECK(refused([&] { base.create_revision(batch, 1, second); }) != "");   // not after the base
+  const auto [appended, notice] = base.create_revision(batch, 2, second);
+  CHECK(appended == 1 && published_notice(notice));
+  const gx::Study r2 = gx::open(second);
+  CHECK(r2.rows() == (std::vector<int64_t>{7, 12, kLargeRow}));
+  CHECK(r2.revision().first == std::optional<int64_t>(2) && r2.revision().second == std::optional<int64_t>(1));
+  CHECK(r2.typed_values<double>("inlet_pressure").values == (std::vector<double>{101.3, 100.4, 99.8}));
+}
+
+// The shape a caller supplies is the plan's, or nothing reaches C; the
+// core decides every count and value.  A refusal changes nothing.
+void test_shapes() {
+  gx::Study s;
+  s.set_rows({1, 2});
+  s.add_support("face", "m", 2, {3, 9, 11}, {0, 0, 1, 0, 0, 1});
+  s.add_index_axis("k", 2);
+
+  const gx::Plan site = s.plan("w", "K", "face", {"k"}, GAMUT_FLOAT64, GAMUT_EXCHANGE_SITE_VALUES);
+  CHECK(site.shape == (std::vector<int64_t>{2, 3, 2}) && site.n_values == 12);
+  CHECK(site.roles == (std::vector<int>{GAMUT_EXCHANGE_ROW_DIMENSION, GAMUT_EXCHANGE_SITE_DIMENSION,
+                                        GAMUT_EXCHANGE_AXIS_DIMENSION}));
+  CHECK(s.plan("w", "K", "", {"k"}, GAMUT_INT64, GAMUT_EXCHANGE_ROW_VALUES).shape == (std::vector<int64_t>{2, 2}));
+  const gx::Plan constant = s.plan("c", "K", "", {}, GAMUT_FLOAT32, GAMUT_EXCHANGE_CONSTANT);
+  CHECK(constant.shape.empty() && constant.roles.empty() && constant.n_values == 1);
+  CHECK(refused([&] { s.plan("w", "K", "face", {}, GAMUT_FLOAT64, GAMUT_EXCHANGE_ROW_VALUES); }) != "");
+  CHECK(refused([&] { s.plan("w", "K", "face", {}, GAMUT_FLOAT64, GAMUT_EXCHANGE_CELL_VALUES); }) != "");
+  CHECK(refused([&] { s.plan("w", "K", "face", {}, GAMUT_FLOAT64, 99); }) == "error");
+  CHECK(refused([&] { s.plan("w", "K", "face", {}, GAMUT_INT32, GAMUT_EXCHANGE_SITE_VALUES); }) != "");
+
+  const std::vector<double> twelve(12, 300.0);
+  const auto quantities = [&] { return s.count(GAMUT_EXCHANGE_QUANTITIES); };
+  // Twelve values in another arrangement of the same count.
+  CHECK(refused([&] { s.add_typed_quantity("w", "K", {2, 2, 3}, twelve, {"k"}, "face"); }) == "error");
+  CHECK(refused([&] { s.add_typed_quantity("w", "K", {12}, twelve, {"k"}, "face"); }) == "error");
+  CHECK(refused([&] { s.add_cell_quantity("w", "K", {2, 3, 2}, twelve, "face", {"k"}); }) != "");
+  // The right shape with the wrong count, or reasons for some values only.
+  CHECK(refused([&] { s.add_typed_quantity("w", "K", {2, 3, 2}, std::vector<double>(11, 300.0), {"k"}, "face"); }) !=
+        "");
+  CHECK(refused([&] {
+          s.add_typed_quantity("w", "K", {2, 3, 2}, twelve, {"k"}, "face", std::vector<uint8_t>(5, 0));
+        }) != "");
+  CHECK(quantities() == 0);
+  s.add_typed_quantity("w", "K", {2, 3, 2}, twelve, {"k"}, "face");
+  CHECK(quantities() == 1);
+
+  // A missing value is NaN beside its code; an int64 is never missing.
+  CHECK(refused([&] { s.add_typed_quantity("p", "Pa", {2}, std::vector<double>{1.0, kNan}); }) != "");
+  CHECK(refused([&] { s.add_typed_quantity("p", "Pa", {2}, std::vector<double>{1.0, 2.0}, {}, "", {0, 1}); }) != "");
+  CHECK(refused([&] { s.add_typed_quantity("n", "1", {2}, std::vector<int64_t>{1, 2}, {}, "", {0, 1}); }) == "X12");
+  s.add_typed_quantity("p", "Pa", {2}, std::vector<double>{1.0, kNan}, {}, "", {0, GAMUT_EXCHANGE_FAILED});
+  CHECK(quantities() == 2 && s.typed_values<double>("p").n_missing == 1);
+
+  // Strings go to C whole, or not at all.
+  const std::string nul_name("k\0x", 3), nul_text("a\0b", 3);
+  CHECK(refused([&] { s.add_index_axis(nul_name, 2); }) == "error");
+  CHECK(s.count(GAMUT_EXCHANGE_AXES) == 1);
+  CHECK(refused([&] { s.set_text("title", nul_text); }) == "error");
+  CHECK(refused([&] { s.set_text(nul_name, "x"); }) == "error");
+  CHECK(!s.text("title"));
+  CHECK(refused([&] { s.add_label_axis("labels", {nul_text}); }) == "error");
+  CHECK(refused([&] { s.add_typed_quantity(nul_name, "K", {2}, std::vector<double>{1, 2}); }) == "error");
+  CHECK(refused([&] { s.block<double>("w", {1}, {{nul_name, 0, 1}}); }) == "error");
+  CHECK(refused([&] { s.create(nul_name); }) == "error");
+  CHECK(quantities() == 2);
+
+  // A moved study is empty; the core refuses its NULL handle.
+  gx::Study moved = std::move(s);
+  CHECK(moved.count(GAMUT_EXCHANGE_QUANTITIES) == 2);
+  CHECK(refused([&] { s.row_count(); }) == "error");   // NOLINT(bugprone-use-after-move)
+}
+
+// --- a model contract -------------------------------------------------------------
+
+// A duct model: wall (float32, three stations) and speed in that order
+// give heat_flux on three outlet sites and an int64 count per row.
+void write_contract(const std::string& path) {
+  gx::Study layout;
+  layout.set_text("marking", kMarking);
+  layout.add_support("outlet", "m", 2, {81, 14, 62}, {0, 0, 1, 0, 2, 0});
+  layout.add_index_axis("station", 3);
+  layout.add_typed_quantity("speed", "m/s", {0}, std::vector<double>{});
+  layout.declare_input("speed", "condition", 1.0, 50.0);
+  layout.add_typed_quantity("wall", "K", {0, 3}, std::vector<float>{}, {"station"});
+  layout.declare_input("wall", "condition", 280.0, 500.0);
+  layout.add_typed_quantity("heat_flux", "W m-2", {0, 3}, std::vector<double>{}, {}, "outlet");
+  layout.add_typed_quantity("cycles", "1", {0}, std::vector<int64_t>{});
+  layout.add_constant("diameter", "m", 0.05);
+  // Zero rows keep every other dimension.
+  CHECK(layout.plan("probe", "K", "outlet", {}, GAMUT_FLOAT64, GAMUT_EXCHANGE_SITE_VALUES).shape ==
+        (std::vector<int64_t>{0, 3}));
+  CHECK(layout.block<double>("heat_flux", {}).shape == (std::vector<int64_t>{0, 3}));
+
+  gx::Numbers numbers;
+  numbers.set_int("order", 2);
+  numbers.set_float("scale", 0.5);
+  numbers.set_bool("damped", false);
+  numbers.set_string("method", "table");
+  numbers.set_dict("solver");
+  numbers.set_float("solver/tolerance", 1e-9);
+  numbers.set_array("calibration", {4}, std::vector<uint8_t>{0, 7, 128, 255});
+  numbers.set_array("weights", {2, 2}, std::vector<double>{1.5, -0.0, 0.0, 2.5});
+  const gx::Operation cooling{"cooling", "duct.table/1", {"wall", "speed"},
+                              {{"heat_flux", "flux"}, {"cycles", "n"}}, &numbers, "a table in station order"};
+
+  gx::Operation unnamed = cooling;
+  unnamed.type = std::string("duct\0table", 10);
+  CHECK(refused([&] { layout.create_contract("duct-model", 2, {unnamed}, path); }) == "error");
+  gx::Operation partial = cooling;
+  partial.results.pop_back();
+  CHECK(refused([&] { layout.create_contract("duct-model", 2, {partial}, path); }) == "M6");
+  CHECK(!std::filesystem::exists(path));
+  CHECK(published_notice(layout.create_contract("duct-model", 2, {cooling}, path)));
+}
+
+void write_query(const std::string& path) {
+  gx::Study q;
+  q.set_text("file_id", "duct-runs");
+  q.set_revision(5);
+  q.set_text("marking", kMarking);
+  q.set_rows({40, 41, 42});
+  q.add_index_axis("station", 3);
+  // Row 41 misses its speed; the query declares no input roles.
+  q.add_typed_quantity("speed", "m/s", {3}, std::vector<double>{2.0, kNan, 3.0}, {}, "",
+                       {0, GAMUT_EXCHANGE_NOT_OBSERVED, 0});
+  q.add_typed_quantity("wall", "K", {3, 3}, std::vector<float>{300, 301, 302, 303, 304, 305, 306, 307, 308},
+                       {"station"});
+  q.create(path);
+}
+
+void test_contract_inspection(const std::string& model_path, const std::string& query_path,
+                              const gamut_test::ScratchDir& scratch) {
+  CHECK(gx::identify(model_path) == GAMUT_EXCHANGE_CONTRACT);
+  CHECK(refused([&] { gx::open(model_path); }) != "");
+  CHECK(refused([&] { gx::open_contract(query_path); }) != "");
+
+  const gx::Contract model = gx::open_contract(model_path);
+  CHECK(model.identity().file_id == "duct-model" && model.identity().revision == 2 && !model.parent_revision());
+  const std::vector<gx::Operation> ops = model.operations();
+  CHECK(ops.size() == 1);
+  if (ops.size() == 1) {
+    CHECK(ops[0].name == "cooling" && ops[0].type == "duct.table/1" && ops[0].numbers == nullptr);
+    CHECK(ops[0].repr == std::optional<std::string>("a table in station order"));
+    CHECK(ops[0].inputs == (std::vector<std::string>{"wall", "speed"}));   // the operation's order
+    CHECK((ops[0].results == std::vector<std::pair<std::string, std::string>>{{"cycles", "n"}, {"heat_flux", "flux"}}));
+  }
+
+  const gx::NumbersView numbers = model.numbers("cooling");
+  CHECK(numbers.keys().size() == 7);
+  CHECK(numbers.kind("calibration") == GAMUT_TREE_NUMBERS && numbers.kind("solver") == GAMUT_TREE_DICT);
+  CHECK(numbers.get_int("order") == 2 && numbers.get_float("scale") == 0.5 && !numbers.get_bool("damped"));
+  CHECK(numbers.get_string("method") == "table" && numbers.get_float("solver/tolerance") == 1e-9);
+  const gamut::Array<uint8_t> bytes = numbers.get_array<uint8_t>("calibration");
+  CHECK(bytes.shape == std::vector<int64_t>{4} && bytes.values == (std::vector<uint8_t>{0, 7, 128, 255}));
+  const gamut::Array<double> weights = numbers.get_array<double>("weights");
+  CHECK(weights.shape == (std::vector<int64_t>{2, 2}) && std::signbit(weights.values.at(1)) &&
+        weights(1, 1) == 2.5);
+  CHECK(refused([&] { numbers.get_array<int64_t>("weights"); }) == "error");
+  CHECK(refused([&] { numbers.get_int("scale"); }) == "error");
+  CHECK(refused([&] { numbers.get_string("solver"); }) == "error");
+  CHECK(refused([&] { model.numbers("heating"); }) == "error");
+
+  const gx::StudyView layout = model.layout();
+  CHECK(layout.row_count() == 0 && layout.text("marking") == std::optional<std::string>(kMarking));
+  const gx::Description wall = layout.describe("wall");
+  CHECK(wall.dtype == GAMUT_FLOAT32 && wall.shape() == (std::vector<int64_t>{0, 3}));
+  const std::optional<gx::Input> input = layout.input("wall");
+  CHECK(input && input->role == "condition" && input->bounds == std::make_pair(280.0, 500.0));
+  CHECK(!layout.input("heat_flux"));
+  CHECK(layout.support("outlet").site_ids == (std::vector<int64_t>{81, 14, 62}));
+  CHECK(layout.constant<double>("diameter") == 0.05);
+  // The C view, for what this header does not cover.
+  CHECK(model.view().n_operations == 1 && model.view().layout == layout.handle());
+
+  const std::string copy = scratch.file("copy.nc");
+  CHECK(published_notice(model.copy(copy)));
+  CHECK(gx::open_contract(copy).identity().file_id == "duct-model");
+  CHECK(refused([&] { model.copy(copy); }) != "");
+
+  gx::Contract first = gx::open_contract(model_path);
+  const gx::Contract second = std::move(first);
+  CHECK(second.identity().revision == 2);
+  CHECK(refused([&] { first.layout(); }) == "error");   // NOLINT(bugprone-use-after-move)
+}
+
+void test_contract_request() {
+  const gamut_test::ScratchDir scratch("exchange_header_contract");
+  const std::string model_path = scratch.file("model.nc");
+  const std::string query_path = scratch.file("query.nc");
+  const std::string path = scratch.file("prediction.nc");
+  write_contract(model_path);
+  write_query(query_path);
+  test_contract_inspection(model_path, query_path, scratch);
+
+  // The request outlives the contract and the query.
+  std::optional<gx::Request> held;
+  std::vector<int64_t> outlet;
+  {
+    const gx::Contract model = gx::open_contract(model_path);
+    const gx::Study query = gx::open(query_path);
+    CHECK(refused([&] { model.prepare_request(query, {41}, "duct-flux", 1); }) == "P8");
+    CHECK(refused([&] { model.prepare_request(query, {}, "duct-flux", 1); }) == "P3");
+    CHECK(refused([&] { model.prepare_request(query, {42, 42}, "duct-flux", 1); }) == "P3");
+    CHECK(refused([&] { model.prepare_request(query, {42}, "duct-runs", 1); }) == "P5");
+    outlet = model.layout().support("outlet").site_ids;
+    held.emplace(model.prepare_request(query, {42, 40}, "duct-flux", 1));
+  }
+  const gx::Request& request = *held;
+  CHECK(request.rows() == (std::vector<int64_t>{42, 40}));
+  CHECK(request.model().file_id == "duct-model" && request.model().revision == 2);
+  CHECK(request.query().file_id == "duct-runs" && request.query().revision == 5);
+  CHECK(request.result().file_id == "duct-flux" && request.result().revision == 1);
+
+  // The selected inputs, in the request's order, read-only and without identity.
+  const gx::StudyView inputs = request.inputs();
+  CHECK(!inputs.text("file_id") && inputs.rows() == request.rows());
+  CHECK(inputs.typed_values<double>("speed").values == (std::vector<double>{3.0, 2.0}));
+  CHECK(inputs.typed_values<float>("wall").values == (std::vector<float>{306, 307, 308, 300, 301, 302}));
+  CHECK(inputs.constant<double>("diameter") == 0.05);
+  {
+    gamut_error e{};
+    CHECK(gamut_exchange_set_text(const_cast<gamut_exchange*>(inputs.handle()), "title", "x", &e) != 0);
+  }
+
+  const std::vector<gx::Expected> expected = request.expected();
+  CHECK(expected.size() == 2);
+  for (const gx::Expected& x : expected) {
+    if (x.result == "heat_flux") {
+      CHECK(x.units == "W m-2" && x.dtype == GAMUT_FLOAT64 && x.n_values == 6 && x.entities == outlet);
+      CHECK(x.shape() == (std::vector<int64_t>{2, 3}) && x.dimensions.at(1).role == GAMUT_EXCHANGE_SITE_DIMENSION &&
+            x.dimensions.at(1).name == "outlet");
+    } else {
+      CHECK(x.result == "cycles" && x.dtype == GAMUT_INT64 && x.entities.empty() &&
+            x.shape() == std::vector<int64_t>{2});
+    }
+  }
+
+  // The application's answers, each declaring its own shape and order.
+  const std::vector<double> flux = {1, 2, 3, 4, 5, 6};
+  const gx::Dimension row{GAMUT_EXCHANGE_ROW_DIMENSION, "row", 2};
+  const gx::Dimension sites{GAMUT_EXCHANGE_SITE_DIMENSION, "outlet", 3};
+  const std::vector<gx::Answer> answers = {{"heat_flux", "W m-2", {row, sites}, outlet, flux},
+                                           {"cycles", "1", {row}, {}, std::vector<int64_t>{3, 4}}};
+  const auto published = [&](const std::vector<int64_t>& rows, const std::vector<gx::Answer>& given) {
+    const std::string rule = refused([&] { request.publish(rows, given, path); });
+    if (!rule.empty()) CHECK(!std::filesystem::exists(path));
+    return rule;
+  };
+  const auto changed = [&](auto change) {
+    std::vector<gx::Answer> given = answers;
+    change(given[0]);
+    return published(request.rows(), given);
+  };
+  CHECK(published({40, 42}, answers) == "P9");
+  CHECK(published(request.rows(), {answers[0]}) == "P9");
+  CHECK(changed([&](gx::Answer& a) { a.entities = {62, 14, 81}; }) == "P9");
+  CHECK(changed([&](gx::Answer& a) { a.dimensions[1].role = GAMUT_EXCHANGE_AXIS_DIMENSION; }) == "P9");
+  CHECK(changed([&](gx::Answer& a) { a.dimensions = {{row.role, "row", 3}, {sites.role, "outlet", 2}}; }) == "P9");
+  CHECK(changed([&](gx::Answer& a) { a.values = std::vector<double>(5, 1.0); }) == "P9");
+  CHECK(changed([&](gx::Answer& a) { a.values = std::vector<float>(6, 1.0f); }) == "P9");
+  CHECK(changed([&](gx::Answer& a) { a.units = "W/m2"; }) == "P9");
+  CHECK(changed([&](gx::Answer& a) { std::get<std::vector<double>>(a.values)[4] = kNan; }) == "P6");
+  CHECK(changed([&](gx::Answer& a) { a.result = std::string("heat\0flux", 9); }) == "error");
+
+  CHECK(published_notice(request.publish(request.rows(), answers, path)));
+  CHECK(refused([&] { request.publish(request.rows(), answers, path); }) != "");   // never replaced
+
+  gx::Study prediction = gx::open(path);
+  CHECK(prediction.rows() == (std::vector<int64_t>{42, 40}));
+  CHECK(prediction.text("file_id") == std::optional<std::string>("duct-flux"));
+  const gx::Block<double> read = prediction.typed_values<double>("heat_flux");
+  CHECK(read.values == flux && read.shape == (std::vector<int64_t>{2, 3}));
+  CHECK(prediction.typed_values<int64_t>("cycles").values == (std::vector<int64_t>{3, 4}));
+  const std::optional<gx::Attribution> claim = prediction.attribution();
+  CHECK(claim.has_value());
+  if (claim) {
+    CHECK(claim->model.file_id == "duct-model" && claim->model.revision == 2);
+    CHECK(claim->query.file_id == "duct-runs" && claim->query.revision == 5);
+    CHECK(claim->operations.size() == 1);
+    if (claim->operations.size() == 1) {
+      const gx::Operation& op = claim->operations[0];
+      CHECK(op.name == "cooling" && op.type == "duct.table/1" && !op.repr && op.numbers == nullptr);
+      CHECK(op.inputs == (std::vector<std::string>{"wall", "speed"}) && op.results.size() == 2);
+    }
+  }
+  CHECK(refused([&] { prediction.set_text("title", "edited"); }) == "P7");
+}
+
+}  // namespace
+
+int main() {
+  try {
+    test_first_study();
+    test_revision();
+    test_shapes();
+    test_contract_request();
+  } catch (const std::exception& e) {
+    ++g_failures;
+    std::fprintf(stderr, "unexpected exception: %s\n", e.what());
+  }
+  std::printf("%d checks, %d failures\n", g_checks, g_failures);
+  return g_failures == 0 ? 0 : 1;
+}

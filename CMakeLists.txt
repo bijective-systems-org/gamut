@@ -182,6 +182,7 @@ else()
   install(FILES include/gamut/gamut.h include/gamut/gamut.hpp DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/gamut)
   if(GAMUT_EXPERIMENTAL_EXCHANGE)
     install(FILES experimental/exchange/include/gamut/exchange.h
+                  experimental/exchange/include/gamut/exchange.hpp
             DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/gamut)
     install(TARGETS exchange_migrate RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
   endif()

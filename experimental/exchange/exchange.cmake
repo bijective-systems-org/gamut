@@ -51,6 +51,16 @@ if(GAMUT_BUILD_TESTS)
     target_link_libraries(exchange_${example} PRIVATE gamut)
   endforeach()
 
+  # Exercise the C++ interface as an application linking the shared core.
+  add_executable(exchange_receiver ${GAMUT_EXCHANGE_DIR}/examples/receiver.cpp)
+  add_executable(exchange_header_tests ${GAMUT_EXCHANGE_DIR}/tests/header_tests.cpp)
+  foreach(target IN ITEMS exchange_receiver exchange_header_tests)
+    target_compile_options(${target} PRIVATE ${GAMUT_WARNINGS} ${GAMUT_FP_FLAGS}
+                           ${GAMUT_SANITIZER_FLAGS})
+    target_link_libraries(${target} PRIVATE gamut)
+  endforeach()
+  add_test(NAME exchange_header_tests COMMAND exchange_header_tests)
+
   function(gamut_exchange_test target source)
     gamut_exchange_program(${target} ${GAMUT_EXCHANGE_DIR}/tests/${source})
     add_test(NAME ${target} COMMAND ${target}
