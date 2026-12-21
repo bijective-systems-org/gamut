@@ -34,7 +34,7 @@ formats. The published 2.3.2 package has no `gamut.exchange`.
   A revision writes a new file. The reader loads the whole study into
   memory. Study values are uncompressed. The numeric content is limited
   to 2 GiB, and peak memory can exceed that. A support has at most
-  16,777,216 stored sites, summed over instances for changing sites.
+  2²⁴ stored sites, summed over instances for changing sites.
   Check [all limits](https://github.com/bijective-systems-org/gamut/blob/main/formats/gamut2/SPEC.md#5-limits)
   in section 5 of `formats/gamut2/SPEC.md` before collecting a large study.
 
@@ -56,7 +56,7 @@ with exchange.new_study() as study:
     study.set_rows(rows)
     study.add_typed_quantity("angle", "degree", np.array([1., 2.]))
 
-    # One triangle. Its connectivity lists site IDs in order.
+    # Cell type 5 is a triangle. Connectivity lists site IDs in order.
     study.add_support("wing", "m", np.array([10, 20, 30], dtype=np.int64),
                       np.array([[0., 0.], [1., 0.], [0., 1.]]))
     study.set_cells("wing", np.array([90], dtype=np.int64),
@@ -83,22 +83,48 @@ their units. It also decides how to handle the producer's marking.
 
 ## Read one run by ID
 
-Continue in the same session. Select the second run by its ID and keep
-the declared site order. A reason code of zero means the value is present.
+Continue in the same session. Select the second run by its ID.
+`study.describe` returns the units, support and dimensions. Each
+dimension gives its role, name and length. For the three quantities
+below, the first dimension selects runs. The second tells us how
+to pair each value with its location.
+
+- Pressure lives on mesh cells. Read it with `study.cell_block` and
+  get the cell IDs from `study.cells`.
+- Temperature lives at probe sites. Read it with `study.block` and
+  get the site IDs from `study.support`.
+- The spectrum has its own frequency axis. Read it with `study.block`
+  and get the frequencies and their units from `study.axis`.
+
+Values follow the declared order. A reason code of zero means the
+value is present.
 
 ```python
+selected = rows[1:]
 with exchange.open_study("tunnel.nc") as study:
-    unit, support, dims = study.describe("temperature")
-    _, ids, points = study.support(support)
-    values, reasons = study.block("temperature", rows[1:])
-    assert not reasons.any()
-    print(list(zip(ids.tolist(), values[0].tolist())), unit)
-    assert study.describe("spectrum")[1] is None
-    assert study.describe("pressure")[2][1][0] == "cells"
+    for name in ("pressure", "temperature", "spectrum"):
+        unit, support, dims = study.describe(name)
+        role, dimension, length = dims[1]
+        if role == "cells":
+            positions = study.cells(support).ids
+            values, reasons = study.cell_block(name, support, selected)
+        else:
+            values, reasons = study.block(name, selected)
+            if role == "sites":
+                _, positions, points = study.support(support)
+            else:
+                assert role == "axis" and support is None
+                _, axis_unit, positions = study.axis(dimension)
+                print(dimension, axis_unit)
+        assert not reasons.any()
+        print(name, list(zip(positions.tolist(), values[0].tolist())), unit)
 ```
 
 ```text
-[(9, 282.0), (4, 283.0)] K
+pressure [(90, 101300.0)] Pa
+temperature [(9, 282.0), (4, 283.0)] K
+frequency Hz
+spectrum [(10.0, 6.0), (20.0, 7.0)] Pa
 ```
 
 For an unfamiliar file, `exchange.identify(path)` selects a reader
