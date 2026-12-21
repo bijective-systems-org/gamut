@@ -758,6 +758,16 @@ void test_scale_attributes(const std::string& good) {
           return repadded(f, "/support_b", "NAME");
         }), &where) == "X6");
   CHECK(where == "support/support_b");
+  for (const int bad : {0, 255}) {
+    const std::string file = "scale_text_" + std::to_string(bad) + ".nc";
+    CHECK(opened(broken(good, file, [=](hid_t f) {
+            std::string label = "This is a netCDF dimension but not a netCDF variable.";
+            label.push_back(static_cast<char>(bad));
+            label += 'x';
+            label += '\0';
+            return char_attr(f, "/gamut_end", "NAME", label);
+          })) == "X6");
+  }
   CHECK(opened(broken(good, "padded_dimension.nc", [](hid_t f) {
           return repadded(f, "/gamut_end", "NAME");
         })) == "X6");

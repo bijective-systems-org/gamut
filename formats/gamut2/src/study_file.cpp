@@ -1141,12 +1141,8 @@ std::int32_t Reader::dimension_id(const std::string& name, const std::string& su
 
 void Reader::check_scale_mark(const std::string& name, const char* attr, const std::string& text,
                               const std::string& subject) const {
-  // H5T_C_S1 is ASCII and NUL-terminated.
-  Id type(H5Tcopy(H5T_C_S1));
-  const bool sized = type.valid() && H5Tset_size(type.get(), text.size() + 1) >= 0;
-  const Id a = sized ? exact_attr(name, attr, type.get(), std::nullopt) : Id();
-  std::string stored(text.size() + 1, '\x01');
-  need(a.valid() && H5Aread(a.get(), type.get(), &stored[0]) >= 0 && stored == text + '\0', "X6",
+  const auto raw = f_.attributes(at_root(name), attr);
+  need(raw.size() == 1 && scale_text(raw.front()) && raw.front().value.as_text() == text, "X6",
        "the dimension scale " + quoted(name) + " needs " + attr + " " + quoted(text) +
            " as HDF5 writes it, a scalar NUL-terminated ASCII string",
        subject);

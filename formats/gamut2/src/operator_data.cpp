@@ -143,14 +143,16 @@ void check_scale(const File& f, const std::string& scale, hsize_t length) {
   bool labeled = false;
   for (const RawAttr& a : all_attributes(f, scale)) {
     if (a.name == "NAME") {
-      labeled = a.type.klass == H5T_STRING && a.value.as_text().rfind(kBarePhrase, 0) == 0;
+      labeled = scale_text(a) && a.value.as_text().rfind(kBarePhrase, 0) == 0;
+    } else if (a.name == "CLASS") {
+      need(scale_text(a) && a.value.as_text() == "DIMENSION_SCALE", "X6",
+           quoted(scale) + " needs the HDF5 dimension scale class", scale);
     } else if (a.name == "REFERENCE_LIST") {
       need(a.type.points == 1, "X6", quoted(scale) + " is attached to more than one axis", scale);
     } else {
-      need(a.name == "CLASS", "X2",
-           quoted(scale) + " carries the attribute " + quoted(a.name) +
-               ", which a dimension without a variable does not",
-           scale);
+      throw Error("X2", quoted(scale) + " carries the attribute " + quoted(a.name) +
+                            ", which a dimension without a variable does not",
+                  scale);
     }
   }
   need(labeled, "X6", quoted(scale) + " is not labeled as a dimension without a variable", scale);
