@@ -1324,7 +1324,8 @@ class QuantitySupply {
   QuantitySupply(const Study& study, Quantity q);
 
   const Quantity& quantity() const { return q_; }
-  std::size_t expected() const { return expected_; }
+  const QuantityShape& shape() const { return shape_; }
+  std::size_t expected() const { return static_cast<std::size_t>(shape_.size.values()); }
   std::size_t written() const { return q_.values.size(); }
 
   // Every value at once, `n` of them with `n_codes` codes, decided before
@@ -1358,13 +1359,13 @@ class QuantitySupply {
   // q_ against `study` as it is now: its name free, its declaration and its
   // input declaration with the reasons supplied so far, room
   // for one more quantity and the bytes with its values, a plane when it has
-  // one. Returns the values its shape holds; `others` is set to the bytes
+  // one. Returns the checked shape; `others` is set to the bytes
   // the study holds without it.
-  std::uint64_t check_joins(const Study& study, std::uint64_t& others) const;
+  QuantityShape check_joins(const Study& study, std::uint64_t& others) const;
 
   Quantity q_;
   std::string path_;
-  std::size_t expected_ = 0;
+  QuantityShape shape_;
   // The numeric bytes the study holds without this quantity.
   std::uint64_t others_ = 0;
 };

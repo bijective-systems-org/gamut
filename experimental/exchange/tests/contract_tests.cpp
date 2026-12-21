@@ -257,6 +257,44 @@ void test_ordered_inputs() {
          std::vector<std::string>{"span", "load", "material"}));
 }
 
+// A model layout still has a site dimension and fixed axes at zero rows.
+// A binding asks the builder for these before copying or packing an array.
+void test_layout_shape() {
+  gamut_exchange* layout = nullptr;
+  gamut_error err{};
+  CHECK(gamut_exchange_new(&layout, &err) == 0);
+  const int64_t sites[] = {3, 9};
+  const double xy[] = {1, 0, 2, 1};
+  CHECK(gamut_exchange_add_support(layout, "face", "m", sites, 2, xy, 4, &err) == 0);
+  CHECK(gamut_exchange_add_index_axis(layout, "station", 3, &err) == 0);
+  const char* axes[] = {"station"};
+  int roles[3] = {-1, -1, -1};
+  int64_t lengths[3] = {-1, -1, -1}, rank = -1, count = -1;
+  auto plan = [&](const char* support, int association, int64_t capacity) {
+    return gamut_exchange_plan_quantity(layout, "wall", "K", support, axes, 1, GAMUT_FLOAT32,
+                                        association, roles, lengths, capacity, &rank, &count, &err);
+  };
+  CHECK(plan("face", GAMUT_EXCHANGE_SITE_VALUES, 2) != 0);
+  CHECK(plan(nullptr, GAMUT_EXCHANGE_SITE_VALUES, 3) != 0);
+  CHECK(plan("face", GAMUT_EXCHANGE_ROW_VALUES, 3) != 0);
+  CHECK(plan("face", GAMUT_EXCHANGE_CELL_VALUES, 3) != 0);
+  CHECK(plan("face", 99, 3) != 0);
+  CHECK(rank == -1 && count == -1 && roles[0] == -1 && lengths[0] == -1);
+  CHECK(plan("face", GAMUT_EXCHANGE_SITE_VALUES, 3) == 0);
+  CHECK(rank == 3 && count == 0);
+  CHECK(roles[0] == GAMUT_EXCHANGE_ROW_DIMENSION && lengths[0] == 0);
+  CHECK(roles[1] == GAMUT_EXCHANGE_SITE_DIMENSION && lengths[1] == 2);
+  CHECK(roles[2] == GAMUT_EXCHANGE_AXIS_DIMENSION && lengths[2] == 3);
+  CHECK(gamut_exchange_add_typed_quantity(layout, "wall", "K", "face", axes, 1, GAMUT_FLOAT32,
+                                          nullptr, 0, nullptr, 0, &err) == 0);
+  CHECK(plan("face", GAMUT_EXCHANGE_SITE_VALUES, 3) != 0);  // name now taken
+  CHECK(gamut_exchange_plan_quantity(layout, "ambient", "K", nullptr, nullptr, 0, GAMUT_FLOAT64,
+                                     GAMUT_EXCHANGE_CONSTANT, nullptr, nullptr, 0, &rank,
+                                     &count, &err) == 0);
+  CHECK(rank == 0 && count == 1);
+  gamut_exchange_release(layout);
+}
+
 void test_layout_refusals() {
   CHECK(checked([](ex::Contract& c) { c.layout.metadata.revision.reset(); }) == "M5");
   CHECK(checked([](ex::Contract& c) { c.layout.metadata.file_id.reset(); }) == "M5");
@@ -1098,6 +1136,7 @@ int main() {
   test_valid();
   test_parameterless();
   test_ordered_inputs();
+  test_layout_shape();
   test_layout_refusals();
   test_binding_refusals();
   test_limits();

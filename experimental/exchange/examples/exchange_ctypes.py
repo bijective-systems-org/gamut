@@ -37,6 +37,7 @@ PRESENT, NOT_OBSERVED, FAILED, WITHHELD, UNSPECIFIED = 0, 1, 2, 3, 4
 REASON_NAMES = {PRESENT: "present", NOT_OBSERVED: "not observed", FAILED: "failed",
                 WITHHELD: "withheld", UNSPECIFIED: "unspecified"}
 _AXIS_KINDS = {1: "coordinates", 2: "labels", 3: "index"}
+_ROW_VALUES, _SITE_VALUES, _CELL_VALUES = 1, 2, 3
 _ROLES = {1: "row", 2: "sites", 3: "axis", 4: "samples", 5: "cells", 6: "cell_samples"}
 # GAMUT_EXCHANGE_FIXED_SUPPORT, _CHANGING_SUPPORT, _MOVING_SUPPORT
 _SUPPORT_KINDS = {1: "fixed", 2: "changing", 3: "moving"}
@@ -207,6 +208,9 @@ _SIGNATURES = {
         C.c_int, [_H, _I64, _INTP, _BUF, _SZ, _BUF, _SZ, _BUF, _SZ, _INTP, _F64P,
                   _BUF, _SZ, _ERR]),
     "gamut_exchange_quantity_dtype": (C.c_int, [_H, _I64, _INTP, _ERR]),
+    "gamut_exchange_plan_quantity": (
+        C.c_int, [_H, _S, _S, _S, _SP, _I64, C.c_int, C.c_int, _INTP, _I64P, _I64,
+                  _I64P, _I64P, _ERR]),
     "gamut_exchange_add_typed_quantity": (
         C.c_int, [_H, _S, _S, _S, _SP, _I64, C.c_int, C.c_void_p, _I64, _U8P, _I64, _ERR]),
     "gamut_exchange_add_cell_quantity": (
@@ -245,7 +249,6 @@ _SIGNATURES = {
     "gamut_exchange_add_changing_support_with_group": (
         C.c_int, [_H, _S, _S, _I64, _I64P, _I64, _I64P, _I64, _I64P, _I64, _F64P, _I64, _I64P, _I64,
                   _S, _ERR]),
-    "gamut_exchange_add_quantity": (C.c_int, [_H, _S, _S, _S, _F64P, _I64, _ERR]),
     "gamut_exchange_add_coordinate_axis": (C.c_int, [_H, _S, _S, _F64P, _I64, _ERR]),
     "gamut_exchange_add_index_axis": (C.c_int, [_H, _S, _I64, _ERR]),
     "gamut_exchange_add_label_axis": (C.c_int, [_H, _S, _SP, _I64, _ERR]),
@@ -597,10 +600,7 @@ class Study:
         """A scalar quantity (values [rows]) or, on a support, a node quantity:
         values [rows, sites] on a fixed or moving support, [samples] on a changing
         one."""
-        self._shaped(name, values, self._dimensions(support, []))
-        self._call("gamut_exchange_add_quantity", _text(name, "name"), _text(units, "units"),
-                   None if support is None else _text(support, "support"),
-                   _f64p(values), values.size)
+        self._add_values(name, units, values, (), support, None, 6)
 
     def add_coordinate_axis(self, name: str, units: str, coordinates: np.ndarray) -> None:
         """A fixed numeric axis, its coordinates kept in the given order."""
@@ -713,17 +713,27 @@ class Study:
 
     def _add_values(self, name, units, values, axes, support, reasons, code, *, cells=False):
         encoded = _names(axes, f"{name} axes")
-        dims = self._dimensions(support, axes, cells=cells)
-        self._shaped(name, values, dims, _TYPES[code])
+        declaration = (_text(name, "name"), _text(units, "units"),
+                       None if support is None else _text(support, "support"),
+                       _strings(encoded), len(encoded), code)
+        association = _CELL_VALUES if cells else _ROW_VALUES if support is None else _SITE_VALUES
+        capacity = len(encoded) + 2
+        roles, extents, rank = (C.c_int * capacity)(), (_I64 * capacity)(), _I64()
+        self._call("gamut_exchange_plan_quantity", *declaration, association,
+                   roles, extents, capacity, C.byref(rank), None)
+        want = tuple(extents[:rank.value])
+        _array(values, _TYPES[code], len(want), name)
+        if values.shape != want:
+            shown = ", ".join(_ROLES[r] for r in roles[:rank.value])
+            raise ValueError(f"{name}: shape {values.shape} given, {want} required for "
+                             f"{shown} (nothing is reshaped)")
         if reasons is not None:
-            _array(reasons, np.uint8, len(dims), f"{name} reasons")
+            _array(reasons, np.uint8, len(want), f"{name} reasons")
             if reasons.shape != values.shape:
                 raise ValueError(f"{name} reasons: shape {reasons.shape} given, the values' "
                                  f"{values.shape} required")
         writer = "gamut_exchange_add_cell_quantity" if cells else "gamut_exchange_add_typed_quantity"
-        self._call(writer, _text(name, "name"),
-                   _text(units, "units"), None if support is None else _text(support, "support"),
-                   _strings(encoded), len(encoded), code, values.ctypes.data, values.size,
+        self._call(writer, *declaration, values.ctypes.data, values.size,
                    None if reasons is None else _u8p(reasons),
                    0 if reasons is None else reasons.size)
 
@@ -943,43 +953,6 @@ class Study:
         index = _I64()
         self._call("gamut_exchange_find", what, _text(name, "name"), C.byref(index))
         return index.value
-
-    def _axis_length(self, axis: str) -> int:
-        n = _I64()
-        self._call("gamut_exchange_axis", self._find(AXES, axis), None, 0, None, None, 0,
-                   C.byref(n))
-        return n.value
-
-    def _dimensions(self, support: str | None, axes, *, cells=False) -> list[tuple[str, str, int]]:
-        """The one shape decision for values a caller supplies: (role, name,
-        extent) per dimension, as describe() reports them, from the counts
-        the library holds. axes is the ordered list of names."""
-        if cells and self.support_info(support)[0] == "changing":
-            dims = [("cell_samples", support, self._changing_counts(support)[3])]
-        elif cells:
-            n = _I64()
-            self._call("gamut_exchange_cell_counts", self._find(SUPPORTS, support), C.byref(n), None)
-            dims = [("row", "row", self.row_count()), ("cells", support, n.value)]
-        elif support is None:
-            dims = [("row", "row", self.row_count())]
-        else:
-            kind, _, _, n_sites, n_samples = self.support_info(support)
-            if kind == "changing":
-                dims = [("samples", support, n_samples)]
-            else:
-                dims = [("row", "row", self.row_count()), ("sites", support, n_sites)]
-        return dims + [("axis", a, self._axis_length(a)) for a in axes]
-
-    @staticmethod
-    def _shaped(name: str, values: np.ndarray, dims: list[tuple[str, str, int]],
-                dtype: type = np.float64) -> None:
-        want = tuple(n for _, _, n in dims)
-        _array(values, dtype, len(want), name)
-        if values.shape != want:
-            shown = ", ".join(f"{d} {role}" if role in ("sites", "cells", "samples", "cell_samples") else d
-                              for role, d, _ in dims)
-            raise ValueError(f"{name}: shape {values.shape} given, {want} required for "
-                             f"{shown} (nothing is reshaped)")
 
     def _site_dimensions(self, index: int) -> int:
         dimensions = _I64()
@@ -1221,7 +1194,7 @@ class Study:
         self._call("gamut_exchange_quantity_values", i, _f64p(values), values.size)
         on = support.value.decode("utf-8") or None
         if on is not None:
-            values = values.reshape(tuple(n for _, _, n in self._dimensions(on, [])))
+            values = values.reshape(tuple(n for _, _, n in self.describe(name)[2]))
         return units.value.decode("utf-8"), on, values
 
     def attribution(self) -> Attribution | None:

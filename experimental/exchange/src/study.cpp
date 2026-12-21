@@ -2993,36 +2993,36 @@ void check_catalog_bytes_with(const Study& study, const CatalogCounts& c, const 
 QuantitySupply::QuantitySupply(const Study& study, Quantity q)
     : q_(std::move(q)), path_(quantity_path(q_.name)) {
   // check_quantity_shape bounds it by kMaxValues.
-  expected_ = static_cast<std::size_t>(check_joins(study, others_));
+  shape_ = check_joins(study, others_);
 }
 
-std::uint64_t QuantitySupply::check_joins(const Study& study, std::uint64_t& others) const {
+QuantityShape QuantitySupply::check_joins(const Study& study, std::uint64_t& others) const {
   check_unused(study, q_.name, path_);
   check_count(study.quantities.size() + 1, kMaxQuantities, "quantities");
-  const std::uint64_t values = check_quantity_shape(study, q_).size.values();
+  QuantityShape shape = check_quantity_shape(study, q_);
   // With the reasons supplied so far: none at the declaration, all of them
   // when it joins the study.
   check_declaration(q_, q_.role, q_.lower, q_.upper);
   if (!q_.component.empty()) check_components(study, &q_);
   const std::uint64_t held = total_bytes(study, study.rows.size(), has_reasons);
-  check_bytes(held + quantity_bytes(values, q_.values.dtype(), has_reasons(q_)));
+  check_bytes(held + quantity_bytes(shape.size.values(), q_.values.dtype(), has_reasons(q_)));
   others = held;
-  return values;
+  return shape;
 }
 
 void QuantitySupply::check_room(std::size_t n) const {
   const std::size_t at = written();
-  // at <= expected_, and both are at most kMaxValues.
-  if (n > expected_ - at) {
+  // at <= expected(), and both are at most kMaxValues.
+  if (n > expected() - at) {
     throw Error("X5",
                 path_ + ": values " + std::to_string(at) + " to " + std::to_string(at + n - 1) +
-                    " reach past its " + std::to_string(expected_) + " values",
+                    " reach past its " + std::to_string(expected()) + " values",
                 path_);
   }
 }
 
 void QuantitySupply::check_whole(std::size_t n, std::size_t n_codes) const {
-  check_count_of(n, expected_, path_);
+  check_count_of(n, expected(), path_);
   check_reason_count(n_codes, n, path_);
 }
 
@@ -3078,13 +3078,13 @@ void QuantitySupply::append_as(const T* values, std::size_t n, const std::uint8_
   const bool start = missing && q_.reasons.empty();
   std::vector<std::uint8_t> started;
   if (start) {
-    check_bytes(others_ + quantity_bytes(expected_, value_dtype<T>(), true));
-    started.reserve(expected_);
+    check_bytes(others_ + quantity_bytes(expected(), value_dtype<T>(), true));
+    started.reserve(expected());
     started.assign(at, kPresent);
   }
   // Delay the reservation until the first block and its counts have
   // passed. After this point neither vector needs to allocate.
-  if (at == 0) out->reserve(expected_);
+  if (at == 0) out->reserve(expected());
   if (start) q_.reasons.swap(started);
   out->insert(out->end(), values, values + n);
   // Starting a plane in the first block has no prefix of present codes.
@@ -3097,10 +3097,10 @@ void QuantitySupply::append_as(const T* values, std::size_t n, const std::uint8_
 }
 
 void QuantitySupply::add_to(Study& study) {
-  if (written() != expected_) {
+  if (written() != expected()) {
     throw Error("X5",
                 path_ + ": " + std::to_string(written()) + " of its " +
-                    std::to_string(expected_) + " values are written; the next is value " +
+                    std::to_string(expected()) + " values are written; the next is value " +
                     std::to_string(written()),
                 path_);
   }
@@ -3108,7 +3108,7 @@ void QuantitySupply::add_to(Study& study) {
   // and as check_quantity decides a quantity: the shape again, then the
   // values against it.
   std::uint64_t others = 0;
-  check_count_of(written(), check_joins(study, others), path_);
+  check_count_of(written(), check_joins(study, others).size.values(), path_);
   check_values(q_, path_);
   // Moving a quantity does not throw, so a push_back that fails to grow
   // the list leaves it here, unmoved.

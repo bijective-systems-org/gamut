@@ -79,13 +79,13 @@ std::vector<std::string> names_in(const char* const* names, int64_t n, std::size
 ex::QuantitySupply declare_quantity(const ex::Study& study, const char* name, const char* units,
                                     const char* support, std::vector<std::string> axes,
                                     DType dtype = DType::Float64,
-                                    ex::Association at = ex::Association::Node) {
+                                    std::optional<ex::Association> at = {}) {
   room(study.quantities.size(), ex::kMaxQuantities, "quantities");
   ex::Quantity q;
   q.name = text_in(name, kMaxInputBytes, "the name");
   q.units = text_in(units, kMaxInputBytes, "the units");
   q.support = text_in(support, kMaxInputBytes, "the support");
-  q.association = q.support.empty() && at == ex::Association::Node ? ex::Association::Row : at;
+  q.association = at.value_or(q.support.empty() ? ex::Association::Row : ex::Association::Node);
   q.axes = std::move(axes);
   q.values = ex::QuantityValues::none(dtype);
   return ex::QuantitySupply(study, std::move(q));
@@ -141,7 +141,7 @@ template <class T>
 void add_quantity_to(ex::Study& study, const char* name, const char* units, const char* support,
                      std::vector<std::string> axes, const T* values, int64_t n_values,
                      const std::uint8_t* reasons = nullptr, int64_t n_reasons = 0,
-                     ex::Association at = ex::Association::Node) {
+                     std::optional<ex::Association> at = {}) {
   ex::QuantitySupply supply =
       declare_quantity(study, name, units, support, std::move(axes), ex::value_dtype<T>(), at);
   const std::size_t n = count_in(n_values, ex::kMaxValues, "values");
@@ -156,13 +156,8 @@ void add_quantity_to(ex::Study& study, const char* name, const char* units, cons
 // its declaration is decided against the study.
 template <class T>
 void add_constant_to(ex::Study& study, const char* name, const char* units, const T* value) {
-  room(study.quantities.size(), ex::kMaxQuantities, "quantities");
-  ex::Quantity q;
-  q.name = text_in(name, kMaxInputBytes, "the name");
-  q.units = text_in(units, kMaxInputBytes, "the units");
-  q.association = ex::Association::Constant;
-  q.values = ex::QuantityValues::none(ex::value_dtype<T>());
-  ex::QuantitySupply supply(study, std::move(q));
+  auto supply = declare_quantity(study, name, units, nullptr, {}, ex::value_dtype<T>(),
+                                 ex::Association::Constant);
   supply.check_whole(1, 0);
   need(value != nullptr, "the pointer to the value is NULL");
   supply.append(value, 1, nullptr);
@@ -391,7 +386,7 @@ void label_codes_out(const Label& l, int dtype, void* codes, int64_t capacity, i
   }
 }
 
-int add_typed_quantity(ex::Association at, gamut_exchange* s, const char* name,
+int add_typed_quantity(std::optional<ex::Association> at, gamut_exchange* s, const char* name,
                        const char* units, const char* support, const char* const* axes,
                        int64_t n_axes, int dtype, const void* values, int64_t n_values,
                        const uint8_t* reasons, int64_t n_reasons, gamut_error* err) {
@@ -907,12 +902,46 @@ int gamut_exchange_add_quantity_with_reasons(gamut_exchange* s, const char* name
   }
 }
 
+int gamut_exchange_plan_quantity(
+    gamut_exchange* s, const char* name, const char* units, const char* support,
+    const char* const* axes, int64_t n_axes, int dtype, int association,
+    int* roles, int64_t* extents, int64_t capacity, int64_t* rank, int64_t* n_values,
+    gamut_error* err) {
+  try {
+    clear(err);
+    const ex::Study& study = buildable(s);
+    const DType type = quantity_dtype_in(dtype);
+    ex::Association at;
+    switch (association) {
+      case GAMUT_EXCHANGE_ROW_VALUES: at = ex::Association::Row; break;
+      case GAMUT_EXCHANGE_SITE_VALUES: at = ex::Association::Node; break;
+      case GAMUT_EXCHANGE_CELL_VALUES: at = ex::Association::Cell; break;
+      case GAMUT_EXCHANGE_CONSTANT: at = ex::Association::Constant; break;
+      default: throw Error("", "unknown quantity association " + std::to_string(association));
+    }
+    const auto supply = declare_quantity(
+        study, name, units, support, names_in(axes, n_axes, ex::kMaxQuantityAxes, "axes"), type, at);
+    const auto& dims = supply.shape().dims;
+    fits(roles, capacity, dims.size(), "the roles");
+    fits(extents, capacity, dims.size(), "the extents");
+    for (std::size_t k = 0; k < dims.size(); ++k) {
+      if (roles) roles[k] = role_of(dims[k].role);
+      if (extents) extents[k] = static_cast<int64_t>(dims[k].extent);
+    }
+    put(rank, count_of(dims.size()));
+    put(n_values, count_of(supply.expected()));
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
 int gamut_exchange_add_typed_quantity(gamut_exchange* s, const char* name, const char* units,
                                       const char* support, const char* const* axes,
                                       int64_t n_axes, int dtype, const void* values,
                                       int64_t n_values, const uint8_t* reasons, int64_t n_reasons,
                                       gamut_error* err) {
-  return add_typed_quantity(ex::Association::Node, s, name, units, support, axes, n_axes,
+  return add_typed_quantity(std::nullopt, s, name, units, support, axes, n_axes,
                             dtype, values, n_values, reasons, n_reasons, err);
 }
 

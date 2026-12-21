@@ -42,6 +42,10 @@ pub const GAMUT_EXCHANGE_CONTRACT: c_int = 5;
 pub const GAMUT_EXCHANGE_NOTE_TEXT: c_int = 1;
 pub const GAMUT_EXCHANGE_NOTE_INT64: c_int = 2;
 pub const GAMUT_EXCHANGE_NOTE_FLOAT64: c_int = 3;
+pub const GAMUT_EXCHANGE_ROW_VALUES: c_int = 1;
+pub const GAMUT_EXCHANGE_SITE_VALUES: c_int = 2;
+pub const GAMUT_EXCHANGE_CELL_VALUES: c_int = 3;
+pub const GAMUT_EXCHANGE_CONSTANT: c_int = 4;
 pub const GAMUT_EXCHANGE_INPUT: c_int = 1;
 pub const GAMUT_EXCHANGE_OUTPUT: c_int = 2;
 
@@ -189,6 +193,7 @@ extern "C" {
     pub fn gamut_exchange_add_index_axis(s: *mut gamut_exchange, name: *const c_char, n: i64, err: *mut gamut_error) -> c_int;
     pub fn gamut_exchange_add_quantity_on_axes(s: *mut gamut_exchange, name: *const c_char, units: *const c_char, support: *const c_char, axes: *const *const c_char, n_axes: i64, values: *const f64, n_values: i64, err: *mut gamut_error) -> c_int;
     pub fn gamut_exchange_add_quantity_with_reasons(s: *mut gamut_exchange, name: *const c_char, units: *const c_char, support: *const c_char, axes: *const *const c_char, n_axes: i64, values: *const f64, n_values: i64, reasons: *const u8, n_reasons: i64, err: *mut gamut_error) -> c_int;
+    pub fn gamut_exchange_plan_quantity(s: *mut gamut_exchange, name: *const c_char, units: *const c_char, support: *const c_char, axes: *const *const c_char, n_axes: i64, dtype: c_int, association: c_int, roles: *mut c_int, extents: *mut i64, capacity: i64, rank: *mut i64, n_values: *mut i64, err: *mut gamut_error) -> c_int;
     pub fn gamut_exchange_add_typed_quantity(s: *mut gamut_exchange, name: *const c_char, units: *const c_char, support: *const c_char, axes: *const *const c_char, n_axes: i64, dtype: c_int, values: *const c_void, n_values: i64, reasons: *const u8, n_reasons: i64, err: *mut gamut_error) -> c_int;
     pub fn gamut_exchange_add_cell_quantity(s: *mut gamut_exchange, name: *const c_char, units: *const c_char, support: *const c_char, axes: *const *const c_char, n_axes: i64, dtype: c_int, values: *const c_void, n_values: i64, reasons: *const u8, n_reasons: i64, err: *mut gamut_error) -> c_int;
     pub fn gamut_exchange_add_constant(s: *mut gamut_exchange, name: *const c_char, units: *const c_char, dtype: c_int, value: *const c_void, err: *mut gamut_error) -> c_int;

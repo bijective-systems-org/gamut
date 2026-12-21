@@ -334,6 +334,29 @@ GAMUT_API int gamut_exchange_add_quantity_with_reasons(
     gamut_exchange* s, const char* name, const char* units, const char* support,
     const char* const* axes, int64_t n_axes, const double* values, int64_t n_values,
     const uint8_t* reasons, int64_t n_reasons, gamut_error* err);
+/* Shape before supplying any values. Choose where the quantity lives.
+ * A constant takes no support or axes. Row values have no support. Site
+ * and cell values name a support, including when samples are packed.
+ * The declaration is checked as for adding the quantity, without
+ * reserving its name or changing the study. Recheck after any edits.
+ *
+ * In C order, roles[k] is a GAMUT_EXCHANGE_*_DIMENSION and extents[k]
+ * its length. Axis dimensions follow axes in order. Either array may be
+ * NULL. Each requested array must hold rank entries. Space for n_axes + 2
+ * always suffices. A constant has rank zero and n_values one. No outputs
+ * change on failure. */
+enum {
+  GAMUT_EXCHANGE_ROW_VALUES = 1,
+  GAMUT_EXCHANGE_SITE_VALUES = 2,
+  GAMUT_EXCHANGE_CELL_VALUES = 3,
+  GAMUT_EXCHANGE_CONSTANT = 4
+};
+GAMUT_API int gamut_exchange_plan_quantity(
+    gamut_exchange* s, const char* name, const char* units, const char* support,
+    const char* const* axes, int64_t n_axes, int dtype, int association,
+    int* roles, int64_t* extents, int64_t capacity, int64_t* rank, int64_t* n_values,
+    gamut_error* err);
+
 /* --- Typed quantities --------------------------------------------------------
  * A quantity's values have one element type, kept exactly: GAMUT_FLOAT64
  * (every call above, and the only type a field model or prediction takes),
@@ -1246,8 +1269,9 @@ GAMUT_API int gamut_exchange_get_attribution(const gamut_exchange* s, int* prese
  * of c to the rows of query named in rows, in that order, for a result
  * identified as result_id, revision result_revision, and returns it in
  * *out (NULL on failure).  Each input an operation takes is found in query
- * by name and is the contract's exactly (P2): the same declaration, element
- * type and units; on the same fixed support, with the same site IDs in
+ * by name (P2). A row input may omit its role and limits. Those supplied
+ * must agree. Each quantity has the same element type and units, on the
+ * same fixed support when present, with the same site IDs in
  * order, points and cells; on the same axes, with the same positions in
  * order.  A row label has the same categories in order.  Nothing is
  * realigned or converted, and nothing else of query is read, results and
