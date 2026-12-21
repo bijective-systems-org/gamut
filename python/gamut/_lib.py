@@ -69,7 +69,12 @@ def _library_name() -> str:
 def _find_library() -> str:
     explicit = os.environ.get("GAMUT_LIBRARY")
     if explicit:
-        return explicit
+        # A loader can find a namesake on its search path even when the
+        # file the caller chose is missing.
+        if not Path(explicit).is_file():
+            raise ImportError(f"the Gamut core library {explicit} could not be loaded "
+                              f"(file not found). {_fix()}")
+        return str(Path(explicit).absolute())
     here = Path(__file__).resolve().parent
     for candidate in (here / "_native" / _library_name(),
                       here.parents[1] / "build" / _library_name()):

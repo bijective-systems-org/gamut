@@ -342,9 +342,13 @@ def _import_gamut_with(library: str) -> subprocess.CompletedProcess:
                           text=True, timeout=120)
 
 
-def test_an_explicit_library_that_is_missing_is_refused_on_import(tmp_path):
-    result = _import_gamut_with(str(tmp_path / gamut._lib._library_name()))
+def test_an_explicit_library_that_is_missing_is_refused_on_import(tmp_path, monkeypatch):
+    if sys.platform == "darwin":
+        monkeypatch.setenv("DYLD_LIBRARY_PATH", str(Path(gamut.library_path()).parent))
+    missing = str(tmp_path / gamut._lib._library_name())
+    result = _import_gamut_with(missing)
     assert result.returncode != 0
+    assert missing in result.stderr
     assert "could not be loaded" in result.stderr and "GAMUT_LIBRARY" in result.stderr
 
 
