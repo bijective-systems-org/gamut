@@ -144,8 +144,9 @@ c++ -std=c++17 sweep.cpp -I"$PREFIX/include" -L"$PREFIX/lib" -lgamut3 -Wl,-rpath
 ./sweep
 ```
 
-On Windows x64, open Developer PowerShell for Visual Studio in the
-folder with `sweep.cpp`.
+On Windows, open the [x64 Native Tools Command Prompt for Visual Studio](https://learn.microsoft.com/en-us/cpp/build/building-on-the-command-line).
+Enter `powershell`, then `cl` to check the banner says `for x64`.
+Change to the folder with `sweep.cpp`.
 
 ```powershell
 $PREFIX = "C:\path\to\gamut-core"

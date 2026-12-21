@@ -66,7 +66,7 @@ julia run_table.jl
 /// tab | C++
 
 Download [`run_table.cpp`](https://github.com/bijective-systems-org/gamut/blob/main/examples/cpp/run_table.cpp).
-On Windows, repeat the Developer PowerShell commands in
+On Windows, repeat the x64 PowerShell commands in
 [First file](../first-file.md) with `run_table.cpp` and `.\run_table.exe`.
 On Linux or macOS, keep `PREFIX` set as before.
 

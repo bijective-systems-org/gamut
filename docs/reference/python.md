@@ -2,8 +2,8 @@
 
 The package is `bijective-gamut` on PyPI, imported as `gamut`
 ([installing](../install.md)). This page is generated from its
-docstrings, which `help()` shows in Python, and every
-[example](../guide/README.md) has a Python tab. Positions count from 0,
+docstrings, which `help()` shows in Python. The [guide](../guide/README.md)
+includes runnable Python examples. Positions count from 0,
 and a refusal raises `GamutError`, with the rule when one applies.
 `gamut.FORMAT` is the format these functions write, `gamut/1`, and
 `gamut.__version__` the version of the core library in use.
@@ -68,8 +68,8 @@ to `Request.publish`, which writes the prediction with both sources.
 
 File, model and result IDs are text (`str`). Row, site, cell and instance
 IDs are signed 64-bit integers, passed as `int64` arrays. Arrays must be
-plain, C-contiguous `numpy.ndarray` values of the exact element type and
-shape. Nothing is converted or reshaped.
+plain, aligned, C-contiguous `numpy.ndarray` values with the required
+native element type and shape. Nothing is converted or reshaped.
 
 | Error | Raised for |
 |---|---|

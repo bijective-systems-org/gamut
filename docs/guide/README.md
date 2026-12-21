@@ -120,7 +120,9 @@ c++ -std=c++17 "$GAMUT_SOURCE/examples/cpp/run_table.cpp" \
 ./run_table
 ```
 
-In Developer PowerShell for Visual Studio, for x64:
+On Windows, open the x64 Native Tools Command Prompt for Visual Studio.
+Enter `powershell` and check that `cl` reports `for x64`. Use the
+[PowerShell setup](#run-the-examples) above in this window.
 
 ```powershell
 $GAMUT_CORE = "C:\path\to\gamut-core"
