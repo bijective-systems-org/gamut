@@ -113,6 +113,13 @@ named `gamut` is a different package. [Installing](https://bijective-systems-org
 the details for each language, and [llms.txt](https://raw.githubusercontent.com/bijective-systems-org/gamut/main/llms.txt) gives coding
 agents a plain-text overview.
 
+## Working from source
+
+The 3.0 development library reads and writes `gamut/1` by default.
+The [exchange draft](experimental/exchange/README.md) adds an opt-in
+format for studies with several supports and explicit model contracts.
+Opening an existing file leaves its format unchanged.
+
 ## License
 
 [Apache 2.0](https://github.com/bijective-systems-org/gamut/blob/main/LICENSE). Made by [Bijective Systems](https://github.com/bijective-systems-org).

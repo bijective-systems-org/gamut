@@ -1,40 +1,47 @@
-# Coupled-study exchange draft
+# Exchanging studies and models
 
-One observation can include readings taken at different points.
-A temperature on the left conductor and one on the right share a case
-ID. Each field names its own **support**, the points where its values
-belong.
+This guide covers the opt-in `gamut-draft/2` format.
 
-- A **study** has one row per observation. Each **quantity** gives a
-  scalar, an array or a field for each row and carries its own units.
-- A **support** holds sites, each with an integer ID and a position in
-  1D, 2D or 3D. Choose the kind by asking what changes between rows.
-  **Fixed** keeps sites and positions. **Moving** keeps the sites and
-  lets their positions vary. **Changing** lets the sites themselves
-  vary. Sites can form **cells** on any support. A field can give a
-  measurement at each site or on each cell.
-- A **fixed axis** describes positions within a measurement. It can give
-  frequencies, direction names or just the number of positions.
-- A **row label** describes a case. For example, a label can identify
-  the run a time step belongs to, or the split a producer assigned it.
-- A **mesh label** gives one identifier or category per stored site or
-  cell. An inlet can be identified before there are any observations.
-- A **constant** belongs to the whole study. For example, reference
-  area has one value, regardless of the number of runs.
-- A **result** can name the quantity it describes. A quantile gives its
-  probability. A derivative names the input that varies.
-- A scalar or array can declare an **input** role and bounds. Inputs
-  and integer counts must be complete. A **missing** floating-point
-  result carries a NaN and a reason code.
-- A **model** names its inputs and results and carries the application's
-  operator data. You can inspect it without an evaluator. The application
-  supplies the predictions.
-- Saving a prediction or adding rows creates a new file. An existing
-  file is never replaced.
+Start with the observation. A run can give one pressure, a spectrum at
+several frequencies and temperatures on two conductors. These belong in
+one row if they describe the same observation. Give each solver run its
+own row if the runs are alternatives. A group label can link the runs
+for one design.
 
-This opt-in prototype reads small, trusted files on a local filesystem.
-Its marker is `gamut-draft/2`. Later drafts may change any part of the
-format. For the released library, start with [your first file](../../docs/first-file.md).
+| What you have | How to store it |
+|---|---|
+| One value per run | A scalar quantity with units |
+| A spectrum or an ordered list of components | An array with a frequency or label axis |
+| Values on points or cells | A field that names its support |
+| Two fields on different grids | Two supports on the same row |
+| A shared reference area | A study constant |
+
+A **support** identifies sites and their positions. Cells connect sites.
+Choose a **fixed** support when positions stay put, a **moving** one
+when the same sites move, and a **changing** one when the sites can
+change too. Matching array lengths alone say nothing about which sites
+correspond. An explicit correspondence pairs site IDs on two supports.
+
+A **result** can name the quantity it describes. For a quantile, record
+the probability. For a derivative, name the input that varies. If a
+floating-point result is missing, store a NaN and a
+[reason](#fixed-axes-and-missing-values).
+
+A **model contract** describes the inputs, results and application data.
+You can inspect it without running the model. The [duct example](examples/README.md#run-the-duct-receiver-in-five-languages)
+follows two rows through a request. Here is one of them.
+
+![For row 12, Gamut checks the study against the model contract. The application computes heat flux of 249 W per square metre. A new prediction records both source revisions.](duct.png)
+
+Gamut compares declared units exactly. The application decides whether
+to convert values, accept inputs outside the model bounds or decline
+the request. A saved prediction reports which sources the producer
+declared. That record alone cannot establish how the numbers were
+calculated.
+
+Use small, trusted files on a local filesystem. Later drafts may change
+any part of the format. For the released library, start with
+[your first file](../../docs/first-file.md).
 
 ## Quickstart
 
@@ -72,8 +79,8 @@ existing directory is refused.
 
 To use the draft from another project, install this build into a
 separate directory with `cmake --install build --prefix /path/to/prefix`.
-The native install includes `gamut/exchange.h` and
-`bin/exchange_migrate` even when built with `GAMUT_BUILD_TESTS=OFF`.
+The native install includes `gamut/exchange.h`, `gamut/exchange.hpp`
+and `bin/exchange_migrate` even when built with `GAMUT_BUILD_TESTS=OFF`.
 Set `CMAKE_PREFIX_PATH` to the prefix and request the component.
 
 ```cmake
@@ -93,6 +100,8 @@ new directory.
 ```bash
 build/exchange_receiver duct-out
 ```
+
+The last four lines show the result and its sources.
 
 ```text
 prediction duct-flux revision 1, rows in the requested order
@@ -509,7 +518,7 @@ The [C program](examples/evaluate_model.c) asks for rows 85, 42 and 11.
 
 | Step | Gamut | Application |
 |---|---|---|
-| Inspect | Reads the operator name, data, units and support geometry | Decides whether it understands the model |
+| Inspect | Reads the operator type, data, units and support geometry | Decides whether it understands the model |
 | Prepare | Checks source revisions, marking, units, geometry and input completeness | Chooses the row IDs and their order |
 | Compute | Keeps a snapshot of the requested inputs and expected output layout | Decodes the model and computes the requested outputs |
 | Write | Checks field and support names, row IDs, site IDs and values, then publishes a new study | Supplies the answers and declares their source |
@@ -697,8 +706,8 @@ The Python examples and a test of the glue ([glue_test.py](examples/glue_test.py
 run as tests when CMake finds Python 3.11 or later with NumPy.
 `vibration.py` and `moving.py` also run under `python -O`, since their
 checks do not use `assert`. With h5py, CMake runs separate
-[migration checks](tests/migration.py) for tables, point sets and meshes
-with cells. Run `ctest -R migration` in the build directory to check all three.
+[migration checks](tests/migration.py) for tables, point sets, models and
+meshes with cells. Run `ctest -R migration` in the build directory for all four.
 
 ```bash
 (cd build && ctest -R exchange_)
@@ -706,6 +715,9 @@ with cells. Run `ctest -R migration` in the build directory to check all three.
 
 With `-DGAMUT_SANITIZE=ON`, preload the platform's sanitizer runtime
 when starting Python so it is active before Python opens the library.
+If you use a launcher for this, pass its absolute path to CMake as
+`Python3_EXECUTABLE`. CTest also supplies that path to the Python
+receiver through `GAMUT_TEST_PYTHON`.
 
 ## Concepts
 
@@ -716,7 +728,7 @@ interpret the moving support kind. Readers predating instance-local
 cells reject changing supports that declare cells, mesh labels or a
 group link. Building the draft requires `GAMUT_EXPERIMENTAL_EXCHANGE=ON`.
 A file's `revision` numbers its own lineage. Each application versions
-its own operator names and data.
+its own operator types and data.
 
 **One case or two?** Keep readings in one row when their pairing is
 part of the observation. Use separate rows for independent runs from
@@ -843,7 +855,7 @@ In the coupled study examples, names, markings and messages from a file
 are printed with every byte outside printable ASCII, and backslash, shown
 as `\xNN`.
 
-**Application data.** The operator name is an identifier. Gamut never
+**Application data.** The operator type is an identifier. Gamut never
 uses it as a module, library or command to load. The application chooses
 which types to accept and checks its own data before use. Give each
 operation its inputs, the results it supplies, the output key of each
@@ -1097,6 +1109,8 @@ For what version 1 offers, see the
 
 - [SPEC.md](SPEC.md), the draft format and its rules
 - [include/gamut/exchange.h](include/gamut/exchange.h), the C interface
+- [include/gamut/exchange.hpp](include/gamut/exchange.hpp), the C++17 interface
+- [Examples](examples/README.md), including the same prediction in five languages
 - [examples/model_inputs.c](examples/model_inputs.c), a model contract
 - [examples/boundary_model.c](examples/boundary_model.c), fields and a profile
 - [examples/evaluate_model.c](examples/evaluate_model.c), the C program

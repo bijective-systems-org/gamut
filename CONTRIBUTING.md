@@ -45,6 +45,13 @@ The library is named for its major version: `build/libgamut3.so`
 load only a core whose `gamut_version` has that major version, and
 `build_mex` takes only a library of that name.
 
+The [exchange draft](experimental/exchange/README.md) has its own
+build option. With it enabled, run `(cd build && ctest --output-on-failure)`.
+Check which dependencies CMake found before relying on the count. See
+[testing the draft](experimental/exchange/README.md#running-the-examples-as-tests)
+for optional checks and [the receivers](experimental/exchange/examples/README.md#run-the-duct-receiver-in-five-languages)
+to exchange files across languages.
+
 Python finds the core in `build/` when run from the checkout:
 
 ```bash
