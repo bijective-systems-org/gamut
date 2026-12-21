@@ -1,13 +1,14 @@
 //! The draft exchange from Rust, `gamut::exchange`, against a core built with
 //! GAMUT_EXPERIMENTAL_EXCHANGE=ON: a study read back exactly, the shapes the
 //! core plans and this module holds values to, refusals that change nothing,
-//! and a model contract inspected and applied, with a request that outlives
-//! its sources and answers corrected after a refusal.
+//! a model contract inspected and applied, with a request that outlives its
+//! sources and answers corrected after a refusal, and cells and row labels
+//! carried exactly through a study and a request.
 use std::path::Path;
 
 use gamut::exchange::{
-    self, Answer, Axis, Collection, Dimension, Dtype, Identity, Numbers, NumbersView, Operation,
-    Reader, Reason, Role, Span, Study, StudyView,
+    self, Answer, Axis, Cells, Code, Codes, Collection, Dimension, Dtype, Identity, Numbers,
+    NumbersView, Operation, Reader, Reason, Role, RowLabel, Span, Study, StudyView,
 };
 
 // A folder of its own per test, removed at the end.
@@ -891,4 +892,381 @@ fn a_request_outlives_its_sources_and_answers_are_checked() {
     assert_eq!(op.inputs, ["wall", "speed"]);
     assert_eq!(op.results.len(), 2);
     assert_eq!(refused(prediction.set_text("title", Some("edited"))), "P7");
+}
+
+// --- cells and row labels -------------------------------------------------------------
+
+// A plate of four sites and two triangles, stored as cell 7 then cell 3.
+const PLATE_SITES: [i64; 4] = [10, 11, 12, 13];
+const PLATE_POINTS: [f64; 8] = [0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0];
+const TRIANGLE: u8 = 5; // VTK_TRIANGLE
+const SOLVERS: [&str; 3] = ["implicit", "explicit", "spare"];
+
+fn plate_cells() -> Cells {
+    Cells {
+        ids: vec![7, 3],
+        types: vec![TRIANGLE; 2],
+        offsets: vec![0, 3, 6],
+        node_ids: vec![10, 11, 12, 10, 12, 13],
+    }
+}
+
+fn add_plate(s: &mut Study, cells: &Cells) {
+    s.add_support("plate", "m", 2, &PLATE_SITES, &PLATE_POINTS)
+        .unwrap();
+    s.set_cells(
+        "plate",
+        &cells.ids,
+        &cells.types,
+        &cells.offsets,
+        &cells.node_ids,
+    )
+    .unwrap();
+}
+
+#[test]
+fn cells_and_row_labels_read_back_exactly() {
+    let dir = Folder::new("cells");
+    let path = dir.path("plate.nc");
+    // [row, cell, station]: 100 row + 10 cell + station
+    let heat: Vec<f32> = (0..3)
+        .flat_map(|r| (0..2).flat_map(move |c| (0..2).map(move |k| (100 * r + 10 * c + k) as f32)))
+        .collect();
+    {
+        let mut s = Study::new().unwrap();
+        s.set_text("marking", Some(MARKING)).unwrap();
+        s.set_rows(&[42, 7, LARGE_ROW]).unwrap();
+        add_plate(&mut s, &plate_cells());
+        // Cells are set once; a refused set leaves them as they were.
+        assert_ne!(
+            refused(s.set_cells("plate", &[1], &[TRIANGLE], &[0, 3], &[10, 11, 12])),
+            ""
+        );
+        // The plate's counts and cell lengths with other IDs.
+        s.add_support("shell", "m", 2, &[20, 21, 22, 23], &PLATE_POINTS)
+            .unwrap();
+        s.set_cells(
+            "shell",
+            &[1, 2],
+            &[TRIANGLE; 2],
+            &[0, 3, 6],
+            &[20, 21, 22, 20, 22, 23],
+        )
+        .unwrap();
+        s.add_support("probes", "m", 2, &[1], &[0.5, 0.5]).unwrap();
+        s.add_index_axis("station", 2).unwrap();
+
+        let plan = s
+            .quantity("heat", "W")
+            .on_cells("plate")
+            .axes(&["station"])
+            .plan::<f32>()
+            .unwrap();
+        assert_eq!(plan.roles, [Role::Row, Role::Cell, Role::Axis]);
+        assert_eq!(plan.shape, [3, 2, 2]);
+        // The shape of a field on the plate's sites is refused before C.
+        assert_eq!(
+            refused(
+                s.quantity("heat", "W")
+                    .on_cells("plate")
+                    .axes(&["station"])
+                    .add(&[3, 4, 2], &[0.0f32; 24])
+            ),
+            "error"
+        );
+        // A point set has no cells.
+        assert_ne!(
+            refused(s.quantity("heat", "W").on_cells("probes").plan::<f32>()),
+            ""
+        );
+        s.quantity("heat", "W")
+            .on_cells("plate")
+            .axes(&["station"])
+            .add(&[3, 2, 2], &heat)
+            .unwrap();
+
+        s.add_row_label("solver", "categorical", &SOLVERS, &[1i64, 0, 1])
+            .unwrap();
+        s.add_row_label("fold", "split", &["train", "test"], &[0i32, 1, 0])
+            .unwrap();
+        // One code per row, each in the dictionary; a refusal adds nothing.
+        assert_eq!(
+            refused(s.add_row_label("mode", "categorical", &["a", "b"], &[0i32, 1])),
+            "X5"
+        );
+        assert_eq!(
+            refused(s.add_row_label("mode", "categorical", &["a", "b"], &[0i32, 1, 2])),
+            "X7"
+        );
+        assert_eq!(s.names(Collection::RowLabels).unwrap().len(), 2);
+        assert!(published_notice(&s.create(&path).unwrap()));
+    }
+
+    let s = exchange::open(&path).unwrap();
+    assert_eq!(s.cells("plate").unwrap(), Some(plate_cells()));
+    assert_eq!(s.cells("probes").unwrap(), None);
+    let d = s.describe("heat").unwrap();
+    assert_eq!(
+        (d.dtype, d.support.as_deref(), d.shape()),
+        (Dtype::Float32, Some("plate"), vec![3, 2, 2])
+    );
+    assert_eq!(
+        d.dimensions[1],
+        Dimension {
+            role: Role::Cell,
+            name: "plate".into(),
+            extent: 2
+        }
+    );
+
+    // Rows by ID in the caller's order; a span naming the support selects
+    // cells by position.
+    let b = s
+        .cell_block::<f32>(
+            "heat",
+            "plate",
+            &[LARGE_ROW, 42],
+            &[Span {
+                dimension: "plate",
+                start: 1,
+                count: 1,
+            }],
+        )
+        .unwrap();
+    assert_eq!(b.shape, [2, 1, 2]);
+    assert_eq!(b.values, [210.0, 211.0, 10.0, 11.0]);
+    let all = s
+        .cell_block::<f32>("heat", "plate", &s.rows().unwrap(), &[])
+        .unwrap();
+    assert_eq!(bits32(&all.values), bits32(&heat));
+    // A cell field is read on its own support and in its own type, never
+    // as sites or on another support of the same counts.
+    assert_ne!(
+        refused(s.cell_block::<f32>("heat", "shell", &[42], &[])),
+        ""
+    );
+    assert_ne!(refused(s.block::<f32>("heat", &[42], &[])), "");
+    assert_ne!(
+        refused(s.cell_block::<f64>("heat", "plate", &[42], &[])),
+        ""
+    );
+
+    // Codes keep their width and the rows' order; the dictionary keeps its
+    // unused entry.
+    assert_eq!(s.names(Collection::RowLabels).unwrap(), ["fold", "solver"]);
+    assert_eq!(
+        s.row_label("solver").unwrap(),
+        RowLabel {
+            role: "categorical".into(),
+            categories: SOLVERS.map(String::from).to_vec(),
+            codes: Codes::Int64(vec![1, 0, 1]),
+        }
+    );
+    assert_eq!(
+        s.row_label("fold").unwrap().codes,
+        Codes::Int32(vec![0, 1, 0])
+    );
+    assert_ne!(refused(s.row_label("heat")), "");
+}
+
+// A plate model: the solver, a categorical label of int64 codes, and the
+// load on each cell, in that order, give the float32 stress on each cell.
+fn write_plate_contract(path: &str) {
+    let mut layout = Study::new().unwrap();
+    layout.set_text("marking", Some(MARKING)).unwrap();
+    add_plate(&mut layout, &plate_cells());
+    layout
+        .add_row_label("solver", "categorical", &SOLVERS, &[0i64; 0])
+        .unwrap();
+    layout
+        .quantity("load", "N")
+        .on_cells("plate")
+        .add::<f64>(&[0, 2], &[])
+        .unwrap();
+    layout
+        .quantity("stress", "Pa")
+        .on_cells("plate")
+        .add::<f32>(&[0, 2], &[])
+        .unwrap();
+    let solve = Operation::new(
+        "solve",
+        "plate.fem/1",
+        &["solver", "load"],
+        &[("stress", "s")],
+    );
+    assert!(published_notice(
+        &layout
+            .create_contract("plate-model", 1, None, &[solve], path)
+            .unwrap()
+    ));
+}
+
+// Rows 5, 6 and 7 on the plate with `cells`, the solver in the codes given.
+fn plate_query<C: Code>(cells: &Cells, solver: &[C]) -> Study {
+    let mut q = Study::new().unwrap();
+    q.set_text("file_id", Some("plate-runs")).unwrap();
+    q.set_revision(1, None).unwrap();
+    q.set_text("marking", Some(MARKING)).unwrap();
+    q.set_rows(&[5, 6, 7]).unwrap();
+    add_plate(&mut q, cells);
+    q.add_row_label("solver", "categorical", &SOLVERS, solver)
+        .unwrap();
+    q.add_row_label("fold", "split", &["train", "test"], &[0i32, 1, 0])
+        .unwrap();
+    // [row, cell]: 10 row + cell
+    q.quantity("load", "N")
+        .on_cells("plate")
+        .add(&[3, 2], &[51.0, 52.0, 61.0, 62.0, 71.0, 72.0])
+        .unwrap();
+    q
+}
+
+#[test]
+fn a_request_carries_cells_and_categories() {
+    let dir = Folder::new("plate");
+    let (model_path, query_path, path) = (
+        dir.path("model.nc"),
+        dir.path("query.nc"),
+        dir.path("prediction.nc"),
+    );
+    write_plate_contract(&model_path);
+    plate_query(&plate_cells(), &[1i64, 0, 0])
+        .create(&query_path)
+        .unwrap();
+
+    let model = exchange::open_contract(&model_path).unwrap();
+    let layout = model.layout();
+    assert_eq!(layout.cells("plate").unwrap(), Some(plate_cells()));
+    assert_eq!(
+        layout.row_label("solver").unwrap(),
+        RowLabel {
+            role: "categorical".into(),
+            categories: SOLVERS.map(String::from).to_vec(),
+            codes: Codes::Int64(Vec::new()),
+        }
+    );
+    assert_eq!(model.operations()[0].inputs, ["solver", "load"]);
+
+    // Matched exactly, never by counts: the same codes in another width, or
+    // as many cells with other IDs.
+    assert_eq!(
+        refused(model.prepare_request(
+            &plate_query(&plate_cells(), &[1i32, 0, 0]),
+            &[7],
+            "plate-stress",
+            1
+        )),
+        "P2"
+    );
+    let renumbered = Cells {
+        ids: vec![7, 4],
+        ..plate_cells()
+    };
+    assert_eq!(
+        refused(model.prepare_request(
+            &plate_query(&renumbered, &[1i64, 0, 0]),
+            &[7],
+            "plate-stress",
+            1
+        )),
+        "P2"
+    );
+    let query_file = exchange::open(&query_path).unwrap();
+    let request = model
+        .prepare_request(&query_file, &[7, 5], "plate-stress", 1)
+        .unwrap();
+
+    // The selected inputs in the request's order; the split is no input.
+    let inputs = request.inputs();
+    assert_eq!(inputs.rows().unwrap(), [7, 5]);
+    assert_eq!(inputs.names(Collection::RowLabels).unwrap(), ["solver"]);
+    assert_eq!(
+        inputs.row_label("solver").unwrap().codes,
+        Codes::Int64(vec![0, 1])
+    );
+    assert_eq!(inputs.cells("plate").unwrap(), Some(plate_cells()));
+    assert_eq!(
+        inputs
+            .cell_block::<f64>("load", "plate", request.rows(), &[])
+            .unwrap()
+            .values,
+        [71.0, 72.0, 51.0, 52.0]
+    );
+    assert_ne!(refused(inputs.block::<f64>("load", &[7], &[])), "");
+
+    let row = Dimension {
+        role: Role::Row,
+        name: "row".into(),
+        extent: 2,
+    };
+    let cell = Dimension {
+        role: Role::Cell,
+        name: "plate".into(),
+        extent: 2,
+    };
+    let expected = request.expected().unwrap();
+    assert_eq!(expected.len(), 1);
+    assert_eq!(
+        (expected[0].result.as_str(), expected[0].dtype),
+        ("stress", Dtype::Float32)
+    );
+    assert_eq!(expected[0].dimensions, [row.clone(), cell.clone()]);
+    assert_eq!(expected[0].entities, [7, 3]); // cell IDs in stored order
+
+    let stress = [710.0f32, 730.0, 510.0, 530.0];
+    let dimensions = [row.clone(), cell.clone()];
+    let answer = Answer {
+        result: "stress",
+        units: "Pa",
+        dimensions: &dimensions,
+        entities: &[7, 3],
+        values: (&stress[..]).into(),
+    };
+    // The same counts as sites, or the cell IDs in another order.
+    let as_sites = [
+        row.clone(),
+        Dimension {
+            role: Role::Site,
+            ..cell.clone()
+        },
+    ];
+    let given = request.rows();
+    assert_eq!(
+        refused(request.publish(
+            given,
+            &[Answer {
+                dimensions: &as_sites,
+                ..answer
+            }],
+            &path
+        )),
+        "P9"
+    );
+    assert_eq!(
+        refused(request.publish(
+            given,
+            &[Answer {
+                entities: &[3, 7],
+                ..answer
+            }],
+            &path
+        )),
+        "P9"
+    );
+    assert!(!Path::new(&path).exists());
+    assert!(published_notice(
+        &request.publish(given, &[answer], &path).unwrap()
+    ));
+
+    let prediction = exchange::open(&path).unwrap();
+    let read = prediction
+        .cell_block::<f32>("stress", "plate", &[5, 7], &[])
+        .unwrap();
+    assert_eq!(read.shape, [2, 2]);
+    assert_eq!(read.values, [510.0, 530.0, 710.0, 730.0]);
+    assert_eq!(
+        prediction.row_label("solver").unwrap().codes,
+        Codes::Int64(vec![0, 1])
+    );
+    assert_eq!(prediction.cells("plate").unwrap(), Some(plate_cells()));
 }

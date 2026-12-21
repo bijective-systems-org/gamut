@@ -18,9 +18,9 @@
 //! not the one the core plans for them; a dictionary entry read as another
 //! kind or element type. The core decides everything else.
 //!
-//! Values keep their element type (f64, f32 or i64) and travel in C order
-//! with their shape, the last dimension fastest; row, site and cell IDs are
-//! exact i64. Nothing is converted, reshaped, reordered or filled in. The
+//! Values keep their element type (f64, f32 or i64), and a row label's codes
+//! their width (i32 or i64). Values travel in C order with their shape, the
+//! last dimension fastest; row, site and cell IDs are exact i64. Nothing is converted, reshaped, reordered or filled in. The
 //! library computes no prediction: the application reads a request,
 //! computes, and returns answers for the core to check and publish.
 //!
@@ -77,6 +77,17 @@ impl Value for i64 {
         Values::Int64(v)
     }
 }
+
+mod code {
+    pub trait Sealed {}
+    impl Sealed for i32 {}
+    impl Sealed for i64 {}
+}
+
+/// The width a row label stores its codes in, kept as given: i32 or i64.
+pub trait Code: Element + code::Sealed {}
+impl Code for i32 {}
+impl Code for i64 {}
 
 /// The element type of a quantity or a result.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -315,6 +326,34 @@ pub struct Support {
     pub dimensions: usize,
     pub site_ids: Vec<i64>,
     pub points: Vec<f64>,
+}
+
+/// The cells of a fixed or moving support in stored order: cell k, with the
+/// ID `ids[k]` and the VTK type `types[k]`, joins the site IDs
+/// `node_ids[offsets[k]..offsets[k + 1]]` in order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Cells {
+    pub ids: Vec<i64>,
+    pub types: Vec<u8>,
+    pub offsets: Vec<i64>,
+    pub node_ids: Vec<i64>,
+}
+
+/// A row label's codes, one per row in row order, in the width they are
+/// stored with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Codes {
+    Int32(Vec<i32>),
+    Int64(Vec<i64>),
+}
+
+/// A row label: its role, its ordered dictionary, and for each row the
+/// position of its category in the dictionary.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RowLabel {
+    pub role: String,
+    pub categories: Vec<String>,
+    pub codes: Codes,
 }
 
 /// A fixed axis.
@@ -685,7 +724,32 @@ impl StudyView {
         rows: &[i64],
         spans: &[Span<'_>],
     ) -> Result<Block<T>> {
+        self.read_block(name, None, rows, spans)
+    }
+
+    /// A cell field on `support`, the fixed or moving support it must be on,
+    /// for the rows whose IDs `rows` holds, in that order. A span naming the
+    /// support selects cells by position in [`StudyView::cells`]' order.
+    pub fn cell_block<T: Value>(
+        &self,
+        name: &str,
+        support: &str,
+        rows: &[i64],
+        spans: &[Span<'_>],
+    ) -> Result<Block<T>> {
+        self.read_block(name, Some(support), rows, spans)
+    }
+
+    // A block of row values or a node field, or of a cell field on `cells`.
+    fn read_block<T: Value>(
+        &self,
+        name: &str,
+        cells: Option<&str>,
+        rows: &[i64],
+        spans: &[Span<'_>],
+    ) -> Result<Block<T>> {
         let (s, index) = (self.handle(), self.find(Collection::Quantities, name)?);
+        let cells = cells.map(c).transpose()?;
         let mut rank = 0;
         call(|e| unsafe {
             x::gamut_exchange_quantity_info(
@@ -724,29 +788,50 @@ impl StudyView {
             let mut extents = vec![0; rank];
             let (mut n, mut missing) = (0, 0);
             call(|e| unsafe {
-                x::gamut_exchange_typed_block(
-                    s,
-                    index,
-                    ptr::null(),
-                    rows.as_ptr(),
-                    count(rows.len()),
-                    spans.as_ptr(),
-                    count(spans.len()),
-                    extents.as_mut_ptr(),
-                    count(rank),
-                    T::DTYPE,
-                    out(values).cast(),
-                    count(values.len()),
-                    out(reasons),
-                    count(reasons.len()),
-                    ptr::null_mut(),
-                    0,
-                    ptr::null_mut(),
-                    0,
-                    &mut n,
-                    &mut missing,
-                    e,
-                )
+                match &cells {
+                    None => x::gamut_exchange_typed_block(
+                        s,
+                        index,
+                        ptr::null(),
+                        rows.as_ptr(),
+                        count(rows.len()),
+                        spans.as_ptr(),
+                        count(spans.len()),
+                        extents.as_mut_ptr(),
+                        count(rank),
+                        T::DTYPE,
+                        out(values).cast(),
+                        count(values.len()),
+                        out(reasons),
+                        count(reasons.len()),
+                        ptr::null_mut(),
+                        0,
+                        ptr::null_mut(),
+                        0,
+                        &mut n,
+                        &mut missing,
+                        e,
+                    ),
+                    Some(support) => x::gamut_exchange_cell_block(
+                        s,
+                        index,
+                        support.as_ptr(),
+                        rows.as_ptr(),
+                        count(rows.len()),
+                        spans.as_ptr(),
+                        count(spans.len()),
+                        extents.as_mut_ptr(),
+                        count(rank),
+                        T::DTYPE,
+                        out(values).cast(),
+                        count(values.len()),
+                        out(reasons),
+                        count(reasons.len()),
+                        &mut n,
+                        &mut missing,
+                        e,
+                    ),
+                }
             })?;
             Ok((extents, n, missing))
         };
@@ -796,6 +881,39 @@ impl StudyView {
             site_ids,
             points,
         })
+    }
+
+    /// The cells of a fixed or moving support; none for a point set.
+    pub fn cells(&self, support: &str) -> Result<Option<Cells>> {
+        let (s, index) = (self.handle(), self.find(Collection::Supports, support)?);
+        let (mut n, mut refs) = (0, 0);
+        call(|e| unsafe { x::gamut_exchange_cell_counts(s, index, &mut n, &mut refs, e) })?;
+        if n == 0 {
+            return Ok(None);
+        }
+        let n = size(n)?;
+        let mut cells = Cells {
+            ids: vec![0; n],
+            types: vec![0; n],
+            offsets: vec![0; n + 1],
+            node_ids: vec![0; size(refs)?],
+        };
+        call(|e| unsafe {
+            x::gamut_exchange_cells(
+                s,
+                index,
+                out(&mut cells.ids),
+                count(cells.ids.len()),
+                out(&mut cells.types),
+                count(cells.types.len()),
+                out(&mut cells.offsets),
+                count(cells.offsets.len()),
+                out(&mut cells.node_ids),
+                count(cells.node_ids.len()),
+                e,
+            )
+        })?;
+        Ok(Some(cells))
     }
 
     pub fn axis(&self, name: &str) -> Result<Axis> {
@@ -871,6 +989,72 @@ impl StudyView {
             role: string(&role),
             bounds: (has_bounds != 0).then_some((lower, upper)),
         }))
+    }
+
+    /// A row label, its codes in the width they are stored with.
+    pub fn row_label(&self, name: &str) -> Result<RowLabel> {
+        let (s, index) = (self.handle(), self.find(Collection::RowLabels, name)?);
+        let mut role = [0u8; NAME_SIZE];
+        let (mut n_categories, mut dtype, mut n) = (0, 0, 0);
+        call(|e| unsafe {
+            x::gamut_exchange_row_label(
+                s,
+                index,
+                ptr::null_mut(),
+                0,
+                role.as_mut_ptr().cast(),
+                NAME_SIZE,
+                &mut n_categories,
+                &mut dtype,
+                &mut n,
+                e,
+            )
+        })?;
+        let categories = (0..n_categories)
+            .map(|k| {
+                let mut category = [0u8; NAME_SIZE];
+                call(|e| unsafe {
+                    x::gamut_exchange_row_label_category(
+                        s,
+                        index,
+                        k,
+                        category.as_mut_ptr().cast(),
+                        NAME_SIZE,
+                        ptr::null_mut(),
+                        e,
+                    )
+                })?;
+                Ok(string(&category))
+            })
+            .collect::<Result<_>>()?;
+        let codes = match dtype {
+            sys::GAMUT_INT32 => Codes::Int32(self.codes(index, n)?),
+            sys::GAMUT_INT64 => Codes::Int64(self.codes(index, n)?),
+            _ => return Err(unknown("code width", dtype)),
+        };
+        Ok(RowLabel {
+            role: string(&role),
+            categories,
+            codes,
+        })
+    }
+
+    // The n codes of row label `index`, in the width C it stores them in.
+    fn codes<C: Code>(&self, index: i64, n: i64) -> Result<Vec<C>> {
+        let mut codes = vec![C::default(); size(n)?];
+        let mut n = 0;
+        call(|e| unsafe {
+            x::gamut_exchange_row_label_codes(
+                self.handle(),
+                index,
+                C::DTYPE,
+                out(&mut codes).cast(),
+                count(codes.len()),
+                &mut n,
+                e,
+            )
+        })?;
+        Ok(codes)
     }
 
     /// What a prediction from a contract claims made it; none for any other
@@ -1063,6 +1247,36 @@ impl Study {
         })
     }
 
+    /// Cells, once, on a fixed or moving support: cell k, with the ID
+    /// `cell_ids[k]` and the VTK type `types[k]`, joins the site IDs
+    /// `node_ids[offsets[k]..offsets[k + 1]]` in order, whatever their
+    /// positions in the support.
+    pub fn set_cells(
+        &mut self,
+        support: &str,
+        cell_ids: &[i64],
+        types: &[u8],
+        offsets: &[i64],
+        node_ids: &[i64],
+    ) -> Result<()> {
+        let support = c(support)?;
+        call(|e| unsafe {
+            x::gamut_exchange_set_cells(
+                self.s,
+                support.as_ptr(),
+                cell_ids.as_ptr(),
+                count(cell_ids.len()),
+                types.as_ptr(),
+                count(types.len()),
+                offsets.as_ptr(),
+                count(offsets.len()),
+                node_ids.as_ptr(),
+                count(node_ids.len()),
+                e,
+            )
+        })
+    }
+
     pub fn add_coordinate_axis(
         &mut self,
         name: &str,
@@ -1095,14 +1309,15 @@ impl Study {
         call(|e| unsafe { x::gamut_exchange_add_index_axis(self.s, name.as_ptr(), length, e) })
     }
 
-    /// A quantity to plan and add: row values unless `.on(support)`, then
-    /// the fixed axes given to `.axes(..)`.
+    /// A quantity to plan and add: row values unless `.on(support)` or
+    /// `.on_cells(support)`, then the fixed axes given to `.axes(..)`.
     pub fn quantity<'a>(&'a mut self, name: &'a str, units: &'a str) -> NewQuantity<'a> {
         NewQuantity {
             study: self,
             name,
             units,
             support: None,
+            cells: false,
             axes: &[],
         }
     }
@@ -1145,6 +1360,33 @@ impl Study {
             )
         })
     }
+
+    /// A row label, once the rows are set: role "group", "categorical",
+    /// "split" or "status", an ordered dictionary, and for each row the
+    /// position of its category, stored in the width C.
+    pub fn add_row_label<C: Code>(
+        &mut self,
+        name: &str,
+        role: &str,
+        categories: &[&str],
+        codes: &[C],
+    ) -> Result<()> {
+        let (name, role, categories) = (c(name)?, c(role)?, c_all(categories)?);
+        let p = pointers(&categories);
+        call(|e| unsafe {
+            x::gamut_exchange_add_row_label(
+                self.s,
+                name.as_ptr(),
+                role.as_ptr(),
+                p.as_ptr(),
+                count(p.len()),
+                C::DTYPE,
+                codes.as_ptr().cast(),
+                count(codes.len()),
+                e,
+            )
+        })
+    }
 }
 
 /// Reads a whole study file, checked against the draft, into a study the
@@ -1163,6 +1405,7 @@ pub struct NewQuantity<'a> {
     name: &'a str,
     units: &'a str,
     support: Option<&'a str>,
+    cells: bool,
     axes: &'a [&'a str],
 }
 
@@ -1185,6 +1428,17 @@ impl<'a> NewQuantity<'a> {
     pub fn on(self, support: &'a str) -> NewQuantity<'a> {
         NewQuantity {
             support: Some(support),
+            cells: false,
+            ..self
+        }
+    }
+
+    /// On the cells of `support`, in [`StudyView::cells`]' order, or the cell
+    /// samples of a changing one.
+    pub fn on_cells(self, support: &'a str) -> NewQuantity<'a> {
+        NewQuantity {
+            support: Some(support),
+            cells: true,
             ..self
         }
     }
@@ -1235,8 +1489,13 @@ impl<'a> NewQuantity<'a> {
         } else {
             reasons.as_ptr().cast::<u8>()
         };
+        let add = if self.cells {
+            x::gamut_exchange_add_cell_quantity
+        } else {
+            x::gamut_exchange_add_typed_quantity
+        };
         call(|e| unsafe {
-            x::gamut_exchange_add_typed_quantity(
+            add(
                 self.study.s,
                 d.name.as_ptr(),
                 d.units.as_ptr(),
@@ -1267,10 +1526,10 @@ impl<'a> NewQuantity<'a> {
         let capacity = axes.len() + 2;
         let (mut roles, mut shape) = (vec![0; capacity], vec![0; capacity]);
         let (mut rank, mut n) = (0, 0);
-        let association = if self.support.is_some() {
-            x::GAMUT_EXCHANGE_SITE_VALUES
-        } else {
-            x::GAMUT_EXCHANGE_ROW_VALUES
+        let association = match (self.support, self.cells) {
+            (Some(_), true) => x::GAMUT_EXCHANGE_CELL_VALUES,
+            (Some(_), false) => x::GAMUT_EXCHANGE_SITE_VALUES,
+            (None, _) => x::GAMUT_EXCHANGE_ROW_VALUES,
         };
         call(|e| unsafe {
             x::gamut_exchange_plan_quantity(
@@ -1496,8 +1755,9 @@ impl Request {
     }
 
     /// The selected study: the requested rows in order, each input with the
-    /// contract's declaration and the query's values, and the contract's
-    /// constants. It has no identity.
+    /// contract's declaration and the query's values, each row label input
+    /// with the contract's dictionary and the query's codes, and the
+    /// contract's constants. It has no identity.
     pub fn inputs(&self) -> &StudyView {
         unsafe { StudyView::from_ptr(self.view().inputs) }
     }
