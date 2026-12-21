@@ -142,7 +142,7 @@ lists of names in one attribute (section 3).
 ### 2.2 Values
 
 - Row IDs: int64, nonnegative, unique. They are never converted to
-  floating point; IDs above 2^53 round-trip exactly.
+  floating point; IDs above 2⁵³ round-trip exactly.
 - Site IDs are nonnegative int64, unique within a fixed or moving support or within
   one instance of a changing support. A fixed support may have no sites.
 - Points and axis coordinates use float64. A quantity uses float64,
@@ -158,7 +158,7 @@ lists of names in one attribute (section 3).
 - A node or cell quantity names an existing support. Its fixed axes are
   existing axes, at most 8, none twice. It holds the product of all its
   extents (rows, sites or cells, fixed axes) as values, and the product of its
-  nonzero extents is at most 2^28 (section 5).
+  nonzero extents is at most 2²⁸ (section 5).
 - A correspondence names two different fixed or moving supports and holds 1 or
   more pairs; every ID exists in its support, and no ID appears twice on
   the same side (the claim is a partial one-to-one map).
@@ -215,10 +215,10 @@ producer's order. It means what its kind and positions say, never what its
 length suggests: two axes of the same length are different axes, and an
 axis of length 1 is still an axis.
 
-- An index axis has 0 to 2^24 ordered positions numbered from zero.
+- An index axis has 0 to 2²⁴ ordered positions numbered from zero.
   Use it for an array whose producer gives only a length. It carries
   neither coordinates nor labels, and has no units.
-- A coordinate axis has 0 to 2^24 coordinates, float64 as section 2.2,
+- A coordinate axis has 0 to 2²⁴ coordinates, float64 as section 2.2,
   unique (0 and -0 are equal), and units as section 2.2.
 - A label axis has 0 to 256 labels, unique, each 1 to 64 bytes and a legal
   name as section 2.1 (it may begin `gamut_` or be `row`: a label names no
@@ -599,7 +599,7 @@ An optional `gamut_group` names a row label of role `group`. When
 present, each instance ID must be a code in its dictionary and
 `instance_ids[selectors[r]]` must equal that label's code at row r.
 A category absent from the rows needs no instance. This link has no
-effect on the run or generalisation group.
+effect on the run or generalization group.
 
 Fields use the dense shapes of a fixed support. Rows that select the
 same positions have independent values and reasons. A site span
@@ -949,29 +949,29 @@ of the file. Holding the decoded values can take more memory.
 
 | Limit | Value |
 |---|---|
-| rows | 2^24 |
-| site IDs per support, summed across instances for changing sites | 2^24 |
-| stored cells per support | 2^24 |
-| site references per support | 2^28 |
-| instances per moving or changing support | 2^24 |
-| product of nonzero extents of a moving support’s positions | 2^28 |
-| sampled sites per changing support | 2^28 |
-| sampled cells per changing support | 2^28 |
+| rows | 2²⁴ |
+| site IDs per support, summed across instances for changing sites | 2²⁴ |
+| stored cells per support | 2²⁴ |
+| site references per support | 2²⁸ |
+| instances per moving or changing support | 2²⁴ |
+| product of nonzero extents of a moving support’s positions | 2²⁸ |
+| sampled sites per changing support | 2²⁸ |
+| sampled cells per changing support | 2²⁸ |
 | supports, correspondences, axes | 64 each |
-| positions per index or coordinate axis | 2^24 |
+| positions per index or coordinate axis | 2²⁴ |
 | labels per label axis | 256, each 1 to 64 bytes |
 | fixed axes per quantity | 8 |
 | row labels, mesh labels | 64 each |
 | quantities | 1024 |
-| values per array | 2^28 |
-| product of an array's nonzero extents (for a quantity rows, sites or cells, and fixed axes) | 2^28, even when another extent is 0 |
-| bytes of numeric content, counted as below | 2^31 |
-| dictionary entries across all operations (section 7.4) | 2^16 |
-| bytes of dictionary keys and values across all operations (section 7.4) | 2^31 |
+| values per array | 2²⁸ |
+| product of an array's nonzero extents (for a quantity rows, sites or cells, and fixed axes) | 2²⁸, even when another extent is 0 |
+| bytes of numeric content, counted as below | 2³¹ |
+| dictionary entries across all operations (section 7.4) | 2¹⁶ |
+| bytes of dictionary keys and values across all operations (section 7.4) | 2³¹ |
 | root links | 4096 |
 | attributes per object excluding keyed public notes and dictionary entries | 16 |
 | keyed public notes at the root | 1024 |
-| bytes of note keys and values together, counting UTF-8 bytes of text (0 for empty text) and 8 per number | 2^22 |
+| bytes of note keys and values together, counting UTF-8 bytes of text (0 for empty text) and 8 per number | 2²² |
 
 A quantity has at most 10 axes. Its nonzero extents are multiplied with a
 check at every step, so no count overflows whatever their number and
@@ -1221,7 +1221,7 @@ quantities, fixed axes, fixed supports with or without cells, constants
 and categorical row labels. Each support has at least one site and
 carries a field. A node field suffices: cells need no cell field. Every
 axis is used by a quantity. There are no correspondences,
-mesh labels, precision declarations, generalisation group or prediction
+mesh labels, precision declarations, generalization group or prediction
 attribution. Contracts and predictions have no moving or changing
 supports. Models over such supports, such as point-cloud surrogates, need
 a new marker (section 1.2).
@@ -1261,7 +1261,7 @@ text attributes, stored as in section 3.
 | Attribute | Meaning |
 |---|---|
 | `type` | Operator identity as in section 7.1. |
-| `repr` | Optional description, 1 to 4,096 bytes. |
+| `repr` | Optional description, 1 to 4096 bytes. |
 | `inputs` | Distinct input names in the order the operation takes them. |
 | `results` | Distinct result quantity names. |
 | `outputs` | One output key for each result, paired by position. |
@@ -1318,7 +1318,7 @@ these arrays through netCDF. Only the application can interpret such
 values. The model's declared quantities and bounds still obey X8.
 
 The product of an array's nonzero extents is at most 2²⁸. Across all
-operations together, allow at most 65,536 dictionary entries and 2³¹
+operations together, allow at most 65536 dictionary entries and 2³¹
 bytes of keys and values (X11), separate from the layout. Count one
 entry for every key at every depth, including a key for an empty array
 or a nested dictionary. Exclude the `data` groups themselves and
@@ -1402,7 +1402,7 @@ The request ignores everything else in the query, which carries no
 further obligation. This includes quantities and labels no operation takes,
 even when one shares a name with a result. It also includes mesh labels
 and correspondences, supports and axes that no input uses, the
-generalisation group, metadata other than `file_id`, `revision` and
+generalization group, metadata other than `file_id`, `revision` and
 `marking`, and any prediction attribution. Constants, and the supports and
 axes used only by results, come from the contract.
 
@@ -1476,7 +1476,7 @@ hold (P7 unless another rule is named):
 - It declares only what a contract may declare (section 7.4): fixed
   supports, each with a site and a field; every axis used; categorical row
   labels; a role only with both bounds. It has no correspondence, mesh
-  label, generalisation group, precision declaration or reason plane.
+  label, generalization group, precision declaration or reason plane.
 - Its bindings meet the binding rules of section 7.4 against the study's
   own quantities and labels. An invalid operator type is P7 here.
 

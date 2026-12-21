@@ -687,7 +687,7 @@ dimension takes no span.
 python formats/gamut2/examples/remeshing.py "$lib"
 ```
 
-[remeshing.py](examples/remeshing.py) divides a two-metre pipe into one
+[remeshing.py](examples/remeshing.py) divides a two-meter pipe into one
 or two cells. Node 2 lies at the outlet on the coarse grid and halfway
 along the fine grid. To find the outlet cell, look up the `end` label
 within the grid selected by the case.
@@ -762,7 +762,7 @@ alternative solvers when the quantities and supports agree. Each row
 must have every quantity. Use separate studies for different layouts
 and state explicitly how to join them.
 
-**IDs.** Row IDs are exact nonnegative int64 values, also above 2^53. A revision never
+**IDs.** Row IDs are exact nonnegative int64 values, also above 2⁵³. A revision never
 renumbers them, and rows are told apart by ID, never by their values. Site
 IDs are unique within a fixed or moving support, or within one
 instance of a changing support. Only an explicit correspondence relates
@@ -831,7 +831,7 @@ gives the calls and the coverage checks.
 **Adding rows.** A revision combines a base study with a batch, an
 anonymous study holding only the new rows. The batch has no `file_id`,
 revision, note, keyed notes or descriptive fields. Repeat the base's
-marking, supports, quantities, correspondences and generalisation group.
+marking, supports, quantities, correspondences and generalization group.
 Row labels use the same declarations and supply codes for the new rows.
 Fixed axes
 must match in name, kind, units and order, including every coordinate
@@ -985,7 +985,7 @@ must use little-endian IEEE float64.
 
 Each row label keeps its code width, category order and role. A time
 input names its run group when one was given. The study retains its
-generalisation group. Each source dictionary must have its label's
+generalization group. Each source dictionary must have its label's
 name and meet the [dictionary limits](SPEC.md#252-row-labels-and-groups).
 For example, a category containing `/` would be ambiguous and blocks
 migration. A title, license, source description and references can

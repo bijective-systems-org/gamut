@@ -3,8 +3,8 @@
 This document defines `gamut/1`. For the second format see the
 `gamut/2` specification in `formats/gamut2/SPEC.md`.
 
-A Gamut file holds one parametric simulation study, or one model fitted
-to such a study, and says what every number in it is. This document is the
+A Gamut file holds one parametric simulation study, or one or more models
+fitted to such a study, and says what every number in it is. This document is the
 format's definition: the libraries in this repository implement it, and
 anyone may write another implementation from it.
 
