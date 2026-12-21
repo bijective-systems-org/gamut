@@ -1025,6 +1025,21 @@ def check_revision(lib, dst):
         np.testing.assert_equal(codes, [0, 1])
 
 
+def check_fixed_bytes(lib, src, dst):
+    # h5netcdf stores fixed byte strings with the ASCII NUL-padding tag.
+    # The width still equals the byte length, including trailing spaces.
+    shutil.copyfile(src, dst)
+    with h5py.File(dst, "r+") as f:
+        for obj, key, value in [(f, "_NCProperties", b"version=2"), (f, "format", b"gamut/2"),
+                                (f, "marking", MARKING.encode("utf-8")), (f["pressure"], "units", b"Pa")]:
+            if key in obj.attrs:
+                del obj.attrs[key]
+            obj.attrs[key] = np.bytes_(value)
+    with lib.open_study(dst) as study:
+        np.testing.assert_equal(study.rows(), ROWS)
+        np.testing.assert_equal(study.text("marking"), MARKING)
+
+
 def check_conflicts(lib, src, dst):
     # Change one item in an otherwise valid netCDF file. A missing
     # attribute name selects the first observation in the dataset.
@@ -1061,6 +1076,7 @@ def check_conflicts(lib, src, dst):
         ("/", "revision", np.array([4], dtype="i4"), "X4"),
         ("/", "revision", np.array([4], dtype=">i8"), "X4"),
         ("/", "marking", "variable text", "X4"),
+        ("/", "marking", np.bytes_(b"before\x00after"), "X4"),
         ("/", "revision", np.array([4, 5], dtype="i8"), "X4"),
         ("cycles", "gamut_dtype", None, "X4"),
         ("flux", "gamut_dtype", "int64", "X4"),
@@ -1100,6 +1116,12 @@ def check_conflicts(lib, src, dst):
         ("cycles", "gamut_lower", np.float64(-np.inf), "X8"),
         ("pressure", "scale_factor", 1.0, "X2"),
         ("pressure", "_FillValue", 12.0, "X2"),
+        ("/", "_NCProperties", np.int64(2), "X4"),
+        ("wall", "_NCProperties", "version=2", "X2"),
+        ("/", "DIMENSION_LIST", "row", "X2"),
+        ("pressure", "NAME", "pressure", "X2"),
+        ("pressure", "REFERENCE_LIST", "wall", "X2"),
+        ("wall", "NAME", "wall", "X6"),
     ])
 
 
@@ -1230,4 +1252,5 @@ if __name__ == "__main__":
         check_cell_fields(library, Path(folder))
         check_support_revision(library, Path(folder))
         check_revision(library, Path(folder) / "revision.nc")
+        check_fixed_bytes(library, source, Path(folder) / "fixed_bytes.nc")
         check_conflicts(library, source, Path(folder) / "conflict.nc")

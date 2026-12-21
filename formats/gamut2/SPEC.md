@@ -792,7 +792,9 @@ use `[gamut_cells_S]` for every support kind.
   The dataset must have the indicated element type, even for zero rows.
   A conflict fails X4. This lets readers that understand only float64
   refuse other encodings before interpreting the values.
-- Every text attribute outside operator data (section 7.4) holds
+- The following attribute encodings apply to Gamut attributes outside
+  operator data (section 7.4). HDF5 and netCDF layout attributes have
+  their own encodings below. Each text attribute holds
   well-formed UTF-8 (RFC 3629: no overlong form, surrogate or code point
   above U+10FFFF) with no NUL, in a scalar fixed-length string. Tagged
   UTF-8 with NUL padding, the text is the stored bytes less any trailing
@@ -847,10 +849,21 @@ use `[gamut_cells_S]` for every support kind.
   that was never written. A contiguous dataset is allocated
   whole, so a region of an allocated one that was never written cannot be
   told from one written; the reader does not try.
-- Allowed HDF5 and netCDF machinery attributes: `CLASS`, `NAME`,
-  `REFERENCE_LIST`, `DIMENSION_LIST`, `_NCProperties` and the dimension
-  indices below. Any other attribute, member, link kind or `gamut_kind`
-  is unknown and refused.
+- Only the root may carry `_NCProperties` (X2), as scalar text in one of
+  the encodings above (X4). It describes the producing libraries.
+- Only dimension scales carry `CLASS`, `NAME` and optional `REFERENCE_LIST`.
+  `CLASS` holds `DIMENSION_SCALE` and `NAME` holds the scale label. Each
+  is a scalar fixed-length ASCII string with NUL termination and exactly
+  one stored trailing NUL, as written by `H5DSset_scale` (X6).
+  `REFERENCE_LIST` is the HDF5 reverse index. The reader uses the forward
+  attachments on each variable to decide its axes.
+- A dataset with dimensions that is not a scale carries the HDF5
+  `DIMENSION_LIST` of its attached scales. A missing or wrong attachment,
+  a `DIMENSION_LIST` on a scale, or a scale attribute on a constant
+  fails X6. A scale attribute on the root or `CLASS`, `NAME` or
+  `REFERENCE_LIST` on an ordinary variable fails X2.
+- Section 3.1 specifies the dimension indices. Any other attribute,
+  member, link kind or `gamut_kind` is unknown and refused.
 - Supports, axes, quantities and correspondences read back in byte order
   of their names; the writer takes them in any order. A quantity's fixed
   axes, an axis's positions and a support's sites and cells keep their order.
@@ -865,7 +878,8 @@ text uses one NUL byte in a fixed-length UTF-8 string with NUL padding.
 This is the only empty text encoding.
 
 A netCDF writer may use `NC_CHAR` for text. The HDF5 attribute is then
-a scalar fixed-length string tagged ASCII with NUL termination. Its
+a scalar fixed-length string tagged ASCII with NUL termination
+(`H5T_STR_NULLTERM`) or NUL padding (`H5T_STR_NULLPAD`). Its
 entire contents are UTF-8 bytes, with no NUL byte. Preserve leading and
 trailing spaces. A variable-length `NC_STRING` is outside this encoding.
 An integer attribute can also be a one-dimensional, one-element array of
@@ -1178,7 +1192,7 @@ model never loads application code.
 | M1 | A model opened as a study or a study opened as a model |
 | M2 | An invalid operator type |
 | M5 | A model missing `file_id` or `revision` |
-| M6 | A model with an unsupported layout, unused declaration (a support no field uses, an axis no quantity uses, a quantity or row label no operation binds), missing bounds, missing operations or data groups, invalid description or inconsistent bindings (section 7.4) |
+| M6 | A model with an unsupported layout, unused declaration (a support no field uses, an axis no quantity uses, a nonconstant quantity or row label no operation binds), missing bounds, missing operations or data groups, invalid description or inconsistent bindings (section 7.4) |
 
 Names, units, shapes, scales and limits are subject to the X rules.
 M3 and M4 are not assigned.

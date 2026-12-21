@@ -181,9 +181,15 @@ const char kNodeLabelKind[] = "node_label";
 const char kCellLabelKind[] = "cell_label";
 const char kReasonsKind[] = "reasons";
 
-// HDF5 and netCDF attributes that carry the layout, not the study.
-const std::set<std::string> kMachinery = {"CLASS", "NAME", "REFERENCE_LIST", "DIMENSION_LIST",
-                                          "_NCProperties"};
+// HDF5's dimension-scale attributes, which carry the layout, not the study:
+// CLASS and NAME mark a scale and REFERENCE_LIST lists the axes attached to
+// it; DIMENSION_LIST lists the scales attached to a variable's axes. Never on
+// the root; where each may stand is decided with the object's role.
+const std::set<std::string> kScaleAttrs = {"CLASS", "NAME", "REFERENCE_LIST", "DIMENSION_LIST"};
+// The CLASS of a dimension scale, as H5DSset_scale writes it.
+const char kScaleClass[] = "DIMENSION_SCALE";
+// netCDF-C's provenance: text, on the root alone.
+const char kNcPropertiesAttr[] = "_NCProperties";
 // netCDF-C's dimension IDs: an int32 on each dimension scale, and on each
 // variable the IDs of its dimensions in order. A file carries them on every
 // such object or on none; they are decided against the scales attached.
@@ -197,9 +203,9 @@ void need(bool ok, const char* rule, const std::string& message, const std::stri
 std::string quoted(const std::string& s) { return "\"" + s + "\""; }
 
 // A text attribute: a scalar fixed-length string, read whole, either as
-// gamut/2 writes it (UTF-8, NUL-padded, no NUL inside) or as netCDF-C
-// writes NC_CHAR (ASCII-tagged, NUL-terminated, exactly its bytes and no
-// NUL at all); its bytes are valid UTF-8 either way. A variable-length
+// gamut/2 writes it (UTF-8, NUL-padded, no NUL inside) or as NC_CHAR.
+// netCDF-C and h5netcdf use different padding tags for the same exact
+// bytes, with no stored NUL. Both require valid UTF-8. A variable-length
 // string (NC_STRING) is neither. A refusal names `subject` and carries
 // `path`.
 void check_text(const RawAttr& a, const std::string& subject, const std::string& path) {
@@ -208,7 +214,8 @@ void check_text(const RawAttr& a, const std::string& subject, const std::string&
   const bool whole = !a.too_large && t.klass == H5T_STRING && !t.variable_length &&
                      t.scalar_dataspace && a.raw_bytes.size() == t.size;
   const bool fixed_text = internal::is_spec_string(t) && !internal::embedded_nul(a.raw_bytes);
-  const bool nc_char = t.cset == H5T_CSET_ASCII && t.strpad == H5T_STR_NULLTERM &&
+  const bool nc_char = t.cset == H5T_CSET_ASCII &&
+                       (t.strpad == H5T_STR_NULLTERM || t.strpad == H5T_STR_NULLPAD) &&
                        a.raw_bytes.find('\0') == std::string::npos;
   need(whole && (fixed_text || nc_char), "X4", where + " is not a scalar fixed-length UTF-8 string",
        path);
@@ -809,9 +816,10 @@ class Reader {
   AttrValue number(const std::string& name, const RawAttr& a, bool real,
                    const std::string& subject) const;
   // The gamut/2 attributes in `rules` of the member `name` (the root for
-  // "/"), each of its exact type, and the machinery attributes; at the root
-  // also each keyed note, text or a number by its stored class; anything
-  // else is unknown (X2).
+  // "/"), each of its exact type; the dimension-scale attributes below the
+  // root (X2 on it), placed by the object's role; _NCProperties on the root
+  // alone (X2), as text (X4); at the root also each keyed note, text or a
+  // number by its stored class; anything else is unknown (X2).
   Attrs checked(const std::string& name, const std::vector<RawAttr>& raw,
                 std::initializer_list<AttrRule> rules, const std::string& subject) const;
   Attrs attributes(const std::string& name, std::initializer_list<AttrRule> rules,
@@ -823,6 +831,12 @@ class Reader {
   Id exact_attr(const std::string& name, const char* attr, hid_t type,
                 std::optional<hsize_t> length) const;
   std::int32_t dimension_id(const std::string& name, const std::string& subject) const;
+  // The attribute `attr` of the dimension scale `name` exactly as
+  // H5DSset_scale writes CLASS and NAME, a scalar NUL-terminated ASCII
+  // string of `text` and one NUL (X6). HDF5 takes any prefix of CLASS as a
+  // scale's.
+  void check_scale_mark(const std::string& name, const char* attr, const std::string& text,
+                        const std::string& subject) const;
   // Records the dimension scale `name` and the ID it claims; returns its
   // object identity.
   std::string note_scale(const std::string& name, const Attrs& attrs, const std::string& subject);
@@ -1037,7 +1051,18 @@ Attrs Reader::checked(const std::string& name, const std::vector<RawAttr>& raw,
                       std::initializer_list<AttrRule> rules, const std::string& subject) const {
   Attrs out;
   for (const RawAttr& a : raw) {
-    if (kMachinery.count(a.name) == 1) {
+    if (a.name == kNcPropertiesAttr) {
+      need(name == "/", "X2",
+           subject + " carries " + quoted(a.name) + ", which only the root carries", subject);
+      check_text(a, subject, subject);
+      out[a.name] = a.value;
+      continue;
+    }
+    if (kScaleAttrs.count(a.name) == 1) {
+      need(name != "/", "X2",
+           subject + " carries " + quoted(a.name) +
+               "; dimension-scale attributes belong to dimension scales and variables",
+           subject);
       out[a.name] = a.value;
       continue;
     }
@@ -1112,6 +1137,19 @@ std::int32_t Reader::dimension_id(const std::string& name, const std::string& su
   need(a.valid() && H5Aread(a.get(), H5T_NATIVE_INT32, &id) >= 0, "X4",
        quoted(name) + " needs a scalar little-endian int32 for " + kDimIdAttr, subject);
   return id;
+}
+
+void Reader::check_scale_mark(const std::string& name, const char* attr, const std::string& text,
+                              const std::string& subject) const {
+  // H5T_C_S1 is ASCII and NUL-terminated.
+  Id type(H5Tcopy(H5T_C_S1));
+  const bool sized = type.valid() && H5Tset_size(type.get(), text.size() + 1) >= 0;
+  const Id a = sized ? exact_attr(name, attr, type.get(), std::nullopt) : Id();
+  std::string stored(text.size() + 1, '\x01');
+  need(a.valid() && H5Aread(a.get(), type.get(), &stored[0]) >= 0 && stored == text + '\0', "X6",
+       "the dimension scale " + quoted(name) + " needs " + attr + " " + quoted(text) +
+           " as HDF5 writes it, a scalar NUL-terminated ASCII string",
+       subject);
 }
 
 std::string Reader::note_scale(const std::string& name, const Attrs& attrs,
@@ -1242,6 +1280,8 @@ void Reader::check_coordinate(const std::string& name, const DsetInfo& info, con
        "the dimension scale " + quoted(name) + " is labeled " + quoted(given) +
            "; a coordinate variable carries its own name",
        subject);
+  check_scale_mark(name, "CLASS", kScaleClass, subject);
+  check_scale_mark(name, "NAME", given, subject);
   need(attrs.count("DIMENSION_LIST") == 0, "X6",
        quoted(name) + " is a dimension scale with scales of its own", subject);
   // Both a scale and a variable on that scale alone.
@@ -1273,6 +1313,8 @@ hsize_t Reader::dimension(const std::string& name, const hsize_t* length,
   need(label != attrs.end() && starts_with(label->second.as_text(), kDimensionPhrase), "X6",
        "the dimension " + quoted(name) + " is not labeled as a dimension without a variable",
        subject);
+  check_scale_mark(name, "CLASS", kScaleClass, subject);
+  check_scale_mark(name, "NAME", label->second.as_text(), subject);
   need(attrs.count("DIMENSION_LIST") == 0, "X6",
        quoted(name) + " is a dimension scale with scales of its own", subject);
   need(attrs.count(kDimIdsAttr) == 0, "X6",
@@ -1363,6 +1405,12 @@ DsetInfo Reader::points_part(const std::string& name, const std::vector<std::str
 void Reader::check_axes(const std::string& name, const DsetInfo& info, const Attrs& attrs,
                         const std::vector<std::string>& scales, const std::string& subject) {
   need(!info.is_scale, "X6", subject + " is a dimension scale and should not be", subject);
+  for (const char* mark : {"CLASS", "NAME", "REFERENCE_LIST"}) {
+    need(attrs.count(mark) == 0, "X2",
+         subject + ": " + quoted(name) + " carries " + quoted(mark) +
+             ", which only a dimension scale carries",
+         subject);
+  }
   need(info.scales.size() == scales.size() && info.scale_keys.size() == scales.size(), "X6",
        subject + " does not have a dimension scale on every axis", subject);
   for (std::size_t axis = 0; axis < scales.size(); ++axis) {

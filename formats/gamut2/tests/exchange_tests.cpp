@@ -483,6 +483,32 @@ bool variable_text_attr(hid_t f, const char* object, const char* name, const cha
   return ok;
 }
 
+// The same as netCDF-C writes NC_CHAR text and _NCProperties: ASCII,
+// NUL-terminated, sized to the text with no NUL stored; replacing any of that
+// name.
+bool char_attr(hid_t f, const char* object, const char* name, const std::string& value) {
+  const hid_t obj = H5Oopen(f, object, H5P_DEFAULT);
+  if (obj < 0) return false;
+  if (H5Aexists(obj, name) > 0) H5Adelete(obj, name);
+  const hid_t type = H5Tcopy(H5T_C_S1);
+  H5Tset_size(type, value.size());
+  const hid_t space = H5Screate(H5S_SCALAR);
+  const hid_t attr = H5Acreate2(obj, name, type, space, H5P_DEFAULT, H5P_DEFAULT);
+  const bool ok = attr >= 0 && H5Awrite(attr, type, value.data()) >= 0;
+  if (attr >= 0) H5Aclose(attr);
+  H5Sclose(space);
+  H5Tclose(type);
+  H5Oclose(obj);
+  return ok;
+}
+
+// The text attribute `name` of `object`, as HDF5 wrote it, rewritten with
+// the same text as text_attr writes it.
+bool repadded(hid_t f, const char* object, const char* name) {
+  char text[128] = {0};
+  return H5LTget_attribute_string(f, object, name, text) >= 0 && text_attr(f, object, name, text);
+}
+
 // A scalar int64 attribute, replacing any of that name.
 bool int_attr(hid_t f, const char* object, const char* name, int64_t value) {
   const hid_t obj = H5Oopen(f, object, H5P_DEFAULT);
@@ -696,6 +722,45 @@ void test_compact_storage(const std::string& good) {
   CHECK(opened(sites_compact, &where, &message) == "X5");
   CHECK(where == "support/support_b");
   CHECK(message.find("compact storage") != std::string::npos);
+}
+
+// HDF5's dimension-scale attributes stand only where the object's role puts
+// them (X2), and _NCProperties only on the root (X2), as text (X4). A
+// scale's CLASS and NAME are exactly as HDF5 writes them (X6), though HDF5
+// itself takes less.
+void test_scale_attributes(const std::string& good) {
+  std::string where;
+  const auto provenance = [](const char* object) {
+    return [object](hid_t f) {
+      return char_attr(f, object, "_NCProperties", "version=2,netcdf=4.9.2,hdf5=1.14.3");
+    };
+  };
+  CHECK(opened(broken(good, "provenance.nc", provenance("/"))) == "ok");
+  CHECK(opened(broken(good, "provenance_on_quantity.nc", provenance("/scalar_a")), &where) ==
+        "X2");
+  CHECK(where == "quantity/scalar_a");
+  CHECK(opened(broken(good, "provenance_number.nc", [](hid_t f) {
+          return int_attr(f, "/", "_NCProperties", 2);
+        })) == "X4");
+  CHECK(opened(broken(good, "name_on_quantity.nc", [](hid_t f) {
+          return H5LTset_attribute_string(f, "/scalar_a", "NAME", "scalar_a") >= 0;
+        }), &where) == "X2");
+  CHECK(where == "quantity/scalar_a");
+  CHECK(opened(broken(good, "references_on_root.nc", [](hid_t f) {
+          return H5LTset_attribute_string(f, "/", "REFERENCE_LIST", "row") >= 0;
+        })) == "X2");
+  // H5DSis_scale takes any prefix of DIMENSION_SCALE.
+  CHECK(opened(broken(good, "class_prefix.nc", [](hid_t f) {
+          return H5LTset_attribute_string(f, "/support_b", "CLASS", "DIMENSION") >= 0;
+        }), &where) == "X6");
+  CHECK(where == "support/support_b");
+  CHECK(opened(broken(good, "padded_name.nc", [](hid_t f) {
+          return repadded(f, "/support_b", "NAME");
+        }), &where) == "X6");
+  CHECK(where == "support/support_b");
+  CHECK(opened(broken(good, "padded_dimension.nc", [](hid_t f) {
+          return repadded(f, "/gamut_end", "NAME");
+        })) == "X6");
 }
 
 // Reading a declaration says which reader to call. The selected reader
@@ -938,6 +1003,7 @@ void test_file_rules() {
           return text_attr(f, "/support_b", "NAME", "support_c");
         }), &where) == "X6");
   CHECK(where == "support/support_b");
+  test_scale_attributes(good);
 
   // X7, X8, X10: the values, through the same validation as writing.
   const int64_t first_row = kRows[0];
