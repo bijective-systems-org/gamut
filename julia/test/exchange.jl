@@ -226,8 +226,8 @@ mktempdir() do tmp
             X.set_run_group!(s, "time", "rig")
             X.add_typed_quantity!(s, "speed", "m/s", collect(2.0:n + 1))
             X.declare_input!(s, "speed", "condition")
-            for name in ("lift", "lift_q90", "lift_dspeed")
-                X.add_typed_quantity!(s, name, "N", collect(10.0:n + 9))
+            for (name, units) in (("lift", "N"), ("lift_q90", "N"), ("lift_dspeed", "N s m-1"))
+                X.add_typed_quantity!(s, name, units, collect(10.0:n + 9))
             end
             X.set_round_bits!(s, "lift", bits)
             X.set_relation!(s, "lift_q90", "lift"; statistic="quantile", q=0.9, method="bootstrap")
@@ -246,6 +246,7 @@ mktempdir() do tmp
             @test notes["operator"] === "" && notes["serial"] === BIG
             @test X.round_bits(s, "lift") === Int64(20)
             @test X.relation(s, "lift_q90") == quantile
+            @test X.describe(s, "lift_dspeed").units == "N s m-1"
             @test X.relation(s, "lift_dspeed") ==
                   (of="lift", statistic=nothing, q=nothing, method=nothing, with_respect_to="speed")
             @test X.component(s, "u_x") == (vector="velocity", axis="x")
