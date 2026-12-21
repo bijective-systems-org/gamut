@@ -244,7 +244,12 @@ fn an_answer_in_another_shape_is_refused() {
         assert_eq!(e.rule(), "E5", "{output} {kind} as {shape:?}: {e}");
         assert!(!Path::new(&out).exists());
     }
-    for (shape, n) in [(vec![2, 3], 5), (vec![usize::MAX, 2], 0), (vec![0, usize::MAX], 0)] {
+    for (shape, n) in [
+        (vec![2, 3], 5),
+        (vec![usize::MAX, 2], 0),
+        #[cfg(target_pointer_width = "64")]
+        (vec![0, usize::MAX], 0),   // product fits, but the extent exceeds i64
+    ] {
         let given = || Array { shape: shape.clone(), values: vec![1.0; n] };
         let e = probe_with(&model, &out, "p", "values", || given().into()).err().unwrap();
         assert_eq!(e.rule(), "", "{shape:?} holding {n}: {e}");

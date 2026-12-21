@@ -71,12 +71,12 @@ fn polynomial(request: &gamut::ModelRequest<'_>) -> gamut::Result<gamut::Answer>
 The application receives one `ModelRequest` per requested output and
 statistic. Inspect the type, output, kind and key before computing.
 Read a numeric array with `model_array` using its stored element type.
-Return a `gamut::Answer`, made with `.into()`: from a `Vec` for one value
-per row, or from a `gamut::Array` in the shape asked for, rows first (rows
-× sites for a field, rows × nodes × axes for coordinates and a derivative
-with respect to them). Any element type a read returns will do. Extents
-of 1 at the end may be given or left out; any other shape is refused
-(E5), even with the right number of values. Returning an error abandons
+Use `.into()` to turn a `Vec` or a `gamut::Array` into a `gamut::Answer`.
+A vector supplies one value per row. An array has one to three axes,
+rows first. Return rows × sites for a field, or rows × nodes × axes
+for coordinates and derivatives with respect to them. The core accepts
+trailing extents of 1 within the rank limit. Any other shape fails with
+E5, even with the right number of values. Returning an error abandons
 the study.
 
 Here 12 degrees is outside the model's domain. The answer keeps the input

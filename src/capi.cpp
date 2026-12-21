@@ -1352,41 +1352,6 @@ int gamut_nearest_output_size(const gamut_tree* numbers, const char* output, int
   }
 }
 
-// Kept for 2.x callers: the core computes no model, so this always refuses.
-// None of its arguments is read and out is left as it was.
-int gamut_nearest_call(const gamut_tree* /*numbers*/, const char* const* /*input_names*/,
-                     const double* const* /*columns*/, const int64_t* /*column_lengths*/,
-                     int /*n_inputs*/, int64_t /*n_rows*/, const char* /*output*/, double* /*out*/,
-                     int64_t /*out_count*/, gamut_error* err) {
-  try {
-    clear(err);
-    need(false, "nearest requires an external evaluator. Supply the answers through gamut_evaluation_*");
-    return 0;
-  } catch (...) {
-    return fail(err);
-  }
-}
-
-int gamut_evaluate_begin(const gamut_file* model, const char* out_path, gamut_file** out,
-                       gamut_error* err) {
-  try {
-    const Lock lock(hdf5_mutex());
-    clear(err);
-    need(out != nullptr, "out is NULL");
-    auto f = std::make_unique<gamut_file>();
-    f->writer = gamut_core::internal::begin_evaluation(reader_of(model), str(out_path));
-    *out = f.release();
-    return 0;
-  } catch (...) {
-    return fail(err);
-  }
-}
-
-int gamut_evaluation_begin(const gamut_file* model, int64_t rows, const char* out_path,
-                           gamut_evaluation** out, gamut_error* err) {
-  return gamut_evaluation_begin_external(model, rows, out_path, out, err);
-}
-
 int gamut_evaluation_begin_external(const gamut_file* model, int64_t rows, const char* out_path,
                                     gamut_evaluation** out, gamut_error* err) {
   try {
@@ -1530,18 +1495,6 @@ int gamut_evaluation_input(const gamut_evaluation* ev, const char* name, void* o
              std::to_string(out_bytes));
     need(b.empty() || out != nullptr, "out is NULL");
     if (!b.empty()) std::memcpy(out, b.data(), b.size());
-    return 0;
-  } catch (...) {
-    return fail(err);
-  }
-}
-
-int gamut_evaluation_answer(gamut_evaluation* ev, const char* model_id, const char* output, const char* kind,
-                            const char* key, int dtype_code, const void* values, int64_t count, gamut_error* err) {
-  try {
-    const Lock lock(hdf5_mutex());
-    clear(err);
-    evaluation_of(ev).answer(str(model_id), request(output, kind, key), column(dtype_code, values, count));
     return 0;
   } catch (...) {
     return fail(err);

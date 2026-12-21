@@ -141,10 +141,7 @@ extern "C" {
     pub fn gamut_model_numbers(f: *const gamut_file, id: *const c_char, out: *mut *mut gamut_tree, err: *mut gamut_error) -> c_int;
     pub fn gamut_nearest_check(numbers: *const gamut_tree, err: *mut gamut_error) -> c_int;
     pub fn gamut_nearest_output_size(numbers: *const gamut_tree, output: *const c_char, per_row: *mut i64, err: *mut gamut_error) -> c_int;
-    pub fn gamut_nearest_call(numbers: *const gamut_tree, input_names: *const *const c_char, columns: *const *const f64, column_lengths: *const i64, n_inputs: c_int, n_rows: i64, output: *const c_char, out: *mut f64, out_count: i64, err: *mut gamut_error) -> c_int;
-    pub fn gamut_evaluate_begin(model: *const gamut_file, out_path: *const c_char, out: *mut *mut gamut_file, err: *mut gamut_error) -> c_int;
     pub fn gamut_evaluation_begin_external(model: *const gamut_file, rows: i64, out_path: *const c_char, out: *mut *mut gamut_evaluation, err: *mut gamut_error) -> c_int;
-    pub fn gamut_evaluation_begin(model: *const gamut_file, rows: i64, out_path: *const c_char, out: *mut *mut gamut_evaluation, err: *mut gamut_error) -> c_int;
     pub fn gamut_evaluation_values(ev: *mut gamut_evaluation, name: *const c_char, dtype: c_int, values: *const c_void, count: i64, err: *mut gamut_error) -> c_int;
     pub fn gamut_evaluation_array(ev: *mut gamut_evaluation, name: *const c_char, dtype: c_int, values: *const c_void, first_axis: i64, count: i64, err: *mut gamut_error) -> c_int;
     pub fn gamut_evaluation_names(ev: *mut gamut_evaluation, name: *const c_char, names: *const *const c_char, count: i64, err: *mut gamut_error) -> c_int;
@@ -153,7 +150,6 @@ extern "C" {
     pub fn gamut_evaluation_requests(ev: *const gamut_evaluation, model_id: *const c_char, outputs: *mut *mut gamut_strings, kinds: *mut *mut gamut_strings, keys: *mut *mut gamut_strings, err: *mut gamut_error) -> c_int;
     pub fn gamut_evaluation_input_info(ev: *const gamut_evaluation, name: *const c_char, dtype: *mut c_int, rank: *mut c_int, shape: *mut i64, capacity: c_int, err: *mut gamut_error) -> c_int;
     pub fn gamut_evaluation_input(ev: *const gamut_evaluation, name: *const c_char, out: *mut c_void, out_bytes: i64, err: *mut gamut_error) -> c_int;
-    pub fn gamut_evaluation_answer(ev: *mut gamut_evaluation, model_id: *const c_char, output: *const c_char, kind: *const c_char, key: *const c_char, dtype: c_int, values: *const c_void, count: i64, err: *mut gamut_error) -> c_int;
     pub fn gamut_evaluation_answer_array(ev: *mut gamut_evaluation, model_id: *const c_char, output: *const c_char, kind: *const c_char, key: *const c_char, dtype: c_int, values: *const c_void, count: i64, rank: c_int, shape: *const i64, err: *mut gamut_error) -> c_int;
     pub fn gamut_evaluation_finish(ev: *mut gamut_evaluation, err: *mut gamut_error) -> c_int;
     pub fn gamut_evaluation_free(ev: *mut gamut_evaluation);

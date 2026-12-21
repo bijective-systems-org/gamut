@@ -45,13 +45,11 @@ validate and copy, and their saved predictions read as ordinary studies.
   Return a `gamut::Answer` with the shape you computed. Use `.into()`
   on a vector for a scalar per row or on a `gamut::Array` for a field.
   Use `Study::model_array` and `Study::model_strings` to read stored data.
-- `gamut_evaluation_ready` returns every required model to the caller.
-  `gamut_nearest_call` remains linkable and returns an error without
-  writing the answer. The table inspection functions remain available.
-
-New callers start with `gamut_evaluation_begin_external`. Link against
-the core from the same build. Older cores lack this entry point and
-could otherwise supply an answer without calling your evaluator.
+- C callers start with `gamut_evaluation_begin_external` in place of
+  `gamut_evaluate_begin` or `gamut_evaluation_begin`. Answer every model
+  returned by `gamut_evaluation_ready`, including nearest tables. The
+  table inspection functions remain available. The library no longer
+  exports `gamut_nearest_call`.
 
 Validation now catches empty input declarations and legacy tables
 whose stored data or requested outputs violate section 7.5. Some
@@ -63,10 +61,10 @@ malformed files that previously passed validation now report E17.
   writes each field from its own axis. Earlier versions could repeat
   the same values for different axes. Recompute affected predictions
   from their original model and inputs.
-- Python, Julia and MATLAB submit array dimensions with each reply.
-  Reversed dimensions or a flattened field can now fail with E5 even
-  if the element count matches. C callers with array extents can use
-  `gamut_evaluation_answer_array`. The existing flat call remains available.
+- Every reply now includes its array dimensions. Reversed dimensions
+  or a flattened field can fail with E5 even if the element count
+  matches. Replace `gamut_evaluation_answer` with
+  `gamut_evaluation_answer_array` and supply the rank and extents.
 - MATLAB preserves extra application data alongside legacy tables.
   For a scalar output return an N-by-1 column, including `zeros(0,1)`
   for zero rows. A row vector with multiple values or `[]` fails with E5.

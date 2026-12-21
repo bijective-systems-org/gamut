@@ -115,20 +115,14 @@ To save predictions as a study, start with `gamut_evaluation_begin_external`,
 supply input columns and call `gamut_evaluation_ready`. For each model
 it returns, read the requests and inputs, run the evaluator you trust
 and submit each array in C order with `gamut_evaluation_answer_array`.
-Give the number of elements, rank and ordered extents. A flat buffer
-sent with `gamut_evaluation_answer` supplies a count alone, so you must
-check its dimensions yourself. Finish with `gamut_evaluation_finish`.
+Give the number of elements, the rank (1 to 3) and the ordered extents,
+rows first. For a scalar per row, pass rank 1 and the row count as the
+single extent. Finish with `gamut_evaluation_finish`.
 Freeing an unfinished evaluation removes its output.
 
-An older core without this entry point cannot guarantee that your
-application supplies every prediction. Link to `gamut3`; no Gamut 2
-core has that name.
-The former `gamut_evaluation_begin` remains for existing binaries.
-
 For old files, `gamut_nearest_check` and `gamut_nearest_output_size`
-inspect the stored tables. The legacy symbol `gamut_nearest_call` returns
-an error and leaves the output buffer untouched. Use the same external
-evaluation path as for any other type.
+inspect the stored tables. To evaluate one, use the same external
+evaluator interface as for any other type.
 
 ## C
 

@@ -338,19 +338,6 @@ GAMUT_API int gamut_model_numbers(const gamut_file* f, const char* id, gamut_tre
 GAMUT_API int gamut_nearest_check(const gamut_tree* numbers, gamut_error* err);
 GAMUT_API int gamut_nearest_output_size(const gamut_tree* numbers, const char* output,
                                     int64_t* per_row, gamut_error* err);
-/* Kept for 2.x callers and always refused: a nearest model, like any other,
- * needs an external evaluator, run through gamut_evaluation_* below.  None of
- * the arguments is read and out is not written; err says so. */
-GAMUT_API int gamut_nearest_call(const gamut_tree* numbers, const char* const* input_names,
-                             const double* const* columns, const int64_t* column_lengths,
-                             int n_inputs, int64_t n_rows, const char* output, double* out,
-                             int64_t out_count, gamut_error* err);
-
-/* Superseded by gamut_evaluation_* below, and kept for 2.0 callers: a data
- * file declaring what the open model file declares; the caller adds the
- * rows (inputs and the models' outputs) with gamut_batch_* and closes it. */
-GAMUT_API int gamut_evaluate_begin(const gamut_file* model, const char* out_path, gamut_file** out,
-                               gamut_error* err);
 
 /* Evaluation driven by the caller (spec section 7.4), into a new data file
  * at out_path, which must not exist and is declared at once (a model file it
@@ -370,10 +357,6 @@ typedef struct gamut_evaluation gamut_evaluation;
 GAMUT_API int gamut_evaluation_begin_external(const gamut_file* model, int64_t rows,
                                              const char* out_path, gamut_evaluation** out,
                                              gamut_error* err);
-/* Compatibility entry point for existing callers. In this library it
- * forwards to gamut_evaluation_begin_external. */
-GAMUT_API int gamut_evaluation_begin(const gamut_file* model, int64_t rows, const char* out_path,
-                                 gamut_evaluation** out, gamut_error* err);
 /* A parameter's values (rows of them, in dtype), or an array's (rows x
  * length, C order), or a label's names. */
 GAMUT_API int gamut_evaluation_values(gamut_evaluation* ev, const char* name, int dtype,
@@ -410,11 +393,8 @@ GAMUT_API int gamut_evaluation_input(const gamut_evaluation* ev, const char* nam
  * rows x sites for a field, rows x nodes x axes for coordinates and
  * a scalar's derivative with respect to coordinates.  It is
  * written at the result's declared precision, converted as written values
- * are (E4 for a value that is not exact there). */
-GAMUT_API int gamut_evaluation_answer(gamut_evaluation* ev, const char* model_id, const char* output,
-                                  const char* kind, const char* key, int dtype, const void* values,
-                                  int64_t count, gamut_error* err);
-/* Supply `count` values in C order and the original array's `rank` (1 to 3)
+ * are (E4 for a value that is not exact there). Supply `count` values
+ * in C order and the original array's `rank` (1 to 3)
  * extents at `shape`, rows first. The extents must match the requested
  * shape in order. Trailing extents of 1 may be added or omitted. A wrong
  * count or shape gives E5 before reading `values`. A refusal leaves any
