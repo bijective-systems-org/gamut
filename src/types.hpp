@@ -13,9 +13,10 @@
 namespace gamut_core {
 
 // Every failure the core raises.  `rule` is the identifier of SPEC.md
-// section 16 when one applies (E1 ... E24, W1 ... W11) and empty when no
+// section 16 when one applies (E1 ... E27, W1 ... W11) and empty when no
 // rule covers the failure (a missing file, a wrong argument).  `path` is
-// a concept path (`node_fields/p`), never an HDF5 path, or empty.
+// a concept path (`node_fields/p`) or empty. A soft or external link
+// has no object and is named by its HDF5 path (`/alias`, E22).
 class Error : public std::runtime_error {
  public:
   Error(std::string rule, const std::string& message, std::string path = {})

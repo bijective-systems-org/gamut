@@ -1251,6 +1251,9 @@ void test_arrays_in_a_data_file() {
   const Report clean = validate_file(path);
   CHECK(clean.errors() == 0);
   CHECK(has_rule(clean, "W4", "wall_t"));
+  for (const auto& x : clean.findings) {
+    if (x.rule == "W4") CHECK(x.message == "row 2, value 0 is outside the bounds [200, 400]");
+  }
   if (clean.errors() != 0) {
     for (const auto& line : rules_of(clean)) std::fprintf(stderr, "  %s\n", line.c_str());
   }
@@ -1261,7 +1264,8 @@ void test_arrays_in_a_data_file() {
     std::map<std::string, std::string> d;
     for (const auto& kv : r->describe("wall_t")) d[kv.first] = kv.second;
     CHECK(d["kind"] == "array" && d["role"] == "condition" && d["units"] == "K" &&
-          d["length"] == "3" && d["dtype"] == "float64" && !d["lower"].empty());
+          d["length"] == "3" && d["dtype"] == "float64" && d["lower"] == "200" &&
+          d["upper"] == "400");
     CHECK(r->shape("wall_t", Selection::all(), Selection::all()) == std::vector<std::int64_t>({3, 3}));
     CHECK(read_f64(*r, "wall_t") ==
           std::vector<double>({300, 310, 320, 330, 340, 350, 150, 300, 450}));

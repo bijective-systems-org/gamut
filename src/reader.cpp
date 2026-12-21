@@ -149,7 +149,7 @@ Schema load_schema(const File& f, const std::string& path) {
     bytes_left -= s.tables[m.name].size() * f.dataset_info(p, false).type.size;
     for (const std::string& entry : s.tables[m.name]) {
       need(entry.find('\0') == std::string::npos && valid_utf8(entry), "E4",
-           p + ": a category name is not valid UTF-8 or holds a NUL", p);
+           p + ": a category name is not valid UTF-8 or holds a NUL", concept_path(p));
     }
   }
   for (const Member& m : f.members("/")) {
@@ -464,7 +464,7 @@ std::pair<std::int64_t, std::int64_t> Reader::span(const std::string& cumulative
 
 std::vector<std::int64_t> Reader::row_instances(const Selection& runs) const {
   const std::int64_t n = runs.count(schema_.rows, "rows");
-  std::vector<std::int64_t> out(checked_count("/mesh/row_instance", 8, {n}));
+  std::vector<std::int64_t> out(checked_count("mesh/row_instance", 8, {n}));
   if (n > 0) file_->read("/mesh/row_instance", DType::Int64, {runs}, out.data(), out.size() * 8);
   return out;
 }
