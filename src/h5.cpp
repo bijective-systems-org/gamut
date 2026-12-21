@@ -619,6 +619,7 @@ std::vector<RawAttr> attributes_of(hid_t object_id) {
       if (H5Aread(attr.get(), H5T_NATIVE_INT64, values.data()) >= 0) {
         if (a.type.size == 1 && a.type.is_signed) {
           a.value = AttrValue::boolean(values[0] != 0);
+          a.exact_bool = values[0] == 0 || values[0] == 1;
         } else {
           a.value = AttrValue::integer(values[0]);
           a.exact_int = a.type.scalar_dataspace &&

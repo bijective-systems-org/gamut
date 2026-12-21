@@ -46,7 +46,7 @@ Report need_valid(const std::string& path) {
 // source is refused, at the first such path, before the destination exists.
 // `report` is the source's validation; each W5 it holds is something the
 // copy would leave out (spec section 17).
-void need_whole(const Reader& r, const Report& report, const std::string& src) {
+std::set<std::string> need_whole(const Reader& r, const Report& report, const std::string& src) {
   auto refuse = [&](const std::string& rule, const std::string& path, const std::string& why) {
     throw Error(rule, src + ": " + (path.empty() ? "" : path + ": ") + why +
                           "; write_copy keeps the file's identity and would leave it out, so it "
@@ -59,11 +59,17 @@ void need_whole(const Reader& r, const Report& report, const std::string& src) {
   const File& h = r.file();
   const Schema& s = r.schema();
   if (h.exists("/VTKHDF")) refuse("", "VTKHDF", "a VTKHDF view, which a copy does not carry");
-  // A data file's trained_on is W5, above.
-  if (s.kind == "model") {
-    for (const RawAttr& a : h.attributes("/")) {
-      if (a.name == "evaluated_from") refuse("", "", "evaluated_from belongs to data files");
+  // The schema represents both a missing text attribute and one with the
+  // empty string as "". Remember which were supplied for the full rewrite.
+  std::set<std::string> declared;
+  for (const RawAttr& a : h.attributes("/")) {
+    if (s.kind == "model" && a.name == "evaluated_from") {
+      refuse("", "", "evaluated_from belongs to data files");
     }
+    if (a.name == "generalisation_group" && s.generalisation_group.empty()) {
+      refuse("", "", "generalisation_group names no group label");
+    }
+    if (a.value.kind() == AttrValue::Kind::Str) declared.insert(a.name);
   }
 
   // A copy writes each name of an object as an object of its own.
@@ -177,10 +183,21 @@ void need_whole(const Reader& r, const Report& report, const std::string& src) {
     machinery_only(p, "it");
   }
 
+  auto record = [&](const std::string& p) {
+    auto info = h.dataset_info("/" + p, false);
+    if (info.has_fill_value_set) refuse("", p, "it carries a custom fill value");
+    return info;
+  };
+
   // Model data as the codec of spec section 12 reads it back: it skips
   // machinery and gamut_ names, and writes each array's scales afresh.
   std::function<void(const std::string&, int)> model_data = [&](const std::string& g, int depth) {
+    std::set<std::string> keys;
     for (const RawAttr& a : h.attributes("/" + g)) {
+      keys.insert(a.name);
+      if (a.value.kind() == AttrValue::Kind::Bool && !a.exact_bool) {
+        refuse("", g + "/" + a.name, "a model boolean must be 0 or 1");
+      }
       if (kMachinery.count(a.name) || reserved_name(a.name)) {
         refuse("", g, "model data does not read the attribute " + a.name);
       }
@@ -194,12 +211,13 @@ void need_whole(const Reader& r, const Report& report, const std::string& src) {
     std::set<std::string> array_scales;
     for (const Member& m : members) {
       if (!m.is_dataset || reserved_name(m.name)) continue;
-      const std::size_t rank = h.dataset_shape("/" + g + "/" + m.name).shape.size();
+      const std::size_t rank = record(g + "/" + m.name).shape.size();
       for (std::size_t a = 0; a < rank; ++a) array_scales.insert(scale_name(m.name, a));
     }
     for (const Member& m : members) {
       const std::string p = g + "/" + m.name;
       one_name(m, p);
+      if (keys.count(m.name)) refuse("", p, "one dictionary key names both an attribute and an object");
       if (reserved_name(m.name)) {
         if (!m.is_dataset || !array_scales.count(m.name)) refuse("", p, "model data does not read it");
         bare_scale(p);
@@ -246,7 +264,7 @@ void need_whole(const Reader& r, const Report& report, const std::string& src) {
       const std::string path = "private/" + m.name;
       if (m.kind != LinkKind::Hard) refuse("", path, std::string("it is ") + link_kind_name(m.kind));
       DType t = DType::UInt8;
-      const DsetInfo info = m.is_dataset ? h.dataset_shape("/" + path) : DsetInfo();
+      const DsetInfo info = m.is_dataset ? record(path) : DsetInfo();
       if (!m.is_dataset || info.shape.size() != 1 || !dtype_of(info.type, &t) || t != DType::UInt8) {
         refuse("", path, "a private record is a one-dimensional uint8 dataset, and this is not");
       }
@@ -260,6 +278,7 @@ void need_whole(const Reader& r, const Report& report, const std::string& src) {
       }
     }
   }
+  return declared;
 }
 
 void need_distinct(const std::string& src, const std::string& dst) {
@@ -446,7 +465,8 @@ void copy_rows(const Reader& src, Writer& w, const std::vector<std::int64_t>& ro
 
 // Every declaration of `src` on a new file, with its tables whole (so codes
 // keep their meaning), its notes and private records, its mesh and models.
-std::unique_ptr<Writer> declare_like(const Reader& src, const std::string& dst) {
+std::unique_ptr<Writer> declare_like(const Reader& src, const std::string& dst,
+                                     const std::set<std::string>& declared = {}) {
   const Schema& s = src.schema();
   const Mesh& m = s.mesh;
   const bool model = s.kind == "model";
@@ -460,7 +480,7 @@ std::unique_ptr<Writer> declare_like(const Reader& src, const std::string& dst) 
                            std::make_pair("portion_marking", s.portion_marking),
                            std::make_pair(model ? "trained_on" : "evaluated_from",
                                           model ? s.trained_on : s.evaluated_from)}) {
-      if (!kv.second.empty()) w->set_attribute(kv.first, kv.second);
+      if (!kv.second.empty() || declared.count(kv.first)) w->set_attribute(kv.first, kv.second);
     }
     auto table = [&](const std::string& name) {
       const auto it = s.tables.find(name);
@@ -804,8 +824,8 @@ void write_copy_file(const std::string& src, const std::string& dst) {
   need_distinct(src, dst);
   const Report report = need_valid(src);
   const auto s = Reader::open(src);
-  need_whole(*s, report, src);
-  auto w = declare_like(*s, dst);
+  const auto declared = need_whole(*s, report, src);
+  auto w = declare_like(*s, dst, declared);
   try {
     w->keep_identity(s->schema().file_id, s->schema().created);
     if (s->schema().kind == "data") {

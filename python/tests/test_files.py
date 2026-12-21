@@ -448,9 +448,43 @@ def test_write_copy_keeps_model_data_descriptions(tmp_path):
     assert not gamut.validate(c).findings
 
 
-# Attributes validation does not report and write_copy does not write: the
-# source, the change and the path the refusal names.
+def _fill_record(h, path):
+    """Replace one record with a partially written one of the same type."""
+    d = h[path]
+    scales = list(d.dims[0].values())
+    for scale in scales:
+        d.dims[0].detach_scale(scale)
+    del h[path]
+    record = h.create_dataset(path, d.shape, dtype=d.dtype, fillvalue=17, track_order=True)
+    record[0] = d[0]
+    for scale in scales:
+        record.dims[0].attach_scale(scale)
+
+
+def _nested_collision(h):
+    meta = h["models/fit/meta"]
+    meta.attrs["option"] = np.int64(17)
+    meta.create_group("option")
+
+
+# Accepted sources whose extra declarations the writer cannot represent.
 UNWRITTEN = {
+    "array hides a scalar": (
+        described_model, lambda h: h["models/fit"].attrs.create("coeffs", np.int64(17)),
+        "models/fit/coeffs"),
+    "group hides a scalar": (
+        described_model, lambda h: h["models/fit"].attrs.create("meta", np.int64(17)),
+        "models/fit/meta"),
+    "nested key repeated": (described_model, _nested_collision, "models/fit/meta/option"),
+    "model array with fill": (
+        described_model, lambda h: _fill_record(h, "models/fit/coeffs"), "models/fit/coeffs"),
+    "private record with fill": (
+        whole_source, lambda h: _fill_record(h, "private/log"), "private/log"),
+    "boolean outside 0 and 1": (
+        described_model, lambda h: h["models/fit"].attrs.create("flag", np.int8(2)),
+        "models/fit/flag"),
+    "empty group reference": (
+        whole_source, lambda h: h.attrs.create("generalisation_group", _text("")), ""),
     "attribute on /models": (
         described_model, lambda h: h["models"].attrs.create("description", np.bytes_(b"fits")), "models"),
     "attribute on a model-data array": (
@@ -497,6 +531,20 @@ def test_write_copy_refuses_attributes_it_does_not_write(tmp_path, source, chang
         gamut.write_copy(a, c)
     assert (e.value.rule, e.value.path) == ("", path)
     assert not os.path.exists(c)
+
+
+@pytest.mark.parametrize("make, link", [(whole_source, "evaluated_from"), (described_model, "trained_on")])
+def test_write_copy_distinguishes_empty_attributes_from_absent_ones(tmp_path, make, link):
+    import h5py
+    a, c = str(tmp_path / "a.gamut"), str(tmp_path / "c.gamut")
+    make(a)
+    with h5py.File(a, "r+") as h:
+        h.attrs.create("title", _text(""))
+        h.attrs.create(link, _text(""))
+    gamut.write_copy(a, c)
+    with h5py.File(c) as h:
+        assert h.attrs["title"] == h.attrs[link] == b""
+        assert "license" not in h.attrs
 
 
 def test_write_copy_refuses_labels_on_each_others_tables(tmp_path):

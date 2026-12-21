@@ -121,6 +121,7 @@ struct RawAttr {
   // A scalar whose type is exactly (H5Tequal) H5T_STD_I32LE or
   // H5T_STD_I64LE, its value read without conversion loss.
   bool exact_int = false;
+  bool exact_bool = false;  // a signed byte read as a boolean without changing its value
 };
 
 struct DsetInfo {
