@@ -23,8 +23,8 @@ label may be easier to select.
 
 ## Choose a format
 
-[Build the 3.0 release candidate from source](../install.md) for both
-formats. The published 2.3.2 package has no `gamut.exchange`.
+[Install Gamut 3.0](../install.md) for both formats. The 2.3.2 package
+has no `gamut.exchange`.
 
 - Use `gamut.create` and `gamut.open` for `gamut/1`. Choose it for
   compression, appending runs or reading parts of a large field. The

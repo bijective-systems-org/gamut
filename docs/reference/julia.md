@@ -82,8 +82,8 @@ bounds or on one, negative below them, positive above.
 ## gamut/2 exchange
 
 `GamutFile.Exchange` reads and writes `gamut/2` studies, model contracts
-and predictions, with the package and a core from a checkout of the 3.0.0
-candidate ([installing](../install.md)). The functions above keep
+and predictions, with the package and a core from the same 3.0.0
+release ([installing](../install.md)). The functions above keep
 `gamut/1`.
 
 | Python | Julia, in `GamutFile.Exchange` |

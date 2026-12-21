@@ -6,9 +6,8 @@ The library every language uses is a C++ core behind a C interface,
 interface with the names of the Python package, exceptions for errors and
 standard containers for data; C programs, and other languages that call C,
 use `gamut.h` directly. Both are installed with the library
-([installing](../install.md)). For the 3.0.0 candidate built from
-source, use `find_package(gamut 3.0 REQUIRED)` and link to
-`gamut::gamut`.
+([installing](../install.md)). Use `find_package(gamut 3.0 REQUIRED)`
+and link to `gamut::gamut`.
 
 An example written in C++ has a C++ tab, quoted from a program in
 `examples/cpp`; the [examples](../guide/README.md) say which are.
@@ -235,7 +234,7 @@ The full program is [`examples/c/one_mesh.c`](https://github.com/bijective-syste
 
 ## gamut/2 exchange
 
-A build of the 3.0.0 candidate installs two more headers for `gamut/2`
+Gamut 3.0.0 installs two more headers for `gamut/2`
 studies, model contracts and predictions:
 [`gamut/exchange.h`](https://github.com/bijective-systems-org/gamut/blob/main/formats/gamut2/include/gamut/exchange.h)
 for C and

@@ -8,8 +8,8 @@ Install: `pip install bijective-gamut`, then `import gamut` (Python 3.11 or late
 
 ## Choose the reader before interpreting a file
 
-Build the 3.0 release candidate from source for both formats. The published
-2.3.2 package has no `gamut.exchange`. The examples and CLI commands below
+Install Gamut 3.0 for both formats. The 2.3.2 package has no
+`gamut.exchange`. The examples and CLI commands below
 use `gamut/1`. Its reader and writer stay available. Opening a file does
 not upgrade it. For `gamut/2`, use `from gamut import exchange` with the
 3.0 package. `exchange.identify(path)` reads the declaration. Open with

@@ -195,17 +195,19 @@ C++
 build/exchange_receiver "$out/cpp"
 ```
 
-Rust uses the crate in `rust/gamut` of this checkout. The published
-2.3.2 crate has no `gamut::exchange`. Cargo links the core in
-`GAMUT_LIB_DIR` and records that folder as the program's library path.
+Rust uses the crate in `rust/gamut` of this checkout. The 2.3.2 crate
+has no `gamut::exchange`. Cargo links the core in
+`GAMUT_LIB_DIR`. On Linux and macOS the example records that folder
+as its library path. On Windows put the folder containing `gamut3.dll`
+on `PATH` before running it.
 
 ```bash
 GAMUT_LIB_DIR="$PWD/build" cargo run --manifest-path rust/Cargo.toml \
   -p bijective-gamut --example receiver -- "$out/rust"
 ```
 
-Julia uses the package in `julia/` of this checkout. The published
-2.3.2 package has no `GamutFile.Exchange`.
+Julia uses the package in `julia/` of this checkout. The 2.3.2 package
+has no `GamutFile.Exchange`.
 
 ```bash
 GAMUT_LIBRARY="$lib" julia --project=julia \

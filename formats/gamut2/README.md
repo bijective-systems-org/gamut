@@ -18,8 +18,7 @@ language.
 The languages cover different parts of the interface. The file linked
 for each lists what it offers.
 
-Gamut 3.0.0 is a release candidate built from source. It is the first
-release that reads `gamut/2`. For at least two years after its release,
+Gamut 3.0.0 is the first release that reads `gamut/2`. For at least two years after its release,
 files that later versions write as `gamut/2` stay readable by the 3.0.0
 reader. Files that earlier development builds marked `gamut-draft/2`
 are refused. Ask the producer to write them again.
@@ -1112,7 +1111,7 @@ overwrite an existing file.
 
 ## Not available
 
-The published 2.3.2 packages do not include `gamut/2`. It has no
+The 2.3.2 packages do not include `gamut/2`. It has no
 standalone validator or VTK conversion. It reads whole files and writes
 new files. Compression, in-place updates and automatic transfer of
 `gamut/1` files are unavailable. A file from an earlier development

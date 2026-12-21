@@ -55,7 +55,7 @@ package's own version.
 ## gamut/2 exchange
 
 `gamut.exchange` reads and writes `gamut/2` studies, model contracts and
-predictions. It comes with a package installed from the 3.0.0 candidate
+predictions. It comes with the 3.0.0 package
 ([installing](../install.md)), and `exchange.FORMAT` names the format,
 `gamut/2`. The functions above keep `gamut/1`.
 

@@ -101,7 +101,7 @@ bounds or on one, negative below them, positive above.
 ## gamut/2 exchange
 
 `gamut::exchange` reads and writes `gamut/2` studies, model contracts and
-predictions, in the crate of a checkout of the 3.0.0 candidate
+predictions, in the 3.0.0 crate
 ([installing](../install.md)). The calls above keep `gamut/1`.
 
 | Python | Rust, in `gamut::exchange` |
@@ -140,5 +140,4 @@ explains each step.
 - `study.handle()` gives the open file to the calls of `gamut.h` the
   crate does not cover, through `bijective-gamut-sys` (`gamut_sys`).
 - The crates carry the version of the core they are made for, and are
-  added from the same release tag, or for the untagged 3.0.0 candidate
-  from the same checkout.
+  added from the same release tag.
