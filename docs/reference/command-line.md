@@ -125,18 +125,22 @@ Read and write them through the exchange interface of a language
 ([exchanging studies and models](../guide/exchange.md)).
 
 The native 3.0 package also installs `exchange_migrate`, which
-checks what a `gamut/1` study or model would keep in `gamut/2` and
-converts it when everything it holds can be represented:
+checks what a `gamut/1` study or model would keep in `gamut/2`.
+Inspect the inventory before converting.
 
 ```bash
 exchange_migrate inspect loads.gamut
 exchange_migrate lift loads.gamut loads.nc loads-study-1 > loads.tsv
 ```
 
-`inspect` gives each object a status such as `preserved`, `mapped` or
-`blocked` and changes nothing. `lift` writes a new `gamut/2` file under
-the ID you give and prints a receipt. `restore` checks both files against
-that receipt and writes a `gamut/1` copy with the same meaning. The exit status is 0 on success, 2 for a file that cannot be
-converted and 1 for any other error.
+`inspect` changes nothing. Items marked `preserved` or `mapped` carry
+over. A `source` item, such as the original file ID, stays with the
+original and appears in the receipt. Any `blocked` item prevents conversion.
+
+`lift` writes a new `gamut/2` file under the ID you give and prints a
+receipt. Keep the original. `restore` checks both files against the
+receipt and writes a `gamut/1` copy with the same meaning. The exit
+status is 0 on success, 2 for a file that cannot be converted and 1
+for any other error.
 
 Next: [MATLAB](matlab.md).

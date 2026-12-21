@@ -28,8 +28,9 @@ Julia, Rust and MATLAB packages.
 Append preserves `evaluated_from`. To extend a prediction, write another
 file with the same model file ID and append that file. An ordinary row
 append cannot set the reference or add rows to an existing prediction.
-Evaluation requires a model file ID. Extract refuses private records it
-cannot preserve.
+Evaluation requires a model file ID. Evaluation and append refuse
+malformed prediction references or distribution markings. Extract
+refuses private records it cannot preserve.
 
 Writers check the combined category table size before growing tables.
 A name wider than the current table is written into a replacement before

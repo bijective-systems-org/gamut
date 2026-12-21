@@ -27,15 +27,19 @@ rises within 2.x.
 
 **Released 2.3.2 and the 3.0.0 candidate.** The PyPI wheels, the
 toolbox, the release archives and the versioned examples below install
-the released 2.3.2. Gamut 3.0.0 is a release candidate. For a source build, use the
-core and each language binding from the same commit. Its core library is
+version 2.3.2. To try the 3.0.0 candidate, start at the root of the
+candidate checkout. Build the core and each language binding from that
+same commit. The core library is
 named for its major version (`libgamut3.so`, `libgamut3.dylib`,
 `gamut3.dll`), so software built for Gamut 2 does not find it by name.
 If Python or Julia finds a core of another major version, the error
 names the file to replace.
 
-3.0.0 reads and writes `gamut/1` by default, as 2.3.2 does. It adds
-`gamut/2` for studies, model contracts, requests and predictions through
+3.0.0 reads and writes `gamut/1` by default, as 2.3.2 does.
+Model evaluation changed in every language, and Python no longer
+converts units. The
+3.0.0 section of the [changelog](reference/changelog.md) lists each
+breaking change and what to do. 3.0.0 adds `gamut/2` for studies, model contracts, requests and predictions through
 a separate exchange interface in Python, MATLAB, Julia, C, C++ and Rust.
 The command line stays with `gamut/1`. The end of each tab below names
 the exchange interface, and
@@ -67,10 +71,10 @@ of the label's table, which `xr.open_dataset("polar.gamut",
 group="categories")` holds.
 
 **From a checkout.** On platforms without a wheel, or to build the core
-yourself:
+yourself, from the 2.3.2 release:
 
 ```bash
-git clone https://github.com/bijective-systems-org/gamut.git
+git clone --branch v2.3.2 https://github.com/bijective-systems-org/gamut.git
 cd gamut
 pip install .
 ```
@@ -87,16 +91,22 @@ bash tools/build_deps.sh deps                     # zlib and HDF5, static, in ./
 CMAKE_ARGS="-DGAMUT_STATIC_HDF5=ON -DHDF5_ROOT=$PWD/deps -DZLIB_ROOT=$PWD/deps" pip install .
 ```
 
-**The 3.0.0 candidate.** Installed from a checkout of the candidate, the
-package keeps `gamut.open` and `gamut.create` on `gamut/1` and adds
-`gamut.exchange` for `gamut/2`:
+**The 3.0.0 candidate.** Skip the clone above. From the root of the
+candidate checkout, use the same compiler and HDF5 to build in a fresh
+environment. Keep this environment separate. The candidate reports
+version 3.0.0, so pip may skip an upgrade to the published 3.0.0.
 
 ```bash
-python -c "from gamut import exchange; print(exchange.FORMAT)"
+python -m venv ../gamut-candidate
+source ../gamut-candidate/bin/activate    # ..\gamut-candidate\Scripts\activate on Windows
+python -m pip install .
+python -c "import importlib.metadata as m, gamut; from gamut import exchange; print(m.version('bijective-gamut'), gamut.__version__, gamut.FORMAT, exchange.FORMAT)"
 ```
 
-`exchange.open_study`, `exchange.open_contract` and `exchange.new_study`
-are the entry points ([Python reference](reference/python.md#gamut2-exchange)).
+Expect `3.0.0 3.0.0 gamut/1 gamut/2`. The first two values identify the
+Python package and its core. The last two identify the default and
+exchange formats. `exchange.open_study`, `exchange.open_contract` and
+`exchange.new_study` are the entry points ([Python reference](reference/python.md#gamut2-exchange)).
 
 ///
 
@@ -182,8 +192,12 @@ top of the checkout, for `libgamut3` or `gamut3.dll` in a checkout of
 the 3.0.0 candidate.
 
 **The 3.0.0 candidate.** Used this way from a checkout of the candidate,
-with a core built from it, the `gamut/1` functions are unchanged and
-`GamutFile.Exchange` reads and writes `gamut/2`. `GamutFile.Exchange.open_study`, `open_contract` and
+with a core built from it, the `GamutFile` functions read and write
+`gamut/1` and `GamutFile.Exchange` reads and writes `gamut/2`. Gamut 3
+removes `Nearest`. To evaluate a model, register its implementation
+with `GamutFile.register_model_type`
+([changelog](reference/changelog.md)).
+`GamutFile.Exchange.open_study`, `open_contract` and
 `new_study` are the entry points
 ([Julia reference](reference/julia.md#gamut2-exchange)).
 
@@ -256,8 +270,10 @@ or an rpath. From a checkout, `cargo test` and
 in `rust/gamut` of a checkout by path, such as
 `bijective-gamut = { path = "/path/to/gamut/rust/gamut" }`. Its crates
 link `gamut3`: set `GAMUT_LIB_DIR` to the folder that holds the core
-built from the same checkout, such as `build/`. The `gamut/1` calls are
-unchanged, and `gamut::exchange` reads and writes `gamut/2`.
+built from the same checkout, such as `build/`. The `gamut` calls read
+and write `gamut/1`, and `gamut::exchange` reads and writes `gamut/2`.
+`gamut::evaluate` takes the evaluator as a fourth argument
+([changelog](reference/changelog.md)).
 `gamut::exchange::open`, `open_contract` and `Study::new` are the entry
 points ([Rust reference](reference/rust.md#gamut2-exchange)).
 

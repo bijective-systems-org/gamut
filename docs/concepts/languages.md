@@ -3,9 +3,9 @@
 Every language reads and writes through the same library: a core written
 in C++ that implements the format, writing, reading, selecting rows,
 validating and preparing model inputs, behind a C interface,
-[`gamut.h`](https://github.com/bijective-systems-org/gamut/blob/main/include/gamut/gamut.h),
-which is all the library exports. Each language is a thin layer over that
-interface, C++ included:
+[`gamut.h`](https://github.com/bijective-systems-org/gamut/blob/main/include/gamut/gamut.h).
+Gamut 3 adds a second C interface, `gamut/exchange.h`, for `gamut/2`.
+Each language is a thin layer over these interfaces, C++ included.
 
 ![Python (with the command line), MATLAB, Julia, C++, C and Rust each read and write a .gamut file through the C interface of the one C++ core; Fortran is planned.](../assets/languages.svg#only-light)
 ![Python (with the command line), MATLAB, Julia, C++, C and Rust each read and write a .gamut file through the C interface of the one C++ core; Fortran is planned.](../assets/languages-dark.svg#only-dark)
@@ -17,7 +17,7 @@ interface, C++ included:
 | Julia | `ccall` | the `GamutFile` package, pointed at a release's core or the wheel's |
 | C++ | [`gamut.hpp`](https://github.com/bijective-systems-org/gamut/blob/main/include/gamut/gamut.hpp), a header over `gamut.h` | the core built with CMake |
 | C | `gamut.h` | the core built with CMake |
-| Rust | the `bijective-gamut` crate over `bijective-gamut-sys`, the declarations of `gamut.h` | the crates, linked to a release's core |
+| Rust | the `bijective-gamut` crate over `bijective-gamut-sys`, the declarations of the C interfaces | the crates, linked to a release's core |
 | Command line | the Python package | `gamut` and `gamut-vtk`, installed with the wheel |
 
 ## What that means
@@ -51,7 +51,9 @@ and writes the results. See [models](../guide/07-models.md).
 ## Exchanging studies
 
 Gamut 3 reads and writes `gamut/2` through the same core, with a separate
-interface in each language. The `gamut/1` calls above are unchanged.
+interface in each language. The calls above still read and write
+`gamut/1`. The [changelog](../reference/changelog.md) lists the API
+changes since Gamut 2.
 
 | Language | `gamut/2` interface |
 |---|---|
