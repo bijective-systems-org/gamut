@@ -850,7 +850,7 @@ void test_prediction_file() {
           CHECK(H5Ldelete(f.get(), "/gamut_operators", H5P_DEFAULT) >= 0);
         }) == "X2");
   CHECK(identified() == "X2");
-  // An earlier private attribution, beside the bindings or in their place,
+  // An earlier draft's attribution, beside the bindings or in their place,
   // and an earlier model's payload are refused by identification and by
   // the reader alike, never read as a prediction.
   for (const char* attr : {"gamut_operator", "gamut_input", "gamut_output"}) {

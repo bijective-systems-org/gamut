@@ -90,8 +90,8 @@ const char kModelIdAttr[] = "gamut_model_id";
 const char kModelRevisionAttr[] = "gamut_model_revision";
 const char kQueryIdAttr[] = "gamut_query_id";
 const char kQueryRevisionAttr[] = "gamut_query_revision";
-// Root members of an earlier private model layout, which no file of this
-// draft holds: refused by name, never read.
+// Refuse these members of an earlier draft model layout by name, without
+// reading them.
 const char* const kEarlierModelMembers[] = {"gamut_payload", "gamut_payload_bytes"};
 const char kRow[] = "row";
 // The coordinate dimension of points of each width, 1 to 3, by index

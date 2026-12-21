@@ -422,8 +422,8 @@ GAMUT_API int gamut_exchange_add_constant(gamut_exchange* s, const char* name, c
 /* --- Relations -----------------------------------------------------------------
  * A result may declare which other result it describes (gamut/1 section 6):
  * its uncertainty or its partial derivative with respect to a scalar input.
- * The library records the claim and checks its structure; it computes,
- * converts or judges no value, and infers no relation from names.
+ * The library checks the declaration and the sign of a present standard
+ * deviation. It never infers a relation from names or computes the result.
  *
  * of names the result described: a scalar, array, node or cell quantity of
  * the study, not a constant, an input or itself a relation, with the same

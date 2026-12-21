@@ -70,6 +70,8 @@ outside = GamutFile.outside(answer, "alpha")
 close(answer)
 ```
 
+The example prints the two values of `outside`.
+
 ```text
 degrees outside the fitted range: 0 2
 ```

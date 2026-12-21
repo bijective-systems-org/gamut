@@ -115,7 +115,7 @@ class Writer {
                      const std::vector<std::string>& categories, DType dtype = DType::Int32);
   void declare_result(const Result& r);
   // Codes are stored at `m.dtype`, int32 or int64 (E4). A new MeshLabel is
-  // int32; a copy or a lossless restoration keeps its source's width (§10.1).
+  // int32; a copy or a lossless restoration keeps its source's width (§11.1).
   void declare_mesh_label(const MeshLabel& m,
                           const std::vector<std::string>& categories);
   // The coordinates' units, precision and axis count (1 to 3), before

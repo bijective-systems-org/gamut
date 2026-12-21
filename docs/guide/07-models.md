@@ -317,7 +317,7 @@ std::printf("the model's lift at 2.2 and 7.9 degrees: %.2f %.2f\n", lift(2.2), l
 
 ///
 
-Each prints
+The complete programs print the same lift values.
 
 ```text
 the model's lift at 2.2 and 7.9 degrees: 0.24 0.87

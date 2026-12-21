@@ -1157,9 +1157,8 @@ void set_run_group(Study& study, const std::string& quantity,
                    const std::optional<std::string>& group);
 // Sets or clears the study's generalisation group the same way.
 void set_generalisation_group(Study& study, const std::optional<std::string>& group);
-// The relation of `q` in `study`, a structural claim only: nothing is
-// computed or converted, and no value is judged (a negative std is not
-// refused). Nothing for an empty relation. Otherwise:
+// Check the relation of `q` in `study` without computing it. An empty
+// relation needs no checks. Otherwise:
 // - its form: `of` given (X2); exactly one of a statistic and
 //   with_respect_to (X2); the statistic "std" or "quantile" (X2); q given
 //   for a quantile and only for one (X2), above 0 and below 1 (X7); a
@@ -1170,7 +1169,7 @@ void set_generalisation_group(Study& study, const std::optional<std::string>& gr
 // - what `of` names: another quantity of the study (X3), not a constant,
 //   an input or itself a relation (X3), of the same association, support
 //   and fixed axes in the same order (X3); an uncertainty is in its units
-//   (X9);
+//   (X9). Every present standard deviation is nonnegative (X7);
 // - what with_respect_to names: a quantity of the study (X3) that is a
 //   scalar input, a row quantity without fixed axes declaring a role (X3).
 void check_relation(const Study& study, const Quantity& q);

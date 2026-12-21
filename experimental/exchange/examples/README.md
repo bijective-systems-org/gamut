@@ -250,9 +250,10 @@ an existing prediction is refused. The corrected answer, 108 and
 132.5 W m⁻², is published.
 
 It runs [received.py](received.py) on the three files of the Python
-receiver and checks the marker, marking, units, `station` axis and
-claim it reports. The script must exit 1 for a `gamut/1` file and for a
-file that is not HDF5, and leave every file it reads unchanged.
+receiver and checks the `gamut-draft/2` header, marking, units,
+`station` axis and prediction claim. It also checks that sample readings
+and operator data stay out of the report. The script must exit 1 for a
+`gamut/1` file and for a file that is not HDF5, leaving each file unchanged.
 
 MATLAB can read one folder as a second client. This runs the MATLAB tests
 and then reads `runs.nc`, `model.nc` and `prediction.nc` from the folder.
