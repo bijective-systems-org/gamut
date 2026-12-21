@@ -336,6 +336,9 @@ class File {
 
   std::string dataset_link_name(hid_t object) const;
   void remove_link(const std::string& path);
+  // Renames the link `from` to `to`, where nothing is linked yet. The
+  // object keeps its attached scales, which refer to it, not to a name.
+  void move_link(const std::string& from, const std::string& to);
 
  private:
   void build_object_index() const;

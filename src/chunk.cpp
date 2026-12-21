@@ -25,10 +25,11 @@ std::vector<hsize_t> leading_chunk(std::size_t item,
     return chunk;
   }
   chunk.push_back(1);
+  if (trailing.empty()) return chunk;
   const hsize_t rest = static_cast<hsize_t>(item) * product(trailing, 1);
   hsize_t m = kChunkBytes / rest;
   if (m < 1) m = 1;
-  const hsize_t n = trailing.empty() ? 1 : trailing[0];
+  const hsize_t n = trailing[0];
   chunk.push_back(m < n ? m : n);
   for (std::size_t i = 1; i < trailing.size(); ++i) {
     chunk.push_back(trailing[i] == 0 ? 1 : trailing[i]);

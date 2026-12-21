@@ -797,9 +797,9 @@ marking the result carries: it is not empty, the destination is marked with
 it, and the rows are appended whatever the two files carried. A stated
 marking is checked, and the markings compared, before the destination is
 opened to write. Rows from elsewhere that state a marking (a document) meet
-the same rule. A fixed-length string dataset whose
-new values need a wider width is recreated: its scale is detached, the
-dataset deleted, recreated and the scale reattached.
+the same rule. When a name needs a wider category table,
+the writer fills a replacement beside the old table and attaches the
+scale before removing the old table and renaming the replacement.
 
 ## 12. Model data codec
 
