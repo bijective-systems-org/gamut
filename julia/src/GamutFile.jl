@@ -1141,7 +1141,8 @@ function from_tree(t, prefix="")
             dtype, rank = Ref{Cint}(0), Ref{Cint}(0)
             shape = zeros(Int64, 8)
             @mes gamut_tree_array_info (Ptr{Cvoid}, Cstring, Ref{Cint}, Ref{Cint}, Ptr{Int64}, Cint) t cs(key) dtype rank shape length(shape)
-            T = Dict(2 => Int8, 3 => Int32, 4 => Int64, 6 => Float64)[dtype[]]
+            # uint8 is raw bytes, which only a draft contract's numbers hold.
+            T = Dict(1 => UInt8, 2 => Int8, 3 => Int32, 4 => Int64, 6 => Float64)[dtype[]]
             dims = shape[1:rank[]]
             buf = Vector{T}(undef, prod(dims; init=1))
             @mes gamut_tree_array (Ptr{Cvoid}, Cstring, Ptr{Cvoid}, Int64) t cs(key) pointer(buf) sizeof(buf)
@@ -1318,5 +1319,8 @@ function run_model(m::Study, ev::Ptr{Cvoid}, id, loader, reads)
         GC.@preserve flat shape @mes gamut_evaluation_answer_array (Ptr{Cvoid}, Cstring, Cstring, Cstring, Cstring, Cint, Ptr{Cvoid}, Int64, Cint, Ptr{Int64}) ev cs(id) cs(out) cs(kind) cs(key) DTYPE[eltype(flat)] pointer(flat) length(flat) length(shape) pointer(shape)
     end
 end
+
+# The opt-in gamut-draft/2 exchange; loading it calls nothing in the core.
+include("Exchange.jl")
 
 end # module

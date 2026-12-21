@@ -1,0 +1,300 @@
+# The opt-in gamut-draft/2 exchange from Julia: a study written and read
+# back in its exact shapes, element types and IDs; a model contract
+# inspected without running anything; a request answered by the test and
+# published; and the refusals, which publish nothing. GAMUT_LIBRARY names a
+# core built with -DGAMUT_EXPERIMENTAL_EXCHANGE=ON. With
+# GAMUT_DEFAULT_LIBRARY naming a core built without it, a new process also
+# checks the package against that core.
+using Test
+using GamutFile
+using GamutFile: GamutError
+
+const X = GamutFile.Exchange
+const BIG = Int64(2)^53 + 1                 # no Float64 holds it
+const MARKING = "Example data for the design team"
+const WEIGHTS = [1.5 -0.0 2.0; 0.0 2.5 -1.0]
+const WALL = Float32[300 301 302; 303 304 305; 306 307 308]     # [row, station]
+
+# The error a call raises, or nothing.
+refusal(f) = try f(); nothing catch e; e end
+# The rule a call is refused with ("" when it names none), or nothing when it succeeds.
+rule(f) = (e = refusal(f); e === nothing ? nothing : (e::GamutError).rule)
+published(notice) = isempty(notice) || startswith(notice, "published; ")
+
+mktempdir() do tmp
+    @testset "a core without the draft is named at the first draft call" begin
+        @test X.format() == "gamut-draft/2"
+        @test X.check_draft(GamutFile.HANDLE[], "core") === nothing
+        julia = first(filter(p -> startswith(basename(p), "libjulia"), GamutFile.Libdl.dllist()))
+        e = refusal(() -> X.check_draft(GamutFile.Libdl.dlopen(julia), julia))
+        @test e isa GamutError && occursin("-DGAMUT_EXPERIMENTAL_EXCHANGE=ON", e.message) &&
+              occursin("GAMUT_LIBRARY", e.message)
+        default = get(ENV, "GAMUT_DEFAULT_LIBRARY", "")
+        if isempty(default)
+            @info "GAMUT_DEFAULT_LIBRARY is not set: the check against a default core is skipped"
+        else
+            # gamut/1 works; the first draft call names the build option.
+            script = raw"""
+                using GamutFile
+                p = joinpath(mktempdir(), "t.gamut")
+                GamutFile.create(s -> GamutFile.add_run!(s, Dict("x" => 1.0)), p; writer="t",
+                                 parameters=Dict("x" => "1"))
+                GamutFile.open(f -> f.row_count, p) == 1 || exit(3)
+                e = try GamutFile.Exchange.new_study(); nothing catch x; x end
+                e isa GamutError && occursin("GAMUT_EXPERIMENTAL_EXCHANGE=ON", e.message) || exit(4)
+                """
+            cmd = `$(Base.julia_cmd()) --startup-file=no --project=$(pkgdir(GamutFile)) -e $script`
+            @test success(addenv(cmd, "GAMUT_LIBRARY" => default))
+        end
+    end
+
+    @testset "a study keeps its shapes, element types and IDs" begin
+        path = joinpath(tmp, "bench.nc")
+        response = reshape(collect(1.0:24.0), 2, 3, 4)           # [row, probe, frequency]
+        response[2, 1, 3] = NaN
+        reasons = zeros(UInt8, 2, 3, 4)
+        reasons[2, 1, 3] = X.WITHHELD
+        drive = Float32[1.5 -0.5; 2.5 0.25]                      # [row, direction]
+        X.new_study() do s
+            X.set_text!(s, "file_id", "bench")
+            X.set_revision!(s, 2; parent=1)
+            X.set_text!(s, "marking", MARKING)
+            X.set_notes!(s, Dict("probe" => "blue stripe", "serial" => BIG, "gain" => 0.125))
+            e = refusal(() -> X.set_rows!(s, [7.0, 8.0]))
+            @test e isa GamutError && occursin("Int64", e.message)
+            X.set_rows!(s, Int64[BIG, 7])
+            X.add_support!(s, "probes", "m", Int64[4, 8, 15], [0.0 0.0; 0.5 0.0; 0.0 1.0])
+            X.add_coordinate_axis!(s, "frequency", "Hz", [10.0, 20.0, 40.0, 80.0])
+            X.add_label_axis!(s, "direction", ["axial", "lateral"])
+            add(values; codes=reasons) = X.add_typed_quantity!(s, "response", "mm", values;
+                                                              support="probes", axes=["frequency"], reasons=codes)
+            # Refused before the core reads a value.
+            for (bad, why) in ((permutedims(response, (3, 2, 1)), "(2, 3, 4) required"),
+                               (reshape(response, 2, 12), "(2, 3, 4) required"),
+                               (Float16.(response), "Float64, Float32 or Int64"),
+                               (Int32.(reshape(1:24, 2, 3, 4)), "Float64, Float32 or Int64"))
+                e = refusal(() -> add(bad))
+                @test e isa GamutError && isempty(e.rule) && occursin(why, e.message)
+            end
+            e = refusal(() -> add(response; codes=Int64.(reasons)))
+            @test e isa GamutError && occursin("UInt8", e.message)
+            e = refusal(() -> add(response; codes=permutedims(reasons, (3, 2, 1))))
+            @test e isa GamutError && occursin("(2, 3, 4) required", e.message)
+            # A NaN without its code is the core's to refuse.
+            @test rule(() -> add(response; codes=nothing)) == "X8"
+            @test isempty(X.names(s, X.QUANTITIES))
+            add(response)
+            X.add_typed_quantity!(s, "drive", "N", drive; axes=["direction"])
+            X.add_typed_quantity!(s, "count", "1", Int64[BIG, -5])
+            X.add_constant!(s, "area", "m2", 0.25)
+            @test sort(X.names(s, X.QUANTITIES)) == ["area", "count", "drive", "response"]
+            @test published(X.create(s, path))
+            @test rule(() -> X.create(s, path)) !== nothing        # never replaced
+        end
+
+        @test X.identify(path) == X.STUDY
+        X.open_study(path) do s
+            ids = X.rows(s)
+            @test ids == Int64[BIG, 7] && eltype(ids) == Int64
+            @test X.revision(s) == (2, 1)
+            @test X.text(s, "file_id") == "bench" && X.text(s, "marking") == MARKING
+            @test X.text(s, "title") === nothing
+            @test X.notes(s) == Dict("probe" => "blue stripe", "serial" => BIG, "gain" => 0.125)
+            units, sites, points = X.support(s, "probes")
+            @test units == "m" && sites == [4, 8, 15] && points == [0.0 0.0; 0.5 0.0; 0.0 1.0]
+            @test X.axis(s, "frequency") == ("coordinates", "Hz", [10.0, 20.0, 40.0, 80.0])
+            @test X.axis(s, "direction") == ("labels", "", ["axial", "lateral"])
+            d = X.describe(s, "response")
+            @test d.units == "mm" && d.support == "probes" &&
+                  d.dimensions == [("row", "row", 2), ("sites", "probes", 3), ("axis", "frequency", 4)]
+            values, codes = X.block(s, "response", ids)
+            @test size(values) == (2, 3, 4) && eltype(values) == Float64
+            @test isequal(values, response) && codes == reasons
+            # The core picks each position in its own C-order layout: the value
+            # there is the one given at [row, probe, frequency].
+            for (r, p, k) in ((1, 3, 4), (2, 1, 2), (1, 2, 1), (2, 3, 1))
+                v, _ = X.block(s, "response", ids[r:r]; spans=Dict("probes" => p:p, "frequency" => k:k))
+                @test v == fill(response[r, p, k], 1, 1, 1)
+            end
+            v, c = X.block(s, "response", Int64[7]; spans=(probes=1:1, frequency=3:3))
+            @test isnan(v[1]) && c == fill(X.WITHHELD, 1, 1, 1)
+            # Rows in the caller's order; every dimension kept.
+            v, _ = X.block(s, "response", Int64[7, BIG]; spans=Dict("frequency" => 2:3))
+            @test size(v) == (2, 3, 2) && isequal(v, response[[2, 1], :, 2:3])
+            v, _ = X.block(s, "drive", Int64[7, BIG])
+            @test v == drive[[2, 1], :] && eltype(v) == Float32
+            v, _ = X.block(s, "count", ids)
+            @test v == Int64[BIG, -5] && eltype(v) == Int64 && X.dtype(s, "count") == Int64
+            @test X.constant(s, "area") === 0.25
+            @test refusal(() -> X.constant(s, "count")) isa GamutError
+            @test refusal(() -> X.set_text!(s, "title", "x")) isa GamutError     # read from a file
+        end
+
+        s = X.open_study(path)
+        X.release(s)
+        X.release(s)
+        e = refusal(() -> X.rows(s))
+        @test e isa GamutError && occursin("released", e.message)
+        X.new_study() do s
+            @test refusal(() -> X.set_text!(s, "title", "a\0b")) isa GamutError
+            @test refusal(() -> X.declare_input!(s, "x", "design"; bounds=(0, 1))) isa GamutError
+        end
+    end
+
+    model_path, query_path, result_path = (joinpath(tmp, n) for n in ("model.nc", "query.nc", "prediction.nc"))
+
+    @testset "a contract is inspected without running anything" begin
+        X.new_study() do layout
+            X.set_text!(layout, "marking", MARKING)
+            X.add_support!(layout, "outlet", "m", Int64[81, 14, 62], [0.0 0.0; 1.0 0.0; 2.0 0.0])
+            X.add_index_axis!(layout, "station", 3)
+            X.add_coordinate_axis!(layout, "band", "Hz", [10.0, 20.0, 40.0, 80.0])
+            X.add_typed_quantity!(layout, "speed", "m/s", Float64[])
+            X.declare_input!(layout, "speed", "condition"; bounds=(1.0, 50.0))
+            X.add_typed_quantity!(layout, "wall", "K", zeros(Float32, 0, 3); axes=["station"])
+            X.declare_input!(layout, "wall", "condition"; bounds=(280.0, 500.0))
+            X.add_typed_quantity!(layout, "heat_flux", "W m-2", zeros(0, 3, 4); support="outlet", axes=["band"])
+            X.add_typed_quantity!(layout, "cycles", "1", Int64[])
+            X.add_constant!(layout, "diameter", "m", 0.05)
+            cooling(results; numbers=Dict("calibration" => UInt8[0, 7, 128, 255], "weights" => WEIGHTS)) =
+                X.Operation("cooling", "duct.table/1", ["wall", "speed"], results; numbers,
+                            repr="a table in station order")
+            both = ["heat_flux" => "flux", "cycles" => "n"]
+            @test rule(() -> X.create_contract(layout, "duct-model", 2, [cooling(both[1:1])], model_path)) == "M6"
+            e = refusal(() -> X.create_contract(layout, "duct-model", 2,
+                                                [cooling(both; numbers=Dict("weights" => Float32.(WEIGHTS)))], model_path))
+            @test e isa GamutError && occursin("nothing is converted", e.message)
+            @test !isfile(model_path)
+            @test published(X.create_contract(layout, "duct-model", 2, [cooling(both)], model_path))
+        end
+
+        @test X.identify(model_path) == X.CONTRACT
+        @test refusal(() -> X.open_study(model_path)) isa GamutError
+        X.open_contract(model_path) do model
+            @test X.identity(model) == ("duct-model", 2) && X.parent_revision(model) === nothing
+            ops = X.operations(model)
+            @test length(ops) == 1
+            op = ops[1]
+            @test op.name == "cooling" && op.type == "duct.table/1" && op.repr == "a table in station order"
+            @test op.inputs == ["wall", "speed"]                      # the operation's order
+            @test Set(op.results) == Set(["heat_flux" => "flux", "cycles" => "n"]) && op.numbers === nothing
+            numbers = X.numbers(model, "cooling")
+            @test numbers["calibration"] == UInt8[0, 7, 128, 255] && eltype(numbers["calibration"]) == UInt8
+            @test numbers["weights"] == WEIGHTS && signbit(numbers["weights"][1, 2])
+            @test refusal(() -> X.numbers(model, "heating")) isa GamutError
+            layout = X.layout(model)
+            @test X.row_count(layout) == 0 && X.text(layout, "marking") == MARKING
+            @test X.dtype(layout, "wall") == Float32 && [d[3] for d in X.describe(layout, "wall").dimensions] == [0, 3]
+            @test X.input(layout, "wall") == ("condition", (280.0, 500.0))
+            @test X.input(layout, "heat_flux") === nothing
+            @test X.support(layout, "outlet").site_ids == [81, 14, 62]
+            @test X.constant(layout, "diameter") === 0.05
+            copied = joinpath(tmp, "model-copy.nc")
+            @test published(X.copy(model, copied))
+            @test X.open_contract(X.identity, copied) == ("duct-model", 2)
+            @test rule(() -> X.copy(model, copied)) !== nothing
+        end
+        # A view keeps its contract alive, and is refused once it is released.
+        layout = X.layout(X.open_contract(model_path))
+        GC.gc(); GC.gc()
+        @test X.text(layout, "marking") == MARKING
+        model = X.open_contract(model_path)
+        layout = X.layout(model)
+        X.release(model)
+        e = refusal(() -> X.text(layout, "marking"))
+        @test e isa GamutError && occursin("contract has been released", e.message)
+    end
+
+    @testset "a request is answered by the application" begin
+        X.new_study() do q
+            X.set_text!(q, "file_id", "duct-runs")
+            X.set_revision!(q, 5)
+            X.set_text!(q, "marking", MARKING)
+            X.set_rows!(q, Int64[40, 41, BIG])
+            X.add_index_axis!(q, "station", 3)
+            X.add_typed_quantity!(q, "speed", "m/s", [2.0, NaN, 3.0]; reasons=UInt8[0, X.NOT_OBSERVED, 0])
+            X.add_typed_quantity!(q, "wall", "K", WALL; axes=["station"])
+            @test published(X.create(q, query_path))
+        end
+        model, query = X.open_contract(model_path), X.open_study(query_path)
+        @test rule(() -> X.prepare_request(model, query, Int64[41], "duct-flux", 1)) == "P8"
+        @test rule(() -> X.prepare_request(model, query, Int64[], "duct-flux", 1)) == "P3"
+        @test rule(() -> X.prepare_request(model, query, Int64[40, 40], "duct-flux", 1)) == "P3"
+        @test rule(() -> X.prepare_request(model, query, Int64[40], "duct-runs", 1)) == "P5"
+        request = X.prepare_request(model, query, Int64[BIG, 40], "duct-flux", 1)
+        for handle in (model, query, request, X.layout(model), X.inputs(request))
+            @test_throws ArgumentError copy(handle)
+            @test_throws ArgumentError deepcopy(handle)
+        end
+        # A snapshot: both sources are released before the reply.
+        X.release(model)
+        X.release(query)
+        @test refusal(() -> X.rows(query)) isa GamutError
+        @test X.rows(request) == Int64[BIG, 40]
+        @test X.model(request) == ("duct-model", 2) && X.query(request) == ("duct-runs", 5)
+        @test X.result(request) == ("duct-flux", 1)
+        inputs = X.inputs(request)
+        @test X.text(inputs, "file_id") === nothing && X.rows(inputs) == Int64[BIG, 40]
+        @test X.block(inputs, "speed", X.rows(inputs)).values == [3.0, 2.0]
+        wall = X.block(inputs, "wall", X.rows(inputs)).values
+        @test wall == WALL[[3, 1], :] && eltype(wall) == Float32
+        @test X.constant(inputs, "diameter") === 0.05
+        @test refusal(() -> X.set_text!(inputs, "title", "x")) isa GamutError      # read-only
+        expected = Dict(e.result => e for e in X.expected(request))
+        flux_expected = expected["heat_flux"]
+        @test flux_expected.units == "W m-2" && flux_expected.dtype == Float64
+        @test flux_expected.dimensions == [("row", "row", 2), ("sites", "outlet", 3), ("axis", "band", 4)]
+        @test size(flux_expected) == (2, 3, 4) && flux_expected.entities == [81, 14, 62]
+        @test expected["cycles"].dtype == Int64 && expected["cycles"].entities === nothing &&
+              size(expected["cycles"]) == (2,)
+
+        flux = reshape(collect(0.5:0.5:12.0), 2, 3, 4)          # the application's numbers
+        cycles = Int64[BIG, 4]
+        flux_answer(; units="W m-2", dims=flux_expected.dimensions, entities=Int64[81, 14, 62],
+                    values=flux, result="heat_flux") = X.Answer(result, units, dims, entities, values)
+        count_answer = X.Answer("cycles", "1", [("row", "row", 2)], nothing, cycles)
+        function refused(rows, answers)
+            r = rule(() -> X.publish(request, rows, answers, result_path))
+            @test !isfile(result_path)
+            return r
+        end
+        order = X.rows(request)
+        @test refused(Int64[40, BIG], [flux_answer(), count_answer]) == "P9"
+        @test refused(order, [flux_answer()]) == "P9"
+        @test refused(order, [flux_answer(units="W/m2"), count_answer]) == "P9"
+        @test refused(order, [flux_answer(entities=Int64[62, 14, 81]), count_answer]) == "P9"
+        @test refused(order, [flux_answer(values=Float32.(flux)), count_answer]) == "P9"
+        bad = flux .+ 0.0
+        bad[2, 3, 4] = Inf
+        @test refused(order, [flux_answer(values=bad), count_answer]) == "P6"
+        # Refused before the core reads a value.
+        @test refused(order, [flux_answer(values=permutedims(flux, (3, 2, 1))), count_answer]) == ""
+        @test refused(order, [flux_answer(), X.Answer("cycles", "1", [("row", "row", 2)], nothing, Int32[3, 4])]) == ""
+        @test refused(order, [flux_answer(dims=[("row", "row", 2), ("site", "outlet", 3), ("axis", "band", 4)]),
+                              count_answer]) == ""
+        @test refused(order, [flux_answer(result="heat\0flux"), count_answer]) == ""
+        @test refused(Float64.(order), [flux_answer(), count_answer]) == ""
+        # Corrected, the same request publishes, once.
+        @test published(X.publish(request, order, [count_answer, flux_answer()], result_path))
+        @test rule(() -> X.publish(request, order, [count_answer, flux_answer()], result_path)) !== nothing
+        X.release(request)
+        @test refusal(() -> X.rows(request)) isa GamutError
+        e = refusal(() -> X.rows(inputs))
+        @test e isa GamutError && occursin("request has been released", e.message)
+
+        X.open_study(result_path) do p
+            @test X.rows(p) == Int64[BIG, 40]
+            v, c = X.block(p, "heat_flux", X.rows(p))
+            @test v == flux && all(iszero, c)
+            v, _ = X.block(p, "heat_flux", Int64[40]; spans=Dict("outlet" => 3:3, "band" => 4:4))
+            @test v == fill(flux[2, 3, 4], 1, 1, 1)
+            v, _ = X.block(p, "cycles", X.rows(p))
+            @test v == cycles && eltype(v) == Int64
+            claim = X.attribution(p)
+            @test claim.model == ("duct-model", 2) && claim.query == ("duct-runs", 5)
+            @test [(o.name, o.type, o.inputs) for o in claim.operations] == [("cooling", "duct.table/1", ["wall", "speed"])]
+            @test Set(claim.operations[1].results) == Set(["heat_flux" => "flux", "cycles" => "n"])
+        end
+        @test X.open_study(X.attribution, query_path) === nothing
+    end
+end
