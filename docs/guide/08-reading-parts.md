@@ -157,7 +157,12 @@ pairs a number with its unit, as in `constants={"area": (12.5, "m2")}`.
 - Opening a file reads its structure and attributes only. Nothing else is
   read until it is asked for.
 
-Run it: `python examples/08_selecting_parts.py`, or `parts` from
-`examples/matlab`, `examples/julia` and `examples/cpp`
-([installing](../install.md) says how to run each). Next:
-[combining files](09-combining-files.md).
+Source: [Python](https://github.com/bijective-systems-org/gamut/blob/main/examples/08_selecting_parts.py),
+[MATLAB](https://github.com/bijective-systems-org/gamut/blob/main/examples/matlab/parts.m),
+[Julia](https://github.com/bijective-systems-org/gamut/blob/main/examples/julia/parts.jl),
+[C++](https://github.com/bijective-systems-org/gamut/blob/main/examples/cpp/parts.cpp),
+[Rust](https://github.com/bijective-systems-org/gamut/blob/main/examples/rust/parts.rs).
+[Run the examples](README.md#run-the-examples) with
+`examples/08_selecting_parts.py` in Python or `parts` in the other languages.
+
+Next: [combining files](09-combining-files.md).

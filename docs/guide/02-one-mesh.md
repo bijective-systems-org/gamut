@@ -2,7 +2,7 @@
 
 The cylinder mesh is fixed, so the file stores its points and cells once.
 Each run has a circulation value `gamma` and its own pressure coefficient
-`cp` at every node.
+`cp` at every node. The free stream speed is 1 m/s.
 
 ```plain
 Fixed mesh (576 nodes, 528 cells)
@@ -302,7 +302,12 @@ decompresses only the stored chunks that hold what it asks for.
 - A `per = fixed` mesh's points and cells are written once however many
   runs the file holds.
 
-Run it: `python examples/02_one_mesh.py`, or `one_mesh` from
-`examples/matlab`, `examples/julia` and `examples/cpp`
-([installing](../install.md) says how to run each). Next:
-[geometry families](03-geometry-families.md).
+Source: [Python](https://github.com/bijective-systems-org/gamut/blob/main/examples/02_one_mesh.py),
+[MATLAB](https://github.com/bijective-systems-org/gamut/blob/main/examples/matlab/one_mesh.m),
+[Julia](https://github.com/bijective-systems-org/gamut/blob/main/examples/julia/one_mesh.jl),
+[C++](https://github.com/bijective-systems-org/gamut/blob/main/examples/cpp/one_mesh.cpp),
+[Rust](https://github.com/bijective-systems-org/gamut/blob/main/examples/rust/one_mesh.rs).
+[Run the examples](README.md#run-the-examples) with
+`examples/02_one_mesh.py` in Python or `one_mesh` in the other languages.
+
+Next: [geometry families](03-geometry-families.md).

@@ -280,9 +280,10 @@ name it after your project: `mylab.polynomial`.
 
 ## Using the same model in another language
 
-Run `python examples/07_models.py` first. In the folder where it wrote
-`lift_model.gamut`, each of these programs reads the same coefficients.
-Each supplies its own implementation of `example.polynomial`.
+[Run](README.md#run-the-examples) `examples/07_models.py` with Python first.
+It writes `lift_model.gamut`. Run the Julia, Rust and C++ `models`
+programs, or MATLAB's `evaluate_model`, in that same folder. Each reads the
+same coefficients and supplies its own implementation of `example.polynomial`.
 
 /// tab | Julia
 
@@ -417,5 +418,18 @@ The former `Nearest` classes and automatic evaluation have been removed.
 - A model may read the mesh's coordinates as an input, to predict on new
   geometries, or compute them, as a model of the geometry itself.
 
-See [installing](../install.md) for running the examples.
+Source: [Python](https://github.com/bijective-systems-org/gamut/blob/main/examples/07_models.py),
+[MATLAB](https://github.com/bijective-systems-org/gamut/blob/main/examples/matlab/models.m),
+[Julia](https://github.com/bijective-systems-org/gamut/blob/main/examples/julia/models.jl),
+[C++](https://github.com/bijective-systems-org/gamut/blob/main/examples/cpp/models.cpp),
+[Rust](https://github.com/bijective-systems-org/gamut/blob/main/examples/rust/models.rs).
+[Run the examples](README.md#run-the-examples) with
+`examples/07_models.py` in Python or `models` in the other languages.
+The Julia, C++ and Rust programs need the
+[Python model file](#using-the-same-model-in-another-language).
+MATLAB's `models` writes its own, so run it in a separate empty folder.
+Both MATLAB programs need
+[`Polynomial.m`](https://github.com/bijective-systems-org/gamut/blob/main/examples/matlab/Polynomial.m)
+on the path, which adding `examples/matlab` provides.
+
 Next: [reading parts](08-reading-parts.md).

@@ -248,6 +248,12 @@ lists the cases.
   C++ and Rust return a report with `ok`, `errors` and `warnings`, MATLAB and
   Julia the findings, each with its severity.
 
-Run it: `python examples/09_combining_files.py`, or `combining` from
-`examples/matlab`, `examples/julia` and `examples/cpp`
-([installing](../install.md) says how to run each). Next: [VTK](10-vtk.md).
+Source: [Python](https://github.com/bijective-systems-org/gamut/blob/main/examples/09_combining_files.py),
+[MATLAB](https://github.com/bijective-systems-org/gamut/blob/main/examples/matlab/combining.m),
+[Julia](https://github.com/bijective-systems-org/gamut/blob/main/examples/julia/combining.jl),
+[C++](https://github.com/bijective-systems-org/gamut/blob/main/examples/cpp/combining.cpp),
+[Rust](https://github.com/bijective-systems-org/gamut/blob/main/examples/rust/combining.rs).
+[Run the examples](README.md#run-the-examples) with
+`examples/09_combining_files.py` in Python or `combining` in the other languages.
+
+Next: [VTK](10-vtk.md).

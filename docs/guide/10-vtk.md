@@ -80,4 +80,8 @@ written back: ['run_000.vtu', 'run_001.vtu', 'run_002.vtu']
 - `to_pyvista(study, row)` and `from_pyvista(mesh)` in `gamut.vtk` are
   the bridge, and a worked example for a converter from another format.
 
-Run it: `python examples/10_vtk.py`. Next: [the command line](../reference/command-line.md).
+Source: [Python](https://github.com/bijective-systems-org/gamut/blob/main/examples/10_vtk.py).
+[Run the examples](README.md#run-the-examples) with `examples/10_vtk.py`
+after installing the `vtk` extra. It creates `runs/` and `back/` in the current folder.
+
+Next: [the command line](../reference/command-line.md).
