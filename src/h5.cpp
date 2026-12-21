@@ -355,6 +355,12 @@ bool is_spec_string(const AttrType& t) {
          t.scalar_dataspace;
 }
 
+bool is_spec_text(const RawAttr& a) {
+  const std::string& text = a.value.as_text();
+  return !a.too_large && is_spec_string(a.type) && a.value.kind() == AttrValue::Kind::Str &&
+         valid_utf8(text) && a.type.size == std::max<std::size_t>(1, text.size());
+}
+
 bool is_spec_int64(const AttrType& t) {
   return t.klass == H5T_INTEGER && t.size == 8 && t.is_signed &&
          t.order == H5T_ORDER_LE && t.scalar_dataspace;
@@ -571,13 +577,16 @@ std::vector<Member> File::members(const std::string& path) const {
 
 namespace {
 
-// Every attribute of an open object (see File::attributes).
-std::vector<RawAttr> attributes_of(hid_t object_id) {
+// Read just one declaration when choosing a reader or opening for append.
+std::vector<RawAttr> attributes_of(hid_t object_id, const char* only = nullptr) {
   std::vector<RawAttr> out;
   std::vector<std::string> names;
-  hsize_t at = 0;
-  H5Aiterate2(object_id, H5_INDEX_NAME, H5_ITER_INC, &at, collect_attr_name,
-              &names);
+  if (only != nullptr) {
+    names.emplace_back(only);
+  } else {
+    hsize_t at = 0;
+    H5Aiterate2(object_id, H5_INDEX_NAME, H5_ITER_INC, &at, collect_attr_name, &names);
+  }
   for (const std::string& attr_name : names) {
     Id attr(H5Aopen(object_id, attr_name.c_str(), H5P_DEFAULT));
     if (!attr.valid()) continue;
@@ -640,9 +649,9 @@ std::vector<RawAttr> attributes_of(hid_t object_id) {
 
 }  // namespace
 
-std::vector<RawAttr> File::attributes(const std::string& path) const {
+std::vector<RawAttr> File::attributes(const std::string& path, const char* only) const {
   if (link_kind(path) != LinkKind::Hard) return {};
-  return attributes_of(open_object(id_.get(), path, &failed_).get());
+  return attributes_of(open_object(id_.get(), path, &failed_).get(), only);
 }
 
 

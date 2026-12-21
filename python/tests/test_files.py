@@ -296,6 +296,26 @@ def _text(value):
     return np.array(raw, dtype=h5py.string_dtype("utf-8", max(1, len(raw))))
 
 
+@pytest.mark.parametrize("reference", [np.int64(1), np.array([b"a", b"b"])])
+def test_unreadable_parent_is_not_an_ordinary_append_target(tmp_path, reference):
+    import h5py
+    dst, src = tmp_path / "dst.gamut", tmp_path / "src.gamut"
+    for path in (dst, src):
+        whole_source(str(path))
+    with h5py.File(dst, "r+") as h:
+        h.attrs.create("evaluated_from", reference)
+    before = dst.read_bytes()
+    with pytest.raises(gamut.GamutError, match="evaluated_from"):
+        gamut.open(str(dst), mode="a")
+    with pytest.raises(gamut.GamutError, match="evaluated_from"):
+        gamut.append(str(dst), str(src), marking="replacement")
+    assert dst.read_bytes() == before
+    with h5py.File(dst, "r+") as h:
+        del h.attrs["evaluated_from"]
+        h.attrs.create("evaluated_from", _text(""))
+    assert gamut.append(str(dst), str(src)) == 1
+
+
 def _unused_table(h):
     import h5py
     scale = h.create_dataset("category_extra", shape=(1,), maxshape=(None,), dtype=">f4",
@@ -465,6 +485,22 @@ def _fill_record(h, path):
     record[0] = d[0]
     for scale in scales:
         record.dims[0].attach_scale(scale)
+
+
+def test_extract_distinguishes_missing_private_from_a_record_at_the_root(tmp_path):
+    import h5py
+    src, out = tmp_path / "study.gamut", tmp_path / "subset.gamut"
+    timed_source(str(src))
+    with h5py.File(src, "r+") as h:
+        if "private" in h:
+            del h["private"]
+    gamut.extract(str(src), str(out), [0])
+    assert out.is_file()
+    with h5py.File(src, "r+") as h:
+        h.create_dataset("private", data=np.array([1, 2, 3], dtype=np.uint8))
+    with pytest.raises(gamut.GamutError, match="private records require a group") as exc:
+        gamut.extract(str(src), str(tmp_path / "missing" / "out.gamut"), [0])
+    assert exc.value.path == "private"
 
 
 def test_extract_refuses_private_fill_before_creating_output(tmp_path):

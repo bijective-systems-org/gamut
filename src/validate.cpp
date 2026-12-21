@@ -216,13 +216,7 @@ void Validator::check_attrs(const Object& o, const AttrSpec& spec) {
     }
     bool good = false;
     switch (it->second) {
-      case Kind::S: {
-        const std::string text = a.raw_bytes.empty() ? a.value.as_text() : strip_nul(a.raw_bytes);
-        // Sized to its UTF-8 bytes, 1 for the empty string (§9.2).
-        good = is_spec_string(a.type) && valid_utf8(text) &&
-               a.type.size == std::max<std::size_t>(1, text.size());
-        break;
-      }
+      case Kind::S: good = is_spec_text(a); break;
       case Kind::F: good = is_spec_float64(a.type); break;
       case Kind::I: good = is_spec_int64(a.type); break;
       case Kind::Bits: good = is_spec_int64(a.type) || is_spec_int32(a.type); break;

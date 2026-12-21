@@ -439,6 +439,13 @@ std::unique_ptr<Writer> Writer::open_append(const std::string& path,
          "runs are appended to data files, and \"" + path + "\" is a model file");
     // A model's answers take rows only from the same model file's answers,
     // and other files take none of them.
+    const htri_t present = H5Aexists_by_name(f.get(), "/", "evaluated_from", H5P_DEFAULT);
+    need(present >= 0, "E3", "cannot check evaluated_from", "evaluated_from");
+    if (present > 0) {
+      const auto ref = f.attributes("/", "evaluated_from");
+      need(ref.size() == 1 && is_spec_text(ref.front()), "E3",
+           "evaluated_from must be a scalar UTF-8 string", "evaluated_from");
+    }
     const std::string& has = w->schema_.evaluated_from;
     if (has != evaluated_from) {
       throw Error("", evaluated_from.empty()

@@ -46,7 +46,8 @@ using Refuse = std::function<void(const std::string&, const std::string&, const 
 // /private would be left out: `refuse` is called at the first such path,
 // before the destination exists.
 void need_private_copyable(const File& h, const Refuse& refuse) {
-  if (!h.is_group("/private")) return;
+  if (!h.exists("/private")) return;
+  if (!h.is_group("/private")) refuse("", "private", "private records require a group");
   for (const RawAttr& a : h.attributes("/private")) {
     refuse("", "private", "it carries the attribute " + a.name + ", and private records are datasets");
   }

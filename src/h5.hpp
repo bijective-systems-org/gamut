@@ -262,7 +262,7 @@ class File {
   // it; empty when it cannot be read.
   std::string object_key(const std::string& path) const;
 
-  std::vector<RawAttr> attributes(const std::string& path) const;
+  std::vector<RawAttr> attributes(const std::string& path, const char* only = nullptr) const;
   // `scales = false` skips the dimension-scale lookups, for reads.
   DsetInfo dataset_info(const std::string& path, bool scales = true) const;
   // Only the type and the shape (with maxshape): what opening a file needs,
@@ -375,6 +375,7 @@ FilterPipeline pipeline_of(const DsetInfo& info);
 Id string_type(std::size_t size);
 hid_t memory_type(DType t);
 bool is_spec_string(const AttrType& t);
+bool is_spec_text(const RawAttr& a);
 bool is_spec_int64(const AttrType& t);
 bool is_spec_int32(const AttrType& t);
 bool is_spec_float64(const AttrType& t);
