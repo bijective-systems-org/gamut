@@ -126,7 +126,7 @@ another approach is faster.
 | Python 3.11 or later | `pip install bijective-gamut` |
 | MATLAB R2023b or later | open `Gamut.mltbx` from the [latest release](https://github.com/bijective-systems-org/gamut/releases/latest) |
 | Julia 1.10 or later | `Pkg.add(url="https://github.com/bijective-systems-org/gamut", subdir="julia", rev="v3.0.0")`, with `GAMUT_LIBRARY` set to the 3.0.0 library file |
-| C++ and C | Use `find_package(gamut 3.0 REQUIRED)` and link `gamut::gamut`. Include `gamut/gamut.hpp` (C++17) or `gamut/gamut.h` (C) |
+| C++ and C | Build and install with CMake, then use `find_package(gamut 3.0 REQUIRED)` and link `gamut::gamut`. Include `gamut/gamut.hpp` (C++17) or `gamut/gamut.h` (C) |
 | Rust 1.70 or later | `bijective-gamut = { git = "https://github.com/bijective-systems-org/gamut", tag = "v3.0.0" }`, with `GAMUT_LIB_DIR` set to the 3.0.0 archive's `lib/` directory |
 
 In Python, install `bijective-gamut`, then `import gamut`; the PyPI project

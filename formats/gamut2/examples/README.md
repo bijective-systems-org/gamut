@@ -153,8 +153,10 @@ prediction duct-flux revision 1, rows in the requested order
 
 These commands use one shell at the repository root on macOS. You need
 a C++17 compiler and the Python package installed as in the
-[quickstart](../README.md#quickstart). The Rust example needs Rust 1.70
-or later, the Julia example Julia 1.10 or later. On Linux use
+[quickstart](../README.md#quickstart). Use stable Rust for the example.
+Its development dependencies can require a newer compiler than the
+library's Rust 1.70 minimum. The Julia example needs Julia 1.10 or later.
+On Linux use
 `libgamut3.so` in place of `libgamut3.dylib`.
 
 For all five receivers, use a build with its own copy of HDF5 so it
