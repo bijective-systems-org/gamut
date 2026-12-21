@@ -12,22 +12,22 @@ JSON result with the machine and the versions.
 pip install "bijective-gamut[vtk]" h5py netCDF4 xarray zarr pyarrow
 
 # A study on one mesh (any gamut file with a shared mesh):
-python bench/shared_mesh.py run STUDY.gamut WORK_DIR bench/results/NAME.json
+python bench/shared_mesh.py run STUDY.gamut WORK_DIR WORK_DIR/NAME.json
 
 # A folder of VTK runs on their own meshes; this fetches 100 runs of
 # AirfRANS (1.5 GB) by range requests from its 10 GB zip:
 python bench/airfrans.py AIRFRANS_DIR
-python bench/changing_mesh.py run AIRFRANS_DIR WORK_DIR bench/results/airfrans.json
+python bench/changing_mesh.py run AIRFRANS_DIR WORK_DIR WORK_DIR/airfrans.json
 
 # The page's tables and figures, from bench/results/:
 python bench/figures.py
 ```
 
-Both scripts check agreement by comparing one number per read across
+Both scripts skip *Open* and compare one number per data read across
 formats, within a relative tolerance of 10⁻⁹ plus an absolute tolerance of
 10⁻⁸. The number is a sum of the values read, except in the condition query
 of `changing_mesh.py`, which sums the chosen row indices and reads no
-result. These checks do not compare arrays in order.
+field data. These checks do not compare arrays in order.
 
 `shared_mesh.py` reads the pressure coefficient by default. Its options
 choose other reads for another study, and `--help` lists them. The capsule
@@ -58,7 +58,7 @@ It writes each study, reads it the common ways and validates it, and saves
 the times as JSON. Run it once for each build of the core you compare.
 
 ```bash
-python bench/scaling.py WORK_DIR bench/results/scaling-NAME.json
+python bench/scaling.py WORK_DIR WORK_DIR/scaling-NAME.json
 ```
 
 ## Native simulation formats
@@ -87,7 +87,7 @@ export CGNS_INDEX_BYTES=8        # cgsize_t in that installation's cgnstypes.h
 export EXODUS_LIBRARY=/path/to/libexodus
 export EXODUS_API_VERSION=904   # EX_API_VERS_NODOT in that exodusII.h
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
-python bench/study_formats.py run naca4412.gamut WORK_DIR bench/results/xfoil_native.json \
+python bench/study_formats.py run naca4412.gamut WORK_DIR WORK_DIR/xfoil_native.json \
   --field cp --scalar cl --row 100 --node 12 --region 0:80 \
   --where 'alpha > 5 and reynolds > 1000000'
 ```
@@ -107,7 +107,7 @@ that input:
 
 ```bash
 python bench/triangulate_quads.py capsule.gamut capsule-triangles.gamut > preparation.json
-python bench/study_formats.py run capsule-triangles.gamut WORK_DIR bench/results/capsule_tri_native.json
+python bench/study_formats.py run capsule-triangles.gamut WORK_DIR WORK_DIR/capsule_tri_native.json
 ```
 
 The preparation receipt records both hashes and the split order. No solver

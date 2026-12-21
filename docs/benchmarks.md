@@ -61,9 +61,10 @@ Historical measurement with Gamut 1.1.0 at source commit `58ef5b1`. Recorded in 
 
 Gamut and compressed Exodus II occupy about the same space. Gamut reads
 the pressure coefficient of one run and queries this run table faster than
-Exodus II and CGNS in these implementations. Reading a node across every
-run is expensive for Gamut's default chunks, and the four-thread read
-reduces that cost. The matched h5py row shows the fixed interface cost on
+Exodus II and CGNS in these implementations. With native defaults,
+Exodus II reads a node and a region across all runs faster than Gamut
+on one thread. Gamut's four-thread reads reduce that cost. Both Exodus II
+settings and CGNS write faster. The matched h5py row shows the fixed interface cost on
 small reads and the similar decoding cost on large ones.
 
 PhysicsNeMo-Mesh cannot represent this quadrilateral mesh, because its mesh
@@ -229,7 +230,7 @@ export CGNS_INDEX_BYTES=8          # sizeof(cgsize_t), from cgnstypes.h
 export EXODUS_LIBRARY=/path/to/libexodus
 export EXODUS_API_VERSION=904     # EX_API_VERS_NODOT, from exodusII.h
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
-python bench/study_formats.py run naca4412.gamut WORK_DIR bench/results/xfoil_native.json \
+python bench/study_formats.py run naca4412.gamut WORK_DIR WORK_DIR/xfoil_native.json \
   --field cp --scalar cl --row 100 --node 12 --region 0:80 \
   --where 'alpha > 5 and reynolds > 1000000'
 ```
@@ -245,7 +246,7 @@ formats on it:
 
 ```bash
 python bench/triangulate_quads.py capsule.gamut capsule-triangles.gamut > preparation.json
-python bench/study_formats.py run capsule-triangles.gamut WORK_DIR bench/results/capsule_tri_native.json
+python bench/study_formats.py run capsule-triangles.gamut WORK_DIR WORK_DIR/capsule_tri_native.json
 ```
 
 Preparation checks the complete retained arrays and records the source and
@@ -291,13 +292,13 @@ meshes, and a mesh per run. `bench/airfrans.py` fetches the same subset.
 
 ## Size on disk
 
-<p align="center"><img src="assets/bench-size.svg" alt="Size on disk of each format, relative to the folder of VTK files, measured with Gamut 1.0.0.dev0" width="680"></p>
+<p align="center"><a href="assets/bench-size.svg"><img src="assets/bench-size.svg" alt="Size on disk of each format, relative to the folder of VTK files, measured with Gamut 1.0.0.dev0" width="680"></a></p>
 
 ## Reads
 
-<p align="center"><img src="assets/bench-one-node.svg" alt="Time to read the pressure coefficient at one node across every run of the capsule family, by format, measured with Gamut 1.0.0.dev0" width="680"></p>
+<p align="center"><a href="assets/bench-one-node.svg"><img src="assets/bench-one-node.svg" alt="Time to read the pressure coefficient at one node across every run of the capsule family, by format, measured with Gamut 1.0.0.dev0" width="680"></a></p>
 
-<p align="center"><img src="assets/bench-one-run.svg" alt="Time to read one run's points and pressure from AirfRANS, by format, measured with Gamut 1.0.0.dev0" width="680"></p>
+<p align="center"><a href="assets/bench-one-run.svg"><img src="assets/bench-one-run.svg" alt="Time to read one run's points and pressure from AirfRANS, by format, measured with Gamut 1.0.0.dev0" width="680"></a></p>
 
 ### The capsule family
 
@@ -384,10 +385,10 @@ The reads differ between the two studies:
 | A region, every run | `pressure_coefficient` at nodes 0–671 in all 1364 runs | Not measured |
 | Runs by condition | Chooses runs with `mach > 20 and alpha > 0`, then reads and sums `axial_force_coefficient` | Chooses runs with `inflow_speed > 50 and angle_of_attack > 5`, then sums their row indices |
 
-The AirfRANS condition query reads the two condition columns and no
-pressure or other result. The inflow speed is in m/s and the angle in
-degrees. For the VTK folder, PyVista loads each run's whole file, with
-every array, before the benchmark takes the values it needs.
+The AirfRANS query uses the inflow speed in m/s and the angle in degrees.
+It reads no field data. In the VTK folder, pandas parses the full
+`parameters.csv` table. For the single-run read, PyVista loads the
+entire VTK file before the benchmark takes the values it needs.
 
 ### Timing
 
@@ -411,8 +412,9 @@ retained results.
 
 ### Agreement checks
 
-After timing, the benchmark compares one number per read across formats. It
-does not compare the arrays in order. The numbers must agree within a
+After timing, the benchmark compares one number per data read across
+formats. It skips *Open* and compares sums. A change in array order can
+leave a sum unchanged. The numbers must agree within a
 relative tolerance of 10⁻⁹ plus an absolute tolerance of 10⁻⁸.
 
 For the capsule family each number is the sum of the values read. The
