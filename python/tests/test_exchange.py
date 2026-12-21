@@ -1,6 +1,7 @@
 """The opt-in draft through the installed package: a contract applied to
 rows of a study after both are closed, answers checked by the core before
-publication, views that end with their owner, and the gamut/1 layer left
+publication, views that end with their owner, correspondences read back
+pair by pair, and the gamut/1 layer left
 as it was. Without the draft in the core, gamut still works and
 gamut.exchange says how to get it."""
 
@@ -267,6 +268,48 @@ def test_views_end_with_their_owner(tmp_path):
     runs.release()
     with pytest.raises(ValueError, match="study has been released"):
         runs.rows()
+
+
+@needs_draft
+def test_a_correspondence_keeps_its_pairs_by_id(tmp_path):
+    # 5 and 9 are sites of both supports and are paired across, never with
+    # themselves; inner's 2^53 + 1 is outlet's 4.
+    inner = np.array([9, LARGE, 5], dtype=np.int64)
+    start = np.array([LARGE, 5, 9], dtype=np.int64)
+    end = np.array([4, 9, 5], dtype=np.int64)
+    points = np.array([[0.0, 0.0], [1.0, 0.0], [2.0, 0.0]])
+    path = tmp_path / "paired.nc"
+    with exchange.new_study() as study:
+        study.set_text("marking", MARKING)
+        study.set_rows(ROWS)
+        study.add_typed_quantity("speed", "m/s", SPEED)
+        study.add_support("inner", "m", inner, points)
+        study.add_support("outlet", "m", OUTLET, points)
+        assert study.names(exchange.CORRESPONDENCES) == []
+        empty = np.empty(0, dtype=np.int64)
+        with pytest.raises(exchange.ExchangeError) as e:
+            study.add_correspondence("seam", "inner", "outlet", empty, empty)
+        assert e.value.rule == "X7"
+        strided = np.array([LARGE, 0, 5, 0, 9], dtype=np.int64)[::2]
+        for error, args in ((ValueError, ("se\0am", "inner", "outlet", start, end)),
+                            (ValueError, ("seam", "inner", "out\0let", start, end)),
+                            (ValueError, ("seam", "inner", "outlet", start, end[:2].copy())),
+                            (ValueError, ("seam", "inner", "outlet", strided, end)),
+                            (ValueError, ("seam", "inner", "outlet", start.reshape(1, 3), end)),
+                            (TypeError, ("seam", "inner", "outlet", start.astype(np.int32), end))):
+            with pytest.raises(error):
+                study.add_correspondence(*args)
+        assert study.names(exchange.CORRESPONDENCES) == []
+        study.add_correspondence("seam", "inner", "outlet", start, end)
+        study.create(path)
+    with exchange.open_study(path) as study:
+        assert study.names(exchange.CORRESPONDENCES) == ["seam"]
+        seam = study.correspondence("seam")
+        assert seam.from_support == "inner" and seam.to_support == "outlet"
+        for stored, given in ((seam.from_sites, start), (seam.to_sites, end)):
+            assert stored.dtype == np.int64 and stored.tolist() == given.tolist()
+        with pytest.raises(exchange.ExchangeError, match="no correspondence"):
+            study.correspondence("inner")
 
 
 def gamut1_unchanged(folder: Path) -> None:

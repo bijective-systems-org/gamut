@@ -33,7 +33,7 @@ import numpy as np
 
 NAME_SIZE = 256  # GAMUT_EXCHANGE_NAME_SIZE
 TEXT_SIZE = 65536  # GAMUT_EXCHANGE_TEXT_SIZE
-SUPPORTS, QUANTITIES, AXES, ROW_LABELS, MESH_LABELS = 1, 2, 4, 5, 6
+SUPPORTS, QUANTITIES, CORRESPONDENCES, AXES, ROW_LABELS, MESH_LABELS = 1, 2, 3, 4, 5, 6
 # GAMUT_EXCHANGE_PRESENT, _NOT_OBSERVED, _FAILED, _WITHHELD, _UNSPECIFIED
 PRESENT, NOT_OBSERVED, FAILED, WITHHELD, UNSPECIFIED = 0, 1, 2, 3, 4
 REASON_NAMES = {PRESENT: "present", NOT_OBSERVED: "not observed", FAILED: "failed",
@@ -70,6 +70,16 @@ class MovingSupport(NamedTuple):
     points: np.ndarray
     selectors: np.ndarray
     group: str | None
+
+
+class Correspondence(NamedTuple):
+    """The claim that site from_sites[k] of from_support is site to_sites[k]
+    of to_support. Pairs relate sites by ID, never by position."""
+
+    from_support: str
+    to_support: str
+    from_sites: np.ndarray
+    to_sites: np.ndarray
 
 
 class Cells(NamedTuple):
@@ -349,6 +359,10 @@ _SIGNATURES = {
     "gamut_exchange_axis": (C.c_int, [_H, _I64, _BUF, _SZ, _INTP, _BUF, _SZ, _I64P, _ERR]),
     "gamut_exchange_axis_coordinates": (C.c_int, [_H, _I64, _F64P, _I64, _ERR]),
     "gamut_exchange_axis_label": (C.c_int, [_H, _I64, _I64, _BUF, _SZ, _SZP, _ERR]),
+    "gamut_exchange_add_correspondence": (C.c_int, [_H, _S, _S, _S, _I64P, _I64P, _I64, _ERR]),
+    "gamut_exchange_correspondence": (
+        C.c_int, [_H, _I64, _BUF, _SZ, _BUF, _SZ, _BUF, _SZ, _I64P, _ERR]),
+    "gamut_exchange_correspondence_pairs": (C.c_int, [_H, _I64, _I64P, _I64P, _I64, _ERR]),
     "gamut_tree_new": (C.c_int, [_HP, _ERR]),
     "gamut_tree_free": (None, [_H]),
     "gamut_tree_set_array": (C.c_int, [_H, _S, C.c_int, C.c_void_p, _I64, C.c_int, _I64P, _ERR]),
@@ -831,6 +845,20 @@ class Study(_Handle):
         self._call("gamut_exchange_add_label_axis", _text(name, "name"), _strings(encoded),
                    len(encoded))
 
+    def add_correspondence(self, name: str, from_support: str, to_support: str,
+                           from_sites: np.ndarray, to_sites: np.ndarray) -> None:
+        """Pair k claims that site from_sites[k] of from_support is site
+        to_sites[k] of to_support. Both are int64 site IDs, one per pair."""
+        _array(from_sites, np.int64, 1, f"{name} from site IDs")
+        _array(to_sites, np.int64, 1, f"{name} to site IDs")
+        # C reads both lists at one count.
+        if from_sites.size != to_sites.size:
+            raise ValueError(f"{name}: {from_sites.size} from site IDs and {to_sites.size} to "
+                             "site IDs given; each pair holds one of each")
+        self._call("gamut_exchange_add_correspondence", _text(name, "name"),
+                   _text(from_support, "from support"), _text(to_support, "to support"),
+                   _i64p(from_sites), _i64p(to_sites), from_sites.size)
+
     def add_typed_quantity(self, name: str, units: str, values: np.ndarray,
                            axes: tuple[str, ...] = (), support: str | None = None,
                            reasons: np.ndarray | None = None) -> None:
@@ -1151,11 +1179,13 @@ class Study(_Handle):
         return ids
 
     def names(self, what: int) -> list[str]:
-        """The names of the supports (SUPPORTS), quantities (QUANTITIES) or
-        fixed axes (AXES), row labels (ROW_LABELS) or mesh labels (MESH_LABELS)."""
+        """The names of the supports (SUPPORTS), quantities (QUANTITIES),
+        correspondences (CORRESPONDENCES), fixed axes (AXES), row labels
+        (ROW_LABELS) or mesh labels (MESH_LABELS)."""
         fn, rest = {
             SUPPORTS: ("gamut_exchange_support_info", [None, 0, None, None, None, None]),
             QUANTITIES: ("gamut_exchange_quantity_info", [None, 0, None, 0, None, None]),
+            CORRESPONDENCES: ("gamut_exchange_correspondence", [None, 0, None, 0, None]),
             ROW_LABELS: ("gamut_exchange_row_label", [None, 0, None, None, None]),
             MESH_LABELS: ("gamut_exchange_mesh_label", [None, 0, None, None, None, None]),
             AXES: ("gamut_exchange_axis", [None, None, 0, None]),
@@ -1302,6 +1332,20 @@ class Study(_Handle):
                 self._call("gamut_exchange_axis_label", i, k, label, NAME_SIZE, C.byref(length))
                 positions.append(label.raw[: length.value].decode("utf-8"))
         return kind_name, units.value.decode("utf-8"), positions
+
+    def correspondence(self, name: str) -> Correspondence:
+        """A correspondence, its pairs in stored order."""
+        i = self._find(CORRESPONDENCES, name)
+        start, end = C.create_string_buffer(NAME_SIZE), C.create_string_buffer(NAME_SIZE)
+        n = _I64()
+        self._call("gamut_exchange_correspondence", i, None, 0, start, NAME_SIZE, end, NAME_SIZE,
+                   C.byref(n))
+        from_sites = np.empty(n.value, dtype=np.int64)
+        to_sites = np.empty(n.value, dtype=np.int64)
+        self._call("gamut_exchange_correspondence_pairs", i, _i64p(from_sites), _i64p(to_sites),
+                   n.value)
+        return Correspondence(start.value.decode("utf-8"), end.value.decode("utf-8"),
+                              from_sites, to_sites)
 
     def describe(self, name: str) -> tuple[str, str | None, list[tuple[str, str, int]]]:
         """(units, support or None, dimensions) of any quantity. Each

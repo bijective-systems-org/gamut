@@ -26,11 +26,12 @@ from __future__ import annotations
 import os
 
 from . import _lib
-from ._exchange import (AXES, CONTRACT, FAILED, MESH_LABELS, NOT_OBSERVED, PRESENT,
-                        QUANTITIES, REASON_NAMES, ROW_LABELS, STUDY, SUPPORTS, UNSPECIFIED,
-                        V1_DATA, V1_MODEL, WITHHELD, Answer, Attribution, Cells, ChangingBlock,
-                        ChangingCells, Contract, ExchangeError, Expected, Library, MeshLabel,
-                        MovingSupport, Operation, Request, Study, safe)
+from ._exchange import (AXES, CONTRACT, CORRESPONDENCES, FAILED, MESH_LABELS, NOT_OBSERVED,
+                        PRESENT, QUANTITIES, REASON_NAMES, ROW_LABELS, STUDY, SUPPORTS,
+                        UNSPECIFIED, V1_DATA, V1_MODEL, WITHHELD, Answer, Attribution, Cells,
+                        ChangingBlock, ChangingCells, Contract, Correspondence, ExchangeError,
+                        Expected, Library, MeshLabel, MovingSupport, Operation, Request, Study,
+                        safe)
 
 
 def _bind(dll, path: str) -> Library:
@@ -79,9 +80,9 @@ def identify(path: str | os.PathLike[str]) -> int:
     return _library.identify(path)
 
 
-__all__ = ["AXES", "CONTRACT", "FAILED", "FORMAT", "MESH_LABELS", "NOT_OBSERVED", "PRESENT",
-           "QUANTITIES", "REASON_NAMES", "ROW_LABELS", "STUDY", "SUPPORTS", "UNSPECIFIED",
-           "V1_DATA", "V1_MODEL", "WITHHELD", "Answer", "Attribution", "Cells", "ChangingBlock",
-           "ChangingCells", "Contract", "ExchangeError", "Expected", "MeshLabel", "MovingSupport",
-           "Operation", "Request", "Study", "identify", "new_study", "open_contract",
-           "open_study", "safe"]
+__all__ = ["AXES", "CONTRACT", "CORRESPONDENCES", "FAILED", "FORMAT", "MESH_LABELS",
+           "NOT_OBSERVED", "PRESENT", "QUANTITIES", "REASON_NAMES", "ROW_LABELS", "STUDY",
+           "SUPPORTS", "UNSPECIFIED", "V1_DATA", "V1_MODEL", "WITHHELD", "Answer", "Attribution",
+           "Cells", "ChangingBlock", "ChangingCells", "Contract", "Correspondence",
+           "ExchangeError", "Expected", "MeshLabel", "MovingSupport", "Operation", "Request",
+           "Study", "identify", "new_study", "open_contract", "open_study", "safe"]
