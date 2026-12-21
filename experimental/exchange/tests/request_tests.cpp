@@ -1,7 +1,8 @@
 // Preparing a prediction from a model contract: the inputs every operation
 // takes, matched in a query by declaration and selected for the requested
-// rows in the caller's order, before any evaluator runs. Nothing is read
-// from or written to a file.
+// rows in the caller's order, before any evaluator runs, and the answers
+// matched to the results. Nothing is read from or written to a file.
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -9,9 +10,12 @@
 #include <numeric>
 #include <optional>
 #include <string>
+#include <utility>
+#include <variant>
 #include <vector>
 
 #include "contract.hpp"
+#include "publish.hpp"
 #include "request.hpp"
 #include "study.hpp"
 #include "types.hpp"
@@ -147,10 +151,11 @@ ex::RowLabel category(const std::string& name, const std::vector<std::string>& c
 // A duct surrogate of two operations taking inputs of every kind, some
 // shared, in different orders: "a" takes a station profile, the scalar
 // load, the material and the float32 inflow at the inlet's sites, and gives
-// the deflection by mode; "b" takes the heat on the wall's one cell, the
-// material, the load, the wall temperature at its sites and an int64
-// temperature, and gives the outflow at the outlet. The thickness is a
-// constant taken by neither.
+// the deflection by mode, its std under the same key and its derivative in
+// the load; "b" takes the heat on the wall's one cell, the material, the
+// load, the wall temperature at its sites and an int64 temperature, and
+// gives the float32 outflow at the outlet, the flux on the wall's cell and
+// an int64 cycle count. The thickness is a constant taken by neither.
 ex::Contract duct() {
   ex::Contract c;
   ex::Study& s = c.layout;
@@ -167,6 +172,14 @@ ex::Contract duct() {
   profile.axes = {"station"};
   ex::Quantity deflection = quantity("deflection", "m");
   deflection.axes = {"mode"};
+  ex::Quantity spread = deflection;
+  spread.name = "deflection_std";
+  spread.relation.of = "deflection";
+  spread.relation.statistic = ex::kStdStatistic;
+  ex::Quantity slope = quantity("deflection_slope", "m/N");
+  slope.axes = {"mode"};
+  slope.relation.of = "deflection";
+  slope.relation.with_respect_to = "load";
   ex::Quantity thickness = quantity("thickness", "m");
   thickness.association = ex::Association::Constant;
   thickness.values = std::vector<double>{0.02};
@@ -177,18 +190,24 @@ ex::Contract duct() {
                   field("wall_t", "K", ex::Association::Node, "wall"),
                   field("heat", "W", ex::Association::Cell, "wall"),
                   deflection,
-                  field("outflow", "m/s", ex::Association::Node, "outlet"),
+                  spread,
+                  slope,
+                  field("outflow", "m/s", ex::Association::Node, "outlet", DType::Float32),
+                  field("flux", "W", ex::Association::Cell, "wall"),
+                  quantity("cycles", "1", DType::Int64),
                   thickness};
   s.labels = {category("material", {"steel", "aluminium"})};
 
   ex::Operation a;
   a.type = "duct.a/1";
+  a.repr = "duct surrogate, part a";
   a.inputs = {"profile", "load", "material", "inflow"};
-  a.outputs = {{"deflection", "mean"}};
+  a.outputs = {{"deflection", "mean"}, {"deflection_std", "mean"}, {"deflection_slope", "slope"}};
+  a.numbers["gain"] = gamut_core::internal::Value::real(2.5);
   ex::Operation b;
   b.type = "duct.b/1";
   b.inputs = {"heat", "material", "load", "wall_t", "temperature"};
-  b.outputs = {{"outflow", "q"}};
+  b.outputs = {{"outflow", "q"}, {"flux", "flux"}, {"cycles", "n"}};
   c.operations = {{"a", a}, {"b", b}};
   return c;
 }
@@ -474,8 +493,10 @@ void test_scalar_only() {
 }
 
 // The whole domain, results included, is decided for the requested rows
-// before anything is sized: a result over 2^24 bins fits 1 row and not 32,
-// whatever the inputs hold.
+// before anything is sized. A float64 result over 2^24 bins holds 2^28
+// values for 16 rows, within the limit per quantity, and 2^31 bytes, which
+// the rows and the other quantities take over the total; 14 rows fit, and
+// the request holds the result's declaration, never 14 x 2^24 values.
 void test_result_limits() {
   ex::Contract model = flow_fit();
   ex::Axis bins;
@@ -488,13 +509,176 @@ void test_result_limits() {
   model.layout.quantities.push_back(spectrum);
   model.operations.at("solve").outputs["spectrum"] = "s";
   CHECK(outcome([&] { ex::validate_contract(model); }) == "ok");
-  const ex::Study query = flow_runs(32);
-  std::vector<std::int64_t> all(32);
-  std::iota(all.begin(), all.end(), std::int64_t(0));
-  CHECK(outcome([&] { ex::select_inputs(model, query, all); }) == "X11");
+  CHECK(16 * ex::kMaxAxisLength == ex::kMaxValues);
+  CHECK(16 * ex::kMaxAxisLength * sizeof(double) == ex::kMaxTotalBytes);
+  const ex::Study query = flow_runs(16);
+  std::vector<std::int64_t> rows(16);
+  std::iota(rows.begin(), rows.end(), std::int64_t(0));
+  CHECK(outcome([&] { ex::select_inputs(model, query, rows); }) == "X11");
+  rows.resize(14);
   ex::Study in;
-  CHECK(outcome([&] { in = ex::select_inputs(model, query, {31}); }) == "ok");
+  CHECK(outcome([&] { in = ex::select_inputs(model, query, rows); }) == "ok");
   CHECK(in.axes.empty() && in.quantities.size() == 1);
+  CHECK(outcome([&] { const ex::Request r(model, query, rows, "flow-prediction", 1); }) == "ok");
+}
+
+// --- answers ----------------------------------------------------------------------
+
+// Rows 42 and 40 of the runs requested from the duct, for a result of its
+// own identity, from sources that end with this call.
+ex::Request duct_request() { return ex::Request(duct(), runs(), {42, 40}, "duct-prediction", 1); }
+
+template <class T>
+ex::Borrowed<T> view(const std::vector<T>& v) {
+  return {v.data(), v.size()};
+}
+
+// What an evaluator returns for the duct request.
+struct Returned {
+  std::vector<std::int64_t> rows = {42, 40};
+  std::vector<std::int64_t> outlet = {0, 1, 2};
+  std::vector<std::int64_t> cells = {7};
+  std::vector<double> deflection = {0.25, -0.0, 0.5, 0.75};
+  std::vector<double> spread = {0.01, 0.02, 0.03, 0.04};
+  std::vector<double> slope = {1e-4, 2e-4, 3e-4, 4e-4};
+  std::vector<float> outflow = {1.5f, -0.0f, 2.5f, 3.5f, 4.5f, 5.5f};
+  std::vector<double> flux = {6.5, 7.5};
+  std::vector<std::int64_t> cycles = {9007199254740993LL, -1};
+};
+
+// One answer per result, in the layout's order, viewing `r`.
+std::vector<ex::Answer> answers(const Returned& r) {
+  const ex::Dimension row{ex::DimensionRole::Row, "row", 2};
+  const ex::Dimension mode{ex::DimensionRole::Axis, "mode", 2};
+  return {{"deflection", "m", {row, mode}, {}, view(r.deflection)},
+          {"deflection_std", "m", {row, mode}, {}, view(r.spread)},
+          {"deflection_slope", "m/N", {row, mode}, {}, view(r.slope)},
+          {"outflow", "m/s", {row, {ex::DimensionRole::Sites, "outlet", 3}}, view(r.outlet),
+           view(r.outflow)},
+          {"flux", "W", {row, {ex::DimensionRole::Cells, "wall", 1}}, view(r.cells), view(r.flux)},
+          {"cycles", "1", {row}, {}, view(r.cycles)}};
+}
+
+// The outcome of answering `request` after `change`, which edits what is
+// returned in place and the answers viewing it.
+template <class F>
+std::string answered(const ex::Request& request, F change) {
+  Returned r;
+  std::vector<ex::Answer> a = answers(r);
+  change(r, a);
+  return outcome([&] { request.answered(view(r.rows), a); });
+}
+
+// The request keeps the identities, the bindings and the selection, and
+// none of the operations' numbers.
+void test_request() {
+  const ex::Request request = duct_request();
+  const ex::Request::Identity& id = request.identity();
+  CHECK(id.model_id == "duct-surrogate" && id.model_revision == 2);
+  CHECK(id.query_id == "duct-runs" && id.query_revision == 5);
+  CHECK(id.result_id == "duct-prediction" && id.result_revision == 1);
+  CHECK(ex::same_study(request.inputs(), ex::select_inputs(duct(), runs(), {42, 40})));
+  const ex::Contract model = duct();
+  CHECK(request.operations().size() == model.operations.size());
+  for (const auto& op : request.operations()) {
+    const ex::Operation& source = model.operations.at(op.first);
+    CHECK(op.second.type == source.type && op.second.inputs == source.inputs &&
+          op.second.outputs == source.outputs);
+    CHECK(!op.second.repr && op.second.numbers.empty());
+  }
+  const auto made = [](const std::string& result_id, std::int64_t revision) {
+    return outcome([&] { const ex::Request r(duct(), runs(), {42, 40}, result_id, revision); });
+  };
+  CHECK(made("duct-surrogate", 3) == "P5");
+  CHECK(made("duct-runs", 6) == "P5");
+  CHECK(made("duct-prediction", 0) == "X10");
+}
+
+// Every result once, by name, with the values as given, beside the inputs
+// and the declarations the layout gives; no identity.
+void test_answer() {
+  const ex::Request request = duct_request();
+  const Returned r;
+  ex::Study out;
+  CHECK(outcome([&] { out = request.answered(view(r.rows), answers(r)); }) == "ok");
+  CHECK((out.rows == std::vector<std::int64_t>{42, 40}));
+  CHECK(!out.metadata.file_id && !out.metadata.revision && !out.attribution);
+  CHECK(out.metadata.marking == std::optional<std::string>("internal"));
+  CHECK((names(out.quantities) ==
+         std::vector<std::string>{"load", "profile", "temperature", "inflow", "wall_t", "heat",
+                                  "thickness", "deflection", "deflection_std", "deflection_slope",
+                                  "outflow", "flux", "cycles"}));
+  CHECK((names(out.supports) == std::vector<std::string>{"inlet", "wall", "outlet"}));
+  CHECK((names(out.axes) == std::vector<std::string>{"station", "mode"}));
+  CHECK((names(out.labels) == std::vector<std::string>{"material"}));
+  // Bit for bit, in the declared type: -0 and 2^53 + 1 included.
+  CHECK(ex::same_bits(*out.find_quantity("deflection")->values.as<double>(), r.deflection));
+  const auto* outflow = out.find_quantity("outflow")->values.as<float>();
+  CHECK(outflow != nullptr && ex::same_bits(*outflow, r.outflow));
+  const auto* cycles = out.find_quantity("cycles")->values.as<std::int64_t>();
+  CHECK(cycles != nullptr && *cycles == r.cycles);
+  CHECK(out.find_quantity("deflection_std")->relation.statistic == ex::kStdStatistic);
+  CHECK(out.find_quantity("deflection_slope")->relation.with_respect_to == "load");
+  CHECK((out.find_axis("mode")->labels == std::vector<std::string>{"bend", "twist"}));
+  CHECK(outcome([&] { ex::validate(out); }) == "ok");
+  // Matched by name, whatever the answers' order.
+  std::vector<ex::Answer> reversed = answers(r);
+  std::reverse(reversed.begin(), reversed.end());
+  CHECK(outcome([&] {
+          if (!ex::same_study(request.answered(view(r.rows), reversed), out)) {
+            throw gamut_core::Error("", "another study");
+          }
+        }) == "ok");
+}
+
+void test_answer_refused() {
+  using Answers = std::vector<ex::Answer>;
+  const ex::Request request = duct_request();
+  // Every result once by its name; "mean" is an output key two share.
+  CHECK(answered(request, [](Returned&, Answers& a) { a.pop_back(); }) == "P9");
+  CHECK(answered(request, [](Returned&, Answers& a) { a.push_back(a[1]); }) == "P9");
+  CHECK(answered(request, [](Returned&, Answers& a) { a[0].result = "mean"; }) == "P9");
+  // The rows and each field's entities in the request's order, complete.
+  CHECK(answered(request, [](Returned& r, Answers&) { std::swap(r.rows[0], r.rows[1]); }) == "P9");
+  CHECK(answered(request, [](Returned& r, Answers&) { std::swap(r.outlet[0], r.outlet[1]); }) ==
+        "P9");
+  CHECK(answered(request, [](Returned&, Answers& a) { a[3].entities.size = 2; }) == "P9");
+  CHECK(answered(request, [](Returned& r, Answers& a) { a[5].entities = view(r.cells); }) == "P9");
+  // Dimensions by role and name as well as extent: a wall cell's extent as
+  // sites, another support's sites or an axis of the outlet's extent, the
+  // dimensions reversed, an axis left out.
+  CHECK(answered(request, [](Returned&, Answers& a) {
+          a[4].dims[1].role = ex::DimensionRole::Sites;
+        }) == "P9");
+  CHECK(answered(request, [](Returned&, Answers& a) { a[3].dims[1].name = "inlet"; }) == "P9");
+  CHECK(answered(request, [](Returned&, Answers& a) {
+          a[3].dims[1] = {ex::DimensionRole::Axis, "station", 3};
+        }) == "P9");
+  CHECK(answered(request, [](Returned&, Answers& a) { std::swap(a[0].dims[0], a[0].dims[1]); }) ==
+        "P9");
+  CHECK(answered(request, [](Returned&, Answers& a) { a[0].dims.pop_back(); }) == "P9");
+  // Units, types and counts as declared: nothing is converted.
+  CHECK(answered(request, [](Returned&, Answers& a) { a[3].units = "km/h"; }) == "P9");
+  const std::vector<double> wide(6, 1.5);
+  CHECK(answered(request, [&](Returned&, Answers& a) { a[3].values = view(wide); }) == "P9");
+  const std::vector<double> real = {1, 2};
+  CHECK(answered(request, [&](Returned&, Answers& a) { a[5].values = view(real); }) == "P9");
+  CHECK(answered(request, [](Returned&, Answers& a) {
+          std::get<ex::Borrowed<double>>(a[0].values).size = 3;
+        }) == "P9");
+  // Every value present, in its own type.
+  CHECK(answered(request, [](Returned& r, Answers&) { r.flux[1] = kNan; }) == "P6");
+  CHECK(answered(request, [](Returned& r, Answers&) { r.outflow[5] = ex::kNetcdfFillFloat; }) ==
+        "P6");
+  CHECK(answered(request, [](Returned& r, Answers&) { r.cycles[0] = ex::kNetcdfFillInt64; }) ==
+        "P6");
+  // No value is read before every answer is matched.
+  CHECK(answered(request, [](Returned& r, Answers& a) {
+          r.flux[1] = kNan;
+          a.pop_back();
+        }) == "P9");
+  // Each refusal left the request to be answered again.
+  CHECK(answered(request, [](Returned&, Answers&) {}) == "ok");
 }
 
 }  // namespace
@@ -508,6 +692,9 @@ int main() {
   test_labels();
   test_scalar_only();
   test_result_limits();
+  test_request();
+  test_answer();
+  test_answer_refused();
   std::printf("exchange_request_tests: %d checks, %d failures\n", g_checks, g_failures);
   return g_failures == 0 ? 0 : 1;
 }

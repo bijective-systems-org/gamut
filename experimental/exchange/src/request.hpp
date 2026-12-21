@@ -1,11 +1,16 @@
 // The request step of a prediction from a model contract (SPEC.md sections
 // 7.4 and 8): the inputs its operations take, matched in a query and
-// selected for the rows a caller names. Nothing is evaluated, converted or
-// answered here. Internal.
+// selected for the rows a caller names, and the answers checked against
+// the results they declare. Nothing is evaluated, converted or written
+// here. Internal.
 #ifndef GAMUT_EXCHANGE_REQUEST_HPP
 #define GAMUT_EXCHANGE_REQUEST_HPP
 
+#include <cstddef>
 #include <cstdint>
+#include <map>
+#include <string>
+#include <variant>
 #include <vector>
 
 #include "contract.hpp"
@@ -48,6 +53,94 @@ namespace exchange {
 // operations: each operation's own input order stays in the contract.
 Study select_inputs(const Contract& model, const Study& query,
                     const std::vector<std::int64_t>& rows);
+
+// `size` values of T at `data`, which the caller keeps for the call: what a
+// C caller passes, a pointer and a count.
+template <class T>
+struct Borrowed {
+  using value_type = T;
+  const T* data = nullptr;
+  std::size_t size = 0;
+};
+
+// Values of one element type; the alternative held is the type.
+using AnswerValues = std::variant<Borrowed<double>, Borrowed<float>, Borrowed<std::int64_t>>;
+
+// One result's answer, borrowed for the call. `result` names a result the
+// layout declares, never an operation's output key, which results may
+// share. `dims` are its dimensions in order as QuantityShape gives them,
+// the row dimension first; `entities` a field's site IDs, or cell IDs for a
+// cell result, in order, and none for a row result; `values` its values in
+// C order.
+struct Answer {
+  std::string result;
+  std::string units;
+  std::vector<Dimension> dims;
+  Borrowed<std::int64_t> entities;
+  AnswerValues values;
+};
+
+// A prediction prepared from a model contract and a query: the inputs
+// select_inputs selects, the results every operation is to give and the
+// identities a published prediction names. It owns all it holds, so it
+// outlives the model and the query, and nothing in it changes once made. It
+// keeps each operation's type, inputs and outputs, never its repr or
+// numbers, and each result's declaration, never a value. The evaluator is
+// the application's and runs outside.
+class Request {
+ public:
+  // The sources' file_id and revision as they hold them, and the result's
+  // as the caller gives it. The marking, the model's and the query's alike,
+  // is that of inputs().
+  struct Identity {
+    std::string model_id;
+    std::int64_t model_revision = 0;
+    std::string query_id;
+    std::int64_t query_revision = 0;
+    std::string result_id;
+    std::int64_t result_revision = 0;
+  };
+
+  // The request to apply `model` to `rows` of `query`, both valid as
+  // select_inputs requires, for a result identified as `result_id` at
+  // `result_revision`. The result's identity is decided first: legal (X10)
+  // and neither the model's file_id nor the query's (P5); then the request,
+  // as select_inputs decides it, its results' size included (X11). No
+  // result's values are sized here.
+  Request(const Contract& model, const Study& query, const std::vector<std::int64_t>& rows,
+          const std::string& result_id, std::int64_t result_revision);
+
+  const Identity& identity() const { return identity_; }
+  const std::map<std::string, Operation>& operations() const { return operations_; }
+  // What select_inputs selects, held once.
+  const Study& inputs() const { return inputs_; }
+
+  // The complete content of a prediction from `answers`, one per result of
+  // every operation, in any order, and `rows`, the row IDs of all of them.
+  // Decided in this order, before any value is read: the rows are the
+  // request's in order (P9); each answer names a result once (P9) and has
+  // its units, element type, dimensions in order (role, name and extent
+  // each), entity IDs in order and value count (P9); every result is
+  // answered (P9). Then every value is present: finite and not the netCDF
+  // fill value of its type (P6). Nothing is converted or realigned.
+  //
+  // Returns inputs(), then the supports and axes only results use and the
+  // results with the values given, each in the layout's order, validated.
+  // It has no file_id, revision or attribution: publication takes those
+  // from identity(). A refusal leaves the request as it was, to be answered
+  // again. Nothing shows which software computed the values or that they
+  // belong to the rows and entities beside them.
+  Study answered(Borrowed<std::int64_t> rows, const std::vector<Answer>& answers) const;
+
+ private:
+  Identity identity_;
+  std::map<std::string, Operation> operations_;
+  Study inputs_;
+  // The results' declarations, and the supports and axes only they use.
+  Study results_;
+  // Each result's shape for the request's rows, beside results_.quantities.
+  std::vector<QuantityShape> shapes_;
+};
 
 }  // namespace exchange
 }  // namespace gamut_core

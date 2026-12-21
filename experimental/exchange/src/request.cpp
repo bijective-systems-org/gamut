@@ -1,6 +1,7 @@
 // The request step of a prediction from a model contract: the query's
 // inputs matched to the contract's declarations and selected for the
-// requested rows. Nothing here evaluates, converts or realigns.
+// requested rows, and the answers matched to its results. Nothing here
+// evaluates, converts or realigns.
 #include "request.hpp"
 
 #include <algorithm>
@@ -200,6 +201,95 @@ QuantityValues take_rows(const Input& in, const std::vector<std::size_t>& at) {
   });
 }
 
+// IDs an answer gives against those the request holds, in order (P9).
+void check_ids(const Borrowed<std::int64_t>& given, const std::vector<std::int64_t>& want,
+               const std::string& what, const std::string& path) {
+  need(given.size == want.size(), "P9",
+       path + ": the answer gives " + count(given.size) + " " + what + " and the request has " +
+           count(want.size()),
+       path);
+  if (want.empty()) return;
+  need(given.data != nullptr, "", "the pointer to the " + what + " is NULL", path);
+  const auto at = std::mismatch(want.begin(), want.end(), given.data);
+  if (at.first == want.end()) return;
+  throw Error("P9",
+              path + ": the answer gives " + format_i64(*at.second) + " at position " +
+                  count(static_cast<std::uint64_t>(at.first - want.begin())) + " of its " + what +
+                  " and the request has " + format_i64(*at.first) +
+                  "; an answer is given in the request's order, never realigned",
+              path);
+}
+
+const char* role_name(DimensionRole role) {
+  switch (role) {
+    case DimensionRole::Row: return "the rows";
+    case DimensionRole::Sites: return "the sites of";
+    case DimensionRole::Cells: return "the cells of";
+    case DimensionRole::Axis: return "the axis";
+    case DimensionRole::Samples: return "the samples of";
+    case DimensionRole::CellSamples: return "the cell samples of";
+  }
+  return "an unknown dimension";
+}
+
+std::string described(const Dimension& d) {
+  return std::string(role_name(d.role)) + " " + quoted(d.name) + " of " + count(d.extent);
+}
+
+template <class T>
+using Element = typename std::decay_t<T>::value_type;
+
+// Everything of an answer but its values, which are not read.
+void check_binding(const Answer& a, const Quantity& want, const QuantityShape& shape,
+                   const std::vector<std::int64_t>& entities) {
+  const std::string qp = quantity_path(want.name);
+  need(a.units == want.units, "P9",
+       qp + " is answered in " + quoted(a.units) + " and declared in " + quoted(want.units) +
+           "; nothing is converted",
+       qp);
+  const DType dtype =
+      std::visit([](const auto& v) { return value_dtype<Element<decltype(v)>>(); }, a.values);
+  need(dtype == want.values.dtype(), "P9",
+       qp + " is answered with " + dtype_name(dtype) + " values and declared " +
+           dtype_name(want.values.dtype()) + "; nothing is converted",
+       qp);
+  need(a.dims.size() == shape.dims.size(), "P9",
+       qp + " is answered with " + count(a.dims.size()) + " dimensions and has " +
+           count(shape.dims.size()),
+       qp);
+  for (std::size_t k = 0; k < a.dims.size(); ++k) {
+    const Dimension& got = a.dims[k];
+    const Dimension& dim = shape.dims[k];
+    if (got.role == dim.role && got.name == dim.name && got.extent == dim.extent) continue;
+    // Decided by role and name as well as extent, which could match.
+    throw Error("P9",
+                qp + ": dimension " + count(k) + " is " + described(got) + " in the answer and " +
+                    described(dim) + " in the result",
+                qp);
+  }
+  check_ids(a.entities, entities,
+            want.association == Association::Cell ? "cell IDs" : "site IDs", qp);
+  // The request's own extents, bounded when it was made.
+  const std::size_t n = std::visit([](const auto& v) { return v.size; }, a.values);
+  need(n == shape.size.values(), "P9",
+       qp + " is answered with " + count(n) + " values and its dimensions hold " +
+           count(shape.size.values()),
+       qp);
+  const bool null = std::visit([](const auto& v) { return v.data == nullptr; }, a.values);
+  need(n == 0 || !null, "", "the pointer to the values of " + quoted(want.name) + " is NULL", qp);
+}
+
+// Every value present, as check_value decides a stored one: a prediction
+// misses no value (P6).
+template <class T>
+void check_given(const Borrowed<T>& v, const std::string& path) {
+  try {
+    for (std::size_t i = 0; i < v.size; ++i) check_value(v.data[i], kPresent, i, path);
+  } catch (const Error& e) {
+    throw Error("P6", e.what(), path);
+  }
+}
+
 }  // namespace
 
 Study select_inputs(const Contract& model, const Study& query,
@@ -278,6 +368,100 @@ Study select_inputs(const Contract& model, const Study& query,
     l.codes.reserve(at.size());
     for (const std::size_t r : at) l.codes.push_back(pair.second->codes[r]);
     out.labels.push_back(std::move(l));
+  }
+  validate(out);
+  return out;
+}
+
+Request::Request(const Contract& model, const Study& query, const std::vector<std::int64_t>& rows,
+                 const std::string& result_id, std::int64_t result_revision) {
+  const Study& layout = model.layout;
+  const Metadata& mm = layout.metadata;
+  const Metadata& qm = query.metadata;
+  require_model_identity(mm);
+  Metadata result;
+  result.file_id = result_id;
+  result.revision = result_revision;
+  check_metadata(result);
+  need(result_id != *mm.file_id && qm.file_id != result_id, "P5",
+       "the result's file_id " + quoted(result_id) +
+           " is the model's or the query's; a prediction is a new study with its own identity",
+       "file_id");
+  inputs_ = select_inputs(model, query, rows);
+  identity_ = {*mm.file_id, *mm.revision, *qm.file_id, *qm.revision, result_id, result_revision};
+
+  std::set<std::string> given;
+  for (const auto& op : model.operations) {
+    Operation& kept = operations_[op.first];
+    kept.type = op.second.type;
+    kept.inputs = op.second.inputs;
+    kept.outputs = op.second.outputs;
+    for (const auto& out : op.second.outputs) given.insert(out.first);
+  }
+  std::set<std::string> supports;
+  std::set<std::string> axes;
+  for (const Quantity& q : layout.quantities) {
+    if (given.count(q.name) == 0) continue;
+    shapes_.push_back(shape_of(layout, q, rows.size()));
+    results_.quantities.push_back(q);
+    if (!q.support.empty() && !inputs_.find_support(q.support)) supports.insert(q.support);
+    for (const std::string& a : q.axes) {
+      if (!inputs_.find_axis(a)) axes.insert(a);
+    }
+  }
+  for (const Support& s : layout.supports) {
+    if (supports.count(s.name) != 0) results_.supports.push_back(s);
+  }
+  for (const Axis& a : layout.axes) {
+    if (axes.count(a.name) != 0) results_.axes.push_back(a);
+  }
+}
+
+Study Request::answered(Borrowed<std::int64_t> rows, const std::vector<Answer>& answers) const {
+  check_ids(rows, inputs_.rows, "row IDs", "row");
+  const std::vector<Quantity>& results = results_.quantities;
+  std::vector<const Answer*> by_result(results.size(), nullptr);
+  for (const Answer& a : answers) {
+    const std::string qp = quantity_path(a.result);
+    const auto it = std::find_if(results.begin(), results.end(),
+                                 [&](const Quantity& q) { return q.name == a.result; });
+    need(it != results.end(), "P9",
+         "the answer is for " + quoted(a.result) +
+             ", which is not a result of the model; an answer names a result, never an output key",
+         qp);
+    const auto k = static_cast<std::size_t>(it - results.begin());
+    need(by_result[k] == nullptr, "P9", qp + " is answered more than once", qp);
+    by_result[k] = &a;
+    const Support* on = results_.find_support(it->support);
+    if (on == nullptr) on = inputs_.find_support(it->support);
+    static const std::vector<std::int64_t> kNone;
+    check_binding(a, *it, shapes_[k],
+                  on == nullptr                            ? kNone
+                  : it->association == Association::Cell ? on->cells->ids
+                                                           : on->site_ids);
+  }
+  for (std::size_t k = 0; k < results.size(); ++k) {
+    const std::string qp = quantity_path(results[k].name);
+    need(by_result[k] != nullptr, "P9",
+         qp + " has no answer; every result of every operation is answered", qp);
+  }
+  // Values are read only once every answer is matched.
+  for (std::size_t k = 0; k < results.size(); ++k) {
+    const std::string qp = quantity_path(results[k].name);
+    std::visit([&](const auto& v) { check_given(v, qp); }, by_result[k]->values);
+  }
+
+  Study out = inputs_;
+  out.supports.insert(out.supports.end(), results_.supports.begin(), results_.supports.end());
+  out.axes.insert(out.axes.end(), results_.axes.begin(), results_.axes.end());
+  for (std::size_t k = 0; k < results.size(); ++k) {
+    Quantity q = results[k];
+    q.values = std::visit(
+        [](const auto& v) {
+          return QuantityValues(std::vector<Element<decltype(v)>>(v.data, v.data + v.size));
+        },
+        by_result[k]->values);
+    out.quantities.push_back(std::move(q));
   }
   validate(out);
   return out;
