@@ -40,13 +40,16 @@ the path to the library as an argument.
 ## Inspect a file you received
 
 [received.py](received.py) reports what a draft file declares. You can
-inspect a model without its evaluator. Save the script next to the file
-and use the exchange-enabled Python package from the same revision.
-If you built the core separately with `-DGAMUT_EXPERIMENTAL_EXCHANGE=ON`,
-set `GAMUT_LIBRARY` to its full path. From the folder with both files, run
+inspect a model without its evaluator. Use only small, trusted files on
+a local filesystem. Gamut checks the whole file before printing a report.
+
+Use the script and the exchange-enabled Python package from the same
+revision. If you built the core separately with
+`-DGAMUT_EXPERIMENTAL_EXCHANGE=ON`, set `GAMUT_LIBRARY` to its full path.
+From the script's directory, give it the path to the file.
 
 ```bash
-python3 received.py prediction.nc
+python3 received.py /path/to/prediction.nc
 ```
 
 For the duct receiver's `prediction.nc` it prints the marking, the line
@@ -56,12 +59,8 @@ and one line per quantity such as `heat_flux in W m-2, float64 [rows 2]`.
 For a model contract it lists each operation with its type, ordered
 inputs and result keys. The script exits with status 1 when it cannot
 inspect the file. For a `gamut/1` file it directs you to `gamut.open`.
-Read [opening files from outside](../../../docs/security.md) before you
-inspect a file you do not trust.
-
-`identify` reads the root declarations to choose a reader. Opening a
-draft file checks the whole file before the script reports anything.
-See [choosing a reader](../SPEC.md#11-choosing-a-reader).
+The script uses the root declarations to
+[choose a reader](../SPEC.md#11-choosing-a-reader).
 
 An unknown operator can still be inspected. Only evaluate types and
 declarations your application understands. A contract has zero rows
@@ -72,7 +71,7 @@ A prediction names its sources. A study without that claim can still
 contain calculated values. The script omits observations and operator
 data. Check the marking before sharing even the summary.
 
-The typed declarations carry the producer's scientific meaning.
+Use the declarations to interpret what you see.
 
 - An input role and bounds give the producer's domain. A reader still
   returns values outside it ([inputs](../SPEC.md#251-inputs)).
@@ -83,15 +82,15 @@ The typed declarations carry the producer's scientific meaning.
 - A component places a field in a named vector along `x`, `y` or `z` of
   its support. Find components by this declaration, whatever the field
   is called ([vector components](../SPEC.md#255-vector-components)).
-- A `group` row label, read with `row_label`, marks rows that belong
-  together, such as the steps of one run
-  ([row labels and groups](../SPEC.md#252-row-labels-and-groups)).
-- A correspondence, read with `correspondence`, pairs sites across
-  supports. Site IDs are local to each support ([what a file holds](../SPEC.md#1-what-a-file-holds)).
 - A mesh label with categories stores each code as a position in its
   dictionary. Without one, each code is a signed identifier such as a
   region number, which several sites or cells can share
   ([labels on sites and cells](../SPEC.md#2101-labels-on-sites-and-cells)).
+
+For details beyond the report, use `row_label` to find
+[rows in the same group](../SPEC.md#252-row-labels-and-groups) and
+`correspondence` to find [paired sites](../SPEC.md#1-what-a-file-holds)
+on different supports. Site IDs are local to each support.
 
 ## Run the duct receiver in five languages
 

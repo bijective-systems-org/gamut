@@ -2,9 +2,10 @@
 
     python3 received.py FILE
 
-Use the exchange-enabled gamut package. Gamut checks the whole file.
-The report omits observations and operator data. The script exits 0
-after the report and 1 for a file it cannot inspect, including gamut/1.
+Use the exchange-enabled gamut package and small, trusted local files.
+Gamut checks the whole file. The report omits observations and operator
+data. The script exits 0 after the report and 1 for a file it cannot
+inspect, including gamut/1.
 """
 
 import sys
@@ -51,11 +52,20 @@ with opened:
         shape = ", ".join(f"{role} {safe(dim)} {n}" if role != "row" else f"rows {n}"
                           for role, dim, n in dims) or "constant"
         print(f"  {safe(name)} in {safe(units)}, {layout.dtype(name)} [{shape}]")
-        for what, found in (("input", layout.input(name)), ("describes", layout.relation(name)),
-                            ("component", layout.component(name)), ("round_bits", layout.round_bits(name))):
-            if found is not None:
-                print(f"    {what} {safe(repr(found))}")
+        if declared := layout.input(name):
+            role, bounds = declared
+            limits = f" from {bounds[0]} to {bounds[1]}" if bounds else ""
+            print(f"    input {safe(role)}{limits}")
+        if relation := layout.relation(name):
+            details = ", ".join(f"{key} {safe(str(value))}" for key, value in relation.items())
+            print(f"    describes {details}")
+        if component := layout.component(name):
+            vector, axis = component
+            print(f"    component {safe(axis)} of {safe(vector)}")
+        bits = layout.round_bits(name)
+        if bits is not None:
+            print(f"    round_bits {bits}")
     for name in layout.names(exchange.MESH_LABELS):
         label = layout.mesh_label(name)
         kind = f"{len(label.categories)} categories" if label.categories else "signed identifiers"
-        print(f"  label {safe(name)} on {label.dimension} of {safe(label.support)}, {kind}")
+        print(f"  label {safe(name)} on {safe(label.dimension)} of {safe(label.support)}, {kind}")
