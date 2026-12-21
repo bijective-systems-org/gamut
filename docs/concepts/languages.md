@@ -64,5 +64,7 @@ changes since Gamut 2.
 | C | `gamut/exchange.h` |
 | Rust | `gamut::exchange` |
 
-The interfaces do not all offer the same calls, and the command line
-does not read `gamut/2`. See [exchanging studies](../guide/exchange.md).
+The interfaces do not all offer the same calls. On the command line,
+`gamut info` and `gamut validate` take files of both formats. The other
+`gamut` commands and `gamut-vtk` take `gamut/1` files only. See
+[exchanging studies](../guide/exchange.md).

@@ -45,7 +45,8 @@ For `gamut/2` studies, model contracts, requests and predictions, use
 the exchange interface in Python, MATLAB, Julia, C, C++ or Rust.
 Each tab below names the interface for that language.
 [Exchanging studies and models](guide/exchange.md) shows it in use.
-The `gamut` command line stays with `gamut/1`.
+With the Python package, [inspect and validate](inspect.md) either
+format from the command line. `build`, `append` and `get` use `gamut/1`.
 
 /// tab | Python
 
@@ -201,13 +202,21 @@ with `GamutFile.register_model_type`
 
 /// tab | C++
 
-The core builds with CMake 3.16 or later, a C++17 compiler and HDF5 1.14
-or later:
+**Prebuilt core.** Download the `gamut-core-3.0.0` archive for your
+platform from [the release](https://github.com/bijective-systems-org/gamut/releases/tag/v3.0.0)
+and extract it. Use the folder containing `include` and `lib` as
+`PREFIX` in [First file](first-file.md). On Windows this folder also
+contains `bin` with the DLL. You need a C++17 compiler to build the example.
+
+**From source.** If you build the core yourself, use CMake 3.16 or later,
+a C++17 compiler and HDF5 1.14 or later. Start outside the checkout.
 
 ```bash
+git clone --depth 1 --branch v3.0.0 https://github.com/bijective-systems-org/gamut.git
+cd gamut
 cmake -S . -B build -DHDF5_ROOT=/path/to/hdf5
-cmake --build build
-cmake --install build --prefix /usr/local
+cmake --build build --config Release
+cmake --install build --config Release --prefix /path/to/gamut-core
 ```
 
 Installing it puts the library, the C++ header `include/gamut/gamut.hpp`

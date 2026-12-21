@@ -1,10 +1,8 @@
 # Command line
 
-`gamut` inspects, checks, builds and extracts study files without code:
-for a quick look at a file someone sent, for shell scripts, and for tools
-in other languages. Data goes to files, and problems are reported all at
-once, each with what it concerns. Its commands work on `gamut/1` files
-([`gamut/2` files](#gamut2-files)).
+Use [`gamut info` and `gamut validate`](../inspect.md) with either
+file format. Both commands choose a reader from the file's declarations.
+`get`, `build` and `append` work with `gamut/1` studies.
 
 The sessions below run in a folder holding the files of the first two
 examples (`polar.gamut`, `cylinder.gamut`) and the documents in
@@ -27,12 +25,12 @@ no errors, 3 warnings
   W3 cl: 1 value is missing or not finite, the first at row 17
 ```
 
-`validate` checks the rules of the [specification](specification.md) and
-names each one it finds broken, within the [limits](../security.md#the-limits)
-of what it reads. Errors make a file invalid; warnings say
-what a reader should know, such as runs that failed. A row in a finding
-is a position in the file, counted from 0 as `select` counts, not a row
-id.
+For `gamut/1`, `validate` reports errors and warnings within the
+[limits](../security.md#the-limits) of what it reads. Warnings can
+describe failed runs or missing values in a valid file. W11 means
+some values were too large in number to check. A row in a finding is
+a position counted from 0, separate from the row ID.
+For `gamut/2`, see [whole-file checks](#gamut2-files).
 
 ## Taking data out
 
@@ -111,18 +109,34 @@ both explained.
 - The exit status is 0 on success, 1 when a file or document has errors,
   and 2 for a command used wrongly, such as appending to a valid file that
   cannot grow (E25) or runs marked otherwise (E27).
-- Opening a file that carries a portion marking prints it on stderr, once
-  per file, so `--json` output is unchanged; `gamut --no-marking-notice
-  COMMAND ...` turns that off. `gamut info` shows the marking in its own
-  output instead.
-- `gamut --version` gives the package version and the format version it
-  writes.
+- A `gamut/1` portion marking appears on stderr when a file opens.
+  `info` in text mode shows it in the report instead. With `--json`,
+  the notice goes to stderr and the report to stdout.
+  `gamut --no-marking-notice COMMAND ...` suppresses the stderr notice.
+  `validate` shows no marking.
+- `gamut --version` gives the package version and formats the command
+  line can read and write.
 
 ## gamut/2 files
 
-`gamut` does not open `gamut/2` studies, model contracts or predictions.
-Read and write them through the exchange interface of a language
-([exchanging studies and models](../guide/exchange.md)).
+`info` and `validate` open the whole file in memory, including model state,
+and stop at the first error. Neither command evaluates a model.
+
+- `gamut info FILE --json` reports the file's `format`, `kind`,
+  identity, revision, metadata, supports, axes and quantities. Inspect
+  `metadata.marking` if present. A model contract lists `operations`.
+  A prediction names its model and query under `attribution`.
+  The summary omits user notes and observation arrays.
+- `gamut validate FILE --json` returns `file`, `ok`, `errors`,
+  `warnings` and `findings`. An identified `gamut/2` file adds
+  `"format": "gamut/2"`. A failed identification has no format.
+  For example, a retired draft gives X1. A successful check cannot
+  establish whether a model can run.
+
+Use the [exchange interface](../guide/exchange.md) to read individual
+values or create a study, model contract or prediction.
+
+### Move an existing file
 
 The native 3.0 package also installs `exchange_migrate`, which
 checks what a `gamut/1` study or model would keep in `gamut/2`.

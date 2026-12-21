@@ -3,36 +3,44 @@
 A study file often comes from someone else: a partner, a public dataset, a
 customer. Every reader in this repository treats a file as untrusted input.
 This page says what that protects against, what it does not, and what to do
-about the rest.
+about the rest. Rules named `E` and `W` belong to `gamut/1`, and rules
+named `X` to `gamut/2`.
 
 ## What a reader does
 
-Opening a file reads its groups and attributes, never field values or
-model data; values are read when asked for. Every count taken from a file
+Opening a `gamut/1` file reads its groups and attributes, never field
+values or model data. Values are read when asked for. Opening a `gamut/2`
+file reads it whole, model data included, and checks it against its
+[specification](https://github.com/bijective-systems-org/gamut/blob/main/formats/gamut2/SPEC.md).
+The open stops at the first refusal.
+
+In both formats, every count taken from a file
 is checked against a limit before a buffer is sized, so a file that claims
 a billion rows cannot make a reader allocate for them. A soft or external
-link in a file is an error (E22) and is never followed, and so is a
+link in a file is an error (E22, X2) and is never followed. A
 dataset whose values HDF5 would fetch from elsewhere (external storage, a
-virtual dataset): a file cannot make a reader or a writer open another
-file or path.
+virtual dataset) is also an error (E22, X5). A file cannot make a reader or
+a writer open another file or path.
 
 Gamut treats model state as data. Opening a file never looks for or
 runs an evaluator. When you request predictions, your application
 chooses the code that interprets the state. Treat that state as
 untrusted input to your evaluator too.
 
-The format allows only
+`gamut/1` allows only
 the gzip and shuffle filters, which HDF5 has built in, and a file naming
-another filter is refused. The core in the wheels, the toolbox and the
+another filter is refused. `gamut/2` allows no filters. The core in the
+wheels, the toolbox and the
 release archives, which carries its own HDF5, also switches HDF5's filter
 plugins off; a core built against a shared HDF5, from source or in a conda
 package, leaves that switch to the other HDF5 users in the process. The core
-reads compressed data itself, chunk by chunk, and a chunk that is not
+reads the compressed data of a `gamut/1` file itself, chunk by chunk, and a
+chunk that is not
 stored whole, or does not inflate to its full size, is refused (E23)
 before anything is copied from it; HDF5 trusts these sizes, and a crafted
 file could make it read or write past its own memory.
 
-A file's portion marking is shown when the file opens, as text the core
+A `gamut/1` file's portion marking is shown when the file opens, as text the core
 composes the same way in every language: line ends become line feeds, and
 each byte that is not UTF-8, each control character but the line feed and
 the tab, each C1 control and each bidirectional override or isolate
@@ -44,12 +52,23 @@ that turns it off takes on any duty to show the marking. Appending keeps
 the destination's marking and refuses runs marked otherwise unless the
 call states the result's (E27).
 
-`gamut validate` reports the rules a file breaks, with where and why,
-within the limits below. A
+Opening a `gamut/2` file shows no notice. Read the `marking` text from the
+opened study, or from the layout of an opened model contract. The exchange
+interface returns that text as stored, so escape it before printing it to a
+terminal. In Python, `exchange.safe` does this. `gamut info` shows the
+marking a `gamut/2` file declares.
+
+`gamut validate` reports the rules a `gamut/1` file breaks, with where and
+why, within the limits below. For a `gamut/2` file it reports the first
+refusal, so a corrected file can meet another. A file that passes follows
+the rules of its format. The check cannot establish that its values are
+physically correct or that the producer's claims are true. A
 read that cannot be carried out safely is refused with the rule and the
 path of what it concerns.
 
 ## The limits
+
+These limits apply to `gamut/1` files.
 
 | A reader refuses | Above |
 |---|---|
@@ -76,6 +95,12 @@ reports what is wrong. To check label codes and missing results,
 67 million); in a larger array it checks the structure only, and reports
 the array as unchecked (W11).
 
+The limits of `gamut/2` are part of the format, in
+[section 5 of its specification](https://github.com/bijective-systems-org/gamut/blob/main/formats/gamut2/SPEC.md#5-limits).
+A file beyond them is refused (X11). They allow 2³¹ bytes of numeric
+content in a study. Because the file is read whole, by `gamut info` and
+`gamut validate` too, peak memory can be higher.
+
 ## What it does not protect against
 
 The HDF5 library reads a file's own bookkeeping before any code of this
@@ -97,6 +122,9 @@ copies of 15 files: every read returned or was refused, and validation hung
 on one copy, inside HDF5's read of a dimension-scale attribute. The core
 with 1.14.6 hangs on the same copy.
 
+These measurements cover `gamut/1` files only. HDF5 can also hang on a
+damaged `gamut/2` file.
+
 So for a file nobody vouches for, a separate process is the protection.
 Check it with `gamut validate FILE` (or `gamut info`) in a child process
 with a time limit before opening it in a long-running program, and in a
@@ -106,7 +134,10 @@ kill.
 ## Reporting a problem
 
 A file that crashes or hangs a reader outside HDF5, or that a reader
-accepts against the [specification](reference/specification.md), is a bug. Please report it
+accepts against the specification of its format
+([`gamut/1`](reference/specification.md),
+[`gamut/2`](https://github.com/bijective-systems-org/gamut/blob/main/formats/gamut2/SPEC.md)),
+is a bug. Please report it
 privately through GitHub's
 [vulnerability reporting](https://github.com/bijective-systems-org/gamut/security/advisories/new)
 for this repository, with the file if you can share it.

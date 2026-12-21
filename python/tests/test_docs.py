@@ -14,7 +14,7 @@ import pytest
 
 import gamut
 
-from _pages import ROOT
+from _pages import ROOT, matches, sessions
 
 PAGES = sorted([*ROOT.glob("*.md"), ROOT / "llms.txt", *(ROOT / "docs").rglob("*.md"),
                 *(ROOT / "bench").glob("*.md")]) if (ROOT / "docs").is_dir() else []
@@ -108,9 +108,22 @@ def test_exchange_guide(tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
     blocks = re.findall(r"^```python\n(.*?)^```", page, re.M | re.S)
     assert len(blocks) == 2
-    exec("\n".join(blocks), {})
+    for block in blocks:
+        exec(block, {})  # The reader needs only the file, not the writer's variables.
     expected = re.search(r"^```text\n(.*?)^```", page, re.M | re.S)[1]
     assert capsys.readouterr().out == expected
+
+    from gamut import cli
+    first = (ROOT / "docs/first-file.md").read_text(encoding="utf-8")
+    exec(re.search(r"^```python\n(.*?)^```", first, re.M | re.S)[1], {})
+    capsys.readouterr()
+    steps = sessions((ROOT / "docs/inspect.md").read_text(encoding="utf-8"))
+    assert len(steps) == 5
+    for command, lines in steps:
+        assert cli.main(command.split()[1:]) == 0
+        actual = capsys.readouterr().out.splitlines()
+        assert len(actual) == len(lines) and all(map(matches, lines, actual))
+    assert (tmp_path / "lift.csv").read_text().splitlines() == ["row,cl", "0,0.0", "1,0.22", "2,0.44"]
 
 
 def test_the_package_overview_runs(tmp_path, monkeypatch):

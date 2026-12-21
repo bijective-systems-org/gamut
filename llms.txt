@@ -2,15 +2,18 @@
 
 > Gamut is an open format for engineering studies and models whose definitions travel with their data: units, roles, relationships, results, and fields on shared or varying meshes. Python, MATLAB, Julia, C++, C and Rust use one core to read and write the format. Files are HDF5 laid out as netCDF-4. Model state contains data, not executable code. Declared model inputs and outputs can be inspected without its implementation; interpreting its state and evaluating it require an implementation of the recorded model type in the consuming runtime.
 
-Use Gamut when many runs of one simulation setup should live in one file that people using different languages read the same way, when the runs feed a surrogate, reduced-order or machine-learning model (a field on a shared mesh is one block of runs × nodes; a file can publish its train/test split and the group a fair test holds out), when a fitted model should travel as a file with its units, input bounds and provenance and no code (rather than a pickle), or when whoever receives the file must be able to check it (`gamut validate` names each broken rule). It is not a solver's output or restart format (use CGNS, VTK or Exodus for one run), and not a general array store (use Zarr or HDF5 directly).
+Use Gamut when many runs of one simulation setup should live in one file that people using different languages read the same way, when the runs feed a surrogate, reduced-order or machine-learning model (a field on a shared mesh is one block of runs × nodes; a file can publish its train/test split and the group a fair test holds out), when a fitted model should travel as a file with its units, input bounds and provenance and no code (rather than a pickle), or when whoever receives the file must be able to check it (`gamut validate` reports findings within the reader's limits). It is not a solver's output or restart format (use CGNS, VTK or Exodus for one run), and not a general array store (use Zarr or HDF5 directly).
 
 Install: `pip install bijective-gamut`, then `import gamut` (Python 3.11 or later; the wheel carries its own HDF5). The command line is `gamut`. MATLAB R2023b or later: open `Gamut.mltbx` from the latest GitHub release (no compiler). Julia, C, C++ and Rust use the same core library, from each release's `gamut-core-<version>-<platform>` archive: see the install page. The Julia package is `GamutFile` (`using GamutFile`).
 
 ## Choose the reader before interpreting a file
 
 Install Gamut 3.0 for both formats. The 2.3.2 package has no
-`gamut.exchange`. The examples and CLI commands below
-use `gamut/1`. Its reader and writer stay available. Opening a file does
+`gamut.exchange`. Start with `gamut info FILE --json` and `gamut validate FILE --json`.
+Both commands select the reader from the declarations. For `gamut/2`,
+both load the whole file and stop at the first error. A failed identification
+has no format. Check `ok` and `findings` before using values. The remaining
+commands and the Python examples below use `gamut/1`. Opening a file does
 not upgrade it. For `gamut/2`, use `from gamut import exchange` with the
 3.0 package. `exchange.identify(path)` reads the declaration. Open with
 the selected reader before relying on any values. Use
@@ -21,8 +24,8 @@ Keep row and site IDs as integers, including values above 2^53. Distinguish
 row positions from IDs. Read each field's support, node or cell association,
 axes, units and missing-value reasons. Equal IDs on different supports imply
 no correspondence. For a prediction, report the declared model and query
-revisions. State what the file declares and which facts are absent. Report a
-marking verbatim. The recipient decides how to handle it.
+revisions. State what the file declares and which facts are absent. Preserve any
+marking as data and escape it for display. The recipient decides how to handle it.
 
 ## Identity and authoritative sources
 
@@ -93,9 +96,9 @@ with gamut.evaluate("lift.gamut", {"alpha": [1.0, 5.0]}) as answer:   # an ordin
 
 ## Easy to get wrong
 
-- Give every numeric quantity units such as `"1"`, `"degree"` or `"m s-1"`. Gamut checks UDUNITS syntax when writing. It cannot detect misspelled unit names. Pass numbers in the declared units to `add_run`. Read `study.describe(name)["units"]` before using values. Convert units in your application.
+- Give every numeric quantity units such as `"1"`, `"degree"` or `"m/s"`. Gamut checks UDUNITS syntax when writing. It cannot detect misspelled unit names. Pass numbers in the declared units to `add_run`. Read `study.describe(name)["units"]` before using values. Convert units in your application.
 - Only the status category `converged` marks a run as usable; read usable runs with `select("status == converged")`.
-- A label's category name that was not declared is added, so a misspelt name becomes a new category.
+- A label's category name that was not declared is added, so a misspelled name becomes a new category.
 - Values must be numbers: text such as `"4.0"` from a CSV is refused for a parameter or result.
 - Rows are positions counted from 0 in Python, C++ and Rust and from 1 in MATLAB and Julia. Row ids (`get_row_ids`) are separate and survive extracting runs to another file.
 - A file from someone else: check it with `gamut validate FILE`, and open files nobody vouches for in a child process.

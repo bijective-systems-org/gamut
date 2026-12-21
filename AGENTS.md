@@ -11,7 +11,8 @@ implements it, with a C interface; Python, MATLAB, Julia, C++ and Rust
 layers over that interface; a validator; a command line; VTK conversion.
 The format is `gamut/1`. Version 3.0 adds a second format, `gamut/2`, for
 exchanging studies, model contracts and predictions, through its own
-interface in each language.
+interface in each language. The CLI uses core identification for
+`info` and `validate` on both formats. Its other commands use `gamut/1`.
 
 ## Where things are
 
@@ -28,7 +29,7 @@ interface in each language.
 | `rust/` | the Rust crates: `bijective-gamut-sys` (`gamut-sys/`), the declarations of `gamut.h` and `exchange.h` that `generate.py` writes, and `bijective-gamut` (`gamut/`, `gamut` in code) over it, with its tests, the corpus check and the `gamut/2` receiver example |
 | `examples/` | runnable examples; each guide page quotes one, and `docs/first-file.md` quotes the starter programs in five languages; the MATLAB, Julia, C++ and Rust model examples evaluate the files `07_models.py` writes |
 | `docs/` | install, the guide, reference, security, comparison, benchmarks; `docs/guide/exchange.md` for `gamut/2` |
-| `bench/` | benchmark scripts and results, all for `gamut/1`; `bench/figures.py` writes the page's tables and figures |
+| `bench/` | historical benchmark scripts and results, with source versions in the tables; `bench/figures.py` writes the page's tables and figures |
 | `tools/` | `build_deps.sh` (static zlib and HDF5), `build_core.sh` (the core as a release carries it), `damaged_files.py` |
 | `licenses/` | the licenses of HDF5 and zlib, which packages link in and carry |
 | [formats/gamut2/](formats/gamut2/README.md) | `gamut/2`: its [specification](formats/gamut2/SPEC.md), core sources, C and C++ interface (`exchange.h`, `exchange.hpp`), migration tool, MATLAB package `+gamutexchange`, examples and tests |

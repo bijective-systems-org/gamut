@@ -9,6 +9,10 @@ format unchanged. Choose the exchange API to create `gamut/2` studies,
 model contracts and predictions. Both ship in the same C, C++, Python,
 Julia, Rust and MATLAB packages.
 
+- Inspect either format with `gamut info` and check it with
+  `gamut validate`. Both commands read a whole `gamut/2` file and stop
+  at the first refusal. An unrecognized format or retired draft now
+  gives X1 at identification. The other commands still use `gamut/1`.
 - Put fields on different supports in the same row, or give arrays
   their own named axes. Keep site IDs, cell IDs, units, correspondence
   and reasons for missing values with the observations.
@@ -200,7 +204,7 @@ The file format (`gamut/1`) and the C interface are unchanged.
   written as before, because Gamut sets HDF5's format bounds itself: Gamut
   2.3.0 and other readers on HDF5 1.14 read them, and this release reads
   theirs. Building HDF5 with `tools/build_deps.sh` now needs CMake 3.26 or
-  later. `licenses/hdf5.txt` is HDF5 2.2.0's licence, which carries the
+  later. `licenses/hdf5.txt` is HDF5 2.2.0's license, which carries the
   Lawrence Berkeley and Lawrence Livermore notices itself, so
   `licenses/hdf5-lbnl.txt` is gone.
 - Julia: GamutFile is not yet in Julia's General registry, as the 2.3.0

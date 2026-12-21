@@ -1,21 +1,19 @@
 # How it works
 
-A Gamut file holds one parametric study, the runs of a simulation over
-its inputs, or one model fitted to such a study. It says what every
-number in it is: its name, its units, its role and where it lives, so a
-reader needs nothing but the file. These pages explain what a file holds
-and how it is stored; the
-[specification](../reference/specification.md)
-defines it exactly, rule by rule.
+A `gamut/1` data file records one study. Each row describes a run at
+one set of inputs. A model file describes one or more models and the
+inputs they accept. The [specification](../reference/specification.md)
+defines both kinds of file.
 
-These pages describe `gamut/1`, the format each language reads and writes
-by default. Gamut 3 also reads and writes `gamut/2`, through separate
+These pages describe `gamut/1`, the default format. Gamut 3 also reads and writes `gamut/2`, through separate
 interfaces, to exchange studies, model contracts and predictions between
-applications. [Exchanging studies](../guide/exchange.md) describes it.
+applications. A `gamut/2` file holds a study or a model contract, and a
+prediction is a study.
+[Exchanging studies](../guide/exchange.md) describes the format.
 
 ## The run table
 
-Every file is a table with a row per run. A run is located by its
+A study is a table with a row per run. A run is located by its
 **parameters**, numbers with units and a role: `design` for the shape of
 the thing, `condition` for how it is operated, `time` for a saved step.
 An input with a fixed number of values per run, such as a wall
@@ -38,7 +36,7 @@ polar.gamut: table, 18 runs
 That is the file of [the first example](../guide/01-run-tables.md). Every
 row gets an id when it is written, unique in the file and never reused,
 so a run can be traced after it is copied to another file. Units are
-required on every number. A result a run does not have, as for the
+required on every parameter, array, result and constant. A result a run does not have, as for the
 failed run here, is NaN; parameters, arrays and labels are never missing.
 
 | Word | Means |
@@ -55,8 +53,9 @@ failed run here, is NaN; parameters, arrays and labels are never missing.
 
 ## Beyond the table
 
-A study with fields adds a mesh. When every run uses the same mesh, node
-k is the same point in every run, and a field is stored as one block of
+A study with fields adds a mesh. When every run uses the same mesh, the
+producer declares that node k is the same point in every run, and a field
+is stored as one block of
 runs × nodes ([meshes and fields](meshes.md)). A **model file** holds no
 runs: it holds models fitted to a study and the inputs and results they
 serve, and evaluating it gives an ordinary study ([models](models.md)).
@@ -85,5 +84,6 @@ You can inspect them in any language. To make predictions, your
 application supplies the software for the model's type.
 
 **Checked when written.** Every rule is numbered. A writer refuses input
-that would break one, naming the rule, and `gamut validate` reports every
-finding at once ([rules and validation](validation.md)).
+that would break one, naming the rule. `gamut validate` reports the
+findings for a `gamut/1` file together, and the first refusal for a
+`gamut/2` file ([rules and validation](validation.md)).

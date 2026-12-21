@@ -28,7 +28,8 @@ has no `gamut.exchange`.
 
 - Use `gamut.create` and `gamut.open` for `gamut/1`. Choose it for
   compression, appending runs or reading parts of a large field. The
-  [command line](../reference/command-line.md) works with these files.
+  [command line](../reference/command-line.md) can also build, append
+  and extract data from these files.
 - Use `gamut.exchange` for `gamut/2`. Choose it for multiple supports,
   named axes, explicit correspondence or models with field inputs.
   A revision writes a new file. The reader loads the whole study into
@@ -77,13 +78,19 @@ with exchange.new_study() as study:
         print(exchange.safe(notice))
 ```
 
+The second run has one pressure, two temperatures and two spectrum values.
+
+![The second run pairs pressure with cell 90, temperatures with sites 9 and 4, and spectrum values with 10 and 20 Hz.](../assets/one-run.svg#only-light)
+![The second run pairs pressure with cell 90, temperatures with sites 9 and 4, and spectrum values with 10 and 20 Hz.](../assets/one-run-dark.svg#only-dark)
+
 The temperature and spectrum both have shape `(2, 2)`. Use the declarations
 to tell them apart. An application can convert temperatures after reading
 their units. It also decides how to handle the producer's marking.
 
 ## Read one run by ID
 
-Continue in the same session. Select the second run by its ID.
+Run this block in the folder with `tunnel.nc`. It reads the row IDs
+from the file and asks for the second ID. Keep the IDs as integers.
 `study.describe` returns the units, support and dimensions. Each
 dimension gives its role, name and length. For the three quantities
 below, the first dimension selects runs. The second tells us how
@@ -100,8 +107,10 @@ Values follow the declared order. A reason code of zero means the
 value is present.
 
 ```python
-selected = rows[1:]
+from gamut import exchange
+
 with exchange.open_study("tunnel.nc") as study:
+    selected = study.rows()[1:2]
     for name in ("pressure", "temperature", "spectrum"):
         unit, support, dims = study.describe(name)
         role, dimension, length = dims[1]
@@ -127,7 +136,8 @@ frequency Hz
 spectrum [(10.0, 6.0), (20.0, 7.0)] Pa
 ```
 
-For an unfamiliar file, `exchange.identify(path)` selects a reader
+For a file you received, [inspect it first](../inspect.md).
+In Python, `exchange.identify(path)` selects a reader
 from the root declarations. Open it with that reader to check the
 contents. The filename alone cannot tell you the format.
 
@@ -138,7 +148,7 @@ can be an input even though it has no row parameter role. Contracts
 use fixed supports. A study can also describe moving points or a
 changing set of sites.
 
-The [duct example](https://github.com/bijective-systems-org/gamut/tree/main/formats/gamut2/examples)
+The [duct example](https://github.com/bijective-systems-org/gamut/blob/main/formats/gamut2/examples/README.md#run-the-duct-receiver-in-five-languages)
 in `formats/gamut2/examples` shows how to inspect a contract, request
 two rows in a chosen order and
 publish the application's answers. Gamut checks shapes, units and IDs.
