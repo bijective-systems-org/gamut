@@ -1,7 +1,8 @@
 # The opt-in gamut-draft/2 exchange from Julia: a study written and read
-# back in its exact shapes, element types and IDs; a model contract
-# inspected without running anything; a request answered by the test and
-# published; and the refusals, which publish nothing. GAMUT_LIBRARY names a
+# back in its exact shapes, element types and IDs; row and mesh labels in
+# their dictionaries and code widths; a model contract inspected without
+# running anything; a request answered by the test and published, with and
+# without a categorical input; and the refusals, which publish nothing. GAMUT_LIBRARY names a
 # core built with -DGAMUT_EXPERIMENTAL_EXCHANGE=ON. With
 # GAMUT_DEFAULT_LIBRARY naming a core built without it, a new process also
 # checks the package against that core.
@@ -138,6 +139,63 @@ mktempdir() do tmp
         X.new_study() do s
             @test refusal(() -> X.set_text!(s, "title", "a\0b")) isa GamutError
             @test refusal(() -> X.declare_input!(s, "x", "design"; bounds=(0, 1))) isa GamutError
+        end
+    end
+
+    @testset "row and mesh labels keep their dictionaries and code widths" begin
+        path = joinpath(tmp, "labels.nc")
+        X.new_study() do s
+            X.set_text!(s, "file_id", "labels")
+            X.set_revision!(s, 1)
+            X.set_text!(s, "marking", MARKING)
+            X.set_rows!(s, Int64[3, BIG, 9])
+            X.add_support!(s, "face", "m", Int64[4, 8, 15, 16], [0.0 0.0; 1.0 0.0; 1.0 1.0; 0.0 1.0])
+            X.set_cells!(s, "face", Int64[1, 2], UInt8[5, 5], Int64[0, 3, 6], Int64[4, 8, 15, 4, 15, 16])
+            # Refused before the core reads a code.
+            for (categories, codes, why) in (("slow/fast", Int32[0, 1, 0], "ordered vector or tuple"),
+                                              (Set(["slow", "fast"]), Int32[0, 1, 0], "ordered vector or tuple"),
+                                              (Dict("slow" => 0, "fast" => 1), Int32[0, 1, 0], "ordered vector or tuple"),
+                                              (["slow", "fast"], Int16[0, 1, 0], "Int32 or Int64"),
+                                              (["slow", "fast"], [0.0, 1.0, 0.0], "Int32 or Int64"),
+                                              (["slow", "fast"], Int32[0 1 0], "Int32 or Int64"))
+                e = refusal(() -> X.add_row_label!(s, "solver", "categorical", categories, codes))
+                @test e isa GamutError && isempty(e.rule) && occursin(why, e.message)
+            end
+            # The dictionary and the codes have their own counts; the codes have one per row.
+            @test rule(() -> X.add_row_label!(s, "solver", "categorical", ["slow", "fast", "unused"], Int32[0, 1])) == "X5"
+            @test rule(() -> X.add_row_label!(s, "solver", "categorical", ["slow", "fast"], Int32[0, 2, 1])) == "X7"
+            @test rule(() -> X.add_row_label!(s, "solver", "kind", ["slow"], Int32[0, 0, 0])) == "X2"
+            @test isempty(X.names(s, X.ROW_LABELS))
+            X.add_row_label!(s, "solver", "categorical", ["slow", "fast", "unused"], Int32[1, 0, 1])
+            X.add_row_label!(s, "fold", "split", ("test", "train"), Int64[0, 1, 1])
+            e = refusal(() -> X.add_mesh_label!(s, "region", "face", "nodes", Int64[1, 2, 3, 4]))
+            @test e isa GamutError && occursin("\"sites\" or \"cells\"", e.message)
+            e = refusal(() -> X.add_mesh_label!(s, "zone", "face", "cells", Int32[0, 1]; categories=String[]))
+            @test e isa GamutError && occursin("omit categories", e.message)
+            e = refusal(() -> X.add_mesh_label!(s, "zone", "face", "cells", Int32[0, 1]; categories="inlet/wall"))
+            @test e isa GamutError && occursin("ordered vector or tuple", e.message)
+            @test rule(() -> X.add_mesh_label!(s, "region", "face", "sites", Int64[1, 2, 3])) == "X5"
+            X.add_mesh_label!(s, "region", "face", "sites", Int64[-1, 7, 7, BIG])
+            X.add_mesh_label!(s, "zone", "face", "cells", Int32[1, 0]; categories=["inlet", "wall", "spare"])
+            @test published(X.create(s, path))
+        end
+
+        X.open_study(path) do s
+            @test X.names(s, X.ROW_LABELS) == ["fold", "solver"]
+            role, categories, codes = X.row_label(s, "solver")
+            @test role == "categorical" && categories == ["slow", "fast", "unused"]
+            @test codes == Int32[1, 0, 1] && eltype(codes) == Int32
+            fold = X.row_label(s, "fold")
+            @test fold.role == "split" && fold.categories == ["test", "train"]
+            @test fold.codes == Int64[0, 1, 1] && eltype(fold.codes) == Int64
+            @test X.names(s, X.MESH_LABELS) == ["region", "zone"]
+            region = X.mesh_label(s, "region")
+            @test region.support == "face" && region.dimension == "sites" && region.categories === nothing
+            @test region.codes == Int64[-1, 7, 7, BIG] && eltype(region.codes) == Int64
+            zone = X.mesh_label(s, "zone")
+            @test zone.dimension == "cells" && zone.categories == ["inlet", "wall", "spare"]
+            @test zone.codes == Int32[1, 0] && eltype(zone.codes) == Int32
+            @test refusal(() -> X.row_label(s, "region")) isa GamutError
         end
     end
 
@@ -302,5 +360,68 @@ mktempdir() do tmp
             @test Set(claim.operations[1].results) == Set(["heat_flux" => "flux", "cycles" => "n"])
         end
         @test X.open_study(X.attribution, query_path) === nothing
+    end
+
+    @testset "a categorical input is carried by its contract and request" begin
+        coated_model, coated_runs, coated_drag = (joinpath(tmp, n) for n in ("coated-model.nc", "coated-runs.nc",
+                                                                             "coated-drag.nc"))
+        coatings = ["white", "grey", "black"]
+        X.new_study() do layout
+            X.set_text!(layout, "marking", MARKING)
+            X.add_typed_quantity!(layout, "speed", "m/s", Float64[])
+            X.declare_input!(layout, "speed", "condition"; bounds=(1.0, 50.0))
+            X.add_row_label!(layout, "coating", "categorical", coatings, Int32[])
+            X.add_typed_quantity!(layout, "drag", "N", Float64[])
+            fit = X.Operation("fit", "drag.table/1", ["coating", "speed"], ["drag" => "mean"])
+            @test published(X.create_contract(layout, "coated-model", 1, [fit], coated_model))
+        end
+        function runs(categories, codes)
+            q = X.new_study()
+            X.set_text!(q, "file_id", "coated-runs")
+            X.set_revision!(q, 1)
+            X.set_text!(q, "marking", MARKING)
+            X.set_rows!(q, Int64[5, 6, 7])
+            X.add_typed_quantity!(q, "speed", "m/s", [2.0, 3.0, 4.0])
+            X.add_row_label!(q, "coating", "categorical", categories, codes)
+            return q
+        end
+        q = runs(coatings, Int32[2, 0, 1])
+        @test published(X.create(q, coated_runs))
+        X.release(q)
+
+        model = X.open_contract(coated_model)
+        @test X.operations(model)[1].inputs == ["coating", "speed"]
+        label = X.row_label(X.layout(model), "coating")
+        @test label.role == "categorical" && label.categories == coatings
+        @test isempty(label.codes) && eltype(label.codes) == Int32
+        # The query's dictionary is the contract's, in order and width; nothing is realigned.
+        for (categories, codes) in ((reverse(coatings), Int32[0, 2, 1]),
+                                    (coatings[1:2], Int32[0, 1, 1]),
+                                    (coatings, Int64[2, 0, 1]))
+            other = runs(categories, codes)
+            @test rule(() -> X.prepare_request(model, other, Int64[7, 5], "coated-drag", 1)) == "P2"
+            X.release(other)
+        end
+        request = X.open_study(query -> X.prepare_request(model, query, Int64[7, 5], "coated-drag", 1), coated_runs)
+        X.release(model)
+
+        inputs = X.inputs(request)
+        @test X.rows(inputs) == Int64[7, 5] && X.names(inputs, X.ROW_LABELS) == ["coating"]
+        label = X.row_label(inputs, "coating")
+        @test label.role == "categorical" && label.categories == coatings        # the unused entry kept
+        @test label.codes == Int32[1, 2] && eltype(label.codes) == Int32          # rows 7 and 5, in that order
+        speed = X.block(inputs, "speed", X.rows(inputs)).values
+        drag = Float64[10 * c + v for (c, v) in zip(label.codes, speed)]      # the application's numbers
+        @test published(X.publish(request, X.rows(request),
+                                  [X.Answer("drag", "N", [("row", "row", 2)], nothing, drag)], coated_drag))
+        X.release(request)
+        e = refusal(() -> X.row_label(inputs, "coating"))
+        @test e isa GamutError && occursin("request has been released", e.message)
+
+        X.open_study(coated_drag) do p
+            @test X.rows(p) == Int64[7, 5]
+            @test X.block(p, "drag", X.rows(p)).values == [14.0, 22.0]
+            @test X.attribution(p).operations[1].inputs == ["coating", "speed"]
+        end
     end
 end

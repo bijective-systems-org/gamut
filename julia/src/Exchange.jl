@@ -13,7 +13,8 @@ Values keep the element type they are given, `Float64`, `Float32` or
 `describe` reports them: rows, then sites or cells, then fixed
 axes, so `values[row, site, k]`. They cross to the core in C order. An
 array of another size is refused, never reshaped or transposed. Row, site
-and cell IDs are `Int64`. Reason codes are a `UInt8` array of the values'
+and cell IDs are `Int64`. Label codes are an `Int32` or `Int64` vector,
+stored and read back in that width. Reason codes are a `UInt8` array of the values'
 size. Points are `sites × dimensions` `Float64`. A span selects 1-based
 positions of a named dimension, `"band" => 2:3`. Cell offsets keep the
 stored 0-based convention, as everywhere in the package.
@@ -35,8 +36,9 @@ const cs = GamutFile.cs
 
 const NAME_SIZE = 256        # GAMUT_EXCHANGE_NAME_SIZE
 const TEXT_SIZE = 65536      # GAMUT_EXCHANGE_TEXT_SIZE
-# The collections names lists: GAMUT_EXCHANGE_SUPPORTS, _QUANTITIES, _AXES
-const SUPPORTS, QUANTITIES, AXES = 1, 2, 4
+# The collections names lists: GAMUT_EXCHANGE_SUPPORTS, _QUANTITIES, _AXES,
+# _ROW_LABELS, _MESH_LABELS
+const SUPPORTS, QUANTITIES, AXES, ROW_LABELS, MESH_LABELS = 1, 2, 4, 5, 6
 # Why a value is missing: GAMUT_EXCHANGE_PRESENT, _NOT_OBSERVED, _FAILED,
 # _WITHHELD, _UNSPECIFIED
 const PRESENT, NOT_OBSERVED, FAILED, WITHHELD, UNSPECIFIED = 0x00, 0x01, 0x02, 0x03, 0x04
@@ -48,6 +50,7 @@ const ROLES = Dict(1 => "row", 2 => "sites", 3 => "axis", 4 => "samples", 5 => "
 const ROLE_CODES = Dict(v => k for (k, v) in ROLES)
 const AXIS_KINDS = Dict(1 => "coordinates", 2 => "labels", 3 => "index")
 const TYPES = Dict(4 => Int64, 5 => Float32, 6 => Float64)
+const CODE_TYPES = Dict(3 => Int32, 4 => Int64)      # a label's code width: GAMUT_INT32, GAMUT_INT64
 const ROW_VALUES, SITE_VALUES, CELL_VALUES = 1, 2, 3
 const NOTE_TEXT, NOTE_INT64, NOTE_FLOAT64 = 1, 2, 3
 
@@ -402,6 +405,26 @@ function element_type(values, what)
     return eltype(values)
 end
 
+# Label codes as given: their element type is the width the core stores.
+function label_codes(codes, what)
+    codes isa AbstractVector && eltype(codes) in (Int32, Int64) ||
+        throw(GamutError("", "$what: a vector of Int32 or Int64 codes is required, not $(typeof(codes)); " *
+                             "nothing is converted"))
+    return collect(codes)
+end
+
+function code_type(code)
+    haskey(CODE_TYPES, Int(code)) ||
+        throw(GamutError("", "unknown code width $code; use a core from the same checkout"))
+    return CODE_TYPES[Int(code)]
+end
+
+# A label's ordered dictionary, one entry per call of entry_at(position, buffer, length).
+function dictionary(entry_at, n)
+    buf, len = zeros(UInt8, NAME_SIZE), Ref{Csize_t}(0)
+    return String[(entry_at(p, buf, len); String(buf[1:len[]])) for p in 0:n-1]
+end
+
 function reason_codes(reasons, values, what)
     reasons isa AbstractArray{UInt8} ||
         throw(GamutError("", "$what reasons: an array of UInt8 codes is required, not $(typeof(reasons))"))
@@ -630,6 +653,45 @@ function declare_input!(s::Study, name, role; bounds=nothing)
     return nothing
 end
 
+"""
+    add_row_label!(study, name, role, categories, codes)
+
+One category per row, after the rows: `codes[r]` is the 0-based position
+of row `r`'s entry in the ordered vector or tuple `categories`. Role
+"group", "categorical", "split" or "status". The codes are an `Int32` or
+`Int64` vector, the width stored. A contract layout gives its dictionary
+and no codes, `Int32[]` or `Int64[]`.
+"""
+function add_row_label!(s::Study, name, role, categories, codes)
+    c = label_codes(codes, "$name codes")
+    strs, ptrs = ordered(categories, "$name categories")
+    GC.@preserve strs begin
+        @call gamut_exchange_add_row_label (Ptr{Cvoid}, Cstring, Cstring, Ptr{Ptr{UInt8}}, Int64, Cint, Ptr{Cvoid}, Int64) s cs(name) cs(role) ptrs length(ptrs) DTYPE[eltype(c)] c length(c)
+    end
+    return nothing
+end
+
+"""
+    add_mesh_label!(study, name, support, dimension, codes; categories=nothing)
+
+One code per site (`dimension` "sites") or cell ("cells") of a fixed
+support, in its order, an `Int32` or `Int64` vector, the width stored.
+Without `categories` each code is a signed identifier; with an ordered
+vector or tuple of them, a 0-based position in it.
+"""
+function add_mesh_label!(s::Study, name, support, dimension, codes; categories=nothing)
+    dimension in ("sites", "cells") ||
+        throw(GamutError("", "$name: dimension \"sites\" or \"cells\" is required, not $(repr(dimension))"))
+    c = label_codes(codes, "$name codes")
+    strs, ptrs = categories === nothing ? (String[], Ptr{UInt8}[]) : ordered(categories, "$name categories")
+    categories === nothing || !isempty(ptrs) ||
+        throw(GamutError("", "$name: give at least one category, or omit categories for signed identifiers"))
+    GC.@preserve strs begin
+        @call gamut_exchange_add_mesh_label (Ptr{Cvoid}, Cstring, Cstring, Cint, Ptr{Ptr{UInt8}}, Int64, Cint, Ptr{Cvoid}, Int64) s cs(name) cs(support) ROLE_CODES[dimension] ptrs length(ptrs) DTYPE[eltype(c)] c length(c)
+    end
+    return nothing
+end
+
 # --- new files ----------------------------------------------------------------------------
 
 """
@@ -752,10 +814,10 @@ function rows(s::Study)
     return ids
 end
 
-"""    names(study, what)    The names of the SUPPORTS, QUANTITIES or AXES."""
+"""    names(study, what)    The names of the SUPPORTS, QUANTITIES, AXES, ROW_LABELS or MESH_LABELS."""
 function names(s::Study, what::Integer)
-    what in (SUPPORTS, QUANTITIES, AXES) ||
-        throw(GamutError("", "names lists SUPPORTS, QUANTITIES or AXES, not $what"))
+    what in (SUPPORTS, QUANTITIES, AXES, ROW_LABELS, MESH_LABELS) ||
+        throw(GamutError("", "names lists SUPPORTS, QUANTITIES, AXES, ROW_LABELS or MESH_LABELS, not $what"))
     n, buf, out = Ref{Int64}(0), zeros(UInt8, NAME_SIZE), String[]
     @call gamut_exchange_count (Ptr{Cvoid}, Cint, Ref{Int64}) s what n
     for i in 0:n[]-1
@@ -763,6 +825,10 @@ function names(s::Study, what::Integer)
             @call gamut_exchange_support_info (Ptr{Cvoid}, Int64, Ptr{UInt8}, Csize_t, Ptr{UInt8}, Csize_t, Ptr{Cint}, Ptr{Int64}, Ptr{Int64}, Ptr{Int64}) s i buf NAME_SIZE C_NULL 0 C_NULL C_NULL C_NULL C_NULL
         elseif what == QUANTITIES
             @call gamut_exchange_quantity_info (Ptr{Cvoid}, Int64, Ptr{UInt8}, Csize_t, Ptr{UInt8}, Csize_t, Ptr{UInt8}, Csize_t, Ptr{Int64}, Ptr{Int64}) s i buf NAME_SIZE C_NULL 0 C_NULL 0 C_NULL C_NULL
+        elseif what == ROW_LABELS
+            @call gamut_exchange_row_label (Ptr{Cvoid}, Int64, Ptr{UInt8}, Csize_t, Ptr{UInt8}, Csize_t, Ptr{Int64}, Ptr{Cint}, Ptr{Int64}) s i buf NAME_SIZE C_NULL 0 C_NULL C_NULL C_NULL
+        elseif what == MESH_LABELS
+            @call gamut_exchange_mesh_label (Ptr{Cvoid}, Int64, Ptr{UInt8}, Csize_t, Ptr{UInt8}, Csize_t, Ptr{Cint}, Ptr{Int64}, Ptr{Cint}, Ptr{Int64}) s i buf NAME_SIZE C_NULL 0 C_NULL C_NULL C_NULL C_NULL
         else
             @call gamut_exchange_axis (Ptr{Cvoid}, Int64, Ptr{UInt8}, Csize_t, Ptr{Cint}, Ptr{UInt8}, Csize_t, Ptr{Int64}) s i buf NAME_SIZE C_NULL C_NULL 0 C_NULL
         end
@@ -883,6 +949,46 @@ function axis(s::Study, name)
         throw(GamutError("", "unknown axis kind $(kind[]); use a core from the same checkout"))
     end
     return (k, from_buffer(units), positions)
+end
+
+"""
+    row_label(study, name)
+
+`(role, categories, codes)` of a row label: its ordered dictionary, unused
+entries included, and one 0-based code per row in row order, in the
+width stored, `Int32` or `Int64`.
+"""
+function row_label(s::Study, name)
+    i = find(s, ROW_LABELS, name)
+    role, n, dtype, count = zeros(UInt8, NAME_SIZE), Ref{Int64}(0), Ref{Cint}(0), Ref{Int64}(0)
+    @call gamut_exchange_row_label (Ptr{Cvoid}, Int64, Ptr{UInt8}, Csize_t, Ptr{UInt8}, Csize_t, Ref{Int64}, Ref{Cint}, Ref{Int64}) s i C_NULL 0 role NAME_SIZE n dtype count
+    categories = dictionary(n[]) do p, buf, len
+        @call gamut_exchange_row_label_category (Ptr{Cvoid}, Int64, Int64, Ptr{UInt8}, Csize_t, Ref{Csize_t}) s i p buf NAME_SIZE len
+    end
+    codes = Vector{code_type(dtype[])}(undef, count[])
+    @call gamut_exchange_row_label_codes (Ptr{Cvoid}, Int64, Cint, Ptr{Cvoid}, Int64, Ptr{Int64}) s i dtype[] codes length(codes) C_NULL
+    return (role=from_buffer(role), categories=categories, codes=codes)
+end
+
+"""
+    mesh_label(study, name)
+
+`(support, dimension, categories, codes)` of a mesh label: dimension
+"sites" or "cells", the ordered dictionary or `nothing` for signed
+identifiers, and one code per site or cell in the support's order, in the
+width stored, `Int32` or `Int64`.
+"""
+function mesh_label(s::Study, name)
+    i = find(s, MESH_LABELS, name)
+    on, role, n, dtype, count = zeros(UInt8, NAME_SIZE), Ref{Cint}(0), Ref{Int64}(0), Ref{Cint}(0), Ref{Int64}(0)
+    @call gamut_exchange_mesh_label (Ptr{Cvoid}, Int64, Ptr{UInt8}, Csize_t, Ptr{UInt8}, Csize_t, Ref{Cint}, Ref{Int64}, Ref{Cint}, Ref{Int64}) s i C_NULL 0 on NAME_SIZE role n dtype count
+    categories = dictionary(n[]) do p, buf, len
+        @call gamut_exchange_mesh_label_category (Ptr{Cvoid}, Int64, Int64, Ptr{UInt8}, Csize_t, Ref{Csize_t}) s i p buf NAME_SIZE len
+    end
+    codes = Vector{code_type(dtype[])}(undef, count[])
+    @call gamut_exchange_mesh_label_codes (Ptr{Cvoid}, Int64, Ptr{UInt8}, Cint, Cint, Ptr{Cvoid}, Int64, Ptr{Int64}) s i on role[] dtype[] codes length(codes) C_NULL
+    return (support=from_buffer(on), dimension=ROLES[Int(role[])],
+            categories=isempty(categories) ? nothing : categories, codes=codes)
 end
 
 """
