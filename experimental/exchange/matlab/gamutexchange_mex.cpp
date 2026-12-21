@@ -13,7 +13,8 @@
 // gamutexchange:usage.
 //
 // Arrays cross in their exact class: values double, single or int64,
-// reason codes uint8, IDs int64.  Values are checked against the shape the
+// reason codes and cell types uint8, IDs and cell offsets int64, row-label
+// codes int32 or int64, the width stored.  Values are checked against the shape the
 // core requires before they are packed from MATLAB's column-major order to
 // C order: an extent MATLAB leaves off at the end is 1, and nothing else is
 // reshaped, transposed or converted.  The gateway computes nothing.
@@ -245,6 +246,16 @@ template <> mxClassID class_id<float>() { return mxSINGLE_CLASS; }
 template <> mxClassID class_id<int64_t>() { return mxINT64_CLASS; }
 template <> mxClassID class_id<int32_t>() { return mxINT32_CLASS; }
 template <> mxClassID class_id<uint8_t>() { return mxUINT8_CLASS; }
+
+// A list of class T exactly; `classes` names what is taken.
+template <class T>
+std::vector<T> list(const mxArray* a, const std::string& what, const std::string& classes) {
+  if (a == nullptr || mxGetClassID(a) != class_id<T>() || mxIsComplex(a)) usage(what + " must be " + classes);
+  if (!is_list(a)) usage(what + " must be a vector, or [] for none");
+  const auto* p = static_cast<const T*>(mxGetData(a));
+  const size_t n = mxGetNumberOfElements(a);
+  return n ? std::vector<T>(p, p + n) : std::vector<T>();
+}
 
 // Calls f with a value of the C type of a quantity's element type.
 template <class F>
@@ -673,6 +684,11 @@ void dispatch(int nlhs, mxArray* plhs[], int nrhs, const mxArray* prhs[]) {
     const std::vector<int64_t> shape = extents(p);
     builder(arg(1)).add_support(text(arg(2), "the name"), text(arg(3), "the units"), shape[1],
                                 ids(arg(4), "site IDs"), c_order<double>(p, shape));
+  } else if (cmd == "set_cells") {
+    // s, support, cell IDs, VTK types, offsets, node IDs
+    builder(arg(1)).set_cells(text(arg(2), "the support"), ids(arg(3), "cell IDs"),
+                              list<uint8_t>(arg(4), "cell types", "uint8"),
+                              list<int64_t>(arg(5), "cell offsets", "int64"), ids(arg(6), "node IDs"));
   } else if (cmd == "add_coordinate_axis") {
     builder(arg(1)).add_coordinate_axis(text(arg(2), "the name"), text(arg(3), "the units"),
                                         doubles(arg(4), "the coordinates"));
@@ -680,20 +696,24 @@ void dispatch(int nlhs, mxArray* plhs[], int nrhs, const mxArray* prhs[]) {
     builder(arg(1)).add_label_axis(text(arg(2), "the name"), texts(arg(3), "the labels"));
   } else if (cmd == "add_index_axis") {
     builder(arg(1)).add_index_axis(text(arg(2), "the name"), whole(arg(3), "the length"));
-  } else if (cmd == "add_typed_quantity") {
-    // s, name, units, values, axes, support ('' for row values), reasons ([] for none)
+  } else if (cmd == "add_typed_quantity" || cmd == "add_cell_quantity") {
+    // s, name, units, values, axes, support ('' for row values; the cells'
+    // support for a cell field), reasons ([] for none)
     gx::Study& s = builder(arg(1));
     const std::string name = text(arg(2), "the name"), units = text(arg(3), "the units");
     const std::vector<std::string> axes = texts(arg(5), "the axes");
     const std::string support = text(arg(6), "the support");
+    const bool cells = cmd == "add_cell_quantity";
     const mxArray* v = arg(4);
     const mxArray* r = arg(7);
     if (v == nullptr) usage(name + " values are missing");
     const int dtype = dtype_of(v);
     by_dtype(dtype, name + " values", [&](auto t) {
       using T = decltype(t);
-      const gx::Plan plan = s.plan(name, units, support, axes, dtype,
-                                   support.empty() ? GAMUT_EXCHANGE_ROW_VALUES : GAMUT_EXCHANGE_SITE_VALUES);
+      const int association = cells             ? GAMUT_EXCHANGE_CELL_VALUES
+                              : support.empty() ? GAMUT_EXCHANGE_ROW_VALUES
+                                                : GAMUT_EXCHANGE_SITE_VALUES;
+      const gx::Plan plan = s.plan(name, units, support, axes, dtype, association);
       if (!fits(v, plan.shape)) usage(shape_refusal(name + ": values", v, plan));
       std::vector<uint8_t> reasons;
       if (!is_none(r)) {
@@ -701,7 +721,11 @@ void dispatch(int nlhs, mxArray* plhs[], int nrhs, const mxArray* prhs[]) {
         if (!fits(r, plan.shape)) usage(shape_refusal(name + ": reasons", r, plan));
         reasons = c_order<uint8_t>(r, plan.shape);
       }
-      s.add_typed_quantity<T>(name, units, plan.shape, c_order<T>(v, plan.shape), axes, support, reasons);
+      if (cells) {
+        s.add_cell_quantity<T>(name, units, plan.shape, c_order<T>(v, plan.shape), support, axes, reasons);
+      } else {
+        s.add_typed_quantity<T>(name, units, plan.shape, c_order<T>(v, plan.shape), axes, support, reasons);
+      }
     });
   } else if (cmd == "add_constant") {
     gx::Study& s = builder(arg(1));
@@ -725,6 +749,17 @@ void dispatch(int nlhs, mxArray* plhs[], int nrhs, const mxArray* prhs[]) {
       const std::vector<double> bounds = doubles(b, "the bounds");
       if (bounds.size() != 2) usage(name + ": the bounds are [lower upper]");
       s.declare_input(name, *role, bounds[0], bounds[1]);
+    }
+  } else if (cmd == "add_row_label") {
+    // s, name, role, categories, codes (int32 or int64, the width stored)
+    gx::Study& s = builder(arg(1));
+    const std::string name = text(arg(2), "the name"), role = text(arg(3), "the role");
+    const std::vector<std::string> categories = texts(arg(4), "the categories");
+    const mxArray* c = arg(5);
+    if (c != nullptr && mxIsInt32(c)) {
+      s.add_row_label(name, role, categories, list<int32_t>(c, name + " codes", "int32 or int64"));
+    } else {
+      s.add_row_label(name, role, categories, list<int64_t>(c, name + " codes", "int32 or int64"));
     }
 
   // New files from any study.
@@ -774,14 +809,21 @@ void dispatch(int nlhs, mxArray* plhs[], int nrhs, const mxArray* prhs[]) {
     plhs[0] = cell_column(study_view(arg(1)).names(collection(text(arg(2), "the collection"))));
   } else if (cmd == "describe") {
     plhs[0] = description_out(study_view(arg(1)).describe(text(arg(2), "the name")));
-  } else if (cmd == "values" || cmd == "block" || cmd == "constant") {
+  } else if (cmd == "values" || cmd == "block" || cmd == "cell_block" || cmd == "constant") {
+    // s, name, then rows for a block, or the support and rows for a cell block
     const gx::StudyView s = study_view(arg(1));
     const std::string name = text(arg(2), "the name");
-    const std::vector<int64_t> rows = cmd == "block" ? ids(arg(3), "row IDs") : std::vector<int64_t>();
+    const bool cells = cmd == "cell_block";
+    const std::string support = cells ? text(arg(3), "the support") : std::string();
+    const std::vector<int64_t> rows = cmd == "block" ? ids(arg(3), "row IDs")
+                                      : cells        ? ids(arg(4), "row IDs")
+                                                     : std::vector<int64_t>();
     by_dtype(s.describe(name).dtype, name, [&](auto t) {
       using T = decltype(t);
       if (cmd == "constant") {
         plhs[0] = matlab_array(std::vector<T>{s.constant<T>(name)}, {});
+      } else if (cells) {
+        block_out(s.cell_block<T>(name, support, rows), nlhs, plhs);
       } else {
         block_out(cmd == "values" ? s.typed_values<T>(name) : s.block<T>(name, rows), nlhs, plhs);
       }
@@ -795,6 +837,27 @@ void dispatch(int nlhs, mxArray* plhs[], int nrhs, const mxArray* prhs[]) {
     mxSetField(plhs[0], 0, "siteIds", int64_column(p.site_ids));
     mxSetField(plhs[0], 0, "points",
                matlab_array(p.points, {static_cast<int64_t>(p.site_ids.size()), p.dimensions}));
+  } else if (cmd == "cells") {
+    const std::optional<gx::Cells> c = study_view(arg(1)).cells(text(arg(2), "the support"));
+    if (!c) {
+      plhs[0] = none();
+    } else {
+      const char* fields[] = {"ids", "types", "offsets", "nodeIds"};
+      plhs[0] = mxCreateStructMatrix(1, 1, 4, fields);
+      mxSetField(plhs[0], 0, "ids", int64_column(c->ids));
+      mxSetField(plhs[0], 0, "types", matlab_array(c->types, {static_cast<int64_t>(c->types.size())}));
+      mxSetField(plhs[0], 0, "offsets", int64_column(c->offsets));
+      mxSetField(plhs[0], 0, "nodeIds", int64_column(c->node_ids));
+    }
+  } else if (cmd == "row_label") {
+    const gx::RowLabel l = study_view(arg(1)).row_label(text(arg(2), "the name"));
+    const char* fields[] = {"role", "categories", "codes"};
+    plhs[0] = mxCreateStructMatrix(1, 1, 3, fields);
+    mxSetField(plhs[0], 0, "role", mxCreateString(l.role.c_str()));
+    mxSetField(plhs[0], 0, "categories", cell_column(l.categories));
+    mxSetField(plhs[0], 0, "codes", std::visit([](const auto& v) {
+      return matlab_array(v, {static_cast<int64_t>(v.size())});
+    }, l.codes));
   } else if (cmd == "axis") {
     const gx::Axis x = study_view(arg(1)).axis(text(arg(2), "the name"));
     const char* kind = x.kind == GAMUT_EXCHANGE_COORDINATES ? "coordinates"

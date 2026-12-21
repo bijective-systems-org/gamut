@@ -39,6 +39,26 @@ failures = 0; checks = 0;
             'entities', entities, 'values', values);
     end
 
+    % c is the plate's cells exactly: every class, value and order.
+    function same = isPlate(c)
+        same = isstruct(c) && isequal(c, plate) && isa(c.ids, 'int64') && isa(c.types, 'uint8') ...
+            && isa(c.offsets, 'int64') && isa(c.nodeIds, 'int64');
+    end
+
+    % Rows 5, 6 and 7 on a plate of the cells c, the solver in the codes given.
+    function st = plateQuery(c, codes)
+        st = gamutexchange.newStudy();
+        st.setText('file_id', 'plate-runs');
+        st.setRevision(1);
+        st.setText('marking', marking);
+        st.setRows(int64([5; 6; 7]));
+        st.addSupport('plate', 'm', plateSites, platePoints);
+        st.setCells('plate', c.ids, c.types, c.offsets, c.nodeIds);
+        st.addRowLabel('solver', 'categorical', solvers, codes);
+        st.addRowLabel('fold', 'split', {'train', 'test'}, int32([0; 1; 0]));
+        st.addCellQuantity('load', 'N', plateLoad, 'plate');
+    end
+
 ok(strcmp(gamutexchange.format(), 'gamut-draft/2'), 'the gateway calls an exchange core');
 
 % Row and site IDs above 2^53 stay exact: big is not a double.
@@ -274,6 +294,133 @@ d = pred.describe('T_out');
 ok(strcmp(d.units, 'K') && strcmp(d.support, 'probes'), 'answer declaration');
 request.release();
 refused(@() inputs.rows(), 'gamutexchange:usage', 'a released request''s inputs refuse reads');
+
+% --- cells and a categorical label through a request --------------------------
+% A plate of four sites and two triangles, stored as cell 7 then a cell of a
+% large ID. The model takes a solver, a categorical label of int64 codes,
+% and a load on each cell, in that order, and supplies a single-precision
+% stress on each cell.
+
+solvers = {'implicit'; 'explicit'; 'spare'};
+plateSites = [int64(10); int64(11); int64(12); big];
+platePoints = [0 0; 1 0; 1 1; 0 1];
+plate = struct('ids', [int64(7); big + int64(4)], 'types', uint8([5; 5]), 'offsets', int64([0; 3; 6]), ...
+    'nodeIds', [int64(10); int64(11); int64(12); int64(10); int64(12); big]);
+plateLoad = [51 52; 61 62; 71 72];   % rows x cells
+
+layout = gamutexchange.newStudy();
+layout.setText('marking', marking);
+layout.addSupport('plate', 'm', plateSites, platePoints);
+ok(isempty(layout.cells('plate')), 'a point set has no cells');
+refused(@() layout.setCells('plate', double(plate.ids), plate.types, plate.offsets, plate.nodeIds), ...
+    'gamutexchange:usage', 'double cell IDs refused');
+refused(@() layout.setCells('plate', plate.ids, double(plate.types), plate.offsets, plate.nodeIds), ...
+    'gamutexchange:usage', 'cell types that are not uint8 refused');
+refused(@() layout.setCells('plate', plate.ids, plate.types, double(plate.offsets), plate.nodeIds), ...
+    'gamutexchange:usage', 'double offsets refused');
+refused(@() layout.setCells('plate', plate.ids, plate.types, plate.offsets, double(plate.nodeIds)), ...
+    'gamutexchange:usage', 'double node IDs refused');
+layout.setCells('plate', plate.ids, plate.types, plate.offsets, plate.nodeIds);
+refused(@() layout.addRowLabel('solver', 'categorical', solvers, []), 'gamutexchange:usage', ...
+    'double codes refused');
+refused(@() layout.addRowLabel('solver', 'categorical', solvers, zeros(0, 3, 'int64')), ...
+    'gamutexchange:usage', 'codes of 0 x 3 refused');
+refused(@() layout.addRowLabel('solver', 'categorical', solvers, int64(0)), 'gamutexchange:X5', ...
+    'a code for a layout of no rows refused');
+layout.addRowLabel('solver', 'categorical', solvers, zeros(0, 1, 'int64'));
+refused(@() layout.addCellQuantity('load', 'N', zeros(0, 4), 'plate'), 'gamutexchange:usage', ...
+    'a load on the plate''s sites refused as a cell field');
+layout.addCellQuantity('load', 'N', zeros(0, 2), 'plate');
+layout.addCellQuantity('stress', 'Pa', zeros(0, 2, 'single'), 'plate');
+solve = struct('name', 'solve', 'type', 'plate.fem/1', 'inputs', {{'solver', 'load'}}, ...
+    'results', {{'stress', 's'}});
+plateModelPath = fullfile(tmp, 'plate-model.nc');
+ok(isempty(layout.createContract('plate-model', 1, solve, plateModelPath)), 'plate contract created');
+layout.release();
+
+plateRunsPath = fullfile(tmp, 'plate-runs.nc');
+q1 = plateQuery(plate, int64([1; 0; 0]));
+q1.create(plateRunsPath);
+q1.release();
+plateRuns = gamutexchange.openStudy(plateRunsPath);
+ok(isPlate(plateRuns.cells('plate')), 'cells read back: IDs exact, in stored order');
+l = plateRuns.rowLabel('solver');
+ok(strcmp(l.role, 'categorical') && isequal(l.categories, solvers) && isa(l.codes, 'int64') ...
+    && isequal(l.codes, int64([1; 0; 0])), 'a label: its role, every category in order, int64 codes');
+l = plateRuns.rowLabel('fold');
+ok(isa(l.codes, 'int32') && isequal(l.codes, int32([0; 1; 0])), 'int32 codes keep their width');
+ok(isequal(plateRuns.names('row_labels'), {'fold'; 'solver'}), 'row label names');
+d = plateRuns.describe('load');
+ok(isequal(d.size, [3 2]) && isequal({d.dimensions.role}, {'row', 'cells'}) ...
+    && strcmp(d.dimensions(2).name, 'plate'), 'a cell field: rows x cells');
+ok(isequal(plateRuns.cellBlock('load', 'plate', int64([7; 5])), plateLoad([3 1], :)), ...
+    'a cell block in the requested row order');
+refused(@() plateRuns.cellBlock('load', 'plate', [7; 5]), 'gamutexchange:usage', ...
+    'double row IDs refused for a cell block');
+refused(@() plateRuns.block('load', int64(7)), 'gamutexchange:', 'a cell field is not read as sites');
+
+plateModel = gamutexchange.openContract(plateModelPath);
+plateLayout = plateModel.layout();
+ok(isPlate(plateLayout.cells('plate')), 'layout: the cells');
+l = plateLayout.rowLabel('solver');
+ok(isa(l.codes, 'int64') && isequal(size(l.codes), [0 1]) && isequal(l.categories, solvers), ...
+    'layout: a label of no rows keeps its width and dictionary');
+d = plateLayout.describe('stress');
+ok(strcmp(d.dtype, 'single') && isequal(d.size, [0 2]) && isequal({d.dimensions.role}, {'row', 'cells'}), ...
+    'layout: a cell field of no rows');
+% Matched exactly, never by counts: the same codes in another width, or as
+% many cells with other IDs.
+other = plateQuery(plate, int32([1; 0; 0]));
+refused(@() plateModel.prepareRequest(other, int64(7), 'plate-stress', 1), 'gamutexchange:P2', ...
+    'the codes in another width refused');
+other.release();
+renumbered = plate;
+renumbered.ids = [int64(7); int64(4)];
+other = plateQuery(renumbered, int64([1; 0; 0]));
+refused(@() plateModel.prepareRequest(other, int64(7), 'plate-stress', 1), 'gamutexchange:P2', ...
+    'as many cells with other IDs refused');
+other.release();
+plateRows = [int64(7); int64(5)];
+plateRequest = plateModel.prepareRequest(plateRuns, plateRows, 'plate-stress', 1);
+plateModel.release();
+plateRuns.release();
+
+inputs = plateRequest.inputs();
+ok(isequal(inputs.rows(), plateRows), 'plate inputs in the requested order');
+ok(isequal(inputs.names('row_labels'), {'solver'}), 'the split is no input');
+l = inputs.rowLabel('solver');
+ok(isa(l.codes, 'int64') && isequal(l.codes, int64([0; 1])), 'the label selected in the requested order');
+ok(isPlate(inputs.cells('plate')), 'the cells carried with the request');
+ok(isequal(inputs.cellBlock('load', 'plate', plateRows), plateLoad([3 1], :)), ...
+    'the load selected in the requested order');
+x = plateRequest.expected();
+ok(isscalar(x) && strcmp(x.result, 'stress') && strcmp(x.dtype, 'single') ...
+    && isequal({x.dimensions.role}, {'row', 'cells'}) && isequal(x.size, [2 2]) ...
+    && isequal(x.entities, plate.ids), 'expected stress per cell, cell IDs in stored order');
+
+stress = single([710 730; 510 530]);   % rows 7 and 5 x cells
+asSites = x;
+asSites.dimensions(2).role = 'sites';
+platePredPath = fullfile(tmp, 'plate-prediction.nc');
+refused(@() plateRequest.publish(plateRows, answer(asSites, 'Pa', plate.ids, stress), platePredPath), ...
+    'gamutexchange:P9', 'refused: cells answered as sites');
+refused(@() plateRequest.publish(plateRows, answer(x, 'Pa', plate.ids([2 1]), stress), platePredPath), ...
+    'gamutexchange:P9', 'refused: cell IDs in another order');
+ok(~isfile(platePredPath), 'no plate prediction after the refusals');
+ok(isempty(plateRequest.publish(plateRows, answer(x, 'Pa', plate.ids, stress), platePredPath)), ...
+    'the plate prediction published after the refusals');
+plateRequest.release();
+
+platePred = gamutexchange.openStudy(platePredPath);
+ok(isequal(platePred.rows(), plateRows), 'plate prediction rows in the requested order');
+[v, why] = platePred.cellBlock('stress', 'plate', int64([5; 7]));
+ok(isa(v, 'single') && isequal(v, stress([2 1], :)) && isequal(why, zeros(2, 2, 'uint8')), ...
+    'the stress stored exactly, read in another row order');
+l = platePred.rowLabel('solver');
+ok(isa(l.codes, 'int64') && isequal(l.codes, int64([0; 1])) && isequal(l.categories, solvers), ...
+    'the label carried to the prediction');
+ok(isPlate(platePred.cells('plate')), 'the cells carried to the prediction');
+platePred.release();
 
 % --- files another client wrote -----------------------------------------------
 

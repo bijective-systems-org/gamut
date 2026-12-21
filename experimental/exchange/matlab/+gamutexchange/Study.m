@@ -89,6 +89,14 @@ classdef Study < handle
             gamutexchange_mex('add_support', s.Handle, name, units, siteIds, points);
         end
 
+        function setCells(s, support, ids, types, offsets, nodeIds)
+            %SETCELLS Cells on a fixed or moving support: cell k, of VTK
+            %   type types(k), joins the site IDs
+            %   nodeIds(offsets(k)+1:offsets(k+1)) in order. types is uint8;
+            %   ids, offsets and nodeIds are int64.
+            gamutexchange_mex('set_cells', s.Handle, support, ids, types, offsets, nodeIds);
+        end
+
         function addCoordinateAxis(s, name, units, coordinates)
             gamutexchange_mex('add_coordinate_axis', s.Handle, name, units, coordinates);
         end
@@ -116,6 +124,18 @@ classdef Study < handle
                 p.Results.axes, p.Results.support, p.Results.reasons);
         end
 
+        function addCellQuantity(s, name, units, values, support, varargin)
+            %ADDCELLQUANTITY A cell field on the cells of support: values is
+            %   rows x cells x axes..., cells in stored order and axes in the
+            %   order of 'axes'. 'reasons' as for addTypedQuantity.
+            p = inputParser;
+            p.addParameter('axes', {});
+            p.addParameter('reasons', []);
+            p.parse(varargin{:});
+            gamutexchange_mex('add_cell_quantity', s.Handle, name, units, values, ...
+                p.Results.axes, support, p.Results.reasons);
+        end
+
         function addConstant(s, name, units, value)
             %ADDCONSTANT One value for the whole study, double, single or
             %   int64, kept bit for bit.
@@ -128,6 +148,14 @@ classdef Study < handle
             %   clears the declaration. No value is checked against them.
             if nargin < 4, bounds = []; end
             gamutexchange_mex('declare_input', s.Handle, name, role, bounds);
+        end
+
+        function addRowLabel(s, name, role, categories, codes)
+            %ADDROWLABEL A label per row: role 'group', 'categorical', 'split'
+            %   or 'status', its ordered categories, and one code per row, a
+            %   zero-based position in categories, int32 or int64, the width
+            %   stored.
+            gamutexchange_mex('add_row_label', s.Handle, name, role, categories, codes);
         end
 
         % --- new files -----------------------------------------------------
@@ -197,6 +225,13 @@ classdef Study < handle
             [values, reasons] = gamutexchange_mex('block', s.Handle, name, rows);
         end
 
+        function [values, reasons] = cellBlock(s, name, support, rows)
+            %CELLBLOCK A cell field on the cells of support for the int64 row
+            %   IDs in rows, in that order, with its reason codes: rows x
+            %   cells x axes... The block keeps every dimension.
+            [values, reasons] = gamutexchange_mex('cell_block', s.Handle, name, support, rows);
+        end
+
         function v = constant(s, name)
             v = gamutexchange_mex('constant', s.Handle, name);
         end
@@ -205,6 +240,13 @@ classdef Study < handle
             %SUPPORT A fixed support: units, dimensions, siteIds (int64, in
             %   stored order) and points, sites x dimensions.
             p = gamutexchange_mex('support', s.Handle, name);
+        end
+
+        function c = cells(s, support)
+            %CELLS The cells of a fixed or moving support as setCells takes
+            %   them, ids, types, offsets and nodeIds, each a column in
+            %   stored order; [] for a point set.
+            c = gamutexchange_mex('cells', s.Handle, support);
         end
 
         function a = axis(s, name)
@@ -217,6 +259,13 @@ classdef Study < handle
             %INPUT A quantity's input declaration, role and bounds ([] for
             %   none), or [] when it declares none.
             i = gamutexchange_mex('input', s.Handle, name);
+        end
+
+        function l = rowLabel(s, name)
+            %ROWLABEL A row label: role, categories, a cell column in order,
+            %   and codes, a column of one per row in stored order, int32 or
+            %   int64 as stored.
+            l = gamutexchange_mex('row_label', s.Handle, name);
         end
 
         function a = attribution(s)
