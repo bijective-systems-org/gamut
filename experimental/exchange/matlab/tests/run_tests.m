@@ -81,6 +81,13 @@ s.addTypedQuantity('count', '1', [big; int64(3)]);
 s.addConstant('area', 'm2', 0.25);
 t = gamutexchange.newStudy();
 refused(@() t.setRows([7; 9]), 'gamutexchange:usage', 'double row IDs refused');
+% IDs are a vector: a 0 x n or n x 0 matrix is refused, not read as one.
+refused(@() t.setRows(zeros(0, 3, 'int64')), 'gamutexchange:usage', '0 x 3 row IDs refused');
+refused(@() t.setRows(zeros(3, 0, 'int64')), 'gamutexchange:usage', '3 x 0 row IDs refused');
+refused(@() t.addSupport('flat', 'm', zeros(0, 2, 'int64'), zeros(0, 2)), 'gamutexchange:usage', ...
+    '0 x 2 site IDs refused');
+t.setRows(zeros(1, 0, 'int64'));
+ok(isempty(t.rows()) && isequal(size(t.rows()), [0 1]), 'an empty row of IDs is no rows');
 t.release();
 
 p = fullfile(tmp, 'bench.nc');
@@ -149,8 +156,14 @@ cooling = struct('name', 'cooling', 'type', 'example.mixed/1', ...
     'inputs', {{'speed', 'wall', 'T_in'}}, ...
     'results', {{'T_out', 'temperature'; 'heat_flux', 'flux'}}, ...
     'numbers', struct('conductance', [2; 1.5], 'order', int64(2), ...
-                      'calibration', uint8([0 128 255]), 'fit', struct('note', 'bench fit')));
+                      'calibration', uint8([0 128 255]), 'fit', struct('note', 'bench fit'), ...
+                      'mask', logical([1 0 0; 1 1 0]), 'no_flags', false(0, 3), ...
+                      'no_bytes', zeros(3, 0, 'uint8'), 'no_row', zeros(1, 0, 'uint8')));
 modelPath = fullfile(tmp, 'model.nc');
+wrong = cooling;
+wrong.numbers.weights = single([1 2; 3 4]);
+refused(@() layout.createContract('duct-model', 1, wrong, modelPath), 'gamutexchange:usage', ...
+    'single operation data refused, not converted');
 ok(isempty(layout.createContract('duct-model', 1, cooling, modelPath)), 'contract created');
 ok(strcmp(gamutexchange.identify(modelPath), 'contract'), 'identified as a contract');
 layout.release();
@@ -185,6 +198,10 @@ n = model.numbers('cooling');
 ok(isequal(n.conductance, [2; 1.5]) && isa(n.order, 'int64') && n.order == 2 ...
     && isequal(n.calibration, uint8([0; 128; 255])) && strcmp(n.fit.note, 'bench fit'), ...
     'operation data as stored');
+ok(islogical(n.mask) && isequal(n.mask, logical([1 0 0; 1 1 0])), 'logical data of 2 x 3 as stored');
+ok(islogical(n.no_flags) && isequal(size(n.no_flags), [0 3]), 'logical data of 0 x 3 keeps its extents');
+ok(isa(n.no_bytes, 'uint8') && isequal(size(n.no_bytes), [3 0]), 'bytes of 3 x 0 keep their extents');
+ok(isa(n.no_row, 'uint8') && isequal(size(n.no_row), [0 1]), 'an empty row of bytes is one axis');
 L = model.layout();
 d = L.describe('T_in');
 ok(strcmp(d.support, 'probes') && isequal(d.size, [0 4]) && isequal({d.dimensions.role}, {'row', 'sites'}), ...
@@ -241,6 +258,8 @@ for bad = {{want, [answer(xo, 'mK', probeIds, Tout), good(2)], 'other units'}, .
 end
 refused(@() request.publish(want, [answer(xo, 'K', probeIds, Tout'), good(2)], predPath), ...
     'gamutexchange:usage', 'a transposed answer refused');
+refused(@() request.publish(want, [good(1), answer(xh, 'W m-2', zeros(0, 3, 'int64'), flux)], predPath), ...
+    'gamutexchange:usage', 'entity IDs of 0 x 3 refused');
 ok(~isfile(predPath), 'nothing published after the refusals');
 ok(isempty(request.publish(want, good, predPath)), 'published after the refusals');
 
@@ -304,6 +323,45 @@ if nargin > 0 && ~isempty(receiverDir)
             'receiver prediction: rows, values and attribution');
     end
 end
+
+% --- handles across a reload of the gateway -----------------------------------
+% A reloaded gateway numbers its objects from 1 again. A view reads its
+% owner's handle on every call and nothing saved keeps one, so neither can
+% reach an object made after its owner was released.
+
+request.release();
+pred.release();
+ok(~mislocked('gamutexchange_mex'), 'with every object released the gateway is unlocked');
+clear('gamutexchange_mex');
+model = gamutexchange.openContract(modelPath);   % the first object of this load
+L = model.layout();
+live = gamutexchange.openStudy(fullfile(tmp, 'bench.nc'));
+refused(@() live.Handle, 'MATLAB:class:', 'a handle is not readable');
+saved = fullfile(tmp, 'handles.mat');
+save(saved, 'model', 'L', 'live');
+loaded = load(saved);
+refused(@() loaded.live.rows(), 'gamutexchange:usage', 'a loaded study holds no handle');
+refused(@() loaded.model.identity(), 'gamutexchange:usage', 'a loaded contract holds no handle');
+refused(@() loaded.L.rows(), 'gamutexchange:usage', 'a loaded layout holds no handle');
+loaded.live.release();
+loaded.model.release();
+loaded = [];
+d = L.describe('wall');
+ok(isequal(live.rows(), rows) && isequal(d.size, [0 2]), 'releasing loaded copies leaves the originals');
+live.release();
+model.release();
+ok(~mislocked('gamutexchange_mex'), 'the last release unlocks the gateway');
+clear('gamutexchange_mex');
+fresh = gamutexchange.newStudy();   % numbered as the contract was
+refused(@() L.rows(), 'gamutexchange:usage', 'a released contract''s layout reads nothing after a reload');
+refused(@() L.setRows(int64(3)), 'gamutexchange:usage', 'nor builds');
+L.release();   % a late release, which releases nothing of the new study
+delete(L);
+ok(isempty(fresh.rows()), 'the new study is untouched');
+fresh.setRows(int64(3));
+ok(isequal(fresh.rows(), int64(3)), 'the new study builds');
+delete(fresh);
+ok(~mislocked('gamutexchange_mex'), 'an explicit delete releases');
 
 fprintf('%d checks, %d failures\n', checks, failures);
 if failures > 0, error('gamutexchange:tests', '%d failures', failures); end

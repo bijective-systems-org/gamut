@@ -13,25 +13,49 @@ classdef Study < handle
     %   A refusal is the error gamutexchange:<rule>, or gamutexchange:usage
     %   for what this interface refuses before the core sees it.
 
-    properties (Hidden, SetAccess = private)
-        Handle = []
+    % Gateway handles are numbers the gateway may give again once it is
+    % reloaded, so none is saved with the object or readable outside this
+    % package's classes, and a view holds none of its own.
+    properties (Access = private, Transient)
+        Own = []     % the handle of a study this object owns; [] for a view
         Owner = []   % the contract or request a view reads
+    end
+
+    properties (Dependent, Hidden, GetAccess = {?gamutexchange.Study, ?gamutexchange.Contract}, ...
+            SetAccess = private)
+        Handle   % the owned handle, or the owner's while it holds one
     end
 
     methods
         function s = Study(handle, owner)
-            s.Handle = handle;
-            if nargin > 1, s.Owner = owner; end
+            %   Study(handle) owns a study the gateway made; Study([], owner)
+            %   reads a contract's layout or a request's inputs.
+            if nargin > 1
+                s.Owner = owner;
+            elseif nargin > 0
+                s.Own = handle;
+            end
+        end
+
+        function h = get.Handle(s)
+            if isempty(s.Owner)
+                h = s.Own;
+            elseif isvalid(s.Owner)
+                h = s.Owner.Handle;
+            else
+                h = [];
+            end
         end
 
         function release(s)
             %RELEASE Releases the study now; later calls refuse it. A view
             %   releases nothing of its contract or request.
-            if isempty(s.Owner) && ~isempty(s.Handle)
-                gamutexchange_mex('release', s.Handle);
-            end
-            s.Handle = [];
+            h = s.Own;
+            s.Own = [];
             s.Owner = [];
+            if ~isempty(h)
+                gamutexchange_mex('release', h);
+            end
         end
 
         function delete(s)
@@ -161,13 +185,13 @@ classdef Study < handle
         end
 
         function [v, reasons] = values(s, name)
-            %VALUES Every value of a constant, row quantity or field on a
+            %VALUES Every value of a constant, row quantity or node field on a
             %   fixed or moving support, as stored, with its reason codes.
             [v, reasons] = gamutexchange_mex('values', s.Handle, name);
         end
 
         function [values, reasons] = block(s, name, rows)
-            %BLOCK Row values or a field on a fixed or moving support for
+            %BLOCK Row values or a node field on a fixed or moving support for
             %   the int64 row IDs in rows, in that order, with their reason
             %   codes. The block keeps every dimension.
             [values, reasons] = gamutexchange_mex('block', s.Handle, name, rows);

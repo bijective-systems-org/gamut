@@ -3,9 +3,11 @@
 // interface of <gamut/exchange.hpp>.
 //
 // Each study, contract and request MATLAB holds is owned here, in a
-// registry keyed by a number never reused, so a released or forged handle
-// finds nothing rather than being dereferenced.  A contract's layout and a
-// request's inputs are reached through their owner's handle.  Every failure
+// registry keyed by a number never reused while the gateway is loaded, so a
+// released or forged handle finds nothing rather than being dereferenced.  A
+// reload numbers from 1 again: the MATLAB classes neither save a number nor
+// keep one past its release.  A contract's layout and a request's inputs are
+// reached through their owner's handle.  Every failure
 // becomes a MATLAB error gamutexchange:<rule>, raised once every C++ object
 // of the call is gone; what this gateway refuses itself is
 // gamutexchange:usage.
@@ -170,9 +172,15 @@ std::vector<std::pair<std::string, std::string>> pairs(const mxArray* a, const s
 
 // --- numbers -------------------------------------------------------------------
 
-// A vector, or empty: a list, which has no orientation.
+// A row or column vector, one axis.  A 0 x n or n x 0 matrix is not one: its
+// extents are kept or refused, never collapsed.
+bool is_vector(const mxArray* a) {
+  return mxGetNumberOfDimensions(a) == 2 && (mxGetM(a) == 1 || mxGetN(a) == 1);
+}
+
+// A list, which has no orientation: a vector, or [] for an empty one.
 bool is_list(const mxArray* a) {
-  return mxGetNumberOfDimensions(a) == 2 && (mxGetM(a) <= 1 || mxGetN(a) <= 1);
+  return is_vector(a) || (mxGetNumberOfDimensions(a) == 2 && mxGetM(a) == 0 && mxGetN(a) == 0);
 }
 
 // IDs exactly: a double cannot hold every int64 above 2^53.
@@ -180,7 +188,7 @@ std::vector<int64_t> ids(const mxArray* a, const std::string& what) {
   if (a == nullptr || !mxIsInt64(a) || mxIsComplex(a)) {
     usage(what + " must be int64; a double cannot hold every ID exactly");
   }
-  if (!is_list(a)) usage(what + " must be a vector");
+  if (!is_list(a)) usage(what + " must be a vector, or [] for none");
   const auto* p = static_cast<const int64_t*>(mxGetData(a));
   const size_t n = mxGetNumberOfElements(a);
   return n ? std::vector<int64_t>(p, p + n) : std::vector<int64_t>();
@@ -418,7 +426,7 @@ mxArray* operations_out(const std::vector<gx::Operation>& ops) {
 
 void array_in(gx::Numbers& t, const std::string& key, const mxArray* v) {
   const std::vector<int64_t> shape =
-      is_list(v) ? std::vector<int64_t>{static_cast<int64_t>(mxGetNumberOfElements(v))} : extents(v);
+      is_vector(v) ? std::vector<int64_t>{static_cast<int64_t>(mxGetNumberOfElements(v))} : extents(v);
   switch (mxGetClassID(v)) {
     case mxDOUBLE_CLASS: t.set_array(key, shape, c_order<double>(v, shape)); break;
     case mxINT64_CLASS: t.set_array(key, shape, c_order<int64_t>(v, shape)); break;
@@ -437,7 +445,8 @@ void array_in(gx::Numbers& t, const std::string& key, const mxArray* v) {
 
 // A scalar struct as an operation's data: a struct is a dictionary, text a
 // string, one double, int64 or logical a number of that kind, and any other
-// array keeps its class, a vector as one axis and a matrix in its extents.
+// array keeps its class, a row or column vector as one axis and any other
+// array, empty or not, in its extents.
 void fill(gx::Numbers& t, const std::string& prefix, const mxArray* s) {
   if (!mxIsStruct(s) || mxGetNumberOfElements(s) != 1) {
     usage((prefix.empty() ? std::string("numbers") : prefix) + " must be a scalar struct");
@@ -592,8 +601,7 @@ std::vector<gx::Answer> answers_in(const mxArray* a) {
     const std::string& what = x.result;
     x.units = text(field(a, k, "units", what), what + " units");
     x.dimensions = dimensions_in(field(a, k, "dimensions", what), what);
-    const mxArray* e = mxGetField(a, k, "entities");
-    if (!(e == nullptr || ((mxIsDouble(e) || mxIsInt64(e)) && mxIsEmpty(e)))) x.entities = ids(e, what + " entity IDs");
+    if (const mxArray* e = mxGetField(a, k, "entities"); !is_none(e)) x.entities = ids(e, what + " entity IDs");
     const mxArray* v = field(a, k, "values", what);
     const std::vector<int64_t> shape = gx::shape_of(x.dimensions);
     by_dtype(dtype_of(v), what + " values", [&](auto t) {

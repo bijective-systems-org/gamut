@@ -3,7 +3,10 @@ classdef Contract < handle
     %   of no rows and the operations that bind its quantities. Opening,
     %   reading or copying it runs nothing.
 
-    properties (Hidden, SetAccess = private)
+    % Not saved, nor readable outside this package's classes: a reloaded
+    % gateway may give the same number to another object.
+    properties (Hidden, Transient, GetAccess = {?gamutexchange.Contract, ?gamutexchange.Study}, ...
+            SetAccess = private)
         Handle = []
     end
 
@@ -39,7 +42,7 @@ classdef Contract < handle
             %LAYOUT A read-only view of the declarations: quantities,
             %   supports, axes, labels and constants, with the model's
             %   marking and notes. It keeps this contract alive.
-            s = gamutexchange.Study(c.Handle, c);
+            s = gamutexchange.Study([], c);
         end
 
         function ops = operations(c)

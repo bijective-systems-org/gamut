@@ -4,7 +4,10 @@ classdef Request < handle
     %   query are released. The application computes from it and publishes
     %   its answers; the library computes nothing.
 
-    properties (Hidden, SetAccess = private)
+    % Not saved, nor readable outside this package's classes: a reloaded
+    % gateway may give the same number to another object.
+    properties (Hidden, Transient, GetAccess = {?gamutexchange.Request, ?gamutexchange.Study}, ...
+            SetAccess = private)
         Handle = []
     end
 
@@ -31,7 +34,7 @@ classdef Request < handle
             %   the query's values, the supports, axes and labels they use,
             %   and the contract's constants. It has no identity and keeps
             %   this request alive.
-            s = gamutexchange.Study(r.Handle, r);
+            s = gamutexchange.Study([], r);
         end
 
         function ids = rows(r)
