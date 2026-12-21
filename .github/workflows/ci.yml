@@ -3,9 +3,13 @@ name: ci
 # What this repository keeps true, on every push to main and every pull
 # request: the core and its tests, the C++ interface's among them, also
 # under the address and undefined-behaviour sanitizers; only the C
-# interface leaving the library; the wheel and the Python suite on it
+# interface leaving the library; the core beside a second HDF5 in one Linux
+# process; the wheel and the Python suite on it
 # (which runs the examples and holds the guide to them); the corpus from
 # Python, Julia and MATLAB; and the core and the wheel on macOS and Windows.
+# .github/scripts/check_exchange.sh tests the opt-in core and wheel separately on
+# each OS. The Linux jobs compare files from the C++, Python, Julia, Rust
+# and MATLAB receivers.
 # Packages link HDF5 statically, so every job builds the core that way,
 # with tools/build_deps.sh.
 #
@@ -34,7 +38,7 @@ jobs:
   linux:
     name: linux (core, sanitizers, wheel, Python, corpus, Julia)
     runs-on: ubuntu-24.04
-    timeout-minutes: 75
+    timeout-minutes: 105
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -94,12 +98,12 @@ jobs:
         run: |
           wheel=$(ls dist/*.whl)
           for v in 3.12 3.11 3.13 3.14; do
-            spec="$wheel"; extras="pytest h5py"
-            [ "$v" = 3.12 ] && { spec="$wheel[test]"; extras=""; }
+            spec="$wheel"; extras=(pytest h5py)
+            [ "$v" = 3.12 ] && { spec="${wheel}[test]"; extras=(); }
             # The oldest NumPy pyproject.toml allows is tested, not only the newest.
-            [ "$v" = 3.11 ] && extras="pytest h5py numpy==1.26.*"
+            [ "$v" = 3.11 ] && extras=(pytest h5py 'numpy==1.26.*')
             "python$v" -m venv "$RUNNER_TEMP/venv-$v"
-            "$RUNNER_TEMP/venv-$v/bin/python" -m pip install -q "$spec" $extras
+            "$RUNNER_TEMP/venv-$v/bin/python" -m pip install -q "$spec" "${extras[@]}"
             (cd "$RUNNER_TEMP" && "$RUNNER_TEMP/venv-$v/bin/python" -m pytest -q -p no:cacheprovider \
               "$GITHUB_WORKSPACE/python/tests")
           done
@@ -158,7 +162,6 @@ jobs:
           "$RUNNER_TEMP/venv-3.12/bin/python" python/tests/_pages.py rust "$RUNNER_TEMP/rprinted"
 
       - name: Two HDF5 copies in one process
-        if: github.event_name == 'push'
         env:
           WORK: ${{ runner.temp }}/two-hdf5
           PYTHON: python
@@ -167,12 +170,33 @@ jobs:
           python -m pip install -q xarray netCDF4 pyvista pandas
           bash tests/two_hdf5_linux.sh
 
+      - name: Test the opt-in exchange core and its installed wheel
+        run: bash .github/scripts/check_exchange.sh "$RUNNER_TEMP/deps"
+
+      - name: Compare Julia and Rust deliveries with the C++ and Python receivers
+        # The Julia tests also start a process on the default core, which
+        # must name the build option at the first draft call.
+        env:
+          GAMUT_LIBRARY: ${{ runner.temp }}/exchange-prefix/lib/libgamut3.so
+          GAMUT_DEFAULT_LIBRARY: ${{ github.workspace }}/build/libgamut3.so
+          GAMUT_LIB_DIR: ${{ runner.temp }}/exchange-prefix/lib
+        run: |
+          julia --project=julia julia/test/exchange.jl
+          (cd rust && cargo clippy -p bijective-gamut --features exchange --all-targets -- -D warnings \
+                   && cargo test -p bijective-gamut --features exchange --test exchange)
+          out="$RUNNER_TEMP/receivers"
+          mkdir "$out"
+          julia --project=julia experimental/exchange/examples/receiver.jl "$out/julia"
+          (cd rust && cargo run -q -p bijective-gamut --features exchange --example receiver -- "$out/rust")
+          python experimental/exchange/tests/receivers.py "$GAMUT_LIBRARY" "$RUNNER_TEMP/exchange-build/exchange_receiver" \
+            "$out/julia" "$out/rust"
+
   # MATLAB on a GitHub-hosted runner is licensed by MathWorks for public
   # repositories, with no secret and no licence token.
   matlab:
     name: matlab (suite, examples, corpus)
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 80
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -215,10 +239,40 @@ jobs:
       - name: What the MATLAB examples printed, against their pages
         run: python python/tests/_pages.py matlab "$RUNNER_TEMP/printed"
 
+      - name: The opt-in exchange core, static and installed, and the C++ receiver's files
+        # Each MATLAB step runs in a fresh process against the installed core.
+        run: |
+          cmake -S . -B build-exchange -G Ninja -DCMAKE_BUILD_TYPE=Release -DGAMUT_EXPERIMENTAL_EXCHANGE=ON \
+                -DGAMUT_STATIC_HDF5=ON -DHDF5_ROOT="$RUNNER_TEMP/deps" -DZLIB_ROOT="$RUNNER_TEMP/deps"
+          cmake --build build-exchange -j2 --target gamut exchange_migrate exchange_receiver
+          cmake --install build-exchange --prefix "$RUNNER_TEMP/exchange-prefix"
+          mkdir "$RUNNER_TEMP/receivers"
+          build-exchange/exchange_receiver "$RUNNER_TEMP/receivers/cpp"
+
+      - name: Build the draft gateway
+        uses: matlab-actions/run-command@bfa857648f4895aa98a446fe41c85e0788421ed5 # v3.3.0
+        with:
+          command: "addpath(fullfile(pwd, 'experimental', 'exchange', 'matlab')); build_exchange(fullfile(getenv('RUNNER_TEMP'), 'exchange-prefix'))"
+
+      - name: The draft suite, reading the C++ receiver's files
+        uses: matlab-actions/run-command@bfa857648f4895aa98a446fe41c85e0788421ed5 # v3.3.0
+        with:
+          command: "addpath(fullfile(pwd, 'experimental', 'exchange', 'matlab', 'tests')); run_tests(fullfile(getenv('RUNNER_TEMP'), 'receivers', 'cpp'))"
+
+      - name: The MATLAB duct receiver
+        uses: matlab-actions/run-command@bfa857648f4895aa98a446fe41c85e0788421ed5 # v3.3.0
+        with:
+          command: "addpath(fullfile(pwd, 'experimental', 'exchange', 'matlab'), fullfile(pwd, 'experimental', 'exchange', 'examples')); receiver(fullfile(getenv('RUNNER_TEMP'), 'receivers', 'matlab'))"
+
+      - name: Compare the C++ and MATLAB deliveries
+        run: |
+          python experimental/exchange/tests/receivers.py "$RUNNER_TEMP/exchange-prefix/lib/libgamut3.so" \
+            "$PWD/build-exchange/exchange_receiver" "$RUNNER_TEMP/receivers/cpp" "$RUNNER_TEMP/receivers/matlab"
+
   macos:
     name: macos (core, wheel, Python)
     runs-on: macos-15
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -249,10 +303,13 @@ jobs:
           "$RUNNER_TEMP/venv/bin/python" -m pip install -q "$(ls dist/*.whl)[test]"
           cd "$RUNNER_TEMP" && "$RUNNER_TEMP/venv/bin/python" -m pytest -q -p no:cacheprovider "$GITHUB_WORKSPACE/python/tests"
 
+      - name: Test the opt-in exchange core and its installed wheel
+        run: bash .github/scripts/check_exchange.sh "$RUNNER_TEMP/deps"
+
   windows:
     name: windows (core, wheel, Python)
     runs-on: windows-2022
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -286,3 +343,17 @@ jobs:
           py="$RUNNER_TEMP/venv/Scripts/python"
           "$py" -m pip install -q "$(ls dist/*.whl)[test]"
           cd "$RUNNER_TEMP" && "$py" -m pytest -q -p no:cacheprovider "$GITHUB_WORKSPACE/python/tests"
+
+      - name: Test the opt-in exchange core and its installed wheel
+        run: bash .github/scripts/check_exchange.sh "$DEPS"
+
+      # A pull request keeps the draft wheel for a few days, to try without a
+      # compiler. It is a test build, never a release file: publish.yml takes
+      # only its own wheel-* artifacts, and a tag's run uploads none of this.
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: github.event_name == 'pull_request' && !github.event.repository.private
+        with:
+          name: draft-exchange-wheel-windows
+          path: ${{ runner.temp }}/exchange-wheel/*.whl
+          retention-days: 3
+          if-no-files-found: error
