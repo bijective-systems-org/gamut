@@ -1,8 +1,7 @@
 // A gamut-draft/2 model contract: the typed inputs and results a set of
 // operations takes and gives, and each operation's type and numbers. Inert
 // data: no operation is run, resolved or converted, and nothing says which
-// rows trained it. Separate from the stored model of model.hpp, which it
-// leaves unchanged. Internal.
+// rows trained it. Internal.
 #ifndef GAMUT_EXCHANGE_CONTRACT_HPP
 #define GAMUT_EXCHANGE_CONTRACT_HPP
 

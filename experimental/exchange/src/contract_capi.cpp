@@ -206,8 +206,8 @@ std::vector<ex::Answer> answers_in(const gamut_exchange_answer* answers, int64_t
 
 std::unique_ptr<const AttributionView> attribution_view_of(const ex::Attribution& a) {
   auto v = std::make_unique<AttributionView>();
-  v->names.resize(a.operations->size());
-  for (const auto& entry : *a.operations) {
+  v->names.resize(a.operations.size());
+  for (const auto& entry : a.operations) {
     BindingNames& names = v->names[v->operations.size()];
     v->operations.push_back(binding_view(entry.first, entry.second, names));
   }
@@ -323,10 +323,6 @@ int gamut_exchange_attribution_view(const gamut_exchange* s,
     *out = nullptr;
     const ex::Study& study = study_of(s);
     if (!study.attribution) return 0;
-    // One operator and two quantities hold no bindings to view.
-    need(study.attribution->operations.has_value(),
-         "the study is a prediction from a field model; its attribution names one operator, "
-         "input and output, read with gamut_exchange_get_attribution");
     if (!s->attribution) s->attribution = attribution_view_of(*study.attribution);
     *out = &s->attribution->view;
     return 0;

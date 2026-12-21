@@ -37,7 +37,6 @@ pub const GAMUT_EXCHANGE_UNSPECIFIED: c_int = 4;
 pub const GAMUT_EXCHANGE_V1_DATA: c_int = 1;
 pub const GAMUT_EXCHANGE_V1_MODEL: c_int = 2;
 pub const GAMUT_EXCHANGE_STUDY: c_int = 3;
-pub const GAMUT_EXCHANGE_FIELD_MODEL: c_int = 4;
 pub const GAMUT_EXCHANGE_CONTRACT: c_int = 5;
 pub const GAMUT_EXCHANGE_NOTE_TEXT: c_int = 1;
 pub const GAMUT_EXCHANGE_NOTE_INT64: c_int = 2;
@@ -46,8 +45,6 @@ pub const GAMUT_EXCHANGE_ROW_VALUES: c_int = 1;
 pub const GAMUT_EXCHANGE_SITE_VALUES: c_int = 2;
 pub const GAMUT_EXCHANGE_CELL_VALUES: c_int = 3;
 pub const GAMUT_EXCHANGE_CONSTANT: c_int = 4;
-pub const GAMUT_EXCHANGE_INPUT: c_int = 1;
-pub const GAMUT_EXCHANGE_OUTPUT: c_int = 2;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -149,16 +146,6 @@ pub struct gamut_exchange {
 
 #[repr(C)]
 pub struct gamut_exchange_contract {
-    _private: [u8; 0],
-}
-
-#[repr(C)]
-pub struct gamut_exchange_model {
-    _private: [u8; 0],
-}
-
-#[repr(C)]
-pub struct gamut_exchange_prediction {
     _private: [u8; 0],
 }
 
@@ -265,25 +252,6 @@ extern "C" {
     pub fn gamut_exchange_open_contract(path: *const c_char, out: *mut *mut gamut_exchange_contract, err: *mut gamut_error) -> c_int;
     pub fn gamut_exchange_contract_view(c: *const gamut_exchange_contract, out: *mut *const gamut_exchange_contract_spec, err: *mut gamut_error) -> c_int;
     pub fn gamut_exchange_contract_release(c: *mut gamut_exchange_contract);
-    pub fn gamut_exchange_create_model(layout: *const gamut_exchange, input: *const c_char, output: *const c_char, model_id: *const c_char, revision: i64, op: *const c_char, payload: *const u8, n_bytes: i64, path: *const c_char, err: *mut gamut_error) -> c_int;
-    pub fn gamut_exchange_create_model_with_notes(layout: *const gamut_exchange, input: *const c_char, output: *const c_char, model_id: *const c_char, revision: i64, op: *const c_char, payload: *const u8, n_bytes: i64, notes: *const gamut_exchange_note, count: i64, path: *const c_char, err: *mut gamut_error) -> c_int;
-    pub fn gamut_exchange_model_note_count(m: *const gamut_exchange_model, count: *mut i64, err: *mut gamut_error) -> c_int;
-    pub fn gamut_exchange_model_note_at(m: *const gamut_exchange_model, index: i64, key: *mut c_char, key_size: usize, kind: *mut c_int, text: *mut c_char, text_size: usize, integer: *mut i64, real: *mut f64, err: *mut gamut_error) -> c_int;
-    pub fn gamut_exchange_open_model(path: *const c_char, out: *mut *mut gamut_exchange_model, err: *mut gamut_error) -> c_int;
-    pub fn gamut_exchange_model_release(m: *mut gamut_exchange_model);
-    pub fn gamut_exchange_model_operator(m: *const gamut_exchange_model, op: *mut c_char, op_size: usize, err: *mut gamut_error) -> c_int;
-    pub fn gamut_exchange_model_get_text(m: *const gamut_exchange_model, key: *const c_char, value: *mut c_char, size: usize, length: *mut usize, present: *mut c_int, err: *mut gamut_error) -> c_int;
-    pub fn gamut_exchange_model_get_revision(m: *const gamut_exchange_model, revision: *mut i64, has_parent: *mut c_int, parent_revision: *mut i64, err: *mut gamut_error) -> c_int;
-    pub fn gamut_exchange_model_port(m: *const gamut_exchange_model, which: c_int, quantity: *mut c_char, quantity_size: usize, units: *mut c_char, units_size: usize, support: *mut c_char, support_size: usize, support_units: *mut c_char, support_units_size: usize, n_sites: *mut i64, err: *mut gamut_error) -> c_int;
-    pub fn gamut_exchange_model_port_dimensions(m: *const gamut_exchange_model, which: c_int, dimensions: *mut i64, err: *mut gamut_error) -> c_int;
-    pub fn gamut_exchange_model_port_sites(m: *const gamut_exchange_model, which: c_int, site_ids: *mut i64, ids_capacity: i64, points: *mut f64, points_capacity: i64, err: *mut gamut_error) -> c_int;
-    pub fn gamut_exchange_model_port_sites_nd(m: *const gamut_exchange_model, which: c_int, dimensions: i64, site_ids: *mut i64, ids_capacity: i64, points: *mut f64, points_capacity: i64, err: *mut gamut_error) -> c_int;
-    pub fn gamut_exchange_model_payload(m: *const gamut_exchange_model, buffer: *mut u8, capacity: i64, n_bytes: *mut i64, err: *mut gamut_error) -> c_int;
-    pub fn gamut_exchange_prepare_prediction(m: *const gamut_exchange_model, query: *const gamut_exchange, rows: *const i64, n_rows: i64, result_id: *const c_char, result_revision: i64, out: *mut *mut gamut_exchange_prediction, err: *mut gamut_error) -> c_int;
-    pub fn gamut_exchange_prediction_input(p: *const gamut_exchange_prediction, rows: *mut i64, row_capacity: i64, input: *mut f64, input_capacity: i64, n_rows: *mut i64, n_inputs: *mut i64, n_outputs: *mut i64, err: *mut gamut_error) -> c_int;
-    pub fn gamut_exchange_write_prediction(p: *const gamut_exchange_prediction, output: *const c_char, support: *const c_char, rows: *const i64, n_rows: i64, sites: *const i64, n_sites: i64, values: *const f64, n_values: i64, path: *const c_char, err: *mut gamut_error) -> c_int;
-    pub fn gamut_exchange_prediction_release(p: *mut gamut_exchange_prediction);
-    pub fn gamut_exchange_get_attribution(s: *const gamut_exchange, present: *mut c_int, op: *mut c_char, op_size: usize, model_id: *mut c_char, model_id_size: usize, model_revision: *mut i64, query_id: *mut c_char, query_id_size: usize, query_revision: *mut i64, input: *mut c_char, input_size: usize, output: *mut c_char, output_size: usize, err: *mut gamut_error) -> c_int;
     pub fn gamut_exchange_prepare_request(c: *const gamut_exchange_contract, query: *const gamut_exchange, rows: *const i64, n_rows: i64, result_id: *const c_char, result_revision: i64, out: *mut *mut gamut_exchange_request, err: *mut gamut_error) -> c_int;
     pub fn gamut_exchange_request_view(r: *const gamut_exchange_request, out: *mut *const gamut_exchange_request_info, err: *mut gamut_error) -> c_int;
     pub fn gamut_exchange_publish_prediction(r: *const gamut_exchange_request, rows: *const i64, n_rows: i64, answers: *const gamut_exchange_answer, n_answers: i64, path: *const c_char, err: *mut gamut_error) -> c_int;

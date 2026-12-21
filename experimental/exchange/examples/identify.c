@@ -25,9 +25,6 @@ int main(int argc, char** argv) {
     case GAMUT_EXCHANGE_STUDY:
       puts("gamut-draft/2 study or prediction. Use gamut_exchange_open.");
       break;
-    case GAMUT_EXCHANGE_FIELD_MODEL:
-      puts("gamut-draft/2 field model, the earlier one-field layout. Ask for a model contract.");
-      break;
     case GAMUT_EXCHANGE_CONTRACT:
       puts("gamut-draft/2 model contract. Use gamut_exchange_open_contract.");
       break;

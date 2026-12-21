@@ -120,18 +120,11 @@ bool same_mesh_label(const MeshLabel& a, const MeshLabel& b) {
          a.categories == b.categories && a.codes == b.codes;
 }
 
-bool same_port(const Port& a, const Port& b) {
-  return a.quantity == b.quantity && a.units == b.units && a.support == b.support;
-}
-
 // The typed parts of publication, one overload per content.
 void check(const Study& s) { validate(s); }
-void check(const Model& m) { validate_model(m); }
 void check(const Contract& c) { validate_contract(c); }
 
 Study read_back(const Study&, const std::string& path) { return read_study(path); }
-Model read_back(const Model&, const std::string& path) { return read_model(path); }
-
 Contract read_back(const Contract&, const std::string& path) { return read_contract(path); }
 
 bool same(const Contract& a, const Contract& b) { return same_contract(a, b); }
@@ -145,12 +138,6 @@ bool same(const Study& a, const Study& b) {
          same_members(a.labels, b.labels, same_label) &&
          same_members(a.mesh_labels, b.mesh_labels, same_mesh_label) &&
          a.generalisation_group == b.generalisation_group;
-}
-
-bool same(const Model& a, const Model& b) {
-  return same_metadata(a.metadata, b.metadata) && a.op == b.op &&
-         same_members(a.supports, b.supports, same_support) && same_port(a.input, b.input) &&
-         same_port(a.output, b.output) && a.payload == b.payload;
 }
 
 // --- publishing ------------------------------------------------------------
@@ -364,10 +351,6 @@ void publish_study(const Study& study, const std::string& path, char* note, std:
 
 void publish_contract(const Contract& c, const std::string& path, char* note, std::size_t size) {
   publish(c, path, note, size);
-}
-
-void publish_model(const Model& model, const std::string& path, char* note, std::size_t size) {
-  publish(model, path, note, size);
 }
 
 }  // namespace exchange

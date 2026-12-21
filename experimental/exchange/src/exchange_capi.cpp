@@ -566,9 +566,6 @@ int gamut_exchange_identify(const char* path, int* reader, gamut_error* err) {
       case ex::ReaderKind::Study:
         *reader = GAMUT_EXCHANGE_STUDY;
         break;
-      case ex::ReaderKind::FieldModel:
-        *reader = GAMUT_EXCHANGE_FIELD_MODEL;
-        break;
       case ex::ReaderKind::Contract:
         *reader = GAMUT_EXCHANGE_CONTRACT;
         break;

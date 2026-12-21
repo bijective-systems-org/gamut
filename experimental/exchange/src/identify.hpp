@@ -10,8 +10,8 @@ namespace gamut_core {
 namespace exchange {
 
 // A gamut/1 data or model file; a gamut-draft/2 study (a prediction
-// included), field model or model contract.
-enum class ReaderKind { LegacyData, LegacyModel, Study, FieldModel, Contract };
+// included) or model contract.
+enum class ReaderKind { LegacyData, LegacyModel, Study, Contract };
 
 // Caller holds the HDF5 lock inside a notice scope. Reads the root once,
 // leaving dataset contents and nested groups to the selected reader.

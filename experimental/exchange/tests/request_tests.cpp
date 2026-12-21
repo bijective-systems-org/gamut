@@ -618,8 +618,6 @@ void test_answer() {
         out.attribution->model_revision == 2 && out.attribution->query_id == "duct-runs" &&
         out.attribution->query_revision == 5);
   CHECK(out.attribution && out.attribution->operations == request.operations());
-  CHECK(out.attribution && out.attribution->op.empty() && out.attribution->input.empty() &&
-        out.attribution->output.empty());
   CHECK((names(out.quantities) ==
          std::vector<std::string>{"load", "profile", "temperature", "inflow", "wall_t", "heat",
                                   "thickness", "deflection", "deflection_std", "deflection_slope",
@@ -705,7 +703,7 @@ ex::Study duct_prediction(const Returned& r = Returned()) {
 }
 
 ex::Binding& binding(ex::Study& s, const std::string& op) {
-  return s.attribution->operations->at(op);
+  return s.attribution->operations.at(op);
 }
 
 // The outcome of validating the duct's prediction after `change`: what the
@@ -731,9 +729,8 @@ void test_prediction_refused() {
           s.attribution->query_revision = 2;
         }) == "P1");
   CHECK(predicted([](ex::Study& s) { s.attribution->model_revision = 0; }) == "P7");
-  // The bindings or the one-field form, never both, and never no binding.
-  CHECK(predicted([](ex::Study& s) { s.attribution->op = "duct.a/1"; }) == "P7");
-  CHECK(predicted([](ex::Study& s) { s.attribution->operations->clear(); }) == "P7");
+  // Never no binding.
+  CHECK(predicted([](ex::Study& s) { s.attribution->operations.clear(); }) == "P7");
   // Each binding complete, and together exactly what the study holds.
   CHECK(predicted([](ex::Study& s) { binding(s, "a").type.clear(); }) == "P7");
   CHECK(predicted([](ex::Study& s) { binding(s, "b").outputs.erase("cycles"); }) == "P7");
@@ -741,7 +738,7 @@ void test_prediction_refused() {
   CHECK(predicted([](ex::Study& s) { binding(s, "a").inputs.push_back("deflection_std"); }) ==
         "P7");
   CHECK(predicted([](ex::Study& s) { binding(s, "a").outputs["outflow"] = "q"; }) == "P7");
-  CHECK(predicted([](ex::Study& s) { s.attribution->operations->erase("b"); }) == "P7");
+  CHECK(predicted([](ex::Study& s) { s.attribution->operations.erase("b"); }) == "P7");
   // Nothing beyond what is bound: no unbound result, other label role or
   // precision declaration, and no missing value.
   CHECK(predicted([](ex::Study& s) {
@@ -811,30 +808,30 @@ void test_prediction_file() {
     }
   }
 
-  // A study through C; the one-field getter cannot describe bindings.
+  // A study through C.
   gamut_error err{};
   int reader = 0;
   CHECK(gamut_exchange_identify(path.c_str(), &reader, &err) == 0 &&
         reader == GAMUT_EXCHANGE_STUDY);
-  gamut_exchange* opened = nullptr;
-  CHECK(gamut_exchange_open(path.c_str(), &opened, &err) == 0);
-  int present = 0;
-  char text[64];
-  int64_t revision = 0;
-  CHECK(gamut_exchange_get_attribution(opened, &present, text, sizeof text, text, sizeof text,
-                                       &revision, text, sizeof text, &revision, text, sizeof text,
-                                       text, sizeof text, &err) != 0);
-  gamut_exchange_release(opened);
 
   int copies = 0;
+  std::string last;
   const auto damaged = [&](const std::string& from, auto edit) {
-    const std::string copy = scratch.file("damaged" + std::to_string(copies++) + ".nc");
-    std::filesystem::copy_file(from, copy);
+    last = scratch.file("damaged" + std::to_string(copies++) + ".nc");
+    std::filesystem::copy_file(from, last);
     {
-      H5 f = H5::open_write(copy);
+      H5 f = H5::open_write(last);
       edit(f);
     }
-    return outcome([&] { ex::read_study(copy); });
+    return outcome([&] { ex::read_study(last); });
+  };
+  // What identification makes of the last damaged copy: "ok" when it
+  // selects a reader, or the rule of its refusal.
+  const auto identified = [&] {
+    gamut_error e{};
+    int kind = 0;
+    return gamut_exchange_identify(last.c_str(), &kind, &e) == 0 ? std::string("ok")
+                                                                 : std::string(e.rule);
   };
   const auto value = [](const std::string& s) { return gamut_core::AttrValue::text(s); };
   // Nothing beside the bindings.
@@ -845,15 +842,33 @@ void test_prediction_file() {
         "X2");
   CHECK(damaged(path, [&](H5& f) { f.write_attr("/gamut_operators", "type", value("x")); }) ==
         "X2");
-  // Every claim complete: both sources, and the bindings or the one-field
-  // form, never both.
-  CHECK(damaged(path, [&](H5& f) { f.write_attr("/", "gamut_operator", value("duct.a/1")); }) ==
-        "X2");
+  // Every claim complete: both sources and the bindings.
   CHECK(damaged(path, [](H5& f) { CHECK(H5Adelete(f.get(), "gamut_query_revision") >= 0); }) ==
         "X2");
+  CHECK(identified() == "X2");
   CHECK(damaged(path, [](H5& f) {
           CHECK(H5Ldelete(f.get(), "/gamut_operators", H5P_DEFAULT) >= 0);
         }) == "X2");
+  CHECK(identified() == "X2");
+  // An earlier private attribution, beside the bindings or in their place,
+  // and an earlier model's payload are refused by identification and by
+  // the reader alike, never read as a prediction.
+  for (const char* attr : {"gamut_operator", "gamut_input", "gamut_output"}) {
+    CHECK(damaged(path, [&](H5& f) { f.write_attr("/", attr, value("duct.a/1")); }) == "X2");
+    CHECK(identified() == "X2");
+  }
+  CHECK(damaged(path, [&](H5& f) {
+          CHECK(H5Ldelete(f.get(), "/gamut_operators", H5P_DEFAULT) >= 0);
+          f.write_attr("/", "gamut_operator", value("duct.a/1"));
+          f.write_attr("/", "gamut_input", value("wall_t"));
+          f.write_attr("/", "gamut_output", value("flux"));
+        }) == "X2");
+  CHECK(identified() == "X2");
+  for (const char* member : {"gamut_payload", "gamut_payload_bytes"}) {
+    CHECK(damaged(path, [&](H5& f) { f.make_scale(std::string("/") + member, 1, false); }) ==
+          "X2");
+    CHECK(identified() == "X2");
+  }
   CHECK(damaged(path, [](H5& f) {
           CHECK(H5Adelete_by_name(f.get(), "/gamut_operators/b", "outputs", H5P_DEFAULT) >= 0);
         }) == "P7");
@@ -878,6 +893,81 @@ void test_prediction_file() {
   const std::string plain = scratch.file("plain.nc");
   CHECK(outcome([&] { ex::publish_study(runs(), plain, nullptr, 0); }) == "ok");
   CHECK(damaged(plain, [](H5& f) { f.make_group("/gamut_operators"); }) == "X2");
+}
+
+// One operation taking one field and giving one field, on two supports
+// without cells and without any row input: requested, answered, written,
+// identified and read back as every prediction is.
+void test_one_field() {
+  ex::Contract c;
+  ex::Study& s = c.layout;
+  s.metadata.file_id = "coupled-fit";
+  s.metadata.revision = 1;
+  s.supports = {support("left", {73, 9}, {0, 0, 1, 0}), support("right", {73, 4}, {2, 0, 3, 0})};
+  s.quantities = {field("T_left", "K", ex::Association::Node, "left"),
+                  field("T_right", "K", ex::Association::Node, "right")};
+  ex::Operation op;
+  op.type = "example.affine/1";
+  op.inputs = {"T_left"};
+  op.outputs = {{"T_right", "temperature"}};
+  c.operations = {{"affine", op}};
+  CHECK(outcome([&] { ex::validate_contract(c); }) == "ok");
+
+  ex::Study query;
+  query.metadata.file_id = "coupled-runs";
+  query.metadata.revision = 1;
+  query.rows = {42, 11};
+  query.supports = {s.supports[0]};
+  ex::Quantity left = field("T_left", "K", ex::Association::Node, "left");
+  left.values = std::vector<double>{302.25, 301.5, 300.0, 299.75};
+  query.quantities = {left};
+  CHECK(outcome([&] { ex::validate(query); }) == "ok");
+
+  const ex::Request request(c, query, {11, 42}, "coupled-prediction", 1);
+  CHECK(request.results().size() == 1 && request.results()[0].name == "T_right");
+  CHECK((request.entities(0) == std::vector<std::int64_t>{73, 4}));
+  const auto* given = request.inputs().find_quantity("T_left");
+  CHECK(given && given->values.as<double>() &&
+        (*given->values.as<double>() == std::vector<double>{300.0, 299.75, 302.25, 301.5}));
+  const std::vector<std::int64_t> rows = {11, 42};
+  const std::vector<std::int64_t> sites = {73, 4};
+  const std::vector<double> right = {301.0, 300.5, 303.0, 302.5};
+  const std::vector<ex::Answer> answer = {
+      {"T_right", "K",
+       {{ex::DimensionRole::Row, "row", 2}, {ex::DimensionRole::Sites, "right", 2}},
+       view(sites), view(right)}};
+  ex::Study out;
+  CHECK(outcome([&] { out = request.answered(view(rows), answer); }) == "ok");
+  CHECK(out.attribution && out.attribution->operations.size() == 1 &&
+        out.attribution->operations.at("affine") == static_cast<const ex::Binding&>(op));
+  CHECK((names(out.supports) == std::vector<std::string>{"left", "right"}));
+
+  const gamut_test::ScratchDir scratch("exchange_one_field");
+  const std::string path = scratch.file("prediction.nc");
+  CHECK(outcome([&] { ex::publish_study(out, path, nullptr, 0); }) == "ok");
+  CHECK(outcome([&] {
+          if (!ex::same_study(ex::read_study(path), out)) {
+            throw gamut_core::Error("", "another study");
+          }
+        }) == "ok");
+  gamut_error err{};
+  int reader = 0;
+  CHECK(gamut_exchange_identify(path.c_str(), &reader, &err) == 0 &&
+        reader == GAMUT_EXCHANGE_STUDY);
+  gamut_exchange* opened = nullptr;
+  CHECK(gamut_exchange_open(path.c_str(), &opened, &err) == 0);
+  const gamut_exchange_attribution* a = nullptr;
+  CHECK(gamut_exchange_attribution_view(opened, &a, &err) == 0 && a != nullptr);
+  if (a != nullptr && a->n_operations == 1) {
+    const gamut_exchange_operation& bound = a->operations[0];
+    CHECK(std::string(bound.name) == "affine" && std::string(bound.type) == "example.affine/1");
+    CHECK(bound.n_inputs == 1 && std::string(bound.inputs[0]) == "T_left");
+    CHECK(bound.n_outputs == 1 && std::string(bound.results[0]) == "T_right" &&
+          std::string(bound.outputs[0]) == "temperature");
+  } else {
+    CHECK(false);
+  }
+  gamut_exchange_release(opened);
 }
 
 // --- through C ------------------------------------------------------------------
@@ -1105,9 +1195,6 @@ void test_c_prediction() {
   } else {
     CHECK(false);
   }
-  // The one-field getter cannot describe bindings.
-  CHECK(gamut_exchange_get_attribution(opened, &present, nullptr, 0, nullptr, 0, nullptr, nullptr,
-                                       0, nullptr, nullptr, 0, nullptr, 0, &err) != 0);
   gamut_exchange_release(opened);
 }
 
@@ -1127,6 +1214,7 @@ int main() {
   test_answer_refused();
   test_prediction_refused();
   test_prediction_file();
+  test_one_field();
   test_c_prediction();
   std::printf("exchange_request_tests: %d checks, %d failures\n", g_checks, g_failures);
   return g_failures == 0 ? 0 : 1;

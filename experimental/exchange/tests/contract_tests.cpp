@@ -17,7 +17,6 @@
 #include "contract.hpp"
 #include "gamut/exchange.h"
 #include "h5.hpp"
-#include "model.hpp"
 #include "scratch_dir.hpp"
 #include "study.hpp"
 #include "types.hpp"
@@ -635,7 +634,29 @@ void test_storage() {
   other.operations.at("stiffness").numbers["sentinel"] = Value::real(sentinel);
   CHECK(!ex::same_contract(c, other));
   CHECK(outcome([&] { ex::read_study(path); }) == "M1");
-  CHECK(outcome([&] { ex::read_model(path); }) == "M6");
+  // A model without operations, or beside an earlier model's payload, is an
+  // earlier layout: identification and the reader refuse it alike.
+  const auto earlier = [&](const std::string& name, auto edit) {
+    const auto changed = scratch.file(name);
+    std::filesystem::copy_file(path, changed);
+    {
+      auto file = gamut_core::internal::File::open_write(changed);
+      edit(file);
+    }
+    gamut_error err{};
+    int reader = 0;
+    const bool identified = gamut_exchange_identify(changed.c_str(), &reader, &err) == 0;
+    CHECK(!identified && reader == 0 && std::string(err.rule) == "M6");
+    return outcome([&] { ex::read_contract(changed); });
+  };
+  CHECK(earlier("operations.nc", [](gamut_core::internal::File& f) {
+          CHECK(H5Ldelete(f.get(), "/gamut_operators", H5P_DEFAULT) >= 0);
+        }) == "M6");
+  for (const char* member : {"gamut_payload", "gamut_payload_bytes"}) {
+    CHECK(earlier(std::string(member) + ".nc", [&](gamut_core::internal::File& f) {
+            f.make_scale(std::string("/") + member, 1, false);
+          }) == "M6");
+  }
   // The same out-of-domain int8 value must give the same rule, whether
   // the dictionary stores a scalar attribute or an element of an array.
   for (const bool scalar : {true, false}) {
@@ -1125,7 +1146,6 @@ void test_fields_storage() {
   }
   gamut_exchange_contract_release(handle);
   CHECK(outcome([&] { ex::read_study(path); }) == "M1");
-  CHECK(outcome([&] { ex::read_model(path); }) == "M6");
 }
 
 }  // namespace

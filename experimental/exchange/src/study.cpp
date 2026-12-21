@@ -1546,9 +1546,9 @@ bool operator==(const Binding& a, const Binding& b) {
 }
 
 bool operator==(const Attribution& a, const Attribution& b) {
-  return a.op == b.op && a.model_id == b.model_id && a.model_revision == b.model_revision &&
+  return a.model_id == b.model_id && a.model_revision == b.model_revision &&
          a.query_id == b.query_id && a.query_revision == b.query_revision &&
-         a.input == b.input && a.output == b.output && a.operations == b.operations;
+         a.operations == b.operations;
 }
 
 // The message is built only for the value refused.
@@ -1693,10 +1693,8 @@ void check_distinct_sources(const std::string& model_id, std::int64_t model_revi
        path);
 }
 
-// The shape a prediction has: its own identity, no parent and its requested
-// rows. With bindings, what they bind and no missing value; in the one-field
-// form, the two supports and the two quantities it names, the input on one
-// support and the output on the other, and nothing else. The values are not
+// The shape a prediction has: its own identity, no parent, its requested
+// rows, what its bindings bind and no missing value. The values are not
 // recomputed.
 void check_attribution(const Study& study) {
   if (!study.attribution) return;
@@ -1708,7 +1706,6 @@ void check_attribution(const Study& study) {
              " bytes of UTF-8 without NUL",
          path);
   };
-  if (!a.operations) check_operator(a.op, "P7", path);
   identity(a.model_id, "the model's file_id");
   identity(a.query_id, "the query's file_id");
   need(a.model_revision >= 1 && a.query_revision >= 1, "P7",
@@ -1724,66 +1721,17 @@ void check_attribution(const Study& study) {
        "the prediction's file_id " + quoted(*m.file_id) +
            " is the model's or the query's; a prediction is a new study",
        "file_id");
-  if (a.operations) {
-    need(a.op.empty() && a.input.empty() && a.output.empty(), "P7",
-         "a prediction names the bindings of its operations or one operator and two quantities, "
-         "never both",
-         path);
-    check_bound_layout(study, "P7");
-    for (const Quantity& q : study.quantities) {
-      const std::string qp = quantity_path(q.name);
-      need(q.reasons.empty(), "P7",
-           qp + " misses a value; a prediction is made from present inputs only and holds no "
-                "missing value",
-           qp);
-    }
-    BindingCheck check(study, a.operations->size(), "P7", "P7");
-    for (const auto& op : *a.operations) check.add(op.first, op.second);
-    check.finish();
-    return;
+  check_bound_layout(study, "P7");
+  for (const Quantity& q : study.quantities) {
+    const std::string qp = quantity_path(q.name);
+    need(q.reasons.empty(), "P7",
+         qp + " misses a value; a prediction is made from present inputs only and holds no "
+              "missing value",
+         qp);
   }
-  need(study.supports.size() == 2 && study.quantities.size() == 2 &&
-           study.correspondences.empty() && study.axes.empty() && study.labels.empty() &&
-           !study.generalisation_group,
-       "P7",
-       "a prediction holds its two supports and its two quantities and nothing else: no axis, "
-       "correspondence, row label or group link",
-       path);
-  need(study.mesh_labels.empty(), "P7",
-       "a prediction holds its two supports and its two quantities and nothing else: no mesh "
-       "label",
-       path);
-  for (const auto& support : study.supports) {
-    need(support.fixed() && !support.site_ids.empty(), "P7",
-         "a prediction needs two fixed supports with at least one site each", path);
-    // A model's supports are point sets, so a prediction's are too.
-    need(!support.cells, "P7",
-         "a prediction's supports are a model's, which hold sites and no cells", path);
-  }
-  const Quantity* in = study.find_quantity(a.input);
-  const Quantity* out = study.find_quantity(a.output);
-  need(in != nullptr && out != nullptr && in != out, "P7",
-       "the input " + quoted(a.input) + " and the output " + quoted(a.output) +
-           " are not two quantities of the prediction",
-       path);
-  need(in->association == Association::Node && out->association == Association::Node &&
-           in->axes.empty() && out->axes.empty() && in->support != out->support,
-       "P7",
-       "the input and the output are node quantities without fixed axes on two different "
-       "supports",
-       path);
-  need(in->values.dtype() == DType::Float64 && out->values.dtype() == DType::Float64, "P7",
-       "the input and the output of a prediction hold float64 values", path);
-  need(in->reasons.empty() && out->reasons.empty(), "P7",
-       "a prediction is made from present inputs only and holds no missing value", path);
-  need(in->relation.empty() && out->relation.empty(), "P7",
-       "a prediction's input and output declare no relation; a model's ports carry none", path);
-  need(in->component.empty() && out->component.empty(), "P7",
-       "a prediction's input and output declare no vector component; a model's ports carry none",
-       path);
-  need(!in->round_bits && !out->round_bits, "P7",
-       "a prediction's input and output cannot declare round_bits",
-       path);
+  BindingCheck check(study, a.operations.size(), "P7", "P7");
+  for (const auto& op : a.operations) check.add(op.first, op.second);
+  check.finish();
 }
 
 void check_bound_layout(const Study& s, const char* rule) {

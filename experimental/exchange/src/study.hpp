@@ -47,7 +47,7 @@ static_assert(std::numeric_limits<float>::is_iec559 && sizeof(float) == 4,
 const std::size_t kMaxNameBytes = 128;
 const std::size_t kMaxUnitsBytes = 255;
 const std::size_t kMaxFileIdBytes = 255;
-// An operator identity, on a model and in a prediction's attribution.
+// An operation's type, in a contract and in a prediction's bindings.
 const std::size_t kMaxOperatorBytes = 255;
 // note and marking: the longest that HDF5 1.14 both writes and reopens as
 // two root attributes beside the others.
@@ -537,20 +537,14 @@ const std::size_t kMaxPorts = 256;
 
 // What a predicted study declares about its making (SPEC.md section 8):
 // the file_id and revision of the model and of the query it names, and the
-// bindings of the model's operations by their local names. The one-field
-// form instead names the operator, the quantity taken from the query and
-// the one computed, and holds no bindings. Claims a reader records, never
-// verifies.
+// bindings of the model's operations by their local names, one or more.
+// Claims a reader records, never verifies.
 struct Attribution {
-  std::string op;  // one-field form
   std::string model_id;
   std::int64_t model_revision = 0;
   std::string query_id;
   std::int64_t query_revision = 0;
-  std::string input;   // one-field form
-  std::string output;  // one-field form
-  // Absent in the one-field form.
-  std::optional<Bindings> operations = std::nullopt;
+  Bindings operations;
 };
 
 bool operator==(const Attribution& a, const Attribution& b);
@@ -951,7 +945,7 @@ void check_numbers(const std::vector<double>& values, const std::string& what,
                    const std::string& path);
 // Includes check_keyed_notes.
 void check_metadata(const Metadata& m);
-// Both model layouts require an identity (M5).
+// A model requires an identity (M5).
 void require_model_identity(const Metadata& m);
 // At most kMaxKeyedNotes notes (X11) of at most kMaxNoteBytes together
 // (X11), both decided before any key or value is judged; each key legal
@@ -970,7 +964,7 @@ void check_distinct_sources(const std::string& model_id, std::int64_t model_revi
                             const std::string& query_id, std::int64_t query_revision,
                             const std::string& path);
 // A prediction's attribution fits its study (P1, P5, P7); nothing without
-// one. A prediction with bindings holds only what they bind, as
+// one. A prediction holds only what its bindings bind, as
 // check_bound_layout and BindingCheck decide it, and no reason plane.
 void check_attribution(const Study& study);
 // A study declaring only what operations bind: fixed supports, each with

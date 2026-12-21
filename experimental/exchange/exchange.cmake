@@ -10,12 +10,10 @@ target_sources(gamut_core_objects PRIVATE
   ${GAMUT_EXCHANGE_DIR}/src/study_file.cpp
   ${GAMUT_EXCHANGE_DIR}/src/revision.cpp
   ${GAMUT_EXCHANGE_DIR}/src/publish.cpp
-  ${GAMUT_EXCHANGE_DIR}/src/model.cpp
   ${GAMUT_EXCHANGE_DIR}/src/contract.cpp
   ${GAMUT_EXCHANGE_DIR}/src/operator_data.cpp
   ${GAMUT_EXCHANGE_DIR}/src/request.cpp
   ${GAMUT_EXCHANGE_DIR}/src/exchange_capi.cpp
-  ${GAMUT_EXCHANGE_DIR}/src/model_capi.cpp
   ${GAMUT_EXCHANGE_DIR}/src/contract_capi.cpp
 )
 target_include_directories(gamut_core_objects PRIVATE ${GAMUT_EXCHANGE_DIR}/include)

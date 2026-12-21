@@ -20,7 +20,6 @@
 #include "operator_data.hpp"
 #include "h5.hpp"
 #include "identify.hpp"
-#include "model.hpp"
 #include "names.hpp"
 #include "reader.hpp"
 #include "types.hpp"
@@ -86,22 +85,14 @@ const char kContentAttr[] = "gamut_content";
 const char kModelContent[] = "model";
 // A contract's operations; in a study, a prediction's bindings alone.
 const char kOperations[] = "gamut_operators";
-// A prediction's attribution at the root of its study; the operator and
-// the two ports, only in the one-field form, also on a model's payload.
-const char kOperatorAttr[] = "gamut_operator";
+// A prediction's sources at the root of its study, beside its bindings.
 const char kModelIdAttr[] = "gamut_model_id";
 const char kModelRevisionAttr[] = "gamut_model_revision";
 const char kQueryIdAttr[] = "gamut_query_id";
 const char kQueryRevisionAttr[] = "gamut_query_revision";
-const char kInputAttr[] = "gamut_input";
-const char kOutputAttr[] = "gamut_output";
-const char kInputUnitsAttr[] = "gamut_input_units";
-const char kInputSupportAttr[] = "gamut_input_support";
-const char kOutputUnitsAttr[] = "gamut_output_units";
-const char kOutputSupportAttr[] = "gamut_output_support";
-// A model's payload and its own dimension, one entry per byte.
-const char kPayload[] = "gamut_payload";
-const char kPayloadDim[] = "gamut_payload_bytes";
+// Root members of an earlier private model layout, which no file of this
+// draft holds: refused by name, never read.
+const char* const kEarlierModelMembers[] = {"gamut_payload", "gamut_payload_bytes"};
 const char kRow[] = "row";
 // The coordinate dimension of points of each width, 1 to 3, by index
 // width - 1: one dimension without variable per width a support of the
@@ -185,11 +176,6 @@ const char kRowLabelKind[] = "label";
 const char kNodeLabelKind[] = "node_label";
 const char kCellLabelKind[] = "cell_label";
 const char kReasonsKind[] = "reasons";
-const char kPayloadKind[] = "payload";
-
-// The paths a model's refusals carry.
-const char kOperatorPath[] = "operator";
-const char kPayloadPath[] = "operator/payload";
 
 // HDF5 and netCDF attributes that carry the layout, not the study.
 const std::set<std::string> kMachinery = {"CLASS", "NAME", "REFERENCE_LIST", "DIMENSION_LIST",
@@ -511,20 +497,14 @@ std::string write_binding(File& f, const std::string& name, const Binding& b) {
 }
 
 // The sources at the root; then the bindings, an operation group each and
-// nothing more, or in the one-field form the operator and both quantities.
+// nothing more.
 void write_attribution(File& f, const Attribution& a) {
   f.write_attr("/", kModelIdAttr, text(a.model_id));
   f.write_attr("/", kModelRevisionAttr, AttrValue::integer(a.model_revision));
   f.write_attr("/", kQueryIdAttr, text(a.query_id));
   f.write_attr("/", kQueryRevisionAttr, AttrValue::integer(a.query_revision));
-  if (a.operations) {
-    f.make_group(at_root(kOperations));
-    for (const auto& op : *a.operations) write_binding(f, op.first, op.second);
-    return;
-  }
-  f.write_attr("/", kOperatorAttr, text(a.op));
-  f.write_attr("/", kInputAttr, text(a.input));
-  f.write_attr("/", kOutputAttr, text(a.output));
+  f.make_group(at_root(kOperations));
+  for (const auto& op : a.operations) write_binding(f, op.first, op.second);
 }
 
 std::string mesh_label_scale(const Study& study, const MeshLabel& l) {
@@ -657,27 +637,6 @@ void write_layout(File& f, const Study& s) {
   write_labels(f, s);
 }
 
-// A model: no rows; its two supports; the payload bytes on their own
-// dimension, carrying the operator and both ports.
-void write_model_layout(File& f, const Model& m) {
-  write_root(f, m.metadata);
-  f.write_attr("/", kContentAttr, text(kModelContent));
-  write_supports(f, m.supports);
-
-  const hsize_t n = extent(m.payload.size());
-  f.make_scale(at_root(kPayloadDim), n, false);
-  write_array(f, kPayload, DType::UInt8, {n}, m.payload.data(), {kPayloadDim});
-  const std::string payload = at_root(kPayload);
-  f.write_attr(payload, kKindAttr, text(kPayloadKind));
-  f.write_attr(payload, kOperatorAttr, text(m.op));
-  f.write_attr(payload, kInputAttr, text(m.input.quantity));
-  f.write_attr(payload, kInputUnitsAttr, text(m.input.units));
-  f.write_attr(payload, kInputSupportAttr, text(m.input.support));
-  f.write_attr(payload, kOutputAttr, text(m.output.quantity));
-  f.write_attr(payload, kOutputUnitsAttr, text(m.output.units));
-  f.write_attr(payload, kOutputSupportAttr, text(m.output.support));
-}
-
 // The quantity declarations use the study layout. Each operation owns
 // its data. Its public inputs need not have the order of any stored array.
 void write_contract_layout(File& f, const Contract& c) {
@@ -702,7 +661,7 @@ struct AttrRule {
 };
 using Attrs = std::map<std::string, AttrValue>;
 
-enum class Content { Study, Model, Contract };
+enum class Content { Study, Contract };
 
 // The element type a quantity declares, float64 when it declares none; the
 // stored type must be exactly that one, even with no values (X4). A float32
@@ -748,7 +707,6 @@ class Reader {
   // The file at `path`; one HDF5 cannot open is not a draft file (X1).
   static File open(const std::string& path);
   Study read();
-  Model read_model();
   Contract read_contract();
   // The draft reader the root selects (identify.hpp); nothing is read
   // below the root.
@@ -759,6 +717,8 @@ class Reader {
   // and the format (X1); `is_model` is set from gamut_content.
   Attrs root_attributes(bool& is_model);
   // Check links and leave root datasets unclaimed for the selected reader.
+  // A model holds gamut_operators (M6). No file holds the members of the
+  // earlier model layout (M6 in a model, X2 in a study).
   Content root_members(bool is_model);
   Attrs read_root(Content want);
   Study read_layout(const Attrs& root);
@@ -768,9 +728,8 @@ class Reader {
   // gamut_kind alone; a changing or moving one selects an instance for each
   // of `rows` rows.
   std::vector<Support> read_supports(const std::vector<Named>& supports, std::size_t rows);
-  // The sources complete with, in a study holding gamut_operators, nothing
-  // else at the root, or otherwise the operator and both quantities: all or
-  // none (X2). The bindings are read_bindings'.
+  // The four sources and gamut_operators: all or none (X2). The bindings
+  // are read_bindings'.
   std::optional<Attribution> read_attribution(const Attrs& root) const;
   // Each group below gamut_operators, which has no attributes (X2), at most
   // kMaxOperations of them (X11), each a group linked once (X2) with a legal
@@ -786,7 +745,6 @@ class Reader {
   // A prediction's bindings: each operation group holds its binding and no
   // group (X2) or other attribute (X2), each list complete (P7).
   Bindings read_bindings();
-  void read_operator(Model& m);
 
   std::vector<RawAttr> raw_attributes(const std::string& name, const std::string& subject) const;
   // The attribute `a` of `name`: exactly a little-endian IEEE float64 when
@@ -2065,13 +2023,10 @@ Attrs Reader::root_attributes(bool& is_model) {
                                          {"source", AttrKind::Text},
                                          {kMarkingAttr, AttrKind::Text},
                                          {kGeneralisationGroupAttr, AttrKind::Text},
-                                         {kOperatorAttr, AttrKind::Text},
                                          {kModelIdAttr, AttrKind::Text},
                                          {kModelRevisionAttr, AttrKind::Int},
                                          {kQueryIdAttr, AttrKind::Text},
-                                         {kQueryRevisionAttr, AttrKind::Int},
-                                         {kInputAttr, AttrKind::Text},
-                                         {kOutputAttr, AttrKind::Text}},
+                                         {kQueryRevisionAttr, AttrKind::Int}},
                                         "the file");
   const std::string format = root.at(kMarkerAttr).as_text();
   need(format == kDraftFormat, "X1",
@@ -2105,11 +2060,22 @@ Content Reader::root_members(bool is_model) {
     need(m.is_dataset, "X2", quoted(m.name) + " must be a dataset", m.name);
     unclaimed_.insert(m.name);
   }
+  // Decided here, before any member is read, so that identification and
+  // every open refuse the earlier layout, alone or beside this one, alike.
+  for (const char* name : kEarlierModelMembers) {
+    need(!unclaimed_.count(name), is_model ? "M6" : "X2",
+         quoted(name) + " belongs to an earlier model layout, which this draft does not read",
+         name);
+  }
   if (!is_model) {
     bindings_ = operations;
     return Content::Study;
   }
-  return operations ? Content::Contract : Content::Model;
+  need(operations, "M6",
+       std::string("a model holds its operations in ") + kOperations +
+           "; an earlier model layout without them is not read",
+       kOperations);
+  return Content::Contract;
 }
 
 Attrs Reader::read_root(Content want) {
@@ -2119,11 +2085,7 @@ Attrs Reader::read_root(Content want) {
        "the file holds a model, not a study; it is opened as a model", "the file");
   need(is_model || want == Content::Study, "M1",
        "the file holds a study, not a model; it is opened as a study", "the file");
-  const Content held = root_members(is_model);
-  need(held != Content::Contract || want == Content::Contract, "M6",
-       "a model with named operations needs the model contract reader", kOperations);
-  need(held == Content::Contract || want != Content::Contract, "M6",
-       "a field model with a byte payload needs the field model reader", kOperations);
+  root_members(is_model);
   return root;
 }
 
@@ -2134,26 +2096,11 @@ ReaderKind Reader::identify() {
   const Metadata metadata = read_metadata(root);
   check_metadata(metadata);
   if (is_model) require_model_identity(metadata);
-
-  // Check the members that distinguish the layouts by name. Their
-  // dimensions, storage and values are for the selected reader.
-  if (held == Content::Model) {
-    need(!unclaimed_.count(kRow), "M6",
-         "a field model has no row dataset and a contract needs gamut_operators", kOperations);
-    claim(kPayload, kPayloadPath);
-    claim(kPayloadDim, kPayloadPath);
-    return ReaderKind::FieldModel;
-  }
-  const bool payload = unclaimed_.count(kPayload) || unclaimed_.count(kPayloadDim);
-  if (held == Content::Contract) {
-    need(!payload, "M6", "a contract cannot also hold a field model payload", kPayloadPath);
-    claim(kRow, kRow);
-    return ReaderKind::Contract;
-  }
-  need(!payload, "X2", "a study cannot hold a model payload", "the file");
-  read_attribution(root);
+  // The members that distinguish the layouts by name. Their dimensions,
+  // storage and values are for the selected reader.
+  if (held == Content::Study) read_attribution(root);
   claim(kRow, kRow);
-  return ReaderKind::Study;
+  return held == Content::Contract ? ReaderKind::Contract : ReaderKind::Study;
 }
 
 std::vector<Named> Reader::named_objects() {
@@ -2228,26 +2175,20 @@ std::vector<Support> Reader::read_supports(const std::vector<Named>& supports, s
 }
 
 std::optional<Attribution> Reader::read_attribution(const Attrs& root) const {
-  std::size_t sources = 0, ports = 0;
+  std::size_t sources = 0;
   for (const char* key : {kModelIdAttr, kModelRevisionAttr, kQueryIdAttr, kQueryRevisionAttr}) {
     sources += root.count(key);
   }
-  for (const char* key : {kOperatorAttr, kInputAttr, kOutputAttr}) ports += root.count(key);
-  if (sources + ports == 0 && !bindings_) return std::nullopt;
-  // Bindings stand only beside both sources, and never beside the
-  // one-field form's operator and quantities.
-  need(sources == 4 && ports == (bindings_ ? 0u : 3u), "X2",
-       "the file carries part of a prediction's attribution; it carries all of it or none",
+  if (sources == 0 && !bindings_) return std::nullopt;
+  need(sources == 4 && bindings_, "X2",
+       "the file carries part of a prediction's attribution; it carries both sources and the "
+       "bindings, or none",
        "attribution");
   Attribution a;
   a.model_id = root.at(kModelIdAttr).as_text();
   a.model_revision = root.at(kModelRevisionAttr).as_int();
   a.query_id = root.at(kQueryIdAttr).as_text();
   a.query_revision = root.at(kQueryRevisionAttr).as_int();
-  if (bindings_) return a;
-  a.op = root.at(kOperatorAttr).as_text();
-  a.input = root.at(kInputAttr).as_text();
-  a.output = root.at(kOutputAttr).as_text();
   return a;
 }
 
@@ -2261,7 +2202,7 @@ Study Reader::read_layout(const Attrs& root) {
   Study study;
   study.metadata = read_metadata(root);
   study.attribution = read_attribution(root);
-  if (bindings_) study.attribution->operations = read_bindings();
+  if (study.attribution) study.attribution->operations = read_bindings();
   // As stored, an empty one included; validation decides what it names.
   const auto group = root.find(kGeneralisationGroupAttr);
   if (group != root.end()) study.generalisation_group = group->second.as_text();
@@ -2431,95 +2372,6 @@ Contract Reader::read_contract() {
   return c;
 }
 
-void Reader::read_operator(Model& m) {
-  const std::string subject = kPayloadPath;
-  claim(kPayload, subject);
-  const Attrs attrs = attributes(kPayload,
-                                 {{kKindAttr, AttrKind::Text},
-                                  {kOperatorAttr, AttrKind::Text},
-                                  {kInputAttr, AttrKind::Text},
-                                  {kInputUnitsAttr, AttrKind::Text},
-                                  {kInputSupportAttr, AttrKind::Text},
-                                  {kOutputAttr, AttrKind::Text},
-                                  {kOutputUnitsAttr, AttrKind::Text},
-                                  {kOutputSupportAttr, AttrKind::Text}},
-                                 subject);
-  const auto text_of = [&](const char* key) {
-    const auto at = attrs.find(key);
-    need(at != attrs.end(), "X2", subject + " has no " + key, subject);
-    return at->second.as_text();
-  };
-  need(text_of(kKindAttr) == kPayloadKind, "X2",
-       quoted(kPayload) + " is not marked as the payload of the model", subject);
-  // The identity's form only: no identity is recognized or refused for
-  // what it names.
-  m.op = text_of(kOperatorAttr);
-  check_operator(m.op, "M2", kOperatorPath);
-  m.input = Port{text_of(kInputAttr), text_of(kInputUnitsAttr), text_of(kInputSupportAttr)};
-  m.output = Port{text_of(kOutputAttr), text_of(kOutputUnitsAttr), text_of(kOutputSupportAttr)};
-  const Support* in = m.find_support(m.input.support);
-  const Support* out = m.find_support(m.output.support);
-  need(in != nullptr && out != nullptr, "X3",
-       "the model's ports name a support the model does not hold", kOperatorPath);
-  need(in != out, "M3",
-       "the input and the output are both on " + quoted(m.input.support) +
-           "; a model's ports are on two distinct supports",
-       kOperatorPath);
-
-  // The length is the payload's own dimension, decided before anything is
-  // sized or read; the bytes are never interpreted.
-  claim(kPayloadDim, subject);
-  const hsize_t n = dimension(kPayloadDim, nullptr, subject);
-  need(n >= 1, "M4", subject + " holds no bytes; a model's payload holds one or more", subject);
-  need(n <= kMaxPayloadBytes, "X11",
-       subject + " holds " + std::to_string(n) + " bytes; this draft reads at most " +
-           std::to_string(kMaxPayloadBytes),
-       subject);
-  const DsetInfo info = values(kPayload, H5T_STD_U8LE, 1, subject);
-  need(info.shape[0] == n, "X5",
-       quoted(kPayload) + " holds " + std::to_string(info.shape[0]) + " bytes and its dimension " +
-           quoted(kPayloadDim) + " is of length " + std::to_string(n),
-       subject);
-  check_axes(kPayload, info, attrs, {kPayloadDim}, subject);
-  m.payload = read_all<std::uint8_t>(kPayload, info, DType::UInt8, subject);
-}
-
-Model Reader::read_model() {
-  const Attrs root = read_root(Content::Model);
-  Model m;
-  m.metadata = read_metadata(root);
-
-  // A model names only its supports; its payload is layout. It has no
-  // rows, quantities or correspondences.
-  std::vector<Named> supports;
-  for (Named& n : named_objects()) {
-    // Refused as validate_model refuses it, before any of it is read: a
-    // port's sites have one position each.
-    need(n.kind != kMovingKind, "M3",
-         quoted(n.name) + " is a moving support; a model's ports are on fixed supports",
-         n.name);
-    need(n.kind == kSupportKind, "X2",
-         quoted(n.name) + " is of the kind " + quoted(n.kind) +
-             "; a model holds its supports and its payload only",
-         n.name);
-    supports.push_back(std::move(n));
-  }
-  need(supports.size() <= kMaxSupports, "X11",
-       "the file holds more supports than this draft reads", "");
-  // A model has no rows, and only fixed supports reach here.
-  m.supports = read_supports(supports, 0);
-  read_operator(m);
-
-  need(unclaimed_.empty(), "X2",
-       unclaimed_.empty() ? std::string()
-                          : "the file holds " + quoted(*unclaimed_.begin()) +
-                                ", which a model does not hold",
-       "");
-  check_dimension_ids();
-  validate_model(m);
-  return m;
-}
-
 // Runs `layout` on a file created exclusively at `path`: an existing file
 // is refused and never touched again, and what a failure leaves is removed.
 template <class Layout>
@@ -2577,13 +2429,6 @@ void write_fresh(const Study& study, const std::string& path) {
 }
 
 Study read_study(const std::string& path) { return Reader(path).read(); }
-
-void write_fresh(const Model& m, const std::string& path) {
-  validate_model(m);
-  write_new(path, [&](File& f) { write_model_layout(f, m); });
-}
-
-Model read_model(const std::string& path) { return Reader(path).read_model(); }
 
 void write_fresh(const Contract& c, const std::string& path) {
   validate_contract(c);

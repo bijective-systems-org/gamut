@@ -8,7 +8,6 @@
 #include <functional>
 #include <string>
 
-#include "model.hpp"
 #include "study.hpp"
 
 namespace gamut_core {
@@ -23,7 +22,6 @@ namespace exchange {
 // `note`, at most `size` bytes with its NUL, and `note` is empty when there
 // is nothing. `note` may be null.
 void publish_study(const Study& study, const std::string& path, char* note, std::size_t size);
-void publish_model(const Model& model, const std::string& path, char* note, std::size_t size);
 
 // The same publication sequence for a different file encoding. The
 // writer must create exclusively and remove its own incomplete file on
