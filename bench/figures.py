@@ -141,8 +141,8 @@ WORDS = {5: "five", 6: "six", 7: "seven", 8: "eight", 9: "nine"}
 
 
 def summary_figure(r: dict) -> str:
-    """The README's figure: one study, four measures, the same formats in
-    the same order in every panel, each panel on its own linear scale."""
+    """The earlier capsule result: one study, four measures, the same formats
+    in the same order in every panel, each panel on its own linear scale."""
     formats = [f for f in ("gamut", "hdf5_per_run", "netcdf", "vtkhdf", "zarr", "npz_per_run", "npy",
                            "vtk_folder") if f in r["formats"]]
     labels = {"gamut": "Gamut", "hdf5_per_run": "HDF5, a group per run", "netcdf": "netCDF-4",
@@ -185,10 +185,20 @@ def summary_figure(r: dict) -> str:
     return "\n".join(out) + "\n"
 
 
-def table(r: dict, reads: list[str]) -> str:
+def caption(name: str, r: dict) -> str:
+    """The Gamut version and source commit one result records, for the line
+    above its table."""
+    m = r["machine"]
+    version = m.get("packages", {}).get("gamut", "(version not recorded)")
+    commit = f"source commit `{m['source']}`" if m.get("source") else "an unrecorded source commit"
+    return (f"Historical measurement with Gamut {version} at {commit}. "
+            f"Recorded in `bench/results/{name}.json`.")
+
+
+def table(name: str, r: dict, reads: list[str]) -> str:
     head = "| Format | Size | Write | " + " | ".join(READS[x] for x in reads) + " |"
     rule = "|---|---:|---:|" + "---:|" * len(reads)
-    rows = [head, rule]
+    rows = [caption(name, r), "", head, rule]
     for fmt, f in r["formats"].items():
         cells = [f"**{NAMES[fmt]}**" if fmt.startswith("gamut") else NAMES[fmt], megabytes(f["bytes"]),
                  seconds(f["write_s"]) if f.get("write_s") else "—"]
@@ -198,7 +208,7 @@ def table(r: dict, reads: list[str]) -> str:
 
 
 def study_summary(capsule: dict, xfoil: dict) -> str:
-    """Paired dataset bars, each a format's size or time divided by Gamut's on
+    """The README's figure. Paired dataset bars, each a format's size or time divided by Gamut's on
     one thread on the same dataset, so both datasets share one linear axis
     with Gamut as the line at 1x. Rows run best first by the capsule result;
     a bar past the axis is cut and carries its ratio; the right-hand column
@@ -210,7 +220,7 @@ def study_summary(capsule: dict, xfoil: dict) -> str:
     formats = [("gamut", "Gamut · 1 thread"), ("gamut_threads", "Gamut · 4 threads"),
                ("exodus_gzip", "Exodus II · gzip 1 + shuffle"),
                ("cgns", "CGNS · uncompressed defaults"), ("pmsh", "PhysicsNeMo-Mesh · CPU")]
-    panels = [("File size", "bytes"), ("Read one run", "one_run"),
+    panels = [("File size", "bytes"), ("Read one field for one run", "one_run"),
               ("Read one node across every run", "one_node"), ("Select runs and read a result", "query")]
 
     def measured(r, fmt, metric):
@@ -243,14 +253,14 @@ def study_summary(capsule: dict, xfoil: dict) -> str:
     </style>"""
     out = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {height}" '
            f'width="{width}" height="{height}" role="img" aria-label="Study size and read time relative to Gamut">',
-           '<title>Size and read time against Gamut</title>',
+           '<title>Size and read time against Gamut 1.1.0</title>',
            '<desc>Four horizontal bar charts compare formats on two datasets. Dark blue is the triangulated capsule '
            'family; light blue is the XFOIL sweep. Within each dataset every format uses the same mesh. Each bar is '
            'the format\'s size or time divided by Gamut\'s on one thread on the same dataset, on a linear axis from '
-           f'0 to {limit} times; longer bars are cut and labelled with their ratio. Measured values are labelled. '
+           f'0 to {limit} times; longer bars are cut and labeled with their ratio. Measured values are labeled. '
            'Accessible tables and methodology are in the benchmark page.</desc>',
            style, '<rect class="page" width="100%" height="100%"/>',
-           '<text class="ink title" x="0" y="20">Size and read time against Gamut</text>']
+           '<text class="ink title" x="0" y="20">Size and read time against Gamut 1.1.0</text>']
     for x, (name, result, colour) in zip((0, panel_width + gap), datasets):
         shape = result["shape"]
         out += [f'<rect class="{colour}" x="{x}" y="37" width="12" height="8" rx="1"/>',
@@ -290,13 +300,20 @@ def study_summary(capsule: dict, xfoil: dict) -> str:
     return "\n".join(out) + "\n"
 
 
-def machine_line(r: dict) -> str:
-    m = r["machine"]
-    p = m.get("packages", {})
-    memory = f"{int(m['memory_bytes']) / 2**30:.0f} GB" if m.get("memory_bytes") else ""
-    versions = ", ".join(f"{k} {v}" for k, v in p.items())
-    return (f"{m.get('cpu', '')}, {memory}, {m.get('system', '')}; Python {m['python']}; "
-            f"{versions}; Gamut built from {m.get('source', 'an unrecorded commit')}.")
+def machine_line(results: list[dict]) -> str:
+    """The machine and package versions the results share. Each table's
+    caption gives its own Gamut version and commit. Results from different
+    environments are refused, because one line cannot describe them."""
+    lines = set()
+    for r in results:
+        m = r["machine"]
+        memory = f"{int(m['memory_bytes']) / 2**30:.0f} GB memory" if m.get("memory_bytes") else ""
+        versions = [f"{k} {v}" for k, v in m.get("packages", {}).items() if k != "gamut"]
+        parts = [m.get("cpu"), memory, m.get("system"), f"Python {m['python']}", *versions]
+        lines.add(", ".join(part for part in parts if part) + ".")
+    if len(lines) != 1:
+        raise ValueError("results described by one machine line differ:\n" + "\n".join(sorted(lines)))
+    return lines.pop()
 
 
 def generated() -> tuple[dict[str, str], dict[str, str]]:
@@ -318,13 +335,14 @@ def generated() -> tuple[dict[str, str], dict[str, str]]:
             "shorter is faster"),
     }
     tables = {
-        "capsule": table(capsule, ["open", "one_run", "one_node", "region", "query"]),
-        "airfrans": table(airfrans, ["open", "one_run", "query"]),
-        "machine": machine_line(capsule),
-        "capsule_native": table(native, ["one_run", "one_node", "region", "query"]),
-        "capsule_tri_native": table(triangulated, ["one_run", "one_node", "region", "query"]),
-        "xfoil_native": table(xfoil, ["one_run", "one_node", "region", "query"]),
-        "machine_native": machine_line(xfoil),
+        "capsule": table("capsule_incidence", capsule, ["open", "one_run", "one_node", "region", "query"]),
+        "airfrans": table("airfrans", airfrans, ["open", "one_run", "query"]),
+        "machine": machine_line([capsule, airfrans]),
+        "capsule_native": table("capsule_native", native, ["one_run", "one_node", "region", "query"]),
+        "capsule_tri_native": table("capsule_tri_native", triangulated,
+                                    ["one_run", "one_node", "region", "query"]),
+        "xfoil_native": table("xfoil_native", xfoil, ["one_run", "one_node", "region", "query"]),
+        "machine_native": machine_line([native, triangulated, xfoil]),
     }
     return figures, tables
 

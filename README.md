@@ -104,17 +104,23 @@ For a full study, see the
 
 ## Performance
 
-These measurements use `gamut/1`.
+These are historical measurements of `gamut/1` files, made in October 2026
+from source commits that report Gamut 1.1.0. They do not measure Gamut 3.0.
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/bijective-systems-org/gamut/main/docs/assets/bench-study.svg" alt="File size and read times of Exodus II, CGNS and PhysicsNeMo-Mesh relative to Gamut, for a triangulated capsule geometry family and an XFOIL airfoil sweep. Every format uses the same mesh within each dataset." width="760">
+  <img src="https://raw.githubusercontent.com/bijective-systems-org/gamut/main/docs/assets/bench-study.svg" alt="File size and read times of Exodus II, CGNS and PhysicsNeMo-Mesh relative to Gamut 1.1.0, for a triangulated capsule geometry family and an XFOIL airfoil sweep. Every format uses the same mesh within each dataset." width="760">
 </p>
 
-On the triangulated capsule family, Gamut and compressed Exodus occupy
-about the same space, and Gamut is smaller and reads one run faster than
-PhysicsNeMo-Mesh, which writes faster; on the smaller airfoil sweep,
-PhysicsNeMo-Mesh reads faster and Gamut is smaller. PhysicsNeMo-Mesh needs
-triangles, so every format here uses the capsule converted to triangles.
+The single-field read retrieves the pressure coefficient at every node
+for one run. It excludes the coordinates and cells.
+
+On the triangulated capsule family, Gamut and compressed Exodus II occupy
+about the same space. Gamut is smaller than PhysicsNeMo-Mesh and reads that
+one field faster. PhysicsNeMo-Mesh writes faster, and it reads one node
+across every run faster than Gamut on one thread. On the smaller airfoil
+sweep, PhysicsNeMo-Mesh is faster in every read shown and Gamut is smaller.
+PhysicsNeMo-Mesh cannot hold the capsule's quadrilaterals, so every format
+here uses the capsule converted to triangles.
 The [benchmarks](https://bijective-systems-org.github.io/gamut/benchmarks.html) give the full timings, settings
 and machine, the original quadrilateral results, and the workloads where
 another approach is faster.

@@ -1,38 +1,54 @@
 # Benchmarks
 
 Gamut combines compressed array storage with a defined simulation study:
-inputs, meshes, results, units and run relationships, accessed through the
-same study vocabulary in Python, MATLAB, Julia, C++ and C. These benchmarks
-measure the storage and read costs of that choice. The [comparison](comparison.md)
-explains each format's purpose and interoperability; timings alone do not
-measure clarity or language support.
+inputs, meshes, results, units and run relationships. These benchmarks
+measure the storage and read costs of that choice through the Python
+interface. The [comparison](comparison.md) explains each format's purpose
+and interoperability. Timings alone do not measure clarity or language
+support.
 
-HDF5 and netCDF-4 are Gamut's foundations. A matched h5py baseline below
+All results on this page are historical. They were measured with Gamut
+1.0.0.dev0 and 1.1.0, at the source commit given above each table. This
+page has no measurements of Gamut 3.0.
+
+HDF5 and netCDF-4 are Gamut's foundations. The matched h5py baseline below
 reads the **same Gamut file**, with identical arrays, chunks and filters.
-It measures direct storage access beside the study interface. The older
-"HDF5, a group per run" result measures one custom layout, not HDF5's limits.
+It measures direct storage access beside the study interface. The earlier
+"HDF5, a group per run" result measures one custom layout and does not show
+the limits of HDF5.
 
-Every Gamut file on this page is a `gamut/1` file, the format each language
-writes by default. A `gamut/2` file stores its values uncompressed and is
-written and read whole, within the limits of its specification, so these
-partial-read and size results do not apply to it. To choose between the
-formats, see [exchanging studies](guide/exchange.md).
+The Gamut files measured here are `gamut/1` files, with one exception. The
+AirfRANS results predate the format's change of name, and the writer at
+that commit identified its file as `mestra/1`. The labels were later
+changed to Gamut without repeating the measurements.
+
+A `gamut/2` file stores its values uncompressed and is written and read
+whole, within the limits of its specification, so these partial-read and
+size results do not apply to it. To choose between the formats, see
+[exchanging studies](guide/exchange.md).
 
 ## Native simulation formats — 20 October 2026
 
 Exodus II and CGNS are measured through their native C libraries, called
 from Python. PhysicsNeMo-Mesh uses NVIDIA's official `Mesh.save` and
-`Mesh.load` on CPU. These are measurements of the stated layouts, libraries
-and settings, rather than an intrinsic ranking of format names.
+`Mesh.load` on CPU. The results apply to the stated layouts, libraries and
+settings.
+
+In this section, *One run* reads one node field for one run: the pressure
+coefficient at every node. It excludes the coordinates, the cells and the
+other field. [What the copies contain](#what-the-copies-contain) defines
+every read.
 
 ### A geometry family
 
 The capsule study has 1364 runs on 44 geometries sharing one topology:
 6722 nodes and 6720 quadrilaterals, with pressure and heating from
-engineering methods. It is not CFD validation. Each native result file
-holds one geometry and all 31 of its runs, avoiding a file per run.
+engineering methods. It is not CFD validation. Each native file holds one
+geometry and all 31 of its runs, avoiding a file per run.
 
 <!-- results: capsule_native -->
+Historical measurement with Gamut 1.1.0 at source commit `58ef5b1`. Recorded in `bench/results/capsule_native.json`.
+
 | Format | Size | Write | One run | One node, every run | A region, every run | Runs by condition |
 |---|---:|---:|---:|---:|---:|---:|
 | **Gamut** | 66 MB | 1.39 s | 1.86 ms | 121 ms | 133 ms | 1.87 ms |
@@ -43,26 +59,30 @@ holds one geometry and all 31 of its runs, avoiding a file per run.
 | Storage baseline: same file via h5py | 66 MB | — | 492 µs | 126 ms | 138 ms | 310 µs |
 <!-- end -->
 
-Gamut and compressed Exodus occupy about the same space. Gamut reads a
-whole run and queries this run table faster in these implementations.
-A node across every run is expensive for Gamut's default chunks; the four
-thread read reduces that cost. The matched h5py row makes both the fixed
-interface cost on small reads and similar bulk decoding cost visible.
-PhysicsNeMo-Mesh cannot natively represent this quadrilateral mesh: its
-mesh model requires simplices. Gamut, Exodus and CGNS preserve the quads.
-The separate conversion case below measures PMSH after triangulating the
-input for every peer; the original quad results above remain unchanged.
+Gamut and compressed Exodus II occupy about the same space. Gamut reads
+the pressure coefficient of one run and queries this run table faster than
+Exodus II and CGNS in these implementations. Reading a node across every
+run is expensive for Gamut's default chunks, and the four-thread read
+reduces that cost. The matched h5py row shows the fixed interface cost on
+small reads and the similar decoding cost on large ones.
+
+PhysicsNeMo-Mesh cannot represent this quadrilateral mesh, because its mesh
+model requires simplices. Gamut, Exodus II and CGNS preserve the
+quadrilaterals. The separate conversion case below includes
+PhysicsNeMo-Mesh by triangulating the input for every format.
 
 ### The capsule with triangulated connectivity
 
-This is a separate storage/read case. Each original quad `[a,b,c,d]` is
-split into `[a,b,c]` and `[a,c,d]`, in source-cell order, giving 13440
-triangles. All 6722 nodes, 44 geometries, 1364 runs, nodal values and run
-table entries are retained without interpolation. Every peer is rewritten
-and timed on that same transformed input, including Gamut; no row below
-is borrowed from the original quad measurements.
+This is a separate storage and read case. Each original quadrilateral
+`[a,b,c,d]` is split into `[a,b,c]` and `[a,c,d]`, in source-cell order,
+giving 13440 triangles. All 6722 nodes, 44 geometries, 1364 runs, nodal
+values and run table entries are retained without interpolation. Every
+format, including Gamut, is rewritten and timed on that transformed input.
+No row below comes from the quadrilateral measurements.
 
 <!-- results: capsule_tri_native -->
+Historical measurement with Gamut 1.1.0 at source commit `5233f4d`. Recorded in `bench/results/capsule_tri_native.json`.
+
 | Format | Size | Write | One run | One node, every run | A region, every run | Runs by condition |
 |---|---:|---:|---:|---:|---:|---:|
 | **Gamut** | 66.1 MB | 1.42 s | 1.95 ms | 119 ms | 122 ms | 1.85 ms |
@@ -74,26 +94,30 @@ is borrowed from the original quad measurements.
 | Storage baseline: same file via h5py | 66.1 MB | — | 486 µs | 127 ms | 131 ms | 319 µs |
 <!-- end -->
 
-Gamut is smaller and reads one run faster than PMSH in this case. PMSH
-writes faster and reads a node across the family faster than single-thread
-Gamut; Gamut's four-thread reads are close to PMSH. The condition query for
-PMSH, Exodus and CGNS reads their CSV/schema companions, not their mesh
+In this case Gamut is smaller than PhysicsNeMo-Mesh and reads the pressure
+coefficient of one run faster. PhysicsNeMo-Mesh writes faster, and it reads
+a node or a region across every run faster than Gamut on one thread. With
+four threads, Gamut's times for those two reads are close to
+PhysicsNeMo-Mesh's. The condition query for PhysicsNeMo-Mesh, Exodus II and
+CGNS reads their CSV and schema companions and does not open their mesh
 files. These warm-cache results do not rank cold storage or GPU training.
 
-These timings measure storing and reading the converted data, not solving
-on a triangular mesh. No solver is rerun, no cell-derived quantities are
-transferred, and nonplanar quads need not describe the same surface after
-splitting. The ability to read this converted case does not give PMSH
-native quadrilateral support. [NVIDIA documents its simplicial mesh model
+These timings measure storing and reading the converted data. No solver is
+rerun, no cell-derived quantities are transferred, and nonplanar
+quadrilaterals need not describe the same surface after splitting. Reading
+this converted case does not give PhysicsNeMo-Mesh native quadrilateral
+support. [NVIDIA documents its simplicial mesh model
 and automatic triangulation on import](https://docs.nvidia.com/physicsnemo/latest/user-guide/mesh/using_mesh.html).
 
 ### An airfoil sweep
 
-The NACA 4412 XFOIL 6.99 sweep used by the README picture has 363 runs on
-one fixed 160-node mesh of line segments, with pressure coefficient and
-skin friction. Its simplicial mesh permits the PMSH comparison.
+The NACA 4412 sweep from XFOIL 6.99 has 363 runs on one fixed 160-node mesh
+of line segments, with pressure coefficient and skin friction. Its
+simplicial mesh permits the PhysicsNeMo-Mesh comparison without conversion.
 
 <!-- results: xfoil_native -->
+Historical measurement with Gamut 1.1.0 at source commit `beab197`. Recorded in `bench/results/xfoil_native.json`.
+
 | Format | Size | Write | One run | One node, every run | A region, every run | Runs by condition |
 |---|---:|---:|---:|---:|---:|---:|
 | **Gamut** | 0.825 MB | 16.9 ms | 1.62 ms | 2.2 ms | 2.24 ms | 1.04 ms |
@@ -105,15 +129,14 @@ skin friction. Its simplicial mesh permits the PMSH comparison.
 | Storage baseline: same file via h5py | 0.825 MB | — | 865 µs | 1.44 ms | 1.42 ms | 186 µs |
 <!-- end -->
 
-For this small sweep, PMSH's memory-mapped representation reads faster
-than Gamut, while Gamut is smaller. Direct h5py and the CSV run tables can
-also answer the small numeric query faster than Gamut's study interface.
-Those results are useful boundaries on the convenience and portability
-claim; Gamut is not the fastest path for every operation.
+For this small sweep, PhysicsNeMo-Mesh is faster than Gamut in all four
+reads, while Gamut is smaller and writes faster. Direct h5py access and the
+CSV run tables also answer the small numeric query faster than Gamut's
+study interface. Gamut is not the fastest path for every operation.
 
 ### What the copies contain
 
-The timed operations are the same for every peer in a case:
+The timed operations are the same for every format in a case:
 
 | Operation | Capsule family | XFOIL sweep |
 |---|---|---|
@@ -122,59 +145,83 @@ The timed operations are the same for every peer in a case:
 | A region, every run | Nodes 0–671 in every row | Nodes 0–79 in every row |
 | Runs by condition | `mach > 20 and alpha > 0`, then `axial_force_coefficient` | `alpha > 5 and reynolds > 1000000`, then `cl` |
 
-Positions here start at zero. Field reads exclude coordinates and cells;
-those are checked separately for equivalence. Numeric reductions consume
-the returned values and ignore NaNs, including missing failed-run results.
+Positions here start at zero. The first three operations read the one field
+named in the table and exclude coordinates and cells. Each operation sums
+the values it reads and ignores NaNs, including missing failed-run results.
+A PhysicsNeMo-Mesh mapping handle alone does not count as reading its data.
 
 Every copy contains the same run table, node fields, coordinates and
 connectivity, including missing results and failed-run labels. Native
-copies include `runs.csv` (row to geometry/solution mapping) and
-`schema.json` (the copied units and declarations); their bytes are counted.
-Constants, node labels, uncertainty, gradients and notes are outside this
-common payload, so these are not whole-file archival conversion tests.
-Untimed checks compare complete ordered arrays, meshes and tables, with
-NaNs preserved, before any read is timed. Timed reads consume the values;
-a PMSH mapping handle alone does not count as reading its data.
+copies include `runs.csv` (row to geometry and solution mapping) and
+`schema.json` (the copied units and declarations), and the bytes of both
+are counted. Constants, node labels, uncertainty, gradients and notes are
+outside this common payload, so these are not whole-file archival
+conversion tests.
+
+Two checks compare the copies:
+
+- Before any read is timed, an untimed check compares each copy with the
+  input. It covers every node field in run and node order, the coordinates,
+  the connectivity and the run table, with NaNs in the same places. The
+  Gamut file is read for this check through the study interface on one
+  thread.
+- After timing, the sums returned by each read must agree within a relative
+  tolerance of 10⁻¹² plus an absolute tolerance of 10⁻¹².
+
+The first check establishes what each copy stores. The timed reads
+themselves, including the four-thread and h5py reads, are checked only
+through their sums. In both capsule cases the one-node sum is zero, so
+agreement there is weak evidence for that read.
 
 | Representation | Layout and settings |
 |---|---|
-| Gamut | One study, default chunks, shuffle and gzip level 1; float64 fields |
-| Exodus II | One netCDF-4 result file per geometry; each run is a time index, with float64 nodal variables. Native defaults are uncompressed; a second row enables gzip level 1 and shuffle through `ex_set_option` |
-| CGNS | One HDF5-backed file per geometry, with a `FlowSolution_t` per run and float64 vertex fields; native storage defaults, without gzip |
-| PMSH | One official `Mesh` per geometry; each point field is a nodes × runs tensor, with float64 values and uncompressed memory-mapped storage |
+| Gamut | One study, default chunks, shuffle and gzip level 1, with float64 fields |
+| Exodus II | One netCDF-4 file per geometry. Each run is a time index, with float64 nodal variables. Native defaults are uncompressed. A second row enables gzip level 1 and shuffle through `ex_set_option` |
+| CGNS | One HDF5-backed file per geometry, with a `FlowSolution_t` per run and float64 vertex fields, in native storage defaults without gzip |
+| PhysicsNeMo-Mesh | One official `Mesh` per geometry. Each point field is a nodes × runs tensor, with float64 values and uncompressed memory-mapped storage |
 | Same file via h5py | Gamut's actual datasets and slices, without the study interface or its metadata interpretation |
 
-The use of Exodus time indices, CGNS solution names and PMSH tensor columns
-for parametric runs is a benchmark convention. Their CSV/schema companions
-supply the study mapping; these timings do not imply those conventions are
-native standards. CGNS open traverses its solution tree, which matters for
-these many-solution files. No claim about ordinary API ease follows from
-these benchmark bindings. No GPU, training throughput or cloud access is
-measured.
+The use of Exodus II time indices, CGNS solution names and PhysicsNeMo-Mesh
+tensor columns for parametric runs is a benchmark convention and not part
+of those formats' standards. The CSV and schema companions supply the study
+mapping. CGNS open traverses its solution tree, which matters for these
+many-solution files. These benchmark bindings support no conclusion about
+ordinary API ease. No GPU, training throughput or cloud access is measured.
 
-Each read includes opening/closing the file and any CSV/schema access it
-needs. Imports are outside the clocks; the native ctypes bindings are
-constructed per operation, with that small setup cost included. Each operation has one warm-up and
-five timed reads; the tables show medians, with min/max in the JSON. Files
-are in the OS cache, so these measure library work and decoding rather
-than cold disk throughput. Writes are timed once from arrays already in
-memory. Runs are serial, with BLAS/OpenMP limited to one thread; Gamut's
-explicit four-thread row uses four decompression workers. Other desktop
-applications remain open, so small timing differences should not be ranked.
+Each read includes opening and closing the file and any CSV or schema
+access it needs. Imports are outside the clocks. The native ctypes bindings
+are constructed per operation, with that small setup cost included. Each
+operation runs twice untimed, first to load its imports and then as a
+warm-up, and five times timed. The tables show medians, with the minimum
+and maximum in the JSON. Files are in the operating system's cache, so
+these times measure library work and decoding and exclude cold disk
+throughput. Writes are timed once from arrays already in memory. Runs are
+serial, with BLAS and OpenMP limited to one thread. Gamut's four-thread row
+uses four decompression workers for the field reads. Its condition query
+opens the file on one thread, as in the row above it. Other desktop
+applications were open, so small timing differences should not be ranked.
+
+The three native cases ran on one machine with one set of packages:
 
 <!-- results: machine_native -->
-Apple M3, 8 GB, macOS-27.0.1-arm64-arm-64bit; Python 3.11.11; gamut 1.1.0, numpy 2.3.5, h5py 3.15.1, netCDF4 1.7.4, xarray 2026.2.0, zarr 3.1.6, pyarrow 23.0.1, pandas 2.3.3, pyvista 0.48.1, vtk 9.5.2, nvidia-physicsnemo 2.2.2, tensordict 0.15.2, torch 2.13.0; Gamut built from beab197.
+Apple M3, 8 GB memory, macOS-27.0.1-arm64-arm-64bit, Python 3.11.11, numpy 2.3.5, h5py 3.15.1, netCDF4 1.7.4, xarray 2026.2.0, zarr 3.1.6, pyarrow 23.0.1, pandas 2.3.3, pyvista 0.48.1, vtk 9.5.2, nvidia-physicsnemo 2.2.2, tensordict 0.15.2, torch 2.13.0.
 <!-- end -->
 
-Native libraries: CGNS 4.5.0 (64-bit `cgsize_t`) and Exodus 9.04, distributed
-as VTK-prefixed libraries in this environment. The JSON records each measurement's source commit. The
-source's package version remains 1.1.0 and includes the unreleased open/
-validator changes; these are not measurements of the PyPI 1.1.0 wheel.
+For the triangulated case, the processor, memory and core count were
+recorded on the same host after the run, because the benchmark process
+could not read them.
+
+The native libraries are CGNS 4.5.0 (64-bit `cgsize_t`) and Exodus 9.04,
+distributed as VTK-prefixed libraries in this environment. Each case ran
+from a different source commit, given above its table. All three commits
+report package version 1.1.0. They can include changes absent from the
+PyPI 1.1.0 wheel, which was not measured.
 
 ### Repeating the native comparisons
 
 Install the benchmark dependencies in an isolated environment. Use actual
-CGNS/Exodus shared libraries and the ABI values in their installed headers:
+CGNS and Exodus II shared libraries and the ABI values in their installed
+headers:
 
 ```bash
 export CGNS_LIBRARY=/path/to/libcgns
@@ -187,71 +234,76 @@ python bench/study_formats.py run naca4412.gamut WORK_DIR bench/results/xfoil_na
   --where 'alpha > 5 and reynolds > 1000000'
 ```
 
-The XFOIL input can be generated by `docs/assets/hero_sweep.py`; the capsule
-input is private. Regenerated solver results can differ from the retained
-input, so rerun all peers together rather than attaching new rows to these
-old timings. The bindings also accept the prefixed libraries supplied by
-VTK; no replacement serializer is used. `--formats` selects peers explicitly.
-For an unchanged quadrilateral study, omit `pmsh`. To reproduce the
-separate capsule conversion case, prepare the common input first, then
-run **all** formats on it:
+`docs/assets/hero_sweep.py` generates an XFOIL input. The capsule input is
+private. Regenerated solver results can differ from the retained input, so
+rerun all formats together and keep new rows out of these historical
+tables. The bindings also accept the prefixed libraries supplied by VTK. No
+replacement serializer is used. `--formats` selects formats explicitly. For
+an unchanged quadrilateral study, omit `pmsh`. To reproduce the separate
+capsule conversion case, prepare the common input first, then run **all**
+formats on it:
 
 ```bash
 python bench/triangulate_quads.py capsule.gamut capsule-triangles.gamut > preparation.json
 python bench/study_formats.py run capsule-triangles.gamut WORK_DIR bench/results/capsule_tri_native.json
 ```
 
-Preparation checks the complete retained arrays and records source/output
-hashes and the connectivity transformation. The capsule source hash and
-preparation receipt are also in `capsule_tri_native.json`. The scripts and results are in
-[`bench/`](https://github.com/bijective-systems-org/gamut/tree/main/bench); `python bench/figures.py` regenerates tables and figures.
+Preparation checks the complete retained arrays and records the source and
+output hashes and the connectivity transformation. That receipt is also in
+`capsule_tri_native.json`, and its source hash matches the input hash in
+`capsule_native.json`. The scripts and results are in
+[`bench/`](https://github.com/bijective-systems-org/gamut/tree/main/bench). `python bench/figures.py` regenerates the tables and figures.
 
 ## Reading the study, in the same vocabulary
 
 [First file](first-file.md) writes and reads the same study in five
 languages, with matching numeric output. The runnable
 [reading-parts example](guide/08-reading-parts.md) selects converged runs,
-reads a named surface region and converts pressure to kilopascals. Those
-examples demonstrate the interface; they are not a subjective ease-of-use
-score or a claim that other scientific formats lack metadata or language APIs.
+reads a named surface region and prints its pressure in kilopascals. Those
+examples demonstrate the interface. They do not score ease of use, and
+other scientific formats also have metadata and language APIs.
 
 ## Earlier storage-layout measurements
 
-The following results are retained from Gamut 1.0.0.dev0 at `0893621`.
-They compare existing VTK files, VTKHDF and several array/table layouts.
-Their package versions, omissions and original measurement method remain
-below. They were measured separately from the native-format tables above;
-do not calculate speed ratios between the two runs.
+The following results are retained from Gamut 1.0.0.dev0. The two studies
+were measured at different source commits: the capsule family at `0893621`
+and AirfRANS at `1cbf047`. They compare existing VTK files, VTKHDF and
+several array and table layouts. Their package versions, omissions and
+measurement method are given below. They were measured separately from the
+native-format tables above, so do not calculate speed ratios between the
+two sets.
 
 ## The two studies
 
-The capsule family is our own: 44 capsule shapes meshed with one topology
-by a mapping tool, each run at 31 conditions (Mach number, angle of
-attack, sideslip), with surface pressure and heating from engineering
-methods (modified Newtonian pressure, laminar heating by Lees' similarity)
-on 6722 nodes. It has many runs, a small mesh, and a geometry per shape.
-It is not public.
+The capsule family has 44 capsule shapes meshed with one topology by a
+mapping tool, each run at 31 conditions (Mach number, angle of attack,
+sideslip), with surface pressure and heating from engineering methods
+(modified Newtonian pressure, laminar heating by Lees' similarity) on
+6722 nodes. It has many runs, a small mesh, and a geometry per shape. It is
+not public.
 
 AirfRANS is public: 100 runs of the AirfRANS dataset (Bonnet et al.,
-NeurIPS 2022; ODbL), two-dimensional RANS solutions around NACA 4-digit
+NeurIPS 2022, ODbL), two-dimensional RANS solutions around NACA 4-digit
 airfoils from OpenFOAM, each on its own mesh of about 176000 nodes, with
-pressure, velocity and turbulent viscosity at nodes and cells. It has few
-runs, large meshes, and a mesh per run. `bench/airfrans.py` fetches the
-same subset.
+pressure, velocity and turbulent viscosity at nodes and cells. The pressure
+array, `p`, is pressure divided by density. The study has few runs, large
+meshes, and a mesh per run. `bench/airfrans.py` fetches the same subset.
 
 ## Size on disk
 
-<p align="center"><img src="assets/bench-size.svg" alt="Size on disk of each format, relative to the folder of VTK files" width="680"></p>
+<p align="center"><img src="assets/bench-size.svg" alt="Size on disk of each format, relative to the folder of VTK files, measured with Gamut 1.0.0.dev0" width="680"></p>
 
 ## Reads
 
-<p align="center"><img src="assets/bench-one-node.svg" alt="Time to read one node across every run of the capsule family, by format" width="680"></p>
+<p align="center"><img src="assets/bench-one-node.svg" alt="Time to read the pressure coefficient at one node across every run of the capsule family, by format, measured with Gamut 1.0.0.dev0" width="680"></p>
 
-<p align="center"><img src="assets/bench-one-run.svg" alt="Time to read one run's points and pressure from AirfRANS, by format" width="680"></p>
+<p align="center"><img src="assets/bench-one-run.svg" alt="Time to read one run's points and pressure from AirfRANS, by format, measured with Gamut 1.0.0.dev0" width="680"></p>
 
 ### The capsule family
 
 <!-- results: capsule -->
+Historical measurement with Gamut 1.0.0.dev0 at source commit `0893621`. Recorded in `bench/results/capsule_incidence.json`.
+
 | Format | Size | Write | Open | One run | One node, every run | A region, every run | Runs by condition |
 |---|---:|---:|---:|---:|---:|---:|---:|
 | **Gamut** | 66 MB | 1.19 s | 894 µs | 1.26 ms | 127 ms | 128 ms | 1.15 ms |
@@ -269,7 +321,13 @@ same subset.
 
 ### AirfRANS
 
+The Gamut row measures a file identified as `mestra/1`, the format's name
+at this commit. The result labels were renamed later, and the measurements
+were not rerun.
+
 <!-- results: airfrans -->
+Historical measurement with Gamut 1.0.0.dev0 at source commit `1cbf047`. Recorded in `bench/results/airfrans.json`.
+
 | Format | Size | Write | Open | One run | Runs by condition |
 |---|---:|---:|---:|---:|---:|
 | VTK folder | 1.46 GB | — | 330 µs | 124 ms | 420 µs |
@@ -280,61 +338,97 @@ same subset.
 
 ## How it was measured
 
+This section describes the earlier storage-layout measurements.
+
 ### Formats
 
-Gamut; the folder of VTK files the runs came as (written by PyVista with
-its defaults for the capsule family, the published files for AirfRANS)
-with a `parameters.csv` of the run table; that folder zipped; HDF5 written
-with h5py, a group per run with each field a dataset compressed as Gamut's
-are (shuffle, then gzip) and the run's parameters as attributes; netCDF-4
-and Zarr written by xarray with their default chunking and compression
-(shuffle and zlib for netCDF, zstd for Zarr); and the run table alone as
-Parquet. Gamut uses gzip level 1, the HDF5 and netCDF copies level 4.
-netCDF and Zarr have no standard layout for a set of different meshes, so
-they appear for the capsule family only. The AirfRANS files carry three
-integer id arrays that the Gamut and HDF5 copies leave out.
+Both studies compare four layouts:
 
-For the capsule family there are three more. VTKHDF 2.2 holds the study
-as an unstructured grid with one time step per run: each shape's points
-stored once, each field chunked a step at a time and compressed as the
-HDF5 copy is, and the run table's number columns as field data; VTK's own
-reader opens it, and the benchmark reads it with h5py. A compressed NumPy
-file per run (`numpy.savez_compressed`) and one uncompressed `.npy` array
-per field, read memory-mapped, each come with a `parameters.csv`. The
-NumPy copies hold the fields, the points and the run table, but not the
-cells. CGNS is not measured: it has no Python writer that installs without
-building its library.
+- Gamut, with gzip level 1.
+- The folder of VTK files the runs came as, with a `parameters.csv` of the
+  run table. PyVista wrote the capsule files with its defaults. The
+  AirfRANS files are the published ones.
+- That folder, zipped.
+- HDF5 written with h5py, a group per run. Each field is a dataset
+  compressed with shuffle and gzip level 4, and the run's parameters are
+  attributes.
+
+The AirfRANS files carry three integer id arrays that the Gamut and HDF5
+copies leave out.
+
+The capsule family adds netCDF-4 and Zarr, both written by xarray with
+default chunking, and the run table alone as Parquet. The netCDF-4 copy
+uses shuffle and zlib level 4, and the Zarr copy its default zstd. netCDF-4
+and Zarr have no standard layout for a set of different meshes, so they are
+not used for AirfRANS.
+
+The capsule family also has three more layouts. VTKHDF 2.2 holds the study
+as an unstructured grid with one time step per run. Each shape's points are
+stored once, each field is chunked a step at a time and compressed as the
+HDF5 copy is, and the run table's number columns are field data. The
+benchmark reads it with h5py. The other two are a compressed NumPy file per
+run (`numpy.savez_compressed`) and one uncompressed `.npy` array per field,
+read memory-mapped, each with a `parameters.csv`. The NumPy copies hold the
+fields, the points and the run table, and omit the cells. CGNS is not part
+of these earlier results.
 
 ### Reads
 
-*Open* opens the study and lists what it holds. *One run* reads one run's
-pressure (with its points, for AirfRANS). *One node, every run* and *a
-region, every run* read the pressure at one node, or at 672 consecutive
-nodes, in all 1364 runs. *Runs by condition* chooses the runs with Mach
-number above 20 and positive angle of attack (inflow speed above 50 m/s
-and angle above 5°, for AirfRANS) and reads a result of each.
+The reads differ between the two studies:
+
+| Operation | Capsule family | AirfRANS |
+|---|---|---|
+| Open | Opens the study and counts its runs, and in some formats its fields or variables | Opens the study and counts its runs |
+| One run | The `pressure_coefficient` values of row 100, without points or cells | The points and the nodal `p` values of row 50, without cells |
+| One node, every run | `pressure_coefficient` at node 3000 in all 1364 runs | Not measured |
+| A region, every run | `pressure_coefficient` at nodes 0–671 in all 1364 runs | Not measured |
+| Runs by condition | Chooses runs with `mach > 20 and alpha > 0`, then reads and sums `axial_force_coefficient` | Chooses runs with `inflow_speed > 50 and angle_of_attack > 5`, then sums their row indices |
+
+The AirfRANS condition query reads the two condition columns and no
+pressure or other result. The inflow speed is in m/s and the angle in
+degrees. For the VTK folder, PyVista loads each run's whole file, with
+every array, before the benchmark takes the values it needs.
 
 ### Timing
 
 Each format is measured in a fresh process, so no library's cache serves
 another. Each read opens and closes the file, as a script does. Times are
-the median of five, after one untimed read. The files are in the
-operating system's cache (clearing it needs administrator rights), so the
-times measure decoding and library work rather than the disk. Writes are
-timed once, from arrays in memory (the capsule family) or from the
-published VTK files (AirfRANS, where every format reads them). From one
-run of the whole benchmark to the next, medians moved by up to a third.
-During the capsule run another process used one of the machine's eight
-cores part of the time. Against an earlier run without it, every read's
-median was within 17%, faster or slower, except Parquet's (893 µs then,
-1.32 ms now).
+the median of five, after one untimed read. The files are in the operating
+system's cache (clearing it needs administrator rights), so the times
+measure decoding and library work and exclude cold disk throughput.
 
-For every read, every format returns the same numbers.
+Writes are timed once. For the capsule family they start from arrays in
+memory, except the zipped folder, which starts from the VTK files. For
+AirfRANS every write starts from the published VTK files and includes
+reading them.
+
+From one run of the whole benchmark to the next, medians generally moved by
+up to a third. During the capsule run another process used one of the
+machine's eight cores part of the time. Against an earlier run without it,
+every read's median was within 17%, faster or slower, except Parquet's
+(893 µs then, 1.32 ms in the table). Those other runs are not among the
+retained results.
+
+### Agreement checks
+
+After timing, the benchmark compares one number per read across formats. It
+does not compare the arrays in order. The numbers must agree within a
+relative tolerance of 10⁻⁹ plus an absolute tolerance of 10⁻⁸.
+
+For the capsule family each number is the sum of the values read. The
+one-node sum is zero in every format, so agreement there is weak evidence
+for that read. For AirfRANS, *One run* is the sum of the points and `p`
+together, and *Runs by condition* is the sum of the chosen row indices.
+Matching sums do not establish that every value or its position matches.
+The native-format measurements add the ordered comparison described
+[above](#what-the-copies-contain).
 
 ### Machine
 
+Both studies ran on one machine with one set of packages:
+
 <!-- results: machine -->
-Apple M3, 8 GB, macOS-27.0.1-arm64-arm-64bit; Python 3.11.11; gamut 1.0.0.dev0, numpy 2.4.6, h5py 3.16.0, netCDF4 1.7.5, xarray 2026.9.0, zarr 3.1.6, pyarrow 26.0.0, pandas 3.0.6, pyvista 0.49.1, vtk 9.7.1; Gamut built from 0893621.
+Apple M3, 8 GB memory, macOS-27.0.1-arm64-arm-64bit, Python 3.11.11, numpy 2.4.6, h5py 3.16.0, netCDF4 1.7.5, xarray 2026.9.0, zarr 3.1.6, pyarrow 26.0.0, pandas 3.0.6, pyvista 0.49.1, vtk 9.7.1.
 <!-- end -->
 
 The scripts are in [`bench/`](https://github.com/bijective-systems-org/gamut/tree/main/bench), the results beside them in
