@@ -1166,7 +1166,11 @@ pub fn open(path: &str) -> Result<Study> {
     Ok(Study::new(f, false))
 }
 
-/// Opens a data file to add runs in place: Python's `gamut.open(path, mode="a")`.
+/// Opens a data file to add runs. The file keeps its group and coordinate
+/// axes. New row ids follow the largest existing id. Closing the study
+/// replaces the file with the extended copy. [`Study::abandon`] leaves the
+/// original unchanged. For predictions with a nonempty `evaluated_from`,
+/// use [`append`] with a file naming the same model.
 pub fn open_append(path: &str) -> Result<Study> {
     let (per, axes) = {
         let reader = open(path)?;
@@ -1187,9 +1191,10 @@ pub fn open_append(path: &str) -> Result<Study> {
     Ok(s)
 }
 
-/// Adds src's runs to dst; returns how many. A marked src whose
-/// portion marking is not dst's is refused (E27); [`append_marked`] states
-/// the result's marking.
+/// Adds the runs in `src` to `dst` and returns the count. The declarations,
+/// mesh and member geometry must agree. Both files must name the same model
+/// file in `evaluated_from`, or both must leave it empty or absent.
+/// If `src` carries a different portion marking, use [`append_marked`] (E27).
 pub fn append(dst: &str, src: &str) -> Result<usize> {
     let (dst, src) = (c(dst)?, c(src)?);
     let mut n = 0;
@@ -1197,8 +1202,8 @@ pub fn append(dst: &str, src: &str) -> Result<usize> {
     Ok(n as usize)
 }
 
-/// [`append`], with the marking the result carries: dst is marked with it
-/// and src's runs added, whatever the two files carried. It is not empty.
+/// Like [`append`], with an explicit nonempty portion marking for the result.
+/// Only the marking rule changes. The model references must still agree.
 pub fn append_marked(dst: &str, src: &str, marking: &str) -> Result<usize> {
     let (dst, src, marking) = (c(dst)?, c(src)?, c(marking)?);
     let mut n = 0;

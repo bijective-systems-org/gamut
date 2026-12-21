@@ -5,7 +5,7 @@ use std::os::raw::c_int;
 use std::path::Path;
 use std::ptr;
 
-use gamut::{quantile_of, std_of, Answer, Array, Column, ModelRequest, Parameter, Selection};
+use gamut::{quantile_of, std_of, Answer, Array, Cells, Column, Geometry, ModelRequest, Parameter, Selection};
 use gamut_sys as sys;
 
 // A folder of its own per test, removed at the end.
@@ -258,6 +258,46 @@ fn an_answer_in_another_shape_is_refused() {
     }
 }
 
+// A marking can change when predictions are combined. The model cannot.
+#[test]
+fn answers_keep_the_model_they_came_from() -> Result<(), gamut::Error> {
+    let dir = Folder::new("lineage");
+    let (model, other) = (dir.path("probe.gamut"), dir.path("other.gamut"));
+    probe_model(&model);
+    probe_model(&other);
+    let [a, b, c, part, copy] = ["a", "b", "c", "part", "copy"].map(|n| dir.path(&format!("{n}.gamut")));
+    for (from, out) in [(&model, &a), (&model, &b), (&other, &c)] {
+        gamut::evaluate(from, &[("x", vec![0.25, 0.75].into())], out, probe)?;
+    }
+    let id = gamut::open(&model)?.describe("")?["file_id"].clone();
+    assert_eq!(gamut::append(&a, &b)?, 2);
+    let joined = gamut::open(&a)?;
+    let info = joined.describe("")?;
+    assert_eq!(joined.get_row_ids(..)?, [0, 1, 2, 3]);
+    assert_eq!(info["evaluated_from"], id);
+    drop(joined);
+    let before = std::fs::read(&a).unwrap();
+    assert_eq!(gamut::append(&a, &c).unwrap_err().path(), "evaluated_from");
+    assert_eq!(std::fs::read(&a).unwrap(), before);
+    assert_eq!(gamut::append_marked(&a, &c, "review").unwrap_err().path(), "evaluated_from");
+    assert_eq!(std::fs::read(&a).unwrap(), before);
+    assert_eq!(gamut::open_append(&a).err().unwrap().path(), "evaluated_from");
+    assert_eq!(std::fs::read(&a).unwrap(), before);
+    gamut::extract(&a, &part, 2..4)?;
+    gamut::write_copy(&a, &copy)?;
+    let subset = gamut::open(&part)?;
+    let rewritten = gamut::open(&copy)?;
+    assert_eq!(subset.get_row_ids(..)?, [2, 3]);
+    assert_eq!(rewritten.get_row_ids(..)?, [0, 1, 2, 3]);
+    let subset_info = subset.describe("")?;
+    let copy_info = rewritten.describe("")?;
+    assert_eq!(subset_info["evaluated_from"], id);
+    assert_eq!(copy_info["evaluated_from"], id);
+    assert_ne!(subset_info["file_id"], info["file_id"]);
+    assert_eq!(copy_info["file_id"], info["file_id"]);
+    Ok(())
+}
+
 #[test]
 #[should_panic(expected = "outside an array of shape [2, 2]")]
 fn an_array_index_stays_in_its_row() {
@@ -345,6 +385,42 @@ fn several_files_in_one_append() -> Result<(), gamut::Error> {
     let refused = gamut::append_files(&paths[0], &[&paths[1], &paths[1]], None).unwrap_err();
     assert!(refused.to_string().contains("source 2 of 2"));
     assert_eq!(gamut::open(&paths[0])?.row_count()?, 3);
+    Ok(())
+}
+
+// Reopening a grouped mesh must restore both the member label and the
+// coordinate width before the binding passes geometry to the core.
+#[test]
+fn open_append_knows_the_group_and_the_axes() -> Result<(), gamut::Error> {
+    let dir = Folder::new("members");
+    let path = dir.path("family.gamut");
+    let small = [0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0];      // one quadrilateral in two axes
+    let large = small.map(|v| 3.0 * v);
+    let cells = Cells { types: vec![9], offsets: vec![0, 4], connectivity: vec![0, 1, 2, 3] };
+    let (at_small, at_large) = (Geometry { points: &small, ..Default::default() },
+                                Geometry { points: &large, ..Default::default() });
+    let mut s = gamut::create(&path, "tests", "shared", "group:member")?;
+    s.declare_coordinates("m", 2)?;
+    s.declare_label("member", "group", &["a", "b"])?;
+    s.declare_parameter("mach", "condition", "1")?;
+    s.set_mesh_nodes(4, &cells, &[])?;
+    s.add_run_with_geometry(&[("member", "a".into()), ("mach", 0.5.into())], &[], &at_small)?;
+    s.add_run(&[("member", "a".into()), ("mach", 0.6.into())], &[])?;
+    s.close()?;
+    let before = std::fs::read(&path).unwrap();
+    let mut a = gamut::open_append(&path)?;
+    a.add_run_with_geometry(&[("member", "b".into()), ("mach", 0.5.into())], &[], &at_large)?;
+    a.abandon(true);
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    let mut a = gamut::open_append(&path)?;
+    let by_code = a.add_run_with_geometry(&[("member", 1i64.into()), ("mach", 0.5.into())], &[], &at_large);
+    let by_code = by_code.unwrap_err();
+    assert!(by_code.rule() == "E2" && by_code.message().contains("by name"), "{by_code}");
+    assert_eq!(a.add_run(&[("member", "b".into()), ("mach", 0.5.into())], &[]).unwrap_err().rule(), "E2");
+    assert_eq!(a.add_run_with_geometry(&[("member", "b".into()), ("mach", 0.7.into())], &[], &at_large)?, 2);
+    a.close()?;
+    let f = gamut::open(&path)?;
+    assert_eq!((f.get_points(Some(1))?.values, f.get_points(Some(2))?.values), (small.to_vec(), large.to_vec()));
     Ok(())
 }
 
