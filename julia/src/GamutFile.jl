@@ -1226,7 +1226,8 @@ function evaluate(model_path::AbstractString, inputs; path=nothing, coordinates=
         params, labels, arrays = names(m, "parameters"), names(m, "labels"), names(m, "arrays")
         given = Dict{String,Any}(pairs_of(inputs))
         rows_of(v) = v isa AbstractMatrix ? size(v, 1) : length(v)
-        n = isempty(given) ? 0 : rows_of(first(values(given)))
+        n = isempty(given) ? (coordinates === nothing ? 0 : size(coordinates, 1)) :
+                             rows_of(first(values(given)))
         out_path = path === nothing ? tempname() * ".gamut" : String(path)
         # The core checks the inputs and writes the answer; this layer
         # converts values and calls the registered types. A core without
@@ -1254,8 +1255,9 @@ function evaluate(model_path::AbstractString, inputs; path=nothing, coordinates=
                 end
             end
             if coordinates !== nothing
-                pts = c_order(float64_exactly(coordinates, "coordinates"))
-                @mes gamut_evaluation_coordinates (Ptr{Cvoid}, Cint, Ptr{Cvoid}, Int64) ev[] 6 pts length(pts)
+                points = float64_exactly(coordinates, "coordinates")
+                pts, shape = c_order(points), Int64[size(points)...]
+                @mes gamut_evaluation_coordinates_array (Ptr{Cvoid}, Cint, Ptr{Cvoid}, Int64, Cint, Ptr{Int64}) ev[] 6 pts length(pts) length(shape) shape
             end
             w, ids = Ref{Ptr{Cvoid}}(C_NULL), Ref{Ptr{Cvoid}}(C_NULL)
             @mes gamut_evaluation_ready (Ptr{Cvoid}, Ref{Ptr{Cvoid}}, Ref{Ptr{Cvoid}}) ev[] w ids

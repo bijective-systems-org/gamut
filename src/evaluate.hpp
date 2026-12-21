@@ -59,6 +59,11 @@ class Evaluation {
   // rows x nodes x axes, for a model that reads geometry the file does not
   // store for every row.  They are the data file's coordinates, per run.
   void coordinates(const Column& given);
+  // Checks, before any value is read, coordinates given as an array of
+  // `count` values with `rank` extents at `shape`: rows x nodes x axes in
+  // that order, an omitted or added trailing extent being 1 (E5).
+  // coordinates() then takes their values.
+  void coordinates_shape(std::int64_t count, int rank, const std::int64_t* shape);
   // Checks that every input is given and every model can read what it
   // reads, and lists the W4 findings and what each model is asked for.
   void ready();
@@ -102,6 +107,8 @@ class Evaluation {
   Asked& asked(const std::string& model_id, const Request& r);
   Asked& counted(const std::string& model_id, const Request& r, std::int64_t count);   // E5 for another count
   const Asked* asked_for(const Result& r) const;
+  // rows x nodes x axes: E2 without a mesh, E5 for another count.
+  std::vector<std::int64_t> coordinates_extents(std::int64_t count) const;
   bool coordinates_available() const;
 
   const Reader& model_;

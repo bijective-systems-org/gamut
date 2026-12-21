@@ -25,6 +25,8 @@ n = 0;
 if ~isempty(given)
     first = inputs.(given{1});
     if any(strcmp(arrays, given{1})), n = size(first, 1); else, n = numel(first); end
+elseif ~isempty(p.Results.coordinates)
+    n = size(p.Results.coordinates, 1);
 end
 outPath = p.Results.path;
 temporary = isempty(outPath);

@@ -982,7 +982,8 @@ static void dispatch(int nlhs, mxArray* plhs[], int nrhs, const mxArray* prhs[])
     gamut_evaluation* ev = evaluation(arg(1));
     check(cmd == "evaluation_values"
               ? gamut_evaluation_values(ev, text(arg(2), "name").c_str(), code, bytes.data(), count, &e)
-              : gamut_evaluation_coordinates(ev, code, bytes.data(), count, &e),
+              : gamut_evaluation_coordinates_array(ev, code, bytes.data(), count,
+                                                   static_cast<int>(dims.size()), dims.data(), &e),
           e);
   } else if (cmd == "evaluation_array") {
     // ev, name, values: rows x length (a 1 x length row is one row)

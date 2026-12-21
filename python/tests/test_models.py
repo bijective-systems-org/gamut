@@ -665,6 +665,19 @@ def test_evaluation_needs_a_model_identity(tmp_path, monkeypatch, missing):
     assert not out.exists()
 
 
+def test_coordinates_can_supply_the_only_rows(tmp_path):
+    gamut.register_model_type(Echo)
+    path = str(tmp_path / "geometry.gamut")
+    with gamut.create_model(path, writer="tests", mesh="shared", per="fixed",
+                             coordinates={"units": "m", "axes": 2},
+                             scalars={"x0": {"units": "m", "model": "echo", "output": "x0"}}) as m:
+        m.set_mesh(np.array([[1.0, 0.0], [0.0, 1.0]]), cells=([3], [0, 2], [0, 1]))
+        m.add_model("echo", Echo(), ["coordinates"])
+    points = np.arange(12, dtype=float).reshape(3, 2, 2)
+    with gamut.evaluate(path, {}, coordinates=points) as result:
+        np.testing.assert_array_equal(result.get_scalar("x0"), points[:, 0, 0])
+
+
 def test_given_coordinates_are_the_answers_per_run(tmp_path):
     # Spec section 7.4: coordinates the caller gives are the data file's,
     # per run, though the model file's are fixed.
@@ -681,6 +694,29 @@ def test_given_coordinates_are_the_answers_per_run(tmp_path):
         assert out.describe()["per"] == "fixed" and out.get_scalar("x0").tolist() == [1.0]
     with gamut.evaluate(mp, {"x": []}) as out:
         assert out.row_count == 0
+
+
+def test_given_coordinates_are_read_rows_first(tmp_path):
+    # Coordinates of the same count in another layout are refused, not read
+    # as rows x nodes x axes: every value differs, so a misreading would show.
+    gamut.register_model_type(Echo)
+    mp = str(tmp_path / "echo.gamut")
+    _echo_model(mp)
+    given = np.arange(12.0).reshape(3, 2, 2)
+    x = [0.5, 1.0, 1.5]
+    with gamut.evaluate(mp, {"x": x}, coordinates=given) as out:
+        assert out.get_scalar("x0").tolist() == [0.0, 4.0, 8.0]
+    with gamut.evaluate(mp, {"x": x[:1]}, coordinates=given[:1]) as out:
+        assert out.get_scalar("x0").tolist() == [0.0]
+    bad = str(tmp_path / "bad.gamut")
+    with pytest.raises(gamut.GamutError, match=r"E5: coordinates were given as 2 x 3 x 2, "
+                                               r"not rows x nodes x axes \(3 x 2 x 2\)"):
+        gamut.evaluate(mp, {"x": x}, path=bad, coordinates=given.swapaxes(0, 1))
+    assert not os.path.exists(bad)
+    for wrong in (given.reshape(3, 4), given.reshape(-1), given.reshape(3, 2, 2, 1)):
+        with pytest.raises(gamut.GamutError, match="E5: coordinates were given"):
+            gamut.evaluate(mp, {"x": x}, path=bad, coordinates=wrong)
+        assert not os.path.exists(bad)
 
 
 def test_one_position_derivative_supplies_each_declared_axis(tmp_path):

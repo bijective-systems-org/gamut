@@ -407,7 +407,8 @@ def evaluate(model_path: str, inputs: Mapping[str, Any], path: str | None = None
     with _open(model_path) as m:
         labels, params = set(m.names("labels")), set(m.names("parameters"))
         arrays = set(m.names("arrays"))
-        n = len(np.atleast_1d(np.asarray(next(iter(inputs.values()))))) if inputs else 0
+        first = next(iter(inputs.values()), coordinates)
+        n = len(np.atleast_1d(np.asarray(first))) if first is not None else 0
         # The core checks the inputs and writes the answer; this layer
         # converts values and calls each model's registered type.
         out_path, temporary, directory = path, path is None, None
@@ -440,8 +441,9 @@ def evaluate(model_path: str, inputs: Mapping[str, Any], path: str | None = None
                              col.ctypes.data_as(ctypes.c_void_p), col.size)
                 if coordinates is not None:
                     pts = np.ascontiguousarray(_lib.float64_exactly(coordinates, "coordinates"))
-                    call("gamut_evaluation_coordinates", ev, _lib.GAMUT_FLOAT64,
-                         pts.ctypes.data_as(ctypes.c_void_p), pts.size)
+                    shape = (ctypes.c_int64 * pts.ndim)(*pts.shape)
+                    call("gamut_evaluation_coordinates_array", ev, _lib.GAMUT_FLOAT64,
+                         pts.ctypes.data_as(ctypes.c_void_p), pts.size, pts.ndim, shape)
                 found, models = _lib.lists_out("gamut_evaluation_ready", 2, ev)
                 types = {model_id: _registered(m, model_id) for model_id in models}
                 for finding in found:

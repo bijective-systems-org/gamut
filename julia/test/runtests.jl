@@ -620,6 +620,33 @@ mktempdir() do tmp
         end
     end
 
+    @testset "given coordinates are rows × nodes × axes" begin
+        mp = joinpath(tmp, "coordinates_model.gamut")
+        GamutFile.create_model(mp; writer="tests", mesh="shared", per="fixed", coordinates=(units="m", axes=2),
+                               parameters=Dict("alpha" => (units="degree", lower=0.0, upper=10.0)),
+                               scalars=Dict("cl" => (units="1", model="fit", output="cl"))) do s
+            GamutFile.set_mesh!(s; points=[1.0 0.0; 0.0 1.0], cells=(UInt8[3], Int64[0, 2], Int64[0, 1]))
+            GamutFile.add_model!(s, "fit", Affine(["alpha"], [0.5], 1.0), ["alpha"])
+        end
+        given = permutedims(reshape(collect(0.0:11.0), 2, 2, 3), (3, 2, 1))   # 3 × 2 × 2, every value differs
+        registered("test.affine", load_affine) do
+            out = GamutFile.evaluate(mp, Dict("alpha" => [1.0, 2.0, 3.0]); coordinates=given)
+            @test GamutFile.get_points(out; row=2) == given[2, :, :]
+            close(out)
+            # The same values nodes × rows × axes are refused, not read rows first.
+            dst = joinpath(tmp, "coordinates_answer.gamut")
+            e = try
+                GamutFile.evaluate(mp, Dict("alpha" => [1.0, 2.0, 3.0]); path=dst,
+                                   coordinates=permutedims(given, (2, 1, 3)))
+                nothing
+            catch x
+                x
+            end
+            @test e isa GamutError && e.rule == "E5" && occursin("given as 2 x 3 x 2", e.message)
+            @test !isfile(dst)
+        end
+    end
+
     @testset "no test type is left registered" begin
         @test isempty(GamutFile.LOADERS)
     end

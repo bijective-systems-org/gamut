@@ -146,6 +146,7 @@ extern "C" {
     pub fn gamut_evaluation_array(ev: *mut gamut_evaluation, name: *const c_char, dtype: c_int, values: *const c_void, first_axis: i64, count: i64, err: *mut gamut_error) -> c_int;
     pub fn gamut_evaluation_names(ev: *mut gamut_evaluation, name: *const c_char, names: *const *const c_char, count: i64, err: *mut gamut_error) -> c_int;
     pub fn gamut_evaluation_coordinates(ev: *mut gamut_evaluation, dtype: c_int, values: *const c_void, count: i64, err: *mut gamut_error) -> c_int;
+    pub fn gamut_evaluation_coordinates_array(ev: *mut gamut_evaluation, dtype: c_int, values: *const c_void, count: i64, rank: c_int, shape: *const i64, err: *mut gamut_error) -> c_int;
     pub fn gamut_evaluation_ready(ev: *mut gamut_evaluation, warnings: *mut *mut gamut_strings, models: *mut *mut gamut_strings, err: *mut gamut_error) -> c_int;
     pub fn gamut_evaluation_requests(ev: *const gamut_evaluation, model_id: *const c_char, outputs: *mut *mut gamut_strings, kinds: *mut *mut gamut_strings, keys: *mut *mut gamut_strings, err: *mut gamut_error) -> c_int;
     pub fn gamut_evaluation_input_info(ev: *const gamut_evaluation, name: *const c_char, dtype: *mut c_int, rank: *mut c_int, shape: *mut i64, capacity: c_int, err: *mut gamut_error) -> c_int;

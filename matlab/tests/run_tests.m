@@ -884,6 +884,38 @@ catch err
     ok(strcmp(err.identifier, 'gamut:E5'), ['a field answer given sites x rows: ' err.message]);
 end
 ok(~isfile(dst), 'a refused field answer leaves no answer');
+% Given coordinates are rows x nodes x axes (with one axis MATLAB drops the
+% trailing 1); the same values nodes x rows x axes are refused, not read
+% rows first.
+for n = [2 1]
+    cp = fullfile(tmp, sprintf('coordinates_%d.gamut', n));
+    s = gamut.createModel(cp, 'writer', 'matlab tests', 'mesh', 'shared', 'per', 'fixed', ...
+        'coordinates', struct('units', 'm', 'axes', n), ...
+        'parameters', struct('alpha', struct('units', '1', 'lower', 0, 'upper', 10)), ...
+        'scalars', struct('a', struct('units', '1', 'model', 'fit', 'output', 'answer')));
+    s.setMesh(eye(2, n), {uint8(3), [0 2], [0 1]});
+    s.addModel('fit', testmodels.Echo(), {'alpha'});
+    s.close();
+end
+C = permute(reshape(0:11, 2, 2, 3), [3 2 1]);      % 3 x 2 x 2, every value differs
+o = gamut.evaluate(fullfile(tmp, 'coordinates_2.gamut'), struct('alpha', [1; 2; 3]), 'coordinates', C);
+ok(isequal(o.getPoints(2), squeeze(C(2, :, :))), 'given coordinates read rows x nodes x axes');
+o.close();
+o = gamut.evaluate(fullfile(tmp, 'coordinates_1.gamut'), struct('alpha', [1; 2; 3]), ...
+    'coordinates', [0 1; 2 3; 4 5]);
+ok(isequal(o.getPoints(3), [4; 5]), 'one axis given rows x nodes');
+o.close();
+dst = fullfile(tmp, 'coordinates_answer.gamut');
+try
+    o = gamut.evaluate(fullfile(tmp, 'coordinates_2.gamut'), struct('alpha', [1; 2; 3]), ...
+        'path', dst, 'coordinates', permute(C, [2 1 3]));
+    o.close();
+    ok(false, 'coordinates given nodes x rows x axes refused');
+catch err
+    ok(strcmp(err.identifier, 'gamut:E5') && contains(err.message, 'given as 2 x 3 x 2'), ...
+        ['coordinates given nodes x rows x axes: ' err.message]);
+end
+ok(~isfile(dst), 'refused coordinates leave no answer');
 % One stored point of a nearest table read by one array: x is that point's
 % row of values and its output one value, as the layout needs.
 op = fullfile(tmp, 'nearest_one_point.gamut');

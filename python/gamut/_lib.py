@@ -166,7 +166,7 @@ _SIGNATURES: dict[str, tuple[Any, list[Any]]] = {
     "gamut_evaluation_values": (_I, [_P, _S, _I, _P, _L, _E]),
     "gamut_evaluation_array": (_I, [_P, _S, _I, _P, _L, _L, _E]),
     "gamut_evaluation_names": (_I, [_P, _S, _SS, _L, _E]),
-    "gamut_evaluation_coordinates": (_I, [_P, _I, _P, _L, _E]),
+    "gamut_evaluation_coordinates_array": (_I, [_P, _I, _P, _L, _I, ctypes.POINTER(_L), _E]),
     "gamut_evaluation_ready": (_I, [_P, _PP, _PP, _E]),
     "gamut_evaluation_requests": (_I, [_P, _S, _PP, _PP, _PP, _E]),
     "gamut_evaluation_input_info": (_I, [_P, _S, ctypes.POINTER(_I), ctypes.POINTER(_I), ctypes.POINTER(_L), _I,

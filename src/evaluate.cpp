@@ -160,6 +160,22 @@ bool same_axes(const std::vector<std::int64_t>& a, const std::vector<std::int64_
   return true;
 }
 
+// An array given rows first, checked before any value is read: 1 to 3
+// extents at `shape`, each `expected`'s, an omitted or added trailing
+// extent being 1 (E5).  `what` says who gave it, `layout` names the axes.
+void check_extents(const std::string& what, const std::string& layout, const std::vector<std::int64_t>& expected,
+                   int rank, const std::int64_t* shape, const std::string& subject) {
+  if (rank < 1 || rank > 3) {
+    throw Error("E5", what + " with " + std::to_string(rank) + " axes, not 1 to 3", subject);
+  }
+  if (shape == nullptr) throw Error("E5", what + " with no shape", subject);
+  const std::vector<std::int64_t> given(shape, shape + rank);
+  if (!same_axes(given, expected)) {
+    throw Error("E5", what + " as " + extents(given) + ", not " + layout + " (" + extents(expected) + ")",
+                subject);
+  }
+}
+
 }  // namespace
 
 Evaluation::Evaluation(const Reader& model, std::int64_t rows, const std::string& out_path)
@@ -240,16 +256,27 @@ void Evaluation::names(const std::string& name, const std::vector<std::string>& 
   ready_ = false;
 }
 
-void Evaluation::coordinates(const Column& given) {
+std::vector<std::int64_t> Evaluation::coordinates_extents(std::int64_t count) const {
   const Mesh& m = model_.schema().mesh;
   if (m.kind.empty()) throw Error("E2", "this model file has no mesh, so it takes no coordinates", "coordinates");
   const auto want = static_cast<std::int64_t>(checked_count("coordinates", 8, {rows_, m.n_nodes, m.axes}));
-  if (given.count != want) {
-    throw Error("E5", "coordinates have " + std::to_string(given.count) + " values, not rows x nodes x axes (" +
+  if (count != want) {
+    throw Error("E5", "coordinates have " + std::to_string(count) + " values, not rows x nodes x axes (" +
                           std::to_string(rows_) + " x " + std::to_string(m.n_nodes) + " x " +
                           std::to_string(m.axes) + ")",
                 "coordinates");
   }
+  return {rows_, m.n_nodes, m.axes};
+}
+
+void Evaluation::coordinates_shape(std::int64_t count, int rank, const std::int64_t* shape) {
+  check_extents("coordinates were given", "rows x nodes x axes", coordinates_extents(count), rank, shape,
+                "coordinates");
+}
+
+void Evaluation::coordinates(const Column& given) {
+  coordinates_extents(given.count);
+  const Mesh& m = model_.schema().mesh;
   std::vector<double> v = doubles(given, "coordinates");
   // Given coordinates are the data file's, per run (spec section 7.4): a
   // fixed mesh's file, declared with its stored ones, is declared again.
@@ -515,20 +542,10 @@ Evaluation::Asked& Evaluation::counted(const std::string& model_id, const Reques
 void Evaluation::answer_shape(const std::string& model_id, const Request& r, std::int64_t count, int rank,
                               const std::int64_t* shape) {
   const Asked& a = counted(model_id, r, count);
-  if (rank < 1 || rank > 3) {
-    throw Error("E5", "the model " + model_id + " gave the " + r.kind + " of " + r.output + " with " +
-                          std::to_string(rank) + " axes; an answer has 1 to 3",
-                model_id);
-  }
-  if (shape == nullptr) throw Error("E5", "the model " + model_id + " gave no shape for the " + r.kind + " of " + r.output, model_id);
-  const std::vector<std::int64_t> given(shape, shape + rank);
   std::vector<std::int64_t> expected{rows_};
   expected.insert(expected.end(), a.axes.begin(), a.axes.end());
-  if (!same_axes(given, expected)) {
-    throw Error("E5", "the model " + model_id + " gave the " + r.kind + " of " + r.output + " as " +
-                          extents(given) + ", not rows x " + extents(a.axes) + " (" + extents(expected) + ")",
-                model_id);
-  }
+  check_extents("the model " + model_id + " gave the " + r.kind + " of " + r.output, "rows x " + extents(a.axes),
+                expected, rank, shape, model_id);
 }
 
 void Evaluation::answer(const std::string& model_id, const Request& r, const Column& given) {

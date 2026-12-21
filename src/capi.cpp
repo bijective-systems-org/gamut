@@ -1424,6 +1424,20 @@ int gamut_evaluation_coordinates(gamut_evaluation* ev, int dtype_code, const voi
   }
 }
 
+int gamut_evaluation_coordinates_array(gamut_evaluation* ev, int dtype_code, const void* values, int64_t count,
+                                       int rank, const int64_t* shape, gamut_error* err) {
+  try {
+    const Lock lock(hdf5_mutex());
+    clear(err);
+    auto& e = evaluation_of(ev);
+    e.coordinates_shape(count, rank, shape);   // before values is read
+    e.coordinates(column(dtype_code, values, count));
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
 int gamut_evaluation_ready(gamut_evaluation* ev, gamut_strings** warnings, gamut_strings** models,
                            gamut_error* err) {
   try {

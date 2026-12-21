@@ -370,9 +370,17 @@ GAMUT_API int gamut_evaluation_array(gamut_evaluation* ev, const char* name, int
 GAMUT_API int gamut_evaluation_names(gamut_evaluation* ev, const char* name, const char* const* names,
                                  int64_t count, gamut_error* err);
 /* rows x nodes x axes, for a model that reads geometry the file does not
- * store for every row.  They are the data file's coordinates, per run. */
+ * store for every row.  They are the data file's coordinates, per run.
+ * values holds count values in C order; only the count is checked. */
 GAMUT_API int gamut_evaluation_coordinates(gamut_evaluation* ev, int dtype, const void* values,
                                        int64_t count, gamut_error* err);
+/* gamut_evaluation_coordinates, with the caller's array's `rank` (1 to 3)
+ * extents at `shape`, rows first. The extents must be rows x nodes x axes
+ * in order. Trailing extents of 1 may be added or omitted. A wrong count or
+ * shape gives E5 before reading `values`. */
+GAMUT_API int gamut_evaluation_coordinates_array(gamut_evaluation* ev, int dtype, const void* values,
+                                                 int64_t count, int rank, const int64_t* shape,
+                                                 gamut_error* err);
 GAMUT_API int gamut_evaluation_ready(gamut_evaluation* ev, gamut_strings** warnings,
                                  gamut_strings** models, gamut_error* err);
 /* What a model is asked for, as three parallel lists: outputs, kinds
