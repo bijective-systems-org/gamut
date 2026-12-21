@@ -92,9 +92,9 @@ std::set<std::string> need_whole(const Reader& r, const Report& report, const st
   }
   for (const auto& ml : s.mesh.labels) {
     const std::string p = mesh_label_path(ml);
-    bool declared = false;
-    for (const RawAttr& a : h.attributes("/mesh/" + p)) declared = declared || a.name == "category";
-    if (!declared) continue;
+    bool has_category = false;
+    for (const RawAttr& a : h.attributes("/mesh/" + p)) has_category = has_category || a.name == "category";
+    if (!has_category) continue;
     const auto t = s.tables.find(ml.category);
     if (ml.category.empty()) {
       refuse("", p, "its category is empty, and a copy writes none");
