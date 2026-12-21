@@ -103,6 +103,10 @@ the model's lift at 2.2 and 7.9 degrees: 0.24 0.87
 
 `gamut_model_numbers` returns a tree for any model type. Inspect each
 array's rank, dimensions and element type before reading into a buffer.
+In a `gamut/1` model, `GAMUT_INT8` represents booleans. The draft
+exchange interface also accepts `GAMUT_UINT8` for raw bytes in an
+operation's data. A tree containing those bytes cannot be saved with
+`gamut_add_model`.
 
 To save predictions as a study, start with `gamut_evaluation_begin_external`,
 supply input columns and call `gamut_evaluation_ready`. For each model

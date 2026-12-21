@@ -294,7 +294,8 @@ GAMUT_API int gamut_tree_set_float(gamut_tree* t, const char* key, double value,
 GAMUT_API int gamut_tree_set_string(gamut_tree* t, const char* key, const char* value, gamut_error* err);
 /* dtype GAMUT_INT8 (booleans), GAMUT_INT32, GAMUT_INT64 or GAMUT_FLOAT64; data
  * holds count values, the product of the shape, in C order.  A tree can also
- * hold GAMUT_UINT8 bytes, which gamut_add_model refuses (E18). */
+ * hold GAMUT_UINT8 bytes for draft operations. gamut_add_model refuses
+ * unsigned byte arrays in gamut/1. */
 GAMUT_API int gamut_tree_set_array(gamut_tree* t, const char* key, int dtype, const void* data,
                                int64_t count, int rank, const int64_t* shape, gamut_error* err);
 GAMUT_API int gamut_tree_set_strings(gamut_tree* t, const char* key, const char* const* items,
