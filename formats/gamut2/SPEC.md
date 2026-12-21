@@ -5,14 +5,16 @@ A caller chooses the format explicitly when creating a file. Reading a
 `gamut/1` file leaves it in its original format (section 1.2).
 
 **Definitions taken from `gamut/1`.** Where this document cites `gamut/1`,
-it means [SPEC.md](../../SPEC.md) in the Gamut 3.0.0 edition. It uses that
-edition's legal names (section 9.3), model data codec (section 12), units
+it means the [SPEC.md](../../SPEC.md) distributed with this document in the
+Gamut 3.0.0 release. It uses that edition's name characters (section 9.3,
+without its reserved root names), model data codec (section 12), units
 grammar (section 13) and cell types (section 15), and rules E1 and E18
 (section 16). Later editions of that document do not change `gamut/2`.
 
 **What is normative.** The file rules define which files are valid. Every
 reader and writer follows them. They are sections 1 to 5, section 7,
-section 8.3 and rule P7, except for paragraphs on library calls.
+section 8.3 and rules P1, P5 and P7 as section 8.3 applies them, except
+for paragraphs on library calls.
 Sections 6.1, 6.2, 8.1 and 8.2 and the other P rules define the revision
 and prediction operations. They bind any implementation of those operations and add no
 condition for a file to be valid. Paragraphs that name C calls or describe
@@ -106,14 +108,21 @@ It cannot establish that a file is valid or that a model can run.
 limit that the format allows. A reader refuses anything else (X2, X11).
 There are no minor versions.
 
-A `gamut/2` writer writes only files that the reader of Gamut 3.0.0 accepts,
-with the same meaning. Gamut keeps that guarantee for at least two years
-from the release of 3.0.0. A change that this reader would refuse or read
-differently needs a new `format` value. Examples are compression, a new
-statistic, a raised limit and contracts on moving or changing supports.
+This document defines validity and meaning. Any disagreement in the
+library is an implementation error. For at least two years from the
+release of Gamut 3.0.0, every file Gamut writes as `gamut/2` must also
+open with the original 3.0.0 reader and have the same meaning there.
+A change that a conforming reader would refuse or read differently
+needs a new `format` value.
+Examples are compression, a new statistic, a raised limit and contracts on
+moving or changing supports.
 
 A `gamut/1` reader refuses a `gamut/2` file under its major-version rule
-(E1). A `gamut/2` reader refuses a `gamut/1` file with X1.
+(E1). A `gamut/2` reader refuses a `gamut/1` file with X1. This format
+defines no conversion from `gamut/1`. A converted file is a new artifact
+with its own identity, valid or invalid by this document alone. The
+library's migration tool documents its own mapping, which is not part of
+the format.
 
 ## 2. In-memory model and validation
 
@@ -124,9 +133,10 @@ written.
 ### 2.1 Names
 
 Supports, axes, quantities, row and mesh labels and correspondences share a namespace with
-each other and with `row`. A name is 1 to 128 bytes, a legal netCDF name in
-the sense of `gamut/1` section 9.3, does not begin with `gamut_` (reserved
-for layout), and is not `row`. A legal name never holds `/`, which joins
+each other and with `row`. A name is 1 to 128 bytes, uses the characters
+that `gamut/1` section 9.3 allows, does not begin with `gamut_` (reserved
+for layout), and is not `row`. The other root names that section reserves,
+such as `mesh`, are legal here. A legal name never holds `/`, which joins
 lists of names in one attribute (section 3).
 
 ### 2.2 Values
@@ -143,7 +153,8 @@ lists of names in one attribute (section 3).
   `0x1.ep+122` and int64 may never contain -9223372036854775806.
   A missing float is NaN with a reason (section 2.6).
 - Units: 1 to 255 bytes, parsing by the units grammar of `gamut/1`
-  section 13 (`1` for dimensionless).
+  section 13 (`1` for dimensionless). Wherever units must agree, they
+  compare byte for byte. For example, `m/s` and `m s-1` differ.
 - A node or cell quantity names an existing support. Its fixed axes are
   existing axes, at most 8, none twice. It holds the product of all its
   extents (rows, sites or cells, fixed axes) as values, and the product of its
@@ -178,9 +189,9 @@ or operation follows from a note.
 
 A value is UTF-8 text without NUL, int64 or float64. Empty text is a
 value. Preserve spaces, the exact type and the sign of zero. Section
-2.2 applies to numbers. A text value has at most 65504 bytes less the
-byte length of the full attribute name including its terminating NUL,
-rounded up to a multiple of eight. Section 5 bounds the whole set.
+2.2 applies to numbers. A text value has at most 65504 − 8⌈(n + 1)/8⌉
+bytes, where n is the byte length of its attribute name
+`gamut_note_<key>`. Section 5 bounds the whole set.
 
 ### 2.4 Identity
 
@@ -521,8 +532,9 @@ returned with its values.
 
 #### Cells that change with the instance
 
-A changing support may name a group as in section 2.9.1. The instance
-ID then equals the selected category code in every row. The group
+A changing support may name a group as in section 2.9.1. Every instance
+ID, used or not, is then a code in its dictionary, and the selected
+instance ID equals the row's code in every row (X13). The group
 selects the entire geometry, including any cells. Use
 `gamut_exchange_add_changing_support_with_group` to name it and
 `gamut_exchange_support_group` to read the link.
@@ -540,7 +552,8 @@ is related by ID, even if all their cells and positions agree.
 
 Each vector starts at zero, never decreases and ends at the total
 count of the items it indexes. A cell uses the type and arity rules of
-section 2.10. A single instance can have no cells. An empty catalog with
+section 2.10. Any instance can have no cells, so a declaration over a
+nonempty catalog may store no cell at all. An empty catalog with
 a cell declaration retains the geometry and connectivity boundaries
 `[0]`. A point set omits the entire declaration.
 
@@ -657,7 +670,12 @@ zero means the label has no dictionary.
 
 ## 3. HDF5 layout
 
-The file is HDF5 laid out as netCDF-4. Each object has one hard link.
+The file is HDF5 laid out as netCDF-4. A writer keeps to the HDF5 library
+version bounds `H5F_LIBVER_EARLIEST` through `H5F_LIBVER_V110` to keep
+the on-disk structures compatible with HDF5 1.10. A reader need not
+inspect structure versions. A file that its HDF5 cannot open fails X1.
+
+Each object has one hard link.
 The root of an ordinary study contains only datasets. Its dimensions
 share one namespace. A prediction also has a `/gamut_operators` group
 for its bindings (section 8.3). Section 7.4 defines the contents of
@@ -774,9 +792,16 @@ use `[gamut_cells_S]` for every support kind.
   The dataset must have the indicated element type, even for zero rows.
   A conflict fails X4. This lets readers that understand only float64
   refuse other encodings before interpreting the values.
-- This library writes text attributes as scalar, fixed-length,
-  NUL-padded UTF-8 and integer attributes as scalar little-endian int64.
-  A reader also accepts the equivalent netCDF encodings of section 3.1. Dataset
+- Every text attribute outside operator data (section 7.4) holds
+  well-formed UTF-8 (RFC 3629: no overlong form, surrogate or code point
+  above U+10FFFF) with no NUL, in a scalar fixed-length string. Tagged
+  UTF-8 with NUL padding, the text is the stored bytes less any trailing
+  NULs; this library sizes it to the text's byte length, or 1 for empty
+  text, as a keyed public note requires (section 3.1). Tagged ASCII, the
+  `NC_CHAR` form of section 3.1, the stored size is the byte length.
+  Anything else, including a NUL inside the text, fails X4. Integer
+  attributes are scalar little-endian int64; a reader also accepts the
+  one-element vector of section 3.1. Dataset
   values are little-endian int32, int64, IEEE float32 or IEEE float64, with uint8
   for reason codes and cell types. There is no numeric conversion.
 - A coordinate variable is a dimension scale whose `NAME` is its link name.
@@ -813,9 +838,13 @@ use `[gamut_cells_S]` for every support kind.
   file is a fixed snapshot even in that case. Updates create a new
   file (section 6).
 - Study value datasets are contiguous, unfiltered, fixed in size and keep their
-  values in the file. A value dataset with one or more elements has its
-  storage allocated (`H5Dget_space_status` gives allocated); HDF5 would
-  read one never written as fill values. A contiguous dataset is allocated
+  values in the file. The HDF5 fill status (`H5Pfill_value_defined`) is
+  undefined, default or user-defined. In the last case the fill must equal
+  the netCDF default for the dataset's type (sections 2.2, 2.6 and 2.10.1).
+  Any other explicit fill fails X5. A value dataset with one or more
+  elements has its storage allocated (`H5Dget_space_status` gives
+  allocated). Otherwise HDF5 can return fill values for a dataset
+  that was never written. A contiguous dataset is allocated
   whole, so a region of an allocated one that was never written cannot be
   told from one written; the reader does not try.
 - Allowed HDF5 and netCDF machinery attributes: `CLASS`, `NAME`,
@@ -844,11 +873,12 @@ little-endian int64. In particular a revision never passes through a float.
 
 Some netCDF writers record dimension numbers as well as attaching HDF5
 scales. Both declarations have to agree. A file has either no dimension
-indices or the complete set:
+indices or the complete set for the root. Operator data (section 7.4)
+carries none (X2).
 
-- Every dimension scale, including one without a coordinate variable,
-  has a scalar `_Netcdf4Dimid`. The IDs in a file are a permutation of
-  0 through the number of dimensions minus one.
+- Every dimension scale at the root, including one without a coordinate
+  variable, has a scalar `_Netcdf4Dimid`. These IDs are a permutation of
+  0 through the number of root dimensions minus one.
 - A constant has neither dimension attribute. Every variable with
   dimensions has a one-dimensional `_Netcdf4Coordinates` attribute,
   one ID per dimension in order. A coordinate variable names its own
@@ -878,11 +908,11 @@ a builder or a caller's string concern library calls, not files.
 
 | Rule | Refused |
 |---|---|
-| X1 | not HDF5, an absent or unsupported `format`, or a root with `gamut_draft` (section 1.1) |
+| X1 | not HDF5 that the reader's HDF5 opens, an absent or unsupported `format`, or a root with `gamut_draft` (section 1.1) |
 | X2 | a precision declaration on an ineligible quantity or a count outside its range, an incomplete or conflicting relationship or component, an invalid or repeated direction, a component on a non-field, unknown or unexpected content: attribute, member, group, link, `gamut_kind`, an object reached by more than one link, a missing required object; an invalid label or input role, a second status label, a run group on an input other than time, or unpaired bounds, an index axis with labels or units, a label axis without `gamut_labels`, or with units or coordinates; an empty `gamut_axes`; a scalar quantity with `gamut_axes`, or an array quantity without it; a reason plane of no quantity, or not marked `"reasons"` |
 | X3 | an invalid method, target or derivative input, a direction outside the coordinate dimensions, or mismatched associations, axes or supports in a relationship or vector; a group reference that does not name a group label, an illegal, reserved, too long or duplicate name; an illegal, empty or too long label; a correspondence on a changing support, a reference to a name that does not exist, including a fixed axis that is not an axis; a quantity using one axis twice |
 | X4 | a dataset or attribute not of its exact type |
-| X5 | a wrong rank or extent, a value array or reason plane whose length does not match its axes, a block reaching past its quantity or a quantity finished short (section 2.8), a label axis whose labels and positions differ in number, a resizable or chunked value dataset except an empty dictionary array (section 7.4), a compact, filtered or external value dataset, a nonempty value dataset whose storage is not allocated |
+| X5 | a wrong rank or extent, a value array or reason plane whose length does not match its axes, a block reaching past its quantity or a quantity finished short (section 2.8), a label axis whose labels and positions differ in number, a resizable or chunked value dataset except an empty dictionary array (section 7.4), a compact, filtered or external value dataset, a nonempty value dataset whose storage is not allocated, a value dataset with another fill value (section 3) |
 | X6 | a missing, extra, mislabeled or wrong dimension scale, including a quantity or its reason plane attached to another support or axis than the quantity declares, or to its declared axes in another order; inconsistent or incomplete netCDF dimension indices |
 | X7 | a negative standard deviation, a quantile probability outside (0, 1), an empty label dictionary or a code outside it, a lower bound greater than the upper bound, negative or duplicate row, instance, local cell or local site IDs; duplicate coordinates of an axis or labels of an axis; index or label axis positions other than 0 to n - 1 in order; correspondence IDs absent from their support or repeated on one side; a correspondence of a support with itself or with no pairs |
 | X8 | a nonfinite number or a netCDF default fill value outside the operator data of section 7.4, except a missing quantity value |
@@ -925,7 +955,7 @@ before the count sizes a buffer.
 | root links | 4096 |
 | attributes per object excluding keyed public notes and dictionary entries | 16 |
 | keyed public notes at the root | 1024 |
-| bytes of note keys and values together, counting 8 per number | 2^22 |
+| bytes of note keys and values together, counting UTF-8 bytes of text (0 for empty text) and 8 per number | 2^22 |
 
 A quantity has at most 10 axes. Its nonzero extents are multiplied with a
 check at every step, so no count overflows whatever their number and
@@ -987,10 +1017,11 @@ nothing more.
 - Rows: the base's row IDs in their order, then the batch's in theirs.
   IDs are never renumbered, so a row keeps its ID through the lineage.
 - Fixed supports, axes and correspondences stay as in the base. Compare
-  point coordinates by numeric equality without tolerance. Positive and
-  negative zero locate the same point. Keep the base's bits for existing
-  points and the batch's bits for new ones. Copying a study or restoring
-  a `gamut/1` file preserves the stored bits, including the sign of zero.
+  point and axis coordinates by numeric equality without tolerance.
+  Positive and negative zero locate the same point or position. Keep the
+  base's bits for existing points and every axis, and the batch's bits for
+  new points. Copying a study preserves the stored bits, including the
+  sign of zero.
 - On fixed and moving supports compare cells by cell ID. Both inputs must have
   the same cell IDs with the same types and ordered site IDs. Even a
   cyclic shift changes that sequence. Keep the base's cell order.
@@ -1019,8 +1050,9 @@ nothing more.
   site or cell ID within a shared geometry. Keep the base order and
   append codes only for new instances of changing supports.
 - Each constant retains one value. Require identical units, type and
-  value bits, including the sign of zero. Require identical result
-  relationships, including optional attributes. Keep the same vector
+  value bits, including the sign of zero. For every quantity, require the
+  same input role and bounds, the bounds bit for bit as in section 8.1,
+  and identical result relationships, including optional attributes. Keep the same vector
   name and direction on each component in the base and batch. Both
   sides must agree on the presence and value of `gamut_round_bits` (R3).
 - Row-dependent quantities retain the base's values followed by the
@@ -1050,7 +1082,8 @@ Each input is first a valid study (section 2), and so is the result.
 The batch may list a support's sites, and a correspondence's pairs, in any
 order. Match sites by ID within each fixed or moving support or shared instance
 and pairs by their two IDs. Supports of equal size are never matched by position. Axes are
-never realigned: each is the base's exactly, position by position. A duplicate
+never realigned: each matches the base's position by position, as section
+6.1 compares coordinates. A duplicate
 row or site ID within the batch is refused as it is built (X7).
 
 ### 6.3 Publication
@@ -1145,7 +1178,7 @@ model never loads application code.
 | M1 | A model opened as a study or a study opened as a model |
 | M2 | An invalid operator type |
 | M5 | A model missing `file_id` or `revision` |
-| M6 | A model with an unsupported layout, unused declaration, missing bounds, missing operations or data groups, invalid description or inconsistent bindings (section 7.4) |
+| M6 | A model with an unsupported layout, unused declaration (a support no field uses, an axis no quantity uses, a quantity or row label no operation binds), missing bounds, missing operations or data groups, invalid description or inconsistent bindings (section 7.4) |
 
 Names, units, shapes, scales and limits are subject to the X rules.
 M3 and M4 are not assigned.
@@ -1169,8 +1202,9 @@ empty arrays inside `data` are different (below).
 
 A contract can declare
 quantities, fixed axes, fixed supports with or without cells, constants
-and categorical row labels. Each support has at least one site. Every
-support and axis is used by a quantity. There are no correspondences,
+and categorical row labels. Each support has at least one site and
+carries a field. A node field suffices: cells need no cell field. Every
+axis is used by a quantity. There are no correspondences,
 mesh labels, precision declarations, generalisation group or prediction
 attribution. Contracts and predictions have no moving or changing
 supports. Models over such supports, such as point-cloud surrogates, need
@@ -1183,7 +1217,8 @@ constants is either taken by one or more operations or supplied by
 exactly one. No result can feed an operation in the same contract.
 
 - A row input has a role and both bounds (section 2.5.1). A row quantity
-  without a role can only be a result. A label input has role
+  without a role can only be a result, and one with a role only an input,
+  so a result never carries a role or bounds. A label input has role
   `categorical` and an ordered dictionary. Every such label is taken by an
   operation. Keep unused categories.
 - A field names its support, its association with sites or cells and any
@@ -1246,9 +1281,11 @@ cannot be an HDF5 or netCDF layout attribute (`CLASS`, `NAME`,
 Store scalars as scalar attributes. Use little-endian numbers. For a
 string, use fixed-length UTF-8 with NUL padding, sized to its bytes.
 Empty text occupies one NUL. A null occupies the five bytes given in
-section 12 of `gamut/1`. A string has at most 65,504 bytes less the
-space for its key including the terminating NUL, rounded up to a multiple
-of eight. For a string list, pad each item with NUL to the stored width.
+section 12 of `gamut/1`. A string has at most 65504 − 8⌈(n + 1)/8⌉
+bytes, where n is the byte length of its key. A string list pads each
+item with NUL to the stored width. This library stores the longest
+item's byte length, or 1 when every item is empty; a reader also accepts
+a wider list.
 
 A stored array has one to eight axes. The int8 encoding represents a
 boolean for both scalars and arrays. Any value other than 0 or 1 fails
