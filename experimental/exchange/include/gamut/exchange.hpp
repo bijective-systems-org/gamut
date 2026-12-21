@@ -15,8 +15,9 @@
 // string holding a NUL byte, which C would cut short; values whose shape
 // is not the one the core plans for them, or a moving support's points
 // not arranged [instances, sites, dimensions]; a correspondence's site IDs
-// in lists of different lengths, which C reads at one count; a read into
-// another C++ type.  The core decides everything else.
+// in lists of different lengths, which C reads at one count; a mesh
+// label's dictionary of no categories, which C reads as no dictionary; a
+// read into another C++ type.  The core decides everything else.
 //
 // Values keep their element type (double, float or int64_t) and travel in
 // C order with their shape, the last dimension fastest.  Nothing is
@@ -268,6 +269,17 @@ struct Input {
 struct RowLabel {
   std::string role;
   std::vector<std::string> categories;
+  std::variant<std::vector<int32_t>, std::vector<int64_t>> codes;
+};
+
+// A mesh label: a code per stored site or cell of its support, in catalog
+// order on a changing support, in the width it is stored with.  dimension
+// is GAMUT_EXCHANGE_SITE_DIMENSION or _CELL_DIMENSION.  With categories,
+// each code is a position in them; without (nullopt), a signed identifier.
+struct MeshLabel {
+  std::string support;
+  int dimension = 0;
+  std::optional<std::vector<std::string>> categories;
   std::variant<std::vector<int32_t>, std::vector<int64_t>> codes;
 };
 
@@ -871,25 +883,28 @@ class StudyView {
     detail::check(gamut_exchange_row_label(s_, index, nullptr, 0, role, sizeof role, &n_categories, &dtype,
                                            &n_codes, &e), e);
     out.role = role;
-    for (int64_t k = 0; k < n_categories; ++k) {
-      char category[GAMUT_EXCHANGE_NAME_SIZE] = "";
-      size_t length = 0;
-      detail::check(gamut_exchange_row_label_category(s_, index, k, category, sizeof category, &length, &e),
-                    e);
-      out.categories.emplace_back(category, length);
-    }
-    const auto codes = [&](auto& v) {
-      using C = typename std::decay_t<decltype(v)>::value_type;
-      v.resize(static_cast<size_t>(n_codes));
-      detail::check(gamut_exchange_row_label_codes(s_, index, detail::dtype<C>(), v.data(), n_codes, &n_codes,
-                                                   &e), e);
-    };
-    if (dtype == GAMUT_INT32) {
-      out.codes = std::vector<int32_t>();
-    } else {
-      out.codes = std::vector<int64_t>();
-    }
-    std::visit(codes, out.codes);
+    out.categories = label_categories(gamut_exchange_row_label_category, index, n_categories);
+    label_codes(dtype, n_codes, out.codes, [&](int want, void* codes, gamut_error* f) {
+      return gamut_exchange_row_label_codes(s_, index, want, codes, n_codes, nullptr, f);
+    });
+    return out;
+  }
+  MeshLabel mesh_label(const std::string& name) const {
+    const int64_t index = find(GAMUT_EXCHANGE_MESH_LABELS, name);
+    char support[GAMUT_EXCHANGE_NAME_SIZE] = "";
+    int64_t n_categories = 0, n_codes = 0;
+    int dtype = 0;
+    MeshLabel out;
+    gamut_error e{};
+    detail::check(gamut_exchange_mesh_label(s_, index, nullptr, 0, support, sizeof support, &out.dimension,
+                                            &n_categories, &dtype, &n_codes, &e), e);
+    out.support = support;
+    // C counts no categories for a label without a dictionary.
+    if (n_categories > 0)
+      out.categories = label_categories(gamut_exchange_mesh_label_category, index, n_categories);
+    label_codes(dtype, n_codes, out.codes, [&](int want, void* codes, gamut_error* f) {
+      return gamut_exchange_mesh_label_codes(s_, index, support, out.dimension, want, codes, n_codes, nullptr, f);
+    });
     return out;
   }
   // The group label the study names as its generalisation group, when it
@@ -998,6 +1013,35 @@ class StudyView {
     detail::check(gamut_exchange_support_dimensions(s_, index, &out.dimensions, &e), e);
     out.units = units;
     return out;
+  }
+  using CategoryReader = int (*)(const gamut_exchange*, int64_t, int64_t, char*, size_t, size_t*, gamut_error*);
+  std::vector<std::string> label_categories(CategoryReader read, int64_t index, int64_t n) const {
+    std::vector<std::string> out;
+    for (int64_t k = 0; k < n; ++k) {
+      char category[GAMUT_EXCHANGE_NAME_SIZE] = "";
+      size_t length = 0;
+      gamut_error e{};
+      detail::check(read(s_, index, k, category, sizeof category, &length, &e), e);
+      out.emplace_back(category, length);
+    }
+    return out;
+  }
+  // n codes in the width the label stores; read(dtype, buffer, error) asks C
+  // for them in that width.
+  template <class Read>
+  static void label_codes(int dtype, int64_t n, std::variant<std::vector<int32_t>, std::vector<int64_t>>& out,
+                          Read read) {
+    if (dtype == GAMUT_INT32) {
+      out = std::vector<int32_t>();
+    } else {
+      out = std::vector<int64_t>();
+    }
+    std::visit([&](auto& v) {
+      using C = typename std::decay_t<decltype(v)>::value_type;
+      v.resize(static_cast<size_t>(n));
+      gamut_error e{};
+      detail::check(read(detail::dtype<C>(), v.data(), &e), e);
+    }, out);
   }
   static void sized(Cells& c, int64_t n, int64_t refs) {
     c.ids.resize(static_cast<size_t>(n));
@@ -1335,6 +1379,26 @@ class Study : public StudyView {
                                                detail::text(role, "the role"), c.data(), detail::count(c.size()),
                                                detail::dtype<C>(), codes.data(), detail::count(codes.size()), &e),
                   e);
+  }
+  // codes: one per stored site or cell of `support`, in catalog order on a
+  // changing support, int32_t or int64_t, the width stored.  dimension:
+  // GAMUT_EXCHANGE_SITE_DIMENSION or _CELL_DIMENSION.  With categories,
+  // each code is a position in them; without, a signed identifier.
+  template <class C>
+  void add_mesh_label(const std::string& name, const std::string& support, int dimension,
+                      const std::vector<C>& codes,
+                      const std::optional<std::vector<std::string>>& categories = std::nullopt) {
+    static_assert(std::is_same_v<C, int32_t> || std::is_same_v<C, int64_t>, "codes are int32_t or int64_t");
+    if (categories && categories->empty())
+      throw Error("", name + ": a dictionary of no categories given; give at least one, or none for signed "
+                             "identifiers");
+    const std::vector<const char*> c =
+        categories ? detail::texts(*categories, "a category") : std::vector<const char*>();
+    gamut_error e{};
+    detail::check(gamut_exchange_add_mesh_label(handle(), detail::text(name, "the name"),
+                                                detail::text(support, "the support"), dimension, c.data(),
+                                                detail::count(c.size()), detail::dtype<C>(), codes.data(),
+                                                detail::count(codes.size()), &e), e);
   }
   // Names a group label as the study's generalisation group; nullopt
   // clears it.

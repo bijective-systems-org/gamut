@@ -3,8 +3,9 @@
 // study read back exactly, the shapes the core plans and the header holds
 // values to, zero and mixed shapes, refusals that change nothing, moving
 // and changing geometry with its cells and fields, the declarations a study
-// makes about its quantities, and a model contract inspected and applied,
-// with the lifetimes of what each object owns.
+// makes about its quantities, labels on sites and cells, and a model
+// contract inspected and applied, with the lifetimes of what each object
+// owns.
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -663,6 +664,98 @@ void test_declarations() {
   CHECK(opened.round_bits("p") == std::optional<int64_t>(20) && opened.notes() == notes);
 }
 
+// --- mesh labels ------------------------------------------------------------------
+
+// Codes on the sites and cells of a fixed and a changing support, each with
+// more sites than cells: signed identifiers and dictionary positions in
+// both widths, kept exactly and in the width given, refused whole, and the
+// labels of an empty catalog, which have no codes.
+void test_mesh_labels() {
+  using Codes = std::variant<std::vector<int32_t>, std::vector<int64_t>>;
+  const gamut_test::ScratchDir scratch("exchange_header_mesh_labels");
+  const std::string path = scratch.file("labelled.nc");
+  const std::string empty_path = scratch.file("empty.nc");
+  const int64_t most = std::numeric_limits<int64_t>::max();
+  const int32_t most32 = std::numeric_limits<int32_t>::max(), least32 = std::numeric_limits<int32_t>::min();
+  const std::vector<std::string> zones = {"inlet", "wall", "unused"};
+  {
+    gx::Study s;
+    s.set_text("marking", kMarking);
+    s.set_rows({kLargeRow, 3});
+    s.add_support("plate", "m", 2, {kLargeRow, 4, 9}, {0, 0, 1, 0, 0, 1});
+    s.set_cells("plate", {7, 2}, {3, 3}, {0, 2, 4}, {kLargeRow, 4, 4, 9});
+    // Both rows select instance 4; the unused first instance keeps its codes.
+    s.add_changing_support("pipe", "m", 1, {kLargeRow, 4}, {0, 2, 5}, {1, 2, 1, 2, 3}, {0, 2, 0, 1, 2}, {1, 1});
+    s.set_changing_cells("pipe", {0, 1, 3}, {4, 4, 9}, {3, 3, 3}, {0, 2, 4, 6}, {1, 2, 1, 2, 2, 3});
+    const auto labels = [&] { return s.count(GAMUT_EXCHANGE_MESH_LABELS); };
+    const auto zone = [&](const std::vector<int32_t>& codes) {
+      s.add_mesh_label("zone", "plate", GAMUT_EXCHANGE_CELL_DIMENSION, codes, zones);
+    };
+    CHECK(refused([&] { zone({1, 0, 2}); }) == "X5");   // a code per site, not per cell
+    CHECK(refused([&] { zone({1, 3}); }) == "X7");      // past the dictionary
+    CHECK(refused([&] {
+            s.add_mesh_label("zone", "plate", GAMUT_EXCHANGE_CELL_DIMENSION, std::vector<int32_t>{1, 0},
+                             std::vector<std::string>{});
+          }) == "error");
+    CHECK(refused([&] {
+            s.add_mesh_label("plate", "plate", GAMUT_EXCHANGE_SITE_DIMENSION, std::vector<int64_t>{1, 2, 3});
+          }) == "X3");
+    CHECK(refused([&] {
+            s.add_mesh_label("tag", "plate", GAMUT_EXCHANGE_SITE_DIMENSION, std::vector<int32_t>{0, -2147483647, 0});
+          }) == "X8");   // netCDF's int32 fill value
+    CHECK(labels() == 0);
+    zone({1, 0});
+    s.add_mesh_label("region", "plate", GAMUT_EXCHANGE_SITE_DIMENSION, std::vector<int64_t>{most, kLargeRow, -5});
+    s.add_mesh_label("station", "pipe", GAMUT_EXCHANGE_SITE_DIMENSION,
+                     std::vector<int32_t>{-1, -1, 7, most32, least32});
+    const auto material = [&](const std::vector<int64_t>& codes) {
+      s.add_mesh_label("material", "pipe", GAMUT_EXCHANGE_CELL_DIMENSION, codes,
+                       std::vector<std::string>{"steel", "copper"});
+    };
+    CHECK(refused([&] { material({1, 0, 1, 0, 1}); }) == "X5");
+    CHECK(labels() == 3);
+    material({1, 0, 1});
+    CHECK(published_notice(s.create(path)));
+  }
+  {
+    gx::Study s;
+    s.set_text("marking", kMarking);
+    s.set_rows({});
+    s.add_changing_support("none", "m", 2, {}, {0}, {}, {}, {});
+    s.set_changing_cells("none", {0}, {}, {}, {0}, {});
+    s.add_mesh_label("tag", "none", GAMUT_EXCHANGE_SITE_DIMENSION, std::vector<int32_t>{});
+    s.add_mesh_label("kind", "none", GAMUT_EXCHANGE_CELL_DIMENSION, std::vector<int64_t>{},
+                     std::vector<std::string>{"only"});
+    CHECK(published_notice(s.create(empty_path)));
+  }
+
+  const gx::Study opened = gx::open(path);
+  const gx::StudyView s = opened;
+  CHECK(s.names(GAMUT_EXCHANGE_MESH_LABELS) == (std::vector<std::string>{"material", "region", "station", "zone"}));
+  const gx::MeshLabel zone = s.mesh_label("zone");
+  CHECK(zone.support == "plate" && zone.dimension == GAMUT_EXCHANGE_CELL_DIMENSION && zone.categories == zones);
+  CHECK(zone.codes == Codes(std::vector<int32_t>{1, 0}));
+  const gx::MeshLabel region = s.mesh_label("region");
+  CHECK(region.support == "plate" && region.dimension == GAMUT_EXCHANGE_SITE_DIMENSION && !region.categories);
+  CHECK(region.codes == Codes(std::vector<int64_t>{most, kLargeRow, -5}));
+  const gx::MeshLabel station = s.mesh_label("station");
+  CHECK(station.support == "pipe" && station.dimension == GAMUT_EXCHANGE_SITE_DIMENSION && !station.categories);
+  CHECK(station.codes == Codes(std::vector<int32_t>{-1, -1, 7, most32, least32}));
+  const gx::MeshLabel material = s.mesh_label("material");
+  CHECK(material.support == "pipe" && material.dimension == GAMUT_EXCHANGE_CELL_DIMENSION);
+  CHECK(material.categories == (std::vector<std::string>{"steel", "copper"}));
+  CHECK(material.codes == Codes(std::vector<int64_t>{1, 0, 1}));
+  CHECK(refused([&] { s.mesh_label("plate"); }) != "");
+  CHECK(refused([&] { s.row_label("zone"); }) != "");
+
+  const gx::Study none = gx::open(empty_path);
+  const gx::MeshLabel tag = none.mesh_label("tag"), kind = none.mesh_label("kind");
+  CHECK(tag.support == "none" && tag.dimension == GAMUT_EXCHANGE_SITE_DIMENSION && !tag.categories);
+  CHECK(tag.codes == Codes(std::vector<int32_t>{}));
+  CHECK(kind.support == "none" && kind.dimension == GAMUT_EXCHANGE_CELL_DIMENSION);
+  CHECK(kind.categories == std::vector<std::string>{"only"} && kind.codes == Codes(std::vector<int64_t>{}));
+}
+
 // --- a model contract -------------------------------------------------------------
 
 // A duct model: wall (float32, three stations) and speed in that order
@@ -892,6 +985,7 @@ int main() {
     test_shapes();
     test_geometry();
     test_declarations();
+    test_mesh_labels();
     test_contract_request();
   } catch (const std::exception& e) {
     ++g_failures;
