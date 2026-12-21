@@ -9,8 +9,8 @@ language (VTK's convention).
 
 The core is found at `ENV["GAMUT_LIBRARY"]`, else beside this package in
 `build/` at the top of a checkout, and is used only when its version is
-3.x (its file is `libgamut3` or `gamut3.dll`). No model type is built in: an application
-registers the software of each type it evaluates with
+3.x (its file is `libgamut3` or `gamut3.dll`). An application
+registers the software for each type it evaluates with
 `GamutFile.register_model_type`.
 """
 module GamutFile
@@ -54,11 +54,9 @@ end
 # The core at p, once its version names CORE_MAJOR: nothing else is called
 # before that.
 function open_core(p)
-    isfile(p) || error("the Gamut core library ($p) was not found; set " *
-                       "GAMUT_LIBRARY to its path: the Python wheel's (pip install " *
-                       "bijective-gamut, then python -c \"import gamut; " *
-                       "print(gamut.library_path())\"), or one built from a " *
-                       "checkout with cmake -S . -B build && cmake --build build")
+    isfile(p) || error("the Gamut core library ($p) was not found. " *
+                       "Build it from the same checkout with cmake -S . -B build " *
+                       "&& cmake --build build. " * fix())
     h = try
         Libdl.dlopen(p)
     catch e

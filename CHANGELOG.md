@@ -25,9 +25,12 @@ Opening a file leaves its format unchanged.
   `gamut.evaluate` is called.
 - MATLAB's `build_mex` takes only a core named for Gamut 3, and the Rust
   crates link `gamut3`.
-- `gamut_tree_set_array` now accepts `GAMUT_UINT8` for draft model
-  operations. In `gamut/1`, `gamut_add_model` rejects these arrays.
-  Check the return value of both calls.
+
+### Unsigned byte arrays
+
+`gamut_tree_set_array` now accepts `GAMUT_UINT8` for draft model
+operations. In `gamut/1`, `gamut_add_model` rejects these arrays.
+Check the return value of both calls.
 
 ### Breaking change to model evaluation
 

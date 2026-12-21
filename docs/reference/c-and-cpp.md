@@ -16,8 +16,8 @@ evaluates a model fitted in Python. Without CMake, one builds as
 `c++ -std=c++17 run_table.cpp -I<prefix>/include -L<prefix>/lib -lgamut3
 -o run_table`, `<prefix>` being where the library is installed. The
 library is named for its major version (`libgamut3.so`,
-`libgamut3.dylib`, `gamut3.dll`), so a program built against Gamut 3
-never loads a core of another major version.
+`libgamut3.dylib`, `gamut3.dll`). A program linked against Gamut 3
+does not find a 2.x core by that name.
 
 ## C++
 

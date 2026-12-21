@@ -82,8 +82,10 @@ def _find_library() -> str:
 
 
 def _fix() -> str:
-    return (f"Set GAMUT_LIBRARY to the {_library_name()} built with this package, "
-            "or unset it to use the core installed with it.")
+    advice = f"Set GAMUT_LIBRARY to the {_library_name()} built with this package."
+    if os.environ.get("GAMUT_LIBRARY") and (Path(__file__).parent / "_native" / _library_name()).is_file():
+        advice += " Or unset it to use the bundled core."
+    return advice
 
 
 def _check_major(path: str, version: str) -> None:

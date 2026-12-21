@@ -44,6 +44,7 @@ The library is named for its major version: `build/libgamut3.so`
 (`libgamut3.dylib` on macOS, `gamut3.dll` on Windows). Python and Julia
 load only a core whose `gamut_version` has that major version, and
 `build_mex` takes only a library of that name.
+
 Python finds the core in `build/` when run from the checkout:
 
 ```bash

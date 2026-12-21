@@ -4,9 +4,8 @@ function build_mex(library)
 %   build_mex(library)        % a libgamut3.dylib, libgamut3.so or gamut3.dll
 %
 %   The core library is copied beside the gateway, so this folder is all
-%   MATLAB needs on its path. The gateway links the core by its file's
-%   name, which carries the major version, so it never loads a core of
-%   another major version. A core built with GAMUT_STATIC_HDF5 (as the
+%   MATLAB needs on its path. The gateway looks for a library named
+%   for Gamut 3. A core built with GAMUT_STATIC_HDF5 (as the
 %   Python wheels are) carries its own HDF5 and never meets MATLAB's.
 %   Needs a C++ compiler that `mex -setup C++` accepts.
 here = fileparts(mfilename('fullpath'));

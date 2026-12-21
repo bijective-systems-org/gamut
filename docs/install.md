@@ -30,9 +30,9 @@ below install the released 2.3.2. This checkout builds 3.0.0.dev0, an
 unreleased development version; build the core and language binding from
 the same commit. Its core library is named for its major version
 (`libgamut3.so`, `libgamut3.dylib`, `gamut3.dll`), so software built for
-Gamut 2 does not find it by name. The checkout's Python and Julia packages call
-only a core whose version is 3.x, and name the file they found
-otherwise. In Julia, start with `julia --project=julia` from the
+Gamut 2 does not find it by name. If Python or Julia finds a core of
+another major version, the error names the file to replace.
+In Julia, start with `julia --project=julia` from the
 repository root. For Rust, use the local crate in `rust/gamut`.
 
 /// tab | Python
@@ -171,7 +171,8 @@ this checkout is version 3.0.0 to CMake and its library is named
 `gamut3` (`libgamut3.so`, `libgamut3.dylib`, `gamut3.dll`). The CMake
 version check accepts only 3.x, so a project that asks for Gamut 2 does
 not find it. The released 2.3.2 core is named `gamut` and answers
-`find_package(gamut 2.0)`.
+`find_package(gamut 2.0)`. CMake sees only the numeric version.
+Even `3.0.0 EXACT` can select a 3.0.0 development build.
 
 ```cmake
 find_package(gamut 3.0 REQUIRED)
