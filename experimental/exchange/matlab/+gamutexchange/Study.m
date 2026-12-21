@@ -74,6 +74,14 @@ classdef Study < handle
             gamutexchange_mex('set_text', s.Handle, key, value);
         end
 
+        function setNotes(s, notes)
+            %SETNOTES Replaces every keyed note: notes is an n x 2 cell
+            %   array of key and value, the value text (possibly ''), one
+            %   int64 or one double, kept in its class; {} clears them. A
+            %   key never sets the marking or other text.
+            gamutexchange_mex('set_notes', s.Handle, notes);
+        end
+
         function setRevision(s, revision, parent)
             %SETREVISION The study's revision and, optionally, its parent's.
             if nargin < 3, parent = []; end
@@ -142,6 +150,14 @@ classdef Study < handle
             gamutexchange_mex('add_index_axis', s.Handle, name, length);
         end
 
+        function addCorrespondence(s, name, fromSupport, toSupport, fromSites, toSites)
+            %ADDCORRESPONDENCE The claim that site fromSites(k) of
+            %   fromSupport is site toSites(k) of toSupport, pairs of int64
+            %   site IDs, never matched by position.
+            gamutexchange_mex('add_correspondence', s.Handle, name, fromSupport, toSupport, ...
+                fromSites, toSites);
+        end
+
         function addTypedQuantity(s, name, units, values, varargin)
             %ADDTYPEDQUANTITY Values per row, or a node field on 'support'.
             %   values is rows x axes..., rows x sites x axes... on a fixed
@@ -185,12 +201,53 @@ classdef Study < handle
             gamutexchange_mex('declare_input', s.Handle, name, role, bounds);
         end
 
+        function setRoundBits(s, name, bits)
+            %SETROUNDBITS Records the BitRound mantissa count the producer
+            %   used for a result; bits [] clears it. No value is rounded.
+            gamutexchange_mex('set_round_bits', s.Handle, name, bits);
+        end
+
+        function setRelation(s, name, of, varargin)
+            %SETRELATION Declares that quantity name describes the result
+            %   of, replacing any relation it had: by a 'statistic', 'std'
+            %   or 'quantile' with its probability 'q' and optionally the
+            %   'method' that obtained it, or as a derivative with respect
+            %   to 'withRespectTo', a scalar input. A part left [] is not
+            %   declared; '' is text given. of [] clears the relation.
+            p = inputParser;
+            p.addParameter('statistic', []);
+            p.addParameter('q', []);
+            p.addParameter('method', []);
+            p.addParameter('withRespectTo', []);
+            p.parse(varargin{:});
+            gamutexchange_mex('set_relation', s.Handle, name, of, p.Results.statistic, ...
+                p.Results.q, p.Results.method, p.Results.withRespectTo);
+        end
+
+        function setComponent(s, name, vector, axis)
+            %SETCOMPONENT Names a field's vector and its component axis, 'x',
+            %   'y' or 'z'; vector and axis [] clear both.
+            gamutexchange_mex('set_component', s.Handle, name, vector, axis);
+        end
+
+        function setRunGroup(s, name, label)
+            %SETRUNGROUP Names a group label as the run group of the time
+            %   input name; label [] clears it.
+            gamutexchange_mex('set_run_group', s.Handle, name, label);
+        end
+
         function addRowLabel(s, name, role, categories, codes)
             %ADDROWLABEL A label per row: role 'group', 'categorical', 'split'
             %   or 'status', its ordered categories, and one code per row, a
             %   zero-based position in categories, int32 or int64, the width
             %   stored.
             gamutexchange_mex('add_row_label', s.Handle, name, role, categories, codes);
+        end
+
+        function setGeneralisationGroup(s, label)
+            %SETGENERALISATIONGROUP Names a group label as the study's
+            %   generalisation group; label [] clears it.
+            gamutexchange_mex('set_generalisation_group', s.Handle, label);
         end
 
         % --- new files -----------------------------------------------------
@@ -200,6 +257,16 @@ classdef Study < handle
 
         function notice = create(s, path)
             notice = gamutexchange_mex('create', s.Handle, path);
+        end
+
+        function [appended, notice] = createRevision(s, batch, revision, path)
+            %CREATEREVISION Revision revision of this study, which has a
+            %   file_id and a lower revision, with the new rows of batch, a
+            %   gamutexchange.Study of the same declarations and no
+            %   identity: this study's rows, then batch's. appended is the
+            %   number of rows batch added.
+            [appended, notice] = gamutexchange_mex('create_revision', s.Handle, batch.Handle, ...
+                revision, path);
         end
 
         function notice = createContract(s, modelId, revision, operations, path, parent)
@@ -220,6 +287,13 @@ classdef Study < handle
             %TEXT file_id, title, license, source, references, note or
             %   marking; present is false, and value '', when it is absent.
             [value, present] = gamutexchange_mex('text', s.Handle, key);
+        end
+
+        function n = notes(s)
+            %NOTES The keyed notes as setNotes takes them, in byte order of
+            %   the keys: an n x 2 cell array of key and value (text, int64
+            %   or double). Read the note and the marking with text.
+            n = gamutexchange_mex('notes', s.Handle);
         end
 
         function [number, parent] = revision(s)
@@ -352,11 +426,49 @@ classdef Study < handle
             i = gamutexchange_mex('input', s.Handle, name);
         end
 
+        function b = roundBits(s, name)
+            %ROUNDBITS The declared BitRound mantissa count, int64, or []
+            %   when none is declared.
+            b = gamutexchange_mex('round_bits', s.Handle, name);
+        end
+
+        function r = relation(s, name)
+            %RELATION The result a quantity describes: of, statistic, q,
+            %   method and withRespectTo, each part not declared [], or []
+            %   when it declares none.
+            r = gamutexchange_mex('relation', s.Handle, name);
+        end
+
+        function c = component(s, name)
+            %COMPONENT A field's vector and axis, or [] when it declares
+            %   none.
+            c = gamutexchange_mex('component', s.Handle, name);
+        end
+
+        function l = runGroup(s, name)
+            %RUNGROUP The group label a time input names as its run group,
+            %   or [] for none.
+            l = gamutexchange_mex('run_group', s.Handle, name);
+        end
+
         function l = rowLabel(s, name)
             %ROWLABEL A row label: role, categories, a cell column in order,
             %   and codes, a column of one per row in stored order, int32 or
             %   int64 as stored.
             l = gamutexchange_mex('row_label', s.Handle, name);
+        end
+
+        function l = generalisationGroup(s)
+            %GENERALISATIONGROUP The group label the study names as its
+            %   generalisation group, or [] for none.
+            l = gamutexchange_mex('generalisation_group', s.Handle);
+        end
+
+        function c = correspondence(s, name)
+            %CORRESPONDENCE A correspondence as addCorrespondence takes it:
+            %   fromSupport, toSupport, and fromSites and toSites, int64
+            %   columns of its pairs in stored order.
+            c = gamutexchange_mex('correspondence', s.Handle, name);
         end
 
         function a = attribution(s)

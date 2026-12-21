@@ -65,6 +65,68 @@ failures = 0; checks = 0;
             && all(structfun(@(f) isa(f, 'int64'), rmfield(c, 'types')));
     end
 
+    % A study of the rows ids that declares nothing yet: two supports of
+    % three sites and an axis of three positions, so no declaration can be
+    % matched by its size, a group and a status label, and a time and a
+    % condition input.
+    function st = undeclared(ids)
+        nr = numel(ids);
+        st = gamutexchange.newStudy();
+        st.setText('marking', marking);
+        st.setRows(ids);
+        st.addRowLabel('batch', 'group', {'a', 'b'}, mod(int64(1:nr)', 2));
+        st.addRowLabel('outcome', 'status', {'ok'}, zeros(nr, 1, 'int64'));
+        st.addSupport('inner', 'm', [int64(1); int64(2); big], [0 0; 1 0; 0 1]);
+        st.addSupport('outer', 'm', [big; int64(4); int64(6)], [0 0; 2 0; 0 2]);
+        st.addIndexAxis('k', 3);
+        st.addTypedQuantity('time', 's', (1:nr)');
+        st.declareInput('time', 'time');
+        st.addTypedQuantity('speed', 'm/s', (1:nr)');
+        st.declareInput('speed', 'condition');
+        for qn = {'p', 'p_std', 'p_q90'}
+            st.addTypedQuantity(qn{1}, 'Pa', ones(nr, 3), 'axes', {'k'});
+        end
+        st.addTypedQuantity('dp_dspeed', 'Pa s m-1', ones(nr, 3), 'axes', {'k'});
+        st.addTypedQuantity('p_node', 'Pa', ones(nr, 3), 'support', 'inner');
+        st.addTypedQuantity('u', 'm/s', ones(nr, 3), 'support', 'inner');
+        st.addTypedQuantity('v', 'm/s', ones(nr, 3), 'support', 'inner');
+    end
+
+    % Declares on st what src declares, from what src's readers give;
+    % correspondence pairs in reverse order, as a batch may list them.
+    function copyDeclarations(st, src)
+        st.setGeneralisationGroup(src.generalisationGroup());
+        for qn = src.names('quantities')'
+            qname = qn{1};
+            bits = src.roundBits(qname);
+            if ~isempty(bits), st.setRoundBits(qname, bits); end
+            rel = src.relation(qname);
+            if ~isempty(rel)
+                st.setRelation(qname, rel.of, 'statistic', rel.statistic, 'q', rel.q, ...
+                    'method', rel.method, 'withRespectTo', rel.withRespectTo);
+            end
+            part = src.component(qname);
+            if ~isempty(part), st.setComponent(qname, part.vector, part.axis); end
+            label = src.runGroup(qname);
+            if ~isempty(label), st.setRunGroup(qname, label); end
+        end
+        for cn = src.names('correspondences')'
+            cor = src.correspondence(cn{1});
+            st.addCorrespondence(cn{1}, cor.fromSupport, cor.toSupport, flipud(cor.fromSites), ...
+                flipud(cor.toSites));
+        end
+    end
+
+    % got is the notes declared below exactly: keys in byte order, empty
+    % text kept as text, each number in its class.
+    function same = isDeclaredNotes(got)
+        same = iscell(got) && isequal(size(got), [6 2]) ...
+            && isequal(got(:, 1), {'2nd-pass'; 'count'; 'empty'; 'gain.dB'; 'marking'; 'operator'}) ...
+            && ischar(got{1, 2}) && isempty(got{1, 2}) && ischar(got{3, 2}) && isempty(got{3, 2}) ...
+            && isa(got{2, 2}, 'int64') && got{2, 2} == big && isa(got{4, 2}, 'double') && got{4, 2} == 0.1 ...
+            && strcmp(got{5, 2}, 'a key, not the marking') && strcmp(got{6, 2}, 'rig 2');
+    end
+
 ok(strcmp(gamutexchange.format(), 'gamut-draft/2'), 'the gateway calls an exchange core');
 
 % Row and site IDs above 2^53 stay exact: big is not a double.
@@ -619,6 +681,148 @@ ok(sameCells(empty.changingCells('pipe'), struct('instanceOffsets', int64(0), 'i
 pc = empty.catalog('pipe');
 ok(isequal(size(pc.points), [0 2]) && isequal(pc.geometry, int64(0)), 'an empty catalog keeps its coordinates');
 empty.release();
+
+% --- declarations and a revision ----------------------------------------------
+% Keyed notes, declared precision, relations, vector components, group links
+% and a correspondence, read back from the file and carried to a revision.
+
+declRows = [int64(5); big; int64(9)];
+base = undeclared(declRows);
+noNotes = base.notes();
+ok(iscell(noNotes) && isequal(size(noNotes), [0 2]) && isempty(base.roundBits('p')) ...
+    && isempty(base.relation('p_std')) && isempty(base.component('u')) && isempty(base.runGroup('time')) ...
+    && isempty(base.generalisationGroup()) && isempty(base.names('correspondences')), ...
+    'nothing declared until a builder declares it');
+
+base.setNotes({'old', int64(1)});
+base.setNotes({'operator', 'rig 2'; 'empty', ''; 'count', big; 'gain.dB', 0.1; ...
+    'marking', 'a key, not the marking'; '2nd-pass', ""});   % the whole set replaced
+refused(@() base.setNotes({'gain', single(0.1)}), 'gamutexchange:usage', 'a single note refused, not converted');
+refused(@() base.setNotes({'gain', int32(1)}), 'gamutexchange:usage', 'an int32 note refused');
+refused(@() base.setNotes({'gain', [1 2]}), 'gamutexchange:usage', 'a vector note refused');
+refused(@() base.setNotes({'gain', []}), 'gamutexchange:usage', '[] is no note, not empty text');
+refused(@() base.setNotes({'gain', 1; 'gain', 2}), 'gamutexchange:usage', 'a key given twice refused');
+refused(@() base.setNotes({'gain', 1, 2}), 'gamutexchange:usage', 'notes of 1 x 3 refused');
+refused(@() base.setNotes({'gamut_note', 'x'}), 'gamutexchange:X3', 'a reserved key refused');
+ok(isDeclaredNotes(base.notes()), 'the refused notes left the set as it was');
+[said, present] = base.text('marking');
+ok(present && strcmp(said, marking), 'the key marking is not the marking');
+
+refused(@() base.setRoundBits('p', 52), 'gamutexchange:X2', 'float64 keeps 51 bits at most');
+refused(@() base.setRoundBits('speed', 20), 'gamutexchange:X2', 'an input declares no precision');
+refused(@() base.setRoundBits('p', 20.5), 'gamutexchange:usage', 'a fractional count refused');
+base.setRoundBits('p_node', 12);
+base.setRoundBits('p_node', []);
+base.setRoundBits('p', 20);
+ok(isa(base.roundBits('p'), 'int64') && base.roundBits('p') == 20 && isempty(base.roundBits('p_node')), ...
+    'round_bits declared and cleared');
+
+refused(@() base.setRelation('p_std', 'p_node', 'statistic', 'std'), 'gamutexchange:X3', ...
+    'a relation to values of the same size on sites refused');
+refused(@() base.setRelation('p_std', 'p', 'statistic', ''), 'gamutexchange:X2', ...
+    'an empty statistic is text given, not none');
+refused(@() base.setRelation('p_q90', 'p', 'statistic', 'quantile'), 'gamutexchange:X2', 'a quantile without q');
+refused(@() base.setRelation('p_q90', 'p', 'statistic', 'quantile', 'q', single(0.9)), 'gamutexchange:usage', ...
+    'a single q refused');
+refused(@() base.setRelation('p_std', [], 'statistic', 'std'), 'gamutexchange:usage', ...
+    'a cleared relation takes no part');
+base.setRelation('p_std', 'p', 'statistic', 'std');
+base.setRelation('p_std', []);
+ok(isempty(base.relation('p_std')), 'a relation cleared');
+base.setRelation('p_std', 'p', 'statistic', 'std');
+base.setRelation('p_q90', 'p', 'statistic', 'quantile', 'q', 0.9, 'method', 'bootstrap');
+base.setRelation('dp_dspeed', 'p', 'withRespectTo', 'speed');
+
+refused(@() base.setComponent('u', 'velocity', 'z'), 'gamutexchange:X3', 'z on a plane support refused');
+refused(@() base.setComponent('u', 'velocity', ''), 'gamutexchange:X2', 'an empty axis refused');
+refused(@() base.setComponent('u', 'velocity', []), 'gamutexchange:usage', 'a vector without its axis refused');
+refused(@() base.setComponent('p', 'velocity', 'x'), 'gamutexchange:X2', 'a component of no field refused');
+base.setComponent('p_node', 'pressure', 'x');
+base.setComponent('p_node', [], []);
+ok(isempty(base.component('p_node')), 'a component cleared');
+base.setComponent('u', 'velocity', 'x');
+base.setComponent('v', 'velocity', 'y');
+
+refused(@() base.setRunGroup('speed', 'batch'), 'gamutexchange:X2', 'a run group of no time input refused');
+refused(@() base.setRunGroup('time', 'outcome'), 'gamutexchange:X3', 'a run group of no group label refused');
+refused(@() base.setGeneralisationGroup(''), 'gamutexchange:X3', 'an empty label is text given, not none');
+base.setRunGroup('time', 'batch');
+base.setGeneralisationGroup('batch');
+base.setGeneralisationGroup([]);
+ok(isempty(base.generalisationGroup()), 'the generalisation group cleared');
+base.setGeneralisationGroup('batch');
+
+% Pairs by ID: inner's big is outer's 4, never outer's first site.
+pairFrom = [big; int64(1); int64(2)];
+pairTo = [int64(4); int64(6); big];
+refused(@() base.addCorrespondence('same', 'inner', 'outer', pairFrom, pairTo(1:2)), 'gamutexchange:error', ...
+    'three from sites for two to sites refused');
+refused(@() base.addCorrespondence('same', 'inner', 'outer', double(pairFrom), pairTo), 'gamutexchange:usage', ...
+    'double site IDs refused for a correspondence');
+refused(@() base.addCorrespondence('same', 'inner', 'outer', int64(7), int64(4)), 'gamutexchange:X7', ...
+    'a site the support lacks refused');
+refused(@() base.addCorrespondence('same', 'inner', 'inner', pairFrom, pairFrom), 'gamutexchange:X7', ...
+    'a support to itself refused');
+ok(isempty(base.names('correspondences')), 'the refused correspondences left none');
+base.addCorrespondence('same', 'inner', 'outer', pairFrom, pairTo);
+base.setText('file_id', 'declared');
+base.setRevision(1);
+declPath = fullfile(tmp, 'declared.nc');
+ok(isempty(base.create(declPath)), 'declarations created');
+base.release();
+
+decl = gamutexchange.openStudy(declPath);
+ok(isDeclaredNotes(decl.notes()), 'notes reopened: empty text, an int64 above 2^53 and a double');
+[said, present] = decl.text('marking');
+ok(present && strcmp(said, marking), 'the marking reopened apart from the notes');
+ok(isa(decl.roundBits('p'), 'int64') && decl.roundBits('p') == 20 && isempty(decl.roundBits('p_node')) ...
+    && isempty(decl.roundBits('p_std')), 'round_bits reopened where declared alone');
+q90 = struct('of', 'p', 'statistic', 'quantile', 'q', 0.9, 'method', 'bootstrap', 'withRespectTo', []);
+derivative = decl.describe('dp_dspeed');
+ok(strcmp(derivative.units, 'Pa s m-1'), 'pressure derivative per unit speed');
+ok(isequal(decl.relation('p_std'), struct('of', 'p', 'statistic', 'std', 'q', [], 'method', [], ...
+    'withRespectTo', [])) && isequal(decl.relation('p_q90'), q90) ...
+    && isequal(decl.relation('dp_dspeed'), struct('of', 'p', 'statistic', [], 'q', [], 'method', [], ...
+    'withRespectTo', 'speed')) && isempty(decl.relation('p')), 'relations reopened, each part as declared');
+ok(isequal(decl.component('u'), struct('vector', 'velocity', 'axis', 'x')) ...
+    && isequal(decl.component('v'), struct('vector', 'velocity', 'axis', 'y')) ...
+    && isempty(decl.component('p_node')), 'components reopened');
+ok(strcmp(decl.runGroup('time'), 'batch') && isempty(decl.runGroup('speed')) ...
+    && strcmp(decl.generalisationGroup(), 'batch'), 'group links reopened');
+kept = decl.correspondence('same');
+ok(isequal(decl.names('correspondences'), {'same'}) && strcmp(kept.fromSupport, 'inner') ...
+    && strcmp(kept.toSupport, 'outer') && isa(kept.fromSites, 'int64') && isequal(kept.fromSites, pairFrom) ...
+    && isa(kept.toSites, 'int64') && isequal(kept.toSites, pairTo), 'pairs reopened exact, in order');
+refused(@() decl.correspondence('inner'), 'gamutexchange:', 'a support is not a correspondence');
+refused(@() decl.setNotes({}), 'gamutexchange:', 'an opened study refuses new notes');
+
+batchRows = [big + int64(1); int64(11)];
+revPath = fullfile(tmp, 'declared-r2.nc');
+batch = undeclared(batchRows);
+copyDeclarations(batch, decl);
+batch.setRoundBits('p', 21);
+refused(@() decl.createRevision(batch, 2, revPath), 'gamutexchange:R3', 'a batch of other round_bits refused');
+batch.release();
+batch = undeclared(batchRows);
+copyDeclarations(batch, decl);
+refused(@() decl.createRevision(batch, 2, declPath), 'gamutexchange:', 'an occupied path is never replaced');
+ok(~isfile(revPath), 'no revision after the refusals');
+[added, notice] = decl.createRevision(batch, 2, revPath);
+ok(isa(added, 'double') && added == 2 && isempty(notice), 'the revision appended the batch''s two rows');
+batch.release();
+decl.release();
+
+rev = gamutexchange.openStudy(revPath);
+[number, parentNumber] = rev.revision();
+ok(number == 2 && parentNumber == 1 && isequal(rev.rows(), [declRows; batchRows]), ...
+    'the revision: its parent, and the base''s rows then the batch''s');
+ok(isDeclaredNotes(rev.notes()), 'the base''s notes carried to the revision');
+kept = rev.correspondence('same');
+ok(isequal(kept.fromSites, pairFrom) && isequal(kept.toSites, pairTo), 'the base''s pair order kept');
+ok(rev.roundBits('p') == 20 && isequal(rev.relation('p_q90'), q90) && strcmp(rev.runGroup('time'), 'batch') ...
+    && strcmp(rev.generalisationGroup(), 'batch') && isequal(rev.component('v'), ...
+    struct('vector', 'velocity', 'axis', 'y')), 'the declarations carried to the revision');
+rev.release();
 
 % --- files another client wrote -----------------------------------------------
 
