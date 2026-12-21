@@ -38,7 +38,7 @@ language, so the node numbers inside `connectivity` count from 0, and the
 stored codes of a label or mesh label count from 0 too: a zone's code is
 its place in `categories` minus one. A `do` block finishes the file when
 it ends, and removes it if the block throws and the file cannot be
-finished. A refusal throws a `GamutError` that names the rule.
+finished. A refusal throws a `GamutError`, with the rule when one applies.
 
 ## Inputs outside a model's range
 
@@ -49,6 +49,9 @@ model's bounds, so it can say which rows lie outside and how far.
 [`models.jl`](https://github.com/bijective-systems-org/gamut/blob/main/examples/julia/models.jl) checks the fitted range at 5 and 12 degrees.
 Its loader receives the coefficients written by Python. The example
 defines the calculation and registers the type before requesting values.
+Run [`07_models.py`](https://github.com/bijective-systems-org/gamut/blob/main/examples/07_models.py)
+first to write `lift_model.gamut`, then in the same folder run
+`julia --project=<checkout>/julia <checkout>/examples/julia/models.jl`.
 
 ```julia
 struct Polynomial
@@ -99,13 +102,16 @@ release ([installing](../install.md)). The functions above keep
 
 Values keep their element type, `Float64`, `Float32` or `Int64`, with
 their axes in logical order, `values[row, site, k]`. Row, site and cell
-IDs are `Int64`. A span selects positions counted from 1, and selectors
+IDs are `Int64`. File, model and result IDs are text. A span selects
+positions counted from 1, and selectors
 and offsets keep the stored convention, counted from 0. A `do` block
-releases what it opened. A refusal throws a `GamutError` that names the
-rule.
+releases what it opened. A refusal throws a `GamutError`, with the rule
+when one applies.
 [`receiver.jl`](https://github.com/bijective-systems-org/gamut/blob/main/formats/gamut2/examples/receiver.jl)
-writes a study and a contract, computes a prediction and reads it back.
-[Exchanging studies and models](../guide/exchange.md) explains each step.
+writes a study and a contract, computes a prediction and reads it back
+([build and run](https://github.com/bijective-systems-org/gamut/blob/main/formats/gamut2/examples/README.md#run-each-receiver)).
+The guide describes
+[model contracts and predictions](../guide/exchange.md#exchange-a-model-or-a-prediction).
 
 ## Notes
 

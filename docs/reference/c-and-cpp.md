@@ -12,7 +12,9 @@ and link to `gamut::gamut`.
 An example written in C++ has a C++ tab, quoted from a program in
 `examples/cpp`; the [examples](../guide/README.md) say which are.
 [`models.cpp`](https://github.com/bijective-systems-org/gamut/blob/main/examples/cpp/models.cpp)
-evaluates a model fitted in Python. Without CMake, one builds as
+evaluates a model fitted in Python. Run
+[`07_models.py`](https://github.com/bijective-systems-org/gamut/blob/main/examples/07_models.py)
+first in the same folder to write `lift_model.gamut`. Without CMake, one builds as
 `c++ -std=c++17 run_table.cpp -I<prefix>/include -L<prefix>/lib -lgamut3
 -o run_table`, `<prefix>` being where the library is installed. The
 library is named for its major version (`libgamut3.so`,
@@ -131,9 +133,15 @@ runs in C, with no wall label, and prints the last line.
 
 ### The conventions
 
-- Every call returns 0, or returns nonzero and fills a `gamut_error` with the
-  rule of the specification it concerns (when one applies), the path of
-  what it concerns, and a message. No call keeps a pointer it was given.
+- A function that returns `int` returns 0 on success and nonzero on failure.
+  The exception is `gamut_units_valid`, which returns 1 for valid units and
+  0 otherwise.
+- A failed call fills the `gamut_error` it was given with a message and, when
+  they apply, the rule of the specification and the path of what it concerns.
+- The library keeps no pointer it was given after a call returns, with two
+  exceptions. `gamut_set_marking_notice` keeps its function and context
+  ([notes](#notes)), and an evaluation uses its model file until
+  `gamut_evaluation_free`, so keep that file open.
 - Handles are opaque: `gamut_file` for an open file, `gamut_strings` for a
   list of names.
 - Arrays are the caller's, in C order. Positions count from 0. Each array
@@ -224,12 +232,17 @@ cp at the top of the cylinder, run by run: -3.00 -2.69 -2.39 -2.10 -1.83 -1.57 -
   ([`gamut append`](command-line.md#building-a-file)).
 - `gamut_set_marking_notice` gives the notice on opening a marked file to
   a function of yours, called after the call's work, outside its lock; it
-  must not throw or unwind. NULL restores the default, stderr.
+  must not throw or unwind. NULL restores the default, stderr. The library
+  keeps the function and its context until another call replaces them. A
+  call underway on another thread may still use the replaced pair, so keep
+  both valid until every call underway at the replacement has returned.
 - Only the `gamut_` functions leave the library. A build with
   `GAMUT_STATIC_HDF5` carries its own HDF5, so a program that also links
   HDF5 never meets a second copy.
 
-Build it: `cc one_mesh.c -I<prefix>/include -L<prefix>/lib -lgamut3 -lm`.
+Build it: `cc one_mesh.c -I<prefix>/include -L<prefix>/lib -lgamut3 -lm -o one_mesh`.
+Run `./one_mesh` in a folder without a `cylinder.gamut` file. The system's
+loader must be able to find the library in `<prefix>/lib`.
 The full program is [`examples/c/one_mesh.c`](https://github.com/bijective-systems-org/gamut/blob/main/examples/c/one_mesh.c).
 
 ## gamut/2 exchange
@@ -254,17 +267,26 @@ namespace `gamut::exchange`, for C++17. They use the same library and
 | Publish the answers as a prediction | `gamut_exchange_publish_prediction` | `request.publish` |
 
 The core checks the request and the answers. Your application computes
-every answer, in the units the contract declares. C calls return 0 or
-fill a `gamut_error` with the rule, and C++ throws `gamut::Error`. Only C
-writes a quantity in parts. Each header comments its calls.
-[`receiver.cpp`](https://github.com/bijective-systems-org/gamut/blob/main/formats/gamut2/examples/receiver.cpp)
-writes a study and a contract, computes a prediction and reads it back.
-[`identify.c`](https://github.com/bijective-systems-org/gamut/blob/main/formats/gamut2/examples/identify.c)
-chooses a reader, and
-[`evaluate_model.c`](https://github.com/bijective-systems-org/gamut/blob/main/formats/gamut2/examples/evaluate_model.c)
-evaluates a contract for chosen rows.
-[Exchanging studies and models](../guide/exchange.md) explains each step,
-and [`exchange_migrate`](command-line.md#gamut2-files) checks and
+every answer, in the units the contract declares. C calls that return
+`int` return 0 on success, or nonzero and fill a `gamut_error`. C++ throws
+`gamut::Error`. Both give the rule when one applies. After a C call that
+publishes a file, read the error's `message` even on success, since it can
+carry a cleanup notice. Only C writes a quantity in parts. Each header
+comments its calls.
+
+- [`receiver.cpp`](https://github.com/bijective-systems-org/gamut/blob/main/formats/gamut2/examples/receiver.cpp)
+  writes a study and a contract, computes a prediction and reads it back
+  ([build and run](https://github.com/bijective-systems-org/gamut/blob/main/formats/gamut2/README.md#use-the-library-from-c-or-c)).
+- [`identify.c`](https://github.com/bijective-systems-org/gamut/blob/main/formats/gamut2/examples/identify.c)
+  chooses a reader
+  ([run](https://github.com/bijective-systems-org/gamut/blob/main/formats/gamut2/README.md#which-reader-opens-this-file)).
+- [`evaluate_model.c`](https://github.com/bijective-systems-org/gamut/blob/main/formats/gamut2/examples/evaluate_model.c)
+  evaluates a contract for chosen rows
+  ([run](https://github.com/bijective-systems-org/gamut/blob/main/formats/gamut2/README.md#two-coupled-supports)).
+
+The guide describes
+[model contracts and predictions](../guide/exchange.md#exchange-a-model-or-a-prediction).
+[`exchange_migrate`](command-line.md#gamut2-files) checks and
 converts `gamut/1` files.
 
 Next: [Rust](rust.md).

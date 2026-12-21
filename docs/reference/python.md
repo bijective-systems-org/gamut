@@ -4,9 +4,9 @@ The package is `bijective-gamut` on PyPI, imported as `gamut`
 ([installing](../install.md)). This page is generated from its
 docstrings, which `help()` shows in Python, and every
 [example](../guide/README.md) has a Python tab. Positions count from 0,
-and a refusal raises `GamutError` naming the rule. `gamut.FORMAT` is the
-format the package writes, `gamut/1`, and `gamut.__version__` the
-package's own version.
+and a refusal raises `GamutError`, with the rule when one applies.
+`gamut.FORMAT` is the format these functions write, `gamut/1`, and
+`gamut.__version__` the version of the core library in use.
 
 ## Files
 
@@ -64,11 +64,25 @@ Open a model with `open_contract` and the study to evaluate with
 against the contract. Your application reads the request's inputs,
 computes the answers in the units the contract declares and passes them
 to `Request.publish`, which writes the prediction with both sources.
-`Study.create_revision` adds rows as a new revision. Arrays must be plain
-`numpy.ndarray` values of the exact element type and shape, and IDs are
-int64. A refusal raises `ExchangeError` naming the rule.
-[Exchanging studies and models](../guide/exchange.md) walks through a
-request.
+`Study.create_revision` adds rows as a new revision.
+
+File, model and result IDs are text (`str`). Row, site, cell and instance
+IDs are signed 64-bit integers, passed as `int64` arrays. Arrays must be
+plain, C-contiguous `numpy.ndarray` values of the exact element type and
+shape. Nothing is converted or reshaped.
+
+| Error | Raised for |
+|---|---|
+| `TypeError` | an argument of the wrong Python type or element type, such as `int32` row IDs or a masked array |
+| `ValueError` | a value or layout that cannot be passed, such as an array in Fortran order, an integer outside `int64` or text holding a NUL, and use of a released object |
+| `ExchangeError` | a call the core library refuses, with `rule` (empty when none applies), `path` and `message` |
+
+[`receiver.py`](https://github.com/bijective-systems-org/gamut/blob/main/formats/gamut2/examples/receiver.py)
+writes a study and a contract, computes a prediction and reads it back
+([run it](https://github.com/bijective-systems-org/gamut/blob/main/formats/gamut2/README.md#use-the-same-contract-from-python)).
+The guide [writes and reads a study](../guide/exchange.md#write-two-runs)
+and describes
+[model contracts and predictions](../guide/exchange.md#exchange-a-model-or-a-prediction).
 
 ::: gamut.exchange.identify
 

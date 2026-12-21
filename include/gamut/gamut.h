@@ -14,9 +14,13 @@
  * the call that frees it.
  *
  * Every function returning int returns 0 on success and nonzero on
- * failure, when it fills *err if err is not NULL.  The one exception is
- * gamut_units_valid, a test that returns 1 when its units parse.  No function keeps a
- * pointer the caller passed after it returns.
+ * failure, except gamut_units_valid, a test that returns 1 when its units
+ * parse and 0 otherwise.  On failure a function that takes err fills *err
+ * if err is not NULL.
+ *
+ * The library keeps no pointer the caller passed after a call returns, with
+ * two exceptions.  gamut_set_marking_notice keeps fn and context for later
+ * calls, and an evaluation uses its model file until gamut_evaluation_free.
  *
  * Any function may be called from any thread.  Calls that reach a file
  * take turns, one at a time across the process, so threads reading
@@ -225,12 +229,19 @@ GAMUT_API int gamut_open(const char* path, gamut_file** out, gamut_error* err);
  * text is the same block in every language, the marking whole, with CR and
  * CRLF as LF and U+FFFD in place of invalid UTF-8, control characters but
  * LF and TAB, C1 controls and bidirectional overrides and isolates; path is
- * the path the call was given, sanitised the same way.  The sink is called
+ * the path the call was given, sanitized the same way.  Both strings are
+ * valid only until the sink returns.  The sink is called
  * after the call's work, outside its lock, on failure too, so it may call
  * Gamut; it must not throw or unwind.  Setting a sink, NULL included,
  * forgets which files were shown.  NULL restores the default, text and a
  * line break on stderr; a sink that does nothing turns the notice off, and
- * the program then has any duty to show the marking itself. */
+ * the program then has any duty to show the marking itself.
+ *
+ * The library keeps fn and context until another call replaces them, and
+ * calls fn on the thread whose call opened the file.  A call underway on
+ * another thread may still use the replaced pair after
+ * gamut_set_marking_notice returns.  Keep fn and context valid until every
+ * call underway at the replacement has returned. */
 typedef void (*gamut_notice_fn)(const char* path, const char* text, void* context);
 GAMUT_API void gamut_set_marking_notice(gamut_notice_fn fn, void* context);
 /* Worker threads for reading fields: raw chunks come through HDF5 one at a

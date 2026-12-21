@@ -41,7 +41,8 @@ convention, as in every language, so the node numbers inside
 `connectivity` count from 0. The stored codes of a label or mesh label
 also count from 0 in every language: a zone's code is its place in
 `categories` minus one. A refusal is an error whose identifier names the
-rule, such as `gamut:E16`.
+rule, such as `gamut:E16`, or is `gamut:error` when no rule applies. An
+argument the interface cannot pass on gives `gamut:usage`.
 
 `addRun` returns a single row id. `addRuns` returns a row vector with one
 id per run. Both use `int64`, just like `getRowIds`. Keep that type to
@@ -74,7 +75,11 @@ answer, a study open to read. An input outside the range the model was
 fitted on is evaluated with a warning (`gamut:W4`), and the answer keeps
 the model's bounds, so it can say which rows lie outside and how far.
 [`evaluate_model.m`](https://github.com/bijective-systems-org/gamut/blob/main/examples/matlab/evaluate_model.m) asks the
-models page's quadratic about 5 and 12 degrees:
+models page's quadratic about 5 and 12 degrees. Run
+[`07_models.py`](https://github.com/bijective-systems-org/gamut/blob/main/examples/07_models.py)
+first to write `lift_model.gamut` in MATLAB's current folder, and keep
+[`Polynomial.m`](https://github.com/bijective-systems-org/gamut/blob/main/examples/matlab/Polynomial.m)
+on the MATLAB path.
 
 ```matlab
 answer = gamut.evaluate('lift_model.gamut', struct('alpha', [5; 12]));
@@ -108,13 +113,18 @@ source, [build both gateways and set the MATLAB path](../install.md).
 | `study.block(name, rows)`, `study.attribution()` | `study.block(name, rows)`, `study.attribution()` |
 
 Values keep their class, `double`, `single` or `int64`, with rows first.
-Row, site and cell IDs are `int64`. Selectors and offsets keep the stored
+Row, site and cell IDs are `int64`. File, model and result IDs are text.
+Selectors and offsets keep the stored
 convention and count from 0. A refusal is an error whose identifier names
-the rule, such as `gamutexchange:P9`. `help gamutexchange.Study` describes
+the rule, such as `gamutexchange:P9`, or is `gamutexchange:error` when no
+rule applies. An argument the interface cannot pass on gives
+`gamutexchange:usage`. `help gamutexchange.Study` describes
 the study object.
 [`receiver.m`](https://github.com/bijective-systems-org/gamut/blob/main/formats/gamut2/examples/receiver.m)
-writes a study and a contract, computes a prediction and reads it back.
-[Exchanging studies and models](../guide/exchange.md) explains each step.
+writes a study and a contract, computes a prediction and reads it back
+([build and run](https://github.com/bijective-systems-org/gamut/blob/main/formats/gamut2/examples/README.md#run-each-receiver)).
+The guide describes
+[model contracts and predictions](../guide/exchange.md#exchange-a-model-or-a-prediction).
 
 ## Notes
 

@@ -2,8 +2,8 @@
 
 Rust reads and writes the same files with the same calls, in Rust's
 spelling: a `Study` that owns the open file and closes it when dropped,
-methods that return a `Result` whose error names the rule, slices for
-values, and positions counted from 0. The `bijective-gamut` crate, `gamut`
+methods that return a `Result` whose error names the rule when one
+applies, slices for values, and positions counted from 0. The `bijective-gamut` crate, `gamut`
 in code, is a thin layer over `bijective-gamut-sys`, the declarations of
 `gamut.h`, and links the core
 library ([installing](../install.md)). An example written in Rust has a
@@ -52,6 +52,9 @@ set); the file stays open to fix and close again. A study dropped without
 Pass your evaluator as the fourth argument to `gamut::evaluate`. The
 [example](https://github.com/bijective-systems-org/gamut/blob/main/examples/rust/models.rs)
 reads the coefficients saved by [the Python example](../guide/07-models.md).
+From `rust/` in a checkout, run `python ../examples/07_models.py` to write
+`lift_model.gamut`, then `cargo run --example models` with `GAMUT_LIB_DIR`
+set to the folder holding the core ([installing](../install.md)).
 
 ```rust
 fn polynomial(request: &gamut::ModelRequest<'_>) -> gamut::Result<gamut::Answer> {
@@ -116,16 +119,18 @@ predictions, in the 3.0.0 crate
 | `study.block(name, rows)`, `study.attribution()` | `study.block::<f64>(name, &rows, &[])?`, `study.attribution()?` |
 
 Values keep their element type, `f64`, `f32` or `i64`, in C order with
-their shape, and row, site and cell IDs are `i64`. A study, contract or
+their shape, and row, site and cell IDs are `i64`. File, model and result
+IDs are text. A study, contract or
 request releases its handle when dropped, and a request outlives the
 contract and the query it was prepared from. A refused call returns a
-`gamut::Error` with the rule. Calls the module does not cover are
+`gamut::Error`, with the rule when one applies. Calls the module does not cover are
 reached through `gamut_sys::exchange` with `handle`.
 [`receiver.rs`](https://github.com/bijective-systems-org/gamut/blob/main/rust/gamut/examples/receiver.rs)
 writes a study and a contract, computes a prediction and reads it back.
 Run it from `rust/` with `cargo run --example receiver -- duct-out`, giving
-a new folder. [Exchanging studies and models](../guide/exchange.md)
-explains each step.
+a new folder ([build and run](https://github.com/bijective-systems-org/gamut/blob/main/formats/gamut2/examples/README.md#run-each-receiver)).
+The guide describes
+[model contracts and predictions](../guide/exchange.md#exchange-a-model-or-a-prediction).
 
 ## Notes
 
