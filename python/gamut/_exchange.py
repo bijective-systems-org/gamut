@@ -110,9 +110,11 @@ class ChangingBlock(NamedTuple):
 class Operation(NamedTuple):
     """One operation of a model contract: the inputs it takes, in order, and
     each result it supplies with the application's output key. numbers maps
-    keys to arrays only the application interprets, and repr is descriptive
-    text. Read back, numbers is None (Contract.numbers reads them). An
-    attribution carries neither."""
+    keys to arrays only the application interprets. Creating a contract
+    accepts a flat dictionary of arrays. Contract.numbers also reads
+    nested entries and scalars. Use Contract.copy to preserve all entries.
+    repr is descriptive text. On readback numbers is None. An attribution
+    carries neither numbers nor repr."""
 
     name: str
     type: str
@@ -671,13 +673,21 @@ class Library:
         return reader.value
 
 
-class Study:
-    """One in-memory study (gamut_exchange*). A view, such as a contract's
-    layout or a request's inputs, reads what its owner holds: it is valid
-    while the owner is, and releasing it releases nothing."""
+class _Handle:
+    """Exactly one Python owner per native handle. A view keeps the owner
+    alive, but cannot outlive an explicit release of that owner."""
+
+    _release: str
+    _what: str
 
     def __init__(self, lib: Library, handle: C.c_void_p, owner: Contract | Request | None = None):
         self._lib, self._h, self._owner = lib, handle, owner
+
+    def __copy__(self):
+        raise TypeError(f"a {self._what} handle cannot be copied")
+
+    def __deepcopy__(self, memo):
+        raise TypeError(f"a {self._what} handle cannot be copied")
 
     def __enter__(self) -> Self:
         return self
@@ -690,18 +700,28 @@ class Study:
             self.release()
 
     def release(self) -> None:
-        """Releases the study, once; later calls do nothing."""
+        """Release the handle once. Releasing a view leaves its owner open."""
         h, self._h = self._h, None
         if h is not None and self._owner is None:
-            self._lib._fn["gamut_exchange_release"](h)
+            self._lib._fn[self._release](h)
 
-    @property
-    def handle(self) -> C.c_void_p:
+    def _live(self) -> C.c_void_p:
         if self._owner is not None:
             self._owner._live()
         if self._h is None:
-            raise ValueError("this study has been released")
+            raise ValueError(f"this {self._what} has been released")
         return self._h
+
+
+class Study(_Handle):
+    """One in-memory study. A contract's layout or a request's inputs
+    give a read-only view of the study held by that owner."""
+
+    _release, _what = "gamut_exchange_release", "study"
+
+    @property
+    def handle(self) -> C.c_void_p:
+        return self._live()
 
     def _call(self, name: str, *args) -> _Error:
         return self._lib.call(name, self.handle, *args)
@@ -1411,42 +1431,17 @@ class Study:
                            [_operation(a.operations[k]) for k in range(a.n_operations)])
 
 
-class _Owner:
-    """A handle released once, by release() or a with block, whose views
-    refuse every call afterwards."""
-
-    _release: str
-    _what: str
+class _Owner(_Handle):
+    """A contract or request which supplies a borrowed view."""
 
     def __init__(self, lib: Library, handle: C.c_void_p, view, viewer: str):
-        self._lib, self._h, self._view = lib, handle, view
+        super().__init__(lib, handle)
+        self._view = view
         try:
             lib.call(viewer, handle, C.byref(view))
         except BaseException:
             self.release()
             raise
-
-    def __enter__(self) -> Self:
-        return self
-
-    def __exit__(self, *exc) -> None:
-        self.release()
-
-    def __del__(self) -> None:
-        if getattr(self, "_h", None) is not None:
-            self.release()
-
-    def release(self) -> None:
-        """Releases the handle and everything its views read, once; later
-        calls do nothing."""
-        h, self._h = self._h, None
-        if h is not None:
-            self._lib._fn[self._release](h)
-
-    def _live(self) -> C.c_void_p:
-        if self._h is None:
-            raise ValueError(f"this {self._what} has been released")
-        return self._h
 
     def _contents(self):
         self._live()

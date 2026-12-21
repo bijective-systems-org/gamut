@@ -6,6 +6,7 @@ gamut.exchange says how to get it."""
 
 from __future__ import annotations
 
+import copy
 import ctypes
 import importlib
 import sys
@@ -236,6 +237,13 @@ def test_views_end_with_their_owner(tmp_path):
         assert "outflow" in layout.names(exchange.QUANTITIES)
     layout = model.layout()
     request = model.prepare_request(runs, np.array([7], dtype=np.int64), "duct-flux", 1)
+    for handle in (runs, model, layout, request, request.inputs()):
+        for duplicate in (copy.copy, copy.deepcopy):
+            with pytest.raises(TypeError, match="handle cannot be copied"):
+                duplicate(handle)
+    assert runs.rows().tolist() == ROWS.tolist()
+    assert model.identity() == ("duct-model", 1)
+    assert "wall" in layout.names(exchange.QUANTITIES)
     model.release()
     model.release()
     with pytest.raises(ValueError, match="contract has been released"):

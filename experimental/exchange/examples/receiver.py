@@ -12,8 +12,8 @@ own order, computes example.duct/1 and publishes prediction.nc. The
 library checks the declarations and publishes; this program alone
 computes.
 
-Exit status: 0 published and read back; 1 nothing published; 2 a usage
-error; 3 published, but not read back as written.
+Exit codes are 0 for a verified prediction, 1 for no prediction published,
+2 for a usage error and 3 for a published prediction that failed readback.
 """
 
 from __future__ import annotations
@@ -182,6 +182,8 @@ def main() -> int:
             claim = result.attribution()
             stored, _ = result.block("heat_flux", rows)
             if (claim is None or claim.model != ("duct-model", 1) or claim.query != ("duct-runs", 1)
+                    or result.text("file_id") != "duct-flux" or result.revision() != (1, None)
+                    or result.text("marking") != MARKING
                     or not np.array_equal(result.rows(), rows)
                     or result.describe("heat_flux")[0] != "W m-2"
                     or stored.shape != flux.shape or stored.tobytes() != flux.tobytes()):
@@ -194,7 +196,7 @@ def main() -> int:
             print(f"  claims model {exchange.safe(model_id)} revision {model_revision}, "
                   f"query {exchange.safe(query_id)} revision {query_revision}")
     except (Declined, exchange.ExchangeError, OSError, TypeError, ValueError) as e:
-        print(f"receiver: {'published, but ' if published else 'nothing published: '}"
+        print(f"receiver: {'prediction published, but ' if published else 'no prediction published: '}"
               f"{exchange.safe(str(e))}", file=sys.stderr)
         return 3 if published else 1
     return 0
