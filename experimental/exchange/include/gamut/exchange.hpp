@@ -14,8 +14,9 @@
 // path.  This header refuses, with no rule, only what C cannot see: a
 // string holding a NUL byte, which C would cut short; values whose shape
 // is not the one the core plans for them, or a moving support's points
-// not arranged [instances, sites, dimensions]; a read into another C++
-// type.  The core decides everything else.
+// not arranged [instances, sites, dimensions]; a correspondence's site IDs
+// in lists of different lengths, which C reads at one count; a read into
+// another C++ type.  The core decides everything else.
 //
 // Values keep their element type (double, float or int64_t) and travel in
 // C order with their shape, the last dimension fastest.  Nothing is
@@ -34,6 +35,7 @@
 #include <gamut/gamut.hpp>
 
 #include <cstdint>
+#include <map>
 #include <optional>
 #include <string>
 #include <type_traits>
@@ -275,6 +277,36 @@ struct Identity {
   int64_t revision = 0;
 };
 
+// The value of a keyed note: text, possibly empty, an int64 or a float64,
+// each kept exactly.
+using Note = std::variant<std::string, int64_t, double>;
+
+// The result a quantity describes, `of`, and how: a statistic, "std" or
+// "quantile" with q, its probability, and optionally the method that
+// obtained it; or with_respect_to, the scalar input of a derivative.  A
+// part not declared is nullopt; "" is a part given, which the core
+// refuses.
+struct Relation {
+  std::string of;
+  std::optional<std::string> statistic{};
+  std::optional<double> q{};
+  std::optional<std::string> method{}, with_respect_to{};
+};
+
+// A field's place in a vector: the vector's name and the coordinate axis,
+// "x", "y" or "z", of its component.
+struct Component {
+  std::string vector, axis;
+};
+
+// The claim that site from_sites[k] of from_support is site to_sites[k] of
+// to_support.  Pairs relate sites by ID; supports of equal size are never
+// matched by position.
+struct Correspondence {
+  std::string from_support, to_support;
+  std::vector<int64_t> from_sites, to_sites;
+};
+
 // --- numbers -----------------------------------------------------------------
 
 // An operation's data dictionary, read by key paths ("a/b" for nested
@@ -474,6 +506,29 @@ class StudyView {
     detail::check(gamut_exchange_get_revision(s_, &has, &number, &has_parent, &parent, &e), e);
     return {has ? std::optional<int64_t>(number) : std::nullopt,
             has_parent ? std::optional<int64_t>(parent) : std::nullopt};
+  }
+  // The keyed notes; the unkeyed note and the marking are read with text().
+  std::map<std::string, Note> notes() const {
+    int64_t n = 0;
+    gamut_error e{};
+    detail::check(gamut_exchange_note_count(s_, &n, &e), e);
+    std::map<std::string, Note> out;
+    std::vector<char> text(GAMUT_EXCHANGE_TEXT_SIZE);
+    for (int64_t i = 0; i < n; ++i) {
+      char key[GAMUT_EXCHANGE_NAME_SIZE] = "";
+      int kind = 0;
+      int64_t integer = 0;
+      double real = 0;
+      detail::check(gamut_exchange_note_at(s_, i, key, sizeof key, &kind, text.data(), text.size(), &integer,
+                                           &real, &e), e);
+      switch (kind) {
+        case GAMUT_EXCHANGE_NOTE_TEXT: out.emplace(key, std::string(text.data())); break;
+        case GAMUT_EXCHANGE_NOTE_INT64: out.emplace(key, integer); break;
+        case GAMUT_EXCHANGE_NOTE_FLOAT64: out.emplace(key, real); break;
+        default: throw Error("", std::string(key) + " is a note of unknown kind " + std::to_string(kind));
+      }
+    }
+    return out;
   }
   int64_t row_count() const {
     int64_t n = 0;
@@ -761,6 +816,51 @@ class StudyView {
     if (has_bounds) out.bounds = std::make_pair(lower, upper);
     return out;
   }
+  // The BitRound mantissa count the producer declared for a result, when
+  // declared.  No value is rounded or checked against it.
+  std::optional<int64_t> round_bits(const std::string& name) const {
+    int present = 0;
+    int64_t bits = 0;
+    gamut_error e{};
+    detail::check(gamut_exchange_quantity_round_bits(s_, find(GAMUT_EXCHANGE_QUANTITIES, name), &present, &bits,
+                                                     &e), e);
+    return present ? std::optional<int64_t>(bits) : std::nullopt;
+  }
+  // The result a quantity describes, when it declares one.
+  std::optional<Relation> relation(const std::string& name) const {
+    char of[GAMUT_EXCHANGE_NAME_SIZE] = "", statistic[GAMUT_EXCHANGE_NAME_SIZE] = "";
+    char method[GAMUT_EXCHANGE_NAME_SIZE] = "", with_respect_to[GAMUT_EXCHANGE_NAME_SIZE] = "";
+    int present = 0, has_q = 0;
+    double q = 0;
+    gamut_error e{};
+    detail::check(gamut_exchange_quantity_relation(s_, find(GAMUT_EXCHANGE_QUANTITIES, name), &present, of,
+                                                   sizeof of, statistic, sizeof statistic, method, sizeof method,
+                                                   &has_q, &q, with_respect_to, sizeof with_respect_to, &e), e);
+    if (!present) return std::nullopt;
+    // C writes "" for a part not declared; the core never holds an empty one.
+    const auto part = [](const char* s) { return *s ? std::optional<std::string>(s) : std::nullopt; };
+    return Relation{of, part(statistic), has_q ? std::optional<double>(q) : std::nullopt, part(method),
+                    part(with_respect_to)};
+  }
+  // A field's vector component, when it declares one.
+  std::optional<Component> component(const std::string& name) const {
+    char vector[GAMUT_EXCHANGE_NAME_SIZE] = "", axis[GAMUT_EXCHANGE_NAME_SIZE] = "";
+    int present = 0;
+    gamut_error e{};
+    detail::check(gamut_exchange_quantity_component(s_, find(GAMUT_EXCHANGE_QUANTITIES, name), &present, vector,
+                                                    sizeof vector, axis, sizeof axis, &e), e);
+    if (!present) return std::nullopt;
+    return Component{vector, axis};
+  }
+  // The group label a time input names as its run group, when it names one.
+  std::optional<std::string> run_group(const std::string& name) const {
+    char label[GAMUT_EXCHANGE_NAME_SIZE] = "";
+    int present = 0;
+    gamut_error e{};
+    detail::check(gamut_exchange_quantity_run_group(s_, find(GAMUT_EXCHANGE_QUANTITIES, name), &present, label,
+                                                    sizeof label, &e), e);
+    return present ? std::optional<std::string>(label) : std::nullopt;
+  }
   RowLabel row_label(const std::string& name) const {
     const int64_t index = find(GAMUT_EXCHANGE_ROW_LABELS, name);
     char role[GAMUT_EXCHANGE_NAME_SIZE] = "";
@@ -790,6 +890,29 @@ class StudyView {
       out.codes = std::vector<int64_t>();
     }
     std::visit(codes, out.codes);
+    return out;
+  }
+  // The group label the study names as its generalisation group, when it
+  // names one.
+  std::optional<std::string> generalisation_group() const {
+    char label[GAMUT_EXCHANGE_NAME_SIZE] = "";
+    int present = 0;
+    gamut_error e{};
+    detail::check(gamut_exchange_get_generalisation_group(s_, &present, label, sizeof label, &e), e);
+    return present ? std::optional<std::string>(label) : std::nullopt;
+  }
+  // A correspondence, its pairs in stored order.
+  Correspondence correspondence(const std::string& name) const {
+    const int64_t index = find(GAMUT_EXCHANGE_CORRESPONDENCES, name);
+    char from[GAMUT_EXCHANGE_NAME_SIZE] = "", to[GAMUT_EXCHANGE_NAME_SIZE] = "";
+    int64_t n = 0;
+    gamut_error e{};
+    detail::check(gamut_exchange_correspondence(s_, index, nullptr, 0, from, sizeof from, to, sizeof to, &n, &e),
+                  e);
+    Correspondence out{from, to, std::vector<int64_t>(static_cast<size_t>(n)),
+                       std::vector<int64_t>(static_cast<size_t>(n))};
+    detail::check(gamut_exchange_correspondence_pairs(s_, index, out.from_sites.data(), out.to_sites.data(), n, &e),
+                  e);
     return out;
   }
   // What a prediction from a contract claims made it; none for any other
@@ -968,6 +1091,27 @@ class Study : public StudyView {
     detail::check(gamut_exchange_set_text(handle(), detail::text(key, "the key"),
                                           detail::text_or_null(value, key.c_str()), &e), e);
   }
+  // Replaces every keyed note; an empty map clears them.  A key never
+  // sets the marking or other text().
+  void set_notes(const std::map<std::string, Note>& notes) {
+    std::vector<gamut_exchange_note> given;
+    given.reserve(notes.size());
+    for (const auto& [key, value] : notes) {
+      gamut_exchange_note n{detail::text(key, "a note's key"), GAMUT_EXCHANGE_NOTE_TEXT, nullptr, 0, 0.0};
+      if (const auto* s = std::get_if<std::string>(&value)) {
+        n.text = detail::text(*s, "a note's text");
+      } else if (const auto* i = std::get_if<int64_t>(&value)) {
+        n.kind = GAMUT_EXCHANGE_NOTE_INT64;
+        n.integer = *i;
+      } else {
+        n.kind = GAMUT_EXCHANGE_NOTE_FLOAT64;
+        n.real = std::get<double>(value);
+      }
+      given.push_back(n);
+    }
+    gamut_error e{};
+    detail::check(gamut_exchange_set_notes(handle(), given.data(), detail::count(given.size()), &e), e);
+  }
   void set_revision(int64_t revision, std::optional<int64_t> parent = std::nullopt) {
     gamut_error e{};
     detail::check(gamut_exchange_set_revision(handle(), revision, parent ? 1 : 0, parent.value_or(0), &e), e);
@@ -1070,6 +1214,19 @@ class Study : public StudyView {
     gamut_error e{};
     detail::check(gamut_exchange_add_index_axis(handle(), detail::text(name, "the name"), length, &e), e);
   }
+  // Pair k claims that site from_sites[k] of from_support is site
+  // to_sites[k] of to_support.
+  void add_correspondence(const std::string& name, const std::string& from_support, const std::string& to_support,
+                          const std::vector<int64_t>& from_sites, const std::vector<int64_t>& to_sites) {
+    if (from_sites.size() != to_sites.size())
+      throw Error("", name + ": " + std::to_string(from_sites.size()) + " from site IDs and " +
+                          std::to_string(to_sites.size()) + " to site IDs given; each pair holds one of each");
+    gamut_error e{};
+    detail::check(gamut_exchange_add_correspondence(handle(), detail::text(name, "the name"),
+                                                    detail::text(from_support, "the from support"),
+                                                    detail::text(to_support, "the to support"), from_sites.data(),
+                                                    to_sites.data(), detail::count(from_sites.size()), &e), e);
+  }
 
   // The shape the core requires of a quantity's values, checked as adding
   // it would check the declaration, without changing the study.
@@ -1133,6 +1290,39 @@ class Study : public StudyView {
     detail::check(gamut_exchange_declare_input(handle(), detail::text(name, "the name"),
                                                detail::text(role, "the role"), 1, lower, upper, &e), e);
   }
+  // Records a result's BitRound mantissa count; nullopt clears it.  No
+  // value is rounded.
+  void set_round_bits(const std::string& name, std::optional<int64_t> bits) {
+    gamut_error e{};
+    detail::check(gamut_exchange_set_round_bits(handle(), detail::text(name, "the name"), bits ? 1 : 0,
+                                                bits.value_or(0), &e), e);
+  }
+  // Declares the result a quantity describes, replacing any relation it
+  // had; nullopt clears it.
+  void set_relation(const std::string& name, const std::optional<Relation>& relation) {
+    const Relation r = relation.value_or(Relation{});
+    gamut_error e{};
+    detail::check(gamut_exchange_set_relation(handle(), detail::text(name, "the name"),
+                                              relation ? detail::text(r.of, "of") : nullptr,
+                                              detail::text_or_null(r.statistic, "the statistic"),
+                                              detail::text_or_null(r.method, "the method"), r.q ? 1 : 0,
+                                              r.q.value_or(0.0),
+                                              detail::text_or_null(r.with_respect_to, "with_respect_to"), &e), e);
+  }
+  // Names a field's vector and component axis; nullopt clears both.
+  void set_component(const std::string& name, const std::optional<Component>& component) {
+    gamut_error e{};
+    detail::check(gamut_exchange_set_component(handle(), detail::text(name, "the name"),
+                                               component ? detail::text(component->vector, "the vector") : nullptr,
+                                               component ? detail::text(component->axis, "the axis") : nullptr, &e),
+                  e);
+  }
+  // Names a group label as a time input's run group; nullopt clears it.
+  void set_run_group(const std::string& name, const std::optional<std::string>& label) {
+    gamut_error e{};
+    detail::check(gamut_exchange_set_run_group(handle(), detail::text(name, "the name"),
+                                               detail::text_or_null(label, "the label"), &e), e);
+  }
   // codes: a position in categories per row, int32_t or int64_t, the
   // width stored.  role "group", "categorical", "split" or "status".
   template <class C>
@@ -1144,6 +1334,13 @@ class Study : public StudyView {
     detail::check(gamut_exchange_add_row_label(handle(), detail::text(name, "the name"),
                                                detail::text(role, "the role"), c.data(), detail::count(c.size()),
                                                detail::dtype<C>(), codes.data(), detail::count(codes.size()), &e),
+                  e);
+  }
+  // Names a group label as the study's generalisation group; nullopt
+  // clears it.
+  void set_generalisation_group(const std::optional<std::string>& label) {
+    gamut_error e{};
+    detail::check(gamut_exchange_set_generalisation_group(handle(), detail::text_or_null(label, "the label"), &e),
                   e);
   }
 

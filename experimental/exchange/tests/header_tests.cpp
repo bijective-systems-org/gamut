@@ -2,14 +2,16 @@
 // linked to the shared library as a program using it would be: a first
 // study read back exactly, the shapes the core plans and the header holds
 // values to, zero and mixed shapes, refusals that change nothing, moving
-// and changing geometry with its cells and fields, and a model contract
-// inspected and applied, with the lifetimes of what each object owns.
+// and changing geometry with its cells and fields, the declarations a study
+// makes about its quantities, and a model contract inspected and applied,
+// with the lifetimes of what each object owns.
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <limits>
+#include <map>
 #include <optional>
 #include <string>
 #include <type_traits>
@@ -530,6 +532,137 @@ void test_geometry() {
   CHECK(empty.selection("none", {}).row_offsets == std::vector<int64_t>{0});
 }
 
+// --- declarations -----------------------------------------------------------------
+
+// Keyed notes, declared precision, relations, vector components, group
+// links and a correspondence: absent until declared, an empty string never
+// taken for absence, refused whole, cleared, and read back exactly.  Both
+// supports hold three sites and the axis three positions, so no declaration
+// can be matched by its size.
+void test_declarations() {
+  const gamut_test::ScratchDir scratch("exchange_header_declarations");
+  const std::string path = scratch.file("declared.nc");
+  const std::vector<double> three = {1.0, 2.0, 3.0};
+  const std::vector<double> nine = {0, 1, 2, 3, 4, 5, 6, 7, 8};
+  const std::map<std::string, gx::Note> notes = {{"count", kLargeRow},
+                                                 {"empty", std::string()},
+                                                 {"gain", 0.1},
+                                                 {"marking", std::string("a key, not the marking")},
+                                                 {"operator", std::string("rig 2")}};
+  // Pairs by ID: inner's 2^53 + 1 is outer's 4, never its first site.
+  const std::vector<int64_t> from = {kLargeRow, 1, 2}, to = {4, 6, kLargeRow};
+  {
+    gx::Study s;
+    s.set_text("marking", kMarking);
+    s.set_rows({5, kLargeRow, 9});
+    s.add_row_label("batch", "group", {"a", "b"}, std::vector<int32_t>{0, 1, 0});
+    s.add_row_label("outcome", "status", {"ok"}, std::vector<int32_t>{0, 0, 0});
+    s.add_support("inner", "m", 2, {1, 2, kLargeRow}, {0, 0, 1, 0, 0, 1});
+    s.add_support("outer", "m", 2, {kLargeRow, 4, 6}, {0, 0, 2, 0, 0, 2});
+    s.add_index_axis("k", 3);
+    s.add_typed_quantity("time", "s", {3}, three);
+    s.declare_input("time", "time");
+    s.add_typed_quantity("speed", "m/s", {3}, three);
+    s.declare_input("speed", "condition");
+    s.add_typed_quantity("p", "Pa", {3, 3}, nine, {"k"});
+    s.add_typed_quantity("p_node", "Pa", {3, 3}, nine, {}, "inner");
+    s.add_typed_quantity("p_std", "Pa", {3, 3}, nine, {"k"});
+    s.add_typed_quantity("p_q90", "Pa", {3, 3}, nine, {"k"});
+    s.add_typed_quantity("dp_dspeed", "Pa s m-1", {3, 3}, nine, {"k"});
+    s.add_typed_quantity("u", "m/s", {3, 3}, nine, {}, "inner");
+    s.add_typed_quantity("v", "m/s", {3, 3}, nine, {}, "inner");
+
+    CHECK(s.notes().empty() && !s.round_bits("p") && !s.relation("p_std") && !s.component("u"));
+    CHECK(!s.run_group("time") && !s.generalisation_group() && s.count(GAMUT_EXCHANGE_CORRESPONDENCES) == 0);
+
+    s.set_notes({{"old", int64_t{1}}});
+    s.set_notes(notes);   // the whole set replaced
+    CHECK(refused([&] { s.set_notes({{"gamut_note", std::string("x")}}); }) == "X3");
+    CHECK(refused([&] { s.set_notes({{"bad", std::string("a\0b", 3)}}); }) == "error");
+    CHECK(s.notes() == notes && s.text("marking") == std::optional<std::string>(kMarking));
+
+    CHECK(refused([&] { s.set_round_bits("p", 52); }) == "X2");       // float64 keeps 51 at most
+    CHECK(refused([&] { s.set_round_bits("speed", 20); }) == "X2");   // an input
+    s.set_round_bits("p_node", 12);
+    s.set_round_bits("p_node", std::nullopt);
+    s.set_round_bits("p", 20);
+    CHECK(s.round_bits("p") == std::optional<int64_t>(20) && !s.round_bits("p_node") && !s.round_bits("speed"));
+
+    // The same extents on sites, not on the axis k, describe nothing.
+    CHECK(refused([&] { s.set_relation("p_std", gx::Relation{"p_node", "std"}); }) == "X3");
+    CHECK(refused([&] { s.set_relation("p_std", gx::Relation{"p", ""}); }) == "X2");
+    CHECK(refused([&] { s.set_relation("p_q90", gx::Relation{"p", "quantile"}); }) == "X2");   // no q
+    CHECK(!s.relation("p_std") && !s.relation("p_q90"));
+    s.set_relation("p_std", gx::Relation{"p", "std"});
+    s.set_relation("p_std", std::nullopt);
+    CHECK(!s.relation("p_std"));
+    s.set_relation("p_std", gx::Relation{"p", "std"});
+    s.set_relation("p_q90", gx::Relation{"p", "quantile", 0.9, "bootstrap"});
+    s.set_relation("dp_dspeed", gx::Relation{"p", std::nullopt, std::nullopt, std::nullopt, "speed"});
+
+    CHECK(refused([&] { s.set_component("u", gx::Component{"velocity", "z"}); }) == "X3");   // a plane support
+    CHECK(refused([&] { s.set_component("u", gx::Component{"velocity", ""}); }) == "X2");
+    CHECK(refused([&] { s.set_component("p", gx::Component{"velocity", "x"}); }) == "X2");   // not a field
+    s.set_component("p_node", gx::Component{"pressure", "x"});
+    s.set_component("p_node", std::nullopt);
+    s.set_component("u", gx::Component{"velocity", "x"});
+    s.set_component("v", gx::Component{"velocity", "y"});
+    CHECK(!s.component("p_node"));
+
+    CHECK(refused([&] { s.set_run_group("speed", "batch"); }) == "X2");   // not a time input
+    CHECK(refused([&] { s.set_run_group("time", "outcome"); }) == "X3");  // not a group label
+    CHECK(refused([&] { s.set_generalisation_group(""); }) == "X3");
+    s.set_run_group("time", "batch");
+    s.set_generalisation_group("batch");
+    s.set_generalisation_group(std::nullopt);
+    CHECK(!s.generalisation_group());
+    s.set_generalisation_group("batch");
+
+    CHECK(refused([&] { s.add_correspondence("same", "inner", "outer", from, {4, 6}); }) == "error");
+    CHECK(refused([&] { s.add_correspondence("same", "inner", "outer", {7}, {4}); }) == "X7");
+    CHECK(refused([&] { s.add_correspondence("same", "inner", "inner", from, from); }) == "X7");
+    CHECK(s.count(GAMUT_EXCHANGE_CORRESPONDENCES) == 0);
+    s.add_correspondence("same", "inner", "outer", from, to);
+    CHECK(published_notice(s.create(path)));
+  }
+
+  gx::Study opened = gx::open(path);
+  const gx::StudyView s = opened;
+  CHECK(s.notes() == notes && s.text("marking") == std::optional<std::string>(kMarking) && !s.text("note"));
+  CHECK(s.round_bits("p") == std::optional<int64_t>(20) && !s.round_bits("p_node") && !s.round_bits("p_std"));
+
+  const std::optional<gx::Relation> spread = s.relation("p_std");
+  CHECK(spread && spread->of == "p" && spread->statistic == std::optional<std::string>("std"));
+  CHECK(spread && !spread->q && !spread->method && !spread->with_respect_to);
+  const std::optional<gx::Relation> q90 = s.relation("p_q90");
+  CHECK(q90 && q90->of == "p" && q90->statistic == std::optional<std::string>("quantile"));
+  CHECK(q90 && q90->q == std::optional<double>(0.9) && q90->method == std::optional<std::string>("bootstrap") &&
+        !q90->with_respect_to);
+  const std::optional<gx::Relation> slope = s.relation("dp_dspeed");
+  CHECK(slope && slope->of == "p" && !slope->statistic && !slope->q && !slope->method);
+  CHECK(slope && slope->with_respect_to == std::optional<std::string>("speed"));
+  CHECK(!s.relation("p") && !s.relation("p_node"));
+
+  const std::optional<gx::Component> u = s.component("u"), v = s.component("v");
+  CHECK(u && u->vector == "velocity" && u->axis == "x");
+  CHECK(v && v->vector == "velocity" && v->axis == "y");
+  CHECK(!s.component("p_node") && !s.component("p"));
+
+  CHECK(s.run_group("time") == std::optional<std::string>("batch") && !s.run_group("speed"));
+  CHECK(s.generalisation_group() == std::optional<std::string>("batch"));
+
+  CHECK(s.names(GAMUT_EXCHANGE_CORRESPONDENCES) == std::vector<std::string>{"same"});
+  const gx::Correspondence same = s.correspondence("same");
+  CHECK(same.from_support == "inner" && same.to_support == "outer");
+  CHECK(same.from_sites == from && same.to_sites == to);
+  CHECK(refused([&] { s.correspondence("inner"); }) != "");
+
+  // A study read from a file is not changed by a builder.
+  CHECK(refused([&] { opened.set_round_bits("p", 10); }) == "error");
+  CHECK(refused([&] { opened.set_notes({}); }) == "error");
+  CHECK(opened.round_bits("p") == std::optional<int64_t>(20) && opened.notes() == notes);
+}
+
 // --- a model contract -------------------------------------------------------------
 
 // A duct model: wall (float32, three stations) and speed in that order
@@ -758,6 +891,7 @@ int main() {
     test_revision();
     test_shapes();
     test_geometry();
+    test_declarations();
     test_contract_request();
   } catch (const std::exception& e) {
     ++g_failures;
