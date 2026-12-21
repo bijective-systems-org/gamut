@@ -1718,9 +1718,20 @@ def common_axes(root):
         path = root / f"array-{length}.gamut"
         with gamut.create(str(path), writer=WRITER, arrays={name: wall}, scalars={"load": "N"}) as f:
             f.add_run({name: [280., 310.], "load": 1.})
-        _, blocked = inspected(path)
-        expected = set() if length == 125 else {b"/" + name.encode()}
-        check(blocked == expected, f"axis name limit: blocked {sorted(blocked)}")
+        if length == 125:
+            draft = root / "long-axis.nc"
+            copy = root / "long-axis.gamut"
+            _, receipt = succeeds("lift", path, draft, NEW_ID, records=RECEIPT - {"copy_bytes"})
+            with h5py.File(draft) as f:
+                check(text(f[name].attrs["gamut_axes"]) == name + "_d1", "axis name truncated")
+            succeeds("restore", path, draft, copy, receipt["source_bytes"][1],
+                     receipt["draft_bytes"][1], records=RECEIPT)
+            with gamut.open(str(copy)) as f:
+                check(np.array_equal(f.get_array(name), [[280., 310.]]), "long name round trip")
+        else:
+            _, blocked = inspected(path)
+            check(blocked == {b"/" + name.encode()}, f"axis name limit: blocked {sorted(blocked)}")
+            refused("lift", path, out, NEW_ID, code=2, target=out)
 
 
 if __name__ == "__main__":
