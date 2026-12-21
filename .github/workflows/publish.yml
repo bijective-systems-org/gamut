@@ -172,7 +172,8 @@ jobs:
         env:
           MACOSX_DEPLOYMENT_TARGET: '11.0'
         run: |
-          version=$(sed -n 's/^project(gamut VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)
+          version=$(sed -n 's/^version = "\([^"]*\)"$/\1/p' pyproject.toml)
+          test -n "$version"
           core=gamut-core-$version-${{ matrix.platform }}
           echo "CORE=$core" >> "$GITHUB_ENV"
           mkdir dist

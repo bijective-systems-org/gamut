@@ -6,8 +6,8 @@ The library every language uses is a C++ core behind a C interface,
 interface with the names of the Python package, exceptions for errors and
 standard containers for data; C programs, and other languages that call C,
 use `gamut.h` directly. Both are installed with the library
-([installing](../install.md)); with CMake, `find_package(gamut)`
-and `gamut::gamut` are all a project needs.
+([installing](../install.md)). For this checkout, use
+`find_package(gamut 3.0 REQUIRED)` and link to `gamut::gamut`.
 
 An example written in C++ has a C++ tab, quoted from a program in
 `examples/cpp`; the [examples](../guide/README.md) say which are.

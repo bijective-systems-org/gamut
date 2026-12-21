@@ -10,9 +10,15 @@ end
 addon = matlab.addons.install(toolbox);
 cleanup = onCleanup(@() uninstall(addon));
 fprintf('installed %s %s; the gateway is %s\n', addon.Name, addon.Version, which('gamut_mex'));
+% MATLAB records only the numeric version. The installed core must also
+% match the development suffix, when this checkout has one.
+root = fileparts(fileparts(fileparts(mfilename('fullpath'))));
+project = fileread(fullfile(root, 'pyproject.toml'));
+version = regexp(project, '(?m)^version = "([^"]+)"', 'tokens', 'once');
+number = regexprep(version{1}, '\.dev\d+$', '');
 core = gamut_mex('version');
-if ~strcmp(core, addon.Version)
-    error('gamut:tests', 'the toolbox is version %s and its core %s', addon.Version, core);
+if ~strcmp(core, version{1}) || ~strcmp(addon.Version, number)
+    error('gamut:tests', 'expected Gamut %s, found toolbox %s with core %s', version{1}, addon.Version, core);
 end
 
 folder = tempname;
