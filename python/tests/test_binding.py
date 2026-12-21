@@ -4,6 +4,8 @@ the format holds, written with the library and read back with it."""
 from __future__ import annotations
 
 import os
+import subprocess
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -313,6 +315,47 @@ def test_notes_private_and_units_as_declared(tmp_path):
 def test_library_path_names_the_loaded_core():
     path = Path(gamut.library_path())
     assert path.is_file() and path.name == gamut._lib._library_name()
+
+
+def test_the_core_is_named_and_versioned_for_its_major_version():
+    # Gamut 2 looks for these names, beside it and in build/: it never finds this core.
+    assert gamut._lib._library_name() not in {"libgamut.so", "libgamut.dylib", "gamut.dll"}
+    assert gamut._lib.version().split(".")[0] == str(gamut._lib.MAJOR)
+    gamut._lib._check_major("core", f"{gamut._lib.MAJOR}.0.0.dev0")
+    gamut._lib._check_major("core", f"{gamut._lib.MAJOR}.1.0")
+
+
+@pytest.mark.parametrize("version", ["2.3.2", "30.0.0", "", "unknown"])
+def test_a_core_of_another_major_version_is_refused(version):
+    with pytest.raises(ImportError, match="GAMUT_LIBRARY") as refused:
+        gamut._lib._check_major("/elsewhere/libgamut.so", version)
+    assert f"/elsewhere/libgamut.so is the Gamut {version} core" in str(refused.value)
+
+
+def _import_gamut_with(library: str) -> subprocess.CompletedProcess:
+    """`import gamut` in a new process whose GAMUT_LIBRARY is `library`."""
+    env = dict(os.environ, GAMUT_LIBRARY=library)
+    package = Path(__file__).resolve().parents[1]
+    if Path(gamut.__file__).resolve().is_relative_to(package):
+        env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(package), env.get("PYTHONPATH")]))
+    return subprocess.run([sys.executable, "-c", "import gamut"], env=env, capture_output=True,
+                          text=True, timeout=120)
+
+
+def test_an_explicit_library_that_is_missing_is_refused_on_import(tmp_path):
+    result = _import_gamut_with(str(tmp_path / gamut._lib._library_name()))
+    assert result.returncode != 0
+    assert "could not be loaded" in result.stderr and "GAMUT_LIBRARY" in result.stderr
+
+
+def test_an_explicit_library_that_is_not_a_core_is_refused_on_import():
+    import _ctypes
+    other = getattr(_ctypes, "__file__", None)     # a shared library with no gamut_version
+    if other is None:
+        pytest.skip("this Python's ctypes is built in, not a shared library")
+    result = _import_gamut_with(other)
+    assert result.returncode != 0
+    assert "is not a Gamut core library: it has no gamut_version" in result.stderr
 
 
 def test_portion_marking_is_free_text_under_64_kib(tmp_path):

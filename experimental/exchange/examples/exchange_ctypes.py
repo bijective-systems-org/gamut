@@ -370,7 +370,7 @@ def _strings(encoded: list[bytes]):
 
 
 class Library:
-    """The built shared library (libgamut), loaded from an explicit path."""
+    """The built shared library (libgamut3), loaded from an explicit path."""
 
     def __init__(self, path: str | os.PathLike[str]):
         full = os.path.abspath(os.fspath(path))

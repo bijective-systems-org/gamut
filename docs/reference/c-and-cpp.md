@@ -13,8 +13,11 @@ An example written in C++ has a C++ tab, quoted from a program in
 `examples/cpp`; the [examples](../guide/README.md) say which are.
 [`models.cpp`](https://github.com/bijective-systems-org/gamut/blob/main/examples/cpp/models.cpp)
 evaluates a model fitted in Python. Without CMake, one builds as
-`c++ -std=c++17 run_table.cpp -I<prefix>/include -L<prefix>/lib -lgamut
--o run_table`, `<prefix>` being where the library is installed.
+`c++ -std=c++17 run_table.cpp -I<prefix>/include -L<prefix>/lib -lgamut3
+-o run_table`, `<prefix>` being where the library is installed. The
+library is named for its major version (`libgamut3.so`,
+`libgamut3.dylib`, `gamut3.dll`), so a program built against Gamut 3
+never loads a core of another major version.
 
 ## C++
 
@@ -118,7 +121,8 @@ check its dimensions yourself. Finish with `gamut_evaluation_finish`.
 Freeing an unfinished evaluation removes its output.
 
 An older core without this entry point cannot guarantee that your
-application supplies every prediction. Link to the core from this build.
+application supplies every prediction. Link to `gamut3`; no Gamut 2
+core has that name.
 The former `gamut_evaluation_begin` remains for existing binaries.
 
 For old files, `gamut_nearest_check` and `gamut_nearest_output_size`
@@ -229,7 +233,7 @@ cp at the top of the cylinder, run by run: -3.00 -2.69 -2.39 -2.10 -1.83 -1.57 -
   `GAMUT_STATIC_HDF5` carries its own HDF5, so a program that also links
   HDF5 never meets a second copy.
 
-Build it: `cc one_mesh.c -I<prefix>/include -L<prefix>/lib -lgamut -lm`.
+Build it: `cc one_mesh.c -I<prefix>/include -L<prefix>/lib -lgamut3 -lm`.
 The full program is [`examples/c/one_mesh.c`](https://github.com/bijective-systems-org/gamut/blob/main/examples/c/one_mesh.c).
 
 Next: [Rust](rust.md).

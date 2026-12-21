@@ -40,6 +40,13 @@ fn polar(path: &str) -> Result<(), gamut::Error> {
 }
 
 #[test]
+fn the_linked_core_is_of_this_crates_major_version() {
+    // The crate links the core by its major version's name (gamut3); the
+    // core it found says the same.
+    assert_eq!(gamut::version().split('.').next(), Some(env!("CARGO_PKG_VERSION_MAJOR")));
+}
+
+#[test]
 fn reads_come_back_as_written() {
     let dir = Folder::new("reads");
     let path = dir.path("polar.gamut");

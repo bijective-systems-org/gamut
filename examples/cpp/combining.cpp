@@ -6,7 +6,7 @@
 // keeping its identity. examples/09_combining_files.py and the MATLAB and
 // Julia examples are the same program and print the same lines.
 //
-//   c++ -std=c++17 combining.cpp -I<prefix>/include -L<prefix>/lib -lgamut -o combining
+//   c++ -std=c++17 combining.cpp -I<prefix>/include -L<prefix>/lib -lgamut3 -o combining
 #include <algorithm>
 #include <cstdio>
 #include <string>

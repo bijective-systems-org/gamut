@@ -85,6 +85,7 @@ bounds or on one, negative below them, positive above.
   Gamut calls it with the stored numbers when you ask for predictions.
   To inspect just the numbers, use `GamutFile.model_numbers(study, id)`.
 - `GamutFile.library_path()` names the core library in use, set by
-  `GAMUT_LIBRARY`.
+  `GAMUT_LIBRARY`. The package calls a core only when its version is
+  3.x, and says so otherwise.
 
 Next: [C++ and C](c-and-cpp.md).

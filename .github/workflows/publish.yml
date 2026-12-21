@@ -157,10 +157,10 @@ jobs:
         include:
           # The Linux gateway is built on the oldest runner: built on glibc
           # 2.38 or later it would ask for symbols older systems lack.
-          - {platform: linux-x86_64, os: ubuntu-22.04, library: lib/libgamut.so, mex: mexa64}
-          - {platform: macos-arm64, os: macos-15, library: lib/libgamut.dylib, mex: mexmaca64}
+          - {platform: linux-x86_64, os: ubuntu-22.04, library: lib/libgamut3.so, mex: mexa64}
+          - {platform: macos-arm64, os: macos-15, library: lib/libgamut3.dylib, mex: mexmaca64}
           - {platform: macos-x86_64, os: macos-15-intel}
-          - {platform: windows-x86_64, os: windows-2022, library: bin/gamut.dll, mex: mexw64}
+          - {platform: windows-x86_64, os: windows-2022, library: bin/gamut3.dll, mex: mexw64}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
@@ -220,8 +220,8 @@ jobs:
           name: gateway-${{ matrix.platform }}
           path: |
             matlab/gamut_mex.${{ matrix.mex }}
-            matlab/libgamut.*
-            matlab/gamut.dll
+            matlab/libgamut3.*
+            matlab/gamut3.dll
           if-no-files-found: error
 
   toolbox:

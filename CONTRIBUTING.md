@@ -40,6 +40,10 @@ cmake --build build -j2
 (cd build && ./header_tests)
 ```
 
+The library is named for its major version: `build/libgamut3.so`
+(`libgamut3.dylib` on macOS, `gamut3.dll` on Windows). Python and Julia
+load only a core whose `gamut_version` has that major version, and
+`build_mex` takes only a library of that name.
 Python finds the core in `build/` when run from the checkout:
 
 ```bash
@@ -58,7 +62,7 @@ the JSON package in its environment):
 ```bash
 julia --project=julia -e 'include("julia/test/runtests.jl")'
 python corpus/generate.py /tmp/corpus
-GAMUT_LIBRARY=build/libgamut.so python corpus/check.py /tmp/corpus
+GAMUT_LIBRARY=build/libgamut3.so python corpus/check.py /tmp/corpus
 julia --project=<an environment with JSON and GamutFile> julia/test/check_corpus.jl /tmp/corpus
 ```
 

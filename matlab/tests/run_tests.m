@@ -21,6 +21,10 @@ failures = 0; checks = 0;
         fclose(fid);
     end
 
+% The gateway links the core by its major version's name (libgamut3,
+% gamut3.dll), and the core it loaded reports that major version.
+ok(strncmp(gamut_mex('version'), '3.', 2), 'the gateway calls a 3.x core');
+
 % The C argument must carry the requested precision exactly.
 for bits = {2^32 + 10, -2^32 + 3, 4.5, true, [2 3]}
     name = fullfile(tmp, 'precision.gamut');

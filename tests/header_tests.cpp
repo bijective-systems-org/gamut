@@ -273,7 +273,8 @@ void test_copies_and_errors() {
   }
   CHECK(refused([] { gamut::open("unfinished.gamut"); }) != "");
   CHECK(gamut::format() == "gamut/1");
-  CHECK(!gamut::version().empty());
+  // The library named for a major version reports that major version.
+  CHECK(gamut::version().rfind(std::to_string(GAMUT_TEST_MAJOR) + ".", 0) == 0);
 }
 
 void test_integers_batches_and_reads() {

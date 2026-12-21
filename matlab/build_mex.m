@@ -1,15 +1,17 @@
 function build_mex(library)
 %BUILD_MEX Builds the MATLAB gateway to the Gamut core.
 %   build_mex                 % uses the core built in <checkout>/build
-%   build_mex(library)        % a libgamut.dylib, libgamut.so or gamut.dll
+%   build_mex(library)        % a libgamut3.dylib, libgamut3.so or gamut3.dll
 %
 %   The core library is copied beside the gateway, so this folder is all
-%   MATLAB needs on its path. A core built with GAMUT_STATIC_HDF5 (as the
+%   MATLAB needs on its path. The gateway links the core by its file's
+%   name, which carries the major version, so it never loads a core of
+%   another major version. A core built with GAMUT_STATIC_HDF5 (as the
 %   Python wheels are) carries its own HDF5 and never meets MATLAB's.
 %   Needs a C++ compiler that `mex -setup C++` accepts.
 here = fileparts(mfilename('fullpath'));
+names = {'libgamut3.dylib', 'libgamut3.so', 'gamut3.dll'};
 if nargin < 1 || isempty(library)
-    names = {'libgamut.dylib', 'libgamut.so', 'gamut.dll'};
     library = '';
     for k = 1:numel(names)
         candidate = fullfile(here, '..', 'build', names{k});
@@ -27,17 +29,20 @@ library = char(library);
 if ~isfile(library)
     error('gamut:usage', 'no file %s', library);
 end
-[libdir, ~, ext] = fileparts(library);
+[libdir, base, ext] = fileparts(library);
+if ~any(strcmp([base ext], names))
+    error('gamut:usage', ['%s is not named as a Gamut 3 core; give the %s ' ...
+        'built from this checkout'], library, strjoin(names, ', '));
+end
 copyfile(library, here);
 if ~strcmp(ext, '.dll')
     % Keep the library's own name for the loader (and its link name).
-    [~, base] = fileparts(library);
     linkname = regexprep(base, '^lib', '');
 else
-    linkname = 'gamut';
-    implib = fullfile(libdir, 'gamut.lib');
-    if ~isfile(implib)   % an installed core keeps the DLL in bin/ and gamut.lib in lib/
-        implib = fullfile(libdir, '..', 'lib', 'gamut.lib');
+    linkname = base;
+    implib = fullfile(libdir, [base '.lib']);
+    if ~isfile(implib)   % an installed core keeps the DLL in bin/ and its .lib in lib/
+        implib = fullfile(libdir, '..', 'lib', [base '.lib']);
     end
 end
 include = fullfile(here, '..', 'include');
@@ -53,7 +58,7 @@ elseif isunix
             'LDFLAGS=$LDFLAGS -Wl,-rpath,''$ORIGIN'''}];
 else
     if ~isfile(implib)
-        error('gamut:usage', 'no import library gamut.lib beside %s or in ..\\lib', library);
+        error('gamut:usage', 'no import library %s.lib beside %s or in ..\\lib', base, library);
     end
     args = [args, {'COMPFLAGS=$COMPFLAGS /std:c++17', implib}];
 end

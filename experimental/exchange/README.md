@@ -46,10 +46,10 @@ on macOS, supply your HDF5 installation directory.
 ```bash
 cmake -S . -B build -DGAMUT_EXPERIMENTAL_EXCHANGE=ON -DHDF5_ROOT=/path/to/hdf5
 cmake --build build -j2
-python3 experimental/exchange/examples/quickstart.py build/libgamut.dylib
+python3 experimental/exchange/examples/quickstart.py build/libgamut3.dylib
 ```
 
-On Linux the library is `build/libgamut.so`.
+On Linux the library is `build/libgamut3.so`.
 
 [quickstart.py](examples/quickstart.py) writes three scalar observations
 without any support, reopens the file and reads the IDs, values and units
@@ -76,7 +76,7 @@ reader to call. Try the study from the quickstart and a model that takes
 three wall temperatures per run. Choose a new directory for the files.
 
 ```bash
-python3 experimental/exchange/examples/quickstart.py build/libgamut.dylib --out incoming
+python3 experimental/exchange/examples/quickstart.py build/libgamut3.dylib --out incoming
 build/exchange_model_inputs incoming/duct.nc
 build/exchange_identify incoming/observations.nc
 build/exchange_identify incoming/duct.nc
@@ -111,7 +111,7 @@ Gamut records the text. Your application decides how to handle the file.
 on a probe, alongside its serial number and gain.
 
 ```bash
-python3 experimental/exchange/examples/notes.py build/libgamut.dylib
+python3 experimental/exchange/examples/notes.py build/libgamut3.dylib
 ```
 
 ```text
@@ -143,7 +143,7 @@ In [precision.py](examples/precision.py), two solvers report identical
 pressures. Only the inlet solver reports rounding its results.
 
 ```bash
-python3 experimental/exchange/examples/precision.py build/libgamut.dylib
+python3 experimental/exchange/examples/precision.py build/libgamut3.dylib
 ```
 
 ```text
@@ -166,7 +166,7 @@ category names, check that each run is wholly in one partition, then
 select the latest time in the held-out run.
 
 ```bash
-python3 experimental/exchange/examples/runs.py build/libgamut.dylib
+python3 experimental/exchange/examples/runs.py build/libgamut3.dylib
 ```
 
 ```text
@@ -189,7 +189,7 @@ probability. It requires one match, checks the units and reads the
 limit once for the whole study. A value equal to the limit passes.
 
 ```bash
-python3 experimental/exchange/examples/limits.py build/libgamut.dylib
+python3 experimental/exchange/examples/limits.py build/libgamut3.dylib
 ```
 
 ```text
@@ -202,7 +202,7 @@ comparison and checks that every row has a value.
 ## Fixed axes and missing values
 
 ```bash
-python3 experimental/exchange/examples/vibration.py build/libgamut.dylib
+python3 experimental/exchange/examples/vibration.py build/libgamut3.dylib
 ```
 
 [vibration.py](examples/vibration.py) writes a synthetic bench study
@@ -246,7 +246,7 @@ the support named by `temperature` and look up the site at the same
 position in its array.
 
 ```bash
-python3 experimental/exchange/examples/probes.py build/libgamut.dylib
+python3 experimental/exchange/examples/probes.py build/libgamut3.dylib
 ```
 
 ```text
@@ -264,7 +264,7 @@ an edge. Pressure is measured at five sites. The two shared corners
 each have one reading.
 
 ```bash
-python3 experimental/exchange/examples/cells.py build/libgamut.dylib
+python3 experimental/exchange/examples/cells.py build/libgamut3.dylib
 ```
 
 ```text
@@ -284,7 +284,7 @@ and heat flux on four triangular faces. Both arrays have shape `(1, 4)`.
 Both lists of IDs include 10.
 
 ```bash
-python3 experimental/exchange/examples/face_flux.py build/libgamut.dylib
+python3 experimental/exchange/examples/face_flux.py build/libgamut3.dylib
 ```
 
 ```text
@@ -304,7 +304,7 @@ rectangular boundary has four sites and four line cells. The producer
 labels the cells by patch and the sites by vertex ID.
 
 ```bash
-python3 experimental/exchange/examples/regions.py build/libgamut.dylib
+python3 experimental/exchange/examples/regions.py build/libgamut3.dylib
 ```
 
 ```text
@@ -324,7 +324,7 @@ The probe calls it `channel7`. The solver calls it `v`. Both declare
 that pair in each study.
 
 ```bash
-python3 experimental/exchange/examples/components.py build/libgamut.dylib
+python3 experimental/exchange/examples/components.py build/libgamut3.dylib
 ```
 
 ```text
@@ -410,9 +410,8 @@ an operation input even though it has no row parameter role. Look up its
 support by name. A profile uses an axis instead.
 
 The operation stores an integer `order` and three `calibration` bytes.
-Their meaning belongs to the application. When reading the bytes with
-netCDF4 in Python, call `calibration.set_auto_maskandscale(False)` on
-the variable so that 255 comes back as data.
+Their meaning belongs to the application. All byte values from 0 to
+255 are data.
 
 A model contract can use fixed supports, including cells. The example
 stores zero observations and runs no model. The prediction interface
@@ -432,7 +431,7 @@ exact reference for the exchange test.
 
 ```bash
 python3 experimental/exchange/examples/coupled.py \
-  build/libgamut.dylib build/exchange_evaluate_model
+  build/libgamut3.dylib build/exchange_evaluate_model
 ```
 
 [coupled.py](examples/coupled.py) writes seven cases, fits a model from
@@ -491,7 +490,7 @@ back or lacks its attribution. With exit 3 it prints no result.
 **Which cases used the bent beam, and how hot was its tip?**
 
 ```bash
-python3 experimental/exchange/examples/moving_grid.py build/libgamut.dylib
+python3 experimental/exchange/examples/moving_grid.py build/libgamut3.dylib
 ```
 
 [moving_grid.py](examples/moving_grid.py) records three cases on
@@ -521,7 +520,7 @@ a changing support for the new point sets.
 **Which wall and probe samples belong to row 42?**
 
 ```bash
-python3 experimental/exchange/examples/moving.py build/libgamut.dylib
+python3 experimental/exchange/examples/moving.py build/libgamut3.dylib
 ```
 
 [moving.py](examples/moving.py) writes a synthetic study, `moving-r1.nc`,
@@ -590,7 +589,7 @@ dimension takes no span.
 **What pressure did each case report in the cell next to the outlet?**
 
 ```bash
-python3 experimental/exchange/examples/remeshing.py build/libgamut.dylib
+python3 experimental/exchange/examples/remeshing.py build/libgamut3.dylib
 ```
 
 [remeshing.py](examples/remeshing.py) divides a two-metre pipe into one
@@ -820,7 +819,7 @@ The first block prints the path to a new temporary directory for the
 study and its reports.
 
 ```bash
-export GAMUT_LIBRARY="$PWD/build/libgamut.dylib"
+export GAMUT_LIBRARY="$PWD/build/libgamut3.dylib"
 work=$(mktemp -d)
 echo "$work"
 PYTHONPATH=python python3 - "$work/loads.gamut" <<'PY'

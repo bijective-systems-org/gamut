@@ -4,7 +4,7 @@
 // of quadrilaterals. The Python, MATLAB and Julia examples of this name are
 // the same program and print the same lines.
 //
-//   c++ -std=c++17 one_mesh.cpp -I<prefix>/include -L<prefix>/lib -lgamut -o one_mesh
+//   c++ -std=c++17 one_mesh.cpp -I<prefix>/include -L<prefix>/lib -lgamut3 -o one_mesh
 #include <algorithm>
 #include <cmath>
 #include <cstdio>

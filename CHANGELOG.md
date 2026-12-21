@@ -2,6 +2,33 @@
 
 ## Unreleased
 
+### Building against Gamut 3
+
+This is a development version, 3.0.0.dev0 (3.0.0-dev.0 for the Rust
+crates and the Julia package), and the core's `gamut_version` reports
+3.0.0.dev0. The default reader and writer still use `gamut/1`.
+Opening a file leaves its format unchanged.
+
+- The core library is named for its major version: `libgamut3.so`,
+  `libgamut3.dylib`, or `gamut3.dll` with the import library
+  `gamut3.lib`. Software built for Gamut 2 that finds its core by name
+  does not load this one. Link C and C++ programs with `-lgamut3`. The
+  CMake package is still `gamut::gamut`: `find_package(gamut 3.0)` finds
+  this core and `find_package(gamut 2.0)` does not.
+- Python and Julia read the core's version before any other call,
+  including for a core named by `GAMUT_LIBRARY`. A core of another major
+  version, a library that is not a Gamut core, or a missing file stops
+  with a message that names the file and says what to set. Python stops
+  on `import gamut`, Julia at the first call.
+- Python also stops on import when the core lacks any function it calls,
+  among them `gamut_evaluation_begin_external`, instead of when
+  `gamut.evaluate` is called.
+- MATLAB's `build_mex` takes only a core named for Gamut 3, and the Rust
+  crates link `gamut3`.
+- `gamut_tree_set_array` now accepts `GAMUT_UINT8` for draft model
+  operations. In `gamut/1`, `gamut_add_model` rejects these arrays.
+  Check the return value of both calls.
+
 ### Breaking change to model evaluation
 
 Applications now supply the evaluator for every model type. The

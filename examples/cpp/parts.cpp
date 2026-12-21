@@ -6,7 +6,7 @@
 // examples/08_selecting_parts.py and the MATLAB and Julia examples are the
 // same program and print the same lines.
 //
-//   c++ -std=c++17 parts.cpp -I<prefix>/include -L<prefix>/lib -lgamut -o parts
+//   c++ -std=c++17 parts.cpp -I<prefix>/include -L<prefix>/lib -lgamut3 -o parts
 #include <algorithm>
 #include <cstdio>
 #include <vector>

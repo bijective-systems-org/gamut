@@ -56,15 +56,37 @@ def test_benchmark_page_matches_its_results():
     assert result.returncode == 0, result.stdout + result.stderr
 
 
+def _version(path: str) -> str:
+    return re.search(r'^version = "(.+)"', (ROOT / path).read_text(), re.M)[1]
+
+
+def _released() -> str:
+    """The version the pages install: this one once released, the newest
+    release the changelog records while this one is in development."""
+    package = _version("pyproject.toml")
+    released = re.search(r"^## (\d+\.\d+\.\d+) \(", (ROOT / "CHANGELOG.md").read_text(encoding="utf-8"),
+                         re.M)[1]
+    if not re.search(r"\.dev\d+$", package):
+        assert released == package, f"the package is {package}, the changelog's newest release {released}"
+    return released
+
+
+def _cargo_spelling(version: str) -> str:
+    """The package's version as Cargo and Julia spell it: 3.0.0.dev0 is 3.0.0-dev.0."""
+    return re.sub(r"\.dev(\d+)$", r"-dev.\1", version)
+
+
 @pytest.mark.skipif(not PAGES, reason="the documentation is not beside this test (an installed package)")
 def test_julia_install_names_this_release():
-    # The Julia package is added from this release's tag, so that its layer
+    # The Julia package is added from a release's tag, so that its layer
     # matches the wheel's core; each release moves the tag the pages name.
-    version = re.search(r'^version = "(.+)"', (ROOT / "julia" / "Project.toml").read_text(), re.M)[1]
+    package, julia = _version("pyproject.toml"), _version("julia/Project.toml")
+    assert julia == _cargo_spelling(package), f"the Julia package is {julia}, the package {package}"
+    released = _released()
     for page in (ROOT / "README.md", ROOT / "docs" / "install.md"):
         adds = set(re.findall(r'Pkg\.add\(url="https://github\.com/bijective-systems-org/gamut", subdir="julia", rev="v([^"]+)"\)',
                               page.read_text(encoding="utf-8")))
-        assert adds == {version}, f"{page.name} adds Julia at {sorted(adds)}, not {version}"
+        assert adds == {released}, f"{page.name} adds Julia at {sorted(adds)}, not {released}"
 
 
 @pytest.mark.skipif(not PAGES, reason="the documentation is not beside this test (an installed package)")
@@ -75,13 +97,13 @@ def test_julia_package_carries_the_licence():
 
 @pytest.mark.skipif(not PAGES, reason="the documentation is not beside this test (an installed package)")
 def test_rust_install_names_this_release():
-    # The crates carry the package's version and are added from its tag.
-    package = re.search(r'^version = "(.+)"', (ROOT / "pyproject.toml").read_text(), re.M)[1]
-    crates = re.search(r'^version = "(.+)"', (ROOT / "rust" / "Cargo.toml").read_text(), re.M)[1]
-    assert crates == package, f"the Rust crates are {crates}, the package {package}"
+    # The crates carry the package's version and are added from a release's tag.
+    package, crates = _version("pyproject.toml"), _version("rust/Cargo.toml")
+    assert crates == _cargo_spelling(package), f"the Rust crates are {crates}, the package {package}"
+    released = _released()
     for page in (ROOT / "README.md", ROOT / "docs" / "install.md"):
         tags = set(re.findall(r'gamut", tag = "v([^"]+)"', page.read_text(encoding="utf-8")))
-        assert tags <= {package}, f"{page.name} adds the Rust crate at {sorted(tags)}, not v{package}"
+        assert tags <= {released}, f"{page.name} adds the Rust crate at {sorted(tags)}, not v{released}"
 
 
 def test_the_package_overview_runs(tmp_path, monkeypatch):

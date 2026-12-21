@@ -1,7 +1,7 @@
 // Run examples/07_models.py in this folder first. It writes lift_model.gamut.
 // This application evaluates its quadratic using the stored coefficients.
 //
-//   c++ -std=c++17 models.cpp -I<prefix>/include -L<prefix>/lib -lgamut -o models
+//   c++ -std=c++17 models.cpp -I<prefix>/include -L<prefix>/lib -lgamut3 -o models
 #include <cstdio>
 #include <memory>
 #include <stdexcept>

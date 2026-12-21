@@ -1,6 +1,6 @@
 // Write three runs to first.gamut and read back the lift coefficients.
 //
-//   c++ -std=c++17 sweep.cpp -I<prefix>/include -L<prefix>/lib -lgamut -o sweep
+//   c++ -std=c++17 sweep.cpp -I<prefix>/include -L<prefix>/lib -lgamut3 -o sweep
 #include <cstdio>
 #include <vector>
 

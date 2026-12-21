@@ -26,12 +26,14 @@ solver's. The oldest versions Gamut 2 supports are Python 3.11, NumPy
 rises within 2.x.
 
 **Working from source.** The release downloads and versioned examples
-below install released software. To try the application evaluator API in
-this checkout, build the core and language binding from the same commit.
-In Julia, start with `julia --project=julia` from the repository root.
-For Rust, use the local crate in `rust/gamut`. A 2.3.2 core lacks
-`gamut_evaluation_begin_external`. If that symbol is missing, check which
-library the process loads and restart it after switching builds.
+below install the released 2.3.2. This checkout builds 3.0.0.dev0, an
+unreleased development version; build the core and language binding from
+the same commit. Its core library is named for its major version
+(`libgamut3.so`, `libgamut3.dylib`, `gamut3.dll`), so software built for
+Gamut 2 does not find it by name. The checkout's Python and Julia packages call
+only a core whose version is 3.x, and name the file they found
+otherwise. In Julia, start with `julia --project=julia` from the
+repository root. For Rust, use the local crate in `rust/gamut`.
 
 /// tab | Python
 
@@ -105,10 +107,13 @@ reads every array ([reading without the package](reference/matlab.md#reading-wit
 
 **Compiling the gateway.** For an earlier MATLAB or an Intel Mac, compile
 the gateway yourself. The package is the `matlab` folder of a checkout,
-and its gateway is compiled once against a core library with HDF5 linked
-in: a release's `gamut-core-<version>-<platform>` archive, or the Python
-wheel's, which `python -c "import gamut; print(gamut.library_path())"`
-prints. Then, in MATLAB, from the checkout:
+and its gateway is compiled once against a core library of the same
+version with HDF5 linked in: a release's `gamut-core-<version>-<platform>`
+archive, or the Python wheel's, which
+`python -c "import gamut; print(gamut.library_path())"` prints. In a
+checkout of 3.0.0.dev0, `build_mex` takes only a core named for Gamut 3
+(`libgamut3.so`, `libgamut3.dylib`, `gamut3.dll`). Then, in MATLAB, from
+the checkout:
 
 ```matlab
 cd matlab
@@ -143,7 +148,8 @@ environment, or in `ENV` before the first call; `GamutFile.version()` says
 which core was loaded. Use a core from the same build as the binding.
 From a checkout, `julia --project=julia` uses the
 package in place, and without `GAMUT_LIBRARY` it looks in `build/` at the
-top of the checkout.
+top of the checkout, for `libgamut3` or `gamut3.dll` in a checkout of
+3.0.0.dev0.
 
 ///
 
@@ -160,12 +166,15 @@ cmake --install build --prefix /usr/local
 
 Installing it puts the library, the C++ header `include/gamut/gamut.hpp`
 (C++17), the C header `include/gamut/gamut.h` and a CMake package in the
-prefix. Use headers and a core from the same build. The CMake version
-check accepts any 2.x core, including older builds that perform
-nearest-run evaluation automatically.
+prefix. Use headers and a core from the same build. A core built from
+this checkout is version 3.0.0 to CMake and its library is named
+`gamut3` (`libgamut3.so`, `libgamut3.dylib`, `gamut3.dll`). The CMake
+version check accepts only 3.x, so a project that asks for Gamut 2 does
+not find it. The released 2.3.2 core is named `gamut` and answers
+`find_package(gamut 2.0)`.
 
 ```cmake
-find_package(gamut 2.0 REQUIRED)
+find_package(gamut 3.0 REQUIRED)
 target_link_libraries(my_tool PRIVATE gamut::gamut)
 ```
 
@@ -198,6 +207,8 @@ is its `lib/` folder. A program finds the library when it
 runs through the library path (`LD_LIBRARY_PATH` on Linux,
 `DYLD_LIBRARY_PATH` on macOS, `PATH` with the archive's `bin/` on Windows)
 or an rpath. From a checkout, `cargo test` and
-`cargo run --example run_table` in `rust/` find it without either.
+`cargo run --example run_table` in `rust/` find it without either. The
+crates of a checkout of 3.0.0.dev0 link `gamut3`: set `GAMUT_LIB_DIR` to
+the folder that holds the core built from it, such as `build/`.
 
 ///

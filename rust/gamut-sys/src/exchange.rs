@@ -109,7 +109,7 @@ pub struct gamut_exchange_prediction {
     _private: [u8; 0],
 }
 
-#[link(name = "gamut")]
+#[link(name = "gamut3")]
 extern "C" {
     pub fn gamut_exchange_format() -> *const c_char;
     pub fn gamut_exchange_identify(path: *const c_char, reader: *mut c_int, err: *mut gamut_error) -> c_int;

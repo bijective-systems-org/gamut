@@ -12,6 +12,7 @@ generate = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(generate)
 GAMUT_H = generate.HEADER.read_text()
 EXCHANGE_H = generate.EXCHANGE_HEADER.read_text()
+LINK = generate.link_name(generate.CMAKE.read_text())
 OPAQUE = "typedef struct gamut_exchange gamut_exchange;"
 
 
@@ -23,11 +24,21 @@ def edited(text: str, old: str, new: str) -> str:
 class Generate(unittest.TestCase):
     def refused(self, what: str, gamut_h: str = GAMUT_H, exchange_h: str = EXCHANGE_H) -> None:
         with self.assertRaises(generate.Refused) as caught:
-            generate.modules(gamut_h, exchange_h)
+            generate.modules(gamut_h, exchange_h, LINK)
         self.assertIn(what, str(caught.exception))
 
+    def test_link_name(self):
+        # The library file is named for its major version, so crates of
+        # another major version cannot link it.
+        self.assertEqual(LINK, "gamut3")
+        for module in generate.modules(GAMUT_H, EXCHANGE_H, LINK):
+            self.assertIn('#[link(name = "gamut3")]\nextern "C" {', module)
+            self.assertNotIn('#[link(name = "gamut")]', module)
+        with self.assertRaises(generate.Refused):
+            generate.link_name("project(gamut LANGUAGES C CXX)")
+
     def test_headers(self):
-        lib, exchange = generate.modules(GAMUT_H, EXCHANGE_H)
+        lib, exchange = generate.modules(GAMUT_H, EXCHANGE_H, LINK)
         self.assertTrue(lib.endswith('#[cfg(feature = "exchange")]\npub mod exchange;\n'))
         self.assertNotIn("gamut_exchange", lib)
         # gamut.h's types are imported, never declared a second time.

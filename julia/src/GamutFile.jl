@@ -8,7 +8,8 @@ Cell connectivity holds the stored 0-based node numbers, as in every
 language (VTK's convention).
 
 The core is found at `ENV["GAMUT_LIBRARY"]`, else beside this package in
-`build/` at the top of a checkout. No model type is built in: an application
+`build/` at the top of a checkout, and is used only when its version is
+3.x (its file is `libgamut3` or `gamut3.dll`). No model type is built in: an application
 registers the software of each type it evaluates with
 `GamutFile.register_model_type`.
 """
@@ -26,11 +27,54 @@ const SYMBOLS = Dict{Symbol,Ptr{Cvoid}}()
 # finalizers never look up (they use pointers taken when the study opened).
 const SYMBOLS_LOCK = ReentrantLock()
 
+# The core's major version this package calls. The library file is named for
+# it, and the core's gamut_version starts with it.
+const CORE_MAJOR = 3
+
+library_name() = Sys.isapple() ? "libgamut$(CORE_MAJOR).dylib" :
+                 Sys.iswindows() ? "gamut$(CORE_MAJOR).dll" : "libgamut$(CORE_MAJOR).so"
+
 function library_path()
     p = get(ENV, "GAMUT_LIBRARY", "")
     isempty(p) || return p
-    name = Sys.isapple() ? "libgamut.dylib" : Sys.iswindows() ? "gamut.dll" : "libgamut.so"
-    return normpath(joinpath(@__DIR__, "..", "..", "build", name))
+    return normpath(joinpath(@__DIR__, "..", "..", "build", library_name()))
+end
+
+fix() = "Set GAMUT_LIBRARY to the $(library_name()) built with this package and restart Julia"
+
+# A core of another major version: this package would call its functions
+# with the wrong arguments or meaning.
+function check_major(p, version)
+    first(split(version, '.')) == string(CORE_MAJOR) ||
+        throw(GamutError("", "$p is the Gamut $version core; this package needs a " *
+                             "$(CORE_MAJOR).x core. $(fix())"))
+    return nothing
+end
+
+# The core at p, once its version names CORE_MAJOR: nothing else is called
+# before that.
+function open_core(p)
+    isfile(p) || error("the Gamut core library ($p) was not found; set " *
+                       "GAMUT_LIBRARY to its path: the Python wheel's (pip install " *
+                       "bijective-gamut, then python -c \"import gamut; " *
+                       "print(gamut.library_path())\"), or one built from a " *
+                       "checkout with cmake -S . -B build && cmake --build build")
+    h = try
+        Libdl.dlopen(p)
+    catch e
+        throw(GamutError("", "the Gamut core library $p could not be loaded " *
+                             "($(sprint(showerror, e))). $(fix())"))
+    end
+    try
+        f = Libdl.dlsym(h, :gamut_version; throw_error=false)
+        isnothing(f) && throw(GamutError("", "$p is not a Gamut core library: it has no " *
+                                             "gamut_version. $(fix())"))
+        check_major(p, unsafe_string(ccall(f, Cstring, ())))
+    catch
+        Libdl.dlclose(h)
+        rethrow()
+    end
+    return h
 end
 
 # The notice on opening a marked file, which the library is given when it loads.
@@ -65,13 +109,7 @@ function sym(name::Symbol)
     lock(SYMBOLS_LOCK) do
         get!(SYMBOLS, name) do
             if HANDLE[] == C_NULL
-                p = library_path()
-                isfile(p) || error("the Gamut core library ($p) was not found; set " *
-                                   "GAMUT_LIBRARY to its path: the Python wheel's (pip install " *
-                                   "bijective-gamut, then python -c \"import gamut; " *
-                                   "print(gamut.library_path())\"), or one built from a " *
-                                   "checkout with cmake -S . -B build && cmake --build build")
-                HANDLE[] = Libdl.dlopen(p)
+                HANDLE[] = open_core(library_path())
                 # The notice on opening a marked file goes to the logger from the start.
                 ccall(Libdl.dlsym(HANDLE[], :gamut_set_marking_notice), Cvoid, (Ptr{Cvoid}, Ptr{Cvoid}),
                       @cfunction(show_notice, Cvoid, (Cstring, Cstring, Ptr{Cvoid})), C_NULL)

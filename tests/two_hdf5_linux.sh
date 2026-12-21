@@ -84,8 +84,8 @@ cmake -S "$core" -B "$work/static" -G Ninja -DCMAKE_BUILD_TYPE=Release \
   cmake --build "$work/static" -j2 > "$work/static-build.log" 2>&1 ||
   row "static build" "FAIL (see static-build.log)"
 
-shared_core="$work/shared/libgamut.so"
-static_core="$work/static/libgamut.so"
+shared_core="$work/shared/libgamut3.so"
+static_core="$work/static/libgamut3.so"
 status=0
 # The claim itself: no HDF5 symbol leaves the static core, and it needs no
 # shared HDF5.

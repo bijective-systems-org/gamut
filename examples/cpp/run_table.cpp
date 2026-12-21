@@ -3,7 +3,7 @@
 // examples/01_run_table.py and the MATLAB and Julia examples are the same
 // program and print the same lines.
 //
-//   c++ -std=c++17 run_table.cpp -I<prefix>/include -L<prefix>/lib -lgamut -o run_table
+//   c++ -std=c++17 run_table.cpp -I<prefix>/include -L<prefix>/lib -lgamut3 -o run_table
 #include <cmath>
 #include <cstdio>
 #include <vector>

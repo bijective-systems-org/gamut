@@ -5,7 +5,7 @@
  * of this name, with no wall label, and it prints only their last line.
  * Every call returns 0, or fills the error record and returns nonzero.
  *
- *   cc one_mesh.c -I<prefix>/include -L<prefix>/lib -lgamut -lm -o one_mesh
+ *   cc one_mesh.c -I<prefix>/include -L<prefix>/lib -lgamut3 -lm -o one_mesh
  */
 #include <math.h>
 #include <stdio.h>

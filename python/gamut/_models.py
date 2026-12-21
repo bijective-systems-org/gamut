@@ -402,9 +402,6 @@ def evaluate(model_path: str, inputs: Mapping[str, Any], path: str | None = None
     and the answer's `outside(name)` says how far each row lies outside.
     Without `path` the data file is temporary and removed when closed:
     read it in a `with` block, or give `path` to keep it."""
-    if not _lib.external_evaluation:
-        raise GamutError("", "the loaded library lacks the external array evaluation API. "
-                         "Use the core from this build and restart Python (check GAMUT_LIBRARY)")
     with _open(model_path) as m:
         labels, params = set(m.names("labels")), set(m.names("parameters"))
         arrays = set(m.names("arrays"))

@@ -63,8 +63,10 @@ typedef struct {
   int64_t count;
 } gamut_sel;
 
-/* The library's version ("2.3.2") and the format string it writes
- * ("gamut/1").  Static strings; never freed. */
+/* The library's version ("3.0.0.dev0") and the format string it writes
+ * ("gamut/1").  Static strings; never freed.  The version's first number is
+ * the major version the library file is named for (libgamut3, gamut3.dll);
+ * a caller that loads the library by path checks it before any other call. */
 GAMUT_API const char* gamut_version(void);
 GAMUT_API const char* gamut_format(void);
 /* 1 when `units` parses by the grammar of spec section 13, else 0. */

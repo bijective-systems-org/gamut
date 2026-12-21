@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(gamut VERSION 2.3.2 LANGUAGES C CXX)
+project(gamut VERSION 3.0.0 LANGUAGES C CXX)
 
 # The shared core of spec version 1: one C++ library behind a plain C
 # interface (include/gamut/gamut.h).  Python, MATLAB and Julia bind to
@@ -117,7 +117,10 @@ elseif(UNIX)
     target_link_options(gamut PRIVATE "LINKER:--no-undefined")
   endif()
 endif()
-set_target_properties(gamut PROPERTIES OUTPUT_NAME gamut)
+# The file carries the major version (libgamut3.so, libgamut3.dylib,
+# gamut3.dll and gamut3.lib), so a program or binding that looks for
+# another major version's core by name never finds this one.
+set_target_properties(gamut PROPERTIES OUTPUT_NAME gamut${PROJECT_VERSION_MAJOR})
 # gamut.hpp needs C++17 in the programs that include it.
 target_compile_features(gamut INTERFACE cxx_std_17)
 
@@ -148,6 +151,8 @@ if(GAMUT_BUILD_TESTS)
   add_executable(header_tests tests/header_tests.cpp)
   target_include_directories(header_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
   target_compile_options(header_tests PRIVATE ${GAMUT_WARNINGS} ${GAMUT_SANITIZER_FLAGS})
+  # The major version the library is named for, which its gamut_version must report.
+  target_compile_definitions(header_tests PRIVATE GAMUT_TEST_MAJOR=${PROJECT_VERSION_MAJOR})
   target_link_libraries(header_tests PRIVATE gamut Threads::Threads)
   add_test(NAME header_tests COMMAND header_tests WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 endif()
@@ -162,7 +167,7 @@ endif()
 # outside the install (a source build), the library keeps the path to it.
 set_target_properties(gamut PROPERTIES INSTALL_RPATH_USE_LINK_PATH TRUE)
 if(SKBUILD)
-  # On Windows the import library (gamut.lib) goes too, so MATLAB's gateway
+  # On Windows the import library (gamut3.lib) goes too, so MATLAB's gateway
   # can be built against the wheel's core.
   install(TARGETS gamut LIBRARY DESTINATION gamut/_native RUNTIME DESTINATION gamut/_native
                          ARCHIVE DESTINATION gamut/_native)

@@ -4,7 +4,7 @@
 // stored per cell. examples/04_changing_mesh.py and the MATLAB and Julia
 // examples are the same program and print the same lines.
 //
-//   c++ -std=c++17 refinement.cpp -I<prefix>/include -L<prefix>/lib -lgamut -o refinement
+//   c++ -std=c++17 refinement.cpp -I<prefix>/include -L<prefix>/lib -lgamut3 -o refinement
 #include <algorithm>
 #include <cmath>
 #include <cstdio>

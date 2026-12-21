@@ -5,7 +5,7 @@
 // examples/03_geometry_family.py and the MATLAB and Julia examples are the
 // same program and print the same lines.
 //
-//   c++ -std=c++17 family.cpp -I<prefix>/include -L<prefix>/lib -lgamut -o family
+//   c++ -std=c++17 family.cpp -I<prefix>/include -L<prefix>/lib -lgamut3 -o family
 #include <cstdio>
 #include <set>
 #include <string>

@@ -1,6 +1,6 @@
 """Inspect, lift and restore gamut/1 studies and models with exchange_migrate.
 
-python3 migration.py /abs/path/exchange_migrate /abs/path/libgamut.dylib [tables|points|cells|models]
+python3 migration.py /abs/path/exchange_migrate /abs/path/libgamut3.dylib [tables|points|cells|models]
 """
 
 import hashlib

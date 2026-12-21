@@ -56,7 +56,7 @@ def test_examples_print_what_their_page_shows(tmp_path):
         program = tmp_path / f"{source.stem}_{source.suffix[1:]}"
         subprocess.run([compiler, *flags, "-Wall", "-Wextra", "-Werror", "-pedantic",
                         str(source), f"-I{ROOT / 'include'}",
-                        f"-L{library.parent}", "-lgamut", "-lm", f"-Wl,-rpath,{library.parent}",
+                        f"-L{library.parent}", "-lgamut3", "-lm", f"-Wl,-rpath,{library.parent}",
                         "-o", str(program)], check=True, capture_output=True)
         directory = tmp_path / (program.name + "_files")
         directory.mkdir()

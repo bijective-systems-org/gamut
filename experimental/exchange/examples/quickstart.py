@@ -30,7 +30,7 @@ def output_dir(path: str | None):
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("library", help="the built library, e.g. build/libgamut.dylib")
+    parser.add_argument("library", help="the built library, e.g. build/libgamut3.dylib")
     parser.add_argument("--out", help="a new directory to keep the file in")
     args = parser.parse_args()
     lib = Library(args.library)

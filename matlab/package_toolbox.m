@@ -16,9 +16,9 @@ stage = tempname;
 mkdir(stage);
 cleanup = onCleanup(@() rmdir(stage, 's'));
 
-platforms = {'Glnxa64', 'mexa64', 'libgamut.so'
-             'Mac', 'mexmaca64', 'libgamut.dylib'
-             'Win64', 'mexw64', 'gamut.dll'};
+platforms = {'Glnxa64', 'mexa64', 'libgamut3.so'
+             'Mac', 'mexmaca64', 'libgamut3.dylib'
+             'Win64', 'mexw64', 'gamut3.dll'};
 present = false(size(platforms, 1), 1);
 for k = 1:numel(present)
     gateway = fullfile(here, ['gamut_mex.' platforms{k, 2}]);

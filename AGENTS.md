@@ -65,8 +65,12 @@ what those arrays mean in a file.
 - **HDF5 linked in.** Packages link HDF5 statically and export only the
   `gamut_*` symbols: on Linux a core linked to a shared HDF5 crashes beside a
   second HDF5 in the process (h5py's, MATLAB's).
-- **Versions.** The package version (`2.3.2`) is not the format version
-  (`gamut/1`); a reader refuses another major format version.
+- **Versions.** The package version (`3.0.0.dev0`) is not the format version
+  (`gamut/1`); a reader refuses another major format version. The core
+  library is named for the package's major version (`libgamut3`,
+  `gamut3.dll`). MATLAB, C++ and Rust link it by that name; Python and
+  Julia, which load a path, refuse a core whose `gamut_version` names
+  another major version.
 - **Documentation is tested.** Guide and README code blocks are lines of the
   examples and output blocks what they print; benchmark numbers come from
   `bench/results/`.

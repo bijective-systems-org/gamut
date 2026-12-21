@@ -143,16 +143,12 @@ class FirstPoint:
         return {o: {"values": np.repeat(self.outputs[o][:1], rows, axis=0)} for o, *_ in wanted}
 
 
-def test_an_older_core_cannot_answer_in_place_of_the_application(tmp_path, monkeypatch):
-    model, out = str(tmp_path / "old.gamut"), str(tmp_path / "answer.gamut")
-    _legacy_file(model)
-    gamut.register_model_type(FirstPoint)
-    monkeypatch.setattr(gamut._lib, "external_evaluation", False)
-    with gamut.open(model) as f:
-        assert f.describe("models/fit")["type"] == "nearest"
-    with pytest.raises(gamut.GamutError, match="GAMUT_LIBRARY"):
-        gamut.evaluate(model, {"x": [0.5]}, path=out)
-    assert not os.path.exists(out)
+def test_an_older_core_cannot_answer_in_place_of_the_application():
+    # A 2.x core can answer a nearest model without asking the caller: the
+    # package refuses to load one, before calling it (test_binding loads).
+    with pytest.raises(ImportError, match="GAMUT_LIBRARY") as refused:
+        gamut._lib._check_major("/old/libgamut.so", "2.3.2")
+    assert "the Gamut 2.3.2 core; this package needs a 3.x core" in str(refused.value)
 
 
 def test_an_application_evaluates_a_nearest_file_with_its_own_type(tmp_path):

@@ -13,7 +13,8 @@ void), and functions.  This reads that much as a grammar, and every
 declaration is read whole with C's meaning or generation stops: nothing is
 skipped, and a header that grows past the grammar is refused, not misread.
 exchange.h includes gamut.h and uses its types, which exchange.rs imports
-from lib.rs rather than declaring them again."""
+from lib.rs rather than declaring them again.  Both link the core by the
+name CMakeLists.txt gives its file, gamut and the major version (gamut3)."""
 import pathlib
 import re
 import sys
@@ -22,6 +23,7 @@ from types import SimpleNamespace
 HERE = pathlib.Path(__file__).resolve().parent
 HEADER = HERE.parents[1] / "include" / "gamut" / "gamut.h"
 EXCHANGE_HEADER = HERE.parents[1] / "experimental" / "exchange" / "include" / "gamut" / "exchange.h"
+CMAKE = HERE.parents[1] / "CMakeLists.txt"
 BASE = {"char": "c_char", "int": "c_int", "int64_t": "i64", "uint8_t": "u8", "double": "f64",
         "size_t": "usize", "void": "c_void"}
 # The preprocessor lines each header has, in order: gamut.h's guard, its
@@ -224,17 +226,26 @@ def declarations(text: str, expected: list[str]) -> SimpleNamespace:
                            functions=functions, names=names, types=set(types), used=used)
 
 
-def render(h: SimpleNamespace, head: list[str], imports: list[str], tail: list[str]) -> str:
+def link_name(cmake: str) -> str:
+    """The name the core links by: gamut and the major version of
+    project(gamut VERSION ...) in CMakeLists.txt, which names the file."""
+    m = re.search(r"^project\(gamut VERSION (\d+)\.", cmake, re.M)
+    if not m:
+        refuse("CMakeLists.txt states no project(gamut VERSION ...)")
+    return f"gamut{m.group(1)}"
+
+
+def render(h: SimpleNamespace, link: str, head: list[str], imports: list[str], tail: list[str]) -> str:
     items = h.consts + [""] + h.structs + h.opaque + h.callbacks
-    items += ['#[link(name = "gamut")]', 'extern "C" {', *h.functions, "}", ""]
+    items += [f'#[link(name = "{link}")]', 'extern "C" {', *h.functions, "}", ""]
     raw = [t for t in ("c_char", "c_int", "c_void") if re.search(r"\b" + t + r"\b", "\n".join(items))]
     uses = [f"use std::os::raw::{{{', '.join(raw)}}};", ""] if raw else []
     return "\n".join(head + uses + imports + items + tail)
 
 
-def modules(gamut_h: str, exchange_h: str) -> tuple[str, str]:
+def modules(gamut_h: str, exchange_h: str, link: str) -> tuple[str, str]:
     """The text of src/lib.rs and src/exchange.rs, from the text of gamut.h
-    and exchange.h."""
+    and exchange.h, linking the core by the name `link`."""
     def read(header: str, text: str, expected: list[str]) -> SimpleNamespace:
         try:
             return declarations(text, expected)
@@ -250,7 +261,7 @@ def modules(gamut_h: str, exchange_h: str) -> tuple[str, str]:
     if again := [n for n in draft.names if n in base.names]:
         refuse(f"exchange.h declares {', '.join(again)}, which gamut.h declares")
 
-    lib = render(base,
+    lib = render(base, link,
                  ["// Generated from include/gamut/gamut.h by generate.py; do not edit.",
                   "//",
                   "// The C interface of the Gamut core, one declaration per function of",
@@ -264,7 +275,7 @@ def modules(gamut_h: str, exchange_h: str) -> tuple[str, str]:
                   '#[cfg(feature = "exchange")]',
                   "pub mod exchange;",
                   ""])
-    exchange = render(draft,
+    exchange = render(draft, link,
                       ["// Generated from experimental/exchange/include/gamut/exchange.h by generate.py; do not edit.",
                        "//",
                        "// The draft coupled-study exchange (experimental/exchange/SPEC.md), one",
@@ -279,7 +290,7 @@ def modules(gamut_h: str, exchange_h: str) -> tuple[str, str]:
 
 def main() -> None:
     try:
-        texts = modules(HEADER.read_text(), EXCHANGE_HEADER.read_text())
+        texts = modules(HEADER.read_text(), EXCHANGE_HEADER.read_text(), link_name(CMAKE.read_text()))
     except Refused as e:
         sys.exit(f"generate.py: {e}")
     targets = [("gamut.h", HERE / "src" / "lib.rs"), ("exchange.h", HERE / "src" / "exchange.rs")]

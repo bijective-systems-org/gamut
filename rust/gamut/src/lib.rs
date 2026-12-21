@@ -20,9 +20,10 @@
 //! # Ok::<(), gamut::Error>(())
 //! ```
 //!
-//! The core is a shared library this crate links: set `GAMUT_LIB_DIR` to the
-//! `lib` folder of a released core when building, and let the program find
-//! it when it runs (an rpath, or the library path).
+//! The core is a shared library this crate links by its major version's
+//! name, `gamut3` (`libgamut3.so`, `libgamut3.dylib`, `gamut3.dll`): set
+//! `GAMUT_LIB_DIR` to the folder that holds it when building, and let the
+//! program find it when it runs (an rpath, or the library path).
 
 use std::collections::BTreeMap;
 use std::ffi::{CStr, CString};
@@ -1440,7 +1441,8 @@ pub fn evaluate(model_path: &str, inputs: &[(&str, Column)], path: &str,
     Ok((open(path)?, warnings.take()))
 }
 
-/// The library's version ("2.3.2").
+/// The library's version ("3.0.0.dev0"). Its first number is the major
+/// version the linked library, `gamut3`, is named for.
 pub fn version() -> String {
     unsafe { CStr::from_ptr(sys::gamut_version()) }.to_string_lossy().into_owned()
 }

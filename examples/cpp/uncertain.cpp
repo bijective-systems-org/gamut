@@ -6,7 +6,7 @@
 // examples/06_uncertainty_gradients.py and the MATLAB and Julia examples are
 // the same program and print the same lines.
 //
-//   c++ -std=c++17 uncertain.cpp -I<prefix>/include -L<prefix>/lib -lgamut -o uncertain
+//   c++ -std=c++17 uncertain.cpp -I<prefix>/include -L<prefix>/lib -lgamut3 -o uncertain
 #include <cstdio>
 #include <vector>
 

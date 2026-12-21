@@ -72,7 +72,7 @@ pub struct gamut_report {
 
 pub type gamut_notice_fn = Option<unsafe extern "C" fn(path: *const c_char, text: *const c_char, context: *mut c_void)>;
 
-#[link(name = "gamut")]
+#[link(name = "gamut3")]
 extern "C" {
     pub fn gamut_version() -> *const c_char;
     pub fn gamut_format() -> *const c_char;

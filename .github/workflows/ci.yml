@@ -69,9 +69,9 @@ jobs:
 
       - name: Only the C interface leaves the library
         run: |
-          others=$(nm -D --defined-only build/libgamut.so | awk '{print $3}' | grep -v '^gamut_' || true)
+          others=$(nm -D --defined-only build/libgamut3.so | awk '{print $3}' | grep -v '^gamut_' || true)
           test -z "$others" || { echo "also exported: $others"; exit 1; }
-          if ldd build/libgamut.so | grep hdf5; then echo "links a shared HDF5"; exit 1; fi
+          if ldd build/libgamut3.so | grep hdf5; then echo "links a shared HDF5"; exit 1; fi
 
       - name: The core under the address and undefined-behaviour sanitizers
         run: |
@@ -107,7 +107,7 @@ jobs:
       - name: The corpus from Python
         run: |
           python corpus/generate.py "$RUNNER_TEMP/corpus"
-          GAMUT_LIBRARY="$PWD/build/libgamut.so" python corpus/check.py "$RUNNER_TEMP/corpus" | tee "$RUNNER_TEMP/corpus.txt"
+          GAMUT_LIBRARY="$PWD/build/libgamut3.so" python corpus/check.py "$RUNNER_TEMP/corpus" | tee "$RUNNER_TEMP/corpus.txt"
           grep -qE '^[1-9][0-9]* cases' "$RUNNER_TEMP/corpus.txt"
 
       - uses: julia-actions/setup-julia@fa02766e078afaaf09b14210362cee14137e6a32 # v3.0.2
@@ -116,7 +116,7 @@ jobs:
 
       - name: Julia, its examples, and the corpus from Julia
         env:
-          GAMUT_LIBRARY: ${{ github.workspace }}/build/libgamut.so
+          GAMUT_LIBRARY: ${{ github.workspace }}/build/libgamut3.so
         run: |
           julia --project=julia -e 'using Pkg; Pkg.instantiate()'
           julia --project=julia -e 'include("julia/test/runtests.jl")'

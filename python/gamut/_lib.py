@@ -53,12 +53,17 @@ class _Sel(ctypes.Structure):
                 ("count", ctypes.c_int64)]
 
 
+# The core's major version this package calls. The library file is named
+# for it, and the core's gamut_version starts with it.
+MAJOR = 3
+
+
 def _library_name() -> str:
     if sys.platform == "darwin":
-        return "libgamut.dylib"
+        return f"libgamut{MAJOR}.dylib"
     if sys.platform.startswith("win"):
-        return "gamut.dll"
-    return "libgamut.so"
+        return f"gamut{MAJOR}.dll"
+    return f"libgamut{MAJOR}.so"
 
 
 def _find_library() -> str:
@@ -76,8 +81,36 @@ def _find_library() -> str:
         "cmake -S . -B build && cmake --build build")
 
 
+def _fix() -> str:
+    return (f"Set GAMUT_LIBRARY to the {_library_name()} built with this package, "
+            "or unset it to use the core installed with it.")
+
+
+def _check_major(path: str, version: str) -> None:
+    """Refuses a core of another major version, whose functions this
+    package would call with the wrong arguments or meaning."""
+    if version.split(".", 1)[0] != str(MAJOR):
+        raise ImportError(f"{path} is the Gamut {version} core; this package needs a "
+                          f"{MAJOR}.x core. {_fix()}")
+
+
+def _load(path: str) -> ctypes.CDLL:
+    """The core at `path`, once its version names MAJOR: nothing else is
+    called before that."""
+    try:
+        lib = ctypes.CDLL(path)
+    except OSError as e:
+        raise ImportError(f"the Gamut core library {path} could not be loaded ({e}). {_fix()}") from None
+    version_fn = getattr(lib, "gamut_version", None)
+    if version_fn is None:
+        raise ImportError(f"{path} is not a Gamut core library: it has no gamut_version. {_fix()}")
+    version_fn.restype, version_fn.argtypes = ctypes.c_char_p, []
+    _check_major(path, version_fn().decode("utf-8", "replace"))
+    return lib
+
+
 path = _find_library()
-_lib = ctypes.CDLL(path)
+_lib = _load(path)
 
 _P = ctypes.c_void_p
 _S = ctypes.c_char_p
@@ -134,6 +167,9 @@ _SIGNATURES: dict[str, tuple[Any, list[Any]]] = {
     "gamut_evaluation_input": (_I, [_P, _S, _P, _L, _E]),
     "gamut_evaluation_finish": (_I, [_P, _E]),
     "gamut_evaluation_free": (None, [_P]),
+    # Only these start an evaluation: the caller answers for every model.
+    "gamut_evaluation_begin_external": (_I, [_P, _L, _S, _PP, _E]),
+    "gamut_evaluation_answer_array": (_I, [_P, _S, _S, _S, _S, _I, _P, _L, _I, ctypes.POINTER(_L), _E]),
     "gamut_set_constant": (_I, [_P, _S, _S, _I, _D, _L, _E]),
     "gamut_set_generalisation_group": (_I, [_P, _S, _E]),
     "gamut_set_compression": (_I, [_P, _I, _I, _E]),
@@ -186,17 +222,13 @@ _SIGNATURES: dict[str, tuple[Any, list[Any]]] = {
     "gamut_strings_free": (None, [_P]),
 }
 
-# A previous core can still inspect model files. Never start evaluation
-# through its old entry point, which may answer without asking the caller.
-external_evaluation = (hasattr(_lib, "gamut_evaluation_begin_external")
-                       and hasattr(_lib, "gamut_evaluation_answer_array"))
-if external_evaluation:
-    _SIGNATURES["gamut_evaluation_begin_external"] = (_I, [_P, _L, _S, _PP, _E])
-    _SIGNATURES["gamut_evaluation_answer_array"] = (
-        _I, [_P, _S, _S, _S, _S, _I, _P, _L, _I, ctypes.POINTER(_L), _E])
-
+# Every function is bound before any is called, so a core missing one (a
+# build of an earlier commit) is refused at import, not halfway through a call.
 for _name, (_res, _args) in _SIGNATURES.items():
-    _fn = getattr(_lib, _name)
+    _fn = getattr(_lib, _name, None)
+    if _fn is None:
+        raise ImportError(f"{path} is the Gamut {_lib.gamut_version().decode('utf-8', 'replace')} "
+                          f"core, but lacks {_name}. {_fix()}")
     _fn.restype = _res
     _fn.argtypes = _args
 

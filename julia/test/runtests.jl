@@ -82,6 +82,26 @@ Base.CoreLogging.catch_exceptions(::Throwing) = false
 Base.CoreLogging.handle_message(::Throwing, args...; kw...) = error("logger failed")
 
 mktempdir() do tmp
+    @testset "only a core of this major version is called" begin
+        # Gamut 2 looks for these names, beside it and in build/: it never finds this core.
+        @test !(GamutFile.library_name() in ("libgamut.so", "libgamut.dylib", "gamut.dll"))
+        @test GamutFile.CORE_MAJOR == pkgversion(GamutFile).major
+        @test first(split(GamutFile.version(), '.')) == string(GamutFile.CORE_MAJOR)
+        @test GamutFile.check_major("core", "$(GamutFile.CORE_MAJOR).0.0.dev0") === nothing
+        for v in ("2.3.2", "30.0.0", "", "unknown")
+            e = try GamutFile.check_major("/elsewhere/libgamut.so", v); nothing catch e; e end
+            @test e isa GamutError && occursin("is the Gamut $v core", e.message) &&
+                  occursin("GAMUT_LIBRARY", e.message)
+        end
+        @test_throws ErrorException GamutFile.open_core(joinpath(tmp, GamutFile.library_name()))
+        text = joinpath(tmp, "not-a-library")
+        write(text, "text")
+        @test_throws GamutError GamutFile.open_core(text)
+        julia = first(filter(p -> startswith(basename(p), "libjulia"), GamutFile.Libdl.dllist()))
+        e = try GamutFile.open_core(julia); nothing catch e; e end
+        @test e isa GamutError && occursin("it has no gamut_version", e.message)
+    end
+
     @testset "a table, one run at a time" begin
         p = joinpath(tmp, "polar.gamut")
         GamutFile.create(p; writer="tests",
