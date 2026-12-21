@@ -15,6 +15,8 @@ p = inputParser;
 p.addParameter('path', '');
 p.addParameter('coordinates', []);
 p.parse(varargin{:});
+% Explicit coordinates must match the rows even when the array is empty.
+coordinatesGiven = ~any(strcmp(p.UsingDefaults, 'coordinates'));
 m = gamut.open(modelPath);
 closeModel = onCleanup(@() m.close());
 labels = m.names('labels');
@@ -25,7 +27,7 @@ n = 0;
 if ~isempty(given)
     first = inputs.(given{1});
     if any(strcmp(arrays, given{1})), n = size(first, 1); else, n = numel(first); end
-elseif ~isempty(p.Results.coordinates)
+elseif coordinatesGiven
     n = size(p.Results.coordinates, 1);
 end
 outPath = p.Results.path;
@@ -56,7 +58,7 @@ for k = 1:numel(given)
         gamut_mex('evaluation_values', ev, name, exactDouble(inputs.(name)(:), name));
     end
 end
-if ~isempty(p.Results.coordinates)
+if coordinatesGiven
     gamut_mex('evaluation_coordinates', ev, exactDouble(p.Results.coordinates, 'coordinates'));
 end
 [found, models] = gamut_mex('evaluation_ready', ev);

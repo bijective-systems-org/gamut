@@ -916,6 +916,34 @@ catch err
         ['coordinates given nodes x rows x axes: ' err.message]);
 end
 ok(~isfile(dst), 'refused coordinates leave no answer');
+% Explicit empty coordinates must never select the stored mesh.
+empties = {zeros(3, 0, 2), zeros(0, 2, 2), []};
+for k = 1:numel(empties)
+    label = sprintf('empty coordinates %s for three rows', mat2str(size(empties{k})));
+    try
+        o = gamut.evaluate(fullfile(tmp, 'coordinates_2.gamut'), struct('alpha', [1; 2; 3]), ...
+            'path', dst, 'coordinates', empties{k});
+        o.close();
+        ok(false, [label ' refused']);
+    catch err
+        ok(strcmp(err.identifier, 'gamut:E5'), [label ': ' err.message]);
+    end
+    ok(~isfile(dst), [label ' leave no answer']);
+end
+% A zero-row array still needs the node and axis dimensions.
+o = gamut.evaluate(fullfile(tmp, 'coordinates_2.gamut'), struct('alpha', zeros(0, 1)), ...
+    'coordinates', zeros(0, 2, 2));
+ok(o.rowCount() == 0, 'no rows with 0 x nodes x axes coordinates');
+o.close();
+try
+    o = gamut.evaluate(fullfile(tmp, 'coordinates_2.gamut'), struct('alpha', zeros(0, 1)), ...
+        'path', dst, 'coordinates', zeros(0, 2));
+    o.close();
+    ok(false, 'no rows with 0 x nodes coordinates refused');
+catch err
+    ok(strcmp(err.identifier, 'gamut:E5'), ['no rows with 0 x nodes coordinates: ' err.message]);
+end
+ok(~isfile(dst), 'refused coordinates for no rows leave no answer');
 % One stored point of a nearest table read by one array: x is that point's
 % row of values and its output one value, as the layout needs.
 op = fullfile(tmp, 'nearest_one_point.gamut');
