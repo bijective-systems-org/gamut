@@ -876,9 +876,14 @@ byte. An empty marking means none.
 
 Parameters and array inputs keep their roles, bounds, types and units.
 Each array gets its own index axis, including arrays of length one. The
-axis records position alone. The name `index_1`, `index_2`, … uses the
-first free number in order, skipping names already in the file. The
-optional CF coordinate list on a result must match the list the original
+axis records position alone. Remove the reserved prefix from the
+`gamut/1` dimension to get its name. For example, `wall` on
+`gamut_wall_d1` uses `wall_d1` in both a model and a separately
+transferred study. Other arrays of the same length get their own axes.
+The `_d1` suffix leaves 125 bytes for the array name. A longer name or
+a conflict with an existing name stops the transfer.
+
+The optional CF coordinate list on a result must match the list the original
 writer would regenerate. A scale for array positions or category codes
 must have no stored values or custom fill. Bounds and quantile probabilities
 must use little-endian IEEE float64.
@@ -982,7 +987,8 @@ build/exchange_migrate lift "$work/loads.gamut" "$work/loads.nc" \
   loads-study-1 > "$work/loads.tsv"
 ```
 
-The receipt adds `draft_id` and `draft_bytes`. A study has no revision here.
+The receipt adds `draft_id` and `draft_bytes`. A study, like a model,
+starts at revision 1 under the ID you supply.
 Use the two lowercase digests as printed to restore a legacy copy.
 
 ```bash
@@ -994,7 +1000,10 @@ build/exchange_migrate restore "$work/loads.gamut" "$work/loads.nc" \
 
 Restore checks both files against the receipt and the draft against the
 source declarations and values. Even a change to the bits of a NaN prevents
-restoration. It writes the draft's data with the source ID, writer and
+restoration. Use the tool that made the receipt. Builds that assigned
+ordinal axis names or omitted the study revision used a different mapping.
+To transfer the same source with this build, lift the original again under
+a new ID. A restored file carries the source ID, writer and
 creation time. The restored file has the same meaning and may have a
 different byte layout. Both commands reopen and compare the staged file
 before taking a new path. Keep inputs unchanged throughout each command.

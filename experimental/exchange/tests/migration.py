@@ -300,7 +300,7 @@ def projection_limits(root):
 
 def input_table(root, empty):
     src, draft, copy = (root / n for n in ("inputs.gamut", "inputs.nc", "copy.gamut"))
-    # A source named index_1 occupies the first candidate axis name.
+    # A source named index_1 takes no axis name from an array.
     # Same-length arrays have no declared relationship to each other.
     with gamut.create(str(src), writer=WRITER, portion_marking=MARKING,
                       title="Essai — deux ", source="station 1", license="Example terms",
@@ -334,7 +334,8 @@ def input_table(root, empty):
         seen = set()
         for name in ("wall", "plies", "single"):
             axis = text(b[name].attrs["gamut_axes"])
-            check(axis not in seen and axis not in a, "array axis names must be independent")
+            check(axis == name + "_d1" and axis not in seen and axis not in a,
+                  "each array names its own axis")
             seen.add(axis)
             check(text(b[axis].attrs["gamut_kind"]) == "index", "invented coordinates")
             check(np.array_equal(b[axis][:], np.arange(a[name].shape[1])), "index order changed")
@@ -1218,8 +1219,9 @@ def tables():
         check(r["draft_id"] == [NEW_ID] and r["draft_bytes"] == lifted, f"lift receipt {r}")
         with h5py.File(draft, "r") as f:
             attrs = {k: text(v) for k, v in f.attrs.items()}
-            check(attrs == {"gamut_draft": "gamut-draft/2", "file_id": NEW_ID, "marking": MARKING},
-                  f"draft root attributes {attrs}")    # no revision, writer, created, old ID
+            check(attrs == {"gamut_draft": "gamut-draft/2", "file_id": NEW_ID, "revision": "1",
+                            "marking": MARKING},
+                  f"draft root attributes {attrs}")    # no parent, writer, created or old ID
             check(set(f) == {"row", "lift", "drag"}, f"draft members {sorted(f)}")
             check(f["row"].dtype == "<i8" and np.array_equal(f["row"][()], ROWS), "draft rows")
             for name, values in (("lift", LIFT), ("drag", DRAG)):
@@ -1587,6 +1589,140 @@ def model_fields(root):
         refused("lift", model, out, NEW_ID, code=2, target=out)
 
 
+def common_axes(root):
+    """A lifted model and a study lifted apart name the same array's axis alike."""
+    class Fixed:
+        type = "example.wall/1"
+
+        def save(self):
+            return {"gain": np.array([0.5, -0.])}
+
+    wall = {"units": "K", "role": "condition", "length": 2, "lower": 250., "upper": 400.}
+    model, study = root / "wall.gamut", root / "loads.gamut"
+    with gamut.create_model(str(model), writer=WRITER, portion_marking=MARKING,
+                            arrays={"wall": wall},
+                            scalars={"force": {"units": "N", "model": "fit",
+                                               "output": "normal"}}) as f:
+        f.add_model("fit", Fixed(), ["wall"])
+    # Another array of the same length sorts ahead of wall, and a scalar
+    # holds the first ordinal axis name. Neither moves wall's axis.
+    with gamut.create(str(study), writer=WRITER, portion_marking=MARKING,
+                      arrays={"spar": {"units": "m", "length": 2}, "wall": wall},
+                      scalars={"index_1": "N", "force": "N"}) as f:
+        for i in range(2):
+            f.add_run(dict(spar=[0.1, 0.2 + i], wall=[280., 310. + i], index_1=0.5 + i,
+                           force=1. + i))
+    originals = {p: stamp(p) for p in (model, study)}
+    lifted, receipts = {}, {}
+    for src, new_id in ((model, "wall-model-1"), (study, "loads-query-1")):
+        lifted[src] = root / (src.stem + ".nc")
+        _, receipts[src] = succeeds("lift", src, lifted[src], new_id,
+                                    records=RECEIPT - {"copy_bytes"})
+    with h5py.File(lifted[model]) as m, h5py.File(lifted[study]) as q:
+        for f, new_id in ((m, "wall-model-1"), (q, "loads-query-1")):
+            check(text(f.attrs["file_id"]) == new_id and f.attrs["revision"] == 1 and
+                  "parent_revision" not in f.attrs, "lifted identity")
+        check(text(m["wall"].attrs["gamut_axes"]) == text(q["wall"].attrs["gamut_axes"]) ==
+              "wall_d1", "wall's axis differs between the lifts")
+        check(m["wall_d1"].shape == q["wall_d1"].shape == (2,), "wall's axis length")
+        check(text(q["spar"].attrs["gamut_axes"]) == "spar_d1", "spar's axis")
+        check(text(q["spar_d1"].attrs["gamut_kind"]) == "index", "spar's axis kind")
+        check(text(q["index_1"].attrs["gamut_kind"]) == "scalar" and
+              "gamut_axes" not in q["index_1"].attrs, "index_1 stays a scalar")
+        check({k for k in q if k.endswith("_d1")} == {"spar_d1", "wall_d1"}, "invented axes")
+
+    def restore(src, draft, out, **kw):
+        source_hash = kw.pop("source_hash", originals[src][1])
+        draft_hash = kw.pop("draft_hash", stamp(draft)[1])
+        args = ("restore", src, draft, out, source_hash, draft_hash)
+        if kw.get("ok"):
+            succeeds(*args, records=RECEIPT)
+            with gamut.open(str(src)) as a, gamut.open(str(out)) as b:
+                check(a.describe() == b.describe(), "study description")
+                for name in ("wall", "force") + (("spar", "index_1") if src == study else ()):
+                    check(a.describe(name) == b.describe(name), f"changed declaration {name}")
+                if src == study:
+                    for name in ("spar", "wall"):
+                        check(a.get_array(name).tobytes() == b.get_array(name).tobytes(), name)
+        else:
+            refused(*args, target=out, message=kw.get("message"))
+
+    for src in (model, study):
+        restore(src, lifted[src], root / (src.stem + "-copy.gamut"), ok=True,
+                draft_hash=receipts[src]["draft_bytes"][1])
+    out = root / "unused.gamut"
+    # Receipts of the other transfer.
+    restore(study, lifted[study], out, draft_hash=receipts[model]["draft_bytes"][1],
+            message="draft differs from receipt")
+    restore(study, lifted[study], out, source_hash=originals[model][1],
+            message="source differs from receipt")
+
+    def altered(src, edit):
+        path = root / "altered.nc"
+        shutil.copyfile(lifted[src], path)
+        with h5py.File(path, "r+") as f:
+            edit(f)
+        return path
+
+    def rename(names, revision=False):
+        # Each pair has the same length, so every text keeps its stored width.
+        def edit(f):
+            for old, new in names.items():
+                f.move(old, new)
+                f[new].attrs.modify("NAME", np.bytes_(new))
+            for name in ("spar", "wall"):
+                if name in f:
+                    axis = text(f[name].attrs["gamut_axes"])
+                    f[name].attrs.modify("gamut_axes", np.bytes_(names.get(axis, axis)))
+            if not revision and "revision" in f.attrs:
+                del f.attrs["revision"]
+        return edit
+
+    def parent(f):
+        f.attrs.modify("revision", np.int64(2))
+        f.attrs.create("parent_revision", np.int64(1), dtype="<i8")
+
+    def source_id(f):
+        with h5py.File(study) as s:
+            old = s.attrs["file_id"]
+        del f.attrs["file_id"]
+        f.attrs.create("file_id", old, dtype=h5py.string_dtype("utf-8", len(old)))
+
+    differs = "draft differs from source study"
+    for edit, message in ((parent, differs), (lambda f: f.attrs.__delitem__("revision"), differs),
+                          (rename({"wall_d1": "index_3"}), differs),
+                          (rename({"spar_d1": "index_3", "wall_d1": "index_2"}), differs),
+                          (rename({"spar_d1": "index_2", "wall_d1": "index_3"}, True), differs),
+                          (source_id, "the draft needs its own file ID")):
+        restore(study, altered(study, edit), out, message=message)
+    # A different mapping is not the content described by this lift.
+    restore(study, altered(study, rename({"spar_d1": "index_2", "wall_d1": "index_3"})),
+            out, message=differs)
+    restore(model, altered(model, rename({"wall_d1": "index_1"}, True)),
+            out, message="draft differs from source model")
+    for src in (model, study):
+        check(stamp(src) == originals[src], f"{src.name} changed")
+
+    # A name the file already uses is reported at the array, never renumbered.
+    taken = root / "taken.gamut"
+    with gamut.create(str(taken), writer=WRITER, arrays={"wall": wall},
+                      scalars={"wall_d1": "N"}) as f:
+        f.add_run(dict(wall=[280., 310.], wall_d1=1.))
+    status, blocked = inspected(taken)
+    check(blocked == {b"/wall"}, f"taken axis name: blocked {sorted(blocked)}")
+    refused("lift", taken, out, NEW_ID, code=2, target=out)
+
+    # The last three bytes of the axis name are the dimension suffix.
+    for length in (125, 126):
+        name = "w" * length
+        path = root / f"array-{length}.gamut"
+        with gamut.create(str(path), writer=WRITER, arrays={name: wall}, scalars={"load": "N"}) as f:
+            f.add_run({name: [280., 310.], "load": 1.})
+        _, blocked = inspected(path)
+        expected = set() if length == 125 else {b"/" + name.encode()}
+        check(blocked == expected, f"axis name limit: blocked {sorted(blocked)}")
+
+
 if __name__ == "__main__":
     groups = sys.argv[3:] or ["tables", "points", "cells", "models"]
     for group in groups:
@@ -1600,6 +1736,7 @@ if __name__ == "__main__":
             with tempfile.TemporaryDirectory() as tmp:
                 model_declarations(Path(tmp))
                 model_fields(Path(tmp))
+                common_axes(Path(tmp))
             print("model migration: ok")
         elif group == "cells":
             with tempfile.TemporaryDirectory() as tmp:

@@ -122,8 +122,11 @@ using Projection = std::variant<Study, Contract>;
 // `projection` is present only when no item is blocked and the projection
 // passed the draft's validation: a Study for a data file, a Contract for a
 // model file, validated by validate_contract with the original file_id
-// standing in for its own. Neither has a file_id; the contract's layout
-// alone has a revision, 1. The last members belong to
+// standing in for its own. Neither has a file_id; both are at revision 1,
+// which the caller's file_id completes. Each array lies on an index axis of
+// its own named by the array alone: `wall`, stored on gamut_wall_d1, on
+// wall_d1. An axis name longer than a draft name, or one the file already
+// uses, blocks the array. The last members belong to
 // the original, verbatim, once it passes gamut/1 validation. `support_id` is
 // its mesh's digest, empty without a shared mesh, which gamut/1 validation found
 // equal to the digest of the node count, then the cells of a mesh with

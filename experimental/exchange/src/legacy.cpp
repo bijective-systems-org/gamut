@@ -93,6 +93,13 @@ bool is_nan(T v) {
   }
 }
 
+// The name of an array's index axis: the array's gamut/1 dimension without
+// the reserved prefix, so `wall`, stored on gamut_wall_d1, lies on wall_d1.
+// The array's name alone decides it, never a length or another name.
+std::string index_axis(const std::string& array) {
+  return internal::array_scale(array).substr(std::strlen("/gamut_"));
+}
+
 std::string rule_text(const std::string& rule) {
   if (rule.empty()) return "it cannot be read";
   return rule;
@@ -1004,8 +1011,11 @@ class Mapper {
       study.labels.push_back(std::move(label));
     }
     // An unlabelled position in one input implies nothing about a
-    // position in another, even if both arrays have the same length.
-    std::size_t next = 0;
+    // position in another, even if both arrays have the same length. Each
+    // array's axis is named by the array alone (index_axis), so every lift
+    // of an array of that name gives the same axis name whatever else its
+    // file holds. A name the file already uses blocks the array: nothing is
+    // renumbered.
     for (const auto& a : s_.arrays) {
       if (study.axes.size() >= kMaxAxes || a.length <= 0 ||
           static_cast<std::uint64_t>(a.length) > kMaxAxisLength) {
@@ -1015,9 +1025,18 @@ class Mapper {
       Axis axis;
       axis.kind = AxisKind::Index;
       axis.length = static_cast<std::size_t>(a.length);
-      do {
-        axis.name = "index_" + std::to_string(++next);
-      } while (s_.name_taken(axis.name));
+      axis.name = index_axis(a.name);
+      if (axis.name.size() > kMaxNameBytes) {
+        block("/" + a.name, "the name of its index axis, the array's name followed by _d1, is "
+                            "longer than the " + std::to_string(kMaxNameBytes) +
+                            " bytes a draft name holds");
+        continue;
+      }
+      if (s_.name_taken(axis.name)) {
+        block("/" + a.name, "the name of its index axis, the array's name followed by _d1, is "
+                            "already a name in the file; nothing is renumbered");
+        continue;
+      }
       add_input(a).axes.push_back(axis.name);
       study.axes.push_back(std::move(axis));
     }
@@ -1495,6 +1514,9 @@ class Mapper {
         plan_.projection = contract(std::move(study));
       } else {
         validate(study);
+        // At revision 1 like a contract's layout, completed by the
+        // caller's file_id.
+        study.metadata.revision = 1;
         plan_.projection = std::move(study);
       }
     } catch (const Error& e) {
