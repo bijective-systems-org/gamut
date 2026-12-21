@@ -140,6 +140,10 @@ if(GAMUT_BUILD_TESTS)
     add_test(NAME exchange_example_glue
              COMMAND ${Python3_EXECUTABLE} ${GAMUT_EXCHANGE_DIR}/examples/glue_test.py
                      $<TARGET_FILE:gamut>)
+    # The C++ and Python receivers, then a separate client reading both.
+    add_test(NAME exchange_receivers
+             COMMAND ${Python3_EXECUTABLE} ${GAMUT_EXCHANGE_DIR}/tests/receivers.py
+                     $<TARGET_FILE:gamut> $<TARGET_FILE:exchange_receiver>)
     execute_process(COMMAND ${Python3_EXECUTABLE} -c "import h5py"
                     RESULT_VARIABLE GAMUT_EXCHANGE_H5PY OUTPUT_QUIET ERROR_QUIET)
     if(GAMUT_EXCHANGE_H5PY EQUAL 0)
