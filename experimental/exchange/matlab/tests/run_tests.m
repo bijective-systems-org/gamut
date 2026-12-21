@@ -695,23 +695,35 @@ ok(iscell(noNotes) && isequal(size(noNotes), [0 2]) && isempty(base.roundBits('p
     'nothing declared until a builder declares it');
 
 base.setNotes({'old', int64(1)});
+base.setNotes({});
+ok(isempty(base.notes()), 'an empty cell literal clears the notes');
+base.setNotes({'old', int64(2)});
+base.setNotes(cell(0, 2));
+ok(isempty(base.notes()), 'zero key and value pairs clear the notes');
 base.setNotes({'operator', 'rig 2'; 'empty', ''; 'count', big; 'gain.dB', 0.1; ...
     'marking', 'a key, not the marking'; '2nd-pass', ""});   % the whole set replaced
 refused(@() base.setNotes({'gain', single(0.1)}), 'gamutexchange:usage', 'a single note refused, not converted');
+refused(@() base.setNotes({'gain', 1 + 2i}), 'gamutexchange:usage', 'a complex note refused');
 refused(@() base.setNotes({'gain', int32(1)}), 'gamutexchange:usage', 'an int32 note refused');
 refused(@() base.setNotes({'gain', [1 2]}), 'gamutexchange:usage', 'a vector note refused');
 refused(@() base.setNotes({'gain', []}), 'gamutexchange:usage', '[] is no note, not empty text');
 refused(@() base.setNotes({'gain', 1; 'gain', 2}), 'gamutexchange:usage', 'a key given twice refused');
 refused(@() base.setNotes({'gain', 1, 2}), 'gamutexchange:usage', 'notes of 1 x 3 refused');
+refused(@() base.setNotes(cell(2, 0)), 'gamutexchange:usage', 'two rows without key or value refused');
+refused(@() base.setNotes(zeros(0, 3)), 'gamutexchange:usage', 'an empty numeric matrix cannot clear notes');
+refused(@() base.setNotes([]), 'gamutexchange:usage', 'notes require a cell array');
 refused(@() base.setNotes({'gamut_note', 'x'}), 'gamutexchange:X3', 'a reserved key refused');
 ok(isDeclaredNotes(base.notes()), 'the refused notes left the set as it was');
 [said, present] = base.text('marking');
 ok(present && strcmp(said, marking), 'the key marking is not the marking');
 
-refused(@() base.setRoundBits('p', 52), 'gamutexchange:X2', 'float64 keeps 51 bits at most');
+refused(@() base.setRoundBits('p', 52), 'gamutexchange:X2', 'the draft limits round_bits to 51 on float64');
 refused(@() base.setRoundBits('speed', 20), 'gamutexchange:X2', 'an input declares no precision');
 refused(@() base.setRoundBits('p', 20.5), 'gamutexchange:usage', 'a fractional count refused');
 base.setRoundBits('p_node', 12);
+refused(@() base.setRoundBits('p_node', zeros(0, 2)), 'gamutexchange:usage', ...
+    'an empty row selection cannot clear a precision declaration');
+ok(isequal(base.roundBits('p_node'), int64(12)), 'the refused precision left the declaration intact');
 base.setRoundBits('p_node', []);
 base.setRoundBits('p', 20);
 ok(isa(base.roundBits('p'), 'int64') && base.roundBits('p') == 20 && isempty(base.roundBits('p_node')), ...

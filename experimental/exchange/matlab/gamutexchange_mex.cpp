@@ -104,7 +104,15 @@ gx::Study& builder(const mxArray* a) {
 
 // --- text ----------------------------------------------------------------------
 
-bool is_none(const mxArray* a) { return a == nullptr || (mxIsDouble(a) && mxIsEmpty(a)); }
+// Only the literal empty shape signals absence. A zero-length selection
+// can retain other dimensions and must still pass the argument's checks.
+bool empty_matrix(const mxArray* a) {
+  return mxGetNumberOfDimensions(a) == 2 && mxGetM(a) == 0 && mxGetN(a) == 0;
+}
+
+bool is_none(const mxArray* a) {
+  return a == nullptr || (mxIsDouble(a) && !mxIsComplex(a) && !mxIsSparse(a) && empty_matrix(a));
+}
 
 std::string text(const mxArray* a, const std::string& what) {
   if (a == nullptr) usage(what + " is missing");
@@ -163,7 +171,7 @@ std::vector<std::string> texts(const mxArray* a, const std::string& what) {
 // (result, output key) pairs: an n x 2 cell array, one pair per row.
 std::vector<std::pair<std::string, std::string>> pairs(const mxArray* a, const std::string& what) {
   std::vector<std::pair<std::string, std::string>> out;
-  if (is_none(a) || (mxIsCell(a) && mxIsEmpty(a))) return out;
+  if (is_none(a) || (mxIsCell(a) && empty_matrix(a))) return out;
   if (!mxIsCell(a) || mxGetNumberOfDimensions(a) != 2 || mxGetN(a) != 2) {
     usage(what + " must be an n x 2 cell array of result and output key");
   }
@@ -444,8 +452,8 @@ mxArray* pairs_out(const std::vector<std::pair<std::string, std::string>>& v) {
 // The map cannot hold a key twice, so a repeated key is refused, not dropped.
 std::map<std::string, gx::Note> notes_in(const mxArray* a) {
   std::map<std::string, gx::Note> out;
-  if (is_none(a) || (mxIsCell(a) && mxIsEmpty(a))) return out;
-  if (!mxIsCell(a) || mxGetNumberOfDimensions(a) != 2 || mxGetN(a) != 2) {
+  if (a != nullptr && mxIsCell(a) && empty_matrix(a)) return out;
+  if (a == nullptr || !mxIsCell(a) || mxGetNumberOfDimensions(a) != 2 || mxGetN(a) != 2) {
     usage("notes must be an n x 2 cell array of key and value");
   }
   const size_t m = mxGetM(a);
