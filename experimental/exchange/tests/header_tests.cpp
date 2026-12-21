@@ -77,6 +77,14 @@ struct GivesInputs : std::false_type {};
 template <class T>
 struct GivesInputs<T, std::void_t<decltype(std::declval<T>().inputs())>> : std::true_type {};
 
+template <class T, class = void>
+struct GivesHandle : std::false_type {};
+template <class T>
+struct GivesHandle<T, std::void_t<decltype(std::declval<T>().handle())>> : std::true_type {};
+static_assert(GivesHandle<gx::Study&>::value && GivesHandle<const gx::Numbers&>::value &&
+                  !GivesHandle<gx::Study>::value && !GivesHandle<gx::Numbers>::value &&
+                  !GivesHandle<gx::Contract>::value && !GivesHandle<gx::Request>::value,
+              "a temporary owner cannot lend its handle");
 static_assert(GivesLayout<const gx::Contract&>::value && !GivesLayout<gx::Contract>::value,
               "a view of a temporary contract's layout would dangle");
 static_assert(GivesNumbers<const gx::Contract&>::value && !GivesNumbers<gx::Contract>::value,
@@ -365,7 +373,7 @@ void write_contract(const std::string& path) {
   numbers.set_float("solver/tolerance", 1e-9);
   numbers.set_array("calibration", {4}, std::vector<uint8_t>{0, 7, 128, 255});
   numbers.set_array("weights", {2, 2}, std::vector<double>{1.5, -0.0, 0.0, 2.5});
-  const gx::Operation cooling{"cooling", "duct.table/1", {"wall", "speed"},
+  gx::Operation cooling{"cooling", "duct.table/1", {"wall", "speed"},
                               {{"heat_flux", "flux"}, {"cycles", "n"}}, &numbers, "a table in station order"};
 
   gx::Operation unnamed = cooling;
@@ -375,6 +383,10 @@ void write_contract(const std::string& path) {
   partial.results.pop_back();
   CHECK(refused([&] { layout.create_contract("duct-model", 2, {partial}, path); }) == "M6");
   CHECK(!std::filesystem::exists(path));
+  gx::Numbers held = std::move(numbers);
+  CHECK(refused([&] { layout.create_contract("duct-model", 2, {cooling}, path); }) == "error");
+  CHECK(!std::filesystem::exists(path));
+  cooling.numbers = &held;
   CHECK(published_notice(layout.create_contract("duct-model", 2, {cooling}, path)));
 }
 

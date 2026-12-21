@@ -10,7 +10,7 @@
 // prediction.nc.  The library checks the declarations and publishes; this
 // program alone computes.
 //
-// Exit status: 0 published and read back; 1 nothing published; 2 a usage
+// Exit status: 0 published and read back; 1 no prediction published; 2 a usage
 // error; 3 published, but not read back as written.
 #include <cinttypes>
 #include <cstdio>
@@ -105,7 +105,11 @@ bool read_runs(const gx::StudyView& runs) {
   if (marking) std::printf("  marking: %s\n", shown(*marking).c_str());
   for (size_t r = 0; r < rows.size() && r < speed.values.size(); ++r)
     std::printf("  row %" PRId64 ": speed %g %s\n", rows[r], speed.values[r], shown(units).c_str());
-  return id == "duct-runs" && rows == kRows && speed.values == kSpeed && units == "m/s";
+  const auto wall = runs.typed_values<double>("wall");
+  return id == "duct-runs" && runs.revision().first == 1 && marking == kMarking &&
+         rows == kRows && speed.values == kSpeed && units == "m/s" &&
+         runs.describe("wall").units == "K" && wall.shape == std::vector<int64_t>{3, 3} &&
+         wall.values == kWall;
 }
 
 // Whether this application evaluates the contract, decided from its
@@ -206,7 +210,7 @@ int main(int argc, char** argv) {
                 shown(claim->model.file_id).c_str(), claim->model.revision, shown(claim->query.file_id).c_str(),
                 claim->query.revision);
   } catch (const std::exception& e) {
-    std::fprintf(stderr, "exchange_receiver: %s%s\n", published ? "published, but " : "nothing published: ",
+    std::fprintf(stderr, "exchange_receiver: %s%s\n", published ? "prediction published, but " : "no prediction published: ",
                  shown(e.what()).c_str());
     return published ? 3 : 1;
   }

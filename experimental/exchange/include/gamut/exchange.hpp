@@ -51,6 +51,21 @@ namespace detail {
 using gamut::detail::check;
 using gamut::detail::dtype;
 
+// Reserve space before publishing. A cleanup notice must not turn a
+// successful publication into an allocation failure in the caller.
+class Notice {
+ public:
+  std::string take(const gamut_error& e) noexcept {
+    const size_t n = std::char_traits<char>::length(e.message);
+    std::char_traits<char>::copy(text_.data(), e.message, n);
+    text_.erase(n);
+    return std::move(text_);
+  }
+
+ private:
+  std::string text_ = std::string(sizeof(gamut_error::message), '\0');
+};
+
 template <class T>
 constexpr bool is_value = std::is_same_v<T, double> || std::is_same_v<T, float> ||
                           std::is_same_v<T, int64_t>;
@@ -213,7 +228,8 @@ class NumbersView {
   NumbersView(const NumbersView&) = default;
   NumbersView& operator=(const NumbersView&) = delete;  // never rebind the base of an owner
   NumbersView(const Numbers&&) = delete;   // the view would outlive its dictionary
-  const gamut_tree* handle() const { return t_; }
+  const gamut_tree* handle() const& { return t_; }
+  const gamut_tree* handle() const&& = delete;
 
   // A GAMUT_TREE_* kind.
   int kind(const std::string& key) const {
@@ -295,7 +311,7 @@ class Numbers : public NumbersView {
   Numbers& operator=(const Numbers&) = delete;
   ~Numbers() { gamut_tree_free(handle()); }
 
-  gamut_tree* handle() { return const_cast<gamut_tree*>(t_); }   // created here, never const
+  gamut_tree* handle() & { return const_cast<gamut_tree*>(t_); }   // created here, never const
   using NumbersView::handle;
 
   void set_int(const std::string& key, int64_t value) {
@@ -377,7 +393,8 @@ class StudyView {
   StudyView(const StudyView&) = default;
   StudyView& operator=(const StudyView&) = delete;  // never rebind the base of an owner
   StudyView(const Study&&) = delete;   // the view would outlive its study
-  const gamut_exchange* handle() const { return s_; }
+  const gamut_exchange* handle() const& { return s_; }
+  const gamut_exchange* handle() const&& = delete;
 
   // --- reading ---------------------------------------------------------------
 
@@ -635,19 +652,21 @@ class StudyView {
   // "published; ".  A failure throws and publishes nothing.
 
   std::string create(const std::string& path) const {
+    detail::Notice notice;
     gamut_error e{};
     detail::check(gamut_exchange_create(s_, detail::text(path, "the path"), &e), e);
-    return e.message;
+    return notice.take(e);
   }
   // Revision `revision` of this study with batch's rows: the rows added
   // and the notice.
   std::pair<int64_t, std::string> create_revision(const StudyView& batch, int64_t revision,
                                                   const std::string& path) const {
     int64_t appended = 0;
+    detail::Notice notice;
     gamut_error e{};
     detail::check(gamut_exchange_create_revision(s_, batch.s_, revision, detail::text(path, "the path"),
                                                  &appended, &e), e);
-    return {appended, e.message};
+    return {appended, notice.take(e)};
   }
   // A model contract whose layout is this study, of no rows and no
   // identity of its own.
@@ -660,6 +679,8 @@ class StudyView {
     results.reserve(operations.size());
     outputs.reserve(operations.size());
     for (const Operation& op : operations) {
+      const auto* numbers = op.numbers ? op.numbers->handle() : nullptr;
+      if (op.numbers && !numbers) throw Error("", op.name + " references an empty dictionary handle");
       inputs.push_back(detail::texts(op.inputs, "an input"));
       results.emplace_back();
       outputs.emplace_back();
@@ -670,14 +691,15 @@ class StudyView {
       ops.push_back({detail::text(op.name, "the operation's name"), detail::text(op.type, "the operation's type"),
                      detail::text_or_null(op.repr, "the operation's repr"), inputs.back().data(),
                      detail::count(op.inputs.size()), results.back().data(), outputs.back().data(),
-                     detail::count(op.results.size()), op.numbers ? op.numbers->handle() : nullptr});
+                     detail::count(op.results.size()), numbers});
     }
     const gamut_exchange_contract_spec spec = {s_, detail::text(model_id, "the model_id"), revision,
                                                parent ? 1 : 0, parent.value_or(0), ops.data(),
                                                detail::count(ops.size())};
+    detail::Notice notice;
     gamut_error e{};
     detail::check(gamut_exchange_create_contract(&spec, detail::text(path, "the path"), &e), e);
-    return e.message;
+    return notice.take(e);
   }
 
  private:
@@ -758,7 +780,7 @@ class Study : public StudyView {
   Study& operator=(const Study&) = delete;
   ~Study() { gamut_exchange_release(handle()); }
 
-  gamut_exchange* handle() { return const_cast<gamut_exchange*>(s_); }   // owned here, never const
+  gamut_exchange* handle() & { return const_cast<gamut_exchange*>(s_); }   // owned here, never const
   using StudyView::handle;
 
   // --- building --------------------------------------------------------------
@@ -980,7 +1002,8 @@ class Request {
   Request& operator=(const Request&) = delete;
   ~Request() { gamut_exchange_request_release(r_); }
 
-  const gamut_exchange_request* handle() const { return r_; }
+  const gamut_exchange_request* handle() const& { return r_; }
+  const gamut_exchange_request* handle() const&& = delete;
   // gamut_exchange_request_view's view, valid while this request lives.
   const gamut_exchange_request_info& view() const& { return info(); }
   const gamut_exchange_request_info& view() const&& = delete;
@@ -1034,11 +1057,12 @@ class Request {
       }, a.values);
       given.push_back(c);
     }
+    detail::Notice notice;
     gamut_error e{};
     detail::check(gamut_exchange_publish_prediction(r_, rows.data(), detail::count(rows.size()), given.data(),
                                                     detail::count(given.size()), detail::text(path, "the path"),
                                                     &e), e);
-    return e.message;
+    return notice.take(e);
   }
 
  private:
@@ -1075,7 +1099,8 @@ class Contract {
   Contract& operator=(const Contract&) = delete;
   ~Contract() { gamut_exchange_contract_release(c_); }
 
-  const gamut_exchange_contract* handle() const { return c_; }
+  const gamut_exchange_contract* handle() const& { return c_; }
+  const gamut_exchange_contract* handle() const&& = delete;
   // gamut_exchange_contract_view's view, valid while this contract lives.
   const gamut_exchange_contract_spec& view() const& { return spec(); }
   const gamut_exchange_contract_spec& view() const&& = delete;
@@ -1102,9 +1127,10 @@ class Contract {
   NumbersView numbers(const std::string&) const&& = delete;
   // The whole contract at a new path; returns the notice.
   std::string copy(const std::string& path) const {
+    detail::Notice notice;
     gamut_error e{};
     detail::check(gamut_exchange_create_contract(&spec(), detail::text(path, "the path"), &e), e);
-    return e.message;
+    return notice.take(e);
   }
   // Checks a request to apply every operation to the rows of query named
   // in `rows`, in that order, for a result identified as result_id,
