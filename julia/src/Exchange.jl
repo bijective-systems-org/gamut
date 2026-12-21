@@ -11,12 +11,15 @@ It converts types and positions, nothing more: every rule is the core's.
 Values keep the element type they are given, `Float64`, `Float32` or
 `Int64`; nothing is converted. Arrays have the logical axes in order, as
 `describe` reports them: rows, then sites or cells, then fixed
-axes, so `values[row, site, k]`. They cross to the core in C order. An
-array of another size is refused, never reshaped or transposed. Row, site
-and cell IDs are `Int64`. Label codes are an `Int32` or `Int64` vector,
-stored and read back in that width. Reason codes are a `UInt8` array of the values'
-size. Points are `sites × dimensions` `Float64`. A span selects 1-based
-positions of a named dimension, `"band" => 2:3`. Cell offsets keep the
+axes, so `values[row, site, k]`. On a changing support one packed sample
+dimension replaces the rows and the sites or cells, so `values[sample, k]`.
+They cross to the core in C order. An array of another size is refused,
+never reshaped or transposed. Row, instance, site and cell IDs are `Int64`.
+Label codes are an `Int32` or `Int64` vector, stored and read back in that
+width. Reason codes are a `UInt8` array of the values' size. Points are
+`sites × dimensions` `Float64`, and on a moving support `instances × sites ×
+dimensions`. A span selects 1-based positions of a named dimension,
+`"band" => 2:3`. Selectors and cell, geometry and row offsets keep the
 stored 0-based convention, as everywhere in the package.
 
 A study, contract or request is released by `release`, at the end of its
@@ -51,6 +54,7 @@ const ROLES = Dict(1 => "row", 2 => "sites", 3 => "axis", 4 => "samples", 5 => "
                    6 => "cell_samples")
 const ROLE_CODES = Dict(v => k for (k, v) in ROLES)
 const AXIS_KINDS = Dict(1 => "coordinates", 2 => "labels", 3 => "index")
+const SUPPORT_KINDS = Dict(1 => "fixed", 2 => "changing", 3 => "moving")
 const TYPES = Dict(4 => Int64, 5 => Float32, 6 => Float64)
 const CODE_TYPES = Dict(3 => Int32, 4 => Int64)      # a label's code width: GAMUT_INT32, GAMUT_INT64
 const ROW_VALUES, SITE_VALUES, CELL_VALUES = 1, 2, 3
@@ -548,31 +552,97 @@ function set_rows!(s::Study, ids)
     return nothing
 end
 
-"""    add_support!(study, name, units, site_ids, points)    A fixed support; points are sites × dimensions."""
-function add_support!(s::Study, name, units, site_ids, points)
-    ids = ids_of(site_ids, "$name site IDs")
+# Points sites × dimensions, one row per site, in C order.
+function site_points(name, ids, points)
     points isa AbstractMatrix{Float64} ||
         throw(GamutError("", "$name points: a Float64 matrix, sites × dimensions, is required, not $(typeof(points))"))
     size(points, 1) == length(ids) ||
         throw(GamutError("", "$name points: size $(size(points)) given, one row per site ($(length(ids))) required"))
-    p = GamutFile.c_order(points)
+    return GamutFile.c_order(points)
+end
+
+"""    add_support!(study, name, units, site_ids, points)    A fixed support; points are sites × dimensions."""
+function add_support!(s::Study, name, units, site_ids, points)
+    ids = ids_of(site_ids, "$name site IDs")
+    p = site_points(name, ids, points)
     @call gamut_exchange_add_support_nd (Ptr{Cvoid}, Cstring, Cstring, Int64, Ptr{Int64}, Int64, Ptr{Float64}, Int64) s cs(name) cs(units) size(points, 2) ids length(ids) p length(p)
     return nothing
 end
 
 """
-    set_cells!(study, support, ids, types, offsets, node_ids)
+    add_moving_support!(study, name, units, instance_ids, site_ids, points, selectors; group=nothing)
 
-Cells on a fixed support: Int64 cell IDs, UInt8 VTK types, 0-based offsets
-into `node_ids` (one more than cells), and the ordered site IDs of each cell.
+A moving support, after the rows: one set of site IDs and, per instance, a
+position for each, points `instances × sites × dimensions`, and one 0-based
+catalog position per row in `selectors`. With `group`, a row label of role
+"group", each row selects the instance whose ID is the row's code.
 """
-function set_cells!(s::Study, support, ids, types, offsets, node_ids)
+function add_moving_support!(s::Study, name, units, instance_ids, site_ids, points, selectors; group=nothing)
+    instances, sites = ids_of(instance_ids, "$name instance IDs"), ids_of(site_ids, "$name site IDs")
+    chosen = ids_of(selectors, "$name selectors")
+    points isa AbstractArray{Float64,3} ||
+        throw(GamutError("", "$name points: a Float64 array, instances × sites × dimensions, is required, " *
+                             "not $(typeof(points))"))
+    # The core cannot tell from the flat points whether instances or sites come first.
+    size(points, 1) == length(instances) && size(points, 2) == length(sites) ||
+        throw(GamutError("", "$name points: size $(size(points)) given, ($(length(instances)), $(length(sites)), " *
+                             "dimensions) required for instances, sites, coordinates; nothing is reshaped or transposed"))
+    p = GamutFile.c_order(points)
+    @call gamut_exchange_add_moving_support (Ptr{Cvoid}, Cstring, Cstring, Int64, Ptr{Int64}, Int64, Ptr{Int64}, Int64, Ptr{Float64}, Int64, Ptr{Int64}, Int64, Ptr{UInt8}) s cs(name) cs(units) size(points, 3) instances length(instances) sites length(sites) p length(p) chosen length(chosen) opt(group)
+    return nothing
+end
+
+"""
+    add_changing_support!(study, name, units, instance_ids, geometry, site_ids, points, selectors; group=nothing)
+
+A changing support, after the rows: a catalog of instances, the `k`th
+holding the sites `geometry[k]` to `geometry[k + 1] - 1` (0-based, one
+more offset than instances) of `site_ids` and of `points`, sites ×
+dimensions, and one 0-based catalog position per row in `selectors`. A
+site ID has meaning within its instance alone. `group` as for
+`add_moving_support!`.
+"""
+function add_changing_support!(s::Study, name, units, instance_ids, geometry, site_ids, points, selectors;
+                               group=nothing)
+    instances, bounds = ids_of(instance_ids, "$name instance IDs"), ids_of(geometry, "$name geometry offsets")
+    sites, chosen = ids_of(site_ids, "$name site IDs"), ids_of(selectors, "$name selectors")
+    p = site_points(name, sites, points)
+    @call gamut_exchange_add_changing_support_with_group (Ptr{Cvoid}, Cstring, Cstring, Int64, Ptr{Int64}, Int64, Ptr{Int64}, Int64, Ptr{Int64}, Int64, Ptr{Float64}, Int64, Ptr{Int64}, Int64, Ptr{UInt8}) s cs(name) cs(units) size(points, 2) instances length(instances) bounds length(bounds) sites length(sites) p length(p) chosen length(chosen) opt(group)
+    return nothing
+end
+
+function cell_arrays(support, ids, types, offsets, node_ids)
     cells = ids_of(ids, "$support cell IDs")
     types isa AbstractVector{UInt8} ||
         throw(GamutError("", "$support cell types: a vector of UInt8 VTK types is required, not $(typeof(types))"))
-    t = Vector{UInt8}(types)
-    o, n = ids_of(offsets, "$support cell offsets"), ids_of(node_ids, "$support node IDs")
+    return cells, Vector{UInt8}(types), ids_of(offsets, "$support cell offsets"), ids_of(node_ids, "$support node IDs")
+end
+
+"""
+    set_cells!(study, support, ids, types, offsets, node_ids)
+
+Cells on a fixed or moving support: Int64 cell IDs, UInt8 VTK types,
+0-based offsets into `node_ids` (one more than cells), and the ordered site
+IDs of each cell.
+"""
+function set_cells!(s::Study, support, ids, types, offsets, node_ids)
+    cells, t, o, n = cell_arrays(support, ids, types, offsets, node_ids)
     @call gamut_exchange_set_cells (Ptr{Cvoid}, Cstring, Ptr{Int64}, Int64, Ptr{UInt8}, Int64, Ptr{Int64}, Int64, Ptr{Int64}, Int64) s cs(support) cells length(cells) t length(t) o length(o) n length(n)
+    return nothing
+end
+
+"""
+    set_changing_cells!(study, support, instance_offsets, ids, types, offsets, node_ids)
+
+Cells on a changing support in catalog order: the `k`th instance owns the
+cells `instance_offsets[k]` to `instance_offsets[k + 1] - 1` (0-based, one
+more offset than instances); the rest as for `set_cells!`, with `offsets`
+across the whole catalog. Cell and node IDs are local to their instance.
+"""
+function set_changing_cells!(s::Study, support, instance_offsets, ids, types, offsets, node_ids)
+    bounds = ids_of(instance_offsets, "$support instance offsets")
+    cells, t, o, n = cell_arrays(support, ids, types, offsets, node_ids)
+    @call gamut_exchange_set_changing_cells (Ptr{Cvoid}, Cstring, Ptr{Int64}, Int64, Ptr{Int64}, Int64, Ptr{UInt8}, Int64, Ptr{Int64}, Int64, Ptr{Int64}, Int64) s cs(support) bounds length(bounds) cells length(cells) t length(t) o length(o) n length(n)
     return nothing
 end
 
@@ -602,14 +672,15 @@ add_index_axis!(s::Study, name, n) =
     add_typed_quantity!(study, name, units, values; axes=(), support=nothing, reasons=nothing)
 
 Values per row (`[row, axes...]`) or, on a support, per site
-(`[row, site, axes...]`), of size the core plans for the declaration.
+(`[row, site, axes...]`, or `[sample, axes...]` on a changing support), of
+size the core plans for the declaration.
 `reasons`, when given, holds a `UInt8` code per value; a missing value is
 `NaN` beside its nonzero code.
 """
 add_typed_quantity!(s::Study, name, units, values; axes=(), support=nothing, reasons=nothing) =
     add_values!(s, name, units, values, axes, support, reasons, false)
 
-"""    add_cell_quantity!(study, name, units, values, support; axes=(), reasons=nothing)    Values `[row, cell, axes...]`."""
+"""    add_cell_quantity!(study, name, units, values, support; axes=(), reasons=nothing)    Values `[row, cell, axes...]`, or `[cell sample, axes...]` on a changing support."""
 add_cell_quantity!(s::Study, name, units, values, support; axes=(), reasons=nothing) =
     add_values!(s, name, units, values, axes, support, reasons, true)
 
@@ -678,8 +749,9 @@ end
 """
     add_mesh_label!(study, name, support, dimension, codes; categories=nothing)
 
-One code per site (`dimension` "sites") or cell ("cells") of a fixed
-support, in its order, an `Int32` or `Int64` vector, the width stored.
+One code per stored site (`dimension` "sites") or cell ("cells") of a
+support, in its order (catalog order on a changing support), an `Int32` or
+`Int64` vector, the width stored.
 Without `categories` each code is a signed identifier; with an ordered
 vector or tuple of them, a 0-based position in it.
 """
@@ -904,7 +976,13 @@ function constant(s::Study, name)
     return v[1]
 end
 
-"""    support(study, name)    `(units, site_ids, points)` of a fixed support, points sites × dimensions."""
+"""
+    support(study, name)
+
+`(units, site_ids, points)` of a fixed support, points sites × dimensions.
+`support_info` names the kind of any support: read a moving one with
+`moving_support`, a changing one with `catalog`.
+"""
 function support(s::Study, name)
     i = find(s, SUPPORTS, name)
     units, n, dims = zeros(UInt8, NAME_SIZE), Ref{Int64}(0), Ref{Int64}(0)
@@ -915,7 +993,93 @@ function support(s::Study, name)
     return (units=from_buffer(units), site_ids=ids, points=GamutFile.from_c_order(points, [n[], dims[]]))
 end
 
-"""    cells(study, support)    `(ids, types, offsets, node_ids)` of a fixed support's cells, or `nothing`."""
+function support_at(s::Study, i)
+    units, kind = zeros(UInt8, NAME_SIZE), Ref{Cint}(0)
+    instances, sites, samples, dims = Ref{Int64}(0), Ref{Int64}(0), Ref{Int64}(0), Ref{Int64}(0)
+    @call gamut_exchange_support_info (Ptr{Cvoid}, Int64, Ptr{UInt8}, Csize_t, Ptr{UInt8}, Csize_t, Ref{Cint}, Ref{Int64}, Ref{Int64}, Ref{Int64}) s i C_NULL 0 units NAME_SIZE kind instances sites samples
+    @call gamut_exchange_support_dimensions (Ptr{Cvoid}, Int64, Ref{Int64}) s i dims
+    haskey(SUPPORT_KINDS, Int(kind[])) ||
+        throw(GamutError("", "unknown support kind $(kind[]); use a core from the same checkout"))
+    return (kind=SUPPORT_KINDS[Int(kind[])], units=from_buffer(units), instances=instances[], sites=sites[],
+            samples=samples[], dimensions=dims[])
+end
+
+"""
+    support_info(study, name)
+
+`(kind, units, instances, sites, samples, dimensions)` of any support:
+kind "fixed", "moving" or "changing", its stored instances (none on a
+fixed support) and site IDs, the sites its rows select in all (on a
+changing support alone), and the coordinates per site.
+"""
+support_info(s::Study, name) = support_at(s, find(s, SUPPORTS, name))
+
+"""    support_group(study, name)    The row label whose codes are the instance IDs the rows of a moving or changing support select, or `nothing`."""
+function support_group(s::Study, name)
+    has, group = Ref{Cint}(0), zeros(UInt8, NAME_SIZE)
+    @call gamut_exchange_support_group (Ptr{Cvoid}, Int64, Ref{Cint}, Ptr{UInt8}, Csize_t) s find(s, SUPPORTS, name) has group NAME_SIZE
+    return has[] == 0 ? nothing : from_buffer(group)
+end
+
+"""
+    moving_support(study, name)
+
+`(units, instance_ids, site_ids, points, selectors, group)` of a moving
+support: points `instances × sites × dimensions`, and row `r` takes the
+positions at the 0-based catalog position `selectors[r]`. `group` is
+`nothing` without one.
+"""
+function moving_support(s::Study, name)
+    i = find(s, SUPPORTS, name)
+    about = support_at(s, i)
+    dims = about.dimensions
+    # The core refuses any other kind before buffers are sized for it.
+    @call gamut_exchange_moving_support (Ptr{Cvoid}, Int64, Int64, Ptr{Int64}, Int64, Ptr{Int64}, Int64, Ptr{Float64}, Int64, Ptr{Int64}, Int64, Ptr{Cint}, Ptr{UInt8}, Csize_t) s i dims C_NULL 0 C_NULL 0 C_NULL 0 C_NULL 0 C_NULL C_NULL 0
+    instances, sites = Vector{Int64}(undef, about.instances), Vector{Int64}(undef, about.sites)
+    points = Vector{Float64}(undef, about.instances * about.sites * dims)
+    selectors = Vector{Int64}(undef, row_count(s))
+    has, group = Ref{Cint}(0), zeros(UInt8, NAME_SIZE)
+    @call gamut_exchange_moving_support (Ptr{Cvoid}, Int64, Int64, Ptr{Int64}, Int64, Ptr{Int64}, Int64, Ptr{Float64}, Int64, Ptr{Int64}, Int64, Ref{Cint}, Ptr{UInt8}, Csize_t) s i dims instances length(instances) sites length(sites) points length(points) selectors length(selectors) has group NAME_SIZE
+    return (units=about.units, instance_ids=instances, site_ids=sites,
+            points=GamutFile.from_c_order(points, [about.instances, about.sites, dims]), selectors=selectors,
+            group=has[] == 0 ? nothing : from_buffer(group))
+end
+
+"""
+    catalog(study, name)
+
+`(units, instance_ids, geometry, site_ids, points)` of a changing support
+in catalog order, as `add_changing_support!` takes them: the `k`th
+instance holds the sites `geometry[k]` to `geometry[k + 1] - 1`, points
+sites × dimensions.
+"""
+function catalog(s::Study, name)
+    i = find(s, SUPPORTS, name)
+    about = support_at(s, i)
+    ids, geometry = Vector{Int64}(undef, about.instances), Vector{Int64}(undef, about.instances + 1)
+    sites, points = Vector{Int64}(undef, about.sites), Vector{Float64}(undef, about.sites * about.dimensions)
+    @call gamut_exchange_support_catalog_nd (Ptr{Cvoid}, Int64, Int64, Ptr{Int64}, Int64, Ptr{Int64}, Int64, Ptr{Int64}, Int64, Ptr{Float64}, Int64) s i about.dimensions ids length(ids) geometry length(geometry) sites length(sites) points length(points)
+    return (units=about.units, instance_ids=ids, geometry=geometry, site_ids=sites,
+            points=GamutFile.from_c_order(points, [about.sites, about.dimensions]))
+end
+
+"""
+    selection(study, support, rows)
+
+`(instance_ids, row_offsets)` of the rows whose IDs `rows` holds, in that
+order, on a changing support, even one that holds no field: the `k`th row
+selects instance `instance_ids[k]`, whose sites are the 0-based samples
+`row_offsets[k]` to `row_offsets[k + 1] - 1`. A field's block carries its
+own offsets.
+"""
+function selection(s::Study, support, rows)
+    r = ids_of(rows, "row IDs")
+    ids, offsets = Vector{Int64}(undef, length(r)), Vector{Int64}(undef, length(r) + 1)
+    @call gamut_exchange_support_selection (Ptr{Cvoid}, Int64, Ptr{Int64}, Int64, Ptr{Int64}, Int64, Ptr{Int64}, Int64, Ptr{Int64}) s find(s, SUPPORTS, support) r length(r) ids length(ids) offsets length(offsets) C_NULL
+    return (instance_ids=ids, row_offsets=offsets)
+end
+
+"""    cells(study, support)    `(ids, types, offsets, node_ids)` of a fixed or moving support's cells, or `nothing`."""
 function cells(s::Study, name)
     i = find(s, SUPPORTS, name)
     n, refs = Ref{Int64}(0), Ref{Int64}(0)
@@ -925,6 +1089,25 @@ function cells(s::Study, name)
     offsets, nodes = Vector{Int64}(undef, n[] + 1), Vector{Int64}(undef, refs[])
     @call gamut_exchange_cells (Ptr{Cvoid}, Int64, Ptr{Int64}, Int64, Ptr{UInt8}, Int64, Ptr{Int64}, Int64, Ptr{Int64}, Int64) s i ids length(ids) types length(types) offsets length(offsets) nodes length(nodes)
     return (ids=ids, types=types, offsets=offsets, node_ids=nodes)
+end
+
+"""
+    changing_cells(study, support)
+
+`(instance_offsets, ids, types, offsets, node_ids)` of a changing
+support's cells in catalog order, as `set_changing_cells!` takes them, or
+`nothing` when it declares none.
+"""
+function changing_cells(s::Study, name)
+    i = find(s, SUPPORTS, name)
+    has, n, refs = Ref{Cint}(0), Ref{Int64}(0), Ref{Int64}(0)
+    @call gamut_exchange_changing_cell_info (Ptr{Cvoid}, Int64, Ref{Cint}, Ref{Int64}, Ref{Int64}, Ptr{Int64}) s i has n refs C_NULL
+    has[] == 0 && return nothing
+    bounds = Vector{Int64}(undef, support_at(s, i).instances + 1)
+    ids, types = Vector{Int64}(undef, n[]), Vector{UInt8}(undef, n[])
+    offsets, nodes = Vector{Int64}(undef, n[] + 1), Vector{Int64}(undef, refs[])
+    @call gamut_exchange_changing_cells (Ptr{Cvoid}, Int64, Ptr{Int64}, Int64, Ptr{Int64}, Int64, Ptr{UInt8}, Int64, Ptr{Int64}, Int64, Ptr{Int64}, Int64) s i bounds length(bounds) ids length(ids) types length(types) offsets length(offsets) nodes length(nodes)
+    return (instance_offsets=bounds, ids=ids, types=types, offsets=offsets, node_ids=nodes)
 end
 
 """
@@ -998,36 +1181,63 @@ end
 """
     block(study, name, rows; spans=nothing)
 
-The values and reason codes of a row quantity or a node field on fixed
-sites, for the rows whose IDs `rows` holds, in that order. Each span
+The values and reason codes of a row quantity or a node field on fixed or
+moving sites, for the rows whose IDs `rows` holds, in that order. Each span
 selects 1-based positions of one named dimension, `"band" => 2:3`. The
 block keeps the quantity's rank and element type.
 """
-block(s::Study, name, rows; spans=nothing) = read_block(s, name, nothing, rows, spans)
+block(s::Study, name, rows; spans=nothing) = read_block(s, name, :dense, nothing, rows, spans)
 
-"""    cell_block(study, name, support, rows; spans=nothing)    As `block`, for a field on the cells of a fixed support."""
-cell_block(s::Study, name, support, rows; spans=nothing) = read_block(s, name, cs(support), rows, spans)
+"""    cell_block(study, name, support, rows; spans=nothing)    As `block`, for a field on the cells of a fixed or moving support."""
+cell_block(s::Study, name, support, rows; spans=nothing) = read_block(s, name, :cells, cs(support), rows, spans)
 
-function read_block(s::Study, name, on, rows, spans)
+"""
+    changing_block(study, name, support, rows; spans=nothing)
+
+`(values, reasons, instance_ids, row_offsets)` of a node field on the
+changing support `support`, for the rows whose IDs `rows` holds, in that
+order, each with all its sampled sites: the `k`th row selects instance
+`instance_ids[k]` and holds the 0-based samples `row_offsets[k]` to
+`row_offsets[k + 1] - 1`, in its sites' catalog order. Spans select fixed
+axes only. The block keeps the quantity's rank and element type.
+"""
+changing_block(s::Study, name, support, rows; spans=nothing) =
+    read_block(s, name, :changing, cs(support), rows, spans)
+
+"""    changing_cell_block(study, name, support, rows; spans=nothing)    As `changing_block`, for a field on a changing support's cells, with its own offsets in cell samples."""
+changing_cell_block(s::Study, name, support, rows; spans=nothing) =
+    read_block(s, name, :changing_cells, cs(support), rows, spans)
+
+function read_block(s::Study, name, how::Symbol, on, rows, spans)
     r = ids_of(rows, "row IDs")
     i = find(s, QUANTITIES, name)
     T = type_at(s, i)
     extents = zeros(Int64, rank_of(s, i))
     keep, chosen = spans_of(spans)
-    function copy_block(values, n_values, reasons, n_reasons)
-        if on === nothing
-            @call gamut_exchange_typed_block (Ptr{Cvoid}, Int64, Ptr{UInt8}, Ptr{Int64}, Int64, Ptr{CSpan}, Int64, Ptr{Int64}, Int64, Cint, Ptr{Cvoid}, Int64, Ptr{UInt8}, Int64, Ptr{Int64}, Int64, Ptr{Int64}, Int64, Ptr{Int64}, Ptr{Int64}) s i C_NULL r length(r) chosen length(chosen) extents length(extents) DTYPE[T] values n_values reasons n_reasons C_NULL 0 C_NULL 0 C_NULL C_NULL
-        else
+    packed = how === :changing || how === :changing_cells
+    function copy_block(values, n_values, reasons, n_reasons, ids, n_ids, offsets, n_offsets)
+        if how === :cells
             @call gamut_exchange_cell_block (Ptr{Cvoid}, Int64, Cstring, Ptr{Int64}, Int64, Ptr{CSpan}, Int64, Ptr{Int64}, Int64, Cint, Ptr{Cvoid}, Int64, Ptr{UInt8}, Int64, Ptr{Int64}, Ptr{Int64}) s i on r length(r) chosen length(chosen) extents length(extents) DTYPE[T] values n_values reasons n_reasons C_NULL C_NULL
+        elseif how === :changing_cells
+            @call gamut_exchange_changing_cell_block (Ptr{Cvoid}, Int64, Cstring, Ptr{Int64}, Int64, Ptr{CSpan}, Int64, Ptr{Int64}, Int64, Cint, Ptr{Cvoid}, Int64, Ptr{UInt8}, Int64, Ptr{Int64}, Int64, Ptr{Int64}, Int64, Ptr{Int64}, Ptr{Int64}) s i on r length(r) chosen length(chosen) extents length(extents) DTYPE[T] values n_values reasons n_reasons ids n_ids offsets n_offsets C_NULL C_NULL
+        else
+            @call gamut_exchange_typed_block (Ptr{Cvoid}, Int64, Ptr{UInt8}, Ptr{Int64}, Int64, Ptr{CSpan}, Int64, Ptr{Int64}, Int64, Cint, Ptr{Cvoid}, Int64, Ptr{UInt8}, Int64, Ptr{Int64}, Int64, Ptr{Int64}, Int64, Ptr{Int64}, Ptr{Int64}) s i opt(on) r length(r) chosen length(chosen) extents length(extents) DTYPE[T] values n_values reasons n_reasons ids n_ids offsets n_offsets C_NULL C_NULL
         end
     end
     GC.@preserve keep begin
-        copy_block(C_NULL, 0, C_NULL, 0)      # the extents, before allocating
+        copy_block(C_NULL, 0, C_NULL, 0, C_NULL, 0, C_NULL, 0)      # the extents, before allocating
         values = Vector{T}(undef, prod(extents; init=1))
         reasons = Vector{UInt8}(undef, length(values))
-        copy_block(values, length(values), reasons, length(reasons))
+        if packed
+            # The segmentation comes from the call that copies the values, never from another.
+            ids, offsets = Vector{Int64}(undef, length(r)), Vector{Int64}(undef, length(r) + 1)
+            copy_block(values, length(values), reasons, length(reasons), ids, length(ids), offsets, length(offsets))
+        else
+            copy_block(values, length(values), reasons, length(reasons), C_NULL, 0, C_NULL, 0)
+        end
     end
-    return (values=GamutFile.from_c_order(values, extents), reasons=GamutFile.from_c_order(reasons, extents))
+    v, c = GamutFile.from_c_order(values, extents), GamutFile.from_c_order(reasons, extents)
+    return packed ? (values=v, reasons=c, instance_ids=ids, row_offsets=offsets) : (values=v, reasons=c)
 end
 
 """    attribution(study)    What a prediction claims made it, an `Attribution`, or `nothing` for any other study."""

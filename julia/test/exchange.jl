@@ -1,6 +1,7 @@
 # The opt-in gamut-draft/2 exchange from Julia: a study written and read
 # back in its exact shapes, element types and IDs; row and mesh labels in
-# their dictionaries and code widths; a model contract inspected without
+# their dictionaries and code widths; moving and changing supports, their
+# cells and packed fields read in the caller's row order; a model contract inspected without
 # running anything; a request answered by the test and published, with and
 # without a categorical input; and the refusals, which publish nothing. GAMUT_LIBRARY names a
 # core built with -DGAMUT_EXPERIMENTAL_EXCHANGE=ON. With
@@ -199,6 +200,154 @@ mktempdir() do tmp
             @test zone.dimension == "cells" && zone.categories == ["inlet", "wall", "missing"]
             @test zone.codes == Int32[1, 0] && eltype(zone.codes) == Int32
             @test refusal(() -> X.row_label(s, "region")) isa GamutError
+        end
+    end
+
+    @testset "moving and changing supports keep their geometry and packed row order" begin
+        path = joinpath(tmp, "geometry.nc")
+        # Moving: 2 instances, 4 sites, 3 coordinates, so any permutation shows.
+        blade = [100.0 * k + 10.0 * j + d for k in 1:2, j in 1:4, d in 1:3]
+        lift = Float32[1.0 1.25 1.5 1.75; 2.0 2.25 2.5 2.75; 3.0 3.25 3.5 3.75]     # [row, site]
+        heat = [100.0 * r + 10.0 * c + b for r in 1:3, c in 1:2, b in 1:3]            # [row, cell, band]
+        # Changing: instance 5 holds 2 sites, instance 12 holds 3; site IDs recur across them.
+        # Rows 11 and BIG select instance 12, row 5 instance 5: 8 sampled sites, 5 sampled cells.
+        front = [1.0 0.0; 2.0 0.0; 0.0 1.0; 0.0 2.0; 3.0 3.0]
+        pressure = [10.0 * k + b for k in 1:8, b in 1:3]                              # [sample, band]
+        pressure[7, 2] = NaN
+        reasons = zeros(UInt8, 8, 3)
+        reasons[7, 2] = X.FAILED
+        shear = Int64[BIG -1; 2 3; 4 5; 6 7; 8 9]                                      # [cell sample, component]
+        X.new_study() do s
+            X.set_text!(s, "file_id", "geometry")
+            X.set_revision!(s, 1)
+            X.set_text!(s, "marking", MARKING)
+            X.set_rows!(s, Int64[11, BIG, 5])
+            X.add_row_label!(s, "shape", "group", ["c$k" for k in 0:12], Int32[12, 12, 5])
+            X.add_coordinate_axis!(s, "band", "Hz", [1.0, 2.0, 4.0])
+            X.add_label_axis!(s, "component", ["normal", "tangent"])
+            moving(; points=blade, selectors=Int64[1, 0, 1], group=nothing) =
+                X.add_moving_support!(s, "blade", "m", Int64[40, 7], Int64[9, 2, 30, 16], points, selectors; group)
+            # Refused before the core reads a point.
+            for (bad, why) in ((() -> moving(points=permutedims(blade, (2, 1, 3))), "(2, 4, dimensions) required"),
+                               (() -> moving(points=permutedims(blade, (3, 2, 1))), "(2, 4, dimensions) required"),
+                               (() -> moving(points=Float32.(blade)), "Float64 array"),
+                               (() -> moving(points=blade[:, :, 1]), "Float64 array"),
+                               (() -> moving(selectors=Int32[1, 0, 1]), "Int64"),
+                               (() -> moving(group=:shape), "text is required"))
+                e = refusal(bad)
+                @test e isa GamutError && isempty(e.rule) && occursin(why, e.message)
+            end
+            @test rule(() -> moving(selectors=Int64[2, 0, 1])) ∉ (nothing, "")
+            @test isempty(X.names(s, X.SUPPORTS))
+            moving()
+            X.set_cells!(s, "blade", Int64[3, 1], UInt8[5, 9], Int64[0, 3, 7], Int64[30, 9, 2, 9, 2, 30, 16])
+
+            changing(; geometry=Int64[0, 2, 5], sites=Int64[0, 1, 1, 0, 4], points=front) =
+                X.add_changing_support!(s, "front", "m", Int64[5, 12], geometry, sites, points, Int64[1, 1, 0];
+                                        group="shape")
+            for (bad, why) in ((() -> changing(points=permutedims(front)), "one row per site"),
+                               (() -> changing(geometry=Int32[0, 2, 5]), "Int64"))
+                e = refusal(bad)
+                @test e isa GamutError && isempty(e.rule) && occursin(why, e.message)
+            end
+            @test rule(() -> changing(geometry=Int64[0, 2, 4])) == "X13"
+            @test rule(() -> changing(sites=Int64[0, 1, 1, 0, 1])) == "X7"
+            @test X.names(s, X.SUPPORTS) == ["blade"]
+            changing()
+            cells(; bounds=Int64[0, 1, 3], types=UInt8[3, 5, 3]) =
+                X.set_changing_cells!(s, "front", bounds, Int64[7, 7, 2], types, Int64[0, 2, 5, 7],
+                                      Int64[0, 1, 1, 0, 4, 4, 1])
+            for (bad, why) in ((() -> cells(types=Int64[3, 5, 3]), "UInt8"),
+                               (() -> cells(bounds=[0.0, 1.0, 3.0]), "Int64"))
+                e = refusal(bad)
+                @test e isa GamutError && isempty(e.rule) && occursin(why, e.message)
+            end
+            cells()
+
+            X.add_typed_quantity!(s, "lift", "N", lift; support="blade")
+            X.add_cell_quantity!(s, "heat", "K", heat, "blade"; axes=["band"])
+            for (bad, why) in ((permutedims(pressure), "(8, 3) required"),
+                               (reshape(pressure, 3, 8), "(8, 3) required"),
+                               (pressure[1:5, :], "(8, 3) required"))
+                e = refusal(() -> X.add_typed_quantity!(s, "pressure", "Pa", bad; support="front", axes=["band"],
+                                                        reasons=nothing))
+                @test e isa GamutError && isempty(e.rule) && occursin(why, e.message)
+            end
+            X.add_typed_quantity!(s, "pressure", "Pa", pressure; support="front", axes=["band"], reasons)
+            e = refusal(() -> X.add_cell_quantity!(s, "shear", "Pa", permutedims(shear), "front"; axes=["component"]))
+            @test e isa GamutError && isempty(e.rule) && occursin("(5, 2) required", e.message)
+            X.add_cell_quantity!(s, "shear", "Pa", shear, "front"; axes=["component"])
+            @test published(X.create(s, path))
+        end
+
+        X.open_study(path) do s
+            @test X.support_info(s, "blade") ==
+                  (kind="moving", units="m", instances=2, sites=4, samples=0, dimensions=3)
+            @test X.support_info(s, "front") ==
+                  (kind="changing", units="m", instances=2, sites=5, samples=8, dimensions=2)
+            m = X.moving_support(s, "blade")
+            @test m.units == "m" && m.instance_ids == [40, 7] && m.site_ids == [9, 2, 30, 16]
+            @test size(m.points) == (2, 4, 3) && m.points == blade
+            @test m.selectors == [1, 0, 1] && eltype(m.selectors) == Int64 && m.group === nothing
+            @test X.cells(s, "blade") == (ids=Int64[3, 1], types=UInt8[5, 9], offsets=Int64[0, 3, 7],
+                                          node_ids=Int64[30, 9, 2, 9, 2, 30, 16])
+            @test refusal(() -> X.moving_support(s, "front")) isa GamutError
+            @test refusal(() -> X.support(s, "front")) isa GamutError
+            c = X.catalog(s, "front")
+            @test c.units == "m" && c.instance_ids == [5, 12] && c.geometry == [0, 2, 5]
+            @test c.site_ids == [0, 1, 1, 0, 4] && c.points == front
+            @test X.support_group(s, "front") == "shape" && X.support_group(s, "blade") === nothing
+            @test X.changing_cells(s, "front") == (instance_offsets=Int64[0, 1, 3], ids=Int64[7, 7, 2],
+                                                   types=UInt8[3, 5, 3], offsets=Int64[0, 2, 5, 7],
+                                                   node_ids=Int64[0, 1, 1, 0, 4, 4, 1])
+            @test X.selection(s, "front", Int64[5, 11, BIG]) == (instance_ids=Int64[5, 12, 12],
+                                                                 row_offsets=Int64[0, 2, 5, 8])
+
+            # Moving fields read as fixed ones do, one value set per row.
+            @test X.describe(s, "lift").dimensions == [("row", "row", 3), ("sites", "blade", 4)]
+            v, _ = X.block(s, "lift", Int64[5, 11])
+            @test v == lift[[3, 1], :] && eltype(v) == Float32
+            v, _ = X.cell_block(s, "heat", "blade", Int64[BIG, 5]; spans=Dict("band" => 2:3))
+            @test size(v) == (2, 2, 2) && v == heat[[2, 3], :, 2:3]
+
+            # Packed node samples: whole rows in the caller's order, with the offsets of that read.
+            d = X.describe(s, "pressure")
+            @test d.support == "front" && d.dimensions == [("samples", "front", 8), ("axis", "band", 3)]
+            b = X.changing_block(s, "pressure", "front", Int64[5, BIG])
+            @test b.instance_ids == [5, 12] && b.row_offsets == [0, 2, 5]
+            @test size(b.values) == (5, 3) && isequal(b.values, pressure[[7, 8, 4, 5, 6], :])
+            @test b.reasons == reasons[[7, 8, 4, 5, 6], :]
+            b = X.changing_block(s, "pressure", "front", Int64[BIG, 11])          # one instance, two rows
+            @test b.instance_ids == [12, 12] && b.row_offsets == [0, 3, 6]
+            @test b.values == pressure[[4, 5, 6, 1, 2, 3], :]
+            b = X.changing_block(s, "pressure", "front", Int64[5]; spans=Dict("band" => 2:3))
+            @test size(b.values) == (2, 2) && isequal(b.values, pressure[7:8, 2:3]) && b.row_offsets == [0, 2]
+            @test b.reasons == reasons[7:8, 2:3]
+            b = X.changing_block(s, "pressure", "front", Int64[])
+            @test size(b.values) == (0, 3) && size(b.reasons) == (0, 3)
+            @test isempty(b.instance_ids) && b.row_offsets == [0]
+
+            # Packed cell samples carry their own offsets, not the sites'.
+            @test [(r, e) for (r, _, e) in X.describe(s, "shear").dimensions] == [("cell_samples", 5), ("axis", 2)]
+            b = X.changing_cell_block(s, "shear", "front", Int64[5, 11])
+            @test b.instance_ids == [5, 12] && b.row_offsets == [0, 1, 3]
+            @test X.selection(s, "front", Int64[5, 11]).row_offsets == [0, 2, 5]
+            @test b.values == shear[[5, 1, 2], :] && eltype(b.values) == Int64 && all(iszero, b.reasons)
+            b = X.changing_cell_block(s, "shear", "front", Int64[BIG]; spans=(component=2:2,))
+            @test b.values == shear[3:4, 2:2] && b.row_offsets == [0, 2]
+
+            # Each field is read by its own reader on the support it names.
+            ids = X.rows(s)
+            for read in (() -> X.block(s, "pressure", ids),
+                         () -> X.changing_block(s, "pressure", "blade", ids),
+                         () -> X.changing_block(s, "pressure", "front", ids; spans=Dict("front" => 1:2)),
+                         () -> X.changing_block(s, "shear", "front", ids),
+                         () -> X.cell_block(s, "shear", "front", ids),
+                         () -> X.changing_cell_block(s, "pressure", "front", ids))
+                @test refusal(read) isa GamutError
+            end
+            e = refusal(() -> X.changing_block(s, "pressure", "front", Float64.(ids)))
+            @test e isa GamutError && occursin("Int64", e.message)
         end
     end
 
