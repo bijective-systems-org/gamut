@@ -32,7 +32,7 @@ polar.gamut: table, 18 runs
   labels      status (status): 17 converged, 1 failed
   results     cd [1], cl [1]
   constants   reference_area = 12.5 m2
-  file        ... KB
+  file        ... kB
 ```
 
 That is the file of [the first example](../guide/01-run-tables.md). Every

@@ -108,7 +108,7 @@ lift_model.gamut: model file
   results     cl [1]
   model       fit: example.polynomial reading alpha
   trained on  ...
-  file        ... KB
+  file        ... kB
 ```
 
 ## Inputs outside the fitted range
@@ -390,7 +390,7 @@ heating_model.gamut: model file
   arrays      wall_t [K] (4 values) 300 to 620
   results     q [kW m-2]
   model       fit: example.polynomial reading wall_t
-  file        ... KB
+  file        ... kB
 ```
 
 ## Existing nearest-run files
