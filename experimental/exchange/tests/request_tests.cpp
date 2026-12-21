@@ -8,8 +8,10 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <limits>
+#include <map>
 #include <numeric>
 #include <optional>
 #include <string>
@@ -878,6 +880,237 @@ void test_prediction_file() {
   CHECK(damaged(plain, [](H5& f) { f.make_group("/gamut_operators"); }) == "X2");
 }
 
+// --- through C ------------------------------------------------------------------
+
+const gamut_exchange_answer* described(const gamut_exchange_request_info* info,
+                                       const std::string& result) {
+  for (int64_t k = 0; k < info->n_answers; ++k) {
+    if (info->answers[k].result == result) return &info->answers[k];
+  }
+  return nullptr;
+}
+
+// The request's descriptions, values pointing at `r`.
+std::vector<gamut_exchange_answer> filled(const gamut_exchange_request_info* info,
+                                          const Returned& r) {
+  const std::map<std::string, const void*> data = {
+      {"deflection", r.deflection.data()}, {"deflection_std", r.spread.data()},
+      {"deflection_slope", r.slope.data()}, {"outflow", r.outflow.data()},
+      {"flux", r.flux.data()},               {"cycles", r.cycles.data()}};
+  std::vector<gamut_exchange_answer> out(info->answers, info->answers + info->n_answers);
+  for (gamut_exchange_answer& a : out) a.values = data.at(a.result);
+  return out;
+}
+
+gamut_exchange_answer& answer(std::vector<gamut_exchange_answer>& a, const std::string& result) {
+  for (gamut_exchange_answer& x : a) {
+    if (x.result == result) return x;
+  }
+  throw gamut_core::Error("", "no answer for " + result);
+}
+
+// The duct request through C, from a contract and a query read from files
+// and released before it is answered; the prediction read back.
+void test_c_prediction() {
+  const gamut_test::ScratchDir scratch("exchange_c_prediction");
+  const std::string model_path = scratch.file("model.nc");
+  const std::string query_path = scratch.file("query.nc");
+  CHECK(outcome([&] { ex::publish_contract(duct(), model_path, nullptr, 0); }) == "ok");
+  CHECK(outcome([&] { ex::publish_study(runs(), query_path, nullptr, 0); }) == "ok");
+  gamut_error err{};
+  gamut_exchange_contract* model = nullptr;
+  gamut_exchange* query = nullptr;
+  CHECK(gamut_exchange_open_contract(model_path.c_str(), &model, &err) == 0);
+  CHECK(gamut_exchange_open(query_path.c_str(), &query, &err) == 0);
+
+  const std::vector<int64_t> ids = {42, 40};
+  const int64_t missing[] = {41, 43};
+  gamut_exchange_request* request = nullptr;
+  gamut_exchange_request* again = nullptr;
+  CHECK(gamut_exchange_prepare_request(model, query, missing, 2, "duct-prediction", 1, &request,
+                                       &err) != 0 &&
+        std::string(err.rule) == "P8" && request == nullptr);
+  CHECK(gamut_exchange_prepare_request(model, query, ids.data(), 2, "duct-runs", 1, &request,
+                                       &err) != 0 &&
+        std::string(err.rule) == "P5");
+  // Both sources serve two requests, then are released before either is
+  // answered.
+  CHECK(gamut_exchange_prepare_request(model, query, ids.data(), 2, "duct-prediction", 1,
+                                       &request, &err) == 0);
+  CHECK(gamut_exchange_prepare_request(model, query, ids.data(), 2, "duct-prediction", 2, &again,
+                                       &err) == 0);
+  gamut_exchange_contract_release(model);
+  gamut_exchange_release(query);
+
+  const gamut_exchange_request_info* info = nullptr;
+  CHECK(gamut_exchange_request_view(request, &info, &err) == 0 && info != nullptr);
+  CHECK(gamut_exchange_request_view(nullptr, &info, &err) != 0);
+  if (info == nullptr || info->n_answers != 6) {
+    CHECK(false);
+    gamut_exchange_request_release(request);
+    gamut_exchange_request_release(again);
+    return;
+  }
+  CHECK(std::string(info->model_id) == "duct-surrogate" && info->model_revision == 2);
+  CHECK(std::string(info->query_id) == "duct-runs" && info->query_revision == 5);
+  CHECK(std::string(info->result_id) == "duct-prediction" && info->result_revision == 1);
+  CHECK(info->n_rows == 2 && info->rows[0] == 42 && info->rows[1] == 40);
+
+  // The selection, read as any study: no identity, the inputs alone, in the
+  // requested rows' order.
+  int present = 1;
+  int64_t n = 0;
+  int64_t index = -1;
+  CHECK(gamut_exchange_get_text(info->inputs, "file_id", nullptr, 0, nullptr, &present, &err) ==
+            0 &&
+        !present);
+  CHECK(gamut_exchange_count(info->inputs, GAMUT_EXCHANGE_QUANTITIES, &n, &err) == 0 && n == 7);
+  CHECK(gamut_exchange_find(info->inputs, GAMUT_EXCHANGE_QUANTITIES, "outflow", &index, &err) != 0);
+  double load[2] = {};
+  CHECK(gamut_exchange_find(info->inputs, GAMUT_EXCHANGE_QUANTITIES, "load", &index, &err) == 0);
+  CHECK(gamut_exchange_quantity_values(info->inputs, index, load, 2, &err) == 0 && load[0] == 300 &&
+        load[1] == 100);
+  const gamut_exchange_attribution placeholder{};
+  const gamut_exchange_attribution* claim = &placeholder;
+  CHECK(gamut_exchange_attribution_view(info->inputs, &claim, &err) == 0 && claim == nullptr);
+
+  // Each result by name, two of them under one output key, with its real
+  // shape and entities and no values yet.
+  const gamut_exchange_answer* outflow = described(info, "outflow");
+  const gamut_exchange_answer* flux = described(info, "flux");
+  const gamut_exchange_answer* cycles = described(info, "cycles");
+  CHECK(described(info, "deflection") && described(info, "deflection_std") &&
+        !described(info, "mean"));
+  CHECK(outflow && outflow->rank == 2 && outflow->dtype == GAMUT_FLOAT32 &&
+        outflow->n_values == 6 && outflow->values == nullptr &&
+        std::string(outflow->units) == "m/s");
+  if (outflow && outflow->rank == 2) {
+    const gamut_exchange_dimension* d = outflow->dimensions;
+    CHECK(d[0].role == GAMUT_EXCHANGE_ROW_DIMENSION && std::string(d[0].name) == "row" &&
+          d[0].extent == 2);
+    CHECK(d[1].role == GAMUT_EXCHANGE_SITE_DIMENSION && std::string(d[1].name) == "outlet" &&
+          d[1].extent == 3);
+    CHECK(outflow->n_entities == 3 && outflow->entities[0] == 0 && outflow->entities[2] == 2);
+  }
+  CHECK(flux && flux->rank == 2 && flux->dimensions[1].role == GAMUT_EXCHANGE_CELL_DIMENSION &&
+        flux->n_entities == 1 && flux->entities[0] == 7);
+  CHECK(cycles && cycles->rank == 1 && cycles->entities == nullptr && cycles->n_entities == 0 &&
+        cycles->dtype == GAMUT_INT64);
+
+  // Each refusal publishes nothing and leaves the request to be answered.
+  const std::string path = scratch.file("prediction.nc");
+  const Returned r;
+  const auto published = [&](const std::vector<int64_t>& rows,
+                             const std::vector<gamut_exchange_answer>& a) {
+    gamut_error e{};
+    if (gamut_exchange_publish_prediction(request, rows.data(), static_cast<int64_t>(rows.size()),
+                                          a.data(), static_cast<int64_t>(a.size()), path.c_str(),
+                                          &e) == 0) {
+      return std::string("ok");
+    }
+    CHECK(!std::filesystem::exists(path));
+    return e.rule[0] == '\0' ? std::string("error") : std::string(e.rule);
+  };
+  using Answers = std::vector<gamut_exchange_answer>;
+  const auto changed = [&](auto change) {
+    Answers a = filled(info, r);
+    change(a);
+    return published(ids, a);
+  };
+  CHECK(published({40, 42}, filled(info, r)) == "P9");
+  CHECK(changed([](Answers& a) { a.pop_back(); }) == "P9");
+  CHECK(changed([](Answers& a) { a.push_back(a[0]); }) == "P9");
+  CHECK(changed([](Answers& a) { answer(a, "deflection_std").result = "mean"; }) == "P9");
+  const std::vector<int64_t> reversed = {2, 1, 0};
+  CHECK(changed([&](Answers& a) { answer(a, "outflow").entities = reversed.data(); }) == "P9");
+  // The shape as declared, never one of the same count.
+  gamut_exchange_dimension dims[2] = {outflow->dimensions[0], outflow->dimensions[1]};
+  dims[1].role = GAMUT_EXCHANGE_AXIS_DIMENSION;
+  CHECK(changed([&](Answers& a) { answer(a, "outflow").dimensions = dims; }) == "P9");
+  CHECK(changed([](Answers& a) { answer(a, "outflow").rank = 1; }) == "P9");
+  CHECK(changed([](Answers& a) { answer(a, "outflow").dtype = GAMUT_FLOAT64; }) == "P9");
+  // Counts and codes before any buffer is walked.
+  CHECK(changed([](Answers& a) {
+          answer(a, "flux").rank = 11;
+          answer(a, "flux").dimensions = nullptr;
+        }) == "X11");
+  CHECK(changed([](Answers& a) { answer(a, "flux").n_entities = int64_t(1) << 40; }) == "X11");
+  CHECK(changed([](Answers& a) { answer(a, "flux").dtype = GAMUT_INT32; }) == "error");
+  CHECK(changed([&](Answers& a) {
+          dims[1].role = 99;
+          answer(a, "outflow").dimensions = dims;
+        }) == "error");
+  CHECK(changed([](Answers& a) { answer(a, "flux").values = nullptr; }) == "error");
+  CHECK(changed([](Answers& a) { a[0].result = nullptr; }) == "error");
+  {
+    gamut_error e{};
+    CHECK(gamut_exchange_publish_prediction(request, ids.data(), 2, nullptr, int64_t(1) << 40,
+                                            path.c_str(), &e) != 0 &&
+          std::string(e.rule) == "X11");
+    CHECK(gamut_exchange_publish_prediction(nullptr, ids.data(), 2, nullptr, 0, path.c_str(), &e) !=
+          0);
+  }
+  // Values are read once everything else matches.
+  Returned bad;
+  bad.flux[1] = kNan;
+  CHECK(published(ids, filled(info, bad)) == "P6");
+
+  CHECK(published(ids, filled(info, r)) == "ok");
+  CHECK(std::filesystem::exists(path));
+  gamut_exchange_request_release(request);
+  gamut_exchange_request_release(nullptr);
+
+  // The second request outlives the first.
+  CHECK(gamut_exchange_request_view(again, &info, &err) == 0 && info->result_revision == 2);
+  const Answers second = filled(info, r);
+  CHECK(gamut_exchange_publish_prediction(again, ids.data(), 2, second.data(), 6,
+                                          scratch.file("again.nc").c_str(), &err) == 0);
+  CHECK(err.message[0] == '\0' || std::strncmp(err.message, "published; ", 11) == 0);
+  gamut_exchange_request_release(again);
+
+  // Read back: what the core makes of the same answers, the identity, and
+  // the sources and bindings without the contract's numbers.
+  CHECK(outcome([&] {
+          if (!ex::same_study(ex::read_study(path), duct_prediction(r))) {
+            throw gamut_core::Error("", "another study");
+          }
+        }) == "ok");
+  gamut_exchange* opened = nullptr;
+  CHECK(gamut_exchange_open(path.c_str(), &opened, &err) == 0);
+  char text[64];
+  CHECK(gamut_exchange_get_text(opened, "file_id", text, sizeof text, nullptr, &present, &err) ==
+            0 &&
+        std::string(text) == "duct-prediction");
+  float values[6] = {};
+  CHECK(gamut_exchange_find(opened, GAMUT_EXCHANGE_QUANTITIES, "outflow", &index, &err) == 0);
+  CHECK(gamut_exchange_quantity_typed_values(opened, index, GAMUT_FLOAT32, values, 6, nullptr, 0,
+                                             &n, nullptr, &err) == 0 &&
+        n == 6 && std::memcmp(values, r.outflow.data(), sizeof values) == 0);
+  const gamut_exchange_attribution* a = nullptr;
+  CHECK(gamut_exchange_attribution_view(opened, &a, &err) == 0 && a != nullptr);
+  if (a != nullptr && a->n_operations == 2) {
+    CHECK(std::string(a->model_id) == "duct-surrogate" && a->model_revision == 2);
+    CHECK(std::string(a->query_id) == "duct-runs" && a->query_revision == 5);
+    const gamut_exchange_operation& op = a->operations[0];
+    CHECK(std::string(op.name) == "a" && std::string(op.type) == "duct.a/1" &&
+          op.repr == nullptr && op.numbers == nullptr);
+    CHECK(op.n_inputs == 4 && std::string(op.inputs[0]) == "profile" &&
+          std::string(op.inputs[3]) == "inflow");
+    CHECK(op.n_outputs == 3 && std::string(op.results[0]) == "deflection" &&
+          std::string(op.outputs[0]) == "mean" && std::string(op.results[2]) == "deflection_std" &&
+          std::string(op.outputs[2]) == "mean");
+    CHECK(std::string(a->operations[1].name) == "b" && a->operations[1].n_inputs == 5);
+    const gamut_exchange_attribution* same = nullptr;
+    CHECK(gamut_exchange_attribution_view(opened, &same, &err) == 0 && same == a);
+  } else {
+    CHECK(false);
+  }
+  // The one-field getter cannot describe bindings.
+  CHECK(gamut_exchange_get_attribution(opened, &present, nullptr, 0, nullptr, 0, nullptr, nullptr,
+                                       0, nullptr, nullptr, 0, nullptr, 0, &err) != 0);
+  gamut_exchange_release(opened);
+}
+
 }  // namespace
 
 int main() {
@@ -894,6 +1127,7 @@ int main() {
   test_answer_refused();
   test_prediction_refused();
   test_prediction_file();
+  test_c_prediction();
   std::printf("exchange_request_tests: %d checks, %d failures\n", g_checks, g_failures);
   return g_failures == 0 ? 0 : 1;
 }

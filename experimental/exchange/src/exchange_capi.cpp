@@ -91,20 +91,6 @@ ex::QuantitySupply declare_quantity(const ex::Study& study, const char* name, co
   return ex::QuantitySupply(study, std::move(q));
 }
 
-// A caller's element type of quantity values: one of the gamut.h codes
-// GAMUT_FLOAT64, GAMUT_FLOAT32 and GAMUT_INT64, which are the core's DType
-// numbers. Any other, GAMUT_AS_GIVEN included, is refused before anything
-// else is read.
-DType quantity_dtype_in(int code) {
-  DType t = DType::Float64;
-  need(gamut_core::dtype_from_int(code, &t) &&
-           (t == DType::Float64 || t == DType::Float32 || t == DType::Int64),
-       "dtype " + std::to_string(code) +
-           " is not an element type of quantity values; it is GAMUT_FLOAT64, GAMUT_FLOAT32 or "
-           "GAMUT_INT64");
-  return t;
-}
-
 // A caller's stored width of label codes: GAMUT_INT32 or GAMUT_INT64,
 // the core's DType numbers. Any other is refused before anything else is
 // read.
@@ -237,18 +223,6 @@ void add_axis_to(ex::Study& study, ex::Axis a) {
   ex::check_unused(study, a.name, ex::axis_path(a.name));
   ex::check_axis(a);
   study.axes.push_back(std::move(a));
-}
-
-int role_of(ex::DimensionRole role) {
-  switch (role) {
-    case ex::DimensionRole::Row: return GAMUT_EXCHANGE_ROW_DIMENSION;
-    case ex::DimensionRole::Sites: return GAMUT_EXCHANGE_SITE_DIMENSION;
-    case ex::DimensionRole::Cells: return GAMUT_EXCHANGE_CELL_DIMENSION;
-    case ex::DimensionRole::Samples: return GAMUT_EXCHANGE_SAMPLE_DIMENSION;
-    case ex::DimensionRole::CellSamples: return GAMUT_EXCHANGE_CELL_SAMPLE_DIMENSION;
-    case ex::DimensionRole::Axis: break;
-  }
-  return GAMUT_EXCHANGE_AXIS_DIMENSION;
 }
 
 // A support for a call that describes fixed supports only (`call`): a

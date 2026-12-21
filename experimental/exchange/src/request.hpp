@@ -19,10 +19,28 @@
 namespace gamut_core {
 namespace exchange {
 
+// What a request reads of a valid model contract (validate_contract),
+// borrowed for the call: its layout, its identity and its operations. The
+// identity is given apart from the layout, which need not hold it: a
+// contract handle keeps it apart. Nothing else of the operations than their
+// bindings is read.
+struct ContractView {
+  ContractView(const Study& l, const std::string& id, std::int64_t revision,
+               const std::map<std::string, Operation>& ops)
+      : layout(l), model_id(id), model_revision(revision), operations(ops) {}
+  // A contract whose layout holds its identity (M5).
+  ContractView(const Contract& c);
+
+  const Study& layout;
+  const std::string& model_id;
+  std::int64_t model_revision;
+  const std::map<std::string, Operation>& operations;
+};
+
 // The inputs every operation of `model` takes, for the rows `rows` of
 // `query` in the caller's order, as a new study that owns all it holds and
-// validates. Both arguments are valid (validate_contract, validate); the
-// model keeps its identity. Neither changes.
+// validates. Both arguments are valid (validate_contract, validate). Neither
+// changes.
 //
 // Decided in this order, before anything is sized for the selection: the
 // query's file_id and revision, present and not the model's (P1); its
@@ -51,7 +69,7 @@ namespace exchange {
 // the query's codes; and the model's constants. Quantities, supports, axes
 // and labels keep the layout's order. It is one selection whatever the
 // operations: each operation's own input order stays in the contract.
-Study select_inputs(const Contract& model, const Study& query,
+Study select_inputs(const ContractView& model, const Study& query,
                     const std::vector<std::int64_t>& rows);
 
 // `size` values of T at `data`, which the caller keeps for the call: what a
@@ -107,13 +125,20 @@ class Request {
   // and neither the model's file_id nor the query's (P5); then the request,
   // as select_inputs decides it, its results' size included (X11). No
   // result's values are sized here.
-  Request(const Contract& model, const Study& query, const std::vector<std::int64_t>& rows,
+  Request(const ContractView& model, const Study& query, const std::vector<std::int64_t>& rows,
           const std::string& result_id, std::int64_t result_revision);
 
   const Identity& identity() const { return identity_; }
   const Bindings& operations() const { return operations_; }
   // What select_inputs selects, held once.
   const Study& inputs() const { return inputs_; }
+  // The results of every operation, in the layout's order: result k's
+  // declaration, its shape for the request's rows, and its site IDs, or
+  // cell IDs for a cell result, in order, none for a row result. An answer
+  // gives exactly these.
+  const std::vector<Quantity>& results() const { return results_.quantities; }
+  const QuantityShape& shape(std::size_t k) const { return shapes_[k]; }
+  const std::vector<std::int64_t>& entities(std::size_t k) const;
 
   // The complete content of a prediction from `answers`, one per result of
   // every operation, in any order, and `rows`, the row IDs of all of them.

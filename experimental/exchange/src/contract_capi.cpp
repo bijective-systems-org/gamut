@@ -1,8 +1,11 @@
 // The contract view borrows all its storage from one handle. The same
 // description builds a new file, so a caller can copy an unfamiliar
-// operation without understanding its numbers.
+// operation without understanding its numbers. A request prepared from a
+// handle borrows the handle's layout, identity and bindings for the call
+// and owns everything its own view points to.
 #include <cstdint>
 #include <map>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -10,12 +13,13 @@
 #include "capi_common.hpp"
 #include "contract.hpp"
 #include "exchange_capi.hpp"
+#include "publish.hpp"
+#include "request.hpp"
 
 namespace ex = gamut_core::exchange;
 
 struct gamut_exchange_contract {
-  struct Ports {
-    std::vector<const char*> inputs, results, outputs;
+  struct Ports : ex::capi::BindingNames {
     gamut_tree numbers;
   };
 
@@ -38,15 +42,10 @@ struct gamut_exchange_contract {
     for (auto& entry : operations) {
       auto& op = entry.second;
       auto& p = ports[views.size()];
-      for (const auto& in : op.inputs) p.inputs.push_back(in.c_str());
-      for (const auto& pair : op.outputs) {
-        p.results.push_back(pair.first.c_str());
-        p.outputs.push_back(pair.second.c_str());
-      }
       p.numbers.root = std::move(op.numbers);
-      views.push_back({entry.first.c_str(), op.type.c_str(), op.repr ? op.repr->c_str() : nullptr,
-                       p.inputs.data(), static_cast<int64_t>(p.inputs.size()), p.results.data(),
-                       p.outputs.data(), static_cast<int64_t>(p.outputs.size()), &p.numbers});
+      views.push_back(ex::capi::binding_view(entry.first, op, p));
+      views.back().repr = op.repr ? op.repr->c_str() : nullptr;
+      views.back().numbers = &p.numbers;
     }
     spec = {&layout, id.c_str(), *m.revision, m.parent_revision ? 1 : 0,
             m.parent_revision.value_or(0), views.data(), static_cast<int64_t>(views.size())};
@@ -59,8 +58,56 @@ struct gamut_exchange_contract {
   gamut_exchange_contract& operator=(const gamut_exchange_contract&) = delete;
 };
 
+// A prepared request and its view. The selected study is reached through
+// `inputs`, which borrows it read-only; each answer description points
+// into the request.
+struct gamut_exchange_request {
+  explicit gamut_exchange_request(ex::Request r) : request(std::move(r)) {
+    inputs.borrowed = &request.inputs();
+    inputs.opened = true;
+    const auto& results = request.results();
+    dims.resize(results.size());
+    for (std::size_t k = 0; k < results.size(); ++k) {
+      const ex::Quantity& q = results[k];
+      const ex::QuantityShape& shape = request.shape(k);
+      for (const ex::Dimension& d : shape.dims) {
+        dims[k].push_back({ex::capi::role_of(d.role), d.name.c_str(),
+                           static_cast<int64_t>(d.extent)});
+      }
+      const std::vector<int64_t>& ids = request.entities(k);
+      answers.push_back({q.name.c_str(), q.units.c_str(), dims[k].data(),
+                         static_cast<int64_t>(dims[k].size()), ids.empty() ? nullptr : ids.data(),
+                         static_cast<int64_t>(ids.size()), static_cast<int>(q.values.dtype()),
+                         static_cast<int64_t>(shape.size.values()), nullptr});
+    }
+    const ex::Request::Identity& id = request.identity();
+    const std::vector<int64_t>& rows = request.inputs().rows;
+    view = {&inputs,
+            rows.data(),
+            static_cast<int64_t>(rows.size()),
+            answers.data(),
+            static_cast<int64_t>(answers.size()),
+            id.model_id.c_str(),
+            id.model_revision,
+            id.query_id.c_str(),
+            id.query_revision,
+            id.result_id.c_str(),
+            id.result_revision};
+  }
+
+  gamut_exchange_request(const gamut_exchange_request&) = delete;
+  gamut_exchange_request& operator=(const gamut_exchange_request&) = delete;
+
+  const ex::Request request;
+  gamut_exchange inputs;
+  std::vector<std::vector<gamut_exchange_dimension>> dims;
+  std::vector<gamut_exchange_answer> answers;
+  gamut_exchange_request_info view{};
+};
+
 namespace {
 
+using gamut_core::DType;
 using gamut_core::Error;
 using gamut_core::internal::clear;
 using gamut_core::internal::fail;
@@ -110,6 +157,65 @@ ex::Contract contract_in(const gamut_exchange_contract_spec& spec) {
   return c;
 }
 
+// The handle's layout, identity and bindings, as read and validated.
+ex::ContractView contract_of(const gamut_exchange_contract* c) {
+  need(c != nullptr, "the model contract is NULL");
+  return {c->layout.study, c->id, c->spec.revision, c->operations};
+}
+
+const ex::Request& request_of(const gamut_exchange_request* r) {
+  need(r != nullptr, "the request is NULL");
+  return r->request;
+}
+
+// The caller's answers, borrowed: each count is checked against its limit
+// before the array it describes is read, and no value is read here.
+std::vector<ex::Answer> answers_in(const gamut_exchange_answer* answers, int64_t n) {
+  const std::size_t count = count_in(n, ex::kMaxQuantities, "answers");
+  need(count == 0 || answers != nullptr, "the pointer to the answers is NULL");
+  std::vector<ex::Answer> out(count);
+  for (std::size_t k = 0; k < count; ++k) {
+    const gamut_exchange_answer& a = answers[k];
+    ex::Answer& x = out[k];
+    need(a.result != nullptr, "answer " + std::to_string(k) + " names no result");
+    x.result = text_in(a.result, kMaxInputBytes, "the result");
+    x.units = text_in(a.units, kMaxInputBytes, "the units");
+    const std::size_t rank = count_in(a.rank, 2 + ex::kMaxQuantityAxes, "dimensions");
+    need(rank == 0 || a.dimensions != nullptr, "the pointer to the dimensions is NULL");
+    for (std::size_t d = 0; d < rank; ++d) {
+      const gamut_exchange_dimension& dim = a.dimensions[d];
+      x.dims.push_back({role_in(dim.role), text_in(dim.name, kMaxInputBytes, "the dimension"),
+                        count_in(dim.extent, ex::kMaxValues, "positions of a dimension")});
+    }
+    x.entities = {a.entities, count_in(a.n_entities, ex::kMaxSites, "site or cell IDs")};
+    const std::size_t nv = count_in(a.n_values, ex::kMaxValues, "values");
+    switch (quantity_dtype_in(a.dtype)) {
+      case DType::Float32:
+        x.values = ex::Borrowed<float>{static_cast<const float*>(a.values), nv};
+        break;
+      case DType::Int64:
+        x.values = ex::Borrowed<std::int64_t>{static_cast<const std::int64_t*>(a.values), nv};
+        break;
+      default:
+        x.values = ex::Borrowed<double>{static_cast<const double*>(a.values), nv};
+        break;
+    }
+  }
+  return out;
+}
+
+std::unique_ptr<const AttributionView> attribution_view_of(const ex::Attribution& a) {
+  auto v = std::make_unique<AttributionView>();
+  v->names.resize(a.operations->size());
+  for (const auto& entry : *a.operations) {
+    BindingNames& names = v->names[v->operations.size()];
+    v->operations.push_back(binding_view(entry.first, entry.second, names));
+  }
+  v->view = {a.model_id.c_str(), a.model_revision,       a.query_id.c_str(),
+             a.query_revision,   v->operations.data(), count_of(v->operations.size())};
+  return v;
+}
+
 }  // namespace
 
 extern "C" {
@@ -156,5 +262,77 @@ int gamut_exchange_contract_view(const gamut_exchange_contract* c,
 }
 
 void gamut_exchange_contract_release(gamut_exchange_contract* c) { delete c; }
+
+int gamut_exchange_prepare_request(const gamut_exchange_contract* c, const gamut_exchange* query,
+                                   const int64_t* rows, int64_t n_rows, const char* result_id,
+                                   int64_t result_revision, gamut_exchange_request** out,
+                                   gamut_error* err) {
+  try {
+    clear(err);
+    need(out != nullptr, "out is NULL");
+    *out = nullptr;
+    const ex::ContractView model = contract_of(c);
+    const ex::Study& q = study_of(query);
+    const std::vector<int64_t> ids = array_in(rows, n_rows, ex::kMaxRows, "row IDs");
+    *out = new gamut_exchange_request(
+        ex::Request(model, q, ids, text_in(result_id, kMaxInputBytes, "the result_id"),
+                    result_revision));
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_request_view(const gamut_exchange_request* r,
+                                const gamut_exchange_request_info** out, gamut_error* err) {
+  try {
+    clear(err);
+    need(r && out, "the request or view output is NULL");
+    *out = &r->view;
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_publish_prediction(const gamut_exchange_request* r, const int64_t* rows,
+                                      int64_t n_rows, const gamut_exchange_answer* answers,
+                                      int64_t n_answers, const char* path, gamut_error* err) {
+  try {
+    const Lock lock(hdf5_mutex());
+    clear(err);
+    const std::string target = text_in(path, kMaxPathBytes, "the path");
+    need(!target.empty(), "the path is empty");
+    const ex::Request& request = request_of(r);
+    const std::size_t nr = count_in(n_rows, ex::kMaxRows, "row IDs");
+    const ex::Study result = request.answered({rows, nr}, answers_in(answers, n_answers));
+    ex::publish_study(result, target, message_of(err), message_size(err));
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+void gamut_exchange_request_release(gamut_exchange_request* r) { delete r; }
+
+int gamut_exchange_attribution_view(const gamut_exchange* s,
+                                    const gamut_exchange_attribution** out, gamut_error* err) {
+  try {
+    clear(err);
+    need(out != nullptr, "the view output is NULL");
+    *out = nullptr;
+    const ex::Study& study = study_of(s);
+    if (!study.attribution) return 0;
+    // One operator and two quantities hold no bindings to view.
+    need(study.attribution->operations.has_value(),
+         "the study is a prediction from a field model; its attribution names one operator, "
+         "input and output, read with gamut_exchange_get_attribution");
+    if (!s->attribution) s->attribution = attribution_view_of(*study.attribution);
+    *out = &s->attribution->view;
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
 
 }  // extern "C"

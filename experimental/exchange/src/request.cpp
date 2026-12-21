@@ -290,19 +290,31 @@ void check_given(const Borrowed<T>& v, const std::string& path) {
   }
 }
 
+// The contract's file_id, once it has its identity (M5).
+const std::string& identified(const Metadata& m) {
+  require_model_identity(m);
+  return *m.file_id;
+}
+
 }  // namespace
 
-Study select_inputs(const Contract& model, const Study& query,
+ContractView::ContractView(const Contract& c)
+    : layout(c.layout),
+      model_id(identified(c.layout.metadata)),
+      model_revision(*c.layout.metadata.revision),
+      operations(c.operations) {}
+
+Study select_inputs(const ContractView& model, const Study& query,
                     const std::vector<std::int64_t>& rows) {
   const Study& layout = model.layout;
   const Metadata& mm = layout.metadata;
   const Metadata& qm = query.metadata;
-  require_model_identity(mm);
   need(qm.file_id && qm.revision, "P1",
        "the query has no file_id and revision; a prediction names the revision of the query it "
        "read",
        "file_id");
-  check_distinct_sources(*mm.file_id, *mm.revision, *qm.file_id, *qm.revision, "file_id");
+  check_distinct_sources(model.model_id, model.model_revision, *qm.file_id, *qm.revision,
+                         "file_id");
   need(qm.marking == mm.marking, "P4",
        "the query's marking is not the model's; a prediction carries the marking of both, which "
        "must be the same, or absent from both",
@@ -373,22 +385,22 @@ Study select_inputs(const Contract& model, const Study& query,
   return out;
 }
 
-Request::Request(const Contract& model, const Study& query, const std::vector<std::int64_t>& rows,
-                 const std::string& result_id, std::int64_t result_revision) {
+Request::Request(const ContractView& model, const Study& query,
+                 const std::vector<std::int64_t>& rows, const std::string& result_id,
+                 std::int64_t result_revision) {
   const Study& layout = model.layout;
-  const Metadata& mm = layout.metadata;
   const Metadata& qm = query.metadata;
-  require_model_identity(mm);
   Metadata result;
   result.file_id = result_id;
   result.revision = result_revision;
   check_metadata(result);
-  need(result_id != *mm.file_id && qm.file_id != result_id, "P5",
+  need(result_id != model.model_id && qm.file_id != result_id, "P5",
        "the result's file_id " + quoted(result_id) +
            " is the model's or the query's; a prediction is a new study with its own identity",
        "file_id");
   inputs_ = select_inputs(model, query, rows);
-  identity_ = {*mm.file_id, *mm.revision, *qm.file_id, *qm.revision, result_id, result_revision};
+  identity_ = {model.model_id,     model.model_revision, *qm.file_id,
+               *qm.revision,       result_id,            result_revision};
 
   std::set<std::string> given;
   for (const auto& op : model.operations) {
@@ -415,6 +427,15 @@ Request::Request(const Contract& model, const Study& query, const std::vector<st
   }
 }
 
+const std::vector<std::int64_t>& Request::entities(std::size_t k) const {
+  static const std::vector<std::int64_t> kNone;
+  const Quantity& q = results_.quantities[k];
+  const Support* on = results_.find_support(q.support);
+  if (on == nullptr) on = inputs_.find_support(q.support);
+  if (on == nullptr) return kNone;
+  return q.association == Association::Cell ? on->cells->ids : on->site_ids;
+}
+
 Study Request::answered(Borrowed<std::int64_t> rows, const std::vector<Answer>& answers) const {
   check_ids(rows, inputs_.rows, "row IDs", "row");
   const std::vector<Quantity>& results = results_.quantities;
@@ -430,13 +451,7 @@ Study Request::answered(Borrowed<std::int64_t> rows, const std::vector<Answer>& 
     const auto k = static_cast<std::size_t>(it - results.begin());
     need(by_result[k] == nullptr, "P9", qp + " is answered more than once", qp);
     by_result[k] = &a;
-    const Support* on = results_.find_support(it->support);
-    if (on == nullptr) on = inputs_.find_support(it->support);
-    static const std::vector<std::int64_t> kNone;
-    check_binding(a, *it, shapes_[k],
-                  on == nullptr                            ? kNone
-                  : it->association == Association::Cell ? on->cells->ids
-                                                           : on->site_ids);
+    check_binding(a, *it, shapes_[k], entities(k));
   }
   for (std::size_t k = 0; k < results.size(); ++k) {
     const std::string qp = quantity_path(results[k].name);

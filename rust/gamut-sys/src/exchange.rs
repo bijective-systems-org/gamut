@@ -90,6 +90,55 @@ pub struct gamut_exchange_contract_spec {
 }
 
 #[repr(C)]
+#[derive(Clone, Copy)]
+pub struct gamut_exchange_dimension {
+    pub role: c_int,
+    pub name: *const c_char,
+    pub extent: i64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct gamut_exchange_answer {
+    pub result: *const c_char,
+    pub units: *const c_char,
+    pub dimensions: *const gamut_exchange_dimension,
+    pub rank: i64,
+    pub entities: *const i64,
+    pub n_entities: i64,
+    pub dtype: c_int,
+    pub n_values: i64,
+    pub values: *const c_void,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct gamut_exchange_request_info {
+    pub inputs: *const gamut_exchange,
+    pub rows: *const i64,
+    pub n_rows: i64,
+    pub answers: *const gamut_exchange_answer,
+    pub n_answers: i64,
+    pub model_id: *const c_char,
+    pub model_revision: i64,
+    pub query_id: *const c_char,
+    pub query_revision: i64,
+    pub result_id: *const c_char,
+    pub result_revision: i64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct gamut_exchange_attribution {
+    pub model_id: *const c_char,
+    pub model_revision: i64,
+    pub query_id: *const c_char,
+    pub query_revision: i64,
+    pub operations: *const gamut_exchange_operation,
+    pub n_operations: i64,
+}
+
+#[repr(C)]
 pub struct gamut_exchange {
     _private: [u8; 0],
 }
@@ -106,6 +155,11 @@ pub struct gamut_exchange_model {
 
 #[repr(C)]
 pub struct gamut_exchange_prediction {
+    _private: [u8; 0],
+}
+
+#[repr(C)]
+pub struct gamut_exchange_request {
     _private: [u8; 0],
 }
 
@@ -225,4 +279,9 @@ extern "C" {
     pub fn gamut_exchange_write_prediction(p: *const gamut_exchange_prediction, output: *const c_char, support: *const c_char, rows: *const i64, n_rows: i64, sites: *const i64, n_sites: i64, values: *const f64, n_values: i64, path: *const c_char, err: *mut gamut_error) -> c_int;
     pub fn gamut_exchange_prediction_release(p: *mut gamut_exchange_prediction);
     pub fn gamut_exchange_get_attribution(s: *const gamut_exchange, present: *mut c_int, op: *mut c_char, op_size: usize, model_id: *mut c_char, model_id_size: usize, model_revision: *mut i64, query_id: *mut c_char, query_id_size: usize, query_revision: *mut i64, input: *mut c_char, input_size: usize, output: *mut c_char, output_size: usize, err: *mut gamut_error) -> c_int;
+    pub fn gamut_exchange_prepare_request(c: *const gamut_exchange_contract, query: *const gamut_exchange, rows: *const i64, n_rows: i64, result_id: *const c_char, result_revision: i64, out: *mut *mut gamut_exchange_request, err: *mut gamut_error) -> c_int;
+    pub fn gamut_exchange_request_view(r: *const gamut_exchange_request, out: *mut *const gamut_exchange_request_info, err: *mut gamut_error) -> c_int;
+    pub fn gamut_exchange_publish_prediction(r: *const gamut_exchange_request, rows: *const i64, n_rows: i64, answers: *const gamut_exchange_answer, n_answers: i64, path: *const c_char, err: *mut gamut_error) -> c_int;
+    pub fn gamut_exchange_request_release(r: *mut gamut_exchange_request);
+    pub fn gamut_exchange_attribution_view(s: *const gamut_exchange, out: *mut *const gamut_exchange_attribution, err: *mut gamut_error) -> c_int;
 }

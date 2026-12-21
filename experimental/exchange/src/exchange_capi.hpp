@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -15,14 +16,39 @@
 #include "study.hpp"
 #include "types.hpp"
 
+namespace gamut_core {
+namespace exchange {
+namespace capi {
+
+// The arrays of names the C view of one binding points into.
+struct BindingNames {
+  std::vector<const char*> inputs, results, outputs;
+};
+
+// The C view of a prediction's attribution, borrowing the study's strings,
+// which never change once the study holds an attribution.
+struct AttributionView {
+  std::vector<BindingNames> names;
+  std::vector<gamut_exchange_operation> operations;
+  gamut_exchange_attribution view{};
+};
+
+}  // namespace capi
+}  // namespace exchange
+}  // namespace gamut_core
+
 // A study handle. `opened` marks one read by gamut_exchange_open: a snapshot
 // of a file, whose content belongs to the file_id and revision it carries.
 // While `pending` holds a quantity supplied in parts, the study is reached
-// only through the calls that write, finish or discard it.
+// only through the calls that write, finish or discard it. `borrowed`, when
+// set, is the study reached in place of `study`, owned by the handle that
+// owns this one, which is opened. `attribution` is made when first asked for.
 struct gamut_exchange {
   gamut_core::exchange::Study study;
   bool opened = false;
   std::optional<gamut_core::exchange::QuantitySupply> pending;
+  const gamut_core::exchange::Study* borrowed = nullptr;
+  mutable std::unique_ptr<const gamut_core::exchange::capi::AttributionView> attribution;
 };
 
 namespace gamut_core {
@@ -108,6 +134,62 @@ void put(T* out, T value) {
 
 inline int64_t count_of(std::size_t n) { return static_cast<int64_t>(n); }
 
+// A caller's element type of quantity values: one of the gamut.h codes
+// GAMUT_FLOAT64, GAMUT_FLOAT32 and GAMUT_INT64, which are the core's DType
+// numbers. Any other, GAMUT_AS_GIVEN included, is refused before anything
+// else is read.
+inline DType quantity_dtype_in(int code) {
+  DType t = DType::Float64;
+  need(dtype_from_int(code, &t) &&
+           (t == DType::Float64 || t == DType::Float32 || t == DType::Int64),
+       "dtype " + std::to_string(code) +
+           " is not an element type of quantity values; it is GAMUT_FLOAT64, GAMUT_FLOAT32 or "
+           "GAMUT_INT64");
+  return t;
+}
+
+// A dimension's role as gamut/exchange.h codes it, and back.
+inline int role_of(DimensionRole role) {
+  switch (role) {
+    case DimensionRole::Row: return GAMUT_EXCHANGE_ROW_DIMENSION;
+    case DimensionRole::Sites: return GAMUT_EXCHANGE_SITE_DIMENSION;
+    case DimensionRole::Cells: return GAMUT_EXCHANGE_CELL_DIMENSION;
+    case DimensionRole::Samples: return GAMUT_EXCHANGE_SAMPLE_DIMENSION;
+    case DimensionRole::CellSamples: return GAMUT_EXCHANGE_CELL_SAMPLE_DIMENSION;
+    case DimensionRole::Axis: break;
+  }
+  return GAMUT_EXCHANGE_AXIS_DIMENSION;
+}
+
+inline DimensionRole role_in(int code) {
+  switch (code) {
+    case GAMUT_EXCHANGE_ROW_DIMENSION: return DimensionRole::Row;
+    case GAMUT_EXCHANGE_SITE_DIMENSION: return DimensionRole::Sites;
+    case GAMUT_EXCHANGE_AXIS_DIMENSION: return DimensionRole::Axis;
+    case GAMUT_EXCHANGE_SAMPLE_DIMENSION: return DimensionRole::Samples;
+    case GAMUT_EXCHANGE_CELL_DIMENSION: return DimensionRole::Cells;
+    case GAMUT_EXCHANGE_CELL_SAMPLE_DIMENSION: return DimensionRole::CellSamples;
+    default:
+      throw Error("", "dimension role " + std::to_string(code) +
+                          " is unknown; it is a GAMUT_EXCHANGE_*_DIMENSION");
+  }
+}
+
+// The C view of the binding `b` of the operation `name`, borrowing their
+// strings, with its arrays in `p`; no repr or numbers.
+inline gamut_exchange_operation binding_view(const std::string& name, const Binding& b,
+                                             BindingNames& p) {
+  for (const auto& in : b.inputs) p.inputs.push_back(in.c_str());
+  for (const auto& pair : b.outputs) {
+    p.results.push_back(pair.first.c_str());
+    p.outputs.push_back(pair.second.c_str());
+  }
+  return {name.c_str(),      b.type.c_str(),   nullptr,
+          p.inputs.data(),   count_of(p.inputs.size()),
+          p.results.data(),  p.outputs.data(), count_of(p.outputs.size()),
+          nullptr};
+}
+
 inline void expect_dimensions(const Support& support, int64_t dimensions) {
   if (dimensions != count_of(support.dimensions)) {
     throw Error("X5", support_path(support.name) + " has " + std::to_string(support.dimensions) +
@@ -133,11 +215,12 @@ inline const Study& settled(const gamut_exchange* s) {
                         "gamut_exchange_finish_quantity adds it or "
                         "gamut_exchange_discard_quantity drops it");
   }
-  return s->study;
+  return s->borrowed != nullptr ? *s->borrowed : s->study;
 }
 
 inline Study& study_of(gamut_exchange* s) {
   settled(s);
+  need(s->borrowed == nullptr, "the study belongs to a request and is read-only");
   return s->study;
 }
 

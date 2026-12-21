@@ -29,8 +29,8 @@
  * opening files take turns with every call of gamut.h that reaches HDF5.
  *
  * New files.  gamut_exchange_create, _create_revision, _create_model,
- * _create_model_with_notes, _create_contract and _write_prediction
- * share one procedure
+ * _create_model_with_notes, _create_contract, _write_prediction and
+ * _publish_prediction share one procedure
  * (SPEC.md section 6.3). On a supported
  * local filesystem the library checks the content, stages the file beside
  * path, reads it back, compares it and flushes it.  Publication takes path
@@ -115,7 +115,8 @@ typedef struct gamut_exchange gamut_exchange;
 GAMUT_API const char* gamut_exchange_format(void);
 
 /* Declared file kinds. Both gamut/1 kinds use gamut_open. A draft
- * prediction is a study. Check gamut_exchange_get_attribution after open. */
+ * prediction is a study. Check gamut_exchange_attribution_view or
+ * gamut_exchange_get_attribution after open. */
 enum {
   GAMUT_EXCHANGE_V1_DATA = 1,
   GAMUT_EXCHANGE_V1_MODEL = 2,
@@ -1236,6 +1237,142 @@ GAMUT_API int gamut_exchange_get_attribution(const gamut_exchange* s, int* prese
                                              size_t query_id_size, int64_t* query_revision,
                                              char* input, size_t input_size, char* output,
                                              size_t output_size, gamut_error* err);
+
+/* --- Predictions from a model contract (SPEC.md sections 7.4 and 8) -------
+ * As for a field model, a prediction is made in two steps, and the
+ * application computes between them.  The library computes nothing.
+ *
+ * gamut_exchange_prepare_request checks a request to apply every operation
+ * of c to the rows of query named in rows, in that order, for a result
+ * identified as result_id, revision result_revision, and returns it in
+ * *out (NULL on failure).  Each input an operation takes is found in query
+ * by name and is the contract's exactly (P2): the same declaration, element
+ * type and units; on the same fixed support, with the same site IDs in
+ * order, points and cells; on the same axes, with the same positions in
+ * order.  A row label has the same categories in order.  Nothing is
+ * realigned or converted, and nothing else of query is read, results and
+ * their namesakes included.  query has a file_id and revision, and the
+ * pair is not the contract's (P1); its marking is the contract's (P4).
+ * Each row is a row of query, requested once, at least one (P3), with every
+ * input value present (P8).  result_id is neither source's file_id (P5).
+ * The result's size is within the draft's limits (X11).
+ *
+ * The request is a snapshot that owns everything it holds.  It stays valid
+ * after c and query are released and is never changed by a call.  Read
+ * what an evaluator needs of the contract, such as the points of a result's
+ * support, labels, axes and each operation's input order, output keys and
+ * numbers, from gamut_exchange_contract_view before releasing c.  A request
+ * is used by one thread at a time. */
+
+/* One dimension of a result: a GAMUT_EXCHANGE_*_DIMENSION, the name
+ * gamut_exchange_quantity_dimension gives it, and its extent. */
+typedef struct {
+  int role;
+  const char* name;
+  int64_t extent;
+} gamut_exchange_dimension;
+
+/* One result's answer.  result names a result the contract declares, never
+ * an operation's output key, which results may share.  dimensions holds its
+ * rank dimensions in order, the rows first.  entities holds its n_entities
+ * site IDs, or cell IDs for a cell result, in the support's order, and is
+ * NULL with n_entities 0 for a row result.  dtype is GAMUT_FLOAT64,
+ * GAMUT_FLOAT32 or GAMUT_INT64, and values points to n_values elements of
+ * that C type in C order, the product of the extents. */
+typedef struct {
+  const char* result;
+  const char* units;
+  const gamut_exchange_dimension* dimensions;
+  int64_t rank;
+  const int64_t* entities;
+  int64_t n_entities;
+  int dtype;
+  int64_t n_values;
+  const void* values;
+} gamut_exchange_answer;
+
+/* What a request holds.  inputs is the selected study: the requested rows,
+ * the marking, each input with the contract's declaration and the query's
+ * values for those rows, the supports, axes and labels they use, and the
+ * contract's constants.  It has no identity.  Inspect it as any study; it
+ * is read-only and is never released on its own.  rows are its row IDs.
+ * answers describes each result, in the contract layout's order, as an
+ * answer gives it, with values NULL.  The identities are the contract's,
+ * the query's and the result's. */
+typedef struct {
+  const gamut_exchange* inputs;
+  const int64_t* rows;
+  int64_t n_rows;
+  const gamut_exchange_answer* answers;
+  int64_t n_answers;
+  const char* model_id;
+  int64_t model_revision;
+  const char* query_id;
+  int64_t query_revision;
+  const char* result_id;
+  int64_t result_revision;
+} gamut_exchange_request_info;
+
+typedef struct gamut_exchange_request gamut_exchange_request;
+
+GAMUT_API int gamut_exchange_prepare_request(const gamut_exchange_contract* c,
+                                             const gamut_exchange* query, const int64_t* rows,
+                                             int64_t n_rows, const char* result_id,
+                                             int64_t result_revision,
+                                             gamut_exchange_request** out, gamut_error* err);
+/* On success *out and everything it points to belong to r.  They are
+ * read-only and valid until r is released. */
+GAMUT_API int gamut_exchange_request_view(const gamut_exchange_request* r,
+                                          const gamut_exchange_request_info** out,
+                                          gamut_error* err);
+/* Writes the application's answers as a new study file at path.  rows are
+ * the request's row IDs in its order.  answers holds one answer per result
+ * in any order: copy the request's descriptions and point each values at
+ * the data.  Every count is checked against the draft's limits before the
+ * array it describes is read (X11).  Then, before any value is read: the
+ * rows (P9); each answer names a result once, with its units, dtype,
+ * dimensions in order (role, name and extent each), entity IDs in order and
+ * value count (P9); every result is answered (P9).  Then every value is
+ * present: finite and not netCDF's default fill value of its type (P6).
+ * Nothing is converted, reordered, reshaped or filled in.
+ *
+ * The study: identity result_id, revision result_revision, no parent; the
+ * request's inputs, then the supports and axes only results use and the
+ * answers, each in the contract layout's order; and an attribution naming
+ * the contract's and the query's file_id and revision and every operation's
+ * binding.  The attribution is the application's claim, which no reader
+ * verifies.  The file is published as every new file is (see New files
+ * above).  A refusal leaves the request as it was, so the answers may be
+ * corrected and published again. */
+GAMUT_API int gamut_exchange_publish_prediction(const gamut_exchange_request* r,
+                                                const int64_t* rows, int64_t n_rows,
+                                                const gamut_exchange_answer* answers,
+                                                int64_t n_answers, const char* path,
+                                                gamut_error* err);
+/* Releases a request and its view; NULL is ignored. */
+GAMUT_API void gamut_exchange_request_release(gamut_exchange_request* r);
+
+/* What a prediction from a contract claims about its making: the
+ * contract's and the query's file_id and revision, and each operation's
+ * binding in name order, with repr and numbers NULL, which a prediction
+ * does not carry. */
+typedef struct {
+  const char* model_id;
+  int64_t model_revision;
+  const char* query_id;
+  int64_t query_revision;
+  const gamut_exchange_operation* operations;
+  int64_t n_operations;
+} gamut_exchange_attribution;
+
+/* *out is NULL for a study that is not a prediction.  For a prediction from
+ * a contract it points to its attribution, which belongs to s, read-only
+ * and valid until s is released.  A prediction from a field model is
+ * refused; read it with gamut_exchange_get_attribution, which in turn
+ * refuses a prediction from a contract. */
+GAMUT_API int gamut_exchange_attribution_view(const gamut_exchange* s,
+                                              const gamut_exchange_attribution** out,
+                                              gamut_error* err);
 
 #ifdef __cplusplus
 }
