@@ -638,7 +638,7 @@ bool bytes_at(const gamut_tree* t, const char* key, const std::vector<std::int64
   return gamut_tree_array_info(t, key, &dtype, &rank, extents, 8, &err) == 0 &&
          dtype == GAMUT_UINT8 && std::vector<std::int64_t>(extents, extents + rank) == shape &&
          gamut_tree_array(t, key, out.data(), static_cast<int64_t>(out.size()), &err) == 0 &&
-         std::equal(bytes.begin(), bytes.end(), out.begin());
+         std::equal(bytes.begin(), bytes.end(), out.begin()) && out.back() == 7;
 }
 
 // Raw bytes: uint8 arrays in the data of each operation, nested or empty,
@@ -658,7 +658,7 @@ void test_bytes() {
   ex::publish_contract(c, path, nullptr, 0);
   CHECK(ex::same_contract(c, ex::read_contract(path)));
   {
-    // Stored as netCDF's unsigned byte, with no fill value to mask 255.
+    // The writer stores raw unsigned bytes and declares no custom fill value.
     auto file = gamut_core::internal::File::open_read(path);
     const auto info = file.dataset_info("/gamut_operators/stiffness/data/solver/state");
     gamut_core::internal::Id dset(

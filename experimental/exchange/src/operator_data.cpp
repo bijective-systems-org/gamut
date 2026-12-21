@@ -156,8 +156,8 @@ void check_array(const File& f, const std::string& path, const std::string& name
          "X4", quoted(child) + " is not a list of fixed-length, NUL-padded UTF-8 strings", child);
   } else {
     need(stored_dtype(type.get(), codec_of(original)), "X4",
-         quoted(child) + " is not int8, int32, int64 or float64, the arrays section 12 stores" +
-             (original ? "" : ", or uint8 bytes"),
+         quoted(child) + " must hold " + (original ? "" : "uint8, ") +
+             "int8, int32, int64 or float64 values",
          child);
   }
 

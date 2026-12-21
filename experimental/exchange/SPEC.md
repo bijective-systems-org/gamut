@@ -1225,10 +1225,9 @@ of eight. For a string list, pad each item with NUL to the stored width.
 
 A stored array has one to eight axes. The int8 encoding represents a
 boolean for both scalars and arrays. Any value other than 0 or 1 fails E18.
-Unlike the original codec, an array can also be uint8. Each of its
-values, 0 to 255, is a raw byte of the operation's data. A scalar is
-never uint8. A gamut/1 model file cannot hold uint8, so such an operation
-has no original form.
+An operation can also store a uint8 array. Every value from 0 to 255
+is a raw byte. A scalar cannot be uint8. A `gamut/1` model cannot
+represent unsigned byte arrays.
 
 The operator's dictionary has no missing-value convention. Preserve
 every numeric bit, including the sign of zero, NaN payloads, infinities
