@@ -7,9 +7,10 @@ name: ci
 # process; the wheel and the Python suite on it
 # (which runs the examples and holds the guide to them); the corpus from
 # Python, Julia and MATLAB; and the core and the wheel on macOS and Windows.
-# .github/scripts/check_exchange.sh tests the opt-in core and wheel separately on
-# each OS. The Linux jobs compare files from the C++, Python, Julia, Rust
-# and MATLAB receivers.
+# On each OS, .github/scripts/check_exchange.sh runs every CTest test,
+# installs the core, and reads a C++ receiver's files with the installed
+# wheel. The Linux jobs compare files from the C++, Python, Julia, Rust and
+# MATLAB receivers.
 # Packages link HDF5 statically, so every job builds the core that way,
 # with tools/build_deps.sh.
 #
@@ -149,7 +150,6 @@ jobs:
         run: |
           python rust/gamut-sys/generate.py --check
           python rust/gamut-sys/test_generate.py
-          (cd rust && cargo check -p bijective-gamut-sys --features exchange)
           (cd rust && cargo clippy --all-targets -- -D warnings && cargo test)
           # What each example prints is kept, and held to the pages that show it.
           mkdir -p "$RUNNER_TEMP/rprinted"
@@ -161,6 +161,17 @@ jobs:
           (cd "$RUNNER_TEMP/jexample/models" && "$GITHUB_WORKSPACE/rust/target/debug/examples/models") | tee "$RUNNER_TEMP/rprinted/models.txt"
           "$RUNNER_TEMP/venv-3.12/bin/python" python/tests/_pages.py rust "$RUNNER_TEMP/rprinted"
 
+      - name: Compare Julia and Rust deliveries with the C++ and Python receivers
+        env:
+          GAMUT_LIBRARY: ${{ github.workspace }}/build/libgamut3.so
+        run: |
+          out="$RUNNER_TEMP/receivers"
+          mkdir "$out"
+          julia --project=julia experimental/exchange/examples/receiver.jl "$out/julia"
+          rust/target/debug/examples/receiver "$out/rust"
+          python experimental/exchange/tests/receivers.py "$GAMUT_LIBRARY" "$PWD/build/exchange_receiver" \
+            "$out/julia" "$out/rust"
+
       - name: Two HDF5 copies in one process
         env:
           WORK: ${{ runner.temp }}/two-hdf5
@@ -170,26 +181,8 @@ jobs:
           python -m pip install -q xarray netCDF4 pyvista pandas
           bash tests/two_hdf5_linux.sh
 
-      - name: Test the opt-in exchange core and its installed wheel
-        run: bash .github/scripts/check_exchange.sh "$RUNNER_TEMP/deps"
-
-      - name: Compare Julia and Rust deliveries with the C++ and Python receivers
-        # The Julia tests also start a process on the default core, which
-        # must name the build option at the first draft call.
-        env:
-          GAMUT_LIBRARY: ${{ runner.temp }}/exchange-prefix/lib/libgamut3.so
-          GAMUT_DEFAULT_LIBRARY: ${{ github.workspace }}/build/libgamut3.so
-          GAMUT_LIB_DIR: ${{ runner.temp }}/exchange-prefix/lib
-        run: |
-          julia --project=julia julia/test/exchange.jl
-          (cd rust && cargo clippy -p bijective-gamut --features exchange --all-targets -- -D warnings \
-                   && cargo test -p bijective-gamut --features exchange --test exchange)
-          out="$RUNNER_TEMP/receivers"
-          mkdir "$out"
-          julia --project=julia experimental/exchange/examples/receiver.jl "$out/julia"
-          (cd rust && cargo run -q -p bijective-gamut --features exchange --example receiver -- "$out/rust")
-          python experimental/exchange/tests/receivers.py "$GAMUT_LIBRARY" "$RUNNER_TEMP/exchange-build/exchange_receiver" \
-            "$out/julia" "$out/rust"
+      - name: The core and every CTest test, the install, and the installed wheel reading a C++ delivery
+        run: bash .github/scripts/check_exchange.sh "$RUNNER_TEMP/deps" "$(ls dist/*.whl)"
 
   # MATLAB on a GitHub-hosted runner is licensed by MathWorks for public
   # repositories, with no secret and no licence token.
@@ -206,14 +199,16 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: zlib, HDF5 and the core, static
+      - name: zlib, HDF5 and the core, static, and the C++ receiver's files
         # MATLAB loads its own HDF5; a core with HDF5 linked in never meets it.
         run: |
           sudo apt-get update -q && sudo apt-get install -y -q ninja-build
           bash tools/build_deps.sh "$RUNNER_TEMP/deps" > "$RUNNER_TEMP/deps.log" 2>&1 || { tail -50 "$RUNNER_TEMP/deps.log"; exit 1; }
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DGAMUT_BUILD_TESTS=OFF \
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
                 -DGAMUT_STATIC_HDF5=ON -DHDF5_ROOT="$RUNNER_TEMP/deps" -DZLIB_ROOT="$RUNNER_TEMP/deps"
-          cmake --build build -j2
+          cmake --build build -j2 --target gamut exchange_receiver
+          mkdir "$RUNNER_TEMP/receivers"
+          build/exchange_receiver "$RUNNER_TEMP/receivers/cpp"
 
       - name: The corpus, and the model files the MATLAB example evaluates, written by Python
         run: |
@@ -231,7 +226,7 @@ jobs:
           release: latest
           cache: true
 
-      - name: Build the gateway, then the suite (with the examples) and the corpus
+      - name: Build the gateways, then the suite (with the examples) and the corpus
         uses: matlab-actions/run-command@bfa857648f4895aa98a446fe41c85e0788421ed5 # v3.3.0
         with:
           command: "cd matlab; build_mex; addpath(fullfile(pwd, 'tests')); run_tests; corpus = getenv('CORPUS'); run(fullfile(pwd, 'tests', 'check_corpus.m'))"
@@ -239,22 +234,8 @@ jobs:
       - name: What the MATLAB examples printed, against their pages
         run: python python/tests/_pages.py matlab "$RUNNER_TEMP/printed"
 
-      - name: The opt-in exchange core, static and installed, and the C++ receiver's files
-        # Each MATLAB step runs in a fresh process against the installed core.
-        run: |
-          cmake -S . -B build-exchange -G Ninja -DCMAKE_BUILD_TYPE=Release -DGAMUT_EXPERIMENTAL_EXCHANGE=ON \
-                -DGAMUT_STATIC_HDF5=ON -DHDF5_ROOT="$RUNNER_TEMP/deps" -DZLIB_ROOT="$RUNNER_TEMP/deps"
-          cmake --build build-exchange -j2 --target gamut exchange_migrate exchange_receiver
-          cmake --install build-exchange --prefix "$RUNNER_TEMP/exchange-prefix"
-          mkdir "$RUNNER_TEMP/receivers"
-          build-exchange/exchange_receiver "$RUNNER_TEMP/receivers/cpp"
-
-      - name: Build the draft gateway
-        uses: matlab-actions/run-command@bfa857648f4895aa98a446fe41c85e0788421ed5 # v3.3.0
-        with:
-          command: "addpath(fullfile(pwd, 'experimental', 'exchange', 'matlab')); build_exchange(fullfile(getenv('RUNNER_TEMP'), 'exchange-prefix'))"
-
-      - name: The draft suite, reading the C++ receiver's files
+      # Each exchange step runs in a fresh MATLAB process.
+      - name: The exchange suite, reading the C++ receiver's files
         uses: matlab-actions/run-command@bfa857648f4895aa98a446fe41c85e0788421ed5 # v3.3.0
         with:
           command: "addpath(fullfile(pwd, 'experimental', 'exchange', 'matlab', 'tests')); run_tests(fullfile(getenv('RUNNER_TEMP'), 'receivers', 'cpp'))"
@@ -262,12 +243,12 @@ jobs:
       - name: The MATLAB duct receiver
         uses: matlab-actions/run-command@bfa857648f4895aa98a446fe41c85e0788421ed5 # v3.3.0
         with:
-          command: "addpath(fullfile(pwd, 'experimental', 'exchange', 'matlab'), fullfile(pwd, 'experimental', 'exchange', 'examples')); receiver(fullfile(getenv('RUNNER_TEMP'), 'receivers', 'matlab'))"
+          command: "addpath(fullfile(pwd, 'matlab'), fullfile(pwd, 'experimental', 'exchange', 'matlab'), fullfile(pwd, 'experimental', 'exchange', 'examples')); receiver(fullfile(getenv('RUNNER_TEMP'), 'receivers', 'matlab'))"
 
       - name: Compare the C++ and MATLAB deliveries
         run: |
-          python experimental/exchange/tests/receivers.py "$RUNNER_TEMP/exchange-prefix/lib/libgamut3.so" \
-            "$PWD/build-exchange/exchange_receiver" "$RUNNER_TEMP/receivers/cpp" "$RUNNER_TEMP/receivers/matlab"
+          python experimental/exchange/tests/receivers.py "$PWD/build/libgamut3.so" \
+            "$PWD/build/exchange_receiver" "$RUNNER_TEMP/receivers/cpp" "$RUNNER_TEMP/receivers/matlab"
 
   macos:
     name: macos (core, wheel, Python)
@@ -285,15 +266,6 @@ jobs:
       - name: zlib and HDF5, static
         run: bash tools/build_deps.sh "$RUNNER_TEMP/deps" > "$RUNNER_TEMP/deps.log" 2>&1 || { tail -50 "$RUNNER_TEMP/deps.log"; exit 1; }
 
-      - name: The core and its tests
-        run: |
-          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DGAMUT_STATIC_HDF5=ON \
-                -DHDF5_ROOT="$RUNNER_TEMP/deps" -DZLIB_ROOT="$RUNNER_TEMP/deps"
-          cmake --build build -j3
-          ./build/core_unit_tests
-          ./build/core_writer_reader_tests
-          (cd build && ./header_tests)
-
       - name: The wheel and the Python suite on it
         run: |
           python -m pip install -q build
@@ -303,8 +275,8 @@ jobs:
           "$RUNNER_TEMP/venv/bin/python" -m pip install -q "$(ls dist/*.whl)[test]"
           cd "$RUNNER_TEMP" && "$RUNNER_TEMP/venv/bin/python" -m pytest -q -p no:cacheprovider "$GITHUB_WORKSPACE/python/tests"
 
-      - name: Test the opt-in exchange core and its installed wheel
-        run: bash .github/scripts/check_exchange.sh "$RUNNER_TEMP/deps"
+      - name: The core and every CTest test, the install, and the installed wheel reading a C++ delivery
+        run: bash .github/scripts/check_exchange.sh "$RUNNER_TEMP/deps" "$(ls dist/*.whl)"
 
   windows:
     name: windows (core, wheel, Python)
@@ -325,15 +297,6 @@ jobs:
           echo "DEPS=$deps" >> "$GITHUB_ENV"
           bash tools/build_deps.sh "$deps" > "$RUNNER_TEMP/deps.log" 2>&1 || { tail -60 "$RUNNER_TEMP/deps.log"; exit 1; }
 
-      - name: The core and its tests (Release, with the static C runtime it ships with)
-        run: |
-          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DGAMUT_STATIC_HDF5=ON \
-                -DHDF5_ROOT="$DEPS" -DZLIB_ROOT="$DEPS"
-          cmake --build build --config Release --parallel 2
-          build/Release/core_unit_tests
-          build/Release/core_writer_reader_tests
-          (cd build/Release && ./header_tests)
-
       - name: The wheel and the Python suite on it
         run: |
           python -m pip install -q build
@@ -344,16 +307,17 @@ jobs:
           "$py" -m pip install -q "$(ls dist/*.whl)[test]"
           cd "$RUNNER_TEMP" && "$py" -m pytest -q -p no:cacheprovider "$GITHUB_WORKSPACE/python/tests"
 
-      - name: Test the opt-in exchange core and its installed wheel
-        run: bash .github/scripts/check_exchange.sh "$DEPS"
+      - name: The core and every CTest test, the install, and the installed wheel reading a C++ delivery
+        # Release, with the static C runtime the core ships with.
+        run: bash .github/scripts/check_exchange.sh "$DEPS" "$(ls dist/*.whl)"
 
-      # A pull request keeps the draft wheel for a few days, to try without a
+      # A pull request keeps the wheel for a few days, to try without a
       # compiler. It is a test build, never a release file: publish.yml takes
       # only its own wheel-* artifacts, and a tag's run uploads none of this.
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: github.event_name == 'pull_request' && !github.event.repository.private
         with:
-          name: draft-exchange-wheel-windows
-          path: ${{ runner.temp }}/exchange-wheel/*.whl
+          name: test-wheel-windows
+          path: dist/*.whl
           retention-days: 3
           if-no-files-found: error
