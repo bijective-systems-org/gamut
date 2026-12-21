@@ -239,21 +239,43 @@ jobs:
           release: ${{ env.MATLAB_RELEASE }}
           cache: true
 
+      - name: Build the Linux gateways with GCC 10 for MATLAB R2023b
+        # The runner's default g++ 11 emits calls into a libstdc++ newer than
+        # the one MATLAB R2023b loads. mex ignores CXX and takes g++ from the
+        # PATH, so g++ here is g++-10 for this job alone.
+        if: runner.os == 'Linux' && matrix.mex
+        run: |
+          gxx=$(command -v g++-10)
+          mkdir "$RUNNER_TEMP/gcc10"
+          ln -s "$gxx" "$RUNNER_TEMP/gcc10/g++"
+          echo "$RUNNER_TEMP/gcc10" >> "$GITHUB_PATH"
+
       - name: The gateways, against that core
         if: matrix.mex
         uses: matlab-actions/run-command@bfa857648f4895aa98a446fe41c85e0788421ed5 # v3.3.0
         with:
           command: "addpath('matlab'); build_mex(fullfile('dist', getenv('CORE'), '${{ matrix.library }}'))"
 
-      - name: Both gateways are built, and on Linux ask for nothing newer than glibc 2.28, as the core
+      - name: Check both gateways and the Linux runtime requirements
         if: matrix.mex
         run: |
-          for gateway in matlab/gamut_mex.${{ matrix.mex }} matlab/gamutexchange_mex.${{ matrix.mex }}; do
+          set -- matlab/gamut_mex.${{ matrix.mex }} matlab/gamutexchange_mex.${{ matrix.mex }}
+          for gateway in "$@"; do
             test -f "$gateway" || { echo "build_mex made no $gateway"; exit 1; }
-            [ "$RUNNER_OS" = Linux ] || continue
-            newest=$(objdump -T "$gateway" | grep -o 'GLIBC_2\.[0-9]*' | sort -uV | tail -1)
-            echo "$gateway needs $newest"
+          done
+          [ "$RUNNER_OS" = Linux ] || exit 0
+
+          cxxversions() { objdump -T "$1" | grep -o '\(GLIBCXX\|CXXABI\)_[0-9A-Za-z_.]*' | sort -u; }
+          matlab=$(readlink -f "$(command -v matlab)")
+          runtime=$(dirname "$(dirname "$matlab")")/sys/os/glnxa64/libstdc++.so.6
+          test -f "$runtime" || { echo "no libstdc++ at $runtime"; exit 1; }
+          cxxversions "$runtime" > "$RUNNER_TEMP/runtime-versions"
+          for binary in "$@" "dist/$CORE/${{ matrix.library }}"; do
+            newest=$(objdump -T "$binary" | grep -o 'GLIBC_2\.[0-9]*' | sort -uV | tail -1)
+            echo "$binary needs $newest"
             [ "$(printf '%s\n' "$newest" GLIBC_2.28 | sort -V | tail -1)" = GLIBC_2.28 ]
+            missing=$(cxxversions "$binary" | comm -23 - "$RUNNER_TEMP/runtime-versions")
+            [ -z "$missing" ] || { echo "$binary requires versions missing from MATLAB $MATLAB_RELEASE: $missing"; exit 1; }
           done
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
