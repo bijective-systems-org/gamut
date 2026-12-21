@@ -24,7 +24,7 @@ folder with `julia --project=<checkout>/julia <checkout>/examples/julia/run_tabl
 | `study.row_count`, `study.type` | `study.row_count`, `study.type` |
 | `study.related("cl")` | `GamutFile.related(study, "cl")` |
 | `study.model_numbers("fit")` | `GamutFile.model_numbers(study, "fit")` |
-| `gamut.append`, `extract`, `write_copy`, `validate` | `GamutFile.append!`, `extract`, `write_copy`, `validate` |
+| `gamut.append`, `extract`, `write_copy`, `validate` | `GamutFile.append!`, `extract`, [`write_copy`](../guide/09-combining-files.md#write-copy), `validate` |
 | `gamut.set_marking_notice(show)` | `GamutFile.set_marking_notice(show)`: `true` logs with `@info` |
 
 ## Conventions

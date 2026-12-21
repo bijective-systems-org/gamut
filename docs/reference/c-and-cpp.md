@@ -34,7 +34,7 @@ does not find a 2.x core by that name.
 | `study.outside("alpha", rows=r)` | `study.outside("alpha", r)` |
 | `study.related("cl")` | `study.related("cl")`: a `gamut::Related`, its std as `std_dev` |
 | `study.select("mach > 0.7")`, `study.get_label(...)`, `study.describe(...)` | the same names |
-| `gamut.append`, `extract`, `write_copy`, `validate` | `gamut::append`, `extract`, `write_copy`, `validate` |
+| `gamut.append`, `extract`, `write_copy`, `validate` | `gamut::append`, `extract`, [`write_copy`](../guide/09-combining-files.md#write-copy), `validate` |
 | `gamut.set_marking_notice(show)` | `gamut::set_marking_notice(function)`, empty for stderr |
 
 Model files, notes and private records are written and read through

@@ -1271,6 +1271,8 @@ pub fn extract(src: &str, dst: &str, rows: impl Into<Selection>) -> Result<()> {
 }
 
 /// Rewrites a file with the default layout, keeping its identity.
+/// Choose a new path. If the writer cannot reproduce a record, the error
+/// identifies it before `dst` is created (spec section 17).
 pub fn write_copy(src: &str, dst: &str) -> Result<()> {
     let (src, dst) = (c(src)?, c(dst)?);
     call(|e| unsafe { sys::gamut_write_copy(src.as_ptr(), dst.as_ptr(), e) })

@@ -739,6 +739,8 @@ inline void extract(const std::string& src, const std::string& dst, const Select
   detail::check(gamut_extract(src.c_str(), dst.c_str(), &r, &e), e);
 }
 // Rewrites a file with the default layout, keeping its identity.
+// A source the writer cannot reproduce raises Error before dst is created.
+// Its path identifies the first unsupported object (spec section 17).
 inline void write_copy(const std::string& src, const std::string& dst) {
   gamut_error e{};
   detail::check(gamut_write_copy(src.c_str(), dst.c_str(), &e), e);

@@ -1030,7 +1030,9 @@ end
     GamutFile.write_copy(src, dst)
 
 `src` rewritten as `dst` with the default layout (chunks, compression),
-keeping its identity (file_id, created).
+keeping its identity (file_id, created). Choose a new path. If the writer
+cannot reproduce a record, the error identifies it before `dst` is created
+(spec section 17).
 """
 write_copy(src::AbstractString, dst::AbstractString) =
     (@mes gamut_write_copy (Cstring, Cstring) cs(src) cs(dst); nothing)

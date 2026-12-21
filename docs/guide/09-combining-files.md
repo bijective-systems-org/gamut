@@ -189,9 +189,17 @@ only the meshes the chosen runs use.
 
 ### Write copy
 
-The copy has the default chunk shapes and compression, as
-for a file another writer chunked finely, and keeps the original's
-identity: its `file_id` and creation time.
+Use `write_copy` to replace fine chunks with Gamut's default chunk
+shapes and compression in a new file. Choose a path that does not exist.
+The copy keeps the original `file_id` and creation time.
+
+A study can pass validation even when this writer cannot reproduce it.
+For example, a producer may store a nested group in `/private`. A reader
+can use the study, but this writer can copy only byte records there.
+It reports the first object it cannot carry and leaves the destination
+absent. Keep the original. To rewrite it, use a writer that understands
+that object. [Section 17](../reference/specification.md#17-versions-and-additions)
+lists the cases.
 
 ## Notes
 

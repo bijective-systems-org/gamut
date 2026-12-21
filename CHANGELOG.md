@@ -26,6 +26,15 @@ Opening a file leaves its format unchanged.
 - MATLAB's `build_mex` takes only a core named for Gamut 3, and the Rust
   crates link `gamut3`.
 
+### Rewriting an original study
+
+`write_copy` (`writeCopy` in MATLAB) now refuses a rewrite that would
+drop information while keeping the file's identity. Earlier versions
+could report success after omitting an unfamiliar record. A file may
+still open and pass validation. If the writer cannot reproduce a
+declaration, the error names the object and the destination stays
+absent. See section 17 of the specification.
+
 ### Unsigned byte arrays
 
 `gamut_tree_set_array` now accepts `GAMUT_UINT8` for draft model
