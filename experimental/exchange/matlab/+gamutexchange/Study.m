@@ -6,10 +6,12 @@ classdef Study < handle
     %
     %   Values keep their class, double, single or int64, and the extents the
     %   core plans for them, rows first: rows x 1 for one value per row,
-    %   rows x axes for an array, rows x sites x axes for a field. MATLAB
-    %   leaves a trailing extent of 1 off; nothing else is reshaped,
-    %   transposed or converted. Reason codes are uint8 of the same size,
-    %   NaN beside each nonzero code. Row, site and cell IDs are int64.
+    %   rows x axes for an array, rows x sites x axes for a field, and
+    %   samples x axes on a changing support. MATLAB leaves a trailing
+    %   extent of 1 off; nothing else is reshaped, transposed or converted.
+    %   Reason codes are uint8 of the same size, NaN beside each nonzero
+    %   code. Row, instance, site and cell IDs are int64, as are selectors
+    %   and offsets, which keep the stored zero-based convention.
     %   A refusal is the error gamutexchange:<rule>, or gamutexchange:usage
     %   for what this interface refuses before the core sees it.
 
@@ -89,12 +91,43 @@ classdef Study < handle
             gamutexchange_mex('add_support', s.Handle, name, units, siteIds, points);
         end
 
+        function addMovingSupport(s, name, units, instanceIds, siteIds, points, selectors, group)
+            %ADDMOVINGSUPPORT A moving support, once the rows are set: site
+            %   IDs and, per instance, a position for each, points instances
+            %   x sites x dimensions, and a catalog position per row in
+            %   selectors. With group, a row label of role 'group', each row
+            %   selects the instance whose ID is its code.
+            if nargin < 8, group = []; end
+            gamutexchange_mex('add_moving_support', s.Handle, name, units, instanceIds, siteIds, ...
+                points, selectors, group);
+        end
+
+        function addChangingSupport(s, name, units, instanceIds, geometry, siteIds, points, selectors, group)
+            %ADDCHANGINGSUPPORT A changing support, once the rows are set:
+            %   instance k holds the sites geometry(k)+1:geometry(k+1) of
+            %   siteIds and of points, sites x dimensions, and selectors
+            %   holds a catalog position per row. A site ID has meaning
+            %   within its instance alone. group as for addMovingSupport.
+            if nargin < 9, group = []; end
+            gamutexchange_mex('add_changing_support', s.Handle, name, units, instanceIds, geometry, ...
+                siteIds, points, selectors, group);
+        end
+
         function setCells(s, support, ids, types, offsets, nodeIds)
             %SETCELLS Cells on a fixed or moving support: cell k, of VTK
             %   type types(k), joins the site IDs
             %   nodeIds(offsets(k)+1:offsets(k+1)) in order. types is uint8;
             %   ids, offsets and nodeIds are int64.
             gamutexchange_mex('set_cells', s.Handle, support, ids, types, offsets, nodeIds);
+        end
+
+        function setChangingCells(s, support, instanceOffsets, ids, types, offsets, nodeIds)
+            %SETCHANGINGCELLS Cells on a changing support in catalog order:
+            %   instance k owns cells instanceOffsets(k)+1:instanceOffsets(k+1),
+            %   possibly none; the rest as for setCells. Cell and node IDs
+            %   are local to their instance.
+            gamutexchange_mex('set_changing_cells', s.Handle, support, instanceOffsets, ids, types, ...
+                offsets, nodeIds);
         end
 
         function addCoordinateAxis(s, name, units, coordinates)
@@ -111,8 +144,9 @@ classdef Study < handle
 
         function addTypedQuantity(s, name, units, values, varargin)
             %ADDTYPEDQUANTITY Values per row, or a node field on 'support'.
-            %   values is rows x axes..., or rows x sites x axes... on a
-            %   support, in the order of 'axes'. 'reasons' holds a uint8
+            %   values is rows x axes..., rows x sites x axes... on a fixed
+            %   or moving support, or samples x axes... on a changing one,
+            %   axes in the order of 'axes'. 'reasons' holds a uint8
             %   code per value, of the same size; omit it when every value
             %   is present.
             p = inputParser;
@@ -126,7 +160,8 @@ classdef Study < handle
 
         function addCellQuantity(s, name, units, values, support, varargin)
             %ADDCELLQUANTITY A cell field on the cells of support: values is
-            %   rows x cells x axes..., cells in stored order and axes in the
+            %   rows x cells x axes..., or cell samples x axes... on a
+            %   changing support, cells in stored order and axes in the
             %   order of 'axes'. 'reasons' as for addTypedQuantity.
             p = inputParser;
             p.addParameter('axes', {});
@@ -232,6 +267,23 @@ classdef Study < handle
             [values, reasons] = gamutexchange_mex('cell_block', s.Handle, name, support, rows);
         end
 
+        function [values, reasons, instanceIds, rowOffsets] = changingBlock(s, name, support, rows)
+            %CHANGINGBLOCK A node field on the changing support for the
+            %   int64 row IDs in rows, in that order, whole rows packed:
+            %   samples x axes..., with its reason codes. Row k selects
+            %   instance instanceIds(k) and holds the samples
+            %   rowOffsets(k)+1:rowOffsets(k+1), in its sites' order.
+            [values, reasons, instanceIds, rowOffsets] = gamutexchange_mex('changing_block', ...
+                s.Handle, name, support, rows);
+        end
+
+        function [values, reasons, instanceIds, rowOffsets] = changingCellBlock(s, name, support, rows)
+            %CHANGINGCELLBLOCK As changingBlock, for a cell field: cell
+            %   samples x axes..., with its own offsets.
+            [values, reasons, instanceIds, rowOffsets] = gamutexchange_mex('changing_cell_block', ...
+                s.Handle, name, support, rows);
+        end
+
         function v = constant(s, name)
             v = gamutexchange_mex('constant', s.Handle, name);
         end
@@ -242,11 +294,50 @@ classdef Study < handle
             p = gamutexchange_mex('support', s.Handle, name);
         end
 
+        function i = supportInfo(s, name)
+            %SUPPORTINFO Any support: kind ('fixed', 'moving' or
+            %   'changing'), units, dimensions, instances (0 on a fixed
+            %   support), sites (the site IDs stored) and samples (the sites
+            %   its rows select, on a changing support alone).
+            i = gamutexchange_mex('support_info', s.Handle, name);
+        end
+
+        function m = movingSupport(s, name)
+            %MOVINGSUPPORT A moving support as addMovingSupport takes it:
+            %   units, instanceIds, siteIds, points (instances x sites x
+            %   dimensions), selectors and group ([] for none).
+            m = gamutexchange_mex('moving_support', s.Handle, name);
+        end
+
+        function c = catalog(s, name)
+            %CATALOG A changing support as addChangingSupport takes it:
+            %   units, dimensions, instanceIds, geometry, siteIds, points
+            %   (sites x dimensions) and group ([] for none).
+            c = gamutexchange_mex('catalog', s.Handle, name);
+        end
+
+        function [instanceIds, rowOffsets] = selection(s, support, rows)
+            %SELECTION The instance each of the int64 row IDs in rows, in
+            %   that order, selects on a changing support, even one that
+            %   holds no field: row k holds the samples
+            %   rowOffsets(k)+1:rowOffsets(k+1). A field's block carries its
+            %   own offsets.
+            [instanceIds, rowOffsets] = gamutexchange_mex('selection', s.Handle, support, rows);
+        end
+
         function c = cells(s, support)
             %CELLS The cells of a fixed or moving support as setCells takes
             %   them, ids, types, offsets and nodeIds, each a column in
             %   stored order; [] for a point set.
             c = gamutexchange_mex('cells', s.Handle, support);
+        end
+
+        function c = changingCells(s, support)
+            %CHANGINGCELLS The cells of a changing support as
+            %   setChangingCells takes them, instanceOffsets, ids, types,
+            %   offsets and nodeIds, each a column in catalog order; [] when
+            %   it declares none.
+            c = gamutexchange_mex('changing_cells', s.Handle, support);
         end
 
         function a = axis(s, name)

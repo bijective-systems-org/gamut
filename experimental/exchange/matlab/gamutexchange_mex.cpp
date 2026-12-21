@@ -13,9 +13,9 @@
 // gamutexchange:usage.
 //
 // Arrays cross in their exact class: values double, single or int64,
-// reason codes and cell types uint8, IDs and cell offsets int64, row-label
-// codes int32 or int64, the width stored.  Values are checked against the shape the
-// core requires before they are packed from MATLAB's column-major order to
+// reason codes and cell types uint8, IDs, selectors and offsets int64, row-label
+// codes int32 or int64, the width stored.  Values and points are checked against
+// the shape required before they are packed from MATLAB's column-major order to
 // C order: an extent MATLAB leaves off at the end is 1, and nothing else is
 // reshaped, transposed or converted.  The gateway computes nothing.
 #include <algorithm>
@@ -304,6 +304,24 @@ std::string shown(std::vector<int64_t> shape) {
   return out;
 }
 
+// The C-order shape of points, a real double array of the extents `lead`
+// (sites, or instances and sites) then one per coordinate.  The flat points
+// cannot show their arrangement, so it is checked here.
+std::vector<int64_t> point_shape(const mxArray* p, std::vector<int64_t> lead, const std::string& what) {
+  std::string want;
+  for (const int64_t d : lead) want += std::to_string(d) + "x";
+  const std::string required = want + "D (" + (lead.size() > 1 ? "instances x " : "") +
+                               "sites x coordinates) required; nothing is reshaped or transposed";
+  if (p == nullptr || dtype_of(p) != GAMUT_FLOAT64) usage(what + ": points must be real double, " + required);
+  const std::vector<int64_t> have = extents(p);
+  const size_t rank = lead.size() + 1;
+  bool ok = have.size() <= rank;
+  for (size_t k = 0; ok && k < lead.size(); ++k) ok = (k < have.size() ? have[k] : 1) == lead[k];
+  if (!ok) usage(what + ": points of size " + shown(have) + " given, " + required);
+  lead.push_back(have.size() == rank ? have.back() : 1);
+  return lead;
+}
+
 // visit(c, m) for each element of an array of extents `shape`: c is its
 // offset in C order, the last dimension fastest, and m its offset in
 // MATLAB's column-major order, the first fastest.
@@ -557,6 +575,33 @@ void block_out(const gx::Block<T>& b, int nlhs, mxArray* plhs[]) {
   if (nlhs > 1) plhs[1] = matlab_array(b.reasons, b.shape);
 }
 
+// A packed block, then the instance each requested row selects and the
+// row offsets of the block's own segments.
+template <class T>
+void block_out(const gx::ChangingBlock<T>& b, int nlhs, mxArray* plhs[]) {
+  block_out(static_cast<const gx::Block<T>&>(b), nlhs, plhs);
+  if (nlhs > 2) plhs[2] = int64_column(b.instance_ids);
+  if (nlhs > 3) plhs[3] = int64_column(b.row_offsets);
+}
+
+// Cells as the builder takes them; a changing support's, after its
+// instance offsets.
+mxArray* cells_out(const gx::Cells& c, const std::vector<int64_t>* instance_offsets = nullptr) {
+  const char* fields[] = {"instanceOffsets", "ids", "types", "offsets", "nodeIds"};
+  const int skip = instance_offsets ? 0 : 1;
+  mxArray* out = mxCreateStructMatrix(1, 1, 5 - skip, fields + skip);
+  if (instance_offsets) mxSetField(out, 0, "instanceOffsets", int64_column(*instance_offsets));
+  mxSetField(out, 0, "ids", int64_column(c.ids));
+  mxSetField(out, 0, "types", matlab_array(c.types, {static_cast<int64_t>(c.types.size())}));
+  mxSetField(out, 0, "offsets", int64_column(c.offsets));
+  mxSetField(out, 0, "nodeIds", int64_column(c.node_ids));
+  return out;
+}
+
+mxArray* group_out(const std::optional<std::string>& group) {
+  return group ? mxCreateString(group->c_str()) : none();
+}
+
 mxArray* description_out(const gx::Description& d) {
   const char* fields[] = {"units", "support", "dtype", "dimensions", "size"};
   mxArray* out = mxCreateStructMatrix(1, 1, 5, fields);
@@ -676,19 +721,51 @@ void dispatch(int nlhs, mxArray* plhs[], int nrhs, const mxArray* prhs[]) {
   } else if (cmd == "set_rows") {
     builder(arg(1)).set_rows(ids(arg(2), "row IDs"));
   } else if (cmd == "add_support") {
-    // points: sites x dimensions
-    const mxArray* p = arg(5);
-    if (p == nullptr || dtype_of(p) != GAMUT_FLOAT64 || mxGetNumberOfDimensions(p) != 2) {
-      usage("points must be a real double matrix, sites x dimensions");
+    // s, name, units, site IDs, points (sites x dimensions)
+    gx::Study& s = builder(arg(1));
+    const std::string name = text(arg(2), "the name");
+    const std::vector<int64_t> sites = ids(arg(4), name + " site IDs");
+    const std::vector<int64_t> shape = point_shape(arg(5), {static_cast<int64_t>(sites.size())}, name);
+    s.add_support(name, text(arg(3), "the units"), shape[1], sites, c_order<double>(arg(5), shape));
+  } else if (cmd == "add_moving_support") {
+    // s, name, units, instance IDs, site IDs, points (instances x sites x
+    // dimensions), selectors, group ([] for none)
+    gx::Study& s = builder(arg(1));
+    const std::string name = text(arg(2), "the name");
+    const std::vector<int64_t> instances = ids(arg(4), name + " instance IDs");
+    const std::vector<int64_t> sites = ids(arg(5), name + " site IDs");
+    const std::vector<int64_t> shape = point_shape(
+        arg(6), {static_cast<int64_t>(instances.size()), static_cast<int64_t>(sites.size())}, name);
+    s.add_moving_support(name, text(arg(3), "the units"), shape, instances, sites, c_order<double>(arg(6), shape),
+                         list<int64_t>(arg(7), name + " selectors", "int64"), text_or_none(arg(8), "the group"));
+  } else if (cmd == "add_changing_support") {
+    // s, name, units, instance IDs, geometry offsets, site IDs, points
+    // (sites x dimensions), selectors, group ([] for none)
+    gx::Study& s = builder(arg(1));
+    const std::string name = text(arg(2), "the name");
+    const std::vector<int64_t> sites = ids(arg(6), name + " site IDs");
+    const std::vector<int64_t> shape = point_shape(arg(7), {static_cast<int64_t>(sites.size())}, name);
+    s.add_changing_support(name, text(arg(3), "the units"), shape[1], ids(arg(4), name + " instance IDs"),
+                           list<int64_t>(arg(5), name + " geometry offsets", "int64"), sites,
+                           c_order<double>(arg(7), shape), list<int64_t>(arg(8), name + " selectors", "int64"),
+                           text_or_none(arg(9), "the group"));
+  } else if (cmd == "set_cells" || cmd == "set_changing_cells") {
+    // s, support, instance offsets on a changing support, cell IDs, VTK
+    // types, offsets, node IDs
+    gx::Study& s = builder(arg(1));
+    const std::string support = text(arg(2), "the support");
+    const bool changing = cmd == "set_changing_cells";
+    const int k = changing ? 4 : 3;
+    const std::vector<int64_t> cell_ids = ids(arg(k), "cell IDs");
+    const std::vector<uint8_t> types = list<uint8_t>(arg(k + 1), "cell types", "uint8");
+    const std::vector<int64_t> offsets = list<int64_t>(arg(k + 2), "cell offsets", "int64");
+    const std::vector<int64_t> node_ids = ids(arg(k + 3), "node IDs");
+    if (changing) {
+      s.set_changing_cells(support, list<int64_t>(arg(3), "instance offsets", "int64"), cell_ids, types, offsets,
+                           node_ids);
+    } else {
+      s.set_cells(support, cell_ids, types, offsets, node_ids);
     }
-    const std::vector<int64_t> shape = extents(p);
-    builder(arg(1)).add_support(text(arg(2), "the name"), text(arg(3), "the units"), shape[1],
-                                ids(arg(4), "site IDs"), c_order<double>(p, shape));
-  } else if (cmd == "set_cells") {
-    // s, support, cell IDs, VTK types, offsets, node IDs
-    builder(arg(1)).set_cells(text(arg(2), "the support"), ids(arg(3), "cell IDs"),
-                              list<uint8_t>(arg(4), "cell types", "uint8"),
-                              list<int64_t>(arg(5), "cell offsets", "int64"), ids(arg(6), "node IDs"));
   } else if (cmd == "add_coordinate_axis") {
     builder(arg(1)).add_coordinate_axis(text(arg(2), "the name"), text(arg(3), "the units"),
                                         doubles(arg(4), "the coordinates"));
@@ -809,25 +886,71 @@ void dispatch(int nlhs, mxArray* plhs[], int nrhs, const mxArray* prhs[]) {
     plhs[0] = cell_column(study_view(arg(1)).names(collection(text(arg(2), "the collection"))));
   } else if (cmd == "describe") {
     plhs[0] = description_out(study_view(arg(1)).describe(text(arg(2), "the name")));
-  } else if (cmd == "values" || cmd == "block" || cmd == "cell_block" || cmd == "constant") {
-    // s, name, then rows for a block, or the support and rows for a cell block
+  } else if (cmd == "values" || cmd == "block" || cmd == "cell_block" || cmd == "changing_block" ||
+             cmd == "changing_cell_block" || cmd == "constant") {
+    // s, name, then rows for a block, or the expected support and rows for
+    // a block on a support
     const gx::StudyView s = study_view(arg(1));
     const std::string name = text(arg(2), "the name");
-    const bool cells = cmd == "cell_block";
-    const std::string support = cells ? text(arg(3), "the support") : std::string();
+    const bool on_support = cmd != "values" && cmd != "block" && cmd != "constant";
+    const std::string support = on_support ? text(arg(3), "the support") : std::string();
     const std::vector<int64_t> rows = cmd == "block" ? ids(arg(3), "row IDs")
-                                      : cells        ? ids(arg(4), "row IDs")
+                                      : on_support   ? ids(arg(4), "row IDs")
                                                      : std::vector<int64_t>();
     by_dtype(s.describe(name).dtype, name, [&](auto t) {
       using T = decltype(t);
       if (cmd == "constant") {
         plhs[0] = matlab_array(std::vector<T>{s.constant<T>(name)}, {});
-      } else if (cells) {
+      } else if (cmd == "cell_block") {
         block_out(s.cell_block<T>(name, support, rows), nlhs, plhs);
+      } else if (cmd == "changing_block") {
+        block_out(s.changing_block<T>(name, support, rows), nlhs, plhs);
+      } else if (cmd == "changing_cell_block") {
+        block_out(s.changing_cell_block<T>(name, support, rows), nlhs, plhs);
       } else {
         block_out(cmd == "values" ? s.typed_values<T>(name) : s.block<T>(name, rows), nlhs, plhs);
       }
     });
+  } else if (cmd == "support_info") {
+    const gx::SupportInfo p = study_view(arg(1)).support_info(text(arg(2), "the name"));
+    const char* kind = p.kind == GAMUT_EXCHANGE_FIXED_SUPPORT      ? "fixed"
+                       : p.kind == GAMUT_EXCHANGE_MOVING_SUPPORT   ? "moving"
+                       : p.kind == GAMUT_EXCHANGE_CHANGING_SUPPORT ? "changing"
+                                                                   : "unknown";
+    const char* fields[] = {"kind", "units", "dimensions", "instances", "sites", "samples"};
+    plhs[0] = mxCreateStructMatrix(1, 1, 6, fields);
+    mxSetField(plhs[0], 0, "kind", mxCreateString(kind));
+    mxSetField(plhs[0], 0, "units", mxCreateString(p.units.c_str()));
+    mxSetField(plhs[0], 0, "dimensions", mxCreateDoubleScalar(static_cast<double>(p.dimensions)));
+    mxSetField(plhs[0], 0, "instances", mxCreateDoubleScalar(static_cast<double>(p.n_instances)));
+    mxSetField(plhs[0], 0, "sites", mxCreateDoubleScalar(static_cast<double>(p.n_sites)));
+    mxSetField(plhs[0], 0, "samples", mxCreateDoubleScalar(static_cast<double>(p.n_samples)));
+  } else if (cmd == "moving_support") {
+    const gx::MovingSupport m = study_view(arg(1)).moving_support(text(arg(2), "the name"));
+    const char* fields[] = {"units", "instanceIds", "siteIds", "points", "selectors", "group"};
+    plhs[0] = mxCreateStructMatrix(1, 1, 6, fields);
+    mxSetField(plhs[0], 0, "units", mxCreateString(m.units.c_str()));
+    mxSetField(plhs[0], 0, "instanceIds", int64_column(m.instance_ids));
+    mxSetField(plhs[0], 0, "siteIds", int64_column(m.site_ids));
+    mxSetField(plhs[0], 0, "points", matlab_array(m.points, m.shape));
+    mxSetField(plhs[0], 0, "selectors", int64_column(m.selectors));
+    mxSetField(plhs[0], 0, "group", group_out(m.group));
+  } else if (cmd == "catalog") {
+    const gx::Catalog c = study_view(arg(1)).catalog(text(arg(2), "the name"));
+    const char* fields[] = {"units", "dimensions", "instanceIds", "geometry", "siteIds", "points", "group"};
+    plhs[0] = mxCreateStructMatrix(1, 1, 7, fields);
+    mxSetField(plhs[0], 0, "units", mxCreateString(c.units.c_str()));
+    mxSetField(plhs[0], 0, "dimensions", mxCreateDoubleScalar(static_cast<double>(c.dimensions)));
+    mxSetField(plhs[0], 0, "instanceIds", int64_column(c.instance_ids));
+    mxSetField(plhs[0], 0, "geometry", int64_column(c.geometry));
+    mxSetField(plhs[0], 0, "siteIds", int64_column(c.site_ids));
+    mxSetField(plhs[0], 0, "points",
+               matlab_array(c.points, {static_cast<int64_t>(c.site_ids.size()), c.dimensions}));
+    mxSetField(plhs[0], 0, "group", group_out(c.group));
+  } else if (cmd == "selection") {
+    const gx::Selection p = study_view(arg(1)).selection(text(arg(2), "the support"), ids(arg(3), "row IDs"));
+    plhs[0] = int64_column(p.instance_ids);
+    if (nlhs > 1) plhs[1] = int64_column(p.row_offsets);
   } else if (cmd == "support") {
     const gx::Support p = study_view(arg(1)).support(text(arg(2), "the name"));
     const char* fields[] = {"units", "dimensions", "siteIds", "points"};
@@ -839,16 +962,10 @@ void dispatch(int nlhs, mxArray* plhs[], int nrhs, const mxArray* prhs[]) {
                matlab_array(p.points, {static_cast<int64_t>(p.site_ids.size()), p.dimensions}));
   } else if (cmd == "cells") {
     const std::optional<gx::Cells> c = study_view(arg(1)).cells(text(arg(2), "the support"));
-    if (!c) {
-      plhs[0] = none();
-    } else {
-      const char* fields[] = {"ids", "types", "offsets", "nodeIds"};
-      plhs[0] = mxCreateStructMatrix(1, 1, 4, fields);
-      mxSetField(plhs[0], 0, "ids", int64_column(c->ids));
-      mxSetField(plhs[0], 0, "types", matlab_array(c->types, {static_cast<int64_t>(c->types.size())}));
-      mxSetField(plhs[0], 0, "offsets", int64_column(c->offsets));
-      mxSetField(plhs[0], 0, "nodeIds", int64_column(c->node_ids));
-    }
+    plhs[0] = c ? cells_out(*c) : none();
+  } else if (cmd == "changing_cells") {
+    const std::optional<gx::ChangingCells> c = study_view(arg(1)).changing_cells(text(arg(2), "the support"));
+    plhs[0] = c ? cells_out(*c, &c->instance_offsets) : none();
   } else if (cmd == "row_label") {
     const gx::RowLabel l = study_view(arg(1)).row_label(text(arg(2), "the name"));
     const char* fields[] = {"role", "categories", "codes"};

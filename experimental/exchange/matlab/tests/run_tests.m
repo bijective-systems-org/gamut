@@ -59,6 +59,12 @@ failures = 0; checks = 0;
         st.addCellQuantity('load', 'N', plateLoad, 'plate');
     end
 
+    % c is the cells want exactly: types uint8, every other field int64.
+    function same = sameCells(c, want)
+        same = isstruct(c) && isequal(c, want) && isa(c.types, 'uint8') ...
+            && all(structfun(@(f) isa(f, 'int64'), rmfield(c, 'types')));
+    end
+
 ok(strcmp(gamutexchange.format(), 'gamut-draft/2'), 'the gateway calls an exchange core');
 
 % Row and site IDs above 2^53 stay exact: big is not a double.
@@ -297,9 +303,9 @@ refused(@() inputs.rows(), 'gamutexchange:usage', 'a released request''s inputs 
 
 % --- cells and a categorical label through a request --------------------------
 % A plate of four sites and two triangles, stored as cell 7 then a cell of a
-% large ID. The model takes a solver, a categorical label of int64 codes,
-% and a load on each cell, in that order, and supplies a single-precision
-% stress on each cell.
+% large ID. The model takes the solver, a categorical label of int64 codes,
+% then a load on each cell, and supplies a single-precision stress on each
+% cell.
 
 solvers = {'implicit'; 'explicit'; 'spare'};
 plateSites = [int64(10); int64(11); int64(12); big];
@@ -421,6 +427,198 @@ ok(isa(l.codes, 'int64') && isequal(l.codes, int64([0; 1])) && isequal(l.categor
     'the label carried to the prediction');
 ok(isPlate(platePred.cells('plate')), 'the cells carried to the prediction');
 platePred.release();
+
+% --- moving and changing geometry ---------------------------------------------
+% Rows big, 3 and 8 on a moving beam of two instances, four sites in three
+% coordinates and two cells, and a changing pipe whose instances hold two
+% and three sites in two coordinates, the first no cells, the second a line
+% and a triangle. Rows big and 8 share an instance on each support; no two
+% extents a transposition could swap are equal.
+
+geoRows = [big; int64(3); int64(8)];
+beamIds = int64([1; 0]);                        % catalog order is not ID order
+beamSites = [int64(10); int64(15); int64(20); big];
+beamPoints = reshape(1:24, 2, 4, 3);            % instances x sites x coordinates
+beamSelectors = int64([0; 1; 0]);
+beamCells = struct('ids', [int64(5); big], 'types', uint8([3; 1]), 'offsets', int64([0; 2; 3]), ...
+    'nodeIds', [int64(20); int64(10); big]);
+pipeIds = [big; int64(4)];
+pipeGeometry = int64([0; 2; 5]);
+pipeSites = int64([1; 2; 1; 2; 3]);             % local to each instance
+pipePoints = [0 0; 2 0; 0 0; 1 0; 1 1];         % sites x coordinates
+pipeSelectors = int64([1; 0; 1]);               % instances 4, big, 4
+pipeCells = struct('instanceOffsets', int64([0; 0; 2]), 'ids', [int64(9); big], ...
+    'types', uint8([3; 5]), 'offsets', int64([0; 2; 5]), 'nodeIds', int64([3; 1; 1; 2; 3]));
+temperature = reshape(301:312, 3, 4);           % rows x beam sites
+beamStress = single([1.5 2.5; 3.5 4.5; 5.5 6.5]);   % rows x beam cells
+Tpipe = reshape(1:16, 8, 2);                    % samples (3 + 2 + 3) x k
+pressure = [108; NaN; 114; NaN];                % cell samples (2 + 0 + 2)
+pressureWhy = uint8([0; 2; 0; 3]);              % failed, withheld
+
+geo = gamutexchange.newStudy();
+geo.setText('file_id', 'geometry');
+geo.setRevision(1);
+geo.setRows(geoRows);
+geo.addRowLabel('shape', 'group', {'straight', 'bent'}, int64([1; 0; 1]));
+geo.addIndexAxis('k', 2);
+addBeam = @(points, selectors) geo.addMovingSupport('beam', 'm', beamIds, beamSites, points, selectors, 'shape');
+refused(@() addBeam(permute(beamPoints, [2 1 3]), beamSelectors), 'gamutexchange:usage', ...
+    'beam points of sites x instances x coordinates refused');
+refused(@() addBeam(reshape(beamPoints, 2, 12), beamSelectors), 'gamutexchange:usage', ...
+    'beam points of 2 x 12 refused');
+refused(@() addBeam(cat(4, beamPoints, beamPoints), beamSelectors), 'gamutexchange:usage', ...
+    'beam points of rank 4 refused');
+refused(@() addBeam(single(beamPoints), beamSelectors), 'gamutexchange:usage', 'single points refused');
+refused(@() addBeam(beamPoints, double(beamSelectors)), 'gamutexchange:usage', 'double selectors refused');
+refused(@() geo.addMovingSupport('beam', 'm', double(beamIds), beamSites, beamPoints, beamSelectors), ...
+    'gamutexchange:usage', 'double instance IDs refused');
+refused(@() addBeam(beamPoints, int64([1; 0; 1])), 'gamutexchange:X13', ...
+    'instances other than the group codes refused');
+ok(isempty(geo.names('supports')), 'the refused beams left nothing');
+addBeam(beamPoints, beamSelectors);
+geo.setCells('beam', beamCells.ids, beamCells.types, beamCells.offsets, beamCells.nodeIds);
+
+addPipe = @(geometry, points, selectors) geo.addChangingSupport('pipe', 'm', pipeIds, geometry, ...
+    pipeSites, points, selectors);
+refused(@() addPipe(pipeGeometry, pipePoints', pipeSelectors), 'gamutexchange:usage', ...
+    'pipe points of coordinates x sites refused');
+refused(@() addPipe(pipeGeometry, pipePoints(1:4, :), pipeSelectors), 'gamutexchange:usage', ...
+    'pipe points a site short refused');
+refused(@() addPipe(double(pipeGeometry), pipePoints, pipeSelectors), 'gamutexchange:usage', ...
+    'double geometry offsets refused');
+refused(@() addPipe(int64([0; 5]), pipePoints, pipeSelectors), 'gamutexchange:X13', ...
+    'geometry offsets for one instance of two refused');
+refused(@() addPipe(pipeGeometry, pipePoints, pipeSelectors(1:2)), 'gamutexchange:X13', ...
+    'a selector short refused');
+ok(isequal(geo.names('supports'), {'beam'}), 'the refused pipes left nothing');
+addPipe(pipeGeometry, pipePoints, pipeSelectors);
+setPipeCells = @(instanceOffsets) geo.setChangingCells('pipe', instanceOffsets, pipeCells.ids, ...
+    pipeCells.types, pipeCells.offsets, pipeCells.nodeIds);
+refused(@() setPipeCells(double(pipeCells.instanceOffsets)), 'gamutexchange:usage', ...
+    'double instance offsets refused');
+refused(@() setPipeCells(int64([0; 2])), 'gamutexchange:X13', 'instance offsets for one instance of two refused');
+refused(@() setPipeCells(int64([0; 2; 2])), 'gamutexchange:X14', 'cells on an instance without their sites refused');
+refused(@() geo.setCells('pipe', pipeCells.ids, pipeCells.types, pipeCells.offsets, pipeCells.nodeIds), ...
+    'gamutexchange:X14', 'shared cells on a changing support refused');
+ok(isempty(geo.changingCells('pipe')), 'the refused cells left none');
+setPipeCells(pipeCells.instanceOffsets);
+
+refused(@() geo.addTypedQuantity('temperature', 'K', temperature', 'support', 'beam'), ...
+    'gamutexchange:usage', 'a beam field of sites x rows refused');
+geo.addTypedQuantity('temperature', 'K', temperature, 'support', 'beam');
+refused(@() geo.addCellQuantity('stress', 'Pa', beamStress', 'beam'), 'gamutexchange:usage', ...
+    'a beam cell field of cells x rows refused');
+geo.addCellQuantity('stress', 'Pa', beamStress, 'beam');
+pipeField = {'support', 'pipe', 'axes', {'k'}};
+refused(@() geo.addTypedQuantity('T_pipe', 'K', Tpipe', pipeField{:}), 'gamutexchange:usage', ...
+    'a pipe field of k x samples refused');
+refused(@() geo.addTypedQuantity('T_pipe', 'K', Tpipe(1:7, :), pipeField{:}), 'gamutexchange:usage', ...
+    'a pipe field a sample short refused');
+refused(@() geo.addTypedQuantity('T_pipe', 'K', zeros(3, 3, 2), pipeField{:}), 'gamutexchange:usage', ...
+    'a pipe field of rows x sites x k refused');
+geo.addTypedQuantity('T_pipe', 'K', Tpipe, pipeField{:});
+refused(@() geo.addCellQuantity('pressure', 'kPa', zeros(8, 1), 'pipe'), 'gamutexchange:usage', ...
+    'a pipe cell field of node samples refused');
+refused(@() geo.addCellQuantity('pressure', 'kPa', pressure, 'pipe', 'reasons', pressureWhy'), ...
+    'gamutexchange:usage', 'reasons in a row refused');
+refused(@() geo.addCellQuantity('pressure', 'kPa', pressure, 'pipe'), 'gamutexchange:', ...
+    'NaN without its reason refused');
+ok(numel(geo.names('quantities')) == 3, 'the refused pressures left nothing');
+geo.addCellQuantity('pressure', 'kPa', pressure, 'pipe', 'reasons', pressureWhy);
+geoPath = fullfile(tmp, 'geometry.nc');
+ok(isempty(geo.create(geoPath)), 'geometry created');
+geo.release();
+
+g = gamutexchange.openStudy(geoPath);
+info = g.supportInfo('beam');
+ok(strcmp(info.kind, 'moving') && strcmp(info.units, 'm') && info.dimensions == 3 && info.instances == 2 ...
+    && info.sites == 4 && info.samples == 0, 'moving support described');
+info = g.supportInfo('pipe');
+ok(strcmp(info.kind, 'changing') && info.dimensions == 2 && info.instances == 2 && info.sites == 5 ...
+    && info.samples == 8, 'changing support described: 3 + 2 + 3 samples');
+moving = g.movingSupport('beam');
+ok(strcmp(moving.units, 'm') && isa(moving.instanceIds, 'int64') && isequal(moving.instanceIds, beamIds) ...
+    && isequal(moving.siteIds, beamSites) && isequal(size(moving.points), [2 4 3]) ...
+    && isequal(moving.points, beamPoints) && isa(moving.selectors, 'int64') ...
+    && isequal(moving.selectors, beamSelectors) && strcmp(moving.group, 'shape'), ...
+    'moving support: IDs exact, points instances x sites x coordinates, its group');
+pc = g.catalog('pipe');
+ok(strcmp(pc.units, 'm') && pc.dimensions == 2 && isequal(pc.instanceIds, pipeIds) ...
+    && isa(pc.geometry, 'int64') && isequal(pc.geometry, pipeGeometry) && isequal(pc.siteIds, pipeSites) ...
+    && isequal(pc.points, pipePoints) && isempty(pc.group), 'catalog: instances, geometry, local sites, points');
+ok(sameCells(g.cells('beam'), beamCells), 'moving cells read back');
+ok(sameCells(g.changingCells('pipe'), pipeCells), 'changing cells: an instance of none, then a line and a triangle');
+
+[instances, offsets] = g.selection('pipe', [int64(8); big; int64(3)]);
+ok(isa(instances, 'int64') && isequal(instances, [int64(4); int64(4); big]) && isa(offsets, 'int64') ...
+    && isequal(offsets, int64([0; 3; 6; 8])), 'selection: one instance twice, rows in the requested order');
+[instances, offsets] = g.selection('pipe', zeros(0, 1, 'int64'));
+ok(isequal(size(instances), [0 1]) && isequal(offsets, int64(0)), 'an empty selection has one offset');
+refused(@() g.selection('pipe', [int64(3); int64(3)]), 'gamutexchange:', 'a repeated row refused');
+refused(@() g.selection('pipe', [3; 8]), 'gamutexchange:usage', 'double row IDs refused for a selection');
+
+[v, why] = g.block('temperature', [int64(8); big]);
+ok(isequal(v, temperature([3 1], :)) && isequal(why, zeros(2, 4, 'uint8')), ...
+    'a moving field: rows on one instance, in the requested order');
+ok(isequal(g.cellBlock('stress', 'beam', int64(3)), beamStress(2, :)), 'a moving cell field');
+[v, why, instances, offsets] = g.changingBlock('T_pipe', 'pipe', [int64(8); big]);
+ok(isequal(v, Tpipe([6 7 8 1 2 3], :)) && isa(why, 'uint8') && isequal(why, zeros(6, 2)) ...
+    && isequal(instances, int64([4; 4])) && isa(offsets, 'int64') && isequal(offsets, int64([0; 3; 6])), ...
+    'a changing field: one instance twice, rows in the requested order');
+[v, ~, instances, offsets] = g.changingBlock('T_pipe', 'pipe', int64(3));
+ok(isequal(v, Tpipe([4 5], :)) && isequal(instances, big) && isequal(offsets, int64([0; 2])), ...
+    'a changing field: the other instance');
+[v, why, instances, offsets] = g.changingBlock('T_pipe', 'pipe', zeros(0, 1, 'int64'));
+ok(isa(v, 'double') && isequal(size(v), [0 2]) && isequal(size(why), [0 2]) ...
+    && isequal(size(instances), [0 1]) && isequal(offsets, int64(0)), 'an empty request keeps the trailing axis');
+[v, why, instances, offsets] = g.changingCellBlock('pressure', 'pipe', [int64(8); int64(3); big]);
+ok(isequaln(v, pressure([3 4 1 2])) && isa(why, 'uint8') && isequal(why, pressureWhy([3 4 1 2])) ...
+    && isequal(instances, [int64(4); big; int64(4)]) && isequal(offsets, int64([0; 2; 2; 4])), ...
+    'a changing cell field: its reasons, and an instance of no cells an empty interval');
+refused(@() g.changingBlock('pressure', 'pipe', int64(3)), 'gamutexchange:', 'a cell field is not read as nodes');
+refused(@() g.changingCellBlock('T_pipe', 'pipe', int64(3)), 'gamutexchange:', 'a node field is not read as cells');
+refused(@() g.changingBlock('T_pipe', 'beam', int64(3)), 'gamutexchange:', 'a field on another support refused');
+refused(@() g.block('T_pipe', int64(3)), 'gamutexchange:', 'a changing field is not read densely');
+refused(@() g.values('T_pipe'), 'gamutexchange:', 'nor whole');
+refused(@() g.cellBlock('pressure', 'pipe', int64(3)), 'gamutexchange:', 'nor its cells as stable cells');
+refused(@() g.changingBlock('T_pipe', 'pipe', [3; 8]), 'gamutexchange:usage', ...
+    'double row IDs refused for a changing block');
+refused(@() g.selection('beam', int64(3)), 'gamutexchange:', 'a moving support has no selection');
+refused(@() g.movingSupport('pipe'), 'gamutexchange:', 'a changing support is not read as moving');
+refused(@() g.catalog('beam'), 'gamutexchange:', 'nor a moving one as a catalog');
+refused(@() g.support('beam'), 'gamutexchange:', 'nor either as fixed');
+refused(@() g.cells('pipe'), 'gamutexchange:', 'changing cells are not read as stable');
+refused(@() g.changingCells('beam'), 'gamutexchange:', 'nor stable cells as changing');
+changing = g.changingCells('pipe');
+g.release();
+
+% What a reader gives, the builder takes.
+again = gamutexchange.newStudy();
+again.setRows(geoRows);
+again.addRowLabel('shape', 'group', {'straight', 'bent'}, int64([1; 0; 1]));
+again.addMovingSupport('beam', moving.units, moving.instanceIds, moving.siteIds, moving.points, ...
+    moving.selectors, moving.group);
+again.addChangingSupport('pipe', pc.units, pc.instanceIds, pc.geometry, pc.siteIds, pc.points, ...
+    pipeSelectors, pc.group);
+again.setChangingCells('pipe', changing.instanceOffsets, changing.ids, changing.types, changing.offsets, ...
+    changing.nodeIds);
+ok(isequal(again.movingSupport('beam'), moving) && isequal(again.catalog('pipe'), pc) ...
+    && sameCells(again.changingCells('pipe'), pipeCells), 'the readers'' structs build the same geometry');
+again.release();
+
+% A catalog of no instances, which only a study of no rows holds, can
+% declare cells of none; it reads back unlike a point set.
+noIds = zeros(0, 1, 'int64');
+empty = gamutexchange.newStudy();
+empty.setRows(noIds);
+empty.addChangingSupport('pipe', 'm', noIds, int64(0), noIds, zeros(0, 2), noIds);
+ok(isempty(empty.changingCells('pipe')), 'an empty catalog declares no cells');
+empty.setChangingCells('pipe', int64(0), noIds, zeros(0, 1, 'uint8'), int64(0), noIds);
+ok(sameCells(empty.changingCells('pipe'), struct('instanceOffsets', int64(0), 'ids', noIds, ...
+    'types', zeros(0, 1, 'uint8'), 'offsets', int64(0), 'nodeIds', noIds)), 'an empty catalog declares cells of none');
+pc = empty.catalog('pipe');
+ok(isequal(size(pc.points), [0 2]) && isequal(pc.geometry, int64(0)), 'an empty catalog keeps its coordinates');
+empty.release();
 
 % --- files another client wrote -----------------------------------------------
 
