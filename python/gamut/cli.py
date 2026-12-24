@@ -30,10 +30,13 @@ from __future__ import annotations
 import argparse
 import ctypes
 import csv
+import functools
 import json
 import os
+import re
 import sys
 import tempfile
+from collections import Counter
 from typing import Any
 
 import numpy as np
@@ -81,6 +84,8 @@ EXAMPLE_NOTES = """\
 #   When the geometry changes per run (or per group member), a column
 #   "points" names a .npy of that run's points, and for a changing mesh a
 #   column "cells" names a .npz of its types, offsets and connectivity.
+#   For a shared mesh whose geometry changes, mesh.npz holds n_nodes (one
+#   integer) in place of points.
 """
 
 
@@ -96,11 +101,14 @@ def _emit(args: argparse.Namespace, doc: dict, text: str) -> None:
     if args.json:
         print(json.dumps(doc, indent=1, default=_jsonable))
     else:
-        # A redirected Windows stream may not represent the file's name.
-        # Reporting a completed write must not turn success into a failure.
-        encoding = getattr(sys.stdout, "encoding", None) or "utf-8"
-        text = _text(text).encode(encoding, "backslashreplace").decode(encoding)
-        print(text)
+        _say(text)
+
+
+def _say(text: str) -> None:
+    # A redirected Windows stream may not represent the file's name.
+    # Reporting a completed write must not turn success into a failure.
+    encoding = getattr(sys.stdout, "encoding", None) or "utf-8"
+    print(_text(text).encode(encoding, "backslashreplace").decode(encoding))
 
 
 def _jsonable(x: Any) -> Any:
@@ -671,68 +679,165 @@ def _checked(doc: dict, base: str, appending: bool) -> list[tuple[str, str]]:
         return [("document", _what_failed(e))]
 
 
-def _read_runs(doc: dict, base: str, study_fields: set[str], labels: set[str],
-               problems: list[tuple[str, str]]) -> tuple[dict, dict, list, list]:
+def _csv_lines(path: str) -> list[tuple[int, list[str]]]:
+    """A CSV's lines but the blank ones, each with the number it has in an editor."""
+    lines, number = [], 1
+    with open(path, newline="", encoding="utf-8-sig") as fh:      # Excel marks its UTF-8
+        reader = csv.reader(fh)
+        for cells in reader:
+            if cells:
+                lines.append((number, cells))
+            number = reader.line_num + 1
+    return lines
+
+
+def _repeated(names: list[str]) -> list[str]:
+    return [name for name, n in Counter(names).items() if n > 1]
+
+
+def _whole(text: str) -> bool:
+    return re.fullmatch(r"\s*[+-]?[0-9]+\s*", text) is not None
+
+
+def _float(text: str, rounded: bool = False) -> float:
+    """A cell as a float64. An integer no float64 equals is refused, as the
+    core refuses it from an array (E4), unless it is `rounded` anyway (float32)."""
+    try:
+        value = float("_" if "_" in text else text)               # Python alone reads 1_000
+        exact = rounded or not _whole(text) or (np.isfinite(value) and int(value) == int(text))
+    except ValueError:
+        raise ValueError(f"\"{text}\" is not a number") from None
+    if not exact:
+        raise ValueError(f"E4: {text.strip()} is not exact as a float64, which holds every integer "
+                         "only to 2^53; give the rounded value with a decimal point if it is meant")
+    return value
+
+
+# What a column of the runs' CSV holds, by name: "node", "cell" or "array" (a
+# .npy per run), "label", "int64", "float32" or "float64".
+_Kinds = dict[str, str]
+
+
+def _document_kinds(doc: dict) -> _Kinds:
+    def given(spec: Any, key: str, default: str) -> str:
+        return (spec.get(key) if isinstance(spec, dict) else None) or default
+
+    kinds = {n: given(s, "dtype", "float64") for n, s in (doc.get("parameters") or {}).items()}
+    kinds.update({n: "label" for n in doc.get("labels") or {}})
+    kinds.update({n: "array" for n in doc.get("arrays") or {}})
+    kinds.update({n: given(s, "precision", "float64") for n, s in (doc.get("scalars") or {}).items()})
+    kinds.update({n: given(s, "at", "node") for n, s in (doc.get("fields") or {}).items()})
+    return kinds
+
+
+def _file_kinds(f: Any) -> _Kinds:
+    kinds = {n: f.describe(n).get("dtype", "float64") for g in ("parameters", "scalars")
+             for n in f.names(g)}
+    for group, kind in (("labels", "label"), ("arrays", "array"), ("node_fields", "node"),
+                        ("cell_fields", "cell")):
+        kinds.update({n: kind for n in f.names(group)})
+    return kinds
+
+
+def _read_runs(doc: dict, base: str, kinds: _Kinds,
+               problems: list[tuple[str, str]]) -> tuple[list[int], dict, dict, list, list]:
     path = os.path.join(base, doc["runs"])
-    with open(path, newline="") as fh:
-        rows = list(csv.DictReader(fh))
+    try:
+        rows = _csv_lines(path)
+    except UnicodeDecodeError:
+        problems.append(("runs", f"{doc['runs']} is not UTF-8 text; save it as UTF-8"))
+        return [], {}, {}, [], []
+    (first, header), rows = (rows[0], rows[1:]) if rows else ((1, []), [])
+    twice = _repeated(header)
+    if twice:
+        problems.extend((f"runs line {first}", f"the column \"{key}\" is given twice") for key in twice)
+        return [], {}, {}, [], []
     csv_dir = os.path.dirname(path)
     columns: dict[str, list] = {}
     fields: dict[str, list] = {}
     points: list = []
     cells: list = []
-    for i, row in enumerate(rows, start=2):
-        if None in row or None in row.values():
-            problems.append((f"runs line {i}", "has more cells than the header" if None in row
+    for i, row in rows:
+        if len(row) != len(header):
+            problems.append((f"runs line {i}", "has more cells than the header" if len(row) > len(header)
                                                else "has fewer cells than the header"))
             continue
-        for key, value in row.items():
+        for key, value in zip(header, row):
             where = f"runs line {i}, column {key}"
-            if key in study_fields:
+            kind = kinds.get(key)
+            if kind in ("node", "cell", "array"):
                 f = os.path.join(csv_dir, value)
                 if not os.path.exists(f):
                     problems.append((where, f"{value} does not exist"))
                     continue
                 fields.setdefault(key, []).append(np.load(f))
-            elif key == "points":
+            elif kind is None and key == "points":
+                points.append(np.load(os.path.join(csv_dir, value)) if value else None)
+            elif kind is None and key == "cells":
                 if value:
-                    points.append(np.load(os.path.join(csv_dir, value)))
+                    z = np.load(os.path.join(csv_dir, value))
+                    cells.append((z["types"], z["offsets"], z["connectivity"]))
                 else:
-                    points.append(None)
-            elif key == "cells":
-                z = np.load(os.path.join(csv_dir, value))
-                cells.append((z["types"], z["offsets"], z["connectivity"]))
-            elif key in labels:
+                    cells.append(None)
+            elif kind == "label":
+                if not value.strip():
+                    problems.append((where, "is blank; a label is never missing (E5)"))
                 columns.setdefault(key, []).append(value)
+            elif kind == "int64":
+                if not _whole(value):
+                    problems.append((where, f"\"{value}\" is not a whole number, and {key} is int64 (E4)"))
+                elif not -2**63 <= int(value) < 2**63:
+                    problems.append((where, f"{value} is outside int64's range (E4)"))
+                else:
+                    columns.setdefault(key, []).append(int(value))
             else:
                 try:
-                    columns.setdefault(key, []).append(float(value) if value != "" else np.nan)
-                except ValueError:
-                    problems.append((where, f"\"{value}\" is not a number"))
-    return columns, fields, points, cells
+                    columns.setdefault(key, []).append(
+                        np.nan if value == "" else _float(value, rounded=kind == "float32"))
+                except ValueError as e:
+                    problems.append((where, str(e)))
+    return [i for i, _ in rows], columns, fields, points, cells
 
 
-def _rows(doc: dict, base: str, fields: set[str], labels: set[str], mesh_kind: str,
-          arrays: set[str] = frozenset()) -> tuple:
+def _check_sites(lines: list[int], columns: dict, fields: dict, points: list, cells: list,
+                 kinds: _Kinds, group: str | None, stored: Any) -> list[tuple[str, str]]:
+    """A changing mesh's fields go to the core end to end, which can check only
+    their total: each run's are counted against its own mesh here. `stored`
+    gives the counts of a member the file already has."""
+    members = columns.get(group, []) if group else list(range(len(points)))
+    sizes = {member: {"node": len(p), "cell": len(c[0]) if c else 0}
+             for member, p, c in zip(members, points, cells or [None] * len(points)) if p is not None}
+    problems = []
+    for name, values in fields.items():
+        at = kinds[name]
+        for i, member, v in zip(lines, members, values):
+            size = sizes.get(member) or stored(member)      # None: no geometry, which the core refuses
+            if size and v.size != size[at]:
+                problems.append((f"runs line {i}, column {name}",
+                                 f"holds {_counted(v.size, 'value')}, and this run's mesh has "
+                                 f"{_counted(size[at], at)}"))
+    return problems
+
+
+def _rows(doc: dict, base: str, kinds: _Kinds, mesh_kind: str, per: str | None,
+          stored: Any = lambda member: None) -> tuple:
     """A document's runs, read whole: (n, columns, fields, points, cells).
     An array's .npy files, one a run, are one column of runs x length."""
     problems: list[tuple[str, str]] = []
-    columns, field_values, points, cells = _read_runs(doc, base, fields | arrays, labels, problems)
+    lines, columns, field_values, points, cells = _read_runs(doc, base, kinds, problems)
     if problems:
         raise Problems(problems)
-    for k in arrays & set(field_values):
+    for k in [k for k in field_values if kinds[k] == "array"]:
         columns[k] = np.stack([np.ravel(v) for v in field_values.pop(k)])
     n = len(next(iter(columns.values()))) if columns else 0
+    if mesh_kind == "changing":
+        group = per[6:] if per and per.startswith("group:") else None
+        problems = _check_sites(lines, columns, field_values, points, cells, kinds, group, stored)
+        if problems:
+            raise Problems(problems)
     stacked = {k: np.stack(v) if mesh_kind != "changing" else np.concatenate([a.ravel() for a in v])
                for k, v in field_values.items()}
     return n, columns, stacked, points or None, cells or None
-
-
-def _add_rows(study: Any, doc: dict, base: str, fields: set[str], labels: set[str],
-              arrays: set[str] = frozenset()) -> int:
-    n, columns, stacked, points, cells = _rows(doc, base, fields, labels, study._mesh_kind, arrays)
-    study.add_runs(columns, fields=stacked, points=points, cells=cells)
-    return n
 
 
 def cmd_build(args: argparse.Namespace) -> int:
@@ -770,9 +875,13 @@ def cmd_build(args: argparse.Namespace) -> int:
             if mesh["per"] == "fixed":
                 study.set_mesh(z["points"], cells, labels)
             else:
+                if "n_nodes" not in z:
+                    raise Problems([("mesh.file", f"{mesh['file']} holds no n_nodes, the number of nodes "
+                                                  "of a mesh whose points come with the runs")])
                 study.set_mesh(cells=cells, labels=labels, n_nodes=int(z["n_nodes"]))
-        n = _add_rows(study, doc, base, set(doc.get("fields") or {}), set(doc.get("labels") or {}),
-                      set(doc.get("arrays") or {}))
+        n, columns, stacked, points, cells = _rows(doc, base, _document_kinds(doc),
+                                                   mesh.get("kind") or "", mesh.get("per"))
+        study.add_runs(columns, fields=stacked, points=points, cells=cells)
         study.close()
     except Problems as e:
         return _report_problems(args, e.problems)
@@ -786,6 +895,120 @@ def cmd_build(args: argparse.Namespace) -> int:
     _emit(args, {"wrote": args.output, "rows": n},
           f"wrote {args.output}: {_counted(n, 'run')}")
     return 0
+
+
+def _differences(doc: dict, base: str, f: Any) -> list[tuple[str, str]]:
+    """Every declaration an appended document gives that is not the file's. What
+    may differ between appended files (bounds, rounding, the texts that
+    describe a file) may differ here, and a label's table grows."""
+    problems: list[tuple[str, str]] = []
+    name_of = os.path.basename(f.path)
+
+    def shown(x: Any) -> str:
+        return f"\"{x}\"" if isinstance(x, str) else str(x)
+
+    def differ(key: str, given: Any, stored: Any) -> None:
+        has = f"has {shown(stored)}" if stored not in (None, "") else "declares none"
+        units = key.endswith("units")
+        problems.append((key, f"is {shown(given)}, and {name_of} {has}; " +
+                         ("convert the values, which are stored in the file's units, or spell the same "
+                          "units as the file does" if units else
+                          "append adds runs under the file's own declarations")))
+
+    def absent(key: str, what: str) -> None:
+        problems.append((key, f"{name_of} has no {what} of this name; append adds runs, not "
+                              "declarations"))
+
+    results = ("units", "at", "precision", "of", "statistic", "q", "method", "with_respect_to",
+               "axis", "vector")
+    sections = {
+        "parameters": ("parameter", ("parameters",), "units", ("units", "role", "dtype", "run_group")),
+        "arrays": ("array", ("arrays",), "units", ("units", "role", "dtype", "length")),
+        "labels": ("label", ("labels",), "role", ("role",)),
+        "scalars": ("scalar", ("scalars",), "units", results),
+        "fields": ("field", ("node_fields", "cell_fields"), "units", results),
+        "mesh_labels": ("mesh label", ("node_labels", "cell_labels"), "at", ("at",)),
+    }
+    stored_as = {"at": "location", "precision": "dtype"}
+    for section, (what, groups, plain, keys) in sections.items():
+        names = {n for g in groups for n in f.names(g)}
+        for name, spec in (doc.get(section) or {}).items():
+            if name not in names:
+                absent(f"{section}.{name}", what)
+                continue
+            spec, stored = spec if isinstance(spec, dict) else {plain: spec}, f.describe(name)
+            for key in keys:
+                given, has = spec.get(key), stored.get(stored_as.get(key, key))
+                if given is None:
+                    continue
+                same = float(has) == given if key in ("q", "length") and has is not None \
+                    else (has or "") == given
+                if not same:
+                    differ(f"{section}.{name}.{key}", given, has)
+    for name, (value, units) in (doc.get("constants") or {}).items():
+        if name not in f.names("constants"):
+            absent(f"constants.{name}", "constant")
+            continue
+        stored = f.describe(name)
+        if units != stored["units"]:
+            differ(f"constants.{name}.units", units, stored["units"])
+        has = f.get_constant(name)
+        given = float(np.float32(value)) if stored.get("dtype") == "float32" else value
+        if not (given == has or (given != given and has != has)):
+            differ(f"constants.{name}", value, has)
+    if doc.get("generalisation_group") is not None:
+        has = f.describe().get("generalisation_group")
+        if doc["generalisation_group"] != has:
+            differ("generalisation_group", doc["generalisation_group"], has)
+    mesh = doc.get("mesh")
+    if mesh:
+        file, at = f.describe(), f.describe("coordinates") if f._mesh_kind else {}
+        for key, has in (("kind", f._mesh_kind), ("per", file.get("per")), ("units", at.get("units")),
+                         ("axes", int(at["axes"]) if "axes" in at else None)):
+            if mesh.get(key) is not None and mesh[key] != has:
+                differ(f"mesh.{key}", mesh[key], has)
+    for name, spec in (doc.get("mesh_labels") or {}).items():
+        entries = spec.get("categories") if isinstance(spec, dict) else None
+        if entries and name in f.names("node_labels") + f.names("cell_labels"):
+            table = f.categories(name) if f.describe(name).get("category") else []
+            only = [x for x in entries if x not in table]
+            if only:                                       # a mesh label's table does not grow
+                differ(f"mesh_labels.{name}.categories", ", ".join(map(str, only)), ", ".join(table))
+    # The mesh itself, once what describes it agrees.
+    if not problems and mesh and mesh.get("file") and f._mesh_kind == "shared":
+        problems = _mesh_differences(doc, os.path.join(base, mesh["file"]), f)
+    return problems
+
+
+def _mesh_differences(doc: dict, path: str, f: Any) -> list[tuple[str, str]]:
+    """How the mesh file of an appended document is not the file's one mesh."""
+    file, z = doc["mesh"]["file"], np.load(path)
+    other = []
+    if f._per == "fixed":
+        stored = f.get_points()
+        if "points" not in z or not np.array_equal(z["points"].astype(stored.dtype), stored):
+            other.append("points")
+    elif "n_nodes" in z and f.row_count and int(z["n_nodes"]) != f.get_points(row=0).shape[0]:
+        other.append("n_nodes")
+    cells = f.get_cells()
+    if "types" not in z:
+        other += ["cells"] if cells[0].size else []
+    elif not all(np.array_equal(z[k], has) for k, has in
+                 zip(("types", "offsets", "connectivity"), cells)):
+        other.append("cells")
+    for name, spec in (doc.get("mesh_labels") or {}).items():
+        stored = f.get_mesh_label(name)
+        given = z[name] if name in z else None
+        entries = spec.get("categories") if isinstance(spec, dict) else None
+        if given is not None and entries:                  # codes compare by the names they stand for
+            table = f.categories(name)
+            codes = {code: table.index(entry) for code, entry in enumerate(entries)}
+            given = np.array([codes.get(code, -1) for code in np.ravel(given).tolist()])
+        if given is None or not np.array_equal(given, stored):
+            other.append(name)
+    return [("mesh.file", f"{file} is not the mesh of {os.path.basename(f.path)}: its "
+                          f"{', '.join(other)} differ; runs on another mesh belong in another "
+                          "study")] if other else []
 
 
 def cmd_append(args: argparse.Namespace) -> int:
@@ -837,10 +1060,22 @@ def cmd_append(args: argparse.Namespace) -> int:
     try:
         with open_file(args.file) as f:
             _rows_kept(f, "appending")
-            fields = set(f.names("node_fields") + f.names("cell_fields"))
-            labels = set(f.names("labels"))
-            n, columns, arrays, points, cells = _rows(doc, base, fields, labels, f._mesh_kind,
-                                                      set(f.names("arrays")))
+            problems = _differences(doc, base, f)
+            if problems:
+                raise Problems(problems)
+
+            @functools.cache
+            def stored(member: Any) -> dict[str, int] | None:
+                """The sites of a group member the file's runs already have."""
+                group = f._per[6:]
+                table = f.categories(group) if group and f._per.startswith("group:") else []
+                rows = np.flatnonzero(f.get_label_codes(group) == table.index(member)) \
+                    if member in table and f.row_count else []
+                return {"node": len(f.get_points(row=int(rows[0]))),
+                        "cell": len(f.get_cells(row=int(rows[0]))[0])} if len(rows) else None
+
+            n, columns, arrays, points, cells = _rows(doc, base, _file_kinds(f), f._mesh_kind,
+                                                      f._per, stored)
             try:
                 _lib.call("gamut_check_marking", f._handle(), _lib.b(doc.get("portion_marking")),
                           _lib.b(args.marking))
@@ -904,9 +1139,15 @@ class _Usage(GamutError):
 def _document(path: str) -> Any:
     """A build or append document, parsed; one that cannot be read or does not
     parse is a document with errors (exit 1), as a data file that cannot be is."""
+    twice: list[str] = []
+
+    def once(pairs: list[tuple[str, Any]]) -> dict:
+        twice.extend(_repeated([k for k, _ in pairs]))
+        return dict(pairs)
+
     try:
-        with open(path, encoding="utf-8") as fh:
-            doc = json.load(fh)
+        with open(path, encoding="utf-8-sig") as fh:
+            doc = json.load(fh, object_pairs_hook=once)
     except OSError as e:
         raise GamutError("", f"cannot read {path}: {e.strerror}", path) from None
     except RecursionError:
@@ -916,6 +1157,9 @@ def _document(path: str) -> Any:
             raise GamutError("", f"{path} is not a JSON document that can be read: {e}", path) from None
         where = f" at line {e.lineno}, column {e.colno}" if isinstance(e, json.JSONDecodeError) else ""
         raise GamutError("", f"{path} is not JSON{where}: {getattr(e, 'msg', e)}", path) from None
+    if twice:                           # JSON keeps the last of two without a word
+        raise GamutError("", f"{path} gives {', '.join(repr(k) for k in twice)} twice in one object; "
+                              "keep one", path)
     if not isinstance(doc, dict):
         raise GamutError("", f"{path} holds {type(doc).__name__}, not a JSON object of keys "
                               "(gamut build --example shows one)", path)
@@ -964,14 +1208,14 @@ def _rows_arg(text: str | None) -> Any:
 def _get_study(args: argparse.Namespace) -> int:
     """get -o NAME.gamut: the selected rows as a smaller study file, every name
     kept (gamut.extract). --json: {"wrote": OUT, "rows": n}"""
-    if args.names or args.zone:
+    if args.names or args.zone is not None:
         raise _Usage("", "a smaller study file keeps every name and every node; give no "
                           "names and no --zone")
     _usable_output(args.output)                     # the output first, before any reading
     with open_file(args.file) as f:
         _rows_kept(f, "a smaller study file")
         positions = _positions(f, _rows_arg(args.rows))
-        if args.where:
+        if args.where is not None:
             positions = np.intersect1d(_select(f, args.where), positions)
     gamut_extract(args.file, args.output, np.asarray(positions, dtype=np.int64))
     _emit(args, {"wrote": args.output, "rows": int(len(positions))},
@@ -999,14 +1243,14 @@ def _usable_output(path: str) -> None:
 
 
 def _select(f: Any, where: str) -> np.ndarray:
-    """--where, whose mistakes are the argument's (exit 2); a refusal with a rule
-    is the file's (exit 1)."""
+    """--where, whose mistakes are the argument's (exit 2), a name its label's
+    table lacks among them; another refusal with a rule is the file's (exit 1)."""
     try:
         return f.select(where)
     except GamutError as e:
-        if e.rule:
+        if e.rule and not (e.rule == "E9" and e.message.startswith("where:")):
             raise
-        raise _Usage("", e.message, e.path) from None
+        raise _Usage(e.rule, e.message, e.path) from None
 
 
 def _savez(path: str, arrays: dict[str, np.ndarray]) -> None:
@@ -1018,20 +1262,21 @@ def _savez(path: str, arrays: dict[str, np.ndarray]) -> None:
                 np.lib.format.write_array(fh, np.asanyarray(value), allow_pickle=False)
 
 
-def _gather(args: argparse.Namespace) -> tuple[dict[str, np.ndarray], dict[str, str], np.ndarray]:
-    """The arrays `gamut get` writes, their units and the row ids, all read
-    before any output exists."""
+def _gather(args: argparse.Namespace) -> tuple[dict[str, np.ndarray], dict[str, str], np.ndarray,
+                                               set[str]]:
+    """The arrays `gamut get` writes, their units, the row ids and the names
+    that belong to the mesh, all read before any output exists."""
     with open_file(args.file) as f:
         rows = _rows_arg(args.rows)
         if rows is not None:
             _check_rows(f, rows)
-        if args.where:
+        if args.where is not None:
             chosen = _select(f, args.where)
             if rows is not None:
                 chosen = np.intersect1d(chosen, _positions(f, rows))
             rows = chosen
         sites = None
-        if args.zone:
+        if args.zone is not None:
             label, eq, value = args.zone.partition("=")
             if not eq or not label or not value:
                 raise _Usage("", f"--zone takes LABEL=NAME, not {args.zone!r}")
@@ -1066,12 +1311,15 @@ def _gather(args: argparse.Namespace) -> tuple[dict[str, np.ndarray], dict[str, 
         params = set(f.names("parameters"))
         arrays = set(f.names("arrays"))
         zone_at = f.describe(args.zone.partition("=")[0]).get("location") if args.zone else None
+        on_mesh = {n for n in args.names if n not in fields | labels | params | arrays | {"row"} and
+                   f.describe(n).get("kind") in ("coordinates", "mesh_label")}
         for name in args.names:
+            at = "node" if name == "coordinates" else f.describe(name).get("location") \
+                if name in fields | on_mesh else None
+            if zone_at and at and at != zone_at:
+                raise GamutError("", f"the zone {args.zone} marks {zone_at}s and {name} is at "
+                                      f"{at}s; choose a zone at {at}s")
             if name in fields:
-                at = f.describe(name).get("location")
-                if zone_at and at != zone_at:
-                    raise GamutError("", f"the zone {args.zone} marks {zone_at}s and {name} is at "
-                                          f"{at}s; choose a zone at {at}s")
                 arr = f.get_field(name, rows=rows, **{f"{at}s": sites})
                 # A changing mesh's one row comes back as its sites: one row of them.
                 data[name] = arr.reshape(1, -1) if f.type == "changing" and arr.ndim == 1 else arr
@@ -1086,23 +1334,28 @@ def _gather(args: argparse.Namespace) -> tuple[dict[str, np.ndarray], dict[str, 
                 data[name] = np.atleast_2d(f.get_array(name, rows=rows))
             elif name == "row":
                 data[name] = f.get_row_ids(rows)
+            elif name in on_mesh:
+                data[name] = f._get(name, rows, sites, dtype=f._result_dtype(name))
+            elif f.describe(name).get("dtype") == "int64":           # a constant, kept exactly
+                data[name] = np.asarray(f.get_constant(name))
             else:
                 data[name] = f.get_scalar(name, rows=rows)
             units[name] = f.describe(name).get("units", "") if name != "row" else ""
         ids = f.get_row_ids(rows)
-    return data, units, ids
+    return data, units, ids, on_mesh
 
 
 def _write(path: str, ext: str, data: dict[str, np.ndarray], ids: np.ndarray) -> None:
     """One output: a CSV line per row, one array (.npy), or every array by name (.npz)."""
     if ext == ".csv":
-        with open(path, "w", newline="") as fh:
+        with open(path, "w", newline="", encoding="utf-8") as fh:
             w = csv.writer(fh)
             if any(v.ndim > 1 for v in data.values()):
                 (name, arr), = data.items()
                 w.writerow(["row"] + [f"{name}[{j}]" for j in range(arr.shape[1])])
                 for i, r in enumerate(arr):
-                    w.writerow([int(ids[i])] + [repr(float(x)) for x in r])
+                    w.writerow([int(ids[i])] + [str(x) if arr.dtype.kind in "iu" else repr(float(x))
+                                                for x in r])
             else:
                 w.writerow(["row"] + list(data))
                 for i in range(len(ids)):
@@ -1111,6 +1364,16 @@ def _write(path: str, ext: str, data: dict[str, np.ndarray], ids: np.ndarray) ->
         np.save(path, next(iter(data.values())))
     else:
         _savez(path, {"row": ids, **data})
+
+
+def _mode(path: str) -> int:
+    """The permissions an output has: those of the file it replaces, or a new file's."""
+    try:
+        return os.stat(path).st_mode & 0o777
+    except FileNotFoundError:
+        mask = os.umask(0)
+        os.umask(mask)
+        return 0o666 & ~mask
 
 
 def cmd_get(args: argparse.Namespace) -> int:
@@ -1123,7 +1386,7 @@ def cmd_get(args: argparse.Namespace) -> int:
     if not args.names:
         raise _Usage("", "name what to write (or write a smaller study file: -o NAME.gamut)")
     try:
-        data, units, ids = _gather(args)
+        data, units, ids, on_mesh = _gather(args)
     except GamutError as e:
         # A refusal without a rule is the arguments' (exit 2); one with a rule the file's.
         if e.rule or isinstance(e, _Usage):
@@ -1148,16 +1411,19 @@ def cmd_get(args: argparse.Namespace) -> int:
         if ext == ".csv" and v.ndim > 2:
             raise _Usage("", f"{name} has {v.ndim} axes, more than a CSV's rows and columns; "
                              "write it to .npz or .npy")
-        if ext == ".csv" and v.ndim and v.shape[0] != len(ids):
-            raise _Usage("", f"{name} has {v.shape[0]} entries, not one per row as a CSV line is; "
+        if ext == ".csv" and name in on_mesh:
+            raise _Usage("", f"{name} belongs to the mesh, not one per row as a CSV line is; "
                              "write it to .npz or .npy")
     # Written beside the output and moved into place, so a failure leaves
     # the output as it was.
-    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(os.path.abspath(out)), suffix=ext)
+    target = os.path.realpath(out)                # a link stays one
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(target), suffix=ext)
     os.close(fd)
     try:
         _write(tmp, ext, data, ids)
-        os.replace(tmp, out)
+        if os.name != "nt":                       # mkstemp's own mode shuts out every other user
+            os.chmod(tmp, _mode(target))
+        os.replace(tmp, target)
     finally:
         if os.path.exists(tmp):
             os.remove(tmp)
