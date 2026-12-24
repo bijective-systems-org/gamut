@@ -783,7 +783,7 @@ RULES = {
     "W8_created": ("table", "W8", lambda f: sattr(f, "created", "yesterday")),
     "W9_time": ("table", "W9", lambda f: f["t"].__setitem__(1, 0.0)),
     "W10_std": ("table", "W10", lambda f: f["cl_std"].__setitem__(0, -1.0)),
-    "W11_unchecked": ("table", "W11", lambda f: _grow_rows(f, (1 << 26) + 1)),
+    "W11_unchecked": ("table", ("W11", "E20"), lambda f: _grow_rows(f, (1 << 26) + 1)),
     # Arrays (§3.9).
     "E4_array_float32": ("arrays", "E4", lambda f: _swap_array(f, "wall", "<f4")),
     "E5_array_nan": ("arrays", "E5", lambda f: f["wall"].__setitem__((1, 1), np.nan)),

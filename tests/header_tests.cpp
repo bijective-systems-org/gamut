@@ -543,9 +543,6 @@ void test_calls_from_several_threads() {
   std::remove("threads_shared.gamut");
 }
 
-// The core's evaluation, driven through the C interface as a binding drives
-// it: a model of a registered type (here, this program) asked for its
-// answers, the W4 finding, and the refusals of an evaluation used wrongly.
 // Threads that add runs to one study through the C interface: a batch is
 // built and committed under the caller's turn, and each run goes in whole.
 void test_threads_that_share_one_study() {
@@ -554,15 +551,21 @@ void test_threads_that_share_one_study() {
     s.declare_parameter("x", "design", "1");
     s.declare_scalar("y", "1");
     std::mutex turn;
+    std::string failed;
     std::vector<std::thread> pool;
     for (int t = 0; t < 6; ++t)
-      pool.emplace_back([t, &s, &turn] {
+      pool.emplace_back([t, &s, &turn, &failed] {
         for (int k = 0; k < 40; ++k) {
           const std::lock_guard<std::mutex> mine(turn);
-          s.add_run({{"x", 100.0 * t + k}, {"y", -(100.0 * t + k)}});
+          try {
+            s.add_run({{"x", 100.0 * t + k}, {"y", -(100.0 * t + k)}});
+          } catch (const std::exception& e) {
+            failed = e.what();
+          }
         }
       });
     for (auto& t : pool) t.join();
+    CHECK(failed == "");
     s.close();
   }
   const auto f = gamut::open("one_study.gamut");
@@ -582,6 +585,9 @@ void test_constant_beyond_float32() {
   gamut_abandon(f, 1);
 }
 
+// The core's evaluation, driven through the C interface as a binding drives
+// it: a model of a registered type (here, this program) asked for its
+// answers, the W4 finding, and the refusals of an evaluation used wrongly.
 void test_evaluation_through_the_c_interface() {
   gamut_error e;
   auto ok = [&](int status) {
@@ -958,25 +964,40 @@ int main() {
       ("gamut-header-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
   if (!fs::create_directory(directory)) throw std::runtime_error("test directory already exists");
   fs::current_path(directory);
-  test_table();
-  test_outside_bounds();
-  test_shared_fixed_and_append();
-  test_family_and_changing();
-  test_copies_and_errors();
-  test_integers_batches_and_reads();
-  test_geometry_per_run_and_members();
-  test_refusals_before_the_library();
-  test_text_with_a_nul();
-  test_numbers_in_a_comma_locale();
-  test_calls_from_several_threads();
-  test_threads_that_share_one_study();
-  test_constant_beyond_float32();
-  test_evaluation_through_the_c_interface();
-  test_nearest_through_the_c_interface();
-  test_arrays();
-  test_marking();
+  const std::pair<const char*, void (*)()> tests[] = {
+      {"table", test_table},
+      {"outside_bounds", test_outside_bounds},
+      {"shared_fixed_and_append", test_shared_fixed_and_append},
+      {"family_and_changing", test_family_and_changing},
+      {"copies_and_errors", test_copies_and_errors},
+      {"integers_batches_and_reads", test_integers_batches_and_reads},
+      {"geometry_per_run_and_members", test_geometry_per_run_and_members},
+      {"refusals_before_the_library", test_refusals_before_the_library},
+      {"text_with_a_nul", test_text_with_a_nul},
+      {"numbers_in_a_comma_locale", test_numbers_in_a_comma_locale},
+      {"calls_from_several_threads", test_calls_from_several_threads},
+      {"threads_that_share_one_study", test_threads_that_share_one_study},
+      {"constant_beyond_float32", test_constant_beyond_float32},
+      {"evaluation_through_the_c_interface", test_evaluation_through_the_c_interface},
+      {"nearest_through_the_c_interface", test_nearest_through_the_c_interface},
+      {"arrays", test_arrays},
+      {"marking", test_marking},
+  };
+  for (const auto& t : tests) {
+    try {
+      t.second();
+    } catch (const std::exception& e) {
+      ++g_failures;
+      std::fprintf(stderr, "%s: unexpected exception: %s\n", t.first, e.what());
+    }
+  }
   std::printf("%d checks, %d failures\n", g_checks, g_failures);
   fs::current_path(original);
-  fs::remove_all(directory);
+  std::error_code left;
+  fs::remove_all(directory, left);   // a file still open cannot go on Windows
+  if (left) {
+    ++g_failures;
+    std::fprintf(stderr, "cannot remove %s: %s\n", directory.string().c_str(), left.message().c_str());
+  }
   return g_failures == 0 ? 0 : 1;
 }
