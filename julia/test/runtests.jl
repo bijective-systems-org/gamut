@@ -222,6 +222,25 @@ mktempdir() do tmp
                              fields=Dict("p" => ones(4, 9)), points=[geometry[m] for m in members])
             @test_throws GamutError GamutFile.add_runs!(s, Dict("member" => ["b", "b"], "mach" => [1.0, 2.0]);
                                                       points=[geometry["b"], geometry["a"]])
+            # A list of another length pairs geometries with the wrong runs.
+            for given in (["a", "b", "b"], ["a"])
+                e = try
+                    GamutFile.add_runs!(s, Dict("member" => ["a", "b"], "mach" => [1.0, 2.0]);
+                                     points=[geometry[m] for m in given])
+                    nothing
+                catch x
+                    x
+                end
+                @test e isa GamutError && e.rule == "E5" && occursin("one per run", e.message)
+            end
+            e = try
+                GamutFile.add_runs!(s, Dict("member" => ["a", "b"], "mach" => [1.0, 2.0]);
+                                 points=[nothing, geometry["b"]], mesh_labels=fill(nothing, 3))
+                nothing
+            catch x
+                x
+            end
+            @test e isa GamutError && e.rule == "E5"
         end
         GamutFile.open(p; mode="a") do s
             GamutFile.add_run!(s, Dict("member" => "b", "mach" => 5.0); fields=Dict("p" => zeros(9)),

@@ -631,7 +631,8 @@ end
 
 Adds many runs at once: `columns` maps each name to one value per run, and
 each array to runs × length; `fields` to runs × sites (a changing mesh: every run's values end to end);
-`points`, `cells`, `mesh_labels` one per run (or per new group member).
+`points`, `cells`, `mesh_labels` one per run (`nothing` for the points of a
+group member whose geometry is given already).
 """
 function add_runs!(s::Study, columns; fields=nothing, points=nothing, cells=nothing, mesh_labels=nothing)
     cols = Dict{String,Any}(pairs_of(columns))
@@ -675,9 +676,15 @@ function commit!(s::Study, n, columns, fields, points, cells, mesh_labels)
         pts = collect(points)
         cls = cells === nothing ? fill(nothing, length(pts)) : collect(cells)
         mls = mesh_labels === nothing ? fill(nothing, length(pts)) : collect(mesh_labels)
+        for (what, given) in (("cells", cls), ("mesh_labels", mls))
+            length(given) == length(pts) ||
+                throw(GamutError("E5", "$what: $(length(given)) given for the points of $(length(pts)) runs; give one per run"))
+        end
         if !isempty(s.group)
             group_names === nothing && throw(GamutError("E2", "give $(s.group) by name so " *
                                                                "geometry can be matched to members"))
+            length(pts) == n || throw(GamutError("E5", "points: $(length(pts)) given for $n runs; give one per " *
+                "run (nothing for a group member whose geometry is given already)"))
             for (i, member) in enumerate(group_names)
                 pts[i] === nothing && continue
                 @mes gamut_geometry_begin (Ptr{Cvoid},) h
