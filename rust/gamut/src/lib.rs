@@ -410,6 +410,20 @@ pub enum Column {
 }
 
 impl Column {
+    /// Whether an array's shape holds its values: the core is given the runs
+    /// and the count of values, never the other extents.
+    fn holds(&self) -> bool {
+        fn fits<T>(a: &Array<T>) -> bool {
+            let product = a.shape.iter().try_fold(1usize, |n, &d| n.checked_mul(d));
+            a.shape.is_empty() || product == Some(a.values.len())
+        }
+        match self {
+            Column::FloatArray(a) => fits(a),
+            Column::IntArray(a) => fits(a),
+            _ => true,
+        }
+    }
+
     /// Runs: a column's length, an array's first axis.
     fn len(&self) -> usize {
         match self {
@@ -811,6 +825,9 @@ impl Study {
         };
         let n = first.len();
         for (name, column) in columns {
+            if !column.holds() {
+                return Err(Error::new("E5", format!("{name}: the array's shape does not hold its values")));
+            }
             if column.len() != n {
                 return Err(Error::new(
                     "E5",
@@ -1008,8 +1025,21 @@ impl Study {
         self.read(name, rows, values)
     }
 
+    /// A scalar in each row. An int64 value an f64 cannot hold is refused
+    /// rather than rounded.
     pub fn get_scalar(&self, name: &str, rows: impl Into<Selection>) -> Result<Vec<f64>> {
-        Ok(self.read(name, rows, ..)?.values)
+        if name != "row" && self.described(name, "dtype")? != "int64" {
+            return Ok(self.read(name, rows, ..)?.values);
+        }
+        let exactly = |v: i64| {
+            let x = v as f64;
+            if x as i128 == v as i128 {
+                Ok(x)
+            } else {
+                Err(Error::new("E4", format!("{name}: {v} is not exact as an f64; read it as i64")))
+            }
+        };
+        self.read::<i64>(name, rows, ..)?.values.into_iter().map(exactly).collect()
     }
 
     pub fn get_label(&self, name: &str, rows: impl Into<Selection>) -> Result<Vec<String>> {
@@ -1072,6 +1102,10 @@ impl Study {
     }
 
     pub fn get_mesh_label(&self, name: &str, row: Option<usize>) -> Result<Vec<i64>> {
+        // Read as integers, any other values would be cut to them.
+        if self.described(name, "kind")? != "mesh_label" {
+            return Err(Error::new("", format!("no mesh label {name:?}")));
+        }
         Ok(self.read(name, one(row), ..)?.values)
     }
 
@@ -1126,6 +1160,11 @@ impl Study {
         let f = self.reader()?;
         let threads = int(threads, "threads")?;
         call(|e| unsafe { sys::gamut_set_threads(f, threads, e) })
+    }
+
+    // One entry of what describe says about a name, or "".
+    fn described(&self, name: &str, key: &str) -> Result<String> {
+        Ok(self.describe(name)?.remove(key).unwrap_or_default())
     }
 
     // Refuses to read `name` as T unless T holds its stored type exactly.
