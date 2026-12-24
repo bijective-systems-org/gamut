@@ -76,11 +76,11 @@ std::string where_word(const std::string& prefix) {
   return prefix.compare(0, 4, "node") == 0 ? "node" : "cell";
 }
 
-// One dataset or served object, as the validator sees it.
 // Rows, nodes and cells are said as the file counts them; MATLAB and Julia
 // count from 1.
 const char* const kFromZero = " (counting from 0)";
 
+// One dataset or served object, as the validator sees it.
 struct Object {
   std::string h5;          // HDF5 path
   std::string concept;     // concept path for findings
@@ -147,6 +147,7 @@ class Validator {
   bool check_dims(const Object& o, const std::vector<std::string>& dims,
                   const std::vector<std::string>& scale_paths);
   void check_storage(const Object& o, bool leading_class, const std::vector<bool>& growable);
+  void check_written(const Object& o);
   void check_units(const Object& o, bool required);
   std::vector<std::int64_t> ints(const Object& o);
   std::vector<double> floats(const Object& o);
@@ -321,6 +322,25 @@ void Validator::check_storage(const Object& o, bool leading_class,
   if (any_unlimited && !i.chunked) {
     add("E20", o.concept, "a dataset with a growable axis must be chunked");
   }
+  check_written(o);
+  if (i.chunked && !i.shape.empty()) {
+    const std::size_t item = i.type.size == 0 ? 1 : i.type.size;
+    const std::vector<hsize_t> trailing(i.shape.begin() + 1, i.shape.end());
+    const std::vector<hsize_t> dflt =
+        leading_class ? leading_chunk(item, trailing) : end_to_end_chunk(item, trailing);
+    // Only the leading axis is compared for size; trailing axes must not
+    // exceed the default either.
+    if (chunk_larger_than_default(i.chunk, dflt)) {
+      add("W6", o.concept, "its chunks are larger than the default of spec section 11.4, which "
+                           "makes partial reads slower; rewriting the file restores it");
+    }
+  }
+}
+
+// What holds for every dataset, a constant's and a model's too: the filters,
+// no fill value, every element written (E20).
+void Validator::check_written(const Object& o) {
+  const DsetInfo& i = o.info;
   for (const auto& flt : i.filters) {
     const bool ok = flt.first == H5Z_FILTER_SHUFFLE ||
                     (flt.first == H5Z_FILTER_DEFLATE && !flt.second.empty() &&
@@ -337,18 +357,6 @@ void Validator::check_storage(const Object& o, bool leading_class,
   if (file_->has_unwritten_part(o.h5)) {
     add("E20", o.concept, "part of it was never written and would read as zeros; every element is "
                           "written (spec section 11.1)");
-  }
-  if (i.chunked && !i.shape.empty()) {
-    const std::size_t item = i.type.size == 0 ? 1 : i.type.size;
-    const std::vector<hsize_t> trailing(i.shape.begin() + 1, i.shape.end());
-    const std::vector<hsize_t> dflt =
-        leading_class ? leading_chunk(item, trailing) : end_to_end_chunk(item, trailing);
-    // Only the leading axis is compared for size; trailing axes must not
-    // exceed the default either.
-    if (chunk_larger_than_default(i.chunk, dflt)) {
-      add("W6", o.concept, "its chunks are larger than the default of spec section 11.4, which "
-                           "makes partial reads slower; rewriting the file restores it");
-    }
   }
 }
 
@@ -452,7 +460,7 @@ bool Validator::check_cells(const Object& t, const Object& o, const Object& c,
     for (std::int64_t j = a; j < b; ++j) {
       const auto type = tv[static_cast<std::size_t>(j - a)];
       if (nodes_of_type(static_cast<int>(type)) == 0) {
-        add("E6", "cells", "cell " + std::to_string(j) + " has type " + std::to_string(type) +
+        add("E6", "cells", "cell " + std::to_string(j) + kFromZero + " has type " + std::to_string(type) +
                                ", not in spec section 15");
         return false;
       }
@@ -485,13 +493,13 @@ bool Validator::check_cells(const Object& t, const Object& o, const Object& c,
       const std::int64_t hi = ov[static_cast<std::size_t>(j - a + 1)];
       // Bounded before the difference, which arbitrary values would overflow.
       if (lo < 0 || hi < lo || hi > nc) {
-        add("E10", "cells", "cell " + std::to_string(j) + "'s offsets decrease or run past the "
+        add("E10", "cells", "cell " + std::to_string(j) + kFromZero + ": its offsets decrease or run past the "
                                 "connectivity's length, " + std::to_string(nc));
         return false;
       }
       const std::int64_t have = hi - lo;
       if ((want > 0 && have != want) || (want < 0 && have < 3)) {
-        add("E10", "cells", "cell " + std::to_string(j) + " has " + std::to_string(have) +
+        add("E10", "cells", "cell " + std::to_string(j) + kFromZero + " has " + std::to_string(have) +
                                 " nodes, which its type does not allow");
         return false;
       }
@@ -550,8 +558,14 @@ void Validator::root_attrs() {
     if (!root.has(req)) add("E2", "", std::string("the file needs the attribute ") + req);
   }
   const std::string created = root.text("created");
-  if (!created.empty() && !iso8601_utc(created)) {
+  if (root.has("created") && !iso8601_utc(created)) {
     add("W8", "", "created is \"" + created + "\", not an ISO 8601 UTC timestamp");
+  }
+  for (const auto& a : file_->attributes("/notes")) {
+    if (!a.as_stored) {
+      add("W5", "notes/" + a.name, "a note is one text, integer or number (spec section 9.2); this "
+                                   "one is something else and is ignored");
+    }
   }
   if (kind_ == "data" && root.has("trained_on")) {
     add("W5", "", "trained_on belongs to model files and is ignored here");
@@ -726,6 +740,10 @@ void Validator::root_objects() {
     guarded(m.name, [&] {
       Object o = object("/" + m.name, m.name, m.name);
       const std::string role = o.text("role");
+      if (role.empty() && o.has("role")) {
+        check_attrs(o, {{"role", Kind::S}});   // not stored as text (E3)
+        return;
+      }
       if (role.empty()) {
         if (!o.info.is_scale) add("W5", m.name, "has no role and is ignored");
         return;
@@ -811,6 +829,7 @@ void Validator::root_objects() {
         }
         check_units(o, true);
         if (!o.info.shape.empty()) add("E5", m.name, "a constant has no axes");
+        check_written(o);
         constants_[m.name] = o;
       } else {
         used_names_.erase(m.name);
@@ -837,7 +856,7 @@ void Validator::root_objects() {
     guarded(kv.first, [&] {
       each<std::int64_t>(o, [&](std::size_t i, std::int64_t c) {
         if (c >= 0 && c < size) return true;
-        add("E9", kv.first, "row " + std::to_string(i) + " has code " + std::to_string(c) +
+        add("E9", kv.first, "row " + std::to_string(i) + kFromZero + " has code " + std::to_string(c) +
                             ", outside its table of " + std::to_string(size));
         return false;
       });
@@ -1019,6 +1038,8 @@ void Validator::mesh() {
               }
             }
           }
+        } else {
+          each<std::int64_t>(o, [](std::size_t, std::int64_t) { return true; });   // that it can be read
         }
         mesh_labels_[mm.name] = o;
       });
@@ -1055,6 +1076,9 @@ void Validator::mesh() {
       });
     }
   }
+  guarded("coordinates", [&] {   // that they can be read
+    each<double>(coords, [](std::size_t, double) { return true; });
+  });
   if (shared) {
     if (per_ == "fixed") {
       if (check_dims(coords, {"node", "axis"}, {"/mesh/node", "/mesh/axis"})) {
@@ -1127,7 +1151,12 @@ void Validator::mesh() {
         add("E2", "mesh/instance_nodes", "a changing mesh needs it, and it is absent");
         return;
       }
+      const auto starts_int64 = [&](const Object& o) {
+        DType t;
+        if (!dtype_of(o.info.type, &t) || t != DType::Int64) add("E4", o.concept, "it is int64");
+      };
       Object in = object("/mesh/instance_nodes", "mesh/instance_nodes", "instance_nodes");
+      starts_int64(in);
       check_dims(in, {"instance_plus_one"}, {"/mesh/instance_plus_one"});
       check_storage(in, false, {true});
       if (check_dims(coords, {"node", "axis"}, {"/mesh/node", "/mesh/axis"})) {
@@ -1137,6 +1166,7 @@ void Validator::mesh() {
       std::vector<std::int64_t> cc;
       if (cells) {
         Object ic = object("/mesh/instance_cells", "mesh/instance_cells", "instance_cells");
+        starts_int64(ic);
         check_dims(ic, {"instance_plus_one"}, {"/mesh/instance_plus_one"});
         check_storage(ic, false, {true});
         cc = ints(ic);
@@ -1190,6 +1220,7 @@ void Validator::mesh() {
           continue;
         }
         Object rs = object(p, std::string("mesh/row_") + which + "_start", "");
+        starts_int64(rs);
         if (check_dims(rs, {"row"}, {"/row"})) check_storage(rs, true, {true});
         const auto starts = ints(rs);
         const auto& cum = std::string(which) == "node" ? cn : cc;
@@ -1200,13 +1231,13 @@ void Validator::mesh() {
         for (std::size_t r = 0; r < starts.size() && r < inst.size(); ++r) {
           const std::int64_t k = inst[r];
           if (k < 0 || k >= static_cast<std::int64_t>(cum.size()) - 1) {
-            add("E21", "mesh", "row " + std::to_string(r) + " names instance " + std::to_string(k) +
+            add("E21", "mesh", "row " + std::to_string(r) + kFromZero + " names instance " + std::to_string(k) +
                                ", which does not exist");
             return;
           }
           if (starts[r] != at) {
             add("E21", "mesh", std::string("row_") + which + "_start disagrees with the instance "
-                               "sizes at row " + std::to_string(r));
+                               "sizes at row " + std::to_string(r) + kFromZero);
             break;
           }
           const std::int64_t size = cum[static_cast<std::size_t>(k + 1)] - cum[static_cast<std::size_t>(k)];
@@ -1233,6 +1264,8 @@ void Validator::mesh() {
         return;
       }
       Object ri = object("/mesh/row_instance", "mesh/row_instance", "row_instance");
+      DType t;
+      if (!dtype_of(ri.info.type, &t) || t != DType::Int64) add("E4", "mesh/row_instance", "it is int64");
       if (check_dims(ri, {"row"}, {"/row"})) check_storage(ri, true, {true});
       const auto inst = ints(ri);
       const std::string label = per_.substr(6);
@@ -1245,14 +1278,14 @@ void Validator::mesh() {
         if (it == of_code.end()) {
           if (inst[r] != next) {
             add("E21", "mesh/row_instance", "instances must be numbered by first appearance; row " +
-                                                std::to_string(r) + " has " + std::to_string(inst[r]) +
+                                                std::to_string(r) + kFromZero + " has " + std::to_string(inst[r]) +
                                                 " where " + std::to_string(next) + " comes next");
             return;
           }
           of_code[codes[r]] = next++;
         } else if (it->second != inst[r]) {
           add("E21", "mesh/row_instance", "two rows of one category have different instances (row " +
-                                              std::to_string(r) + ")");
+                                              std::to_string(r) + ", counting from 0)");
           return;
         }
       }
@@ -1325,7 +1358,9 @@ void Validator::models() {
           continue;
         }
         if (!d.is_dataset) continue;
-        const DsetInfo i = file_->dataset_info(p);
+        const Object array = object(p, p.substr(1), d.name);
+        const DsetInfo& i = array.info;
+        check_written(array);
         for (std::size_t a = 0; a < i.shape.size(); ++a) {
           const std::vector<std::string> none;
           const auto& at = a < i.scales.size() ? i.scales[a] : none;
@@ -1743,7 +1778,7 @@ void Validator::warnings() {
         name = "\"" + table->second[static_cast<std::size_t>(first)] + "\"";
       }
       add("W1", kv.first, "the split places rows of one " + u + " on both sides: " + name +
-                          " (row " + std::to_string(first_row) + ")" +
+                          " (row " + std::to_string(first_row) + ", counting from 0)" +
                           (divided.size() > 1
                                ? " and " + std::to_string(divided.size() - 1) + " more"
                                : std::string()));
@@ -1763,7 +1798,7 @@ void Validator::warnings() {
         if (std::isnan(t[r])) continue;   // E5, not an observation time
         if (!seen.insert({g[r], t[r]}).second) {
           add("W9", kv.first, "two rows of one run share the time " + format(t[r]) +
-                              " (row " + std::to_string(r) + ")");
+                              " (row " + std::to_string(r) + ", counting from 0)");
           break;
         }
       }

@@ -33,6 +33,15 @@ void check_array_dtype(const Value& v, const std::string& key, Codec codec) {
     throw Error("E18", "the model-data array \"" + key + "\" is " + dtype_name(v.dtype()) +
                            "; section 12 stores int8 (booleans), int32, int64 and float64 arrays");
   }
+  if (v.kind() == Value::Kind::Numbers && v.dtype() == DType::Int8) {
+    for (const unsigned char b : v.bytes()) {
+      if (b > 1) {
+        throw Error("E18", "the model-data array \"" + key + "\" is int8, which holds booleans, and has the "
+                           "value " + std::to_string(static_cast<int>(static_cast<signed char>(b))) +
+                               "; give int32 or int64");
+      }
+    }
+  }
 }
 
 }  // namespace

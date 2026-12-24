@@ -375,7 +375,14 @@ def import_folder(folder: str, out: str, parameters: str | None = None,
     for c in runs.columns[1:] if len(runs.columns) else []:
         role = roles.get(c, "")
         given = runs[c][runs[c].str.strip() != ""]          # blanks are reported above
+        missing = given.str.strip().str.lower().isin(["nan", "+nan", "-nan"])
         text = pd.to_numeric(given, errors="coerce").isna()
+        if missing.any() and (text == missing).all() and role not in LABEL_ROLES:
+            # A result of a run that failed, most often: never a name.
+            problems.append(f"{parameters}: line {runs.attrs['lines'][missing.idxmax()]}, column {c}: nan; "
+                            "an input is never missing. A result per run, such as a coefficient, is not "
+                            "imported: leave its column out")
+            continue
         numeric = len(given) > 0 and not text.any()
         # The first cell that makes the column text, which may be a slip in a number.
         slip = "" if numeric or not len(given) else \
@@ -401,9 +408,12 @@ def import_folder(folder: str, out: str, parameters: str | None = None,
                             f"{sorted(PARAMETER_ROLES | LABEL_ROLES)}")
     groups = [c for c, r in label_cols.items() if r == "group"]
     times = [c for c, r in param_cols.items() if r == "time"]
-    if times and len(groups) != 1:
-        problems.append(f"{parameters}: a time column needs exactly one group column (the run "
-                        f"each step belongs to); found {len(groups)}")
+    if times and len(groups) > 1:
+        problems.append(f"{parameters}: a time column needs exactly one group column (the run each step "
+                        f"belongs to); found {', '.join(groups)}. Give the others the role categorical")
+    elif times and not groups and len(set(runs[times[0]])) < len(runs):
+        problems.append(f"{parameters}: the column {times[0]} gives one time twice, so its rows are steps of "
+                        "several runs; add a column with the role group that names each step's run")
     if problems:
         raise Problems(problems)
 
@@ -423,6 +433,14 @@ def import_folder(folder: str, out: str, parameters: str | None = None,
     arrays = {("node", k): v for k, v in first["point_data"].items() if k not in skip}
     arrays.update({("cell", k): v for k, v in first["cell_data"].items() if k not in skip})
     labels_fixed = {key: True for key, v in arrays.items() if v.dtype.kind in "iu"}
+    beyond: dict[tuple[str, str], str] = {}      # integer arrays past int32, and the first file with one
+
+    def note_beyond(run: dict, file: str) -> None:
+        for where in ("node", "cell"):
+            for k, v in run["point_data" if where == "node" else "cell_data"].items():
+                if v.dtype.kind in "iu" and v.size and (v.max() > 2**31 - 1 or v.min() < -2**31):
+                    beyond.setdefault((where, k), file)
+    note_beyond(first, files[0])
     fixed_geometry = True
     one_mesh = True          # the same cells in every run; otherwise a mesh per run
     for f in files[1:]:
@@ -431,6 +449,7 @@ def import_folder(folder: str, out: str, parameters: str | None = None,
         except Problems as e:
             problems += e.problems
             continue
+        note_beyond(run, f)
         t, o, c = run["cells"]
         other = sorted(set(int(x) for x in np.unique(t)) - SPEC_CELLS)
         if other:
@@ -496,6 +515,9 @@ def import_folder(folder: str, out: str, parameters: str | None = None,
             claim(stored, where, name)
             mesh_labels[stored] = {"at": where}
             label_source[stored] = (where, name)
+            if (where, name) in beyond:
+                problems.append(f"array {name}: holds an integer beyond 2147483647 "
+                                f"({beyond[(where, name)]}), more than a mesh label's code; --skip it")
             continue
         if v.dtype.kind != "f":
             problems.append(f"array {name}: {v.dtype} arrays are not imported; --skip it")
@@ -541,7 +563,7 @@ def import_folder(folder: str, out: str, parameters: str | None = None,
     label_spec = {c: {"role": r} for c, r in label_cols.items()}
     label_spec["file"] = {"role": "categorical"}
     param_spec = {c: {"units": units[c], "role": r} for c, r in param_cols.items()}
-    if times:
+    if times and groups:                         # the steps of one run need no group
         for t in times:
             param_spec[t]["run_group"] = groups[0]
     # Outside the try: a refused create (an existing output) must not remove that file.
@@ -728,7 +750,10 @@ def main(argv: list[str] | None = None) -> int:
         gamut.set_marking_notice(False)
     try:
         if a.command == "import":
-            out = a.output or os.path.abspath(a.folder) + ".gamut"
+            name = a.folder.rstrip("/" + os.sep)
+            if os.path.basename(name) in ("", ".", ".."):     # named for the folder it stands for
+                name = os.path.abspath(a.folder)
+            out = a.output or name + ".gamut"
             report = import_folder(a.folder, out, a.parameters, a.fields,
                                    tuple(s for s in a.skip.split(",") if s), a.round_bits)
         else:
@@ -744,11 +769,14 @@ def main(argv: list[str] | None = None) -> int:
             for p in problems:
                 print(_text(f"  {p}"), file=sys.stderr)
         return 1
+    except KeyboardInterrupt:
+        print("interrupted", file=sys.stderr)
+        return 130
     finally:
         if gamut._notice._show is not shown:
             gamut.set_marking_notice(shown)
     if a.json:
-        print(json.dumps(report, indent=1))
+        _say(json.dumps(report, indent=1), raw=True)
     elif "templates" in report:
         _say("wrote " + " and ".join(report["templates"]) + "; " + report["next"])
     elif a.command == "import":

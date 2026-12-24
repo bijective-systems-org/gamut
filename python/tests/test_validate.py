@@ -213,7 +213,7 @@ def test_statuses_and_split_groups_are_named(tmp_path):
     found = {f.rule: f.message for f in gamut.validate(p).warnings}
     assert found["W2"] == ("4 rows are not converged (2 yes, 2 no), the first row 0 (counting from 0); no status is "
                            "named converged, the one name that marks a row as usable")
-    assert found["W1"] == 'the split places rows of one geometry on both sides: "B" (row 3)'
+    assert found["W1"] == 'the split places rows of one geometry on both sides: "B" (row 3, counting from 0)'
 
 
 def test_meshes_larger_than_a_block_are_checked_whole(tmp_path):

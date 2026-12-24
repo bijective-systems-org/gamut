@@ -52,7 +52,9 @@ wrote 6 runs to mach07.gamut
   id first; a field goes alone, a column per node; coordinates and mesh
   labels are not one per run and go to the others), `.npy` (one array),
   `.npz` (several, with the row ids), or `.gamut`, a smaller study file with
-  the chosen runs and their ids.
+  the chosen runs and their ids. It keeps everything else of the file:
+  declarations, label names (also those no chosen run has), notes, models
+  and private records. Look at `gamut info` before sending it to someone.
 
 ## Building a file
 

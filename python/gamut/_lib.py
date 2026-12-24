@@ -458,10 +458,24 @@ def int64_value(value: Any, what: str) -> int:
     return v
 
 
+def column(values: Any) -> np.ndarray:
+    """A column as NumPy has it. pandas before 2.2 gives its nullable numbers
+    as objects; they are numbers here, a missing one NaN."""
+    arr = np.asarray(values)
+    dtype = getattr(values, "dtype", None)
+    if arr.dtype == object and getattr(dtype, "kind", "") in ("i", "u", "f") and hasattr(values, "isna"):
+        wide = dtype.numpy_dtype if dtype.kind == "f" else float
+        gaps = bool(np.any(values.isna()))
+        arr = values.to_numpy(wide, na_value=np.nan) if gaps else values.to_numpy(dtype.numpy_dtype)
+    return arr
+
+
 def as_array(values: Any, what: str = "values") -> np.ndarray:
     """A C-contiguous numeric array; Python ints become int64, floats float64."""
     refuse_masked(values, what)
-    arr = np.asarray(values)
+    arr = column(values)
+    if arr.dtype.kind in "iuf":                   # big-endian, as netCDF-3 and FITS files hold them
+        arr = arr.astype(arr.dtype.newbyteorder("="), copy=False)
     if arr.dtype == np.bool_:
         raise GamutError("", "booleans are label values; declare the label with "
                               "categories ['false', 'true'] (or as bool)")

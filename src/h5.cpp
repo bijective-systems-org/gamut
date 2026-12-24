@@ -6,7 +6,12 @@
 #include <sys/stat.h>
 #if defined(_WIN32)
 #include <io.h>
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
 #else
+#include <dlfcn.h>
 #include <pthread.h>
 #include <sys/file.h>
 #include <unistd.h>
@@ -428,7 +433,18 @@ bool dtype_of(const AttrType& t, DType* out) {
 #if defined(_WIN32)
 long long process_id() { return 0; }   // Windows has no fork
 
-OwnDescriptor::OwnDescriptor(hid_t) {}
+namespace {
+void close_inherited() {}
+}  // namespace
+
+// A program started meanwhile must not hold the file, which an append then
+// could not replace.
+OwnDescriptor::OwnDescriptor(hid_t file) {
+  void* handle = nullptr;
+  if (H5Fget_vfd_handle(file, H5P_DEFAULT, &handle) < 0 || handle == nullptr) return;
+  const auto own = reinterpret_cast<HANDLE>(::_get_osfhandle(*static_cast<int*>(handle)));
+  if (own != INVALID_HANDLE_VALUE) ::SetHandleInformation(own, HANDLE_FLAG_INHERIT, 0);
+}
 OwnDescriptor::~OwnDescriptor() = default;
 int OwnDescriptor::duplicate() const { return -1; }
 void OwnDescriptor::unlock(int) {}
@@ -442,14 +458,48 @@ namespace {
 // thread that was changing it is gone.
 constexpr int kDescriptors = 1024;
 std::atomic<int> open_to_write[kDescriptors];
+// The file each place is of, and whether this is a forked child in which
+// the parent's are still open to HDF5.
+std::atomic<hid_t> file_of[kDescriptors];
+std::atomic<bool> inherited{false};
 
 void in_forked_child() {
-  const int nowhere = ::open("/dev/null", O_RDWR | O_CLOEXEC);
+  int nowhere = ::open("/dev/null", O_RDWR | O_CLOEXEC);
   for (auto& place : open_to_write) {
     const int fd = place.exchange(0) - 1;
-    if (fd >= 0 && nowhere >= 0) ::dup2(nowhere, fd);
+    if (fd < 0) continue;
+    inherited = true;
+    if (nowhere < 0) {   // no descriptor was free: this one is, once closed
+      ::close(fd);
+      nowhere = ::open("/dev/null", O_RDWR | O_CLOEXEC);
+      if (nowhere == fd) nowhere = ::fcntl(fd, F_DUPFD_CLOEXEC, 0);
+      continue;
+    }
+    ::dup2(nowhere, fd);
   }
   if (nowhere >= 0) ::close(nowhere);
+}
+
+// HDF5 takes a file opened again for the one it has open, so a forked child
+// would be served its parent's file as it was at the fork. Its copies are
+// closed before it opens any; what they still write goes to /dev/null.
+void close_inherited() {
+  if (!inherited.exchange(false)) return;
+  for (auto& place : file_of) {
+    const hid_t file = place.exchange(0);
+    if (file > 0) (void)H5Fclose(file);
+  }
+}
+
+// The handler above must outlive an unloading of this library, as MATLAB's
+// `clear mex` does; Linux drops the handler with the library, macOS keeps it.
+void stay_loaded() {
+#if defined(__APPLE__)
+  Dl_info self;
+  if (::dladdr(reinterpret_cast<const void*>(&in_forked_child), &self) != 0) {
+    (void)::dlopen(self.dli_fname, RTLD_LAZY | RTLD_NODELETE);
+  }
+#endif
 }
 
 }  // namespace
@@ -459,16 +509,22 @@ OwnDescriptor::OwnDescriptor(hid_t file) {
   if (H5Fget_vfd_handle(file, H5P_DEFAULT, &handle) < 0 || handle == nullptr) return;
   const int fd = *static_cast<int*>(handle);
   ::fcntl(fd, F_SETFD, ::fcntl(fd, F_GETFD) | FD_CLOEXEC);
-  static const int registered = ::pthread_atfork(nullptr, nullptr, in_forked_child);
+  static const int registered = [] {
+    stay_loaded();
+    return ::pthread_atfork(nullptr, nullptr, in_forked_child);
+  }();
   (void)registered;
   for (int i = 0; i < kDescriptors && slot_ < 0; ++i) {
     int unused = 0;
     if (open_to_write[i].compare_exchange_strong(unused, fd + 1)) slot_ = i;
   }
+  if (slot_ >= 0) file_of[slot_] = file;
 }
 
 OwnDescriptor::~OwnDescriptor() {
-  if (slot_ >= 0) open_to_write[slot_] = 0;
+  if (slot_ < 0) return;
+  file_of[slot_] = 0;
+  open_to_write[slot_] = 0;
 }
 
 int OwnDescriptor::duplicate() const {
@@ -537,6 +593,7 @@ void create_exclusively(const std::string& path) {
 }  // namespace
 
 File File::open_read(const std::string& path) {
+  close_inherited();
   File f;
   // An append session that closes replaces the file by a rename, which an
   // open can meet halfway (HDF5 sees the file change under it); the file at
@@ -547,10 +604,18 @@ File File::open_read(const std::string& path) {
   if (!f.id_.valid()) {
     throw Error("E1", cannot_open(path, "as an HDF5 file"));
   }
+  // Another handle of this process has it open to write: HDF5 shares that
+  // one, without the runs not yet written, and an append from it would
+  // replace the file under the handle.
+  unsigned intent = 0;
+  if (H5Fget_intent(f.id_.get(), &intent) >= 0 && (intent & H5F_ACC_RDWR) != 0) {
+    throw Error("E1", "\"" + path + "\" is still being written; close it first");
+  }
   return f;
 }
 
 File File::open_write(const std::string& path) {
+  close_inherited();
   File f;
   f.id_ = Id(H5Fopen(path.c_str(), H5F_ACC_RDWR, H5P_DEFAULT));
   if (!f.id_.valid()) {
@@ -561,6 +626,7 @@ File File::open_write(const std::string& path) {
 }
 
 File File::create(const std::string& path) {
+  close_inherited();
   File f;
   Id fcpl(H5Pcreate(H5P_FILE_CREATE));
   H5Pset_obj_track_times(fcpl.get(), 0);
@@ -657,26 +723,34 @@ std::vector<Member> File::members(const std::string& path) const {
   // One ordered iteration, never a lookup per index, which is quadratic
   // on groups in dense link storage.
   hsize_t at = 0;
-  H5Literate2(group.get(), H5_INDEX_NAME, H5_ITER_INC, &at, collect_member,
-              &out);
+  if (H5Literate2(group.get(), H5_INDEX_NAME, H5_ITER_INC, &at, collect_member, &out) < 0) {
+    throw Error("E23", "cannot list the group \"" + path + "\"", concept_path(path));
+  }
   return out;
 }
 
 namespace {
 
 // Read just one declaration when choosing a reader or opening for append.
-std::vector<RawAttr> attributes_of(hid_t object_id, const char* only = nullptr) {
+std::vector<RawAttr> attributes_of(hid_t object_id, const std::string& path,
+                                   const char* only = nullptr) {
   std::vector<RawAttr> out;
   std::vector<std::string> names;
   if (only != nullptr) {
     names.emplace_back(only);
   } else {
     hsize_t at = 0;
-    H5Aiterate2(object_id, H5_INDEX_NAME, H5_ITER_INC, &at, collect_attr_name, &names);
+    if (H5Aiterate2(object_id, H5_INDEX_NAME, H5_ITER_INC, &at, collect_attr_name, &names) < 0) {
+      throw Error("E23", "cannot list the attributes of \"" + path + "\"", concept_path(path));
+    }
   }
   for (const std::string& attr_name : names) {
+    if (only != nullptr && H5Aexists(object_id, only) == 0) break;
     Id attr(H5Aopen(object_id, attr_name.c_str(), H5P_DEFAULT));
-    if (!attr.valid()) continue;
+    if (!attr.valid()) {
+      throw Error("E23", "cannot open the attribute " + attr_name + " of \"" + path + "\"",
+                  concept_path(path));
+    }
     RawAttr a;
     a.name = attr_name;
     Id type(H5Aget_type(attr.get()));
@@ -710,12 +784,16 @@ std::vector<RawAttr> attributes_of(hid_t object_id, const char* only = nullptr) 
         }
       }
       a.value = AttrValue::text(strip_nul(a.raw_bytes));
+      a.as_stored = valid_utf8(a.value.as_text()) && a.type.points == 1;
     } else if (a.type.klass == H5T_INTEGER && readable) {
       std::vector<std::int64_t> values(points, 0);
       if (H5Aread(attr.get(), H5T_NATIVE_INT64, values.data()) >= 0) {
+        // An unsigned value past int64 reads as the largest one.
+        a.as_stored = a.type.size < 8 || a.type.is_signed || values[0] != INT64_MAX;
         if (a.type.size == 1 && a.type.is_signed) {
           a.value = AttrValue::boolean(values[0] != 0);
           a.exact_bool = values[0] == 0 || values[0] == 1;
+          a.signed_byte = static_cast<int>(values[0]);
         } else {
           a.value = AttrValue::integer(values[0]);
           a.exact_int = a.type.scalar_dataspace &&
@@ -727,6 +805,17 @@ std::vector<RawAttr> attributes_of(hid_t object_id, const char* only = nullptr) 
       std::vector<double> values(points, 0.0);
       if (H5Aread(attr.get(), H5T_NATIVE_DOUBLE, values.data()) >= 0) {
         a.value = AttrValue::real(values[0]);
+        a.as_stored = a.type.size <= 8;
+      }
+    } else if (a.type.klass == H5T_ENUM && readable && a.type.size == 1) {
+      // h5py's boolean: an enum of FALSE and TRUE.
+      signed char v = 0;
+      char name[8] = "";
+      if (H5Aread(attr.get(), type.get(), &v) >= 0 && (v == 0 || v == 1) &&
+          H5Tenum_nameof(type.get(), &v, name, sizeof name) >= 0 &&
+          std::strcmp(name, v == 1 ? "TRUE" : "FALSE") == 0) {
+        a.value = AttrValue::boolean(v == 1);
+        a.as_stored = true;
       }
     }
     out.push_back(a);
@@ -738,7 +827,7 @@ std::vector<RawAttr> attributes_of(hid_t object_id, const char* only = nullptr) 
 
 std::vector<RawAttr> File::attributes(const std::string& path, const char* only) const {
   if (link_kind(path) != LinkKind::Hard) return {};
-  return attributes_of(open_object(id_.get(), path, &failed_).get(), only);
+  return attributes_of(open_object(id_.get(), path, &failed_).get(), path, only);
 }
 
 std::string File::first_attribute(const std::string& path) const {
@@ -846,7 +935,7 @@ std::pair<std::vector<RawAttr>, DsetInfo> File::inspect(const std::string& path)
     info.is_dataset = true;
     with_shape(object.get(), info);
   }
-  return {attributes_of(object.get()), info};
+  return {attributes_of(object.get(), path), info};
 }
 
 DsetInfo File::dataset_info(const std::string& path, bool scales) const {
@@ -1273,6 +1362,10 @@ void File::write_raw_string_attr(const std::string& path,
 void File::write_attr(const std::string& path, const std::string& name,
                       const AttrValue& value) {
   if (value.kind() == AttrValue::Kind::Str) {
+    if (!valid_utf8(value.as_text())) {
+      throw Error("E3", (path == "/" ? std::string() : path + ": ") + "\"" + name + "\" is not valid UTF-8",
+                  path == "/" ? name : path.substr(1));
+    }
     write_raw_string_attr(path, name, value.as_text());
     return;
   }

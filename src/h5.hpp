@@ -122,6 +122,8 @@ struct RawAttr {
   // H5T_STD_I64LE, its value read without conversion loss.
   bool exact_int = false;
   bool exact_bool = false;  // a signed byte read as a boolean without changing its value
+  int signed_byte = 0;      // the number in it
+  bool as_stored = false;   // `value` is the one value stored, not a stand-in for it
 };
 
 struct DsetInfo {

@@ -763,8 +763,11 @@ std::vector<std::pair<std::string, AttrValue>> Reader::notes() const {
   std::vector<std::pair<std::string, AttrValue>> out;
   if (!file_->is_group("/notes")) return out;
   for (const RawAttr& a : file_->attributes("/notes")) {
-    if (a.too_large) continue;
-    out.emplace_back(a.name, a.value);
+    if (!a.as_stored) continue;   // an array, say: the validator reports it (W5)
+    // A signed byte is a boolean to the format; another tool's may be a number.
+    const bool small_int = a.type.klass == H5T_INTEGER && a.value.kind() == AttrValue::Kind::Bool &&
+                           !a.exact_bool;
+    out.emplace_back(a.name, small_int ? AttrValue::integer(a.signed_byte) : a.value);
   }
   return out;
 }

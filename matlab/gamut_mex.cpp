@@ -493,7 +493,8 @@ void tree_set(gamut_tree* t, const std::string& key, const mxArray* v) {
     }
   } else {
     int code = dtype_code(mxGetClassID(v));
-    if (code != GAMUT_FLOAT64 && code != GAMUT_INT64 && code != GAMUT_INT32 && code != GAMUT_INT8) {
+    if ((code != GAMUT_FLOAT64 && code != GAMUT_INT64 && code != GAMUT_INT32 && code != GAMUT_INT8) ||
+        mxGetClassID(v) == mxINT8_CLASS) {   // int8 in a file is a boolean, a logical here
       usage(key + ": model data arrays are logical, int32, int64 or double");
     }
     std::vector<int64_t> dims;

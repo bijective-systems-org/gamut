@@ -930,3 +930,81 @@ sys.exit(cli.main({args!r}))
     assert not os.path.exists(out)
     with gamut.open(p) as r:
         assert r.row_count == 3
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="sends SIGINT")
+@pytest.mark.parametrize("ignored", [False, True])
+def test_an_interrupted_append_of_a_document_adds_no_runs(tmp_path, ignored):
+    """A script's background job, which ignores Ctrl-C, finishes all the same."""
+    p = str(tmp_path / "p.gamut")
+    with gamut.create(p, writer="t", parameters={"a": {"units": "1"}}) as s:
+        s.add_run({"a": 1.0})
+    (tmp_path / "r.csv").write_text("a\n2\n3\n")
+    (tmp_path / "d.json").write_text(json.dumps({"runs": "r.csv"}))
+    script = f"""
+import os, signal, sys
+if {ignored}:
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+from gamut import cli, _study
+done = _study.call
+def interrupted(name, *args, **kw):
+    done(name, *args, **kw)
+    if name == "gamut_batch_commit":
+        os.kill(os.getpid(), signal.SIGINT)
+_study.call = interrupted
+sys.exit(cli.main(["append", {p!r}, {str(tmp_path / "d.json")!r}]))
+"""
+    done = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, env=dict(os.environ))
+    with gamut.open(p) as r:
+        assert (done.returncode, r.row_count) == ((0, 3) if ignored else (-2, 1)), done.stderr
+
+
+@pytest.mark.skipif(not os.path.exists("/dev/full"), reason="needs /dev/full")
+def test_output_that_cannot_be_written_does_not_undo_what_was_done(tmp_path):
+    """The append exited 120 with its runs added, so a script would add them again."""
+    p, q = str(tmp_path / "p.gamut"), str(tmp_path / "q.gamut")
+    for path in (p, q):
+        with gamut.create(path, writer="t", parameters={"a": {"units": "1"}}) as s:
+            s.add_run({"a": 1.0})
+    with open("/dev/full", "w") as full:
+        for args, code in ((["append", p, q], 0), (["append", p, q, "--json"], 0), (["info", p], 1)):
+            done = subprocess.run([sys.executable, "-m", "gamut.cli", *args], stdout=full,
+                                  stderr=subprocess.PIPE, text=True, env=dict(os.environ))
+            assert done.returncode == code and "cannot write to the standard output" in done.stderr
+            assert "Traceback" not in done.stderr
+    with gamut.open(p) as r:
+        assert r.row_count == 3
+
+
+def test_info_names_what_a_smaller_file_still_holds(tmp_path, capsys):
+    p, part = str(tmp_path / "p.gamut"), str(tmp_path / "part.gamut")
+    with gamut.create(p, writer="t", parameters={"a": "1"}, scalars={"y": "1"},
+                      labels={"customer": "categorical"}) as s:
+        s.notes["contact"] = "Beta Ltd"
+        s.set_private("deck", b"x")
+        s.add_runs({"a": [1.0, 2.0], "y": np.array([1.0, 2.0], "f4"), "customer": ["Alpha", "Beta Ltd"]})
+    assert run(capsys, "get", p, "--where", "customer == Alpha", "-o", part)[0] == 0
+    out = run(capsys, "info", part)[1]
+    assert "customer (categorical): 1 Alpha; 1 name without runs" in out
+    assert "notes       contact" in out and "private     deck" in out and "y [1] float32" in out
+    doc = json.loads(run(capsys, "info", part, "--json")[1])
+    assert doc["notes"] == {"contact": "Beta Ltd"} and doc["private_records"] == ["deck"]
+
+
+def test_append_names_what_differs_with_both_values(tmp_path, capsys):
+    p, q = str(tmp_path / "p.gamut"), str(tmp_path / "q.gamut")
+    for path, units in ((p, "m/s"), (q, "m s-1")):
+        with gamut.create(path, writer="t", parameters={"a": "1"}, scalars={"u": units}) as s:
+            s.add_run({"a": 1.0, "u": 2.0})
+    code, out, err = run(capsys, "append", p, q)
+    assert code == 2 and 'the units of u (the destination\'s is "m/s", the source\'s "m s-1")' in out + err
+
+
+def test_the_row_column_of_a_written_csv_is_explained(tmp_path, capsys):
+    p = str(tmp_path / "p.gamut")
+    with gamut.create(p, writer="t", parameters={"a": "1"}) as s:
+        s.add_run({"a": 1.0})
+    assert run(capsys, "get", p, "a", "-o", str(tmp_path / "r.csv"))[0] == 0
+    (tmp_path / "d.json").write_text(json.dumps({"runs": "r.csv"}))
+    code, out, err = run(capsys, "append", p, str(tmp_path / "d.json"))
+    assert code == 1 and "column row" in out + err and "leave it out" in out + err

@@ -31,6 +31,7 @@ import argparse
 import contextlib
 import ctypes
 import csv
+import errno
 import functools
 import json
 import os
@@ -38,6 +39,7 @@ import re
 import signal
 import sys
 import tempfile
+import threading
 from collections import Counter
 from collections.abc import Iterator
 from typing import Any
@@ -101,17 +103,29 @@ class Problems(Exception):
 
 
 def _emit(args: argparse.Namespace, doc: dict, text: str) -> None:
-    if args.json:
-        print(json.dumps(doc, indent=1, default=_jsonable))
-    else:
-        _say(text)
+    said = _say(json.dumps(doc, indent=1, default=_jsonable) if args.json else text, raw=args.json)
+    if not said and args.command in ("info", "validate"):
+        raise SystemExit(1)                       # the report was all there was to do
 
 
-def _say(text: str) -> None:
+def _say(text: str, raw: bool = False) -> bool:
+    """Prints what a command did or found; `raw` leaves JSON as it is. False when the
+    output could not take it: reporting a completed write must not turn success into
+    a failure, after which a script would add the runs again."""
     # A redirected Windows stream may not represent the file's name.
-    # Reporting a completed write must not turn success into a failure.
     encoding = getattr(sys.stdout, "encoding", None) or "utf-8"
-    print(_text(text).encode(encoding, "backslashreplace").decode(encoding))
+    try:
+        print(text if raw else _text(text).encode(encoding, "backslashreplace").decode(encoding), flush=True)
+        return True
+    except OSError as e:
+        with contextlib.suppress(OSError, ValueError):   # what is still buffered goes nowhere
+            nowhere = os.open(os.devnull, os.O_WRONLY)
+            os.dup2(nowhere, sys.stdout.fileno())
+            os.close(nowhere)
+        if e.errno in (errno.EPIPE, errno.EINVAL):       # the reader has gone, as `head` does
+            return True
+        print(f"cannot write to the standard output: {e.strerror}", file=sys.stderr)
+        return False
 
 
 def _jsonable(x: Any) -> Any:
@@ -400,6 +414,7 @@ def _summary(path: str) -> dict:
                 mesh["mesh_labels"].append(entry)
             doc["mesh"] = mesh
         doc["models"] = [{"id": m, **f.describe(f"models/{m}")} for m in f.names("models")]
+        doc["notes"], doc["private_records"] = f.notes, f.private_names()
     return doc
 
 
@@ -410,6 +425,10 @@ def _number(described: dict) -> str:
         return str(int(text)) if described.get("dtype") == "int64" else repr(float(text))
     except ValueError:
         return text
+
+
+def _single(described: dict) -> str:
+    return " float32" if described.get("dtype") == "float32" else ""
 
 
 def _human(doc: dict) -> str:
@@ -468,14 +487,16 @@ def _human(doc: dict) -> str:
             what = ", ".join(f"{n} {c}" for c, n in counts.items())
         else:
             what = ", ".join(names)
+        if counts and len(counts) < len(l["categories"]):    # in the file all the same
+            what += f"; {_counted(len(l['categories']) - len(counts), 'name')} without runs"
         role = l["role"] + ("; generalisation group" if l["name"] == held_out else "")
         lines.append(f"  labels      {l['name']} ({role}): {what}")
     plain = [s for s in doc["scalars"] if not s.get("of")]
     if plain:
-        lines.append("  results     " + ", ".join(f"{s['name']} [{s['units']}]" for s in plain))
+        lines.append("  results     " + ", ".join(f"{s['name']} [{s['units']}]{_single(s)}" for s in plain))
     if mesh:
-        fields = [f"{f['name']} [{f['units']}] at nodes" for f in mesh["node_fields"] if not f.get("of")]
-        fields += [f"{f['name']} [{f['units']}] at cells" for f in mesh["cell_fields"] if not f.get("of")]
+        fields = [f"{f['name']} [{f['units']}]{_single(f)} at nodes" for f in mesh["node_fields"] if not f.get("of")]
+        fields += [f"{f['name']} [{f['units']}]{_single(f)} at cells" for f in mesh["cell_fields"] if not f.get("of")]
         if fields:
             lines.append("  fields      " + "; ".join(fields))
         if mesh["mesh_labels"]:
@@ -502,6 +523,9 @@ def _human(doc: dict) -> str:
         lines.append(f"  model       {m['id']}: {m.get('type')} reading {m.get('inputs')}{about}")
     if doc["metadata"].get("trained_on"):
         lines.append(f"  trained on  {doc['metadata']['trained_on']}")
+    for what, held in (("notes", doc["notes"]), ("private", doc["private_records"])):
+        if held:
+            lines.append(f"  {what:<10}  {', '.join(held)}")
     size = doc["file_bytes"]
     unit = "kB" if size < 1e6 else ("MB" if size < 1e9 else "GB")
     scale = 1e3 if unit == "kB" else (1e6 if unit == "MB" else 1e9)
@@ -522,7 +546,8 @@ def cmd_info(args: argparse.Namespace) -> int:
     upper?, range?}], "labels": [{name, role, categories, counts?}],
     "scalars": [{name, ...describe}], "constants": [...], "mesh"?: {kind, per,
     coordinate_units, axes, precision, nodes?, cells?, support_id?, node_fields,
-    cell_fields, mesh_labels}, "models": [{id, type, inputs, repr?}]}
+    cell_fields, mesh_labels}, "models": [{id, type, inputs, repr?}],
+    "notes": {key: value}, "private_records": [name]}
 
     For a gamut/2 file: {"file", "format", "kind" ("study", "prediction" or
     "model contract"), "file_id", "revision", "parent_revision", "row_count",
@@ -802,6 +827,10 @@ def _read_runs(doc: dict, base: str, kinds: _Kinds,
                 except ValueError as e:
                     problems.append((where, str(e) if kind else
                                      f"the document does not declare {key}, and {e}"))
+    for key in columns:
+        if kinds.get(key) is None:
+            problems.append((f"runs column {key}", "the document does not declare it" + (
+                ": `gamut get` writes this column of row numbers; leave it out" if key == "row" else "")))
     return [i for i, _ in rows], columns, fields, points, cells
 
 
@@ -857,7 +886,7 @@ def _rows(doc: dict, base: str, kinds: _Kinds, mesh_kind: str, per: str | None,
         problems = _check_sites(lines, columns, field_values, points, cells, kinds, group, stored)
         if problems:
             raise Problems(problems)
-    stacked = {k: np.stack(v) if mesh_kind != "changing" else np.concatenate([a.ravel() for a in v])
+    stacked = {k: np.stack([np.ravel(a) for a in v]) if mesh_kind != "changing" else np.concatenate([a.ravel() for a in v])
                for k, v in field_values.items()}
     return n, columns, stacked, points or None, cells or None
 
@@ -908,6 +937,12 @@ def cmd_build(args: argparse.Namespace) -> int:
     except Problems as e:
         return _report_problems(args, e.problems)
     except GamutError:
+        raise
+    except KeyboardInterrupt:                     # also one raised with the file complete
+        if study is not None:
+            study._abandon(remove=True)
+            with contextlib.suppress(OSError):
+                os.remove(args.output)
         raise
     except Exception as e:      # anything wrong in the document or a file it names: the document's
         return _report_problems(args, [("document", _what_failed(e))])
@@ -1037,16 +1072,17 @@ def _mesh_differences(doc: dict, path: str, f: Any) -> list[tuple[str, str]]:
 def _interruptible() -> Iterator[None]:
     """Lets Ctrl-C end the command at once, as SIGTERM does, while it appends:
     the file is then as it was. Python would raise the interrupt after the
-    core had finished, from a command whose runs were added."""
-    try:
-        before = signal.signal(signal.SIGINT, signal.SIG_DFL)
-    except ValueError:                            # not the main thread, which gets the interrupts
+    core had finished, from a command whose runs were added. A script's
+    background job, which ignores Ctrl-C, still does."""
+    if signal.getsignal(signal.SIGINT) is not signal.default_int_handler or \
+            threading.current_thread() is not threading.main_thread():
         yield
         return
+    signal.signal(signal.SIGINT, signal.SIG_DFL)
     try:
         yield
     finally:
-        signal.signal(signal.SIGINT, before)
+        signal.signal(signal.SIGINT, signal.default_int_handler)
 
 
 def cmd_append(args: argparse.Namespace) -> int:
@@ -1129,7 +1165,7 @@ def cmd_append(args: argparse.Namespace) -> int:
             if e.rule:
                 raise
             raise _Usage("", e.message, e.path) from None
-        with appending as study:
+        with _interruptible(), appending as study:
             study.add_runs(columns, fields=arrays, points=points, cells=cells)
             if args.marking is not None:            # re-marked last, once the runs are in
                 _lib.call("gamut_set_attribute", study._handle(), b"portion_marking",
@@ -1574,8 +1610,8 @@ def main(argv: list[str] | None = None) -> int:
             print(_text(f"error: {message}"), file=sys.stderr)
         return 2
     except MemoryError as e:
-        message = f"not enough memory ({e}); choose fewer runs with --rows or --where, or part of the " \
-                  "mesh with --zone"
+        message = f"not enough memory ({e})" + ("; choose fewer runs with --rows or --where, or part of the "
+                                                "mesh with --zone" if "get" in given[:2] else "")
         print(_problems_json([("", "", message)]) if _Parser.wants_json else f"error: {message}",
               file=sys.stdout if _Parser.wants_json else sys.stderr)
         return 1

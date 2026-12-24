@@ -17,7 +17,7 @@ classdef Polynomial
         end
 
         function numbers = save(m)
-            numbers = struct('coefficients', m.Coefficients);
+            numbers = struct('coefficients', m.Coefficients(:));
         end
 
         function out = call(m, inputs, wanted)

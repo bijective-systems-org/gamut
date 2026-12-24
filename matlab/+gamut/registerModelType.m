@@ -5,12 +5,15 @@ function registerModelType(className)
 %   static method load(numbers), and methods call(model, inputs, wanted)
 %   and save(model) (SPEC.md section 7.3).  numbers is the model's data as
 %   a struct of numbers, text, logicals, arrays and structs.  No model type
-%   is built in; registration lasts for the MATLAB session, and opening a
+%   is built in; a vector comes back as a column, however save gave it, so
+%   load gives a row its shape again (mu = numbers.mu(:).').  Registration lasts for the MATLAB session, and opening a
 %   file never calls a registered class.
 %
 %   inputs has a field per input the model reads, the row first: a
-%   column with a value per row for a parameter or label, rows x nodes x
-%   axes for 'coordinates'.  wanted is a cell array of {output, 'values'},
+%   column with a value per row for a parameter, rows x nodes x axes for
+%   'coordinates'.  A label comes as a column of its codes, int64, counted
+%   from 0 in the order of its table in the model file: with a table of
+%   {'clean', 'flap'}, 'flap' is 1.  wanted is a cell array of {output, 'values'},
 %   {output, 'std'}, {output, 'quantile', q} or {output, 'derivative',
 %   name}.  call returns a struct with out.(output).values, .std,
 %   .quantiles (a containers.Map from q to values) or .derivatives.(name),

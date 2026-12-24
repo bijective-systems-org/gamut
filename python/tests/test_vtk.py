@@ -521,3 +521,35 @@ def test_a_folder_named_by_a_dot_gives_the_file_its_name(tmp_path, monkeypatch, 
     monkeypatch.chdir(folder)
     assert gamut_vtk.main(["import", "."]) == 0
     assert (tmp_path / "campaign.gamut").is_file() and not (folder / "..gamut").exists()
+
+
+def test_a_missing_result_in_the_runs_table_is_not_taken_for_a_name(tmp_path, capsys):
+    folder = tmp_path / "campaign"
+    write_folder(folder, [square(p=np.zeros(4)), square(p=np.ones(4))])
+    rows = (folder / "parameters.csv").read_text().splitlines()
+    more = ["cl", "1"] + ["0.5", "nan"]
+    (folder / "parameters.csv").write_text("\n".join(f"{r},{m}" for r, m in zip(rows, more)) + "\n")
+    assert gamut_vtk.main(["import", str(folder)]) == 1
+    err = capsys.readouterr().err
+    assert "column cl: nan" in err and "leave its column out" in err and "label" not in err
+
+
+def test_the_steps_of_one_run_come_back_without_a_group(tmp_path):
+    p, folder = str(tmp_path / "s.gamut"), str(tmp_path / "out")
+    with gamut.create(p, writer="t", parameters={"t": {"units": "s", "role": "time"}}, fields={"T": "K"},
+                      mesh="shared", per="fixed", coordinates={"units": "m"}) as s:
+        s.set_mesh(np.eye(3), ([5], [0, 3], [0, 1, 2]))
+        for i in range(3):
+            s.add_run({"t": 0.1 * i}, fields={"T": np.arange(3.0) + i})
+    gamut_vtk.export_study(p, folder)
+    assert gamut_vtk.import_folder(folder, str(tmp_path / "back.gamut"))["ok"]
+    with gamut.open(str(tmp_path / "back.gamut")) as r:
+        assert r.get_parameter("t").tolist() == [0.0, 0.1, 0.2] and "run_group" not in r.describe("t")
+
+
+def test_an_integer_array_past_the_label_codes_names_its_file(tmp_path, capsys):
+    folder = tmp_path / "campaign"
+    write_folder(folder, [square(p=np.zeros(4), id=np.array([1, 2, 3, 2**31], dtype=np.int64))])
+    assert gamut_vtk.main(["import", str(folder)]) == 1
+    err = capsys.readouterr().err
+    assert "array id: holds an integer beyond 2147483647" in err and ".vtu" in err

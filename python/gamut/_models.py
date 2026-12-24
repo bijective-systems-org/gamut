@@ -148,7 +148,9 @@ def register_model_type(cls: type) -> type:
       dictionaries of those.
     - `call(inputs, wanted)`: `inputs` maps each input the model reads to
       an array whose first axis is the row (rows x length for an array,
-      rows x nodes x axes for coordinates). `wanted` lists what to return,
+      rows x nodes x axes for coordinates). A label comes as its codes,
+      int64, counted from 0 in the order of its categories in the model
+      file, never as names. `wanted` lists what to return,
       each item one of `(output, "values")`, `(output, "std")`,
       `(output, "quantile", q)` or `(output, "derivative", name)`. It
       returns a dictionary keyed by output, each entry holding what was

@@ -73,6 +73,13 @@ written back: ['run_000.vtu', 'run_001.vtu', 'run_002.vtu']
 - An array's name becomes a name in the study, which holds no spaces:
   rename an array such as `Static Pressure` in the VTK files, or skip it.
 - A file VTK cannot read whole, such as an incomplete copy, is refused.
+- Results with one value per run, such as a drag coefficient, and VTK's
+  field data are not imported: leave such columns out of
+  `parameters.csv` and add the values with Python.
+- Files that all hold the same mesh make a one-mesh study, and a folder
+  of one run always does. `gamut append` refuses to add one to a study of
+  changing meshes: import its runs together with others, or add it with
+  `from_pyvista` in Python.
 - Runs with the same cells share [one mesh](02-one-mesh.md), its geometry
   stored once if it never moves and once per run if it does.
 - Runs with different cells, each meshed on its own, keep a mesh each: a

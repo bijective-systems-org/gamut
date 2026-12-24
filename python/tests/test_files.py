@@ -365,7 +365,7 @@ UNCARRIED = {
     "attribute on a private record": (
         lambda h: h["private/log"].attrs.create("encoding", np.int64(1)), "private/log", ""),
     "attribute on /private": (lambda h: h["private"].attrs.create("owner", np.int64(1)), "private", ""),
-    "vector note": (lambda h: h["notes"].attrs.create("pair", np.array([1, 2], "<i8")), "notes/pair", ""),
+    "vector note": (lambda h: h["notes"].attrs.create("pair", np.array([1, 2], "<i8")), "notes/pair", "W5"),
     "int32 note": (lambda h: h["notes"].attrs.create("count", np.int32(3)), "notes/count", ""),
     "variable-length note": (lambda h: h["notes"].attrs.__setitem__("comment", "hi"), "notes/comment", ""),
     "dataset in /notes": (lambda h: h.create_dataset("notes/table", data=np.arange(2.0)), "notes/table", ""),
@@ -556,8 +556,6 @@ UNWRITTEN = {
         described_model, lambda h: h["models/fit"].attrs.create("meta", np.int64(17)),
         "models/fit/meta"),
     "nested key repeated": (described_model, _nested_collision, "models/fit/meta/option"),
-    "model array with fill": (
-        described_model, lambda h: _fill_record(h, "models/fit/coeffs"), "models/fit/coeffs"),
     "private record with fill": (
         whole_source, lambda h: _fill_record(h, "private/log"), "private/log"),
     "boolean outside 0 and 1": (

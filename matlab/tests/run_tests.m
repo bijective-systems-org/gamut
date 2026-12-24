@@ -1047,6 +1047,32 @@ for bad = {[1.5 2 3; 4 5 6], [NaN 2 3; 4 5 6], [1 2 3; 4 5 2^63], uint64([1 2 3;
     refuses(@() gamut.evaluate(iap, struct('mach', [0.5; 0.5], 'wall', bad{1})), 'gamut:E4', ...
         'a value an int64 array input cannot hold');
 end
+% One run whose first column is an array; the empty cells of a list.
+p1 = fullfile(tmp, 'array_first.gamut');
+s = gamut.create(p1, 'writer', 'matlab tests', 'parameters', struct('m', '1'), ...
+    'arrays', struct('u', struct('units', '1', 'length', 3)));
+s.addRuns(struct('u', [1 2 3], 'm', 0.5));
+s.addRuns(struct('u', [4 5 6; 7 8 9], 'm', [1; 2]), 'cells', cell(2, 1));
+s.close();
+o = gamut.open(p1);
+ok(isequal(o.getArray('u'), [1 2 3; 4 5 6; 7 8 9]), 'an array column given first');
+o.close();
+% A model's vectors come back as columns, of which a row is warned.
+rp = fullfile(tmp, 'row_vector.gamut');
+s = gamut.createModel(rp, 'writer', 'matlab tests', ...
+    'parameters', struct('a', struct('units', '1', 'lower', 0, 'upper', 1)), ...
+    'scalars', struct('y', struct('units', '1', 'model', 'fit', 'output', 'y')));
+refuses(@() s.addModel('fit', testmodels.Fixed(struct('n', int8([0 3]))), {'a'}), 'gamut:usage', ...
+    'int8 model numbers, which a file holds as booleans');
+lastwarn('');
+s.addModel('fit', testmodels.Fixed(struct('mu', [1 2 3], 'sd', [1; 2; 3])), {'a'});
+[~, id] = lastwarn();
+s.close();
+ok(strcmp(id, 'gamut:rowVector'), 'a row vector in a model is warned of');
+o = gamut.open(rp);
+n = o.modelNumbers('fit');
+ok(isequal(n.mu, [1; 2; 3]) && isequal(n.sd, [1; 2; 3]), 'a model''s vectors come back as columns');
+o.close();
 % A field answer is rows x sites (MATLAB drops the trailing 1); sites x
 % rows is refused and leaves no answer behind.
 [X, Y] = meshgrid(0:3, 0:1);

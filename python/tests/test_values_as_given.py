@@ -452,3 +452,30 @@ def test_an_interrupted_append_says_the_rows_were_added(tmp_path, monkeypatch):
     with pytest.raises(KeyboardInterrupt) as e:
         gamut.append(p, q)
     assert "1 rows were already added" in e.value.__notes__[0]
+
+
+def test_big_endian_float32_results_stay_float32(tmp_path):
+    p = str(tmp_path / "s.gamut")
+    with table(p) as s:
+        s.add_runs({"a": np.array([1.0], ">f8"), "c": np.array([0.1], ">f4")})
+        s.add_runs({"a": np.array([2.0]), "c": np.array([0.2], "f4")})
+    with gamut.open(p) as r:
+        assert r.describe("c")["dtype"] == "float32"
+        assert r.get_scalar("c").tolist() == [np.float32(0.1), np.float32(0.2)]
+
+
+def test_a_mesh_label_of_one_row_is_a_code_per_node(tmp_path):
+    with meshed(tmp_path / "s.gamut") as s:
+        s.set_mesh(SQUARE, CELLS, {"zone": [3, 2, 1, 0]})
+        s.add_run({"a": 1.0}, fields={"p": np.zeros(4)})
+    with gamut.open(str(tmp_path / "s.gamut")) as g:
+        assert g.get_mesh_label("zone", 0).tolist() == g.get_mesh_label("zone").tolist() == [3, 2, 1, 0]
+
+
+def test_cells_of_a_member_given_no_points_are_refused(tmp_path):
+    with gamut.create(str(tmp_path / "s.gamut"), writer="t", mesh="changing", per="group:g",
+                      parameters={"a": "1"}, labels={"g": "group"}, coordinates={"units": "m", "axes": 2}) as s:
+        s.add_run({"a": 1.0, "g": "x"}, points=SQUARE, cells=CELLS)
+        with pytest.raises(gamut.GamutError, match="come with a run's points"):
+            s.add_runs({"a": [2.0], "g": ["x"]}, points=[None], cells=[([5], [0, 3], [0, 1, 2])])
+        s.add_runs({"a": [2.0], "g": ["x"]}, points=[None], cells=[None])

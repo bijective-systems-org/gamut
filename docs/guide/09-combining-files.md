@@ -233,7 +233,9 @@ lists the cases.
   seconds for readers to let go of the file, then says it is in use:
   calling `close` again retries, while a `with` or `do` block gives the
   session up and leaves the file as it was. A process killed while it
-  creates a new file leaves an incomplete one; delete it.
+  creates a new file leaves an incomplete one; delete it. One killed while
+  it appends can leave its copy beside the file, named after it with
+  `.appending-` and eight more characters; the next append removes it.
 - Threads may add runs to one open study; each run goes in whole. A forked
   process cannot add to a study its parent opened: open the file there.
 - Opening a file that carries a portion marking shows it, once per file

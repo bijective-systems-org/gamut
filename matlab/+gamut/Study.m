@@ -118,12 +118,16 @@ classdef Study < handle
             p.parse(varargin{:});
             if istable(columns), columns = table2struct(columns, 'ToScalar', true); end
             names = fieldnames(columns);
-            first = columns.(names{1});
-            % Runs: a column's length, an array's rows.
-            if isnumeric(first) && ~isvector(first) && ~isempty(first)
-                n = size(first, 1);
-            else
-                n = numel(first);
+            % Runs: a column's length, an array's rows.  One run's array is a
+            % row as a column of runs may be, so the shortest column says.
+            n = Inf;
+            for k = 1:numel(names)
+                v = columns.(names{k});
+                if isnumeric(v) && ~isvector(v) && ~isempty(v)
+                    n = min(n, size(v, 1));
+                else
+                    n = min(n, numel(v));
+                end
             end
             ids = s.commit(n, columns, p.Results.fields, p.Results.points, p.Results.cells, ...
                 p.Results.meshLabels);
@@ -137,9 +141,19 @@ classdef Study < handle
             %ADDMODEL Adds a model to a model file: its id, the model (an
             %   object with a Type and a save method, as
             %   gamut.registerModelType describes) and the inputs it reads
-            %   (parameters, arrays, labels, 'coordinates').
+            %   (parameters, arrays, labels, 'coordinates').  A vector its save
+            %   returns comes back in load as a column; one saved as a row
+            %   draws the warning gamut:rowVector.
             if nargin < 5, repr = ''; end
-            gamut_mex('add_model', s.Handle, id, model.Type, cellstr(inputs), model.save(), repr);
+            numbers = model.save();
+            rows = rowVectors(numbers, '');
+            if ~isempty(rows)
+                warning('gamut:rowVector', ['model %s: %s: a vector is stored without its orientation and ' ...
+                    'comes back as a column, with which an expression such as (X - mu)./sd gives other ' ...
+                    'numbers. Save it as a column, v(:), and give it its shape in load.'], ...
+                    char(id), strjoin(rows, ', '));
+            end
+            gamut_mex('add_model', s.Handle, id, model.Type, cellstr(inputs), numbers, repr);
         end
 
         % --- reading -------------------------------------------------------
@@ -188,7 +202,8 @@ classdef Study < handle
 
         function v = modelNumbers(s, id)
             %MODELNUMBERS A model's stored numbers (spec section 12) as a
-            %   struct, as its save gave them; its type need not be registered.
+            %   struct, as its save gave them, every vector as a column; its
+            %   type need not be registered.
             v = gamut_mex('model_numbers', s.Handle, id);
         end
 
@@ -448,7 +463,14 @@ classdef Study < handle
             for k = 1:numel(fn)
                 gamut_mex('batch_values', h, fn{k}, fields.(fn{k}));
             end
-            if isempty(points) && (~isempty(cells) || holdsLabels(meshLabels))
+            alone = false;
+            for i = 1:n
+                noPoints = isempty(points) || (iscell(points) && i <= numel(points) && isempty(points{i}));
+                alone = alone || noPoints && ((iscell(cells) && i <= numel(cells) && ~isempty(cells{i})) || ...
+                    (iscell(meshLabels) && i <= numel(meshLabels) && holdsLabels(meshLabels{i})) || ...
+                    (~iscell(meshLabels) && holdsLabels(meshLabels)));
+            end
+            if alone
                 error('gamut:error', ['cells and mesh labels come with a run''s points; give the ' ...
                     'points too, or leave them out when the run uses the mesh the file has']);
             end
@@ -490,9 +512,22 @@ end
 end
 
 function yes = holdsLabels(labels)
-% Labels given: a struct with fields, for one run or in a cell for each.
-if ~iscell(labels), labels = {labels}; end
-yes = any(cellfun(@(l) isstruct(l) && ~isempty(fieldnames(l)), labels));
+yes = isstruct(labels) && ~isempty(fieldnames(labels));
+end
+
+function names = rowVectors(numbers, prefix)
+% The row vectors in a model's numbers, by name.
+names = {};
+if ~isstruct(numbers) || numel(numbers) ~= 1, return; end
+f = fieldnames(numbers);
+for k = 1:numel(f)
+    v = numbers.(f{k});
+    if isstruct(v)
+        names = [names, rowVectors(v, [prefix f{k} '.'])]; %#ok<AGROW>
+    elseif (isnumeric(v) || islogical(v)) && isrow(v) && numel(v) > 1
+        names{end + 1} = [prefix f{k}]; %#ok<AGROW>
+    end
+end
 end
 
 function c = cellAt(cells, i)

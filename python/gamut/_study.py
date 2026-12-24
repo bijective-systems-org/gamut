@@ -99,17 +99,6 @@ def _one_at_a_time(method: Callable[..., Any]) -> Callable[..., Any]:
     return held
 
 
-def _column(values: Any) -> np.ndarray:
-    """A column as NumPy has it. pandas before 2.2 gives its nullable numbers
-    as objects; they are numbers here, a missing one NaN."""
-    arr = np.asarray(values)
-    dtype = getattr(values, "dtype", None)
-    if arr.dtype == object and getattr(dtype, "kind", "") in ("i", "u", "f") and hasattr(values, "isna"):
-        gaps = bool(np.any(values.isna()))
-        arr = values.to_numpy(float, na_value=np.nan) if gaps else values.to_numpy(dtype.numpy_dtype)
-    return arr
-
-
 class Study:
     """A study file open to write (from `create`) or to read (from `open`).
 
@@ -148,6 +137,7 @@ class Study:
 
     # --- life cycle -------------------------------------------------------
 
+    @_one_at_a_time
     def close(self) -> None:
         """Finishes the file.  A refused close (a shared mesh never set, a
         model file without a model) keeps it open to fix and close again."""
@@ -163,6 +153,7 @@ class Study:
             if not err.message:
                 self._h = None
 
+    @_one_at_a_time
     def _abandon(self, remove: bool) -> None:
         """Releases the file without finishing it; with `remove`, deletes a
         file this handle created.  For giving up after an error."""
@@ -289,10 +280,11 @@ class Study:
             if isinstance(value, tuple) and len(value) == 2 and isinstance(value[1], str):
                 raise GamutError("", f"{name}: pass the value alone to add_run. "
                                      "Convert only if the units differ.", name)
-            # One value taken from a labelled array (xarray), as the value itself.
+            # One value taken from a labelled array (xarray), as the value itself,
+            # and a run's array as add_runs takes a column.
             if getattr(value, "ndim", None) == 0 and not isinstance(value, np.ndarray):
                 value = np.asarray(value)
-            columns[name] = [value]
+            columns[name] = [_lib.column(value) if hasattr(value, "isna") else value]
         flds = {k: _lib.as_array(v, k) for k, v in (fields or {}).items()}
         if self._mesh_kind != "changing":
             flds = {k: v.reshape(1, -1) for k, v in flds.items()}
@@ -357,7 +349,7 @@ class Study:
         group_names: list[str] | None = None
         for name, vals in columns.items():
             _lib.refuse_masked(vals, name)
-            arr = _column(vals)
+            arr = _lib.column(vals)
             if arr.dtype.kind in "US" or arr.dtype == object or arr.dtype == np.bool_:
                 names = _lib.label_names([vals] if isinstance(vals, (str, bytes)) else vals, name)
                 call("gamut_batch_names", h, b(name), _lib.string_array(names), len(names))
@@ -378,13 +370,14 @@ class Study:
             keep.append(a)
             call("gamut_batch_values", h, b(name), _lib.dtype_code(a), a.ctypes.data_as(ctypes.c_void_p),
                  given.shape[0] if given.ndim > 1 else 0, a.size)
-        if points is None and (any(c is not None for c in cells or ()) or any(mesh_labels or ())):
+        cells = [None] * n if cells is None else list(cells)
+        mesh_labels = [None] * n if mesh_labels is None else list(mesh_labels)
+        alone = [i for i, c in enumerate(cells) if c is not None] + [i for i, m in enumerate(mesh_labels) if m]
+        if any(points is None or i < len(points) and points[i] is None for i in alone):
             raise GamutError("", "cells and mesh labels come with a run's points; give the points too, or "
                                  "leave them out when the run uses the mesh the file has")
         if points is not None:
             points = list(points)
-            cells = list(cells) if cells is not None else [None] * len(points)
-            mesh_labels = list(mesh_labels) if mesh_labels is not None else [None] * len(points)
             for what, given in (("points", points), ("cells", cells), ("mesh_labels", mesh_labels)):
                 if len(given) != n:
                     raise GamutError("E5", f"{what}: {len(given)} given for {n} runs; give one per run")
@@ -620,7 +613,8 @@ class Study:
         if self.describe(name).get("kind") != "mesh_label":
             raise GamutError("", f"no mesh label {name!r}", name)
         rows = None if row is None else _one_row(row)
-        return self._get(name, rows, dtype=np.int64, squeeze_row=False)
+        out = self._get(name, rows, dtype=np.int64, squeeze_row=False)
+        return out[0] if row is not None and self._mesh_kind == "shared" else out
 
     def categories(self, name: str) -> list[str]:
         """The category table of a label or mesh label: code c names entry c."""
@@ -664,7 +658,7 @@ class Study:
         try:
             for h, dst in ((k, keys), (t, kinds), (v, values)):
                 for i in range(_lib._lib.gamut_strings_count(h)):
-                    dst.append(_lib._lib.gamut_strings_get(h, i).decode("utf-8"))
+                    dst.append(_lib._lib.gamut_strings_get(h, i).decode("utf-8", "replace"))
         finally:
             for h in (k, t, v):
                 _lib._lib.gamut_strings_free(h)

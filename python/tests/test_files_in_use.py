@@ -255,3 +255,142 @@ def test_values_never_written_are_a_finding(tmp_path):
     report = gamut.validate(p)
     assert not report.ok and any(f.rule == "E20" and "never written" in f.message
                                  for f in report.errors), report
+
+
+@forks
+def test_a_worker_forked_during_the_writing_reads_and_appends_the_finished_file(tmp_path):
+    """HDF5 in the worker still had the file open as it was at the fork, and
+    served that: no runs, and an append that replaced the file by its own."""
+    p = str(tmp_path / "s.gamut")
+    s = gamut.create(p, writer="t", parameters=A)
+    s.add_run({"a": 0.0})
+    s.set_private("deck", b"solver restart data")
+    ready, go = os.pipe()
+    pid = os.fork()
+    if pid == 0:
+        code = 1
+        try:
+            os.close(go)
+            os.read(ready, 1)                    # until the parent has closed the file
+            with gamut.open(p) as r:
+                good = r.row_count == 3 and r.get_private("deck") == b"solver restart data"
+            with gamut.open(p, mode="a") as more:
+                more.add_run({"a": 9.0})
+            code = 0 if good else 2
+        finally:
+            os._exit(code)
+    os.close(ready)
+    s.add_runs({"a": [1.0, 2.0]})
+    s.close()
+    os.write(go, b"x")
+    os.close(go)
+    assert os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) == 0
+    with gamut.open(p) as r:
+        assert r.get_parameter("a").tolist() == [0.0, 1.0, 2.0, 9.0]
+
+
+def test_a_study_this_process_still_writes_is_not_read_or_appended_to(tmp_path):
+    """It read as a file without runs, and an append replaced it, so that
+    close reported success over lost runs."""
+    p, q = str(tmp_path / "s.gamut"), table(tmp_path / "q.gamut")
+    s = gamut.create(p, writer="t", parameters=A, scalars={"y": {"units": "1"}})
+    s.add_runs({"a": np.arange(5.0), "y": np.arange(5.0)})
+    for use in (lambda: gamut.open(p), lambda: gamut.open(p, mode="a"), lambda: gamut.append(p, q),
+                lambda: gamut.append(q, p)):
+        with pytest.raises(gamut.GamutError, match="still being written; close it first"):
+            use()
+    s.close()
+    with gamut.open(p) as r:
+        assert r.row_count == 5
+    assert gamut.append(p, q) == 1
+    # An open append works on a copy, and the file is read meanwhile.
+    more = gamut.open(p, mode="a")
+    more.add_run({"a": 7.0, "y": 7.0})
+    with gamut.open(p) as r:
+        assert r.row_count == 6
+    more.close()
+
+
+def test_closing_waits_for_the_run_another_thread_adds(tmp_path):
+    """The core freed the file under the batch, which ended the process."""
+    script = """
+import sys, threading, gamut
+sys.setswitchinterval(1e-6)
+for rep in range(30):
+    p = f"{sys.argv[1]}/{rep}.gamut"
+    s = gamut.create(p, writer="t", parameters={"a": "1"}, scalars={"b": "1"})
+    done = [0] * 3
+    def work(k):
+        try:
+            for i in range(100):
+                s.add_run({"a": float(i), "b": float(i)})
+                done[k] += 1
+        except gamut.GamutError as e:
+            assert "is closed" in str(e)
+    threads = [threading.Thread(target=work, args=(k,)) for k in range(3)]
+    for t in threads:
+        t.start()
+    s.close()
+    for t in threads:
+        t.join()
+    with gamut.open(p) as r:
+        assert r.row_count == sum(done) and (r.get_parameter("a") == r.get_scalar("b")).all()
+"""
+    subprocess.run([sys.executable, "-c", script, str(tmp_path)], check=True, timeout=120)
+
+
+def test_a_constant_and_a_models_array_never_written_are_found(tmp_path):
+    h5py = pytest.importorskip("h5py")
+    p = str(tmp_path / "s.gamut")
+    gamut.create(p, writer="t", parameters=A, constants={"k": (3.5, "1")}).close()
+    with h5py.File(p, "r+") as f:
+        kept = dict(f["k"].attrs)
+        del f["k"]
+        f.create_dataset("k", (), "<f8")
+        for name, value in kept.items():
+            f["k"].attrs.create(name, value, dtype=h5py.string_dtype("utf-8", len(value)))
+    assert [(x.rule, x.path) for x in gamut.validate(p).errors] == [("E20", "k")]
+
+
+def test_notes_another_tool_wrote_are_read_as_they_are_or_reported(tmp_path):
+    """True read as 0, a small integer as True, and the largest integers cut."""
+    h5py = pytest.importorskip("h5py")
+    p, q = table(tmp_path / "s.gamut"), str(tmp_path / "q.gamut")
+    with h5py.File(p, "r+") as f:
+        notes = f.require_group("notes").attrs
+        notes["converged"], notes["level"], notes["count"] = True, np.int8(-3), np.uint16(7)
+        notes["seed"], notes["pair"] = np.uint64(2**64 - 1), np.array([1.0, 2.0])
+        notes.create("place", np.bytes_("caf\xe9".encode("latin-1")))
+    want = {"converged": True, "level": -3, "count": 7}
+    with gamut.open(p) as r:
+        assert r.notes == want and type(r.notes["level"]) is int
+    report = gamut.validate(p)
+    assert report.ok and [(x.rule, x.path) for x in report.warnings] == \
+        [("W5", f"notes/{n}") for n in ("pair", "place", "seed")]
+    gamut.extract(p, q, [0])
+    with gamut.open(q) as r:
+        assert r.notes == want
+    assert not gamut.validate(q).findings
+
+
+def test_a_group_that_cannot_be_listed_is_not_an_empty_one(tmp_path):
+    """Its fields were gone without a word, from a file that validated."""
+    h5py = pytest.importorskip("h5py")
+    p = str(tmp_path / "s.gamut")
+    with gamut.create(p, writer="t", parameters=A, fields={"p": "Pa"}, mesh="shared", per="fixed",
+                      coordinates={"units": "m", "axes": 2}) as s:
+        s.set_mesh(np.random.default_rng(1).random((50, 2)))
+        s.add_run({"a": 1.0}, fields={"p": np.arange(50.0)})
+    raw = bytearray((tmp_path / "s.gamut").read_bytes())
+    with h5py.File(p) as f:
+        at = h5py.h5o.get_info(f["mesh/node_fields"].id).addr
+    message = raw.find(b"\x11\x00\x10\x00", at, at + 600)       # the group's symbol table
+    if message < 0:
+        pytest.skip("the group keeps its links another way")
+    index = int.from_bytes(raw[message + 8:message + 16], "little")
+    assert raw[index:index + 4] == b"TREE"
+    raw[index:index + 4] = bytes(4)
+    (tmp_path / "s.gamut").write_bytes(raw)
+    assert "E23" in {x.rule for x in gamut.validate(p).errors}
+    with pytest.raises(gamut.GamutError, match="E23.*cannot list"):
+        gamut.write_copy(p, str(tmp_path / "copy.gamut"))

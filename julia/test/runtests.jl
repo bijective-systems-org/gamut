@@ -193,6 +193,7 @@ mktempdir() do tmp
             @test types == cells[1] && offsets == cells[2] && conn == cells[3]   # 0-based nodes
             @test GamutFile.get_mesh_label(f, "zone") == [0, 0, 0, 1, 1, 1]
             @test GamutFile.get_label_codes(f, "zone") == GamutFile.get_mesh_label(f, "zone")
+            @test GamutFile.get_mesh_label(f, "zone"; row=1) == GamutFile.get_mesh_label(f, "zone")
             for name in ("p", "mach")                              # a value is never cut to a code
                 e = try GamutFile.get_mesh_label(f, name); nothing catch x; x end
                 @test e isa GamutError && e.message == "no mesh label $(repr(name))"
@@ -241,6 +242,15 @@ mktempdir() do tmp
                 x
             end
             @test e isa GamutError && e.rule == "E5"
+            # A known member may come without its geometry, but not with cells alone.
+            e = try
+                GamutFile.add_runs!(s, Dict("member" => ["b"], "mach" => [1.0]); points=[nothing],
+                                 cells=[(UInt8[5], [0, 3], [0, 1, 2])])
+                nothing
+            catch x
+                x
+            end
+            @test e isa GamutError && occursin("points", e.message)
         end
         GamutFile.open(p; mode="a") do s
             GamutFile.add_run!(s, Dict("member" => "b", "mach" => 5.0); fields=Dict("p" => zeros(9)),
@@ -594,6 +604,28 @@ mktempdir() do tmp
             @test all(GamutFile.get_scalar(f, x) == a for x in names[2:end])
             read = [Threads.@spawn(GamutFile.describe(f, names[1 + i % 4])["units"]) for i in 1:200]
             @test all(fetch(t) == "1" for t in read)
+        end
+    end
+
+    @testset "closing waits for the runs other tasks add" begin
+        for rep in 1:20
+            p = joinpath(tmp, "closing$rep.gamut")
+            s = GamutFile.create(p; writer="tests", parameters=Dict("a" => "1"), scalars=Dict("b" => "1"))
+            done = Threads.Atomic{Int}(0)
+            tasks = [Threads.@spawn(try
+                for i in 1:100
+                    GamutFile.add_run!(s, Dict("a" => Float64(i), "b" => Float64(i)))
+                    Threads.atomic_add!(done, 1)
+                end
+            catch x
+                x isa GamutError && occursin("closed", x.message) || rethrow()
+            end) for _ in 1:4]
+            close(s)
+            foreach(wait, tasks)
+            GamutFile.open(p) do f
+                @test f.row_count == done[]
+                @test GamutFile.get_parameter(f, "a") == GamutFile.get_scalar(f, "b")
+            end
         end
     end
 

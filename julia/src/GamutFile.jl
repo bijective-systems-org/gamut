@@ -321,9 +321,11 @@ end
 # A refused close (a shared mesh never set, a model file without a model)
 # keeps the study open to fix and close again.
 function Base.close(s::Study)
-    s.handle == C_NULL && return nothing
-    @mes gamut_close (Ptr{Cvoid},) s.handle
-    s.handle = C_NULL
+    @lock s.turn begin                  # after the runs another task is adding
+        s.handle == C_NULL && return nothing
+        @mes gamut_close (Ptr{Cvoid},) s.handle
+        s.handle = C_NULL
+    end
     s.remove_on_close && isfile(s.path) && rm(s.path)
     return nothing
 end
@@ -331,9 +333,11 @@ end
 # Releases the file without finishing it; with `remove`, deletes a file
 # this handle created. For giving up after an error.
 function abandon(s::Study, remove::Bool)
-    s.handle == C_NULL && return nothing
-    h, s.handle = s.handle, C_NULL
-    ccall(sym(:gamut_abandon), Cvoid, (Ptr{Cvoid}, Cint), h, remove ? 1 : 0)
+    @lock s.turn begin
+        s.handle == C_NULL && return nothing
+        h, s.handle = s.handle, C_NULL
+        ccall(sym(:gamut_abandon), Cvoid, (Ptr{Cvoid}, Cint), h, remove ? 1 : 0)
+    end
     return nothing
 end
 
@@ -689,9 +693,9 @@ function commit_alone!(s::Study, n, columns, fields, points, cells, mesh_labels)
         first = ndims(vals) > 1 ? size(vals, 1) : 0
         @mes gamut_batch_values (Ptr{Cvoid}, Cstring, Cint, Ptr{Cvoid}, Int64, Int64) h cs(name) DTYPE[eltype(buf)] pointer(buf) first length(buf)
     end
-    given(x) = x !== nothing && !isempty(x)
-    if points === nothing && (cells !== nothing && any(given, cells) ||
-                              mesh_labels !== nothing && any(given, mesh_labels))
+    given(x, i) = x !== nothing && i <= length(x) && x[i] !== nothing && !isempty(x[i])
+    if any(i -> (points === nothing || i <= length(points) && points[i] === nothing) &&
+                (given(cells, i) || given(mesh_labels, i)), 1:n)
         throw(GamutError("", "cells and mesh labels come with a run's points; give the points too, or " *
                              "leave them out when the run uses the mesh the file has"))
     end
@@ -973,7 +977,8 @@ end
 
 function get_mesh_label(s::Study, name; row=nothing)
     get(describe(s, name), "kind", "") == "mesh_label" || throw(GamutError("", "no mesh label $(repr(string(name)))"))
-    return read(s, name, one_row(row), nothing, Int64; squeeze=false)
+    out = read(s, name, one_row(row), nothing, Int64; squeeze=false)
+    return row !== nothing && s.mesh_kind == "shared" ? out[1, :] : out
 end
 
 """    categories(study, name)    The category table of a label or mesh label: code c names entry c + 1."""
@@ -1233,7 +1238,8 @@ function save end
 
 The model's answers, computed by the application's software for its type.
 `inputs` maps each input the model reads to its values, rows first (rows ×
-length for an array); `wanted` lists `(output, "values")`, `(output, "std")`,
+length for an array). A label comes as its codes, counted from 0 in the
+order of its categories in the model file, never as names. `wanted` lists `(output, "values")`, `(output, "std")`,
 `(output, "quantile", q)` or `(output, "derivative", name)`. Returns a Dict
 from each output to a Dict of "values", "std", "quantiles" (a Dict from q)
 or "derivatives" (a Dict from name), as wanted: a value per row for a

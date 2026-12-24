@@ -176,9 +176,15 @@ const unsigned char* decode(const std::vector<int>& filters, unsigned mask, std:
           earlier ? static_cast<std::size_t>(compressBound(static_cast<uLong>(whole))) : whole;
       to.resize(cap);
       uLongf got = static_cast<uLongf>(cap);
-      if (uncompress(to.data(), &got, at, static_cast<uLong>(size)) != Z_OK ||
-          (!earlier && got != whole)) {
+      uLong used = static_cast<uLong>(size);
+      if (uncompress2(to.data(), &got, at, &used) != Z_OK || (!earlier && got != whole)) {
         *why = "does not inflate to its " + std::to_string(whole) + " bytes";
+        return nullptr;
+      }
+      // Bytes past the stream's end are another object's, which a rewrite of
+      // the chunk would give up with it.
+      if (used != size) {
+        *why = "is recorded as " + std::to_string(size) + " bytes and holds " + std::to_string(used);
         return nullptr;
       }
       size = static_cast<std::size_t>(got);

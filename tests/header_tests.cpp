@@ -427,7 +427,8 @@ void test_refusals_before_the_library() {
 // labels one, so it is refused wherever a name or text is given.
 void test_text_with_a_nul() {
   const std::string cut("ab\0cd", 5);
-  auto s = gamut::create("nul.gamut", "header tests");
+  // "nul" itself is a device to Windows, with any ending.
+  auto s = gamut::create("with_nul.gamut", "header tests");
   s.declare_parameter("x", "design", "1");
   s.declare_label("g", "categorical");
   CHECK(refused([&] { s.set_attribute("title", cut); }) == "error");
@@ -440,17 +441,17 @@ void test_text_with_a_nul() {
         }) == "error");
   s.add_run({{"x", 1.0}, {"g", "A"}});                              // the refused batches left nothing
   s.close();
-  const auto r = gamut::open("nul.gamut");
+  const auto r = gamut::open("with_nul.gamut");
   CHECK(r.row_count() == 1 && r.categories("g") == std::vector<std::string>{"A"});
   CHECK(refused([&] { r.get_parameter<double>(std::string("x\0y", 3)); }) == "error");
   CHECK(refused([&] { r.select(std::string("x > 0\0 and x > 5", 17)); }) == "error");
   CHECK(refused([&] { gamut::create(std::string("cut.gamut\0x", 11), "header tests"); }) == "error");
   CHECK(!std::filesystem::exists("cut.gamut"));
   // A fixed-width field, padded with them, names what it did.
-  auto padded = gamut::create("nul.gamut2", std::string("tests\0\0\0", 8));
+  auto padded = gamut::create("with_nul.gamut2", std::string("tests\0\0\0", 8));
   padded.declare_label("g", "categorical", {std::string("A\0\0\0", 4)});
   padded.close();
-  CHECK(gamut::open("nul.gamut2").categories("g") == std::vector<std::string>{"A"});
+  CHECK(gamut::open("with_nul.gamut2").categories("g") == std::vector<std::string>{"A"});
 }
 
 // The library's numbers read alike whatever locale the program set, one with a
@@ -582,6 +583,14 @@ void test_constant_beyond_float32() {
   CHECK(gamut_set_constant(f, "k", "1", GAMUT_FLOAT32, 1e300, 0, &e) != 0);
   CHECK(std::string(e.rule) == "E4");
   CHECK(gamut_set_constant(f, "k", "1", GAMUT_FLOAT32, 1e30, 0, &e) == 0);
+  // Text in another encoding is refused when given; the file it made was invalid.
+  const char* const latin = "\xB0" "C";
+  CHECK(gamut_units_valid(latin) == 0 && gamut_units_valid("\xC2\xB0" "C") == 1);
+  CHECK(gamut_set_constant(f, "t", latin, GAMUT_FLOAT64, 1.0, 0, &e) != 0);
+  CHECK(std::string(e.rule) == "E7");
+  gamut_file* g = nullptr;
+  CHECK(gamut_create("latin.gamut", latin, "", "", &g, &e) != 0);
+  CHECK(std::string(e.rule) == "E3" && !std::filesystem::exists("latin.gamut"));
   gamut_abandon(f, 1);
 }
 
@@ -607,6 +616,16 @@ void test_evaluation_through_the_c_interface() {
     const char* reads[] = {"alpha"};
     CHECK(ok(gamut_add_model(f, "fit", "linear", reads, 1, numbers, "", &e)));
     gamut_tree_free(numbers);
+    // An int8 array is read back as booleans, so it holds no other number.
+    const signed char counts[] = {0, 3};
+    const std::int64_t shape[] = {2};
+    gamut_tree* small = nullptr;
+    CHECK(ok(gamut_tree_new(&small, &e)));
+    if (gamut_tree_set_array(small, "counts", GAMUT_INT8, counts, 2, 1, shape, &e) == 0) {
+      CHECK(gamut_add_model(f, "small", "linear", reads, 1, small, "", &e) != 0);
+    }
+    CHECK(std::string(e.rule) == "E18");
+    gamut_tree_free(small);
     CHECK(ok(gamut_close(f, &e)));
   }
   const gamut::Study model = gamut::open("lift_model.gamut");

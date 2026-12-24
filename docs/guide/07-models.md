@@ -214,7 +214,7 @@ classdef Polynomial
         end
 
         function numbers = save(m)
-            numbers = struct('coefficients', m.Coefficients);
+            numbers = struct('coefficients', m.Coefficients(:));
         end
 
         function out = call(m, inputs, wanted)
@@ -243,9 +243,18 @@ by name, `gamut.registerModelType('Polynomial')`, before the first
 with no trace of the first: [`evaluate_model.m`](https://github.com/bijective-systems-org/gamut/blob/main/examples/matlab/evaluate_model.m)
 evaluates the file the Python program writes, and prints the same line.
 
+A model file stores a vector without an orientation. MATLAB's `load`
+gets every vector as a column, also one that `save` gave as a row, such
+as `mu = mean(X)`. Give it its shape again in `load`
+(`mu = numbers.mu(:).'`): `(X - mu)./sd` with columns gives other
+numbers. `addModel` warns of a row vector; save `mu(:)` to say that
+`load` handles it.
+
 `call` receives each input the model reads, an array with a value per row
 (rows × length for an [array](#an-input-of-many-values)), and the list of
-what is wanted. Each item names an output and what is
+what is wanted. A label comes as its codes, int64, counted from 0 in the
+order of its categories in the model file: with the categories `clean` and
+`flap`, compare with 1, never with `"flap"`. Each item names an output and what is
 wanted of it: its values, its spread, a quantile or a derivative. A model
 file asks for a spread or a derivative by declaring it as a result, as a
 data file does ([uncertainty](06-uncertainty-and-gradients.md)).

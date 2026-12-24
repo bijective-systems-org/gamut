@@ -383,6 +383,7 @@ std::unique_ptr<Writer> Writer::create(const std::string& path,
     need(!(mesh_kind == "changing" && per == "fixed"), "E6",
          "a changing mesh changes per run or per group, never fixed");
   }
+  need(valid_utf8(writer_name), "E3", "writer is not valid UTF-8");
   std::unique_ptr<Writer> w(new Writer());
   // The whole path now: the file made here is the one removed if it cannot
   // be finished, wherever the program's current folder is by then.
@@ -660,7 +661,9 @@ void Writer::set_note(const std::string& key, const AttrValue& value) {
              "; keep a longer text in a file of its own, or as a private record", key);
   }
   file_->make_group("/notes");
-  file_->replace_attr("/notes", key, value);
+  // A note is not a boolean (spec section 9.2): 1 or 0.
+  file_->replace_attr("/notes", key,
+                      value.kind() == AttrValue::Kind::Bool ? AttrValue::integer(value.as_bool()) : value);
 }
 
 void Writer::set_private(const std::string& name, const std::vector<unsigned char>& bytes) {
@@ -784,6 +787,8 @@ void Writer::declare_result(const Result& r) {
     need(!r.served(), "E16", path + ": a data file stores its results", path);
   }
   const Relation& rel = r.relation;
+  need(valid_utf8(rel.method), "E3", path + ": method is not valid UTF-8", path);
+  need(valid_utf8(r.vector), "E3", path + ": vector is not valid UTF-8", path);
   need(rel.statistic.empty() || rel.statistic == "std" || rel.statistic == "quantile",
        "E12", path + ": statistic is std or quantile", path);
   need(!rel.q || rel.statistic == "quantile", "E12",

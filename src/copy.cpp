@@ -1,6 +1,7 @@
 #include "copy.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cstring>
 #include <filesystem>
 #include <functional>
@@ -606,55 +607,76 @@ CodeMaps check_same(const Reader& dst, const Reader& src) {
   auto same_kind = [&](const void* q, const std::string& name, const char* kind) {
     if (q == nullptr) differ("what " + name + " is (a " + kind + " in the source only)", name);
   };
+  // Each attribute with its value in the destination and in the source: the
+  // first that differs is named with both.
+  using Values = std::vector<std::array<std::string, 3>>;
+  auto same = [&](const std::string& what, const std::string& path, const Values& values) {
+    for (const auto& v : values) {
+      if (v[1] == v[2]) continue;
+      auto shown = [](const std::string& x) { return x.empty() ? std::string("none") : "\"" + x + "\""; };
+      differ("the " + v[0] + " of " + what + " (the destination's is " + shown(v[1]) + ", the source's " +
+                 shown(v[2]) + ")", path);
+    }
+  };
   for (const auto& p : s.parameters) {
     const Parameter* q = d.parameter(p.name);
     same_kind(q, p.name, "parameter");
-    if (q->role != p.role || q->units != p.units || q->dtype != p.dtype ||
-        q->run_group != p.run_group) {
-      differ("the parameter " + p.name + " (role, units, dtype or run group)", p.name);
-    }
+    same("the parameter " + p.name, p.name, {{"role", q->role, p.role}, {"units", q->units, p.units},
+                  {"dtype", dtype_name(q->dtype), dtype_name(p.dtype)},
+                  {"run group", q->run_group, p.run_group}});
   }
   for (const auto& a : s.arrays) {
     const Array* q = d.array(a.name);
     same_kind(q, a.name, "array");
-    if (q->role != a.role || q->units != a.units || q->dtype != a.dtype || q->length != a.length) {
-      differ("the array " + a.name + " (role, units, dtype or length)", a.name);
-    }
+    same("the array " + a.name, a.name, {{"role", q->role, a.role}, {"units", q->units, a.units},
+                  {"dtype", dtype_name(q->dtype), dtype_name(a.dtype)},
+                  {"length", std::to_string(q->length), std::to_string(a.length)}});
   }
   for (const auto& l : s.labels) {
     same_kind(d.label(l.name), l.name, "label");
-    if (d.label(l.name)->role != l.role) differ("the role of the label " + l.name, l.name);
+    same("the label " + l.name, l.name, {{"role", d.label(l.name)->role, l.role}});
   }
   for (const auto& r : s.results) {
-    const Result* q = d.result(result_path(r));
-    same_kind(q, result_path(r), "result");
+    const std::string name = result_path(r);
+    const Result* q = d.result(name);
+    same_kind(q, name, "result");
     const Relation& a = q->relation;
     const Relation& b = r.relation;
-    if (q->where != r.where || q->units != r.units || q->dtype != r.dtype ||
-        q->vector != r.vector || q->axis != r.axis || a.of != b.of ||
-        a.statistic != b.statistic || a.q != b.q || a.method != b.method ||
-        a.with_respect_to != b.with_respect_to || a.axis != b.axis) {
-      differ(result_path(r) + " (location, units, dtype, relation or vector)", result_path(r));
-    }
+    auto number = [](const std::optional<double>& x) { return x ? format_f64_17(*x) : std::string(); };
+    same(name, name, {{"location", q->where, r.where}, {"units", q->units, r.units},
+                {"dtype", dtype_name(q->dtype), dtype_name(r.dtype)},
+                {"vector", q->vector, r.vector}, {"axis", q->axis, r.axis},
+                {"relation's of", a.of, b.of}, {"statistic", a.statistic, b.statistic},
+                {"q", number(a.q), number(b.q)}, {"method", a.method, b.method},
+                {"with_respect_to", a.with_respect_to, b.with_respect_to}, {"axis", a.axis, b.axis}});
   }
   for (const auto& c : s.constants) {
     const Constant* q = d.constant(c.name);
     same_kind(q, c.name, "constant");
+    same("the constant " + c.name, c.name, {{"units", q->units, c.units}, {"dtype", dtype_name(q->dtype), dtype_name(c.dtype)}});
     // Compared bit for bit, so a NaN constant equals itself.
-    if (q->units != c.units || q->dtype != c.dtype ||
-        std::memcmp(&q->f, &c.f, sizeof c.f) != 0 || q->i != c.i) {
-      differ("the constant " + c.name, c.name);
+    if (std::memcmp(&q->f, &c.f, sizeof c.f) != 0 || q->i != c.i) {
+      auto value = [](const Constant& x) {
+        return x.dtype == DType::Int64 ? std::to_string(x.i) : format_f64_17(x.f);
+      };
+      differ("the constant " + c.name + " (the destination's is " + value(*q) + ", the source's " +
+                 value(c) + ")", c.name);
     }
   }
   if (d.generalisation_group != s.generalisation_group) differ("their generalisation group", "");
   const Mesh& dm = d.mesh;
   const Mesh& sm = s.mesh;
-  if (dm.kind != sm.kind || dm.per != sm.per) differ("their mesh (kind or per)", "mesh");
-  if (sm.kind.empty()) return maps;
-  if (dm.coordinate_units != sm.coordinate_units || dm.coordinate_dtype != sm.coordinate_dtype ||
-      dm.axes != sm.axes) {
-    differ("their coordinates (units, dtype or axes)", "coordinates");
+  auto mesh = [](const Mesh& m) {
+    if (m.kind.empty()) return std::string("no mesh");
+    return m.kind + (m.per == "fixed" ? ", its geometry fixed" : ", a geometry per " + m.per);
+  };
+  if (dm.kind != sm.kind || dm.per != sm.per) {
+    differ("their mesh (the destination's is " + mesh(dm) + "; the source's is " + mesh(sm) + ")", "mesh");
   }
+  if (sm.kind.empty()) return maps;
+  same("the coordinates", "coordinates", {{"units", dm.coordinate_units, sm.coordinate_units},
+                       {"dtype", dtype_name(dm.coordinate_dtype), dtype_name(sm.coordinate_dtype)},
+                       {"axes", std::to_string(dm.axes), std::to_string(sm.axes)}});
   std::set<std::string> dl, sl;
   for (const auto& ml : dm.labels) dl.insert(mesh_label_path(ml) + (ml.category.empty() ? "" : "+"));
   for (const auto& ml : sm.labels) sl.insert(mesh_label_path(ml) + (ml.category.empty() ? "" : "+"));
