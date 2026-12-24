@@ -14,13 +14,16 @@
 #include <gamut/gamut.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
-#include <cstdlib>
 #include <functional>
 #include <initializer_list>
+#include <limits>
+#include <locale>
 #include <map>
 #include <mutex>
 #include <optional>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
@@ -86,6 +89,31 @@ inline std::vector<const char*> pointers(const std::vector<std::string>& items) 
   std::vector<const char*> out;
   for (const std::string& s : items) out.push_back(text(s));
   return out;
+}
+
+// A number the library wrote as text. strtod would read it in the process's C
+// locale, where "0.975" is 0 if the decimal mark is a comma; a 3.0.0 library
+// wrote that mark itself, so a comma is taken as a point.
+inline double number(const std::string& written) {
+  std::string s = written;
+  std::replace(s.begin(), s.end(), ',', '.');
+  // A stream reads neither word, and some report failure on a subnormal they read.
+  const std::string word = s.substr(s.find_first_not_of("+-") == 1 ? 1 : 0);
+  if (word == "inf" || word == "nan") {
+    const double v = word == "inf" ? std::numeric_limits<double>::infinity()
+                                   : std::numeric_limits<double>::quiet_NaN();
+    return s[0] == '-' ? -v : v;
+  }
+  std::istringstream in(s);
+  in.imbue(std::locale::classic());
+  double v = 0.0;
+  in >> v;
+  const bool subnormal = v != 0.0 && std::fabs(v) < std::numeric_limits<double>::min();
+  const bool read = subnormal || !in.fail();
+  in.clear();
+  if (!read || in.peek() != std::istringstream::traits_type::eof())
+    throw Error("", "the library gave \"" + written + "\" where a number belongs");
+  return v;
 }
 
 // Whether an array of this shape holds n values.
@@ -471,7 +499,7 @@ class Study {
     Related out;
     for (size_t i = 0; i < kinds.size(); ++i) {
       if (kinds[i] == "std") out.std_dev = names[i];
-      else if (kinds[i] == "quantile") out.quantiles[std::strtod(keys[i].c_str(), nullptr)] = names[i];
+      else if (kinds[i] == "quantile") out.quantiles[detail::number(keys[i])] = names[i];
       else if (kinds[i] == "derivative") out.derivatives[keys[i]] = names[i];
       else if (kinds[i] == "vector") out.vector.push_back(names[i]);
     }

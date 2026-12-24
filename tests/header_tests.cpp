@@ -4,8 +4,12 @@
 // the errors, and calls from several threads at once.
 #include <algorithm>
 #include <chrono>
+#include <clocale>
 #include <cmath>
 #include <filesystem>
+#include <limits>
+#include <locale>
+#include <map>
 #include <stdexcept>
 #include <cstdint>
 #include <cstdio>
@@ -429,6 +433,46 @@ void test_text_with_a_nul() {
   CHECK(refused([&] { r.select(std::string("x > 0\0 and x > 5", 17)); }) == "error");
   CHECK(refused([&] { gamut::create(std::string("cut.gamut\0x", 11), "header tests"); }) == "error");
   CHECK(!std::filesystem::exists("cut.gamut"));
+}
+
+// The library's numbers read alike whatever locale the program set, one with a
+// decimal comma included, and the comma an older library wrote reads too.
+void test_numbers_in_a_comma_locale() {
+  auto numbers = [] {
+    using gamut::detail::number;
+    const double inf = std::numeric_limits<double>::infinity();
+    CHECK(number("0.975") == 0.975 && number("0,975") == 0.975 && number("-2.5e-3") == -0.0025);
+    CHECK(number("0") == 0.0 && number("1") == 1.0 && number("1234567.5") == 1234567.5);
+    CHECK(number("inf") == inf && number("-inf") == -inf && std::isnan(number("nan")));
+    CHECK(number("4.9406564584124654e-324") == std::numeric_limits<double>::denorm_min());
+    CHECK(number("1.7976931348623157e+308") == std::numeric_limits<double>::max());
+    for (const char* bad : {"", "-", "x", "0.975x", "1.234.5", "1e999"})
+      CHECK(refused([&] { number(bad); }) == "error");
+  };
+  numbers();
+  const std::string before = std::setlocale(LC_ALL, nullptr);
+  const char* set = nullptr;
+  for (const char* name : {"de_DE.UTF-8", "de_DE.utf8", "fr_FR.UTF-8", "de-DE", "German_Germany.1252"})
+    if (!set) set = std::setlocale(LC_ALL, name);
+  if (!set || std::localeconv()->decimal_point[0] != ',') {
+    std::printf("SKIPPED: the comma-locale test, as this machine has no de_DE or fr_FR locale\n");
+    std::setlocale(LC_ALL, before.c_str());
+    return;
+  }
+  const std::locale global = std::locale::global(std::locale(set));    // C++ streams' default too
+  numbers();
+  {
+    auto s = gamut::create("comma.gamut", "header tests");
+    s.declare_scalar("cl", "1");
+    s.declare_scalar("cl_p97", "1", gamut::quantile_of("cl", 0.975));
+    s.declare_scalar("cl_low", "1", gamut::quantile_of("cl", 1e-310));
+    s.add_run({{"cl", 1.5}, {"cl_p97", 2.5}, {"cl_low", 0.5}});
+    s.close();
+  }
+  const auto related = gamut::open("comma.gamut").related("cl");
+  CHECK((related.quantiles == std::map<double, std::string>{{0.975, "cl_p97"}, {1e-310, "cl_low"}}));
+  std::locale::global(global);
+  std::setlocale(LC_ALL, before.c_str());
 }
 
 }  // namespace
@@ -869,6 +913,7 @@ int main() {
   test_geometry_per_run_and_members();
   test_refusals_before_the_library();
   test_text_with_a_nul();
+  test_numbers_in_a_comma_locale();
   test_calls_from_several_threads();
   test_evaluation_through_the_c_interface();
   test_nearest_through_the_c_interface();
