@@ -523,8 +523,17 @@ class Study {
     stored_as<T>(name);
     return read<T>(name, rows, values);
   }
+  // An int64 value a double cannot hold is refused rather than rounded.
   std::vector<double> get_scalar(const std::string& name, const Selection& rows = all) const {
-    return read<double>(name, rows, all).values;
+    if (name != "row" && described(name, "dtype") != "int64") return read<double>(name, rows, all).values;
+    std::vector<double> out;
+    for (const int64_t v : read<int64_t>(name, rows, all).values) {
+      const double d = static_cast<double>(v);
+      if (d >= 9223372036854775808.0 || static_cast<int64_t>(d) != v)
+        throw Error("E4", name + ": " + std::to_string(v) + " is not exact as a double; read it as int64_t");
+      out.push_back(d);
+    }
+    return out;
   }
   std::vector<std::string> get_label(const std::string& name, const Selection& rows = all) const {
     gamut_error e{};
@@ -576,6 +585,8 @@ class Study {
   }
   std::vector<int64_t> get_mesh_label(const std::string& name,
                                       std::optional<int64_t> row = std::nullopt) const {
+    // Read as integers, any other values would be cut to them.
+    if (described(name, "kind") != "mesh_label") throw Error("", "no mesh label \"" + name + "\"");
     return read<int64_t>(name, one(row), all).values;
   }
   // Any name, as any element type: the general read the others use.
@@ -640,14 +651,19 @@ class Study {
                                        r.q.value_or(0.0), "", text(r.with_respect_to), text(r.axis), "",
                                        -1, "", "", &e), e);
   }
+  // One entry of what describe says about a name, or "".
+  std::string described(const std::string& name, const char* key) const {
+    const std::map<std::string, std::string> d = describe(name);
+    const auto it = d.find(key);
+    return it == d.end() ? std::string() : it->second;
+  }
   // Refuses to read `name` as T unless T holds its stored type exactly.
   template <class T>
   void stored_as(const std::string& name) const {
     static_assert(std::is_same_v<T, double> || std::is_same_v<T, int64_t>,
                   "a parameter, array or constant is read as double or int64_t");
-    const auto d = describe(name);
-    const auto it = d.find("dtype");
-    const std::string stored = it == d.end() ? "float64" : it->second;
+    const std::string given = described(name, "dtype");
+    const std::string stored = given.empty() ? "float64" : given;
     const bool fits = std::is_same_v<T, int64_t> ? stored == "int64" : stored != "int64";
     if (!fits)
       throw Error("", name + " is stored as " + stored + "; read it as " +

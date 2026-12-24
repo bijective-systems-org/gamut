@@ -195,6 +195,8 @@ void test_shared_fixed_and_append() {
   CHECK(p.values == points);
   CHECK(s.get_cells().connectivity == cells.connectivity);
   CHECK(s.get_mesh_label("surface") == wall);
+  CHECK(refused([&] { s.get_mesh_label("p"); }) == "error");        // a field's values are not cut to codes
+  CHECK(refused([&] { s.get_mesh_label("gamma"); }) == "error");
   CHECK(s.categories("surface")[1] == "wall");
   CHECK(gamut::validate("shared.gamut").ok);
   // A reader does not write.
@@ -331,6 +333,18 @@ void test_integers_batches_and_reads() {
   CHECK(s.get_scalar("cl", std::vector<int64_t>{}).empty());       // no positions, no values
   CHECK(s.describe("t")["run_group"] == "run");
   CHECK((s.select("run == b") == std::vector<int64_t>{2, 3}));
+  CHECK((s.get_scalar("n", {4}) == std::vector<double>{5}));       // an exact integer as a double
+  CHECK((s.get_scalar("row", {0, 1}) == std::vector<double>{0, 1}));
+  {
+    auto w = gamut::create("wide.gamut", "header tests");
+    w.declare_parameter<int64_t>("n", "design", "1");
+    w.add_runs({{"n", std::vector<int64_t>{(int64_t{1} << 53) + 1, int64_t{1} << 60, INT64_MAX}}});
+    w.close();
+    const auto wide = gamut::open("wide.gamut");
+    CHECK(refused([&] { wide.get_scalar("n"); }) == "E4");         // refused, never rounded
+    CHECK(refused([&] { wide.get_scalar("n", {2}); }) == "E4");
+    CHECK((wide.get_scalar("n", {1}) == std::vector<double>{std::ldexp(1.0, 60)}));
+  }
   const gamut::Array<double> cl = s.get_field("cl");               // any name reads as an array
   double total = 0;
   for (double v : cl) total += v;
