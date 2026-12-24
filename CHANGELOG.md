@@ -1,5 +1,85 @@
 # Changelog
 
+## Unreleased
+
+Nothing in either file format changes. Most entries refuse a value that
+3.0.0 stored, read or reported wrongly without a word.
+
+### Reading and writing
+
+- Numbers written as text (bounds, quantiles, notes) and those in a
+  `where` condition keep a decimal point whatever the process's locale. In a
+  locale with a decimal comma, `related` failed in Python and `select`
+  refused `x > 0.25`. Compile C++ programs again with the new header:
+  built with the 3.0.0 header, `related` would read `0.975` as 0 in such a
+  locale.
+- A finite value that a result declared float32 could hold only as infinity
+  is refused (E4).
+- A model, mesh or private record that does not fit on the disk now says
+  what became of the file.
+
+### Python
+
+- Masked arrays with a masked value are refused; the fill value under the
+  mask was stored as data. A single `numpy.ma.masked` result stays NaN.
+- Labels and other text given as bytes, as h5py reads them, are taken as
+  UTF-8. They were stored as `b'x'`; runs appended to such a file with the
+  label `x` make a second category.
+- `pandas.NA` as a label is refused, as None and NaN are, and so are two
+  DataFrame columns of one name; the last one was stored.
+- Where a label's names are numbers, an integer that is another name's code
+  is refused; give names as text.
+- Cell types, offsets, connectivity, mesh labels and counts are refused
+  when an integer cannot hold them; they were cut or wrapped. So are mesh
+  labels of several columns, and `points`, `cells` or `mesh_labels` that are
+  not one per run with a geometry per group.
+- A model-data key holding "/" is refused, as one array could replace
+  another; nest a dictionary instead.
+- `GamutError` can be pickled, so it reaches the parent of a worker process.
+- An interrupt as a study closes no longer ends the process.
+
+### Command line and VTK
+
+- `gamut append` refuses a document whose units, roles, constants, mesh or
+  other declarations are not the file's; it stored the values as if in the
+  file's units. Units are compared as text: write `m/s` as the file does.
+- `gamut build` and `append` check each run's field files against its own
+  mesh on a changing mesh, refuse a repeated name and an integer no float64
+  equals, and store int64 parameters. Line numbers count blank lines.
+- `gamut get` refuses coordinates and unselected mesh labels in a CSV of
+  runs, applies `--zone` to them, and writes int64 values exactly.
+  `--where ""` and `--zone ""` are errors; an empty condition selected every
+  run. Outputs have a new file's permissions, or those of the file replaced.
+- CSV and JSON are UTF-8 on every system, with or without a byte order mark.
+- `gamut-vtk import` refuses integer arrays of several components and files
+  VTK could read only in part, and with `--parameters` reads files only from
+  the folder given.
+- `gamut-vtk export` gives each run its own file when names collide, keeps
+  vector components on their axes, no longer overwrites a field named like a
+  vector, and reports what it leaves out.
+- `gamut-vtk` reports a missing folder, a multiblock file or an unusable
+  output as a problem, also under `--json`.
+
+### MATLAB, Julia, C++ and Rust
+
+- MATLAB: complex values are refused; their imaginary part was dropped.
+  `getPoints` refuses several rows; it returned the first one's points.
+- MATLAB: undefined categorical and missing string labels, char matrices
+  and 2-D cells of model text are refused.
+- MATLAB: `'precision'` applies to parameters and arrays, where it was
+  ignored; one named int64 takes integer classes. A fractional `axes` or
+  `nNodes` is refused, and `run_group`, `round_bits` and `with_respect_to`
+  are refused with the MATLAB spelling.
+- MATLAB, C++: text with a NUL inside it is refused; it was cut there.
+- MATLAB, Julia: group geometries that are not one per run are refused.
+- Julia: model-data keys holding "/", text matrices in model data and a
+  missing label given to `evaluate` are refused. A text column whose type
+  admits `missing` is accepted when none is.
+- C++, Rust: `add_runs` refuses an array whose shape does not hold its
+  values.
+- Every language: `get_mesh_label` refuses a name that is not a mesh label,
+  and `get_scalar` an integer that a float64 cannot hold.
+
 ## 3.0.0 (2026-12-21)
 
 ### Choose the file format
