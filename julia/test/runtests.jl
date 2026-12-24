@@ -192,6 +192,12 @@ mktempdir() do tmp
             types, offsets, conn = GamutFile.get_cells(f)
             @test types == cells[1] && offsets == cells[2] && conn == cells[3]   # 0-based nodes
             @test GamutFile.get_mesh_label(f, "zone") == [0, 0, 0, 1, 1, 1]
+            @test GamutFile.get_label_codes(f, "zone") == GamutFile.get_mesh_label(f, "zone")
+            for name in ("p", "mach")                              # a value is never cut to a code
+                e = try GamutFile.get_mesh_label(f, name); nothing catch x; x end
+                @test e isa GamutError && e.message == "no mesh label $(repr(name))"
+                @test_throws GamutError GamutFile.get_label_codes(f, name)
+            end
             @test GamutFile.categories(f, "zone") == ["inlet", "wall"]
             @test_throws GamutError GamutFile.categories(f, "mach")
             @test GamutFile.related(f, "u")["vector"] == ["u"]
@@ -265,6 +271,20 @@ mktempdir() do tmp
         GamutFile.open(p) do f
             @test GamutFile.related(f, "cl")["derivatives"] ==
                   Dict("coordinates:x" => "dcl_dx", "coordinates:y" => "dcl_dy")
+        end
+    end
+
+    @testset "an integer is read as a float only when it is exact" begin
+        p = joinpath(tmp, "wide_integers.gamut")
+        GamutFile.create(p; writer="t", parameters=Dict("n" => (units="1", dtype="int64"))) do s
+            GamutFile.add_runs!(s, Dict("n" => [2^60, 2^53 + 1, typemax(Int64)]))
+        end
+        GamutFile.open(p) do f
+            @test GamutFile.get_scalar(f, "n"; rows=1) === 2.0^60
+            for rows in (nothing, 2, 3)
+                e = try GamutFile.get_scalar(f, "n"; rows); nothing catch x; x end
+                @test e isa GamutError && e.rule == "E4"
+            end
         end
     end
 

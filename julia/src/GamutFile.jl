@@ -815,7 +815,11 @@ result_type(s, name) = get(describe(s, name), "dtype", "") == "float32" ? Float3
 get_row_ids(s::Study; rows=nothing) = read(s, "row", rows, nothing, Int64)
 get_parameter(s::Study, name; rows=nothing) =
     read(s, name, rows, nothing, get(describe(s, name), "dtype", "") == "int64" ? Int64 : Float64)
-get_label_codes(s::Study, name; rows=nothing) = read(s, name, rows, nothing, Int64)
+# Read as integers, the values of any other name would be cut to them.
+function get_label_codes(s::Study, name; rows=nothing)
+    get(describe(s, name), "kind", "") in ("label", "mesh_label") || throw(GamutError("", "no label $(repr(string(name)))"))
+    return read(s, name, rows, nothing, Int64)
+end
 """
     get_array(study, name; rows=nothing, values=nothing)
 
@@ -824,7 +828,9 @@ alone); `values` selects among them.
 """
 get_array(s::Study, name; rows=nothing, values=nothing) =
     read(s, name, rows, values, get(describe(s, name), "dtype", "") == "int64" ? Int64 : Float64)
-get_scalar(s::Study, name; rows=nothing) = read(s, name, rows, nothing, result_type(s, name))
+get_scalar(s::Study, name; rows=nothing) =
+    get(describe(s, name), "dtype", "") == "int64" ? float64_exactly(read(s, name, rows, nothing, Int64), name) :
+        read(s, name, rows, nothing, result_type(s, name))
 
 """
     outside(study, name; rows=nothing)
@@ -917,7 +923,10 @@ function get_field(s::Study, name; rows=nothing, nodes=nothing, cells=nothing)
     return read(s, name, rows, sites, result_type(s, name); squeeze=s.mesh_kind != "changing")
 end
 
-get_mesh_label(s::Study, name; row=nothing) = read(s, name, one_row(row), nothing, Int64; squeeze=false)
+function get_mesh_label(s::Study, name; row=nothing)
+    get(describe(s, name), "kind", "") == "mesh_label" || throw(GamutError("", "no mesh label $(repr(string(name)))"))
+    return read(s, name, one_row(row), nothing, Int64; squeeze=false)
+end
 
 """    categories(study, name)    The category table of a label or mesh label: code c names entry c + 1."""
 function categories(s::Study, name)
