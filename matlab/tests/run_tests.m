@@ -607,6 +607,22 @@ m.close();
 refuses(@() gamut.evaluate(bad, struct('a', [1; 2; 3], 'g', undefined)), 'gamut:E5', ...
     'an undefined categorical label to evaluate');
 delete(bad);
+% One geometry per run for a group's members too: a list of another length
+% pairs them wrongly.
+w = gamut.create(bad, 'writer', 'tests', 'mesh', 'shared', 'per', 'group:g', ...
+    'coordinates', struct('units', 'm', 'axes', 2), 'parameters', struct('a', '1'), 'labels', struct('g', 'group'));
+w.setMesh([], one_cell, struct(), 3);
+members = struct('a', [1; 2; 3], 'g', {{'A'; 'A'; 'B'}});
+for given = {{tri, tri, tri + 1, tri + 2}, {tri, tri}, {tri}}
+    refuses(@() w.addRuns(members, 'points', given{1}), 'gamut:E5', 'geometries that are not one per run');
+end
+w.addRuns(members, 'points', {tri, [], tri + 1});
+w.addRuns(members);
+w.close();
+r = gamut.open(bad);
+ok(isequal(r.getPoints(2), tri) && isequal(r.getPoints(6), tri + 1), 'a member''s points, given once');
+r.close();
+delete(bad);
 % MATLAB only: a string array and its missing element.
 w = gamut.create(bad, 'writer', 'tests', 'parameters', struct('a', '1'), 'labels', struct('g', 'categorical'));
 refuses(@() w.addRuns(struct('a', [1; 2], 'g', ["A"; missing])), 'gamut:E5', 'a missing string label');

@@ -435,7 +435,10 @@ classdef Study < handle
                 gamut_mex('batch_values', h, fn{k}, fields.(fn{k}));
             end
             if ~isempty(points)
+                onePerRun('cells', cells, n);
+                if iscell(meshLabels), onePerRun('meshLabels', meshLabels, n); end
                 if ~isempty(s.Group)
+                    onePerRun('points', points, n);
                     for i = 1:numel(groupNames)
                         if isempty(points{i}), continue; end
                         gamut_mex('geometry_begin', h);
@@ -458,6 +461,14 @@ classdef Study < handle
             ids = first + int64(0:n - 1);
         end
     end
+end
+
+function onePerRun(what, given, n)
+% A list of another length pairs its geometries with the wrong runs.
+if ~isempty(given) && numel(given) ~= n
+    error('gamut:E5', ['%s: %d given for %d runs; give one per run (points may be [] for a ' ...
+        'group member whose geometry is given already)'], what, numel(given), n);
+end
 end
 
 function c = cellAt(cells, i)
