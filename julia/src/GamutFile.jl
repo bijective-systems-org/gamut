@@ -652,8 +652,8 @@ function commit!(s::Study, n, columns, fields, points, cells, mesh_labels)
     group_names = nothing
     for (name, vals) in columns
         v = collect(vals)
-        if eltype(v) <: Union{AbstractString,Bool} || eltype(v) == Any && all(x -> x isa Union{AbstractString,Bool}, v)
-            names = String[x === true ? "true" : x === false ? "false" : string(x) for x in v]
+        if holds_names(v)
+            names = label_names(v, name)
             strs, ptrs = cstrings(names)
             GC.@preserve strs begin
                 @mes gamut_batch_names (Ptr{Cvoid}, Cstring, Ptr{Ptr{UInt8}}, Int64) h cs(name) ptrs length(ptrs)
@@ -704,6 +704,20 @@ function commit!(s::Study, n, columns, fields, points, cells, mesh_labels)
         @mes gamut_batch_commit (Ptr{Cvoid}, Ref{Int64}) h first
     end
     return collect(first[]:first[]+n-1)
+end
+
+# Whether a column holds names: text or Bools, and text as a table reader gives
+# it, in a type that also admits `missing`.
+holds_names(v) = eltype(v) <: Union{AbstractString,Bool} ||
+    eltype(v) <: Union{AbstractString,Missing} && eltype(v) !== Missing ||
+    eltype(v) == Any && all(x -> x isa Union{AbstractString,Bool}, v)
+
+# A label's names as text. string(missing) is the name "missing", so one
+# without a name is refused.
+function label_names(v, name)
+    any(x -> x === missing || x === nothing, v) &&
+        throw(GamutError("E5", "$name: a label is never missing; name it, or leave the run out"))
+    return String[string(x) for x in v]
 end
 
 # Values as one of the core's dtypes, kept as given (precision is the
@@ -1097,8 +1111,17 @@ function to_tree(numbers::AbstractDict)
     return t
 end
 
+# The C interface takes a path of keys, so a "/" in one would make two of it,
+# and replace what the first of them already holds.
+function one_key(k)
+    occursin('/', string(k)) && throw(GamutError("E8", "the model-data key $(repr(string(k))) is not a legal name: " *
+                                                       "a name holds no '/'; use a Dict within the Dict"))
+    return k
+end
+
 function fill_tree(t, prefix, d)
     for (k, v) in d
+        one_key(k)
         key = isempty(prefix) ? string(k) : "$prefix/$k"
         if v === nothing
             @mes gamut_tree_set_null (Ptr{Cvoid}, Cstring) t cs(key)
@@ -1114,7 +1137,9 @@ function fill_tree(t, prefix, d)
             @mes gamut_tree_set_dict (Ptr{Cvoid}, Cstring) t cs(key)
             fill_tree(t, key, v)
         elseif v isa AbstractArray && eltype(v) <: AbstractString
-            strs, ptrs = cstrings(vec(v))
+            ndims(v) == 1 || throw(GamutError("E18", "$key: text is stored as one list of strings, " *
+                                                     "not an array of $(ndims(v)) axes"))
+            strs, ptrs = cstrings(v)
             GC.@preserve strs begin
                 @mes gamut_tree_set_strings (Ptr{Cvoid}, Cstring, Ptr{Ptr{UInt8}}, Int64) t cs(key) ptrs length(ptrs)
             end
@@ -1256,7 +1281,7 @@ function evaluate(model_path::AbstractString, inputs; path=nothing, coordinates=
         try
             for (name, v) in given
                 if name in labels
-                    strs, ptrs = cstrings(String[string(x) for x in v])
+                    strs, ptrs = cstrings(label_names(v, name))
                     GC.@preserve strs @mes gamut_evaluation_names (Ptr{Cvoid}, Cstring, Ptr{Ptr{UInt8}}, Int64) ev[] cs(name) ptrs length(ptrs)
                 elseif name in arrays
                     int64 = get(describe(m, name), "dtype", "") == "int64"

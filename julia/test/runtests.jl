@@ -554,6 +554,53 @@ mktempdir() do tmp
         end
     end
 
+    @testset "model data keeps its keys and its shape, or is refused" begin
+        bad = joinpath(tmp, "keys.gamut")
+        # A "/" would make a path of the key, and "dense" replace what it held.
+        for (numbers, rule) in (Dict("dense/kernel" => [1.0]) => "E8",
+                                Dict("a" => Dict{String,Any}("b/c" => 1.0)) => "E8",
+                                Dict("names" => ["a" "b"; "c" "d"]) => "E18")
+            e = try
+                GamutFile.create_model(bad; writer="tests", parameters=Dict("x" => (units="1", lower=0.0, upper=1.0)),
+                                    scalars=Dict("y" => (units="1", model="fit", output="y"))) do s
+                    GamutFile.add_model!(s, "fit", Stored("test.stored", numbers), ["x"])
+                end
+                nothing
+            catch x
+                x
+            end
+            @test e isa GamutError && e.rule == rule && !isfile(bad)
+        end
+    end
+
+    @testset "a label is a name, never missing" begin
+        p = joinpath(tmp, "labels.gamut")
+        GamutFile.create(p; writer="tests", parameters=Dict("x" => "1"), labels=Dict("g" => "categorical")) do s
+            # As CSV and data frames give a column of text.
+            GamutFile.add_runs!(s, Dict("x" => [1.0, 2.0], "g" => Union{Missing,String}["u", "v"]))
+            for g in (["u", missing], Union{Missing,String}[missing, missing])
+                e = try GamutFile.add_runs!(s, Dict("x" => [1.0, 2.0], "g" => g)); nothing catch x; x end
+                @test e isa GamutError && e.rule == "E5"
+            end
+        end
+        @test GamutFile.open(f -> GamutFile.get_label(f, "g"), p) == ["u", "v"]
+        mp = joinpath(tmp, "label_model.gamut")
+        GamutFile.create_model(mp; writer="tests", parameters=Dict("x" => (units="1", lower=0.0, upper=9.0)),
+                            labels=Dict("g" => (role="categorical", categories=["u", "missing", "nothing"])),
+                            scalars=Dict("y" => (units="1", model="fit", output="y"))) do s
+            GamutFile.add_model!(s, "fit", Affine(["x"], [1.0], 0.5), ["x", "g"])
+        end
+        registered("test.affine", load_affine) do
+            for g in (["u", missing], ["u", nothing])        # never the names "missing" and "nothing"
+                e = try GamutFile.evaluate(mp, Dict("x" => [1.0, 2.0], "g" => g)); nothing catch x; x end
+                @test e isa GamutError && e.rule == "E5" && occursin("never missing", e.message)
+            end
+            out = GamutFile.evaluate(mp, Dict("x" => [1.0, 2.0], "g" => ["u", "missing"]))
+            @test GamutFile.get_label(out, "g") == ["u", "missing"]
+            close(out)
+        end
+    end
+
     @testset "a nearest table is stored and checked as data, never computed" begin
         mp = joinpath(tmp, "nearest.gamut")
         table = Dict{String,Any}("columns" => ["alpha"], "lower" => [0.0], "upper" => [10.0],

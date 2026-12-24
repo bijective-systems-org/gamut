@@ -496,6 +496,10 @@ mktempdir() do tmp
             @test_throws GamutError cooling(both; numbers=[:scale => [1.0], :scale => [2.0]])
             @test_throws GamutError cooling(both; numbers=Dict(:scale => [1.0], "scale" => [2.0]))
             @test rule(() -> X.create_contract(layout, "duct-model", 2, [cooling(both[1:1])], model_path)) == "M6"
+            # A "/" in a key would be read as a path, and one array lost to the other.
+            slashed = Dict("dense/kernel" => [1.0], "dense" => [2.0])
+            e = refusal(() -> X.create_contract(layout, "duct-model", 2, [cooling(both; numbers=slashed)], model_path))
+            @test e isa GamutError && occursin("dense/kernel", e.message) && !ispath(model_path)
             e = refusal(() -> X.create_contract(layout, "duct-model", 2,
                                                 [cooling(both; numbers=Dict("weights" => Float32.(WEIGHTS)))], model_path))
             @test e isa GamutError && occursin("nothing is converted", e.message)
