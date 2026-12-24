@@ -129,6 +129,22 @@ def test_both_formats_declare_themselves_in_one_attribute(tmp_path):
         gamut.open(str(runs_path))
 
 
+def test_a_mask_and_a_key_read_as_a_path_are_refused(tmp_path):
+    with exchange.new_study() as layout:
+        layout.set_rows(ROWS)
+        with pytest.raises(TypeError, match=r"speed: .*\(a mask would be dropped"):
+            layout.add_typed_quantity("speed", "m/s", np.ma.masked_array(SPEED, mask=SPEED == SPEED[0]))
+    with exchange.new_study() as layout:
+        layout.add_typed_quantity("speed", "m/s", np.empty(0))
+        layout.declare_input("speed", "condition", (0.5, 50.0))
+        layout.add_typed_quantity("heat_flux", "W m-2", np.empty(0))
+        numbers = {"dense/kernel": np.ones(2), "dense": np.zeros(1)}
+        with pytest.raises(ValueError, match="numbers dense/kernel: a key holds no '/'"):
+            layout.create_contract("m", 1, [exchange.Operation("m", "t", ["speed"], ["heat_flux"], numbers)],
+                                   tmp_path / "m.nc")
+    assert not (tmp_path / "m.nc").exists()
+
+
 def test_a_file_of_the_earlier_draft_is_refused(tmp_path):
     runs_path, _ = write_sources(tmp_path)
     with h5py.File(runs_path, "r+") as f:     # the draft's root marker in place of format

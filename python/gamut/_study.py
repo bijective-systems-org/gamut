@@ -36,6 +36,12 @@ def _label_spec(value: Any) -> dict:
     return dict(value)
 
 
+def _whole(name: Any) -> bool:
+    """Whether a category's name reads as an integer."""
+    text = name.decode("utf-8", "replace") if isinstance(name, bytes) else str(name)
+    return text.lstrip("+-").isdigit()
+
+
 def _axes(coordinates: Mapping[str, Any] | None) -> int:
     value = (coordinates or {}).get("axes", 3)
     if isinstance(value, bool) or not isinstance(value, (int, np.integer)):
@@ -107,6 +113,8 @@ class Study:
         self._per = ""
         self._axes = 3
         self._described: dict[str, dict[str, str]] = {}
+        # Labels whose table holds a name that reads as an integer.
+        self._numbered: set[str] = set()
         self._rows: int | None = None
         if not writing:
             self._mesh_kind = self._info("mesh_kind")
@@ -117,9 +125,17 @@ class Study:
     def close(self) -> None:
         """Finishes the file.  A refused close (a shared mesh never set, a
         model file without a model) keeps it open to fix and close again."""
-        if self._h is not None:
-            call("gamut_close", self._h)
-            self._h = None
+        if self._h is None:
+            return
+        # An interrupt can land between the core's return and the next line,
+        # and releasing the handle twice ends the process. The core clears the
+        # error first, so what `err` holds says how far it got.
+        err = _lib._Error(message=b"not called")
+        try:
+            call("gamut_close", self._h, err=err)
+        finally:
+            if not err.message:
+                self._h = None
 
     def _abandon(self, remove: bool) -> None:
         """Releases the file without finishing it; with `remove`, deletes a
@@ -196,7 +212,8 @@ class Study:
             if n_nodes is None:
                 raise GamutError("", "give the points, or n_nodes when the coordinates "
                                       "come with the runs")
-            call("gamut_geometry_points", h, _lib.GAMUT_FLOAT64, None, 0, int(n_nodes), self._axes)
+            call("gamut_geometry_points", h, _lib.GAMUT_FLOAT64, None, 0,
+                 _lib.int64_value(n_nodes, "n_nodes"), self._axes)
         self._stage_geometry(points, cells, labels or {}, nodes_hint=n_nodes)
         call("gamut_set_mesh", h)
 
@@ -204,7 +221,7 @@ class Study:
                         nodes_hint: int | None) -> None:
         h = self._handle()
         if points is not None:
-            pts = _lib.as_array(points)
+            pts = _lib.as_array(points, "points")
             if pts.ndim != 2:
                 raise GamutError("E5", "points are nodes x axes")
             call("gamut_geometry_points", h, _lib.dtype_code(pts), pts.ctypes.data_as(ctypes.c_void_p),
@@ -213,13 +230,20 @@ class Study:
             raise GamutError("", "give the points, or n_nodes through points of the right shape")
         if cells is not None:
             types, offsets, conn = cells
-            t = np.ascontiguousarray(np.asarray(types, dtype=np.uint8))
-            o = np.ascontiguousarray(np.asarray(offsets, dtype=np.int64))
-            c = np.ascontiguousarray(np.asarray(conn, dtype=np.int64))
+            t = _lib.int64_exactly(types, "cell types")
+            if t.size and (t.min() < 0 or t.max() > 255):
+                bad = t[(t < 0) | (t > 255)].flat[0]
+                raise GamutError("E6", f"cell types: {bad} is not a VTK cell type (spec section 15)")
+            t = np.ascontiguousarray(t.astype(np.uint8))
+            o = np.ascontiguousarray(_lib.int64_exactly(offsets, "cell offsets"))
+            c = np.ascontiguousarray(_lib.int64_exactly(conn, "cell connectivity"))
             call("gamut_geometry_cells", h, t.ctypes.data_as(ctypes.c_void_p), t.size,
                  o.ctypes.data_as(ctypes.c_void_p), o.size, c.ctypes.data_as(ctypes.c_void_p), c.size)
         for name, values in labels.items():
-            v = np.ascontiguousarray(np.asarray(values, dtype=np.int64))
+            v = np.ascontiguousarray(_lib.int64_exactly(values, f"mesh label {name}"))
+            if v.size != len(v):
+                raise GamutError("E5", f"mesh label {name}: one integer per node or cell, not an "
+                                       f"array of shape {v.shape}")
             call("gamut_geometry_label", h, b(name), v.ctypes.data_as(ctypes.c_void_p), len(v))
 
     def add_run(self, values: Mapping[str, Any], *, fields: Mapping[str, Any] | None = None,
@@ -235,8 +259,9 @@ class Study:
                 raise GamutError("", f"{name}: pass the value alone to add_run. "
                                      "Convert only if the units differ.", name)
             columns[name] = [value]
-        flds = {k: np.asarray(v).reshape(1, -1) if self._mesh_kind != "changing" else np.asarray(v)
-                for k, v in (fields or {}).items()}
+        flds = {k: _lib.as_array(v, k) for k, v in (fields or {}).items()}
+        if self._mesh_kind != "changing":
+            flds = {k: v.reshape(1, -1) for k, v in flds.items()}
         return self._commit(1, columns, flds, [points] if points is not None else None,
                             [cells] if cells is not None else None,
                             [mesh_labels] if mesh_labels is not None else None)[0]
@@ -247,10 +272,14 @@ class Study:
         """Adds many runs at once: `columns` maps each name to one value per
         run, as a dict of arrays or a pandas DataFrame does, and each array
         to runs x length; `fields` to runs x sites (a changing mesh: every
-        run's values end to end); `points`,
-        `cells`, `mesh_labels` one per run (or per new group member) when the
-        geometry changes."""
-        columns = dict(columns.items())
+        run's values end to end); `points`, `cells`, `mesh_labels` one per run
+        when the geometry changes (with a group, a run's is its member's)."""
+        given = list(columns.items())
+        columns = dict(given)
+        if len(columns) != len(given):            # a DataFrame may repeat a name
+            seen: set[Any] = set()
+            twice = next(name for name, _ in given if name in seen or seen.add(name))
+            raise GamutError("E5", f"two columns are called {twice}; give each name once", str(twice))
         counts = {name: len(v) if _lib.iterable(v) else 1 for name, v in columns.items()}
         lengths = set(counts.values())
         if len(lengths) != 1:
@@ -259,6 +288,10 @@ class Study:
         return self._commit(lengths.pop(), dict(columns), dict(fields or {}), points, cells,
                             mesh_labels)
 
+    def _note_numbered(self, label: str, names: Sequence[str]) -> None:
+        if label not in self._numbered and any(_whole(x) for x in names):
+            self._numbered.add(label)
+
     def _commit(self, n: int, columns: Mapping[str, Any], fields: Mapping[str, Any],
                 points: Sequence[Any] | None, cells: Sequence[Any] | None,
                 mesh_labels: Sequence[Mapping[str, Any]] | None) -> list[int]:
@@ -266,32 +299,30 @@ class Study:
         h = self._handle()
         call("gamut_batch_begin", h, n)
         keep = []
+        named: dict[str, list[str]] = {}
         group_names: list[str] | None = None
         for name, vals in columns.items():
-            # NumPy drops trailing NULs from text, so names are checked as given.
-            for x in ([vals] if isinstance(vals, str) else
-                      vals if isinstance(vals, (list, tuple)) else []):
-                if isinstance(x, str):
-                    b(x)
+            _lib.refuse_masked(vals, name)
             arr = np.asarray(vals)
             if arr.dtype.kind in "US" or arr.dtype == object or arr.dtype == np.bool_:
-                # Checked as given: NumPy turns None and NaN beside text into "None" and "nan".
-                given = vals if isinstance(vals, (list, tuple)) else arr.ravel().tolist()
-                if any(x is None or (isinstance(x, (float, np.floating)) and x != x) for x in given):
-                    raise GamutError("E5", f"{name}: a label is never missing", name)
-                names = ["true" if x is True or x is np.True_ else
-                         "false" if x is False or x is np.False_ else str(x) for x in arr.tolist()]
+                names = _lib.label_names([vals] if isinstance(vals, (str, bytes)) else vals, name)
                 call("gamut_batch_names", h, b(name), _lib.string_array(names), len(names))
+                named[name] = names
                 if name == self._group:
                     group_names = names
                 continue
-            given = _lib.as_array(arr)
+            given = _lib.as_array(arr, name)
+            if name in self._numbered and given.dtype.kind in "iu" and given.size:
+                x = given.flat[0]
+                raise GamutError("E9", f"{name}: the label's table holds names that are numbers, and an "
+                                       f"integer given for a label is a code, its place in the table; "
+                                       f"give names as text, as '{x}'", name)
             a = given.ravel()
             keep.append(a)
             call("gamut_batch_values", h, b(name), _lib.dtype_code(a), a.ctypes.data_as(ctypes.c_void_p),
                  given.shape[0] if given.ndim > 1 else 0, a.size)
         for name, vals in fields.items():
-            given = _lib.as_array(vals)
+            given = _lib.as_array(vals, name)
             a = given.ravel()
             keep.append(a)
             call("gamut_batch_values", h, b(name), _lib.dtype_code(a), a.ctypes.data_as(ctypes.c_void_p),
@@ -300,6 +331,9 @@ class Study:
             points = list(points)
             cells = list(cells) if cells is not None else [None] * len(points)
             mesh_labels = list(mesh_labels) if mesh_labels is not None else [None] * len(points)
+            for what, given in (("points", points), ("cells", cells), ("mesh_labels", mesh_labels)):
+                if len(given) != n:
+                    raise GamutError("E5", f"{what}: {len(given)} given for {n} runs; give one per run")
             if self._group is not None:
                 # Every run's geometry, keyed by its member: the core refuses a
                 # member given two different geometries in one batch.
@@ -320,6 +354,8 @@ class Study:
         first = ctypes.c_int64()
         call("gamut_batch_commit", h, ctypes.byref(first))
         del keep
+        for name, names in named.items():
+            self._note_numbered(name, names)
         return list(range(first.value, first.value + n))
 
     # --- reading ------------------------------------------------------------
@@ -464,10 +500,15 @@ class Study:
 
     def get_label_codes(self, name: str, rows: Any = None) -> np.ndarray:
         """A label's code in each row; `categories(name)[code]` is its name."""
+        # Read as integers, any other values would be cut to them.
+        if self.describe(name).get("kind") not in ("label", "mesh_label"):
+            raise GamutError("", f"no label {name!r}", name)
         return self._get(name, rows, dtype=np.int64)
 
     def get_scalar(self, name: str, rows: Any = None) -> np.ndarray:
         """A scalar result in each row, NaN where a run has none."""
+        if name == "row" or self.describe(name).get("dtype") == "int64":
+            return _lib.float64_exactly(self._get(name, rows, dtype=np.int64), name)
         return self._get(name, rows, dtype=self._result_dtype(name))
 
     def get_constant(self, name: str) -> Any:
@@ -522,6 +563,8 @@ class Study:
     def get_mesh_label(self, name: str, row: int | None = None) -> np.ndarray:
         """A mesh label's code per node or cell; `categories(name)` names
         the codes (a zone, a boundary patch)."""
+        if self.describe(name).get("kind") != "mesh_label":
+            raise GamutError("", f"no mesh label {name!r}", name)
         rows = None if row is None else _one_row(row)
         return self._get(name, rows, dtype=np.int64, squeeze_row=False)
 
@@ -577,6 +620,8 @@ class Study:
     def set_private(self, name: str, data: bytes) -> None:
         """A producer's own record: bytes no other reader interprets."""
         self._need_writer()
+        if isinstance(data, (int, np.integer)):   # bytes(5) is five zero bytes
+            raise GamutError("", f"{name}: a private record is bytes, not a number", name)
         buf = bytes(data)
         call("gamut_set_private", self._handle(), b(name), buf, len(buf))
 
@@ -751,6 +796,7 @@ def create(path: str, *, writer: str, parameters: Mapping[str, Any] | None = Non
             cats = list(spec.get("categories", []))
             call("gamut_declare_label", handle, b(name), b(spec.get("role", "categorical")),
                  _lib.string_array(cats), len(cats))
+            study._note_numbered(name, cats)
         for name, value in (parameters or {}).items():
             spec = _spec(value, "units")
             has = "lower" in spec or "upper" in spec
@@ -832,10 +878,17 @@ def open(path: str, mode: str = "r", threads: int = 1) -> Study:  # noqa: A001
     if mode == "a":
         reader = open(path, "r")
         kind, per = reader._mesh_kind, reader._per
-        reader.close()
+        tables = {}
+        try:
+            if reader.kind == "data":
+                tables = {name: reader.categories(name) for name in reader.names("labels")}
+        finally:
+            reader.close()
         call("gamut_open_append", b(path), ctypes.byref(handle))
         study = Study(handle, path, writing=True)
         study._mesh_kind, study._per = kind, per
         study._group = per[6:] if per.startswith("group:") else None
+        for name, names in tables.items():
+            study._note_numbered(name, names)
         return study
     raise GamutError("", f"mode is 'r' or 'a', not {mode!r}")

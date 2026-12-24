@@ -481,7 +481,9 @@ def _points(name, site_ids, points):
 
 def _dtype_code(name, values):
     if type(values) is not np.ndarray or values.dtype not in _TYPES.values():
-        raise TypeError(f"{name}: expected a native float32, int64 or float64 array")
+        mask = (" (a mask would be dropped: give missing values by their reason codes)"
+                if isinstance(values, np.ma.MaskedArray) else "")
+        raise TypeError(f"{name}: expected a native float32, int64 or float64 array{mask}")
     return next(k for k, t in _TYPES.items() if t == values.dtype)
 
 
@@ -652,6 +654,8 @@ class Library:
         try:
             for key, a in numbers.items():
                 what = f"numbers {key}"
+                if isinstance(key, str) and "/" in key:   # a path into dictionaries to the core
+                    raise ValueError(f"{what}: a key holds no '/'")
                 if type(a) is not np.ndarray or a.dtype not in _NUMBERS:
                     raise TypeError(f"{what}: a native uint8, int32, int64 or float64 array "
                                     "is required")

@@ -36,6 +36,8 @@ def _fill(h: ctypes.c_void_p, prefix: str, d: Mapping[str, Any]) -> None:
     for key, value in d.items():
         if not isinstance(key, str):
             raise GamutError("E18", f"model-data keys are strings, not {key!r}")
+        if "/" in key:                            # the core would read a path into dictionaries
+            raise GamutError("E18", f"model-data key {key!r} holds a '/'; nest a dictionary instead")
         path = f"{prefix}/{key}" if prefix else key
         if value is None:
             call("gamut_tree_set_null", h, b(path))
@@ -53,6 +55,7 @@ def _fill(h: ctypes.c_void_p, prefix: str, d: Mapping[str, Any]) -> None:
         elif isinstance(value, (list, tuple)) and value and all(isinstance(x, str) for x in value):
             call("gamut_tree_set_strings", h, b(path), _lib.string_array(list(value)), len(value))
         else:
+            _lib.refuse_masked(value, path)
             try:
                 arr = np.asarray(value)
             except ValueError as e:   # a ragged list, say
@@ -63,7 +66,7 @@ def _fill(h: ctypes.c_void_p, prefix: str, d: Mapping[str, Any]) -> None:
                 if isinstance(value, (list, tuple)) or arr.ndim != 1:
                     raise GamutError("E18", f"{path}: text is stored as one list of strings, "
                                              "with no other values in it")
-                items = [str(x) for x in arr.ravel()]
+                items = _lib.label_names(arr, path)
                 call("gamut_tree_set_strings", h, b(path), _lib.string_array(items), len(items))
                 continue
             if arr.dtype == object:
@@ -77,7 +80,7 @@ def _fill(h: ctypes.c_void_p, prefix: str, d: Mapping[str, Any]) -> None:
             elif arr.dtype == np.int32:
                 code = _lib.GAMUT_INT32
             elif arr.dtype.kind in "iu":
-                arr, code = arr.astype(np.int64), _lib.GAMUT_INT64
+                arr, code = _lib.int64_exactly(arr, path), _lib.GAMUT_INT64
             elif arr.dtype == np.float64:
                 code = _lib.GAMUT_FLOAT64
             else:
@@ -384,7 +387,7 @@ def _run(m: Study, ev: ctypes.c_void_p, model_id: str, cls: type, inputs: list[s
             values = record.get("derivatives", {}).get(y)
         if values is None:
             raise GamutError("", f"the model {model_id} gave no {k} for {o}")
-        arr = _lib.as_array(values)
+        arr = _lib.as_array(values, f"the model {model_id}'s {k} for {o}")
         shape = (ctypes.c_int64 * arr.ndim)(*arr.shape)
         call("gamut_evaluation_answer_array", ev, b(model_id), b(o), b(k), b(y), _lib.dtype_code(arr),
              arr.ctypes.data_as(ctypes.c_void_p), arr.size, arr.ndim, shape)
@@ -421,7 +424,7 @@ def evaluate(model_path: str, inputs: Mapping[str, Any], path: str | None = None
                 call("gamut_evaluation_begin_external", m._handle(), n, b(out_path), ctypes.byref(ev))
                 for name, given in inputs.items():
                     if name in labels:
-                        names = [str(x) for x in np.atleast_1d(np.asarray(given))]
+                        names = _lib.label_names(given if _lib.iterable(given) else [given], name)
                         call("gamut_evaluation_names", ev, b(name), _lib.string_array(names), len(names))
                     elif name in arrays:
                         int64 = m.describe(name).get("dtype") == "int64"
