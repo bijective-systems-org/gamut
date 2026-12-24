@@ -897,6 +897,120 @@ def cmd_build(args: argparse.Namespace) -> int:
     return 0
 
 
+def _differences(doc: dict, base: str, f: Any) -> list[tuple[str, str]]:
+    """Every declaration an appended document gives that is not the file's. What
+    may differ between appended files (bounds, rounding, the texts that
+    describe a file) may differ here, and a label's table grows."""
+    problems: list[tuple[str, str]] = []
+    name_of = os.path.basename(f.path)
+
+    def shown(x: Any) -> str:
+        return f"\"{x}\"" if isinstance(x, str) else str(x)
+
+    def differ(key: str, given: Any, stored: Any) -> None:
+        has = f"has {shown(stored)}" if stored not in (None, "") else "declares none"
+        units = key.endswith("units")
+        problems.append((key, f"is {shown(given)}, and {name_of} {has}; " +
+                         ("convert the values, which are stored in the file's units, or spell the same "
+                          "units as the file does" if units else
+                          "append adds runs under the file's own declarations")))
+
+    def absent(key: str, what: str) -> None:
+        problems.append((key, f"{name_of} has no {what} of this name; append adds runs, not "
+                              "declarations"))
+
+    results = ("units", "at", "precision", "of", "statistic", "q", "method", "with_respect_to",
+               "axis", "vector")
+    sections = {
+        "parameters": ("parameter", ("parameters",), "units", ("units", "role", "dtype", "run_group")),
+        "arrays": ("array", ("arrays",), "units", ("units", "role", "dtype", "length")),
+        "labels": ("label", ("labels",), "role", ("role",)),
+        "scalars": ("scalar", ("scalars",), "units", results),
+        "fields": ("field", ("node_fields", "cell_fields"), "units", results),
+        "mesh_labels": ("mesh label", ("node_labels", "cell_labels"), "at", ("at",)),
+    }
+    stored_as = {"at": "location", "precision": "dtype"}
+    for section, (what, groups, plain, keys) in sections.items():
+        names = {n for g in groups for n in f.names(g)}
+        for name, spec in (doc.get(section) or {}).items():
+            if name not in names:
+                absent(f"{section}.{name}", what)
+                continue
+            spec, stored = spec if isinstance(spec, dict) else {plain: spec}, f.describe(name)
+            for key in keys:
+                given, has = spec.get(key), stored.get(stored_as.get(key, key))
+                if given is None:
+                    continue
+                same = float(has) == given if key in ("q", "length") and has is not None \
+                    else (has or "") == given
+                if not same:
+                    differ(f"{section}.{name}.{key}", given, has)
+    for name, (value, units) in (doc.get("constants") or {}).items():
+        if name not in f.names("constants"):
+            absent(f"constants.{name}", "constant")
+            continue
+        stored = f.describe(name)
+        if units != stored["units"]:
+            differ(f"constants.{name}.units", units, stored["units"])
+        has = f.get_constant(name)
+        given = float(np.float32(value)) if stored.get("dtype") == "float32" else value
+        if not (given == has or (given != given and has != has)):
+            differ(f"constants.{name}", value, has)
+    if doc.get("generalisation_group") is not None:
+        has = f.describe().get("generalisation_group")
+        if doc["generalisation_group"] != has:
+            differ("generalisation_group", doc["generalisation_group"], has)
+    mesh = doc.get("mesh")
+    if mesh:
+        file, at = f.describe(), f.describe("coordinates") if f._mesh_kind else {}
+        for key, has in (("kind", f._mesh_kind), ("per", file.get("per")), ("units", at.get("units")),
+                         ("axes", int(at["axes"]) if "axes" in at else None)):
+            if mesh.get(key) is not None and mesh[key] != has:
+                differ(f"mesh.{key}", mesh[key], has)
+    for name, spec in (doc.get("mesh_labels") or {}).items():
+        entries = spec.get("categories") if isinstance(spec, dict) else None
+        if entries and name in f.names("node_labels") + f.names("cell_labels"):
+            table = f.categories(name) if f.describe(name).get("category") else []
+            only = [x for x in entries if x not in table]
+            if only:                                       # a mesh label's table does not grow
+                differ(f"mesh_labels.{name}.categories", ", ".join(map(str, only)), ", ".join(table))
+    # The mesh itself, once what describes it agrees.
+    if not problems and mesh and mesh.get("file") and f._mesh_kind == "shared":
+        problems = _mesh_differences(doc, os.path.join(base, mesh["file"]), f)
+    return problems
+
+
+def _mesh_differences(doc: dict, path: str, f: Any) -> list[tuple[str, str]]:
+    """How the mesh file of an appended document is not the file's one mesh."""
+    file, z = doc["mesh"]["file"], np.load(path)
+    other = []
+    if f._per == "fixed":
+        stored = f.get_points()
+        if "points" not in z or not np.array_equal(z["points"].astype(stored.dtype), stored):
+            other.append("points")
+    elif "n_nodes" in z and f.row_count and int(z["n_nodes"]) != f.get_points(row=0).shape[0]:
+        other.append("n_nodes")
+    cells = f.get_cells()
+    if "types" not in z:
+        other += ["cells"] if cells[0].size else []
+    elif not all(np.array_equal(z[k], has) for k, has in
+                 zip(("types", "offsets", "connectivity"), cells)):
+        other.append("cells")
+    for name, spec in (doc.get("mesh_labels") or {}).items():
+        stored = f.get_mesh_label(name)
+        given = z[name] if name in z else None
+        entries = spec.get("categories") if isinstance(spec, dict) else None
+        if given is not None and entries:                  # codes compare by the names they stand for
+            table = f.categories(name)
+            codes = {code: table.index(entry) for code, entry in enumerate(entries)}
+            given = np.array([codes.get(code, -1) for code in np.ravel(given).tolist()])
+        if given is None or not np.array_equal(given, stored):
+            other.append(name)
+    return [("mesh.file", f"{file} is not the mesh of {os.path.basename(f.path)}: its "
+                          f"{', '.join(other)} differ; runs on another mesh belong in another "
+                          "study")] if other else []
+
+
 def cmd_append(args: argparse.Namespace) -> int:
     """--json: {"appended": FILE, "rows": n}"""
     sources = args.document
@@ -946,6 +1060,10 @@ def cmd_append(args: argparse.Namespace) -> int:
     try:
         with open_file(args.file) as f:
             _rows_kept(f, "appending")
+            problems = _differences(doc, base, f)
+            if problems:
+                raise Problems(problems)
+
             @functools.cache
             def stored(member: Any) -> dict[str, int] | None:
                 """The sites of a group member the file's runs already have."""

@@ -85,7 +85,15 @@ appended 2 runs to sweep.gamut
 ```
 
 The declarations are those of `gamut.create` ([run tables](../guide/01-run-tables.md)).
-An appended document needs only its `runs`; `gamut append` also takes
+The CSV is UTF-8, each column named once. A blank scalar is a missing
+value; a blank label is refused. A parameter declared `"dtype": "int64"`
+takes whole numbers.
+
+An appended document needs only its `runs`, whose values are in the
+file's units. What else it declares must be what the file declares, the
+mesh included: a difference in units, for one, is refused. As between two
+files, bounds, rounding, the title and the other texts may differ, and a
+label may gain names. `gamut append` also takes
 another study file and adds all of its runs. Runs whose portion marking is
 not the file's, from a document's `portion_marking` or another study
 file, are refused (E27) unless `--marking TEXT` states the marking the

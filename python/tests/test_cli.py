@@ -625,6 +625,67 @@ def _build(tmp_path, capsys, name, doc, runs, target):
     return code, [f"{p['path']}: {p['message']}" for p in json.loads(out).get("problems", [])]
 
 
+def test_an_appended_document_whose_declarations_are_not_the_files_is_refused(tmp_path, capsys):
+    """0.5 rad is not stored as 0.5 degree: every difference is listed, and the file is as it was."""
+    doc = {"writer": "t", "title": "first", "parameters": {"a": {"units": "degree", "role": "condition"}},
+           "arrays": {"w": {"units": "K", "length": 2}},
+           "labels": {"s": {"role": "status", "categories": ["converged"]}, "g": "group"},
+           "scalars": {"cl": "N", "cl_std": {"units": "N", "of": "cl", "statistic": "std"}},
+           "constants": {"area": [2.5, "m2"], "count": [3, "1"]}, "generalisation_group": "g"}
+    np.save(tmp_path / "w.npy", np.array([1.0, 2.0]))
+    target, runs = tmp_path / "s.gamut", "a,w,s,g,cl,cl_std\n10,w.npy,converged,one,1000,1\n"
+    assert _build(tmp_path, capsys, "first", doc, runs, target) == (0, [])
+    before = target.read_bytes()
+    other = {**doc, "parameters": {"a": {"units": "rad", "role": "design"}, "b": "1"},
+             "arrays": {"w": {"units": "degree_C", "length": 3}}, "labels": {"s": "categorical"},
+             "scalars": {"cl": "kN", "cl_std": {"units": "N", "of": "cl", "statistic": "quantile", "q": 0.5}},
+             "constants": {"area": [2.0, "ft2"], "count": [3, "1"], "span": [1, "m"]},
+             "fields": {"p": "Pa"}, "generalisation_group": "s",
+             "mesh": {"kind": "shared", "per": "fixed", "units": "m"}}
+    code, problems = _build(tmp_path, capsys, "other", other, runs, target)
+    assert code == 1 and target.read_bytes() == before
+    assert problems[0].startswith('parameters.a.units: is "rad", and s.gamut has "degree"; convert the values')
+    assert [p.split(": ")[0] for p in problems] == [
+        "parameters.a.units", "parameters.a.role", "parameters.b", "arrays.w.units", "arrays.w.length",
+        "labels.s.role", "scalars.cl.units", "scalars.cl_std.statistic", "scalars.cl_std.q", "fields.p",
+        "constants.area.units", "constants.area", "constants.span", "generalisation_group",
+        "mesh.kind", "mesh.per", "mesh.units"]
+    # The document that built the file still adds runs to it, as one with nothing but runs does,
+    # and as one whose texts, bounds and new names of a label's table are its own.
+    assert _build(tmp_path, capsys, "again", doc, runs, target) == (0, [])
+    assert _build(tmp_path, capsys, "bare", {}, runs, target) == (0, [])
+    doc.update(title="second", labels={"s": {"role": "status", "categories": ["converged", "failed"]}},
+               parameters={"a": {"units": "degree", "lower": 0, "upper": 90}})
+    assert _build(tmp_path, capsys, "more", doc, runs.replace("converged", "failed"), target) == (0, [])
+    with gamut.open(str(target)) as f:
+        assert f.get_label("s").tolist() == ["converged"] * 3 + ["failed"]
+
+
+def test_an_appended_document_on_another_mesh_is_refused(tmp_path, capsys):
+    make_inputs(tmp_path)
+    doc = {**cli.EXAMPLE, "mesh": dict(cli.EXAMPLE["mesh"])}
+    target, runs = tmp_path / "s.gamut", (tmp_path / "runs.csv").read_text()
+    assert _build(tmp_path, capsys, "a", doc, runs, target) == (0, [])
+    assert _build(tmp_path, capsys, "a", doc, runs, target) == (0, [])
+    mesh = dict(np.load(tmp_path / "mesh.npz"))
+    for changed, says in (({"points": mesh["points"] * 2}, "its points differ"),
+                          ({"zone": np.array([1, 0])}, "its zone differ"),
+                          ({"connectivity": mesh["connectivity"][::-1]}, "its cells differ")):
+        np.savez(tmp_path / "mesh.npz", **{**mesh, **changed})
+        code, problems = _build(tmp_path, capsys, "a", doc, runs, target)
+        assert code == 1 and len(problems) == 1 and says in problems[0], problems
+    # A mesh label's codes are compared by the names they stand for.
+    np.savez(tmp_path / "mesh.npz", **{**mesh, "zone": np.array([1, 0])})
+    doc["mesh_labels"] = {"zone": {"at": "cell", "categories": ["wall", "inlet"]}}
+    assert _build(tmp_path, capsys, "a", doc, runs, target) == (0, [])
+    doc["mesh_labels"] = {"zone": {"at": "node", "categories": ["wall", "outlet"]}}
+    doc["mesh"]["units"] = "mm"
+    code, problems = _build(tmp_path, capsys, "a", doc, runs, target)
+    assert code == 1
+    assert [p.split(": ")[0] for p in problems] == ["mesh_labels.zone.at", "mesh.units",
+                                                    "mesh_labels.zone.categories"]
+
+
 def test_a_field_file_of_another_run_of_a_changing_mesh_is_refused(tmp_path, capsys):
     """Fields of a changing mesh go to the core end to end: two runs' files exchanged keep the total."""
     square = np.array([[0.0, 0], [1, 0], [1, 1], [0, 1]])
