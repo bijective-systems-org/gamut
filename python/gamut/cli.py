@@ -1208,14 +1208,14 @@ def _rows_arg(text: str | None) -> Any:
 def _get_study(args: argparse.Namespace) -> int:
     """get -o NAME.gamut: the selected rows as a smaller study file, every name
     kept (gamut.extract). --json: {"wrote": OUT, "rows": n}"""
-    if args.names or args.zone:
+    if args.names or args.zone is not None:
         raise _Usage("", "a smaller study file keeps every name and every node; give no "
                           "names and no --zone")
     _usable_output(args.output)                     # the output first, before any reading
     with open_file(args.file) as f:
         _rows_kept(f, "a smaller study file")
         positions = _positions(f, _rows_arg(args.rows))
-        if args.where:
+        if args.where is not None:
             positions = np.intersect1d(_select(f, args.where), positions)
     gamut_extract(args.file, args.output, np.asarray(positions, dtype=np.int64))
     _emit(args, {"wrote": args.output, "rows": int(len(positions))},
@@ -1243,14 +1243,14 @@ def _usable_output(path: str) -> None:
 
 
 def _select(f: Any, where: str) -> np.ndarray:
-    """--where, whose mistakes are the argument's (exit 2); a refusal with a rule
-    is the file's (exit 1)."""
+    """--where, whose mistakes are the argument's (exit 2), a name its label's
+    table lacks among them; another refusal with a rule is the file's (exit 1)."""
     try:
         return f.select(where)
     except GamutError as e:
-        if e.rule:
+        if e.rule and not (e.rule == "E9" and e.message.startswith("where:")):
             raise
-        raise _Usage("", e.message, e.path) from None
+        raise _Usage(e.rule, e.message, e.path) from None
 
 
 def _savez(path: str, arrays: dict[str, np.ndarray]) -> None:
@@ -1262,20 +1262,21 @@ def _savez(path: str, arrays: dict[str, np.ndarray]) -> None:
                 np.lib.format.write_array(fh, np.asanyarray(value), allow_pickle=False)
 
 
-def _gather(args: argparse.Namespace) -> tuple[dict[str, np.ndarray], dict[str, str], np.ndarray]:
-    """The arrays `gamut get` writes, their units and the row ids, all read
-    before any output exists."""
+def _gather(args: argparse.Namespace) -> tuple[dict[str, np.ndarray], dict[str, str], np.ndarray,
+                                               set[str]]:
+    """The arrays `gamut get` writes, their units, the row ids and the names
+    that belong to the mesh, all read before any output exists."""
     with open_file(args.file) as f:
         rows = _rows_arg(args.rows)
         if rows is not None:
             _check_rows(f, rows)
-        if args.where:
+        if args.where is not None:
             chosen = _select(f, args.where)
             if rows is not None:
                 chosen = np.intersect1d(chosen, _positions(f, rows))
             rows = chosen
         sites = None
-        if args.zone:
+        if args.zone is not None:
             label, eq, value = args.zone.partition("=")
             if not eq or not label or not value:
                 raise _Usage("", f"--zone takes LABEL=NAME, not {args.zone!r}")
@@ -1310,12 +1311,15 @@ def _gather(args: argparse.Namespace) -> tuple[dict[str, np.ndarray], dict[str, 
         params = set(f.names("parameters"))
         arrays = set(f.names("arrays"))
         zone_at = f.describe(args.zone.partition("=")[0]).get("location") if args.zone else None
+        on_mesh = {n for n in args.names if n not in fields | labels | params | arrays | {"row"} and
+                   f.describe(n).get("kind") in ("coordinates", "mesh_label")}
         for name in args.names:
+            at = "node" if name == "coordinates" else f.describe(name).get("location") \
+                if name in fields | on_mesh else None
+            if zone_at and at and at != zone_at:
+                raise GamutError("", f"the zone {args.zone} marks {zone_at}s and {name} is at "
+                                      f"{at}s; choose a zone at {at}s")
             if name in fields:
-                at = f.describe(name).get("location")
-                if zone_at and at != zone_at:
-                    raise GamutError("", f"the zone {args.zone} marks {zone_at}s and {name} is at "
-                                          f"{at}s; choose a zone at {at}s")
                 arr = f.get_field(name, rows=rows, **{f"{at}s": sites})
                 # A changing mesh's one row comes back as its sites: one row of them.
                 data[name] = arr.reshape(1, -1) if f.type == "changing" and arr.ndim == 1 else arr
@@ -1330,23 +1334,28 @@ def _gather(args: argparse.Namespace) -> tuple[dict[str, np.ndarray], dict[str, 
                 data[name] = np.atleast_2d(f.get_array(name, rows=rows))
             elif name == "row":
                 data[name] = f.get_row_ids(rows)
+            elif name in on_mesh:
+                data[name] = f._get(name, rows, sites, dtype=f._result_dtype(name))
+            elif f.describe(name).get("dtype") == "int64":           # a constant, kept exactly
+                data[name] = np.asarray(f.get_constant(name))
             else:
                 data[name] = f.get_scalar(name, rows=rows)
             units[name] = f.describe(name).get("units", "") if name != "row" else ""
         ids = f.get_row_ids(rows)
-    return data, units, ids
+    return data, units, ids, on_mesh
 
 
 def _write(path: str, ext: str, data: dict[str, np.ndarray], ids: np.ndarray) -> None:
     """One output: a CSV line per row, one array (.npy), or every array by name (.npz)."""
     if ext == ".csv":
-        with open(path, "w", newline="") as fh:
+        with open(path, "w", newline="", encoding="utf-8") as fh:
             w = csv.writer(fh)
             if any(v.ndim > 1 for v in data.values()):
                 (name, arr), = data.items()
                 w.writerow(["row"] + [f"{name}[{j}]" for j in range(arr.shape[1])])
                 for i, r in enumerate(arr):
-                    w.writerow([int(ids[i])] + [repr(float(x)) for x in r])
+                    w.writerow([int(ids[i])] + [str(x) if arr.dtype.kind in "iu" else repr(float(x))
+                                                for x in r])
             else:
                 w.writerow(["row"] + list(data))
                 for i in range(len(ids)):
@@ -1355,6 +1364,16 @@ def _write(path: str, ext: str, data: dict[str, np.ndarray], ids: np.ndarray) ->
         np.save(path, next(iter(data.values())))
     else:
         _savez(path, {"row": ids, **data})
+
+
+def _mode(path: str) -> int:
+    """The permissions an output has: those of the file it replaces, or a new file's."""
+    try:
+        return os.stat(path).st_mode & 0o777
+    except FileNotFoundError:
+        mask = os.umask(0)
+        os.umask(mask)
+        return 0o666 & ~mask
 
 
 def cmd_get(args: argparse.Namespace) -> int:
@@ -1367,7 +1386,7 @@ def cmd_get(args: argparse.Namespace) -> int:
     if not args.names:
         raise _Usage("", "name what to write (or write a smaller study file: -o NAME.gamut)")
     try:
-        data, units, ids = _gather(args)
+        data, units, ids, on_mesh = _gather(args)
     except GamutError as e:
         # A refusal without a rule is the arguments' (exit 2); one with a rule the file's.
         if e.rule or isinstance(e, _Usage):
@@ -1392,16 +1411,19 @@ def cmd_get(args: argparse.Namespace) -> int:
         if ext == ".csv" and v.ndim > 2:
             raise _Usage("", f"{name} has {v.ndim} axes, more than a CSV's rows and columns; "
                              "write it to .npz or .npy")
-        if ext == ".csv" and v.ndim and v.shape[0] != len(ids):
-            raise _Usage("", f"{name} has {v.shape[0]} entries, not one per row as a CSV line is; "
+        if ext == ".csv" and name in on_mesh:
+            raise _Usage("", f"{name} belongs to the mesh, not one per row as a CSV line is; "
                              "write it to .npz or .npy")
     # Written beside the output and moved into place, so a failure leaves
     # the output as it was.
-    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(os.path.abspath(out)), suffix=ext)
+    target = os.path.realpath(out)                # a link stays one
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(target), suffix=ext)
     os.close(fd)
     try:
         _write(tmp, ext, data, ids)
-        os.replace(tmp, out)
+        if os.name != "nt":                       # mkstemp's own mode shuts out every other user
+            os.chmod(tmp, _mode(target))
+        os.replace(tmp, target)
     finally:
         if os.path.exists(tmp):
             os.remove(tmp)

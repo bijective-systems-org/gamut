@@ -44,11 +44,13 @@ wrote 6 runs to mach07.gamut
 ```
 
 - `--where` chooses runs by condition, `--rows` by position (`0:3`, or
-  `2,5,9`), and `--zone LABEL=NAME` the nodes or cells of one zone.
+  `2,5,9`), and `--zone LABEL=NAME` the nodes or cells of one zone, for
+  fields, coordinates and mesh labels alike.
 - An output that exists is refused; `--force` replaces a `.csv`, `.npy` or
   `.npz` one, and a `.gamut` file is never written over.
 - The output's extension decides its form: `.csv` (one line per run, its
-  id first; a field goes alone, a column per node), `.npy` (one array),
+  id first; a field goes alone, a column per node; coordinates and mesh
+  labels are not one per run and go to the others), `.npy` (one array),
   `.npz` (several, with the row ids), or `.gamut`, a smaller study file with
   the chosen runs and their ids.
 

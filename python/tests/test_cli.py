@@ -749,6 +749,17 @@ def test_integers_in_the_runs_csv_are_kept_or_refused(tmp_path, capsys):
         assert f.get_parameter("a").tolist() == [2.0**60, 0.0] * 2 and f.get_scalar("y")[:2].tolist() == [100, 1000]
 
 
+def test_int64_values_reach_the_outputs_exactly(tmp_path, capsys):
+    p, big = str(tmp_path / "i.gamut"), 2**53 + 1
+    with gamut.create(p, writer="t", parameters={"a": "1"}, constants={"seed": (big, "1")},
+                      arrays={"ids": {"units": "1", "length": 2, "dtype": "int64"}}) as s:
+        s.add_run({"a": 1.0, "ids": [big, 7]})
+    assert run(capsys, "get", p, "ids", "-o", str(tmp_path / "i.csv"))[0] == 0
+    assert (tmp_path / "i.csv").read_text().splitlines() == ["row,ids[0],ids[1]", f"0,{big},7"]
+    assert run(capsys, "get", p, "seed", "-o", str(tmp_path / "c.npy"))[0] == 0
+    assert int(np.load(tmp_path / "c.npy")) == big
+
+
 def test_a_blank_label_cell_is_refused_with_its_line(tmp_path, capsys):
     doc = {"writer": "t", "parameters": {"a": "1"}, "labels": {"s": "categorical"}}
     code, problems = _build(tmp_path, capsys, "d", doc, "a,s\n1,x\n\n\n2,\n3, \n", tmp_path / "s.gamut")
@@ -779,3 +790,82 @@ def test_a_shared_mesh_that_moves_needs_its_node_count(tmp_path, capsys):
     np.savez(tmp_path / "mesh.npz", n_nodes=6, **z)
     assert _build(tmp_path, capsys, "d", doc, runs, target) == (0, [])
     assert _build(tmp_path, capsys, "d", doc, runs, target) == (0, [])
+
+
+def test_what_belongs_to_the_mesh_is_not_paired_with_runs_and_a_zone_chooses_it(tmp_path, capsys):
+    """As many nodes as runs do not make node k's zone run k's."""
+    p = str(tmp_path / "s.gamut")
+    square = np.array([[0.0, 0], [1, 0], [1, 1], [0, 1]])
+    with gamut.create(p, writer="t", parameters={"a": "1"}, fields={"p": "Pa"},
+                      mesh_labels={"side": {"at": "node", "categories": ["l", "r"]}, "part": {"at": "cell"}},
+                      mesh="shared", per="fixed", coordinates={"units": "m", "axes": 2}) as s:
+        s.set_mesh(square, (np.array([9], np.uint8), [0, 4], [0, 1, 2, 3]), {"side": [0, 1, 1, 0], "part": [3]})
+        s.add_runs({"a": [1.0, 2, 3, 4]}, fields={"p": np.arange(16.0).reshape(4, 4)})
+    for names in (["a", "side"], ["side"], ["coordinates"]):
+        code, out, _ = run(capsys, "get", p, *names, "-o", str(tmp_path / "x.csv"), "--json")
+        assert code == 2 and "not one per row" in out, out
+        assert not (tmp_path / "x.csv").exists()
+    npz = str(tmp_path / "z.npz")
+    assert run(capsys, "get", p, "coordinates", "side", "p", "a", "--zone", "side=r", "-o", npz)[0] == 0
+    z = np.load(npz)
+    assert z["coordinates"].tolist() == [[1, 0], [1, 1]] and z["side"].tolist() == [1, 1]
+    assert z["p"][0].tolist() == [1, 2] and z["a"].tolist() == [1, 2, 3, 4]
+    for name in ("coordinates", "side"):
+        code, out, _ = run(capsys, "get", p, name, "--zone", "part=3", "-o", str(tmp_path / "y.npy"), "--json")
+        assert code == 2 and "choose a zone at nodes" in out
+
+
+def test_an_empty_condition_or_zone_is_a_usage_error_not_every_run(tmp_path, capsys):
+    m = str(tmp_path / "m.gamut")
+    _zoned(m)
+    for argv in (["q", "--where", ""], ["q", "--zone", ""], ["--where", ""]):
+        out = tmp_path / ("x.gamut" if argv[0] != "q" else "x.csv")
+        code, _, err = run(capsys, "get", m, *argv, "-o", str(out))
+        assert code == 2 and err.startswith("error: ") and not out.exists(), (argv, err)
+
+
+def test_a_condition_on_a_name_the_table_lacks_is_the_arguments_mistake(tmp_path, capsys):
+    p = str(tmp_path / "s.gamut")
+    with gamut.create(p, writer="t", parameters={"a": "1"}, labels={"s": "categorical"}) as s:
+        s.add_run({"a": 1.0, "s": "x"})
+    code, out, _ = run(capsys, "get", p, "a", "--where", "s == typo", "-o", str(tmp_path / "x.csv"), "--json")
+    assert code == 2 and json.loads(out)["problems"][0]["rule"] == "E9"
+
+
+def test_tables_are_utf_8_whatever_the_machines_encoding(tmp_path):
+    """Read with or without the mark Excel writes, and written, where the locale is not UTF-8."""
+    (tmp_path / "runs.csv").write_text("a,place\n1,Z\u00fcrich\n2,\u6771\u4eac\n", encoding="utf-8-sig")
+    (tmp_path / "doc.json").write_text(json.dumps({"writer": "t", "parameters": {"a": "1"},
+                                                   "labels": {"place": "categorical"}, "runs": "runs.csv"}),
+                                       encoding="utf-8-sig")
+    env = {**os.environ, "PYTHONUTF8": "0", "PYTHONCOERCECLOCALE": "0", "LC_ALL": "C"}
+    for argv in (["build", "doc.json", "-o", "s.gamut"], ["get", "s.gamut", "place", "-o", "o.csv"]):
+        done = subprocess.run([sys.executable, "-m", "gamut", *argv], capture_output=True, text=True,
+                              cwd=tmp_path, env=env)
+        assert done.returncode == 0, done.stderr
+    with gamut.open(str(tmp_path / "s.gamut")) as f:
+        assert f.get_label("place").tolist() == ["Z\u00fcrich", "\u6771\u4eac"]
+    assert (tmp_path / "o.csv").read_text(encoding="utf-8").splitlines() == \
+        ["row,place", "0,Z\u00fcrich", "1,\u6771\u4eac"]
+    (tmp_path / "runs.csv").write_bytes("a,place\n1,Z\u00fcrich\n".encode("cp1252"))
+    done = subprocess.run([sys.executable, "-m", "gamut", "build", "doc.json", "-o", "t.gamut"],
+                          capture_output=True, text=True, cwd=tmp_path, env=env)
+    assert done.returncode == 1 and "runs.csv is not UTF-8 text" in done.stderr
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permissions and links")
+def test_an_output_has_the_permissions_of_a_new_file_or_the_one_it_replaces(tmp_path, capsys):
+    m, out = str(tmp_path / "m.gamut"), tmp_path / "x.csv"
+    _zoned(m)
+    before = os.umask(0o027)
+    try:
+        assert run(capsys, "get", m, "x", "-o", str(out))[0] == 0
+    finally:
+        os.umask(before)
+    assert out.stat().st_mode & 0o777 == 0o640
+    out.chmod(0o664)
+    link = tmp_path / "link.csv"
+    link.symlink_to(out)
+    out.write_text("old")
+    assert run(capsys, "get", m, "x", "-o", str(link), "--force")[0] == 0
+    assert link.is_symlink() and out.read_text().startswith("row,x") and out.stat().st_mode & 0o777 == 0o664
