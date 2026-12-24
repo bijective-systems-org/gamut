@@ -34,6 +34,6 @@ fn main() -> Result<(), gamut::Error> {
     println!("its 0.05 and 0.95 quantiles: {q05} {q95}");
     println!("its derivative with respect to alpha: {}", related.derivatives["alpha"]);
     let (low, high) = (study.get_scalar(q05, ..)?, study.get_scalar(q95, ..)?);
-    println!("90 % band at 8 degrees: {:.3} to {:.3}", low[low.len() - 1], high[high.len() - 1]);
+    println!("90% band at 8 degrees: {:.3} to {:.3}", low[low.len() - 1], high[high.len() - 1]);
     Ok(())
 }

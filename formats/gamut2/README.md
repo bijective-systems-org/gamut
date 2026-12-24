@@ -65,18 +65,20 @@ For `gamut/1`, start with [your first file](../../docs/first-file.md).
 
 ## Quickstart
 
-You need Python 3.11 or later, a C++17 compiler, CMake 3.16 or later
-and HDF5 1.14 or later. See the [installation guide](../../docs/install.md)
-and the [build requirements](../../CONTRIBUTING.md). In an activated
-virtual environment at the repository root, install the package.
+You need Python 3.11 or later and a checkout of this repository for the
+example files. In an activated virtual environment, install the package.
 
 ```bash
-python -m pip install .
+python -m pip install "bijective-gamut>=3.0.0"
 ```
 
-If CMake cannot find HDF5, add `CMAKE_ARGS="-DHDF5_ROOT=/path/to/hdf5"`
-before that command. Then run the quickstart with the core the package
-installed.
+The package brings its own compiled core, so this needs no compiler. To
+build it from the checkout instead, see the
+[installation guide](../../docs/install.md) and the
+[build requirements](../../CONTRIBUTING.md).
+
+Then, at the repository root, run the quickstart with the core the
+package installed.
 
 ```bash
 lib=$(python -c "import gamut; print(gamut.library_path())")
@@ -103,6 +105,7 @@ the same shell and use `lib`.
 
 ### Use the library from C or C++
 
+You need a C++17 compiler, CMake 3.16 or later and HDF5 1.14 or later.
 Build the core and the example programs with CMake.
 
 ```bash

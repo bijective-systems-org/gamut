@@ -32,4 +32,4 @@ with gamut.open("uncertain.gamut") as study:
     print("its derivative with respect to alpha:", related["derivatives"]["alpha"])
     low = study.get_scalar(related["quantiles"][0.05])
     high = study.get_scalar(related["quantiles"][0.95])
-    print(f"90 % band at 8 degrees: {low[-1]:.3f} to {high[-1]:.3f}")
+    print(f"90% band at 8 degrees: {low[-1]:.3f} to {high[-1]:.3f}")

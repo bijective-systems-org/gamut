@@ -123,7 +123,7 @@ with gamut.open("uncertain.gamut") as study:
     print("its derivative with respect to alpha:", related["derivatives"]["alpha"])
     low = study.get_scalar(related["quantiles"][0.05])
     high = study.get_scalar(related["quantiles"][0.95])
-    print(f"90 % band at 8 degrees: {low[-1]:.3f} to {high[-1]:.3f}")
+    print(f"90% band at 8 degrees: {low[-1]:.3f} to {high[-1]:.3f}")
 ```
 
 ///
@@ -138,7 +138,7 @@ fprintf('its 0.05 and 0.95 quantiles: %s %s\n', related.quantiles(0.05), related
 fprintf('its derivative with respect to alpha: %s\n', related.derivatives('alpha'));
 low = study.getScalar(related.quantiles(0.05));
 high = study.getScalar(related.quantiles(0.95));
-fprintf('90 %% band at 8 degrees: %.3f to %.3f\n', low(end), high(end));
+fprintf('90%% band at 8 degrees: %.3f to %.3f\n', low(end), high(end));
 study.close();
 ```
 
@@ -154,7 +154,7 @@ GamutFile.open("uncertain.gamut") do study
     println("its derivative with respect to alpha: ", related["derivatives"]["alpha"])
     low = GamutFile.get_scalar(study, related["quantiles"][0.05])
     high = GamutFile.get_scalar(study, related["quantiles"][0.95])
-    @printf("90 %% band at 8 degrees: %.3f to %.3f\n", low[end], high[end])
+    @printf("90%% band at 8 degrees: %.3f to %.3f\n", low[end], high[end])
 end
 ```
 
@@ -171,7 +171,7 @@ std::printf("its 0.05 and 0.95 quantiles: %s %s\n", related.quantiles.at(0.05).c
 std::printf("its derivative with respect to alpha: %s\n", related.derivatives.at("alpha").c_str());
 const std::vector<double> low = study.get_scalar(related.quantiles.at(0.05));
 const std::vector<double> high = study.get_scalar(related.quantiles.at(0.95));
-std::printf("90 %% band at 8 degrees: %.3f to %.3f\n", low.back(), high.back());
+std::printf("90%% band at 8 degrees: %.3f to %.3f\n", low.back(), high.back());
 ```
 
 ///
@@ -186,7 +186,7 @@ println!("the std of cl: {}", related.std.as_deref().unwrap_or(""));
 println!("its 0.05 and 0.95 quantiles: {q05} {q95}");
 println!("its derivative with respect to alpha: {}", related.derivatives["alpha"]);
 let (low, high) = (study.get_scalar(q05, ..)?, study.get_scalar(q95, ..)?);
-println!("90 % band at 8 degrees: {:.3} to {:.3}", low[low.len() - 1], high[high.len() - 1]);
+println!("90% band at 8 degrees: {:.3} to {:.3}", low[low.len() - 1], high[high.len() - 1]);
 ```
 
 ///
@@ -197,7 +197,7 @@ Each prints:
 the std of cl: cl_std
 its 0.05 and 0.95 quantiles: cl_p05 cl_p95
 its derivative with respect to alpha: dcl_dalpha
-90 % band at 8 degrees: 0.837 to 0.923
+90% band at 8 degrees: 0.837 to 0.923
 ```
 
 `related` finds everything that describes a result, in every language:
