@@ -13,6 +13,7 @@ classdef Study < handle
         Per
         Group
         Axes = 3
+        Arrays = {}             % the names of the declared arrays
         RemoveOnClose = false   % an evaluated file in a temporary place
     end
 
@@ -83,6 +84,9 @@ classdef Study < handle
             p.addParameter('cells', {});
             p.addParameter('meshLabels', struct());
             p.parse(varargin{:});
+            gamut.internal.oneStruct(values, 'values', ...
+                'Add one struct per run as addRuns(struct2table(r)). ');
+            gamut.internal.oneStruct(p.Results.fields, 'fields');
             names = fieldnames(values);
             columns = struct();
             for k = 1:numel(names)
@@ -108,8 +112,9 @@ classdef Study < handle
             %ADDRUNS Adds many runs: columns maps each name to one value per run,
             %   as a struct of columns or a table (readtable's) does, with a
             %   label as names (text or categorical) and an array as runs x
-            %   length; 'fields' rows x sites.  Returns the row ids, an int64
-            %   row of one per run (1 x 0 for none).
+            %   length; 'fields' rows x sites.  A struct array r of one struct
+            %   per run is given as struct2table(r).  Returns the row ids, an
+            %   int64 row of one per run (1 x 0 for none).
             p = inputParser;
             p.addParameter('fields', struct());
             p.addParameter('points', {});
@@ -117,20 +122,18 @@ classdef Study < handle
             p.addParameter('meshLabels', {});
             p.parse(varargin{:});
             if istable(columns), columns = table2struct(columns, 'ToScalar', true); end
+            gamut.internal.oneStruct(columns, 'columns', ...
+                'Add one struct per run as addRuns(struct2table(r)). ');
+            gamut.internal.oneStruct(p.Results.fields, 'fields');
             names = fieldnames(columns);
-            % Runs: a column's length, an array's rows.  One run's array is a
-            % row as a column of runs may be, so the shortest column says.
-            n = Inf;
-            for k = 1:numel(names)
-                v = columns.(names{k});
-                if isnumeric(v) && ~isvector(v) && ~isempty(v)
-                    n = min(n, size(v, 1));
-                else
-                    n = min(n, numel(v));
-                end
+            if isempty(names)
+                error('gamut:E5', 'addRuns needs at least one column: its length is the number of runs');
             end
-            ids = s.commit(n, columns, p.Results.fields, p.Results.points, p.Results.cells, ...
-                p.Results.meshLabels);
+            for k = 1:numel(names)              % one name, as addRun takes it
+                if ischar(columns.(names{k})), columns.(names{k}) = {columns.(names{k})}; end
+            end
+            ids = s.commit(s.runsIn(columns), columns, p.Results.fields, p.Results.points, ...
+                p.Results.cells, p.Results.meshLabels);
         end
 
         function setNote(s, key, value)
@@ -411,7 +414,7 @@ classdef Study < handle
             % mask is find(mask).
             if ischar(x) || isstring(x)
                 if ~(isscalar(string(x)) && string(x) == ":")
-                    error('gamut:usage', 'positions are '':'' or numbers');
+                    error('gamut:usage', 'positions are '':'' or numbers; select gives those a condition matches');
                 end
                 p = ':';
             elseif isempty(x)
@@ -424,10 +427,35 @@ classdef Study < handle
             end
         end
 
+        function n = runsIn(s, columns)
+            % The runs in a struct of columns, by its first column with
+            % values: the core refuses each of another length, an empty one
+            % too.  An array counts only when every such column is one, as
+            % one run's array is a row and so may a column of runs be.
+            names = fieldnames(columns);
+            isArray = ismember(names, s.Arrays);
+            n = 0;
+            for k = [find(~isArray); find(isArray)]'
+                v = columns.(names{k});
+                if isempty(v), continue; end
+                if isArray(k) || (isnumeric(v) && ~isvector(v))
+                    n = size(v, 1);
+                else
+                    n = numel(v);
+                end
+                return
+            end
+        end
+
         function stageCells(s, cells, labels)
             % As given: the gateway reads each integer class exactly, and a
             % double conversion would round int64 codes above 2^53.
+            gamut.internal.oneStruct(labels, 'mesh labels');
             if ~isempty(cells)
+                if ~iscell(cells) || numel(cells) ~= 3
+                    error('gamut:usage', ['cells are {types, offsets, connectivity} as VTK gives them: a ' ...
+                        'type per cell, where each cell starts, and node numbers from 0']);
+                end
                 gamut_mex('geometry_cells', s.Handle, cells{1}, cells{2}, cells{3});
             end
             if isstruct(labels)
@@ -463,16 +491,18 @@ classdef Study < handle
             for k = 1:numel(fn)
                 gamut_mex('batch_values', h, fn{k}, fields.(fn{k}));
             end
-            alone = false;
-            for i = 1:n
-                noPoints = isempty(points) || (iscell(points) && i <= numel(points) && isempty(points{i}));
-                alone = alone || noPoints && ((iscell(cells) && i <= numel(cells) && ~isempty(cells{i})) || ...
-                    (iscell(meshLabels) && i <= numel(meshLabels) && holdsLabels(meshLabels{i})) || ...
-                    (~iscell(meshLabels) && holdsLabels(meshLabels)));
-            end
-            if alone
-                error('gamut:error', ['cells and mesh labels come with a run''s points; give the ' ...
-                    'points too, or leave them out when the run uses the mesh the file has']);
+            if ~isempty(cells) || ~isempty(meshLabels)
+                alone = false;
+                for i = 1:n
+                    noPoints = isempty(points) || (iscell(points) && i <= numel(points) && isempty(points{i}));
+                    alone = alone || noPoints && ((iscell(cells) && i <= numel(cells) && ~isempty(cells{i})) || ...
+                        (iscell(meshLabels) && i <= numel(meshLabels) && holdsLabels(meshLabels{i})) || ...
+                        (~iscell(meshLabels) && holdsLabels(meshLabels)));
+                end
+                if alone
+                    error('gamut:error', ['cells and mesh labels come with a run''s points; give the ' ...
+                        'points too, or leave them out when the run uses the mesh the file has']);
+                end
             end
             if ~isempty(points)
                 onePerRun('cells', cells, n);

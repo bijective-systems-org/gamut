@@ -8,6 +8,9 @@ if (ischar(rows) || isstring(rows)) && isscalar(string(rows)) && string(rows) ==
     gamut_mex('extract', char(src), char(dst), ':');
     return
 end
+if ischar(rows) || isstring(rows)
+    error('gamut:usage', 'rows are positions; for those a condition selects, open the file and use its select');
+end
 if islogical(rows) || ~isnumeric(rows) || any(rows(:) ~= fix(rows(:)))
     error('gamut:usage', 'rows are whole-number positions (for a mask, use find)');
 end

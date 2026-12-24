@@ -21,10 +21,11 @@ switch p.Results.mode
         end
     case 'a'
         r = gamut.open(path);
-        kind = r.MeshKind; per = r.Per;
+        kind = r.MeshKind; per = r.Per; arrays = r.names('arrays');
         r.close();
         h = gamut_mex('open_append', path);
         s = gamut.Study(h, path, true, kind, per);
+        s.Arrays = arrays;
     otherwise
         error('gamut:usage', 'mode is ''r'' or ''a''');
 end

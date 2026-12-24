@@ -462,6 +462,28 @@ ok(r.rowCount() == 6 && isequal(cellstr(r.getLabel('status')), ...
     {'converged'; 'converged'; 'failed'; 'converged'; 'converged'; 'failed'}), 'a study''s table adds again');
 r.close();
 
+% One struct per run becomes a table's rows: numbers, names and arrays.
+p = fullfile(tmp, 'from_structs.gamut');
+wall = [300 310 320; 330 340 350; 360 370 380];
+names = {'converged', 'failed', 'converged'};
+for k = 1:3
+    runs_given(k).alpha = k; %#ok<AGROW>
+    runs_given(k).status = names{k}; %#ok<AGROW>
+    runs_given(k).wall = wall(k, :); %#ok<AGROW>
+end
+w = gamut.create(p, 'writer', 'tests', 'parameters', struct('alpha', 'degree'), ...
+    'labels', struct('status', 'status'), 'arrays', struct('wall', struct('units', 'K', 'length', 3)));
+w.addRuns(struct2table(runs_given));
+w.addRuns(table(4, "failed", [1 2 3], 'VariableNames', {'alpha', 'status', 'wall'}));
+w.close();
+r = gamut.open(p);
+ok(isequal(r.getParameter('alpha'), [1; 2; 3; 4]) && isequal(r.getArray('wall'), [wall; 1 2 3]) && ...
+    isequal(r.getLabel('status'), [names(:); {'failed'}]), 'struct2table adds one struct per run');
+r.close();
+o = gamut.evaluate(fullfile(tmp, 'linear_fit.gamut'), table([1; 9], 'VariableNames', {'alpha'}));
+ok(isequal(o.getScalar('cl'), [1.5; 5.5]), 'a table of inputs evaluates');
+o.close();
+
 % Row ids past 2^53 and up to intmax come back from addRun and addRuns as
 % int64, exactly the ids written: one per run, as a row (1 x 0 for none).
 % MATLAB's own HDF5 sets the closed file's last id; an append continues.
@@ -611,6 +633,67 @@ m.close();
 refuses(@() gamut.evaluate(bad, struct('a', [1; 2; 3], 'g', undefined)), 'gamut:E5', ...
     'an undefined categorical label to evaluate');
 delete(bad);
+% One struct per run is a struct array, of which s.(name) reads the first
+% alone, and single braces inside struct() make one: refused wherever one
+% struct is meant.
+w = gamut.create(bad, 'writer', 'tests', 'mesh', 'shared', 'per', 'run', ...
+    'coordinates', struct('units', 'm', 'axes', 2), 'parameters', struct('a', '1'), ...
+    'labels', struct('g', 'categorical'), 'fields', struct('p', 'Pa'));
+w.setMesh([], one_cell, struct(), 3);
+each = struct('a', {1, 2, 3}, 'g', {'A', 'B', 'A'});
+refuses(@() w.addRuns(each), 'gamut:usage', 'addRuns of one struct per run');
+refuses(@() w.addRun(each), 'gamut:usage', 'addRun of several structs');
+refuses(@() w.addRuns(struct('a', [1; 2], 'g', {'A', 'B'})), 'gamut:usage', 'names in single braces');
+refuses(@() w.addRun(struct('a', 1, 'g', 'A'), 'fields', struct('p', {1, 2, 3}), 'points', tri), ...
+    'gamut:usage', 'fields in single braces');
+refuses(@() w.addRuns(struct('a', 1, 'g', 'A'), 'fields', struct('p', {1, 2, 3}), 'points', {tri}), ...
+    'gamut:usage', 'fields of many runs in single braces');
+refuses(@() w.addRun(struct('a', 1, 'g', 'A'), 'fields', struct('p', [1 2 3]), 'points', tri, ...
+    'cells', [0 1 2]), 'gamut:usage', 'cells as one matrix');
+w.addRuns(struct('a', 1, 'g', 'A'), 'fields', struct('p', [1 2 3]), 'points', {tri});
+w.close();
+r = gamut.open(bad);
+ok(r.rowCount() == 1 && isequal(r.getLabel('g'), {'A'}), 'addRuns takes text as one name');
+r.close();
+delete(bad);
+two = struct('role', 'status', 'categories', {'converged', 'failed'});
+for given = {{'labels', struct('g', two)}, {'constants', struct('k', {12.5, 'N'})}, ...
+             {'constants', struct('k', 12.5)}, {'parameters', struct('a', {'1', 'm'})}, ...
+             {'parameters', struct('a', struct('units', {'1', 'm'}))}, ...
+             {'meshLabels', struct('zone', struct('at', 'cell', 'categories', {'a', 'b'}))}}
+    refuses(@() gamut.create(bad, 'writer', 'tests', given{1}{:}), 'gamut:usage', ...
+        ['a declaration that is no single one: ' given{1}{1}]);
+end
+for given = {{'parameters', struct('a', struct('role', 'design'))}, ...
+             {'scalars', struct('a', struct('vector', 'v'))}, ...
+             {'mesh', 'shared', 'per', 'fixed', 'coordinates', struct('axes', 2)}}
+    refuses(@() gamut.create(bad, 'writer', 'tests', given{1}{:}), 'gamut:E7', 'units left out');
+end
+refuses(@() gamut.evaluate(fullfile(tmp, 'linear_fit.gamut'), struct('alpha', {1, 2})), 'gamut:usage', ...
+    'inputs as one struct per row');
+% A column that is empty or of another length is refused by its own name;
+% it never decides how many runs there are.
+w = gamut.create(bad, 'writer', 'tests', 'parameters', struct('m', '1'), 'scalars', struct('y', '1', 'z', '1'), ...
+    'labels', struct('g', 'categorical'));
+g = {{'A'; 'B'; 'A'}};
+for given = {{struct('m', [1; 2; 3], 'g', g, 'y', [4; 5; 6], 'z', []), 'z'}, ...
+             {struct('z', [], 'm', [1; 2; 3], 'g', g, 'y', [4; 5; 6]), 'z'}, ...
+             {struct('m', [1; 2; 3], 'g', g, 'y', 7), 'y'}, {struct('m', [1; 2; 3], 'g', {{}}), 'g'}, ...
+             {struct('m', [1; 2], 'g', {{'A'; 'B'}}, 'y', uint16([1; 2])), 'y'}, ...
+             {struct('m', [1; 2], 'g', {{1; 2}}), 'g'}}
+    try
+        w.addRuns(given{1}{1});
+        ok(false, 'a column of no or other values refused');
+    catch err
+        ok(contains(err.message, [given{1}{2} ': ']), ['the odd column named: ' err.message]);
+    end
+end
+refuses(@() w.addRuns(struct()), 'gamut:E5', 'a batch without columns');
+w.close();
+r = gamut.open(bad);
+ok(r.rowCount() == 0, 'the refused batches added nothing');
+r.close();
+delete(bad);
 % One geometry per run for a group's members too: a list of another length
 % pairs them wrongly.
 w = gamut.create(bad, 'writer', 'tests', 'mesh', 'shared', 'per', 'group:g', ...
@@ -663,6 +746,8 @@ w.close();
 r = gamut.open(bad);
 zone = r.getMeshLabel('zone');
 ok(isequal(zone(:)', int64([7 8 9])), 'a mesh label by its getter');
+refuses(@() r.getScalar('y', 'rows', 'y > 1'), 'gamut:usage', 'a condition where positions belong');
+refuses(@() gamut.extract(bad, [bad '.part'], 'y > 1'), 'gamut:usage', 'extract by a condition');
 for name = {'y', 'p', 'n'}
     refuses(@() r.getMeshLabel(name{1}), 'gamut:usage', 'a name that is no mesh label');
 end
@@ -1054,6 +1139,18 @@ s = gamut.create(p1, 'writer', 'matlab tests', 'parameters', struct('m', '1'), .
 s.addRuns(struct('u', [1 2 3], 'm', 0.5));
 s.addRuns(struct('u', [4 5 6; 7 8 9], 'm', [1; 2]), 'cells', cell(2, 1));
 s.close();
+% One run whose columns are all arrays, in a file created and in one opened again.
+p2 = fullfile(tmp, 'arrays_only.gamut');
+s = gamut.create(p2, 'writer', 'matlab tests', 'arrays', struct('u', struct('units', '1', 'length', 3)));
+s.addRuns(struct('u', [1 2 3]));
+s.close();
+s = gamut.open(p2, 'mode', 'a');
+s.addRuns(struct('u', [4 5 6]));
+s.addRuns(struct('u', [7 8 9; 10 11 12]));
+s.close();
+o = gamut.open(p2);
+ok(isequal(o.getArray('u'), [1 2 3; 4 5 6; 7 8 9; 10 11 12]), 'runs whose columns are all arrays');
+o.close();
 o = gamut.open(p1);
 ok(isequal(o.getArray('u'), [1 2 3; 4 5 6; 7 8 9]), 'an array column given first');
 o.close();
