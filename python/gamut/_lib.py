@@ -307,7 +307,7 @@ def label_names(values: Any, what: str, table: Sequence[str] = ()) -> list[str]:
         if isinstance(x, np.ndarray) and x.ndim == 0:   # text saved with np.savez
             x = x.item()
         if missing(x):
-            raise GamutError("E5", f"{what}: a label is never missing", what)
+            raise GamutError("E5", f"{what}: a label is never missing (and a missing number is NaN, not None)", what)
         if isinstance(x, bytes):
             try:
                 x = x.decode("utf-8")
@@ -315,7 +315,7 @@ def label_names(values: Any, what: str, table: Sequence[str] = ()) -> list[str]:
                 raise GamutError("E3", f"{what}: the label {x!r} is not UTF-8; decode it first", what) from None
         elif isinstance(x, (bool, np.bool_)):
             x = str(bool(x)) if arr.dtype.kind in "US" or str(bool(x)) in table else str(bool(x)).lower()
-        elif isinstance(x, (list, tuple, np.ndarray)):
+        elif iterable(x):
             raise GamutError("E5", f"{what}: {x!r} is not one value; a label takes one name per run, "
                                    "an array numbers, runs x length", what)
         names.append(str(x))

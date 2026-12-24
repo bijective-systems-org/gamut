@@ -872,3 +872,61 @@ def test_an_output_has_the_permissions_of_a_new_file_or_the_one_it_replaces(tmp_
     out.write_text("old")
     assert run(capsys, "get", m, "x", "-o", str(link), "--force")[0] == 0
     assert link.is_symlink() and out.read_text().startswith("row,x") and out.stat().st_mode & 0o777 == 0o664
+
+
+def _campaign(folder, files):
+    folder.mkdir()
+    np.savez(folder / "m.npz", points=np.zeros((4, 3)))
+    np.save(folder / "four.npy", np.zeros(4))
+    np.save(folder / "five.npy", np.zeros(5))
+    (folder / "r.csv").write_text("x,p\n" + "".join(f"{i},{f}\n" for i, f in enumerate(files)))
+    doc = {"writer": "t", "mesh": {"kind": "shared", "per": "fixed", "units": "m", "file": "m.npz"},
+           "parameters": {"x": "1"}, "fields": {"p": "Pa"}, "runs": "r.csv"}
+    (folder / "d.json").write_text(json.dumps(doc))
+    return str(folder / "d.json")
+
+
+def test_the_run_whose_field_file_is_wrong_is_named(tmp_path, capsys):
+    doc = _campaign(tmp_path / "length", ["four.npy", "four.npy", "five.npy"])
+    code, out, err = run(capsys, "build", doc, "-o", str(tmp_path / "s.gamut"))
+    assert code == 1 and "runs line 4, column p" in out + err and "holds 5 values" in out + err
+    doc = _campaign(tmp_path / "blank", ["four.npy", ""])
+    code, out, err = run(capsys, "build", doc, "-o", str(tmp_path / "s.gamut"))
+    assert code == 1 and "runs line 3, column p: names no file" in out + err
+
+
+def test_a_text_column_nobody_declared_is_said_to_be(tmp_path, capsys):
+    make_inputs(tmp_path)
+    (tmp_path / "r.csv").write_text("x,remark\n1,hello\n")
+    (tmp_path / "d.json").write_text(json.dumps({"writer": "t", "parameters": {"x": "1"}, "runs": "r.csv"}))
+    code, out, err = run(capsys, "build", str(tmp_path / "d.json"), "-o", str(tmp_path / "s.gamut"))
+    assert code == 1 and "does not declare remark" in out + err
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="sends SIGINT")
+@pytest.mark.parametrize("command", ["append", "get"])
+def test_an_interrupted_command_leaves_no_runs_and_no_file(tmp_path, command):
+    """The core works on a while when Ctrl-C comes, and Python raises it only afterwards."""
+    p, q, out = (str(tmp_path / f"{x}.gamut") for x in "pqo")
+    for path in (p, q):
+        with gamut.create(path, writer="t", parameters={"a": {"units": "1"}}) as s:
+            s.add_runs({"a": np.arange(3.0)})
+    args = ["append", p, q] if command == "append" else ["get", p, "-o", out]
+    script = f"""
+import os, signal, sys
+from gamut import cli, _files
+done = _files.call
+def interrupted(*args):
+    if args[0] == "gamut_append":
+        os.kill(os.getpid(), signal.SIGINT)
+    done(*args)
+    if args[0] == "gamut_extract":
+        os.kill(os.getpid(), signal.SIGINT)
+_files.call = interrupted
+sys.exit(cli.main({args!r}))
+"""
+    done = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, env=dict(os.environ))
+    assert done.returncode in (-2, 130) and "Traceback" not in done.stderr, done.stderr
+    assert not os.path.exists(out)
+    with gamut.open(p) as r:
+        assert r.row_count == 3

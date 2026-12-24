@@ -418,9 +418,9 @@ package and counts rows from 0, so row 17 is the 18th run.
 ```console
 $ gamut validate polar.gamut
 no errors, 3 warnings
-  W2 status: 1 row is not converged (1 failed), the first row 17; tools that train on the file skip such rows unless told otherwise
-  W3 cd: 1 value is missing or not finite, the first at row 17
-  W3 cl: 1 value is missing or not finite, the first at row 17
+  W2 status: 1 row is not converged (1 failed), the first row 17 (counting from 0); tools that train on the file skip such rows unless told otherwise
+  W3 cd: 1 value is missing or not finite, the first at row 17 (counting from 0)
+  W3 cl: 1 value is missing or not finite, the first at row 17 (counting from 0)
 ```
 
 ## Notes

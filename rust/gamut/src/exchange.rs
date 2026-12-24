@@ -2919,6 +2919,9 @@ impl NumbersView {
         let k = c(key)?;
         let mut held = sys::GAMUT_TREE_ABSENT;
         call(|e| unsafe { sys::gamut_tree_kind(self.handle(), k.as_ptr(), &mut held, e) })?;
+        if held == sys::GAMUT_TREE_ABSENT {
+            return Err(Error::new("", format!("there is no \"{key}\" here")));
+        }
         if held != kind {
             return Err(Error::new("", format!("{key} holds another kind of value")));
         }

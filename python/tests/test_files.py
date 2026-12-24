@@ -753,8 +753,13 @@ def test_cells_mismatch_is_refused_before_writing(tmp_path):
                        coordinates={"units": "m", "axes": 2}, parameters={"r": "m"}):
         pass                                                # closed with no rows and no cells
     pts, cells = grid(3, 2)
+    c = str(tmp_path / "c.gamut")
+    gamut.write_copy(a, c)
+    with gamut.open(a, "a") as s:
+        s.add_run({"r": 0.0}, points=pts)                   # settled: without cells
     with gamut.create(b, writer="t", mesh="changing", per="run",
                        coordinates={"units": "m", "axes": 2}, parameters={"r": "m"}) as s:
         s.add_run({"r": 1.0}, points=pts, cells=cells)
     with pytest.raises(gamut.GamutError, match="cells"):
         gamut.append(a, b)
+    assert gamut.append(c, b) == 1                          # the empty file takes either

@@ -221,6 +221,56 @@ struct Member {
   unsigned links = 0;   // hard links to the object; a group with more is not a tree
 };
 
+// The most bytes a text attribute named `name` holds.  HDF5 keeps it in
+// its object's header at the writer's libver bounds, as one message of at
+// most 64 KiB whose name is padded to 8 bytes.  Measured with HDF5 1.14.6
+// for every root text attribute the writer sets, on a new file and over an
+// existing value: up to 65,504 bytes less the padded name it writes a
+// header that opens again (65,496 for title, license and source; 65,488 for
+// references, portion_marking, evaluated_from and trained_on); a few bytes
+// more and it writes one it cannot open, then refuses.  The other
+// attributes make no difference, and those of /notes, models and results
+// behave alike.  A larger value could only be written while appending, and
+// no copy of the file could hold it.
+inline std::size_t max_text_attribute_bytes(const std::string& name) {
+  return 65504 - 8 * ((name.size() + 1 + 7) / 8);
+}
+
+// Which process this is, for what a fork copies.
+long long process_id();
+
+// A file open to write, by its descriptor. Another process this one starts
+// must not hold it: HDF5 locks the file, a lock lasts while any copy of its
+// descriptor does, and a forked child that lets go of the file would write
+// its own idea of it. So a program started meanwhile does not inherit the
+// descriptor, and in a forked child it leads nowhere (/dev/null).
+class OwnDescriptor {
+ public:
+  OwnDescriptor() = default;
+  explicit OwnDescriptor(hid_t file);
+  OwnDescriptor(OwnDescriptor&& o) noexcept : slot_(o.slot_) { o.slot_ = -1; }
+  OwnDescriptor& operator=(OwnDescriptor&& o) noexcept {
+    std::swap(slot_, o.slot_);
+    return *this;
+  }
+  ~OwnDescriptor();
+  // Closes the file by `close` and then ends its lock, also for a program
+  // that is still starting and has not let its copy go.
+  template <class Close>
+  bool closing(Close close) {
+    const int held = duplicate();
+    *this = OwnDescriptor();
+    const bool closed = close();
+    unlock(held);
+    return closed;
+  }
+
+ private:
+  int duplicate() const;
+  static void unlock(int fd);
+  int slot_ = -1;
+};
+
 class File {
  public:
   static File open_read(const std::string& path);
@@ -268,6 +318,10 @@ class File {
   std::string first_attribute(const std::string& path) const;
   // `scales = false` skips the dimension-scale lookups, for reads.
   DsetInfo dataset_info(const std::string& path, bool scales = true) const;
+  // Whether the dataset at `path` has a part no writer ever wrote, which a
+  // read gives as zeros: a chunk that is not stored, or a contiguous
+  // dataset without storage.
+  bool has_unwritten_part(const std::string& path) const;
   // Only the type and the shape (with maxshape): what opening a file needs,
   // without the storage settings dataset_info reads for the validator.
   DsetInfo dataset_shape(const std::string& path) const;
@@ -368,6 +422,7 @@ class File {
   }
 
   Id id_;
+  OwnDescriptor descriptor_;   // when open to write
   mutable bool failed_ = false;
   mutable ChunkStore chunks_;
   mutable std::set<std::string> inside_;   // datasets checked to hold their own values

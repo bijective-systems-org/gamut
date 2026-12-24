@@ -17,6 +17,28 @@ Nothing in either file format changes. Most entries refuse a value that
   is refused (E4).
 - A model, mesh or private record that does not fit on the disk now says
   what became of the file.
+- Threads that add runs to one open study take turns. A row could hold one
+  run's inputs and another's results, and a C or Julia program could crash.
+  In C and C++, take turns from the first call of a batch to its commit.
+- A closed file opens at once, also while a program started during the
+  writing still runs; it was refused as "not an HDF5 file" until then. A
+  file still being written is now said to be.
+- A forked process can no longer add to, finish or damage a file its parent
+  is writing.
+- An append keeps the file's group, and its owner where the system allows,
+  and refuses a file the user may not write; it replaced both. Missing
+  permissions are named.
+- A note, a `method` or a model's text longer than an attribute holds (about
+  65,490 bytes) is refused while appending too; `extract` and `write_copy`
+  could not copy a file with one.
+- A changing-mesh study closed before its first run takes runs with cells.
+- `validate` finds values that were never written (E20), as another HDF5
+  tool can leave; they read as zeros. Rows it names say that they count
+  from 0.
+- A study with thousands of parameters and labels closes; it goes without
+  the `coordinates` attribute that netCDF tools use.
+- `gamut/2`: units that are not UTF-8 are refused when given (X9), not on
+  publication.
 
 ### Python
 
@@ -35,6 +57,12 @@ Nothing in either file format changes. Most entries refuse a value that
   not one per run with a geometry per group.
 - A model-data key holding "/" is refused, as one array could replace
   another; nest a dictionary instead.
+- A label given to `add_run` as a one-row Series or DataArray is refused;
+  its printed text was stored. Give the name itself; one value picked from
+  a DataArray is taken.
+- `cells` and `mesh_labels` given without `points` are refused, in MATLAB
+  and Julia too; they were left out.
+- pandas' nullable numbers are taken as numbers with pandas before 2.2.
 - `GamutError` can be pickled, so it reaches the parent of a worker process.
 - An interrupt as a study closes no longer ends the process.
 
@@ -61,8 +89,20 @@ Nothing in either file format changes. Most entries refuse a value that
 - `gamut-vtk` reports a missing folder, a multiblock file or an unusable
   output as a problem, also under `--json`.
 
+- Ctrl-C during `gamut append` or `gamut get -o OUT.gamut` leaves the file
+  as it was and no output; the runs had been added.
+- `gamut build` and `append` name the run whose field file is missing or of
+  another length, also on a shared mesh, and a column nobody declared.
+- `gamut-vtk import .` names the study after the folder; it wrote `..gamut`.
+
 ### MATLAB, Julia, C++ and Rust
 
+- MATLAB: `evaluate` checks every value of an int64 array input given as
+  doubles, and refuses text for a number, whose character codes it took.
+  Julia refuses characters too.
+- Julia: a Float32 column whose type admits `missing` stays float32.
+- Rust: `evaluate` refuses an array whose shape does not hold its values.
+  An input given twice is refused in Rust and C.
 - MATLAB: complex values are refused; their imaginary part was dropped.
   `getPoints` refuses several rows; it returned the first one's points.
 - MATLAB: undefined categorical and missing string labels, char matrices

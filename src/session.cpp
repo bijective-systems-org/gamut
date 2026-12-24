@@ -73,9 +73,24 @@ std::string sync_path(const std::string& path) {
 }
 #endif
 
+#if !defined(_WIN32)
+// Gives the copy its original's group, and its owner where the system lets
+// this process, so that a shared file stays its group's after an append.
+void keep_owner(const std::string& src, const std::string& dst) {
+  struct stat from{}, to{};
+  if (::stat(src.c_str(), &from) != 0 || ::stat(dst.c_str(), &to) != 0) return;
+  if (from.st_uid == to.st_uid && from.st_gid == to.st_gid) return;
+  if (::chown(dst.c_str(), from.st_uid, from.st_gid) != 0 &&
+      ::chown(dst.c_str(), static_cast<uid_t>(-1), from.st_gid) != 0) {
+    return;   // not a member of the group: the copy stays this user's
+  }
+  ::chmod(dst.c_str(), from.st_mode & 07777);   // chown can clear bits of it
+}
+#endif
+
 // A copy of `src` at `dst`, which does not exist yet: a clone where the
 // filesystem makes one, else the bytes.
-void copy_file(const std::string& src, const std::string& dst) {
+void copy_bytes(const std::string& src, const std::string& dst) {
 #if defined(__APPLE__)
   if (::clonefile(src.c_str(), dst.c_str(), 0) == 0) return;
 #elif defined(__linux__) && defined(FICLONE)
@@ -109,6 +124,13 @@ void copy_file(const std::string& src, const std::string& dst) {
   }
 }
 
+void copy_file(const std::string& src, const std::string& dst) {
+  copy_bytes(src, dst);
+#if !defined(_WIN32)
+  keep_owner(src, dst);
+#endif
+}
+
 }  // namespace
 
 std::unique_ptr<AppendSession> AppendSession::lock(const std::string& path) {
@@ -119,6 +141,16 @@ std::unique_ptr<AppendSession> AppendSession::lock(const std::string& path) {
   if (ec) throw Error("E1", "cannot open \"" + path + "\": " + ec.message());
   std::unique_ptr<AppendSession> s(new AppendSession());
   s->target_ = target.u8string();
+  // The copy that replaces the file needs no permission on the file itself,
+  // so a file this user may not write is refused here.
+#if defined(_WIN32)
+  const bool writable = (fs::status(target, ec).permissions() & fs::perms::owner_write) != fs::perms::none;
+  const std::string why = "it is read-only";
+#else
+  const bool writable = ::access(s->target_.c_str(), W_OK) == 0;
+  const std::string why = os_error();
+#endif
+  if (!writable) throw Error("", "cannot append to \"" + path + "\": " + why);
   s->lock_path_ = s->target_ + kLockSuffix;
 #if defined(_WIN32)
   // Opened without sharing and deleted when its handle closes, the process's
@@ -139,7 +171,10 @@ std::unique_ptr<AppendSession> AppendSession::lock(const std::string& path) {
   // file is opened to write where it can be, as NFS's emulated flock needs.
   for (int attempt = 0; attempt < 16 && s->fd_ < 0; ++attempt) {
     int fd = ::open(s->lock_path_.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0666);
-    if (fd < 0 && errno == EACCES) fd = ::open(s->lock_path_.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0 && errno == EACCES) {
+      fd = ::open(s->lock_path_.c_str(), O_RDONLY | O_CLOEXEC);
+      if (fd < 0 && errno == ENOENT) errno = EACCES;   // no lock file: the folder refused one
+    }
     if (fd < 0) {
       throw Error("", "cannot create \"" + s->lock_path_ + "\" to append to \"" + path +
                           "\": " + os_error());

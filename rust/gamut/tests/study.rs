@@ -223,6 +223,14 @@ fn answers_keep_their_shape_and_type() -> Result<(), gamut::Error> {
                             || Array { shape: vec![2, 1], values: vec![0.5, 1.5] }.into())?;
     assert_eq!(column.get_scalar("s", ..)?, [0.5, 1.5]);
 
+    // As add_runs does, evaluate refuses an input named twice or whose shape is not its values'.
+    let twice = gamut::evaluate(&model, &[("x", vec![0.25].into()), ("x", vec![0.75].into())],
+                                &dir.path("twice.gamut"), probe).err().unwrap();
+    assert_eq!(twice.rule(), "E2");
+    let odd = gamut::Array { shape: vec![2, 3], values: vec![0.25, 0.75] };
+    let odd = gamut::evaluate(&model, &[("x", odd.into())], &dir.path("odd.gamut"), probe).err().unwrap();
+    assert_eq!(odd.rule(), "E5");
+    assert!(!std::path::Path::new(&dir.path("twice.gamut")).exists());
     let none = gamut::evaluate(&model, &[("x", Vec::<f64>::new().into())], &dir.path("none.gamut"), probe)?.0;
     assert_eq!(none.row_count()?, 0);
     assert_eq!(none.get_scalar("s", ..)?, Vec::<f64>::new());

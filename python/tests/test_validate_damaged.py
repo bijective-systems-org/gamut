@@ -39,7 +39,7 @@ def test_validation_goes_on_past_a_damaged_object(tmp_path):
     assert [(x.rule, x.path) for x in findings] == [
         ("E23", "status"), ("E23", "cl"), ("W10", "cl_std"), ("W4", "mach")], findings
     # The bounds as the fewest digits that read back as them.
-    assert findings[-1].message == "row 0 is outside the bounds [0.1, 0.9]"
+    assert findings[-1].message == "row 0 (counting from 0) is outside the bounds [0.1, 0.9]"
     with gamut.open(p) as f, pytest.raises(gamut.GamutError) as e:
         f.get_scalar("cl")
     assert (e.value.rule, e.value.path) == ("E23", "cl")

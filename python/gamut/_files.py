@@ -29,8 +29,21 @@ def append(dst: str, src: Any, marking: str | None = None) -> int:
 
     `src` may be a list (or tuple) of files: the result of appending them
     one by one, in order, made at once, so `dst` is copied once and gets
-    every file's rows or none. An error names the file it is about."""
+    every file's rows or none. An error names the file it is about.
+
+    Python raises an interrupt (Ctrl-C) once the call has finished, so a
+    note on that KeyboardInterrupt says when the rows were added."""
     n = ctypes.c_int64()
+    try:
+        _append(n, dst, src, marking)
+    except KeyboardInterrupt as e:
+        if n.value:
+            e.add_note(f"{n.value} rows were already added to {os.fspath(dst)}; do not append them again")
+        raise
+    return n.value
+
+
+def _append(n: ctypes.c_int64, dst: str, src: Any, marking: str | None) -> None:
     if isinstance(src, (list, tuple)):
         paths = (ctypes.c_char_p * max(len(src), 1))(*[_path(p) for p in src])
         call("gamut_append_files", _path(dst), paths, len(src),
@@ -39,7 +52,6 @@ def append(dst: str, src: Any, marking: str | None = None) -> int:
         call("gamut_append", _path(dst), _path(src), ctypes.byref(n))
     else:
         call("gamut_append_marked", _path(dst), _path(src), b(marking), ctypes.byref(n))
-    return n.value
 
 
 def extract(src: str, dst: str, rows: Any) -> None:

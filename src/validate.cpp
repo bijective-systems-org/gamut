@@ -77,6 +77,10 @@ std::string where_word(const std::string& prefix) {
 }
 
 // One dataset or served object, as the validator sees it.
+// Rows, nodes and cells are said as the file counts them; MATLAB and Julia
+// count from 1.
+const char* const kFromZero = " (counting from 0)";
+
 struct Object {
   std::string h5;          // HDF5 path
   std::string concept;     // concept path for findings
@@ -329,6 +333,10 @@ void Validator::check_storage(const Object& o, bool leading_class,
   if (i.has_fill_value_set || o.has("_FillValue")) {
     add("E20", o.concept, "sets a fill value; every element is written and no fill value is "
                           "declared (spec section 11.1)");
+  }
+  if (file_->has_unwritten_part(o.h5)) {
+    add("E20", o.concept, "part of it was never written and would read as zeros; every element is "
+                          "written (spec section 11.1)");
   }
   if (i.chunked && !i.shape.empty()) {
     const std::size_t item = i.type.size == 0 ? 1 : i.type.size;
@@ -1574,7 +1582,7 @@ void Validator::warnings() {
       }
       const bool named = std::find(names.begin(), names.end(), "converged") != names.end();
       add("W2", kv.first, counted(bad, "row is", "rows are") + " not converged (" + counts +
-                          "), the first row " + std::to_string(first) +
+                          "), the first row " + std::to_string(first) + kFromZero +
                           (named ? "; tools that train on the file skip such rows unless told "
                                    "otherwise"
                                  : "; no status is named converged, the one name that marks a "
@@ -1623,7 +1631,7 @@ void Validator::warnings() {
         }
       }
       add("W3", o.concept, counted(bad, "value is", "values are") + " missing or not finite, the "
-                           "first at " + at);
+                           "first at " + at + kFromZero);
     }
     if (o.text("statistic") == "std" && negative) add("W10", o.concept, "a std is never negative");
   };
@@ -1659,11 +1667,11 @@ void Validator::warnings() {
       each_in_dtype(kv.second, [&](std::size_t r, auto x) {
         if (std::isnan(x) && !missing) {
           missing = true;
-          add("E5", kv.first, "row " + std::to_string(r) + " has no value; a parameter is never "
+          add("E5", kv.first, "row " + std::to_string(r) + kFromZero + " has no value; a parameter is never "
                               "missing (spec section 3.8)");
         } else if (lo && hi && !outside && beyond(x, *lo, *hi)) {
           outside = true;
-          add("W4", kv.first, "row " + std::to_string(r) + " is outside the bounds [" +
+          add("W4", kv.first, "row " + std::to_string(r) + kFromZero + " is outside the bounds [" +
                               format_f64(*lo) + ", " + format_f64(*hi) + "]");
         }
         return !(missing && (outside || !lo || !hi));
@@ -1679,7 +1687,7 @@ void Validator::warnings() {
     bool missing = false, outside = false;
     guarded(kv.first, [&] {
       each_in_dtype(kv.second, [&](std::size_t i, auto x) {
-        const std::string at = "row " + std::to_string(i / width) + ", value " + std::to_string(i % width);
+        const std::string at = "row " + std::to_string(i / width) + ", value " + std::to_string(i % width) + kFromZero;
         if (std::isnan(x) && !missing) {
           missing = true;
           add("E5", kv.first, at + " is missing; an array is never missing (spec section 3.8)");

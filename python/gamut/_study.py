@@ -4,8 +4,10 @@ the shared core."""
 from __future__ import annotations
 
 import ctypes
+import functools
 import math
-from typing import Any, Mapping, Sequence
+import threading
+from typing import Any, Callable, Mapping, Sequence
 
 import numpy as np
 
@@ -87,6 +89,27 @@ def _precision(value: Any) -> int:
         raise GamutError("E4", f"precision {value!r} is not float32, float64 or int64") from None
 
 
+def _one_at_a_time(method: Callable[..., Any]) -> Callable[..., Any]:
+    """Holds the study while `method` stages and commits, so threads that add
+    runs to one study take turns."""
+    @functools.wraps(method)
+    def held(self: "Study", *args: Any, **kw: Any) -> Any:
+        with self._staging:
+            return method(self, *args, **kw)
+    return held
+
+
+def _column(values: Any) -> np.ndarray:
+    """A column as NumPy has it. pandas before 2.2 gives its nullable numbers
+    as objects; they are numbers here, a missing one NaN."""
+    arr = np.asarray(values)
+    dtype = getattr(values, "dtype", None)
+    if arr.dtype == object and getattr(dtype, "kind", "") in ("i", "u", "f") and hasattr(values, "isna"):
+        gaps = bool(np.any(values.isna()))
+        arr = values.to_numpy(float, na_value=np.nan) if gaps else values.to_numpy(dtype.numpy_dtype)
+    return arr
+
+
 class Study:
     """A study file open to write (from `create`) or to read (from `open`).
 
@@ -117,6 +140,8 @@ class Study:
         self._numbered: dict[str, list[str]] = {}
         self._tables: dict[str, dict[str, None]] = {}
         self._rows: int | None = None
+        # A batch or a mesh is several calls on one handle: held through them.
+        self._staging = threading.RLock()
         if not writing:
             self._mesh_kind = self._info("mesh_kind")
             self._per = self._info("per")
@@ -201,6 +226,7 @@ class Study:
 
     # --- writing ----------------------------------------------------------
 
+    @_one_at_a_time
     def set_mesh(self, points: Any = None, cells: Any = None,
                  labels: Mapping[str, Any] | None = None, n_nodes: int | None = None) -> None:
         """A shared mesh: its cells (types, offsets, connectivity), its fixed
@@ -263,6 +289,9 @@ class Study:
             if isinstance(value, tuple) and len(value) == 2 and isinstance(value[1], str):
                 raise GamutError("", f"{name}: pass the value alone to add_run. "
                                      "Convert only if the units differ.", name)
+            # One value taken from a labelled array (xarray), as the value itself.
+            if getattr(value, "ndim", None) == 0 and not isinstance(value, np.ndarray):
+                value = np.asarray(value)
             columns[name] = [value]
         flds = {k: _lib.as_array(v, k) for k, v in (fields or {}).items()}
         if self._mesh_kind != "changing":
@@ -316,6 +345,7 @@ class Study:
                                        f"name {table[x]!r}, and this label's names are numbers; give names "
                                        f"as text, as '{x}'", label)
 
+    @_one_at_a_time
     def _commit(self, n: int, columns: Mapping[str, Any], fields: Mapping[str, Any],
                 points: Sequence[Any] | None, cells: Sequence[Any] | None,
                 mesh_labels: Sequence[Mapping[str, Any]] | None) -> list[int]:
@@ -327,7 +357,7 @@ class Study:
         group_names: list[str] | None = None
         for name, vals in columns.items():
             _lib.refuse_masked(vals, name)
-            arr = np.asarray(vals)
+            arr = _column(vals)
             if arr.dtype.kind in "US" or arr.dtype == object or arr.dtype == np.bool_:
                 names = _lib.label_names([vals] if isinstance(vals, (str, bytes)) else vals, name)
                 call("gamut_batch_names", h, b(name), _lib.string_array(names), len(names))
@@ -348,6 +378,9 @@ class Study:
             keep.append(a)
             call("gamut_batch_values", h, b(name), _lib.dtype_code(a), a.ctypes.data_as(ctypes.c_void_p),
                  given.shape[0] if given.ndim > 1 else 0, a.size)
+        if points is None and (any(c is not None for c in cells or ()) or any(mesh_labels or ())):
+            raise GamutError("", "cells and mesh labels come with a run's points; give the points too, or "
+                                 "leave them out when the run uses the mesh the file has")
         if points is not None:
             points = list(points)
             cells = list(cells) if cells is not None else [None] * len(points)
@@ -863,8 +896,8 @@ def create(path: str, *, writer: str, parameters: Mapping[str, Any] | None = Non
             call("gamut_set_generalisation_group", handle, b(generalisation_group))
         for name, value in (constants or {}).items():
             number, units = value
-            if isinstance(number, np.ndarray) and number.ndim == 0:
-                number = number[()]                     # its NumPy scalar
+            if not isinstance(number, np.generic) and getattr(number, "ndim", None) == 0:
+                number = np.asarray(number)[()]         # its NumPy scalar
             if isinstance(number, np.float32):
                 call("gamut_set_constant", handle, b(name), b(units), _lib.GAMUT_FLOAT32, float(number), 0)
             elif isinstance(number, (int, np.integer)) and not isinstance(number, (bool, np.bool_)):

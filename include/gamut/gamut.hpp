@@ -239,6 +239,9 @@ Study create(const std::string& path, const std::string& writer, const std::stri
 Study open(const std::string& path, const std::string& mode = "r", int threads = 1);
 
 // A file open to write (from create, or open(path, "a")) or to read.
+//
+// As with a standard container, several threads may call the const functions
+// of one Study, and one at a time those that change it, add_runs among them.
 class Study {
  public:
   Study(Study&& other) noexcept { *this = std::move(other); }

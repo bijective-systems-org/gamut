@@ -270,7 +270,7 @@ def test_validate_compares_int64_values_with_their_bounds_exactly(tmp_path, lowe
     with gamut.open(path) as s:                     # stored exactly
         assert s.get_parameter("n").tolist() == n and s.get_array("plies").tolist() == plies
     report = gamut.validate(path)
-    found = [(f.path, f.message.split(" is outside the bounds")[0])
+    found = [(f.path, f.message.split(" (counting from 0) is outside the bounds")[0])
              for f in report.findings if f.rule == "W4"]
     assert report.ok
     assert found == ([] if first is None else [("n", first[0]), ("plies", first[1])])

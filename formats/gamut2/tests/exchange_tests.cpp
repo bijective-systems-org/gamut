@@ -343,6 +343,7 @@ void test_study_rules() {
   CHECK(scalar("q", "", {1, 2, 3}) == "X9");
   CHECK(scalar("q", nullptr, {1, 2, 3}) == "X9");
   CHECK(scalar("q", "m//s", {1, 2, 3}) == "X9");
+  CHECK(scalar("q", "\xB0" "C", {1, 2, 3}) == "X9");   // Latin-1, not UTF-8
   // Values: finite, and as many as the axes need.
   CHECK(scalar("q", "N", {1, nan, 3}) == "X8");
   CHECK(scalar("q", "N", {1, 2, -inf}) == "X8");

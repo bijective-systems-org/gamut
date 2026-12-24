@@ -35,9 +35,11 @@ import functools
 import json
 import os
 import re
+import signal
 import sys
 import tempfile
 from collections import Counter
+from collections.abc import Iterator
 from typing import Any
 
 import numpy as np
@@ -767,6 +769,10 @@ def _read_runs(doc: dict, base: str, kinds: _Kinds,
             where = f"runs line {i}, column {key}"
             kind = kinds.get(key)
             if kind in ("node", "cell", "array"):
+                if not value:
+                    problems.append((where, "names no file; a run without this result needs a file of NaN"
+                                            if kind != "array" else "names no file"))
+                    continue
                 f = os.path.join(csv_dir, value)
                 if not os.path.exists(f):
                     problems.append((where, f"{value} does not exist"))
@@ -794,7 +800,8 @@ def _read_runs(doc: dict, base: str, kinds: _Kinds,
                     columns.setdefault(key, []).append(
                         np.nan if value == "" else _float(value, rounded=kind == "float32"))
                 except ValueError as e:
-                    problems.append((where, str(e)))
+                    problems.append((where, str(e) if kind else
+                                     f"the document does not declare {key}, and {e}"))
     return [i for i, _ in rows], columns, fields, points, cells
 
 
@@ -818,12 +825,28 @@ def _check_sites(lines: list[int], columns: dict, fields: dict, points: list, ce
     return problems
 
 
+def _check_lengths(lines: list[int], given: dict) -> list[tuple[str, str]]:
+    """Every run's file of an array, or of a field on a shared mesh, holds as
+    many values; which one does not is said here."""
+    problems = []
+    for name, values in given.items():
+        most = Counter(v.size for v in values).most_common(1)
+        problems.extend((f"runs line {i}, column {name}",
+                         f"holds {_counted(v.size, 'value')}, and the other runs' files hold {most[0][0]}")
+                        for i, v in zip(lines, values) if v.size != most[0][0])
+    return problems
+
+
 def _rows(doc: dict, base: str, kinds: _Kinds, mesh_kind: str, per: str | None,
           stored: Any = lambda member: None) -> tuple:
     """A document's runs, read whole: (n, columns, fields, points, cells).
     An array's .npy files, one a run, are one column of runs x length."""
     problems: list[tuple[str, str]] = []
     lines, columns, field_values, points, cells = _read_runs(doc, base, kinds, problems)
+    if problems:
+        raise Problems(problems)
+    problems = _check_lengths(lines, {k: v for k, v in field_values.items()
+                                      if kinds[k] == "array" or mesh_kind != "changing"})
     if problems:
         raise Problems(problems)
     for k in [k for k in field_values if kinds[k] == "array"]:
@@ -1010,6 +1033,22 @@ def _mesh_differences(doc: dict, path: str, f: Any) -> list[tuple[str, str]]:
                           "study")] if other else []
 
 
+@contextlib.contextmanager
+def _interruptible() -> Iterator[None]:
+    """Lets Ctrl-C end the command at once, as SIGTERM does, while it appends:
+    the file is then as it was. Python would raise the interrupt after the
+    core had finished, from a command whose runs were added."""
+    try:
+        before = signal.signal(signal.SIGINT, signal.SIG_DFL)
+    except ValueError:                            # not the main thread, which gets the interrupts
+        yield
+        return
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGINT, before)
+
+
 def cmd_append(args: argparse.Namespace) -> int:
     """--json: {"appended": FILE, "rows": n}"""
     sources = args.document
@@ -1037,8 +1076,9 @@ def cmd_append(args: argparse.Namespace) -> int:
                 raise type(e)(e.rule, about(k) + e.message, e.path) from None
         try:
             # Every row of the other files, in one session: all of them or none.
-            n = gamut_append(args.file, sources if len(sources) > 1 else args.document,
-                             marking=args.marking)
+            with _interruptible():
+                n = gamut_append(args.file, sources if len(sources) > 1 else args.document,
+                                 marking=args.marking)
         except GamutError as e:
             # Valid files that do not fit together (no rule): the command's mistake.
             if e.rule:
@@ -1216,7 +1256,12 @@ def _get_study(args: argparse.Namespace) -> int:
         positions = _positions(f, _rows_arg(args.rows))
         if args.where is not None:
             positions = np.intersect1d(_select(f, args.where), positions)
-    gamut_extract(args.file, args.output, np.asarray(positions, dtype=np.int64))
+    try:
+        gamut_extract(args.file, args.output, np.asarray(positions, dtype=np.int64))
+    except KeyboardInterrupt:                     # raised with the file complete; it was not there before
+        with contextlib.suppress(OSError):
+            os.remove(args.output)
+        raise
     _emit(args, {"wrote": args.output, "rows": int(len(positions))},
           f"wrote {_counted(len(positions), 'run')} to {args.output}")
     return 0
@@ -1528,6 +1573,15 @@ def main(argv: list[str] | None = None) -> int:
         else:
             print(_text(f"error: {message}"), file=sys.stderr)
         return 2
+    except MemoryError as e:
+        message = f"not enough memory ({e}); choose fewer runs with --rows or --where, or part of the " \
+                  "mesh with --zone"
+        print(_problems_json([("", "", message)]) if _Parser.wants_json else f"error: {message}",
+              file=sys.stdout if _Parser.wants_json else sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        print("interrupted", file=sys.stderr)
+        return 130
     finally:
         if _notice._show is not shown:
             set_marking_notice(shown)

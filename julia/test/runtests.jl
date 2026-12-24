@@ -551,6 +551,10 @@ mktempdir() do tmp
             @test GamutFile.get_scalar(out, "y") == [2.5, 8.5]
             @test GamutFile.get_parameter(out, "n") == Int64[2, 8]
             close(out)
+            for n in ([2.5, 8.0], ['2', '8'], [2.0^63, 1.0], [2, missing])     # never a code or a rounded value
+                e = try GamutFile.evaluate(mp, Dict("n" => n)); nothing catch x; x end
+                @test e isa GamutError && e.rule == "E4"
+            end
         end
     end
 
@@ -570,6 +574,49 @@ mktempdir() do tmp
                 x
             end
             @test e isa GamutError && e.rule == rule && !isfile(bad)
+        end
+    end
+
+    @testset "tasks that share a study take turns" begin
+        p = joinpath(tmp, "tasks.gamut")
+        names = ["a", "b", "c", "d"]
+        GamutFile.create(p; writer="tests", parameters=Dict("a" => "1"),
+                         scalars=Dict(x => "1" for x in names[2:end])) do s
+            @sync for k in 0:7
+                Threads.@spawn for i in k:8:399
+                    GamutFile.add_run!(s, Dict(x => Float64(i) for x in names))
+                end
+            end
+        end
+        GamutFile.open(p) do f
+            a = GamutFile.get_parameter(f, "a")
+            @test sort(a) == 0.0:399.0
+            @test all(GamutFile.get_scalar(f, x) == a for x in names[2:end])
+            read = [Threads.@spawn(GamutFile.describe(f, names[1 + i % 4])["units"]) for i in 1:200]
+            @test all(fetch(t) == "1" for t in read)
+        end
+    end
+
+    @testset "numbers keep their type in a column that admits missing" begin
+        p = joinpath(tmp, "admits.gamut")
+        GamutFile.create(p; writer="tests", parameters=Dict("a" => "1"), scalars=Dict("y" => "1")) do s
+            GamutFile.add_runs!(s, Dict("a" => [1.0], "y" => Union{Missing,Float32}[0.1f0]))
+            GamutFile.add_runs!(s, Dict("a" => [2.0], "y" => Float32[0.2f0]))
+        end
+        @test GamutFile.open(f -> GamutFile.describe(f, "y")["dtype"], p) == "float32"
+    end
+
+    @testset "cells and mesh labels come with points" begin
+        p = joinpath(tmp, "without_points.gamut")
+        GamutFile.create(p; writer="tests", parameters=Dict("a" => "1"), mesh="shared", per="fixed",
+                         coordinates=(units="m", axes=2), mesh_labels=Dict("z" => (at="node",))) do s
+            GamutFile.set_mesh!(s; points=[0.0 0.0; 1.0 0.0; 0.0 1.0], cells=([5], [0, 3], [0, 1, 2]),
+                                labels=Dict("z" => [0, 0, 1]))
+            for extra in ((cells=([5], [0, 3], [0, 2, 1]),), (mesh_labels=Dict("z" => [1, 1, 1]),))
+                e = try GamutFile.add_run!(s, Dict("a" => 1.0); extra...); nothing catch x; x end
+                @test e isa GamutError && occursin("points", e.message)
+            end
+            GamutFile.add_run!(s, Dict("a" => 1.0))
         end
     end
 

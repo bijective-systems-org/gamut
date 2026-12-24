@@ -284,11 +284,14 @@ mutable struct Study
     group::String
     axes::Int
     described::Dict{String,Dict{String,String}}
+    # Held while a batch or a mesh, several calls on one handle, is staged,
+    # and around `described`, so tasks that share a study take turns.
+    turn::ReentrantLock
     remove_on_close::Bool
     function Study(h, path, writing, mesh_kind="", per="")
         s = new(h, path, writing, mesh_kind, per,
                 startswith(per, "group:") ? per[7:end] : "", 3,
-                Dict{String,Dict{String,String}}(), false)
+                Dict{String,Dict{String,String}}(), ReentrantLock(), false)
         close_ptr, abandon_ptr = sym(:gamut_close), sym(:gamut_abandon)
         finalizer(s) do x
             # A study left open is finished as close would, its temporary file
@@ -555,10 +558,20 @@ open(f::Function, path::AbstractString; kw...) = with_study(f, open(path; kw...)
 
 # --- writing ----------------------------------------------------------------------------
 
+# Whole numbers in int64's range, not a character's code or a rounded value.
+function int64_exactly(v, name)
+    for x in v
+        x isa Real && isinteger(x) && typemin(Int64) <= x <= typemax(Int64) && x != 2.0^63 ||
+            throw(GamutError("E4", "$name is int64 and takes whole numbers in its range, not $(repr(x))"))
+    end
+    return Vector{Int64}(v)
+end
+
 # Values as Float64, refusing an integer a Float64 would round (past 2^53), as
 # the core does: for values computed with here before the core sees them.
 function float64_exactly(v, name)
     for x in v
+        x isa Real || throw(GamutError("E4", "$name takes numbers, not $(typeof(x))"))
         x isa Integer && !(x isa Bool) && Float64(x) != x &&
             throw(GamutError("E4", "$name: $x is not exact as a float64, which holds every integer only to 2^53"))
     end
@@ -595,6 +608,7 @@ labels, and its points (nodes × axes) when the geometry is fixed; when the
 coordinates come with the runs, `n_nodes` instead of points.
 """
 function set_mesh!(s::Study; points=nothing, cells=nothing, labels=nothing, n_nodes=nothing)
+    @lock s.turn begin
     need_writer(s)
     h = handle(s)
     @mes gamut_geometry_begin (Ptr{Cvoid},) h
@@ -605,6 +619,7 @@ function set_mesh!(s::Study; points=nothing, cells=nothing, labels=nothing, n_no
     end
     stage_geometry(s, points, cells, labels)
     @mes gamut_set_mesh (Ptr{Cvoid},) h
+    end
     return nothing
 end
 
@@ -644,7 +659,9 @@ function add_runs!(s::Study, columns; fields=nothing, points=nothing, cells=noth
     return commit!(s, lengths[1], cols, Dict{String,Any}(pairs_of(fields)), points, cells, mesh_labels)
 end
 
-function commit!(s::Study, n, columns, fields, points, cells, mesh_labels)
+commit!(s::Study, args...) = @lock s.turn commit_alone!(s, args...)
+
+function commit_alone!(s::Study, n, columns, fields, points, cells, mesh_labels)
     need_writer(s)
     h = handle(s)
     @mes gamut_batch_begin (Ptr{Cvoid}, Int64) h n
@@ -671,6 +688,12 @@ function commit!(s::Study, n, columns, fields, points, cells, mesh_labels)
         push!(keep, buf)
         first = ndims(vals) > 1 ? size(vals, 1) : 0
         @mes gamut_batch_values (Ptr{Cvoid}, Cstring, Cint, Ptr{Cvoid}, Int64, Int64) h cs(name) DTYPE[eltype(buf)] pointer(buf) first length(buf)
+    end
+    given(x) = x !== nothing && !isempty(x)
+    if points === nothing && (cells !== nothing && any(given, cells) ||
+                              mesh_labels !== nothing && any(given, mesh_labels))
+        throw(GamutError("", "cells and mesh labels come with a run's points; give the points too, or " *
+                             "leave them out when the run uses the mesh the file has"))
     end
     if points !== nothing
         pts = collect(points)
@@ -724,6 +747,10 @@ end
 # core's to resolve).
 function numbers(v::AbstractArray)
     T = eltype(v)
+    if T !== Missing && Missing <: T && !any(ismissing, v)   # a table's column that has no gap
+        T = nonmissingtype(T)
+        v = convert(AbstractArray{T}, v)
+    end
     T <: Union{Float32,Float64,Int8,UInt8,Int32,Int64} && return collect(v)
     T <: Bool && throw(GamutError("E4", "booleans are given as a label's names"))
     T <: Integer && return Vector{Int64}(vec(v))
@@ -780,7 +807,7 @@ end
 function describe(s::Study, name=nothing)
     need_reader(s)
     key = name === nothing ? "" : string(name)
-    get!(s.described, key) do
+    @lock s.turn get!(s.described, key) do
         k, v = Ref{Ptr{Cvoid}}(C_NULL), Ref{Ptr{Cvoid}}(C_NULL)
         @mes gamut_describe (Ptr{Cvoid}, Cstring, Ref{Ptr{Cvoid}}, Ref{Ptr{Cvoid}}) handle(s) cs(key) k v
         Dict(zip(take_strings(k[]), take_strings(v[])))
@@ -1285,14 +1312,14 @@ function evaluate(model_path::AbstractString, inputs; path=nothing, coordinates=
                     GC.@preserve strs @mes gamut_evaluation_names (Ptr{Cvoid}, Cstring, Ptr{Ptr{UInt8}}, Int64) ev[] cs(name) ptrs length(ptrs)
                 elseif name in arrays
                     int64 = get(describe(m, name), "dtype", "") == "int64"
-                    col = int64 ? Vector{Int64}(c_order(v)) : Vector{Float64}(float64_exactly(c_order(v), name))
+                    col = int64 ? int64_exactly(c_order(v), name) : Vector{Float64}(float64_exactly(c_order(v), name))
                     rows = v isa AbstractMatrix ? size(v, 1) : 0
                     @mes gamut_evaluation_array (Ptr{Cvoid}, Cstring, Cint, Ptr{Cvoid}, Int64, Int64) ev[] cs(name) (int64 ? 4 : 6) col rows length(col)
                 elseif !(name in params)    # the core refuses the name (E2) before its values
                     @mes gamut_evaluation_values (Ptr{Cvoid}, Cstring, Cint, Ptr{Cvoid}, Int64) ev[] cs(name) 6 C_NULL 0
                 else
                     int64 = get(describe(m, name), "dtype", "") == "int64"
-                    col = int64 ? Vector{Int64}(vec(v)) : Vector{Float64}(float64_exactly(vec(v), name))
+                    col = int64 ? int64_exactly(vec(v), name) : Vector{Float64}(float64_exactly(vec(v), name))
                     @mes gamut_evaluation_values (Ptr{Cvoid}, Cstring, Cint, Ptr{Cvoid}, Int64) ev[] cs(name) (int64 ? 4 : 6) col length(col)
                 end
             end

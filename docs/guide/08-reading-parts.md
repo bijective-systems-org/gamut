@@ -117,8 +117,9 @@ speeds in km/h: 72.0 72.0 144.0 144.0
 `<`, `<=`, `>`, `>=`, joined by `and`, `or`, `not` and parentheses. A
 label compares by name, with quotes when the name has spaces:
 `model == "k-omega SST"`. The [reference](../reference/selecting.md) has
-the whole grammar. Any list of positions works as rows too, so a
-selection can come from the program just as well.
+the whole grammar. Any list of positions in increasing order works as
+rows too, so a selection can come from the program just as well; sort a
+shuffled one first (`np.sort`).
 
 ### Nodes and cells
 

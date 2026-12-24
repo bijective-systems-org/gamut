@@ -24,6 +24,10 @@ def table(path, **declared):
     return gamut.create(str(path), writer="t", parameters={"a": "1"}, scalars={"c": "1"}, **declared)
 
 
+def labelled(path):
+    return gamut.create(str(path), writer="t", parameters={"a": "1"}, labels={"s": "status"})
+
+
 def meshed(path, **declared):
     return gamut.create(str(path), writer="t", parameters={"a": "1"}, fields={"p": "Pa"},
                         **{"mesh": "shared", "per": "fixed", "coordinates": {"units": "m", "axes": 2},
@@ -374,3 +378,77 @@ with gamut.create_model({p!r}, writer="t", parameters={{"x": {{"units": "1", "lo
     assert "GamutError: cannot write the file (no space left on the device?)" in done.stderr, done.stderr
     assert "was removed" in done.stderr
     assert not os.path.exists(p)
+
+
+def test_a_label_that_holds_its_name_in_a_container_is_refused(tmp_path):
+    """A one-row Series or DataArray was stored as its printed text."""
+    pd = pytest.importorskip("pandas")
+    xr = pytest.importorskip("xarray")
+    with labelled(tmp_path / "s.gamut") as s:
+        for given in (pd.Series(["ok"], index=[3]), xr.DataArray(["ok"], dims="run"), pd.Index(["ok"])):
+            with pytest.raises(gamut.GamutError, match=r"(?s)E5: s: .*is not one value"):
+                s.add_run({"a": 1.0, "s": given})
+        s.add_run({"a": 1.0, "s": xr.DataArray("ok")})
+        s.add_runs({"a": [2.0], "s": pd.Series(["ok"], index=[3])})
+    with gamut.open(str(tmp_path / "s.gamut")) as r:
+        assert list(r.get_label("s")) == ["ok", "ok"] and r.categories("s") == ["ok"]
+
+
+def test_none_for_a_number_says_what_a_missing_one_is(tmp_path):
+    with labelled(tmp_path / "s.gamut") as s:
+        with pytest.raises(gamut.GamutError, match="a missing number is NaN, not None"):
+            s.add_run({"a": None, "s": "ok"})
+
+
+def test_nullable_pandas_numbers_are_numbers(tmp_path):
+    pd = pytest.importorskip("pandas")
+    p = str(tmp_path / "s.gamut")
+    with gamut.create(p, writer="t", parameters={"n": {"units": "1", "dtype": "int64"}},
+                      scalars={"y": {"units": "1"}}) as s:
+        s.add_runs(pd.DataFrame({"n": pd.array([2**53 + 1, 2], dtype="Int64"),
+                                 "y": pd.array([0.5, None], dtype="Float64")}))
+    with gamut.open(p) as r:
+        assert r.get_parameter("n").tolist() == [2**53 + 1, 2]
+        np.testing.assert_array_equal(r.get_scalar("y"), [0.5, np.nan])
+
+
+def test_a_whole_constant_in_a_data_array_stays_whole(tmp_path):
+    xr = pytest.importorskip("xarray")
+    p = str(tmp_path / "s.gamut")
+    gamut.create(p, writer="t", parameters={"a": {"units": "1"}},
+                 constants={"k": (xr.DataArray(2**53 + 1), "1")}).close()
+    with gamut.open(p) as r:
+        assert int(r.get_constant("k")) == 2**53 + 1
+
+
+@pytest.mark.parametrize("extra", [{"cells": ([5], [0, 3], [0, 2, 1])}, {"mesh_labels": {"zone": [1, 1, 1]}}])
+def test_cells_and_mesh_labels_without_points_are_refused(tmp_path, extra):
+    """They were left out without a word."""
+    p = str(tmp_path / "s.gamut")
+    with gamut.create(p, writer="t", mesh="shared", per="fixed", parameters={"a": {"units": "1"}},
+                      coordinates={"units": "m", "axes": 2},
+                      mesh_labels={"zone": {"at": "node"}}) as s:
+        s.set_mesh([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]], ([5], [0, 3], [0, 1, 2]), {"zone": [0, 0, 1]})
+        with pytest.raises(gamut.GamutError, match="come with a run's points"):
+            s.add_run({"a": 1.0}, **extra)
+        s.add_run({"a": 1.0}, mesh_labels={})
+    with gamut.open(p) as r:
+        assert r.row_count == 1 and r.get_mesh_label("zone").tolist() == [0, 0, 1]
+
+
+def test_an_interrupted_append_says_the_rows_were_added(tmp_path, monkeypatch):
+    p, q = str(tmp_path / "p.gamut"), str(tmp_path / "q.gamut")
+    for path in (p, q):
+        with labelled(path) as s:
+            s.add_run({"a": 1.0, "s": "ok"})
+    from gamut import _files
+    done = _files.call
+
+    def interrupted(*args):              # as Python does with a Ctrl-C while the core works
+        done(*args)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(_files, "call", interrupted)
+    with pytest.raises(KeyboardInterrupt) as e:
+        gamut.append(p, q)
+    assert "1 rows were already added" in e.value.__notes__[0]

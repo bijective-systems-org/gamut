@@ -184,8 +184,8 @@ def test_missing_values_are_located(tmp_path):
         s.set_mesh(pts, cells)
         s.add_runs({"k": [1.0, 2.0], "cl": [np.nan, np.nan]}, fields={"p": pressure})
     found = {f.path: f.message for f in gamut.validate(p).warnings if f.rule == "W3"}
-    assert found["cl"] == "2 values are missing or not finite, the first at row 0"
-    assert found["node_fields/p"] == "1 value is missing or not finite, the first at row 1, node 4"
+    assert found["cl"] == "2 values are missing or not finite, the first at row 0 (counting from 0)"
+    assert found["node_fields/p"] == "1 value is missing or not finite, the first at row 1, node 4 (counting from 0)"
     # On a changing mesh, by the row's own node.
     p = str(tmp_path / "gaps_changing.gamut")
     small, cells_small = grid(2, 3)
@@ -196,7 +196,7 @@ def test_missing_values_are_located(tmp_path):
         s.add_run({"k": 2.0}, points=small, cells=cells_small,
                   fields={"p": np.array([1.0, 1.0, 1.0, np.nan, 1.0, 1.0])})
     found = {f.path: f.message for f in gamut.validate(p).warnings if f.rule == "W3"}
-    assert found["node_fields/p"] == "1 value is missing or not finite, the first at row 1, node 3"
+    assert found["node_fields/p"] == "1 value is missing or not finite, the first at row 1, node 3 (counting from 0)"
 
 
 
@@ -211,7 +211,7 @@ def test_statuses_and_split_groups_are_named(tmp_path):
         s.add_runs({"x": [0.0, 1.0, 2.0, 3.0], "geometry": ["A", "A", "B", "B"],
                     "split": ["train", "train", "train", "test"], "status": ["yes", "no", "no", "yes"]})
     found = {f.rule: f.message for f in gamut.validate(p).warnings}
-    assert found["W2"] == ("4 rows are not converged (2 yes, 2 no), the first row 0; no status is "
+    assert found["W2"] == ("4 rows are not converged (2 yes, 2 no), the first row 0 (counting from 0); no status is "
                            "named converged, the one name that marks a row as usable")
     assert found["W1"] == 'the split places rows of one geometry on both sides: "B" (row 3)'
 

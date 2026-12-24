@@ -522,7 +522,8 @@ std::unique_ptr<Writer> Writer::open_append(const std::string& path,
       }
       for (const auto& ml : m.labels) resume(label_dataset(ml));
       const bool cells = f.exists("/mesh/cell_types");
-      w->schema_.mesh.has_cells = cells ? 1 : 0;
+      // A file without an instance yet takes what its first geometry has.
+      w->schema_.mesh.has_cells = cells ? 1 : m.n_instances == 0 ? -1 : 0;
       const std::vector<std::int64_t> cn = f.read_i64("/mesh/instance_nodes");
       const std::vector<std::int64_t> cc = cells ? f.read_i64("/mesh/instance_cells")
                                                  : std::vector<std::int64_t>(cn.size(), 0);
@@ -572,7 +573,24 @@ std::unique_ptr<Writer> Writer::create_model(const std::string& path,
   return w;
 }
 
+void Writer::need_own_process() const {
+  need(!forked(), "", "\"" + path_ + "\" was opened to write by the process this one was forked "
+                      "from, which alone can add to it or close it");
+}
+
+void Writer::forget_files() {
+  // Freeing either would write to the parent's file or remove its copy.
+  (void)file_.release();
+  (void)session_.release();
+  pending_.clear();
+  closed_ = true;
+}
+
 Writer::~Writer() {
+  if (forked()) {
+    forget_files();
+    return;
+  }
   if (!closed_ && file_) {
     try {
       close();
@@ -583,6 +601,7 @@ Writer::~Writer() {
 }
 
 void Writer::need_open() const {
+  need_own_process();
   need(failure_.empty(), "", failure_);
   need(!closed_, "", "the file is closed");
   need(!finished_, "", "the file is finished and waits to replace the original; close it again");
@@ -634,6 +653,12 @@ void Writer::set_note(const std::string& key, const AttrValue& value) {
        "the note key \"" + key + "\" is not a legal name; " + std::string(kLegalName), key);
   need(value.kind() != AttrValue::Kind::Str || valid_utf8(value.as_text()), "E3",
        key + ": a note is valid UTF-8", key);
+  if (value.kind() == AttrValue::Kind::Str) {
+    need(value.as_text().size() <= max_text_attribute_bytes(key), "",
+         "the note \"" + key + "\" is " + std::to_string(value.as_text().size()) +
+             " bytes, and a note holds at most " + std::to_string(max_text_attribute_bytes(key)) +
+             "; keep a longer text in a file of its own, or as a private record", key);
+  }
   file_->make_group("/notes");
   file_->replace_attr("/notes", key, value);
 }
@@ -858,12 +883,16 @@ void Writer::set_constant(const Constant& c) {
   need(c.dtype == DType::Float32 || c.dtype == DType::Float64 ||
            c.dtype == DType::Int64,
        "E4", c.name + ": a constant is float32, float64 or int64", c.name);
+  const auto v = static_cast<float>(c.f);
+  if (c.dtype == DType::Float32 && !std::isfinite(v) && std::isfinite(c.f)) {
+    throw Error("E4", c.name + ": " + format_f64(c.f) + " is beyond float32's range and would be "
+                          "stored as infinity; declare float64", c.name);
+  }
   const std::string p = root(c.name);
   file_->create_dataset(p, c.dtype, 0, {}, {}, {}, {});
   if (c.dtype == DType::Int64) {
     file_->write(p, DType::Int64, {}, {}, &c.i);
   } else if (c.dtype == DType::Float32) {
-    const float v = static_cast<float>(c.f);
     file_->write(p, DType::Float32, {}, {}, &v);
   } else {
     file_->write(p, DType::Float64, {}, {}, &c.f);
@@ -1226,36 +1255,19 @@ void Writer::ensure_datasets(const Batch* first) {
       }
     }
     f.make_scale("/mesh/axis", static_cast<hsize_t>(m.axes), false);
-    auto end_to_end = [&](const std::string& path, DType t,
-                          const std::vector<hsize_t>& trailing,
-                          const std::string& scale,
-                          const std::vector<std::string>& more) {
-      std::vector<hsize_t> shape = {0}, maxshape = {H5S_UNLIMITED};
-      for (const hsize_t x : trailing) {
-        shape.push_back(x);
-        maxshape.push_back(x);
-      }
-      const std::vector<hsize_t> chunk = end_to_end_chunk(dtype_size(t), trailing);
-      f.create_dataset(path, t, 0, shape, maxshape, chunk, filters_);
-      f.attach_scale(path, scale, 0);
-      for (std::size_t i = 0; i < more.size(); ++i) {
-        f.attach_scale(path, more[i], static_cast<unsigned>(i + 1));
-      }
-      pending_[path] = make_pending(path, t, trailing, chunk[0], 0);
-    };
-    end_to_end("/mesh/instance_nodes", DType::Int64, {}, "/mesh/instance_plus_one", {});
-    if (cells) end_to_end("/mesh/instance_cells", DType::Int64, {}, "/mesh/instance_plus_one", {});
-    end_to_end("/mesh/coordinates", m.coordinate_dtype, {static_cast<hsize_t>(m.axes)},
+    create_end_to_end("/mesh/instance_nodes", DType::Int64, {}, "/mesh/instance_plus_one");
+    if (cells) create_end_to_end("/mesh/instance_cells", DType::Int64, {}, "/mesh/instance_plus_one");
+    create_end_to_end("/mesh/coordinates", m.coordinate_dtype, {static_cast<hsize_t>(m.axes)},
                "/mesh/node", {"/mesh/axis"});
     f.write_attr("/mesh/coordinates", "units", AttrValue::text(m.coordinate_units));
     if (cells) {
-      end_to_end("/mesh/cell_types", DType::UInt8, {}, "/mesh/cell", {});
-      end_to_end("/mesh/cell_offsets", DType::Int64, {}, "/mesh/cell_plus_one", {});
-      end_to_end("/mesh/cell_connectivity", DType::Int64, {}, "/mesh/index", {});
+      create_end_to_end("/mesh/cell_types", DType::UInt8, {}, "/mesh/cell");
+      create_end_to_end("/mesh/cell_offsets", DType::Int64, {}, "/mesh/cell_plus_one");
+      create_end_to_end("/mesh/cell_connectivity", DType::Int64, {}, "/mesh/index");
     }
     for (const auto& ml : m.labels) {
       const std::string p = label_dataset(ml);
-      end_to_end(p, ml.dtype, {}, ml.where == "node" ? "/mesh/node" : "/mesh/cell", {});
+      create_end_to_end(p, ml.dtype, {}, ml.where == "node" ? "/mesh/node" : "/mesh/cell");
       if (!ml.category.empty()) f.write_attr(p, "category", AttrValue::text(ml.category));
     }
     if (!group.empty()) create_root_dataset("/mesh/row_instance", DType::Int64, {}, {});
@@ -1263,8 +1275,8 @@ void Writer::ensure_datasets(const Batch* first) {
     if (cells) create_root_dataset("/mesh/row_cell_start", DType::Int64, {}, {});
     for (const auto& r : s.results) {
       if (r.where == "scalar") continue;
-      end_to_end(field_path(r), r.dtype, {},
-                 r.where == "node" ? "/mesh/node_value" : "/mesh/cell_value", {});
+      create_end_to_end(field_path(r), r.dtype, {},
+                 r.where == "node" ? "/mesh/node_value" : "/mesh/cell_value");
       write_result_attrs(field_path(r), r);
     }
     const std::int64_t zero = 0;
@@ -1279,6 +1291,41 @@ void Writer::ensure_datasets(const Batch* first) {
     m.set_done = true;
   }
   datasets_ready_ = true;
+}
+
+void Writer::create_end_to_end(const std::string& path, DType t,
+                               const std::vector<hsize_t>& trailing, const std::string& scale,
+                               const std::vector<std::string>& more) {
+  File& f = *file_;
+  std::vector<hsize_t> shape = {0}, maxshape = {H5S_UNLIMITED};
+  for (const hsize_t x : trailing) {
+    shape.push_back(x);
+    maxshape.push_back(x);
+  }
+  const std::vector<hsize_t> chunk = end_to_end_chunk(dtype_size(t), trailing);
+  f.create_dataset(path, t, 0, shape, maxshape, chunk, filters_);
+  f.attach_scale(path, scale, 0);
+  for (std::size_t i = 0; i < more.size(); ++i) {
+    f.attach_scale(path, more[i], static_cast<unsigned>(i + 1));
+  }
+  pending_[path] = make_pending(path, t, trailing, chunk[0], 0);
+}
+
+// What a changing mesh with cells holds beyond one without, in a file that
+// was closed before its first geometry said which it is.
+void Writer::add_cell_datasets() {
+  for (const char* sc : {"/mesh/cell", "/mesh/cell_plus_one", "/mesh/index", "/mesh/cell_value"}) {
+    file_->make_scale(sc, 0, true);
+  }
+  create_end_to_end("/mesh/instance_cells", DType::Int64, {}, "/mesh/instance_plus_one");
+  create_end_to_end("/mesh/cell_types", DType::UInt8, {}, "/mesh/cell");
+  create_end_to_end("/mesh/cell_offsets", DType::Int64, {}, "/mesh/cell_plus_one");
+  create_end_to_end("/mesh/cell_connectivity", DType::Int64, {}, "/mesh/index");
+  create_root_dataset("/mesh/row_cell_start", DType::Int64, {}, {});
+  const std::int64_t zero = 0;
+  const auto* z = reinterpret_cast<const unsigned char*>(&zero);
+  append_rows("/mesh/instance_cells", z, 1, DType::Int64);
+  append_rows("/mesh/cell_offsets", z, 1, DType::Int64);
 }
 
 void Writer::append_rows(const std::string& path, const unsigned char* data,
@@ -1530,11 +1577,13 @@ std::int64_t Writer::add_runs(const Batch& batch, bool check_only) {
 }
 
 void Writer::flush() {
+  need_own_process();
   writing([&] { write_pending(); return 0; });
 }
 
 void Writer::close() {
   if (closed_ && failure_.empty()) return;
+  need_own_process();
   writing([&] { finish(); return 0; });
 }
 
@@ -1558,6 +1607,15 @@ std::int64_t Writer::commit(const Batch& batch, bool check_only) {
       }
     }
   } restore{this, {}, {}, {}, false};
+  const bool cells_unsettled = datasets_ready_ && schema_.mesh.kind == "changing" &&
+                               schema_.mesh.has_cells < 0 && batch.runs > 0;
+  if (cells_unsettled) {
+    restore.parameters = schema_.parameters;
+    restore.results = schema_.results;
+    restore.mesh = schema_.mesh;
+    restore.active = true;
+    check_preconditions(schema_, &batch);
+  }
   if (!datasets_ready_) {
     check_relations();
     restore.parameters = schema_.parameters;
@@ -1633,7 +1691,7 @@ std::int64_t Writer::commit(const Batch& batch, bool check_only) {
         need(!std::isnan(v), "E5",
              a.name + ": an array is never missing (run " +
                  std::to_string(i / static_cast<std::size_t>(a.length)) + ", value " +
-                 std::to_string(i % static_cast<std::size_t>(a.length)) + " is NaN)",
+                 std::to_string(i % static_cast<std::size_t>(a.length)) + ", counting from 0, is NaN)",
              a.name);
       }
     }
@@ -1845,6 +1903,9 @@ std::int64_t Writer::commit(const Batch& batch, bool check_only) {
   if (!datasets_ready_) {
     restore.active = false;
     ensure_datasets(nullptr);
+  } else if (cells_unsettled) {
+    restore.active = false;
+    if (m.has_cells == 1) add_cell_datasets();
   }
   for (const auto& kv : added) grow_table(kv.first, kv.second);
   std::vector<std::int64_t> ids = batch.ids;
@@ -2152,7 +2213,9 @@ void Writer::write_pending() {
 
 void Writer::write_cf_coordinates() {
   const std::string joined = schema_.cf_coordinates();
-  if (joined.empty()) return;
+  // The attribute is a convenience for netCDF tools (spec section 10.1), so a
+  // table with more names than one attribute holds goes without it.
+  if (joined.empty() || joined.size() > max_text_attribute_bytes("coordinates")) return;
   for (const auto& r : schema_.results) {
     if (r.where == "scalar") file_->replace_attr(root(r.name), "coordinates", AttrValue::text(joined));
   }
@@ -2160,6 +2223,10 @@ void Writer::write_cf_coordinates() {
 
 void Writer::abandon(bool remove) {
   if (closed_) return;
+  if (forked()) {
+    forget_files();
+    return;
+  }
   closed_ = true;
   pending_.clear();
   file_.reset();

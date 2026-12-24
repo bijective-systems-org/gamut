@@ -694,8 +694,9 @@ CodeMaps check_same(const Reader& dst, const Reader& src) {
             read_column(src, "coordinates", all, sm.coordinate_dtype).bytes) {
       differ("their coordinates", "coordinates");
     }
-  } else if (dm.has_cells != sm.has_cells && s.rows > 0) {
-    // Fixed by the destination's first instance, or at its close from the
+  } else if (dm.has_cells != sm.has_cells && s.rows > 0 &&
+             (dm.has_cells == 1 || dm.n_instances > 0)) {
+    // Fixed by the destination's first instance, or at its close by the
     // cell fields and labels it declared.
     differ(std::string("whether their instances have cells (the destination's ") +
                (dm.has_cells == 1 ? "have" : "have none") + ")",

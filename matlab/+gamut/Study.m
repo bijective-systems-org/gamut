@@ -448,6 +448,10 @@ classdef Study < handle
             for k = 1:numel(fn)
                 gamut_mex('batch_values', h, fn{k}, fields.(fn{k}));
             end
+            if isempty(points) && (~isempty(cells) || holdsLabels(meshLabels))
+                error('gamut:error', ['cells and mesh labels come with a run''s points; give the ' ...
+                    'points too, or leave them out when the run uses the mesh the file has']);
+            end
             if ~isempty(points)
                 onePerRun('cells', cells, n);
                 if iscell(meshLabels), onePerRun('meshLabels', meshLabels, n); end
@@ -483,6 +487,12 @@ if ~isempty(given) && numel(given) ~= n
     error('gamut:E5', ['%s: %d given for %d runs; give one per run (points may be [] for a ' ...
         'group member whose geometry is given already)'], what, numel(given), n);
 end
+end
+
+function yes = holdsLabels(labels)
+% Labels given: a struct with fields, for one run or in a cell for each.
+if ~iscell(labels), labels = {labels}; end
+yes = any(cellfun(@(l) isstruct(l) && ~isempty(fieldnames(l)), labels));
 end
 
 function c = cellAt(cells, i)

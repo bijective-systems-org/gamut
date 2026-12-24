@@ -485,7 +485,7 @@ def test_what_cannot_be_read_or_written_is_a_problem_not_a_traceback(tmp_path, c
     with open(os.path.join(short, "parameters.csv"), "w") as fh:
         fh.write("file,a,b\n\nunits,1,1\nrun_0.vtu,1\n")
     missing = str(tmp_path / "none.csv")
-    for argv, says in ((["import", str(tmp_path / "none")], "No such file"),
+    for argv, says in ((["import", str(tmp_path / "none")], "none"),
                        (["export", path, str(tmp_path / "taken")], "taken"),
                        (["import", blocks], "not one mesh"),
                        (["import", short], "line 4, column b: blank"),
@@ -513,3 +513,11 @@ def test_an_export_says_what_it_leaves_out(tmp_path, capsys):
     out = capsys.readouterr().out
     assert "the mesh label zone is written as its codes, without their names: 0 inlet, 1 wall" in out
     assert "not in the VTK files: the scalars cl; the constants area" in out
+
+
+def test_a_folder_named_by_a_dot_gives_the_file_its_name(tmp_path, monkeypatch, capsys):
+    folder = tmp_path / "campaign"
+    write_folder(folder, [square(p=np.zeros(4))])
+    monkeypatch.chdir(folder)
+    assert gamut_vtk.main(["import", "."]) == 0
+    assert (tmp_path / "campaign.gamut").is_file() and not (folder / "..gamut").exists()

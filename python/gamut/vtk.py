@@ -728,7 +728,7 @@ def main(argv: list[str] | None = None) -> int:
         gamut.set_marking_notice(False)
     try:
         if a.command == "import":
-            out = a.output or os.path.normpath(a.folder) + ".gamut"
+            out = a.output or os.path.abspath(a.folder) + ".gamut"
             report = import_folder(a.folder, out, a.parameters, a.fields,
                                    tuple(s for s in a.skip.split(",") if s), a.round_bits)
         else:

@@ -361,9 +361,12 @@ void test_attribute_replacement_boundaries() {
     return false;
   };
   for (const std::string& object : {std::string("/"), std::string("/notes")}) {
-    // HDF5 1.14.6 loses the original if it is renamed to a longer backup
-    // name at these compact-message sizes.
-    for (std::size_t size = 65496; size <= 65503; ++size) {
+    // The longest texts an attribute takes. A few bytes more and HDF5 1.14.6
+    // loses the original if it is renamed to a longer backup name; those are
+    // refused before anything is written.
+    const std::size_t most = gamut_core::internal::max_text_attribute_bytes("title");
+    CHECK(most == 65496);
+    for (std::size_t size = most - 7; size <= most; ++size) {
       const std::string path = "core_replace_boundary.gamut";
       {
         File f = File::create(path);
@@ -372,9 +375,11 @@ void test_attribute_replacement_boundaries() {
         for (int i = 1; i <= 8; ++i) {
           f.write_attr(object, std::string(static_cast<std::size_t>(i), '_'), AttrValue::integer(i));
         }
-        CHECK(!raises([&] {
-          f.replace_attr(object, "title", AttrValue::text(std::string(65536, 'x')));
-        }).empty());
+        for (const std::size_t longer : {most + 1, most + 7, std::size_t(65536)}) {
+          CHECK(!raises([&] {
+            f.replace_attr(object, "title", AttrValue::text(std::string(longer, 'x')));
+          }).empty());
+        }
         CHECK(text_is(f, object, "title", std::string(size, 'm')));
         CHECK(f.attributes(object).size() == 9);
         f.replace_attr(object, "title", AttrValue::text("new"));
@@ -400,8 +405,7 @@ void test_attribute_replacement_boundaries() {
       }
       std::remove(path.c_str());
     }
-    // This tight-boundary seed is readable before any replacement. Larger
-    // raw seeds above can already be unreadable after close without replacing.
+    // This tight-boundary seed is readable before any replacement.
     const std::string tight_path = "core_replace_tight.gamut";
     const std::string tight(65496, 'm');
     {

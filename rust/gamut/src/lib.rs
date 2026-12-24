@@ -1490,6 +1490,9 @@ pub fn evaluate(model_path: &str, inputs: &[(&str, Column)], path: &str,
     let mut ev = Free(ptr::null_mut());
     call(|e| unsafe { sys::gamut_evaluation_begin_external(model.f, count(rows), out.as_ptr(), &mut ev.0, e) })?;
     for (name, column) in inputs {
+        if !column.holds() {
+            return Err(Error::new("E5", format!("{name}: the array's shape does not hold its values")));
+        }
         let name = c(name)?;
         match column {
             Column::Float(v) => call(|e| unsafe {

@@ -626,6 +626,7 @@ int gamut_batch_commit(gamut_file* f, int64_t* first_id, gamut_error* err) {
   } catch (...) {
     // A refused batch is discarded; nothing of it was written.
     if (f != nullptr) {
+      const Lock lock(hdf5_mutex());   // the one above is released already
       f->batch = Batch();
       f->batch_open = false;
     }

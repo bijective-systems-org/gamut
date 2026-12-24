@@ -133,8 +133,8 @@ end
 function v = int64Exactly(v, name)
 % Whole numbers in range only: int64() would round or saturate silently.
 if ~isnumeric(v) || ~isreal(v) || issparse(v) || ...
-        (isfloat(v) && any(v ~= fix(v) | ~isfinite(v) | v >= 2^63 | v < -2^63)) || ...
-        (isa(v, 'uint64') && any(v > uint64(intmax('int64'))))
+        (isfloat(v) && any(v(:) ~= fix(v(:)) | ~isfinite(v(:)) | v(:) >= 2^63 | v(:) < -2^63)) || ...
+        (isa(v, 'uint64') && any(v(:) > uint64(intmax('int64'))))
     error('gamut:E4', '%s is int64 and takes whole numbers in its range', name);
 end
 v = int64(v);
@@ -142,7 +142,10 @@ end
 
 function v = exactDouble(v, name)
 %EXACTDOUBLE double(v), refusing an integer that double() would round (past
-%   2^53) as the core refuses one.
+%   2^53) as the core refuses one, and text, whose codes it would give.
+if ~isnumeric(v) && ~islogical(v)
+    error('gamut:E4', '%s takes numbers, not %s', name, class(v));
+end
 if isa(v, 'int64') || isa(v, 'uint64')
     d = double(v);
     top = 2^63; if isa(v, 'uint64'), top = 2^64; end   % the first double past the class

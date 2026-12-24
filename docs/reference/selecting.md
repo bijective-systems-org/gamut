@@ -27,6 +27,10 @@ an operator; the message says which ones are. A name that itself holds a
 double quote cannot be written in a condition; choose those runs by
 position instead.
 
+A result stored as float32 is compared as it is stored: 0.1 in float32 is
+not the number 0.1, so `cd == 0.1` does not choose it. Compare with `<` and
+`>` there.
+
 ## Combining
 
 `not` binds tightest, then `and`, then `or`; parentheses group.

@@ -548,6 +548,10 @@ refuses(@() w.setNote('z', complex(int64(1), int64(2))), 'gamut:E4', 'a complex 
 w.addRun(struct('a', 1, 'y', 3), 'fields', struct('p', [1 2 3]), 'points', tri);
 w.addRun(struct('a', 2, 'y', 4), 'fields', struct('p', [4 5 6]), 'points', tri + 1);
 w.close();
+w = gamut.open(p, 'mode', 'a');
+refuses(@() w.addRun(struct('a', 3, 'y', 5), 'cells', {uint8(5), int64([0 3]), int64([0 1 2])}), ...
+    'gamut:error', 'cells without points');
+w.abandon(false);
 r = gamut.open(p);
 ok(isequal(r.getField('p'), [1 2 3; 4 5 6]), 'the study takes real values after a refusal');
 refuses(@() r.getScalar('y', 'rows', 1 + 2i), 'gamut:usage', 'a complex position');
@@ -1024,6 +1028,25 @@ o.close();
 o = gamut.evaluate(amp, struct('mach', 0.5, 'wall', [300 320 330]));
 ok(isequal(o.getScalar('q'), 330), 'one row of an array is one row of its values');
 o.close();
+refuses(@() gamut.evaluate(amp, struct('mach', [0.5; 0.5], 'wall', ['300'; '320'])), 'gamut:E4', ...
+    'text for an array input');
+refuses(@() gamut.evaluate(amp, struct('mach', '0.5', 'wall', [300 320 330])), 'gamut:E4', ...
+    'text for a parameter input');
+% An int64 array input, given as doubles: every value is checked, not a column's.
+iap = fullfile(tmp, 'int64_array_model.gamut');
+s = gamut.createModel(iap, 'writer', 'matlab tests', ...
+    'parameters', struct('mach', struct('units', '1', 'lower', 0, 'upper', 1)), ...
+    'arrays', struct('wall', struct('units', '1', 'length', 3, 'dtype', 'int64', 'lower', 0, 'upper', 9)), ...
+    'scalars', struct('q', struct('units', '1', 'model', 'fit', 'output', 'answer')));
+s.addModel('fit', testmodels.Echo(), {'mach', 'wall'});
+s.close();
+o = gamut.evaluate(iap, struct('mach', [0.5; 0.5], 'wall', [1 2 3; 4 5 6]));
+ok(isequal(o.getArray('wall'), int64([1 2 3; 4 5 6])), 'whole doubles fill an int64 array input');
+o.close();
+for bad = {[1.5 2 3; 4 5 6], [NaN 2 3; 4 5 6], [1 2 3; 4 5 2^63], uint64([1 2 3; 4 5 2^63])}
+    refuses(@() gamut.evaluate(iap, struct('mach', [0.5; 0.5], 'wall', bad{1})), 'gamut:E4', ...
+        'a value an int64 array input cannot hold');
+end
 % A field answer is rows x sites (MATLAB drops the trailing 1); sites x
 % rows is refused and leaves no answer behind.
 [X, Y] = meshgrid(0:3, 0:1);

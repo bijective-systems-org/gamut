@@ -205,6 +205,7 @@ void Evaluation::values(const std::string& name, const Column& given, std::int64
                           (a != nullptr ? " (an array is rows x " + std::to_string(a->length) + ")" : ""),
                 name);
   }
+  if (parameters_.count(name) != 0) throw Error("E2", name + " was given twice", name);
   if (a != nullptr) {
     // rows x length; length >= 1, so the division is exact or the count is wrong.
     if (given.count % a->length != 0 || given.count / a->length != rows_) {
@@ -240,6 +241,7 @@ void Evaluation::names(const std::string& name, const std::vector<std::string>& 
                           std::to_string(rows_) + " rows; every input needs the same number",
                 name);
   }
+  if (label_codes_.count(name) != 0) throw Error("E2", name + " was given twice", name);
   const auto table = s.tables.find(l->category);
   std::vector<std::int64_t> codes;
   for (const auto& g : given) {

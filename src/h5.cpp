@@ -7,10 +7,13 @@
 #if defined(_WIN32)
 #include <io.h>
 #else
+#include <pthread.h>
+#include <sys/file.h>
 #include <unistd.h>
 #endif
 
 #include <algorithm>
+#include <atomic>
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
@@ -422,13 +425,87 @@ bool dtype_of(const AttrType& t, DType* out) {
 
 // --- File ------------------------------------------------------------
 
+#if defined(_WIN32)
+long long process_id() { return 0; }   // Windows has no fork
+
+OwnDescriptor::OwnDescriptor(hid_t) {}
+OwnDescriptor::~OwnDescriptor() = default;
+int OwnDescriptor::duplicate() const { return -1; }
+void OwnDescriptor::unlock(int) {}
+#else
+long long process_id() { return static_cast<long long>(::getpid()); }
+
 namespace {
+
+// The descriptors open to write, each plus one; 0 is a free place. A fixed
+// table of atomics, because the child of a fork may read it while the
+// thread that was changing it is gone.
+constexpr int kDescriptors = 1024;
+std::atomic<int> open_to_write[kDescriptors];
+
+void in_forked_child() {
+  const int nowhere = ::open("/dev/null", O_RDWR | O_CLOEXEC);
+  for (auto& place : open_to_write) {
+    const int fd = place.exchange(0) - 1;
+    if (fd >= 0 && nowhere >= 0) ::dup2(nowhere, fd);
+  }
+  if (nowhere >= 0) ::close(nowhere);
+}
+
+}  // namespace
+
+OwnDescriptor::OwnDescriptor(hid_t file) {
+  void* handle = nullptr;
+  if (H5Fget_vfd_handle(file, H5P_DEFAULT, &handle) < 0 || handle == nullptr) return;
+  const int fd = *static_cast<int*>(handle);
+  ::fcntl(fd, F_SETFD, ::fcntl(fd, F_GETFD) | FD_CLOEXEC);
+  static const int registered = ::pthread_atfork(nullptr, nullptr, in_forked_child);
+  (void)registered;
+  for (int i = 0; i < kDescriptors && slot_ < 0; ++i) {
+    int unused = 0;
+    if (open_to_write[i].compare_exchange_strong(unused, fd + 1)) slot_ = i;
+  }
+}
+
+OwnDescriptor::~OwnDescriptor() {
+  if (slot_ >= 0) open_to_write[slot_] = 0;
+}
+
+int OwnDescriptor::duplicate() const {
+  return slot_ < 0 ? -1 : ::fcntl(open_to_write[slot_] - 1, F_DUPFD_CLOEXEC, 0);
+}
+
+void OwnDescriptor::unlock(int fd) {
+  if (fd < 0) return;
+  ::flock(fd, LOCK_UN);
+  ::close(fd);
+}
+#endif
+
+namespace {
+
+// Whether another handle, here or in another program, has the file open to
+// write: HDF5 holds a lock on it then.
+bool being_written(const std::string& path) {
+#if defined(_WIN32)
+  (void)path;
+  return false;
+#else
+  const int fd = ::open(path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+  if (fd < 0) return false;
+  const bool held = ::flock(fd, LOCK_SH | LOCK_NB) != 0 && errno == EWOULDBLOCK;
+  ::close(fd);   // and with it the lock, if it was given
+  return held;
+#endif
+}
 
 // HDF5 says only that the open failed; a missing file is the usual reason.
 std::string cannot_open(const std::string& path, const std::string& as) {
   std::error_code ec;
   if (!std::filesystem::exists(std::filesystem::u8path(path), ec) && !ec)
     return "there is no file \"" + path + "\"";
+  if (being_written(path))
+    return "\"" + path + "\" is still being written; close it in the program that has it open first";
   return "cannot open \"" + path + "\" " + as;
 }
 
@@ -479,6 +556,7 @@ File File::open_write(const std::string& path) {
   if (!f.id_.valid()) {
     throw Error("", cannot_open(path, "for writing"));
   }
+  f.descriptor_ = OwnDescriptor(f.id_.get());
   return f;
 }
 
@@ -502,6 +580,7 @@ File File::create(const std::string& path) {
     throw Error("", "cannot write the new file \"" + path +
                         "\" (no space left on the device?); " + removed(path));
   }
+  f.descriptor_ = OwnDescriptor(f.id_.get());
   return f;
 }
 
@@ -517,7 +596,7 @@ void File::flush() {
 
 void File::close() {
   need_not_failed();
-  failed_ = !id_.close();
+  failed_ = !descriptor_.closing([this] { return id_.close(); });
   need(!failed_, "cannot close the file");
 }
 
@@ -725,6 +804,27 @@ std::string File::bare_scale_conflict(const std::string& path) const {
     return "a dimension without a variable cannot carry a custom fill value";
   }
   return {};
+}
+
+bool File::has_unwritten_part(const std::string& path) const {
+  Id dset = open_dataset(path);
+  const DsetInfo info = described(dset.get(), false);
+  hsize_t elements = 1, chunks = 1;
+  for (std::size_t a = 0; a < info.shape.size(); ++a) {
+    elements *= info.shape[a];
+    if (info.chunked && a < info.chunk.size() && info.chunk[a] > 0) {
+      chunks *= (info.shape[a] + info.chunk[a] - 1) / info.chunk[a];
+    }
+  }
+  if (elements == 0) return false;
+  if (!info.chunked) {
+    H5D_space_status_t status = H5D_SPACE_STATUS_ERROR;
+    return H5Dget_space_status(dset.get(), &status) >= 0 && status == H5D_SPACE_STATUS_NOT_ALLOCATED;
+  }
+  Id space(H5Dget_space(dset.get()));
+  hsize_t stored = 0;
+  // An index HDF5 cannot count is found when the values are read.
+  return H5Dget_num_chunks(dset.get(), space.get(), &stored) >= 0 && stored < chunks;
 }
 
 DsetInfo File::dataset_shape(const std::string& path) const {
@@ -1149,6 +1249,14 @@ void File::make_group(const std::string& path) {
 void File::write_raw_string_attr(const std::string& path,
                                  const std::string& name,
                                  const std::string& bytes) {
+  // Refused here and not by HDF5, which writes some lengths it cannot read
+  // back, and, over an existing value, some that no copy of the file holds.
+  const std::size_t most = max_text_attribute_bytes(name);
+  if (bytes.size() > most) {
+    throw Error("", (path == "/" ? std::string() : path + ": ") + "\"" + name + "\" is " +
+                        std::to_string(bytes.size()) + " bytes of text, and an attribute holds at "
+                        "most " + std::to_string(most), path == "/" ? name : path.substr(1));
+  }
   Id object = open_object(id_.get(), path, &failed_);
   const std::size_t size = bytes.empty() ? 1 : bytes.size();
   Id type = string_type(size);

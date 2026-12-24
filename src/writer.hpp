@@ -22,18 +22,9 @@ namespace gamut_core {
 namespace internal {
 
 // The most bytes a root text attribute named `name` (a title, a portion
-// marking) holds.  HDF5 keeps it in the root's object header at the
-// writer's libver bounds, as one message of at most 64 KiB whose name is
-// padded to 8 bytes.  Measured with HDF5 1.14.6 for every root text
-// attribute the writer sets, on a new file and over an existing value: up
-// to 65,504 bytes less the padded name it writes a header that opens again
-// (65,496 for title, license and source; 65,488 for references,
-// portion_marking, evaluated_from and trained_on); a few bytes more and it
-// writes one it cannot open, then refuses.  The other attributes make no
-// difference.  A larger value could only be written over an existing one,
-// and no copy of it opens.
+// marking) holds: what any text attribute does.
 inline std::size_t max_root_text_bytes(const std::string& name) {
-  return 65504 - 8 * ((name.size() + 1 + 7) / 8);
+  return max_text_attribute_bytes(name);
 }
 
 // A typed column of values: `count` elements of `dtype`, packed.
@@ -185,6 +176,14 @@ class Writer {
                                                std::int64_t on_disk);
 
   void need_open() const;
+  // Whether this is a copy a fork made of a writer another process has.
+  bool forked() const { return process_id() != process_; }
+  void need_own_process() const;
+  // In a forked child: lets go of everything without touching a file.
+  void forget_files();
+  void add_cell_datasets();
+  void create_end_to_end(const std::string& path, DType t, const std::vector<hsize_t>& trailing,
+                         const std::string& scale, const std::vector<std::string>& more = {});
   std::int64_t commit(const Batch& batch, bool check_only);
   void store_mesh(const Geometry& g);
   void store_model(const std::string& id, const std::string& type,
@@ -231,6 +230,7 @@ class Writer {
   void check_relations() const;
   void write_cf_coordinates();
 
+  const long long process_ = process_id();
   std::unique_ptr<File> file_;
   std::string path_;
   std::unique_ptr<AppendSession> session_;   // appending: the copy written

@@ -219,7 +219,8 @@ lists the cases.
   it takes `add_run` and `add_runs` as a new file does. A batch refused
   for its data (a missing value, a wrong shape) adds nothing and changes
   no run. The runs go to a copy beside the file, which replaces it when
-  the file closes: a process killed while it appends, by a crash or a
+  the file closes, with its permissions, and its owner and group where the
+  system allows: a process killed while it appends, by a crash or a
   job's time limit, or a write that fails (a full disk), loses the runs
   of that session and leaves the file as it was, and `append` adds all of
   a source's runs or none. The copy is a clone, which costs nothing, on
@@ -231,7 +232,10 @@ lists the cases.
   cannot replace a file another program has open, closing waits a few
   seconds for readers to let go of the file, then says it is in use:
   calling `close` again retries, while a `with` or `do` block gives the
-  session up and leaves the file as it was.
+  session up and leaves the file as it was. A process killed while it
+  creates a new file leaves an incomplete one; delete it.
+- Threads may add runs to one open study; each run goes in whole. A forked
+  process cannot add to a study its parent opened: open the file there.
 - Opening a file that carries a portion marking shows it, once per file
   in a process: a block naming the file, then the marking whole, the same
   in every language. Python prints it on `sys.stderr` (so it shows in a

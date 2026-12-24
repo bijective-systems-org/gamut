@@ -1252,7 +1252,7 @@ void test_arrays_in_a_data_file() {
   CHECK(clean.errors() == 0);
   CHECK(has_rule(clean, "W4", "wall_t"));
   for (const auto& x : clean.findings) {
-    if (x.rule == "W4") CHECK(x.message == "row 2, value 0 is outside the bounds [200, 400]");
+    if (x.rule == "W4") CHECK(x.message == "row 2, value 0 (counting from 0) is outside the bounds [200, 400]");
   }
   if (clean.errors() != 0) {
     for (const auto& line : rules_of(clean)) std::fprintf(stderr, "  %s\n", line.c_str());

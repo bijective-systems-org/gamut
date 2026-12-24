@@ -546,6 +546,42 @@ void test_calls_from_several_threads() {
 // The core's evaluation, driven through the C interface as a binding drives
 // it: a model of a registered type (here, this program) asked for its
 // answers, the W4 finding, and the refusals of an evaluation used wrongly.
+// Threads that add runs to one study through the C interface: a batch is
+// built and committed under the caller's turn, and each run goes in whole.
+void test_threads_that_share_one_study() {
+  {
+    auto s = gamut::create("one_study.gamut", "header tests");
+    s.declare_parameter("x", "design", "1");
+    s.declare_scalar("y", "1");
+    std::mutex turn;
+    std::vector<std::thread> pool;
+    for (int t = 0; t < 6; ++t)
+      pool.emplace_back([t, &s, &turn] {
+        for (int k = 0; k < 40; ++k) {
+          const std::lock_guard<std::mutex> mine(turn);
+          s.add_run({{"x", 100.0 * t + k}, {"y", -(100.0 * t + k)}});
+        }
+      });
+    for (auto& t : pool) t.join();
+    s.close();
+  }
+  const auto f = gamut::open("one_study.gamut");
+  const std::vector<double> x = f.get_parameter<double>("x"), y = f.get_scalar("y");
+  CHECK(x.size() == 240);
+  for (std::size_t i = 0; i < x.size(); ++i) CHECK(y[i] == -x[i]);
+}
+
+// A float32 constant the type cannot hold is refused; it was stored as infinity.
+void test_constant_beyond_float32() {
+  gamut_file* f = nullptr;
+  gamut_error e{};
+  CHECK(gamut_create("constant.gamut", "header tests", "", "", &f, &e) == 0);
+  CHECK(gamut_set_constant(f, "k", "1", GAMUT_FLOAT32, 1e300, 0, &e) != 0);
+  CHECK(std::string(e.rule) == "E4");
+  CHECK(gamut_set_constant(f, "k", "1", GAMUT_FLOAT32, 1e30, 0, &e) == 0);
+  gamut_abandon(f, 1);
+}
+
 void test_evaluation_through_the_c_interface() {
   gamut_error e;
   auto ok = [&](int status) {
@@ -933,6 +969,8 @@ int main() {
   test_text_with_a_nul();
   test_numbers_in_a_comma_locale();
   test_calls_from_several_threads();
+  test_threads_that_share_one_study();
+  test_constant_beyond_float32();
   test_evaluation_through_the_c_interface();
   test_nearest_through_the_c_interface();
   test_arrays();
