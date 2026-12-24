@@ -231,6 +231,18 @@ double scalar(const mxArray* a, const char* what) {
   return mxGetScalar(a);
 }
 
+// One whole number of any numeric class: a cast would drop a fraction.
+int64_t whole(const mxArray* a, const char* what) {
+  const std::vector<int64_t> v = integers(a, what);
+  if (v.size() != 1) usage(std::string(what) + " is one whole number");
+  return v[0];
+}
+int whole_int(const mxArray* a, const char* what) {
+  const int64_t v = whole(a, what);
+  if (v < INT_MIN || v > INT_MAX) usage(std::string(what) + " is out of range");
+  return static_cast<int>(v);
+}
+
 gamut_file* file(const mxArray* a) {
   if (a == nullptr || !mxIsUint64(a) || mxGetNumberOfElements(a) != 1) usage("not a Gamut handle");
   const std::uintptr_t p = static_cast<std::uintptr_t>(*static_cast<std::uint64_t*>(mxGetData(a)));
@@ -801,11 +813,7 @@ static void dispatch(int nlhs, mxArray* plhs[], int nrhs, const mxArray* prhs[])
   } else if (cmd == "declare_array") {
     // f, name, role, units, length, dtype, hasBounds, lower, upper
     check(gamut_declare_array(file(arg(1)), text(arg(2), "name").c_str(), text(arg(3), "role").c_str(),
-                              text(arg(4), "units").c_str(), [&] {
-                                const std::vector<int64_t> n = integers(arg(5), "length");
-                                if (n.size() != 1) usage("length is one whole number");
-                                return n[0];
-                              }(),
+                              text(arg(4), "units").c_str(), whole(arg(5), "length"),
                               static_cast<int>(scalar(arg(6), "dtype")), static_cast<int>(scalar(arg(7), "hasBounds")),
                               scalar(arg(8), "lower"), scalar(arg(9), "upper"), &e),
           e);
@@ -836,7 +844,8 @@ static void dispatch(int nlhs, mxArray* plhs[], int nrhs, const mxArray* prhs[])
           e);
   } else if (cmd == "declare_coordinates") {
     check(gamut_declare_coordinates(file(arg(1)), text(arg(2), "units").c_str(),
-                                  static_cast<int>(scalar(arg(3), "dtype")), static_cast<int>(scalar(arg(4), "axes")),
+                                  static_cast<int>(scalar(arg(3), "dtype")),
+                                  whole_int(arg(4), "axes"),
                                   text(arg(5), "model").c_str(), text(arg(6), "output").c_str(), &e),
           e);
   } else if (cmd == "set_constant") {
@@ -857,8 +866,8 @@ static void dispatch(int nlhs, mxArray* plhs[], int nrhs, const mxArray* prhs[])
     gamut_file* f = file(arg(1));
     const mxArray* p = arg(2);
     if (p == nullptr || mxIsEmpty(p)) {
-      check(gamut_geometry_points(f, GAMUT_FLOAT64, nullptr, 0, static_cast<int64_t>(scalar(arg(3), "n_nodes")),
-                                static_cast<int>(scalar(arg(4), "axes")), &e), e);
+      check(gamut_geometry_points(f, GAMUT_FLOAT64, nullptr, 0, whole(arg(3), "nNodes"),
+                                whole_int(arg(4), "axes"), &e), e);
     } else {
       const int code = dtype_code(mxGetClassID(p));
       if (code != GAMUT_FLOAT64 && code != GAMUT_FLOAT32) usage("points are double or single");

@@ -623,6 +623,27 @@ r = gamut.open(bad);
 ok(isequal(r.getPoints(2), tri) && isequal(r.getPoints(6), tri + 1), 'a member''s points, given once');
 r.close();
 delete(bad);
+% 'precision' applies to parameters and arrays as to results, and a fraction
+% of an axis or of a node is refused.
+w = gamut.create(bad, 'writer', 'tests', 'parameters', struct('seed', '1', 'a', struct('units', '1', 'dtype', 'int64')), ...
+    'arrays', struct('counts', struct('units', '1', 'length', 2)), 'scalars', struct('y', '1'), ...
+    'precision', struct('seed', 'int64', 'counts', 'int64', 'y', 'float32'));
+w.addRun(struct('seed', int64(2)^53 + 1, 'a', int64(1), 'counts', int64([1 2]), 'y', 0.5));
+w.close();
+r = gamut.open(bad);
+ok(isequal(cellfun(@(n) r.describe(n).dtype, {'seed', 'a', 'counts', 'y'}, 'UniformOutput', false), ...
+    {'int64', 'int64', 'int64', 'float32'}), 'precision of parameters, arrays and scalars');
+ok(r.getParameter('seed') == int64(2)^53 + 1, 'an int64 parameter named in precision is exact');
+r.close();
+delete(bad);
+for axes_given = {2.9, NaN, [2 2]}
+    refuses(@() gamut.create(bad, 'writer', 'tests', 'mesh', 'shared', 'per', 'run', ...
+        'coordinates', struct('units', 'm', 'axes', axes_given{1})), 'gamut:usage', 'axes not a whole number');
+end
+w = gamut.create(bad, 'writer', 'tests', 'mesh', 'shared', 'per', 'run', ...
+    'coordinates', struct('units', 'm', 'axes', int32(2)), 'parameters', struct('a', '1'));
+refuses(@() w.setMesh([], one_cell, struct(), 3.9), 'gamut:usage', 'a fraction of a node');
+w.abandon(true);
 % MATLAB only: a string array and its missing element.
 w = gamut.create(bad, 'writer', 'tests', 'parameters', struct('a', '1'), 'labels', struct('g', 'categorical'));
 refuses(@() w.addRuns(struct('a', [1; 2], 'g', ["A"; missing])), 'gamut:E5', 'a missing string label');
