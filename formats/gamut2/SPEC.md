@@ -911,8 +911,9 @@ the same.
 
 A refusal carries one of these identifiers (or of sections 6 to 8), the
 path of what it refuses (`quantity/p`, `support/inlet`, `row`) and a
-message. Two rules of `gamut/1` also apply: E1 for a `gamut/1` kind
-(section 1.1) and E18 for model data (section 7.4).
+message. Four rules of `gamut/1` also apply: E1 for a `gamut/1` kind
+(section 1.1) and, for model data (section 7.4), E18, E8 for a key that
+is not a legal name and E26 for groups nested too deep.
 
 A conforming reader accepts every valid file and refuses every invalid
 one. A file that breaks several rules may be refused under any one of
