@@ -77,7 +77,7 @@ typedef struct {
   int64_t count;
 } gamut_sel;
 
-/* The library's version ("3.0.0") and the format the calls of this
+/* The library's version ("3.0.1") and the format the calls of this
  * header write ("gamut/1"); gamut_exchange_format gives gamut/2's.  Static
  * strings; never freed.  The version's first number is the major version
  * the library file is named for (libgamut3, gamut3.dll); a caller that

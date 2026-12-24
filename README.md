@@ -141,9 +141,9 @@ another approach is faster.
 |---|---|
 | Python 3.11 or later | `pip install bijective-gamut` |
 | MATLAB R2023b or later | open `Gamut.mltbx` from the [latest release](https://github.com/bijective-systems-org/gamut/releases/latest) |
-| Julia 1.10 or later | `Pkg.add(url="https://github.com/bijective-systems-org/gamut", subdir="julia", rev="v3.0.0")`, with `GAMUT_LIBRARY` set to the 3.0.0 library file |
-| C++ and C | Extract the `gamut-core-3.0.0` archive for your platform from the [release](https://github.com/bijective-systems-org/gamut/releases/tag/v3.0.0), or build and install with CMake. Then use `find_package(gamut 3.0 REQUIRED)` and link `gamut::gamut`. Include `gamut/gamut.hpp` (C++17) or `gamut/gamut.h` (C) |
-| Rust 1.70 or later | `bijective-gamut = { git = "https://github.com/bijective-systems-org/gamut", tag = "v3.0.0" }`, with `GAMUT_LIB_DIR` set to the 3.0.0 archive's `lib/` directory |
+| Julia 1.10 or later | `Pkg.add(url="https://github.com/bijective-systems-org/gamut", subdir="julia", rev="v3.0.1")`, with `GAMUT_LIBRARY` set to the 3.0.1 library file |
+| C++ and C | Extract the `gamut-core-3.0.1` archive for your platform from the [release](https://github.com/bijective-systems-org/gamut/releases/tag/v3.0.1), or build and install with CMake. Then use `find_package(gamut 3.0 REQUIRED)` and link `gamut::gamut`. Include `gamut/gamut.hpp` (C++17) or `gamut/gamut.h` (C) |
+| Rust 1.70 or later | `bijective-gamut = { git = "https://github.com/bijective-systems-org/gamut", tag = "v3.0.1" }`, with `GAMUT_LIB_DIR` set to the 3.0.1 archive's `lib/` directory |
 
 In Python, install `bijective-gamut`, then `import gamut`; the PyPI project
 named `gamut` is a different package. [Installing](https://bijective-systems-org.github.io/gamut/install.html) has
@@ -156,10 +156,6 @@ The [migration notes](https://github.com/bijective-systems-org/gamut/blob/main/C
 and the removal of unit conversion. For an existing file, the native
 [`exchange_migrate` tool](https://github.com/bijective-systems-org/gamut/blob/main/formats/gamut2/README.md) reports what
 can be represented before writing a separate file. Keep the original.
-
-If you built the 3.0.0 candidate from source, install the release in a
-fresh environment. Both report version 3.0.0, so pip may keep the
-candidate.
 
 ## License
 

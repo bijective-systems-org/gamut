@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 3.0.1 (2026-12-24)
 
 Nothing in either file format changes. Most entries refuse a value that
 3.0.0 stored, read or reported wrongly without a word.
