@@ -276,10 +276,15 @@ classdef Study < handle
         end
 
         function v = getPoints(s, row)
+            %GETPOINTS The points one run used, nodes x axes; a row is
+            %   needed unless the geometry is fixed.
             if nargin < 2, row = ':'; end
             if isnumeric(row) && isempty(row)       % no row: no points
                 v = zeros(0, str2double(gamut.internal.field(s.describe('coordinates'), 'axes', '3')));
                 return
+            end
+            if ~s.isall(row) && numel(row) ~= 1
+                error('gamut:usage', 'row: one position, as the points are one run''s; got %d', numel(row));
             end
             if s.isall(row) && ~any(strcmp(s.Per, {'fixed', ''}))
                 error('gamut:usage', 'this mesh''s geometry changes; give the row');

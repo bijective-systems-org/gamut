@@ -546,10 +546,14 @@ refuses(@() w.addRun(struct('a', 1, 'y', 1), 'fields', struct('p', [1 2 3]), 'po
 refuses(@() w.setNote('z', 1 + 2i), 'gamut:E4', 'a complex note');
 refuses(@() w.setNote('z', complex(int64(1), int64(2))), 'gamut:E4', 'a complex integer note');
 w.addRun(struct('a', 1, 'y', 3), 'fields', struct('p', [1 2 3]), 'points', tri);
+w.addRun(struct('a', 2, 'y', 4), 'fields', struct('p', [4 5 6]), 'points', tri + 1);
 w.close();
 r = gamut.open(p);
-ok(r.rowCount() == 1 && isequal(r.getField('p'), [1 2 3]), 'the study takes real values after a refusal');
+ok(isequal(r.getField('p'), [1 2 3; 4 5 6]), 'the study takes real values after a refusal');
 refuses(@() r.getScalar('y', 'rows', 1 + 2i), 'gamut:usage', 'a complex position');
+% The points of several rows are not the first row's.
+refuses(@() r.getPoints([1 2]), 'gamut:usage', 'the points of two rows');
+ok(isequal(r.getPoints(2), tri + 1), 'the points of one row');
 r.close();
 bad = fullfile(tmp, 'refused.gamut');
 for value = {3 + 4i, complex(int32(3), int32(4))}
