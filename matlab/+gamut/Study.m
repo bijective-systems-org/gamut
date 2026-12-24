@@ -87,7 +87,7 @@ classdef Study < handle
             columns = struct();
             for k = 1:numel(names)
                 v = values.(names{k});
-                if ischar(v) || isstring(v), v = {char(v)}; end
+                if ischar(v), v = {v}; end
                 columns.(names{k}) = v;
             end
             fields = p.Results.fields;
@@ -417,7 +417,7 @@ classdef Study < handle
             for k = 1:numel(names)
                 v = columns.(names{k});
                 if iscell(v) || isstring(v) || iscategorical(v)
-                    v = cellstr(v);
+                    v = gamut.internal.labelNames(v, names{k});
                     gamut_mex('batch_names', h, names{k}, v);
                     if strcmp(names{k}, s.Group), groupNames = v; end
                 elseif islogical(v)

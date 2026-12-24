@@ -588,6 +588,32 @@ refuses(@() w.addRuns(struct('a', [1; 2], 'g', {{['A' char(0) '1']; ['A' char(0)
 refuses(@() w.addRuns(struct('a', [1; 2], 'g', {{['x'; 'y']; 'z'}})), 'gamut:usage', 'a label of two rows');
 w.abandon(true);
 
+% A missing label is refused, and is no category called '<undefined>'.
+undefined = categorical([1; NaN; 2], [1 2], {'A', 'B'});
+w = gamut.create(bad, 'writer', 'tests', 'parameters', struct('a', '1'), 'labels', struct('g', 'categorical'));
+refuses(@() w.addRuns(struct('a', [1; 2; 3], 'g', undefined)), 'gamut:E5', 'an undefined categorical label');
+w.addRuns(struct('a', [1; 2], 'g', categorical([2; 1], [1 2], {'A', 'B'})));
+w.close();
+r = gamut.open(bad);
+ok(isequal(r.getLabel('g'), {'B'; 'A'}), 'a categorical with every label is taken');
+r.close();
+delete(bad);
+m = gamut.createModel(bad, 'writer', 'tests', ...
+    'parameters', struct('a', struct('units', '1', 'lower', 0, 'upper', 9)), ...
+    'labels', struct('g', struct('role', 'categorical', 'categories', {{'A', 'B', '<undefined>'}})), ...
+    'scalars', struct('y', struct('units', '1', 'model', 'fit', 'output', 'y')));
+m.addModel('fit', testmodels.Stored('test_stored', struct('v', 1)), {'a', 'g'});
+m.close();
+refuses(@() gamut.evaluate(bad, struct('a', [1; 2; 3], 'g', undefined)), 'gamut:E5', ...
+    'an undefined categorical label to evaluate');
+delete(bad);
+% MATLAB only: a string array and its missing element.
+w = gamut.create(bad, 'writer', 'tests', 'parameters', struct('a', '1'), 'labels', struct('g', 'categorical'));
+refuses(@() w.addRuns(struct('a', [1; 2], 'g', ["A"; missing])), 'gamut:E5', 'a missing string label');
+refuses(@() w.addRun(struct('a', 1, 'g', string(missing))), 'gamut:E5', 'one missing string label');
+w.addRun(struct('a', 1, 'g', "A"));
+w.abandon(true);
+
 % The examples in examples/matlab run, and those of the guide write valid
 % files; the README's sweep, and the same file read with ncread, print its
 % line. With EXAMPLE_OUTPUT naming a folder, what each prints is kept there
