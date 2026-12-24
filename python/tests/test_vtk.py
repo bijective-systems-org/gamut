@@ -334,12 +334,29 @@ def square_study(path, fields, files=None, n=1, mesh_labels=None, **declared):
     return str(path)
 
 
+def component(axis, vector="U"):
+    return {"units": "m s-1", "vector": vector, "axis": axis}
+
+
 def test_an_integer_array_of_several_components_is_no_mesh_label(tmp_path):
     colors = np.arange(12, dtype=np.uint8).reshape(4, 3)
     folder = write_folder(tmp_path / "r", [square(p=np.zeros(4), colors=colors)] * 2)
     problems = refused(folder, tmp_path / "s.gamut")
     assert len(problems) == 1 and "array colors: 3 integers per node" in problems[0]
     assert gamut_vtk.import_folder(folder, str(tmp_path / "s.gamut"), skip=("colors",))["ok"]
+
+
+def test_no_exported_file_is_written_twice(tmp_path):
+    """The id that keeps two names apart can make a third's, and A.vtu is a.vtu on some disks."""
+    files = ["a.vtu", "sub/a.vtu", "a_1.vtu", "B.vtu", "b.vtu"]
+    path = square_study(tmp_path / "s.gamut", {"p": {"units": "Pa"}}, files, n=5)
+    back = str(tmp_path / "back")
+    names = gamut_vtk.export_study(path, back)["files"]
+    assert len({n.casefold() for n in names}) == 5 and names[2] == "a_1.vtu"
+    again = str(tmp_path / "again.gamut")
+    assert gamut_vtk.import_folder(back, again)["ok"]
+    with gamut.open(again) as s:
+        assert s.get_field("p")[:, 0].tolist() == [0, 10, 20, 30, 40]
 
 
 def test_a_table_of_another_folder_reads_the_runs_of_the_folder_given(tmp_path):
@@ -370,6 +387,37 @@ def test_an_integer_no_float64_equals_is_refused_with_its_line(tmp_path):
     folder = write_folder(tmp_path / "r", [square(p=np.zeros(4))] * 2, runs=f"a\n1\n1\n{big}\n")
     problems = refused(folder, tmp_path / "s.gamut")
     assert len(problems) == 1 and f"line 4, column a: E4: {big} is not exact" in problems[0]
+
+
+def test_vector_components_keep_their_axes(tmp_path):
+    out, back = str(tmp_path / "again.gamut"), str(tmp_path / "b")
+    path = square_study(tmp_path / "s.gamut", {"ux": component("x"), "uz": component("z")})
+    report = gamut_vtk.export_study(path, back)
+    assert "the vector U has no component along y: zeros" in report["notes"][0]
+    assert pv.read(os.path.join(back, "run_000000.vtu")).point_data["U"][0].tolist() == [0, 0, 1]
+    gamut_vtk.import_folder(back, out)
+    with gamut.open(out) as s:
+        assert s.describe("U_z")["axis"] == "z" and s.get_field("U_z", rows=0).tolist() == [1] * 4
+    # A plane's x and y stay two components, and nothing is invented.
+    path = square_study(tmp_path / "p.gamut", {"ux": component("x"), "uy": component("y")})
+    report = gamut_vtk.export_study(path, str(tmp_path / "c"))
+    assert report["notes"] == []
+    assert pv.read(str(tmp_path / "c" / "run_000000.vtu")).point_data["U"].shape == (4, 2)
+
+
+def test_a_vector_named_as_another_array_replaces_none(tmp_path):
+    fields = {"U": {"units": "1"}, "ux": component("x"), "uy": component("y"), "uz": component("z"),
+              "vx": {**component("x", "zone"), "at": "cell"}}
+    path = square_study(tmp_path / "s.gamut", fields, mesh_labels={"zone": ({"at": "node"}, [1, 2, 3, 4])})
+    back, out = str(tmp_path / "b"), str(tmp_path / "again.gamut")
+    notes = gamut_vtk.export_study(path, back)["notes"]
+    assert any("the vector U is written as U_vector" in n for n in notes)
+    grid = pv.read(os.path.join(back, "run_000000.vtu"))
+    assert grid.point_data["U"].tolist() == [0] * 4 and grid.point_data["U_vector"][0].tolist() == [1, 2, 3]
+    assert grid.point_data["zone"].tolist() == [1, 2, 3, 4] and "zone_vector" in grid.cell_data
+    assert gamut_vtk.import_folder(back, out)["ok"]
+    with gamut.open(out) as s:                           # each array with its own units
+        assert s.describe("U")["units"] == "1" and s.describe("U_vector_x")["units"] == "m s-1"
 
 
 @pytest.mark.parametrize("ext, binary, cut", [(".vtk", True, 200), (".vtk", False, 200), (".vtu", True, 200)])
@@ -430,3 +478,13 @@ def test_a_template_quotes_a_name_with_a_comma(tmp_path):
     assert "Stress, von Mises" in gamut_vtk.read_fields(str(folder / "fields.csv"))
     runs, *_ = gamut_vtk.read_parameters(str(folder / "parameters.csv"))
     assert runs["file"].tolist() == ["case 1, coarse.vtu"]
+
+
+def test_an_export_says_what_it_leaves_out(tmp_path, capsys):
+    path = square_study(tmp_path / "s.gamut", {"p": {"units": "Pa"}}, scalars={"cl": "1"},
+                        constants={"area": (2.5, "m2")},
+                        mesh_labels={"zone": ({"at": "node", "categories": ["inlet", "wall"]}, [0, 1, 1, 0])})
+    assert gamut_vtk.main(["export", path, str(tmp_path / "b")]) == 0
+    out = capsys.readouterr().out
+    assert "the mesh label zone is written as its codes, without their names: 0 inlet, 1 wall" in out
+    assert "not in the VTK files: the scalars cl; the constants area" in out

@@ -7,9 +7,11 @@ Export writes one `.vtu` file per run with geometry, fields and mesh
 labels. Two tables describe the parameters, run labels and units.
 Use a new output folder. Export can replace files with matching names.
 
-Keep the original study. Scalar results, input arrays, constants,
-prediction attribution and distribution markings do not travel with
-the export. Check the marking before sharing the VTK files.
+Keep the original study. Scalar results, input arrays, constants, the
+names of a mesh label's codes (its zones), relations between results,
+bounds, run ids, prediction attribution and distribution markings do not
+travel with the export, which reports the main ones. Integer parameters
+come back as float64. Check the marking before sharing the VTK files.
 
 ## From the command line
 
@@ -63,7 +65,9 @@ written back: ['run_000.vtu', 'run_001.vtu', 'run_002.vtu']
 - A parameter with the role `time` and one `group` label make a set of
   transient runs ([time series](05-time-series.md)).
 - An array of three components becomes a vector of three fields (`U_x`,
-  `U_y`, `U_z`), declared as one vector.
+  `U_y`, `U_z`), declared as one vector. Export writes zeros for an axis
+  the vector has no component along (x and y alone stay two components),
+  and calls a vector `U_vector` when another array is called `U`.
 - An integer array, one value per node or cell, becomes a mesh label, such
   as a zone or a patch; on one mesh it must be the same in every run.
 - An array's name becomes a name in the study, which holds no spaces:

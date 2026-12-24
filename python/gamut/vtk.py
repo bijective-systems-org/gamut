@@ -36,7 +36,8 @@ mesh, its geometry stored once if it never moves and per run otherwise;
 runs with different cells keep a mesh each (a changing mesh).
 
 `export` writes one .vtu per run back, with parameters.csv and fields.csv,
-so a study round-trips and nothing is locked in.
+which `import` reads again. Its report names what a VTK folder cannot carry
+(scalar results, the names of zones and others).
 
 Exit status: 0 done, 1 refused (every problem listed), 2 templates written
 and waiting to be filled in. `--json` prints the same report as JSON.
@@ -170,9 +171,31 @@ def _first(text: str) -> str:
     return re.sub(r"^\w+ \([0-9A-Fa-fx]+\): ", "", lines[1] if len(lines) > 1 else "".join(lines))
 
 
+def _vector_arrays(study: gamut.Study) -> dict[tuple[str, str], str]:
+    """The array each vector is written as, by location and name: its own
+    name, unless a field, a mesh label or another vector has it."""
+    taken = {n for where in ("node", "cell") for kind in ("fields", "labels")
+             for n in study.names(f"{where}_{kind}")} | {"coordinates"}
+    out: dict[tuple[str, str], str] = {}
+    for where in ("node", "cell"):
+        for name in study.names(f"{where}_fields"):
+            d = study.describe(name)
+            key = (where, d.get("vector", ""))
+            if not key[1] or d.get("axis") not in AXES or key in out:
+                continue
+            array = key[1]
+            while array in taken:
+                array += "_vector"
+            taken.add(array)
+            out[key] = array
+    return out
+
+
 def to_pyvista(study: gamut.Study, row: int) -> pv.UnstructuredGrid:
     """One row of a study file as a PyVista grid: its geometry, every field
-    (vector components joined back into one array) and the mesh labels."""
+    (vector components joined back into one array, with zeros for an axis
+    the file has no component on) and the mesh labels. A vector named as
+    another array is gets `_vector` after its name."""
     fixed = study.describe("coordinates").get("per", "fixed") == "fixed"
     points = study.get_points() if fixed else study.get_points(row=row)
     types, offsets, connectivity = study.get_cells(row=row) if study.type == "changing" \
@@ -181,6 +204,7 @@ def to_pyvista(study: gamut.Study, row: int) -> pv.UnstructuredGrid:
     legacy = np.insert(connectivity, offsets[:-1], counts)
     grid = pv.UnstructuredGrid(legacy, types, np.asarray(points, dtype=np.float64)
                                if points.shape[1] == 3 else _pad3(points))
+    arrays = _vector_arrays(study)
     for where, data in (("node", grid.point_data), ("cell", grid.cell_data)):
         vectors: dict[str, dict[str, np.ndarray]] = {}
         for name in study.names(f"{where}_fields"):
@@ -191,7 +215,10 @@ def to_pyvista(study: gamut.Study, row: int) -> pv.UnstructuredGrid:
             else:
                 data[name] = values
         for vector, parts in vectors.items():
-            data[vector] = np.stack([parts[a] for a in AXES if a in parts], axis=1)
+            # Two components are x and y, so any other pair needs its place among three.
+            axes = AXES[:2] if set(parts) == set(AXES[:2]) else AXES
+            zero = np.zeros_like(next(iter(parts.values())))
+            data[arrays[where, vector]] = np.stack([parts.get(a, zero) for a in axes], axis=1)
         for name in study.names(f"{where}_labels"):
             data[name] = study.get_mesh_label(name, row=row if study.type == "changing" else None)
     return grid
@@ -540,9 +567,8 @@ def import_folder(folder: str, out: str, parameters: str | None = None,
 
 def export_study(path: str, folder: str) -> dict[str, Any]:
     """One .vtu per row, with parameters.csv and fields.csv, so `import`
-    reads the folder back."""
+    reads the folder back. The report's notes say what changed or was left out."""
     os.makedirs(folder, exist_ok=True)
-    written = []
     with gamut.open(path) as study:
         if study.type == "table":
             raise Problems([f"{path} has no mesh; there is nothing to write as VTK"])
@@ -551,20 +577,14 @@ def export_study(path: str, folder: str) -> dict[str, Any]:
         has_file = "file" in study.names("labels")
         table = study.table(params + labels + (["file"] if has_file else []))
         ids = study.get_row_ids()
-        names = []
         stems = [os.path.splitext(os.path.basename(str(table["file"][row])))[0]
                  if has_file and str(table["file"][row]) else f"run_{ids[row]:06d}"
                  for row in range(study.row_count)]
-        for row in range(study.row_count):
-            # A stem used by more than one row (files appended from several
-            # folders) takes the row id, so no file is written twice.
-            stem = stems[row] if stems.count(stems[row]) == 1 else f"{stems[row]}_{ids[row]}"
-            name = f"{stem}.vtu"
+        names = _file_names(stems, ids)
+        for row, name in enumerate(names):
             to_pyvista(study, row).save(os.path.join(folder, name))
-            names.append(name)
-            written.append(name)
         cols = params + labels
-        with open(os.path.join(folder, "parameters.csv"), "w", newline="") as fh:
+        with open(os.path.join(folder, "parameters.csv"), "w", newline="", encoding="utf-8") as fh:
             out = csv.writer(fh)
             out.writerow(["file"] + cols)
             out.writerow(["units"] + [study.describe(c).get("units", "") if c in params else ""
@@ -573,16 +593,69 @@ def export_study(path: str, folder: str) -> dict[str, Any]:
             for row in range(study.row_count):
                 out.writerow([names[row]] + [_cell(table[c][row]) for c in cols])
         units = {"coordinates": study.describe("coordinates").get("units", "")}
+        vectors = _vector_arrays(study)
         for where in ("node", "cell"):
             for name in study.names(f"{where}_fields"):
                 d = study.describe(name)
-                units[d.get("vector") if d.get("vector") and d.get("axis") in AXES else name] = \
-                    d.get("units", "")
-        with open(os.path.join(folder, "fields.csv"), "w", newline="") as fh:
+                array = vectors.get((where, d.get("vector", "")), name) \
+                    if d.get("axis") in AXES else name
+                units[array] = d.get("units", "")
+        with open(os.path.join(folder, "fields.csv"), "w", newline="", encoding="utf-8") as fh:
             out = csv.writer(fh)
             out.writerow(["name", "units"])
             out.writerows(units.items())
-    return {"ok": True, "folder": folder, "files": written}
+        notes = _export_notes(study, vectors)
+    return {"ok": True, "folder": folder, "files": names, "notes": notes}
+
+
+def _file_names(stems: list[str], ids: np.ndarray) -> list[str]:
+    """A file name per row, no two alike even where case does not count: the
+    stem, or with the row id when other rows (files appended from several
+    folders) have it too."""
+    folded = [stem.casefold() for stem in stems]
+    shared = set(_repeated(folded))
+    alone = [stem not in shared for stem in folded]
+    used = {stem for stem, one in zip(folded, alone) if one}
+    names = []
+    for stem, one, row_id in zip(stems, alone, ids):
+        if not one:
+            stem = f"{stem}_{row_id}"
+            while stem.casefold() in used:
+                stem += "_"
+            used.add(stem.casefold())
+        names.append(f"{stem}.vtu")
+    return names
+
+
+def _export_notes(study: gamut.Study, vectors: dict[tuple[str, str], str]) -> list[str]:
+    """What the VTK files hold otherwise than the study, or not at all."""
+    def few(names: list[str]) -> str:
+        return ", ".join(names[:8]) + (f" and {len(names) - 8} more" if len(names) > 8 else "")
+
+    notes = []
+    for (where, vector), array in vectors.items():
+        if array != vector:
+            notes.append(f"the vector {vector} is written as {array}, since another array is called "
+                         f"{vector}")
+        have = {study.describe(n).get("axis") for n in study.names(f"{where}_fields")
+                if study.describe(n).get("vector") == vector}
+        if have < set(AXES) and have != set(AXES[:2]):
+            absent = [a for a in AXES if a not in have]
+            notes.append(f"the vector {vector} has no component along {' or '.join(absent)}: zeros "
+                         "are written there, and an import reads them as a component")
+    for where in ("node", "cell"):
+        for name in study.names(f"{where}_labels"):
+            if study.describe(name).get("category"):
+                table = [f"{code} {entry}" for code, entry in enumerate(study.categories(name))]
+                notes.append(f"the mesh label {name} is written as its codes, without their names: "
+                             f"{few(table)}")
+    left = [f"the {group} {few(study.names(group))}" for group in ("scalars", "arrays", "constants")
+            if study.names(group)]
+    if study.describe().get("portion_marking"):
+        left.append("the portion marking")
+    if left:
+        notes.append(f"not in the VTK files: {'; '.join(left)}")
+    return notes
 
 
 def _cell(v: Any) -> str:
@@ -660,6 +733,8 @@ def main(argv: list[str] | None = None) -> int:
             _say(f"  {line}")
     else:
         _say(f"{report['folder']}: {_counted(len(report['files']), 'file')}, parameters.csv, fields.csv")
+        for line in report["notes"]:
+            _say(f"  {line}")
     if "templates" in report:
         return 2
     return 0 if report.get("ok") else 1
