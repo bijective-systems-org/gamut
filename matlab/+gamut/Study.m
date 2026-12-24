@@ -237,6 +237,15 @@ classdef Study < handle
 
         function v = getScalar(s, name, varargin)
             o = s.opts(varargin);
+            if strcmp(gamut.internal.field(s.describe(name), 'dtype', ''), 'int64')
+                given = gamut_mex('read', s.Handle, name, s.pos(o.rows), ':', 4);
+                v = double(given);
+                if any(v >= 2^63 | int64(v) ~= given)
+                    error('gamut:E4', ['%s: an integer past 2^53 is not exact as a float64; ' ...
+                        'read it with getParameter'], name);
+                end
+                return
+            end
             v = gamut_mex('read', s.Handle, name, s.pos(o.rows), ':', s.resultCode(name));
         end
 
@@ -306,6 +315,10 @@ classdef Study < handle
 
         function v = getMeshLabel(s, name, row)
             if nargin < 3, row = ':'; end
+            % Read as integers, any other values would be cut to them.
+            if ~strcmp(gamut.internal.field(s.describe(name), 'kind', ''), 'mesh_label')
+                error('gamut:usage', 'no mesh label "%s"', name);
+            end
             v = gamut_mex('read', s.Handle, name, s.pos(row), ':', 4);
         end
 

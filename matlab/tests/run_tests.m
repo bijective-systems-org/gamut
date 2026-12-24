@@ -555,7 +555,7 @@ refuses(@() r.getScalar('y', 'rows', 1 + 2i), 'gamut:usage', 'a complex position
 refuses(@() r.getPoints([1 2]), 'gamut:usage', 'the points of two rows');
 ok(isequal(r.getPoints(2), tri + 1), 'the points of one row');
 r.close();
-bad = fullfile(tmp, 'refused.gamut');
+bad = fullfile(tmp, 'not_as_given.gamut');
 for value = {3 + 4i, complex(int32(3), int32(4))}
     refuses(@() gamut.create(bad, 'writer', 'tests', 'constants', struct('k', {{value{1}, 'm'}})), ...
         'gamut:E4', 'a complex constant');
@@ -649,6 +649,23 @@ for given = {{'parameters', 'run_group', 'g'}, {'scalars', 'round_bits', 4}, {'f
     refuses(@() gamut.create(bad, 'writer', 'tests', ...
         given{1}{1}, struct('x', struct('units', '1', given{1}{2}, given{1}{3}))), 'gamut:usage', given{1}{2});
 end
+% A getter reads what its name says: no value is rounded or cut to fit it.
+w = gamut.create(bad, 'writer', 'tests', 'mesh', 'shared', 'per', 'fixed', ...
+    'coordinates', struct('units', 'm', 'axes', 2), 'parameters', struct('n', struct('units', '1', 'dtype', 'int64')), ...
+    'meshLabels', struct('zone', struct('at', 'node')), 'scalars', struct('y', '1'), 'fields', struct('p', 'Pa'));
+w.setMesh(tri, one_cell, struct('zone', [7 8 9]));
+w.addRuns(struct('n', int64(2)^53 + int64([0; 1]), 'y', [1.5; NaN]), 'fields', struct('p', [1.5 2.5 3.5; 4 5 6]));
+w.close();
+r = gamut.open(bad);
+zone = r.getMeshLabel('zone');
+ok(isequal(zone(:)', int64([7 8 9])), 'a mesh label by its getter');
+for name = {'y', 'p', 'n'}
+    refuses(@() r.getMeshLabel(name{1}), 'gamut:usage', 'a name that is no mesh label');
+end
+ok(r.getScalar('n', 'rows', 1) == 2^53, 'an exact integer read as a scalar');
+refuses(@() r.getScalar('n'), 'gamut:E4', 'an integer past 2^53 read as a scalar');
+r.close();
+delete(bad);
 % MATLAB only: a string array and its missing element.
 w = gamut.create(bad, 'writer', 'tests', 'parameters', struct('a', '1'), 'labels', struct('g', 'categorical'));
 refuses(@() w.addRuns(struct('a', [1; 2], 'g', ["A"; missing])), 'gamut:E5', 'a missing string label');
