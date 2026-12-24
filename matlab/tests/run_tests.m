@@ -566,7 +566,23 @@ for value = {1 + 2i, [1 + 2i, 3 - 1i], [1 2; 3 4] + 1i, complex(int64(1), int64(
     refuses(@() m.addModel('fit', testmodels.Stored('test_stored', struct('v', value{1})), {'a'}), ...
         'gamut:E18', 'complex model data');
 end
+% So is text that is not one row, or holds the character that ends a C string.
+for value = {['ab'; 'cd'], ['a' char(0) 'b'], {['a'; 'b'], 'c'}, {['a' char(0) 'b'], 'c'}}
+    refuses(@() m.addModel('fit', testmodels.Stored('test_stored', struct('v', value)), {'a'}), ...
+        'gamut:usage', 'model text that is not one row of text');
+end
+refuses(@() m.addModel('fit', testmodels.Stored('test_stored', struct('v', {{'a', 'b'; 'c', 'd'}})), {'a'}), ...
+    'gamut:E18', 'a text matrix in model data');
 m.abandon(true);
+refuses(@() gamut.create(bad, 'writer', 'tests', ...
+    'labels', struct('g', struct('role', 'categorical', 'categories', ['ab'; 'cd']))), ...
+    'gamut:usage', 'categories as a char matrix');
+refuses(@() gamut.create(bad, 'writer', 'tests', 'title', ['ab' char(0) 'cd']), 'gamut:usage', 'a title holding a NUL');
+w = gamut.create(bad, 'writer', 'tests', 'parameters', struct('a', '1'), 'labels', struct('g', 'categorical'));
+refuses(@() w.addRuns(struct('a', [1; 2], 'g', {{['A' char(0) '1']; ['A' char(0) '2']}})), ...
+    'gamut:usage', 'labels holding a NUL');
+refuses(@() w.addRuns(struct('a', [1; 2], 'g', {{['x'; 'y']; 'z'}})), 'gamut:usage', 'a label of two rows');
+w.abandon(true);
 
 % The examples in examples/matlab run, and those of the guide write valid
 % files; the README's sweep, and the same file read with ncread, print its

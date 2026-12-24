@@ -126,6 +126,14 @@ std::string text(const mxArray* a, const char* what) {
   }
   if (mxIsEmpty(a)) return std::string();
   if (!mxIsChar(a)) usage(std::string(what) + " must be text");
+  if (mxGetNumberOfDimensions(a) != 2 || mxGetM(a) != 1) {
+    usage(std::string(what) + " must be one row of text; give the rows of a char matrix as cellstr(...)");
+  }
+  // C reads up to the first NUL, so text holding one would arrive cut short.
+  const mxChar* chars = mxGetChars(a);
+  for (mwSize i = 0, n = mxGetNumberOfElements(a); i < n; ++i) {
+    if (chars[i] == 0) usage(std::string(what) + " holds a NUL character, which no name or text may hold");
+  }
   char* s = mxArrayToUTF8String(a);
   std::string out = s == nullptr ? std::string() : std::string(s);
   mxFree(s);
@@ -454,6 +462,9 @@ void tree_set(gamut_tree* t, const std::string& key, const mxArray* v) {
   } else if (mxIsChar(v) || (mxIsClass(v, "string") && mxGetNumberOfElements(v) == 1)) {
     check(gamut_tree_set_string(t, key.c_str(), text(v, key.c_str()).c_str(), &e), e);
   } else if (mxIsCell(v) || mxIsClass(v, "string")) {
+    if (!mxIsEmpty(v) && (mxGetNumberOfDimensions(v) != 2 || (mxGetM(v) != 1 && mxGetN(v) != 1))) {
+      throw Refusal{"gamut:E18", key + ": text is stored as one list of strings; give one row or column"};
+    }
     const auto items = cellstr(v, key.c_str());
     const auto p = pointers(items);
     check(gamut_tree_set_strings(t, key.c_str(), p.data(), static_cast<int64_t>(p.size()), &e), e);
