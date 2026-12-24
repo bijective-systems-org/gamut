@@ -392,6 +392,31 @@ void test_refusals_before_the_library() {
   CHECK(!report.ok && !report.errors.empty() && report.errors[0].rule == "E1");
 }
 
+// Text holding a NUL would reach the C interface cut short there, making two
+// labels one, so it is refused wherever a name or text is given.
+void test_text_with_a_nul() {
+  const std::string cut("ab\0cd", 5);
+  auto s = gamut::create("nul.gamut", "header tests");
+  s.declare_parameter("x", "design", "1");
+  s.declare_label("g", "categorical");
+  CHECK(refused([&] { s.set_attribute("title", cut); }) == "error");
+  CHECK(refused([&] { s.declare_scalar(cut, "1"); }) == "error");
+  CHECK(refused([&] { s.declare_label("h", "categorical", {"a", cut}); }) == "error");
+  CHECK(refused([&] { s.add_run({{"x", 1.0}, {"g", cut}}); }) == "error");
+  CHECK(refused([&] {
+          s.add_runs({{"x", std::vector<double>{1, 2}},
+                      {"g", std::vector<std::string>{std::string("A\0" "1", 3), std::string("A\0" "2", 3)}}});
+        }) == "error");
+  s.add_run({{"x", 1.0}, {"g", "A"}});                              // the refused batches left nothing
+  s.close();
+  const auto r = gamut::open("nul.gamut");
+  CHECK(r.row_count() == 1 && r.categories("g") == std::vector<std::string>{"A"});
+  CHECK(refused([&] { r.get_parameter<double>(std::string("x\0y", 3)); }) == "error");
+  CHECK(refused([&] { r.select(std::string("x > 0\0 and x > 5", 17)); }) == "error");
+  CHECK(refused([&] { gamut::create(std::string("cut.gamut\0x", 11), "header tests"); }) == "error");
+  CHECK(!std::filesystem::exists("cut.gamut"));
+}
+
 }  // namespace
 
 // Threads that write and read their own files and read a shared one at the
@@ -822,6 +847,7 @@ int main() {
   test_integers_batches_and_reads();
   test_geometry_per_run_and_members();
   test_refusals_before_the_library();
+  test_text_with_a_nul();
   test_calls_from_several_threads();
   test_evaluation_through_the_c_interface();
   test_nearest_through_the_c_interface();
