@@ -644,6 +644,11 @@ w = gamut.create(bad, 'writer', 'tests', 'mesh', 'shared', 'per', 'run', ...
     'coordinates', struct('units', 'm', 'axes', int32(2)), 'parameters', struct('a', '1'));
 refuses(@() w.setMesh([], one_cell, struct(), 3.9), 'gamut:usage', 'a fraction of a node');
 w.abandon(true);
+% The spellings of the other languages are refused, not ignored.
+for given = {{'parameters', 'run_group', 'g'}, {'scalars', 'round_bits', 4}, {'fields', 'with_respect_to', 'a'}}
+    refuses(@() gamut.create(bad, 'writer', 'tests', ...
+        given{1}{1}, struct('x', struct('units', '1', given{1}{2}, given{1}{3}))), 'gamut:usage', given{1}{2});
+end
 % MATLAB only: a string array and its missing element.
 w = gamut.create(bad, 'writer', 'tests', 'parameters', struct('a', '1'), 'labels', struct('g', 'categorical'));
 refuses(@() w.addRuns(struct('a', [1; 2], 'g', ["A"; missing])), 'gamut:E5', 'a missing string label');
