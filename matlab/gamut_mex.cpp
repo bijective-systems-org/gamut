@@ -126,6 +126,14 @@ std::string text(const mxArray* a, const char* what) {
   }
   if (mxIsEmpty(a)) return std::string();
   if (!mxIsChar(a)) usage(std::string(what) + " must be text");
+  if (mxGetNumberOfDimensions(a) != 2 || mxGetM(a) != 1) {
+    usage(std::string(what) + " must be one row of text; give the rows of a char matrix as cellstr(...)");
+  }
+  // C reads up to the first NUL, so text holding one would arrive cut short.
+  const mxChar* chars = mxGetChars(a);
+  for (mwSize i = 0, n = mxGetNumberOfElements(a); i < n; ++i) {
+    if (chars[i] == 0) usage(std::string(what) + " holds a NUL character, which no name or text may hold");
+  }
   char* s = mxArrayToUTF8String(a);
   std::string out = s == nullptr ? std::string() : std::string(s);
   mxFree(s);
@@ -172,6 +180,14 @@ std::vector<int64_t> integers(const mxArray* a, const char* what) {
   return out;
 }
 
+// mxGetData gives a complex array's real part alone, so one is refused, never
+// cut down to it.
+void real_only(const mxArray* a, const std::string& what, const char* rule) {
+  if (mxIsComplex(a)) {
+    throw Refusal{rule, what + ": complex values cannot be stored; store real(v) and imag(v) under names of their own"};
+  }
+}
+
 // One int64 value, read only when there is exactly one.
 int64_t one_int64(const mxArray* v) {
   if (mxGetNumberOfElements(v) != 1) usage("an int64 value is one number");
@@ -181,7 +197,7 @@ int64_t one_int64(const mxArray* v) {
 // One integer of any integer class as int64 (a constant or a note), where a
 // double would round a uint64 or int64 past 2^53.
 bool is_integer(const mxArray* v) {
-  return v != nullptr && (mxIsInt8(v) || mxIsUint8(v) || mxIsInt16(v) || mxIsUint16(v) ||
+  return v != nullptr && !mxIsComplex(v) && (mxIsInt8(v) || mxIsUint8(v) || mxIsInt16(v) || mxIsUint16(v) ||
                           mxIsInt32(v) || mxIsUint32(v) || mxIsInt64(v) || mxIsUint64(v));
 }
 int64_t one_integer(const mxArray* v) {
@@ -211,7 +227,20 @@ double scalar(const mxArray* a, const char* what) {
   if (a == nullptr || !mxIsNumeric(a) && !mxIsLogical(a) || mxGetNumberOfElements(a) != 1) {
     usage(std::string(what) + " must be a number");
   }
+  real_only(a, what, "gamut:E4");
   return mxGetScalar(a);
+}
+
+// One whole number of any numeric class: a cast would drop a fraction.
+int64_t whole(const mxArray* a, const char* what) {
+  const std::vector<int64_t> v = integers(a, what);
+  if (v.size() != 1) usage(std::string(what) + " is one whole number");
+  return v[0];
+}
+int whole_int(const mxArray* a, const char* what) {
+  const int64_t v = whole(a, what);
+  if (v < INT_MIN || v > INT_MAX) usage(std::string(what) + " is out of range");
+  return static_cast<int>(v);
 }
 
 gamut_file* file(const mxArray* a) {
@@ -409,7 +438,7 @@ Sel selection(const mxArray* a) {
     s.sel.index = nullptr;
     return s;
   }
-  if (!mxIsDouble(a) && !mxIsInt64(a)) usage("positions are double or int64");
+  if (mxIsComplex(a) || !mxIsDouble(a) && !mxIsInt64(a)) usage("positions are real double or int64");
   const mwSize n = mxGetNumberOfElements(a);
   s.index.resize(n);
   for (mwSize i = 0; i < n; ++i) {
@@ -436,6 +465,7 @@ void tree_from(gamut_tree* t, const std::string& prefix, const mxArray* value);
 
 void tree_set(gamut_tree* t, const std::string& key, const mxArray* v) {
   gamut_error e{};
+  real_only(v, key, "gamut:E18");
   if (mxIsClass(v, "missing")) {
     check(gamut_tree_set_null(t, key.c_str(), &e), e);
   } else if (mxIsStruct(v)) {
@@ -444,6 +474,9 @@ void tree_set(gamut_tree* t, const std::string& key, const mxArray* v) {
   } else if (mxIsChar(v) || (mxIsClass(v, "string") && mxGetNumberOfElements(v) == 1)) {
     check(gamut_tree_set_string(t, key.c_str(), text(v, key.c_str()).c_str(), &e), e);
   } else if (mxIsCell(v) || mxIsClass(v, "string")) {
+    if (!mxIsEmpty(v) && (mxGetNumberOfDimensions(v) != 2 || (mxGetM(v) != 1 && mxGetN(v) != 1))) {
+      throw Refusal{"gamut:E18", key + ": text is stored as one list of strings; give one row or column"};
+    }
     const auto items = cellstr(v, key.c_str());
     const auto p = pointers(items);
     check(gamut_tree_set_strings(t, key.c_str(), p.data(), static_cast<int64_t>(p.size()), &e), e);
@@ -780,11 +813,7 @@ static void dispatch(int nlhs, mxArray* plhs[], int nrhs, const mxArray* prhs[])
   } else if (cmd == "declare_array") {
     // f, name, role, units, length, dtype, hasBounds, lower, upper
     check(gamut_declare_array(file(arg(1)), text(arg(2), "name").c_str(), text(arg(3), "role").c_str(),
-                              text(arg(4), "units").c_str(), [&] {
-                                const std::vector<int64_t> n = integers(arg(5), "length");
-                                if (n.size() != 1) usage("length is one whole number");
-                                return n[0];
-                              }(),
+                              text(arg(4), "units").c_str(), whole(arg(5), "length"),
                               static_cast<int>(scalar(arg(6), "dtype")), static_cast<int>(scalar(arg(7), "hasBounds")),
                               scalar(arg(8), "lower"), scalar(arg(9), "upper"), &e),
           e);
@@ -815,7 +844,8 @@ static void dispatch(int nlhs, mxArray* plhs[], int nrhs, const mxArray* prhs[])
           e);
   } else if (cmd == "declare_coordinates") {
     check(gamut_declare_coordinates(file(arg(1)), text(arg(2), "units").c_str(),
-                                  static_cast<int>(scalar(arg(3), "dtype")), static_cast<int>(scalar(arg(4), "axes")),
+                                  static_cast<int>(scalar(arg(3), "dtype")),
+                                  whole_int(arg(4), "axes"),
                                   text(arg(5), "model").c_str(), text(arg(6), "output").c_str(), &e),
           e);
   } else if (cmd == "set_constant") {
@@ -836,11 +866,12 @@ static void dispatch(int nlhs, mxArray* plhs[], int nrhs, const mxArray* prhs[])
     gamut_file* f = file(arg(1));
     const mxArray* p = arg(2);
     if (p == nullptr || mxIsEmpty(p)) {
-      check(gamut_geometry_points(f, GAMUT_FLOAT64, nullptr, 0, static_cast<int64_t>(scalar(arg(3), "n_nodes")),
-                                static_cast<int>(scalar(arg(4), "axes")), &e), e);
+      check(gamut_geometry_points(f, GAMUT_FLOAT64, nullptr, 0, whole(arg(3), "nNodes"),
+                                whole_int(arg(4), "axes"), &e), e);
     } else {
       const int code = dtype_code(mxGetClassID(p));
       if (code != GAMUT_FLOAT64 && code != GAMUT_FLOAT32) usage("points are double or single");
+      real_only(p, "coordinates", "gamut:E4");
       std::vector<int64_t> dims;
       const auto bytes = to_c_order(p, 2, &dims);
       // The count is the array's own, so an array of more axes than two is refused.
@@ -872,6 +903,7 @@ static void dispatch(int nlhs, mxArray* plhs[], int nrhs, const mxArray* prhs[])
     const mxArray* v = arg(3);
     const int code = dtype_code(mxGetClassID(v));
     if (code < 0 || mxIsLogical(v)) usage("values are numeric");
+    real_only(v, text(arg(2), "name"), "gamut:E4");
     std::vector<int64_t> dims;
     const auto bytes = to_c_order(v, mxGetNumberOfDimensions(v), &dims);
     // A vector, row or column, is flat; anything else has a first axis.

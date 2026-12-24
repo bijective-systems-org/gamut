@@ -631,7 +631,8 @@ end
 
 Adds many runs at once: `columns` maps each name to one value per run, and
 each array to runs × length; `fields` to runs × sites (a changing mesh: every run's values end to end);
-`points`, `cells`, `mesh_labels` one per run (or per new group member).
+`points`, `cells`, `mesh_labels` one per run (`nothing` for the points of a
+group member whose geometry is given already).
 """
 function add_runs!(s::Study, columns; fields=nothing, points=nothing, cells=nothing, mesh_labels=nothing)
     cols = Dict{String,Any}(pairs_of(columns))
@@ -651,8 +652,8 @@ function commit!(s::Study, n, columns, fields, points, cells, mesh_labels)
     group_names = nothing
     for (name, vals) in columns
         v = collect(vals)
-        if eltype(v) <: Union{AbstractString,Bool} || eltype(v) == Any && all(x -> x isa Union{AbstractString,Bool}, v)
-            names = String[x === true ? "true" : x === false ? "false" : string(x) for x in v]
+        if holds_names(v)
+            names = label_names(v, name)
             strs, ptrs = cstrings(names)
             GC.@preserve strs begin
                 @mes gamut_batch_names (Ptr{Cvoid}, Cstring, Ptr{Ptr{UInt8}}, Int64) h cs(name) ptrs length(ptrs)
@@ -675,9 +676,15 @@ function commit!(s::Study, n, columns, fields, points, cells, mesh_labels)
         pts = collect(points)
         cls = cells === nothing ? fill(nothing, length(pts)) : collect(cells)
         mls = mesh_labels === nothing ? fill(nothing, length(pts)) : collect(mesh_labels)
+        for (what, given) in (("cells", cls), ("mesh_labels", mls))
+            length(given) == length(pts) ||
+                throw(GamutError("E5", "$what: $(length(given)) given for the points of $(length(pts)) runs; give one per run"))
+        end
         if !isempty(s.group)
             group_names === nothing && throw(GamutError("E2", "give $(s.group) by name so " *
                                                                "geometry can be matched to members"))
+            length(pts) == n || throw(GamutError("E5", "points: $(length(pts)) given for $n runs; give one per " *
+                "run (nothing for a group member whose geometry is given already)"))
             for (i, member) in enumerate(group_names)
                 pts[i] === nothing && continue
                 @mes gamut_geometry_begin (Ptr{Cvoid},) h
@@ -697,6 +704,20 @@ function commit!(s::Study, n, columns, fields, points, cells, mesh_labels)
         @mes gamut_batch_commit (Ptr{Cvoid}, Ref{Int64}) h first
     end
     return collect(first[]:first[]+n-1)
+end
+
+# Whether a column holds names: text or Bools, and text as a table reader gives
+# it, in a type that also admits `missing`.
+holds_names(v) = eltype(v) <: Union{AbstractString,Bool} ||
+    eltype(v) <: Union{AbstractString,Missing} && eltype(v) !== Missing ||
+    eltype(v) == Any && all(x -> x isa Union{AbstractString,Bool}, v)
+
+# A label's names as text. string(missing) is the name "missing", so one
+# without a name is refused.
+function label_names(v, name)
+    any(x -> x === missing || x === nothing, v) &&
+        throw(GamutError("E5", "$name: a label is never missing; name it, or leave the run out"))
+    return String[string(x) for x in v]
 end
 
 # Values as one of the core's dtypes, kept as given (precision is the
@@ -815,7 +836,11 @@ result_type(s, name) = get(describe(s, name), "dtype", "") == "float32" ? Float3
 get_row_ids(s::Study; rows=nothing) = read(s, "row", rows, nothing, Int64)
 get_parameter(s::Study, name; rows=nothing) =
     read(s, name, rows, nothing, get(describe(s, name), "dtype", "") == "int64" ? Int64 : Float64)
-get_label_codes(s::Study, name; rows=nothing) = read(s, name, rows, nothing, Int64)
+# Read as integers, the values of any other name would be cut to them.
+function get_label_codes(s::Study, name; rows=nothing)
+    get(describe(s, name), "kind", "") in ("label", "mesh_label") || throw(GamutError("", "no label $(repr(string(name)))"))
+    return read(s, name, rows, nothing, Int64)
+end
 """
     get_array(study, name; rows=nothing, values=nothing)
 
@@ -824,7 +849,9 @@ alone); `values` selects among them.
 """
 get_array(s::Study, name; rows=nothing, values=nothing) =
     read(s, name, rows, values, get(describe(s, name), "dtype", "") == "int64" ? Int64 : Float64)
-get_scalar(s::Study, name; rows=nothing) = read(s, name, rows, nothing, result_type(s, name))
+get_scalar(s::Study, name; rows=nothing) =
+    get(describe(s, name), "dtype", "") == "int64" ? float64_exactly(read(s, name, rows, nothing, Int64), name) :
+        read(s, name, rows, nothing, result_type(s, name))
 
 """
     outside(study, name; rows=nothing)
@@ -917,7 +944,10 @@ function get_field(s::Study, name; rows=nothing, nodes=nothing, cells=nothing)
     return read(s, name, rows, sites, result_type(s, name); squeeze=s.mesh_kind != "changing")
 end
 
-get_mesh_label(s::Study, name; row=nothing) = read(s, name, one_row(row), nothing, Int64; squeeze=false)
+function get_mesh_label(s::Study, name; row=nothing)
+    get(describe(s, name), "kind", "") == "mesh_label" || throw(GamutError("", "no mesh label $(repr(string(name)))"))
+    return read(s, name, one_row(row), nothing, Int64; squeeze=false)
+end
 
 """    categories(study, name)    The category table of a label or mesh label: code c names entry c + 1."""
 function categories(s::Study, name)
@@ -1081,8 +1111,17 @@ function to_tree(numbers::AbstractDict)
     return t
 end
 
+# The C interface takes a path of keys, so a "/" in one would make two of it,
+# and replace what the first of them already holds.
+function one_key(k)
+    occursin('/', string(k)) && throw(GamutError("E8", "the model-data key $(repr(string(k))) is not a legal name: " *
+                                                       "a name holds no '/'; use a Dict within the Dict"))
+    return k
+end
+
 function fill_tree(t, prefix, d)
     for (k, v) in d
+        one_key(k)
         key = isempty(prefix) ? string(k) : "$prefix/$k"
         if v === nothing
             @mes gamut_tree_set_null (Ptr{Cvoid}, Cstring) t cs(key)
@@ -1098,7 +1137,9 @@ function fill_tree(t, prefix, d)
             @mes gamut_tree_set_dict (Ptr{Cvoid}, Cstring) t cs(key)
             fill_tree(t, key, v)
         elseif v isa AbstractArray && eltype(v) <: AbstractString
-            strs, ptrs = cstrings(vec(v))
+            ndims(v) == 1 || throw(GamutError("E18", "$key: text is stored as one list of strings, " *
+                                                     "not an array of $(ndims(v)) axes"))
+            strs, ptrs = cstrings(v)
             GC.@preserve strs begin
                 @mes gamut_tree_set_strings (Ptr{Cvoid}, Cstring, Ptr{Ptr{UInt8}}, Int64) t cs(key) ptrs length(ptrs)
             end
@@ -1240,7 +1281,7 @@ function evaluate(model_path::AbstractString, inputs; path=nothing, coordinates=
         try
             for (name, v) in given
                 if name in labels
-                    strs, ptrs = cstrings(String[string(x) for x in v])
+                    strs, ptrs = cstrings(label_names(v, name))
                     GC.@preserve strs @mes gamut_evaluation_names (Ptr{Cvoid}, Cstring, Ptr{Ptr{UInt8}}, Int64) ev[] cs(name) ptrs length(ptrs)
                 elseif name in arrays
                     int64 = get(describe(m, name), "dtype", "") == "int64"

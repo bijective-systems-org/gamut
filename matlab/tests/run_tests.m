@@ -15,6 +15,15 @@ failures = 0; checks = 0;
         end
     end
 
+    function refuses(call, id, what)
+        try
+            call();
+            ok(false, [what ' refused']);
+        catch err
+            ok(strcmp(err.identifier, id), [what ': ' err.identifier ' ' err.message]);
+        end
+    end
+
     function b = file_bytes(f)
         fid = fopen(f, 'r');
         b = fread(fid, inf, '*uint8');
@@ -515,6 +524,154 @@ for bound = {struct('units', '1', 'lower', 0), struct('units', '1', 'upper', 1)}
         ok(strcmp(err.identifier, 'gamut:E16'), 'one bound refused');
     end
 end
+
+% A value that cannot be stored as given is refused, never cut down to a
+% part of it: MATLAB hands the gateway a complex array's real part alone.
+p = fullfile(tmp, 'as_given.gamut');
+tri = [0 0; 1 0; 0 1];
+one_cell = {uint8(5), [0 3], [0 1 2]};
+w = gamut.create(p, 'writer', 'tests', 'mesh', 'shared', 'per', 'run', ...
+    'coordinates', struct('units', 'm', 'axes', 2), 'parameters', struct('a', '1'), ...
+    'scalars', struct('y', '1'), 'fields', struct('p', 'Pa'));
+w.setMesh([], one_cell, struct(), 3);
+refuses(@() w.addRun(struct('a', 1, 'y', 3 + 2i), 'fields', struct('p', [1 2 3]), 'points', tri), ...
+    'gamut:E4', 'a complex scalar');
+refuses(@() w.addRuns(struct('a', [1; 2], 'y', [1 + 2i; 3 + 4i])), 'gamut:E4', 'a complex column');
+refuses(@() w.addRuns(struct('a', int32([1; 2]), 'y', complex(int32([1; 3]), int32([2; 4])))), ...
+    'gamut:E4', 'a complex integer column');
+refuses(@() w.addRun(struct('a', 1, 'y', 1), 'fields', struct('p', [1 2 3] * 1i), 'points', tri), ...
+    'gamut:E4', 'a complex field');
+refuses(@() w.addRun(struct('a', 1, 'y', 1), 'fields', struct('p', [1 2 3]), 'points', tri + 2i), ...
+    'gamut:E4', 'complex points');
+refuses(@() w.setNote('z', 1 + 2i), 'gamut:E4', 'a complex note');
+refuses(@() w.setNote('z', complex(int64(1), int64(2))), 'gamut:E4', 'a complex integer note');
+w.addRun(struct('a', 1, 'y', 3), 'fields', struct('p', [1 2 3]), 'points', tri);
+w.addRun(struct('a', 2, 'y', 4), 'fields', struct('p', [4 5 6]), 'points', tri + 1);
+w.close();
+r = gamut.open(p);
+ok(isequal(r.getField('p'), [1 2 3; 4 5 6]), 'the study takes real values after a refusal');
+refuses(@() r.getScalar('y', 'rows', 1 + 2i), 'gamut:usage', 'a complex position');
+% The points of several rows are not the first row's.
+refuses(@() r.getPoints([1 2]), 'gamut:usage', 'the points of two rows');
+ok(isequal(r.getPoints(2), tri + 1), 'the points of one row');
+r.close();
+bad = fullfile(tmp, 'not_as_given.gamut');
+for value = {3 + 4i, complex(int32(3), int32(4))}
+    refuses(@() gamut.create(bad, 'writer', 'tests', 'constants', struct('k', {{value{1}, 'm'}})), ...
+        'gamut:E4', 'a complex constant');
+end
+refuses(@() gamut.create(bad, 'writer', 'tests', ...
+    'parameters', struct('a', struct('units', '1', 'lower', 1i, 'upper', 2))), 'gamut:E4', 'a complex bound');
+ok(~isfile(bad), 'a refused declaration leaves no file');
+m = gamut.createModel(bad, 'writer', 'tests', ...
+    'parameters', struct('a', struct('units', '1', 'lower', 0, 'upper', 1)), ...
+    'scalars', struct('y', struct('units', '1', 'model', 'fit', 'output', 'y')));
+for value = {1 + 2i, [1 + 2i, 3 - 1i], [1 2; 3 4] + 1i, complex(int64(1), int64(2))}
+    refuses(@() m.addModel('fit', testmodels.Stored('test_stored', struct('v', value{1})), {'a'}), ...
+        'gamut:E18', 'complex model data');
+end
+% So is text that is not one row, or holds the character that ends a C string.
+for value = {['ab'; 'cd'], ['a' char(0) 'b'], {['a'; 'b'], 'c'}, {['a' char(0) 'b'], 'c'}}
+    refuses(@() m.addModel('fit', testmodels.Stored('test_stored', struct('v', value)), {'a'}), ...
+        'gamut:usage', 'model text that is not one row of text');
+end
+refuses(@() m.addModel('fit', testmodels.Stored('test_stored', struct('v', {{'a', 'b'; 'c', 'd'}})), {'a'}), ...
+    'gamut:E18', 'a text matrix in model data');
+m.abandon(true);
+refuses(@() gamut.create(bad, 'writer', 'tests', ...
+    'labels', struct('g', struct('role', 'categorical', 'categories', ['ab'; 'cd']))), ...
+    'gamut:usage', 'categories as a char matrix');
+refuses(@() gamut.create(bad, 'writer', 'tests', 'title', ['ab' char(0) 'cd']), 'gamut:usage', 'a title holding a NUL');
+w = gamut.create(bad, 'writer', 'tests', 'parameters', struct('a', '1'), 'labels', struct('g', 'categorical'));
+refuses(@() w.addRuns(struct('a', [1; 2], 'g', {{['A' char(0) '1']; ['A' char(0) '2']}})), ...
+    'gamut:usage', 'labels holding a NUL');
+refuses(@() w.addRuns(struct('a', [1; 2], 'g', {{['x'; 'y']; 'z'}})), 'gamut:usage', 'a label of two rows');
+w.abandon(true);
+
+% A missing label is refused, and is no category called '<undefined>'.
+undefined = categorical([1; NaN; 2], [1 2], {'A', 'B'});
+w = gamut.create(bad, 'writer', 'tests', 'parameters', struct('a', '1'), 'labels', struct('g', 'categorical'));
+refuses(@() w.addRuns(struct('a', [1; 2; 3], 'g', undefined)), 'gamut:E5', 'an undefined categorical label');
+w.addRuns(struct('a', [1; 2], 'g', categorical([2; 1], [1 2], {'A', 'B'})));
+w.close();
+r = gamut.open(bad);
+ok(isequal(r.getLabel('g'), {'B'; 'A'}), 'a categorical with every label is taken');
+r.close();
+delete(bad);
+m = gamut.createModel(bad, 'writer', 'tests', ...
+    'parameters', struct('a', struct('units', '1', 'lower', 0, 'upper', 9)), ...
+    'labels', struct('g', struct('role', 'categorical', 'categories', {{'A', 'B', '<undefined>'}})), ...
+    'scalars', struct('y', struct('units', '1', 'model', 'fit', 'output', 'y')));
+m.addModel('fit', testmodels.Stored('test_stored', struct('v', 1)), {'a', 'g'});
+m.close();
+refuses(@() gamut.evaluate(bad, struct('a', [1; 2; 3], 'g', undefined)), 'gamut:E5', ...
+    'an undefined categorical label to evaluate');
+delete(bad);
+% One geometry per run for a group's members too: a list of another length
+% pairs them wrongly.
+w = gamut.create(bad, 'writer', 'tests', 'mesh', 'shared', 'per', 'group:g', ...
+    'coordinates', struct('units', 'm', 'axes', 2), 'parameters', struct('a', '1'), 'labels', struct('g', 'group'));
+w.setMesh([], one_cell, struct(), 3);
+members = struct('a', [1; 2; 3], 'g', {{'A'; 'A'; 'B'}});
+for given = {{tri, tri, tri + 1, tri + 2}, {tri, tri}, {tri}}
+    refuses(@() w.addRuns(members, 'points', given{1}), 'gamut:E5', 'geometries that are not one per run');
+end
+w.addRuns(members, 'points', {tri, [], tri + 1});
+w.addRuns(members);
+w.close();
+r = gamut.open(bad);
+ok(isequal(r.getPoints(2), tri) && isequal(r.getPoints(6), tri + 1), 'a member''s points, given once');
+r.close();
+delete(bad);
+% 'precision' applies to parameters and arrays as to results, and a fraction
+% of an axis or of a node is refused.
+w = gamut.create(bad, 'writer', 'tests', 'parameters', struct('seed', '1', 'a', struct('units', '1', 'dtype', 'int64')), ...
+    'arrays', struct('counts', struct('units', '1', 'length', 2)), 'scalars', struct('y', '1'), ...
+    'precision', struct('seed', 'int64', 'counts', 'int64', 'y', 'float32'));
+w.addRun(struct('seed', int64(2)^53 + 1, 'a', int64(1), 'counts', int64([1 2]), 'y', 0.5));
+w.close();
+r = gamut.open(bad);
+ok(isequal(cellfun(@(n) r.describe(n).dtype, {'seed', 'a', 'counts', 'y'}, 'UniformOutput', false), ...
+    {'int64', 'int64', 'int64', 'float32'}), 'precision of parameters, arrays and scalars');
+ok(r.getParameter('seed') == int64(2)^53 + 1, 'an int64 parameter named in precision is exact');
+r.close();
+delete(bad);
+for axes_given = {2.9, NaN, [2 2]}
+    refuses(@() gamut.create(bad, 'writer', 'tests', 'mesh', 'shared', 'per', 'run', ...
+        'coordinates', struct('units', 'm', 'axes', axes_given{1})), 'gamut:usage', 'axes not a whole number');
+end
+w = gamut.create(bad, 'writer', 'tests', 'mesh', 'shared', 'per', 'run', ...
+    'coordinates', struct('units', 'm', 'axes', int32(2)), 'parameters', struct('a', '1'));
+refuses(@() w.setMesh([], one_cell, struct(), 3.9), 'gamut:usage', 'a fraction of a node');
+w.abandon(true);
+% The spellings of the other languages are refused, not ignored.
+for given = {{'parameters', 'run_group', 'g'}, {'scalars', 'round_bits', 4}, {'fields', 'with_respect_to', 'a'}}
+    refuses(@() gamut.create(bad, 'writer', 'tests', ...
+        given{1}{1}, struct('x', struct('units', '1', given{1}{2}, given{1}{3}))), 'gamut:usage', given{1}{2});
+end
+% A getter reads what its name says: no value is rounded or cut to fit it.
+w = gamut.create(bad, 'writer', 'tests', 'mesh', 'shared', 'per', 'fixed', ...
+    'coordinates', struct('units', 'm', 'axes', 2), 'parameters', struct('n', struct('units', '1', 'dtype', 'int64')), ...
+    'meshLabels', struct('zone', struct('at', 'node')), 'scalars', struct('y', '1'), 'fields', struct('p', 'Pa'));
+w.setMesh(tri, one_cell, struct('zone', [7 8 9]));
+w.addRuns(struct('n', int64(2)^53 + int64([0; 1]), 'y', [1.5; NaN]), 'fields', struct('p', [1.5 2.5 3.5; 4 5 6]));
+w.close();
+r = gamut.open(bad);
+zone = r.getMeshLabel('zone');
+ok(isequal(zone(:)', int64([7 8 9])), 'a mesh label by its getter');
+for name = {'y', 'p', 'n'}
+    refuses(@() r.getMeshLabel(name{1}), 'gamut:usage', 'a name that is no mesh label');
+end
+ok(r.getScalar('n', 'rows', 1) == 2^53, 'an exact integer read as a scalar');
+refuses(@() r.getScalar('n'), 'gamut:E4', 'an integer past 2^53 read as a scalar');
+r.close();
+delete(bad);
+% MATLAB only: a string array and its missing element.
+w = gamut.create(bad, 'writer', 'tests', 'parameters', struct('a', '1'), 'labels', struct('g', 'categorical'));
+refuses(@() w.addRuns(struct('a', [1; 2], 'g', ["A"; missing])), 'gamut:E5', 'a missing string label');
+refuses(@() w.addRun(struct('a', 1, 'g', string(missing))), 'gamut:E5', 'one missing string label');
+w.addRun(struct('a', 1, 'g', "A"));
+w.abandon(true);
 
 % The examples in examples/matlab run, and those of the guide write valid
 % files; the README's sweep, and the same file read with ncread, print its

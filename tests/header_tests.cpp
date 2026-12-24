@@ -4,8 +4,12 @@
 // the errors, and calls from several threads at once.
 #include <algorithm>
 #include <chrono>
+#include <clocale>
 #include <cmath>
 #include <filesystem>
+#include <limits>
+#include <locale>
+#include <map>
 #include <stdexcept>
 #include <cstdint>
 #include <cstdio>
@@ -195,6 +199,8 @@ void test_shared_fixed_and_append() {
   CHECK(p.values == points);
   CHECK(s.get_cells().connectivity == cells.connectivity);
   CHECK(s.get_mesh_label("surface") == wall);
+  CHECK(refused([&] { s.get_mesh_label("p"); }) == "error");        // a field's values are not cut to codes
+  CHECK(refused([&] { s.get_mesh_label("gamma"); }) == "error");
   CHECK(s.categories("surface")[1] == "wall");
   CHECK(gamut::validate("shared.gamut").ok);
   // A reader does not write.
@@ -331,6 +337,18 @@ void test_integers_batches_and_reads() {
   CHECK(s.get_scalar("cl", std::vector<int64_t>{}).empty());       // no positions, no values
   CHECK(s.describe("t")["run_group"] == "run");
   CHECK((s.select("run == b") == std::vector<int64_t>{2, 3}));
+  CHECK((s.get_scalar("n", {4}) == std::vector<double>{5}));       // an exact integer as a double
+  CHECK((s.get_scalar("row", {0, 1}) == std::vector<double>{0, 1}));
+  {
+    auto w = gamut::create("wide.gamut", "header tests");
+    w.declare_parameter<int64_t>("n", "design", "1");
+    w.add_runs({{"n", std::vector<int64_t>{(int64_t{1} << 53) + 1, int64_t{1} << 60, INT64_MAX}}});
+    w.close();
+    const auto wide = gamut::open("wide.gamut");
+    CHECK(refused([&] { wide.get_scalar("n"); }) == "E4");         // refused, never rounded
+    CHECK(refused([&] { wide.get_scalar("n", {2}); }) == "E4");
+    CHECK((wide.get_scalar("n", {1}) == std::vector<double>{std::ldexp(1.0, 60)}));
+  }
   const gamut::Array<double> cl = s.get_field("cl");               // any name reads as an array
   double total = 0;
   for (double v : cl) total += v;
@@ -390,6 +408,71 @@ void test_refusals_before_the_library() {
   std::fclose(text);
   const gamut::Report report = gamut::validate("not_a_study.gamut");
   CHECK(!report.ok && !report.errors.empty() && report.errors[0].rule == "E1");
+}
+
+// Text holding a NUL would reach the C interface cut short there, making two
+// labels one, so it is refused wherever a name or text is given.
+void test_text_with_a_nul() {
+  const std::string cut("ab\0cd", 5);
+  auto s = gamut::create("nul.gamut", "header tests");
+  s.declare_parameter("x", "design", "1");
+  s.declare_label("g", "categorical");
+  CHECK(refused([&] { s.set_attribute("title", cut); }) == "error");
+  CHECK(refused([&] { s.declare_scalar(cut, "1"); }) == "error");
+  CHECK(refused([&] { s.declare_label("h", "categorical", {"a", cut}); }) == "error");
+  CHECK(refused([&] { s.add_run({{"x", 1.0}, {"g", cut}}); }) == "error");
+  CHECK(refused([&] {
+          s.add_runs({{"x", std::vector<double>{1, 2}},
+                      {"g", std::vector<std::string>{std::string("A\0" "1", 3), std::string("A\0" "2", 3)}}});
+        }) == "error");
+  s.add_run({{"x", 1.0}, {"g", "A"}});                              // the refused batches left nothing
+  s.close();
+  const auto r = gamut::open("nul.gamut");
+  CHECK(r.row_count() == 1 && r.categories("g") == std::vector<std::string>{"A"});
+  CHECK(refused([&] { r.get_parameter<double>(std::string("x\0y", 3)); }) == "error");
+  CHECK(refused([&] { r.select(std::string("x > 0\0 and x > 5", 17)); }) == "error");
+  CHECK(refused([&] { gamut::create(std::string("cut.gamut\0x", 11), "header tests"); }) == "error");
+  CHECK(!std::filesystem::exists("cut.gamut"));
+}
+
+// The library's numbers read alike whatever locale the program set, one with a
+// decimal comma included, and the comma an older library wrote reads too.
+void test_numbers_in_a_comma_locale() {
+  auto numbers = [] {
+    using gamut::detail::number;
+    const double inf = std::numeric_limits<double>::infinity();
+    CHECK(number("0.975") == 0.975 && number("0,975") == 0.975 && number("-2.5e-3") == -0.0025);
+    CHECK(number("0") == 0.0 && number("1") == 1.0 && number("1234567.5") == 1234567.5);
+    CHECK(number("inf") == inf && number("-inf") == -inf && std::isnan(number("nan")));
+    CHECK(number("4.9406564584124654e-324") == std::numeric_limits<double>::denorm_min());
+    CHECK(number("1.7976931348623157e+308") == std::numeric_limits<double>::max());
+    for (const char* bad : {"", "-", "x", "0.975x", "1.234.5", "1e999"})
+      CHECK(refused([&] { number(bad); }) == "error");
+  };
+  numbers();
+  const std::string before = std::setlocale(LC_ALL, nullptr);
+  const char* set = nullptr;
+  for (const char* name : {"de_DE.UTF-8", "de_DE.utf8", "fr_FR.UTF-8", "de-DE", "German_Germany.1252"})
+    if (!set) set = std::setlocale(LC_ALL, name);
+  if (!set || std::localeconv()->decimal_point[0] != ',') {
+    std::printf("SKIPPED: the comma-locale test, as this machine has no de_DE or fr_FR locale\n");
+    std::setlocale(LC_ALL, before.c_str());
+    return;
+  }
+  const std::locale global = std::locale::global(std::locale(set));    // C++ streams' default too
+  numbers();
+  {
+    auto s = gamut::create("comma.gamut", "header tests");
+    s.declare_scalar("cl", "1");
+    s.declare_scalar("cl_p97", "1", gamut::quantile_of("cl", 0.975));
+    s.declare_scalar("cl_low", "1", gamut::quantile_of("cl", 1e-310));
+    s.add_run({{"cl", 1.5}, {"cl_p97", 2.5}, {"cl_low", 0.5}});
+    s.close();
+  }
+  const auto related = gamut::open("comma.gamut").related("cl");
+  CHECK((related.quantiles == std::map<double, std::string>{{0.975, "cl_p97"}, {1e-310, "cl_low"}}));
+  std::locale::global(global);
+  std::setlocale(LC_ALL, before.c_str());
 }
 
 }  // namespace
@@ -700,6 +783,13 @@ void test_arrays() {
     CHECK(refused([&] {
             s.add_runs({{"mach", std::vector<double>{0.8, 0.9}}, {"wall_t", sideways}, {"plies", plies}});
           }) != "");
+    // So is one whose shape does not hold its values, though the runs and the count fit.
+    for (const std::vector<int64_t>& shape : {std::vector<int64_t>{2, 2}, {2, -3}, {2, 3, 2}, {2}}) {
+      gamut::Array<double> misshapen{shape, {1, 2, 3, 4, 5, 6}};
+      CHECK(refused([&] {
+              s.add_runs({{"mach", std::vector<double>{0.8, 0.9}}, {"wall_t", misshapen}, {"plies", plies}});
+            }) == "E5");
+    }
   }
   const auto s = gamut::open("arrays.gamut");
   CHECK(s.names("arrays") == (std::vector<std::string>{"plies", "wall_t"}));
@@ -822,6 +912,8 @@ int main() {
   test_integers_batches_and_reads();
   test_geometry_per_run_and_members();
   test_refusals_before_the_library();
+  test_text_with_a_nul();
+  test_numbers_in_a_comma_locale();
   test_calls_from_several_threads();
   test_evaluation_through_the_c_interface();
   test_nearest_through_the_c_interface();

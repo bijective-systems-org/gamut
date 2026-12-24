@@ -43,7 +43,7 @@ freeEvaluation = onCleanup(@() gamut_mex('evaluation_free', ev));
 for k = 1:numel(given)
     name = given{k};
     if any(strcmp(labels, name))
-        gamut_mex('evaluation_names', ev, name, cellstr(inputs.(name)));
+        gamut_mex('evaluation_names', ev, name, gamut.internal.labelNames(inputs.(name), name));
     elseif any(strcmp(arrays, name))      % n x length, rows first
         if strcmp(gamut.internal.field(m.describe(name), 'dtype', ''), 'int64')
             gamut_mex('evaluation_array', ev, name, int64Exactly(inputs.(name), name));

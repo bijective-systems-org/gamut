@@ -831,6 +831,7 @@ function tree(numbers::AbstractDict, what)
     t = out[]
     try
         for (key, a) in numbers
+            GamutFile.one_key(key)
             a isa AbstractArray && ndims(a) >= 1 && eltype(a) in (UInt8, Int32, Int64, Float64) ||
                 throw(GamutError("", "$what numbers $(repr(key)): an array of UInt8, Int32, Int64 or " *
                                      "Float64 is required, not $(typeof(a)); nothing is converted"))

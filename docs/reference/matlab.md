@@ -33,7 +33,8 @@ what it can do.
 
 Declarations are structs, one field per name: `struct('cl', '1')` for a
 scalar in units of 1, `struct('alpha', struct('units', 'degree', 'role',
-'condition'))` for a parameter. `select` returns positions counted from 1,
+'condition'))` for a parameter. A declaration's fields are in camelCase
+too: `runGroup`, `withRespectTo`, `roundBits`. `select` returns positions counted from 1,
 and every read takes them as `'rows'`: left out, or `':'`, is every row,
 and `[]` is none, so the rows of a `select` that matched nothing read
 nothing. Cells are a cell array `{types, offsets, connectivity}` in VTK's

@@ -87,7 +87,7 @@ classdef Study < handle
             columns = struct();
             for k = 1:numel(names)
                 v = values.(names{k});
-                if ischar(v) || isstring(v), v = {char(v)}; end
+                if ischar(v), v = {v}; end
                 columns.(names{k}) = v;
             end
             fields = p.Results.fields;
@@ -237,6 +237,15 @@ classdef Study < handle
 
         function v = getScalar(s, name, varargin)
             o = s.opts(varargin);
+            if strcmp(gamut.internal.field(s.describe(name), 'dtype', ''), 'int64')
+                given = gamut_mex('read', s.Handle, name, s.pos(o.rows), ':', 4);
+                v = double(given);
+                if any(v >= 2^63 | int64(v) ~= given)
+                    error('gamut:E4', ['%s: an integer past 2^53 is not exact as a float64; ' ...
+                        'read it with getParameter'], name);
+                end
+                return
+            end
             v = gamut_mex('read', s.Handle, name, s.pos(o.rows), ':', s.resultCode(name));
         end
 
@@ -276,10 +285,15 @@ classdef Study < handle
         end
 
         function v = getPoints(s, row)
+            %GETPOINTS The points one run used, nodes x axes; a row is
+            %   needed unless the geometry is fixed.
             if nargin < 2, row = ':'; end
             if isnumeric(row) && isempty(row)       % no row: no points
                 v = zeros(0, str2double(gamut.internal.field(s.describe('coordinates'), 'axes', '3')));
                 return
+            end
+            if ~s.isall(row) && numel(row) ~= 1
+                error('gamut:usage', 'row: one position, as the points are one run''s; got %d', numel(row));
             end
             if s.isall(row) && ~any(strcmp(s.Per, {'fixed', ''}))
                 error('gamut:usage', 'this mesh''s geometry changes; give the row');
@@ -301,6 +315,10 @@ classdef Study < handle
 
         function v = getMeshLabel(s, name, row)
             if nargin < 3, row = ':'; end
+            % Read as integers, any other values would be cut to them.
+            if ~strcmp(gamut.internal.field(s.describe(name), 'kind', ''), 'mesh_label')
+                error('gamut:usage', 'no mesh label "%s"', name);
+            end
             v = gamut_mex('read', s.Handle, name, s.pos(row), ':', 4);
         end
 
@@ -412,7 +430,7 @@ classdef Study < handle
             for k = 1:numel(names)
                 v = columns.(names{k});
                 if iscell(v) || isstring(v) || iscategorical(v)
-                    v = cellstr(v);
+                    v = gamut.internal.labelNames(v, names{k});
                     gamut_mex('batch_names', h, names{k}, v);
                     if strcmp(names{k}, s.Group), groupNames = v; end
                 elseif islogical(v)
@@ -430,7 +448,10 @@ classdef Study < handle
                 gamut_mex('batch_values', h, fn{k}, fields.(fn{k}));
             end
             if ~isempty(points)
+                onePerRun('cells', cells, n);
+                if iscell(meshLabels), onePerRun('meshLabels', meshLabels, n); end
                 if ~isempty(s.Group)
+                    onePerRun('points', points, n);
                     for i = 1:numel(groupNames)
                         if isempty(points{i}), continue; end
                         gamut_mex('geometry_begin', h);
@@ -453,6 +474,14 @@ classdef Study < handle
             ids = first + int64(0:n - 1);
         end
     end
+end
+
+function onePerRun(what, given, n)
+% A list of another length pairs its geometries with the wrong runs.
+if ~isempty(given) && numel(given) ~= n
+    error('gamut:E5', ['%s: %d given for %d runs; give one per run (points may be [] for a ' ...
+        'group member whose geometry is given already)'], what, numel(given), n);
+end
 end
 
 function c = cellAt(cells, i)

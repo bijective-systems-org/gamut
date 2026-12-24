@@ -192,6 +192,12 @@ mktempdir() do tmp
             types, offsets, conn = GamutFile.get_cells(f)
             @test types == cells[1] && offsets == cells[2] && conn == cells[3]   # 0-based nodes
             @test GamutFile.get_mesh_label(f, "zone") == [0, 0, 0, 1, 1, 1]
+            @test GamutFile.get_label_codes(f, "zone") == GamutFile.get_mesh_label(f, "zone")
+            for name in ("p", "mach")                              # a value is never cut to a code
+                e = try GamutFile.get_mesh_label(f, name); nothing catch x; x end
+                @test e isa GamutError && e.message == "no mesh label $(repr(name))"
+                @test_throws GamutError GamutFile.get_label_codes(f, name)
+            end
             @test GamutFile.categories(f, "zone") == ["inlet", "wall"]
             @test_throws GamutError GamutFile.categories(f, "mach")
             @test GamutFile.related(f, "u")["vector"] == ["u"]
@@ -216,6 +222,25 @@ mktempdir() do tmp
                              fields=Dict("p" => ones(4, 9)), points=[geometry[m] for m in members])
             @test_throws GamutError GamutFile.add_runs!(s, Dict("member" => ["b", "b"], "mach" => [1.0, 2.0]);
                                                       points=[geometry["b"], geometry["a"]])
+            # A list of another length pairs geometries with the wrong runs.
+            for given in (["a", "b", "b"], ["a"])
+                e = try
+                    GamutFile.add_runs!(s, Dict("member" => ["a", "b"], "mach" => [1.0, 2.0]);
+                                     points=[geometry[m] for m in given])
+                    nothing
+                catch x
+                    x
+                end
+                @test e isa GamutError && e.rule == "E5" && occursin("one per run", e.message)
+            end
+            e = try
+                GamutFile.add_runs!(s, Dict("member" => ["a", "b"], "mach" => [1.0, 2.0]);
+                                 points=[nothing, geometry["b"]], mesh_labels=fill(nothing, 3))
+                nothing
+            catch x
+                x
+            end
+            @test e isa GamutError && e.rule == "E5"
         end
         GamutFile.open(p; mode="a") do s
             GamutFile.add_run!(s, Dict("member" => "b", "mach" => 5.0); fields=Dict("p" => zeros(9)),
@@ -265,6 +290,20 @@ mktempdir() do tmp
         GamutFile.open(p) do f
             @test GamutFile.related(f, "cl")["derivatives"] ==
                   Dict("coordinates:x" => "dcl_dx", "coordinates:y" => "dcl_dy")
+        end
+    end
+
+    @testset "an integer is read as a float only when it is exact" begin
+        p = joinpath(tmp, "wide_integers.gamut")
+        GamutFile.create(p; writer="t", parameters=Dict("n" => (units="1", dtype="int64"))) do s
+            GamutFile.add_runs!(s, Dict("n" => [2^60, 2^53 + 1, typemax(Int64)]))
+        end
+        GamutFile.open(p) do f
+            @test GamutFile.get_scalar(f, "n"; rows=1) === 2.0^60
+            for rows in (nothing, 2, 3)
+                e = try GamutFile.get_scalar(f, "n"; rows); nothing catch x; x end
+                @test e isa GamutError && e.rule == "E4"
+            end
         end
     end
 
@@ -511,6 +550,53 @@ mktempdir() do tmp
             @test INPUT_TYPES["n"] == Vector{Int64}
             @test GamutFile.get_scalar(out, "y") == [2.5, 8.5]
             @test GamutFile.get_parameter(out, "n") == Int64[2, 8]
+            close(out)
+        end
+    end
+
+    @testset "model data keeps its keys and its shape, or is refused" begin
+        bad = joinpath(tmp, "keys.gamut")
+        # A "/" would make a path of the key, and "dense" replace what it held.
+        for (numbers, rule) in (Dict("dense/kernel" => [1.0]) => "E8",
+                                Dict("a" => Dict{String,Any}("b/c" => 1.0)) => "E8",
+                                Dict("names" => ["a" "b"; "c" "d"]) => "E18")
+            e = try
+                GamutFile.create_model(bad; writer="tests", parameters=Dict("x" => (units="1", lower=0.0, upper=1.0)),
+                                    scalars=Dict("y" => (units="1", model="fit", output="y"))) do s
+                    GamutFile.add_model!(s, "fit", Stored("test.stored", numbers), ["x"])
+                end
+                nothing
+            catch x
+                x
+            end
+            @test e isa GamutError && e.rule == rule && !isfile(bad)
+        end
+    end
+
+    @testset "a label is a name, never missing" begin
+        p = joinpath(tmp, "labels.gamut")
+        GamutFile.create(p; writer="tests", parameters=Dict("x" => "1"), labels=Dict("g" => "categorical")) do s
+            # As CSV and data frames give a column of text.
+            GamutFile.add_runs!(s, Dict("x" => [1.0, 2.0], "g" => Union{Missing,String}["u", "v"]))
+            for g in (["u", missing], Union{Missing,String}[missing, missing])
+                e = try GamutFile.add_runs!(s, Dict("x" => [1.0, 2.0], "g" => g)); nothing catch x; x end
+                @test e isa GamutError && e.rule == "E5"
+            end
+        end
+        @test GamutFile.open(f -> GamutFile.get_label(f, "g"), p) == ["u", "v"]
+        mp = joinpath(tmp, "label_model.gamut")
+        GamutFile.create_model(mp; writer="tests", parameters=Dict("x" => (units="1", lower=0.0, upper=9.0)),
+                            labels=Dict("g" => (role="categorical", categories=["u", "missing", "nothing"])),
+                            scalars=Dict("y" => (units="1", model="fit", output="y"))) do s
+            GamutFile.add_model!(s, "fit", Affine(["x"], [1.0], 0.5), ["x", "g"])
+        end
+        registered("test.affine", load_affine) do
+            for g in (["u", missing], ["u", nothing])        # never the names "missing" and "nothing"
+                e = try GamutFile.evaluate(mp, Dict("x" => [1.0, 2.0], "g" => g)); nothing catch x; x end
+                @test e isa GamutError && e.rule == "E5" && occursin("never missing", e.message)
+            end
+            out = GamutFile.evaluate(mp, Dict("x" => [1.0, 2.0], "g" => ["u", "missing"]))
+            @test GamutFile.get_label(out, "g") == ["u", "missing"]
             close(out)
         end
     end

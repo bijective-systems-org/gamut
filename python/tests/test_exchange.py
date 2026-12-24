@@ -140,7 +140,7 @@ def test_a_mask_and_a_key_read_as_a_path_are_refused(tmp_path):
         layout.add_typed_quantity("heat_flux", "W m-2", np.empty(0))
         numbers = {"dense/kernel": np.ones(2), "dense": np.zeros(1)}
         with pytest.raises(ValueError, match="numbers dense/kernel: a key holds no '/'"):
-            layout.create_contract("m", 1, [exchange.Operation("m", "t", ["speed"], ["heat_flux"], numbers)],
+            layout.create_contract("m", 1, [exchange.Operation("m", "t", ["speed"], {"heat_flux": "flux"}, numbers)],
                                    tmp_path / "m.nc")
     assert not (tmp_path / "m.nc").exists()
 

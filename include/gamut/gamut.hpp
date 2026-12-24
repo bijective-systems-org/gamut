@@ -14,13 +14,16 @@
 #include <gamut/gamut.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
-#include <cstdlib>
 #include <functional>
 #include <initializer_list>
+#include <limits>
+#include <locale>
 #include <map>
 #include <mutex>
 #include <optional>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
@@ -51,7 +54,17 @@ inline void check(int status, const gamut_error& e) {
   if (status != 0) throw Error(e);
 }
 
-inline const char* or_null(const std::string& s) { return s.empty() ? nullptr : s.c_str(); }
+// C reads a string up to its first NUL, so one holding a NUL would arrive
+// cut short.
+inline const char* text(const std::string& s) {
+  const size_t nul = s.find('\0');
+  if (nul != std::string::npos)
+    throw Error("", "\"" + s.substr(0, nul) + "\\0" + s.substr(nul + 1) +
+                        "\" holds a NUL character, which no name or text may hold");
+  return s.c_str();
+}
+
+inline const char* or_null(const std::string& s) { return s.empty() ? nullptr : text(s); }
 
 // Owns a list of strings from the library until it goes out of scope.
 struct Strings {
@@ -74,8 +87,43 @@ constexpr int64_t kMaxRowsSelected = int64_t(1) << 27;
 
 inline std::vector<const char*> pointers(const std::vector<std::string>& items) {
   std::vector<const char*> out;
-  for (const std::string& s : items) out.push_back(s.c_str());
+  for (const std::string& s : items) out.push_back(text(s));
   return out;
+}
+
+// A number the library wrote as text. strtod would read it in the process's C
+// locale, where "0.975" is 0 if the decimal mark is a comma; a 3.0.0 library
+// wrote that mark itself, so a comma is taken as a point.
+inline double number(const std::string& written) {
+  std::string s = written;
+  std::replace(s.begin(), s.end(), ',', '.');
+  // A stream reads neither word, and some report failure on a subnormal they read.
+  const std::string word = s.substr(s.find_first_not_of("+-") == 1 ? 1 : 0);
+  if (word == "inf" || word == "nan") {
+    const double v = word == "inf" ? std::numeric_limits<double>::infinity()
+                                   : std::numeric_limits<double>::quiet_NaN();
+    return s[0] == '-' ? -v : v;
+  }
+  std::istringstream in(s);
+  in.imbue(std::locale::classic());
+  double v = 0.0;
+  in >> v;
+  const bool subnormal = v != 0.0 && std::fabs(v) < std::numeric_limits<double>::min();
+  const bool read = subnormal || !in.fail();
+  in.clear();
+  if (!read || in.peek() != std::istringstream::traits_type::eof())
+    throw Error("", "the library gave \"" + written + "\" where a number belongs");
+  return v;
+}
+
+// Whether an array of this shape holds n values.
+inline bool holds(const std::vector<int64_t>& shape, size_t n) {
+  uint64_t product = 1;
+  for (const int64_t d : shape) {
+    if (d < 0 || (d > 0 && product > UINT64_MAX / static_cast<uint64_t>(d))) return false;
+    product *= static_cast<uint64_t>(d);
+  }
+  return product == n;
 }
 
 template <class T> constexpr int dtype();
@@ -228,7 +276,7 @@ class Study {
 
   void declare_coordinates(const std::string& units, int axes) {
     gamut_error e{};
-    detail::check(gamut_declare_coordinates(need_writer(), units.c_str(), GAMUT_AS_GIVEN, axes, "",
+    detail::check(gamut_declare_coordinates(need_writer(), text(units), GAMUT_AS_GIVEN, axes, "",
                                             "", &e), e);
     axes_ = axes;
   }
@@ -241,8 +289,8 @@ class Study {
     static_assert(std::is_same_v<T, double> || std::is_same_v<T, int64_t>,
                   "a parameter is double or int64_t");
     gamut_error e{};
-    detail::check(gamut_declare_parameter(need_writer(), name.c_str(), role.c_str(), units.c_str(),
-                                          detail::dtype<T>(), 0, 0.0, 0.0, run_group.c_str(), &e), e);
+    detail::check(gamut_declare_parameter(need_writer(), text(name), text(role), text(units),
+                                          detail::dtype<T>(), 0, 0.0, 0.0, text(run_group), &e), e);
   }
   // With the bounds the values lie in (a model file's domain).
   template <class T = double>
@@ -251,8 +299,8 @@ class Study {
     static_assert(std::is_same_v<T, double> || std::is_same_v<T, int64_t>,
                   "a parameter is double or int64_t");
     gamut_error e{};
-    detail::check(gamut_declare_parameter(need_writer(), name.c_str(), role.c_str(), units.c_str(),
-                                          detail::dtype<T>(), 1, lower, upper, run_group.c_str(), &e), e);
+    detail::check(gamut_declare_parameter(need_writer(), text(name), text(role), text(units),
+                                          detail::dtype<T>(), 1, lower, upper, text(run_group), &e), e);
   }
   // An array (spec section 3.9): `length` values per run, one unit for all
   // of them. role: "design" or "condition". T is double, or int64_t for
@@ -263,7 +311,7 @@ class Study {
     static_assert(std::is_same_v<T, double> || std::is_same_v<T, int64_t>,
                   "an array is double or int64_t");
     gamut_error e{};
-    detail::check(gamut_declare_array(need_writer(), name.c_str(), role.c_str(), units.c_str(), length,
+    detail::check(gamut_declare_array(need_writer(), text(name), text(role), text(units), length,
                                       detail::dtype<T>(), 0, 0.0, 0.0, &e), e);
   }
   // With the bounds every value lies in (a model file's domain).
@@ -273,7 +321,7 @@ class Study {
     static_assert(std::is_same_v<T, double> || std::is_same_v<T, int64_t>,
                   "an array is double or int64_t");
     gamut_error e{};
-    detail::check(gamut_declare_array(need_writer(), name.c_str(), role.c_str(), units.c_str(), length,
+    detail::check(gamut_declare_array(need_writer(), text(name), text(role), text(units), length,
                                       detail::dtype<T>(), 1, lower, upper, &e), e);
   }
   // role: "categorical", "status", "group" or "split"; without categories
@@ -282,7 +330,7 @@ class Study {
                      const std::vector<std::string>& categories = {}) {
     gamut_error e{};
     const std::vector<const char*> c = detail::pointers(categories);
-    detail::check(gamut_declare_label(need_writer(), name.c_str(), role.c_str(), c.data(),
+    detail::check(gamut_declare_label(need_writer(), text(name), text(role), c.data(),
                                       static_cast<int64_t>(c.size()), &e), e);
   }
   void declare_scalar(const std::string& name, const std::string& units, const Relation& relation = {}) {
@@ -297,22 +345,22 @@ class Study {
                           const std::vector<std::string>& categories) {
     gamut_error e{};
     const std::vector<const char*> c = detail::pointers(categories);
-    detail::check(gamut_declare_mesh_label(need_writer(), name.c_str(), at.c_str(), c.data(),
+    detail::check(gamut_declare_mesh_label(need_writer(), text(name), text(at), c.data(),
                                            static_cast<int64_t>(c.size()), &e), e);
   }
   void set_constant(const std::string& name, double value, const std::string& units) {
     gamut_error e{};
-    detail::check(gamut_set_constant(need_writer(), name.c_str(), units.c_str(), GAMUT_FLOAT64, value, 0,
+    detail::check(gamut_set_constant(need_writer(), text(name), text(units), GAMUT_FLOAT64, value, 0,
                                      &e), e);
   }
   // title, license, references, source or portion_marking.
   void set_attribute(const std::string& name, const std::string& value) {
     gamut_error e{};
-    detail::check(gamut_set_attribute(need_writer(), name.c_str(), value.c_str(), &e), e);
+    detail::check(gamut_set_attribute(need_writer(), text(name), text(value), &e), e);
   }
   void set_generalisation_group(const std::string& label) {
     gamut_error e{};
-    detail::check(gamut_set_generalisation_group(need_writer(), label.c_str(), &e), e);
+    detail::check(gamut_set_generalisation_group(need_writer(), text(label), &e), e);
   }
 
   // A shared mesh: points (nodes x axes, C order), cells and fixed mesh
@@ -340,18 +388,18 @@ class Study {
     std::optional<std::string> member;
     for (const auto& [name, value] : values) {
       if (const double* number = std::get_if<double>(&value)) {
-        detail::check(gamut_batch_values(f_, name.c_str(), GAMUT_FLOAT64, number, 0, 1, &e), e);
+        detail::check(gamut_batch_values(f_, text(name), GAMUT_FLOAT64, number, 0, 1, &e), e);
       } else if (const int64_t* integer = std::get_if<int64_t>(&value)) {
-        detail::check(gamut_batch_values(f_, name.c_str(), GAMUT_INT64, integer, 0, 1, &e), e);
+        detail::check(gamut_batch_values(f_, text(name), GAMUT_INT64, integer, 0, 1, &e), e);
       } else if (const auto* numbers = std::get_if<std::vector<double>>(&value)) {
-        detail::check(gamut_batch_values(f_, name.c_str(), GAMUT_FLOAT64, numbers->data(), 0,
+        detail::check(gamut_batch_values(f_, text(name), GAMUT_FLOAT64, numbers->data(), 0,
                                          static_cast<int64_t>(numbers->size()), &e), e);
       } else if (const auto* integers = std::get_if<std::vector<int64_t>>(&value)) {
-        detail::check(gamut_batch_values(f_, name.c_str(), GAMUT_INT64, integers->data(), 0,
+        detail::check(gamut_batch_values(f_, text(name), GAMUT_INT64, integers->data(), 0,
                                          static_cast<int64_t>(integers->size()), &e), e);
       } else {
-        const char* label = std::get<std::string>(value).c_str();
-        detail::check(gamut_batch_names(f_, name.c_str(), &label, 1, &e), e);
+        const char* label = text(std::get<std::string>(value));
+        detail::check(gamut_batch_names(f_, text(name), &label, 1, &e), e);
         if (name == group_) member = std::get<std::string>(value);
       }
     }
@@ -362,7 +410,7 @@ class Study {
       detail::check(gamut_geometry_begin(f_, &e), e);
       stage(geometry->points, geometry->cells ? &*geometry->cells : nullptr, geometry->labels);
       detail::check(group_.empty() ? gamut_batch_geometry_for_row(f_, &e)
-                                   : gamut_batch_geometry_for_member(f_, member->c_str(), &e), e);
+                                   : gamut_batch_geometry_for_member(f_, text(*member), &e), e);
     }
     int64_t id = 0;
     detail::check(gamut_batch_commit(f_, &id, &e), e);
@@ -375,16 +423,20 @@ class Study {
     if (columns.empty()) throw Error("E5", "add_runs needs at least one column");
     int64_t n = -1;
     // Runs: a column's length, an array's first axis.
-    auto runs = [](const auto& v) -> int64_t {
+    auto runs = [](const std::string& name, const auto& v) -> int64_t {
       using V = std::decay_t<decltype(v)>;
       if constexpr (std::is_same_v<V, Array<double>> || std::is_same_v<V, Array<int64_t>>) {
+        // The core sees the runs and the count of values, never the other extents.
+        if (!v.shape.empty() && !detail::holds(v.shape, v.values.size()))
+          throw Error("E5", name + ": the array's shape does not hold its " +
+                                std::to_string(v.values.size()) + " values");
         return v.shape.empty() ? static_cast<int64_t>(v.values.size()) : v.shape[0];
       } else {
         return static_cast<int64_t>(v.size());
       }
     };
     for (const auto& [name, column] : columns) {
-      const int64_t m = std::visit(runs, column);
+      const int64_t m = std::visit([&, &name = name](const auto& v) { return runs(name, v); }, column);
       if (n >= 0 && m != n) throw Error("E5", "every column needs the same number of runs; " + name + " has " +
                                               std::to_string(m) + ", not " + std::to_string(n));
       n = m;
@@ -393,18 +445,18 @@ class Study {
     detail::check(gamut_batch_begin(need_writer(), n, &e), e);
     for (const auto& [name, column] : columns) {
       if (const auto* numbers = std::get_if<std::vector<double>>(&column)) {
-        detail::check(gamut_batch_values(f_, name.c_str(), GAMUT_FLOAT64, numbers->data(), 0, n, &e), e);
+        detail::check(gamut_batch_values(f_, text(name), GAMUT_FLOAT64, numbers->data(), 0, n, &e), e);
       } else if (const auto* integers = std::get_if<std::vector<int64_t>>(&column)) {
-        detail::check(gamut_batch_values(f_, name.c_str(), GAMUT_INT64, integers->data(), 0, n, &e), e);
+        detail::check(gamut_batch_values(f_, text(name), GAMUT_INT64, integers->data(), 0, n, &e), e);
       } else if (const auto* reals = std::get_if<Array<double>>(&column)) {
-        detail::check(gamut_batch_values(f_, name.c_str(), GAMUT_FLOAT64, reals->values.data(), n,
+        detail::check(gamut_batch_values(f_, text(name), GAMUT_FLOAT64, reals->values.data(), n,
                                          static_cast<int64_t>(reals->values.size()), &e), e);
       } else if (const auto* counts = std::get_if<Array<int64_t>>(&column)) {
-        detail::check(gamut_batch_values(f_, name.c_str(), GAMUT_INT64, counts->values.data(), n,
+        detail::check(gamut_batch_values(f_, text(name), GAMUT_INT64, counts->values.data(), n,
                                          static_cast<int64_t>(counts->values.size()), &e), e);
       } else {
         const std::vector<const char*> names = detail::pointers(std::get<std::vector<std::string>>(column));
-        detail::check(gamut_batch_names(f_, name.c_str(), names.data(), n, &e), e);
+        detail::check(gamut_batch_names(f_, text(name), names.data(), n, &e), e);
       }
     }
     stage_fields(fields);
@@ -425,14 +477,14 @@ class Study {
   std::vector<std::string> names(const std::string& group) const {
     gamut_error e{};
     detail::Strings s;
-    detail::check(gamut_names(need_reader(), group.c_str(), &s.s, &e), e);
+    detail::check(gamut_names(need_reader(), text(group), &s.s, &e), e);
     return s.take();
   }
   // What the file says about a name, or with no name about itself.
   std::map<std::string, std::string> describe(const std::string& name = "") const {
     gamut_error e{};
     detail::Strings k, v;
-    detail::check(gamut_describe(need_reader(), name.c_str(), &k.s, &v.s, &e), e);
+    detail::check(gamut_describe(need_reader(), text(name), &k.s, &v.s, &e), e);
     const std::vector<std::string> keys = k.take(), values = v.take();
     std::map<std::string, std::string> out;
     for (size_t i = 0; i < keys.size(); ++i) out[keys[i]] = values[i];
@@ -442,12 +494,12 @@ class Study {
   Related related(const std::string& name) const {
     gamut_error e{};
     detail::Strings t, k, n;
-    detail::check(gamut_related(need_reader(), name.c_str(), &t.s, &k.s, &n.s, &e), e);
+    detail::check(gamut_related(need_reader(), text(name), &t.s, &k.s, &n.s, &e), e);
     const std::vector<std::string> kinds = t.take(), keys = k.take(), names = n.take();
     Related out;
     for (size_t i = 0; i < kinds.size(); ++i) {
       if (kinds[i] == "std") out.std_dev = names[i];
-      else if (kinds[i] == "quantile") out.quantiles[std::strtod(keys[i].c_str(), nullptr)] = names[i];
+      else if (kinds[i] == "quantile") out.quantiles[detail::number(keys[i])] = names[i];
       else if (kinds[i] == "derivative") out.derivatives[keys[i]] = names[i];
       else if (kinds[i] == "vector") out.vector.push_back(names[i]);
     }
@@ -473,7 +525,7 @@ class Study {
     std::vector<int64_t> out(static_cast<size_t>(rows > 0 && rows <= detail::kMaxRowsSelected ? rows : 1));
     int64_t n = 0;
     gamut_error e{};
-    detail::check(gamut_select(f_, where.c_str(), out.data(), static_cast<int64_t>(out.size()), &n, &e), e);
+    detail::check(gamut_select(f_, text(where), out.data(), static_cast<int64_t>(out.size()), &n, &e), e);
     out.resize(static_cast<size_t>(n));
     return out;
   }
@@ -499,14 +551,23 @@ class Study {
     stored_as<T>(name);
     return read<T>(name, rows, values);
   }
+  // An int64 value a double cannot hold is refused rather than rounded.
   std::vector<double> get_scalar(const std::string& name, const Selection& rows = all) const {
-    return read<double>(name, rows, all).values;
+    if (name != "row" && described(name, "dtype") != "int64") return read<double>(name, rows, all).values;
+    std::vector<double> out;
+    for (const int64_t v : read<int64_t>(name, rows, all).values) {
+      const double d = static_cast<double>(v);
+      if (d >= 9223372036854775808.0 || static_cast<int64_t>(d) != v)
+        throw Error("E4", name + ": " + std::to_string(v) + " is not exact as a double; read it as int64_t");
+      out.push_back(d);
+    }
+    return out;
   }
   std::vector<std::string> get_label(const std::string& name, const Selection& rows = all) const {
     gamut_error e{};
     detail::Strings s;
     const gamut_sel r = rows.c();
-    detail::check(gamut_label_names(need_reader(), name.c_str(), &r, &s.s, &e), e);
+    detail::check(gamut_label_names(need_reader(), text(name), &r, &s.s, &e), e);
     return s.take();
   }
   // How far each row's value of a parameter, or each value of an array,
@@ -519,11 +580,11 @@ class Study {
     const gamut_sel r = rows.c();
     int64_t shape[4] = {0, 0, 0, 0};
     int rank = 0;
-    detail::check(gamut_shape(need_reader(), name.c_str(), &r, nullptr, &rank, shape, 4, &e), e);
+    detail::check(gamut_shape(need_reader(), text(name), &r, nullptr, &rank, shape, 4, &e), e);
     int64_t n = rank >= 1 ? 1 : 0;
     for (int i = 0; i < rank; ++i) n *= shape[i];
     std::vector<double> out(static_cast<size_t>(n));
-    detail::check(gamut_outside(f_, name.c_str(), &r, out.data(),
+    detail::check(gamut_outside(f_, text(name), &r, out.data(),
                                 static_cast<int64_t>(out.size() * sizeof(double)), &e),
                   e);
     return out;
@@ -552,6 +613,8 @@ class Study {
   }
   std::vector<int64_t> get_mesh_label(const std::string& name,
                                       std::optional<int64_t> row = std::nullopt) const {
+    // Read as integers, any other values would be cut to them.
+    if (described(name, "kind") != "mesh_label") throw Error("", "no mesh label \"" + name + "\"");
     return read<int64_t>(name, one(row), all).values;
   }
   // Any name, as any element type: the general read the others use.
@@ -561,14 +624,14 @@ class Study {
     const gamut_sel r = rows.c(), s = sites.c();
     int64_t shape[4] = {0, 0, 0, 0};
     int rank = 0;
-    detail::check(gamut_shape(need_reader(), name.c_str(), &r, &s, &rank, shape, 4, &e), e);
+    detail::check(gamut_shape(need_reader(), text(name), &r, &s, &rank, shape, 4, &e), e);
     Array<T> a;
     a.shape.assign(shape, shape + rank);
     int64_t n = 1;
     for (int64_t d : a.shape) n *= d;
     const int64_t bytes = n * static_cast<int64_t>(sizeof(T));
     a.values.resize(static_cast<size_t>(n));
-    detail::check(gamut_read(f_, name.c_str(), &r, &s, detail::dtype<T>(), a.values.data(), bytes, &e), e);
+    detail::check(gamut_read(f_, text(name), &r, &s, detail::dtype<T>(), a.values.data(), bytes, &e), e);
     return a;
   }
   // Decompresses field reads in that many threads.
@@ -606,23 +669,29 @@ class Study {
     const std::vector<std::string> v = s.take();
     return v.empty() ? std::string() : v[0];
   }
+  static const char* text(const std::string& s) { return detail::text(s); }
   static Selection one(std::optional<int64_t> row) { return row ? Selection{*row} : Selection{}; }
   void declare_result(const std::string& name, const std::string& where, const std::string& units,
                       const Relation& r) {
     gamut_error e{};
-    detail::check(gamut_declare_result(need_writer(), name.c_str(), where.c_str(), units.c_str(),
-                                       GAMUT_AS_GIVEN, r.of.c_str(), r.statistic.c_str(), r.q ? 1 : 0,
-                                       r.q.value_or(0.0), "", r.with_respect_to.c_str(), r.axis.c_str(), "",
+    detail::check(gamut_declare_result(need_writer(), text(name), text(where), text(units),
+                                       GAMUT_AS_GIVEN, text(r.of), text(r.statistic), r.q ? 1 : 0,
+                                       r.q.value_or(0.0), "", text(r.with_respect_to), text(r.axis), "",
                                        -1, "", "", &e), e);
+  }
+  // One entry of what describe says about a name, or "".
+  std::string described(const std::string& name, const char* key) const {
+    const std::map<std::string, std::string> d = describe(name);
+    const auto it = d.find(key);
+    return it == d.end() ? std::string() : it->second;
   }
   // Refuses to read `name` as T unless T holds its stored type exactly.
   template <class T>
   void stored_as(const std::string& name) const {
     static_assert(std::is_same_v<T, double> || std::is_same_v<T, int64_t>,
                   "a parameter, array or constant is read as double or int64_t");
-    const auto d = describe(name);
-    const auto it = d.find("dtype");
-    const std::string stored = it == d.end() ? "float64" : it->second;
+    const std::string given = described(name, "dtype");
+    const std::string stored = given.empty() ? "float64" : given;
     const bool fits = std::is_same_v<T, int64_t> ? stored == "int64" : stored != "int64";
     if (!fits)
       throw Error("", name + " is stored as " + stored + "; read it as " +
@@ -641,14 +710,14 @@ class Study {
                                          cells->connectivity.data(),
                                          static_cast<int64_t>(cells->connectivity.size()), &e), e);
     for (const auto& [name, values] : labels)
-      detail::check(gamut_geometry_label(f_, name.c_str(), values.data(), static_cast<int64_t>(values.size()),
+      detail::check(gamut_geometry_label(f_, text(name), values.data(), static_cast<int64_t>(values.size()),
                                          &e), e);
   }
 
   void stage_fields(const Fields& fields) {
     gamut_error e{};
     for (const auto& [name, field] : fields)
-      detail::check(gamut_batch_values(f_, name.c_str(), GAMUT_FLOAT64, field.data(), 0,
+      detail::check(gamut_batch_values(f_, text(name), GAMUT_FLOAT64, field.data(), 0,
                                        static_cast<int64_t>(field.size()), &e), e);
   }
 
@@ -665,8 +734,8 @@ inline Study create(const std::string& path, const std::string& writer, const st
                     const std::string& per) {
   gamut_error e{};
   gamut_file* f = nullptr;
-  detail::check(gamut_create(path.c_str(), writer.c_str(), detail::or_null(mesh), detail::or_null(per), &f, &e),
-                e);
+  detail::check(gamut_create(detail::text(path), detail::text(writer), detail::or_null(mesh),
+                             detail::or_null(per), &f, &e), e);
   Study s(f, true);
   if (per.rfind("group:", 0) == 0) s.group_ = per.substr(6);
   return s;
@@ -677,7 +746,7 @@ inline Study open(const std::string& path, const std::string& mode, int threads)
   gamut_error e{};
   gamut_file* f = nullptr;
   if (mode == "r") {
-    detail::check(gamut_open(path.c_str(), &f, &e), e);
+    detail::check(gamut_open(detail::text(path), &f, &e), e);
     Study s(f, false);
     if (threads != 1) s.set_threads(threads);
     return s;
@@ -694,7 +763,7 @@ inline Study open(const std::string& path, const std::string& mode, int threads)
       if (found != c.end()) axes = std::stoi(found->second);
     }
   }
-  detail::check(gamut_open_append(path.c_str(), &f, &e), e);
+  detail::check(gamut_open_append(detail::text(path), &f, &e), e);
   Study s(f, true);
   if (per.rfind("group:", 0) == 0) s.group_ = per.substr(6);
   s.axes_ = axes;
@@ -707,13 +776,13 @@ inline Study open(const std::string& path, const std::string& mode, int threads)
 inline int64_t append(const std::string& dst, const std::string& src) {
   gamut_error e{};
   int64_t n = 0;
-  detail::check(gamut_append(dst.c_str(), src.c_str(), &n, &e), e);
+  detail::check(gamut_append(detail::text(dst), detail::text(src), &n, &e), e);
   return n;
 }
 inline int64_t append(const std::string& dst, const std::string& src, const std::string& marking) {
   gamut_error e{};
   int64_t n = 0;
-  detail::check(gamut_append_marked(dst.c_str(), src.c_str(), marking.c_str(), &n, &e), e);
+  detail::check(gamut_append_marked(detail::text(dst), detail::text(src), detail::text(marking), &n, &e), e);
   return n;
 }
 // append for several sources at once, in order: one copy of dst, and all of
@@ -721,30 +790,30 @@ inline int64_t append(const std::string& dst, const std::string& src, const std:
 inline int64_t append_files(const std::string& dst, const std::vector<std::string>& srcs,
                             const char* marking = nullptr) {
   std::vector<const char*> paths;
-  for (const std::string& s : srcs) paths.push_back(s.c_str());
+  for (const std::string& s : srcs) paths.push_back(detail::text(s));
   gamut_error e{};
   int64_t n = 0;
-  detail::check(gamut_append_files(dst.c_str(), paths.data(), static_cast<int64_t>(paths.size()),
+  detail::check(gamut_append_files(detail::text(dst), paths.data(), static_cast<int64_t>(paths.size()),
                                    marking, &n, &e),
                 e);
   return n;
 }
 inline int64_t append_files(const std::string& dst, const std::vector<std::string>& srcs,
                             const std::string& marking) {
-  return append_files(dst, srcs, marking.c_str());
+  return append_files(dst, srcs, detail::text(marking));
 }
 // Writes the chosen runs of src as a new file, their ids kept.
 inline void extract(const std::string& src, const std::string& dst, const Selection& rows) {
   gamut_error e{};
   const gamut_sel r = rows.c();
-  detail::check(gamut_extract(src.c_str(), dst.c_str(), &r, &e), e);
+  detail::check(gamut_extract(detail::text(src), detail::text(dst), &r, &e), e);
 }
 // Rewrites a file with the default layout, keeping its identity.
 // A source the writer cannot reproduce raises Error before dst is created.
 // The message identifies the first unsupported object (spec section 17).
 inline void write_copy(const std::string& src, const std::string& dst) {
   gamut_error e{};
-  detail::check(gamut_write_copy(src.c_str(), dst.c_str(), &e), e);
+  detail::check(gamut_write_copy(detail::text(src), detail::text(dst), &e), e);
 }
 
 struct Finding {
@@ -758,7 +827,7 @@ struct Report {
 inline Report validate(const std::string& path) {
   gamut_error e{};
   gamut_report* r = nullptr;
-  detail::check(gamut_validate(path.c_str(), &r, &e), e);
+  detail::check(gamut_validate(detail::text(path), &r, &e), e);
   struct Free {
     gamut_report* r;
     ~Free() { gamut_report_free(r); }
