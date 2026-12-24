@@ -438,7 +438,7 @@ class Study {
       }
     };
     for (const auto& [name, column] : columns) {
-      const int64_t m = std::visit([&, &name = name](const auto& v) { return runs(name, v); }, column);
+      const int64_t m = std::visit([&, &given = name](const auto& v) { return runs(given, v); }, column);
       if (n >= 0 && m != n) throw Error("E5", "every column needs the same number of runs; " + name + " has " +
                                               std::to_string(m) + ", not " + std::to_string(n));
       n = m;

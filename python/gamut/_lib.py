@@ -294,7 +294,7 @@ def missing(x: Any) -> bool:
 def label_names(values: Any, what: str, table: Sequence[str] = ()) -> list[str]:
     """Label values as the names they give: text, or a number or boolean
     written as text. A boolean is "true" or "false", as `bool` declares a
-    label, unless the label's `table` or the text beside it spells it Python's
+    label, unless a `table` given or the text beside it spells it Python's
     way."""
     refuse_masked(values, what)
     # Checked and named as given: NumPy turns None and NaN beside text into

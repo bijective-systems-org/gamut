@@ -46,14 +46,15 @@ Nothing in either file format changes. Most entries refuse a value that
 - `gamut build` and `append` check each run's field files against its own
   mesh on a changing mesh, refuse a repeated name and an integer no float64
   equals, and store int64 parameters. Line numbers count blank lines.
-- `gamut get` refuses coordinates and unselected mesh labels in a CSV of
-  runs, applies `--zone` to them, and writes int64 values exactly.
+- `gamut get` refuses coordinates, and mesh labels that are not one line per
+  run, in a CSV; it applies `--zone` to them and writes int64 values exactly.
   `--where ""` and `--zone ""` are errors; an empty condition selected every
   run. Outputs have a new file's permissions, or those of the file replaced.
 - CSV and JSON are UTF-8 on every system, with or without a byte order mark.
-- `gamut-vtk import` refuses integer arrays of several components and files
-  VTK could read only in part, and with `--parameters` reads files only from
-  the folder given.
+- `gamut-vtk import` refuses integer arrays of several components, integers
+  no float64 equals and files VTK could read only in part. With
+  `--parameters`, a file name means the run in the folder given; it meant one
+  beside the table, which could be another campaign's.
 - `gamut-vtk export` gives each run its own file when names collide, keeps
   vector components on their axes, no longer overwrites a field named like a
   vector, and reports what it leaves out.
@@ -67,7 +68,7 @@ Nothing in either file format changes. Most entries refuse a value that
 - MATLAB: undefined categorical and missing string labels, char matrices
   and 2-D cells of model text are refused.
 - MATLAB: `'precision'` applies to parameters and arrays, where it was
-  ignored; one named int64 takes integer classes. A fractional `axes` or
+  ignored; one named int64 takes integer classes, and float32 is refused. A fractional `axes` or
   `nNodes` is refused, and `run_group`, `round_bits` and `with_respect_to`
   are refused with the MATLAB spelling.
 - MATLAB, C++: text with a NUL inside it is refused; it was cut there.

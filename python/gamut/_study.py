@@ -241,10 +241,11 @@ class Study:
             call("gamut_geometry_cells", h, t.ctypes.data_as(ctypes.c_void_p), t.size,
                  o.ctypes.data_as(ctypes.c_void_p), o.size, c.ctypes.data_as(ctypes.c_void_p), c.size)
         for name, values in labels.items():
+            _lib.refuse_masked(values, f"mesh label {name}")
             v = np.asarray(values)
-            if v.dtype == np.bool_ and not np.ma.isMaskedArray(values):   # a condition on the points
-                values = v.astype(np.int64)
-            v = np.ascontiguousarray(_lib.int64_exactly(values, f"mesh label {name}"))
+            if v.dtype == np.bool_ or v.dtype == object and all(isinstance(x, (bool, np.bool_)) for x in v.flat):
+                v = v.astype(np.int64)            # a condition on the points
+            v = np.ascontiguousarray(_lib.int64_exactly(v, f"mesh label {name}"))
             if v.size != len(v):
                 raise GamutError("E5", f"mesh label {name}: one integer per node or cell, not an "
                                        f"array of shape {v.shape}")
@@ -296,10 +297,12 @@ class Study:
         """Follows the table of `label` as the core grows it: each new name
         takes the next code."""
         table = self._tables.setdefault(label, {})
-        before = len(table)
-        table.update(dict.fromkeys(x.decode("utf-8", "replace") if isinstance(x, bytes) else str(x)
-                                   for x in names))
-        if len(table) > before and (label in self._numbered or any(map(_whole, table))):
+        text = (x.decode("utf-8", "replace") if isinstance(x, bytes) else str(x) for x in names)
+        new = [x for x in dict.fromkeys(text) if x not in table]
+        table.update(dict.fromkeys(new))
+        if label in self._numbered:
+            self._numbered[label] += new
+        elif any(map(_whole, new)):
             self._numbered[label] = list(table)
 
     def _refuse_ambiguous(self, label: str, codes: np.ndarray) -> None:

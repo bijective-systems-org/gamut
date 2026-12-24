@@ -205,10 +205,11 @@ def test_a_mesh_is_stored_as_given_or_refused(tmp_path, cells, labels, message):
         assert g.get_mesh_label("zone").tolist() == [3, 2, 1, 0]
 
 
-def test_a_condition_on_the_points_is_a_mesh_label(tmp_path):
+@pytest.mark.parametrize("given", [np.asarray, np.ma.asarray, list, lambda x: x.astype(object)])
+def test_a_condition_on_the_points_is_a_mesh_label(tmp_path, given):
     p = str(tmp_path / "w.gamut")
     with meshed(p) as s:
-        s.set_mesh(SQUARE, labels={"zone": SQUARE[:, 0] > 0.5})
+        s.set_mesh(SQUARE, labels={"zone": given(SQUARE[:, 0] > 0.5)})
     with gamut.open(p) as g:
         assert g.get_mesh_label("zone").tolist() == [0, 1, 1, 0]
 

@@ -372,6 +372,7 @@ def test_a_table_of_another_folder_reads_the_runs_of_the_folder_given(tmp_path):
     assert problems == [f"{table}: run_1.vtu does not exist in {tmp_path / 'two'}"]
 
 
+@pytest.mark.skipif(os.name == "nt", reason="links need a privilege on Windows")
 def test_a_table_beside_the_folder_names_files_by_its_own_paths(tmp_path):
     folder, out = tmp_path / "runs", str(tmp_path / "s.gamut")
     write_folder(folder, [square(p=np.full(4, v)) for v in (1.0, 2.0)])
@@ -381,6 +382,13 @@ def test_a_table_beside_the_folder_names_files_by_its_own_paths(tmp_path):
     assert gamut_vtk.import_folder(str(folder), out, parameters=str(table))["ok"]
     with gamut.open(out) as s:
         assert s.get_field("p")[:, 0].tolist() == [1.0, 2.0]
+    # The runs may be links to files kept elsewhere.
+    os.makedirs(tmp_path / "store")
+    for name in ("run_0.vtu", "run_1.vtu"):
+        os.rename(folder / name, tmp_path / "store" / name)
+        os.symlink(tmp_path / "store" / name, folder / name)
+    linked = gamut_vtk.import_folder(str(folder), str(tmp_path / "l.gamut"), parameters=str(table))
+    assert linked["ok"] and linked["rows"] == 2
     # runs/run_0.vtu from the table and from the folder are now two files.
     os.makedirs(folder / "runs")
     shutil.copy(folder / "run_1.vtu", folder / "runs" / "run_0.vtu")
