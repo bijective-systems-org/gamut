@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 
 import numpy as np
 import pytest
@@ -369,6 +370,22 @@ def test_a_table_of_another_folder_reads_the_runs_of_the_folder_given(tmp_path):
     os.remove(tmp_path / "two" / "run_1.vtu")
     problems = refused(tmp_path / "two", tmp_path / "t.gamut", parameters=table)
     assert problems == [f"{table}: run_1.vtu does not exist in {tmp_path / 'two'}"]
+
+
+def test_a_table_beside_the_folder_names_files_by_its_own_paths(tmp_path):
+    folder, out = tmp_path / "runs", str(tmp_path / "s.gamut")
+    write_folder(folder, [square(p=np.full(4, v)) for v in (1.0, 2.0)])
+    table = tmp_path / "design.csv"
+    table.write_text((folder / "parameters.csv").read_text().replace("run_", "runs/run_"))
+    os.remove(folder / "parameters.csv")
+    assert gamut_vtk.import_folder(str(folder), out, parameters=str(table))["ok"]
+    with gamut.open(out) as s:
+        assert s.get_field("p")[:, 0].tolist() == [1.0, 2.0]
+    # runs/run_0.vtu from the table and from the folder are now two files.
+    os.makedirs(folder / "runs")
+    shutil.copy(folder / "run_1.vtu", folder / "runs" / "run_0.vtu")
+    problems = refused(folder, tmp_path / "t.gamut", parameters=str(table))
+    assert len(problems) == 1 and "runs/run_0.vtu is both" in problems[0]
 
 
 def test_a_name_given_twice_in_a_table_is_refused(tmp_path, capsys):

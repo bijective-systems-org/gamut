@@ -28,6 +28,7 @@ alone, under --json too.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import ctypes
 import csv
 import functools
@@ -780,8 +781,6 @@ def _read_runs(doc: dict, base: str, kinds: _Kinds,
                 else:
                     cells.append(None)
             elif kind == "label":
-                if not value.strip():
-                    problems.append((where, "is blank; a label is never missing (E5)"))
                 columns.setdefault(key, []).append(value)
             elif kind == "int64":
                 if not _whole(value):
@@ -1411,7 +1410,9 @@ def cmd_get(args: argparse.Namespace) -> int:
         if ext == ".csv" and v.ndim > 2:
             raise _Usage("", f"{name} has {v.ndim} axes, more than a CSV's rows and columns; "
                              "write it to .npz or .npy")
-        if ext == ".csv" and name in on_mesh:
+        # Chosen rows of a mesh label come as rows x sites, each line a row's.
+        if ext == ".csv" and name in on_mesh and not (name != "coordinates" and v.ndim == 2 and
+                                                      len(v) == len(ids)):
             raise _Usage("", f"{name} belongs to the mesh, not one per row as a CSV line is; "
                              "write it to .npz or .npy")
     # Written beside the output and moved into place, so a failure leaves
@@ -1422,7 +1423,8 @@ def cmd_get(args: argparse.Namespace) -> int:
     try:
         _write(tmp, ext, data, ids)
         if os.name != "nt":                       # mkstemp's own mode shuts out every other user
-            os.chmod(tmp, _mode(target))
+            with contextlib.suppress(OSError):    # a mount that keeps no modes
+                os.chmod(tmp, _mode(target))
         os.replace(tmp, target)
     finally:
         if os.path.exists(tmp):

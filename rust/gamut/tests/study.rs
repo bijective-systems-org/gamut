@@ -455,7 +455,7 @@ fn an_array_is_written_and_read_by_run_and_value() -> Result<(), gamut::Error> {
     assert!(s.add_runs(&[("mach", vec![0.6, 0.7].into()), ("wall", sideways.into()), ("plies", plies.clone().into())],
                        &[]).is_err());
     // A shape that does not hold its values, though the runs and the count fit.
-    for shape in [vec![2, 2], vec![2, 3, 2], vec![2], vec![2, usize::MAX]] {
+    for shape in [vec![2, 2], vec![2, 3, 2], vec![2, usize::MAX]] {
         let misshapen = gamut::Array { shape, values: vec![1.0; 6] };
         let e = s.add_runs(&[("mach", vec![0.6, 0.7].into()), ("wall", misshapen.into()),
                              ("plies", plies.clone().into())], &[]).unwrap_err();

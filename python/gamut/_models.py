@@ -37,7 +37,7 @@ def _fill(h: ctypes.c_void_p, prefix: str, d: Mapping[str, Any]) -> None:
         if not isinstance(key, str):
             raise GamutError("E18", f"model-data keys are strings, not {key!r}")
         if "/" in key:                            # the core would read a path into dictionaries
-            raise GamutError("E18", f"model-data key {key!r} holds a '/'; nest a dictionary instead")
+            raise GamutError("E8", f"model-data key {key!r} holds a '/'; nest a dictionary instead")
         path = f"{prefix}/{key}" if prefix else key
         if value is None:
             call("gamut_tree_set_null", h, b(path))
@@ -424,7 +424,8 @@ def evaluate(model_path: str, inputs: Mapping[str, Any], path: str | None = None
                 call("gamut_evaluation_begin_external", m._handle(), n, b(out_path), ctypes.byref(ev))
                 for name, given in inputs.items():
                     if name in labels:
-                        names = _lib.label_names(given if _lib.iterable(given) else [given], name)
+                        names = _lib.label_names(given if _lib.iterable(given) else [given], name,
+                                                  m.categories(name))
                         call("gamut_evaluation_names", ev, b(name), _lib.string_array(names), len(names))
                     elif name in arrays:
                         int64 = m.describe(name).get("dtype") == "int64"

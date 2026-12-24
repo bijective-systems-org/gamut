@@ -415,7 +415,7 @@ impl Column {
     fn holds(&self) -> bool {
         fn fits<T>(a: &Array<T>) -> bool {
             let product = a.shape.iter().try_fold(1usize, |n, &d| n.checked_mul(d));
-            a.shape.is_empty() || product == Some(a.values.len())
+            a.shape.len() < 2 || product == Some(a.values.len())
         }
         match self {
             Column::FloatArray(a) => fits(a),

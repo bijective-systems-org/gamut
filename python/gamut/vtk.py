@@ -305,12 +305,31 @@ def write_templates(folder: str, files: list[str], arrays: list[str],
 # --- import -------------------------------------------------------------------------------
 
 
+def _in_folder(folder: str, parameters: str, files: list[str]) -> tuple[list[str], list[str]]:
+    """The files a parameters CSV names, as paths from `folder`, and the
+    problems. One beside the CSV but outside `folder` is another campaign's."""
+    out, problems = [], []
+    root = os.path.join(os.path.realpath(folder), "")
+    for f in files:
+        here, beside = os.path.join(folder, f), os.path.join(os.path.dirname(parameters), f)
+        inside = os.path.isfile(beside) and os.path.realpath(beside).startswith(root)
+        if f.strip() and not os.path.exists(here) and not inside:
+            problems.append(f"{parameters}: {f} does not exist in {folder}")
+        elif inside and os.path.exists(here) and not os.path.samefile(here, beside):
+            problems.append(f"{parameters}: {f} is both {here} and {beside}; name it by one path")
+        elif inside and not os.path.exists(here):
+            f = os.path.relpath(os.path.realpath(beside), root)
+        out.append(f)
+    return out, problems
+
+
 def import_folder(folder: str, out: str, parameters: str | None = None,
                   fields: str | None = None, skip: tuple[str, ...] = (),
                   round_bits: int | None = None) -> dict[str, Any]:
     """Imports a folder of VTK runs; returns a report. Raises Problems
     with every problem found before anything is written. The files the
-    parameters CSV names are in `folder`, wherever the CSV is."""
+    parameters CSV names are in `folder`, wherever the CSV is, each by its
+    path from `folder` or from the CSV."""
     # Hidden files are not runs: macOS writes "._name.vtu" beside each file
     # on drives it cannot keep its metadata on.
     found = sorted(f for f in os.listdir(folder)
@@ -335,8 +354,8 @@ def import_folder(folder: str, out: str, parameters: str | None = None,
     files = list(runs["file"]) if "file" in runs else []
     if problems and not files:
         raise Problems(problems)
-    problems += [f"{parameters}: {f} does not exist in {folder}" for f in files
-                 if f.strip() and not os.path.exists(os.path.join(folder, f))]
+    files, missed = _in_folder(folder, parameters, files)
+    problems += missed
     left_out = sorted(set(found) - {os.path.basename(f) for f in files})
     field_units = read_fields(fields)
 

@@ -36,10 +36,9 @@ def _label_spec(value: Any) -> dict:
     return dict(value)
 
 
-def _whole(name: Any) -> bool:
+def _whole(name: str) -> bool:
     """Whether a category's name reads as an integer."""
-    text = name.decode("utf-8", "replace") if isinstance(name, bytes) else str(name)
-    return text.lstrip("+-").isdigit()
+    return name.lstrip("+-").isdigit()
 
 
 def _axes(coordinates: Mapping[str, Any] | None) -> int:
@@ -113,8 +112,10 @@ class Study:
         self._per = ""
         self._axes = 3
         self._described: dict[str, dict[str, str]] = {}
-        # Labels whose table holds a name that reads as an integer.
-        self._numbered: set[str] = set()
+        # Writing: the tables, in code order, of the labels with a name that
+        # reads as an integer.
+        self._numbered: dict[str, list[str]] = {}
+        self._tables: dict[str, dict[str, None]] = {}
         self._rows: int | None = None
         if not writing:
             self._mesh_kind = self._info("mesh_kind")
@@ -240,6 +241,9 @@ class Study:
             call("gamut_geometry_cells", h, t.ctypes.data_as(ctypes.c_void_p), t.size,
                  o.ctypes.data_as(ctypes.c_void_p), o.size, c.ctypes.data_as(ctypes.c_void_p), c.size)
         for name, values in labels.items():
+            v = np.asarray(values)
+            if v.dtype == np.bool_ and not np.ma.isMaskedArray(values):   # a condition on the points
+                values = v.astype(np.int64)
             v = np.ascontiguousarray(_lib.int64_exactly(values, f"mesh label {name}"))
             if v.size != len(v):
                 raise GamutError("E5", f"mesh label {name}: one integer per node or cell, not an "
@@ -288,9 +292,26 @@ class Study:
         return self._commit(lengths.pop(), dict(columns), dict(fields or {}), points, cells,
                             mesh_labels)
 
-    def _note_numbered(self, label: str, names: Sequence[str]) -> None:
-        if label not in self._numbered and any(_whole(x) for x in names):
-            self._numbered.add(label)
+    def _note_names(self, label: str, names: Sequence[Any]) -> None:
+        """Follows the table of `label` as the core grows it: each new name
+        takes the next code."""
+        table = self._tables.setdefault(label, {})
+        before = len(table)
+        table.update(dict.fromkeys(x.decode("utf-8", "replace") if isinstance(x, bytes) else str(x)
+                                   for x in names))
+        if len(table) > before and (label in self._numbered or any(map(_whole, table))):
+            self._numbered[label] = list(table)
+
+    def _refuse_ambiguous(self, label: str, codes: np.ndarray) -> None:
+        """An integer given for a label is its code. Where the names are
+        numbers too, one that is another name's code is refused rather than
+        taken for either."""
+        table = self._numbered[label]
+        for x in np.unique(codes).tolist():
+            if 0 <= x < len(table) and table[x] != str(x):
+                raise GamutError("E9", f"{label}: the integer {x} given for a label is a code, here of the "
+                                       f"name {table[x]!r}, and this label's names are numbers; give names "
+                                       f"as text, as '{x}'", label)
 
     def _commit(self, n: int, columns: Mapping[str, Any], fields: Mapping[str, Any],
                 points: Sequence[Any] | None, cells: Sequence[Any] | None,
@@ -312,11 +333,8 @@ class Study:
                     group_names = names
                 continue
             given = _lib.as_array(arr, name)
-            if name in self._numbered and given.dtype.kind in "iu" and given.size:
-                x = given.flat[0]
-                raise GamutError("E9", f"{name}: the label's table holds names that are numbers, and an "
-                                       f"integer given for a label is a code, its place in the table; "
-                                       f"give names as text, as '{x}'", name)
+            if name in self._numbered and given.dtype.kind in "iu":
+                self._refuse_ambiguous(name, given)
             a = given.ravel()
             keep.append(a)
             call("gamut_batch_values", h, b(name), _lib.dtype_code(a), a.ctypes.data_as(ctypes.c_void_p),
@@ -355,7 +373,7 @@ class Study:
         call("gamut_batch_commit", h, ctypes.byref(first))
         del keep
         for name, names in named.items():
-            self._note_numbered(name, names)
+            self._note_names(name, names)
         return list(range(first.value, first.value + n))
 
     # --- reading ------------------------------------------------------------
@@ -508,7 +526,7 @@ class Study:
     def get_scalar(self, name: str, rows: Any = None) -> np.ndarray:
         """A scalar result in each row, NaN where a run has none."""
         if name == "row" or self.describe(name).get("dtype") == "int64":
-            return _lib.float64_exactly(self._get(name, rows, dtype=np.int64), name)
+            return _lib.float64_exactly(self._get(name, rows, dtype=np.int64), name)[()]
         return self._get(name, rows, dtype=self._result_dtype(name))
 
     def get_constant(self, name: str) -> Any:
@@ -796,7 +814,7 @@ def create(path: str, *, writer: str, parameters: Mapping[str, Any] | None = Non
             cats = list(spec.get("categories", []))
             call("gamut_declare_label", handle, b(name), b(spec.get("role", "categorical")),
                  _lib.string_array(cats), len(cats))
-            study._note_numbered(name, cats)
+            study._note_names(name, cats)
         for name, value in (parameters or {}).items():
             spec = _spec(value, "units")
             has = "lower" in spec or "upper" in spec
@@ -889,6 +907,6 @@ def open(path: str, mode: str = "r", threads: int = 1) -> Study:  # noqa: A001
         study._mesh_kind, study._per = kind, per
         study._group = per[6:] if per.startswith("group:") else None
         for name, names in tables.items():
-            study._note_numbered(name, names)
+            study._note_names(name, names)
         return study
     raise GamutError("", f"mode is 'r' or 'a', not {mode!r}")

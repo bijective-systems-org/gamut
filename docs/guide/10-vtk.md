@@ -30,8 +30,9 @@ for you to fill in, and stops:
 
 Once they are filled in, the same command writes the study. Every problem
 it finds is listed at once, with the file it concerns. Both tables are
-UTF-8. `--parameters` and `--fields` name tables kept elsewhere; the files
-in `parameters.csv` are always those of the folder imported.
+UTF-8. `--parameters` and `--fields` name tables kept elsewhere. A file in
+`parameters.csv` is looked for in the folder imported, by its path from
+there or from the table.
 
 ## From Python
 

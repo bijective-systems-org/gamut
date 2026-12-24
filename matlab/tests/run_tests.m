@@ -666,6 +666,17 @@ ok(r.getScalar('n', 'rows', 1) == 2^53, 'an exact integer read as a scalar');
 refuses(@() r.getScalar('n'), 'gamut:E4', 'an integer past 2^53 read as a scalar');
 r.close();
 delete(bad);
+% Every value of an array counts, and NULs that pad a name are not part of it.
+w = gamut.create(bad, 'writer', 'tests', 'parameters', struct('a', '1'), 'title', ['ab' char([0 0])], ...
+    'arrays', struct('m', struct('units', '1', 'length', 2, 'dtype', 'int64')));
+w.addRuns(struct('a', [1; 2], 'm', [int64([1 2]); int64(3), int64(2)^53 + int64(1)]));
+w.close();
+r = gamut.open(bad);
+refuses(@() r.getScalar('m'), 'gamut:E4', 'an array with one integer past 2^53 read as a scalar');
+d = r.describe();
+ok(strcmp(d.title, 'ab'), 'a title padded with NULs');
+r.close();
+delete(bad);
 % MATLAB only: a string array and its missing element.
 w = gamut.create(bad, 'writer', 'tests', 'parameters', struct('a', '1'), 'labels', struct('g', 'categorical'));
 refuses(@() w.addRuns(struct('a', [1; 2], 'g', ["A"; missing])), 'gamut:E5', 'a missing string label');

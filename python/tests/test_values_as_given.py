@@ -52,6 +52,19 @@ def test_a_masked_value_is_refused_not_stored_as_its_fill(tmp_path, columns, nam
         np.testing.assert_array_equal(g.get_scalar("c"), [1.0, np.nan])
 
 
+@pytest.mark.filterwarnings("ignore:Warning. converting a masked element to nan")
+def test_one_missing_value_is_nan(tmp_path):
+    """netCDF4 gives `numpy.ma.masked` for a missing value read alone."""
+    p = str(tmp_path / "m.gamut")
+    with table(p) as s:
+        s.add_run({"a": 1.0, "c": np.ma.masked})
+        s.add_runs({"a": [2.0, 3.0], "c": [np.ma.masked, 1.5]})
+        with pytest.raises(gamut.GamutError, match="E5: .*a"):
+            s.add_run({"a": np.ma.masked, "c": 1.0})
+    with gamut.open(p) as g:
+        np.testing.assert_array_equal(g.get_scalar("c"), [np.nan, np.nan, 1.5])
+
+
 def test_masked_fields_arrays_labels_and_points_are_refused(tmp_path):
     with meshed(tmp_path / "f.gamut", arrays={"w": {"units": "K", "length": 2}}, labels={"s": "group"}) as s:
         with pytest.raises(gamut.GamutError, match="points: 1 of 8 values are masked"):
@@ -62,8 +75,8 @@ def test_masked_fields_arrays_labels_and_points_are_refused(tmp_path):
         for values, given, name in (
                 (run, {"p": masked(1.0, 2.0, 3.0, 4.0)}, "p"),
                 ({**run, "w": masked(1.0, 2.0)}, fields, "w"),
-                ({**run, "s": np.ma.masked}, fields, "s")):
-            with pytest.raises(gamut.GamutError, match=f"E5: {name}: .*(masked|missing)"):
+                ({**run, "s": np.ma.masked_array(["x"], mask=[True])}, fields, "s")):
+            with pytest.raises(gamut.GamutError, match=f"E5: {name}: 1 of . values are masked"):
                 s.add_run(values, fields=given)
         with pytest.raises(gamut.GamutError, match="E5: p: 1 of 4 values are masked"):
             s.add_runs({k: [v] * 2 for k, v in run.items()}, fields={"p": [np.zeros(4), masked(1, 2, 3, 4)]})
@@ -106,7 +119,7 @@ def test_bytes_that_are_not_text_and_values_that_are_not_there_are_refused(tmp_p
                 (["x", pd.NA], "E5: s: a label is never missing"),
                 (["x", pd.NaT], "E5: s: a label is never missing"),
                 (["x", np.nan], "E5: s: a label is never missing"),
-                ([["x"], ["y"]], "E5: s: one label per run")):
+                ([["x"], ["y"]], "E5: s: .* is not one value; a label takes one name")):
             with pytest.raises(gamut.GamutError, match=message):
                 s.add_runs({"a": [1.0, 2.0], "s": given, "c": [1.0, 2.0]})
         s.add_runs({"a": [1.0, 2.0], "s": pd.Series(["x", "y"], dtype="string"), "c": [1.0, 2.0]})
@@ -119,7 +132,7 @@ def test_integers_are_not_taken_as_codes_where_the_names_are_numbers(tmp_path):
     labels = {"case": {"role": "group", "categories": ["1", "2", "3"]},
               "status": {"role": "status", "categories": ["converged", "failed"]}}
     with table(p, labels=labels) as s:
-        with pytest.raises(gamut.GamutError, match="E9: case: .* give names as text, as '1'"):
+        with pytest.raises(gamut.GamutError, match="E9: case: the integer 1 .* the name '2', .* as text, as '1'"):
             s.add_runs({"a": [1.0, 2.0], "case": [1, 2], "status": [0, 1], "c": [1.0, 2.0]})
         # No name reads as a number: codes, as get_label_codes gives them.
         s.add_runs({"a": [1.0, 2.0], "case": ["1", "2"], "status": [0, 1], "c": [1.0, 2.0]})
@@ -128,6 +141,35 @@ def test_integers_are_not_taken_as_codes_where_the_names_are_numbers(tmp_path):
     with gamut.open(p) as g:
         assert g.get_label("case").tolist() == ["1", "2"]
         assert g.get_label("status").tolist() == ["converged", "failed"]
+
+
+def test_an_integer_that_is_its_own_code_is_taken(tmp_path):
+    p = str(tmp_path / "n.gamut")
+    with table(p, labels={"zone": {"role": "group", "categories": range(2)}}) as s:
+        s.add_runs({"a": [1.0, 2.0], "zone": np.array([1, 0]), "c": [1.0, 2.0]})
+        s.add_run({"a": 3.0, "zone": "5", "c": 3.0})
+        with pytest.raises(gamut.GamutError, match="E9: zone: the integer 2 .* the name '5'"):
+            s.add_run({"a": 3.0, "zone": 2, "c": 3.0})
+    with gamut.open(p) as g:
+        codes = g.get_label_codes("zone")[:2]
+    with gamut.open(p, "a") as s:
+        s.add_runs({"a": [1.0, 2.0], "zone": codes, "c": [1.0, 2.0]})
+    with gamut.open(p) as g:
+        assert g.get_label("zone").tolist() == ["1", "0", "5", "1", "0"]
+
+
+def test_labels_in_the_shapes_programs_hold_them(tmp_path):
+    p = str(tmp_path / "l.gamut")
+    np.savez(tmp_path / "s.npz", s="z")
+    with table(p, labels={"s": "group"}) as s:
+        s.add_runs({"a": [1.0], "s": {"x": 1}.keys(), "c": [1.0]})
+        s.add_runs({"a": [1.0, 2.0], "s": {"x": 1, "y": 2}.keys(), "c": [1.0, 2.0]})
+        with np.load(tmp_path / "s.npz") as given:
+            s.add_run({"a": 1.0, "s": given["s"], "c": 1.0})
+        s.add_runs({"a": [1.0, 2.0], "s": [True, "unknown"], "c": [1.0, 2.0]})
+        s.add_run({"a": 1.0, "s": True, "c": 1.0})
+    with gamut.open(p) as g:
+        assert g.get_label("s").tolist() == ["x", "x", "y", "z", "True", "unknown", "true"]
 
 
 def test_a_column_name_given_twice_is_refused(tmp_path):
@@ -161,6 +203,14 @@ def test_a_mesh_is_stored_as_given_or_refused(tmp_path, cells, labels, message):
     with gamut.open(p) as g:
         assert [x.tolist() for x in g.get_cells()] == [list(x) for x in CELLS]
         assert g.get_mesh_label("zone").tolist() == [3, 2, 1, 0]
+
+
+def test_a_condition_on_the_points_is_a_mesh_label(tmp_path):
+    p = str(tmp_path / "w.gamut")
+    with meshed(p) as s:
+        s.set_mesh(SQUARE, labels={"zone": SQUARE[:, 0] > 0.5})
+    with gamut.open(p) as g:
+        assert g.get_mesh_label("zone").tolist() == [0, 1, 1, 0]
 
 
 def test_a_count_with_a_fraction_is_refused(tmp_path):
@@ -199,7 +249,7 @@ def test_model_data_keeps_its_keys_and_integers(tmp_path):
                             parameters={"x": {"units": "1", "lower": 0, "upper": 9}},
                             scalars={"y": {"units": "1", "model": "m", "output": "y"}}) as f:
         for numbers, message in (
-                ({"dense/kernel": np.ones(2), "dense": np.zeros(1)}, "E18: model-data key 'dense/kernel'"),
+                ({"dense/kernel": np.ones(2), "dense": np.zeros(1)}, "E8: model-data key 'dense/kernel'"),
                 ({"n": np.array([2**63 + 1], np.uint64)}, "E4: n: 9223372036854775809 is above int64")):
             with pytest.raises(gamut.GamutError, match=message):
                 f.add_model("m", Stored("t.data", numbers), ["x"])
@@ -231,7 +281,7 @@ def test_get_scalar_refuses_an_integer_it_would_round(tmp_path):
     with gamut.create(p, writer="t", parameters={"n": {"units": "1", "dtype": "int64"}}, scalars={"c": "1"}) as s:
         s.add_runs({"n": [3, 2**53 + 1], "c": [1.0, 2.0]})
     with gamut.open(p) as g:
-        assert g.get_scalar("n", 0) == 3.0
+        assert g.get_scalar("n", 0) == 3.0 and isinstance(g.get_scalar("n", 0), float)
         with pytest.raises(gamut.GamutError, match="E4: n: 9007199254740993 is not exact"):
             g.get_scalar("n")
         assert g.get_parameter("n").tolist() == [3, 2**53 + 1]

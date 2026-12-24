@@ -240,9 +240,10 @@ classdef Study < handle
             if strcmp(gamut.internal.field(s.describe(name), 'dtype', ''), 'int64')
                 given = gamut_mex('read', s.Handle, name, s.pos(o.rows), ':', 4);
                 v = double(given);
-                if any(v >= 2^63 | int64(v) ~= given)
+                rounded = v >= 2^63 | int64(v) ~= given;
+                if any(rounded(:))
                     error('gamut:E4', ['%s: an integer past 2^53 is not exact as a float64; ' ...
-                        'read it with getParameter'], name);
+                        'read it with getParameter or getArray'], name);
                 end
                 return
             end

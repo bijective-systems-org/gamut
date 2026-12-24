@@ -106,9 +106,10 @@ std::vector<unsigned char> convert(const Column& c, DType target,
         std::memcpy(&out[i * 8], &v, 8);
       } else {
         const float f = static_cast<float>(v);
-        need(std::isfinite(f) || !std::isfinite(v), "E4",
-             what + ": " + format_f64(v) + " is beyond float32's range and would be stored as "
-                    "infinity; declare float64", what);
+        if (!std::isfinite(f) && std::isfinite(v)) {   // need() would format every value
+          throw Error("E4", what + ": " + format_f64(v) + " is beyond float32's range and would be "
+                                "stored as infinity; declare float64", what);
+        }
         std::memcpy(&out[i * 4], &f, 4);
       }
     }

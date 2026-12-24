@@ -58,9 +58,10 @@ inline void check(int status, const gamut_error& e) {
 // cut short.
 inline const char* text(const std::string& s) {
   const size_t nul = s.find('\0');
-  if (nul != std::string::npos)
-    throw Error("", "\"" + s.substr(0, nul) + "\\0" + s.substr(nul + 1) +
-                        "\" holds a NUL character, which no name or text may hold");
+  // NULs that only pad the end of a fixed-width field cut nothing.
+  if (nul != std::string::npos && s.find_first_not_of('\0', nul) != std::string::npos)
+    throw Error("", "\"" + s.substr(0, nul) + "\" is followed by a NUL character and more text; "
+                        "no name or text may hold a NUL");
   return s.c_str();
 }
 
@@ -108,7 +109,7 @@ inline double number(const std::string& written) {
   in.imbue(std::locale::classic());
   double v = 0.0;
   in >> v;
-  const bool subnormal = v != 0.0 && std::fabs(v) < std::numeric_limits<double>::min();
+  const bool subnormal = v != 0.0 && std::fabs(v) < (std::numeric_limits<double>::min)();   // windows.h defines min
   const bool read = subnormal || !in.fail();
   in.clear();
   if (!read || in.peek() != std::istringstream::traits_type::eof())
@@ -423,12 +424,13 @@ class Study {
     if (columns.empty()) throw Error("E5", "add_runs needs at least one column");
     int64_t n = -1;
     // Runs: a column's length, an array's first axis.
-    auto runs = [](const std::string& name, const auto& v) -> int64_t {
+    auto runs = [](const std::string& column, const auto& v) -> int64_t {
       using V = std::decay_t<decltype(v)>;
       if constexpr (std::is_same_v<V, Array<double>> || std::is_same_v<V, Array<int64_t>>) {
-        // The core sees the runs and the count of values, never the other extents.
-        if (!v.shape.empty() && !detail::holds(v.shape, v.values.size()))
-          throw Error("E5", name + ": the array's shape does not hold its " +
+        // The core sees the runs and the count of values, never the other
+        // extents; a shape of the runs alone names none.
+        if (v.shape.size() > 1 && !detail::holds(v.shape, v.values.size()))
+          throw Error("E5", column + ": the array's shape does not hold its " +
                                 std::to_string(v.values.size()) + " values");
         return v.shape.empty() ? static_cast<int64_t>(v.values.size()) : v.shape[0];
       } else {

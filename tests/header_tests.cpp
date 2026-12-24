@@ -7,18 +7,31 @@
 #include <clocale>
 #include <cmath>
 #include <filesystem>
+#include <functional>
+#include <initializer_list>
 #include <limits>
 #include <locale>
 #include <map>
+#include <mutex>
+#include <optional>
+#include <sstream>
 #include <stdexcept>
 #include <cstdint>
 #include <cstdio>
 #include <string>
 #include <memory>
 #include <thread>
+#include <type_traits>
+#include <utility>
+#include <variant>
 #include <vector>
 
+// As <windows.h> defines them unless told not to.
+#define min(a, b) (((a) < (b)) ? (a) : (b))
+#define max(a, b) (((a) > (b)) ? (a) : (b))
 #include <gamut/gamut.hpp>
+#undef min
+#undef max
 
 namespace {
 
@@ -433,6 +446,11 @@ void test_text_with_a_nul() {
   CHECK(refused([&] { r.select(std::string("x > 0\0 and x > 5", 17)); }) == "error");
   CHECK(refused([&] { gamut::create(std::string("cut.gamut\0x", 11), "header tests"); }) == "error");
   CHECK(!std::filesystem::exists("cut.gamut"));
+  // A fixed-width field, padded with them, names what it did.
+  auto padded = gamut::create("nul.gamut2", std::string("tests\0\0\0", 8));
+  padded.declare_label("g", "categorical", {std::string("A\0\0\0", 4)});
+  padded.close();
+  CHECK(gamut::open("nul.gamut2").categories("g") == std::vector<std::string>{"A"});
 }
 
 // The library's numbers read alike whatever locale the program set, one with a
@@ -784,7 +802,7 @@ void test_arrays() {
             s.add_runs({{"mach", std::vector<double>{0.8, 0.9}}, {"wall_t", sideways}, {"plies", plies}});
           }) != "");
     // So is one whose shape does not hold its values, though the runs and the count fit.
-    for (const std::vector<int64_t>& shape : {std::vector<int64_t>{2, 2}, {2, -3}, {2, 3, 2}, {2}}) {
+    for (const std::vector<int64_t>& shape : {std::vector<int64_t>{2, 2}, {2, -3}, {2, 3, 2}}) {
       gamut::Array<double> misshapen{shape, {1, 2, 3, 4, 5, 6}};
       CHECK(refused([&] {
               s.add_runs({{"mach", std::vector<double>{0.8, 0.9}}, {"wall_t", misshapen}, {"plies", plies}});

@@ -272,7 +272,8 @@ def refuse_masked(values: Any, what: str) -> None:
                                    "An input or a label is never missing", what)
     elif isinstance(values, (list, tuple)):
         for v in values:
-            if isinstance(v, (np.ma.MaskedArray, list, tuple)):
+            # NumPy reads the constant `masked`, one missing value of a list, as NaN.
+            if isinstance(v, (np.ma.MaskedArray, list, tuple)) and v is not np.ma.masked:
                 refuse_masked(v, what)
 
 
@@ -290,15 +291,21 @@ def missing(x: Any) -> bool:
         return False
 
 
-def label_names(values: Any, what: str) -> list[str]:
-    """Label values as the names they give: text, or a boolean or number
-    written as text."""
+def label_names(values: Any, what: str, table: Sequence[str] = ()) -> list[str]:
+    """Label values as the names they give: text, or a number or boolean
+    written as text. A boolean is "true" or "false", as `bool` declares a
+    label, unless the label's `table` or the text beside it spells it Python's
+    way."""
     refuse_masked(values, what)
     # Checked and named as given: NumPy turns None and NaN beside text into
     # "None" and "nan", and drops trailing NULs.
-    given = list(values) if isinstance(values, (list, tuple)) else np.asarray(values).ravel().tolist()
+    arr = np.asarray(values)
+    given = list(values) if isinstance(values, (list, tuple)) or arr.ndim == 0 and iterable(arr.item()) \
+        else arr.ravel().tolist()
     names = []
     for x in given:
+        if isinstance(x, np.ndarray) and x.ndim == 0:   # text saved with np.savez
+            x = x.item()
         if missing(x):
             raise GamutError("E5", f"{what}: a label is never missing", what)
         if isinstance(x, bytes):
@@ -307,9 +314,10 @@ def label_names(values: Any, what: str) -> list[str]:
             except UnicodeDecodeError:
                 raise GamutError("E3", f"{what}: the label {x!r} is not UTF-8; decode it first", what) from None
         elif isinstance(x, (bool, np.bool_)):
-            x = "true" if x else "false"
+            x = str(bool(x)) if arr.dtype.kind in "US" or str(bool(x)) in table else str(bool(x)).lower()
         elif isinstance(x, (list, tuple, np.ndarray)):
-            raise GamutError("E5", f"{what}: one label per run, not {x!r}", what)
+            raise GamutError("E5", f"{what}: {x!r} is not one value; a label takes one name per run, "
+                                   "an array numbers, runs x length", what)
         names.append(str(x))
     return names
 

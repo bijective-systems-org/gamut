@@ -760,12 +760,15 @@ def test_int64_values_reach_the_outputs_exactly(tmp_path, capsys):
     assert int(np.load(tmp_path / "c.npy")) == big
 
 
-def test_a_blank_label_cell_is_refused_with_its_line(tmp_path, capsys):
+def test_a_problem_names_its_line_and_a_blank_label_stays_blank(tmp_path, capsys):
     doc = {"writer": "t", "parameters": {"a": "1"}, "labels": {"s": "categorical"}}
-    code, problems = _build(tmp_path, capsys, "d", doc, "a,s\n1,x\n\n\n2,\n3, \n", tmp_path / "s.gamut")
+    target = tmp_path / "s.gamut"
+    code, problems = _build(tmp_path, capsys, "d", doc, "a,s\n1,x\n\n\nz,y\n", target)
     # The lines are an editor's, blank ones counted.
-    assert code == 1 and [p.split(":")[0] for p in problems] == ["runs line 5, column s", "runs line 6, column s"]
-    assert "a label is never missing" in problems[0]
+    assert code == 1 and [p.split(":")[0] for p in problems] == ["runs line 5, column a"]
+    assert _build(tmp_path, capsys, "d", doc, "a,s\n1,x\n2,\n", target) == (0, [])
+    with gamut.open(str(target)) as f:
+        assert f.get_label("s").tolist() == ["x", ""]
 
 
 def test_parameters_named_points_and_cells_are_numbers(tmp_path, capsys):

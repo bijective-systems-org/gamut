@@ -131,7 +131,10 @@ std::string text(const mxArray* a, const char* what) {
   }
   // C reads up to the first NUL, so text holding one would arrive cut short.
   const mxChar* chars = mxGetChars(a);
-  for (mwSize i = 0, n = mxGetNumberOfElements(a); i < n; ++i) {
+  // NULs that only pad the end of a fixed-width field cut nothing.
+  mwSize n = mxGetNumberOfElements(a);
+  while (n > 0 && chars[n - 1] == 0) --n;
+  for (mwSize i = 0; i < n; ++i) {
     if (chars[i] == 0) usage(std::string(what) + " holds a NUL character, which no name or text may hold");
   }
   char* s = mxArrayToUTF8String(a);

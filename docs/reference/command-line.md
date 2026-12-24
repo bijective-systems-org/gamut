@@ -88,7 +88,7 @@ appended 2 runs to sweep.gamut
 
 The declarations are those of `gamut.create` ([run tables](../guide/01-run-tables.md)).
 The CSV is UTF-8, each column named once. A blank scalar is a missing
-value; a blank label is refused. A parameter declared `"dtype": "int64"`
+value. A parameter declared `"dtype": "int64"`
 takes whole numbers.
 
 An appended document needs only its `runs`, whose values are in the
