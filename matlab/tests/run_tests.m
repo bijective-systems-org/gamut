@@ -15,6 +15,15 @@ failures = 0; checks = 0;
         end
     end
 
+    function refuses(call, id, what)
+        try
+            call();
+            ok(false, [what ' refused']);
+        catch err
+            ok(strcmp(err.identifier, id), [what ': ' err.identifier ' ' err.message]);
+        end
+    end
+
     function b = file_bytes(f)
         fid = fopen(f, 'r');
         b = fread(fid, inf, '*uint8');
@@ -515,6 +524,49 @@ for bound = {struct('units', '1', 'lower', 0), struct('units', '1', 'upper', 1)}
         ok(strcmp(err.identifier, 'gamut:E16'), 'one bound refused');
     end
 end
+
+% A value that cannot be stored as given is refused, never cut down to a
+% part of it: MATLAB hands the gateway a complex array's real part alone.
+p = fullfile(tmp, 'as_given.gamut');
+tri = [0 0; 1 0; 0 1];
+one_cell = {uint8(5), [0 3], [0 1 2]};
+w = gamut.create(p, 'writer', 'tests', 'mesh', 'shared', 'per', 'run', ...
+    'coordinates', struct('units', 'm', 'axes', 2), 'parameters', struct('a', '1'), ...
+    'scalars', struct('y', '1'), 'fields', struct('p', 'Pa'));
+w.setMesh([], one_cell, struct(), 3);
+refuses(@() w.addRun(struct('a', 1, 'y', 3 + 2i), 'fields', struct('p', [1 2 3]), 'points', tri), ...
+    'gamut:E4', 'a complex scalar');
+refuses(@() w.addRuns(struct('a', [1; 2], 'y', [1 + 2i; 3 + 4i])), 'gamut:E4', 'a complex column');
+refuses(@() w.addRuns(struct('a', int32([1; 2]), 'y', complex(int32([1; 3]), int32([2; 4])))), ...
+    'gamut:E4', 'a complex integer column');
+refuses(@() w.addRun(struct('a', 1, 'y', 1), 'fields', struct('p', [1 2 3] * 1i), 'points', tri), ...
+    'gamut:E4', 'a complex field');
+refuses(@() w.addRun(struct('a', 1, 'y', 1), 'fields', struct('p', [1 2 3]), 'points', tri + 2i), ...
+    'gamut:E4', 'complex points');
+refuses(@() w.setNote('z', 1 + 2i), 'gamut:E4', 'a complex note');
+refuses(@() w.setNote('z', complex(int64(1), int64(2))), 'gamut:E4', 'a complex integer note');
+w.addRun(struct('a', 1, 'y', 3), 'fields', struct('p', [1 2 3]), 'points', tri);
+w.close();
+r = gamut.open(p);
+ok(r.rowCount() == 1 && isequal(r.getField('p'), [1 2 3]), 'the study takes real values after a refusal');
+refuses(@() r.getScalar('y', 'rows', 1 + 2i), 'gamut:usage', 'a complex position');
+r.close();
+bad = fullfile(tmp, 'refused.gamut');
+for value = {3 + 4i, complex(int32(3), int32(4))}
+    refuses(@() gamut.create(bad, 'writer', 'tests', 'constants', struct('k', {{value{1}, 'm'}})), ...
+        'gamut:E4', 'a complex constant');
+end
+refuses(@() gamut.create(bad, 'writer', 'tests', ...
+    'parameters', struct('a', struct('units', '1', 'lower', 1i, 'upper', 2))), 'gamut:E4', 'a complex bound');
+ok(~isfile(bad), 'a refused declaration leaves no file');
+m = gamut.createModel(bad, 'writer', 'tests', ...
+    'parameters', struct('a', struct('units', '1', 'lower', 0, 'upper', 1)), ...
+    'scalars', struct('y', struct('units', '1', 'model', 'fit', 'output', 'y')));
+for value = {1 + 2i, [1 + 2i, 3 - 1i], [1 2; 3 4] + 1i, complex(int64(1), int64(2))}
+    refuses(@() m.addModel('fit', testmodels.Stored('test_stored', struct('v', value{1})), {'a'}), ...
+        'gamut:E18', 'complex model data');
+end
+m.abandon(true);
 
 % The examples in examples/matlab run, and those of the guide write valid
 % files; the README's sweep, and the same file read with ncread, print its
