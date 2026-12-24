@@ -612,3 +612,109 @@ def test_the_command_lines_show_text_as_the_core_composes_a_marking(tmp_path, ma
         gamut.set_marking_notice(True)
     core = notices[0].split("---- portion marking ----\n", 1)[1].rsplit("\n---- end of portion marking ----", 1)[0]
     assert cli._text(marking).rstrip("\n") == core.rstrip("\n")
+
+
+def _build(tmp_path, capsys, name, doc, runs, target):
+    """`gamut build` (or `append`, for a file that exists) of a document and its runs' CSV:
+    its exit status, and each problem as "path: message"."""
+    (tmp_path / f"{name}.csv").write_text(runs, encoding="utf-8")
+    (tmp_path / f"{name}.json").write_text(json.dumps({**doc, "runs": f"{name}.csv"}))
+    path = str(tmp_path / f"{name}.json")
+    argv = ["append", str(target), path] if target.exists() else ["build", path, "-o", str(target)]
+    code, out, _ = run(capsys, *argv, "--json")
+    return code, [f"{p['path']}: {p['message']}" for p in json.loads(out).get("problems", [])]
+
+
+def test_a_field_file_of_another_run_of_a_changing_mesh_is_refused(tmp_path, capsys):
+    """Fields of a changing mesh go to the core end to end: two runs' files exchanged keep the total."""
+    square = np.array([[0.0, 0], [1, 0], [1, 1], [0, 1]])
+    np.save(tmp_path / "pa.npy", np.vstack([square, [[2, 2]]]))
+    np.save(tmp_path / "pb.npy", square)
+    np.savez(tmp_path / "ca.npz", types=np.array([9, 5], np.uint8), offsets=[0, 4, 7],
+             connectivity=[0, 1, 2, 3, 1, 2, 4])
+    np.savez(tmp_path / "cb.npz", types=np.array([9], np.uint8), offsets=[0, 4], connectivity=[0, 1, 2, 3])
+    for name, n in (("fa", 5), ("fb", 4), ("qa", 2), ("qb", 1)):
+        np.save(tmp_path / f"{name}.npy", np.arange(float(n)))
+    doc = {"writer": "t", "parameters": {"a": "1"}, "fields": {"p": "Pa", "q": {"units": "Pa", "at": "cell"}},
+           "mesh": {"kind": "changing", "per": "run", "units": "m", "axes": 2}}
+    head = "a,p,q,points,cells\n"
+    swapped = head + "1,fb.npy,qb.npy,pa.npy,ca.npz\n2,fa.npy,qa.npy,pb.npy,cb.npz\n"
+    target = tmp_path / "s.gamut"
+    code, problems = _build(tmp_path, capsys, "d", doc, swapped, target)
+    assert code == 1 and not target.exists() and len(problems) == 4
+    assert "runs line 2, column p: holds 4 values, and this run's mesh has 5 nodes" in problems
+    assert "runs line 3, column q: holds 2 values, and this run's mesh has 1 cell" in problems
+    good = head + "1,fa.npy,qa.npy,pa.npy,ca.npz\n2,fb.npy,qb.npy,pb.npy,cb.npz\n"
+    assert _build(tmp_path, capsys, "d", doc, good, target) == (0, [])
+    assert _build(tmp_path, capsys, "d", {}, swapped, target)[0] == 1
+
+    # A mesh per group member: later runs, in the document or appended, leave the geometry blank.
+    doc.update(labels={"g": "group"}, mesh={**doc["mesh"], "per": "group:g"})
+    head, members = "g," + head, tmp_path / "m.gamut"
+    good = head + "x,1,fa.npy,qa.npy,pa.npy,ca.npz\ny,1,fb.npy,qb.npy,pb.npy,cb.npz\nx,2,fa.npy,qa.npy,,\n"
+    assert _build(tmp_path, capsys, "m", doc, good, members) == (0, [])
+    assert _build(tmp_path, capsys, "m", {}, head + "y,3,fb.npy,qb.npy,,\n", members) == (0, [])
+    code, problems = _build(tmp_path, capsys, "m", {}, head + "x,3,fb.npy,qa.npy,,\ny,3,fa.npy,qb.npy,,\n",
+                            members)
+    assert code == 1 and [p.split(":")[0] for p in problems] == ["runs line 2, column p", "runs line 3, column p"]
+
+
+def test_a_name_given_twice_is_refused(tmp_path, capsys):
+    doc = {"writer": "t", "parameters": {"a": "1"}, "scalars": {"cl": "1"}}
+    code, problems = _build(tmp_path, capsys, "d", doc, "a,cl,cl\n1,0.1,0.9\n", tmp_path / "s.gamut")
+    assert code == 1 and problems == ['runs line 1: the column "cl" is given twice']
+    (tmp_path / "twice.json").write_text('{"writer": "t", "parameters": {"a": "1"}, "scalars": '
+                                         '{"cl": "Pa", "cl": "kPa"}, "runs": "d.csv"}')
+    code, _, err = run(capsys, "build", str(tmp_path / "twice.json"), "-o", str(tmp_path / "s.gamut"))
+    assert code == 1 and "'cl' twice" in err and not (tmp_path / "s.gamut").exists()
+
+
+def test_integers_in_the_runs_csv_are_kept_or_refused(tmp_path, capsys):
+    big = 2**53 + 1
+    doc = {"writer": "t", "parameters": {"a": "1", "n": {"units": "1", "dtype": "int64"}}, "scalars": {"y": "1"}}
+    target = tmp_path / "s.gamut"
+    code, problems = _build(tmp_path, capsys, "d", doc, f"a,n,y\n{big},1,2\n1,4.0,{big}\n1,,1_000\n1,{2**63},1\n",
+                            target)
+    assert code == 1 and [p.split(":")[0] for p in problems] == [
+        "runs line 2, column a", "runs line 3, column n", "runs line 3, column y", "runs line 4, column n",
+        "runs line 4, column y", "runs line 5, column n"]
+    assert f"{big} is not exact as a float64" in problems[0] and "is not a whole number" in problems[1]
+    # Integers a float64 equals, whatever their size, are stored as before.
+    good = f"a,n,y\n{2**60},{big},100\n-0,-7,1e3\n"
+    assert _build(tmp_path, capsys, "d", doc, good, target) == (0, [])
+    assert _build(tmp_path, capsys, "d", {}, good, target) == (0, [])
+    with gamut.open(str(target)) as f:
+        assert f.get_parameter("n").tolist() == [big, -7] * 2 and f.get_parameter("n").dtype == np.int64
+        assert f.get_parameter("a").tolist() == [2.0**60, 0.0] * 2 and f.get_scalar("y")[:2].tolist() == [100, 1000]
+
+
+def test_a_blank_label_cell_is_refused_with_its_line(tmp_path, capsys):
+    doc = {"writer": "t", "parameters": {"a": "1"}, "labels": {"s": "categorical"}}
+    code, problems = _build(tmp_path, capsys, "d", doc, "a,s\n1,x\n\n\n2,\n3, \n", tmp_path / "s.gamut")
+    # The lines are an editor's, blank ones counted.
+    assert code == 1 and [p.split(":")[0] for p in problems] == ["runs line 5, column s", "runs line 6, column s"]
+    assert "a label is never missing" in problems[0]
+
+
+def test_parameters_named_points_and_cells_are_numbers(tmp_path, capsys):
+    """A mesh-convergence study names its parameter after what it counts."""
+    doc = {"writer": "t", "parameters": {"cells": "1", "points": "1"}}
+    target = tmp_path / "s.gamut"
+    assert _build(tmp_path, capsys, "d", doc, "cells,points\n1000,1331\n", target) == (0, [])
+    with gamut.open(str(target)) as f:
+        assert f.get_parameter("cells").tolist() == [1000] and f.get_parameter("points").tolist() == [1331]
+
+
+def test_a_shared_mesh_that_moves_needs_its_node_count(tmp_path, capsys):
+    make_inputs(tmp_path, n_runs=1)
+    z = dict(np.load(tmp_path / "mesh.npz"))
+    np.save(tmp_path / "x.npy", z.pop("points"))
+    np.savez(tmp_path / "mesh.npz", **z)
+    doc = {"writer": "t", "parameters": {"a": "1"}, "fields": {"p": "Pa"},
+           "mesh": {"kind": "shared", "per": "run", "units": "m", "file": "mesh.npz"}}
+    runs, target = "a,p,points\n1,p_0.npy,x.npy\n", tmp_path / "s.gamut"
+    code, problems = _build(tmp_path, capsys, "d", doc, runs, target)
+    assert code == 1 and "holds no n_nodes" in problems[0]
+    np.savez(tmp_path / "mesh.npz", n_nodes=6, **z)
+    assert _build(tmp_path, capsys, "d", doc, runs, target) == (0, [])
+    assert _build(tmp_path, capsys, "d", doc, runs, target) == (0, [])
