@@ -92,13 +92,6 @@ std::unique_ptr<Writer> begin_evaluation(const Reader& model, const std::string&
 
 namespace {
 
-// q as text that reads back as the same double.
-std::string exact(double v) {
-  char b[40];
-  std::snprintf(b, sizeof b, "%.17g", v);
-  return b;
-}
-
 std::vector<double> doubles(const Column& c, const std::string& what) {
   const std::vector<unsigned char> b = converted(c, DType::Float64, what);
   std::vector<double> out(static_cast<std::size_t>(c.count));
@@ -313,7 +306,7 @@ const Evaluation::Asked* Evaluation::asked_for(const Result& r) const {
     const Relation& rel = r.relation;
     const bool match = rel.statistic == "std" ? a.request.kind == "std"
                        : rel.statistic == "quantile" && rel.q
-                           ? a.request.kind == "quantile" && a.request.key == exact(*rel.q)
+                           ? a.request.kind == "quantile" && a.request.key == format_f64_17(*rel.q)
                        : !rel.with_respect_to.empty()
                            ? a.request.kind == "derivative" && a.request.key == rel.with_respect_to
                            : a.request.kind == "values";
@@ -419,7 +412,7 @@ void Evaluation::ready() {
         q.kind = "std";
       } else if (rel.statistic == "quantile" && rel.q) {
         q.kind = "quantile";
-        q.key = exact(*rel.q);
+        q.key = format_f64_17(*rel.q);
       } else if (!rel.with_respect_to.empty()) {
         q.kind = "derivative";
         q.key = rel.with_respect_to;

@@ -106,6 +106,9 @@ std::vector<unsigned char> convert(const Column& c, DType target,
         std::memcpy(&out[i * 8], &v, 8);
       } else {
         const float f = static_cast<float>(v);
+        need(std::isfinite(f) || !std::isfinite(v), "E4",
+             what + ": " + format_f64(v) + " is beyond float32's range and would be stored as "
+                    "infinity; declare float64", what);
         std::memcpy(&out[i * 4], &f, 4);
       }
     }
@@ -635,6 +638,10 @@ void Writer::set_note(const std::string& key, const AttrValue& value) {
 }
 
 void Writer::set_private(const std::string& name, const std::vector<unsigned char>& bytes) {
+  writing([&] { store_private(name, bytes); return 0; });
+}
+
+void Writer::store_private(const std::string& name, const std::vector<unsigned char>& bytes) {
   need_open();
   need(legal_netcdf_name(name) && !reserved_name(name), "E8",
        "the private record \"" + name + "\" is not a legal name; " + std::string(kLegalName),
@@ -876,6 +883,10 @@ void Writer::set_generalisation_group(const std::string& label) {
 }
 
 void Writer::set_mesh(const Geometry& g) {
+  writing([&] { store_mesh(g); return 0; });
+}
+
+void Writer::store_mesh(const Geometry& g) {
   need_open();
   Mesh& m = schema_.mesh;
   need(m.kind == "shared", "",
@@ -2036,6 +2047,12 @@ void Writer::keep_identity(const std::string& file_id, const std::string& create
 void Writer::add_model(const std::string& id, const std::string& type,
                        const std::vector<std::string>& inputs, const Dict& numbers,
                        const std::string& repr) {
+  writing([&] { store_model(id, type, inputs, numbers, repr); return 0; });
+}
+
+void Writer::store_model(const std::string& id, const std::string& type,
+                         const std::vector<std::string>& inputs, const Dict& numbers,
+                         const std::string& repr) {
   need_open();
   need(model_, "E16", "models belong to model files (gamut.create_model)");
   need(legal_netcdf_name(id) && !reserved_name(id), "E8", "\"" + id + "\" is not a legal model id");

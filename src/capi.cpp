@@ -1056,13 +1056,10 @@ int gamut_notes(const gamut_file* f, gamut_strings** keys, gamut_strings** kinds
         case gamut_core::AttrValue::Kind::Str: t.push_back("text"); v.push_back(kv.second.as_text()); break;
         case gamut_core::AttrValue::Kind::Int: t.push_back("int"); v.push_back(std::to_string(kv.second.as_int())); break;
         case gamut_core::AttrValue::Kind::Bool: t.push_back("bool"); v.push_back(kv.second.as_bool() ? "1" : "0"); break;
-        case gamut_core::AttrValue::Kind::Float: {
-          char buf[40];
-          std::snprintf(buf, sizeof buf, "%.17g", kv.second.as_float());
+        case gamut_core::AttrValue::Kind::Float:
           t.push_back("float");
-          v.push_back(buf);
+          v.push_back(gamut_core::internal::format_f64_17(kv.second.as_float()));
           break;
-        }
       }
     }
     *keys = strings(std::move(k));

@@ -231,7 +231,7 @@ class File {
   // Both refuse a file that has failed, and a failure of either makes it one.
   void flush();
   void close();
-  // True once HDF5 could not close a dataset or flush or close the file:
+  // True once HDF5 could not write or close a dataset or flush or close the file:
   // what the file holds is then unknown and it cannot be finished. It is
   // not flushed and no link is removed from it afterwards (HDF5 walks the
   // open ids in both); all that is left is to release it. HDF5 frees
@@ -361,6 +361,11 @@ class File {
   std::string dataset_path(hid_t object) const;
 
   void need_not_failed() const;
+  // Notes what H5Dwrite returned: a write that failed leaves the file failed.
+  bool written(herr_t status) {
+    if (status < 0) failed_ = true;
+    return status >= 0;
+  }
 
   Id id_;
   mutable bool failed_ = false;

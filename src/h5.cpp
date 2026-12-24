@@ -1396,8 +1396,8 @@ void File::write(const std::string& path, DType mem,
          "\"" + path + "\": the block is outside the dataset");
     memspace = Id(H5Screate_simple(rank, count.data(), nullptr));
   }
-  need(H5Dwrite(dset.get(), memory_type(mem), memspace.get(), space.get(),
-                H5P_DEFAULT, data) >= 0,
+  need(written(H5Dwrite(dset.get(), memory_type(mem), memspace.get(), space.get(),
+                        H5P_DEFAULT, data)),
        "cannot write \"" + path + "\"");
   chunks_.after_write(path, start, count);
 }
@@ -1426,8 +1426,8 @@ void File::write_strings(const std::string& path, hsize_t start,
                            &count, nullptr) >= 0,
        "\"" + path + "\": the strings lie outside the dataset");
   Id memspace(H5Screate_simple(1, &count, nullptr));
-  need(H5Dwrite(dset.get(), type.get(), memspace.get(), space.get(),
-                H5P_DEFAULT, buffer.data()) >= 0,
+  need(written(H5Dwrite(dset.get(), type.get(), memspace.get(), space.get(),
+                        H5P_DEFAULT, buffer.data())),
        "cannot write \"" + path + "\"");
   chunks_.after_write(path, {start}, {count});
 }

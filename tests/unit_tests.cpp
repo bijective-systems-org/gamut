@@ -1,5 +1,6 @@
 // Unit tests of the core's internals.  Each test states what the spec
 // decides and checks it; the corpus checks whole files.
+#include <clocale>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -145,9 +146,50 @@ void test_concept_paths() {
   CHECK(concept_path("").empty());
 }
 
+// A program may set a locale with a decimal comma (Qt does, from the user's
+// settings); numbers read and written as text keep the point.
+void test_numbers_in_a_comma_locale() {
+  using gamut_core::internal::format_f64;
+  using gamut_core::internal::format_f64_17;
+  using gamut_core::internal::parse_f64;
+  auto numbers = [] {
+    CHECK(format_f64(0.25) == "0.25" && format_f64(-1.5e-300) == "-1.5e-300" && format_f64(3.0) == "3");
+    CHECK(format_f64(INFINITY) == "inf" && format_f64(-INFINITY) == "-inf" && format_f64(NAN) == "nan");
+    CHECK(format_f64_17(0.975) == "0.97499999999999998" && format_f64_17(-INFINITY) == "-inf");
+    double v = 0.0;
+    CHECK(parse_f64("0.975", &v) && v == 0.975);
+    CHECK(parse_f64("-2.5e-3", &v) && v == -0.0025);
+    CHECK(parse_f64("4.9406564584124654e-324", &v) && v > 0.0);
+    CHECK(parse_f64("1e999", &v) && std::isinf(v));
+    for (const char* bad : {"", "-", "x", "0,975", "0.975x", "1.2.3"}) CHECK(!parse_f64(bad, &v));
+  };
+  numbers();
+  const std::string before = std::setlocale(LC_ALL, nullptr);
+  const char* set = nullptr;
+  for (const char* name : {"de_DE.UTF-8", "de_DE.utf8", "fr_FR.UTF-8", "de-DE", "German_Germany.1252"}) {
+    if (set == nullptr) set = std::setlocale(LC_ALL, name);
+  }
+  if (set == nullptr || std::localeconv()->decimal_point[0] != ',') {
+    std::printf("SKIPPED: the comma-locale test, as this machine has no de_DE or fr_FR locale\n");
+  } else {
+    numbers();
+  }
+  std::setlocale(LC_ALL, before.c_str());
+}
+
 void test_capi_basics() {
   CHECK(std::strcmp(gamut_format(), "gamut/1") == 0);
   CHECK(std::strlen(gamut_version()) > 0);
+
+  // A value given over a dictionary that holds entries would discard them.
+  gamut_tree* tree = nullptr;
+  gamut_error e{};
+  CHECK(gamut_tree_new(&tree, &e) == 0);
+  CHECK(gamut_tree_set_int(tree, "dense/kernel", 1, &e) == 0);
+  CHECK(gamut_tree_set_int(tree, "dense", 2, &e) != 0 && std::strcmp(e.rule, "E18") == 0);
+  CHECK(gamut_tree_set_dict(tree, "dense", &e) != 0);
+  CHECK(gamut_tree_set_int(tree, "dense/kernel", 3, &e) == 0);   // a value may still be replaced
+  gamut_tree_free(tree);
 }
 
 void test_h5_roundtrip() {
@@ -496,6 +538,7 @@ int main() {
       {"leading_chunk", test_leading_chunk},
       {"concept_paths", test_concept_paths},
       {"format_f64", test_format_f64},
+      {"comma_locale", test_numbers_in_a_comma_locale},
       {"capi", test_capi_basics},
       {"h5", test_h5_roundtrip},
       {"existing_file", test_create_preserves_existing_file},

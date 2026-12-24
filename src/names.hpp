@@ -69,6 +69,10 @@ bool iso8601_utc(const std::string& s);
 // The shortest of 15, 16 and 17 significant digits that reads back as v
 // ("0.3", "200", "1e-07"), and "nan", "inf", "-inf".
 std::string format_f64(double v);
+// v to 17 significant digits, as notes and quantile keys are given.
+std::string format_f64_17(double v);
+// strtod over the whole of `text`, with a decimal point in every locale.
+bool parse_f64(const std::string& text, double* out);
 std::string format_i64(std::int64_t v);
 
 std::string basename(const std::string& path);

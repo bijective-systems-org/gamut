@@ -161,11 +161,11 @@ class Writer {
   // Writes every staged partial chunk.  Reading through the same handle
   // flushes first.  When appending, the runs reach the file on close.
   //
-  // add_runs, flush and close write to the disk.  When one of them finds
-  // that HDF5 could not write the file out (a full disk is the usual
-  // reason), the file cannot be finished: the writer releases it, removes
-  // the new file or the copy an append was writing, and the error says
-  // which.  Every later call but abandon repeats that error.
+  // add_runs, set_mesh, add_model, set_private, flush and close write to the
+  // disk.  When one of them finds that HDF5 could not write the file out (a
+  // full disk is the usual reason), the file cannot be finished: the writer
+  // releases it, removes the new file or the copy an append was writing, and
+  // the error says which.  Every later call but abandon repeats that error.
   void flush();
   void close();
   // A fingerprint of a geometry as it would be stored: points at the
@@ -186,6 +186,11 @@ class Writer {
 
   void need_open() const;
   std::int64_t commit(const Batch& batch, bool check_only);
+  void store_mesh(const Geometry& g);
+  void store_model(const std::string& id, const std::string& type,
+                   const std::vector<std::string>& inputs, const Dict& numbers,
+                   const std::string& repr);
+  void store_private(const std::string& name, const std::vector<unsigned char>& bytes);
   void write_pending();
   void finish();
   // Runs a step that writes to the disk, and gives the file up if HDF5

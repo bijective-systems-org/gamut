@@ -1,10 +1,15 @@
 #include "names.hpp"
 
 #include <cctype>
+#include <clocale>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <locale.h>
+#if defined(__APPLE__)
+#include <xlocale.h>
+#endif
 
 namespace gamut_core {
 namespace internal {
@@ -186,6 +191,24 @@ bool iso8601_utc(const std::string& s) {
   return zone == "Z" || zone == "+00:00" || zone == "-00:00";
 }
 
+namespace {
+
+// printf writes the decimal mark of the process's locale, a comma in
+// Germany. Every other character it writes of a finite number is one of these.
+std::string with_point(const std::string& written) {
+  std::string out;
+  for (const char c : written) {
+    if (std::strchr("0123456789+-e", c) != nullptr) {
+      out += c;
+    } else if (out.empty() || out.back() != '.') {   // a mark may take several bytes
+      out += '.';
+    }
+  }
+  return out;
+}
+
+}  // namespace
+
 std::string format_f64(double v) {
   if (std::isnan(v)) return "nan";
   if (std::isinf(v)) return v > 0 ? "inf" : "-inf";
@@ -196,7 +219,29 @@ std::string format_f64(double v) {
     std::snprintf(buffer, sizeof(buffer), "%.*g", digits, v);
     if (std::strtod(buffer, nullptr) == v) break;
   }
-  return std::string(buffer);
+  return with_point(buffer);
+}
+
+std::string format_f64_17(double v) {
+  char buffer[64];
+  std::snprintf(buffer, sizeof(buffer), "%.17g", v);
+  return std::isfinite(v) ? with_point(buffer) : std::string(buffer);
+}
+
+bool parse_f64(const std::string& text, double* out) {
+#if defined(_WIN32)
+  static const _locale_t c = _create_locale(LC_ALL, "C");
+#else
+  static const locale_t c = newlocale(LC_ALL_MASK, "C", static_cast<locale_t>(nullptr));
+#endif
+  if (text.empty() || c == nullptr) return false;
+  char* end = nullptr;
+#if defined(_WIN32)
+  *out = _strtod_l(text.c_str(), &end, c);
+#else
+  *out = strtod_l(text.c_str(), &end, c);
+#endif
+  return end == text.c_str() + text.size();
 }
 
 std::string format_i64(std::int64_t v) {
