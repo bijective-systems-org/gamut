@@ -27,7 +27,9 @@ for you to fill in, and stops:
 - `fields.csv`: the units of each array, and of the coordinates.
 
 Once they are filled in, the same command writes the study. Every problem
-it finds is listed at once, with the file it concerns.
+it finds is listed at once, with the file it concerns. Both tables are
+UTF-8. `--parameters` and `--fields` name tables kept elsewhere; the files
+in `parameters.csv` are always those of the folder imported.
 
 ## From Python
 
@@ -62,8 +64,11 @@ written back: ['run_000.vtu', 'run_001.vtu', 'run_002.vtu']
   transient runs ([time series](05-time-series.md)).
 - An array of three components becomes a vector of three fields (`U_x`,
   `U_y`, `U_z`), declared as one vector.
-- An integer array becomes a mesh label, such as a zone or a patch; on one
-  mesh it must be the same in every run.
+- An integer array, one value per node or cell, becomes a mesh label, such
+  as a zone or a patch; on one mesh it must be the same in every run.
+- An array's name becomes a name in the study, which holds no spaces:
+  rename an array such as `Static Pressure` in the VTK files, or skip it.
+- A file VTK cannot read whole, such as an incomplete copy, is refused.
 - Runs with the same cells share [one mesh](02-one-mesh.md), its geometry
   stored once if it never moves and once per run if it does.
 - Runs with different cells, each meshed on its own, keep a mesh each: a

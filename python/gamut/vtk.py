@@ -52,15 +52,20 @@ import argparse
 import csv
 import json
 import os
+import re
+import shutil
 import sys
+import tempfile
 from typing import Any
 
 import numpy as np
 import pandas as pd
 import pyvista as pv
+from vtkmodules.vtkCommonCore import vtkOutputWindow, vtkStringOutputWindow
 
 import gamut
 from gamut._notice import shown as _text
+from gamut.cli import _csv_lines, _float, _repeated, _say
 
 VTK_SUFFIXES = (".vtu", ".vtp", ".vtk")
 PARAMETER_ROLES = {"design", "condition", "time"}
@@ -90,6 +95,8 @@ def from_pyvista(mesh: Any) -> dict[str, Any]:
     """A PyVista mesh as plain arrays: points, cells (types, offsets,
     connectivity) in the spec's cell types, and its point and cell arrays.
     Voxels and pixels become hexahedra and quadrilaterals."""
+    if not isinstance(mesh, pv.DataSet):
+        raise Problems([f"a {type(mesh).__name__} is not one mesh; give each block a file of its own"])
     grid = mesh if isinstance(mesh, pv.UnstructuredGrid) else mesh.cast_to_unstructured_grid()
     types = np.array(grid.celltypes, dtype=np.uint8)
     offsets = np.asarray(grid.cell_offsets if hasattr(grid, "cell_offsets") else grid.offset,
@@ -107,6 +114,60 @@ def from_pyvista(mesh: Any) -> dict[str, Any]:
             "cells": (types, offsets, connectivity),
             "point_data": {k: np.asarray(grid.point_data[k]) for k in grid.point_data.keys()},
             "cell_data": {k: np.asarray(grid.cell_data[k]) for k in grid.cell_data.keys()}}
+
+
+def _read(folder: str, file: str, notes: list[str] | None = None) -> Any:
+    """One VTK file, whole: VTK reports a file cut short beside the grid it
+    returns, whose missing values are then whatever memory held."""
+    path = os.path.join(folder, file)
+    before, said = vtkOutputWindow.GetInstance(), vtkStringOutputWindow()
+    vtkOutputWindow.SetInstance(said)
+    try:
+        with tempfile.TemporaryDirectory() as scratch:
+            whole = path
+            if _cut_in_a_line(path):
+                # VTK takes a number the file ends in as its last, and says
+                # nothing of those that are missing, unless a line end follows.
+                whole = os.path.join(scratch, "ended.vtk")
+                shutil.copyfile(path, whole)
+                with open(whole, "ab") as fh:
+                    fh.write(b"\n")
+                if notes is not None:
+                    notes.append(f"{file} ends without a line end; if its copy was cut short, its "
+                                 "last number is wrong")
+            mesh = pv.read(whole)
+    except Exception as e:                        # a file PyVista cannot read, whatever it raises
+        raise Problems([f"{file}: cannot be read ({_first(said.GetOutput()) or e})"]) from None
+    finally:
+        vtkOutputWindow.SetInstance(before)
+    text = said.GetOutput()
+    if "error" in text.lower():
+        raise Problems([f"{file}: VTK could not read it whole ({_first(text)}); copy or write the "
+                        "file again"])
+    if text.strip() and notes is not None:
+        notes.append(f"{file}: VTK says: {_first(text)}")
+    if not isinstance(mesh, pv.DataSet):
+        raise Problems([f"{file}: holds a {type(mesh).__name__}, not one mesh; give each block a "
+                        "file of its own"])
+    return from_pyvista(mesh)
+
+
+def _cut_in_a_line(path: str) -> bool:
+    """Whether a legacy ASCII file ends in the middle of a line."""
+    if not path.lower().endswith(".vtk"):
+        return False
+    with open(path, "rb") as fh:
+        head = [fh.readline(1024) for _ in range(3)]
+        if head[2].strip().upper() != b"ASCII":
+            return False
+        fh.seek(-1, os.SEEK_END)
+        return not fh.read(1).isspace()
+
+
+def _first(text: str) -> str:
+    """The first message in VTK's output, without the object and line it comes from."""
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    return re.sub(r"^\w+ \([0-9A-Fa-fx]+\): ", "", lines[1] if len(lines) > 1 else "".join(lines))
 
 
 def to_pyvista(study: gamut.Study, row: int) -> pv.UnstructuredGrid:
@@ -148,54 +209,69 @@ def _pad3(points: np.ndarray) -> np.ndarray:
 def read_parameters(path: str) -> tuple[pd.DataFrame, dict[str, str], dict[str, str], list[str]]:
     """The parameters CSV: its runs, each column's units and role, and the
     problems found (all of them, each naming its line and column)."""
-    problems: list[str] = []
-    try:
-        raw = pd.read_csv(path, header=None, dtype=str, keep_default_na=False)
-    except (pd.errors.ParserError, pd.errors.EmptyDataError, UnicodeDecodeError) as e:
-        return pd.DataFrame(), {}, {}, [f"{path}: not a readable CSV table ({e})"]
-    if raw.shape[0] < 2 or raw.iloc[0, 0].strip() != "file" or raw.iloc[1, 0].strip() != "units":
+    lines, problems = _table(path)
+    if problems:
+        return pd.DataFrame(), {}, {}, problems
+    if len(lines) < 2 or lines[0][1][0] != "file" or lines[1][1][0].strip() != "units":
         return pd.DataFrame(), {}, {}, [f"{path}: line 1 starts with `file` and line 2 with "
                                         "`units`"]
-    columns = [c.strip() for c in raw.iloc[0]]
-    units = {c: raw.iloc[1, j].strip() for j, c in enumerate(columns)}
+    columns = lines[0][1]
+    units = {c: v.strip() for c, v in zip(columns, lines[1][1])}
     first = 2
     roles: dict[str, str] = {}
-    if raw.shape[0] > 2 and raw.iloc[2, 0].strip() == "role":
-        roles = {c: raw.iloc[2, j].strip() for j, c in enumerate(columns) if raw.iloc[2, j].strip()}
+    if len(lines) > 2 and lines[2][1][0].strip() == "role":
+        roles = {c: v.strip() for c, v in zip(columns, lines[2][1]) if v.strip()}
         first = 3
-    runs = raw.iloc[first:].reset_index(drop=True)
-    runs.columns = columns
-    if len(set(columns)) != len(columns):
-        problems.append(f"{path}: a column name appears twice")
-    for j, c in enumerate(columns):
-        for i, v in enumerate(runs[c]):
+    runs = pd.DataFrame([cells for _, cells in lines[first:]], columns=columns, dtype=object)
+    runs.attrs["lines"] = [n for n, _ in lines[first:]]
+    for c in columns:
+        for n, v in zip(runs.attrs["lines"], runs[c]):
             if v.strip() == "":
-                problems.append(f"{path}: line {first + i + 1}, column {c}: blank")
+                problems.append(f"{path}: line {n}, column {c}: blank")
     return runs, units, roles, problems
 
 
-def read_fields(path: str) -> dict[str, str]:
+def _table(path: str) -> tuple[list[tuple[int, list[str]]], list[str]]:
+    """A CSV's lines with their numbers, each as long as the first, whose names
+    are stripped and stand once; and the problems that keep it from being read."""
     try:
-        table = pd.read_csv(path, dtype=str, keep_default_na=False)
-    except (pd.errors.ParserError, pd.errors.EmptyDataError, UnicodeDecodeError) as e:
-        raise Problems([f"{path}: not a readable CSV table ({e})"]) from None
-    if list(table.columns[:2]) != ["name", "units"]:
-        raise Problems([f"{path}: the header is `name,units`"])
-    return {n.strip(): u.strip() for n, u in zip(table["name"], table["units"])}
+        lines = [(n, cells) for n, cells in _csv_lines(path) if len(cells) > 1 or cells[0].strip()]
+    except (csv.Error, UnicodeDecodeError) as e:
+        return [], [f"{path}: not a readable CSV table in UTF-8 ({e})"]
+    if not lines:
+        return [], [f"{path}: is empty"]
+    columns = [c.strip() for c in lines[0][1]]
+    problems = [f"{path}: the column {c!r} is given twice" for c in _repeated(columns)]
+    problems += [f"{path}: line {n} has {len(cells)} cells, and the header {len(columns)}"
+                 for n, cells in lines[1:] if any(c.strip() for c in cells[len(columns):])]
+    width = len(columns)
+    return [(lines[0][0], columns)] + [(n, (cells + [""] * width)[:width]) for n, cells in lines[1:]], \
+        problems
 
 
-def write_templates(folder: str, files: list[str], arrays: list[str]) -> list[str]:
+def read_fields(path: str) -> dict[str, str]:
+    lines, problems = _table(path)
+    if not problems and lines[0][1][:2] != ["name", "units"]:
+        problems = [f"{path}: the header is `name,units`"]
+    names = [cells[0].strip() for _, cells in lines[1:]]
+    problems += [f"{path}: {name} is given twice" for name in _repeated(names)]
+    if problems:
+        raise Problems(problems)
+    return {name: cells[1].strip() for name, (_, cells) in zip(names, lines[1:])}
+
+
+def write_templates(folder: str, files: list[str], arrays: list[str],
+                    parameters: str | None = None, fields: str | None = None) -> list[str]:
+    """Writes the tables that do not exist, those beside the runs unless named."""
     written = []
-    p = os.path.join(folder, "parameters.csv")
-    if not os.path.exists(p):
-        with open(p, "w") as fh:
-            fh.write("file\nunits\n" + "".join(f"{f}\n" for f in files))
-        written.append(p)
-    q = os.path.join(folder, "fields.csv")
-    if not os.path.exists(q):
-        with open(q, "w") as fh:
-            fh.write("name,units\ncoordinates,\n" + "".join(f"{a},\n" for a in arrays))
-        written.append(q)
+    for path, rows in ((parameters or os.path.join(folder, "parameters.csv"),
+                        [["file"], ["units"]] + [[f] for f in files]),
+                       (fields or os.path.join(folder, "fields.csv"),
+                        [["name", "units"], ["coordinates", ""]] + [[a, ""] for a in arrays])):
+        if not os.path.exists(path):
+            with open(path, "w", newline="", encoding="utf-8") as fh:
+                csv.writer(fh, lineterminator=os.linesep).writerows(rows)
+            written.append(path)
     return written
 
 
@@ -206,29 +282,34 @@ def import_folder(folder: str, out: str, parameters: str | None = None,
                   fields: str | None = None, skip: tuple[str, ...] = (),
                   round_bits: int | None = None) -> dict[str, Any]:
     """Imports a folder of VTK runs; returns a report. Raises Problems
-    with every problem found before anything is written."""
+    with every problem found before anything is written. The files the
+    parameters CSV names are in `folder`, wherever the CSV is."""
     # Hidden files are not runs: macOS writes "._name.vtu" beside each file
     # on drives it cannot keep its metadata on.
     found = sorted(f for f in os.listdir(folder)
                    if f.lower().endswith(VTK_SUFFIXES) and not f.startswith("."))
+    named = [f"{p}: does not exist" for p in (parameters, fields) if p and not os.path.exists(p)]
+    if named:
+        raise Problems(named)
     parameters = parameters or os.path.join(folder, "parameters.csv")
     fields = fields or os.path.join(folder, "fields.csv")
     if not os.path.exists(parameters) or not os.path.exists(fields):
         if not found:
             raise Problems([f"{folder}: no .vtu, .vtp or .vtk files"])
-        first = from_pyvista(pv.read(os.path.join(folder, found[0])))
+        first = _read(folder, found[0])
         data = {**first["point_data"], **first["cell_data"]}
         # Float arrays need units; integer arrays become mesh labels.
         arrays = sorted(k for k, v in data.items() if v.dtype.kind == "f" and k not in skip)
-        written = write_templates(folder, found, arrays)
+        written = write_templates(folder, found, arrays, parameters, fields)
         return {"ok": False, "templates": written,
                 "next": "fill in the units (and parameter values), then run import again"}
 
     runs, units, roles, problems = read_parameters(parameters)
-    base = os.path.dirname(os.path.abspath(parameters))
     files = list(runs["file"]) if "file" in runs else []
-    missing = [f for f in files if not os.path.exists(os.path.join(base, f))]
-    problems += [f"{parameters}: {f} does not exist" for f in missing]
+    if problems and not files:
+        raise Problems(problems)
+    problems += [f"{parameters}: {f} does not exist in {folder}" for f in files
+                 if f.strip() and not os.path.exists(os.path.join(folder, f))]
     left_out = sorted(set(found) - {os.path.basename(f) for f in files})
     field_units = read_fields(fields)
 
@@ -237,14 +318,24 @@ def import_folder(folder: str, out: str, parameters: str | None = None,
     for c in runs.columns[1:] if len(runs.columns) else []:
         role = roles.get(c, "")
         given = runs[c][runs[c].str.strip() != ""]          # blanks are reported above
-        numeric = len(given) > 0 and pd.to_numeric(given, errors="coerce").notna().all()
+        text = pd.to_numeric(given, errors="coerce").isna()
+        numeric = len(given) > 0 and not text.any()
+        # The first cell that makes the column text, which may be a slip in a number.
+        slip = "" if numeric or not len(given) else \
+            f" (line {runs.attrs['lines'][text.idxmax()]} holds \"{given[text.idxmax()]}\")"
         if role in LABEL_ROLES or (not role and not numeric):
             if units.get(c):
-                problems.append(f"{parameters}: column {c} is a label and takes no units")
+                problems.append(f"{parameters}: column {c} is a label and takes no units" +
+                                ("" if role else slip))
             label_cols[c] = role or "categorical"
         elif role in PARAMETER_ROLES or (not role and numeric):
             if not numeric:
-                problems.append(f"{parameters}: column {c} has role {role} but holds text")
+                problems.append(f"{parameters}: column {c} has role {role} but holds text{slip}")
+            for n, v in zip(runs.attrs["lines"], runs[c]) if numeric else ():
+                try:
+                    _float(v.strip() or "0")                     # a blank is reported above
+                except ValueError as e:
+                    problems.append(f"{parameters}: line {n}, column {c}: {e}")
             if not units.get(c):
                 problems.append(f"{parameters}: column {c} needs units (`1` when dimensionless)")
             param_cols[c] = role or "design"
@@ -261,7 +352,8 @@ def import_folder(folder: str, out: str, parameters: str | None = None,
 
     # First pass: the same arrays everywhere; one mesh or a mesh per run;
     # is the geometry fixed?
-    first = from_pyvista(pv.read(os.path.join(base, files[0])))
+    notes: list[str] = []
+    first = _read(folder, files[0], notes)
     types0, offsets0, conn0 = first["cells"]
     if (types0 == 42).any():
         problems.append(f"{files[0]}: polyhedra (VTK 42) are not in version 1; export "
@@ -277,7 +369,11 @@ def import_folder(folder: str, out: str, parameters: str | None = None,
     fixed_geometry = True
     one_mesh = True          # the same cells in every run; otherwise a mesh per run
     for f in files[1:]:
-        run = from_pyvista(pv.read(os.path.join(base, f)))
+        try:
+            run = _read(folder, f, notes)
+        except Problems as e:
+            problems += e.problems
+            continue
         t, o, c = run["cells"]
         other = sorted(set(int(x) for x in np.unique(t)) - SPEC_CELLS)
         if other:
@@ -312,7 +408,6 @@ def import_folder(folder: str, out: str, parameters: str | None = None,
     label_source: dict[str, tuple[str, str]] = {}
     split: dict[tuple[str, str], list[str]] = {}
     origin: dict[str, str] = {}          # stored name -> the VTK array it comes from
-    notes: list[str] = []
 
     def claim(stored: str, where: str, name: str) -> None:
         # Names are unique in a file: two arrays giving one name is refused.
@@ -334,6 +429,10 @@ def import_folder(folder: str, out: str, parameters: str | None = None,
             notes.append(f"the cell array {name} is stored as {stored} beside the point array "
                          f"{name}")
         if v.dtype.kind in "iu":
+            if v.ndim != 1:
+                problems.append(f"array {name}: {v.shape[1]} integers per {where}, and a mesh label "
+                                "is one (spec section 4.3); give them as floats, or --skip it")
+                continue
             if not labels_fixed[(where, name)]:
                 problems.append(f"array {name}: integers that change between runs; give them as "
                                 "floats, or --skip it")
@@ -401,10 +500,10 @@ def import_folder(folder: str, out: str, parameters: str | None = None,
                                labels={k: arrays[label_source[k]] for k in mesh_labels},
                                n_nodes=None if fixed_geometry else len(first["points"]))
             for i, f in enumerate(files):
-                run = first if i == 0 else from_pyvista(pv.read(os.path.join(base, f)))
+                run = first if i == 0 else _read(folder, f)
                 values: dict[str, Any] = {"file": f}
                 for c in param_cols:
-                    values[c] = float(runs[c][i])
+                    values[c] = _float(runs[c][i])
                 for c in label_cols:
                     values[c] = runs[c][i]
                 data: dict[str, np.ndarray] = {}
@@ -531,8 +630,10 @@ def main(argv: list[str] | None = None) -> int:
                                    tuple(s for s in a.skip.split(",") if s), a.round_bits)
         else:
             report = export_study(a.study, a.folder)
-    except (Problems, gamut.GamutError) as exc:
-        problems = exc.problems if isinstance(exc, Problems) else [str(exc)]
+    except (Problems, gamut.GamutError, OSError) as exc:
+        problems = exc.problems if isinstance(exc, Problems) else \
+            [f"{exc.filename}: {exc.strerror}"] if isinstance(exc, OSError) and exc.filename else \
+            [str(exc)]
         if a.json:
             print(json.dumps({"ok": False, "problems": problems}, indent=1))
         else:
@@ -546,19 +647,19 @@ def main(argv: list[str] | None = None) -> int:
     if a.json:
         print(json.dumps(report, indent=1))
     elif "templates" in report:
-        print(_text("wrote " + " and ".join(report["templates"]) + "; " + report["next"]))
+        _say("wrote " + " and ".join(report["templates"]) + "; " + report["next"])
     elif a.command == "import":
         geometry = {"fixed": "one fixed geometry", "per run": "a geometry per run"}.get(
             report["geometry"], report["geometry"])
-        print(_text(f"{report['file']}: {_counted(report['rows'], 'run')}, {geometry}, "
-                    f"{_counted(len(report['fields']), 'field')}, "
-                    f"{_counted(len(report['mesh_labels']), 'mesh label')}"))
+        _say(f"{report['file']}: {_counted(report['rows'], 'run')}, {geometry}, "
+             f"{_counted(len(report['fields']), 'field')}, "
+             f"{_counted(len(report['mesh_labels']), 'mesh label')}")
         for line in report["notes"] + [f"left out (not in the CSV): {f}" for f in report["left_out"]]:
-            print(_text(f"  {line}"))
+            _say(f"  {line}")
         for line in report["findings"]:
-            print(_text(f"  {line}"))
+            _say(f"  {line}")
     else:
-        print(_text(f"{report['folder']}: {_counted(len(report['files']), 'file')}, parameters.csv, fields.csv"))
+        _say(f"{report['folder']}: {_counted(len(report['files']), 'file')}, parameters.csv, fields.csv")
     if "templates" in report:
         return 2
     return 0 if report.get("ok") else 1
