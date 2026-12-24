@@ -88,6 +88,16 @@ inline std::vector<const char*> pointers(const std::vector<std::string>& items) 
   return out;
 }
 
+// Whether an array of this shape holds n values.
+inline bool holds(const std::vector<int64_t>& shape, size_t n) {
+  uint64_t product = 1;
+  for (const int64_t d : shape) {
+    if (d < 0 || (d > 0 && product > UINT64_MAX / static_cast<uint64_t>(d))) return false;
+    product *= static_cast<uint64_t>(d);
+  }
+  return product == n;
+}
+
 template <class T> constexpr int dtype();
 template <> constexpr int dtype<double>() { return GAMUT_FLOAT64; }
 template <> constexpr int dtype<float>() { return GAMUT_FLOAT32; }
@@ -385,16 +395,20 @@ class Study {
     if (columns.empty()) throw Error("E5", "add_runs needs at least one column");
     int64_t n = -1;
     // Runs: a column's length, an array's first axis.
-    auto runs = [](const auto& v) -> int64_t {
+    auto runs = [](const std::string& name, const auto& v) -> int64_t {
       using V = std::decay_t<decltype(v)>;
       if constexpr (std::is_same_v<V, Array<double>> || std::is_same_v<V, Array<int64_t>>) {
+        // The core sees the runs and the count of values, never the other extents.
+        if (!v.shape.empty() && !detail::holds(v.shape, v.values.size()))
+          throw Error("E5", name + ": the array's shape does not hold its " +
+                                std::to_string(v.values.size()) + " values");
         return v.shape.empty() ? static_cast<int64_t>(v.values.size()) : v.shape[0];
       } else {
         return static_cast<int64_t>(v.size());
       }
     };
     for (const auto& [name, column] : columns) {
-      const int64_t m = std::visit(runs, column);
+      const int64_t m = std::visit([&, &name = name](const auto& v) { return runs(name, v); }, column);
       if (n >= 0 && m != n) throw Error("E5", "every column needs the same number of runs; " + name + " has " +
                                               std::to_string(m) + ", not " + std::to_string(n));
       n = m;

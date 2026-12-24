@@ -725,6 +725,13 @@ void test_arrays() {
     CHECK(refused([&] {
             s.add_runs({{"mach", std::vector<double>{0.8, 0.9}}, {"wall_t", sideways}, {"plies", plies}});
           }) != "");
+    // So is one whose shape does not hold its values, though the runs and the count fit.
+    for (const std::vector<int64_t>& shape : {std::vector<int64_t>{2, 2}, {2, -3}, {2, 3, 2}, {2}}) {
+      gamut::Array<double> misshapen{shape, {1, 2, 3, 4, 5, 6}};
+      CHECK(refused([&] {
+              s.add_runs({{"mach", std::vector<double>{0.8, 0.9}}, {"wall_t", misshapen}, {"plies", plies}});
+            }) == "E5");
+    }
   }
   const auto s = gamut::open("arrays.gamut");
   CHECK(s.names("arrays") == (std::vector<std::string>{"plies", "wall_t"}));
