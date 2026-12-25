@@ -668,3 +668,72 @@ def test_a_mesh_whose_cells_name_nodes_it_lacks_is_not_exported(tmp_path):
     with pytest.raises(gamut.GamutError, match="E10.*names node 1000000000"):
         gamut_vtk.export_study(p, str(tmp_path / "out"))
     assert not list(tmp_path.glob("out/*.vtu"))
+
+
+def write_in_pieces(folder, name, pieces, inside="", ghost_level=0):
+    """One run as a parallel writer leaves it: a file per piece, and the .pvtu that names them."""
+    os.makedirs(os.path.join(folder, inside), exist_ok=True)
+    sources = [f"{inside}{name}_{i}.vtu" for i in range(len(pieces))]
+    for source, grid in zip(sources, pieces):
+        grid.save(os.path.join(folder, source))
+    arrays = {where: "".join(f'<PDataArray type="{t}" Name="{k}"/>' for k, v in data.items()
+                             for t in ["UInt8" if v.dtype == np.uint8 else "Float64"])
+              for where, data in (("Point", pieces[0].point_data), ("Cell", pieces[0].cell_data))}
+    with open(os.path.join(folder, f"{name}.pvtu"), "w") as fh:
+        fh.write('<VTKFile type="PUnstructuredGrid" version="1.0" byte_order="LittleEndian" header_type="UInt32">'
+                 f'<PUnstructuredGrid GhostLevel="{ghost_level}"><PPointData>{arrays["Point"]}</PPointData>'
+                 f'<PCellData>{arrays["Cell"]}</PCellData>'
+                 '<PPoints><PDataArray type="Float64" Name="Points" NumberOfComponents="3"/></PPoints>' +
+                 "".join(f'<Piece Source="{s}"/>' for s in sources) + "</PUnstructuredGrid></VTKFile>")
+    return sources
+
+
+def halves(run):
+    right = square(p=np.arange(4.0) + 10 * run + 4)
+    right.points[:, 0] += 1
+    return [square(p=np.arange(4.0) + 10 * run), right]
+
+
+@pytest.mark.parametrize("inside", ["", "parts/"])
+def test_the_pieces_of_a_parallel_file_are_not_runs(tmp_path, inside):
+    folder = tmp_path / "r"
+    pieces = [write_in_pieces(folder, f"run_{k}", halves(k), inside) for k in range(2)]
+    square(p=np.zeros(4)).save(folder / "whole.vtu")
+    out, table = tmp_path / "s.gamut", folder / "parameters.csv"
+    assert not gamut_vtk.import_folder(str(folder), str(out))["ok"]
+    assert table.read_text().split() == ["file", "units", "run_0.pvtu", "run_1.pvtu", "whole.vtu"]
+    (folder / "fields.csv").write_text("name,units\ncoordinates,m\np,Pa\n")
+    table.write_text("file,a\nunits,1\n" + "".join(f"{f},1\n" for f in pieces[0] + pieces[1][:1]))
+    assert refused(folder, out) == [
+        f"{', '.join(pieces[0])} are pieces of one run, run_0.pvtu; name that file in {table} instead",
+        f"{pieces[1][0]} is a piece of one run, run_1.pvtu; name that file in {table} instead"]
+    table.write_text("file,a\nunits,1\nrun_0.pvtu,1\nrun_1.pvtu,2\n")
+    assert gamut_vtk.import_folder(str(folder), str(out))["left_out"] == ["whole.vtu"]
+    with gamut.open(str(out)) as s:
+        assert s.get_field("p").tolist() == [[10.0 * k + i for i in range(8)] for k in range(2)]
+    os.remove(folder / pieces[1][1])                      # read as a run without a node
+    out.unlink()
+    assert "run_1.pvtu: VTK could not read it whole" in refused(folder, out)[0]
+
+
+def test_the_only_piece_of_a_parallel_file_is_a_run(tmp_path):
+    folder = tmp_path / "r"
+    for k in range(2):
+        write_in_pieces(folder, f"run_{k}", halves(k)[:1])
+    fill_tables(str(folder), ["run_0_0.vtu", "run_1_0.vtu"])
+    report = gamut_vtk.import_folder(str(folder), str(tmp_path / "s.gamut"))
+    assert report["ok"] and report["left_out"] == []
+
+
+def test_pieces_whose_parallel_file_is_not_read_are_refused(tmp_path):
+    folder = tmp_path / "r"
+    folder.mkdir()
+    for i in range(2):
+        pv.Plane(center=(i, 0, 0)).save(folder / f"run_{i}.vtp")
+    (folder / "run.pvtp").write_text('<VTKFile type="PPolyData"><PPolyData><Piece Source="run_0.vtp"/>'
+                                     '<Piece Source="run_1.vtp"/></PPolyData></VTKFile>')
+    says = "run_0.vtp, run_1.vtp are pieces of one run, run.pvtp; gamut-vtk does not read that file, so " \
+           "write the run as one file"
+    assert refused(folder, tmp_path / "s.gamut") == [says] and len(os.listdir(folder)) == 3
+    fill_tables(str(folder), ["run_0.vtp", "run_1.vtp"])
+    assert refused(folder, tmp_path / "s.gamut") == [says]

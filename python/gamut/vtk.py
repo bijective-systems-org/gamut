@@ -10,8 +10,10 @@ marking on stderr, once per file; `gamut-vtk --no-marking-notice ...` turns
 that off.
 
 `import` turns a folder of VTK runs (one .vtu, .vtp or legacy .vtk file per
-run) into one study file. It needs two small tables beside
-the runs; on the first call it writes them as templates and stops:
+run) into one study file. A run that a parallel program wrote in pieces is
+named by its .pvtu file, never by its pieces. The import needs two small
+tables beside the runs; on the first call it writes them as templates and
+stops:
 
   parameters.csv   one line per run: the file, then each parameter or label
 
@@ -58,7 +60,9 @@ import re
 import shutil
 import sys
 import tempfile
+import warnings
 from typing import Any
+from xml.etree import ElementTree
 
 import numpy as np
 import pandas as pd
@@ -71,6 +75,9 @@ from gamut._notice import shown as _text
 from gamut.cli import _csv_lines, _float, _repeated, _say
 
 VTK_SUFFIXES = (".vtu", ".vtp", ".vtk")
+# Parallel files, each naming the pieces of one run. PyVista reads the first three.
+PARALLEL_READ = (".pvtu", ".pvtr", ".pvti")
+PARALLEL_SUFFIXES = PARALLEL_READ + (".pvts", ".pvtp")
 PARAMETER_ROLES = {"design", "condition", "time"}
 LABEL_ROLES = {"group", "categorical", "status", "split"}
 AXES = ("x", "y", "z")
@@ -177,7 +184,14 @@ def _read(folder: str, file: str, notes: list[str] | None = None) -> Any:
                 if notes is not None:
                     notes.append(f"{file} ends without a line end; if its copy was cut short, its "
                                  "last number is wrong")
-            mesh = pv.read(whole)
+            with warnings.catch_warnings():
+                # An error of the reader itself, such as a piece that is missing, which PyVista
+                # keeps from VTK's output.
+                warnings.filterwarnings("error", r"(?s)The VTK reader .* raised an error")
+                mesh = pv.read(whole)
+    except UserWarning as e:
+        raise Problems([f"{file}: VTK could not read it whole ({_last(str(e))}); copy or write the "
+                        "file again"]) from None
     except Exception as e:                        # a file PyVista cannot read, whatever it raises
         raise Problems([f"{file}: cannot be read ({_first(said.GetOutput()) or e})"]) from None
     finally:
@@ -210,6 +224,53 @@ def _first(text: str) -> str:
     """The first message in VTK's output, without the object and line it comes from."""
     lines = [line.strip() for line in text.splitlines() if line.strip()]
     return re.sub(r"^\w+ \([0-9A-Fa-fx]+\): ", "", lines[1] if len(lines) > 1 else "".join(lines))
+
+
+def _last(text: str) -> str:
+    """The last line of a message, without the quotes around it."""
+    return text.strip().splitlines()[-1].strip().strip('"')
+
+
+def _parallel(folder: str, files: list[str]) -> dict[str, list[str]]:
+    """The parallel files in `folder` and beside `files`, each with the pieces it names;
+    all as paths from `folder`."""
+    out = {}
+    for inner in sorted({""} | {os.path.dirname(f) for f in files}):
+        if not os.path.isdir(os.path.join(folder, inner)):
+            continue                              # a file that does not exist is reported by its name
+        for name in sorted(os.listdir(os.path.join(folder, inner))):
+            if not name.lower().endswith(PARALLEL_SUFFIXES) or name.startswith("."):
+                continue
+            whole = os.path.join(inner, name)
+            try:
+                pieces = [p.get("Source") for p in ElementTree.parse(os.path.join(folder, whole)).iter("Piece")]
+            except (ElementTree.ParseError, OSError, ValueError, LookupError):
+                continue                          # damaged; VTK says so where it is named as a run
+            out[whole] = [os.path.normpath(os.path.join(inner, p)) for p in pieces if p]
+    return out
+
+
+def _pieces(folder: str, files: list[str], parallel: dict[str, list[str]]) -> dict[str, list[str]]:
+    """Which of `files` are pieces, by the parallel file that names them. The
+    only piece of its run is the run."""
+    named = {p.casefold(): (whole, p) for whole, pieces in parallel.items() if len(pieces) > 1
+             for p in pieces}
+    out: dict[str, list[str]] = {}
+    for f in files:
+        whole, piece = named.get(os.path.normpath(f).casefold(), ("", ""))
+        # Letters of another case name the same file only where the disk says so.
+        given, held = os.path.join(folder, f), os.path.join(folder, piece)
+        if whole and os.path.exists(given) and os.path.exists(held) and os.path.samefile(given, held):
+            out.setdefault(whole, []).append(f)
+    return out
+
+
+def _piece_problem(whole: str, pieces: list[str], parameters: str) -> str:
+    some = ", ".join(pieces[:3]) + (f" and {len(pieces) - 3} more" if len(pieces) > 3 else "")
+    held = f"{some} is a piece" if len(pieces) == 1 else f"{some} are pieces"
+    what_to_do = f"name that file in {parameters} instead" if whole.lower().endswith(PARALLEL_READ) else \
+        "gamut-vtk does not read that file, so write the run as one file"
+    return f"{held} of one run, {whole}; {what_to_do}"
 
 
 def _vector_arrays(study: gamut.Study) -> dict[tuple[str, str], str]:
@@ -387,6 +448,11 @@ def import_folder(folder: str, out: str, parameters: str | None = None,
     # on drives it cannot keep its metadata on.
     found = sorted(f for f in os.listdir(folder)
                    if f.lower().endswith(VTK_SUFFIXES) and not f.startswith("."))
+    # A run in pieces is offered as the file that names them, never as its pieces.
+    parallel = _parallel(folder, [])
+    pieces = _pieces(folder, found, parallel)
+    whole = {w for w, held in parallel.items() if w.lower().endswith(".pvtu") and held and held[0] not in found}
+    found = sorted((set(found) - {f for held in pieces.values() for f in held}) | set(pieces) | whole)
     named = [f"{p}: does not exist" for p in (parameters, fields) if p and not os.path.exists(p)]
     if named:
         raise Problems(named)
@@ -394,7 +460,11 @@ def import_folder(folder: str, out: str, parameters: str | None = None,
     fields = fields or os.path.join(folder, "fields.csv")
     if not os.path.exists(parameters) or not os.path.exists(fields):
         if not found:
-            raise Problems([f"{folder}: no .vtu, .vtp or .vtk files"])
+            raise Problems([f"{folder}: no .vtu, .vtp, .vtk or .pvtu files"])
+        unread = [_piece_problem(w, held, parameters) for w, held in pieces.items()
+                  if not w.lower().endswith(PARALLEL_READ)]
+        if unread:
+            raise Problems(unread)
         first = _read(folder, found[0])
         data = {**first["point_data"], **first["cell_data"]}
         # Float arrays need units; integer arrays become mesh labels.
@@ -409,6 +479,8 @@ def import_folder(folder: str, out: str, parameters: str | None = None,
         raise Problems(problems)
     files, missed = _in_folder(folder, parameters, files)
     problems += missed
+    problems += [_piece_problem(w, held, parameters)
+                 for w, held in _pieces(folder, files, _parallel(folder, files)).items()]
     # A name given in other letters is a file's own where the disk ignores case.
     imported = {os.path.basename(f) for f in files}
     respelled = {f.casefold() for f in imported - set(found) if os.path.exists(os.path.join(folder, f))}
@@ -773,7 +845,7 @@ def main(argv: list[str] | None = None) -> int:
                     help="do not print a marked file's portion marking on stderr when it opens")
     sub = ap.add_subparsers(dest="command", required=True)
     imp = sub.add_parser("import", help="a folder of VTK runs to one study file")
-    imp.add_argument("folder", help="the folder of runs, a .vtu, .vtp or .vtk file per run")
+    imp.add_argument("folder", help="the folder of runs, a .vtu, .vtp, .vtk or .pvtu file per run")
     imp.add_argument("-o", "--output", default=None,
                      help="the study file to write (default: the folder's name with .gamut)")
     imp.add_argument("--parameters", help="the runs' table (default: parameters.csv in the folder)")

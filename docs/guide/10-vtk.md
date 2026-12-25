@@ -18,7 +18,7 @@ come back as float64. Check the marking before sharing the VTK files.
 ## From the command line
 
 ```bash
-gamut-vtk import runs/ -o study.gamut      # .vtu, .vtp or legacy .vtk, one per run
+gamut-vtk import runs/ -o study.gamut      # .vtu, .vtp, legacy .vtk or .pvtu, one per run
 gamut-vtk export study.gamut back/         # one .vtu per run, and the two tables
 ```
 
@@ -76,7 +76,12 @@ written back: ['run_000.vtu', 'run_001.vtu', 'run_002.vtu']
   as a zone or a patch; on one mesh it must be the same in every run.
 - An array's name becomes a name in the study, which holds no spaces:
   rename an array such as `Static Pressure` in the VTK files, or skip it.
-- A file VTK cannot read whole, such as an incomplete copy, is refused.
+- A run that a parallel program wrote in pieces is one run: name its
+  `.pvtu` file in `parameters.csv`, as the table written for you does.
+  A piece named as a run is refused when the `.pvtu` is beside it or in
+  the folder imported.
+- A file VTK cannot read whole, such as an incomplete copy or a `.pvtu`
+  with a piece missing, is refused.
 - Results with one value per run, such as a drag coefficient, and VTK's
   field data are not imported: leave such columns out of
   `parameters.csv`. They cannot be added to the study later. To keep them,
