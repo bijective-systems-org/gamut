@@ -739,7 +739,7 @@ end
 % A getter reads what its name says: no value is rounded or cut to fit it.
 w = gamut.create(bad, 'writer', 'tests', 'mesh', 'shared', 'per', 'fixed', ...
     'coordinates', struct('units', 'm', 'axes', 2), 'parameters', struct('n', struct('units', '1', 'dtype', 'int64')), ...
-    'meshLabels', struct('zone', struct('at', 'node')), 'scalars', struct('y', '1'), 'fields', struct('p', 'Pa'));
+    'meshLabels', struct('zone', 'node'), 'scalars', struct('y', '1'), 'fields', struct('p', 'Pa'));   % text says where
 w.setMesh(tri, one_cell, struct('zone', [7 8 9]));
 w.addRuns(struct('n', int64(2)^53 + int64([0; 1]), 'y', [1.5; NaN]), 'fields', struct('p', [1.5 2.5 3.5; 4 5 6]));
 w.close();
