@@ -238,6 +238,10 @@ def test_a_number_given_as_text_is_named_as_such(tmp_path):
         with pytest.raises(gamut.GamutError, match=r'cl is a result, which takes numbers'):
             s.add_run({"alpha": 4.0, "cl": "0.15"})
         s.add_run({"alpha": 4.0, "cl": 0.15})
+    a = str(tmp_path / "a.gamut")
+    with gamut.create(a, writer="t", arrays={"wall": {"units": "K", "length": 1}}) as s:
+        with pytest.raises(gamut.GamutError, match=r"wall is an array, which takes numbers"):
+            s.add_run({"wall": "4.0"})
 
 
 def test_batches_that_end_around_a_chunk_border_are_stored_as_given(tmp_path):

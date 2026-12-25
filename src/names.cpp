@@ -264,6 +264,11 @@ std::string basename(const std::string& path) {
   return at == std::string::npos ? path : path.substr(at + 1);
 }
 
+std::string with_article(const std::string& kind) {
+  const bool vowel = !kind.empty() && std::strchr("aeiou", kind.front()) != nullptr;
+  return (vowel ? "an " : "a ") + kind;
+}
+
 std::vector<std::string> split_spaces(const std::string& s) {
   std::vector<std::string> out;
   std::size_t at = 0;

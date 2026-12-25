@@ -103,6 +103,8 @@ void test_names() {
   CHECK(name_problem("two words").find("is not a legal name") != std::string::npos);
   CHECK(name_problem("gamut_x").find("takes the prefix gamut_") != std::string::npos);
   CHECK(gamut_core::internal::iso8601_utc("2026-10-17T00:00:00Z"));
+  CHECK(gamut_core::internal::with_article("array") == "an array");
+  CHECK(gamut_core::internal::with_article("parameter") == "a parameter");
 }
 
 // The default chunks of spec section 11.4, along a growing leading axis: an

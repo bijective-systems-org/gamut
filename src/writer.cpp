@@ -30,7 +30,7 @@ namespace {
 // A number given as text, as a spreadsheet's cell often is ("4.0").
 std::string given_text(const std::string& name, const char* kind,
                        const std::vector<std::string>& names) {
-  return name + " is a " + kind + ", which takes numbers, and was given text" +
+  return name + " is " + with_article(kind) + ", which takes numbers, and was given text" +
          (names.empty() ? std::string() : " (\"" + names.front() + "\")") +
          "; convert it to a number first";
 }

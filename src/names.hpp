@@ -85,6 +85,9 @@ std::string format_i64(std::int64_t v);
 
 std::string basename(const std::string& path);
 
+// "a parameter", "an array": a kind's name with its article.
+std::string with_article(const std::string& kind);
+
 // Splits a space-separated attribute value (spec section 9.2).
 std::vector<std::string> split_spaces(const std::string& s);
 

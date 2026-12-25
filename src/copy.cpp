@@ -609,7 +609,7 @@ CodeMaps check_same(const Reader& dst, const Reader& src) {
   }
   // Both files declare every name; a name may still be of another kind in each.
   auto same_kind = [&](const void* q, const std::string& name, const char* kind) {
-    if (q == nullptr) differ("what " + name + " is (a " + kind + " in the source only)", name);
+    if (q == nullptr) differ("what " + name + " is (" + with_article(kind) + " in the source only)", name);
   };
   // Each attribute with its value in the destination and in the source: the
   // first that differs is named with both.
