@@ -1358,9 +1358,9 @@ std::size_t check_chunks_touched(const std::string& path, const DsetInfo& info,
 bool File::read_here(hid_t dset, const std::string& path, const DsetInfo& info,
                      const std::vector<Selection>& sel) const {
   if (!info.chunked || info.shape.empty()) return false;
-  const std::size_t small = check_chunks_touched(path, info, sel);
+  const std::size_t touched = check_chunks_touched(path, info, sel);
   need_written(dset, path, info);
-  return !chunks_.stored_whole(dset, path, info) || small > kMaxChunksByHdf5;
+  return !chunks_.stored_whole(dset, path, info) || touched > kMaxChunksByHdf5;
 }
 
 bool File::read_gathered(const std::string& path, const std::vector<hsize_t>& shape, DType mem,
