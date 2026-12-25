@@ -927,3 +927,89 @@ def test_an_answer_is_written_as_written_values_are(tmp_path):
         else:
             with gamut.evaluate(mp, {"x": [0.5]}) as out:
                 assert out.get_scalar("y").tolist() == expect
+
+
+def test_the_rows_are_counted_on_a_parameter_or_a_label(tmp_path):
+    # One run gives an array as a plain vector, wherever it stands among the inputs.
+    gamut.register_model_type(Affine)
+    mp = str(tmp_path / "m.gamut")
+    with gamut.create_model(mp, writer="t", parameters={"x": {"units": "m", "lower": 0, "upper": 1}},
+                            labels={"config": {"categories": ["clean", "flap"]}},
+                            arrays={"wall": {"units": "K", "length": 4, "lower": 0, "upper": 9}},
+                            scalars={"y": {"units": "1", "model": "m", "output": "y"}}) as f:
+        f.add_model("m", Affine("x", {"y": (0, 2)}), inputs=["x", "wall", "config"])
+    given = {"wall": [1.0, 2.0, 3.0, 4.0], "config": "flap", "x": 0.5}
+    for order in (["wall", "config", "x"], ["wall", "x", "config"], ["x", "config", "wall"]):
+        with gamut.evaluate(mp, {name: given[name] for name in order}) as answer:
+            assert answer.get_scalar("y").tolist() == [1.0]
+            assert answer.get_array("wall").tolist() == [given["wall"]]
+
+
+def test_a_spread_or_derivative_not_given_is_named(tmp_path):
+    mp = str(tmp_path / "m.gamut")
+    y = {"units": "1", "model": "m", "output": "y"}
+    with gamut.create_model(mp, writer="t", parameters={"x": {"units": "m", "lower": 0, "upper": 1}},
+                            scalars={"y": y, "y_lo": {**y, "of": "y", "statistic": "quantile", "q": 0.05},
+                                     "dy": {**y, "units": "m-1", "of": "y", "with_respect_to": "x"}}) as f:
+        f.add_model("m", Affine("x", {"y": (0, 1)}), inputs=["x"])
+
+    @gamut.register_model_type
+    class Partial(Affine):
+        def call(self, inputs, wanted):
+            return {"y": {"values": inputs["x"], **answer}}
+
+    one, by_x = np.ones(1), {"x": np.ones(1)}
+    for answer, says in (({"derivatives": by_x, "quantiles": {"0.05": one}},
+                          "gave no quantile 0.05 for y; quantiles are keyed by q as a number, not as text such as '0.05'"),
+                         ({"derivatives": by_x, "quantiles": {0.95: one}}, "gave no quantile 0.05 for y"),
+                         ({"quantiles": {0.05: one}}, "gave no derivative by x for y")):
+        with pytest.raises(gamut.GamutError) as e:
+            gamut.evaluate(mp, {"x": [0.5]})
+        assert e.value.message == f"the model m {says}"
+
+
+def test_a_model_type_registered_by_another_class_warns(tmp_path):
+    def cell():                                   # a notebook cell, which defines its class anew each time
+        class Fit(Affine):
+            type = "tests.fit"
+        return gamut.register_model_type(Fit)
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        first = cell()
+        assert cell() is not first
+        gamut.register_model_type(gamut.register_model_type(Affine))
+
+    class Other(Affine):
+        type = "tests.fit"
+    with pytest.warns(UserWarning, match="'tests.fit' was .*Fit and is now .*Other"):
+        gamut.register_model_type(Other)
+    assert gamut._models._REGISTRY["tests.fit"] is Other
+
+
+def test_a_model_files_result_keeps_its_round_bits(tmp_path):
+    gamut.register_model_type(Affine)
+    mp = str(tmp_path / "m.gamut")
+    declare = dict(writer="t", parameters={"x": {"units": "m", "lower": 0, "upper": 1}})
+    y = {"units": "1", "model": "m", "output": "y"}
+    with gamut.create_model(mp, scalars={"y": {**y, "round_bits": 8}}, **declare) as f:
+        f.add_model("m", Affine("x", {"y": (0, 1)}), inputs=["x"])
+    with gamut.evaluate(mp, {"x": [1 / 3]}) as answer:
+        assert answer.describe("y")["round_bits"] == "8"
+        assert answer.get_scalar("y").tolist() == [0.3330078125]
+    with pytest.raises(gamut.GamutError, match="y: round_bits must be one integer"):
+        gamut.create_model(str(tmp_path / "bad.gamut"), scalars={"y": {**y, "round_bits": 2**32 + 8}}, **declare)
+    assert not (tmp_path / "bad.gamut").exists()
+
+
+def test_model_numbers_come_in_alphabetical_order(tmp_path):
+    # As the docstrings and the guide say; a list of names keeps the order save gave.
+    layers = {name: {"b": 1.0} for name in ("layer0", "layer2", "layer10")}
+    mp = str(tmp_path / "m.gamut")
+    with gamut.create_model(mp, writer="t", parameters={"x": {"units": "m", "lower": 0, "upper": 1}},
+                            scalars={"y": {"units": "1", "model": "m", "output": "y"}}) as f:
+        f.add_model("m", Stored("tests.any", {"layers": layers, "order": list(layers)}), ["x"])
+    with gamut.open(mp) as f:
+        numbers = f.model_numbers("m")
+    assert numbers["layers"] == layers and list(numbers["layers"]) == ["layer0", "layer10", "layer2"]
+    assert numbers["order"] == list(layers)

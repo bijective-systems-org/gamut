@@ -211,6 +211,9 @@ names the producer chose.
   scalar can have a derivative field with respect to node position.
 - A [model file](07-models.md) serves the same relations: a model that
   predicts a spread declares a `std` result exactly as data does.
+- A result can have two results of the same kind, such as the `std` of a
+  model and that of repeated runs. `related` gives only one of them, and
+  Python warns and names both. Read each by its own name.
 - A gradient over many parameters is one derivative per parameter.
 
 Source: [Python](https://github.com/bijective-systems-org/gamut/blob/main/examples/06_uncertainty_gradients.py),

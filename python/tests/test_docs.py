@@ -149,6 +149,16 @@ def test_llms_txt_shows_the_package_overview(tmp_path, monkeypatch):
     assert shown.strip() == textwrap.dedent(overview).strip()
 
 
+@pytest.mark.skipif(not (ROOT / ".github").is_dir() or not PAGES, reason="the workflows are not beside this test")
+def test_the_site_is_built_when_a_file_it_includes_changes():
+    included = {name for page in (ROOT / "docs").rglob("*.md")
+                for name in re.findall(r'^--8<-- "(.+)"$', page.read_text(encoding="utf-8"), re.M)}
+    lists = re.findall(r"^    paths: \[(.+)\]$", (ROOT / ".github/workflows/docs.yml").read_text(encoding="utf-8"), re.M)
+    assert included and len(lists) == 2
+    for paths in lists:
+        assert included <= set(paths.split(", ")), "docs.yml leaves out a file the site includes"
+
+
 def _model_pattern() -> str:
     doc = inspect.getdoc(gamut.create_model)
     return textwrap.dedent(re.search(r"The whole pattern, with a model type of one's own:\n\n(.*)",

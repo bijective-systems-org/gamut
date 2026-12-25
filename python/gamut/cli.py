@@ -1094,14 +1094,29 @@ def _interruptible(args: argparse.Namespace) -> Iterator[None]:
         signal.signal(signal.SIGINT, signal.default_int_handler)
 
 
+def _is_study(path: str) -> bool:
+    """Whether a source of `append` is a study file rather than a document: by
+    the bytes an HDF5 file starts with, whatever its name, or by its name when
+    it does not start with them, so a damaged study is not called bad JSON."""
+    if path.lower().endswith(".gamut"):
+        return True
+    if not os.path.isfile(path):                  # a pipe is read once, by _document
+        return False
+    try:
+        with open(path, "rb") as fh:
+            return fh.read(8) == b"\x89HDF\r\n\x1a\n"
+    except OSError:                               # _document says why
+        return False
+
+
 def cmd_append(args: argparse.Namespace) -> int:
     """--json: {"appended": FILE, "rows": n}"""
     sources = args.document
-    if len(sources) > 1 and not all(s.lower().endswith(".gamut") for s in sources):
-        raise _Usage("", "several sources are study files (.gamut); a JSON document is "
+    if len(sources) > 1 and not all(map(_is_study, sources)):
+        raise _Usage("", "several sources are study files; a JSON document is "
                          "appended on its own")
     args.document = sources[0]
-    if args.document.lower().endswith(".gamut"):
+    if _is_study(args.document):
         def about(k: int) -> str:
             # With several sources, a message names the one it is about, as the core's do.
             return f'source {k + 1} of {len(sources)}, "{sources[k]}": ' if len(sources) > 1 else ""

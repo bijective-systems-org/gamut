@@ -7,6 +7,7 @@ import ctypes
 import functools
 import math
 import threading
+import warnings
 from typing import Any, Callable, Mapping, Sequence
 
 import numpy as np
@@ -110,6 +111,26 @@ def _declared(study: "Study", name: str) -> _Declaration:
     return _Declaration(name, study.describe(name))
 
 
+def _declare_result(handle: Any, name: str, spec: dict, where: str, precision: Mapping[str, Any] = {},
+                    round_bits: Mapping[str, Any] = {}) -> None:
+    """A scalar or a field; an entry for its name in `precision` or
+    `round_bits` stands for its own."""
+    q = spec.get("q")
+    requested = round_bits.get(name, spec.get("round_bits", -1))
+    # np.asarray discards a mask. ctypes wraps an out-of-range C int.
+    if np.ma.is_masked(requested):
+        raise GamutError("E4", f"{name}: round_bits cannot be masked")
+    bits = _lib.int64_exactly(requested, f"{name}: round_bits")
+    if bits.ndim or ctypes.c_int(int(bits)).value != int(bits):
+        raise GamutError("E4", f"{name}: round_bits must be one integer in C int range")
+    call("gamut_declare_result", handle, b(name), b(where), b(spec.get("units")),
+         _precision(precision.get(name, spec.get("precision"))),
+         b(spec.get("of", "")), b(spec.get("statistic", "")), 0 if q is None else 1,
+         float(q or 0.0), b(spec.get("method", "")), b(spec.get("with_respect_to", "")),
+         b(spec.get("axis", "")), b(spec.get("vector", "")), int(bits),
+         b(spec.get("model", "")), b(spec.get("output", "")))
+
+
 def _precision(value: Any) -> int:
     if value is None:
         return _lib.GAMUT_AS_GIVEN
@@ -136,6 +157,12 @@ def _one_at_a_time(method: Callable[..., Any]) -> Callable[..., Any]:
                                           "call was adding is not in the file") from None
                 raise
     return held
+
+
+# What reads each kind `describe` names, for a refusal to say.
+_GETTERS = {"parameter": ("a parameter", "get_parameter"), "array": ("an array", "get_array"),
+            "label": ("a label", "get_label"), "scalar": ("a scalar", "get_scalar"),
+            "field": ("a field", "get_field"), "mesh_label": ("a mesh label", "get_mesh_label")}
 
 
 class Study:
@@ -514,7 +541,9 @@ class Study:
 
     def model_numbers(self, id: str) -> dict[str, Any]:
         """A model's stored numbers (spec section 12), as the dictionary its
-        `save` gave; its type need not be registered."""
+        `save` gave, except that the keys come back in alphabetical order:
+        look each number up by its name. The model's type need not be
+        registered."""
         self._need_reader()
         from ._models import _from_tree
         handle = ctypes.c_void_p()
@@ -618,6 +647,10 @@ class Study:
     def get_constant(self, name: str) -> Any:
         """A constant's one value for the whole study."""
         d = self.describe(name)
+        if d.get("kind") != "constant":
+            what, use = _GETTERS.get(d.get("kind", ""), ("", ""))
+            raise GamutError("", f"{name} is {what}, not a constant; use {use}" if what
+                             else f"{name} is not a constant", name)
         if d.get("dtype") == "int64":
             return int(self._get(name, dtype=np.int64))
         return float(self._get(name))
@@ -761,10 +794,14 @@ class Study:
         """What describes `name` (spec section 6): its std, its quantiles by
         q, its derivatives by what they are taken with respect to
         ("coordinates:x" for node position along x), and the parts of its
-        vector, itself among them."""
+        vector, itself among them. It holds one result of each kind: where
+        two are declared as the same one, such as two stds, a warning names
+        both."""
         self._need_reader()
         out: dict[str, Any] = {"std": None, "quantiles": {}, "derivatives": {}, "vector": []}
+        same: dict[tuple[str, str], list[str]] = {}
         for kind, key, other in zip(*_lib.lists_out("gamut_related", 3, self._handle(), b(name))):
+            same.setdefault((kind, key), []).append(other)
             if kind == "std":
                 out["std"] = other
             elif kind == "quantile":
@@ -773,6 +810,13 @@ class Study:
                 out["derivatives"][key] = other
             elif kind == "vector":
                 out["vector"].append(other)
+        for (kind, key), others in same.items():
+            if kind != "vector" and len(others) > 1:
+                what = f"{float(key)} quantile" if kind == "quantile" else \
+                    f"derivative by {key}" if kind == "derivative" else kind
+                warnings.warn(f"{' and '.join(others)} are each declared as the {what} of {name}; related "
+                              f"gives only {others[-1]}. Read each by its own name; describe(name) gives its "
+                              "method, when it has one", stacklevel=2)
         return out
 
     def _result_dtype(self, name: str) -> Any:
@@ -818,14 +862,15 @@ def create(path: str, *, writer: str, parameters: Mapping[str, Any] | None = Non
     - `parameters`: inputs that place a run, as
       `{"alpha": {"units": "degree", "role": "condition"}}`, or by their
       units alone, as `{"alpha": "degree"}`. Role "design" (the default),
-      "condition" or "time"; optional "lower", "upper". float64 whatever
-      the values given, or `"dtype": "int64"` for whole numbers such as a
-      count or a seed. A time parameter names the group label that says
+      "condition" or "time"; optional "lower" and "upper", both or
+      neither. float64 whatever the values given, or `"dtype": "int64"`
+      for whole numbers such as a count or a seed. A time parameter names the group label that says
       which run each row belongs to, as `"run_group": "run"`.
     - `arrays`: inputs with a fixed number of values per run, as
       `{"wall_temperature": {"units": "K", "length": 200, "role": "condition"}}`.
       Role "design" (the default) or "condition"; optional "lower" and
-      "upper", which every value lies within; `"dtype": "int64"` for counts.
+      "upper", both or neither, which every value lies within;
+      `"dtype": "int64"` for counts.
       A run gives its `length` values in order; many runs, runs x length.
     - `labels`: names rather than numbers, as
       `{"status": {"role": "status", "categories": ["converged", "failed"]}}`,
@@ -921,29 +966,11 @@ def create(path: str, *, writer: str, parameters: Mapping[str, Any] | None = Non
             cats = _lib.texts(spec.get("categories", []))
             call("gamut_declare_mesh_label", handle, b(name), b(spec.get("at", "cell")),
                  _lib.string_array(cats), len(cats))
-
-        def declare(name: str, spec: dict, where: str) -> None:
-            q = spec.get("q")
-            requested = round_bits.get(name, spec.get("round_bits", -1))
-            # np.asarray discards a mask. ctypes wraps an out-of-range C int.
-            if np.ma.is_masked(requested):
-                raise GamutError("E4", f"{name}: round_bits cannot be masked")
-            bits = _lib.int64_exactly(requested, f"{name}: round_bits")
-            if bits.ndim or ctypes.c_int(int(bits)).value != int(bits):
-                raise GamutError("E4", f"{name}: round_bits must be one integer in C int range")
-            call("gamut_declare_result", handle, b(name), b(where), b(spec.get("units")),
-                 _precision(precision.get(name, spec.get("precision"))),
-                 b(spec.get("of", "")), b(spec.get("statistic", "")), 0 if q is None else 1,
-                 float(q or 0.0), b(spec.get("method", "")), b(spec.get("with_respect_to", "")),
-                 b(spec.get("axis", "")), b(spec.get("vector", "")),
-                 int(bits),
-                 b(spec.get("model", "")), b(spec.get("output", "")))
-
         for name, value in (scalars or {}).items():
-            declare(name, _spec(value, "units"), "scalar")
+            _declare_result(handle, name, _spec(value, "units"), "scalar", precision, round_bits)
         for name, value in (fields or {}).items():
             spec = _spec(value, "units")
-            declare(name, spec, spec.get("at", "node"))
+            _declare_result(handle, name, spec, spec.get("at", "node"), precision, round_bits)
         if generalisation_group is not None:
             call("gamut_set_generalisation_group", handle, b(generalisation_group))
         for name, value in (constants or {}).items():

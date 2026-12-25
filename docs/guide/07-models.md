@@ -259,7 +259,9 @@ order of its categories in the model file: with the categories `clean` and
 `flap`, compare with 1, never with `"flap"`. Each item names an output and what is
 wanted of it: its values, its spread, a quantile or a derivative. A model
 file asks for a spread or a derivative by declaring it as a result, as a
-data file does ([uncertainty](06-uncertainty-and-gradients.md)).
+data file does ([uncertainty](06-uncertainty-and-gradients.md)). An output
+has one spread: two `std` results that name the same output both get the
+numbers returned for it, so give each spread an output of its own.
 
 | Wanted | Python returns | MATLAB returns |
 |---|---|---|
@@ -420,14 +422,20 @@ The former `Nearest` classes and automatic evaluation have been removed.
   NumPy arrays of booleans, int32, int64 or float64 (in MATLAB, a struct
   of the same). Anything else is refused when the file is written, not
   when it is read.
+- The keys of a dictionary (in MATLAB, the fields of a struct) come back
+  in alphabetical order, capital letters first, so `layer10` comes before
+  `layer2`. In `load`, look each number up by its name, or save the list
+  of names in their order beside them.
 - A file whose model type is not registered still opens, reads and
   copies; only evaluating it needs the type's software, and the refusal
   names the type.
-- `study.model_numbers("fit")` gives a model's numbers back as its `save`
-  returned them, registered or not, for software that rebuilds the model
+- `study.model_numbers("fit")` gives a model's numbers back as its `load`
+  receives them, registered or not, for software that rebuilds the model
   itself.
 - A model may read the mesh's coordinates as an input, to predict on new
-  geometries, or compute them, as a model of the geometry itself.
+  geometries, or compute them, as a model of the geometry itself. Give
+  `evaluate` its `coordinates` only for a model that reads `coordinates`:
+  any other model still computes for the mesh it was fitted on.
 
 Source: [Python](https://github.com/bijective-systems-org/gamut/blob/main/examples/07_models.py),
 [MATLAB](https://github.com/bijective-systems-org/gamut/blob/main/examples/matlab/models.m),

@@ -8,6 +8,7 @@ import os
 import pickle
 import subprocess
 import sys
+import warnings
 
 import numpy as np
 import pytest
@@ -575,3 +576,48 @@ except gamut.GamutError as e:
     assert ("was closed before this call was done" if lost else "done") in done.stdout
     with gamut.open(p) as r:
         assert r.get_parameter("a").tolist() == ([1.0] if lost else [1.0, 2.0])
+
+
+def test_get_constant_names_the_call_that_reads_another_kind(tmp_path):
+    p = str(tmp_path / "k.gamut")
+    with meshed(p, scalars={"c": "1"}, labels={"s": "group"}, arrays={"w": {"units": "K", "length": 2}},
+                constants={"area": (12.5, "m2")}) as s:
+        s.set_mesh(SQUARE, labels={"zone": [0, 1, 2, 3]})
+        s.add_run({"a": 1.0, "c": 1.5, "s": "x", "w": [1.0, 2.0]}, fields={"p": np.zeros(4)})
+    with gamut.open(p) as g:
+        assert g.get_constant("area") == 12.5
+        for name, says in (("a", "a parameter, not a constant; use get_parameter"),
+                           ("w", "an array, not a constant; use get_array"),
+                           ("s", "a label, not a constant; use get_label"),
+                           ("c", "a scalar, not a constant; use get_scalar"),
+                           ("p", "a field, not a constant; use get_field"),
+                           ("zone", "a mesh label, not a constant; use get_mesh_label")):
+            with pytest.raises(gamut.GamutError) as e:
+                g.get_constant(name)
+            assert e.value.message == f"{name} is {says}"
+            assert callable(getattr(g, says.split()[-1]))
+        with pytest.raises(gamut.GamutError, match="coordinates is not a constant"):
+            g.get_constant("coordinates")
+
+
+def test_related_warns_of_two_results_of_one_kind(tmp_path):
+    p = str(tmp_path / "r.gamut")
+    std, low = {"units": "1", "of": "cl", "statistic": "std"}, {"units": "1", "of": "cl", "statistic": "quantile", "q": 0.05}
+    slope = {"units": "m-1", "of": "cl", "with_respect_to": "x"}
+    results = {"cl": "1", "s_noise": std, "s_model": std, "q_a": low, "q_b": low, "d_a": slope, "d_b": slope,
+               "cd": "1", "cd_std": {**std, "of": "cd"}}
+    with gamut.create(p, writer="t", parameters={"x": "m"}, scalars=results) as s:
+        s.add_run({"x": 1.0, **{name: 0.5 for name in results}})
+    with gamut.open(p) as f:
+        with pytest.warns(UserWarning) as said:
+            related = f.related("cl")
+        assert related["std"] == "s_noise" and related["quantiles"] == {0.05: "q_b"}
+        assert related["derivatives"] == {"x": "d_b"}
+        assert sorted(str(w.message).split(" of cl;")[0] for w in said) == [
+            "d_a and d_b are each declared as the derivative by x",
+            "q_a and q_b are each declared as the 0.05 quantile",
+            "s_model and s_noise are each declared as the std"]
+        assert all(w.filename == __file__ for w in said)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            assert f.related("cd")["std"] == "cd_std"
