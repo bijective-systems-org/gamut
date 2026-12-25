@@ -249,6 +249,28 @@ def test_labels_in_the_shapes_programs_hold_them(tmp_path):
         assert g.get_label("s").tolist() == ["x", "x", "y", "z", "True", "unknown", "true"]
 
 
+@pytest.mark.parametrize("names, kept", [
+    (["True", "False"], ["True", "False"]),       # a CSV that pandas wrote
+    (["True"], ["True", "False"]),
+    (["False", "True", "unknown"], ["False", "True", "unknown"]),
+    (["false", "true"], ["false", "true"]),
+    (["True", "False", "true", "false"], ["True", "False", "true", "false"]),
+    ([], ["true", "false"]),
+])
+def test_booleans_take_the_names_a_label_already_has(tmp_path, names, kept):
+    p = str(tmp_path / "b.gamut")
+    with table(p, labels={"s": {"categories": names}}) as s:
+        s.add_runs({"a": [1.0, 2.0], "s": np.array([True, False]), "c": [1.0, 2.0]})
+        s.add_run({"a": 3.0, "s": True, "c": 3.0})
+    with gamut.open(p, "a") as s:
+        s.add_runs({"a": [4.0, 5.0], "s": [False, True], "c": [4.0, 5.0]})
+    with gamut.open(p) as g:
+        yes = "true" if "true" in kept else "True"
+        assert g.categories("s") == kept
+        assert g.select(f"s == {yes}").tolist() == [0, 2, 4]
+        assert g.select(f"s != {yes}").tolist() == [1, 3]
+
+
 def test_a_column_name_given_twice_is_refused(tmp_path):
     pd = pytest.importorskip("pandas")
     runs = pd.DataFrame([[1.0, 0.1, 0.9]], columns=["a", "c", "c"])

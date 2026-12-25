@@ -432,6 +432,15 @@ class Study:
         elif any(map(_whole, new)):
             self._numbered[label] = list(table)
 
+    def _booleans(self, label: str) -> Sequence[str]:
+        """The names that booleans given for `label` take: "True" and "False"
+        where its table has them, as a CSV that pandas wrote does, else none
+        of their own."""
+        python = {"True", "False"}
+        table = set(self._tables.get(label, ()))
+        return sorted(python) if table and (table <= python or table >= python) and \
+            not table & {"true", "false"} else ()
+
     def _refuse_ambiguous(self, label: str, codes: np.ndarray) -> None:
         """An integer given for a label is its code. Where the names are
         numbers too, one that is another name's code is refused rather than
@@ -457,7 +466,8 @@ class Study:
             _lib.refuse_masked(vals, name)
             arr = _lib.column(vals)
             if arr.dtype.kind in "US" or arr.dtype == object or arr.dtype == np.bool_:
-                names = _lib.label_names([vals] if isinstance(vals, (str, bytes)) else vals, name)
+                names = _lib.label_names([vals] if isinstance(vals, (str, bytes)) else vals, name,
+                                         self._booleans(name))
                 call("gamut_batch_names", h, b(name), _lib.string_array(names), len(names))
                 named[name] = names
                 if name == self._group:
