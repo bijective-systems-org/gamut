@@ -462,6 +462,36 @@ def test_an_interrupted_close_releases_the_file_once(tmp_path, monkeypatch, mome
         assert g.get_scalar("c").tolist() == [2.0]
 
 
+@pytest.mark.parametrize("moment", ["gamut_batch_begin", "gamut_batch_commit"])
+def test_an_interrupted_add_says_when_the_runs_were_added(tmp_path, monkeypatch, moment):
+    """The cell run again added them twice."""
+    p = str(tmp_path / "i.gamut")
+    call = _study.call
+
+    def interrupted(name, *args, **kwargs):       # as Python does with a Ctrl-C while the core works
+        call(name, *args, **kwargs)
+        if name == moment:
+            raise KeyboardInterrupt
+
+    added = moment == "gamut_batch_commit"
+    with table(p, labels={"s": "group"}) as s:
+        for add, note in (
+                (lambda: s.add_runs({"a": [1.0, 2.0], "s": ["7", "8"], "c": [1.0, 2.0]}),
+                 f"the 2 runs were already added to {p}; do not add them again"),
+                (lambda: s.add_run({"a": 3.0, "s": "7", "c": 3.0}),
+                 f"the run was already added to {p}; do not add it again")):
+            monkeypatch.setattr(_study, "call", interrupted)
+            with pytest.raises(KeyboardInterrupt) as e:
+                add()
+            monkeypatch.setattr(_study, "call", call)
+            assert getattr(e.value, "__notes__", []) == ([note] if added else [])
+        if added:                                 # the names that came with them are known
+            with pytest.raises(gamut.GamutError, match="E9: s: the integer 1 .* the name '8'"):
+                s.add_run({"a": 3.0, "s": 1, "c": 3.0})
+    with gamut.open(p) as g:
+        assert g.row_count == (3 if added else 0)
+
+
 @pytest.mark.parametrize("name, use", [
     ("gamut_open_append", lambda p: gamut.open(p, "a")),
     ("gamut_open", gamut.open),

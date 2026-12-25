@@ -1148,7 +1148,13 @@ def test_an_interrupted_append_of_a_document_says_the_runs_were_added(tmp_path, 
         monkeypatch.setattr(_study, "call", call)
         with gamut.open(p) as r:
             assert (code, r.row_count) == (130, runs)
-        assert ("2 rows were already added" in err) is (runs == 3), err
+        assert ("2 rows were already added" in err) is (runs == 3) and err.count("already") <= 1, err
+
+    # A build leaves no file, so it does not say that the file has the runs.
+    (tmp_path / "d.json").write_text(json.dumps({"writer": "t", "parameters": {"a": "1"}, "runs": "r.csv"}))
+    monkeypatch.setattr(_study, "call", interrupted("gamut_batch_commit"))
+    code, _, err = run(capsys, "build", str(tmp_path / "d.json"), "-o", str(tmp_path / "new.gamut"))
+    assert code == 130 and err.strip() == "interrupted" and not (tmp_path / "new.gamut").exists()
 
 
 def test_a_report_goes_to_any_object_that_can_be_written_to(tmp_path, monkeypatch, capsys):

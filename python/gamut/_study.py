@@ -414,7 +414,10 @@ class Study:
         to runs x length; `fields` to runs x sites (a changing mesh: every
         run's values end to end); `points`, `cells`, `mesh_labels` one per run
         when the geometry changes (with a group, a run's is its member's).
-        Give labels by name: an integer is a code, as in `add_run`."""
+        Give labels by name: an integer is a code, as in `add_run`.
+
+        Python raises an interrupt (Ctrl-C) once the call has finished, so a
+        note on that KeyboardInterrupt says when the runs were added."""
         columns = _columns(columns)
         counts = {name: len(v) if _lib.iterable(v) else 1 for name, v in columns.items()}
         lengths = set(counts.values())
@@ -518,12 +521,20 @@ class Study:
                     call("gamut_geometry_begin", h)
                     self._stage_geometry(points[i], cells[i], mesh_labels[i] or {}, None)
                     call("gamut_batch_geometry_for_row", h)
-        first = ctypes.c_int64()
-        call("gamut_batch_commit", h, ctypes.byref(first))
-        del keep
-        for name, names in named.items():
-            self._note_names(name, names)
-        return list(range(first.value, first.value + n))
+        first = ctypes.c_int64(-1)
+        try:
+            call("gamut_batch_commit", h, ctypes.byref(first))
+            del keep
+            for name, names in named.items():
+                self._note_names(name, names)
+            return list(range(first.value, first.value + n))
+        except KeyboardInterrupt as e:
+            if n and first.value >= 0:            # raised once the core had added them
+                for name, names in named.items():
+                    self._note_names(name, names)
+                e.add_note(("the run was already added" if n == 1 else f"the {n} runs were already added") +
+                           f" to {self.path}; do not add {'it' if n == 1 else 'them'} again")
+            raise
 
     # --- reading ------------------------------------------------------------
 

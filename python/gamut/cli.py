@@ -992,7 +992,8 @@ def cmd_build(args: argparse.Namespace) -> int:
         return _report_problems(args, e.problems)
     except GamutError:
         raise
-    except KeyboardInterrupt:                     # also one raised with the file complete
+    except KeyboardInterrupt as e:                # also one raised with the file complete
+        vars(e).pop("__notes__", None)            # the runs add_runs says were added go with the file
         if study is not None:
             study._abandon(remove=True)
             with contextlib.suppress(OSError):
@@ -1250,6 +1251,7 @@ def cmd_append(args: argparse.Namespace) -> int:
     except GamutError:
         raise
     except KeyboardInterrupt as e:                # in a program that calls `main`, once the core has finished
+        vars(e).pop("__notes__", None)            # add_runs's own, given before the file was closed
         with contextlib.suppress(GamutError), open_file(args.file) as f:
             if before is not None and f.row_count > before:
                 e.add_note(f"{n} rows were already added to {args.file}; do not append them again")
