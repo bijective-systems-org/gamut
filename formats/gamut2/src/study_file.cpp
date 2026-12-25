@@ -2503,13 +2503,14 @@ void write_new(const std::string& path, Layout layout) {
 }
 
 // What `read` gives; damage that the shared HDF5 layer finds is gamut/1's E23
-// and X2 here.
+// and X2 here, and values it finds stored outside the file are E22 and X5.
 template <class Read>
 auto exchange_rules(Read read) {
   try {
     return read();
   } catch (const Error& e) {
     if (e.rule() == "E23") throw Error("X2", e.what(), e.path());
+    if (e.rule() == "E22") throw Error("X5", e.what(), e.path());
     throw;
   }
 }
