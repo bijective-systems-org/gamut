@@ -834,7 +834,7 @@ static void dispatch(int nlhs, mxArray* plhs[], int nrhs, const mxArray* prhs[])
                                 static_cast<int>(scalar(arg(3), "shuffle")), &e),
           e);
   } else if (cmd == "set_threads") {
-    check(gamut_set_threads(file(arg(1)), static_cast<int>(scalar(arg(2), "threads")), &e), e);
+    check(gamut_set_threads(file(arg(1)), whole_int(arg(2), "threads"), &e), e);
   } else if (cmd == "validate") {
     gamut_report* r = nullptr;
     check(gamut_validate(text(arg(1), "path").c_str(), &r, &e), e);

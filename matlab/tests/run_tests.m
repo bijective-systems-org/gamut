@@ -744,8 +744,30 @@ w.close();
 r = gamut.open(bad);
 ok(isequal(r.getField('p'), in_rows([1 2 1 2 1], :)) && isequal(r.getArray('v'), in_rows([1 2 1 2 1], :)), ...
     'each run''s values in the order of the sites');
+% An option the call has no use for is refused, not ignored.
+for call = {@() r.getParameter('a', 'nodes', 1), @() r.outside('a', 'cells', 1)}
+    try
+        call{1}();
+        ok(false, 'a choice of sites where there are none refused');
+    catch err
+        ok(contains(lower(err.message), 'nodes') || contains(lower(err.message), 'cells'), ...
+            ['the option named: ' err.message]);
+    end
+end
 r.close();
+refuses(@() gamut.open(bad, 'threads', 1.5), 'gamut:usage', 'a fraction of a thread');
 delete(bad);
+refuses(@() gamut.create(bad, 'writer', 'tests', 'scalars', struct('y', '1'), 'precision', 'single'), 'gamut:usage', ...
+    'one precision for every name');
+w = gamut.create(bad, 'writer', 'tests', 'mesh', 'shared', 'per', 'run', ...
+    'coordinates', struct('units', 'm', 'axes', 2), 'parameters', struct('a', '1'), ...
+    'meshLabels', struct('zone', struct('at', 'node')));
+refuses(@() w.setMesh([], one_cell), 'gamut:usage', 'a mesh with neither points nor nNodes');
+w.setMesh([], one_cell, struct('zone', [0 1 1]), 3);
+refuses(@() w.addRuns(struct('a', 1), 'points', tri), 'gamut:usage', 'points of many runs as one matrix');
+refuses(@() w.addRuns(struct('a', [1; 2]), 'points', {tri, tri}, 'meshLabels', struct('zone', [1 1 1])), ...
+    'gamut:usage', 'mesh labels of many runs as one struct');
+w.abandon(true);
 % An append left open whose runs cannot get into the file, as another program
 % replaced it, warns when MATLAB clears it, unless close has said so.
 for closed = [false true]

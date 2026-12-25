@@ -81,6 +81,10 @@ classdef Study < handle
             if nargin < 4, labels = struct(); end
             gamut_mex('geometry_begin', s.Handle);
             if isempty(points)
+                if nargin < 5
+                    error('gamut:usage', ['give the points, or nNodes when the coordinates come with the runs: ' ...
+                        'setMesh([], cells, labels, nNodes)']);
+                end
                 gamut_mex('geometry_points', s.Handle, [], nNodes, s.Axes);
             else
                 gamut_mex('geometry_points', s.Handle, points);
@@ -324,7 +328,7 @@ classdef Study < handle
         function v = getField(s, name, varargin)
             %GETFIELD A field: 'rows', 'nodes' or 'cells' select (1-based);
             %   rows x sites on a shared mesh, one row's values on a changing one.
-            [o, given] = s.opts(varargin);
+            [o, given] = s.opts(varargin, {'nodes', 'cells'});
             if ismember('nodes', given) && ismember('cells', given)
                 error('gamut:usage', 'give nodes or cells, not both');
             end
@@ -439,11 +443,11 @@ classdef Study < handle
             if strcmp(gamut.internal.field(s.describe(name), 'dtype', ''), 'float32'), code = 5; end
         end
 
-        function [o, given] = opts(~, args)
+        function [o, given] = opts(~, args, others)
             p = inputParser;
             p.addParameter('rows', ':');    % ':' every row; [] none, as select may return
-            p.addParameter('nodes', ':');
-            p.addParameter('cells', ':');
+            if nargin < 3, others = {}; end
+            for k = 1:numel(others), p.addParameter(others{k}, ':'); end
             p.parse(args{:});
             o = p.Results;
             given = setdiff(p.Parameters, p.UsingDefaults);
@@ -513,6 +517,12 @@ classdef Study < handle
         end
 
         function ids = commit(s, n, columns, fields, points, cells, meshLabels)
+            if ~isempty(points) && ~iscell(points)
+                error('gamut:usage', 'points are a cell array of one matrix, nodes x axes, per run, not a %s', class(points));
+            end
+            if ~isempty(points) && ~iscell(meshLabels) && holdsLabels(meshLabels)
+                error('gamut:usage', 'meshLabels are a cell array of one struct per run');
+            end
             h = s.Handle;
             gamut_mex('batch_begin', h, n);
             names = fieldnames(columns);
