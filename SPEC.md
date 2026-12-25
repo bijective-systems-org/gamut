@@ -798,7 +798,12 @@ only its own rows; the next session removes the copy it left. One session
 appends to a file at a time: it holds a lock on `<file>.appending`, and a
 second is refused, as is a session where the filesystem has no file locks;
 readers keep reading the file until the copy replaces it, and an open that
-meets the rename is tried again. Windows cannot replace a file another
+meets the rename is tried again. A program that does not take the lock can
+replace, change or delete the file meanwhile. The session then leaves what
+it finds, keeps its copy as `<file>.appended-<8 hex digits>`, which no later
+session removes, and closing refuses, naming both. A library may take a new
+size, time or file number as a change, whatever the bytes are. A copy to
+which nothing was added is not kept. Windows cannot replace a file another
 program has open, so there closing waits a few seconds for readers to close
 the file, then reports it in use; a writer closed by hand can close again
 to retry, while a `with` or `do` block gives the session up, leaving the

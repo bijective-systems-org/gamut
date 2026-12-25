@@ -197,6 +197,7 @@ class Writer {
   void store_private(const std::string& name, const std::vector<unsigned char>& bytes);
   void write_pending();
   void finish();
+  void publish();   // an append's copy replaces the file, and the writer is closed
   // Runs a step that writes to the disk, and gives the file up if HDF5
   // could not write it out meanwhile, or if the step stopped halfway.
   template <class Step>
@@ -240,6 +241,7 @@ class Writer {
   std::unique_ptr<File> file_;
   std::string path_;
   std::unique_ptr<AppendSession> session_;   // appending: the copy written
+  bool added_ = false;   // appending: whether anything was, so that the copy is worth keeping
   bool finished_ = false;                    // appending: the copy is complete
   Schema schema_;
   FilterPipeline filters_ = default_pipeline();

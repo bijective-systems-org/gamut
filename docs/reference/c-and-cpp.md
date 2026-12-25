@@ -243,7 +243,9 @@ cp at the top of the cylinder, run by run: -3.00 -2.69 -2.39 -2.10 -1.83 -1.57 -
 
 - `gamut_close` finishes a file. If it refuses (a shared mesh never set),
   the handle stays open to fix and close again; `gamut_abandon` gives up,
-  and can delete a file the handle created.
+  and can delete a file the handle created. When another program replaced a
+  file open to append to, only `gamut_abandon` is left, and the error names
+  the copy that has the added runs.
 - `gamut_validate`, `gamut_append`, `gamut_extract` and `gamut_write_copy` work on
   paths, as in every language; `gamut_append_marked` states the marking
   the result carries. Appending needs the same `evaluated_from` in both

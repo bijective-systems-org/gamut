@@ -2537,6 +2537,48 @@ void test_append_many() {
   }
 }
 
+// Another program that takes no lock replaces the file while it is open to
+// append to: its file stays, and the runs stay in a copy of their own.
+void test_append_to_a_replaced_file() {
+  const std::string path = "rf.gamut", other = "rf_other.gamut";
+  std::string kept;
+  xy_table(path, {1, 2});
+  xy_table(other, {7});
+  const std::string theirs = file_bytes(other);
+  gamut_file* f = nullptr;
+  gamut_error err{};
+  CHECK(gamut_open_append(path.c_str(), &f, &err) == 0);
+  CHECK(gamut_set_note_float(f, "bound", 1.0, &err) == 0);
+  std::filesystem::rename(other, path);
+  CHECK(gamut_close(f, &err) != 0);
+  const std::string first = err.message;
+  CHECK(first.find("replaced or changed") != std::string::npos);
+  CHECK(gamut_close(f, &err) != 0 && err.message == first);   // the handle is good for this and gamut_abandon
+  gamut_abandon(f, 1);
+  CHECK(file_bytes(path) == theirs && beside(path).empty());
+  for (const auto& e : std::filesystem::directory_iterator(".")) {
+    const std::string name = e.path().filename().u8string();
+    if (name.rfind(path + ".appended-", 0) == 0) kept = name;
+  }
+  CHECK(!kept.empty() && first.find(kept) != std::string::npos);
+  if (!kept.empty()) CHECK(Reader::open(kept)->schema().rows == 2);
+
+  // Replaced after the lock is taken and before the copy is made: refused
+  // then, since what was checked is not what would be copied.
+  xy_table(other, {8, 9});
+  const std::string second = file_bytes(other);
+  {
+    const auto s = AppendSession::lock(path);
+    std::filesystem::rename(other, path);
+    CHECK(refusal([&] { s->copy(); }).find("while it was being opened") != std::string::npos);
+  }
+  CHECK(file_bytes(path) == second && beside(path).empty());
+  if (!std::getenv("GAMUT_KEEP")) {
+    std::remove(path.c_str());
+    if (!kept.empty()) std::remove(kept.c_str());
+  }
+}
+
 // A file evaluated from a model file (a nonempty evaluated_from) holds that
 // model's answers: append joins it only with answers of the same model file,
 // and refuses the rest, in either direction and among many sources, before
@@ -3991,6 +4033,7 @@ int main(int argc, char** argv) {
       {"no_runs", test_batch_of_no_runs},
       {"append_sessions", test_append_sessions},
       {"append_many", test_append_many},
+      {"append_to_a_replaced_file", test_append_to_a_replaced_file},
       {"append_predictions", test_append_predictions},
       {"extract_private", test_extract_private_records},
 #if !defined(_WIN32)

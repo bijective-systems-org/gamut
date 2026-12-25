@@ -248,6 +248,18 @@ lists the cases.
   creates a new file leaves an incomplete one; delete it. One killed while
   it appends can leave its copy beside the file, named after it with
   `.appending-` and eight more characters; the next append removes it.
+- Close a file that you opened to append before another program writes it.
+  The lock stops only a second append. A program that exports to the same path, a
+  move or a copy can still replace the file. When the append closes, Gamut
+  leaves the newer file as it is and reports an error. It keeps the earlier
+  file with your added runs beside it, named after it with `.appended-` and
+  eight more characters. Keep the file you need, or add the runs again.
+  When you forget to close a study, the language closes it later, for example
+  when you leave a notebook. Python then gives a warning, and the other
+  languages say nothing, so look for that file. On a network drive, Gamut can
+  miss a change that another computer makes just before the append closes.
+  **Gamut 2.3.0 to 3.0.1 do not check this:** closing the append puts the
+  earlier file, with your added runs, over the newer one without a message.
 - A job with a time limit can lose only its last batch. Create the file,
   set its mesh if all runs share one, and close it before the first run.
   Then open it to append for each batch of runs, and close it after the

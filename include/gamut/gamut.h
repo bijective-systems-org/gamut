@@ -208,8 +208,10 @@ GAMUT_API int gamut_set_private(gamut_file* f, const char* name, const void* byt
  * file cannot be written out (no space left on the device), adding rows,
  * flushing and closing fail and the file is given up: a new file is
  * removed at the path it was created at (the error says so if it could
- * not be), a file being appended to is unchanged.  The handle is then
- * good only for gamut_abandon. */
+ * not be), a file being appended to is unchanged.  When another program
+ * replaced, changed or removed a file being appended to, closing fails, that
+ * program's file stays, and the error names the copy that has the added rows.
+ * After either the handle is good only for gamut_abandon. */
 GAMUT_API int gamut_close(gamut_file* f, gamut_error* err);
 /* Gives up on a file and frees the handle without finishing it: nothing
  * more is written.  remove_file (non-zero) deletes a file this handle

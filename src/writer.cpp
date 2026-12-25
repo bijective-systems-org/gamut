@@ -1726,16 +1726,22 @@ std::int64_t Writer::writing(Step step) {
     throw;
   }
   if (file_ && file_->failed()) give_up();
+  added_ = true;   // what adds nothing puts it back
   return result;
 }
 
 std::int64_t Writer::add_runs(const Batch& batch, bool check_only) {
-  return writing([&] { return commit(batch, check_only); });
+  const bool before = added_;
+  const std::int64_t result = writing([&] { return commit(batch, check_only); });
+  if (check_only || batch.runs == 0) added_ = before;
+  return result;
 }
 
 void Writer::flush() {
   need_own_process();
+  const bool before = added_;
   writing([&] { write_pending(); return 0; });
+  added_ = before;
 }
 
 void Writer::close() {
@@ -2409,12 +2415,26 @@ void Writer::abandon(bool remove) {
   if (remove && created_) removed(path_);
 }
 
+void Writer::publish() {
+  std::string note;
+  try {
+    note = session_->publish(added_);
+  } catch (const Error& e) {
+    if (session_->ended()) {   // another program changed the file: closing again cannot help
+      session_.reset();
+      closed_ = true;
+      failure_ = e.what();
+    }
+    throw;
+  }
+  session_.reset();
+  closed_ = true;
+  if (!note.empty()) throw Error("", note);
+}
+
 void Writer::finish() {
   if (finished_) {   // a rename that failed before: tried again
-    const std::string note = session_->publish();
-    session_.reset();
-    closed_ = true;
-    if (!note.empty()) throw Error("", note);
+    publish();
     return;
   }
   // Checked before anything is written, so a refused close can be fixed
@@ -2467,14 +2487,11 @@ void Writer::finish() {
   file_->close();
   file_.reset();
   halfway_ = false;
-  std::string note;
   if (session_) {
     finished_ = true;
-    note = session_->publish();
-    session_.reset();
+    publish();
   }
   closed_ = true;
-  if (!note.empty()) throw Error("", note);
 }
 
 }  // namespace internal

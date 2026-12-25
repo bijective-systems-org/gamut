@@ -3,9 +3,11 @@ the shared core."""
 
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import functools
 import math
+import os
 import threading
 import warnings
 from typing import Any, Callable, Mapping, Sequence
@@ -152,7 +154,8 @@ def _one_at_a_time(method: Callable[..., Any]) -> Callable[..., Any]:
             opened = self._h is not None
             try:
                 return method(self, *args, **kw)
-            except GamutError:
+            except GamutError as e:
+                self._refused = str(e)
                 if opened and self._h is None:    # by a signal handler, which runs on this thread
                     raise GamutError("", f"{self.path} was closed before this call was done" +
                                      ("; what the call was adding is not in the file" if self._writing else "")
@@ -187,6 +190,8 @@ class Study:
         self._h = handle
         self.path = path
         self._writing = writing
+        self._appender = 0                        # the process that opened it to append, or 0
+        self._refused = ""                        # what the last refused call said
         self._group: str | None = None
         self._mesh_kind = ""
         self._per = ""
@@ -208,7 +213,9 @@ class Study:
     @_one_at_a_time
     def close(self) -> None:
         """Finishes the file.  A refused close (a shared mesh never set, a
-        model file without a model) keeps it open to fix and close again."""
+        model file without a model) keeps it open to fix and close again.
+        When another program replaced a file open to append to, that file
+        stays, and the error names the copy that has the added runs."""
         if self._h is None:
             return
         # An interrupt can land between the core's return and the next line,
@@ -269,19 +276,31 @@ class Study:
             return
         # Leaving on an error: finish the file if it can be finished, else
         # discard a file this study created; the first error stands.
+        told = self._refused
         try:
             self.close()
-        except GamutError:
+        except GamutError as e:
             self._abandon(remove=True)
+            with contextlib.suppress(UserWarning):   # where warnings are errors
+                self._warn_not_added(e, told)
 
     def __del__(self) -> None:
+        told = getattr(self, "_refused", "")
         try:
             self.close()
-        except Exception:
+        except Exception as e:
             try:
                 self._abandon(remove=False)
+                self._warn_not_added(e, told)
             except Exception:
                 pass
+
+    def _warn_not_added(self, e: Exception, told: str) -> None:
+        """Says why the runs of an append are not in the file where `close`
+        failed and its error goes to no one, unless the last refused call
+        `told` it. A process forked from the one that opened it adds none."""
+        if self._appender == os.getpid() and isinstance(e, GamutError) and str(e) != told:
+            warnings.warn(str(e), stacklevel=3)
 
     def _handle(self) -> ctypes.c_void_p:
         if self._h is None:
@@ -1030,6 +1049,7 @@ def open(path: str, mode: str = "r", threads: int = 1) -> Study:  # noqa: A001
             reader.close()
         call("gamut_open_append", b(path), ctypes.byref(handle))
         study = Study(handle, path, writing=True)
+        study._appender = os.getpid()
         study._mesh_kind, study._per = kind, per
         study._group = per[6:] if per.startswith("group:") else None
         for name, names in tables.items():

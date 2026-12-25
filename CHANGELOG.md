@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+### Corrections
+
+- An append no longer overwrites a file that another program replaced or
+  changed after you opened it to append. Before, closing the append, or only
+  forgetting it, put the earlier file with the added runs over the newer one
+  without a message. Now the newer file stays, closing is refused, and the
+  earlier file with the added runs is kept beside it as
+  `<file>.appended-<8 hex digits>`. A file that was deleted meanwhile does not
+  come back at its path.
+- Python warns when an append that you did not close, or whose block ended on
+  another error, could not be finished. Before, only the missing runs told.
+
 ## 3.0.1 (2026-12-25)
 
 This release corrects errors in 3.0.0. Neither file format changes. Most
