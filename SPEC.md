@@ -114,7 +114,7 @@ names entry c of the table. It is read back as names. Roles:
 |---|---|
 | `group` | Rows that belong together: one geometry of a family, one transient run, one case |
 | `categorical` | Any other category: fidelity, solver, turbulence model, configuration, a yes/no switch |
-| `status` | Whether a row's results are fit to use; `converged`, `failed` and `partial` are recommended; rows not `converged` are reported (W2) and skipped by training by default |
+| `status` | Whether a row's results are fit to use; `converged`, `failed` and `partial` are recommended; rows not `converged` are reported (W2), and a training tool may leave them out or refuse the file |
 | `split` | A split the producer publishes with the data, such as a benchmark's official train and test sets |
 
 At most one `status` label. Any number of the others. A yes/no value is a

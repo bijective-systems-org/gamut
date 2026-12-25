@@ -1683,8 +1683,8 @@ void Validator::warnings() {
       const bool named = std::find(names.begin(), names.end(), "converged") != names.end();
       add("W2", kv.first, counted(bad, "row is", "rows are") + " not converged (" + counts +
                           "), the first row " + std::to_string(first) + kFromZero +
-                          (named ? "; tools that train on the file skip such rows unless told "
-                                   "otherwise"
+                          (named ? "; tools that train on the file may leave such rows out or "
+                                   "refuse the file"
                                  : "; no status is named converged, the one name that marks a "
                                    "row as usable"));
     }
