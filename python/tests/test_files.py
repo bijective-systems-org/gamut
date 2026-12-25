@@ -134,6 +134,24 @@ def test_append_family_shares_member_geometry(tmp_path):
     assert not gamut.validate(a).findings
 
 
+@pytest.mark.parametrize("change, says", [
+    (lambda h: h["member"].__setitem__(0, 7), "row 0 (counting from 0) has code 7, outside its table"),
+    (lambda h: h["member"].__setitem__(1, -1), "row 1 (counting from 0) has code -1, outside its table"),
+    (lambda h: h["member"].attrs.__delitem__("category"), "its category names no table"),
+])
+def test_append_names_a_destination_label_that_does_not_fit_its_table(tmp_path, change, says):
+    h5py = pytest.importorskip("h5py")
+    scale = {"a": 1.0, "b": 2.0}
+    a, b = str(tmp_path / "a.gamut"), str(tmp_path / "b.gamut")
+    family(a, ["a", "b"], scale)
+    family(b, ["b"], scale)
+    with h5py.File(a, "r+") as h:
+        change(h)
+    with pytest.raises(gamut.GamutError) as e:
+        gamut.append(a, b)
+    assert (e.value.rule, e.value.message) == ("E9", f"member: in the destination, {says}")
+
+
 def changing(path, sizes, start=0.0):
     with gamut.create(path, writer="t", mesh="changing", per="run",
                        coordinates={"units": "m", "axes": 2}, parameters={"r": "m"},

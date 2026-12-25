@@ -638,6 +638,8 @@ CodeMaps check_same(const Reader& dst, const Reader& src) {
   }
   for (const auto& l : s.labels) {
     same_kind(d.label(l.name), l.name, "label");
+    need(d.tables.count(d.label(l.name)->category) == 1, "E9",
+         l.name + ": in the destination, its category names no table", l.name);
     same("the label " + l.name, l.name, {{"role", d.label(l.name)->role, l.role}});
   }
   for (const auto& r : s.results) {
@@ -739,7 +741,13 @@ CodeMaps check_same(const Reader& dst, const Reader& src) {
     const std::vector<std::int64_t> codes = as_i64(read_column(r, group, all, DType::Int64));
     std::map<std::string, std::int64_t> first;
     for (std::size_t i = 0; i < codes.size(); ++i) {
-      first.emplace(entries.at(static_cast<std::size_t>(codes[i])), static_cast<std::int64_t>(i));
+      // The source was validated, and the destination only opened.
+      if (codes[i] < 0 || static_cast<std::size_t>(codes[i]) >= entries.size()) {
+        throw Error("E9", group + ": in the destination, row " + std::to_string(i) +
+                              " (counting from 0) has code " + std::to_string(codes[i]) +
+                              ", outside its table", group);
+      }
+      first.emplace(entries[static_cast<std::size_t>(codes[i])], static_cast<std::int64_t>(i));
     }
     return first;
   };
