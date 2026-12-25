@@ -403,6 +403,7 @@ std::unique_ptr<Writer> Writer::create(const std::string& path,
          "a changing mesh changes per run or per group, never fixed");
   }
   need(valid_utf8(writer_name), "E3", "writer is not valid UTF-8");
+  need(!path.empty(), "", "the path of the new file is empty");
   std::unique_ptr<Writer> w(new Writer());
   // The whole path now: the file made here is the one removed if it cannot
   // be finished, wherever the program's current folder is by then.

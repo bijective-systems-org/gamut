@@ -3665,6 +3665,7 @@ void test_refusals_say_what_to_do() {
     if (!found) std::fprintf(stderr, "  %s\n", message.c_str());
     return found;
   };
+  CHECK(says(refusal([&] { Writer::create("", "tests", "", "fixed"); }), "the path of the new file is empty"));
   // A mesh per group names its label.
   for (const char* kind : {"shared", "changing"}) {
     CHECK(rule_of([&] { Writer::create(path, "tests", kind, "group:"); }) == "E6");
