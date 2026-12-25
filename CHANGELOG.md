@@ -49,6 +49,8 @@ most often in a file that another tool wrote.
   could be lost when it appended.
 - A mesh label that was not declared is refused on a changing mesh too (E2).
   It was left out.
+- An append that runs out of memory partway is given up, and the study stays as
+  it was. Closing the file afterwards could replace the study by a damaged one.
 - In Python, MATLAB and Julia, `cells` and `mesh_labels` (`meshLabels`) given
   without `points` are refused. They could be left out without an error.
 - In Python, MATLAB and Julia, geometries given for the members of a group are
@@ -167,6 +169,11 @@ The refusals above can also stop a script. These changes can too:
 #### General
 
 - An append refuses a file that the user may not write. It replaced the file.
+- An append refuses a file with a column that is stored with a filter Gamut does
+  not read, such as lzf or fletcher32 from h5py (E20).
+- On Windows, a new file whose name has a colon, such as `run 12:30.gamut`, is
+  refused. The data went to a hidden part of an empty file named `run 12`, which
+  a mail or a zip file loses.
 - Text longer than an attribute holds (about 65,490 bytes) is refused in notes,
   `method` and a model's text while appending too. `extract` and `write_copy`
   could not copy a file that held it.
@@ -241,7 +248,11 @@ The refusals above can also stop a script. These changes can too:
 - A file that cannot be opened says why, such as "Permission denied", still
   being written, or left unfinished by a program that stopped.
 - An append keeps the file's owner and group where the system allows. They
-  became those of the user who appended.
+  became those of the user who appended. On Windows, it keeps the file's own
+  permissions; it took those of its folder.
+- On Windows, appending to a file and writing a `gamut/2` file wait a few seconds
+  for a virus scanner or a search indexer that has the new file open. They
+  failed at once.
 - The time to store a large batch grows with its size, no longer with the square
   of it. A call of `add_runs` with a few million rows could take very long.
 - `evaluate` is faster with labels that have thousands of names. Its time grew
@@ -275,7 +286,14 @@ The refusals above can also stop a script. These changes can too:
 - Ctrl-C, or a signal handler that closes the study, no longer crashes the
   process while a run is added or the file is closed. A run that was being added
   when the study was closed is not stored.
-- `GamutError` can be pickled, so it reaches the parent of a worker process.
+- Closing a study waits for the reads of other threads, and a later read says
+  that the study is closed. The process crashed, most often when a `with` block
+  ended on an error while a thread pool still read.
+- The package's errors can be pickled, so they reach the parent of a worker
+  process. A refused `gamut/2` file made `multiprocessing.Pool.map` wait for
+  ever.
+- On Windows, an answer of `evaluate` that is never closed no longer ends the
+  program with an error.
 - `register_model_type` warns when it gives a type's name to another class.
 - `import gamut` warns when the core it loads is older than the package, as when
   `GAMUT_LIBRARY` still names the 3.0.0 core after an upgrade.
@@ -310,7 +328,12 @@ The refusals above can also stop a script. These changes can too:
   not named `.gamut` as JSON.
 - `gamut build` and `gamut append` take int64 parameters. They refused them.
 - CSV and JSON files are read and written as UTF-8 on every system. A byte order
-  mark is accepted.
+  mark is accepted, and with one UTF-16, as Windows PowerShell writes it.
+- On Windows, `gamut append study.gamut parts\*.gamut` takes the files that the
+  wildcard names. It said that there is no such file.
+- On Windows, `gamut get` says which output is open in another program, such as
+  Excel. It named a temporary file.
+- On Windows, `exchange_migrate` takes paths with accents and other letters.
 - Ctrl-C during `gamut append` leaves the file as it was. The runs had been
   added. During `gamut get -o OUT.gamut`, it leaves no output.
 - A full disk or a closed pipe on the standard output no longer changes the exit
@@ -333,6 +356,8 @@ The refusals above can also stop a script. These changes can too:
 - `gamut-vtk import` takes a `time` column without a `group` as the steps of one
   run.
 - `gamut-vtk export` reports what it leaves out, such as scalar results.
+- On Windows, `gamut-vtk export` writes `_` for a character that a file name
+  cannot hold. A run called `M0.8:a2` went into a hidden part of an empty file.
 - `gamut.vtk` takes `~` in a path as the home folder for every file. An export
   put its tables in a folder called `~`.
 - `gamut-vtk` reports a missing folder, a multiblock file or an output it cannot
