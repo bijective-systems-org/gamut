@@ -16,7 +16,7 @@ import numpy as np
 import pytest
 
 import gamut
-from gamut import _study
+from gamut import _models, _study
 from _model_types import Stored
 
 SQUARE = np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]])
@@ -460,6 +460,38 @@ def test_an_interrupted_close_releases_the_file_once(tmp_path, monkeypatch, mome
     s.close()
     with gamut.open(p) as g:
         assert g.get_scalar("c").tolist() == [2.0]
+
+
+@pytest.mark.parametrize("name, use", [
+    ("gamut_open_append", lambda p: gamut.open(p, "a")),
+    ("gamut_open", gamut.open),
+    ("gamut_create", lambda p: table(p + ".new")),
+    ("gamut_create_model", lambda p: gamut.create_model(p + ".new", writer="t")),
+])
+def test_an_interrupt_as_a_file_opens_gives_it_up(tmp_path, monkeypatch, name, use):
+    """Python raises it once the core has the file, before anyone holds it: a
+    second append was refused as long as the first process ran."""
+    p = str(tmp_path / "i.gamut")
+    with table(p) as s:
+        s.add_run({"a": 1.0, "c": 2.0})
+    call, opened = _study.call, []
+
+    def interrupted(which, *args, **kwargs):
+        call(which, *args, **kwargs)
+        if which == name:
+            opened.append(args[-1]._obj)
+            raise KeyboardInterrupt
+
+    for module in (_study, _models):
+        monkeypatch.setattr(module, "call", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        use(p)
+    monkeypatch.undo()
+    assert [h.value for h in opened] == [None] and os.listdir(tmp_path) == ["i.gamut"]
+    with gamut.open(p, "a") as s:
+        s.add_run({"a": 1.0, "c": 3.0})
+    with gamut.open(p) as g:
+        assert g.get_scalar("c").tolist() == [2.0, 3.0]
 
 
 def test_numbers_read_alike_in_a_locale_with_a_decimal_comma(tmp_path):

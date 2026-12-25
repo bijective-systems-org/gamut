@@ -285,11 +285,11 @@ def create_model(path: str, *, writer: str, parameters: Mapping[str, Any] | None
     """
     axes = _axes(coordinates)        # before the file exists: a refusal leaves none
     handle = ctypes.c_void_p()
-    call("gamut_create_model", file_path(path), b(writer), b(mesh or ""), b(per), ctypes.byref(handle))
     study = ModelFile(handle, path, writing=True)
     study._mesh_kind, study._per = mesh or "", per if mesh else ""
     study._axes = axes
     try:
+        call("gamut_create_model", file_path(path), b(writer), b(mesh or ""), b(per), ctypes.byref(handle))
         for key, value in (("title", title), ("license", license), ("references", references),
                            ("source", source), ("portion_marking", portion_marking)):
             if value is not None:
@@ -323,7 +323,8 @@ def create_model(path: str, *, writer: str, parameters: Mapping[str, Any] | None
         for name, value in (constants or {}).items():
             _set_constant(handle, name, value)
     except BaseException:
-        # A half-declared file is not wanted; the declaration error stands.
+        # A half-declared file is not wanted; the declaration error stands. An
+        # interrupt is raised once the core has created the file.
         study._abandon(remove=True)
         raise
     return study

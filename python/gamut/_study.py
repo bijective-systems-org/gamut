@@ -981,13 +981,13 @@ def create(path: str, *, writer: str, parameters: Mapping[str, Any] | None = Non
     Units use the UDUNITS grammar: `1`, `degree`, `m s-1`, `W m-2`."""
     axes = _axes(coordinates)        # before the file exists: a refusal leaves none
     handle = ctypes.c_void_p()
-    call("gamut_create", file_path(path), b(writer), b(mesh or ""), b(per), ctypes.byref(handle))
     study = Study(handle, path, writing=True)
     study._mesh_kind = mesh or ""
     study._per = per or ""
     study._group = per[6:] if per and per.startswith("group:") else None
     study._axes = axes
     try:
+        call("gamut_create", file_path(path), b(writer), b(mesh or ""), b(per), ctypes.byref(handle))
         precision = dict(precision or {})
         round_bits = dict(round_bits or {})
         if not compression:
@@ -1032,7 +1032,8 @@ def create(path: str, *, writer: str, parameters: Mapping[str, Any] | None = Non
         for name, value in (constants or {}).items():
             _set_constant(handle, name, value)
     except BaseException:
-        # A half-declared file is not wanted; the declaration error stands.
+        # A half-declared file is not wanted; the declaration error stands. An
+        # interrupt is raised once the core has created the file.
         study._abandon(remove=True)
         raise
     return study
@@ -1046,14 +1047,15 @@ def open(path: str, mode: str = "r", threads: int = 1) -> Study:  # noqa: A001
     another file naming the same model."""
     handle = ctypes.c_void_p()
     if mode == "r":
-        call("gamut_open", file_path(path), ctypes.byref(handle))
-        study = Study(handle, path, writing=False)   # owns the handle, so a refusal closes it
-        if threads != 1:
-            try:
+        try:
+            call("gamut_open", file_path(path), ctypes.byref(handle))
+            study = Study(handle, path, writing=False)
+            if threads != 1:
                 call("gamut_set_threads", handle, int(threads))
-            except BaseException:
-                study.close()
-                raise
+        except BaseException:                     # an interrupt too, raised once the core has opened it
+            opened, handle.value = ctypes.c_void_p(handle.value), None   # a study made of it closes nothing
+            _lib._lib.gamut_abandon(opened, 0)
+            raise
         return study
     if mode == "a":
         reader = open(path, "r")
@@ -1064,8 +1066,14 @@ def open(path: str, mode: str = "r", threads: int = 1) -> Study:  # noqa: A001
                 tables = {name: reader.categories(name) for name in reader.names("labels")}
         finally:
             reader.close()
-        call("gamut_open_append", file_path(path), ctypes.byref(handle))
         study = Study(handle, path, writing=True)
+        try:
+            call("gamut_open_append", file_path(path), ctypes.byref(handle))
+        except BaseException:
+            # An interrupt is raised once the core has the file: its lock and
+            # its copy would last as long as the process.
+            study._abandon(remove=False)
+            raise
         study._appender = os.getpid()
         study._mesh_kind, study._per = kind, per
         study._group = per[6:] if per.startswith("group:") else None
