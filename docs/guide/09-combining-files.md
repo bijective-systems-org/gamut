@@ -181,6 +181,17 @@ that of appending them one by one, in order, but the destination is
 copied once rather than once per file, and it gets every file's runs or
 none; an error names the file it is about.
 
+The destination must exist first. Copy the first job's file, then append
+the others to the copy:
+
+```bash
+cp parts/job_1.gamut study.gamut
+gamut append study.gamut parts/job_2.gamut parts/job_3.gamut
+```
+
+Appending a file twice adds its runs twice. To repeat a merge, delete the
+merged file and start again from the copy.
+
 A file that `evaluate` wrote records the `file_id` of its model file in
 `evaluated_from` ([models](07-models.md)). Append joins two such files
 only when both name the same model file. It refuses to add runs without
@@ -236,6 +247,13 @@ lists the cases.
   creates a new file leaves an incomplete one; delete it. One killed while
   it appends can leave its copy beside the file, named after it with
   `.appending-` and eight more characters; the next append removes it.
+- A job with a time limit can lose only its last batch. Create the file,
+  set its mesh if all runs share one, and close it before the first run.
+  Then open it to append for each batch of runs, and close it after the
+  batch. When the job starts again, first open the file to read, take
+  `row_count` (`rowCount` in MATLAB) to see how many runs it has, and
+  close it. A file open to append does not give its row count, names or
+  declarations.
 - Threads may add runs to one open study; each run goes in whole. A forked
   process cannot add to a study its parent opened: open the file there.
 - Opening a file that carries a portion marking shows it, once per file

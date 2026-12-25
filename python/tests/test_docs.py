@@ -107,11 +107,18 @@ def test_exchange_guide(tmp_path, monkeypatch, capsys):
     page = (ROOT / "docs/guide/exchange.md").read_text(encoding="utf-8")
     monkeypatch.chdir(tmp_path)
     blocks = re.findall(r"^```python\n(.*?)^```", page, re.M | re.S)
-    assert len(blocks) == 2
-    for block in blocks:
+    writer, missing, reader = blocks
+    for block in (writer, reader):
         exec(block, {})  # The reader needs only the file, not the writer's variables.
     expected = re.search(r"^```text\n(.*?)^```", page, re.M | re.S)[1]
     assert capsys.readouterr().out == expected
+    # The missing value's line, placed where the page says.
+    create = '    notice = study.create("tunnel.nc")'
+    assert create in writer
+    exec(writer.replace(create, textwrap.indent(missing, "    ") + create.replace("tunnel", "missing")), {})
+    with gamut.exchange.open_study("missing.nc") as study:
+        values, reasons = study.block("cl", study.rows())
+        assert values[0] == 0.44 and values[1] != values[1] and reasons.tolist() == [0, 2]
 
     from gamut import cli
     first = (ROOT / "docs/first-file.md").read_text(encoding="utf-8")
