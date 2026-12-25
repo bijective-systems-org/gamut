@@ -257,7 +257,8 @@ lists the cases.
   take `row_count` (`rowCount` in MATLAB) to see how many runs it has, and
   close it. A file open to append does not give its row count, names or
   declarations.
-- Threads may add runs to one open study; each run goes in whole. A forked
+- In Python and Julia, threads may add runs to one open study; each run goes
+  in whole. In C and C++, let one thread at a time add runs. A forked
   process cannot add to a study its parent opened: open the file there.
 - Opening a file that carries a portion marking shows it, once per file
   in a process: a block naming the file, then the marking whole, the same

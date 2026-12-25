@@ -10,7 +10,8 @@ before may now stop with an error that says what to give instead.
 ### What to check in existing files
 
 3.0.1 does not repair a file. Look again at the files that you wrote with
-3.0.0 if you did one of the following:
+3.0.0 if you did one of the following. These are the likeliest cases, and the
+next section names the others.
 
 - You appended a JSON document whose units were not the file's.
 - You gave NumPy masked arrays, labels as bytes, or a DataFrame with two
@@ -59,6 +60,9 @@ most often in a file that another tool wrote.
   refuses an integer that a float64 cannot hold. In Python and Julia,
   `get_label_codes` refuses a name that is not a label. All three returned
   changed numbers.
+- `get_constant` (`getConstant`) refuses a name that is not a constant. For a
+  parameter or a result, MATLAB and Julia returned the values of every run, and
+  C++ and Rust the first run's.
 - In Python, MATLAB and Julia, `related` warns when a result has two results
   of one kind, such as two standard deviations, and names both. It returns the
   last of them, as before, and so do C++ and Rust, without a warning.
@@ -80,8 +84,8 @@ most often in a file that another tool wrote.
 - `pandas.NA` as a label is refused, as None and NaN are. It was stored as the
   name `<NA>`.
 - Two DataFrame columns of one name are refused. Only the last was stored.
-- A label given to `add_run` as a Series or DataArray of one row is refused.
-  Its printed text was stored. Give the name itself.
+- A label given to `add_run` as a list, a Series or a DataArray of one name is
+  refused. Its printed text was stored, such as `['a']`. Give the name itself.
 - Where a label's names are numbers, an integer that is another name's code is
   refused. Give such names as text.
 - Cell types, offsets, connectivity and mesh labels must be whole numbers in
@@ -123,8 +127,6 @@ most often in a file that another tool wrote.
 
 #### C, C++ and Rust
 
-- C++ and Rust: `get_constant` refuses a name that is not a constant. It gave
-  the first run's value.
 - C and Rust: `evaluate` refuses an input that is given twice.
 - C++ and Rust: `add_runs`, and `evaluate` in Rust, refuse an array whose shape
   does not hold its values.
@@ -138,7 +140,8 @@ most often in a file that another tool wrote.
 - `gamut get` applies `--zone` to coordinates and mesh labels. They came whole.
 - `gamut get` refuses an empty `--where ""` or `--zone ""`. An empty condition
   selected every run.
-- `gamut get` writes int64 values exactly to a CSV. Large ones were rounded.
+- `gamut get` writes an int64 array to a CSV as whole numbers. Large ones were
+  rounded.
 - `gamut get` refuses to write coordinates to a CSV, and mesh labels that are
   not one line per run. They were written when the mesh happened to have as
   many nodes or cells as there were runs.
@@ -169,8 +172,6 @@ The refusals above can also stop a script. These changes can too:
 #### General
 
 - An append refuses a file that the user may not write. It replaced the file.
-- An append refuses a file with a column that is stored with a filter Gamut does
-  not read, such as lzf or fletcher32 from h5py (E20).
 - On Windows, a new file whose name has a colon, such as `run 12:30.gamut`, is
   refused. The data went to a hidden part of an empty file named `run 12`, which
   a mail or a zip file loses.
@@ -181,8 +182,8 @@ The refusals above can also stop a script. These changes can too:
   vector (E3).
 - In MATLAB and C++, text with a NUL character inside it is refused. It was cut
   there.
-- In Python and Julia, `get_mesh_label(name, row)` on a shared mesh returns one
-  code per node or cell. The result had one more axis, of length 1.
+- In Python and Julia, `get_mesh_label` with one `row` on a shared mesh returns
+  one code per node or cell. The result had one more axis, of length 1.
 - `create` refuses a mesh `per="group:"` that does not name a label (E6). The
   file took no run and was not valid.
 - `validate` reports values, constants and model arrays that were never written
@@ -190,12 +191,12 @@ The refusals above can also stop a script. These changes can too:
   a model's array with a fill value of its own is reported as well.
 - `validate` reports a damaged group, dataset or part of a model (E23) and a
   role that is not text (E3). It passed over them or only warned.
-- `validate` reports more of what the specification rules out in files from
-  other tools. These are a field or mesh label called `row` or `coordinates`
-  and illegal names in a model's numbers (E8), a mesh without `per` or
-  `instance_cells` (E2), a model file whose mesh is per group (E6), a field of a
-  vector without its `axis` (E13), and a model that reads coordinates in a file
-  without a mesh (E17).
+- `validate` reports more faults in files from other tools. These are a field or
+  mesh label called `row` or `coordinates`, which the specification now rules
+  out everywhere, and illegal names in a model's numbers (E8), a mesh without
+  `per` or `instance_cells` (E2), a model file whose mesh is per group (E6), a
+  field of a vector without its `axis` (E13), and a model that reads coordinates
+  in a file without a mesh (E17).
 - A file whose numbers are stored in a type that is not one of HDF5's standard
   integers or IEEE floats is refused (E4, E3 or E18). It passed as valid, and
   appending to one could end the program. Files from h5py, netCDF4, MATLAB and
@@ -269,9 +270,14 @@ The refusals above can also stop a script. These changes can too:
   use.
 - `extract` works on a file that holds a note with an illegal name, written by
   another program. It leaves that note out, and `validate` names it (W5).
-- Error messages say more: which name is misspelt or missing, which run holds a
-  missing value, which values differ in an append, and what became of a file
-  when the disk filled up. Rows and cells are said to count from 0.
+- Error messages say more, in every language and on the command line: which name
+  is misspelt or missing, which run holds a missing value, which column has the
+  wrong length, which line of a CSV is at fault, which values differ in an
+  append, and what became of a file when the disk filled up. They say that rows
+  and cells count from 0.
+- The `gamut/1` specification says more exactly what a file may hold, for those
+  who write their own reader or writer. Examples are the form of `created`, the
+  names `row` and `coordinates`, and the bits that rounding may keep.
 - The documentation says that a model's numbers come back in alphabetical order
   of their names (`layer10` before `layer2`). Look each number up by its name.
 
@@ -280,8 +286,9 @@ The refusals above can also stop a script. These changes can too:
 - `evaluate` takes a DataFrame, as `add_runs` does.
 - `evaluate` takes one run's array as a plain vector wherever it stands among
   the inputs.
-- pandas' nullable numbers are taken as numbers with pandas before 2.2.
-- float32 results stay float32 when they are nullable or big-endian.
+- With pandas before 2.2, its nullable numbers are taken as numbers, and float32
+  stays float32.
+- Big-endian float32 results stay float32. They were stored as float64.
 - One value picked from a DataArray is taken as a value or a label.
 - Ctrl-C, or a signal handler that closes the study, no longer crashes the
   process while a run is added or the file is closed. A run that was being added
@@ -297,8 +304,7 @@ The refusals above can also stop a script. These changes can too:
 - `register_model_type` warns when it gives a type's name to another class.
 - `import gamut` warns when the core it loads is older than the package, as when
   `GAMUT_LIBRARY` still names the 3.0.0 core after an upgrade.
-- Error messages say more, among them those of `get_constant`, `evaluate` and
-  `gamut.exchange`, whose methods now have docstrings.
+- Every method of `gamut.exchange` has a docstring.
 
 #### MATLAB
 
@@ -309,8 +315,6 @@ The refusals above can also stop a script. These changes can too:
 - Labels, model inputs and files to append may be given as a cell array of
   strings, such as `{"a"; "b"}`.
 - A registered model type stays registered after `clear all`.
-- Error messages say more, among them those for a column of the wrong length, a
-  timetable and `getConstant`.
 
 #### Julia
 
@@ -344,8 +348,6 @@ The refusals above can also stop a script. These changes can too:
 - `gamut info` lists notes, private records and label names that no run has. A
   smaller study made by `gamut get` still holds them. `--json` adds `notes` and
   `private_records`.
-- Error messages say more: the line in the CSV as an editor counts it, and the
-  run whose field file is missing or of another length.
 - `exchange_migrate` says why each item is refused, and says on standard error
   that nothing was written.
 
