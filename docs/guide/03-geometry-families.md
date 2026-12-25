@@ -262,6 +262,48 @@ where the flow stops when there is no circulation, so its pressure
 coefficient is 1 there on every member, and falls by less on the larger
 cylinders as circulation grows.
 
+## Adding a field to an existing family
+
+A file opened to append takes more runs, and its declarations stay as they
+are. To add a field, read the family and write a new file that declares the
+old fields and the new one. Here the new field is the flow speed, computed
+from the pressure coefficient. In your study, it is what your solver gives
+for each run on the same nodes.
+
+```python
+with gamut.open("family.gamut") as old, \
+        gamut.create("family_speed.gamut", writer="example family", mesh="shared", per="group:member",
+                     coordinates={"units": old.describe("coordinates")["units"], "axes": 2},
+                     labels={name: {"role": old.describe(name)["role"], "categories": old.categories(name)}
+                             for name in old.names("labels")},
+                     generalisation_group="member",
+                     parameters={"gamma": {"units": "m2 s-1", "role": "condition"}},
+                     fields={"cp": {"units": "1", "at": "node"},
+                             "speed": {"units": "m s-1", "at": "node"}}) as new:
+    points = [old.get_points(row=row) for row in range(old.row_count)]
+    cp = old.get_field("cp")
+    new.set_mesh(cells=old.get_cells(), n_nodes=len(points[0]))
+    new.add_runs(old.table(), points=points,
+                 fields={"cp": cp, "speed": np.sqrt(np.maximum(1 - cp, 0))})
+with gamut.open("family_speed.gamut") as study:
+    print(study.row_count, "runs with", " and ".join(study.names("node_fields")))
+    print(f"fastest flow on a wide cylinder: {study.get_field('speed', rows=test).max():.2f} m/s")
+```
+
+It prints:
+
+```text
+9 runs with cp and speed
+fastest flow on a wide cylinder: 2.53 m/s
+```
+
+`old.table()` holds the parameters, labels and scalars of every run, in the
+order of `points` and of the fields' rows. The new file is a study of its
+own. Declare again what else the old one has, such as constants, mesh
+labels, a license or a portion marking. For a field larger than memory,
+add the runs one at a time with `add_run`. The other languages do it with
+the calls of the two sections above.
+
 ## Notes
 
 - `per` `run` is the same idea with a geometry per run: a mesh that
