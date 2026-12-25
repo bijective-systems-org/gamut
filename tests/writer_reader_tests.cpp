@@ -3934,6 +3934,102 @@ void test_foreign_files() {
   }
 }
 
+// Numbers and names stored by another program's conventions are refused where
+// they are not the values; the rest of the file is read. Whatever validate
+// accepts is read as it is stored.
+void test_other_conventions() {
+  const std::string path = "wr_conventions.gamut";
+  auto study = [&](const std::function<void(File&)>& edit) {
+    std::remove(path.c_str());
+    {
+      auto w = Writer::create(path, "tests", "shared", "fixed");
+      w->declare_parameter(param("x", "condition", "1"));
+      w->declare_label("grid", "group", {"G01", "G02"});
+      w->declare_result(scalar("cl", "1"));
+      w->declare_result(field("p", "node", "Pa"));
+      w->declare_coordinates("m", DType::Float64, 2);
+      w->set_mesh(grid(2, 1, 1.0, false));
+      Batch b;
+      b.runs = 3;
+      b.values["x"] = b.values["cl"] = f64({1, 2, 3});
+      b.values["p"] = f64({1, 2, 3, 4, 5, 6});
+      b.names["grid"] = {"G01", "G02", "G01"};
+      w->add_runs(b);
+      w->close();
+    }
+    File f = File::open_write(path);
+    edit(f);
+  };
+  // The dataset at `at` again as `type`, its attributes and values kept.
+  auto stored_as = [](File& f, const char* at, hid_t type, std::vector<hsize_t> shape) {
+    std::vector<double> v(static_cast<std::size_t>(shape.size() == 2 ? shape[0] * shape[1] : shape[0]));
+    f.read(at, DType::Float64, {}, v.data(), v.size() * 8);
+    const auto attrs = f.attributes(at);
+    f.remove_link(at);
+    Id space(H5Screate_simple(static_cast<int>(shape.size()), shape.data(), nullptr));
+    Id d(H5Dcreate2(f.get(), at, type, space.get(), H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT));
+    CHECK(H5Dwrite(d.get(), H5T_NATIVE_DOUBLE, H5S_ALL, H5S_ALL, H5P_DEFAULT, v.data()) >= 0);
+    d.close();
+    for (const auto& a : attrs) {
+      if (a.name == "role" || a.name == "units") f.write_attr(at, a.name, a.value);
+    }
+  };
+  auto rest_reads = [](const Reader& r) {
+    return read_f64(r, "x") == std::vector<double>({1, 2, 3}) &&
+           r.label_names("grid", Selection::all()) == std::vector<std::string>({"G01", "G02", "G01"});
+  };
+
+  // Packed: an integer with a scale or an offset (E4).
+  for (const char* name : {"scale_factor", "add_offset"}) {
+    study([&](File& f) {
+      stored_as(f, "/cl", H5T_STD_I16LE, {3});
+      f.write_attr("/cl", name, AttrValue::real(0.5));
+      stored_as(f, "/mesh/node_fields/p", H5T_STD_I16LE, {3, 2});
+      f.write_attr("/mesh/node_fields/p", name, AttrValue::real(0.5));
+    });
+    CHECK(has_rule(validate_file(path), "E4", "cl"));
+    const auto r = Reader::open(path);
+    CHECK(rule_of([&] { read_f64(*r, "cl"); }) == "E4");
+    CHECK(rule_of([&] { read_f64(*r, "node_fields/p", Selection::range(1, 2)); }) == "E4");
+    CHECK(rule_of([&] { select_rows(*r, "cl > 1"); }) == "E4");
+    CHECK(rest_reads(*r));
+  }
+  // An integer that packs nothing is its value, though the file is invalid,
+  // and a scale beside a type of the format changes nothing (W5).
+  study([&](File& f) {
+    stored_as(f, "/cl", H5T_STD_I16LE, {3});
+    f.write_attr("/cl", "scale_factor", AttrValue::real(1.0));
+  });
+  CHECK(read_f64(*Reader::open(path), "cl") == std::vector<double>({1, 2, 3}));
+  study([](File& f) { f.write_attr("/cl", "scale_factor", AttrValue::real(0.5)); });
+  CHECK(validate_file(path).errors() == 0);
+  CHECK(read_f64(*Reader::open(path), "cl") == std::vector<double>({1, 2, 3}));
+
+  // A fill value stands for a missing one (E20), and only where it is read.
+  study([](File& f) { f.write_attr("/cl", "_FillValue", AttrValue::real(3.0)); });
+  CHECK(has_rule(validate_file(path), "E20", "cl"));
+  {
+    const auto r = Reader::open(path);
+    CHECK(rule_of([&] { read_f64(*r, "cl"); }) == "E20");
+    CHECK(read_f64(*r, "cl", Selection::range(0, 2)) == std::vector<double>({1, 2}));
+    CHECK(rest_reads(*r));
+  }
+  study([](File& f) { f.write_attr("/cl", "_FillValue", AttrValue::real(std::nan(""))); });
+  CHECK(read_f64(*Reader::open(path), "cl") == std::vector<double>({1, 2, 3}));
+
+  // Names stored as characters, a letter to an entry (E5).
+  study([](File& f) {
+    f.remove_link("/categories/grid");
+    const hsize_t shape[2] = {2, 3};
+    Id space(H5Screate_simple(2, shape, nullptr));
+    Id d(H5Dcreate2(f.get(), "/categories/grid", H5T_C_S1, space.get(), H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT));
+    CHECK(H5Dwrite(d.get(), H5T_C_S1, H5S_ALL, H5S_ALL, H5P_DEFAULT, "G01G02") >= 0);
+  });
+  CHECK(has_rule(validate_file(path), "E5", "categories/grid"));
+  CHECK(rule_of([&] { Reader::open(path); }) == "E5");
+  std::remove(path.c_str());
+}
+
 // Coordinates given to an evaluation that no model reads are reported, and a
 // missing input is refused before a model runs, with its row.
 void test_evaluation_inputs() {
@@ -4134,6 +4230,7 @@ int main(int argc, char** argv) {
       {"kept_names", test_names_kept_for_reading},
       {"note_names", test_notes_with_other_names},
       {"foreign", test_foreign_files},
+      {"other_conventions", test_other_conventions},
       {"evaluation_inputs", test_evaluation_inputs},
       {"evaluation_names", test_evaluation_of_many_names},
   };

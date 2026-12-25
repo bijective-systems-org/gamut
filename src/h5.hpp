@@ -364,7 +364,8 @@ class File {
   // Only the type and the shape (with maxshape): what opening a file needs,
   // without the storage settings dataset_info reads for the validator.
   DsetInfo dataset_shape(const std::string& path) const;
-  // The attributes and dataset_shape together, opening the object once.
+  // The attributes and dataset_shape together, and whether a fill value is
+  // set, opening the object once.
   std::pair<std::vector<RawAttr>, DsetInfo> inspect(const std::string& path) const;
 
   // Reads the selection into `out`, converting to `mem`.  `sel` gives

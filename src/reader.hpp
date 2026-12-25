@@ -83,6 +83,9 @@ class Reader {
   std::vector<std::int64_t> unchecked_shape(const std::string& path,
                                             const Selection& runs,
                                             const Selection& sites) const;
+  // Fills `out`, which holds what the selections come to, as it is stored.
+  void read_stored(const std::string& path, const Selection& runs, const Selection& sites, DType mem,
+                   void* out, std::size_t out_bytes) const;
   // cells/types, cells/offsets or cells/connectivity, checked.
   void read_cells(const std::string& path, const Selection& runs, DType mem, void* out,
                   std::size_t out_bytes) const;

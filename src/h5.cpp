@@ -1102,6 +1102,11 @@ bool more_chunks_than_bytes(hid_t dset, const DsetInfo& info) {
   return more;
 }
 
+bool fill_value_set(hid_t dcpl) {
+  H5D_fill_value_t fill = H5D_FILL_VALUE_DEFAULT;
+  return H5Pfill_value_defined(dcpl, &fill) >= 0 && fill == H5D_FILL_VALUE_USER_DEFINED;
+}
+
 }  // namespace
 
 void File::need_written(hid_t dset, const std::string& path, const DsetInfo& info) const {
@@ -1157,6 +1162,7 @@ std::pair<std::vector<RawAttr>, DsetInfo> File::inspect(const std::string& path)
     inside_.insert(path);
     info.is_dataset = true;
     with_shape(object.get(), info);
+    info.has_fill_value_set = fill_value_set(Id(H5Dget_create_plist(object.get())).get());
   }
   return {attributes_of(object.get(), path), info};
 }
@@ -1203,10 +1209,7 @@ DsetInfo File::described(hid_t dset, bool scales) const {
     if (given < params.size()) params.resize(given);
     info.filters.emplace_back(static_cast<int>(id), params);
   }
-  H5D_fill_value_t fill = H5D_FILL_VALUE_DEFAULT;
-  if (H5Pfill_value_defined(dcpl.get(), &fill) >= 0) {
-    info.has_fill_value_set = fill == H5D_FILL_VALUE_USER_DEFINED;
-  }
+  info.has_fill_value_set = fill_value_set(dcpl.get());
   unsigned crt_order = 0;
   if (H5Pget_attr_creation_order(dcpl.get(), &crt_order) >= 0) {
     info.attr_order_tracked = (crt_order & H5P_CRT_ORDER_TRACKED) != 0;

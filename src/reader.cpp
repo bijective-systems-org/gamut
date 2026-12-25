@@ -6,6 +6,7 @@
 #include <limits>
 #include <set>
 #include <tuple>
+#include <type_traits>
 
 #include "codec.hpp"
 #include "names.hpp"
@@ -92,6 +93,68 @@ Result result_from(const Attrs& a, const DsetInfo& info, const std::string& name
   return r;
 }
 
+// Notes numbers that netCDF tools do not take for the values (Schema::packed
+// and fills). A scale beside a type this format allows leaves the file valid,
+// and its numbers are the values (W5).
+void note_conventions(Schema& s, const std::string& path, const Attrs& a, const DsetInfo& info,
+                      std::initializer_list<DType> allowed) {
+  if (!info.is_dataset) return;
+  DType t;
+  if (!dtype_of(info.type, &t) || std::find(allowed.begin(), allowed.end(), t) == allowed.end()) {
+    const bool scaled = a.find("scale_factor") != nullptr && a.real("scale_factor") != 1.0;
+    const bool moved = a.find("add_offset") != nullptr && a.real("add_offset") != 0.0;
+    if (scaled || moved) s.packed.insert(path);
+  }
+  const RawAttr* fill = a.find("_FillValue");
+  if (fill == nullptr) {
+    // Without the attribute, netCDF's own value stands where nothing was written.
+    if (!info.has_fill_value_set) return;
+    s.fills[path] = info.type.klass == H5T_FLOAT ? AttrValue::real(9.9692099683868690e+36)
+                    : AttrValue::integer(info.type.size == 8 ? -9223372036854775806 : -2147483647);
+    return;
+  }
+  const AttrValue v = fill->value.kind() == AttrValue::Kind::Bool ? AttrValue::integer(fill->signed_byte)
+                                                                  : fill->value;
+  if (v.kind() == AttrValue::Kind::Int || (v.kind() == AttrValue::Kind::Float && !std::isnan(v.as_float()))) {
+    s.fills[path] = v;
+  }
+}
+
+// Whether `fill` is among the `n` numbers of `out`; one that their type does
+// not hold is not.
+template <class T>
+bool holds(const void* out, std::int64_t n, const AttrValue& fill) {
+  T want{};
+  if (fill.kind() == AttrValue::Kind::Int) {
+    const std::int64_t i = fill.as_int();
+    if (!std::is_floating_point<T>::value &&
+        (i < static_cast<std::int64_t>(std::numeric_limits<T>::lowest()) ||
+         i > static_cast<std::int64_t>(std::numeric_limits<T>::max()))) {
+      return false;
+    }
+    want = static_cast<T>(i);
+  } else {
+    const double d = fill.as_float();
+    if (std::is_floating_point<T>::value ? std::isfinite(d) && std::fabs(d) > static_cast<double>(std::numeric_limits<T>::max())
+                                         : !(std::trunc(d) == d && std::fabs(d) < 9007199254740992.0)) {
+      return false;
+    }
+    if (!std::is_floating_point<T>::value) return holds<T>(out, n, AttrValue::integer(static_cast<std::int64_t>(d)));
+    want = static_cast<T>(d);
+  }
+  const T* values = static_cast<const T*>(out);
+  return std::find(values, values + n, want) != values + n;
+}
+
+bool holds(const void* out, std::int64_t n, DType t, const AttrValue& fill) {
+  switch (t) {
+    case DType::Float32: return holds<float>(out, n, fill);
+    case DType::Float64: return holds<double>(out, n, fill);
+    case DType::Int32: return holds<std::int32_t>(out, n, fill);
+    case DType::Int64: return holds<std::int64_t>(out, n, fill);
+    default: return false;
+  }
+}
 
 }  // namespace
 
@@ -155,9 +218,19 @@ Schema load_schema(const File& f, const std::string& path) {
   for (const Member& m : f.members("/categories")) {
     if (!m.is_dataset) continue;
     const std::string p = "/categories/" + m.name;
+    const DsetInfo stored = f.dataset_info(p, false);
+    // Characters, as netCDF programs store text, would each be taken for a name.
+    if (stored.type.klass == H5T_STRING && stored.shape.size() > 1) {
+      hsize_t each = 1;
+      for (std::size_t a = 1; a < stored.shape.size(); ++a) each = std::max(each, stored.shape[a]);
+      need(each <= 1 || stored.shape[0] == 0, "E5",
+           p + ": a category table has one axis, a name per entry, and this has " +
+               std::to_string(stored.shape.size()) + ". Were its names stored as characters? Store them as "
+               "strings", concept_path(p));
+    }
     s.tables[m.name] = f.read_strings(p, entries_left, bytes_left);
     entries_left -= s.tables[m.name].size();
-    bytes_left -= s.tables[m.name].size() * f.dataset_info(p, false).type.size;
+    bytes_left -= s.tables[m.name].size() * stored.type.size;
     for (const std::string& entry : s.tables[m.name]) {
       need(entry.find('\0') == std::string::npos && valid_utf8(entry), "E4",
            p + ": a category name is not valid UTF-8 or holds a NUL", concept_path(p));
@@ -189,6 +262,7 @@ Schema load_schema(const File& f, const std::string& path) {
       p.lower = a.real("lower");
       p.upper = a.real("upper");
       p.run_group = a.text("run_group");
+      note_conventions(s, m.name, a, info, {DType::Float64, DType::Int64});
       s.parameters.push_back(p);
     } else if (!array_role_of(role).empty()) {
       Array x;
@@ -204,6 +278,7 @@ Schema load_schema(const File& f, const std::string& path) {
       }
       x.lower = a.real("lower");
       x.upper = a.real("upper");
+      note_conventions(s, m.name, a, info, {DType::Float64, DType::Int64});
       s.arrays.push_back(x);
     } else if (kLabelRoles.count(role) == 1) {
       Label l;
@@ -211,15 +286,18 @@ Schema load_schema(const File& f, const std::string& path) {
       l.role = role;
       l.category = a.text("category");
       if (typed) l.dtype = t;
+      note_conventions(s, m.name, a, info, {DType::Int32, DType::Int64});
       s.labels.push_back(l);
     } else if (role == "scalar") {
+      note_conventions(s, m.name, a, info, {DType::Float32, DType::Float64});
       s.results.push_back(result_from(a, info, m.name, "scalar"));
     } else if (role == "constant") {
       Constant c;
       c.name = m.name;
       c.units = a.text("units");
       if (typed) c.dtype = t;
-      c.known = info.shape.empty() && info.type.standard && info.type.klass != H5T_ENUM;
+      note_conventions(s, m.name, a, info, {DType::Float32, DType::Float64, DType::Int64});
+      c.known = info.shape.empty() && info.type.standard && info.type.klass != H5T_ENUM && !s.packed.count(m.name);
       if (c.known) {   // else refused when read or copied
         if (c.dtype == DType::Int64) {
           f.read(h5, DType::Int64, {}, &c.i, 8);
@@ -259,6 +337,7 @@ Schema load_schema(const File& f, const std::string& path) {
     };
     auto [coord_attrs, coords] = f.inspect("/mesh/coordinates");
     const Attrs ca{std::move(coord_attrs)};
+    note_conventions(s, "coordinates", ca, coords, {DType::Float32, DType::Float64});
     if (coords.is_dataset) {
       DType t;
       if (dtype_of(coords.type, &t)) mesh.coordinate_dtype = t;
@@ -303,7 +382,9 @@ Schema load_schema(const File& f, const std::string& path) {
         ml.name = m.name;
         ml.where = where;
         auto [raw, info] = f.inspect(lg + "/" + m.name);
-        ml.category = Attrs{std::move(raw)}.text("category");
+        const Attrs la{std::move(raw)};
+        ml.category = la.text("category");
+        note_conventions(s, mesh_label_path(ml), la, info, {DType::Int32, DType::Int64});
         DType t;
         if (dtype_of(info.type, &t)) ml.dtype = t;
         mesh.labels.push_back(ml);
@@ -313,7 +394,9 @@ Schema load_schema(const File& f, const std::string& path) {
         hard(m, fg);
         if (!m.is_dataset && !m.is_group) continue;
         auto [raw, info] = f.inspect(fg + "/" + m.name);
-        s.results.push_back(result_from(Attrs{std::move(raw)}, info, m.name, where));
+        const Attrs fa{std::move(raw)};
+        s.results.push_back(result_from(fa, info, m.name, where));
+        note_conventions(s, result_path(s.results.back()), fa, info, {DType::Float32, DType::Float64});
       }
     }
   }
@@ -639,7 +722,6 @@ void Reader::read(const std::string& path, const Selection& runs,
                   const Selection& sites, DType mem, void* out,
                   std::size_t out_bytes) const {
   const Schema& s = schema_;
-  const Mesh& m = s.mesh;
   const std::vector<std::int64_t> shp = shape(path, runs, sites);
   std::int64_t count = 1;
   for (const auto x : shp) count *= x;
@@ -649,8 +731,26 @@ void Reader::read(const std::string& path, const Selection& runs,
        path + ": the buffer holds " + std::to_string(out_bytes) + " bytes and the read needs " +
            std::to_string(needed),
        path);
-  out_bytes = needed;
   if (count == 0) return;
+  if (s.packed.count(path)) {
+    throw Error("E4", path + ": another program packed its values (scale_factor or add_offset, on a number type "
+                             "this format does not store them in), so the stored numbers are not the values. "
+                             "Take the values from that program and write them with Gamut; `gamut validate` "
+                             "lists what else differs", path);
+  }
+  read_stored(path, runs, sites, mem, out, needed);
+  const auto fill = s.fills.find(path);
+  if (fill != s.fills.end() && holds(out, count, mem, fill->second)) {
+    throw Error("E20", path + ": a value read is the fill value that another program leaves where one is "
+                              "missing. This format declares no fill value, and a missing result is NaN; "
+                              "`gamut validate` lists what else differs", path);
+  }
+}
+
+void Reader::read_stored(const std::string& path, const Selection& runs, const Selection& sites, DType mem,
+                         void* out, std::size_t out_bytes) const {
+  const Schema& s = schema_;
+  const Mesh& m = s.mesh;
   const File& f = *file_;
   if (path == "row") {
     f.read("/row", mem, {runs}, out, out_bytes);
@@ -906,7 +1006,7 @@ std::vector<std::string> Reader::label_names(const std::string& name,
            std::to_string(kMaxNamesRead) + " read at once; read the codes, or fewer rows",
        name);
   std::vector<std::int64_t> codes(checked_count(name, 8, {n}));
-  if (n > 0) file_->read("/" + name, DType::Int64, {runs}, codes.data(), codes.size() * 8);
+  if (n > 0) read(name, runs, Selection::all(), DType::Int64, codes.data(), codes.size() * 8);
   std::vector<std::string> out;
   out.reserve(codes.size());
   for (const std::int64_t c : codes) {
