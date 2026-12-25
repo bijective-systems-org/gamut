@@ -2249,8 +2249,9 @@ void check_relation(const Study& study, const Quantity& q) {
          path);
     if (r.statistic == kStdStatistic) {
       // Missing floats have already been checked against their reason codes.
+      // isless compares a NaN without raising the floating-point flag that a program may trap.
       const bool negative = q.values.visit([](const auto& values) {
-        return std::any_of(values.begin(), values.end(), [](auto v) { return v < 0; });
+        return std::any_of(values.begin(), values.end(), [](auto v) { return std::isless(v, 0); });
       });
       need(!negative, "X7", path + ": a standard deviation cannot be negative", path);
     }

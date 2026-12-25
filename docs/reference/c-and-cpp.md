@@ -69,10 +69,10 @@ writes many runs at once from a column per name, an array's as a
 `select` returns positions counted from 0, which every `get_` call takes
 as rows: `gamut::all`, positions such as `{12}`, or
 `gamut::Selection::range(start, stop)`. A field comes back as a
-`gamut::Array<double>`: the values in C order and their shape, with
-`block(run, k)` for one value. `gamut::open(path, "r", 4)` decompresses
-large reads in four threads. On a changing mesh a field is read one row at
-a time and has one axis, that row's nodes or cells.
+`gamut::Array<double>`: the values in C order and their shape. If you read
+it into `cp`, `cp(run, k)` is one value. `gamut::open(path, "r", 4)`
+decompresses large reads in four threads. On a changing mesh a field is read
+one row at a time and has one axis, that row's nodes or cells.
 
 `related` gives one standard deviation, and one result for each quantile
 and derivative. If the file has two, it gives the last by name. To find

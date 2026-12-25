@@ -950,7 +950,7 @@ Errors make a file invalid; warnings are reported and the file is accepted.
 | E3 | an attribute stored with an encoding other than §9.2's, or not valid UTF-8 |
 | E4 | a dataset with a dtype §11.1 does not allow; a string dataset not valid UTF-8 or holding a NUL |
 | E5 | a dataset whose dimensions or lengths disagree with §10: the row count, the node or cell count, a table's length, the instance count, the shape `per` requires, or an array of length 0; a parameter or an array with a missing value (§3.8) |
-| E6 | a mesh `kind` or `per` this version does not define; `per = group:<k>` naming anything but a group label; a cell type code not in §15 |
+| E6 | a mesh `kind` or `per` this version does not define; `per = group:<k>` naming anything but a group label, or in a model file; a cell type code not in §15 |
 | E7 | units absent where §3.7 requires them, or not parsing by §13 |
 | E8 | a name that is not legal, takes a reserved name or prefix (§9.3), or is used twice in the file (§4.4) |
 | E9 | a label or mesh-label code outside its table; a `category` naming no table; a category table with a repeated entry |
@@ -961,7 +961,7 @@ Errors make a file invalid; warnings are reported and the file is accepted.
 | E14 | repeated row ids |
 | E15 | `generalisation_group` or `run_group` naming anything but a group label; `run_group` on a parameter whose role is not `time`, or on an array; two `status` labels |
 | E16 | a data file with a result naming a `model`, or with `/models`; coordinates naming a `model` or `output` outside a model file whose mesh is per run, or a model file whose mesh is per run without that model; a model file with rows, a result without `model`, no model, or a parameter or an array without bounds; in any file, only one of `lower` and `upper`, bounds that are not finite or have `lower` > `upper`, or bounds on a label |
-| E17 | a result or computed coordinates naming a model that does not exist, or without `output`; a model without `type` or `inputs`; an `inputs` entry naming anything but a parameter, an array, a label or `coordinates`; a `nearest` model breaking §7.5 (columns, widths, bounds, no points) |
+| E17 | a result or computed coordinates naming a model that does not exist, or without `output`; a model without `type` or `inputs`; an `inputs` entry naming anything but a parameter, an array, a label or `coordinates`, or `coordinates` in a file without a mesh; a `nearest` model breaking §7.5 (columns, widths, bounds, no points) |
 | E18 | model data that §12 cannot represent (an integer not int64, a number not float64, a group reachable by more than one hard link), or whose top level uses `type`, `inputs` or `repr` |
 | E19 | an axis of a dataset that is not itself a scale with no dimension scale, more than one, or one not named as §10 gives; a scale without attribute creation order tracked and indexed; a scale whose extent differs from an axis attached to it; an unlimited dimension §10 does not let grow (a zero-extent axis inside model data excepted, §12) |
 | E20 | an unlimited dimension that is not chunked; a filter other than gzip 1–9 and shuffle; a user-defined fill value or a `_FillValue` attribute; values never written (§11.1) |

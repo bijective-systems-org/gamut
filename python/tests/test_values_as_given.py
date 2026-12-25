@@ -442,6 +442,13 @@ def test_none_for_a_number_says_what_a_missing_one_is(tmp_path):
             s.add_run({"a": None, "s": "ok"})
 
 
+def test_a_word_and_a_blank_among_numbers_say_what_a_column_of_numbers_takes(tmp_path):
+    # As pandas reads a results table in which one run says "diverged" and another nothing.
+    with labelled(tmp_path / "s.gamut") as s:
+        with pytest.raises(gamut.GamutError, match="NaN, not None, and no run has text"):
+            s.add_runs({"a": np.array([0.1, "diverged", np.nan], dtype=object), "s": ["ok"] * 3})
+
+
 def test_nullable_pandas_numbers_are_numbers(tmp_path):
     pd = pytest.importorskip("pandas")
     p = str(tmp_path / "s.gamut")
