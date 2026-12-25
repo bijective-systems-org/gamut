@@ -16,7 +16,7 @@ import pytest
 
 import gamut
 from gamut import _study, cli
-from _model_types import legacy_nearest
+from _model_types import Stored, legacy_nearest
 
 
 def run(capsys, *argv):
@@ -1103,6 +1103,33 @@ sys.exit(cli.main())
     assert done.returncode == (-signal.SIGTERM if name == "SIGTERM" else 130), done.stderr
     assert f"['.out.{ext}." in done.stdout and done.stdout.endswith(" []\n"), done.stdout
     assert os.listdir(tmp_path) == ["p.gamut"]
+
+
+def test_info_gives_ranges_with_the_digits_they_have(tmp_path, capsys):
+    p, m = str(tmp_path / "p.gamut"), str(tmp_path / "m.gamut")
+    whole = {"units": "1", "dtype": "int64"}
+    with gamut.create(p, writer="t", parameters={"seed": whole, "id": whole, "p": "Pa", "t": "s", "a": "1"},
+                      arrays={"w": {**whole, "length": 2}}, scalars={
+                          "y": "1", "y_hi": {"units": "1", "of": "y", "statistic": "quantile", "q": 0.99999999}}) as s:
+        s.add_runs({"seed": [20260101, 20260131], "id": [2**53 + 1, 2**53 + 3], "p": [101325.6] * 2,
+                    "t": [1735084801.25, 1735084900], "a": [0.1 + 0.2, 1e-7], "w": [[2**53 + 1, 0], [1, 2]],
+                    "y": [1.0, 2.0], "y_hi": [1.0, 2.0]})
+    _, out, _ = run(capsys, "info", p)
+    for shown in ("seed [1] 20260101 to 20260131", "id [1] 9007199254740993 to 9007199254740995", "p [Pa] 101325.6,",
+                  "t [s] 1735084801.25 to 1735084900", "a [1] 1e-07 to 0.3,", "w [1] (2 values) 0 to 9007199254740993",
+                  "99.999999% quantile"):
+        assert shown in out
+    doc = json.loads(run(capsys, "info", p, "--json")[1])
+    ranges = {x["name"]: x["range"] for x in doc["parameters"] + doc["arrays"]}
+    assert ranges["id"] == [2**53 + 1, 2**53 + 3] and ranges["w"] == [0, 2**53 + 1]
+    assert ranges["a"] == [1e-7, 0.1 + 0.2] and ranges["t"] == [1735084801.25, 1735084900.0]
+
+    with gamut.create_model(m, writer="t", parameters={"x": {"units": "K", "lower": 299.99999, "upper": 300.0000001},
+                                                       "n": {**whole, "lower": 2, "upper": 20260131}},
+                            scalars={"y": {"units": "1", "model": "m", "output": "y"}}) as f:
+        f.add_model("m", Stored("t.data", {"k": 1}), ["x", "n"])
+    _, out, _ = run(capsys, "info", m)
+    assert "x [K] 299.99999 to 300.0000001" in out and "n [1] 2 to 20260131" in out
 
 
 def test_an_output_may_have_the_longest_name(tmp_path, capsys):

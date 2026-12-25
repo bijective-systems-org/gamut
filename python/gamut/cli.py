@@ -367,7 +367,7 @@ def _summary(path: str) -> dict:
                 lo, hi = np.inf, -np.inf
                 for v in _blocks(f, f.get_parameter, name):
                     if v.size and not np.all(np.isnan(v)):
-                        lo, hi = min(lo, float(np.nanmin(v))), max(hi, float(np.nanmax(v)))
+                        lo, hi = min(lo, np.nanmin(v).item()), max(hi, np.nanmax(v).item())
                 entry["range"] = [lo, hi]
             doc["parameters"].append(entry)
         for name in f.names("arrays"):
@@ -381,7 +381,7 @@ def _summary(path: str) -> dict:
                 lo, hi = np.inf, -np.inf
                 for v in _blocks(f, f.get_array, name, size=max(1, (1 << 20) // max(1, entry["length"]))):
                     if v.size and not np.all(np.isnan(v)):
-                        lo, hi = min(lo, float(np.nanmin(v))), max(hi, float(np.nanmax(v)))
+                        lo, hi = min(lo, np.nanmin(v).item()), max(hi, np.nanmax(v).item())
                 entry["range"] = [lo, hi]
             doc["arrays"].append(entry)
         for name in f.names("labels"):
@@ -441,6 +441,20 @@ def _single(described: dict) -> str:
     return " float32" if described.get("dtype") == "float32" else ""
 
 
+def _digits(x: float) -> str:
+    """A number with every digit a person gave it: 101325.6, and 0.3 where
+    arithmetic left 0.30000000000000004."""
+    return f"{x:.15g}"
+
+
+def _range(entry: dict) -> str:
+    """The least and greatest value of a parameter or an array, or its bounds
+    where the file holds no rows."""
+    ends = entry.get("range") or ([entry["lower"], entry["upper"]] if "lower" in entry else [])
+    texts = [str(int(x)) if entry["dtype"] == "int64" and float(x).is_integer() else _digits(x) for x in ends]
+    return " " + " to ".join(dict.fromkeys(texts)) if texts else ""
+
+
 def _human(doc: dict) -> str:
     kinds = {"table": "table", "shared": "shared mesh", "changing": "changing mesh"}
     kind = kinds.get(doc["type"], doc["type"])
@@ -472,16 +486,12 @@ def _human(doc: dict) -> str:
     if doc["parameters"]:
         items = []
         for p in doc["parameters"]:
-            rng = p.get("range") or ([p["lower"], p["upper"]] if "lower" in p else None)
-            r = "" if not rng else f" {rng[0]:g}" if rng[0] == rng[1] else f" {rng[0]:g} to {rng[1]:g}"
-            items.append(f"{p['name']} [{p['units']}]{r}")
+            items.append(f"{p['name']} [{p['units']}]{_range(p)}")
         lines.append("  parameters  " + ", ".join(items))
     if doc["arrays"]:
         items = []
         for a in doc["arrays"]:
-            rng = a.get("range") or ([a["lower"], a["upper"]] if "lower" in a else None)
-            r = "" if not rng else f" {rng[0]:g}" if rng[0] == rng[1] else f" {rng[0]:g} to {rng[1]:g}"
-            items.append(f"{a['name']} [{a['units']}] ({_counted(a['length'], 'value')}){r}")
+            items.append(f"{a['name']} [{a['units']}] ({_counted(a['length'], 'value')}){_range(a)}")
         lines.append("  arrays      " + ", ".join(items))
     held_out = doc["metadata"].get("generalisation_group")
     for l in doc["labels"]:
@@ -523,7 +533,7 @@ def _human(doc: dict) -> str:
             if s.get("statistic") == "std":
                 words.append(f"{s['name']} (std of {s['of']})")
             elif s.get("statistic") == "quantile":
-                words.append(f"{s['name']} ({float(s['q']) * 100:g}% quantile of {s['of']})")
+                words.append(f"{s['name']} ({_digits(float(s['q']) * 100)}% quantile of {s['of']})")
             else:
                 words.append(f"{s['name']} (d{s['of']}/d{s.get('with_respect_to')})")
         lines.append("  also        " + ", ".join(words))
