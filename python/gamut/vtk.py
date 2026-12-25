@@ -81,6 +81,8 @@ PARALLEL_SUFFIXES = PARALLEL_READ + (".pvts", ".pvtp")
 PARAMETER_ROLES = {"design", "condition", "time"}
 LABEL_ROLES = {"group", "categorical", "status", "split"}
 AXES = ("x", "y", "z")
+# Which cells and points VTK hides or takes as another piece's, by this name and in uint8 alone.
+GHOSTS = "vtkGhostType"
 
 
 class Problems(Exception):
@@ -297,7 +299,8 @@ def to_pyvista(study: gamut.Study, row: int) -> pv.UnstructuredGrid:
     """One row of a study file as a PyVista grid: its geometry, every field
     (vector components joined back into one array, with zeros for an axis
     the file has no component on) and the mesh labels. A vector named as
-    another array is gets `_vector` after its name."""
+    another array is gets `_vector` after its name. The mesh label
+    `vtkGhostType` keeps the name and type by which VTK hides cells."""
     fixed = study.describe("coordinates").get("per", "fixed") == "fixed"
     points = study.get_points() if fixed else study.get_points(row=row)
     types, offsets, connectivity = study.get_cells(row=row) if study.type == "changing" \
@@ -322,7 +325,11 @@ def to_pyvista(study: gamut.Study, row: int) -> pv.UnstructuredGrid:
             zero = np.zeros_like(next(iter(parts.values())))
             data[arrays[where, vector]] = np.stack([parts.get(a, zero) for a in axes], axis=1)
         for name in study.names(f"{where}_labels"):
-            data[name] = study.get_mesh_label(name, row=row if study.type == "changing" else None)
+            values = study.get_mesh_label(name, row=row if study.type == "changing" else None)
+            ghosts = name == GHOSTS or (where, name) == ("cell", f"{GHOSTS}_cell")
+            if ghosts and not ((values < 0) | (values > 255)).any():
+                name, values = GHOSTS, values.astype(np.uint8)
+            data[name] = values
     return grid
 
 
@@ -581,7 +588,11 @@ def import_folder(folder: str, out: str, parameters: str | None = None,
     labels_fixed = {key: True for key, v in arrays.items() if v.dtype.kind in "iu"}
     beyond: dict[tuple[str, str], str] = {}      # integer arrays past int32, and the first file with one
 
+    hidden: list[str] = []                       # the files whose ghost marks say anything
+
     def note_beyond(run: dict, file: str) -> None:
+        if GHOSTS not in skip and any(run[d][GHOSTS].any() for d in ("point_data", "cell_data") if GHOSTS in run[d]):
+            hidden.append(file)
         for where in ("node", "cell"):
             for k, v in run["point_data" if where == "node" else "cell_data"].items():
                 if v.dtype.kind in "iu" and v.size and (v.max() > 2**31 - 1 or v.min() < -2**31):
@@ -660,6 +671,9 @@ def import_folder(folder: str, out: str, parameters: str | None = None,
                                                                    "quadrilaterals")):
         if vtk_type in first["converted"]:
             notes.append(word)
+    if hidden:
+        notes.append(f"{hidden[0]}: {GHOSTS} marks cells or points as hidden or as copies of another piece's; "
+                     f"they are imported as all others are, and the mesh label {GHOSTS} keeps the marks")
     for (where, name), v in sorted(arrays.items()):
         # A cell array named like a point array (foamToVTK writes both) is
         # kept as <name>_cell.

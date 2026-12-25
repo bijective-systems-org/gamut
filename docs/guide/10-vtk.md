@@ -74,6 +74,9 @@ written back: ['run_000.vtu', 'run_001.vtu', 'run_002.vtu']
   and calls a vector `U_vector` when another array is called `U`.
 - An integer array, one value per node or cell, becomes a mesh label, such
   as a zone or a patch; on one mesh it must be the same in every run.
+- VTK's marks of hidden and ghost cells, the array `vtkGhostType`, are
+  such a label. The study holds those cells as it does all others, which
+  the report says, and an export hides them again.
 - An array's name becomes a name in the study, which holds no spaces:
   rename an array such as `Static Pressure` in the VTK files, or skip it.
   The first `import` lists every such array.

@@ -795,3 +795,22 @@ def test_every_unit_that_does_not_parse_is_listed_at_once(tmp_path):
     a, f = os.path.join(folder, "parameters.csv"), os.path.join(folder, "fields.csv")
     assert [p.split(": the units")[0] for p in refused(folder, tmp_path / "s.gamut")] == \
         [f"{a}: E7: a", f"{f}: E7: p"]
+
+
+@pytest.mark.parametrize("points_too", [False, True])
+def test_hidden_cells_are_hidden_again_in_the_export(tmp_path, points_too):
+    grid = plate()
+    grid.point_data["p"] = np.zeros(grid.n_points)
+    grid.cell_data["vtkGhostType"] = np.array([0, 0, 0, 0, 0, 32], np.uint8)      # HIDDENCELL
+    if points_too:                                        # the cell array becomes vtkGhostType_cell
+        grid.point_data["vtkGhostType"] = np.zeros(grid.n_points, np.uint8)
+    folder = write_folder(tmp_path / "r", [grid, grid])
+    report = gamut_vtk.import_folder(folder, str(tmp_path / "s.gamut"))
+    assert report["fields"] == ["p"]
+    assert [n.split(" marks")[0] for n in report["notes"] if "marks" in n] == ["run_0.vtu: vtkGhostType"]
+    gamut_vtk.export_study(str(tmp_path / "s.gamut"), str(tmp_path / "back"))
+    back = pv.read(tmp_path / "back" / "run_1.vtu")
+    for data in (back.cell_data, *([back.point_data] if points_too else [])):
+        assert data["vtkGhostType"].dtype == np.uint8
+    assert back.cell_data["vtkGhostType"].tolist() == [0, 0, 0, 0, 0, 32]
+    assert "vtkGhostType_cell" not in back.cell_data
