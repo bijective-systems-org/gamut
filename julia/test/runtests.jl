@@ -795,6 +795,50 @@ mktempdir() do tmp
         end
     end
 
+    @testset "text is what was given, and nothing is not given" begin
+        refusal(f) = try f(); nothing catch x; x end
+        n = 0
+        # The study these declarations make, with one run, open to read.
+        function made(f=identity; labels=nothing, kw...)
+            p = joinpath(tmp, "text$(n += 1).gamut")
+            GamutFile.create(p; merge((writer="tests", parameters=Dict("x" => "1"), scalars=Dict("y" => "1")), (; labels, kw...))...) do s
+                f(s)
+                GamutFile.add_run!(s, merge(Dict{String,Any}("x" => 1.0, "y" => 2.0), labels === nothing ? Dict() : Dict("l" => "open")))
+            end
+            return p
+        end
+        about(p, name) = GamutFile.open(f -> GamutFile.describe(f, name), p)
+        p = made(; labels=Dict("l" => (role="status", categories="open")))
+        @test GamutFile.open(f -> GamutFile.categories(f, "l"), p) == ["open"]
+        p = made(; labels=Dict("l" => (role=nothing, categories=nothing)))
+        @test about(p, "l")["role"] == "categorical"
+        for bad in ((scalars=Dict("y" => (units=nothing,)),), (constants=Dict("c" => (1.0, nothing)),),
+                    (mesh="shared", per="fixed", coordinates=(units=nothing,)))
+            e = refusal(() -> made(; bad...))
+            @test e isa GamutError && e.rule == "E7"
+        end
+        for bad in ((title=missing,), (scalars=Dict("y" => (units="1", method=missing)),),
+                    (constants=Dict("c" => [1.0, 2.0]),), (references=["doi:1", missing],))
+            @test refusal(() -> made(; bad...)) isa GamutError
+        end
+        p = made(; title=nothing, references=("doi:1", "doi:2"), source=2026,
+                 parameters=Dict("x" => (units=1, lower=nothing, upper=nothing, role=nothing)),
+                 scalars=Dict("y" => (units="1", of=nothing, method=nothing)))
+        @test !haskey(about(p, nothing), "title")
+        @test about(p, nothing)["references"] == "doi:1 doi:2" && about(p, nothing)["source"] == "2026"
+        @test about(p, "x")["units"] == "1" && about(p, "x")["role"] == "design" && !haskey(about(p, "x"), "lower")
+        @test !haskey(about(p, "y"), "method") && !haskey(about(p, "y"), "of")
+        made() do s
+            for bad in (nothing, missing)
+                @test refusal(() -> GamutFile.set_note!(s, "a", bad)) isa GamutError
+            end
+            for value in (3, 2.5, 1 // 2, "text", [64, 64])
+                @test (GamutFile.set_note!(s, "a", value); true)
+            end
+        end
+        @test GamutFile.open(f -> GamutFile.table(f; names="y"), made()) == Dict("y" => [2.0])
+    end
+
     @testset "numbers keep their type in a column that admits missing" begin
         p = joinpath(tmp, "admits.gamut")
         GamutFile.create(p; writer="tests", parameters=Dict("a" => "1"), scalars=Dict("y" => "1")) do s

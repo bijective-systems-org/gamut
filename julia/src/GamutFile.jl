@@ -182,8 +182,13 @@ macro mes(name, types, args...)
     end
 end
 
-"""A name or text for the C side; a NUL would end it early, so it is refused."""
+"""
+A name or text for the C side; a NUL would end it early, so it is refused, and
+so is what string would only spell out: a gap, or a list.
+"""
 function cs(s)
+    s isa Union{Nothing,Missing,AbstractArray,Tuple,NamedTuple,AbstractDict} &&
+        throw(GamutError("", "text is required, not $(repr(s))"))
     t = string(s)
     occursin('\0', t) && throw(GamutError("", "$(repr(t)) holds a NUL character, which no " *
                                                  "name or text may hold"))
@@ -192,6 +197,7 @@ end
 
 # A list of strings as `const char* const*`; keep the returned vector alive.
 function cstrings(items)
+    items isa Union{AbstractString,Symbol} && (items = [items])     # one name, never its letters
     strs = String[cs(x) for x in items]
     return strs, Ptr{UInt8}[pointer(s) for s in strs]
 end
@@ -462,9 +468,10 @@ need_reader(s::Study) = !s.writing || throw(GamutError("", "$(s.path) is open to
 
 # --- creating ---------------------------------------------------------------------------
 
+# An entry given as nothing is one not given.
 spec(v::AbstractString, key) = Dict{String,Any}(key => String(v))
-spec(v::NamedTuple, key) = Dict{String,Any}(string(k) => x for (k, x) in pairs(v))
-spec(v::AbstractDict, key) = Dict{String,Any}(string(k) => x for (k, x) in v)
+spec(v::NamedTuple, key) = Dict{String,Any}(string(k) => x for (k, x) in pairs(v) if x !== nothing)
+spec(v::AbstractDict, key) = Dict{String,Any}(string(k) => x for (k, x) in v if x !== nothing)
 spec(v, key) = throw(GamutError("", "a declaration is units text, a NamedTuple or a Dict"))
 
 pairs_of(::Nothing) = Pair{String,Any}[]
@@ -473,7 +480,11 @@ pairs_of(d::NamedTuple) = [string(k) => v for (k, v) in pairs(d)]
 pairs_of(d) = throw(GamutError("", "names and what belongs to them are given as one Dict or NamedTuple, not " *
                                    "$(typeof(d)); many runs are one Dict of columns, never a Dict per run"))
 
-getstr(d, k, default="") = string(get(d, k, default))
+function getstr(d, k, default="")
+    v = get(d, k, default)
+    v === missing && throw(GamutError("", "$k is text, not missing; leave it out when there is none"))
+    return cs(v)
+end
 
 function declare(h, kw)
     precision = Dict(pairs_of(get(kw, :precision, nothing)))
@@ -484,7 +495,7 @@ function declare(h, kw)
     for key in (:title, :license, :references, :source, :portion_marking, :trained_on)
         v = get(kw, key, nothing)
         v === nothing && continue
-        value = v isa AbstractVector ? join(string.(v), " ") : string(v)
+        value = v isa Union{AbstractVector,Tuple} ? join(cs.(v), " ") : getstr(kw, key)
         @mes gamut_set_attribute (Ptr{Cvoid}, Cstring, Cstring) h cs(key) cs(value)
     end
     for (name, v) in pairs_of(get(kw, :labels, nothing))
@@ -538,9 +549,10 @@ function declare(h, kw)
         @mes gamut_set_generalisation_group (Ptr{Cvoid}, Cstring) h cs(g)
     end
     for (name, v) in pairs_of(get(kw, :constants, nothing))
-        (v isa Union{Number,AbstractString} || length(v) != 2) &&
+        (v isa Union{Number,AbstractString,AbstractArray{<:Number}} || length(v) != 2) &&
             throw(GamutError("", "$name: a constant is its value and its units, (12.5, \"m2\")"))
         number, units = v
+        units = something(units, "")           # the core refuses it, with the name
         if number isa Float32
             @mes gamut_set_constant (Ptr{Cvoid}, Cstring, Cstring, Cint, Cdouble, Int64) h cs(name) cs(units) 5 Float64(number) 0
         elseif number isa Integer && !(number isa Bool)
@@ -877,14 +889,16 @@ function numbers(v::AbstractArray, name)
     throw(GamutError("E4", "$name: values are numbers; got $(T)"))
 end
 
-"""    set_note!(study, key, value)    Free-form public notes: text, integers, floats."""
+"""    set_note!(study, key, value)    Free-form public notes: text, integers, floats; `nothing` is refused."""
 function set_note!(s::Study, key, value)
+    value isa Union{Nothing,Missing} &&
+        throw(GamutError("", "$key: a note is text, an integer or a float, not $(repr(value))"))
     if value isa Integer       # a Bool is the integer 1 or 0, as in Python
         @alone s @mes gamut_set_note_int (Ptr{Cvoid}, Cstring, Int64) handle(s) cs(key) Int64(value)
     elseif value isa Real
         @alone s @mes gamut_set_note_float (Ptr{Cvoid}, Cstring, Cdouble) handle(s) cs(key) Float64(value)
     else
-        @alone s @mes gamut_set_note_text (Ptr{Cvoid}, Cstring, Cstring) handle(s) cs(key) cs(value)
+        @alone s @mes gamut_set_note_text (Ptr{Cvoid}, Cstring, Cstring) handle(s) cs(key) cs(string(value))
     end
 end
 
@@ -1119,6 +1133,7 @@ function table(s::Study; names=nothing, rows=nothing)
     params = GamutFile.names(s, "parameters")
     labels = GamutFile.names(s, "labels")
     arrays = GamutFile.names(s, "arrays")
+    names isa AbstractString && (names = [names])
     names = something(names, vcat(params, labels, GamutFile.names(s, "scalars")))
     out = Dict{String,Any}()
     for n in names
