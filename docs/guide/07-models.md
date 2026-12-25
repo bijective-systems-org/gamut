@@ -418,10 +418,10 @@ The former `Nearest` classes and automatic evaluation have been removed.
 
 ## Notes
 
-- `save` may return nested dictionaries of numbers, text, booleans and
-  NumPy arrays of booleans, int32, int64 or float64 (in MATLAB, a struct
-  of the same). Anything else is refused when the file is written, not
-  when it is read.
+- `save` may return nested dictionaries of numbers, text, booleans,
+  `None`, lists of numbers or of text, and NumPy arrays of booleans,
+  int32, int64 or float64 (in MATLAB, a struct of the same). Anything
+  else is refused when the file is written, not when it is read.
 - The keys of a dictionary (in MATLAB, the fields of a struct) come back
   in alphabetical order, capital letters first, so `layer10` comes before
   `layer2`. In `load`, look each number up by its name, or save the list

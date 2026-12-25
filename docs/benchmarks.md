@@ -238,7 +238,7 @@ python bench/study_formats.py run naca4412.gamut WORK_DIR WORK_DIR/xfoil_native.
 `docs/assets/hero_sweep.py` generates an XFOIL input. The capsule input is
 private. Regenerated solver results can differ from the retained input, so
 rerun all formats together and keep new rows out of these historical
-tables. The bindings also accept the prefixed libraries supplied by VTK. No
+tables. The bindings also accept the prefixed libraries supplied by VTK, except the Exodus II library of its Linux wheels. No
 replacement serializer is used. `--formats` selects formats explicitly. For
 an unchanged quadrilateral study, omit `pmsh`. To reproduce the separate
 capsule conversion case, prepare the common input first, then run **all**

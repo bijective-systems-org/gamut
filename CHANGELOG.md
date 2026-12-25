@@ -179,7 +179,7 @@ The refusals above can also stop a script. These changes can too:
 - On Windows, a new file whose name has a colon, such as `run 12:30.gamut`, is
   refused. The data went to a hidden part of an empty file named `run 12`, which
   a mail or a zip file loses.
-- Text longer than an attribute holds (about 65,490 bytes) is refused in notes,
+- Text longer than an attribute holds (about 65490 bytes) is refused in notes,
   `method` and a model's text while appending too. `extract` and `write_copy`
   could not copy a file that held it.
 - Text that is not UTF-8 is refused in `writer`, `method` and the name of a
@@ -291,7 +291,7 @@ The refusals above can also stop a script. These changes can too:
   value could end such a program.
 - A study on a changing mesh that was closed before its first run takes runs
   with cells.
-- A study whose parameter and label names together exceed about 65,000 bytes
+- A study whose parameter and label names together exceed about 65000 bytes
   can be closed. It goes without the `coordinates` attribute that netCDF tools
   use.
 - `extract` works on a file that holds a note with an illegal name, written by

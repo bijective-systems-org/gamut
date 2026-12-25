@@ -93,7 +93,7 @@ python bench/study_formats.py run naca4412.gamut WORK_DIR WORK_DIR/xfoil_native.
 ```
 
 Library names and extensions depend on the platform. The bindings also
-accept VTK's prefixed native libraries. The ABI values must match those
+accept VTK's prefixed native libraries, except Exodus II in its Linux wheels. The ABI values must match those
 libraries and are not inferred from a filename. `Mesh.save` and `Mesh.load`
 are used unchanged, on CPU. Reads consume the tensors, so opening a mapping
 handle alone is not counted as a read. PhysicsNeMo-Mesh requires simplices

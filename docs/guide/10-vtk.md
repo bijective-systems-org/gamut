@@ -64,7 +64,10 @@ written back: ['run_000.vtu', 'run_001.vtu', 'run_002.vtu']
 
 - A number column of `parameters.csv` is a parameter, a text column a
   label. An optional `role` line under the units says otherwise:
-  `condition`, `design`, `time`, `group`, `status`.
+  `condition`, `design`, `time`, `group`, `status`, `split`,
+  `categorical`.
+- The study gets one more label, `file`, with the name of the VTK file
+  each run came from.
 - A parameter with the role `time` and one `group` label make a set of
   transient runs ([time series](05-time-series.md)). Without a group label
   the files are the steps of one run, each at a time of its own.
@@ -95,7 +98,7 @@ written back: ['run_000.vtu', 'run_001.vtu', 'run_002.vtu']
 
 ## Notes
 
-- `--skip a,b` leaves arrays out; `--round-bits N` keeps N significant
+- `--skip a,b` leaves arrays out; `--round-bits N` keeps N mantissa
   bits of each value, so the file compresses further (the bits kept are
   recorded in the file).
 - `--json` prints the report as JSON, for scripts. The exit status is 0

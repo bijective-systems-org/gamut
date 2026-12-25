@@ -170,8 +170,15 @@ original and appears in the receipt. Any `blocked` item prevents conversion.
 
 `lift` writes a new `gamut/2` file under the ID you give and prints a
 receipt. Keep the original. `restore` checks both files against the
-receipt and writes a `gamut/1` copy with the same meaning. The exit
-status is 0 on success, 2 for a file that cannot be converted and 1
-for any other error.
+receipt and writes a `gamut/1` copy with the same meaning. Give it the
+SHA-256 digests in the third column of the receipt's `source_bytes` and
+`target_bytes` lines, in that order:
+
+```bash
+exchange_migrate restore loads.gamut loads.nc back.gamut SOURCE_SHA256 TARGET_SHA256
+```
+
+The exit status is 0 on success, 2 for a file that cannot be converted
+and 1 for any other error.
 
 Next: [MATLAB](matlab.md).

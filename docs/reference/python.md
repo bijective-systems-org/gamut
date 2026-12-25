@@ -26,6 +26,8 @@ and a refusal raises `GamutError`, with the rule when one applies.
 
 ::: gamut.register_model_type
 
+::: gamut._models.ModelFile.add_model
+
 ## Copies
 
 ::: gamut.append
@@ -33,6 +35,18 @@ and a refusal raises `GamutError`, with the rule when one applies.
 ::: gamut.extract
 
 ::: gamut.write_copy
+
+## VTK
+
+The guide [imports and exports a folder](../guide/10-vtk.md).
+
+::: gamut.vtk.import_folder
+
+::: gamut.vtk.export_study
+
+::: gamut.vtk.from_pyvista
+
+::: gamut.vtk.to_pyvista
 
 ## Checking
 
@@ -101,3 +115,23 @@ and describes
 ::: gamut.exchange.Answer
 
 ::: gamut.exchange.ExchangeError
+
+::: gamut.exchange.safe
+
+::: gamut.exchange.Operation
+
+::: gamut.exchange.Attribution
+
+::: gamut.exchange.Expected
+
+::: gamut.exchange.Cells
+
+::: gamut.exchange.MovingSupport
+
+::: gamut.exchange.ChangingBlock
+
+::: gamut.exchange.ChangingCells
+
+::: gamut.exchange.MeshLabel
+
+::: gamut.exchange.Correspondence

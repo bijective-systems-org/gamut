@@ -15,8 +15,8 @@ Each language is a thin layer over these interfaces, C++ included.
 | Python | `ctypes` | the `bijective-gamut` wheel, core included |
 | MATLAB | a MEX gateway | the `Gamut.mltbx` toolbox, core included |
 | Julia | `ccall` | the `GamutFile` package, pointed at a release's core or the wheel's |
-| C++ | [`gamut.hpp`](https://github.com/bijective-systems-org/gamut/blob/main/include/gamut/gamut.hpp), a header over `gamut.h` | the core built with CMake |
-| C | `gamut.h` | the core built with CMake |
+| C++ | [`gamut.hpp`](https://github.com/bijective-systems-org/gamut/blob/main/include/gamut/gamut.hpp), a header over `gamut.h` | a release's core, or the core built with CMake |
+| C | `gamut.h` | a release's core, or the core built with CMake |
 | Rust | the `bijective-gamut` crate over `bijective-gamut-sys`, the declarations of the C interfaces | the crates, linked to a release's core |
 | Command line | the Python package | `gamut` and `gamut-vtk`, installed with the wheel |
 
@@ -58,7 +58,7 @@ changes since Gamut 2.
 | Language | `gamut/2` interface |
 |---|---|
 | Python | `gamut.exchange` |
-| MATLAB | the `gamutexchange` package in `formats/gamut2/matlab`, through the gateway `build_mex` builds |
+| MATLAB | the `gamutexchange` package, included in the toolbox |
 | Julia | `GamutFile.Exchange` |
 | C++ | `gamut/exchange.hpp` |
 | C | `gamut/exchange.h` |

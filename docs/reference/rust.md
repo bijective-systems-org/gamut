@@ -52,6 +52,11 @@ Fields and scalars are stored as float64. To store one as float32, declare
 it with `gamut_sys::gamut_declare_result(study.handle(), ...)` and
 `GAMUT_FLOAT32`, in place of `declare_field` or `declare_scalar`. `add_run`
 then takes `f64` values as before and stores float32, four bytes a value.
+`gamut_sys` is a crate of its own. Add it to `Cargo.toml` beside `gamut`:
+
+```toml
+bijective-gamut-sys = { git = "https://github.com/bijective-systems-org/gamut", tag = "v3.0.1" }
+```
 
 `close` finishes a file and says why when it cannot (a shared mesh never
 set); the file stays open to fix and close again. A study dropped without

@@ -41,6 +41,11 @@ its place in `categories` minus one. A `do` block finishes the file when
 it ends, and removes it if the block throws and the file cannot be
 finished. A refusal throws a `GamutError`, with the rule when one applies.
 
+The table lists the most used calls. Among the others are `add_runs!`,
+`set_mesh!`, `get_points`, `get_cells`, `get_label_codes`, `table`,
+`names` and `categories`. Julia's help describes them: type
+`?GamutFile.add_runs!` at the prompt, for example.
+
 ## Inputs outside a model's range
 
 `GamutFile.evaluate` evaluates a [model file](../guide/07-models.md) and returns its

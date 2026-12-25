@@ -196,7 +196,7 @@ fast run: 101 steps, peak |cl| 0.80 at t = 7.5 s
 ```
 
 A file reports what it holds beyond its type as *add-ons*, which a
-study's `addons` lists in Python, MATLAB and Julia: `time` here;
+study's `addons` lists in Python, MATLAB, Julia and Rust: `time` here;
 `uncertainty` and `gradients` on the [next page](06-uncertainty-and-gradients.md).
 
 ## Notes
