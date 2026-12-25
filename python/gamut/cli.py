@@ -1666,7 +1666,9 @@ def cmd_get(args: argparse.Namespace) -> int:
                     os.chmod(tmp, _mode(target))
             _replace(tmp, target, out)
     except OSError as e:
-        raise OSError(e.errno, e.strerror or str(e), out) from None    # not the file beside it
+        # NumPy says only how many values it could write where the disk is full.
+        why = e.strerror or f"not written whole, no space left on the device? ({e})"
+        raise OSError(e.errno, why, out) from None    # not the file beside it
     finally:
         if os.path.exists(tmp):
             os.remove(tmp)

@@ -52,6 +52,7 @@ example for anyone writing a converter for another format.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import csv
 import io
 import json
@@ -137,14 +138,17 @@ def _home(path: Any) -> Any:
 
 
 def _written(path: str, data: bytes) -> None:
-    """Writes one file of an export whole, or leaves none and names it."""
-    file = open(path, "wb")
+    """Writes one file of an export whole, or leaves what was there and names it."""
+    part = path + ".part"
     try:
-        with file:
+        with open(part, "wb") as file:
             file.write(data)
-    except OSError as e:                          # a full disk, which names no file
-        e.filename = path
-        os.remove(path)
+        os.replace(part, path)
+    except BaseException as e:
+        with contextlib.suppress(OSError):
+            os.remove(part)
+        if isinstance(e, OSError):                # a full disk names no file
+            e.filename, e.filename2 = path, None
         raise
 
 
@@ -756,38 +760,36 @@ def import_folder(folder: str, out: str, parameters: str | None = None,
                          per="fixed" if fixed_geometry else "run",
                          coordinates={"units": coordinate_units, "axes": 3})
     try:
-        with study:
-            if one_mesh:
-                study.set_mesh(first["points"] if fixed_geometry else None, first["cells"],
-                               labels={k: arrays[label_source[k]] for k in mesh_labels},
-                               n_nodes=None if fixed_geometry else len(first["points"]))
-            for i, f in enumerate(files):
-                run = first if i == 0 else _read(folder, f)
-                values: dict[str, Any] = {"file": f}
-                for c in param_cols:
-                    values[c] = _float(runs[c][i])
-                for c in label_cols:
-                    values[c] = runs[c][i]
-                data: dict[str, np.ndarray] = {}
-                for (where, name), parts in split.items():
-                    v = run["point_data" if where == "node" else "cell_data"][name]
-                    if len(parts) == 1:
-                        data[parts[0]] = v
-                    else:
-                        for k, part in enumerate(parts):
-                            data[part] = np.ascontiguousarray(v[:, k])
-                if one_mesh:
-                    study.add_run(values, fields=data,
-                                  points=None if fixed_geometry else run["points"])
+        if one_mesh:
+            study.set_mesh(first["points"] if fixed_geometry else None, first["cells"],
+                           labels={k: arrays[label_source[k]] for k in mesh_labels},
+                           n_nodes=None if fixed_geometry else len(first["points"]))
+        for i, f in enumerate(files):
+            run = first if i == 0 else _read(folder, f)
+            values: dict[str, Any] = {"file": f}
+            for c in param_cols:
+                values[c] = _float(runs[c][i])
+            for c in label_cols:
+                values[c] = runs[c][i]
+            data: dict[str, np.ndarray] = {}
+            for (where, name), parts in split.items():
+                v = run["point_data" if where == "node" else "cell_data"][name]
+                if len(parts) == 1:
+                    data[parts[0]] = v
                 else:
-                    own = {k: run["point_data" if label_source[k][0] == "node" else "cell_data"]
-                           [label_source[k][1]] for k in mesh_labels}
-                    study.add_run(values, fields=data, points=run["points"], cells=run["cells"],
-                                  mesh_labels=own)
+                    for k, part in enumerate(parts):
+                        data[part] = np.ascontiguousarray(v[:, k])
+            if one_mesh:
+                study.add_run(values, fields=data,
+                              points=None if fixed_geometry else run["points"])
+            else:
+                own = {k: run["point_data" if label_source[k][0] == "node" else "cell_data"]
+                       [label_source[k][1]] for k in mesh_labels}
+                study.add_run(values, fields=data, points=run["points"], cells=run["cells"],
+                              mesh_labels=own)
+        study.close()
     except BaseException:
-        # A failed import leaves no partial file behind.
-        if os.path.exists(out):
-            os.remove(out)
+        study._abandon(remove=True)   # a failed import leaves no partial file behind
         raise
     report = gamut.validate(out)
     return {"ok": not report.errors, "file": out, "rows": len(files),

@@ -803,6 +803,8 @@ def test_what_is_given_in_the_wrong_shape_says_the_right_one(tmp_path):
     for make in (gamut.create, gamut.create_model):
         with pytest.raises(gamut.GamutError, match="A: a constant is its value and its units.*got 12.5"):
             make(str(tmp_path / "c.gamut"), writer="t", constants={"A": 12.5})
+        with pytest.raises(gamut.GamutError, match="E7.*A: a constant is its value and its units.*2.0 is not units"):
+            make(str(tmp_path / "c.gamut"), writer="t", constants={"A": [1.0, 2.0]})
 
 
 @pytest.mark.parametrize("moment", ["gamut_batch_begin", "gamut_batch_values", "gamut_batch_commit", "gamut_close"])

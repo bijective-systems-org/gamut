@@ -71,6 +71,9 @@ def _set_constant(handle: Any, name: str, value: Any) -> None:
         raise GamutError("", f"{name}: a constant is its value and its units, as (12.5, \"m2\"); "
                               f"got {value!r}", name)
     number, units = value
+    if units is not None and not isinstance(units, (str, bytes)):
+        raise GamutError("E7", f"{name}: a constant is its value and its units, as (12.5, \"m2\"); "
+                               f"{units!r} is not units", name)
     number = _lib.real(number, name)
     if not isinstance(number, np.generic) and getattr(number, "ndim", None) == 0:
         number = np.asarray(number)[()]                 # its NumPy scalar

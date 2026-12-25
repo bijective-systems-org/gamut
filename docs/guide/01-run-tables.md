@@ -440,5 +440,9 @@ no errors, 3 warnings
 - `add_run` adds one run and `add_runs` adds many from columns, as in
   First file. MATLAB names them `addRun` and `addRuns`, and Julia names
   them `add_run!` and `add_runs!`.
+- Each column adds storage of its own, and above about 2,500 columns the
+  file grows faster than their number: 10,000 results of 20 runs take 175 MB.
+  Store thousands of inputs per run as one array, and thousands of results
+  as a field on a mesh.
 
 Next: [one mesh](02-one-mesh.md).

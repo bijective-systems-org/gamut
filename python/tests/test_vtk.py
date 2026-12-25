@@ -592,10 +592,12 @@ def test_an_export_that_cannot_write_a_file_whole_fails_and_names_it(tmp_path, c
     """VTK's writer reported success, or ended the process."""
     path, folder = square_study(tmp_path / "s.gamut", {"p": {"units": "Pa"}}, n=3), tmp_path / "out"
     folder.mkdir()
-    (folder / name).symlink_to("/dev/full")
+    (folder / name).write_text("as it was")
+    (folder / f"{name}.part").symlink_to("/dev/full")   # what is written first
     assert gamut_vtk.main(["export", path, str(folder)]) == 1
     assert f"{folder / name}: No space left on device" in capsys.readouterr().err
-    assert not os.path.lexists(folder / name)
+    assert (folder / name).read_text() == "as it was"
+    assert not os.path.lexists(folder / f"{name}.part")
 
 
 def test_a_vtu_reads_as_the_file_pyvista_saves(tmp_path):

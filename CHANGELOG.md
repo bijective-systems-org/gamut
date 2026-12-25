@@ -2,7 +2,52 @@
 
 ## Unreleased
 
-### Corrections
+Neither file format changes. Some corrections refuse what 3.0.1 accepted, so
+a script that ran before may now stop with an error that says what to give
+instead.
+
+### What to check in existing files
+
+- You gave Python a masked value as a constant, such as the mean of an array
+  whose values are all masked. 3.0.1 stored 0.0, or the number under the mask.
+- You gave `add_runs!` in Julia or `addRuns` in MATLAB a field, or an array
+  parameter, as runs × nx × ny. Nodes got each other's values.
+- You gave Python or `gamut build` booleans for a label whose names are
+  `True` and `False`. They were added as other names, `true` and `false`.
+- You imported the pieces of a `.pvtu` with `gamut-vtk`. Each piece became a
+  run of its own.
+- You read a file that xarray or netCDF4 had saved again. Packed numbers,
+  missing values and label names stored as characters were read wrongly.
+
+### Wrong results, corrected
+
+- Python refuses masked and complex values as constants, bounds, `q` and
+  lengths.
+- Julia and MATLAB refuse fields and arrays with more dimensions than a run
+  has. Dimensions of length 1 still work.
+- Python uses the names `True` and `False` that a label has for booleans, and
+  `select` matches them.
+- Python stores a member of a `str` Enum as its value. `Status.CONVERGED`
+  was stored as that text.
+- `add_run` refuses two values of one name, such as two columns of a row.
+  The last was taken.
+- Conditions on an int64 parameter are exact for numbers with a point or an
+  exponent, also above 2^53.
+- A read of packed numbers (`scale_factor`, `add_offset`) or of a fill value is
+  refused (E4, E20), and so is a file whose label names are stored as
+  characters (E5).
+- `gamut build`, `gamut append` and `gamut-vtk import` refuse a number that
+  float64 cannot hold, such as `1e400`. It was stored as infinity. `inf` is
+  still accepted.
+- `gamut-vtk import` takes a `.pvtu` in place of its pieces, and refuses one
+  with a missing piece. It was read as a run without nodes.
+- `gamut info` shows ranges to 15 digits, and int64 ranges exactly.
+- Python refuses a constant's units that are not text, and mixed lists among a
+  model's numbers.
+- Julia no longer splits one name given as text into letters, and `nothing` is
+  not stored as text.
+
+### Files and crashes, corrected
 
 - An append no longer overwrites a file that another program replaced or
   changed after you opened it to append. Before, closing the append, or only
@@ -11,8 +56,50 @@
   earlier file with the added runs is kept beside it as
   `<file>.appended-<8 hex digits>`. A file that was deleted meanwhile does not
   come back at its path.
-- Python warns when an append that you did not close, or whose block ended on
-  another error, could not be finished. Before, only the missing runs told.
+- Python, Julia and MATLAB warn when an append that you did not close, or whose
+  block ended on another error, could not be finished. Before, only the missing
+  runs told.
+- Giving up on a new file no longer deletes a file that another program put
+  at its path meanwhile.
+- Julia: closing a study while other tasks read it waits for them. It could
+  crash the process. `deepcopy` of an open study is refused, for its copy could
+  read another file.
+- Python: Ctrl-C while a file opens to append leaves no lock and no copy, and
+  an interrupted `add_run` or `add_runs` says when its runs were added already.
+- `gamut get -o` writes under a hidden name until the output is complete, so a
+  pattern such as `*.csv` does not match it.
+- `gamut-vtk export` leaves an older file of the same name as it was when it
+  cannot write the new one. A failed import removes only the file it created.
+- Permissions that you change during an append are kept, except on Windows.
+- Runs are not added to a file that has label codes outside their table.
+- A mesh of 2^30 nodes or more can be written.
+
+### Error messages and checks
+
+- `validate` reports a dimension scale that is a scalar, or whose first axis has
+  another length than its dimension (E19), and appending refuses such a file. A
+  netCDF coordinate of characters on a mesh's nodes or cells is read
+  correctly. Its fields read as empty before.
+- `validate` reports a `created` time that does not exist (W8). W2 no longer
+  says that training tools skip runs that did not converge, for some refuse
+  the file.
+- `gamut-vtk import` lists every illegal name and unit at once, and names the
+  file whose precision differs. `gamut-vtk export` keeps `vtkGhostType` in the
+  type VTK needs.
+- Python refuses an object that is not a path, and `trained_on` ids that are
+  empty or hold a space.
+- MATLAB refuses options and mesh labels that it ignored.
+- A `gamut/2` contract whose data holds a link or external storage is refused
+  under the rules for these, X2 and X5.
+
+### Documentation
+
+- The guide shows how to add a field to a geometry family. The command-line page
+  says what `exchange_migrate` cannot move.
+- The guide says how much space thousands of columns take, and what memory
+  `evaluate` needs.
+- `gamut_read`'s number conversions are documented, and the Rust page's
+  recipe for float32 names the second crate that it needs.
 
 ## 3.0.1 (2026-12-25)
 

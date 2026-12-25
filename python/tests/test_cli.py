@@ -992,7 +992,8 @@ def test_an_output_that_cannot_be_written_is_named_as_given(tmp_path, capsys, mo
     monkeypatch.setattr(cli, "_write", full)
     out = str(tmp_path / "x.npy")
     code, _, err = run(capsys, "get", m, "x", "-o", out)
-    assert code == 2 and err == f"error: {out}: 400 requested and 0 written\n"
+    assert code == 2 and err == (f"error: {out}: not written whole, no space left on the device? "
+                                 "(400 requested and 0 written)\n")
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX permissions and links")
