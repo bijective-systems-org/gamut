@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <random>
 #include <system_error>
+#include <vector>
 
 #include "types.hpp"
 
@@ -73,63 +74,83 @@ std::string sync_path(const std::string& path) {
 }
 #endif
 
-#if !defined(_WIN32)
-// Gives the copy its original's group, and its owner where the system lets
-// this process, so that a shared file stays its group's after an append.
-void keep_owner(const std::string& src, const std::string& dst) {
-  struct stat from{}, to{};
-  if (::stat(src.c_str(), &from) != 0 || ::stat(dst.c_str(), &to) != 0) return;
-  if (from.st_uid == to.st_uid && from.st_gid == to.st_gid) return;
-  if (::chown(dst.c_str(), from.st_uid, from.st_gid) != 0 &&
-      ::chown(dst.c_str(), static_cast<uid_t>(-1), from.st_gid) != 0) {
-    return;   // not a member of the group: the copy stays this user's
-  }
-  ::chmod(dst.c_str(), from.st_mode & 07777);   // chown can clear bits of it
+[[noreturn]] void cannot_copy(const std::string& src, const std::string& dst, const std::string& why) {
+  std::error_code ignored;
+  fs::remove(fs::u8path(dst), ignored);
+  throw Error("", "cannot copy \"" + src + "\" beside itself to append to it: " + why +
+                      "; the file is unchanged");
 }
-#endif
 
-// A copy of `src` at `dst`, which does not exist yet: a clone where the
-// filesystem makes one, else the bytes.
-void copy_bytes(const std::string& src, const std::string& dst) {
-#if defined(__APPLE__)
-  if (::clonefile(src.c_str(), dst.c_str(), 0) == 0) return;
-#elif defined(__linux__) && defined(FICLONE)
-  {
-    const int in = ::open(src.c_str(), O_RDONLY | O_CLOEXEC);
-    if (in >= 0) {
-      struct stat st{};
-      const mode_t mode = ::fstat(in, &st) == 0 ? (st.st_mode & 07777) : 0644;
-      const int out = ::open(dst.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, mode);
-      if (out >= 0) {
-        const bool cloned = ::ioctl(out, FICLONE, in) == 0 && ::fchmod(out, mode) == 0;
-        ::close(out);
-        ::close(in);
-        if (cloned) return;
-        ::unlink(dst.c_str());
-      } else {
-        ::close(in);
-      }
-    }
-  }
-#endif
+#if defined(_WIN32)
+void copy_file(const std::string& src, const std::string& dst) {
   std::error_code ec;
   const fs::path from = fs::u8path(src), to = fs::u8path(dst);
   fs::copy_file(from, to, fs::copy_options::none, ec);
   if (!ec) fs::permissions(to, fs::status(from, ec).permissions(), ec);
-  if (ec) {
-    std::error_code ignored;
-    fs::remove(to, ignored);
-    throw Error("", "cannot copy \"" + src + "\" beside itself to append to it: " + ec.message() +
-                        "; the file is unchanged");
+  if (ec) cannot_copy(src, dst, ec.message());
+}
+#else
+// Gives the copy open as `fd` its original's group, its owner where the
+// system lets this process, and its permissions, so that a shared file stays
+// its group's after an append. When the group cannot be kept, the copy's own
+// group gets what everyone else has: the original's permissions for its group
+// were not given to another.
+bool keep_owner(const struct stat& from, int fd) {
+  struct stat to{};
+  if (::fstat(fd, &to) != 0) return false;
+  mode_t mode = from.st_mode & 07777;
+  if ((from.st_uid != to.st_uid || from.st_gid != to.st_gid) &&
+      ::fchown(fd, from.st_uid, from.st_gid) != 0 &&
+      ::fchown(fd, static_cast<uid_t>(-1), from.st_gid) != 0) {
+    mode = (mode & 0707) | ((mode & 07) << 3);
+  }
+  return ::fchmod(fd, mode) == 0;   // after chown, which can clear bits of it
+}
+
+// Copies the bytes of `in` to `out`, as a clone where the filesystem makes one.
+bool copy_bytes(int in, int out) {
+#if defined(__linux__) && defined(FICLONE)
+  if (::ioctl(out, FICLONE, in) == 0) return true;
+#endif
+  std::vector<char> block(std::size_t(1) << 20);
+  for (;;) {
+    const ssize_t n = ::read(in, block.data(), block.size());
+    if (n == 0) return true;
+    if (n < 0 && errno != EINTR) return false;
+    for (ssize_t done = 0; done < n;) {
+      const ssize_t w = ::write(out, block.data() + done, static_cast<std::size_t>(n - done));
+      if (w < 0 && errno != EINTR) return false;
+      if (w > 0) done += w;
+    }
   }
 }
 
+// A copy of `src` at `dst`, which does not exist yet. It is this user's alone
+// until its owner, group and permissions are set.
 void copy_file(const std::string& src, const std::string& dst) {
-  copy_bytes(src, dst);
-#if !defined(_WIN32)
-  keep_owner(src, dst);
+  struct stat from{};
+  const int in = ::open(src.c_str(), O_RDONLY | O_CLOEXEC);
+  if (in < 0 || ::fstat(in, &from) != 0) {
+    const std::string why = os_error();
+    if (in >= 0) ::close(in);
+    cannot_copy(src, dst, why);
+  }
+  bool copied = false;
+#if defined(__APPLE__)
+  copied = ::clonefile(src.c_str(), dst.c_str(), 0) == 0;
 #endif
+  const int out = copied ? ::open(dst.c_str(), O_RDONLY | O_CLOEXEC)
+                         : ::open(dst.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+  bool ok = out >= 0 && keep_owner(from, out) && (copied || copy_bytes(in, out));
+  std::string why = ok ? std::string() : os_error();
+  if (out >= 0 && ::close(out) != 0 && ok) {
+    ok = false;
+    why = os_error();
+  }
+  ::close(in);
+  if (!ok) cannot_copy(src, dst, why);
 }
+#endif
 
 }  // namespace
 

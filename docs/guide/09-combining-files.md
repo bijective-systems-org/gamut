@@ -220,7 +220,8 @@ lists the cases.
   for its data (a missing value, a wrong shape) adds nothing and changes
   no run. The runs go to a copy beside the file, which replaces it when
   the file closes, with its permissions, and its owner and group where the
-  system allows: a process killed while it appends, by a crash or a
+  system allows; what only the group could do is not given to another
+  group. A process killed while it appends, by a crash or a
   job's time limit, or a write that fails (a full disk), loses the runs
   of that session and leaves the file as it was, and `append` adds all of
   a source's runs or none. The copy is a clone, which costs nothing, on

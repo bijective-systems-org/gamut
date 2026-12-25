@@ -5,6 +5,7 @@ import os
 import stat
 import subprocess
 import sys
+import tempfile
 import threading
 
 import numpy as np
@@ -394,3 +395,27 @@ def test_a_group_that_cannot_be_listed_is_not_an_empty_one(tmp_path):
     assert "E23" in {x.rule for x in gamut.validate(p).errors}
     with pytest.raises(gamut.GamutError, match="E23.*cannot list"):
         gamut.write_copy(p, str(tmp_path / "copy.gamut"))
+
+
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() != 0, reason="needs to become another user")
+def test_an_append_gives_the_groups_permissions_to_no_other_group():
+    """The user may write the file but is not in its group: the copy that
+    replaces it is of the user's own group, which could not read the file."""
+    with tempfile.TemporaryDirectory() as folder:   # pytest's own is closed to other users
+        os.chmod(folder, 0o777)
+        p, q = table(os.path.join(folder, "s.gamut")), table(os.path.join(folder, "q.gamut"))
+        os.chown(p, 12345, 23456)
+        os.chmod(q, 0o644)
+        os.chmod(p, 0o640)
+
+        def work():
+            os.setgroups([])
+            os.setgid(34567)
+            os.setuid(12345)
+            gamut.append(p, q)
+
+        in_child(work)
+        now = os.stat(p)
+        assert (now.st_uid, now.st_gid, stat.S_IMODE(now.st_mode)) == (12345, 34567, 0o600)
+        with gamut.open(p) as f:
+            assert f.row_count == 2
