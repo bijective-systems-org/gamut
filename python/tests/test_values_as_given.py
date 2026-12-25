@@ -3,6 +3,7 @@ is taken for what it is, or refused by name."""
 
 from __future__ import annotations
 
+import enum
 import importlib.util
 import multiprocessing
 import os
@@ -148,6 +149,42 @@ def test_labels_read_as_bytes_are_their_text(tmp_path, given):
     with gamut.open(str(p)) as g:
         assert g.get_label("s").tolist() == ["x", "café"]
         assert g.categories("s") == ["x", "café"]
+
+
+class Status(str, enum.Enum):
+    CONVERGED = "converged"
+    FAILED = "2"
+
+
+class Shown(str):
+    def __str__(self):
+        return "shown"
+
+
+@pytest.mark.parametrize("given", [Status.CONVERGED, enum.StrEnum("S", {"C": "converged"}).C,
+                                   np.str_("converged"), Shown("converged")])
+def test_text_of_a_type_of_its_own_is_its_characters(tmp_path, given):
+    """str() of a member of Status is "Status.CONVERGED"."""
+    p = str(tmp_path / "e.gamut")
+    with table(p, title=given, labels={"s": {"role": "status", "categories": ["converged"]}}) as s:
+        s.add_run({"a": 1.0, "s": given, "c": 1.0})
+        s.add_runs({"a": [1.0, 2.0], "s": [given, "failed"], "c": [1.0, 2.0]})
+        s.notes["last"] = given
+    with gamut.open(p) as g:
+        assert g.categories("s") == ["converged", "failed"]
+        assert g.select("s == converged").tolist() == [0, 1]
+        assert g.describe()["title"] == g.notes["last"] == "converged"
+
+
+def test_an_enum_of_text_declares_its_values_as_categories(tmp_path):
+    p = str(tmp_path / "e.gamut")
+    with table(p, labels={"s": {"role": "status", "categories": Status}}) as s:
+        s.add_run({"a": 1.0, "s": Status.FAILED, "c": 1.0})
+        with pytest.raises(gamut.GamutError, match="E9: s: the integer 1 .* the name '2'"):
+            s.add_run({"a": 1.0, "s": 1, "c": 1.0})
+    with gamut.open(p) as g:
+        assert g.categories("s") == ["converged", "2"]
+        assert g.get_label("s").tolist() == ["2"]
 
 
 def test_bytes_that_are_not_text_and_values_that_are_not_there_are_refused(tmp_path):

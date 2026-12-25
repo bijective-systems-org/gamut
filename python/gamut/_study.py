@@ -424,7 +424,7 @@ class Study:
         """Follows the table of `label` as the core grows it: each new name
         takes the next code."""
         table = self._tables.setdefault(label, {})
-        text = (x.decode("utf-8", "replace") if isinstance(x, bytes) else str(x) for x in names)
+        text = (x.decode("utf-8", "replace") if isinstance(x, bytes) else _lib.text_of(x) for x in names)
         new = [x for x in dict.fromkeys(text) if x not in table]
         table.update(dict.fromkeys(new))
         if label in self._numbered:
