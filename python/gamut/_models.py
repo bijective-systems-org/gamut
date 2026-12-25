@@ -306,7 +306,8 @@ def create_model(path: str, *, writer: str, parameters: Mapping[str, Any] | None
             has = "lower" in spec or "upper" in spec
             call("gamut_declare_parameter", handle, b(name), b(spec.get("role", "design")),
                  b(spec.get("units")), _precision(spec.get("dtype")), 1 if has else 0,
-                 float(spec.get("lower", math.nan)), float(spec.get("upper", math.nan)),
+                 float(_lib.real(spec.get("lower", math.nan), f"{name}: lower")),
+                 float(_lib.real(spec.get("upper", math.nan), f"{name}: upper")),
                  b(spec.get("run_group", "")))
         for name, value in (arrays or {}).items():
             _declare_array(handle, name, value)

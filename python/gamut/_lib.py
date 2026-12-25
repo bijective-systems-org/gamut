@@ -298,6 +298,19 @@ def refuse_masked(values: Any, what: str) -> None:
                 refuse_masked(v, what)
 
 
+def real(value: Any, what: str) -> Any:
+    """One number, as given. Converting it would give the number under a mask,
+    and a NumPy complex number without its imaginary part."""
+    if np.ma.is_masked(value):
+        raise GamutError("E5", f"{what}: the value is masked, so it is missing; give the number, or "
+                               "leave it out", what)
+    if isinstance(value, (np.complexfloating, np.ndarray)) and value.dtype.kind == "c":
+        if np.any(value.imag != 0):
+            raise GamutError("E4", f"{what}: {value} is a complex number; give a real one", what)
+        return value.real
+    return value
+
+
 def missing(x: Any) -> bool:
     """None, NaN, or what pandas and NumPy put for a value that is not there."""
     if isinstance(x, (str, bytes)):
@@ -478,6 +491,7 @@ def float64_exactly(values: Any, what: str) -> np.ndarray:
 def int64_value(value: Any, what: str) -> int:
     """One integer as a Python int in int64's range: ctypes would wrap one
     outside it, and int() cut a fraction, without a word."""
+    value = real(value, what)
     v = int(value)
     if isinstance(value, (numbers.Real, Decimal)) and v != value:
         raise GamutError("E4", f"{what}: {value} is not a whole number")

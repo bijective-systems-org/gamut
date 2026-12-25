@@ -67,6 +67,7 @@ def _set_constant(handle: Any, name: str, value: Any) -> None:
         raise GamutError("", f"{name}: a constant is its value and its units, as (12.5, \"m2\"); "
                               f"got {value!r}", name)
     number, units = value
+    number = _lib.real(number, name)
     if not isinstance(number, np.generic) and getattr(number, "ndim", None) == 0:
         number = np.asarray(number)[()]                 # its NumPy scalar
     if isinstance(number, np.float32):
@@ -93,7 +94,8 @@ def _declare_array(handle: Any, name: str, value: Any, dtype: Any = None) -> Non
     call("gamut_declare_array", handle, b(name), b(spec.get("role", "design")), b(spec.get("units")),
          _lib.int64_value(spec.get("length", 0), f"{name}: length"),
          _precision(dtype if dtype is not None else spec.get("dtype")), 1 if has else 0,
-         float(spec.get("lower", math.nan)), float(spec.get("upper", math.nan)))
+         float(_lib.real(spec.get("lower", math.nan), f"{name}: lower")),
+         float(_lib.real(spec.get("upper", math.nan), f"{name}: upper")))
 
 
 class _Declaration(dict):
@@ -128,7 +130,7 @@ def _declare_result(handle: Any, name: str, spec: dict, where: str, precision: M
     call("gamut_declare_result", handle, b(name), b(where), b(spec.get("units")),
          _precision(precision.get(name, spec.get("precision"))),
          b(spec.get("of", "")), b(spec.get("statistic", "")), 0 if q is None else 1,
-         float(q or 0.0), b(spec.get("method", "")), b(spec.get("with_respect_to", "")),
+         float(_lib.real(q, f"{name}: q") or 0.0), b(spec.get("method", "")), b(spec.get("with_respect_to", "")),
          b(spec.get("axis", "")), b(spec.get("vector", "")), int(bits),
          b(spec.get("model", "")), b(spec.get("output", "")))
 
@@ -992,7 +994,8 @@ def create(path: str, *, writer: str, parameters: Mapping[str, Any] | None = Non
             has = "lower" in spec or "upper" in spec
             call("gamut_declare_parameter", handle, b(name), b(spec.get("role", "design")),
                  b(spec.get("units")), _precision(precision.get(name, spec.get("dtype"))),
-                 1 if has else 0, float(spec.get("lower", math.nan)), float(spec.get("upper", math.nan)),
+                 1 if has else 0, float(_lib.real(spec.get("lower", math.nan), f"{name}: lower")),
+                 float(_lib.real(spec.get("upper", math.nan), f"{name}: upper")),
                  b(spec.get("run_group", "")))
         for name, value in (arrays or {}).items():
             _declare_array(handle, name, value, precision.get(name))

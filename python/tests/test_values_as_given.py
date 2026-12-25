@@ -71,6 +71,40 @@ def test_one_missing_value_is_nan(tmp_path):
         np.testing.assert_array_equal(g.get_scalar("c"), [np.nan, np.nan, 1.5])
 
 
+@pytest.mark.parametrize("given, message", [
+    (np.ma.masked, "E5: .*masked"),               # netCDF4's value for a variable never written
+    (np.ma.array([1.2, 1.3], mask=[1, 1]).mean(), "E5: .*masked"),
+    (np.ma.array(3.0, mask=True), "E5: .*masked"),
+    (np.ma.array(3, mask=True), "E5: .*masked"),
+    (np.complex128(2 + 3j), "E4: .*complex"),
+    (np.array(2 + 3j), "E4: .*complex"),
+])
+@pytest.mark.filterwarnings("error")
+def test_a_declared_number_that_is_masked_or_complex_is_refused(tmp_path, given, message):
+    p = tmp_path / "c.gamut"
+    model = {"writer": "t", "parameters": {"x": {"units": "1", "lower": 0, "upper": 9}},
+             "scalars": {"y": {"units": "1", "model": "m", "output": "y"}}}
+    bounds = {"units": "1", "lower": 0.0, "upper": given}
+    for declare, name in (
+            (lambda: table(p, constants={"area": (given, "m2")}), "area"),
+            (lambda: gamut.create_model(str(p), constants={"area": (given, "m2")}, **model), "area"),
+            (lambda: gamut.create(str(p), writer="t", parameters={"x": bounds}), "x: upper"),
+            (lambda: gamut.create_model(str(p), **{**model, "parameters": {"x": bounds}}), "x: upper"),
+            (lambda: table(p, arrays={"w": {**bounds, "length": 2}}), "w: upper")):
+        with pytest.raises(gamut.GamutError, match=message) as e:
+            declare()
+        assert e.value.path == name and not p.exists()
+
+
+def test_a_constant_whose_mask_hides_nothing_is_stored(tmp_path):
+    p = str(tmp_path / "c.gamut")
+    with table(p, constants={"u": (np.ma.array(3.5, mask=False), "m"), "n": (np.ma.array(3), "1"),
+                             "z": (np.complex128(2), "1")}):
+        pass
+    with gamut.open(p) as g:
+        assert [g.get_constant(k) for k in "unz"] == [3.5, 3, 2.0]
+
+
 def test_masked_fields_arrays_labels_and_points_are_refused(tmp_path):
     with meshed(tmp_path / "f.gamut", arrays={"w": {"units": "K", "length": 2}}, labels={"s": "group"}) as s:
         with pytest.raises(gamut.GamutError, match="points: 1 of 8 values are masked"):
