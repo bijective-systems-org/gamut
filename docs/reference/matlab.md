@@ -45,6 +45,19 @@ also count from 0 in every language: a zone's code is its place in
 rule, such as `gamut:E16`, or is `gamut:error` when no rule applies. An
 argument the interface cannot pass on gives `gamut:usage`.
 
+In `struct()`, write a list of names in double braces:
+`struct('status', {{'converged', 'failed'}})`. MATLAB uses the outer pair
+itself. With single braces it makes two structs, one for each name, not
+one struct that holds both. This applies to a label's `categories`, to a
+column of labels given to `addRuns`, and to a constant:
+`struct('s_ref', {{12.5, 'm2'}})`. Assigning a field needs no second pair:
+`columns.status = {'converged', 'failed'}`.
+
+`addRuns` takes one struct that holds a column per name, or a table. If a
+loop collected one struct per run, `r(k).alpha = ...`, give
+`addRuns(struct2table(r))`, with each run's array as a row. A struct array
+is refused, because reading a field of it gives the first run alone.
+
 `addRun` returns a single row id. `addRuns` returns a row vector with one
 id per run. Both use `int64`, just like `getRowIds`. Keep that type to
 preserve distinct ids above 2^53.
@@ -134,6 +147,12 @@ The guide describes
 - MATLAB loads its own HDF5. The toolbox's library carries its own HDF5
   linked in, so the two never meet; a gateway built from a checkout needs
   such a core too ([installing](../install.md)).
+- `study.setNote(key, value)` writes a public note. The toolbox does not
+  read notes; use `h5readatt(path, '/notes', key)`. It neither writes nor
+  reads private records. `gamut info` lists both, and Python reads them,
+  with `study.notes` and `study.get_private(name)`.
+- `getLabel` gives names. For a label's stored codes, use
+  `ncread(path, name)`.
 - Read a quantity's units with `study.describe(name).units`.
   Values arrive in those units. Convert them in your application if needed.
 - Keep names, table entries and labels to ASCII if MATLAB will read the

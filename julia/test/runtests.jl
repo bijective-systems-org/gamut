@@ -524,6 +524,9 @@ mktempdir() do tmp
             @test e isa GamutError && e.rule == "E4"       # Float64 would round it
             e = try GamutFile.evaluate(mp, Dict("alpha" => [1.0], "typo" => ["steel"])); nothing catch x; x end
             @test e isa GamutError && e.rule == "E2"       # the name is refused before its values
+            out = GamutFile.evaluate(mp, Dict("alpha" => 4.0))       # a number alone is one row
+            @test GamutFile.get_scalar(out, "cl") == [3.0]
+            close(out)
             out = GamutFile.evaluate(mp, Dict("alpha" => [1.0, 4.0, 9.0]))
             @test GamutFile.get_scalar(out, "cl") == [1.5, 3.0, 5.5]
             @test GamutFile.get_parameter(out, "alpha") == [1.0, 4.0, 9.0]
@@ -638,6 +641,33 @@ mktempdir() do tmp
         @test GamutFile.open(f -> GamutFile.describe(f, "y")["dtype"], p) == "float32"
     end
 
+    @testset "what is given in another shape is refused by name" begin
+        p = joinpath(tmp, "shapes.gamut")
+        refusal(f) = try f(); nothing catch x; x end
+        says(e, what) = e isa GamutError && occursin(what, e.message)
+        GamutFile.create(p; writer="tests", parameters=Dict("a" => "1"), scalars=Dict("y" => "1"),
+                         labels=Dict("g" => "categorical")) do s
+            @test says(refusal(() -> GamutFile.add_runs!(s, [Dict("a" => 1.0), Dict("a" => 2.0)])), "one Dict of columns")
+            e = refusal(() -> GamutFile.add_runs!(s, Dict("a" => [1.0, 2.0], "g" => ["u", "v"], "y" => [1, missing])))
+            @test says(e, "y: a value is missing; give NaN") && e.rule == "E5"
+            @test says(refusal(() -> GamutFile.add_runs!(s, Dict("a" => [1.0], "g" => ["u"], "y" => ['c']))), "y: values are numbers")
+            GamutFile.add_runs!(s, Dict("a" => 1.0, "g" => "steel", "y" => 2))      # one run, its name whole
+        end
+        GamutFile.open(p) do s
+            @test GamutFile.get_label(s, "g") == ["steel"]
+            @test says(refusal(() -> GamutFile.get_scalar(s, "y"; rows="a > 0")), "select(study, \"a > 0\")")
+        end
+        @test says(refusal(() -> GamutFile.extract(p, p * ".part", "a > 0")), "select(study, \"a > 0\")")
+        @test says(refusal(() -> GamutFile.create(p * ".k"; writer="tests", constants=Dict("k" => 12.5))),
+                   "k: a constant is its value and its units")
+        GamutFile.create(joinpath(tmp, "one_cells.gamut"); writer="tests", mesh="shared", per="fixed",
+                         coordinates=(units="m", axes=2)) do s
+            points = [0.0 0.0; 1.0 0.0; 0.0 1.0]
+            @test says(refusal(() -> GamutFile.set_mesh!(s; points, cells=[0 1 2])), "types, offsets, connectivity")
+            GamutFile.set_mesh!(s; points, cells=([5], [0, 3], [0, 1, 2]))
+        end
+    end
+
     @testset "cells and mesh labels come with points" begin
         p = joinpath(tmp, "without_points.gamut")
         GamutFile.create(p; writer="tests", parameters=Dict("a" => "1"), mesh="shared", per="fixed",
@@ -674,6 +704,9 @@ mktempdir() do tmp
                 e = try GamutFile.evaluate(mp, Dict("x" => [1.0, 2.0], "g" => g)); nothing catch x; x end
                 @test e isa GamutError && e.rule == "E5" && occursin("never missing", e.message)
             end
+            out = GamutFile.evaluate(mp, Dict("x" => 1.0, "g" => "missing"))
+            @test GamutFile.get_label(out, "g") == ["missing"]
+            close(out)
             out = GamutFile.evaluate(mp, Dict("x" => [1.0, 2.0], "g" => ["u", "missing"]))
             @test GamutFile.get_label(out, "g") == ["u", "missing"]
             close(out)

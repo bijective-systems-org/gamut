@@ -218,6 +218,20 @@ void test_shared_fixed_and_append() {
   CHECK(gamut::validate("shared.gamut").ok);
   // A reader does not write.
   CHECK(refused([&] { s.add_run({{"gamma", 5.0}}); }) == "error");
+  // A field declared float32 through the C interface takes doubles.
+  {
+    auto w = gamut::create("float32.gamut", "header tests", "shared", "fixed");
+    w.declare_coordinates("m", 2);
+    gamut_error e{};
+    CHECK(gamut_declare_result(w.handle(), "p", "node", "Pa", GAMUT_FLOAT32, "", "", 0, 0.0, "", "", "", "",
+                               -1, "", "", &e) == 0);
+    w.set_mesh(points, cells);
+    w.add_run({}, {{"p", std::vector<double>(16, 0.1)}});
+    w.close();
+  }
+  auto f = gamut::open("float32.gamut");
+  CHECK(f.describe("p").at("dtype") == "float32");
+  CHECK(f.get_field("p")(0, 15) == double(0.1f));
 }
 
 void test_family_and_changing() {

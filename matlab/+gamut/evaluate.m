@@ -5,7 +5,7 @@ function out = evaluate(modelPath, inputs, varargin)
 %   out = gamut.evaluate(modelPath, inputs, 'coordinates', C)
 %   inputs maps each parameter to values, each array to n x length values
 %   and each label to names (a cell array) from the model file's table,
-%   all for the same n rows.  C (n x nodes
+%   all for the same n rows, as a struct of columns or a table.  C (n x nodes
 %   x axes) is needed when a model reads geometry the file does not store.
 %   Returns the resulting data file open to read; without 'path' it lives
 %   in a temporary file removed when it is closed.  An input outside a
@@ -17,6 +17,9 @@ p.addParameter('coordinates', []);
 p.parse(varargin{:});
 % Explicit coordinates must match the rows even when the array is empty.
 coordinatesGiven = ~any(strcmp(p.UsingDefaults, 'coordinates'));
+if istable(inputs), inputs = table2struct(inputs, 'ToScalar', true); end
+gamut.internal.oneStruct(inputs, 'inputs', ...
+    'Give one struct per row as struct2table(r). ');
 m = gamut.open(modelPath);
 closeModel = onCleanup(@() m.close());
 labels = m.names('labels');
@@ -26,7 +29,11 @@ given = fieldnames(inputs)';
 n = 0;
 if ~isempty(given)
     first = inputs.(given{1});
-    if any(strcmp(arrays, given{1})), n = size(first, 1); else, n = numel(first); end
+    if any(strcmp(arrays, given{1})) || ischar(first)   % text is one name
+        n = size(first, 1);
+    else
+        n = numel(first);
+    end
 elseif coordinatesGiven
     n = size(p.Results.coordinates, 1);
 end

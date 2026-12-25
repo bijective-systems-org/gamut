@@ -906,21 +906,26 @@ static void dispatch(int nlhs, mxArray* plhs[], int nrhs, const mxArray* prhs[])
     // values: a column per run, or rows x sites for a field
     const mxArray* v = arg(3);
     const int code = dtype_code(mxGetClassID(v));
-    if (code < 0 || mxIsLogical(v)) usage("values are numeric");
-    real_only(v, text(arg(2), "name"), "gamut:E4");
+    const std::string name = text(arg(2), "name");
+    if (code < 0 || mxIsLogical(v)) {
+      usage(name + ": values are double, single, int64, int32, int8 or uint8, not " + mxGetClassName(v) +
+            (mxIsNumeric(v) ? "; convert them with double or int64" : ""));
+    }
+    real_only(v, name, "gamut:E4");
     std::vector<int64_t> dims;
     const auto bytes = to_c_order(v, mxGetNumberOfDimensions(v), &dims);
     // A vector, row or column, is flat; anything else has a first axis.
     const mwSize* md = mxGetDimensions(v);
     const bool vector = mxGetNumberOfDimensions(v) == 2 && (md[0] == 1 || md[1] == 1);
     const int64_t first = vector ? 0 : static_cast<int64_t>(md[0]);
-    check(gamut_batch_values(file(arg(1)), text(arg(2), "name").c_str(), code, bytes.data(), first,
+    check(gamut_batch_values(file(arg(1)), name.c_str(), code, bytes.data(), first,
                            static_cast<int64_t>(mxGetNumberOfElements(v)), &e),
           e);
   } else if (cmd == "batch_names") {
-    const auto names = cellstr(arg(3), "names");
+    const std::string label = text(arg(2), "label");
+    const auto names = cellstr(arg(3), (label + ": a name").c_str());
     const auto p = pointers(names);
-    check(gamut_batch_names(file(arg(1)), text(arg(2), "label").c_str(), p.data(), static_cast<int64_t>(p.size()), &e), e);
+    check(gamut_batch_names(file(arg(1)), label.c_str(), p.data(), static_cast<int64_t>(p.size()), &e), e);
   } else if (cmd == "batch_geometry_for_row") {
     check(gamut_batch_geometry_for_row(file(arg(1)), &e), e);
   } else if (cmd == "batch_geometry_for_member") {

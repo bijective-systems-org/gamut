@@ -265,8 +265,9 @@ pub struct Cells {
 }
 
 /// A run's own geometry, when it changes from run to run or from one group
-/// member to the next: points as nodes x axes in C order, its cells when
-/// they change too, and its mesh labels.
+/// member to the next: points as nodes x axes in C order (as many axes as
+/// declared, see [`Study::set_mesh`]), its cells when they change too, and
+/// its mesh labels.
 #[derive(Debug, Clone, Default)]
 pub struct Geometry<'a> {
     pub points: &'a [f64],
@@ -689,7 +690,9 @@ impl Study {
         self.declare_result(name, "scalar", units, &relation)
     }
 
-    /// at: "node" or "cell".
+    /// at: "node" or "cell". Its values are stored as float64; declare it
+    /// with `gamut_declare_result` of gamut.h and [`Study::handle`] to
+    /// store float32.
     pub fn declare_field(&mut self, name: &str, at: &str, units: &str) -> Result<()> {
         self.declare_result(name, at, units, &Relation::default())
     }
@@ -738,7 +741,9 @@ impl Study {
     }
 
     /// A shared mesh: points (nodes x axes, C order), cells and fixed mesh
-    /// labels, when the geometry is fixed.
+    /// labels, when the geometry is fixed. The count of points is that of
+    /// the values divided by the declared axes, so with 2 axes x, y, z
+    /// triples are read as other points: leave z out.
     pub fn set_mesh(&mut self, points: &[f64], cells: &Cells, labels: &[(&str, &[i64])]) -> Result<()> {
         let f = self.writer()?;
         call(|e| unsafe { sys::gamut_geometry_begin(f, e) })?;
