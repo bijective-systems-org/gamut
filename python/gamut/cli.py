@@ -1684,10 +1684,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--json", action="store_true", help=as_json)
     p.set_defaults(func=cmd_build)
     p = sub.add_parser("append", help="add runs to a file, from a JSON document or every row "
-                                      "of other study files (.gamut), all of them or none")
+                                      "of other study files, all of them or none")
     p.add_argument("file", help="the gamut/1 study file to add runs to")
     p.add_argument("document", nargs="+", metavar="document",
-                   help="a JSON document, or one or more study files (.gamut)")
+                   help="a JSON document, or one or more study files, whatever their names end in")
     p.add_argument("--marking", help="the portion marking the result carries, whatever the "
                                      "file and its sources carried")
     p.add_argument("--json", action="store_true", help=as_json)
