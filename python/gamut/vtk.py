@@ -436,6 +436,30 @@ def _below(folder: str, path: str) -> str | None:
     return os.path.relpath(path, parent)
 
 
+def _refusal(**declared: Any) -> gamut.GamutError | None:
+    """The library's refusal of a declaration, tried in a file of its own,
+    since `gamut.create` stops at the first."""
+    with tempfile.TemporaryDirectory() as scratch:
+        try:
+            gamut.create(os.path.join(scratch, "trial.gamut"), writer="gamut-vtk", **declared) \
+                ._abandon(remove=True)
+        except gamut.GamutError as e:
+            return e
+    return None
+
+
+def _illegal_names(arrays: dict[tuple[str, str], np.ndarray]) -> list[str]:
+    """Every array whose name cannot be a name in the study."""
+    out: dict[str, str] = {}
+    for (_, name), v in sorted(arrays.items()):
+        refused = _refusal(labels={name if v.ndim == 1 else f"{name}_x": "categorical"})
+        if refused is not None:
+            # A comma separates the names that --skip takes.
+            out[name] = f"array {name}: {refused}; rename it in the VTK files" + \
+                ("" if "," in name else ", or --skip it")
+    return list(out.values())
+
+
 def import_folder(folder: str, out: str, parameters: str | None = None,
                   fields: str | None = None, skip: tuple[str, ...] = (),
                   round_bits: int | None = None) -> dict[str, Any]:
@@ -470,7 +494,9 @@ def import_folder(folder: str, out: str, parameters: str | None = None,
         # Float arrays need units; integer arrays become mesh labels.
         arrays = sorted(k for k, v in data.items() if v.dtype.kind == "f" and k not in skip)
         written = write_templates(folder, found, arrays, parameters, fields)
-        return {"ok": False, "templates": written,
+        kept = {(where, k): v for where in ("node", "cell")
+                for k, v in first["point_data" if where == "node" else "cell_data"].items() if k not in skip}
+        return {"ok": False, "templates": written, "problems": _illegal_names(kept),
                 "next": "fill in the units (and parameter values), then run import again"}
 
     runs, units, roles, problems = read_parameters(parameters)
@@ -523,6 +549,9 @@ def import_folder(folder: str, out: str, parameters: str | None = None,
         else:
             problems.append(f"{parameters}: column {c}: role {role!r} is none of "
                             f"{sorted(PARAMETER_ROLES | LABEL_ROLES)}")
+        refused = _refusal(labels={c: "categorical"})
+        if refused is not None:
+            problems.append(f"{parameters}: column {c}: {refused}")
     groups = [c for c, r in label_cols.items() if r == "group"]
     times = [c for c, r in param_cols.items() if r == "time"]
     if times and len(groups) > 1:
@@ -612,6 +641,7 @@ def import_folder(folder: str, out: str, parameters: str | None = None,
                         f"{held0.dtype} in {files[0]}, the first run, which decides what is stored; " +
                         (f"name {widest} first in {parameters}, and every run is stored as float64" if widest
                          else "write the files again in one precision"))
+    problems += _illegal_names(arrays)
     # Declarations from the first run's arrays.
     field_decl: dict[str, dict] = {}
     mesh_labels: dict[str, dict] = {}
@@ -690,8 +720,13 @@ def import_folder(folder: str, out: str, parameters: str | None = None,
     coordinate_units = field_units.get("coordinates", "")
     if not coordinate_units:
         problems.append(f"{fields}: give the units of the coordinates (a `coordinates` line)")
-    if problems:
-        raise Problems(problems)
+    trials = [(parameters, _refusal(parameters={c: units[c]})) for c in param_cols]
+    trials += [(fields, _refusal(mesh="shared", per="fixed", coordinates={"units": coordinate_units or "1"}))]
+    trials += [(fields, _refusal(scalars={parts[0]: field_decl[parts[0]]["units"]})) for parts in split.values()]
+    refused_units = [f"{table}: {e}" for table, e in trials if e is not None and e.rule == "E7"]
+    # One alone is left to `create` below, whose error carries its rule and name.
+    if problems or len(refused_units) > 1:
+        raise Problems(problems + refused_units)
 
     # Second pass: write, one run at a time.
     label_spec = {c: {"role": r} for c, r in label_cols.items()}
@@ -910,6 +945,8 @@ def main(argv: list[str] | None = None) -> int:
         _say(json.dumps(report, indent=1), raw=True)
     elif "templates" in report:
         _say("wrote " + " and ".join(report["templates"]) + "; " + report["next"])
+        for line in report["problems"]:
+            _say(f"  {line}")
     elif a.command == "import":
         geometry = {"fixed": "one fixed geometry", "per run": "a geometry per run"}.get(
             report["geometry"], report["geometry"])

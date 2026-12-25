@@ -762,3 +762,36 @@ def test_a_later_run_of_higher_precision_names_the_file_and_the_order(tmp_path):
     folder = write_folder(tmp_path / "b", [run(1, f4, f4, f8), run(1, f4, f8, f4)], fields="p,Pa\nq,Pa\n")
     assert refused(folder, tmp_path / "b.gamut") == [f"run_1.vtu: its node array p is {first}write the files "
                                                     "again in one precision"]
+
+
+def test_every_name_that_is_not_legal_is_listed_at_once(tmp_path, capsys):
+    folder = tmp_path / "r"
+    folder.mkdir()
+    grid = square(**{"Static Pressure": np.zeros(4), "T, K": np.zeros(4), "row": np.zeros(4, np.int32),
+                     "Wall Shear": np.zeros((4, 3)), "p": np.zeros(4)})
+    grid.cell_data["Static Pressure"] = np.zeros(1)
+    grid.save(folder / "a.vtu")
+
+    def listed(problems):
+        return [p.partition(": ")[0] for p in problems]
+    names = ["array Static Pressure", "array T, K", "array Wall Shear", "array row"]
+    assert gamut_vtk.main(["import", str(folder), "--json"]) == 2      # before the tables are filled in
+    assert listed(json.loads(capsys.readouterr().out)["problems"]) == names
+    (folder / "fields.csv").unlink()
+    assert gamut_vtk.main(["import", str(folder), "--skip", "Wall Shear,row"]) == 2
+    says = capsys.readouterr().out
+    assert says.count("is not a legal name") == 2 and says.count("rename it in the VTK files, or --skip it") == 1
+    (folder / "fields.csv").write_text("name,units\ncoordinates,m\nStatic Pressure,Pa\n\"T, K\",K\n"
+                                       "Wall Shear,Pa\np,Pa\n")
+    (folder / "parameters.csv").write_text("file,a\nunits,1\na.vtu,1\n")
+    assert listed(refused(folder, tmp_path / "s.gamut")) == names
+    (folder / "parameters.csv").write_text("file,Mach number,b c\nunits,1,\na.vtu,1,x\n")
+    assert [p.split('"')[1] for p in refused(folder, tmp_path / "s.gamut")] == ["Mach number", "b c"]
+
+
+def test_every_unit_that_does_not_parse_is_listed_at_once(tmp_path):
+    folder = write_folder(tmp_path / "r", [square(p=np.zeros(4), U=np.zeros((4, 3)))], runs="a\nm//s\n1\n",
+                          fields="p,Pa//s\nU,m s-1\n")
+    a, f = os.path.join(folder, "parameters.csv"), os.path.join(folder, "fields.csv")
+    assert [p.split(": the units")[0] for p in refused(folder, tmp_path / "s.gamut")] == \
+        [f"{a}: E7: a", f"{f}: E7: p"]
