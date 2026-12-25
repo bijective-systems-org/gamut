@@ -266,6 +266,12 @@ for _name, (_res, _args) in _SIGNATURES.items():
 _warn_older(path, _lib.gamut_version().decode("utf-8", "replace"))
 
 
+def text_of(value: Any) -> str:
+    """A value as text. An object that is text already is its characters: str()
+    prints the member of a `str` Enum as `Status.CONVERGED`."""
+    return str.__str__(value) if isinstance(value, str) else str(value)
+
+
 def b(text: str | bytes | None) -> bytes | None:
     """UTF-8 for the C side; None stays NULL, and bytes (as h5py reads text)
     are UTF-8 already.  A C string ends at its first NUL, so text holding one
@@ -276,10 +282,16 @@ def b(text: str | bytes | None) -> bytes | None:
         text = text.decode("utf-8", "surrogateescape")
     # surrogateescape keeps a file name that is not UTF-8 as the bytes it was
     # given; the core refuses such bytes in a name (E8) and opens such a path.
-    raw = str(text).encode("utf-8", "surrogateescape")
+    raw = text_of(text).encode("utf-8", "surrogateescape")
     if b"\0" in raw:
         raise GamutError("", f"{text!r} holds a NUL character, which no name or text may hold")
     return raw
+
+
+def file_path(path: Any) -> bytes:
+    """A path for the C side. An object that names no file, such as a buffer,
+    is a TypeError: its printed form is not a path."""
+    return b(os.fspath(path))
 
 
 def refuse_masked(values: Any, what: str) -> None:
@@ -296,6 +308,19 @@ def refuse_masked(values: Any, what: str) -> None:
             # NumPy reads the constant `masked`, one missing value of a list, as NaN.
             if isinstance(v, (np.ma.MaskedArray, list, tuple)) and v is not np.ma.masked:
                 refuse_masked(v, what)
+
+
+def real(value: Any, what: str) -> Any:
+    """One number, as given. Converting it would give the number under a mask,
+    and a NumPy complex number without its imaginary part."""
+    if np.ma.is_masked(value):
+        raise GamutError("E5", f"{what}: the value is masked, so it is missing; give the number, or "
+                               "leave it out", what)
+    if isinstance(value, (np.complexfloating, np.ndarray)) and value.dtype.kind == "c":
+        if np.any(value.imag != 0):
+            raise GamutError("E4", f"{what}: {value} is a complex number; give a real one", what)
+        return value.real
+    return value
 
 
 def missing(x: Any) -> bool:
@@ -340,7 +365,7 @@ def label_names(values: Any, what: str, table: Sequence[str] = ()) -> list[str]:
         elif iterable(x):
             raise GamutError("E5", f"{what}: {x!r} is not one value; a label takes one name per run, "
                                    "an array numbers, runs x length", what)
-        names.append(str(x))
+        names.append(text_of(x))
     return names
 
 
@@ -478,6 +503,7 @@ def float64_exactly(values: Any, what: str) -> np.ndarray:
 def int64_value(value: Any, what: str) -> int:
     """One integer as a Python int in int64's range: ctypes would wrap one
     outside it, and int() cut a fraction, without a word."""
+    value = real(value, what)
     v = int(value)
     if isinstance(value, (numbers.Real, Decimal)) and v != value:
         raise GamutError("E4", f"{what}: {value} is not a whole number")

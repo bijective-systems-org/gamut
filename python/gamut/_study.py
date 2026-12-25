@@ -15,7 +15,7 @@ from typing import Any, Callable, Mapping, Sequence
 import numpy as np
 
 from . import _lib
-from ._lib import GamutError, Selection, b, call
+from ._lib import GamutError, Selection, b, call, file_path
 
 
 def _one_row(row: Any) -> list[int]:
@@ -46,12 +46,16 @@ def _whole(name: str) -> bool:
     return name.lstrip("+-").isdigit()
 
 
-def _columns(given: Any) -> dict[Any, Any]:
-    """Columns by name, from a mapping or a DataFrame, which may repeat a name."""
+def _columns(given: Any, one_run: bool = False) -> dict[Any, Any]:
+    """Columns by name, from a mapping or a DataFrame, or one run's values from
+    a mapping or a DataFrame's row; a DataFrame may repeat a name."""
     if not hasattr(given, "items"):
-        raise GamutError("", f"give one column of values per name, as {{\"alpha\": [0.0, 2.0]}} or a "
-                              f"DataFrame, not a {type(given).__name__}; pandas.DataFrame(runs) makes one "
-                              "from a list of dictionaries, one per run")
+        kind = type(given).__qualname__ if type(given).__module__ == "builtins" else \
+            f"{type(given).__module__}.{type(given).__qualname__}"
+        raise GamutError("", f"give one value per name, as {{\"alpha\": 2.0}}, not a {kind}" if one_run else
+                             "give one column of values per name, as {\"alpha\": [0.0, 2.0]} or a pandas "
+                             f"DataFrame, not a {kind}; pandas.DataFrame(runs) makes one from a list of "
+                             "dictionaries, one per run")
     items = list(given.items())
     columns = dict(items)
     if len(columns) != len(items):
@@ -67,6 +71,7 @@ def _set_constant(handle: Any, name: str, value: Any) -> None:
         raise GamutError("", f"{name}: a constant is its value and its units, as (12.5, \"m2\"); "
                               f"got {value!r}", name)
     number, units = value
+    number = _lib.real(number, name)
     if not isinstance(number, np.generic) and getattr(number, "ndim", None) == 0:
         number = np.asarray(number)[()]                 # its NumPy scalar
     if isinstance(number, np.float32):
@@ -93,7 +98,8 @@ def _declare_array(handle: Any, name: str, value: Any, dtype: Any = None) -> Non
     call("gamut_declare_array", handle, b(name), b(spec.get("role", "design")), b(spec.get("units")),
          _lib.int64_value(spec.get("length", 0), f"{name}: length"),
          _precision(dtype if dtype is not None else spec.get("dtype")), 1 if has else 0,
-         float(spec.get("lower", math.nan)), float(spec.get("upper", math.nan)))
+         float(_lib.real(spec.get("lower", math.nan), f"{name}: lower")),
+         float(_lib.real(spec.get("upper", math.nan), f"{name}: upper")))
 
 
 class _Declaration(dict):
@@ -128,7 +134,7 @@ def _declare_result(handle: Any, name: str, spec: dict, where: str, precision: M
     call("gamut_declare_result", handle, b(name), b(where), b(spec.get("units")),
          _precision(precision.get(name, spec.get("precision"))),
          b(spec.get("of", "")), b(spec.get("statistic", "")), 0 if q is None else 1,
-         float(q or 0.0), b(spec.get("method", "")), b(spec.get("with_respect_to", "")),
+         float(_lib.real(q, f"{name}: q") or 0.0), b(spec.get("method", "")), b(spec.get("with_respect_to", "")),
          b(spec.get("axis", "")), b(spec.get("vector", "")), int(bits),
          b(spec.get("model", "")), b(spec.get("output", "")))
 
@@ -380,10 +386,11 @@ class Study:
         and array in its declared units and each label by name. An integer
         given for a label is a code, the name's place in the label's table
         counted from 0: with the categories "converged" and "failed", 0 is
-        converged and 1 is failed. `fields` gives one value per node or
-        cell."""
+        converged and 1 is failed. A boolean given for a label is the name
+        "true" or "false", or "True" or "False" where the label has those.
+        `fields` gives one value per node or cell."""
         columns = {}
-        for name, value in values.items():
+        for name, value in _columns(values, one_run=True).items():
             # Recognize the old (value, units) syntax before NumPy coerces it.
             if isinstance(value, tuple) and len(value) == 2 and isinstance(value[1], str):
                 raise GamutError("", f"{name}: pass the value alone to add_run. "
@@ -408,7 +415,10 @@ class Study:
         to runs x length; `fields` to runs x sites (a changing mesh: every
         run's values end to end); `points`, `cells`, `mesh_labels` one per run
         when the geometry changes (with a group, a run's is its member's).
-        Give labels by name: an integer is a code, as in `add_run`."""
+        Give labels by name: an integer is a code, as in `add_run`.
+
+        Python raises an interrupt (Ctrl-C) once the call has finished, so a
+        note on that KeyboardInterrupt says when the runs were added."""
         columns = _columns(columns)
         counts = {name: len(v) if _lib.iterable(v) else 1 for name, v in columns.items()}
         lengths = set(counts.values())
@@ -422,13 +432,22 @@ class Study:
         """Follows the table of `label` as the core grows it: each new name
         takes the next code."""
         table = self._tables.setdefault(label, {})
-        text = (x.decode("utf-8", "replace") if isinstance(x, bytes) else str(x) for x in names)
+        text = (x.decode("utf-8", "replace") if isinstance(x, bytes) else _lib.text_of(x) for x in names)
         new = [x for x in dict.fromkeys(text) if x not in table]
         table.update(dict.fromkeys(new))
         if label in self._numbered:
             self._numbered[label] += new
         elif any(map(_whole, new)):
             self._numbered[label] = list(table)
+
+    def _booleans(self, label: str) -> Sequence[str]:
+        """The names that booleans given for `label` take: "True" and "False"
+        where its table has them, as a CSV that pandas wrote does, else none
+        of their own."""
+        python = {"True", "False"}
+        table = set(self._tables.get(label, ()))
+        return sorted(python) if table and (table <= python or table >= python) and \
+            not table & {"true", "false"} else ()
 
     def _refuse_ambiguous(self, label: str, codes: np.ndarray) -> None:
         """An integer given for a label is its code. Where the names are
@@ -454,8 +473,9 @@ class Study:
         for name, vals in columns.items():
             _lib.refuse_masked(vals, name)
             arr = _lib.column(vals)
-            if arr.dtype.kind in "US" or arr.dtype == object or arr.dtype == np.bool_:
-                names = _lib.label_names([vals] if isinstance(vals, (str, bytes)) else vals, name)
+            if arr.dtype.kind in "UST" or arr.dtype == object or arr.dtype == np.bool_:
+                names = _lib.label_names([vals] if isinstance(vals, (str, bytes)) else vals, name,
+                                         self._booleans(name))
                 call("gamut_batch_names", h, b(name), _lib.string_array(names), len(names))
                 named[name] = names
                 if name == self._group:
@@ -502,12 +522,20 @@ class Study:
                     call("gamut_geometry_begin", h)
                     self._stage_geometry(points[i], cells[i], mesh_labels[i] or {}, None)
                     call("gamut_batch_geometry_for_row", h)
-        first = ctypes.c_int64()
-        call("gamut_batch_commit", h, ctypes.byref(first))
-        del keep
-        for name, names in named.items():
-            self._note_names(name, names)
-        return list(range(first.value, first.value + n))
+        first = ctypes.c_int64(-1)
+        try:
+            call("gamut_batch_commit", h, ctypes.byref(first))
+            del keep
+            for name, names in named.items():
+                self._note_names(name, names)
+            return list(range(first.value, first.value + n))
+        except KeyboardInterrupt as e:
+            if n and first.value >= 0:            # raised once the core had added them
+                for name, names in named.items():
+                    self._note_names(name, names)
+                e.add_note(("the run was already added" if n == 1 else f"the {n} runs were already added") +
+                           f" to {self.path}; do not add {'it' if n == 1 else 'them'} again")
+            raise
 
     # --- reading ------------------------------------------------------------
 
@@ -965,13 +993,13 @@ def create(path: str, *, writer: str, parameters: Mapping[str, Any] | None = Non
     Units use the UDUNITS grammar: `1`, `degree`, `m s-1`, `W m-2`."""
     axes = _axes(coordinates)        # before the file exists: a refusal leaves none
     handle = ctypes.c_void_p()
-    call("gamut_create", b(path), b(writer), b(mesh or ""), b(per), ctypes.byref(handle))
     study = Study(handle, path, writing=True)
     study._mesh_kind = mesh or ""
     study._per = per or ""
     study._group = per[6:] if per and per.startswith("group:") else None
     study._axes = axes
     try:
+        call("gamut_create", file_path(path), b(writer), b(mesh or ""), b(per), ctypes.byref(handle))
         precision = dict(precision or {})
         round_bits = dict(round_bits or {})
         if not compression:
@@ -992,7 +1020,8 @@ def create(path: str, *, writer: str, parameters: Mapping[str, Any] | None = Non
             has = "lower" in spec or "upper" in spec
             call("gamut_declare_parameter", handle, b(name), b(spec.get("role", "design")),
                  b(spec.get("units")), _precision(precision.get(name, spec.get("dtype"))),
-                 1 if has else 0, float(spec.get("lower", math.nan)), float(spec.get("upper", math.nan)),
+                 1 if has else 0, float(_lib.real(spec.get("lower", math.nan), f"{name}: lower")),
+                 float(_lib.real(spec.get("upper", math.nan), f"{name}: upper")),
                  b(spec.get("run_group", "")))
         for name, value in (arrays or {}).items():
             _declare_array(handle, name, value, precision.get(name))
@@ -1015,7 +1044,8 @@ def create(path: str, *, writer: str, parameters: Mapping[str, Any] | None = Non
         for name, value in (constants or {}).items():
             _set_constant(handle, name, value)
     except BaseException:
-        # A half-declared file is not wanted; the declaration error stands.
+        # A half-declared file is not wanted; the declaration error stands. An
+        # interrupt is raised once the core has created the file.
         study._abandon(remove=True)
         raise
     return study
@@ -1029,14 +1059,15 @@ def open(path: str, mode: str = "r", threads: int = 1) -> Study:  # noqa: A001
     another file naming the same model."""
     handle = ctypes.c_void_p()
     if mode == "r":
-        call("gamut_open", b(path), ctypes.byref(handle))
-        study = Study(handle, path, writing=False)   # owns the handle, so a refusal closes it
-        if threads != 1:
-            try:
+        try:
+            call("gamut_open", file_path(path), ctypes.byref(handle))
+            study = Study(handle, path, writing=False)
+            if threads != 1:
                 call("gamut_set_threads", handle, int(threads))
-            except BaseException:
-                study.close()
-                raise
+        except BaseException:                     # an interrupt too, raised once the core has opened it
+            opened, handle.value = ctypes.c_void_p(handle.value), None   # a study made of it closes nothing
+            _lib._lib.gamut_abandon(opened, 0)
+            raise
         return study
     if mode == "a":
         reader = open(path, "r")
@@ -1047,8 +1078,14 @@ def open(path: str, mode: str = "r", threads: int = 1) -> Study:  # noqa: A001
                 tables = {name: reader.categories(name) for name in reader.names("labels")}
         finally:
             reader.close()
-        call("gamut_open_append", b(path), ctypes.byref(handle))
         study = Study(handle, path, writing=True)
+        try:
+            call("gamut_open_append", file_path(path), ctypes.byref(handle))
+        except BaseException:
+            # An interrupt is raised once the core has the file: its lock and
+            # its copy would last as long as the process.
+            study._abandon(remove=False)
+            raise
         study._appender = os.getpid()
         study._mesh_kind, study._per = kind, per
         study._group = per[6:] if per.startswith("group:") else None

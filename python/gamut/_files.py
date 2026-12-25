@@ -7,11 +7,7 @@ import ctypes
 import os
 from typing import Any
 
-from ._lib import Selection, b, call
-
-
-def _path(p: Any) -> bytes:
-    return b(os.fspath(p))
+from ._lib import Selection, b, call, file_path
 
 
 def append(dst: str, src: Any, marking: str | None = None) -> int:
@@ -45,13 +41,13 @@ def append(dst: str, src: Any, marking: str | None = None) -> int:
 
 def _append(n: ctypes.c_int64, dst: str, src: Any, marking: str | None) -> None:
     if isinstance(src, (list, tuple)):
-        paths = (ctypes.c_char_p * max(len(src), 1))(*[_path(p) for p in src])
-        call("gamut_append_files", _path(dst), paths, len(src),
+        paths = (ctypes.c_char_p * max(len(src), 1))(*[file_path(p) for p in src])
+        call("gamut_append_files", file_path(dst), paths, len(src),
              None if marking is None else b(marking), ctypes.byref(n))
     elif marking is None:
-        call("gamut_append", _path(dst), _path(src), ctypes.byref(n))
+        call("gamut_append", file_path(dst), file_path(src), ctypes.byref(n))
     else:
-        call("gamut_append_marked", _path(dst), _path(src), b(marking), ctypes.byref(n))
+        call("gamut_append_marked", file_path(dst), file_path(src), b(marking), ctypes.byref(n))
 
 
 def extract(src: str, dst: str, rows: Any) -> None:
@@ -64,7 +60,7 @@ def extract(src: str, dst: str, rows: Any) -> None:
         from ._study import open as _open
         with _open(os.fspath(src)) as f:
             sel.resolve(f.row_count)
-    call("gamut_extract", _path(src), _path(dst), sel.pointer())
+    call("gamut_extract", file_path(src), file_path(dst), sel.pointer())
 
 
 def write_copy(src: str, dst: str) -> None:
@@ -74,4 +70,4 @@ def write_copy(src: str, dst: str) -> None:
     A source holding anything the copy would leave out (spec section 17)
     is refused before `dst` is created. The error message names the first
     such object."""
-    call("gamut_write_copy", _path(src), _path(dst))
+    call("gamut_write_copy", file_path(src), file_path(dst))

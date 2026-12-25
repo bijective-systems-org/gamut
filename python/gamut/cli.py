@@ -367,7 +367,7 @@ def _summary(path: str) -> dict:
                 lo, hi = np.inf, -np.inf
                 for v in _blocks(f, f.get_parameter, name):
                     if v.size and not np.all(np.isnan(v)):
-                        lo, hi = min(lo, float(np.nanmin(v))), max(hi, float(np.nanmax(v)))
+                        lo, hi = min(lo, np.nanmin(v).item()), max(hi, np.nanmax(v).item())
                 entry["range"] = [lo, hi]
             doc["parameters"].append(entry)
         for name in f.names("arrays"):
@@ -381,7 +381,7 @@ def _summary(path: str) -> dict:
                 lo, hi = np.inf, -np.inf
                 for v in _blocks(f, f.get_array, name, size=max(1, (1 << 20) // max(1, entry["length"]))):
                     if v.size and not np.all(np.isnan(v)):
-                        lo, hi = min(lo, float(np.nanmin(v))), max(hi, float(np.nanmax(v)))
+                        lo, hi = min(lo, np.nanmin(v).item()), max(hi, np.nanmax(v).item())
                 entry["range"] = [lo, hi]
             doc["arrays"].append(entry)
         for name in f.names("labels"):
@@ -441,6 +441,20 @@ def _single(described: dict) -> str:
     return " float32" if described.get("dtype") == "float32" else ""
 
 
+def _digits(x: float) -> str:
+    """A number with every digit a person gave it: 101325.6, and 0.3 where
+    arithmetic left 0.30000000000000004."""
+    return f"{x:.15g}"
+
+
+def _range(entry: dict) -> str:
+    """The least and greatest value of a parameter or an array, or its bounds
+    where the file holds no rows."""
+    ends = entry.get("range") or ([entry["lower"], entry["upper"]] if "lower" in entry else [])
+    texts = [str(int(x)) if entry["dtype"] == "int64" and float(x).is_integer() else _digits(x) for x in ends]
+    return " " + " to ".join(dict.fromkeys(texts)) if texts else ""
+
+
 def _human(doc: dict) -> str:
     kinds = {"table": "table", "shared": "shared mesh", "changing": "changing mesh"}
     kind = kinds.get(doc["type"], doc["type"])
@@ -472,16 +486,12 @@ def _human(doc: dict) -> str:
     if doc["parameters"]:
         items = []
         for p in doc["parameters"]:
-            rng = p.get("range") or ([p["lower"], p["upper"]] if "lower" in p else None)
-            r = "" if not rng else f" {rng[0]:g}" if rng[0] == rng[1] else f" {rng[0]:g} to {rng[1]:g}"
-            items.append(f"{p['name']} [{p['units']}]{r}")
+            items.append(f"{p['name']} [{p['units']}]{_range(p)}")
         lines.append("  parameters  " + ", ".join(items))
     if doc["arrays"]:
         items = []
         for a in doc["arrays"]:
-            rng = a.get("range") or ([a["lower"], a["upper"]] if "lower" in a else None)
-            r = "" if not rng else f" {rng[0]:g}" if rng[0] == rng[1] else f" {rng[0]:g} to {rng[1]:g}"
-            items.append(f"{a['name']} [{a['units']}] ({_counted(a['length'], 'value')}){r}")
+            items.append(f"{a['name']} [{a['units']}] ({_counted(a['length'], 'value')}){_range(a)}")
         lines.append("  arrays      " + ", ".join(items))
     held_out = doc["metadata"].get("generalisation_group")
     for l in doc["labels"]:
@@ -523,7 +533,7 @@ def _human(doc: dict) -> str:
             if s.get("statistic") == "std":
                 words.append(f"{s['name']} (std of {s['of']})")
             elif s.get("statistic") == "quantile":
-                words.append(f"{s['name']} ({float(s['q']) * 100:g}% quantile of {s['of']})")
+                words.append(f"{s['name']} ({_digits(float(s['q']) * 100)}% quantile of {s['of']})")
             else:
                 words.append(f"{s['name']} (d{s['of']}/d{s.get('with_respect_to')})")
         lines.append("  also        " + ", ".join(words))
@@ -992,7 +1002,8 @@ def cmd_build(args: argparse.Namespace) -> int:
         return _report_problems(args, e.problems)
     except GamutError:
         raise
-    except KeyboardInterrupt:                     # also one raised with the file complete
+    except KeyboardInterrupt as e:                # also one raised with the file complete
+        vars(e).pop("__notes__", None)            # the runs add_runs says were added go with the file
         if study is not None:
             study._abandon(remove=True)
             with contextlib.suppress(OSError):
@@ -1250,6 +1261,7 @@ def cmd_append(args: argparse.Namespace) -> int:
     except GamutError:
         raise
     except KeyboardInterrupt as e:                # in a program that calls `main`, once the core has finished
+        vars(e).pop("__notes__", None)            # add_runs's own, given before the file was closed
         with contextlib.suppress(GamutError), open_file(args.file) as f:
             if before is not None and f.row_count > before:
                 e.add_note(f"{n} rows were already added to {args.file}; do not append them again")
@@ -1541,9 +1553,32 @@ def _write(path: str, ext: str, data: dict[str, np.ndarray], ids: np.ndarray) ->
                 for i in range(len(ids)):
                     w.writerow([int(ids[i])] + [str(v[i]) for v in data.values()])
     elif ext == ".npy":
-        np.save(path, next(iter(data.values())))
+        with open(path, "wb") as fh:              # given a path, NumPy would add .npy to it
+            np.save(fh, next(iter(data.values())))
     else:
         _savez(path, {"row": ids, **data})
+
+
+@contextlib.contextmanager
+def _removed_if_stopped(args: argparse.Namespace, path: str) -> Iterator[None]:
+    """Removes an unfinished output when SIGTERM ends the command, as at a
+    job's time limit; Python would end without tidying up."""
+    if not args.is_the_program or signal.getsignal(signal.SIGTERM) is not signal.SIG_DFL or \
+            threading.current_thread() is not threading.main_thread():
+        yield
+        return
+
+    def stop(number: int, _frame: Any) -> None:
+        with contextlib.suppress(OSError):
+            os.remove(path)
+        signal.signal(number, signal.SIG_DFL)     # ended by the signal, as whoever sent it expects
+        os.kill(os.getpid(), number)
+
+    signal.signal(signal.SIGTERM, stop)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, signal.SIG_DFL)
 
 
 def _mode(path: str) -> int:
@@ -1620,13 +1655,16 @@ def cmd_get(args: argparse.Namespace) -> int:
     target = os.path.realpath(out)                # a link stays one
     tmp = ""
     try:
-        fd, tmp = tempfile.mkstemp(dir=os.path.dirname(target), suffix=ext)
-        os.close(fd)
-        _write(tmp, ext, data, ids)
-        if os.name != "nt":                       # mkstemp's own mode shuts out every other user
-            with contextlib.suppress(OSError):    # a mount that keeps no modes
-                os.chmod(tmp, _mode(target))
-        _replace(tmp, target, out)
+        # A name no program that looks for *.csv takes, and a person knows.
+        fd, tmp = tempfile.mkstemp(dir=os.path.dirname(target), prefix=f".{os.path.basename(target)[:40]}.",
+                                   suffix=".part")
+        with _removed_if_stopped(args, tmp):
+            os.close(fd)
+            _write(tmp, ext, data, ids)
+            if os.name != "nt":                   # mkstemp's own mode shuts out every other user
+                with contextlib.suppress(OSError):    # a mount that keeps no modes
+                    os.chmod(tmp, _mode(target))
+            _replace(tmp, target, out)
     except OSError as e:
         raise OSError(e.errno, e.strerror or str(e), out) from None    # not the file beside it
     finally:
@@ -1652,6 +1690,16 @@ class _Parser(argparse.ArgumentParser):
         if _Parser.wants_json:
             raise _Usage("", message)
         super().error(message)
+
+    def parse_args(self, args: Any = None, namespace: Any = None) -> Any:
+        """argparse takes the names of a list only where they stand together,
+        and calls the others unrecognized."""
+        parsed, rest = self.parse_known_args(args, namespace)
+        if rest:
+            hint = "; give the names together, before the options" if getattr(parsed, "command", "") == "get" and \
+                not any(x.startswith("-") for x in rest) else ""
+            self.error(f"unrecognized arguments: {' '.join(rest)}{hint}")
+        return parsed
 
 
 def main(argv: list[str] | None = None) -> int:
