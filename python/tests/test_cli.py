@@ -751,6 +751,20 @@ def test_integers_in_the_runs_csv_are_kept_or_refused(tmp_path, capsys):
         assert f.get_parameter("a").tolist() == [2.0**60, 0.0] * 2 and f.get_scalar("y")[:2].tolist() == [100, 1000]
 
 
+@pytest.mark.parametrize("section, spec", [
+    ("labels", "bool"), ("labels", {"role": "boolean"}), ("labels", True),
+    ("parameters", {"units": "1", "dtype": "bool"}), ("scalars", {"units": "1", "precision": "bool"})])
+def test_a_true_or_false_value_is_said_to_be_a_label_of_two_categories(tmp_path, capsys, section, spec):
+    doc = {"writer": "t", "parameters": {"a": "1"}}
+    doc[section] = {**doc.get(section, {}), "ok": spec}
+    target = tmp_path / "s.gamut"
+    code, problems = _build(tmp_path, capsys, "d", doc, "a,ok\n1,true\n2,false\n", target)
+    advice = '{"categories": ["false", "true"]}'
+    assert code == 1 and len(problems) == 1 and problems[0].endswith(advice)
+    doc = {"writer": "t", "parameters": {"a": "1"}, "labels": {"ok": json.loads(advice)}}
+    assert _build(tmp_path, capsys, "d", doc, "a,ok\n1,true\n2,false\n", target) == (0, [])
+
+
 def test_int64_values_reach_the_outputs_exactly(tmp_path, capsys):
     p, big = str(tmp_path / "i.gamut"), 2**53 + 1
     with gamut.create(p, writer="t", parameters={"a": "1"}, constants={"seed": (big, "1")},

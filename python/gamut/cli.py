@@ -640,6 +640,11 @@ _KNOWN_KEYS = {"writer", "title", "license", "references", "source", "portion_ma
                "runs", "generalisation_group"}
 
 
+# JSON has no form for Python's `bool` as a label's declaration.
+_YES_NO = ("declare a true or false value as a label with two categories: "
+           "{\"categories\": [\"false\", \"true\"]}")
+
+
 def _json_kind(value: Any) -> str:
     return {dict: "an object", list: "a list", str: "text", bool: "true or false",
             type(None): "null"}.get(type(value), "a number")
@@ -677,11 +682,19 @@ def _check_document(doc: dict, base: str, appending: bool) -> list[tuple[str, st
             elif not _lib.units_valid(units):
                 problems.append((f"{group}.{name}.units",
                                  f"\"{units}\" does not parse; use UDUNITS form such as m s-1"))
+            if isinstance(spec, dict):
+                for key in ("dtype", "precision"):
+                    if spec.get(key) in ("bool", "boolean"):
+                        problems.append((f"{group}.{name}.{key}", f"is not a type of number; {_YES_NO}"))
             if group == "arrays":
                 length = spec.get("length") if isinstance(spec, dict) else None
                 if isinstance(length, bool) or not isinstance(length, int) or length < 1:
                     problems.append((f"arrays.{name}.length", "is the number of values per run, "
                                                               "a whole number of at least 1"))
+    for name, spec in (doc.get("labels") or {}).items() if "labels" not in wrong else ():
+        role = spec.get("role") if isinstance(spec, dict) else spec
+        if isinstance(role, bool) or role in ("bool", "boolean"):
+            problems.append((f"labels.{name}", f"{json.dumps(role)} is not a role; {_YES_NO}"))
     if "constants" not in wrong:
         for name, value in (doc.get("constants") or {}).items():
             if not (isinstance(value, list) and len(value) == 2 and isinstance(value[1], str)):
