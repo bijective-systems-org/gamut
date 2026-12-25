@@ -131,6 +131,42 @@ bool dimension_list_ok(hid_t dset, int rank) {
   return n == static_cast<hsize_t>(rank);
 }
 
+// HDF5's dimension-scale calls read CLASS into room for one string. A dataset
+// whose CLASS is not one value is treated as neither a scale nor attached to
+// any (E19 says so).
+bool class_ok(hid_t dset) {
+  const htri_t has = H5Aexists(dset, "CLASS");
+  if (has <= 0) return has == 0;
+  Id attr(H5Aopen(dset, "CLASS", H5P_DEFAULT));
+  if (!attr.valid()) return false;
+  Id space(H5Aget_space(attr.get()));
+  return space.valid() && H5Sget_simple_extent_npoints(space.get()) == 1;
+}
+
+// They also trust REFERENCE_LIST, the scale's own list of what it is attached
+// to, to hold what they write: pairs of an object reference and an integer.
+bool reference_list_ok(hid_t scale) {
+  const htri_t has = H5Aexists(scale, "REFERENCE_LIST");
+  if (has <= 0) return has == 0;
+  Id attr(H5Aopen(scale, "REFERENCE_LIST", H5P_DEFAULT));
+  if (!attr.valid()) return false;
+  Id type(H5Aget_type(attr.get()));
+  Id space(H5Aget_space(attr.get()));
+  if (!type.valid() || !space.valid() || H5Tget_class(type.get()) != H5T_COMPOUND ||
+      H5Tget_nmembers(type.get()) != 2) {
+    return false;
+  }
+  Id object(H5Tget_member_type(type.get(), 0)), axis(H5Tget_member_type(type.get(), 1));
+  const hssize_t n = H5Sget_simple_extent_npoints(space.get());
+  return object.valid() && axis.valid() && H5Tequal(object.get(), H5T_STD_REF_OBJ) > 0 &&
+         H5Tget_class(axis.get()) == H5T_INTEGER && H5Tget_size(axis.get()) <= 8 && n >= 0 &&
+         static_cast<std::size_t>(n) <= kMaxDatasetElements;
+}
+
+bool is_dimension_scale(hid_t dset) {
+  return class_ok(dset) && H5DSis_scale(dset) > 0 && reference_list_ok(dset);
+}
+
 herr_t collect_scale(hid_t /*did*/, unsigned /*dim*/, hid_t dsid, void* data) {
   ScaleVisit* visit = static_cast<ScaleVisit*>(data);
   // A dimension's name is the scale's link name, never its NAME
@@ -965,12 +1001,23 @@ DsetInfo& with_shape(hid_t dset, DsetInfo& info) {
 
 }  // namespace
 
+void File::need_hard_link(const std::string& path) const {
+  const LinkKind kind = link_kind(path);
+  if (kind != LinkKind::Hard && kind != LinkKind::Missing) {
+    throw Error("E22", "\"" + path + "\" is reached through " + link_kind_name(kind) +
+                           "; a file holds hard links only, and readers never follow others",
+                concept_path(path));
+  }
+}
+
 Id File::open_dataset(const std::string& path) const {
+  const bool known = inside_.count(path) != 0;
+  if (!known) need_hard_link(path);
   Id dset(H5Dopen2(id_.get(), path.c_str(), H5P_DEFAULT), &failed_);
   need(dset.valid(), "cannot open \"" + path + "\"");
   // How a dataset stores its values is fixed when it is created, so each
   // is checked once per open file.
-  if (inside_.count(path) == 0) {
+  if (!known) {
     const std::string outside = outside_storage(dset.get(), path);
     if (!outside.empty()) throw Error("E22", outside, concept_path(path));
     inside_.insert(path);
@@ -979,12 +1026,14 @@ Id File::open_dataset(const std::string& path) const {
 }
 
 std::string File::stored_outside(const std::string& path) const {
+  need_hard_link(path);
   Id dset(H5Dopen2(id_.get(), path.c_str(), H5P_DEFAULT), &failed_);
   need(dset.valid(), "cannot open \"" + path + "\"");
   return outside_storage(dset.get(), path);
 }
 
 std::string File::bare_scale_conflict(const std::string& path) const {
+  need_hard_link(path);
   Id dset(H5Dopen2(id_.get(), path.c_str(), H5P_DEFAULT), &failed_);
   if (!dset.valid()) return "cannot open the dimension scale";
   H5D_space_status_t status = H5D_SPACE_STATUS_ERROR;
@@ -1001,31 +1050,69 @@ std::string File::bare_scale_conflict(const std::string& path) const {
   return {};
 }
 
+// The bytes of the file `object` is in, those it has not written out included.
+std::uint64_t file_bytes(hid_t object) {
+  Id file(H5Iget_file_id(object));
+  hsize_t size = 0;
+  need(file.valid() && H5Fget_filesize(file.get(), &size) >= 0, "cannot read the size of the file");
+  return size;
+}
+
+namespace {
+
+// Whether a chunked dataset's shape numbers more chunks than its file has
+// bytes. A stored chunk takes at least one, so some were never written, and
+// the work a read would do is out of proportion to the file: HDF5 walks a
+// chunk index as far as the shape claims.
+bool more_chunks_than_bytes(hid_t dset, const DsetInfo& info) {
+  if (!info.chunked) return false;
+  const std::uint64_t bytes = file_bytes(dset);
+  std::uint64_t chunks = 1;
+  bool more = false;
+  for (std::size_t a = 0; a < info.shape.size(); ++a) {
+    if (info.shape[a] == 0) return false;
+    const std::uint64_t n = info.chunk[a] == 0 ? 1 : (info.shape[a] - 1) / info.chunk[a] + 1;
+    more = more || chunks > bytes / n;
+    if (!more) chunks *= n;
+  }
+  return more;
+}
+
+}  // namespace
+
+void File::need_written(hid_t dset, const std::string& path, const DsetInfo& info) const {
+  if (!more_chunks_than_bytes(dset, info)) return;
+  throw Error("E20", "\"" + path + "\" has more chunks by its shape than the file has bytes, so part of "
+                     "it was never written; every element is written (spec section 11.1)",
+              concept_path(path));
+}
+
+DsetInfo File::check_written(const std::string& path) const {
+  Id dset;
+  DsetInfo info = opened(path, &dset, false);
+  if (info.is_dataset) need_written(dset.get(), path, info);
+  return info;
+}
+
 void File::check_chunks(const std::string& path) const {
   Id dset = open_dataset(path);
   const DsetInfo info = described(dset.get(), false);
-  if (info.chunked && !info.shape.empty()) (void)chunks_.stored_whole(dset.get(), path, info);
+  if (!info.chunked || info.shape.empty()) return;
+  need_written(dset.get(), path, info);
+  (void)chunks_.stored_whole(dset.get(), path, info);
 }
 
 bool File::has_unwritten_part(const std::string& path) const {
   Id dset = open_dataset(path);
   const DsetInfo info = described(dset.get(), false);
-  hsize_t elements = 1, chunks = 1;
-  for (std::size_t a = 0; a < info.shape.size(); ++a) {
-    elements *= info.shape[a];
-    if (info.chunked && a < info.chunk.size() && info.chunk[a] > 0) {
-      chunks *= (info.shape[a] + info.chunk[a] - 1) / info.chunk[a];
-    }
+  for (const hsize_t x : info.shape) {
+    if (x == 0) return false;
   }
-  if (elements == 0) return false;
-  if (!info.chunked) {
-    H5D_space_status_t status = H5D_SPACE_STATUS_ERROR;
-    return H5Dget_space_status(dset.get(), &status) >= 0 && status == H5D_SPACE_STATUS_NOT_ALLOCATED;
+  if (info.chunked && !info.shape.empty()) {
+    return more_chunks_than_bytes(dset.get(), info) || chunks_.unwritten(dset.get(), path, info);
   }
-  Id space(H5Dget_space(dset.get()));
-  hsize_t stored = 0;
-  // An index HDF5 cannot count is found when the values are read.
-  return H5Dget_num_chunks(dset.get(), space.get(), &stored) >= 0 && stored < chunks;
+  H5D_space_status_t status = H5D_SPACE_STATUS_ERROR;
+  return H5Dget_space_status(dset.get(), &status) >= 0 && status == H5D_SPACE_STATUS_NOT_ALLOCATED;
 }
 
 DsetInfo File::dataset_shape(const std::string& path) const {
@@ -1102,11 +1189,11 @@ DsetInfo File::described(hid_t dset, bool scales) const {
     info.attr_order_indexed = (crt_order & H5P_CRT_ORDER_INDEXED) != 0;
   }
   if (!scales) return info;
-  info.is_scale = H5DSis_scale(dset) > 0;
+  info.is_scale = is_dimension_scale(dset);
   info.scales.resize(static_cast<std::size_t>(rank > 0 ? rank : 0));
   info.scale_keys.resize(info.scales.size());
   if (!info.is_scale) {
-    if (dimension_list_ok(dset, rank)) {
+    if (class_ok(dset) && dimension_list_ok(dset, rank)) {
       for (int axis = 0; axis < rank; ++axis) {
         const std::size_t a = static_cast<std::size_t>(axis);
         ScaleVisit visit{&info.scales[a], &info.scale_keys[a], this};
@@ -1218,9 +1305,9 @@ std::size_t checked_count(const std::string& path, std::size_t item,
   return n;
 }
 
-void check_chunks_touched(const std::string& path, const DsetInfo& info,
-                          const std::vector<Selection>& sel) {
-  if (!info.chunked || info.chunk.size() != info.shape.size() || info.shape.empty()) return;
+std::size_t check_chunks_touched(const std::string& path, const DsetInfo& info,
+                                 const std::vector<Selection>& sel) {
+  if (!info.chunked || info.chunk.size() != info.shape.size() || info.shape.empty()) return 0;
   // Only chunks smaller than the default layout's (spec section 11.4) are
   // capped: a file written with the defaults reads to the element cap.
   {
@@ -1230,7 +1317,7 @@ void check_chunks_touched(const std::string& path, const DsetInfo& info,
     std::size_t have = 1, want = 1;
     for (const hsize_t c : info.chunk) have *= static_cast<std::size_t>(c == 0 ? 1 : c);
     for (const hsize_t c : dflt) want *= static_cast<std::size_t>(c == 0 ? 1 : c);
-    if (have >= want) return;
+    if (have >= want) return 0;
   }
   std::size_t total = 1;
   for (std::size_t a = 0; a < info.shape.size(); ++a) {
@@ -1253,7 +1340,7 @@ void check_chunks_touched(const std::string& path, const DsetInfo& info,
       if (end >= first) touched += static_cast<std::size_t>(end - first + 1);
       last = std::max(last, end);
     }
-    if (touched == 0) return;
+    if (touched == 0) return 0;
     if (total > kMaxChunksRead / touched) total = kMaxChunksRead + 1;
     else total *= touched;
   }
@@ -1263,6 +1350,15 @@ void check_chunks_touched(const std::string& path, const DsetInfo& info,
                            "layout; read fewer rows, or rewrite the file with the default "
                            "chunks (write_copy)", concept_path(path));
   }
+  return total;
+}
+
+bool File::read_here(hid_t dset, const std::string& path, const DsetInfo& info,
+                     const std::vector<Selection>& sel) const {
+  if (!info.chunked || info.shape.empty()) return false;
+  const std::size_t small = check_chunks_touched(path, info, sel);
+  need_written(dset, path, info);
+  return !chunks_.stored_whole(dset, path, info) || small > kMaxChunksByHdf5;
 }
 
 bool File::read_gathered(const std::string& path, const std::vector<hsize_t>& shape, DType mem,
@@ -1370,20 +1466,14 @@ void File::read(const std::string& path, DType mem,
          "\"" + path + "\": the buffer holds " + std::to_string(out_bytes) +
              " bytes and the selection needs " + std::to_string(n * dtype_size(mem)));
   };
-  if (info.chunked && !info.shape.empty()) {
-    check_chunks_touched(path, info, sel);
-    // Filtered chunks, and unfiltered ones not all stored whole, are read
-    // by the core; HDF5 reads the rest (class ChunkStore).
-    if (!chunks_.stored_whole(dset.get(), path, info)) {
-      std::vector<hsize_t> count;
-      const std::vector<Runs> runs = runs_of(path, info.shape, sel, &count);
-      const std::size_t n = checked_product(path, count, kMaxDatasetElements);
-      need_bytes(n);
-      if (n == 0) return;
-      chunks_.read(dset.get(), path, info, memory_type(mem), dtype_size(mem), runs, out, n,
-                   threads);
-      return;
-    }
+  if (read_here(dset.get(), path, info, sel)) {
+    std::vector<hsize_t> count;
+    const std::vector<Runs> runs = runs_of(path, info.shape, sel, &count);
+    const std::size_t n = checked_product(path, count, kMaxDatasetElements);
+    need_bytes(n);
+    if (n == 0) return;
+    chunks_.read(dset.get(), path, info, memory_type(mem), dtype_size(mem), runs, out, n, threads);
+    return;
   }
   if (read_gathered(path, info.shape, mem, sel, out, out_bytes)) return;
   Id space(H5Dget_space(dset.get()));
@@ -1400,14 +1490,14 @@ void File::read(const std::string& path, DType mem,
 }
 
 std::vector<double> File::read_f64(const std::string& path) const {
-  const DsetInfo info = dataset_info(path, false);
+  const DsetInfo info = check_written(path);
   std::vector<double> out(checked_product(path, info.shape, kMaxDatasetElements));
   read(path, DType::Float64, {}, out.data(), out.size() * sizeof(double));
   return out;
 }
 
 std::vector<std::int64_t> File::read_i64(const std::string& path) const {
-  const DsetInfo info = dataset_info(path, false);
+  const DsetInfo info = check_written(path);
   std::vector<std::int64_t> out(
       checked_product(path, info.shape, kMaxDatasetElements));
   read(path, DType::Int64, {}, out.data(), out.size() * sizeof(std::int64_t));
@@ -1431,8 +1521,9 @@ std::vector<std::string> File::read_strings(const std::string& path, std::size_t
                                      "will read");
   }
   Id type(H5Dget_type(dset.get()));
+  const bool here = read_here(dset.get(), path, info, {});
   std::string buffer(item * count, '\0');
-  if (info.chunked && !info.shape.empty() && !chunks_.stored_whole(dset.get(), path, info)) {
+  if (here) {
     std::vector<hsize_t> counts;
     const std::vector<Runs> runs = runs_of(path, info.shape, {}, &counts);
     chunks_.read(dset.get(), path, info, type.get(), item, runs, &buffer[0], count, 1);
@@ -1833,10 +1924,32 @@ void File::mark_coordinate_scale(const std::string& path,
        "cannot mark \"" + path + "\" as a dimension scale");
 }
 
+void File::need_scale(const std::string& path) const {
+  if (!is_dimension_scale(open_dataset(path).get())) {
+    throw Error("E19", "\"" + path + "\" is not a dimension scale, or its CLASS or REFERENCE_LIST is "
+                       "damaged", concept_path(path));
+  }
+}
+
+namespace {
+
+// Before HDF5 changes the scales `dset` is attached to.
+void need_dimension_list(hid_t dset, const std::string& path) {
+  Id space(H5Dget_space(dset));
+  if (!class_ok(dset) || !dimension_list_ok(dset, H5Sget_simple_extent_ndims(space.get()))) {
+    throw Error("E19", "\"" + path + "\": its CLASS or DIMENSION_LIST is not what a dataset with "
+                       "dimension scales has", concept_path(path));
+  }
+}
+
+}  // namespace
+
 void File::attach_scale(const std::string& dataset, const std::string& scale,
                         unsigned axis) {
+  need_scale(scale);
   Id d(open_dataset(dataset));
   Id s(open_dataset(scale));
+  need_dimension_list(d.get(), dataset);
   // A failed attachment has already deleted the REFERENCE_LIST it was
   // extending; the file must be discarded, and the message says so.
   need(H5DSattach_scale(d.get(), s.get(), axis) >= 0,
@@ -1847,13 +1960,10 @@ void File::attach_scale(const std::string& dataset, const std::string& scale,
 
 void File::detach_scale(const std::string& dataset, const std::string& scale,
                         unsigned axis) {
+  need_scale(scale);
   Id d(open_dataset(dataset));
   Id s(open_dataset(scale));
-  Id space(H5Dget_space(d.get()));
-  if (!dimension_list_ok(d.get(), H5Sget_simple_extent_ndims(space.get()))) {
-    throw Error("E19", "\"" + dataset + "\": its DIMENSION_LIST is not a list of dimension scales",
-                concept_path(dataset));
-  }
+  need_dimension_list(d.get(), dataset);
   need(H5DSdetach_scale(d.get(), s.get(), axis) >= 0,
        "cannot detach \"" + scale + "\" from \"" + dataset + "\"");
 }
@@ -1898,7 +2008,8 @@ void File::build_object_index() const {
 
 std::string File::object_key(const std::string& path) const {
   H5O_info2_t info;
-  if (H5Oget_info_by_name3(id_.get(), path.c_str(), &info, H5O_INFO_BASIC, H5P_DEFAULT) < 0) {
+  if (link_kind(path) != LinkKind::Hard ||
+      H5Oget_info_by_name3(id_.get(), path.c_str(), &info, H5O_INFO_BASIC, H5P_DEFAULT) < 0) {
     return std::string();
   }
   return token_key(id_.get(), info.token);

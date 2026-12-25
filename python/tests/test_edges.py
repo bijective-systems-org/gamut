@@ -959,7 +959,7 @@ def test_negative_changing_mesh_offsets_are_refused_on_reading(tmp_path):
     with gamut.open(p) as f:
         with pytest.raises(gamut.GamutError, match="cell_offsets is negative") as e:
             f._get("cells/offsets", [0], dtype=np.int64)
-    assert e.value.rule == "E21"
+    assert e.value.rule == "E10"
 
 
 def test_int64_literals_beyond_the_range_compare_exactly(tmp_path):

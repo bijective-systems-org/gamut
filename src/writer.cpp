@@ -491,7 +491,7 @@ std::unique_ptr<Writer> Writer::open_append(const std::string& path,
            "runs can be added to");
     };
     auto resume = [&](const std::string& p) {
-      const DsetInfo info = f.dataset_info(p, false);
+      const DsetInfo info = f.check_written(p);
       if (!info.is_dataset || info.shape.empty()) return;
       DType t;
       need(dtype_of(info.type, &t) && t != DType::String, "E4",
@@ -503,45 +503,77 @@ std::unique_ptr<Writer> Writer::open_append(const std::string& path,
           info.chunk[0], static_cast<std::int64_t>(info.shape[0]));
     };
     const Schema& s = w->schema_;
+    // A scale an append extends is as long as its data (E19): one that is not
+    // would be cut back, which takes HDF5 as long as the length claims.
+    auto growable_scale = [&](const std::string& p, std::int64_t length, const std::string& data) {
+      const DsetInfo info = f.dataset_info(p, false);
+      growable(p, info);
+      f.need_scale(p);
+      need(static_cast<std::int64_t>(info.shape[0]) == length, "E19",
+           "\"" + p + "\" says " + std::to_string(info.shape[0]) + " and " + data + " hold " +
+               std::to_string(length));
+    };
+    const auto along = [&](const std::string& p) {
+      const DsetInfo info = f.dataset_info(p, false);
+      return info.shape.empty() ? std::int64_t(0) : static_cast<std::int64_t>(info.shape[0]);
+    };
+    f.need_scale("/row");
     for (const auto& kv : s.tables) {   // a table grows when a run brings a new name
-      for (const std::string& p : {"/categories/" + kv.first, "/category_" + kv.first}) {
-        growable(p, f.dataset_info(p, false));
-      }
+      const std::string p = "/categories/" + kv.first;
+      growable(p, f.dataset_info(p, false));
+      growable_scale("/category_" + kv.first, along(p), "the names of " + p.substr(1));
     }
-    // The mesh scales flush() extends, whatever datasets use them.
-    std::vector<std::string> scales;
-    if (s.mesh.kind == "shared" && !s.mesh.per_group().empty()) scales = {"/mesh/instance"};
+    // The mesh scales flush() extends, whatever datasets use them; those of the
+    // values of a changing mesh are checked below.
+    if (s.mesh.kind == "shared" && !s.mesh.per_group().empty()) {
+      growable_scale("/mesh/instance", along("/mesh/coordinates"), "the coordinates");
+    }
     if (s.mesh.kind == "changing") {
-      scales = {"/mesh/instance_plus_one", "/mesh/node", "/mesh/node_value"};
+      growable_scale("/mesh/instance_plus_one", along("/mesh/instance_nodes"), "the instances' starts");
+      growable_scale("/mesh/node", along("/mesh/coordinates"), "the coordinates");
+      growable("/mesh/node_value", f.dataset_info("/mesh/node_value", false));
       if (f.exists("/mesh/cell_types")) {
-        scales.insert(scales.end(), {"/mesh/cell", "/mesh/cell_plus_one", "/mesh/index",
-                                     "/mesh/cell_value"});
+        growable_scale("/mesh/cell", along("/mesh/cell_types"), "the cell types");
+        growable_scale("/mesh/cell_plus_one", along("/mesh/cell_offsets"), "the cell offsets");
+        growable_scale("/mesh/index", along("/mesh/cell_connectivity"), "the cells");
+        growable("/mesh/cell_value", f.dataset_info("/mesh/cell_value", false));
       }
     }
-    for (const auto& p : scales) growable(p, f.dataset_info(p, false));
     resume("/row");
-    for (const auto& x : s.parameters) resume(root(x.name));
+    // New rows go after the rows a dataset holds, so it must hold the file's.
+    auto resume_rows = [&](const std::string& p) {
+      resume(p);
+      const auto at = w->pending_.find(p);
+      need(at != w->pending_.end() && at->second->on_disk == s.rows, "E5",
+           "\"" + p + "\" does not hold the file's " + std::to_string(s.rows) + " rows, so no runs can be "
+           "added to it");
+    };
+    for (const auto& x : s.parameters) resume_rows(root(x.name));
     for (const auto& x : s.arrays) {
       // Runs added by a library that does not know arrays left this one
       // short; adding more would put its rows against other runs (E5).
       need(x.stored_rows == s.rows && x.length >= 1, "E5", array_rows_message(x, s.rows), x.name);
       resume(root(x.name));
     }
-    for (const auto& x : s.labels) resume(root(x.name));
+    for (const auto& x : s.labels) resume_rows(root(x.name));
     for (auto& r : w->schema_.results) {
-      resume(r.where == "scalar" ? root(r.name) : field_path(r));
+      if (r.where == "scalar") resume_rows(root(r.name));
+      else if (s.mesh.kind == "shared") resume_rows(field_path(r));
+      else resume(field_path(r));
       use_declared_rounding(r);
     }
     const Mesh& m = s.mesh;
-    if (m.kind == "shared" && m.per != "fixed") resume("/mesh/coordinates");
-    if (!m.per_group().empty()) resume("/mesh/row_instance");
+    if (m.kind == "shared" && m.per == "run") resume_rows("/mesh/coordinates");
+    if (m.kind == "shared" && !m.per_group().empty()) resume("/mesh/coordinates");
+    if (!m.per_group().empty()) resume_rows("/mesh/row_instance");
     if (m.kind == "changing") {
       for (const char* p : {"/mesh/instance_nodes", "/mesh/instance_cells",
                             "/mesh/coordinates", "/mesh/cell_types",
-                            "/mesh/cell_offsets", "/mesh/cell_connectivity",
-                            "/mesh/row_node_start", "/mesh/row_cell_start"}) {
+                            "/mesh/cell_offsets", "/mesh/cell_connectivity"}) {
         resume(p);
       }
+      resume_rows("/mesh/row_node_start");
+      if (f.exists("/mesh/cell_types")) resume_rows("/mesh/row_cell_start");
       for (const auto& ml : m.labels) resume(label_dataset(ml));
       const bool cells = f.exists("/mesh/cell_types");
       // A file without an instance yet takes what its first geometry has.
@@ -549,14 +581,34 @@ std::unique_ptr<Writer> Writer::open_append(const std::string& path,
       const std::vector<std::int64_t> cn = f.read_i64("/mesh/instance_nodes");
       const std::vector<std::int64_t> cc = cells ? f.read_i64("/mesh/instance_cells")
                                                  : std::vector<std::int64_t>(cn.size(), 0);
+      const auto starts_ok = [&](const std::vector<std::int64_t>& v, std::int64_t end) {
+        return v.size() == static_cast<std::size_t>(m.n_instances) + 1 && v.front() == 0 &&
+               v.back() == end && std::is_sorted(v.begin(), v.end());
+      };
+      need(starts_ok(cn, m.n_nodes) && starts_ok(cc, cells ? m.n_cells : 0), "E21",
+           "where the instances' nodes and cells start (mesh/instance_nodes, mesh/instance_cells) does "
+           "not agree with the mesh");
       for (std::size_t k = 0; k + 1 < cn.size(); ++k) {
         w->instance_nodes_.push_back(cn[k + 1] - cn[k]);
         w->instance_cells_.push_back(cc[k + 1] - cc[k]);
       }
-      w->node_values_ = static_cast<std::int64_t>(f.dataset_info("/mesh/node_value", false).shape[0]);
-      w->cell_values_ = cells ? static_cast<std::int64_t>(
-                                    f.dataset_info("/mesh/cell_value", false).shape[0])
-                              : 0;
+      // The values the rows hold: where the last row's start, and its instance's.
+      const auto values = [&](const std::string& what, const std::vector<std::int64_t>& sizes) {
+        std::int64_t first = 0, k = s.rows - 1;
+        if (s.rows > 0) {
+          const std::vector<Selection> last = {Selection::range(s.rows - 1, s.rows)};
+          f.read("/mesh/row_" + what + "_start", DType::Int64, last, &first, 8);
+          if (!m.per_group().empty()) f.read("/mesh/row_instance", DType::Int64, last, &k, 8);
+          need(k >= 0 && k < m.n_instances && first >= 0 &&
+                   first <= std::numeric_limits<std::int64_t>::max() - sizes[static_cast<std::size_t>(k)],
+               "E21", "the last run's instance or the start of its " + what + " values is not in the mesh");
+          first += sizes[static_cast<std::size_t>(k)];
+        }
+        growable_scale("/mesh/" + what + "_value", first, "the runs' " + what + " fields");
+        return first;
+      };
+      w->node_values_ = values("node", w->instance_nodes_);
+      w->cell_values_ = cells ? values("cell", w->instance_cells_) : 0;
     }
     w->instances_written_ = m.n_instances;
     if (!m.per_group().empty() && s.rows > 0) {

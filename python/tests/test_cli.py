@@ -168,9 +168,10 @@ def test_rows_of_a_huge_file_are_checked_without_an_array_of_every_row(tmp_path,
     p = str(tmp_path / "h.gamut")
     with gamut.create(p, writer="t", parameters={"x": "1"}) as s:
         s.add_runs({"x": [1.0, 2.0]})
-    with h5py.File(p, "r+") as f:          # 2**40 rows declared, two stored
+        s.set_private("room", bytes(1 << 20))   # a file too small for its rows' chunks is refused
+    with h5py.File(p, "r+") as f:          # 2**28 rows declared, two stored
         for name in ("row", "x"):
-            f[name].resize((1 << 40,))
+            f[name].resize((1 << 28,))
     code, _, err = run(capsys, "get", p, "x", "--rows", "1", "-o", str(tmp_path / "x.npy"))
     assert code == 0, err
     assert np.load(tmp_path / "x.npy").tolist() == [2.0]
