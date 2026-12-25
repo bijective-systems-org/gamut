@@ -188,7 +188,7 @@ using MeshLabels = std::map<std::string, std::vector<int64_t>>;
 // A run's own geometry, when it changes from run to run or from one group
 // member to the next: points as nodes x axes in C order.
 struct Geometry {
-  std::vector<double> points;
+  std::vector<double> points;   // as many axes as declare_coordinates says
   std::optional<Cells> cells;
   MeshLabels labels;
 };
@@ -230,7 +230,8 @@ using Columns = std::map<std::string, std::variant<std::vector<double>, std::vec
                                                    std::vector<std::string>, Array<double>,
                                                    Array<int64_t>>>;
 // A run's fields, one value per node or cell (for add_runs, every run's
-// values one after another).
+// values one after another), stored as float64 unless the field is declared
+// float32 with gamut_declare_result and Study::handle().
 using Fields = std::map<std::string, std::vector<double>>;
 
 class Study;
@@ -368,7 +369,9 @@ class Study {
   }
 
   // A shared mesh: points (nodes x axes, C order), cells and fixed mesh
-  // labels, when the geometry is fixed.
+  // labels, when the geometry is fixed.  The count of points is that of the
+  // values divided by the declared axes, so with 2 axes x, y, z triples are
+  // read as other points: leave z out.
   void set_mesh(const std::vector<double>& points, const Cells& cells, const MeshLabels& labels = {}) {
     gamut_error e{};
     detail::check(gamut_geometry_begin(need_writer(), &e), e);

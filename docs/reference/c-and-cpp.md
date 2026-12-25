@@ -42,13 +42,22 @@ does not find a 2.x core by that name.
 Model files, notes and private records are written and read through
 `gamut.h`; `study.handle()` gives the open file to pass to it.
 
+`gamut.hpp` stores fields and scalars as float64. To store one as float32,
+declare it with `gamut_declare_result(study.handle(), ...)` and
+`GAMUT_FLOAT32`, in place of `declare_field` or `declare_scalar`. `add_run`
+then takes doubles as before and stores float32, four bytes a value.
+`get_field` returns doubles either way.
+
 ### Conventions
 
 `create` takes the path, the writer, the mesh (`""` for a table of runs,
 `"shared"` or `"changing"`) and how often the geometry changes (`"fixed"`,
 `"run"` or `"group:<label>"`). Declarations come next, then the mesh, then
 runs. `points` are nodes × axes in C order and `cells` a `gamut::Cells` in
-VTK's convention, node numbers from 0. Each run gives its parameters and
+VTK's convention, node numbers from 0. `points` carries no shape, so the
+number of nodes is its length divided by the axes you declared. With 2
+axes, leave z out: `x, y, z` triples would be stored as other points, and
+nothing reports it unless a node field shows the wrong length. Each run gives its parameters and
 scalars as numbers (a parameter is a double unless declared with
 `declare_parameter<int64_t>`) and its labels by name, then its fields;
 `add_run` writes it all or nothing and returns its id, and takes a
@@ -247,7 +256,7 @@ The full program is [`examples/c/one_mesh.c`](https://github.com/bijective-syste
 
 ## gamut/2 exchange
 
-Gamut 3.0.0 installs two more headers for `gamut/2`
+The library installs two more headers for `gamut/2`
 studies, model contracts and predictions:
 [`gamut/exchange.h`](https://github.com/bijective-systems-org/gamut/blob/main/formats/gamut2/include/gamut/exchange.h)
 for C and
