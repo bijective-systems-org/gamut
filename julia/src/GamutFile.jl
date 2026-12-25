@@ -300,11 +300,16 @@ mutable struct Study
     # Held while a batch or a mesh, several calls on one handle, is staged,
     # and around `described`, so tasks that share a study take turns.
     turn::ReentrantLock
+    # The reads that are using the handle, and what close waits on until there
+    # are none; both change with `turn` held.
+    reads::Int
+    idle::Threads.Condition
     remove_on_close::Bool
     function Study(h, path, writing, mesh_kind="", per="")
+        turn = ReentrantLock()
         s = new(h, path, writing, mesh_kind, per,
                 startswith(per, "group:") ? per[7:end] : "", 3,
-                Dict{String,Dict{String,String}}(), ReentrantLock(), false)
+                Dict{String,Dict{String,String}}(), turn, 0, Threads.Condition(turn), false)
         close_ptr, abandon_ptr = sym(:gamut_close), sym(:gamut_abandon)
         finalizer(s) do x
             # A study left open is finished as close would, its temporary file
@@ -331,13 +336,54 @@ function handle(s::Study)
     return s.handle
 end
 
+# Runs `body`, which changes the study, in the study's turn.
+macro alone(s, body)
+    return quote
+        local study = $(esc(s))
+        GC.@preserve study @lock study.turn $(esc(body))
+    end
+end
+
+# Runs `body`, calls to the core that read with the study's handle: `close`
+# waits for it, and so does the finalizer, as the study is kept from the GC.
+# Reads do not take turns here: the core sees to that, and tasks that wait for
+# each other's turn read small parts at half the speed.
+macro reading(s, body)
+    return quote
+        local study = $(esc(s))
+        GC.@preserve study begin
+            @lock study.turn study.reads += 1
+            try
+                $(esc(body))
+            finally
+                @lock study.turn (study.reads -= 1) == 0 && notify(study.idle)
+            end
+        end
+    end
+end
+
+# With the study's turn held: lets the reads that have begun end, and none begin.
+function wait_for_reads(s::Study)
+    h, s.handle = s.handle, C_NULL
+    try
+        while s.reads > 0
+            wait(s.idle)
+        end
+    finally
+        s.handle = h
+    end
+end
+
 # A refused close (a shared mesh never set, a model file without a model)
 # keeps the study open to fix and close again.
 function Base.close(s::Study)
     @lock s.turn begin                  # after the runs another task is adding
         s.handle == C_NULL && return nothing
-        @mes gamut_close (Ptr{Cvoid},) s.handle
-        s.handle = C_NULL
+        wait_for_reads(s)
+        disable_sigint() do         # an interrupt after the call would free the handle again
+            @mes gamut_close (Ptr{Cvoid},) s.handle
+            s.handle = C_NULL
+        end
     end
     s.remove_on_close && isfile(s.path) && rm(s.path)
     return nothing
@@ -348,6 +394,7 @@ end
 function abandon(s::Study, remove::Bool)
     @lock s.turn begin
         s.handle == C_NULL && return nothing
+        wait_for_reads(s)
         h, s.handle = s.handle, C_NULL
         ccall(sym(:gamut_abandon), Cvoid, (Ptr{Cvoid}, Cint), h, remove ? 1 : 0)
     end
@@ -632,7 +679,7 @@ labels, and its points (nodes × axes) when the geometry is fixed; when the
 coordinates come with the runs, `n_nodes` instead of points.
 """
 function set_mesh!(s::Study; points=nothing, cells=nothing, labels=nothing, n_nodes=nothing)
-    @lock s.turn begin
+    @alone s begin
     need_writer(s)
     h = handle(s)
     @mes gamut_geometry_begin (Ptr{Cvoid},) h
@@ -687,7 +734,7 @@ end
 # never the letters of the name.
 columns_of(d) = Dict{String,Any}(k => v isa Union{Number,AbstractString,Missing} ? [v] : v for (k, v) in pairs_of(d))
 
-commit!(s::Study, args...) = @lock s.turn commit_alone!(s, args...)
+commit!(s::Study, args...) = @alone s commit_alone!(s, args...)
 
 function commit_alone!(s::Study, n, columns, fields, points, cells, mesh_labels)
     need_writer(s)
@@ -792,13 +839,12 @@ end
 
 """    set_note!(study, key, value)    Free-form public notes: text, integers, floats."""
 function set_note!(s::Study, key, value)
-    h = handle(s)
     if value isa Integer       # a Bool is the integer 1 or 0, as in Python
-        @mes gamut_set_note_int (Ptr{Cvoid}, Cstring, Int64) h cs(key) Int64(value)
+        @alone s @mes gamut_set_note_int (Ptr{Cvoid}, Cstring, Int64) handle(s) cs(key) Int64(value)
     elseif value isa Real
-        @mes gamut_set_note_float (Ptr{Cvoid}, Cstring, Cdouble) h cs(key) Float64(value)
+        @alone s @mes gamut_set_note_float (Ptr{Cvoid}, Cstring, Cdouble) handle(s) cs(key) Float64(value)
     else
-        @mes gamut_set_note_text (Ptr{Cvoid}, Cstring, Cstring) h cs(key) cs(value)
+        @alone s @mes gamut_set_note_text (Ptr{Cvoid}, Cstring, Cstring) handle(s) cs(key) cs(value)
     end
 end
 
@@ -806,7 +852,7 @@ end
 
 function info(s::Study, key)
     out = Ref{Ptr{Cvoid}}(C_NULL)
-    @mes gamut_info (Ptr{Cvoid}, Cstring, Ref{Ptr{Cvoid}}) handle(s) cs(key) out
+    @reading s @mes gamut_info (Ptr{Cvoid}, Cstring, Ref{Ptr{Cvoid}}) handle(s) cs(key) out
     v = take_strings(out[])
     return isempty(v) ? "" : v[1]
 end
@@ -818,7 +864,7 @@ function Base.getproperty(s::Study, name::Symbol)
     name === :addons && return begin
         need_reader(s)
         out = Ref{Ptr{Cvoid}}(C_NULL)
-        @mes gamut_info (Ptr{Cvoid}, Cstring, Ref{Ptr{Cvoid}}) handle(s) "addons" out
+        @reading s @mes gamut_info (Ptr{Cvoid}, Cstring, Ref{Ptr{Cvoid}}) handle(s) "addons" out
         take_strings(out[])
     end
     return getfield(s, name)
@@ -829,7 +875,7 @@ Base.propertynames(::Study) = (:path, :kind, :type, :row_count, :addons)
 function names(s::Study, group)
     need_reader(s)
     out = Ref{Ptr{Cvoid}}(C_NULL)
-    @mes gamut_names (Ptr{Cvoid}, Cstring, Ref{Ptr{Cvoid}}) handle(s) cs(group) out
+    @reading s @mes gamut_names (Ptr{Cvoid}, Cstring, Ref{Ptr{Cvoid}}) handle(s) cs(group) out
     return take_strings(out[])
 end
 
@@ -837,7 +883,7 @@ end
 function describe(s::Study, name=nothing)
     need_reader(s)
     key = name === nothing ? "" : string(name)
-    @lock s.turn get!(s.described, key) do
+    @alone s get!(s.described, key) do
         k, v = Ref{Ptr{Cvoid}}(C_NULL), Ref{Ptr{Cvoid}}(C_NULL)
         @mes gamut_describe (Ptr{Cvoid}, Cstring, Ref{Ptr{Cvoid}}, Ref{Ptr{Cvoid}}) handle(s) cs(key) k v
         Dict(zip(take_strings(k[]), take_strings(v[])))
@@ -866,7 +912,7 @@ name.
 function model_numbers(s::Study, id)
     need_reader(s)
     out = Ref{Ptr{Cvoid}}(C_NULL)
-    @mes gamut_model_numbers (Ptr{Cvoid}, Cstring, Ref{Ptr{Cvoid}}) handle(s) cs(id) out
+    @reading s @mes gamut_model_numbers (Ptr{Cvoid}, Cstring, Ref{Ptr{Cvoid}}) handle(s) cs(id) out
     try
         return from_tree(out[])
     finally
@@ -881,11 +927,12 @@ function read(s::Study, name, rows, sites, ::Type{T}; squeeze=true) where {T}
     rank = Ref{Cint}(0)
     rsel, ssel = Ref(r.sel), Ref(x.sel)
     rk, xk = r.keep, x.keep
-    GC.@preserve rk xk begin
+    dims, buf = GC.@preserve rk xk @reading s begin
         @mes gamut_shape (Ptr{Cvoid}, Cstring, Ref{CSel}, Ref{CSel}, Ref{Cint}, Ptr{Int64}, Cint) handle(s) cs(name) rsel ssel rank shape length(shape)
         dims = shape[1:rank[]]
         buf = Vector{T}(undef, prod(dims; init=1))
         @mes gamut_read (Ptr{Cvoid}, Cstring, Ref{CSel}, Ref{CSel}, Cint, Ptr{Cvoid}, Int64) handle(s) cs(name) rsel ssel DTYPE[T] pointer(buf) sizeof(buf)
+        dims, buf
     end
     out = from_c_order(buf, dims)
     if squeeze && r.single && length(dims) >= 1 && dims[1] == 1
@@ -934,13 +981,14 @@ function outside(s::Study, name; rows=nothing)
     rank = Ref{Cint}(0)
     rsel = Ref(r.sel)
     rk = r.keep
-    GC.@preserve rk begin
+    dims, out = GC.@preserve rk @reading s begin
         @mes gamut_shape (Ptr{Cvoid}, Cstring, Ref{CSel}, Ptr{CSel}, Ref{Cint}, Ptr{Int64}, Cint) handle(s) cs(name) rsel C_NULL rank shape length(shape)
         # Sized as a read of the parameter or array; for any other name the
         # core refuses.
         dims = rank[] >= 1 ? shape[1:rank[]] : Int64[0]
         out = Vector{Float64}(undef, prod(dims))
         @mes gamut_outside (Ptr{Cvoid}, Cstring, Ref{CSel}, Ptr{Float64}, Int64) handle(s) cs(name) rsel out sizeof(out)
+        dims, out
     end
     length(dims) == 1 && return r.single ? out[1] : out
     a = from_c_order(out, dims)
@@ -953,7 +1001,7 @@ function get_label(s::Study, name; rows=nothing)
     out = Ref{Ptr{Cvoid}}(C_NULL)
     rsel = Ref(r.sel)
     rk = r.keep
-    GC.@preserve rk begin
+    GC.@preserve rk @reading s begin
         @mes gamut_label_names (Ptr{Cvoid}, Cstring, Ref{CSel}, Ref{Ptr{Cvoid}}) handle(s) cs(name) rsel out
     end
     v = take_strings(out[])
@@ -1022,7 +1070,7 @@ function categories(s::Study, name)
     t = get(describe(s, name), "category", "")
     isempty(t) && throw(GamutError("", "$name has no category table; its codes are its values"))
     out = Ref{Ptr{Cvoid}}(C_NULL)
-    @mes gamut_table (Ptr{Cvoid}, Cstring, Ref{Ptr{Cvoid}}) handle(s) cs(t) out
+    @reading s @mes gamut_table (Ptr{Cvoid}, Cstring, Ref{Ptr{Cvoid}}) handle(s) cs(t) out
     return take_strings(out[])
 end
 
@@ -1047,7 +1095,7 @@ function select(s::Study, where)
     # larger is allocated.
     out = Vector{Int64}(undef, 0 < s.row_count <= MAX_ROWS_SCANNED ? s.row_count : 1)
     n = Ref{Int64}(0)
-    @mes gamut_select (Ptr{Cvoid}, Cstring, Ptr{Int64}, Int64, Ref{Int64}) handle(s) cs(where) out length(out) n
+    @reading s @mes gamut_select (Ptr{Cvoid}, Cstring, Ptr{Int64}, Int64, Ref{Int64}) handle(s) cs(where) out length(out) n
     return out[1:n[]] .+ 1
 end
 
@@ -1061,7 +1109,7 @@ last is given, with a warning that names both.
 function related(s::Study, name)
     need_reader(s)
     t, k, n = Ref{Ptr{Cvoid}}(C_NULL), Ref{Ptr{Cvoid}}(C_NULL), Ref{Ptr{Cvoid}}(C_NULL)
-    @mes gamut_related (Ptr{Cvoid}, Cstring, Ref{Ptr{Cvoid}}, Ref{Ptr{Cvoid}}, Ref{Ptr{Cvoid}}) handle(s) cs(name) t k n
+    @reading s @mes gamut_related (Ptr{Cvoid}, Cstring, Ref{Ptr{Cvoid}}, Ref{Ptr{Cvoid}}, Ref{Ptr{Cvoid}}) handle(s) cs(name) t k n
     kinds, keys, names = take_strings(t[]), take_strings(k[]), take_strings(n[])
     out = Dict{String,Any}("std" => nothing, "quantiles" => Dict{Float64,String}(),
                            "derivatives" => Dict{String,String}(), "vector" => String[])
@@ -1304,11 +1352,12 @@ function call end
 
 """    add_model!(model_file, id, model, inputs; repr="")    a model and the inputs it reads."""
 function add_model!(s::Study, id, model, inputs; repr="")
+    type = model_type(model)
     t = to_tree(save(model))
     try
         strs, ptrs = cstrings(inputs)
         GC.@preserve strs begin
-            @mes gamut_add_model (Ptr{Cvoid}, Cstring, Cstring, Ptr{Ptr{UInt8}}, Int64, Ptr{Cvoid}, Cstring) handle(s) cs(id) cs(model_type(model)) ptrs length(ptrs) t cs(repr)
+            @alone s @mes gamut_add_model (Ptr{Cvoid}, Cstring, Cstring, Ptr{Ptr{UInt8}}, Int64, Ptr{Cvoid}, Cstring) handle(s) cs(id) cs(type) ptrs length(ptrs) t cs(repr)
         end
     finally
         ccall(sym(:gamut_tree_free), Cvoid, (Ptr{Cvoid},), t)

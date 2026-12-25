@@ -658,6 +658,48 @@ mktempdir() do tmp
         end
     end
 
+    @testset "closing waits for the reads other tasks are in" begin
+        p = joinpath(tmp, "reading.gamut")
+        GamutFile.create(p; writer="tests", parameters=Dict("a" => "1"), labels=Dict("l" => "group"),
+                         scalars=Dict("y" => "1")) do s
+            GamutFile.add_runs!(s, Dict("a" => 1.0:2000.0, "y" => 1.0:2000.0, "l" => ["g$(i % 5)" for i in 1:2000]))
+        end
+        # In a process of its own with several threads: without the wait it crashes.
+        script = """
+            using GamutFile
+            const p = $(repr(p))
+            const calls = [f -> GamutFile.get_scalar(f, "y")[2000] == 2000, f -> length(GamutFile.get_label(f, "l")) == 2000,
+                           f -> GamutFile.select(f, "y > 1999") == [2000], f -> f.row_count == 2000 && "y" in GamutFile.names(f, "scalars")]
+            function reads(f, call)
+                try
+                    while true
+                        call(f) || error("read wrongly")
+                    end
+                catch e
+                    e isa GamutError && e.message == "\$p is closed" || rethrow()
+                end
+            end
+            for round in 1:150
+                tasks = Task[]
+                try
+                    GamutFile.open(p) do f
+                        append!(tasks, [Threads.@spawn(reads(f, c)) for c in calls])
+                        sleep(0.002)
+                        error("the block ends early")
+                    end
+                catch e
+                    e isa ErrorException || rethrow()
+                end
+                foreach(wait, tasks)
+            end
+            """
+        out = IOBuffer()
+        command = `$(Base.julia_cmd()) --startup-file=no --threads=4 --project=$(Base.active_project()) -e $script`
+        done = success(pipeline(ignorestatus(command); stdout=out, stderr=out))
+        done || println(first(String(take!(out)), 3000))
+        @test done
+    end
+
     @testset "numbers keep their type in a column that admits missing" begin
         p = joinpath(tmp, "admits.gamut")
         GamutFile.create(p; writer="tests", parameters=Dict("a" => "1"), scalars=Dict("y" => "1")) do s
