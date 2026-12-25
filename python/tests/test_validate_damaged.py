@@ -4,6 +4,11 @@ are read, and the other objects are still checked."""
 
 from __future__ import annotations
 
+import struct
+import subprocess
+import sys
+import textwrap
+import time
 import zlib
 
 import numpy as np
@@ -226,3 +231,178 @@ def test_damage_to_an_exchange_file_is_a_rule_of_its_own_format(tmp_path, n):
             gamut.exchange.identify(str(q))   # reads no dataset, so not every damage
         except gamut.exchange.ExchangeError as e:
             assert e.rule.startswith("X"), str(e)
+
+
+def table(path, rows=4):
+    with gamut.create(path, writer="t", parameters={"mach": "1"}, scalars={"cl": "1"},
+                      labels={"wing": {"role": "categorical", "categories": ["a", "b"]}}) as s:
+        for i in range(rows):
+            s.add_run({"mach": i / 8, "cl": i / 4, "wing": "ab"[i % 2]})
+
+
+def changing(path):
+    with gamut.create(path, writer="t", mesh="changing", per="run", coordinates={"units": "m", "axes": 2},
+                      parameters={"r": "m"}, fields={"T": "K", "q": {"units": "1", "at": "cell"}}) as s:
+        for i in range(3):
+            s.add_run({"r": 1.0 + i}, points=np.arange(8.0).reshape(4, 2) + i,
+                      cells=([5, 5], [0, 3, 6], [0, 1, 2, 1, 3, 2]), fields={"T": np.arange(4.0), "q": np.zeros(2)})
+
+
+def stored_again(f, name, **storage):
+    """The dataset with the same values, attributes and scales, and another storage."""
+    d = f[name]
+    kept = {k: (d.attrs[k], d.attrs.get_id(k).dtype) for k in d.attrs if k != "DIMENSION_LIST"}
+    values, scales = d[()], [axis[0].name for axis in d.dims]
+    for a, scale in enumerate(scales):
+        d.dims[a].detach_scale(f[scale])
+    del f[name]
+    d = f.create_dataset(name, data=values, **storage)
+    for k, (value, dtype) in kept.items():
+        d.attrs.create(k, value, dtype=dtype)
+    for a, scale in enumerate(scales):
+        d.dims[a].attach_scale(f[scale])
+    return d
+
+
+@pytest.mark.parametrize("name, what", [("cl", "CLASS"), ("row", "CLASS"), ("row", "REFERENCE_LIST")])
+def test_a_scale_attribute_hdf5_would_misread_is_e19_not_a_crash(tmp_path, name, what):
+    p, q, good = (str(tmp_path / f"{n}.gamut") for n in ("s", "q", "good"))
+    table(good)
+    table(p)
+    with h5py.File(p, "r+") as f:
+        if what in f[name].attrs:
+            del f[name].attrs[what]
+        f[name].attrs[what] = np.full(3000, b"A" * 15) if what == "CLASS" else np.arange(3000)
+    raw = (tmp_path / "s.gamut").read_bytes()
+    assert "E19" in {x.rule for x in gamut.validate(p).errors}
+    with gamut.open(p) as f:
+        assert f.get_scalar("cl").tolist() == [0.0, 0.25, 0.5, 0.75]
+    with pytest.raises(gamut.GamutError):
+        gamut.append(good, p)
+    with pytest.raises(gamut.GamutError):
+        gamut.write_copy(p, q)
+    assert (tmp_path / "s.gamut").read_bytes() == raw
+
+
+def test_a_link_to_another_file_is_never_followed(tmp_path):
+    """The validator opened the file that mesh/instance_cells led to."""
+    p, other = str(tmp_path / "s.gamut"), str(tmp_path / "other.gamut")
+    changing(p)
+    changing(other)
+    with h5py.File(p, "r+") as f:
+        del f["mesh/instance_cells"]
+        f["mesh/instance_cells"] = h5py.ExternalLink(other, "/mesh/instance_cells")
+    found = {(x.rule, x.path) for x in gamut.validate(p).errors}
+    assert {("E22", "/mesh/instance_cells"), ("E2", "mesh/instance_cells")} <= found, found
+    with pytest.raises(gamut.GamutError):
+        gamut.open(p, mode="a")
+    with pytest.raises(gamut.GamutError, match="E22"):
+        gamut.open(p)
+
+
+def test_more_chunks_than_bytes_is_part_never_written(tmp_path):
+    """A read took minutes and gigabytes for a file of some kilobytes."""
+    p = str(tmp_path / "s.gamut")
+    every_number(p)
+    with h5py.File(p, "r+") as f:
+        stored_again(f, "mach", chunks=(1,), maxshape=(None,)).resize((2**30,))
+        stored_again(f, "mesh/node_fields/p", chunks=(1, 4), maxshape=(None, 4)).resize((2**30, 4))
+        stored_again(f, "categories/wing", chunks=(1,), maxshape=(None,)).resize((2**20,))
+        f["row"].resize((2**30,))
+    found = {(x.rule, x.path) for x in gamut.validate(p).errors}
+    assert {("E20", "mach"), ("E20", "node_fields/p")} <= found, found
+    with pytest.raises(gamut.GamutError, match="E20.*more chunks by its shape than the file has bytes"):
+        gamut.open(p)
+    with pytest.raises(gamut.GamutError, match="E20"):
+        gamut.open(p, mode="a")
+
+
+def test_many_small_chunks_are_read_in_little_memory(tmp_path):
+    """HDF5 takes some kilobytes for every chunk of one read: 300 MB here."""
+    pytest.importorskip("resource")
+    p, n = str(tmp_path / "s.gamut"), 1 << 17
+    with gamut.create(p, writer="t", parameters={"a": "1"}) as s:
+        s.add_runs({"a": np.arange(n) / 8})
+    with h5py.File(p, "r+") as f:
+        stored_again(f, "a", chunks=(1,), maxshape=(None,))
+    child = subprocess.run([sys.executable, "-c", textwrap.dedent(f"""
+        import resource, sys, numpy as np, gamut
+        with gamut.open({p!r}) as f:
+            before = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+            assert np.array_equal(f.get_parameter("a"), np.arange({n}) / 8)
+            more = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - before
+            print(more / (2**20 if sys.platform == "darwin" else 2**10))
+        """)], capture_output=True, text=True)
+    assert float(child.stdout) < 100, child.stderr   # MB
+
+
+def lookup3(data):
+    """The checksum of HDF5's metadata (Bob Jenkins' lookup3)."""
+    def turn(x, k):
+        return (x << k | x >> 32 - k) & 0xffffffff
+    a = b = c = 0xdeadbeef + len(data) & 0xffffffff
+    words = struct.unpack(f"<{-(-len(data) // 12) * 3}I", data + bytes(-len(data) % 12))
+    for i in range(0, len(words), 3):
+        a, b, c = (x + y & 0xffffffff for x, y in zip((a, b, c), words[i:]))
+        if i + 3 < len(words):
+            for k in (4, 6, 8, 16, 19, 4):
+                a = (a - c & 0xffffffff) ^ turn(c, k)
+                a, b, c = b, c + b & 0xffffffff, a
+            # six turns bring the names back to where they were
+        else:
+            for k in (14, 11, 25, 16, 4, 14, 24):
+                c = (c ^ b) - turn(b, k) & 0xffffffff
+                a, b, c = b, c, a
+            c = b
+    return struct.pack("<I", c)
+
+
+def test_a_chunk_index_longer_than_its_dataset_is_read_as_far_as_the_dataset(tmp_path):
+    """HDF5 walks an index of this kind to the length the index itself states."""
+    p = str(tmp_path / "s.gamut")
+    table(p)
+    with h5py.File(p, "r+", libver="latest") as f:
+        stored_again(f, "cl", chunks=(1,), maxshape=(None,))
+    raw = bytearray((tmp_path / "s.gamut").read_bytes())
+    at = raw.index(b"EAHD")   # its header, 68 bytes and their checksum
+    assert raw[at + 68:at + 72] == lookup3(bytes(raw[at:at + 68]))
+    assert raw[at + 44:at + 52] == struct.pack("<Q", 4)
+    raw[at + 44:at + 52] = struct.pack("<Q", 2**29)
+    raw[at + 68:at + 72] = lookup3(bytes(raw[at:at + 68]))
+    (tmp_path / "s.gamut").write_bytes(raw)
+    start = time.monotonic()
+    gamut.validate(p)
+    with gamut.open(p) as f:
+        assert f.get_scalar("cl").tolist() == [0.0, 0.25, 0.5, 0.75]
+    assert time.monotonic() - start < 5
+
+
+def test_a_chunk_larger_than_numbers_go_is_refused(tmp_path):
+    """The size of a row wrapped to 0, which was then divided by."""
+    p = str(tmp_path / "s.gamut")
+    table(p)
+    with h5py.File(p, "r+") as f:
+        f["cl"].dims[0].detach_scale(f["row"])
+        del f["cl"]
+        f.create_dataset("cl", (4, 2**32, 2**32), "<f8", chunks=(4, 4, 4), maxshape=(None, 2**32, 2**32))
+        for key, value in (("role", b"scalar"), ("units", b"1")):
+            f["cl"].attrs[key] = np.bytes_(value)
+    assert not gamut.validate(p).ok
+    with pytest.raises(gamut.GamutError):
+        with gamut.open(p) as f:
+            f.get_scalar("cl")
+
+
+@pytest.mark.parametrize("make, name", [(changing, "mesh/node"), (net, "models/m/gamut_w_d0")])
+def test_a_scale_whose_attributes_cannot_be_read_is_reported(tmp_path, make, name):
+    """The file was valid, and could not be copied."""
+    p = str(tmp_path / "s.gamut")
+    make(p)
+    with h5py.File(p, "r+") as f:
+        for i in range(20):   # so many are kept in a heap of their own
+            f[name].attrs[f"remark {i}"] = np.int32(i)
+    assert not gamut.validate(p).errors
+    raw = (tmp_path / "s.gamut").read_bytes()
+    assert raw.count(b"FRHP") == 1
+    (tmp_path / "s.gamut").write_bytes(raw.replace(b"FRHP", bytes(4)))
+    assert ("E23", name) in {(x.rule, x.path) for x in gamut.validate(p).errors}

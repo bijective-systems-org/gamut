@@ -303,7 +303,11 @@ bool Validator::check_dims(const Object& o, const std::vector<std::string>& dims
                             dims[a] + " that is not " + scale_paths[a].substr(1));
       continue;
     }
-    const DsetInfo s = file_->dataset_info(scale_paths[a], false);
+    const DsetInfo s = file_->dataset_info(scale_paths[a]);
+    if (s.is_dataset && !s.is_scale) {
+      add("E19", o.concept, "axis " + std::to_string(a) + " is attached to " + scale_paths[a].substr(1) +
+                            ", which is not a dimension scale, or whose CLASS or REFERENCE_LIST is damaged");
+    }
     if (s.is_dataset && s.shape.size() == 1 && s.shape[0] != o.info.shape[a]) {
       add("E19", o.concept, "axis " + std::to_string(a) + " has " + std::to_string(o.info.shape[a]) +
                             " entries and its scale " + dims[a] + " says " +
@@ -1176,6 +1180,10 @@ void Validator::mesh() {
       const auto cn = ints(in);
       std::vector<std::int64_t> cc;
       if (cells) {
+        if (!file_->is_dataset("/mesh/instance_cells")) {
+          add("E2", "mesh/instance_cells", "a changing mesh with cells needs it, and it is absent");
+          return;
+        }
         Object ic = object("/mesh/instance_cells", "mesh/instance_cells", "instance_cells");
         starts_int64(ic);
         check_dims(ic, {"instance_plus_one"}, {"/mesh/instance_plus_one"});
@@ -1390,7 +1398,13 @@ void Validator::models() {
                                     want + " that is not " + sp.substr(1));
             continue;
           }
-          const DsetInfo sc = file_->dataset_info(sp, false);
+          const DsetInfo sc = file_->dataset_info(sp);
+          (void)file_->attributes(sp);   // that they can be read, for a copy
+          if (!sc.is_scale) {
+            add("E19", p.substr(1), "axis " + std::to_string(a) + " is attached to " + sp.substr(1) +
+                                    ", which is not a dimension scale, or whose CLASS or REFERENCE_LIST is "
+                                    "damaged");
+          }
           if (sc.shape.size() != 1 || sc.shape[0] != i.shape[a]) {
             add("E19", p.substr(1), "axis " + std::to_string(a) + " has " +
                                     std::to_string(i.shape[a]) + " entries and its scale " + want +
@@ -1589,6 +1603,7 @@ void Validator::scales() {
     if (m.kind == LinkKind::Hard && m.is_dataset) candidates.push_back("/mesh/" + m.name);
   }
   for (const auto& p : candidates) {
+    guarded(p.substr(1), [&] { (void)file_->attributes(p); });   // that they can be read, for a copy
     const DsetInfo i = file_->dataset_info(p);
     if (!i.is_scale) continue;
     if (!(i.attr_order_tracked && i.attr_order_indexed)) {

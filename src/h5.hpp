@@ -91,10 +91,16 @@ const std::size_t kMaxChunksRead = std::size_t(1) << 20;
 // per row) are read for at most kMaxNamesRead rows at once.
 const std::int64_t kMaxRowsScanned = std::int64_t(1) << 27;
 const std::int64_t kMaxNamesRead = std::int64_t(1) << 25;
+// Of these small chunks, HDF5 is left to read at most this many at once: it
+// takes about 6 kB for each. The core reads more itself, one at a time.
+const std::size_t kMaxChunksByHdf5 = std::size_t(1) << 14;
 struct DsetInfo;
-// The chunks a selection of a chunked dataset touches; E26 above the cap.
-void check_chunks_touched(const std::string& path, const DsetInfo& info,
-                          const std::vector<Selection>& sel);
+// The chunks smaller than the default layout's that a selection of a chunked
+// dataset touches; E26 above the cap.
+std::size_t check_chunks_touched(const std::string& path, const DsetInfo& info,
+                                 const std::vector<Selection>& sel);
+// The bytes of the file `object` is in, those it has not written out included.
+std::uint64_t file_bytes(hid_t object);
 const std::size_t kMaxIndexedObjects = 1u << 20;
 const int kMaxGroupDepth = 64;
 
@@ -172,6 +178,8 @@ class ChunkStore {
  public:
   // True when HDF5 may read and write the chunked dataset `dset` itself.
   bool stored_whole(hid_t dset, const std::string& path, const DsetInfo& info);
+  // True when a chunk of its shape is not stored.
+  bool unwritten(hid_t dset, const std::string& path, const DsetInfo& info);
   // Reads `runs` (one list per axis) of the chunked dataset `dset` into
   // `out`, `elements` values of `mem_type` (`mem_size` bytes each),
   // decoding in up to `threads` threads.
@@ -329,8 +337,12 @@ class File {
   // `scales = false` skips the dimension-scale lookups, for reads.
   DsetInfo dataset_info(const std::string& path, bool scales = true) const;
   // Refuses a dataset whose chunks a read would refuse before it touches one:
-  // larger or more than this reader takes (E26), or not indexed whole (E23).
+  // larger or more than this reader takes (E26), more than the file can hold
+  // (E20), or not indexed whole (E23).
   void check_chunks(const std::string& path) const;
+  // dataset_info without scales; refuses (E20) a dataset whose shape needs more
+  // chunks than the file can hold, before a buffer is sized for it.
+  DsetInfo check_written(const std::string& path) const;
   // Whether the dataset at `path` has a part no writer ever wrote, which a
   // read gives as zeros: a chunk that is not stored, or a contiguous
   // dataset without storage.
@@ -397,6 +409,9 @@ class File {
   // Marks an existing dataset as a coordinate variable: a dimension scale
   // whose NAME is its own name (the `row` ids).
   void mark_coordinate_scale(const std::string& path, const std::string& name);
+  // Refuses (E19) a dataset nothing can be attached to: no dimension scale, or
+  // one whose own attributes are not as HDF5 writes them.
+  void need_scale(const std::string& path) const;
   void attach_scale(const std::string& dataset, const std::string& scale,
                     unsigned axis);
   // Before a dataset with an attached scale is deleted, so the scale's
@@ -417,9 +432,21 @@ class File {
   // when `path` is not a dataset), so a read or write opens it once.
   DsetInfo opened(const std::string& path, Id* dset, bool scales) const;
   DsetInfo described(hid_t dset, bool scales) const;
-  // Opens the dataset at `path`, refusing one whose values are stored
-  // outside the file (E22) before its extent or values are touched.
+  // Refuses (E22) a path with a link that is not hard, before anything
+  // follows it.
+  void need_hard_link(const std::string& path) const;
+  // Opens the dataset at `path`, refusing one reached through another link
+  // than a hard one, or whose values are stored outside the file (E22),
+  // before its extent or values are touched.
   Id open_dataset(const std::string& path) const;
+  // Refuses (E20) a dataset whose shape needs more chunks than the file can
+  // hold, before HDF5 walks its chunk index or reads from it.
+  void need_written(hid_t dset, const std::string& path, const DsetInfo& info) const;
+  // True when the core reads `sel` of a chunked dataset itself (class
+  // ChunkStore): its chunks are filtered, or not all stored whole, or too many
+  // to leave to HDF5. Refuses what no read is made of (E20, E23, E26).
+  bool read_here(hid_t dset, const std::string& path, const DsetInfo& info,
+                 const std::vector<Selection>& sel) const;
   // After a dataset, or a group of them, is created or removed.
   void forget(const std::string& path);
   // Reads a selection of many scattered blocks as its bounding box and
