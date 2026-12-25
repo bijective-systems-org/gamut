@@ -15,7 +15,7 @@ from typing import Any, Callable, Mapping, Sequence
 import numpy as np
 
 from . import _lib
-from ._lib import GamutError, Selection, b, call
+from ._lib import GamutError, Selection, b, call, file_path
 
 
 def _one_row(row: Any) -> list[int]:
@@ -981,7 +981,7 @@ def create(path: str, *, writer: str, parameters: Mapping[str, Any] | None = Non
     Units use the UDUNITS grammar: `1`, `degree`, `m s-1`, `W m-2`."""
     axes = _axes(coordinates)        # before the file exists: a refusal leaves none
     handle = ctypes.c_void_p()
-    call("gamut_create", b(path), b(writer), b(mesh or ""), b(per), ctypes.byref(handle))
+    call("gamut_create", file_path(path), b(writer), b(mesh or ""), b(per), ctypes.byref(handle))
     study = Study(handle, path, writing=True)
     study._mesh_kind = mesh or ""
     study._per = per or ""
@@ -1046,7 +1046,7 @@ def open(path: str, mode: str = "r", threads: int = 1) -> Study:  # noqa: A001
     another file naming the same model."""
     handle = ctypes.c_void_p()
     if mode == "r":
-        call("gamut_open", b(path), ctypes.byref(handle))
+        call("gamut_open", file_path(path), ctypes.byref(handle))
         study = Study(handle, path, writing=False)   # owns the handle, so a refusal closes it
         if threads != 1:
             try:
@@ -1064,7 +1064,7 @@ def open(path: str, mode: str = "r", threads: int = 1) -> Study:  # noqa: A001
                 tables = {name: reader.categories(name) for name in reader.names("labels")}
         finally:
             reader.close()
-        call("gamut_open_append", b(path), ctypes.byref(handle))
+        call("gamut_open_append", file_path(path), ctypes.byref(handle))
         study = Study(handle, path, writing=True)
         study._appender = os.getpid()
         study._mesh_kind, study._per = kind, per

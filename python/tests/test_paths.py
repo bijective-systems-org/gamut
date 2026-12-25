@@ -3,6 +3,7 @@ and spelled in other ways where the disk or the system takes them."""
 
 from __future__ import annotations
 
+import io
 import os
 import subprocess
 import sys
@@ -12,6 +13,7 @@ import pytest
 
 import gamut
 from gamut import exchange
+from _model_types import Affine
 
 
 def table(path, n=1):
@@ -51,6 +53,38 @@ def test_a_path_in_any_script(tmp_path, name):
         study.create(f"{p}.nc")
     with exchange.open_study(f"{p}.nc") as back:
         assert back.row_count() == 1
+
+
+def test_what_is_not_a_path_is_refused(tmp_path, monkeypatch):
+    """A buffer's printed form was taken as the file's name."""
+    monkeypatch.chdir(tmp_path)
+    table("a.gamut")
+    declared = {"writer": "t", "parameters": {"a": {"units": "1", "lower": 0, "upper": 1}}}
+    for given in (io.BytesIO(), 5, None):
+        for use in (lambda: gamut.create(given, **declared), lambda: gamut.create_model(given, **declared),
+                    lambda: gamut.open(given), lambda: gamut.open(given, "a"), lambda: gamut.validate(given),
+                    lambda: gamut.evaluate(given, {"a": [0.5]}), lambda: gamut.append("a.gamut", given),
+                    lambda: gamut.append(given, "a.gamut"), lambda: gamut.extract("a.gamut", given, [0]),
+                    lambda: gamut.write_copy(given, "b.gamut"), lambda: exchange.open_study(given)):
+            with pytest.raises(TypeError, match=type(given).__name__):
+                use()
+    with gamut.create_model("m.gamut", writer="t", parameters={"x": {"units": "1", "lower": 0, "upper": 1}},
+                            scalars={"y": {"units": "1", "model": "m", "output": "y"}}) as f:
+        f.add_model("m", Affine("x", {"y": (0.0, 1.0)}), ["x"])
+    with pytest.raises(TypeError, match="BytesIO"):
+        gamut.evaluate("m.gamut", {"x": [0.5]}, io.BytesIO())
+    assert sorted(os.listdir()) == ["a.gamut", "m.gamut"]
+
+
+def test_every_kind_of_path_is_taken(tmp_path):
+    table(tmp_path / "a.gamut")
+    (entry,) = os.scandir(tmp_path)
+    for path in (entry, tmp_path / "a.gamut", os.fsencode(entry.path)):
+        with gamut.open(path, "a") as s:
+            s.add_run({"a": 5.0, "y": 50.0})
+        assert gamut.validate(path).ok
+    with gamut.open(entry) as s:
+        assert s.row_count == 4
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows spells one path in these ways")

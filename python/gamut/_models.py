@@ -15,7 +15,7 @@ from typing import Any, Mapping, Sequence
 import numpy as np
 
 from . import _lib
-from ._lib import GamutError, b, call
+from ._lib import GamutError, b, call, file_path
 from ._study import (Study, _axes, _columns, _declare_array, _declare_result, _declared, _label_spec, _precision,
                      _set_constant, _spec, open as _open)
 
@@ -285,7 +285,7 @@ def create_model(path: str, *, writer: str, parameters: Mapping[str, Any] | None
     """
     axes = _axes(coordinates)        # before the file exists: a refusal leaves none
     handle = ctypes.c_void_p()
-    call("gamut_create_model", b(path), b(writer), b(mesh or ""), b(per), ctypes.byref(handle))
+    call("gamut_create_model", file_path(path), b(writer), b(mesh or ""), b(per), ctypes.byref(handle))
     study = ModelFile(handle, path, writing=True)
     study._mesh_kind, study._per = mesh or "", per if mesh else ""
     study._axes = axes
@@ -438,7 +438,7 @@ def evaluate(model_path: str, inputs: Mapping[str, Any], path: str | None = None
         ev = ctypes.c_void_p()
         try:
             try:
-                call("gamut_evaluation_begin_external", m._handle(), n, b(out_path), ctypes.byref(ev))
+                call("gamut_evaluation_begin_external", m._handle(), n, file_path(out_path), ctypes.byref(ev))
                 for name, given in inputs.items():
                     if name in labels:
                         names = _lib.label_names(given if _lib.iterable(given) else [given], name,

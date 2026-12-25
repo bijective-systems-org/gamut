@@ -288,6 +288,12 @@ def b(text: str | bytes | None) -> bytes | None:
     return raw
 
 
+def file_path(path: Any) -> bytes:
+    """A path for the C side. An object that names no file, such as a buffer,
+    is a TypeError: its printed form is not a path."""
+    return b(os.fspath(path))
+
+
 def refuse_masked(values: Any, what: str) -> None:
     """NumPy drops a mask on conversion, and the fill value under it would be
     stored as data."""

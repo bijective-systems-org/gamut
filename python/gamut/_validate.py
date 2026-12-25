@@ -6,7 +6,7 @@ import ctypes
 from dataclasses import dataclass, field
 
 from . import _lib
-from ._lib import b, call
+from ._lib import call, file_path
 
 
 @dataclass(frozen=True)
@@ -58,7 +58,7 @@ class Report:
 def validate(path: str) -> Report:
     """Checks the file at `path` against every rule it can decide."""
     handle = ctypes.c_void_p()
-    call("gamut_validate", b(path), ctypes.byref(handle))
+    call("gamut_validate", file_path(path), ctypes.byref(handle))
     try:
         out = []
         for i in range(_lib._lib.gamut_report_count(handle)):
