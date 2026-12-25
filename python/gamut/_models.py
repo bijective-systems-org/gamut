@@ -61,7 +61,11 @@ def _fill(h: ctypes.c_void_p, prefix: str, d: Mapping[str, Any]) -> None:
                 arr = np.asarray(value)
             except ValueError as e:   # a ragged list, say
                 raise GamutError("E18", f"{path}: not an array of model data ({e})") from None
-            if arr.dtype.kind in "US":
+            if arr.dtype.kind in "iuf":           # in this machine's byte order
+                arr = arr.astype(arr.dtype.newbyteorder("="), copy=False)
+                if isinstance(value, (list, tuple)):
+                    _refuse_mixed(value, arr.dtype, path)
+            if arr.dtype.kind in "UST":
                 # A list of strings was stored above: text here is mixed with
                 # other values, or has more than one axis (spec section 12).
                 if isinstance(value, (list, tuple)) or arr.ndim != 1:
@@ -91,6 +95,17 @@ def _fill(h: ctypes.c_void_p, prefix: str, d: Mapping[str, Any]) -> None:
             shape = (ctypes.c_int64 * arr.ndim)(*arr.shape)
             call("gamut_tree_set_array", h, b(path), code, arr.ctypes.data_as(ctypes.c_void_p),
                  arr.size, arr.ndim, shape)
+
+
+def _refuse_mixed(value: Sequence[Any], dtype: np.dtype, path: str) -> None:
+    """NumPy reads a boolean beside numbers as 1 or 0, and an integer beside
+    a float as a float64, which may be another number (spec section 12)."""
+    for x in np.array(value, dtype=object).flat:
+        if isinstance(x, (bool, np.bool_)):
+            raise GamutError("E18", f"{path}: a list holds booleans or numbers, not both")
+        if dtype.kind == "f" and isinstance(x, (int, np.integer)) and int(float(x)) != x:
+            raise GamutError("E18", f"{path}: {x} is in a list with other numbers, all kept as float64, which "
+                                    "holds every integer only to 2^53; keep the integers in a list of their own")
 
 
 def _from_tree(h: ctypes.c_void_p, prefix: str = "") -> dict[str, Any]:

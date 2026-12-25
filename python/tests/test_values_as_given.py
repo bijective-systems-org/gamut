@@ -367,12 +367,35 @@ def test_model_data_keeps_its_keys_and_integers(tmp_path):
                 ({"n": np.array([2**63 + 1], np.uint64)}, "E4: n: 9223372036854775809 is above int64")):
             with pytest.raises(gamut.GamutError, match=message):
                 f.add_model("m", Stored("t.data", numbers), ["x"])
-        f.add_model("m", Stored("t.data", {"dense": {"kernel": np.array([7], np.uint64)}, "names": np.array([b"u", b"v"])}),
+        f.add_model("m", Stored("t.data", {"dense": {"kernel": np.array([7], np.uint64)}, "names": np.array([b"u", b"v"]),
+                                           "swapped": np.array([1, 2], ">i4"), "wide": np.array([0.1], ">f8")}),
                     ["x"])
     with gamut.open(str(tmp_path / "k.gamut")) as g:
         stored = g.model_numbers("m")
         assert stored["dense"]["kernel"].tolist() == [7]
         assert stored["names"] == ["u", "v"]
+        assert stored["swapped"].tolist() == [1, 2] and stored["swapped"].dtype == np.int32
+        assert stored["wide"].tolist() == [0.1]
+
+
+def test_a_mixed_list_of_model_data_is_refused(tmp_path):
+    with gamut.create_model(str(tmp_path / "k.gamut"), writer="t",
+                            parameters={"x": {"units": "1", "lower": 0, "upper": 9}},
+                            scalars={"y": {"units": "1", "model": "m", "output": "y"}}) as f:
+        for given, message in (
+                ([True, 2], "booleans or numbers, not both"),
+                ([[1.5, 2.0], [0.0, np.True_]], "booleans or numbers, not both"),
+                ([np.array([1, 2]), np.array([True, False])], "booleans or numbers, not both"),
+                ([2**53 + 1, 0.5], "9007199254740993 is in a list with other numbers"),
+                ((np.int64(2**53 + 1), np.float64(0.5)), "9007199254740993 is in a list"),
+                ([2**64 - 1, -1], "18446744073709551615 is in a list")):
+            with pytest.raises(gamut.GamutError, match=f"E18: k: .*{message}"):
+                f.add_model("m", Stored("t.data", {"k": given}), ["x"])
+        f.add_model("m", Stored("t.data", {"a": [1, 2.5], "b": [True, False], "c": [2**53 + 1, 2],
+                                           "d": [2**60, 0.5], "e": []}), ["x"])
+    with gamut.open(str(tmp_path / "k.gamut")) as g:
+        stored = {k: v.tolist() for k, v in g.model_numbers("m").items()}
+    assert stored == {"a": [1.0, 2.5], "b": [True, False], "c": [2**53 + 1, 2], "d": [2.0**60, 0.5], "e": []}
 
 
 def test_getters_answer_only_for_the_kind_they_name(tmp_path):
