@@ -33,7 +33,10 @@ folder with `julia --project=<checkout>/julia <checkout>/examples/julia/run_tabl
 Declarations are `Dict`s whose values are named tuples, `(units="degree",
 role="condition")`, or a units string alone for a result. `select` returns
 positions counted from 1, and every read takes them as `rows`; arrays come
-back with their axes in logical order, `cp[run, node]`. Cells are a tuple
+back with their axes in logical order, `cp[run, node]`. `add_runs!` and
+`evaluate` take them so too, each run's values in one row. Values kept on a
+grid, runs × nx × ny, are refused: give `reshape(p, size(p, 1), :)`, in which
+nx varies fastest, and list the points in that order. Cells are a tuple
 `(types, offsets, connectivity)` in VTK's convention, as in every
 language, so the node numbers inside `connectivity` count from 0, and the
 stored codes of a label or mesh label count from 0 too: a zone's code is

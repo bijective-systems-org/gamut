@@ -757,6 +757,44 @@ mktempdir() do tmp
         @test GamutFile.open(f -> GamutFile.get_parameter(f, "a"), p) == [1.0, 2.0]
     end
 
+    @testset "each run's values are one row" begin
+        refusal(f) = try f(); nothing catch x; x end
+        p = joinpath(tmp, "grid_values.gamut")
+        points = [k == 1 ? x : y for (x, y) in vec([(x, y) for x in 0.0:1.0, y in 0.0:2.0]), k in 1:2]
+        grid_values = [100run + x + 10y for run in 1:2, x in 0:1, y in 0:2]     # runs × nx × ny
+        GamutFile.create(p; writer="tests", mesh="shared", per="fixed", coordinates=(units="m", axes=2),
+                         parameters=Dict("a" => "1"), arrays=Dict("w" => (units="1", length=6)),
+                         fields=Dict("p" => "1")) do s
+            GamutFile.set_mesh!(s; points, cells=([1], [0, 1], [0]))
+            rows = reshape(grid_values, 2, :)
+            for (w, f) in ((rows, grid_values), (grid_values, rows))
+                e = refusal(() -> GamutFile.add_runs!(s, Dict("a" => [1.0, 2.0], "w" => w); fields=Dict("p" => f)))
+                @test e isa GamutError && e.rule == "E5" && occursin("2 × 2 × 3", e.message) && occursin("reshape", e.message)
+            end
+            GamutFile.add_runs!(s, Dict("a" => [1.0, 2.0], "w" => rows); fields=Dict("p" => rows))
+            # One run's grid keeps its order, and an axis of one changes none.
+            GamutFile.add_run!(s, Dict("a" => 3.0, "w" => rows[1, :]); fields=Dict("p" => grid_values[1, :, :]))
+            GamutFile.add_runs!(s, Dict("a" => [4.0, 5.0], "w" => reshape(rows, 2, 6, 1)); fields=Dict("p" => reshape(rows, 2, 1, 6)))
+        end
+        GamutFile.open(p) do f
+            want = points[:, 1] .+ 10points[:, 2]
+            @test GamutFile.get_field(f, "p") == [100r + v for r in (1, 2, 1, 1, 2), v in want]
+            @test GamutFile.get_array(f, "w") == GamutFile.get_field(f, "p")
+        end
+        mp = joinpath(tmp, "grid_model.gamut")
+        GamutFile.create_model(mp; writer="tests", arrays=Dict("w" => (units="1", length=6, lower=0.0, upper=900.0)),
+                               scalars=Dict("y" => (units="1", model="fit", output="y"))) do s
+            GamutFile.add_model!(s, "fit", Affine(["w"], zeros(6), 0.0), "w")       # one input, its name whole
+        end
+        registered("test.affine", load_affine) do
+            e = refusal(() -> GamutFile.evaluate(mp, Dict("w" => grid_values)))
+            @test e isa GamutError && e.rule == "E5" && occursin("reshape", e.message)
+            out = GamutFile.evaluate(mp, Dict("w" => reshape(grid_values, 2, :)))
+            @test GamutFile.get_array(out, "w") == reshape(grid_values, 2, :)
+            close(out)
+        end
+    end
+
     @testset "numbers keep their type in a column that admits missing" begin
         p = joinpath(tmp, "admits.gamut")
         GamutFile.create(p; writer="tests", parameters=Dict("a" => "1"), scalars=Dict("y" => "1")) do s

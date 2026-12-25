@@ -744,18 +744,30 @@ end
     add_runs!(study, columns; fields=nothing, points=nothing, cells=nothing, mesh_labels=nothing)
 
 Adds many runs at once: `columns` maps each name to one value per run, and
-each array to runs × length; `fields` to runs × sites (a changing mesh: every run's values end to end);
+each array to runs × length; `fields` to runs × sites (a changing mesh: every run's values end to end),
+where values on a grid, runs × nx × ny, are given as `reshape(p, size(p, 1), :)`;
 `points`, `cells`, `mesh_labels` one per run (`nothing` for the points of a
 group member whose geometry is given already).
 """
 function add_runs!(s::Study, columns; fields=nothing, points=nothing, cells=nothing, mesh_labels=nothing)
     cols = columns_of(columns)
     # Runs: a column's length, an array's rows.
-    lengths = unique(v isa AbstractMatrix ? size(v, 1) : length(v) for v in values(cols))
+    lengths = unique(runs_in(v) for v in values(cols))
     length(lengths) == 1 || throw(GamutError("E5", "every column needs the same number of runs; given " *
-        (isempty(cols) ? "no columns" : join(("$k $(v isa AbstractMatrix ? size(v, 1) : length(v))"
-                                              for (k, v) in sort!(collect(cols); by=first)), ", "))))
+        (isempty(cols) ? "no columns" : join(("$k $(runs_in(v))" for (k, v) in sort!(collect(cols); by=first)), ", "))))
     return commit!(s, lengths[1], cols, Dict{String,Any}(pairs_of(fields)), points, cells, mesh_labels)
+end
+
+# The runs an array's or a field's values are given for: its rows, or one per value.
+runs_in(v) = v isa AbstractArray && ndims(v) > 1 ? size(v, 1) : length(v)
+
+# The values cross in C order, which gives a run's values on a grid, as
+# add_run! takes them, in another order than vec does.
+function one_row_each(v, name)
+    ndims(v) > 2 && count(>(1), size(v)[2:end]) > 1 &&
+        throw(GamutError("E5", "$name: the values are $(join(size(v), " × ")); give each run's in one row, " *
+                               "in the order of the sites, as reshape(values, size(values, 1), :) does"))
+    return v
 end
 
 # Columns by name; a number, a name or `missing` alone is a column of one,
@@ -781,13 +793,13 @@ function commit_alone!(s::Study, n, columns, fields, points, cells, mesh_labels)
             name == s.group && (group_names = names)
             continue
         end
-        buf = numbers(c_order(v), name)      # an array, runs × length, in C order
+        buf = numbers(c_order(one_row_each(v, name)), name)      # an array, runs × length, in C order
         push!(keep, buf)
         first = ndims(v) > 1 ? size(v, 1) : 0
         @mes gamut_batch_values (Ptr{Cvoid}, Cstring, Cint, Ptr{Cvoid}, Int64, Int64) h cs(name) DTYPE[eltype(buf)] pointer(buf) first length(buf)
     end
     for (name, vals) in fields
-        buf = numbers(c_order(vals), name)
+        buf = numbers(c_order(one_row_each(vals, name)), name)
         push!(keep, buf)
         first = ndims(vals) > 1 ? size(vals, 1) : 0
         @mes gamut_batch_values (Ptr{Cvoid}, Cstring, Cint, Ptr{Cvoid}, Int64, Int64) h cs(name) DTYPE[eltype(buf)] pointer(buf) first length(buf)
@@ -1433,7 +1445,7 @@ function evaluate(model_path::AbstractString, inputs; path=nothing, coordinates=
         given = columns_of(inputs)
         # The rows: a parameter's or label's length, else an array's; a vector
         # may be one row of an array, so it counts only when nothing else tells.
-        rows_of((name, v)) = v isa AbstractMatrix ? (2, size(v, 1)) : (name in arrays ? 1 : 3, length(v))
+        rows_of((name, v)) = v isa AbstractArray && ndims(v) > 1 ? (2, size(v, 1)) : (name in arrays ? 1 : 3, length(v))
         n = isempty(given) ? (coordinates === nothing ? 0 : size(coordinates, 1)) :
                              last(maximum(rows_of, given))
         out_path = path === nothing ? tempname() * ".gamut" : String(path)
@@ -1451,8 +1463,9 @@ function evaluate(model_path::AbstractString, inputs; path=nothing, coordinates=
                     GC.@preserve strs @mes gamut_evaluation_names (Ptr{Cvoid}, Cstring, Ptr{Ptr{UInt8}}, Int64) ev[] cs(name) ptrs length(ptrs)
                 elseif name in arrays
                     int64 = get(describe(m, name), "dtype", "") == "int64"
-                    col = int64 ? int64_exactly(c_order(v), name) : Vector{Float64}(float64_exactly(c_order(v), name))
-                    rows = v isa AbstractMatrix ? size(v, 1) : 0
+                    flat = c_order(one_row_each(v, name))
+                    col = int64 ? int64_exactly(flat, name) : Vector{Float64}(float64_exactly(flat, name))
+                    rows = ndims(v) > 1 ? size(v, 1) : 0
                     @mes gamut_evaluation_array (Ptr{Cvoid}, Cstring, Cint, Ptr{Cvoid}, Int64, Int64) ev[] cs(name) (int64 ? 4 : 6) col rows length(col)
                 elseif !(name in params)    # the core refuses the name (E2) before its values
                     @mes gamut_evaluation_values (Ptr{Cvoid}, Cstring, Cint, Ptr{Cvoid}, Int64) ev[] cs(name) 6 C_NULL 0

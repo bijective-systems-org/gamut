@@ -723,6 +723,29 @@ r = gamut.open(bad);
 ok(isequal(r.getPoints(2), tri) && isequal(r.getPoints(6), tri + 1), 'a member''s points, given once');
 r.close();
 delete(bad);
+% Values on a grid, runs x nx x ny, would reach other sites than addRun's
+% nx x ny gives them: refused, and one row per run taken.
+w = gamut.create(bad, 'writer', 'tests', 'mesh', 'shared', 'per', 'fixed', ...
+    'coordinates', struct('units', 'm', 'axes', 2), 'parameters', struct('a', '1'), ...
+    'arrays', struct('v', struct('units', '1', 'length', 6)), 'fields', struct('p', 'Pa'));
+[gx, gy] = ndgrid(0:1, 0:2);
+w.setMesh([gx(:) gy(:)], {uint8(1), [0 1], 0});
+on_grid = zeros(2, 2, 3);
+for k = 1:2, on_grid(k, :, :) = 100 * k + gx + 10 * gy; end
+in_rows = reshape(on_grid, 2, []);
+refuses(@() w.addRuns(struct('a', [1; 2], 'v', in_rows), 'fields', struct('p', on_grid)), 'gamut:E5', ...
+    'a field given runs x nx x ny');
+refuses(@() w.addRuns(struct('a', [1; 2], 'v', on_grid), 'fields', struct('p', in_rows)), 'gamut:E5', ...
+    'an array given runs x nx x ny');
+w.addRuns(struct('a', [1; 2], 'v', in_rows), 'fields', struct('p', in_rows));
+w.addRuns(struct('a', [3; 4], 'v', in_rows), 'fields', struct('p', reshape(in_rows, 2, 1, 6)));
+w.addRun(struct('a', 5, 'v', in_rows(1, :)), 'fields', struct('p', squeeze(on_grid(1, :, :))));
+w.close();
+r = gamut.open(bad);
+ok(isequal(r.getField('p'), in_rows([1 2 1 2 1], :)) && isequal(r.getArray('v'), in_rows([1 2 1 2 1], :)), ...
+    'each run''s values in the order of the sites');
+r.close();
+delete(bad);
 % An append left open whose runs cannot get into the file, as another program
 % replaced it, warns when MATLAB clears it, unless close has said so.
 for closed = [false true]
@@ -1226,6 +1249,8 @@ refuses(@() gamut.evaluate(amp, struct('mach', [0.5; 0.5], 'wall', ['300'; '320'
     'text for an array input');
 refuses(@() gamut.evaluate(amp, struct('mach', '0.5', 'wall', [300 320 330])), 'gamut:E4', ...
     'text for a parameter input');
+refuses(@() gamut.evaluate(amp, struct('mach', [0.5; 0.5], 'wall', 300 * ones(2, 3, 2))), 'gamut:E5', ...
+    'an array input of three axes');
 % An int64 array input, given as doubles: every value is checked, not a column's.
 iap = fullfile(tmp, 'int64_array_model.gamut');
 s = gamut.createModel(iap, 'writer', 'matlab tests', ...
