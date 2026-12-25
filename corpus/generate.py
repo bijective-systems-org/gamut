@@ -535,6 +535,32 @@ def case_arrays(path):
     ]}
 
 
+def case_named_values(path):
+    # The arrays study with a name for each of the wall's values, stored as
+    # netCDF stores a character variable gamut_wall_d1(gamut_wall_d1, nchar):
+    # a dimension scale of two axes, whose first is the dimension (§9.4).
+    probes = case_arrays(path)
+    with h5py.File(path, "r+") as f:
+        dim(f, "nchar", 3, False)
+        f["nchar"].attrs["_Netcdf4Dimid"] = np.int32(1)
+        names = np.array([[b"t", b"o", b"p"], [b"m", b"i", b"d"], [b"e", b"n", b"d"]])
+        _swap_scale(f, "wall", 1, names.shape, data=names, name="gamut_wall_d1", dtype="S1")
+        f["gamut_wall_d1"].attrs["_Netcdf4Dimid"] = np.int32(0)
+        f["gamut_wall_d1"].attrs["_Netcdf4Coordinates"] = np.array([0, 1], dtype="<i4")
+    return probes
+
+
+def _swap_scale(f, dataset, axis, shape, data=None, name=None, dtype=">f4"):
+    """Replaces the scale of one axis by one of another shape (§9.4)."""
+    old = f[dataset].dims[axis][0]
+    path = old.name
+    f[dataset].dims[axis].detach_scale(old)
+    del f[path]
+    s = f.create_dataset(path, shape, dtype, data=data, track_order=True)
+    s.make_scale(name or scale_name(f[dataset].shape[axis]))
+    f[dataset].dims[axis].attach_scale(s)
+
+
 def case_model_arrays(path):
     # The legacy layout with one parameter and a three-value array (§7.5).
     s = Study(path, kind="model")
@@ -713,6 +739,7 @@ VALID = {"table": case_table, "shared_fixed": case_shared_fixed, "point_cloud": 
          "marked_model": case_marked_model, "wide_integers": case_wide_integers,
          "fixed_layout": case_fixed_layout,
          "changing_group": case_changing_group, "arrays": case_arrays,
+         "named_values": case_named_values,
          "model_arrays": case_model_arrays, "external_model": case_echo,
          "external_array": lambda path: case_echo(path, array=True)}
 
@@ -800,6 +827,8 @@ RULES = {
     "E17_nearest_widths": ("model_arrays", "E17", lambda f: f["models/fit/widths"].__setitem__(1, 2)),
     "E19_array_scale": ("arrays", "E19", lambda f: f["wall"].dims[1].detach_scale(f["gamut_wall_d1"])),
     "E19_array_scale_grows": ("arrays", "E19", lambda f: _swap_array(f, "wall", "<f8", scale_unlimited=True)),
+    "E19_array_scale_scalar": ("arrays", "E19", lambda f: _swap_scale(f, "wall", 1, ())),
+    "E19_array_scale_axes": ("arrays", "E19", lambda f: _swap_scale(f, "wall", 1, (2, 3))),
     "E19_array_scale_order": ("arrays", "E19", lambda f: _swap_array(f, "wall", "<f8", scale_order=False)),
     "W4_array": ("arrays", "W4", lambda f: f["wall"].__setitem__((2, 0), 450.0)),
     "W5_array_time": ("arrays", "W5", lambda f: sattr(f["wall"], "role", "time_array")),

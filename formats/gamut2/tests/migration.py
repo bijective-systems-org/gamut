@@ -618,7 +618,8 @@ def point_sets(root):
         refused("restore", src, altered, out, before[1], stamp(altered)[1], target=out)
 
     # Axis 1 of the points must be a fixed one-dimensional scale. The
-    # legacy validator checks the attached length only for rank one.
+    # legacy validator refuses a scalar scale itself (E19), and takes the
+    # length of one with more axes from the first.
     for shape, maximum in [((3, 1), None), ((), None), ((3,), (None,))]:
         other, out = root / "scale.nc", root / "unused.nc"
         shutil.copyfile(src, other)
@@ -632,7 +633,13 @@ def point_sets(root):
             new.make_scale(axis.attrs["NAME"])
             dim.attach_scale(new)
         before = stamp(other)
-        check(b"/mesh/axis" in inspected(other)[1], "coordinate dimension changed")
+        if shape:
+            check(b"/mesh/axis" in inspected(other)[1], "coordinate dimension changed")
+        else:
+            errors = gamut.validate(str(other)).errors
+            check([(e.rule, e.path) for e in errors] == [("E19", "coordinates")], f"scalar scale: {errors}")
+            check(refused("inspect", other, code=2) == {b"/mesh/coordinates"}, "scalar scale inspected")
+            check("mesh/axis, which is a scalar" in details(other)[b"/mesh/coordinates"], "scalar scale named")
         refused("lift", other, out, NEW_ID, code=2, target=out)
         check(stamp(other) == before, "dimension changed on refusal")
 
