@@ -252,7 +252,10 @@ end
 # Arrays cross in C order. Julia is column-major: a logical (run, node)
 # array is laid out as its transpose.
 c_order(a::AbstractVector) = collect(a)
-c_order(a::AbstractArray) = vec(permutedims(a, ndims(a):-1:1))
+function c_order(a::AbstractArray)
+    flat = vec(permutedims(a, ndims(a):-1:1))
+    return flat isa Vector ? flat : collect(flat)      # a sparse or a diagonal matrix has no pointer
+end
 function from_c_order(buf::Vector{T}, dims) where {T}
     length(dims) <= 1 && return length(dims) == 0 ? buf[1] : buf
     return permutedims(reshape(buf, reverse(Tuple(dims))), length(dims):-1:1)
@@ -690,7 +693,7 @@ function stage_geometry(s::Study, points, cells, labels)
     h = handle(s)
     if points !== nothing
         p = points isa AbstractMatrix ? points : reshape(points, :, 1)
-        T = eltype(p) <: AbstractFloat ? eltype(p) : Float64
+        T = eltype(p) in (Float32, Float64) ? eltype(p) : Float64
         buf = c_order(T === eltype(p) ? p : float64_exactly(p, "coordinates"))
         GC.@preserve buf begin
             @mes gamut_geometry_points (Ptr{Cvoid}, Cint, Ptr{Cvoid}, Int64, Int64, Cint) h DTYPE[T] pointer(buf) length(buf) size(p, 1) size(p, 2)
@@ -858,8 +861,7 @@ end
 
 # Whether a column holds names: text or Bools, and text as a table reader gives
 # it, in a type that also admits `missing`.
-holds_names(v) = eltype(v) <: Union{AbstractString,Bool} ||
-    eltype(v) <: Union{AbstractString,Missing} && eltype(v) !== Missing ||
+holds_names(v) = eltype(v) <: Union{AbstractString,Bool,Missing} && eltype(v) !== Missing ||
     eltype(v) == Any && all(x -> x isa Union{AbstractString,Bool}, v)
 
 # A label's names as text. string(missing) is the name "missing", so one
@@ -878,7 +880,7 @@ function numbers(v::AbstractArray, name)
         T = nonmissingtype(T)
         v = convert(AbstractArray{T}, v)
     end
-    T <: Union{Float32,Float64,Int8,UInt8,Int32,Int64} && return collect(v)
+    T in (Float32, Float64, Int8, UInt8, Int32, Int64) && return collect(v)
     T <: Bool && throw(GamutError("E4", "$name: booleans are given as a label's names"))
     T <: Integer && return Vector{Int64}(vec(v))
     T <: Real && return float64_exactly(vec(v), name)

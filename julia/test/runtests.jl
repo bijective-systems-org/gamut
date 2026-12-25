@@ -75,6 +75,15 @@ function grid(nx, ny)
     return pts, (fill(UInt8(9), n), collect(Int64, 0:4:4n), conn)
 end
 
+# A matrix whose transpose is one of its own type, as a sparse or a diagonal
+# one's is: it is not in memory as the core reads it.
+struct Permuted{T} <: AbstractMatrix{T}
+    values::Matrix{T}
+end
+Base.size(a::Permuted) = size(a.values)
+Base.getindex(a::Permuted, i::Int, j::Int) = a.values[i, j]
+Base.permutedims(a::Permuted, order) = Permuted(permutedims(a.values, order))
+
 # A logger that throws on every message, for the marking notice's fallback.
 struct Throwing <: Base.CoreLogging.AbstractLogger end
 Base.CoreLogging.min_enabled_level(::Throwing) = Base.CoreLogging.Debug
@@ -837,6 +846,25 @@ mktempdir() do tmp
             end
         end
         @test GamutFile.open(f -> GamutFile.table(f; names="y"), made()) == Dict("y" => [2.0])
+    end
+
+    @testset "columns and points of the wider array types" begin
+        p = joinpath(tmp, "types.gamut")
+        points = [2.0 0.0; 0.0 3.0]
+        GamutFile.create(p; writer="tests", mesh="shared", per="run", coordinates=(units="m", axes=2),
+                         parameters=Dict("a" => "1"), labels=Dict("ok" => Bool), fields=Dict("p" => "1")) do s
+            GamutFile.set_mesh!(s; n_nodes=2, cells=([1], [0, 1], [0]))
+            GamutFile.add_runs!(s, Dict("a" => Union{Int,Float64}[1, 2.5, 3], "ok" => Union{Missing,Bool}[true, false, true]);
+                                fields=Dict("p" => ones(3, 2)), points=[Permuted(points), Float16.(points), big.(points)])
+            e = try GamutFile.add_runs!(s, Dict("a" => [1.0, 2.0], "ok" => [true, missing]); fields=Dict("p" => ones(2, 2)),
+                                        points=[points, points]); nothing catch x; x end
+            @test e isa GamutError && e.rule == "E5"
+        end
+        GamutFile.open(p) do f
+            @test GamutFile.get_parameter(f, "a") == [1.0, 2.5, 3.0]
+            @test GamutFile.get_label(f, "ok") == ["true", "false", "true"]
+            @test all(GamutFile.get_points(f; row=i) == points for i in 1:3)
+        end
     end
 
     @testset "numbers keep their type in a column that admits missing" begin
