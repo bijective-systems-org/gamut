@@ -169,6 +169,7 @@ template <class T>
 struct Array {
   std::vector<int64_t> shape;
   std::vector<T> values;
+  // Neither checks its positions; (i, j) is for an array of two axes.
   T operator[](size_t i) const { return values[i]; }
   T operator()(int64_t i, int64_t j) const { return values[static_cast<size_t>(i * shape.at(1) + j)]; }
   size_t size() const { return values.size(); }
@@ -221,7 +222,8 @@ inline Relation derivative_of(const std::string& of, const std::string& with_res
 }
 
 // A run's parameters and scalars as numbers (integers stay integers), its
-// labels by name, and its arrays as their values.
+// labels by name, and its arrays as their values.  Write a whole number for a
+// double as 3.0: some compilers find a plain 3 ambiguous.
 using Values = std::map<std::string, std::variant<double, int64_t, std::string, std::vector<double>,
                                                   std::vector<int64_t>>>;
 // Many runs at once: a column per name, one entry per run; an array as
@@ -329,8 +331,8 @@ class Study {
     detail::check(gamut_declare_array(need_writer(), text(name), text(role), text(units), length,
                                       detail::dtype<T>(), 1, lower, upper, &e), e);
   }
-  // role: "categorical", "status", "group" or "split"; without categories
-  // the table grows as names appear.
+  // role: "categorical", "status", "group" or "split".  A run's name not yet
+  // in the categories is added to them.
   void declare_label(const std::string& name, const std::string& role,
                      const std::vector<std::string>& categories = {}) {
     gamut_error e{};
@@ -498,7 +500,9 @@ class Study {
     for (size_t i = 0; i < keys.size(); ++i) out[keys[i]] = values[i];
     return out;
   }
-  // What describes a result: its std, quantiles, derivatives and vector.
+  // What describes a result: its std, quantiles, derivatives and vector.  Of
+  // two results that are its std, or the same quantile or derivative, the
+  // last by name is given; describe(name)["of"] says what each describes.
   Related related(const std::string& name) const {
     gamut_error e{};
     detail::Strings t, k, n;
@@ -538,7 +542,8 @@ class Study {
     return out;
   }
 
-  // A field as rows x nodes (or cells); a changing mesh's, one row at a time.
+  // A field as rows x nodes (or cells); a changing mesh's, one row at a time,
+  // as one axis: that row's nodes (or cells).
   Array<double> get_field(const std::string& name, const Selection& rows = all,
                           const Selection& sites = all) const {
     return read<double>(name, rows, sites);
@@ -598,9 +603,15 @@ class Study {
     return out;
   }
   // A constant in its type, as get_parameter: double (float32 widens
-  // exactly) or int64_t.
+  // exactly) or int64_t.  Any other name is refused.
   template <class T>
   T get_constant(const std::string& name) const {
+    const std::string kind = described(name, "kind");
+    if (kind != "constant") {
+      const bool value = kind == "parameter" || kind == "array" || kind == "label" || kind == "scalar" ||
+                         kind == "field" || kind == "mesh_label";
+      throw Error("", name + " is not a constant" + (value ? "; read it with get_" + kind : ""));
+    }
     stored_as<T>(name);
     return read<T>(name, all, all).values.at(0);
   }

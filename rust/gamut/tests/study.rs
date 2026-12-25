@@ -91,6 +91,10 @@ fn refusals_carry_the_rule() {
     let e = s.get_parameter::<f64>("seed", ..).err().unwrap();
     assert_eq!(e.message(), "seed is stored as int64; read it as i64");
     assert!(s.get_parameter::<i64>("alpha", ..).is_err());
+    // Never the first run's value.
+    let e = s.get_constant::<f64>("alpha").err().unwrap();
+    assert_eq!(e.message(), "alpha is not a constant; read it with get_parameter");
+    assert!(s.get_constant::<i64>("row").is_err());
     assert_eq!(s.get_mesh_label("cl", None).err().unwrap().message(), "no mesh label \"cl\"");
     assert_eq!(s.get_scalar("seed", ..).unwrap(), [1.0, 2.0, 3.0, (1i64 << 60) as f64]);   // each exact
     let mut w = gamut::create(&dir.path("wide.gamut"), "tests", "", "").unwrap();

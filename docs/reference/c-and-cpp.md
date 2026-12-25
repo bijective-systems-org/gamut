@@ -71,7 +71,13 @@ as rows: `gamut::all`, positions such as `{12}`, or
 `gamut::Selection::range(start, stop)`. A field comes back as a
 `gamut::Array<double>`: the values in C order and their shape, with
 `block(run, k)` for one value. `gamut::open(path, "r", 4)` decompresses
-large reads in four threads.
+large reads in four threads. On a changing mesh a field is read one row at
+a time and has one axis, that row's nodes or cells.
+
+`related` gives one standard deviation, and one result for each quantile
+and derivative. If the file has two, it gives the last by name. To find
+them all, look for the result's name under `"of"` in `describe` of each
+result.
 
 A call that is refused throws `gamut::Error`, whose `rule()` names the rule
 of the specification (`"E7"`) when one applies and `path()` what it
@@ -117,7 +123,9 @@ the model's lift at 2.2 and 7.9 degrees: 0.24 0.87
 
 `gamut_model_numbers` returns a tree for any model type. Inspect each
 array's rank, dimensions and element type before reading into a buffer.
-In a `gamut/1` model, `GAMUT_INT8` represents booleans. The
+`gamut_tree_keys` lists the keys in alphabetical order (`layer10` before
+`layer2`), not in the order the model was saved with: look each number up
+by its name. In a `gamut/1` model, `GAMUT_INT8` represents booleans. The
 [`gamut/2` exchange](#gamut2-exchange) also accepts `GAMUT_UINT8` for
 raw bytes in an operation's data. A tree containing those bytes cannot be saved with
 `gamut_add_model`.
@@ -201,7 +209,9 @@ static void add_run(gamut_file* f, double gamma) {
 ```
 
 `gamut_open_append` opens an existing file, and runs are added to it the
-same way.
+same way. Runs staged but not committed are dropped by the next
+`gamut_batch_begin` and by `gamut_close`. A mesh label staged twice for one
+geometry keeps the last values.
 
 `gamut_declare_result` takes every attribute a result can have; an empty
 string leaves a text attribute out, `has_q = 0` the quantile and

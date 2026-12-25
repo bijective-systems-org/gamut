@@ -137,6 +137,13 @@ void test_table() {
   CHECK(s.get_label("status", {5}) == std::vector<std::string>{"failed"});
   CHECK(s.get_parameter<double>("alpha", gamut::Selection::range(1, 3)) == (std::vector<double>{-2.0, 0.0}));
   CHECK(std::fabs(s.get_constant<double>("reference_area") - 12.5) < 1e-12);
+  try {                                                           // never the first run's value
+    s.get_constant<double>("alpha");
+    CHECK(false);
+  } catch (const gamut::Error& e) {
+    CHECK(std::string(e.what()) == "alpha is not a constant; read it with get_parameter");
+  }
+  CHECK(refused([&] { s.get_constant<double>("row"); }) != "");
   CHECK(refused([&] { s.get_parameter<int64_t>("alpha"); }) == "error");   // float64 is not truncated
   CHECK(s.get_row_ids() == (std::vector<int64_t>{0, 1, 2, 3, 4, 5}));
   CHECK(s.select("alpha > 0 and status == converged") == (std::vector<int64_t>{3, 4}));
