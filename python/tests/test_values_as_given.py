@@ -378,6 +378,29 @@ def test_model_data_keeps_its_keys_and_integers(tmp_path):
         assert stored["wide"].tolist() == [0.1]
 
 
+@pytest.mark.parametrize("given, stored", [
+    (["wing runs", "b"], None), (["a", ""], None), ([""], None), ([None], None), ("a  b", None), (" a", None),
+    (["a", b"b"], "a b"), ("a", "a"), ("a b", "a b"),   # the attribute of another model file
+])
+def test_a_training_file_that_spaces_would_split_is_refused(tmp_path, given, stored):
+    """A gamut/2 file_id is free text; "wing runs" became two files that do not exist."""
+    p = tmp_path / "k.gamut"
+
+    def model():
+        return gamut.create_model(str(p), writer="t", trained_on=given,
+                                  parameters={"x": {"units": "1", "lower": 0, "upper": 9}},
+                                  scalars={"y": {"units": "1", "model": "m", "output": "y"}})
+    if stored is None:
+        with pytest.raises(gamut.GamutError, match="trained_on: .* spaces separate the file_ids"):
+            model()
+        assert not p.exists()
+        return
+    with model() as f:
+        f.add_model("m", Stored("t.data", {"k": 1}), ["x"])
+    with gamut.open(str(p)) as g:
+        assert g.describe()["trained_on"] == stored
+
+
 def test_a_mixed_list_of_model_data_is_refused(tmp_path):
     with gamut.create_model(str(tmp_path / "k.gamut"), writer="t",
                             parameters={"x": {"units": "1", "lower": 0, "upper": 9}},

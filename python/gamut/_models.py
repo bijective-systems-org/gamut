@@ -226,6 +226,20 @@ class ModelFile(Study):
             _lib._lib.gamut_tree_free(handle)
 
 
+def _trained_on(given: Any) -> bytes:
+    """The file_ids as the file holds them, separated by single spaces (spec
+    section 8). One text may be that whole attribute, copied from another
+    model file."""
+    ids = _lib.texts(given)
+    for x in given.split(b" " if isinstance(given, bytes) else " ") if isinstance(given, (str, bytes)) else ids:
+        text = b(x)
+        if not text or b" " in text:
+            raise GamutError("", f"trained_on: {x!r} cannot be listed, for spaces separate the file_ids: each holds "
+                                 "one character or more and no space; name such a study in `source` instead",
+                             "trained_on")
+    return b" ".join(map(b, ids))
+
+
 def create_model(path: str, *, writer: str, parameters: Mapping[str, Any] | None = None,
                  arrays: Mapping[str, Any] | None = None, labels: Mapping[str, Any] | None = None, scalars: Mapping[str, Any] | None = None,
                  fields: Mapping[str, Any] | None = None, constants: Mapping[str, Any] | None = None,
@@ -254,7 +268,8 @@ def create_model(path: str, *, writer: str, parameters: Mapping[str, Any] | None
       "statistic", "with_respect_to"), and the model's `call` is asked for
       it. One may give its own "precision" and "round_bits".
     - `trained_on`: the file_id (`study.describe()["file_id"]`) of each
-      study the model was fitted on; one alone may be given as text.
+      study the model was fitted on; one alone may be given as text. The
+      file separates them by spaces, so one that holds a space is refused.
     - `portion_marking`: a marking the model's author set, as free text;
       `evaluate` copies it into every answer file.
 
@@ -310,7 +325,7 @@ def create_model(path: str, *, writer: str, parameters: Mapping[str, Any] | None
             if value is not None:
                 call("gamut_set_attribute", handle, b(key), b(value))
         if trained_on:
-            call("gamut_set_attribute", handle, b("trained_on"), b" ".join(map(b, _lib.texts(trained_on))))
+            call("gamut_set_attribute", handle, b("trained_on"), _trained_on(trained_on))
         for name, value in (labels or {}).items():
             spec = _label_spec(value)
             cats = _lib.texts(spec.get("categories", []))
