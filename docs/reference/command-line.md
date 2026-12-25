@@ -167,6 +167,15 @@ exchange_migrate lift loads.gamut loads.nc loads-study-1 > loads.tsv
 `inspect` changes nothing. Items marked `preserved` or `mapped` carry
 over. A `source` item, such as the original file ID, stays with the
 original and appears in the receipt. Any `blocked` item prevents conversion.
+Two causes are common:
+
+- The file names the files it came from: `trained_on` in a model file, or
+  `evaluated_from` in a study that holds a model's results. `gamut/2` does
+  not carry them.
+- A label's table holds a name that `gamut/2` does not allow. A name holds
+  only ASCII letters, digits, `_`, `-`, `.` and `+`, and starts with a
+  letter, a digit or `_`. A space or `/` blocks the conversion, as in
+  `k-omega SST`.
 
 `lift` writes a new `gamut/2` file under the ID you give and prints a
 receipt. Keep the original. `restore` checks both files against the
