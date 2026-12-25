@@ -28,11 +28,14 @@ alone, under --json too.
 from __future__ import annotations
 
 import argparse
+import codecs
 import contextlib
 import ctypes
 import csv
 import errno
 import functools
+import glob
+import io
 import json
 import os
 import re
@@ -40,6 +43,7 @@ import signal
 import sys
 import tempfile
 import threading
+import time
 from collections import Counter
 from collections.abc import Iterator
 from typing import Any
@@ -50,6 +54,7 @@ from . import _lib, exchange
 from ._lib import GamutError
 from ._study import create, open as open_file
 from ._files import append as gamut_append, extract as gamut_extract
+from ._exchange import safe_message
 from . import _notice
 from ._notice import set_marking_notice, shown as _text
 from ._validate import validate
@@ -100,6 +105,9 @@ class Problems(Exception):
     def __init__(self, problems: list[tuple[str, str]]) -> None:
         super().__init__("; ".join(f"{k}: {m}" for k, m in problems))
         self.problems = problems
+
+    def __reduce__(self) -> tuple[Any, ...]:      # for a worker process, as GamutError's
+        return type(self), (self.problems,)
 
 
 def _emit(args: argparse.Namespace, doc: dict, text: str) -> None:
@@ -159,7 +167,7 @@ def _exchange_opener(path: str) -> Any:
 def _refusal(e: exchange.ExchangeError) -> str:
     """A gamut/2 refusal on one line: its rule, what it concerns and why."""
     where = exchange.safe(e.path) or "(file)"
-    return f"{exchange.safe(e.rule)} {where}: {exchange.safe(e.message)}".lstrip()
+    return f"{exchange.safe(e.rule)} {where}: {safe_message(e.message)}".lstrip()
 
 
 def _exchange_operations(operations: list) -> list[dict]:
@@ -710,15 +718,23 @@ def _checked(doc: dict, base: str, appending: bool) -> list[tuple[str, str]]:
         return [("document", _what_failed(e))]
 
 
+def _read_text(path: str) -> str:
+    """The text of a document or a table: UTF-8, or UTF-16 with a byte order
+    mark, as `>` in Windows PowerShell writes it."""
+    with open(path, "rb") as fh:
+        raw = fh.read()
+    utf16 = raw.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE))
+    return raw.decode("utf-16" if utf16 else "utf-8-sig")
+
+
 def _csv_lines(path: str) -> list[tuple[int, list[str]]]:
     """A CSV's lines but the blank ones, each with the number it has in an editor."""
     lines, number = [], 1
-    with open(path, newline="", encoding="utf-8-sig") as fh:      # Excel marks its UTF-8
-        reader = csv.reader(fh)
-        for cells in reader:
-            if cells:
-                lines.append((number, cells))
-            number = reader.line_num + 1
+    reader = csv.reader(io.StringIO(_read_text(path), newline=""))
+    for cells in reader:
+        if cells:
+            lines.append((number, cells))
+        number = reader.line_num + 1
     return lines
 
 
@@ -1112,6 +1128,9 @@ def _is_study(path: str) -> bool:
 def cmd_append(args: argparse.Namespace) -> int:
     """--json: {"appended": FILE, "rows": n}"""
     sources = args.document
+    if os.name == "nt":                           # whose shells leave wildcards to the program
+        sources = [f for given in sources
+                   for f in ([given] if os.path.exists(given) else sorted(glob.glob(given)) or [given])]
     if len(sources) > 1 and not all(map(_is_study, sources)):
         raise _Usage("", "several sources are study files; a JSON document is "
                          "appended on its own")
@@ -1156,6 +1175,7 @@ def cmd_append(args: argparse.Namespace) -> int:
     # Everything is read and checked before the file is opened to add runs,
     # which changes its bytes: the runs whole, then the marking's checks,
     # made by the core on the file open to read (E27, or a stated marking's).
+    before = None
     try:
         with open_file(args.file) as f:
             _rows_kept(f, "appending")
@@ -1175,6 +1195,7 @@ def cmd_append(args: argparse.Namespace) -> int:
 
             n, columns, arrays, points, cells = _rows(doc, base, _file_kinds(f), f._mesh_kind,
                                                       f._per, stored, os.path.basename(args.file))
+            before = f.row_count
             try:
                 _lib.call("gamut_check_marking", f._handle(), _lib.b(doc.get("portion_marking")),
                           _lib.b(args.marking))
@@ -1197,6 +1218,11 @@ def cmd_append(args: argparse.Namespace) -> int:
     except Problems as e:
         return _report_problems(args, e.problems)
     except GamutError:
+        raise
+    except KeyboardInterrupt as e:                # in a program that calls `main`, once the core has finished
+        with contextlib.suppress(GamutError), open_file(args.file) as f:
+            if before is not None and f.row_count > before:
+                e.add_note(f"{n} rows were already added to {args.file}; do not append them again")
         raise
     except Exception as e:      # as for build: the document's
         return _report_problems(args, [("document", _what_failed(e))])
@@ -1245,8 +1271,7 @@ def _document(path: str) -> Any:
         return dict(pairs)
 
     try:
-        with open(path, encoding="utf-8-sig") as fh:
-            doc = json.load(fh, object_pairs_hook=once)
+        doc = json.loads(_read_text(path), object_pairs_hook=once)
     except OSError as e:
         raise GamutError("", f"cannot read {path}: {e.strerror}", path) from None
     except RecursionError:
@@ -1488,6 +1513,22 @@ def _mode(path: str) -> int:
         return 0o666 & ~mask
 
 
+def _replace(tmp: str, target: str, out: str) -> None:
+    """Moves a finished output into place. Windows neither moves nor replaces a
+    file another program has open: one that only looks at it, as a virus
+    scanner does, is given a few seconds, as the core gives it."""
+    for _ in range(50):
+        try:
+            return os.replace(tmp, target)
+        except PermissionError:
+            if os.name != "nt" or os.path.isdir(target) or \
+                    os.path.exists(target) and not os.access(target, os.W_OK):
+                raise
+        time.sleep(0.1)
+    raise _Usage("", f"{out} is open in another program, so it was not written; close it there and "
+                     "try again", out)
+
+
 def cmd_get(args: argparse.Namespace) -> int:
     """--json: {"wrote": OUT, "names": [...], "rows": n, "shape": {name: [...]},
     "units": {name: units}}"""
@@ -1532,14 +1573,17 @@ def cmd_get(args: argparse.Namespace) -> int:
     # Written beside the output and moved into place, so a failure leaves
     # the output as it was.
     target = os.path.realpath(out)                # a link stays one
-    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(target), suffix=ext)
-    os.close(fd)
+    tmp = ""
     try:
+        fd, tmp = tempfile.mkstemp(dir=os.path.dirname(target), suffix=ext)
+        os.close(fd)
         _write(tmp, ext, data, ids)
         if os.name != "nt":                       # mkstemp's own mode shuts out every other user
             with contextlib.suppress(OSError):    # a mount that keeps no modes
                 os.chmod(tmp, _mode(target))
-        os.replace(tmp, target)
+        _replace(tmp, target, out)
+    except OSError as e:
+        raise OSError(e.errno, e.strerror or str(e), out) from None    # not the file beside it
     finally:
         if os.path.exists(tmp):
             os.remove(tmp)

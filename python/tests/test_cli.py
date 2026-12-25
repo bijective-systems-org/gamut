@@ -4,6 +4,7 @@ files, build, inspect with --json, extract data to files."""
 from __future__ import annotations
 
 import csv
+import errno
 import json
 import os
 import subprocess
@@ -13,7 +14,7 @@ import numpy as np
 import pytest
 
 import gamut
-from gamut import cli
+from gamut import _study, cli
 from _model_types import legacy_nearest
 
 
@@ -856,6 +857,101 @@ def test_tables_are_utf_8_whatever_the_machines_encoding(tmp_path):
     assert done.returncode == 1 and "runs.csv is not UTF-8 text" in done.stderr
 
 
+@pytest.mark.parametrize("encoding", ["utf-16", "utf-16-be", "utf-8-sig"])
+def test_a_document_and_its_runs_as_windows_powershell_writes_them(tmp_path, capsys, encoding):
+    mark = "\ufeff" if encoding == "utf-16-be" else ""
+    (tmp_path / "runs.csv").write_bytes((mark + "a,place\r\n1,Z\u00fcrich\r\n").encode(encoding))
+    doc = {"writer": "t", "parameters": {"a": "1"}, "labels": {"place": "categorical"}, "runs": "runs.csv"}
+    (tmp_path / "d.json").write_bytes((mark + json.dumps(doc, indent=1).replace("\n", "\r\n")).encode(encoding))
+    p = str(tmp_path / "s.gamut")
+    code, _, err = run(capsys, "build", str(tmp_path / "d.json"), "-o", p)
+    assert code == 0, err
+    with gamut.open(p) as s:
+        assert s.get_label("place").tolist() == ["Z\u00fcrich"]
+
+
+@pytest.mark.parametrize("pattern", ["parts/*.gamut", "parts/part_[01].gamut"])
+def test_append_takes_the_files_a_wildcard_names(tmp_path, capsys, monkeypatch, pattern):
+    """The guide's own command: the shells of Windows hand the pattern over as it is."""
+    (tmp_path / "parts").mkdir()
+    for name, values in (("study", [9.0]), ("parts/part_1", [1.0, 2.0]), ("parts/part_0", [0.0])):
+        with gamut.create(str(tmp_path / f"{name}.gamut"), writer="t", parameters={"a": "1"}) as s:
+            s.add_runs({"a": values})
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(os, "name", "nt")
+    code, out, err = run(capsys, "append", "study.gamut", pattern.replace("/", os.sep))
+    assert code == 0 and "appended 3 runs from 2 files" in out, err
+    with gamut.open("study.gamut") as s:
+        assert s.get_parameter("a").tolist() == [9.0, 0.0, 1.0, 2.0]      # in the order of their names
+    code, _, err = run(capsys, "append", "study.gamut", "other/*.gamut")
+    assert code == 1 and 'there is no file "other/*.gamut"' in err
+
+
+@pytest.mark.parametrize("closed", [False, True])
+def test_an_output_open_in_another_program_is_waited_for_and_named(tmp_path, capsys, monkeypatch, closed):
+    """A table open in Excel, which the refusal called by the temporary file's name; or one
+    that a virus scanner looks at, and closes."""
+    m, out = str(tmp_path / "m.gamut"), tmp_path / "table.csv"
+    _zoned(m)
+    out.write_text("old")
+    other, waits, replace = open(out), [], os.replace
+
+    def wait(seconds):
+        waits.append(seconds)
+        if closed:
+            other.close()
+
+    def refused(src, dst):                        # as Windows does while the file is open
+        if not other.closed:
+            raise PermissionError(errno.EACCES, "Access is denied", src, None, dst)
+        replace(src, dst)
+
+    if os.name != "nt":
+        monkeypatch.setattr(os, "name", "nt")
+        monkeypatch.setattr(os, "replace", refused)
+    monkeypatch.setattr(cli.time, "sleep", wait)
+    with other:
+        code, _, err = run(capsys, "get", m, "x", "-o", str(out), "--force")
+    if closed:
+        assert code == 0 and len(waits) == 1 and out.read_text().startswith("row,x"), err
+    else:
+        assert code == 2 and f"{out} is open in another program" in err and sum(waits) == pytest.approx(5)
+        assert out.read_text() == "old"
+    assert sorted(os.listdir(tmp_path)) == ["m.gamut", "table.csv"]
+
+
+def test_a_new_output_a_virus_scanner_looks_at_is_waited_for(tmp_path, capsys, monkeypatch):
+    m, out = str(tmp_path / "m.gamut"), tmp_path / "table.csv"
+    _zoned(m)
+    waits, replace = [], os.replace
+
+    def refused(src, dst):                        # the new file itself is open for a moment
+        if not waits:
+            raise PermissionError(errno.EACCES, "The process cannot access the file", src, None, dst)
+        replace(src, dst)
+
+    monkeypatch.setattr(os, "name", "nt")
+    monkeypatch.setattr(os, "replace", refused)
+    monkeypatch.setattr(cli.time, "sleep", waits.append)
+    assert run(capsys, "get", m, "x", "-o", str(out))[0] == 0
+    assert len(waits) == 1 and out.read_text().startswith("row,x")
+
+
+def test_an_output_that_cannot_be_written_is_named_as_given(tmp_path, capsys, monkeypatch):
+    m = str(tmp_path / "m.gamut")
+    _zoned(m)
+    out = str(tmp_path / "none" / "x.csv")
+    code, _, err = run(capsys, "get", m, "x", "-o", out)
+    assert code == 2 and err.startswith(f"error: {out}: ")
+
+    def full(*_):
+        raise OSError("400 requested and 0 written")          # NumPy's, on a full disk
+    monkeypatch.setattr(cli, "_write", full)
+    out = str(tmp_path / "x.npy")
+    code, _, err = run(capsys, "get", m, "x", "-o", out)
+    assert code == 2 and err == f"error: {out}: 400 requested and 0 written\n"
+
+
 @pytest.mark.skipif(os.name == "nt", reason="POSIX permissions and links")
 def test_an_output_has_the_permissions_of_a_new_file_or_the_one_it_replaces(tmp_path, capsys):
     m, out = str(tmp_path / "m.gamut"), tmp_path / "x.csv"
@@ -987,6 +1083,30 @@ print("status", cli.main(["append", {p!r}, {q!r}]))
     done = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, env=dict(os.environ))
     assert done.returncode == 0 and "status 130" in done.stdout, done.stderr
     assert "1 rows were already added" in done.stderr
+
+
+def test_an_interrupted_append_of_a_document_says_the_runs_were_added(tmp_path, capsys, monkeypatch):
+    p = str(tmp_path / "p.gamut")
+    with gamut.create(p, writer="t", parameters={"a": {"units": "1"}}) as s:
+        s.add_run({"a": 1.0})
+    (tmp_path / "r.csv").write_text("a\n2\n3\n")
+    (tmp_path / "d.json").write_text(json.dumps({"runs": "r.csv"}))
+    call = _study.call
+
+    def interrupted(moment):                      # as Python does with a Ctrl-C while the core works
+        def work(name, *args, **kw):
+            call(name, *args, **kw)
+            if name == moment:
+                raise KeyboardInterrupt
+        return work
+
+    for moment, runs in (("gamut_batch_begin", 1), ("gamut_batch_commit", 3)):
+        monkeypatch.setattr(_study, "call", interrupted(moment))
+        code, _, err = run(capsys, "append", p, str(tmp_path / "d.json"))
+        monkeypatch.setattr(_study, "call", call)
+        with gamut.open(p) as r:
+            assert (code, r.row_count) == (130, runs)
+        assert ("2 rows were already added" in err) is (runs == 3), err
 
 
 def test_a_report_goes_to_any_object_that_can_be_written_to(tmp_path, monkeypatch, capsys):

@@ -12,6 +12,7 @@ import numpy as np
 import pytest
 
 import gamut
+from gamut import _lib
 
 posix = pytest.mark.skipif(os.name == "nt", reason="fork, flock and file owners are POSIX's")
 forks = pytest.mark.skipif(not hasattr(os, "fork"), reason="needs os.fork")
@@ -343,6 +344,70 @@ for rep in range(30):
         assert r.row_count == sum(done) and (r.get_parameter("a") == r.get_scalar("b")).all()
 """
     subprocess.run([sys.executable, "-c", script, str(tmp_path)], check=True, timeout=120)
+
+
+def test_closing_waits_for_the_reads_of_other_threads(tmp_path):
+    """The core freed the file under a read, which ended the process; a read that comes later is refused."""
+    script = """
+import sys, threading, gamut
+sys.setswitchinterval(1e-6)
+p = f"{sys.argv[1]}/s.gamut"
+with gamut.create(p, writer="t", parameters={"a": "1"}, labels={"s": "group"}, scalars={"y": "1"}) as s:
+    s.add_runs({"a": [float(i) for i in range(200)], "s": ["x"] * 200, "y": [1.0] * 200})
+    s.notes["n"] = 1
+    s.set_private("k", b"v")
+for rep in range(30):
+    s = gamut.open(p)
+    reads = [lambda: s.get_scalar("y"), lambda: s.get_label("s"), lambda: s.select("a > 1"), lambda: s.names("labels"),
+             lambda: s.notes, lambda: s.addons, lambda: s.kind, lambda: s.private_names(), lambda: s.get_private("k"),
+             lambda: s.related("y"), lambda: s.categories("s"), lambda: s.table()]
+    said = []
+    def work(k):
+        try:
+            while True:
+                reads[k % len(reads)]()
+                k += 1
+        except gamut.GamutError as e:
+            said.append(str(e))
+    threads = [threading.Thread(target=work, args=(k,)) for k in range(4)]
+    for t in threads:
+        t.start()
+    s.close()
+    for t in threads:
+        t.join()
+    assert said == [f"{p} is closed"] * 4, said
+"""
+    subprocess.run([sys.executable, "-c", script, str(tmp_path)], check=True, timeout=120)
+
+
+def test_a_long_read_holds_only_its_own_study(tmp_path, monkeypatch):
+    slow, other = table(tmp_path / "slow.gamut", 3), table(tmp_path / "other.gamut", 3)
+    reading, go_on, got = threading.Event(), threading.Event(), []
+    read = _lib.read
+
+    def held(handle, *args):
+        if handle is s._h:
+            reading.set()
+            assert go_on.wait(60)
+        return read(handle, *args)
+
+    monkeypatch.setattr(_lib, "read", held)
+    with gamut.open(slow) as s, gamut.open(other) as r, gamut.open(table(tmp_path / "w.gamut"), "a") as w:
+        long = threading.Thread(target=lambda: got.append(s.get_scalar("y").tolist()))
+        long.start()
+        assert reading.wait(60)
+
+        def work():
+            got.append(r.get_scalar("a").tolist())
+            w.add_run({"a": 5.0, "y": 50.0})
+        beside = threading.Thread(target=work)
+        beside.start()
+        beside.join(60)
+        done = not beside.is_alive()
+        go_on.set()
+        long.join()
+        beside.join()
+    assert done and got == [[0.0, 1.0, 2.0], [0.0, 10.0, 20.0]]
 
 
 def test_a_constant_and_a_models_array_never_written_are_found(tmp_path):

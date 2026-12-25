@@ -5,6 +5,9 @@ computes no model."""
 from __future__ import annotations
 
 import os
+import shutil
+import subprocess
+import sys
 import warnings
 
 import numpy as np
@@ -1013,3 +1016,39 @@ def test_model_numbers_come_in_alphabetical_order(tmp_path):
         numbers = f.model_numbers("m")
     assert numbers["layers"] == layers and list(numbers["layers"]) == ["layer0", "layer10", "layer2"]
     assert numbers["order"] == list(layers)
+
+
+def _one_model(path):
+    gamut.register_model_type(Affine)
+    with gamut.create_model(path, writer="t", parameters={"a": {"units": "1", "lower": 0, "upper": 1}},
+                            scalars={"y": {"units": "1", "model": "fit", "output": "y"}}) as s:
+        s.add_model("fit", Affine("a", {"y": (0.0, 10.0)}), ["a"])
+    return path
+
+
+def test_an_answer_never_closed_ends_quietly(tmp_path):
+    """Windows removes no open file, and the program ended with a traceback after its results."""
+    model, scratch = _one_model(str(tmp_path / "m.gamut")), tmp_path / "scratch"
+    scratch.mkdir()
+    script = f"""
+import sys, tempfile, gamut
+sys.path.insert(0, {os.path.dirname(__file__)!r})
+from _model_types import Affine
+tempfile.tempdir = {str(scratch)!r}
+gamut.register_model_type(Affine)
+answer = gamut.evaluate({model!r}, {{"a": [0.5]}})
+print(answer.get_scalar("y").tolist())
+"""
+    said = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True)
+    assert (said.returncode, said.stdout.split(), said.stderr) == (0, ["[5.0]"], "")
+    assert os.listdir(scratch) == []
+
+
+def test_an_answer_whose_file_another_program_holds_closes(tmp_path):
+    """On Windows its folder cannot go then, which is no failure of the answer."""
+    model = _one_model(str(tmp_path / "m.gamut"))
+    with gamut.evaluate(model, {"a": [0.25, 0.5]}) as answer:
+        other = open(answer.path, "rb")
+        assert answer.get_scalar("y").tolist() == [2.5, 5.0]
+    other.close()
+    shutil.rmtree(os.path.dirname(answer.path), ignore_errors=True)

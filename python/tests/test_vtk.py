@@ -588,12 +588,50 @@ def test_an_export_that_cannot_write_a_file_whole_fails_and_names_it(tmp_path, c
     assert not os.path.lexists(folder / name)
 
 
-def test_a_vtu_is_the_file_pyvista_saves(tmp_path):
+def test_a_vtu_reads_as_the_file_pyvista_saves(tmp_path):
     path = square_study(tmp_path / "s.gamut", {"p": {"units": "Pa"}})
     gamut_vtk.export_study(path, str(tmp_path / "out"))
     with gamut.open(path) as s:
         gamut_vtk.to_pyvista(s, 0).save(tmp_path / "saved.vtu")
-    assert (tmp_path / "out" / "run_000000.vtu").read_bytes() == (tmp_path / "saved.vtu").read_bytes()
+    ours, saved = pv.read(tmp_path / "out" / "run_000000.vtu"), pv.read(tmp_path / "saved.vtu")
+    assert ours == saved and ours.points.dtype == saved.points.dtype      # the bytes differ by VTK's version
+    assert {k: v.dtype for k, v in ours.point_data.items()} == {k: v.dtype for k, v in saved.point_data.items()}
+
+
+def test_a_run_vtk_cannot_write_is_named(tmp_path, monkeypatch):
+    path = square_study(tmp_path / "s.gamut", {"p": {"units": "Pa"}})
+
+    class Fails(gamut_vtk.vtkXMLUnstructuredGridWriter):
+        def Write(self):
+            return 0
+
+    monkeypatch.setattr(gamut_vtk, "vtkXMLUnstructuredGridWriter", Fails)
+    with pytest.raises(gamut_vtk.Problems, match="run_000000.vtu: VTK could not write this run"):
+        gamut_vtk.export_study(path, str(tmp_path / "out"))
+    assert os.listdir(tmp_path / "out") == []
+
+
+def test_an_export_on_windows_makes_every_file_it_reports(tmp_path, monkeypatch):
+    """Windows keeps "M0.8:a2.vtu" out of sight in an empty file "M0.8"."""
+    files = ["M0.8:a2.vtu", "M0.8:a4.vtu", "what?.vtu", "ends in a dot..vtu"]
+    path = square_study(tmp_path / "s.gamut", {"p": {"units": "Pa"}}, files=files, n=4)
+    out = tmp_path / "out"
+    monkeypatch.setattr(os, "name", "nt")
+    report = gamut_vtk.export_study(path, str(out))
+    assert report["files"] == ["M0.8_a2.vtu", "M0.8_a4.vtu", "what_.vtu", "ends in a dot..vtu"]
+    assert sorted(os.listdir(out)) == sorted([*report["files"], "parameters.csv", "fields.csv"])
+
+
+def test_a_table_that_spells_a_file_in_other_letters(tmp_path):
+    folder = tmp_path / "runs"
+    fill_tables(str(folder), write_runs(str(folder), 3))
+    apart = not os.path.exists(folder / "RUN_001.vtu")
+    if apart:                                     # where letters count it is another file
+        shutil.copy(folder / "run_001.vtu", folder / "RUN_001.vtu")
+    table = folder / "parameters.csv"
+    table.write_text(table.read_text().replace("run_001", "RUN_001").replace("run_002.vtu,0.8,clean\n", ""))
+    left = gamut_vtk.import_folder(str(folder), str(tmp_path / "s.gamut"))["left_out"]
+    assert left == ["run_001.vtu"] * apart + ["run_002.vtu"]
 
 
 def test_a_home_folder_path_is_one_place_for_every_file(tmp_path, monkeypatch):

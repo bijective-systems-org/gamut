@@ -83,6 +83,9 @@ class Problems(Exception):
         super().__init__("\n".join(problems))
         self.problems = problems
 
+    def __reduce__(self) -> tuple[Any, ...]:      # for a worker process, as GamutError's
+        return type(self), (self.problems,)
+
 
 # --- the PyVista bridge -----------------------------------------------------------------
 
@@ -142,7 +145,7 @@ def _table_text(rows: list[list[str]]) -> bytes:
     return text.getvalue().encode("utf-8")
 
 
-def _vtu(grid: Any) -> bytes:
+def _vtu(grid: Any, name: str) -> bytes:
     """A grid as the .vtu file `save` writes. Made in memory: on a full disk
     VTK's own writer reports success or ends the process."""
     writer = vtkXMLUnstructuredGridWriter()
@@ -150,7 +153,8 @@ def _vtu(grid: Any) -> bytes:
     writer.SetDataModeToBinary()
     writer.SetCompressorTypeToZLib()
     writer.SetWriteToOutputString(True)
-    writer.Write()
+    if not writer.Write():
+        raise Problems([f"{name}: VTK could not write this run"])
     return writer.GetOutputString().encode("utf-8")
 
 
@@ -405,7 +409,10 @@ def import_folder(folder: str, out: str, parameters: str | None = None,
         raise Problems(problems)
     files, missed = _in_folder(folder, parameters, files)
     problems += missed
-    left_out = sorted(set(found) - {os.path.basename(f) for f in files})
+    # A name given in other letters is a file's own where the disk ignores case.
+    imported = {os.path.basename(f) for f in files}
+    respelled = {f.casefold() for f in imported - set(found) if os.path.exists(os.path.join(folder, f))}
+    left_out = [f for f in found if f not in imported and f.casefold() not in respelled]
     field_units = read_fields(fields)
 
     # Columns: parameters (numbers) and labels (text), unless a role says.
@@ -672,9 +679,11 @@ def export_study(path: str, folder: str) -> dict[str, Any]:
         stems = [os.path.splitext(os.path.basename(str(table["file"][row])))[0]
                  if has_file and str(table["file"][row]) else f"run_{ids[row]:06d}"
                  for row in range(study.row_count)]
+        if os.name == "nt":                       # which refuses these, or keeps "a:b" out of sight in "a"
+            stems = [re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", stem) for stem in stems]
         names = _file_names(stems, ids)
         for row, name in enumerate(names):
-            _written(os.path.join(folder, name), _vtu(to_pyvista(study, row)))
+            _written(os.path.join(folder, name), _vtu(to_pyvista(study, row), name))
         cols = params + labels
         _written(os.path.join(folder, "parameters.csv"), _table_text([
             ["file"] + cols,

@@ -204,8 +204,9 @@ class ModelFile(Study):
         handle = _to_tree(numbers)
         try:
             names = _lib.texts(inputs)
-            call("gamut_add_model", self._handle(), b(id), b(model.type), _lib.string_array(names),
-                 len(names), handle, b(repr or ""))
+            with self._turn:
+                call("gamut_add_model", self._handle(), b(id), b(model.type), _lib.string_array(names),
+                     len(names), handle, b(repr or ""))
         finally:
             _lib._lib.gamut_tree_free(handle)
 
@@ -428,7 +429,10 @@ def evaluate(model_path: str, inputs: Mapping[str, Any], path: str | None = None
         # converts values and calls each model's registered type.
         out_path, temporary, directory = path, path is None, None
         if temporary:
-            directory = tempfile.TemporaryDirectory(prefix="gamut-evaluate-")
+            # Python empties the folder of an answer never closed as it ends,
+            # before the answer lets go of its file, which Windows refuses:
+            # the answer removes both.
+            directory = tempfile.TemporaryDirectory(prefix="gamut-evaluate-", ignore_cleanup_errors=True)
             out_path = os.path.join(directory.name, "result.gamut")
         ev = ctypes.c_void_p()
         try:
