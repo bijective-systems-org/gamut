@@ -1189,7 +1189,8 @@ def fixed_mesh(root):
 
 
 def tables():
-    with tempfile.TemporaryDirectory() as tmp:
+    # A folder's name in letters that a Windows code page lacks.
+    with tempfile.TemporaryDirectory(prefix="Zürich 東京 ") as tmp:
         d = Path(tmp)
         src, src2, target, copy = d / "source.nc", d / "other.nc", d / "target.nc", d / "copy.nc"
         make(src)

@@ -10,12 +10,10 @@
 #include <vector>
 
 #include "types.hpp"
+#include "held.hpp"
 
 #if defined(_WIN32)
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
+#include <aclapi.h>
 #else
 #include <fcntl.h>
 #include <sys/file.h>
@@ -82,12 +80,34 @@ std::string sync_path(const std::string& path) {
 }
 
 #if defined(_WIN32)
+// Gives the copy the file's own list of who may do what, where the system
+// lets this user: a new file has its folder's.
+void keep_access(const std::wstring& from, std::wstring to) {
+  PACL list = nullptr;
+  PSECURITY_DESCRIPTOR held = nullptr;
+  if (::GetNamedSecurityInfoW(from.c_str(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, nullptr, nullptr,
+                              &list, nullptr, &held) != ERROR_SUCCESS) {
+    return;
+  }
+  SECURITY_DESCRIPTOR_CONTROL control = 0;
+  DWORD revision = 0;
+  if (::GetSecurityDescriptorControl(held, &control, &revision)) {
+    const bool own = (control & SE_DACL_PROTECTED) != 0;   // takes nothing from the folder
+    (void)::SetNamedSecurityInfoW(&to[0], SE_FILE_OBJECT,
+                                  DACL_SECURITY_INFORMATION | (own ? PROTECTED_DACL_SECURITY_INFORMATION
+                                                                   : UNPROTECTED_DACL_SECURITY_INFORMATION),
+                                  nullptr, nullptr, list, nullptr);
+  }
+  ::LocalFree(held);
+}
+
 void copy_file(const std::string& src, const std::string& dst) {
   std::error_code ec;
   const fs::path from = fs::u8path(src), to = fs::u8path(dst);
   fs::copy_file(from, to, fs::copy_options::none, ec);
   if (!ec) fs::permissions(to, fs::status(from, ec).permissions(), ec);
   if (ec) cannot_copy(src, dst, ec.message());
+  keep_access(from.wstring(), to.wstring());
 }
 #else
 // Gives the copy open as `fd` its original's group, its owner where the
@@ -264,41 +284,30 @@ std::string AppendSession::publish() {
     return Error("", "cannot " + what + ": " + why + "; \"" + target_ +
                          "\" is unchanged: close again to retry, or give up and leave it as it was");
   };
-  std::string why;
 #if defined(_WIN32)
   const std::wstring from = fs::u8path(copy_path_).wstring();
   const std::wstring to = fs::u8path(target_).wstring();
-  HANDLE h = ::CreateFileW(from.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
-                           FILE_ATTRIBUTE_NORMAL, nullptr);
-  const bool synced = h != INVALID_HANDLE_VALUE && ::FlushFileBuffers(h);
-  if (!synced) why = std::system_category().message(static_cast<int>(::GetLastError()));
-  if (h != INVALID_HANDLE_VALUE) ::CloseHandle(h);
-  if (!synced) throw unchanged("write the appended copy to disk", why);
+  DWORD error = flush_error(from);
+  if (error != 0) throw unchanged("write the appended copy to disk", windows_reason(error));
   // A reader holding the file open blocks the rename while it does.
-  for (int attempt = 0; attempt < 50; ++attempt) {
-    if (::MoveFileExW(from.c_str(), to.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-      why.clear();
-      break;
-    }
-    const DWORD e = ::GetLastError();
-    why = std::system_category().message(static_cast<int>(e));
-    if (e != ERROR_SHARING_VIOLATION && e != ERROR_ACCESS_DENIED) break;
-    why += " (Windows also refuses while another program has the file open)";
-    ::Sleep(100);
-  }
-  if (!why.empty()) throw unchanged("replace the file with its appended copy", why);
+  error = error_after_waiting([&] {
+    return ::MoveFileExW(from.c_str(), to.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+  });
+  if (error != 0) throw unchanged("replace the file with its appended copy", windows_reason(error));
   published_ = true;
   release();
   return {};
 #else
-  why = sync_path(copy_path_);
+  // Named now: once the file is replaced, nothing may be refused.
+  const std::string folder = fs::u8path(target_).parent_path().u8string();
+  std::string why = sync_path(copy_path_);
   if (!why.empty()) throw unchanged("write the appended copy to disk", why);
   if (::rename(copy_path_.c_str(), target_.c_str()) != 0) {
     throw unchanged("replace the file with its appended copy", os_error());
   }
   published_ = true;
   release();
-  why = sync_path(fs::u8path(target_).parent_path().u8string());
+  why = sync_path(folder);
   if (why.empty()) return {};
   return "the runs were added to \"" + target_ + "\", but its folder could not be written to "
          "disk: " + why + "; after a power failure the file may be as it was before";

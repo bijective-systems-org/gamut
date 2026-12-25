@@ -76,11 +76,16 @@ def test_a_closed_file_opens_while_a_forked_child_runs(tmp_path):
         os.waitpid(pid, 0)
 
 
-@posix
-def test_a_file_still_being_written_is_said_to_be(tmp_path):
+@pytest.mark.parametrize("mode", ["create", "append"])
+def test_a_file_still_being_written_is_said_to_be(tmp_path, mode):
     p = str(tmp_path / "s.gamut")
-    s = gamut.create(p, writer="t", parameters=A)
-    s.add_run({"a": 1.0})
+    if mode == "create":
+        s = gamut.create(p, writer="t", parameters=A)
+        s.add_run({"a": 1.0})
+    else:                                # the copy, whose name says little to who finds it
+        s = gamut.open(table(p), "a")
+        s.add_run({"a": 1.0, "y": 1.0})
+        p = str(next(f for f in tmp_path.iterdir() if ".appending-" in f.name))
     script = "import gamut, sys\ntry: gamut.open(sys.argv[1])\nexcept gamut.GamutError as e: print(e)"
     says = subprocess.run([sys.executable, "-c", script, p], capture_output=True, text=True).stdout
     assert "is still being written" in says, says
@@ -429,25 +434,33 @@ def test_one_file_more_than_a_process_may_open_says_so(tmp_path):
 
 
 KILLED = """
-import gamut, numpy as np, os, signal, sys
+import gamut, numpy as np, sys
 mesh = dict(mesh="shared", per="fixed", fields={"p": "Pa"}, coordinates={"units": "m", "axes": 2}) if sys.argv[2] == "mesh" else {}
 s = gamut.create(sys.argv[1], writer="t", parameters={"a": "1"}, **mesh)
 if mesh:
     s.set_mesh(np.random.rand(500, 2))
 for i in range(int(sys.argv[3])):
     s.add_run({"a": i}, **({"fields": {"p": np.random.rand(500)}} if mesh else {}))
-os.kill(os.getpid(), signal.SIGKILL)
+print("ready", flush=True)
+sys.stdin.read()
 """
 
 
-@posix
+def stopped(path, kind="table", runs=1):
+    """A file whose program ends before it closes it, as at a job's time limit."""
+    with subprocess.Popen([sys.executable, "-c", KILLED, path, kind, str(runs)],
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
+        assert child.stdout.readline().strip() == b"ready"
+        child.kill()
+    return path
+
+
 @pytest.mark.parametrize("kind", ["table", "mesh"])
 @pytest.mark.parametrize("runs", [0, 1, 300, 5000])
 def test_a_file_whose_program_was_stopped_says_so(tmp_path, kind, runs):
     """It was "not an HDF5 file" or named a rule of the other format; a job that ran out of time
     leaves one, and whoever finds it needs to know that it can go."""
-    p, q = str(tmp_path / "s.gamut"), table(tmp_path / "q.gamut")
-    subprocess.run([sys.executable, "-c", KILLED, p, kind, str(runs)], check=False)
+    p, q = stopped(str(tmp_path / "s.gamut"), kind, runs), table(tmp_path / "q.gamut")
     says = "is not finished: .*delete the file and run the job again"
     for use in (gamut.open, lambda path: gamut.open(path, "a"), lambda path: gamut.append(q, path),
                 lambda path: gamut.append(path, q)):
@@ -459,6 +472,23 @@ def test_a_file_whose_program_was_stopped_says_so(tmp_path, kind, runs):
         with pytest.raises(gamut.exchange.ExchangeError, match=says) as e:
             read(p)
         assert e.value.rule == "X1"
+
+
+def test_a_reader_of_an_unfinished_file_is_not_taken_for_its_writer(tmp_path):
+    p = stopped(str(tmp_path / "s.gamut"))
+    with open(p, "rb") as f:             # the lock that a program reading the file takes
+        if os.name == "nt":
+            import ctypes
+            import msvcrt
+            from ctypes import wintypes
+            lock = ctypes.WinDLL("kernel32", use_last_error=True).LockFileEx
+            lock.argtypes = [wintypes.HANDLE] + [wintypes.DWORD] * 4 + [ctypes.c_void_p]
+            assert lock(msvcrt.get_osfhandle(f.fileno()), 1, 0, 0xffffffff, 0xffffffff, ctypes.create_string_buffer(32))
+        else:
+            import fcntl
+            fcntl.flock(f, fcntl.LOCK_SH)
+        with pytest.raises(gamut.GamutError, match="is not finished"):
+            gamut.open(p)
 
 
 def test_a_cut_or_damaged_file_is_not_called_unfinished(tmp_path):
@@ -474,7 +504,6 @@ def test_a_cut_or_damaged_file_is_not_called_unfinished(tmp_path):
         assert "finished" not in str(e.value) and "as an HDF5 file" in str(e.value)
 
 
-@posix
 def test_a_file_still_being_written_without_file_locks_is_not_called_damaged(tmp_path):
     """HDF5_USE_FILE_LOCKING=FALSE, as clusters set it: nothing tells a writer from a stopped one."""
     p = str(tmp_path / "s.gamut")

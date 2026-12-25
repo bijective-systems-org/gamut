@@ -15,14 +15,11 @@
 #include <vector>
 
 #include "contract.hpp"
+#include "h5.hpp"
+#include "held.hpp"
 #include "types.hpp"
 
-#if defined(_WIN32)
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
+#if !defined(_WIN32)
 #include <fcntl.h>
 #include <unistd.h>
 #endif
@@ -210,23 +207,22 @@ void before_publication(const std::string& path, const fs::path& staged, Step st
 #if defined(_WIN32)
 std::wstring wide(const std::string& path) { return fs::u8path(path).wstring(); }
 
-std::string os_error(DWORD e) { return std::system_category().message(static_cast<int>(e)); }
-
 void flush_staged(const std::string& staged) {
-  HANDLE h = ::CreateFileW(wide(staged).c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr,
-                           OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-  const bool ok = h != INVALID_HANDLE_VALUE && ::FlushFileBuffers(h);
-  const DWORD e = ok ? 0 : ::GetLastError();
-  if (h != INVALID_HANDLE_VALUE) ::CloseHandle(h);
-  if (!ok) throw Error("", "cannot write " + quote_path(staged) + " to disk: " + os_error(e));
+  const DWORD e = internal::flush_error(wide(staged));
+  if (e != 0) {
+    throw Error("", "cannot write " + quote_path(staged) + " to disk: " + internal::windows_reason(e));
+  }
 }
 
 // A move that replaces nothing: it fails when `path` exists.
 void take_path(const std::string& staged, const std::string& path) {
-  if (::MoveFileExW(wide(staged).c_str(), wide(path).c_str(), MOVEFILE_WRITE_THROUGH)) return;
-  const DWORD e = ::GetLastError();
+  const std::wstring from = wide(staged), to = wide(path);
+  const DWORD e = internal::error_after_waiting(
+      [&] { return ::MoveFileExW(from.c_str(), to.c_str(), MOVEFILE_WRITE_THROUGH) != 0; });
+  if (e == 0) return;
   if (e == ERROR_ALREADY_EXISTS || e == ERROR_FILE_EXISTS) throw exists_error(path);
-  throw Error("", "cannot move " + quote_path(staged) + " to " + quote_path(path) + ": " + os_error(e));
+  throw Error("", "cannot move " + quote_path(staged) + " to " + quote_path(path) + ": " +
+                      internal::windows_reason(e));
 }
 #else
 std::string os_error() { return std::strerror(errno); }
@@ -298,6 +294,7 @@ void publish_checked(const std::string& path, char* note, std::size_t size,
   before_publication(path, {}, [&] {
     std::error_code ec;
     if (fs::exists(fs::u8path(path), ec)) throw exists_error(path);
+    internal::check_new_name(path);
     staged = staging_name(path);
     staged_file = fs::u8path(staged);
     folder = folder_of(path);        // sized now, not once published

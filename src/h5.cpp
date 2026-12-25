@@ -582,10 +582,15 @@ int open_descriptor(const std::string& path) {
 }
 
 // Whether another handle, here or in another program, has the file open to
-// write: HDF5 holds a lock on it then.
+// write: HDF5 holds a lock on it then. One open to read shares its lock.
 bool being_written(int fd) {
 #if defined(_WIN32)
-  (void)fd;
+  const auto file = reinterpret_cast<HANDLE>(::_get_osfhandle(fd));
+  OVERLAPPED first{};   // the first byte; HDF5 locks them all
+  if (!::LockFileEx(file, LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &first)) {
+    return ::GetLastError() == ERROR_LOCK_VIOLATION;
+  }
+  ::UnlockFileEx(file, 0, 1, 0, &first);
   return false;
 #else
   if (::flock(fd, LOCK_SH | LOCK_NB) != 0) return errno == EWOULDBLOCK;
@@ -697,8 +702,23 @@ File File::open_write(const std::string& path) {
   return f;
 }
 
+void check_new_name(const std::string& path) {
+#if defined(_WIN32)
+  // "run 12:30.gamut" would be a hidden part, "30.gamut", of an empty file
+  // "run 12". Only a drive's letter has a colon after it.
+  const std::size_t colon = path.rfind(':'), folder = path.find_last_of("/\\");
+  if (colon != std::string::npos && colon != 1 && (folder == std::string::npos || colon > folder)) {
+    throw Error("", "cannot create new file \"" + path + "\": on Windows a file's name holds no colon; "
+                    "choose another name");
+  }
+#else
+  (void)path;
+#endif
+}
+
 File File::create(const std::string& path) {
   close_inherited();
+  check_new_name(path);
   File f;
   Id fcpl(H5Pcreate(H5P_FILE_CREATE));
   H5Pset_obj_track_times(fcpl.get(), 0);

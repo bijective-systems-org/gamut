@@ -444,6 +444,10 @@ class File {
   mutable bool object_index_built_ = false;
 };
 
+// Refuses a dataset with a filter this reader does not undo (E20).
+void check_filters(const DsetInfo& info, const std::string& path);
+// Refuses to make a file by a name Windows takes for something else.
+void check_new_name(const std::string& path);
 // Removes the file at `path`, one this process created and could not
 // finish, and says what became of it, for the error that reports the write.
 std::string removed(const std::string& path);
