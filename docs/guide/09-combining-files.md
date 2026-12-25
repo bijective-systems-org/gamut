@@ -255,8 +255,8 @@ lists the cases.
   file with your added runs beside it, named after it with `.appended-` and
   eight more characters. Keep the file you need, or add the runs again.
   When you forget to close a study, the language closes it later, for example
-  when you leave a notebook. Python then gives a warning, and the other
-  languages say nothing, so look for that file. On a network drive, Gamut can
+  when you leave a notebook. Python, Julia and MATLAB then give a warning. C++
+  and Rust say nothing, so look for that file. On a network drive, Gamut can
   miss a change that another computer makes just before the append closes.
   **Gamut 2.3.0 to 3.0.1 do not check this:** closing the append puts the
   earlier file, with your added runs, over the newer one without a message.

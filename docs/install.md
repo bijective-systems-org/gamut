@@ -258,6 +258,8 @@ the 3.0.1 core.
 ```toml
 [dependencies]
 bijective-gamut = { git = "https://github.com/bijective-systems-org/gamut", tag = "v3.0.1" }
+# Only for the C calls the first does not cover, `gamut_sys` in code:
+bijective-gamut-sys = { git = "https://github.com/bijective-systems-org/gamut", tag = "v3.0.1" }
 ```
 
 ```bash

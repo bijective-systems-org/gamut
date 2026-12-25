@@ -3,6 +3,10 @@ function declare(h, o)
 for group = {'labels', 'parameters', 'arrays', 'meshLabels', 'scalars', 'fields', 'constants', 'precision'}
     if isfield(o, group{1}), gamut.internal.oneStruct(o.(group{1}), group{1}); end
 end
+if ~isstruct(o.precision) && ~isempty(o.precision)     % read by name, so it would be ignored
+    error('gamut:usage', ['precision is a struct that gives a name its precision, struct(''cl'', ''single''), ' ...
+        'not a %s'], class(o.precision));
+end
 if isfield(o, 'compression') && ~o.compression
     gamut_mex('set_compression', h, 0, 0);
 end

@@ -12,6 +12,7 @@ classdef Study < handle
         % Not saved with a workspace: a study loaded from one is not open.
         Handle
         RemoveOnClose = false   % an evaluated file in a temporary place
+        Warns = false           % open to append, and no error of close has reached the caller
     end
     properties (Hidden)
         Writing
@@ -45,7 +46,12 @@ classdef Study < handle
             %   set, a model file without a model) keeps it open to fix and
             %   close again.
             if ~isempty(s.Handle)
-                gamut_mex('close', s.Handle);
+                try
+                    gamut_mex('close', s.Handle);
+                catch err
+                    s.Warns = false;
+                    rethrow(err);
+                end
                 s.Handle = [];
                 if s.RemoveOnClose && isfile(s.Path)
                     delete(s.Path);
@@ -54,10 +60,14 @@ classdef Study < handle
         end
 
         function delete(s)
+            % An error has no one to go to here: that of an append is a
+            % warning, as it can name the copy that has the added runs.
+            warns = s.Warns;
             try
                 s.close();
-            catch
+            catch err
                 s.abandon(false);
+                if warns, warning('gamut:notAdded', '%s', err.message); end
             end
         end
 
@@ -71,6 +81,10 @@ classdef Study < handle
             if nargin < 4, labels = struct(); end
             gamut_mex('geometry_begin', s.Handle);
             if isempty(points)
+                if nargin < 5
+                    error('gamut:usage', ['give the points, or nNodes when the coordinates come with the runs: ' ...
+                        'setMesh([], cells, labels, nNodes)']);
+                end
                 gamut_mex('geometry_points', s.Handle, [], nNodes, s.Axes);
             else
                 gamut_mex('geometry_points', s.Handle, points);
@@ -117,9 +131,12 @@ classdef Study < handle
             %ADDRUNS Adds many runs: columns maps each name to one value per run,
             %   as a struct of columns or a table (readtable's) does, with a
             %   label as names (text or categorical) and an array as runs x
-            %   length; 'fields' rows x sites.  A struct array r of one struct
-            %   per run is given as struct2table(r).  Returns the row ids, an
-            %   int64 row of one per run (1 x 0 for none).
+            %   length; 'fields' rows x sites, where values on a grid, runs x
+            %   nx x ny, are given as reshape(P, size(P, 1), []); 'points',
+            %   'cells' and 'meshLabels' a cell array of one per run.  A
+            %   struct array r of one struct per run is given as
+            %   struct2table(r).  Returns the row ids, an int64 row of one per
+            %   run (1 x 0 for none).
             p = inputParser;
             p.addParameter('fields', struct());
             p.addParameter('points', {});
@@ -311,7 +328,7 @@ classdef Study < handle
         function v = getField(s, name, varargin)
             %GETFIELD A field: 'rows', 'nodes' or 'cells' select (1-based);
             %   rows x sites on a shared mesh, one row's values on a changing one.
-            [o, given] = s.opts(varargin);
+            [o, given] = s.opts(varargin, {'nodes', 'cells'});
             if ismember('nodes', given) && ismember('cells', given)
                 error('gamut:usage', 'give nodes or cells, not both');
             end
@@ -426,11 +443,11 @@ classdef Study < handle
             if strcmp(gamut.internal.field(s.describe(name), 'dtype', ''), 'float32'), code = 5; end
         end
 
-        function [o, given] = opts(~, args)
+        function [o, given] = opts(~, args, others)
             p = inputParser;
             p.addParameter('rows', ':');    % ':' every row; [] none, as select may return
-            p.addParameter('nodes', ':');
-            p.addParameter('cells', ':');
+            if nargin < 3, others = {}; end
+            for k = 1:numel(others), p.addParameter(others{k}, ':'); end
             p.parse(args{:});
             o = p.Results;
             given = setdiff(p.Parameters, p.UsingDefaults);
@@ -500,6 +517,12 @@ classdef Study < handle
         end
 
         function ids = commit(s, n, columns, fields, points, cells, meshLabels)
+            if ~isempty(points) && ~iscell(points)
+                error('gamut:usage', 'points are a cell array of one matrix, nodes x axes, per run, not a %s', class(points));
+            end
+            if ~isempty(points) && ~iscell(meshLabels) && holdsLabels(meshLabels)
+                error('gamut:usage', 'meshLabels are a cell array of one struct per run');
+            end
             h = s.Handle;
             gamut_mex('batch_begin', h, n);
             names = fieldnames(columns);

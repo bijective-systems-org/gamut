@@ -723,6 +723,79 @@ r = gamut.open(bad);
 ok(isequal(r.getPoints(2), tri) && isequal(r.getPoints(6), tri + 1), 'a member''s points, given once');
 r.close();
 delete(bad);
+% Values on a grid, runs x nx x ny, would reach other sites than addRun's
+% nx x ny gives them: refused, and one row per run taken.
+w = gamut.create(bad, 'writer', 'tests', 'mesh', 'shared', 'per', 'fixed', ...
+    'coordinates', struct('units', 'm', 'axes', 2), 'parameters', struct('a', '1'), ...
+    'arrays', struct('v', struct('units', '1', 'length', 6)), 'fields', struct('p', 'Pa'));
+[gx, gy] = ndgrid(0:1, 0:2);
+w.setMesh([gx(:) gy(:)], {uint8(1), [0 1], 0});
+on_grid = zeros(2, 2, 3);
+for k = 1:2, on_grid(k, :, :) = 100 * k + gx + 10 * gy; end
+in_rows = reshape(on_grid, 2, []);
+refuses(@() w.addRuns(struct('a', [1; 2], 'v', in_rows), 'fields', struct('p', on_grid)), 'gamut:E5', ...
+    'a field given runs x nx x ny');
+refuses(@() w.addRuns(struct('a', [1; 2], 'v', on_grid), 'fields', struct('p', in_rows)), 'gamut:E5', ...
+    'an array given runs x nx x ny');
+w.addRuns(struct('a', [1; 2], 'v', in_rows), 'fields', struct('p', in_rows));
+w.addRuns(struct('a', [3; 4], 'v', in_rows), 'fields', struct('p', reshape(in_rows, 2, 1, 6)));
+w.addRun(struct('a', 5, 'v', in_rows(1, :)), 'fields', struct('p', squeeze(on_grid(1, :, :))));
+w.close();
+r = gamut.open(bad);
+ok(isequal(r.getField('p'), in_rows([1 2 1 2 1], :)) && isequal(r.getArray('v'), in_rows([1 2 1 2 1], :)), ...
+    'each run''s values in the order of the sites');
+% An option the call has no use for is refused, not ignored.
+for call = {@() r.getParameter('a', 'nodes', 1), @() r.outside('a', 'cells', 1)}
+    try
+        call{1}();
+        ok(false, 'a choice of sites where there are none refused');
+    catch err
+        ok(contains(lower(err.message), 'nodes') || contains(lower(err.message), 'cells'), ...
+            ['the option named: ' err.message]);
+    end
+end
+r.close();
+refuses(@() gamut.open(bad, 'threads', 1.5), 'gamut:usage', 'a fraction of a thread');
+delete(bad);
+refuses(@() gamut.create(bad, 'writer', 'tests', 'scalars', struct('y', '1'), 'precision', 'single'), 'gamut:usage', ...
+    'one precision for every name');
+w = gamut.create(bad, 'writer', 'tests', 'mesh', 'shared', 'per', 'run', ...
+    'coordinates', struct('units', 'm', 'axes', 2), 'parameters', struct('a', '1'), ...
+    'meshLabels', struct('zone', struct('at', 'node')));
+refuses(@() w.setMesh([], one_cell), 'gamut:usage', 'a mesh with neither points nor nNodes');
+w.setMesh([], one_cell, struct('zone', [0 1 1]), 3);
+refuses(@() w.addRuns(struct('a', 1), 'points', tri), 'gamut:usage', 'points of many runs as one matrix');
+refuses(@() w.addRuns(struct('a', [1; 2]), 'points', {tri, tri}, 'meshLabels', struct('zone', [1 1 1])), ...
+    'gamut:usage', 'mesh labels of many runs as one struct');
+w.abandon(true);
+% An append left open whose runs cannot get into the file, as another program
+% replaced it, warns when MATLAB clears it, unless close has said so.
+for closed = [false true]
+    newer = [bad '.new'];
+    for file = {bad, newer}
+        w = gamut.create(file{1}, 'writer', 'tests', 'parameters', struct('a', '1'));
+        w.addRun(struct('a', numel(file{1})));
+        w.close();
+    end
+    w = gamut.open(bad, 'mode', 'a');
+    w.addRun(struct('a', 2));
+    movefile(newer, bad);
+    lastwarn('', '');
+    quiet = warning('off', 'gamut:notAdded');
+    if closed, refuses(@() w.close(), 'gamut:error', 'closing an append whose file was replaced'); end
+    delete(w);
+    warning(quiet);
+    [said, id] = lastwarn();
+    kept = dir([bad '.appended-*']);
+    ok(numel(kept) == 1, 'the added runs are kept beside the file');
+    if closed
+        ok(isempty(said), 'an append whose error was given says nothing more');
+    else
+        ok(strcmp(id, 'gamut:notAdded') && contains(said, kept(1).name), ['the copy named: ' said]);
+    end
+    delete(fullfile(tmp, kept(1).name));
+    delete(bad);
+end
 % 'precision' applies to parameters and arrays as to results, and a fraction
 % of an axis or of a node is refused.
 w = gamut.create(bad, 'writer', 'tests', 'parameters', struct('seed', '1', 'a', struct('units', '1', 'dtype', 'int64')), ...
@@ -1198,6 +1271,8 @@ refuses(@() gamut.evaluate(amp, struct('mach', [0.5; 0.5], 'wall', ['300'; '320'
     'text for an array input');
 refuses(@() gamut.evaluate(amp, struct('mach', '0.5', 'wall', [300 320 330])), 'gamut:E4', ...
     'text for a parameter input');
+refuses(@() gamut.evaluate(amp, struct('mach', [0.5; 0.5], 'wall', 300 * ones(2, 3, 2))), 'gamut:E5', ...
+    'an array input of three axes');
 % An int64 array input, given as doubles: every value is checked, not a column's.
 iap = fullfile(tmp, 'int64_array_model.gamut');
 s = gamut.createModel(iap, 'writer', 'matlab tests', ...
