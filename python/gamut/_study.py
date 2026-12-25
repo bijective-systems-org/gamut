@@ -472,7 +472,7 @@ class Study:
         for name, vals in columns.items():
             _lib.refuse_masked(vals, name)
             arr = _lib.column(vals)
-            if arr.dtype.kind in "US" or arr.dtype == object or arr.dtype == np.bool_:
+            if arr.dtype.kind in "UST" or arr.dtype == object or arr.dtype == np.bool_:
                 names = _lib.label_names([vals] if isinstance(vals, (str, bytes)) else vals, name,
                                          self._booleans(name))
                 call("gamut_batch_names", h, b(name), _lib.string_array(names), len(names))

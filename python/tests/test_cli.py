@@ -1132,6 +1132,23 @@ def test_info_gives_ranges_with_the_digits_they_have(tmp_path, capsys):
     assert "x [K] 299.99999 to 300.0000001" in out and "n [1] 2 to 20260131" in out
 
 
+def test_names_on_both_sides_of_an_option_are_refused_with_what_to_do(tmp_path, capsys):
+    p = str(tmp_path / "p.gamut")
+    with gamut.create(p, writer="t", parameters={"a": "1", "b": "1"}) as s:
+        s.add_run({"a": 1.0, "b": 2.0})
+    out = ["-o", str(tmp_path / "x.csv")]
+    with pytest.raises(SystemExit) as e:
+        cli.main(["get", p, "a", "--where", "a > 0", "b", *out])
+    assert e.value.code == 2
+    assert "unrecognized arguments: b; give the names together, before the options" in capsys.readouterr().err
+    code, said, _ = run(capsys, "get", p, "a", "--rows", "0", "b", "--json", *out)
+    assert code == 2 and "give the names together" in json.loads(said)["problems"][0]["message"]
+    with pytest.raises(SystemExit):
+        cli.main(["get", p, "a", "--nowhere", *out])
+    assert "unrecognized arguments: --nowhere\n" in capsys.readouterr().err
+    assert run(capsys, "get", p, "--where", "a > 0", "a", "b", *out)[0] == 0
+
+
 def test_an_output_may_have_the_longest_name(tmp_path, capsys):
     p, out = str(tmp_path / "p.gamut"), tmp_path / f"{'n' * 251}.csv"
     with gamut.create(p, writer="t", parameters={"a": {"units": "1"}}) as s:

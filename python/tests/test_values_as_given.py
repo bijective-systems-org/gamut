@@ -187,6 +187,19 @@ def test_an_enum_of_text_declares_its_values_as_categories(tmp_path):
         assert g.get_label("s").tolist() == ["2"]
 
 
+def test_labels_in_numpys_own_text_type(tmp_path):
+    p = str(tmp_path / "t.gamut")
+    if not hasattr(getattr(np, "dtypes", None), "StringDType"):
+        pytest.skip("this NumPy has no StringDType")
+    kind = np.dtypes.StringDType(na_object=np.nan)
+    with table(p, labels={"s": "group"}) as s:
+        s.add_runs({"a": [1.0, 2.0], "s": np.array(["x", "caf\u00e9"], dtype=kind), "c": [1.0, 2.0]})
+        with pytest.raises(gamut.GamutError, match="E5: s: a label is never missing"):
+            s.add_runs({"a": [1.0, 2.0], "s": np.array(["x", np.nan], dtype=kind), "c": [1.0, 2.0]})
+    with gamut.open(p) as g:
+        assert g.get_label("s").tolist() == ["x", "caf\u00e9"]
+
+
 def test_bytes_that_are_not_text_and_values_that_are_not_there_are_refused(tmp_path):
     pd = pytest.importorskip("pandas")
     with table(tmp_path / "b.gamut", labels={"s": "group"}) as s:

@@ -1691,6 +1691,16 @@ class _Parser(argparse.ArgumentParser):
             raise _Usage("", message)
         super().error(message)
 
+    def parse_args(self, args: Any = None, namespace: Any = None) -> Any:
+        """argparse takes the names of a list only where they stand together,
+        and calls the others unrecognized."""
+        parsed, rest = self.parse_known_args(args, namespace)
+        if rest:
+            hint = "; give the names together, before the options" if getattr(parsed, "command", "") == "get" and \
+                not any(x.startswith("-") for x in rest) else ""
+            self.error(f"unrecognized arguments: {' '.join(rest)}{hint}")
+        return parsed
+
 
 def main(argv: list[str] | None = None) -> int:
     given = sys.argv[1:] if argv is None else argv
