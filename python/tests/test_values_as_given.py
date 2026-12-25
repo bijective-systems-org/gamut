@@ -277,7 +277,21 @@ def test_a_column_name_given_twice_is_refused(tmp_path):
     with table(tmp_path / "d.gamut") as s:
         with pytest.raises(gamut.GamutError, match="E5: two columns are called c"):
             s.add_runs(runs)
+        for _, row in runs.iterrows():
+            with pytest.raises(gamut.GamutError, match="E5: two columns are called c"):
+                s.add_run(row)
+            s.add_run(row.iloc[:2])
         s.add_runs(runs.iloc[:, :2])
+
+
+def test_what_does_not_name_its_values_is_refused_by_its_type(tmp_path):
+    class DataFrame:                              # another library's, which has no `items`
+        pass
+    with table(tmp_path / "d.gamut") as s:
+        with pytest.raises(gamut.GamutError, match=r"a pandas DataFrame, not a test_values_as_given\..*DataFrame;"):
+            s.add_runs(DataFrame())
+        with pytest.raises(gamut.GamutError, match="one value per name, .* not a list"):
+            s.add_run([1.0, 2.0])
 
 
 @pytest.mark.parametrize("cells, labels, message", [

@@ -46,12 +46,16 @@ def _whole(name: str) -> bool:
     return name.lstrip("+-").isdigit()
 
 
-def _columns(given: Any) -> dict[Any, Any]:
-    """Columns by name, from a mapping or a DataFrame, which may repeat a name."""
+def _columns(given: Any, one_run: bool = False) -> dict[Any, Any]:
+    """Columns by name, from a mapping or a DataFrame, or one run's values from
+    a mapping or a DataFrame's row; a DataFrame may repeat a name."""
     if not hasattr(given, "items"):
-        raise GamutError("", f"give one column of values per name, as {{\"alpha\": [0.0, 2.0]}} or a "
-                              f"DataFrame, not a {type(given).__name__}; pandas.DataFrame(runs) makes one "
-                              "from a list of dictionaries, one per run")
+        kind = type(given).__qualname__ if type(given).__module__ == "builtins" else \
+            f"{type(given).__module__}.{type(given).__qualname__}"
+        raise GamutError("", f"give one value per name, as {{\"alpha\": 2.0}}, not a {kind}" if one_run else
+                             "give one column of values per name, as {\"alpha\": [0.0, 2.0]} or a pandas "
+                             f"DataFrame, not a {kind}; pandas.DataFrame(runs) makes one from a list of "
+                             "dictionaries, one per run")
     items = list(given.items())
     columns = dict(items)
     if len(columns) != len(items):
@@ -385,7 +389,7 @@ class Study:
         converged and 1 is failed. `fields` gives one value per node or
         cell."""
         columns = {}
-        for name, value in values.items():
+        for name, value in _columns(values, one_run=True).items():
             # Recognize the old (value, units) syntax before NumPy coerces it.
             if isinstance(value, tuple) and len(value) == 2 and isinstance(value[1], str):
                 raise GamutError("", f"{name}: pass the value alone to add_run. "
