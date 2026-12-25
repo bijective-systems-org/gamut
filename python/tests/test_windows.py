@@ -145,8 +145,10 @@ def test_an_append_waits_for_a_program_that_opens_its_copy_once_written(tmp_path
 
 
 def rights(path):
+    """Who may do what; not whether an entry says that it comes from the folder, (I):
+    one in a folder Python made with mode 0o700, as pytest's are, does not say so."""
     said = subprocess.run(["icacls", path], capture_output=True, text=True, errors="replace").stdout
-    return sorted(line.replace(path, "").strip() for line in said.splitlines() if ":(" in line)
+    return sorted(line.replace(path, "").replace("(I)", "").strip() for line in said.splitlines() if ":(" in line)
 
 
 @pytest.mark.parametrize("own", [True, False])
