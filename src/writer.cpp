@@ -508,15 +508,38 @@ std::unique_ptr<Writer> Writer::open_append(const std::string& path,
           info.chunk[0], static_cast<std::int64_t>(info.shape[0]));
     };
     const Schema& s = w->schema_;
-    // A scale an append extends is as long as its data (E19): one that is not
+    // Every scale says how long its dimension is (E19).
+    const auto scale_info = [&](const std::string& p) {
+      const DsetInfo info = f.dataset_info(p, false);
+      need(!info.is_dataset || !info.shape.empty(), "E19",
+           "\"" + p + "\" is a scalar, which gives its dimension no length, so no runs can be added to "
+           "the file");
+      return info;
+    };
+    const auto says = [&](const std::string& p, const DsetInfo& info, std::int64_t length,
+                          const std::string& data) {
+      need(info.shape.empty() || static_cast<std::int64_t>(info.shape[0]) == length, "E19",
+           "\"" + p + "\" says " + std::to_string(info.shape.empty() ? 0 : info.shape[0]) + " and " +
+               data + " hold " + std::to_string(length));
+    };
+    const auto extends = [&](const std::string& p, const DsetInfo& info) {
+      need(info.shape.size() <= 1, "E25",
+           "\"" + p + "\" is a coordinate variable with " + std::to_string(info.shape.size()) +
+               " axes, whose values an append cannot extend, so this file is read-only; extract makes a "
+               "copy without them that runs can be added to");
+      growable(p, info, {});
+    };
+    // A scale an append extends is as long as its data: one that is not
     // would be cut back, which takes HDF5 as long as the length claims.
     auto growable_scale = [&](const std::string& p, std::int64_t length, const std::string& data) {
-      const DsetInfo info = f.dataset_info(p, false);
-      growable(p, info, {});
+      const DsetInfo info = scale_info(p);
+      if (info.shape.size() > 1) says(p, info, length, data);
+      extends(p, info);
       f.need_scale(p);
-      need(static_cast<std::int64_t>(info.shape[0]) == length, "E19",
-           "\"" + p + "\" says " + std::to_string(info.shape[0]) + " and " + data + " hold " +
-               std::to_string(length));
+      says(p, info, length, data);
+    };
+    const auto fixed_scale = [&](const std::string& p, std::int64_t length, const std::string& data) {
+      says(p, scale_info(p), length, data);   // one that is missing is left to validate
     };
     const auto along = [&](const std::string& p) {
       const DsetInfo info = f.dataset_info(p, false);
@@ -537,6 +560,11 @@ std::unique_ptr<Writer> Writer::open_append(const std::string& path,
       growable(p, f.dataset_info(p, false), {});
       growable_scale("/category_" + kv.first, along(p), "the names of " + p.substr(1));
     }
+    if (!s.mesh.kind.empty()) fixed_scale("/mesh/axis", s.mesh.axes, "the coordinates' points");
+    if (s.mesh.kind == "shared" && f.exists("/mesh/cell_types")) {
+      fixed_scale("/mesh/cell_plus_one", along("/mesh/cell_offsets"), "the cell offsets");
+      fixed_scale("/mesh/index", along("/mesh/cell_connectivity"), "the cells");
+    }
     // The mesh scales flush() extends, whatever datasets use them; those of the
     // values of a changing mesh are checked below.
     if (s.mesh.kind == "shared" && !s.mesh.per_group().empty()) {
@@ -545,12 +573,12 @@ std::unique_ptr<Writer> Writer::open_append(const std::string& path,
     if (s.mesh.kind == "changing") {
       growable_scale("/mesh/instance_plus_one", along("/mesh/instance_nodes"), "the instances' starts");
       growable_scale("/mesh/node", along("/mesh/coordinates"), "the coordinates");
-      growable("/mesh/node_value", f.dataset_info("/mesh/node_value", false), {});
+      extends("/mesh/node_value", scale_info("/mesh/node_value"));
       if (f.exists("/mesh/cell_types")) {
         growable_scale("/mesh/cell", along("/mesh/cell_types"), "the cell types");
         growable_scale("/mesh/cell_plus_one", along("/mesh/cell_offsets"), "the cell offsets");
         growable_scale("/mesh/index", along("/mesh/cell_connectivity"), "the cells");
-        growable("/mesh/cell_value", f.dataset_info("/mesh/cell_value", false), {});
+        extends("/mesh/cell_value", scale_info("/mesh/cell_value"));
       }
     }
     resume("/row");
@@ -567,6 +595,7 @@ std::unique_ptr<Writer> Writer::open_append(const std::string& path,
       // Runs added by a library that does not know arrays left this one
       // short; adding more would put its rows against other runs (E5).
       need(x.stored_rows == s.rows && x.length >= 1, "E5", array_rows_message(x, s.rows), x.name);
+      fixed_scale(array_scale(x.name), x.length, "the runs of " + x.name);
       resume(root(x.name), {static_cast<hsize_t>(x.length)});
     }
     for (const auto& x : s.labels) resume_rows(root(x.name));

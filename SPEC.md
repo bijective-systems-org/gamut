@@ -788,7 +788,9 @@ Rows can be appended in place when every growable dimension is unlimited,
 as a writer of this format makes them, so new runs may bring new members (a
 group table grows) or new instances. A file whose growable dimensions are
 fixed is read-only: appending refuses it (E25), and a copy rewritten with
-the default layout (`write_copy`) can grow. Every check of a batch's own data is made before its first write, so
+the default layout (`write_copy`) can grow. A file in which the scale of a
+growable dimension has more than one axis (§9.4) is read-only too, since an
+append has no values for it; `extract` writes the study without them. Every check of a batch's own data is made before its first write, so
 a batch refused for its data adds nothing and changes no run. Opening a file
 to append and closing it can still change its bytes and the metadata a writer
 sets on close, such as the `coordinates` attributes. HDF5 does not keep
@@ -978,7 +980,7 @@ Errors make a file invalid; warnings are reported and the file is accepted.
 | E22 | a soft or external link in the public tree (outside `/private` and `/VTKHDF`); a dataset whose values are stored outside the file (HDF5 external storage, a virtual dataset) |
 | E23 | an object the reader cannot read: a chunk index it cannot use, a chunk not stored whole or of another size than the chunk's, stored or decoded, or a filter that fails (§9.6) |
 | E24 | coordinates with other than one to three axes |
-| E25 | on appending, a growable dimension that is fixed: the file is valid and read-only (§11.5); a refusal, never a finding of validation |
+| E25 | on appending, a growable dimension that is fixed, or whose scale has more than one axis: the file is valid and read-only (§11.5); a refusal, never a finding of validation |
 | E26 | a count past a cap §9.6 has a reader or writer state: nesting deeper than its cap, an eager read above its element limit, tables or a model's arrays above the budget they share, a chunk larger than it decodes, a chunk grid larger than it indexes, more chunks than one read may touch, more rows than a selection scans, or `where` nested past its cap |
 | E27 | on appending, a source whose `portion_marking` is not the destination's (§11.5); a refusal, never a finding of validation |
 

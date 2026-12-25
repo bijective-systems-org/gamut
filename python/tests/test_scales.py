@@ -1,7 +1,9 @@
 """Dimension scales of any number of axes (spec section 9.4, E19): the
-validator, the reader and both copies say the same of each."""
+validator, the reader, an append and both copies say the same of each."""
 
 from __future__ import annotations
+
+import shutil
 
 import numpy as np
 import pytest
@@ -120,8 +122,14 @@ def test_a_coordinate_of_characters_is_the_scale_of_its_first_axis(tmp_path, kin
     assert values(p, kind) == was
     with pytest.raises(gamut.GamutError, match="must have no stored values"):
         gamut.write_copy(p, copy)
-    gamut.extract(p, copy, slice(None))
-    assert values(copy, kind) == was
+    if name in FIXED and kind == "fixed" or name == "mesh/axis":
+        shutil.copyfile(p, copy)
+    else:
+        with pytest.raises(gamut.GamutError, match="with 2 axes.*read-only; extract makes a copy") as e:
+            gamut.open(p, mode="a")
+        assert e.value.rule == "E25"
+        gamut.extract(p, copy, slice(None))
+        assert values(copy, kind) == was
     with gamut.open(copy, mode="a") as f:
         add(f, kind, 1)
     assert gamut.validate(copy).ok
@@ -136,7 +144,7 @@ def test_a_scalar_is_not_a_scale_of_any_axis(tmp_path, kind, name):
     errors = gamut.validate(p).errors
     assert {x.rule for x in errors} == {"E19"} and "is a scalar" in errors[0].message, errors
     before = (tmp_path / "s.gamut").read_bytes()
-    for refused in (lambda: gamut.write_copy(p, str(copy)),
+    for refused in (lambda: gamut.open(p, mode="a"), lambda: gamut.write_copy(p, str(copy)),
                     lambda: gamut.extract(p, str(copy), slice(None))):
         with pytest.raises(gamut.GamutError, match="a scalar") as e:
             refused()
@@ -146,6 +154,18 @@ def test_a_scalar_is_not_a_scale_of_any_axis(tmp_path, kind, name):
         assert values(p, kind) == was
     except gamut.GamutError as e:
         assert e.rule == "E19"
+
+
+@pytest.mark.parametrize("trailing", [(), (2,)])
+@pytest.mark.parametrize("name", ["gamut_wall_d1", "mesh/axis", "mesh/cell_plus_one", "mesh/index"])
+def test_runs_are_not_added_beside_a_scale_of_another_length(tmp_path, name, trailing):
+    p = str(tmp_path / "s.gamut")
+    study(p, "fixed")
+    exchange_scale(p, name, of_shape(name, *trailing, first=7))
+    assert [x.rule for x in gamut.validate(p).errors] == ["E19"]
+    with pytest.raises(gamut.GamutError, match=f'"/{name}" says 7 and') as e:
+        gamut.open(p, mode="a")
+    assert e.value.rule == "E19"
 
 
 @pytest.mark.parametrize("shape, says", [((3,), None), ((3, 2), None), ((2, 3), "says 2"), ((), "is a scalar")])
