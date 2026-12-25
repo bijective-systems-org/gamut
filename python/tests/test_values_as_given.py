@@ -496,3 +496,82 @@ def test_cells_of_a_member_given_no_points_are_refused(tmp_path):
         with pytest.raises(gamut.GamutError, match="come with a run's points"):
             s.add_runs({"a": [2.0], "g": ["x"]}, points=[None], cells=[([5], [0, 3], [0, 1, 2])])
         s.add_runs({"a": [2.0], "g": ["x"]}, points=[None], cells=[None])
+
+
+def test_points_may_come_from_a_generator(tmp_path):
+    p = str(tmp_path / "s.gamut")
+    with meshed(p, mesh="changing", per="run", mesh_labels=None) as s:
+        s.add_runs({"a": [1.0, 2.0]}, fields={"p": np.arange(8.0)}, points=(SQUARE + k for k in range(2)),
+                   cells=(CELLS for _ in range(2)))
+    with gamut.open(p) as r:
+        assert r.get_points(1).tolist() == (SQUARE + 1).tolist()
+
+
+def test_one_name_given_as_text_is_one_name(tmp_path):
+    """Its letters were stored: `trained_on` named no study."""
+    p, m = str(tmp_path / "s.gamut"), str(tmp_path / "m.gamut")
+    with meshed(p, labels={"s": {"role": "status", "categories": "converged"}},
+                mesh_labels={"zone": {"at": "node", "categories": "wall"}}) as s:
+        s.set_mesh(SQUARE, CELLS, {"zone": [0] * 4})
+        s.add_run({"a": 1.0, "s": "converged"}, fields={"p": np.zeros(4)})
+    with gamut.open(p) as r:
+        assert r.categories("s") == ["converged"] and r.categories("zone") == ["wall"]
+        assert list(r.table("a")) == ["a"]
+        study = r.describe()["file_id"]
+    for given, stored in ((study, study), ([study, "other"], f"{study} other"), ([study.encode()], study)):
+        with gamut.create_model(m, writer="t", parameters={"alpha": {"units": "1", "lower": 0, "upper": 1}},
+                                labels={"c": {"categories": "clean"}}, trained_on=given,
+                                scalars={"y": {"units": "1", "model": "m", "output": "y"}}) as f:
+            f.add_model("m", Stored("t.m", {"k": 1}), inputs="alpha")
+        with gamut.open(m) as r:
+            assert r.describe()["trained_on"] == stored
+            assert r.describe("models/m")["inputs"] == "alpha" and r.categories("c") == ["clean"]
+        os.remove(m)
+
+
+def test_what_is_given_in_the_wrong_shape_says_the_right_one(tmp_path):
+    p = str(tmp_path / "s.gamut")
+    with meshed(p) as s:
+        with pytest.raises(gamut.GamutError, match="cells are three arrays, .types, offsets, connectivity."):
+            s.set_mesh(SQUARE, [[0, 1, 2, 3]])
+        s.set_mesh(SQUARE, CELLS, {"zone": [0] * 4})
+        with pytest.raises(gamut.GamutError, match="one column of values per name.*not a list"):
+            s.add_runs([{"a": 1.0}, {"a": 2.0}])
+        s.add_run({"a": 1.0}, fields={"p": np.zeros(4)})
+    with pytest.raises(gamut.GamutError, match="give what select returns"):
+        gamut.extract(p, str(tmp_path / "x.gamut"), "a == 1")
+    for make in (gamut.create, gamut.create_model):
+        with pytest.raises(gamut.GamutError, match="A: a constant is its value and its units.*got 12.5"):
+            make(str(tmp_path / "c.gamut"), writer="t", constants={"A": 12.5})
+
+
+@pytest.mark.parametrize("moment", ["gamut_batch_begin", "gamut_batch_values", "gamut_batch_commit", "gamut_close"])
+def test_a_signal_handler_may_close_the_study(tmp_path, moment):
+    """The call it interrupted went on with the freed file, which ended the process."""
+    p = str(tmp_path / "s.gamut")
+    script = f"""
+import signal, gamut
+from gamut import _study
+s = gamut.create({p!r}, writer="t", parameters={{"a": "1"}})
+s.add_run({{"a": 1.0}})
+signal.signal(signal.SIGTERM, lambda *_: s.close())
+call = _study.call
+def signalled(name, *args, **kw):
+    call(name, *args, **kw)
+    if name == {moment!r}:
+        _study.call = call
+        signal.raise_signal(signal.SIGTERM)
+_study.call = signalled
+try:
+    s.add_run({{"a": 2.0}})
+    s.close()
+    print("done")
+except gamut.GamutError as e:
+    print(e)
+"""
+    done = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, env=dict(os.environ))
+    lost = moment in ("gamut_batch_begin", "gamut_batch_values")
+    assert done.returncode == 0, done.stderr
+    assert ("was closed before this call was done" if lost else "done") in done.stdout
+    with gamut.open(p) as r:
+        assert r.get_parameter("a").tolist() == ([1.0] if lost else [1.0, 2.0])

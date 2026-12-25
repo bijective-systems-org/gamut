@@ -298,6 +298,41 @@ def test_plug_in_with_std_quantiles_and_derivatives(tmp_path):
         assert pred.related("y")["quantiles"] == {0.025: "y_lo"}
 
 
+def test_inputs_come_as_a_data_frame_too(tmp_path):
+    pd = pytest.importorskip("pandas")
+    gamut.register_model_type(Line)
+    mp = str(tmp_path / "line.gamut")
+    with gamut.create_model(mp, writer="tests", parameters={"x": {"units": "m", "lower": 0.0, "upper": 10.0}},
+                            scalars={"y": {"units": "1", "model": "line", "output": "y"}}) as f:
+        f.add_model("line", Line(2.0, 1.0, 0.1), inputs=["x"])
+    frame = pd.DataFrame({"x": [1.0, 2.0]})
+    with gamut.evaluate(mp, frame) as answer:
+        assert answer.get_scalar("y").tolist() == [3.0, 5.0]
+    with pytest.raises(gamut.GamutError, match="two columns are called x"):
+        gamut.evaluate(mp, pd.concat([frame, frame], axis=1))
+    with pytest.raises(gamut.GamutError, match="one column of values per name.*not a list"):
+        gamut.evaluate(mp, [{"x": 1.0}])
+
+
+def test_an_answer_of_another_shape_says_what_call_returns(tmp_path):
+    mp = str(tmp_path / "m.gamut")
+    with gamut.create_model(mp, writer="t", parameters={"x": {"units": "m", "lower": 0, "upper": 1}},
+                            scalars={"y": {"units": "1", "model": "m", "output": "y"}}) as f:
+        f.add_model("m", Affine("x", {"y": (0, 1)}), inputs=["x"])
+
+    @gamut.register_model_type
+    class Bare(Affine):
+        def call(self, inputs, wanted):
+            return answer
+
+    try:
+        for answer, says in (({"y": np.ones(1)}, "gave ndarray for y"), (np.ones(1), "gave ndarray;")):
+            with pytest.raises(gamut.GamutError, match=says + ".*dictionary keyed by output"):
+                gamut.evaluate(mp, {"x": [0.5]})
+    finally:
+        gamut.register_model_type(Affine)
+
+
 def test_refusals(tmp_path):
     mp = str(tmp_path / "bad.gamut")
     with pytest.raises(gamut.GamutError) as e:

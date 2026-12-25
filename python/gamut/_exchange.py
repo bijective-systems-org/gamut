@@ -872,7 +872,10 @@ class Study(_Handle):
     def add_typed_quantity(self, name: str, units: str, values: np.ndarray,
                            axes: tuple[str, ...] = (), support: str | None = None,
                            reasons: np.ndarray | None = None) -> None:
-        """Supply native float32, int64 or float64 values per row or per node."""
+        """Supply native float32, int64 or float64 values per row or per node.
+        reasons, when given, is uint8 of the same shape: 0 where the value is
+        present, and beside a missing float, which is NaN, 1 (not observed),
+        2 (failed), 3 (withheld) or 4 (unspecified)."""
         self._add_values(name, units, values, axes, support, reasons, _dtype_code(name, values))
 
     def add_cell_quantity(self, name: str, units: str, values: np.ndarray, support: str,

@@ -287,6 +287,11 @@ A result left out of a run is also stored as NaN. Every run must have all
 its parameters and labels. Check the spelling of a status, because a new
 name such as `convereged` is added as another category without an error.
 
+Give a label by its name. An integer given for a label is a code, the
+place of the name in the label's list, counted from 0. In this file 0 is
+`converged` and 1 is `failed`. A solver's flag that is 1 for a converged
+run would be stored the wrong way round, so turn it into names first.
+
 Closing the file finishes it. Python closes it at the end of the `with`
 block and Julia at the end of the `do` block. MATLAB, C++ and Rust call
 `close`.

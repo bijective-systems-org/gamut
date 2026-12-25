@@ -63,7 +63,8 @@ written back: ['run_000.vtu', 'run_001.vtu', 'run_002.vtu']
   label. An optional `role` line under the units says otherwise:
   `condition`, `design`, `time`, `group`, `status`.
 - A parameter with the role `time` and one `group` label make a set of
-  transient runs ([time series](05-time-series.md)).
+  transient runs ([time series](05-time-series.md)). Without a group label
+  the files are the steps of one run, each at a time of its own.
 - An array of three components becomes a vector of three fields (`U_x`,
   `U_y`, `U_z`), declared as one vector. Export writes zeros for an axis
   the vector has no component along (x and y alone stay two components),
@@ -75,15 +76,19 @@ written back: ['run_000.vtu', 'run_001.vtu', 'run_002.vtu']
 - A file VTK cannot read whole, such as an incomplete copy, is refused.
 - Results with one value per run, such as a drag coefficient, and VTK's
   field data are not imported: leave such columns out of
-  `parameters.csv` and add the values with Python.
-- Files that all hold the same mesh make a one-mesh study, and a folder
-  of one run always does. `gamut append` refuses to add one to a study of
-  changing meshes: import its runs together with others, or add it with
-  `from_pyvista` in Python.
+  `parameters.csv`. They cannot be added to the study later. To keep them,
+  write the study in Python instead: declare them as `scalars` in
+  `gamut.create`, and give `add_run` the arrays of
+  `from_pyvista(pyvista.read(file))` for each file.
 - Runs with the same cells share [one mesh](02-one-mesh.md), its geometry
   stored once if it never moves and once per run if it does.
 - Runs with different cells, each meshed on its own, keep a mesh each: a
-  [changing mesh](04-changing-meshes.md), read one run at a time.
+  [changing mesh](04-changing-meshes.md), read one run at a time. So do
+  point clouds that differ in their number of points.
+- Files that all hold the same mesh make a one-mesh study, and a folder
+  of one run always does. `gamut append` refuses to add such a study to a
+  study of changing meshes: import its runs together with others, or add
+  them with `from_pyvista` in Python.
 
 ## Notes
 

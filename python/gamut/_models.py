@@ -16,7 +16,8 @@ import numpy as np
 
 from . import _lib
 from ._lib import GamutError, b, call
-from ._study import Study, _axes, _declare_array, _declared, _label_spec, _precision, _spec, open as _open
+from ._study import (Study, _axes, _columns, _declare_array, _declared, _label_spec, _precision, _set_constant,
+                     _spec, open as _open)
 
 # --- dictionaries <-> core trees --------------------------------------------
 
@@ -179,15 +180,16 @@ class ModelFile(Study):
         """Stores a model: `id` is the name the results give as their
         "model"; `model` any object with a `type` name and a `save()`
         method, registered or not; `inputs` the parameters, arrays, labels
-        or "coordinates" it reads. The file keeps the numbers `model.save()`
-        returns; `repr` is an optional one-line description."""
+        or "coordinates" it reads (one alone may be given as its name). The
+        file keeps the numbers `model.save()` returns; `repr` is an optional
+        one-line description."""
         numbers = model.save()
         if not isinstance(numbers, Mapping):
             raise GamutError("E18", f"{id}: save() gave {type(numbers).__name__}; it returns a "
                                      "dictionary of model data")
         handle = _to_tree(numbers)
         try:
-            names = list(inputs)
+            names = _lib.texts(inputs)
             call("gamut_add_model", self._handle(), b(id), b(model.type), _lib.string_array(names),
                  len(names), handle, b(repr or ""))
         finally:
@@ -222,7 +224,7 @@ def create_model(path: str, *, writer: str, parameters: Mapping[str, Any] | None
       "statistic", "with_respect_to"), and the model's `call` is asked for
       it.
     - `trained_on`: the file_id (`study.describe()["file_id"]`) of each
-      study the model was fitted on.
+      study the model was fitted on; one alone may be given as text.
     - `portion_marking`: a marking the model's author set, as free text;
       `evaluate` copies it into every answer file.
 
@@ -277,10 +279,10 @@ def create_model(path: str, *, writer: str, parameters: Mapping[str, Any] | None
             if value is not None:
                 call("gamut_set_attribute", handle, b(key), b(value))
         if trained_on:
-            call("gamut_set_attribute", handle, b("trained_on"), b(" ".join(trained_on)))
+            call("gamut_set_attribute", handle, b("trained_on"), b" ".join(map(b, _lib.texts(trained_on))))
         for name, value in (labels or {}).items():
             spec = _label_spec(value)
-            cats = list(spec.get("categories", []))
+            cats = _lib.texts(spec.get("categories", []))
             call("gamut_declare_label", handle, b(name), b(spec.get("role", "categorical")),
                  _lib.string_array(cats), len(cats))
         for name, value in (parameters or {}).items():
@@ -312,17 +314,7 @@ def create_model(path: str, *, writer: str, parameters: Mapping[str, Any] | None
             spec = _spec(value, "units")
             declare(name, spec, spec.get("at", "node"))
         for name, value in (constants or {}).items():
-            number, units = value
-            if isinstance(number, np.ndarray) and number.ndim == 0:
-                number = number[()]                     # its NumPy scalar
-            if isinstance(number, np.float32):
-                call("gamut_set_constant", handle, b(name), b(units), _lib.GAMUT_FLOAT32, float(number), 0)
-            elif isinstance(number, (int, np.integer)) and not isinstance(number, (bool, np.bool_)):
-                call("gamut_set_constant", handle, b(name), b(units), _lib.GAMUT_INT64, 0.0,
-                     _lib.int64_value(number, name))
-            else:
-                call("gamut_set_constant", handle, b(name), b(units), _lib.GAMUT_FLOAT64,
-                     float(number), 0)
+            _set_constant(handle, name, value)
     except BaseException:
         # A half-declared file is not wanted; the declaration error stands.
         study._abandon(remove=True)
@@ -375,10 +367,15 @@ def _run(m: Study, ev: ctypes.c_void_p, model_id: str, cls: type, inputs: list[s
     wanted = [(o, "quantile", float(y)) if k == "quantile" else (o, k, y) if k == "derivative" else (o, k)
               for o, k, y in zip(outputs, kinds, keys)]
     result = model.call(given, wanted)
+    shape_of = "call returns a dictionary keyed by output, as {\"cl\": {\"values\": ...}}"
+    if not isinstance(result, Mapping):
+        raise GamutError("", f"the model {model_id} gave {type(result).__name__}; {shape_of}")
     for (o, k, y), ask in zip(zip(outputs, kinds, keys), wanted):
         record = result.get(o)
         if record is None:
             raise GamutError("", f"the model {model_id} gave no output {o}")
+        if not isinstance(record, Mapping):
+            raise GamutError("", f"the model {model_id} gave {type(record).__name__} for {o}; {shape_of}")
         if k == "values":
             values = record.get("values")
         elif k == "std":
@@ -409,6 +406,7 @@ def evaluate(model_path: str, inputs: Mapping[str, Any], path: str | None = None
     and the answer's `outside(name)` says how far each row lies outside.
     Without `path` the data file is temporary and removed when closed:
     read it in a `with` block, or give `path` to keep it."""
+    inputs = _columns(inputs)
     with _open(model_path) as m:
         labels, params = set(m.names("labels")), set(m.names("parameters"))
         arrays = set(m.names("arrays"))

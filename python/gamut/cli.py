@@ -115,10 +115,11 @@ def _say(text: str, raw: bool = False) -> bool:
     # A redirected Windows stream may not represent the file's name.
     encoding = getattr(sys.stdout, "encoding", None) or "utf-8"
     try:
-        print(text if raw else _text(text).encode(encoding, "backslashreplace").decode(encoding), flush=True)
+        print(text if raw else _text(text).encode(encoding, "backslashreplace").decode(encoding))
+        getattr(sys.stdout, "flush", lambda: None)()     # a caller's own object may only write
         return True
     except OSError as e:
-        with contextlib.suppress(OSError, ValueError):   # what is still buffered goes nowhere
+        with contextlib.suppress(OSError, ValueError, AttributeError):   # what is still buffered goes nowhere
             nowhere = os.open(os.devnull, os.O_WRONLY)
             os.dup2(nowhere, sys.stdout.fileno())
             os.close(nowhere)
@@ -488,7 +489,9 @@ def _human(doc: dict) -> str:
         else:
             what = ", ".join(names)
         if counts and len(counts) < len(l["categories"]):    # in the file all the same
-            what += f"; {_counted(len(l['categories']) - len(counts), 'name')} without runs"
+            idle = [c for c in l["categories"] if c not in counts]
+            what += "; without runs: " + ", ".join(idle[:6]) + \
+                (f" and {len(idle) - 6} more" if len(idle) > 6 else "")
         role = l["role"] + ("; generalisation group" if l["name"] == held_out else "")
         lines.append(f"  labels      {l['name']} ({role}): {what}")
     plain = [s for s in doc["scalars"] if not s.get("of")]
@@ -768,7 +771,7 @@ def _file_kinds(f: Any) -> _Kinds:
 
 
 def _read_runs(doc: dict, base: str, kinds: _Kinds,
-               problems: list[tuple[str, str]]) -> tuple[list[int], dict, dict, list, list]:
+               problems: list[tuple[str, str]], file: str | None) -> tuple[list[int], dict, dict, list, list]:
     path = os.path.join(base, doc["runs"])
     try:
         rows = _csv_lines(path)
@@ -780,6 +783,7 @@ def _read_runs(doc: dict, base: str, kinds: _Kinds,
     if twice:
         problems.extend((f"runs line {first}", f"the column \"{key}\" is given twice") for key in twice)
         return [], {}, {}, [], []
+    unknown = {key for key in header if kinds.get(key) is None and key not in ("points", "cells")}
     csv_dir = os.path.dirname(path)
     columns: dict[str, list] = {}
     fields: dict[str, list] = {}
@@ -791,6 +795,8 @@ def _read_runs(doc: dict, base: str, kinds: _Kinds,
                                                else "has fewer cells than the header"))
             continue
         for key, value in zip(header, row):
+            if key in unknown:
+                continue
             where = f"runs line {i}, column {key}"
             kind = kinds.get(key)
             if kind in ("node", "cell", "array"):
@@ -825,12 +831,13 @@ def _read_runs(doc: dict, base: str, kinds: _Kinds,
                     columns.setdefault(key, []).append(
                         np.nan if value == "" else _float(value, rounded=kind == "float32"))
                 except ValueError as e:
-                    problems.append((where, str(e) if kind else
-                                     f"the document does not declare {key}, and {e}"))
-    for key in columns:
-        if kinds.get(key) is None:
-            problems.append((f"runs column {key}", "the document does not declare it" + (
-                ": `gamut get` writes this column of row numbers; leave it out" if key == "row" else "")))
+                    problems.append((where, str(e)))
+    for key in header:
+        if key in unknown:
+            problems.append((f"runs column {key}",
+                             (f"{file} has no column of this name" if file else "the document does not declare it") +
+                             ("; `gamut get` writes this column of row numbers; leave it out" if key == "row" else
+                              "; leave it out" if file else "")))
     return [i for i, _ in rows], columns, fields, points, cells
 
 
@@ -867,11 +874,12 @@ def _check_lengths(lines: list[int], given: dict) -> list[tuple[str, str]]:
 
 
 def _rows(doc: dict, base: str, kinds: _Kinds, mesh_kind: str, per: str | None,
-          stored: Any = lambda member: None) -> tuple:
+          stored: Any = lambda member: None, file: str | None = None) -> tuple:
     """A document's runs, read whole: (n, columns, fields, points, cells).
-    An array's .npy files, one a run, are one column of runs x length."""
+    An array's .npy files, one a run, are one column of runs x length. `file`
+    names the study the runs are appended to."""
     problems: list[tuple[str, str]] = []
-    lines, columns, field_values, points, cells = _read_runs(doc, base, kinds, problems)
+    lines, columns, field_values, points, cells = _read_runs(doc, base, kinds, problems, file)
     if problems:
         raise Problems(problems)
     problems = _check_lengths(lines, {k: v for k, v in field_values.items()
@@ -1025,7 +1033,7 @@ def _differences(doc: dict, base: str, f: Any) -> list[tuple[str, str]]:
             if mesh.get(key) is not None and mesh[key] != has:
                 differ(f"mesh.{key}", mesh[key], has)
     for name, spec in (doc.get("mesh_labels") or {}).items():
-        entries = spec.get("categories") if isinstance(spec, dict) else None
+        entries = _lib.texts(spec.get("categories") or []) if isinstance(spec, dict) else None
         if entries and name in f.names("node_labels") + f.names("cell_labels"):
             table = f.categories(name) if f.describe(name).get("category") else []
             only = [x for x in entries if x not in table]
@@ -1056,7 +1064,7 @@ def _mesh_differences(doc: dict, path: str, f: Any) -> list[tuple[str, str]]:
     for name, spec in (doc.get("mesh_labels") or {}).items():
         stored = f.get_mesh_label(name)
         given = z[name] if name in z else None
-        entries = spec.get("categories") if isinstance(spec, dict) else None
+        entries = _lib.texts(spec.get("categories") or []) if isinstance(spec, dict) else None
         if given is not None and entries:                  # codes compare by the names they stand for
             table = f.categories(name)
             codes = {code: table.index(entry) for code, entry in enumerate(entries)}
@@ -1069,12 +1077,13 @@ def _mesh_differences(doc: dict, path: str, f: Any) -> list[tuple[str, str]]:
 
 
 @contextlib.contextmanager
-def _interruptible() -> Iterator[None]:
+def _interruptible(args: argparse.Namespace) -> Iterator[None]:
     """Lets Ctrl-C end the command at once, as SIGTERM does, while it appends:
     the file is then as it was. Python would raise the interrupt after the
     core had finished, from a command whose runs were added. A script's
-    background job, which ignores Ctrl-C, still does."""
-    if signal.getsignal(signal.SIGINT) is not signal.default_int_handler or \
+    background job, which ignores Ctrl-C, still does. A program that calls
+    `main` itself is not the command, and is interrupted as Python does it."""
+    if not args.is_the_program or signal.getsignal(signal.SIGINT) is not signal.default_int_handler or \
             threading.current_thread() is not threading.main_thread():
         yield
         return
@@ -1112,7 +1121,7 @@ def cmd_append(args: argparse.Namespace) -> int:
                 raise type(e)(e.rule, about(k) + e.message, e.path) from None
         try:
             # Every row of the other files, in one session: all of them or none.
-            with _interruptible():
+            with _interruptible(args):
                 n = gamut_append(args.file, sources if len(sources) > 1 else args.document,
                                  marking=args.marking)
         except GamutError as e:
@@ -1150,7 +1159,7 @@ def cmd_append(args: argparse.Namespace) -> int:
                         "cell": len(f.get_cells(row=int(rows[0]))[0])} if len(rows) else None
 
             n, columns, arrays, points, cells = _rows(doc, base, _file_kinds(f), f._mesh_kind,
-                                                      f._per, stored)
+                                                      f._per, stored, os.path.basename(args.file))
             try:
                 _lib.call("gamut_check_marking", f._handle(), _lib.b(doc.get("portion_marking")),
                           _lib.b(args.marking))
@@ -1165,7 +1174,7 @@ def cmd_append(args: argparse.Namespace) -> int:
             if e.rule:
                 raise
             raise _Usage("", e.message, e.path) from None
-        with _interruptible(), appending as study:
+        with _interruptible(args), appending as study:
             study.add_runs(columns, fields=arrays, points=points, cells=cells)
             if args.marking is not None:            # re-marked last, once the runs are in
                 _lib.call("gamut_set_attribute", study._handle(), b"portion_marking",
@@ -1300,7 +1309,15 @@ def _get_study(args: argparse.Namespace) -> int:
         raise
     _emit(args, {"wrote": args.output, "rows": int(len(positions))},
           f"wrote {_counted(len(positions), 'run')} to {args.output}")
+    _note_if_empty(args, len(positions))
     return 0
+
+
+def _note_if_empty(args: argparse.Namespace, rows: int) -> None:
+    """Says why an output holds no runs; under --json its "rows" says so."""
+    if args.where is not None and not rows and not args.json:
+        among = "" if args.rows is None else f" among the rows {args.rows}"
+        print(_text(f"note: no run{among} meets the condition {args.where}"), file=sys.stderr)
 
 
 def _rows_kept(f: Any, what: str) -> None:
@@ -1478,7 +1495,8 @@ def cmd_get(args: argparse.Namespace) -> int:
         raise _Usage("", f"{out} exists; give --force to replace it")   # as .gamut is never replaced
     # The output's shape is checked before it is created.
     if ext not in (".csv", ".npy", ".npz"):
-        raise _Usage("", f"OUT ends in .csv, .npy or .npz (got {ext or 'nothing'})")
+        raise _Usage("", "OUT ends in .csv, .npy or .npz, or in .gamut for a smaller study file "
+                         f"(got {ext or 'nothing'})")
     if ext == ".csv" and len(data) != 1 and any(v.ndim > 1 for v in data.values()):
         raise _Usage("", "a field goes to CSV alone (one line per row)")
     if ext == ".csv" and any(v.ndim == 0 for v in data.values()):
@@ -1514,6 +1532,7 @@ def cmd_get(args: argparse.Namespace) -> int:
            "shape": {k: list(v.shape) for k, v in data.items()}, "units": units}
     _emit(args, doc, f"wrote {out}: " + ", ".join(
         f"{k} {'x'.join(map(str, v.shape))} [{units[k]}]" for k, v in data.items()))
+    _note_if_empty(args, len(ids))
     return 0
 
 
@@ -1584,6 +1603,7 @@ def main(argv: list[str] | None = None) -> int:
     shown = _notice._show
     try:
         args = parser.parse_args(given)
+        args.is_the_program = argv is None
         if args.no_marking_notice:
             set_marking_notice(False)
         return args.func(args)
@@ -1615,8 +1635,8 @@ def main(argv: list[str] | None = None) -> int:
         print(_problems_json([("", "", message)]) if _Parser.wants_json else f"error: {message}",
               file=sys.stdout if _Parser.wants_json else sys.stderr)
         return 1
-    except KeyboardInterrupt:
-        print("interrupted", file=sys.stderr)
+    except KeyboardInterrupt as e:                # its notes say when rows were added all the same
+        print("; ".join(["interrupted", *getattr(e, "__notes__", ())]), file=sys.stderr)
         return 130
     finally:
         if _notice._show is not shown:

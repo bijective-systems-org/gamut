@@ -45,7 +45,9 @@ wrote 6 runs to mach07.gamut
 
 - `--where` chooses runs by condition, `--rows` by position (`0:3`, or
   `2,5,9`), and `--zone LABEL=NAME` the nodes or cells of one zone, for
-  fields, coordinates and mesh labels alike.
+  fields, coordinates and mesh labels alike. When no run meets the
+  condition, the output holds no runs and a note on stderr says so. The
+  exit status is still 0.
 - An output that exists is refused; `--force` replaces a `.csv`, `.npy` or
   `.npz` one, and a `.gamut` file is never written over.
 - The output's extension decides its form: `.csv` (one line per run, its
@@ -54,7 +56,9 @@ wrote 6 runs to mach07.gamut
   `.npz` (several, with the row ids), or `.gamut`, a smaller study file with
   the chosen runs and their ids. It keeps everything else of the file:
   declarations, label names (also those no chosen run has), notes, models
-  and private records. Look at `gamut info` before sending it to someone.
+  and private records. Look at `gamut info` before sending it to someone:
+  it lists what the file still holds, with at most six of a label's names
+  that no run has. `gamut info --json` gives every name.
 
 ## Building a file
 

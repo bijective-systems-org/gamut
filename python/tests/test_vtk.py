@@ -552,4 +552,60 @@ def test_an_integer_array_past_the_label_codes_names_its_file(tmp_path, capsys):
     write_folder(folder, [square(p=np.zeros(4), id=np.array([1, 2, 3, 2**31], dtype=np.int64))])
     assert gamut_vtk.main(["import", str(folder)]) == 1
     err = capsys.readouterr().err
-    assert "array id: holds an integer beyond 2147483647" in err and ".vtu" in err
+    assert "array id: holds an integer outside -2147483648 to 2147483647 (run_0.vtu)" in err
+
+
+def test_point_clouds_of_different_size_are_a_changing_mesh(tmp_path):
+    """They have the same cells, none, and passed for one mesh."""
+    folder = tmp_path / "clouds"
+    clouds = [pv.UnstructuredGrid(np.array([], np.int64), np.array([], np.uint8), np.eye(n)[:, :3]) for n in (4, 8)]
+    for cloud in clouds:
+        cloud.point_data["p"] = np.arange(cloud.n_points, dtype=float)
+    write_folder(folder, clouds)
+    out = str(tmp_path / "s.gamut")
+    assert gamut_vtk.import_folder(str(folder), out)["geometry"] == "a mesh per run"
+    with gamut.open(out) as r:
+        assert [r.get_field("p", rows=i).tolist() for i in (0, 1)] == [list(range(4)), list(range(8))]
+
+
+def test_one_time_written_two_ways_is_given_twice(tmp_path):
+    folder = tmp_path / "steps"
+    write_folder(folder, [square(p=np.zeros(4)), square(p=np.ones(4))], runs="t\ns\n0\n0.0\n")
+    table = folder / "parameters.csv"
+    table.write_text(table.read_text().replace("units,s\n", "units,s\nrole,time\n"))
+    assert "gives one time twice" in refused(folder, tmp_path / "s.gamut")[0]
+
+
+@pytest.mark.skipif(not os.path.exists("/dev/full"), reason="needs /dev/full")
+@pytest.mark.parametrize("name", ["run_000001.vtu", "parameters.csv", "fields.csv"])
+def test_an_export_that_cannot_write_a_file_whole_fails_and_names_it(tmp_path, capsys, name):
+    """VTK's writer reported success, or ended the process."""
+    path, folder = square_study(tmp_path / "s.gamut", {"p": {"units": "Pa"}}, n=3), tmp_path / "out"
+    folder.mkdir()
+    (folder / name).symlink_to("/dev/full")
+    assert gamut_vtk.main(["export", path, str(folder)]) == 1
+    assert f"{folder / name}: No space left on device" in capsys.readouterr().err
+    assert not os.path.lexists(folder / name)
+
+
+def test_a_vtu_is_the_file_pyvista_saves(tmp_path):
+    path = square_study(tmp_path / "s.gamut", {"p": {"units": "Pa"}})
+    gamut_vtk.export_study(path, str(tmp_path / "out"))
+    with gamut.open(path) as s:
+        gamut_vtk.to_pyvista(s, 0).save(tmp_path / "saved.vtu")
+    assert (tmp_path / "out" / "run_000000.vtu").read_bytes() == (tmp_path / "saved.vtu").read_bytes()
+
+
+def test_a_home_folder_path_is_one_place_for_every_file(tmp_path, monkeypatch):
+    """The tables went to a folder called `~` and the grids to the home folder."""
+    home, here = tmp_path / "home", tmp_path / "here"
+    home.mkdir()
+    here.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.chdir(here)
+    square_study(home / "s.gamut", {"p": {"units": "Pa"}})
+    gamut_vtk.export_study("~/s.gamut", "~/out")
+    assert sorted(os.listdir(home / "out")) == ["fields.csv", "parameters.csv", "run_000000.vtu"]
+    assert gamut_vtk.import_folder("~/out", "~/back.gamut", "~/out/parameters.csv", "~/out/fields.csv")["ok"]
+    assert (home / "back.gamut").is_file() and os.listdir(here) == []

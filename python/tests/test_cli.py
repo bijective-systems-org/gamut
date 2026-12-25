@@ -246,7 +246,7 @@ def test_every_json_failure_has_one_shape_and_its_exit_status(tmp_path, capsys):
         (2, ["get", p, "x", "-o", str(tmp_path / "no" / "dir.csv"), "--json"], "No such file"),
         (1, ["build", str(bad_doc), "-o", str(tmp_path / "b.gamut"), "--json"], ""),
         (2, ["get", p, "x", "y", "-o", str(tmp_path / "two.npy"), "--json"], "a .npy holds one array"),
-        (2, ["get", p, "x", "-o", str(tmp_path / "x.txt"), "--json"], "OUT ends in"),
+        (2, ["get", p, "x", "-o", str(tmp_path / "x.txt"), "--json"], "or in .gamut for a smaller study"),
         (2, ["get", p, "x", "--json"], "-o/--output"),                       # argparse's own mistake
         (2, ["build", "--json"], "gamut build DOC.json"),
     ]
@@ -900,7 +900,13 @@ def test_a_text_column_nobody_declared_is_said_to_be(tmp_path, capsys):
     (tmp_path / "r.csv").write_text("x,remark\n1,hello\n")
     (tmp_path / "d.json").write_text(json.dumps({"writer": "t", "parameters": {"x": "1"}, "runs": "r.csv"}))
     code, out, err = run(capsys, "build", str(tmp_path / "d.json"), "-o", str(tmp_path / "s.gamut"))
-    assert code == 1 and "does not declare remark" in out + err
+    assert code == 1 and "1 problem:\n  runs column remark: the document does not declare it" in out + err
+    p = str(tmp_path / "p.gamut")
+    with gamut.create(p, writer="t", parameters={"x": "1"}) as s:
+        s.add_run({"x": 1.0})
+    (tmp_path / "d.json").write_text(json.dumps({"runs": "r.csv"}))
+    code, out, err = run(capsys, "append", p, str(tmp_path / "d.json"))
+    assert code == 1 and "1 problem:\n  runs column remark: p.gamut has no column of this name" in out + err
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="sends SIGINT")
@@ -923,7 +929,8 @@ def interrupted(*args):
     if args[0] == "gamut_extract":
         os.kill(os.getpid(), signal.SIGINT)
 _files.call = interrupted
-sys.exit(cli.main({args!r}))
+sys.argv[1:] = {args!r}
+sys.exit(cli.main())
 """
     done = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, env=dict(os.environ))
     assert done.returncode in (-2, 130) and "Traceback" not in done.stderr, done.stderr
@@ -952,11 +959,57 @@ def interrupted(name, *args, **kw):
     if name == "gamut_batch_commit":
         os.kill(os.getpid(), signal.SIGINT)
 _study.call = interrupted
-sys.exit(cli.main(["append", {p!r}, {str(tmp_path / "d.json")!r}]))
+sys.argv[1:] = ["append", {p!r}, {str(tmp_path / "d.json")!r}]
+sys.exit(cli.main())
 """
     done = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, env=dict(os.environ))
     with gamut.open(p) as r:
         assert (done.returncode, r.row_count) == ((0, 3) if ignored else (-2, 1)), done.stderr
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="sends SIGINT")
+def test_an_interrupted_append_leaves_the_program_that_called_it(tmp_path):
+    """Its interrupt ended a notebook's whole process."""
+    p, q = str(tmp_path / "p.gamut"), str(tmp_path / "q.gamut")
+    for path in (p, q):
+        with gamut.create(path, writer="t", parameters={"a": {"units": "1"}}) as s:
+            s.add_run({"a": 1.0})
+    script = f"""
+import os, signal
+from gamut import cli, _files
+done = _files.call
+def interrupted(*args):
+    done(*args)
+    os.kill(os.getpid(), signal.SIGINT)
+_files.call = interrupted
+print("status", cli.main(["append", {p!r}, {q!r}]))
+"""
+    done = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, env=dict(os.environ))
+    assert done.returncode == 0 and "status 130" in done.stdout, done.stderr
+    assert "1 rows were already added" in done.stderr
+
+
+def test_a_report_goes_to_any_object_that_can_be_written_to(tmp_path, monkeypatch, capsys):
+    p = str(tmp_path / "p.gamut")
+    with gamut.create(p, writer="t", parameters={"a": "1"}) as s:
+        s.add_run({"a": 1.0})
+
+    class Writes:
+        text = ""
+
+        def write(self, text):
+            self.text += text
+
+    class Refuses:
+        def write(self, text):
+            raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(sys, "stdout", Writes())
+    assert cli.main(["info", p]) == 0 and "table, 1 run" in sys.stdout.text
+    monkeypatch.setattr(sys, "stdout", Refuses())
+    with pytest.raises(SystemExit):
+        cli.main(["info", p])
+    assert "cannot write to the standard output: No space left" in capsys.readouterr().err
 
 
 @pytest.mark.skipif(not os.path.exists("/dev/full"), reason="needs /dev/full")
@@ -985,10 +1038,33 @@ def test_info_names_what_a_smaller_file_still_holds(tmp_path, capsys):
         s.add_runs({"a": [1.0, 2.0], "y": np.array([1.0, 2.0], "f4"), "customer": ["Alpha", "Beta Ltd"]})
     assert run(capsys, "get", p, "--where", "customer == Alpha", "-o", part)[0] == 0
     out = run(capsys, "info", part)[1]
-    assert "customer (categorical): 1 Alpha; 1 name without runs" in out
+    assert "customer (categorical): 1 Alpha; without runs: Beta Ltd\n" in out
     assert "notes       contact" in out and "private     deck" in out and "y [1] float32" in out
     doc = json.loads(run(capsys, "info", part, "--json")[1])
     assert doc["notes"] == {"contact": "Beta Ltd"} and doc["private_records"] == ["deck"]
+
+
+def test_info_cuts_a_long_list_of_names_without_runs(tmp_path, capsys):
+    p = str(tmp_path / "p.gamut")
+    with gamut.create(p, writer="t", parameters={"a": "1"},
+                      labels={"c": {"role": "categorical", "categories": [f"n{i}" for i in range(9)]}}) as s:
+        s.add_run({"a": 1.0, "c": "n0"})
+    assert "c (categorical): 1 n0; without runs: n1, n2, n3, n4, n5, n6 and 2 more\n" in run(capsys, "info", p)[1]
+
+
+@pytest.mark.parametrize("out", ["o.csv", "o.gamut"])
+def test_a_condition_no_run_meets_is_said_on_stderr(tmp_path, capsys, out):
+    p, out = str(tmp_path / "p.gamut"), str(tmp_path / out)
+    with gamut.create(p, writer="t", parameters={"mach": "1"}) as s:
+        s.add_runs({"mach": np.arange(0.5, 0.95, 0.1)})        # 0.7999999999999999
+    names = ["mach"] if out.endswith(".csv") else []
+    code, _, err = run(capsys, "get", p, *names, "--where", "mach == 0.8", "-o", out)
+    assert code == 0 and err == "note: no run meets the condition mach == 0.8\n"
+    os.remove(out)
+    code, said, err = run(capsys, "get", p, *names, "--where", "mach == 0.8", "-o", out, "--json")
+    assert code == 0 and err == "" and json.loads(said)["rows"] == 0
+    os.remove(out)
+    assert run(capsys, "get", p, *names, "--where", "mach > 0.79", "-o", out)[2] == ""
 
 
 def test_append_names_what_differs_with_both_values(tmp_path, capsys):
