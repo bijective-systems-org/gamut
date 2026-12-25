@@ -87,7 +87,7 @@ It has:
   animates and groups rows; a trainer holds out by group.
 - `units`, required (§3.7).
 - `lower`, `upper`: optional in a data file; required in a model file,
-  where they are the model's domain.
+  where they are the model's domain. A parameter has both or neither.
 
 Values are float64, or int64 for counts.
 
@@ -169,9 +169,10 @@ An array has:
   the same quantity (station i, coefficient i): the order is the
   producer's, and the file does not say where value i is.
 - `lower`, `upper`: optional in a data file; required in a model file,
-  where they are the model's domain. One pair holds for every value: the
-  domain is the box whose sides are all [`lower`, `upper`], and a model
-  that knows a narrower range for each value checks it itself.
+  where they are the model's domain. An array has both or neither. One
+  pair holds for every value: the domain is the box whose sides are all
+  [`lower`, `upper`], and a model that knows a narrower range for each
+  value checks it itself.
 
 Values are float64, or int64 for counts. An array is not a parameter:
 where this specification says parameter it does not mean an array unless
@@ -298,7 +299,8 @@ derivative result per parameter. Units are not checked.
 A relation result has the location of its `of` (a scalar for a scalar, a
 field at the same location for a field), except a derivative with respect
 to node position, which is a node field whose `of` is a scalar. `of` names
-a scalar or field that is not itself a relation. A result carries
+a scalar or field that is not itself a relation; one whose `statistic` a
+reader does not know is a plain result to it (§17). A result carries
 `statistic` or `with_respect_to`, not both.
 
 Tools act on relations without knowing names: a viewer draws error bars
@@ -364,8 +366,10 @@ every result filled by calling its model. The mesh's coordinates are per
 run in the result when a model computes them or when the caller supplies
 coordinates (a model that reads `coordinates` evaluated on new
 geometries); otherwise they are the model file's stored coordinates, and a
-model that reads `coordinates` receives those. The data file records the model file's `file_id` in
-`evaluated_from`, and carries its `portion_marking` when it has one (§8).
+model that reads `coordinates` receives those. Coordinates supplied when no
+model reads them change no result, and are reported. The data file records
+the model file's `file_id` in `evaluated_from`, and carries its
+`portion_marking` when it has one (§8).
 Evaluation requires a nonempty model `file_id` before it creates the data file.
 An input outside its bounds, for an array any of its values, is
 reported (W4), compared exactly in the input's dtype, and evaluated; refusing is the caller's choice. The data file keeps the
@@ -416,7 +420,9 @@ i. Outputs are float64 values only: no std, quantiles or derivatives.
 
 ## 8. Metadata
 
-The root carries `writer`, `created` (ISO 8601 UTC) and `file_id` (a
+The root carries `writer`, `created` (ISO 8601 UTC in the form
+`YYYY-MM-DDThh:mm:ss`, optionally with a decimal fraction of the second,
+then `Z` or `+00:00`) and `file_id` (a
 random UUID, lower-case, written once when the file is created), and may
 carry `title`, `license` (an SPDX identifier or a URL), `references` (a
 citation or DOI) and `source` (the program that produced the data), with
@@ -489,10 +495,14 @@ name: not empty; no `/` or NUL; ASCII letters and digits, `_`, `-`, `.`,
 `+`; first character an ASCII letter, digit or underscore; no leading or
 trailing space. "Letter" means `A`–`Z` and `a`–`z`, whatever locale a
 program runs in.
-Names a producer chooses must not begin with `gamut_`, and in the root
-must not be `row`, `coordinates`, `categories`, `mesh`, `models`, `notes`,
-`private` or `VTKHDF`, or begin with `category_` (E8). Names are unique in
-the file (§4.4).
+Names a producer chooses must not begin with `gamut_`. No parameter,
+array, label, scalar, constant, field or mesh label is called `row` or
+`coordinates`, wherever it is: a reader asks for the row ids and the
+mesh's coordinates by these names. In the root a name must also not be
+`categories`, `mesh`, `models`, `notes`, `private` or `VTKHDF`, or begin
+with `category_` (E8). Names are unique in the file (§4.4). In `/notes` a
+name that breaks these rules is reported (W5), and a copy cannot keep the
+note.
 
 ### 9.4 Dimension scales
 
@@ -528,10 +538,11 @@ to read every string keeps names, table entries and labels to ASCII.
 ### 9.6 Reading safely
 
 A reader treats a file as untrusted. It follows only hard links, and reads
-only values stored in the file: a soft or external link, or a dataset whose
-values are stored elsewhere (HDF5 external storage or a virtual dataset), is
-an error (E22): such a link is never followed, and such values are never
-read, anywhere in the file. It caps recursion over
+only values stored in the file: a soft or external link outside `/private`
+and `/VTKHDF`, or a dataset anywhere in the file whose values are stored
+elsewhere (HDF5 external storage or a virtual dataset), is an error (E22).
+Such a link is never followed, and such values are never read, anywhere in
+the file. It caps recursion over
 groups and model data at a depth it states (64 recommended), an eager
 read at an element count it states (2³¹ recommended), the category tables
 read when a file opens at one budget they share (2²⁴ entries and 256 MiB
@@ -599,7 +610,9 @@ nothing. Relation attributes are
 `of`, `statistic`, `q`, `method`, `with_respect_to`, `axis` (§6). Writers
 add a CF `coordinates` attribute to each scalar listing the parameters and
 labels (not the arrays, whose second axis a scalar does not have), so
-generic netCDF tools show the run table; nothing depends on it.
+generic netCDF tools show the run table; nothing depends on it. The names
+are separated by single spaces. The library writes them in ascending order
+of their bytes, and any other order means the same.
 A model file has zero rows; its parameters, labels and results are
 zero-length datasets carrying their attributes, an array is (0, length)
 with its scale of that length, and a result's `model`
@@ -679,6 +692,12 @@ order with no gaps. `node`, `cell`, `cell_plus_one`, `index`, `instance_plus_one
 `node_value` and `cell_value` are unlimited. The
 offsets and starts must agree (E21).
 
+An instance without nodes, or without cells in a mesh that has them, is
+valid, and a reader gives it as empty. The library writes none: it needs
+at least one node in every mesh and instance, and at least one cell in
+every instance of a changing mesh that has cells. It refuses to add a run
+without them, and to copy a file that has such an instance.
+
 ### 10.5 Models
 
     /models/<id>               type, inputs, repr?
@@ -709,7 +728,8 @@ converts only when asked. No dataset has a user-defined HDF5 fill value or a
 ### 11.2 Compression
 
 gzip, levels 1 to 9, with or without shuffle; nothing else (E20). Writers
-compress with shuffle and gzip level 1 by default. Every HDF5 build,
+compress with shuffle and gzip level 1 by default. The library always
+compresses `/row`, also when told to compress nothing. Every HDF5 build,
 including MATLAB's and Julia's, has these filters.
 
 ### 11.3 Rounding
@@ -719,6 +739,9 @@ even; NaN and infinities unchanged) and record the bits kept, n, in
 `_QuantizeBitRoundNumberOfSignificantBits`, the attribute netCDF-C 4.9
 writes for the same BitRound algorithm. The relative error is at most
 2⁻⁽ⁿ⁺¹⁾ for normal values. Values stay ordinary floats. Off by default.
+A writer keeps 1 to 22 bits of a float32 and 1 to 51 bits of a float64. A
+reader takes any n, which changes nothing it reads; the library adds no
+runs to a file with an n outside these ranges.
 
 ### 11.4 Chunking and file space
 
@@ -739,7 +762,8 @@ the first axis (dtype size times the other extents):
   (dtype size × trailing extents)⌋)), other axes whole.
 - **Every other chunked dataset** (the other changing-mesh datasets, fixed
   coordinates, cells, mesh labels): max(1, ⌊T / b⌋) entries
-  along the first axis, other axes whole.
+  along the first axis, other axes whole. When the first axis is fixed,
+  the chunk holds at most its extent, since HDF5 refuses a larger one.
 
 Readers accept any chunk shape; a chunk larger than these is reported
 (W6), a smaller one is not, so appended files draw no warning.
@@ -808,7 +832,9 @@ scale before removing the old table and renaming the replacement.
 
 A model's numbers are a nested dictionary whose leaves are numbers,
 booleans, strings, numeric arrays, lists of numbers and lists of strings.
-They map to the group `/models/<id>`:
+They map to the group `/models/<id>`. An array's dimension scales lie in
+the same group as its dataset, and the i in their names counts its axes
+from 0: a matrix `w` has `gamut_w_d0` and `gamut_w_d1`.
 
 | Value | Stored as |
 |---|---|
@@ -931,16 +957,16 @@ Errors make a file invalid; warnings are reported and the file is accepted.
 | E10 | cell arrays inconsistent (§10.2): offsets, node counts by type, or a node number outside the mesh or the cell's instance |
 | E11 | a `support_id` that does not match §14 |
 | E12 | a relation incomplete or inconsistent: `of` naming nothing, a label or a relation; `quantile` without `q` in (0, 1); `std` or `quantile` units unequal to those of `of`; `with_respect_to` naming neither a parameter nor `coordinates` (an array included); `coordinates` without `axis`; both `statistic` and `with_respect_to`; `q` without `statistic = quantile`; a location unlike that of `of` (a derivative with respect to node position excepted) |
-| E13 | a vector inconsistent: two fields with one `vector` and `axis`; one vector across locations or units; `axis` without `vector` on a field that is not a derivative; an axis the coordinates do not have, on a vector or on a derivative with respect to `coordinates` |
+| E13 | a vector inconsistent: two fields with one `vector` and `axis`; one vector across locations or units; `vector` without `axis`, or on a scalar; `axis` without `vector` on a result that is not a derivative; an axis the coordinates do not have, on a vector or on a derivative with respect to `coordinates` |
 | E14 | repeated row ids |
 | E15 | `generalisation_group` or `run_group` naming anything but a group label; `run_group` on a parameter whose role is not `time`, or on an array; two `status` labels |
-| E16 | a data file with a result naming a `model`, or with `/models`; coordinates naming a `model` or `output` outside a model file whose mesh is per run, or a model file whose mesh is per run without that model; a model file with rows, a result without `model`, no model, or a parameter or an array without bounds; in any file, bounds that are not finite or have `lower` > `upper`, or bounds on a label |
+| E16 | a data file with a result naming a `model`, or with `/models`; coordinates naming a `model` or `output` outside a model file whose mesh is per run, or a model file whose mesh is per run without that model; a model file with rows, a result without `model`, no model, or a parameter or an array without bounds; in any file, only one of `lower` and `upper`, bounds that are not finite or have `lower` > `upper`, or bounds on a label |
 | E17 | a result or computed coordinates naming a model that does not exist, or without `output`; a model without `type` or `inputs`; an `inputs` entry naming anything but a parameter, an array, a label or `coordinates`; a `nearest` model breaking §7.5 (columns, widths, bounds, no points) |
 | E18 | model data that §12 cannot represent (an integer not int64, a number not float64, a group reachable by more than one hard link), or whose top level uses `type`, `inputs` or `repr` |
 | E19 | an axis of a dataset that is not itself a scale with no dimension scale, more than one, or one not named as §10 gives; a scale without attribute creation order tracked and indexed; a scale whose extent differs from an axis attached to it; an unlimited dimension §10 does not let grow (a zero-extent axis inside model data excepted, §12) |
 | E20 | an unlimited dimension that is not chunked; a filter other than gzip 1–9 and shuffle; a user-defined fill value or a `_FillValue` attribute; values never written (§11.1) |
 | E21 | instances inconsistent: `row_instance` naming an instance that does not exist, giving two rows of one category different instances, or not numbering instances by first appearance; changing-mesh offsets not starting at 0, decreasing, or not ending at the node or cell count; row starts disagreeing with the instance sizes and row order |
-| E22 | a soft or external link in the public tree; a dataset whose values are stored outside the file (HDF5 external storage, a virtual dataset) |
+| E22 | a soft or external link in the public tree (outside `/private` and `/VTKHDF`); a dataset whose values are stored outside the file (HDF5 external storage, a virtual dataset) |
 | E23 | an object the reader cannot read: a chunk index it cannot use, a chunk not stored whole or of another size than the chunk's, stored or decoded, or a filter that fails (§9.6) |
 | E24 | coordinates with other than one to three axes |
 | E25 | on appending, a growable dimension that is fixed: the file is valid and read-only (§11.5); a refusal, never a finding of validation |
@@ -958,7 +984,7 @@ Errors make a file invalid; warnings are reported and the file is accepted.
 | W5 | something this version does not define (an attribute, group, role or statistic word), reported and ignored, or read as a plain object (§17) |
 | W6 | a chunk larger than §11.4's default |
 | W7 | a fixed-length string dataset wider than its longest element |
-| W8 | `created` not an ISO 8601 UTC timestamp |
+| W8 | `created` not an ISO 8601 UTC timestamp in the form of §8 |
 | W9 | two rows of one run at the same time (decidable with `run_group`) |
 | W10 | a negative `std` |
 | W11 | an array whose values were not checked because it holds more than 2²⁶ (67108864) values, the reference validator's limit |
@@ -993,7 +1019,7 @@ encounters and identifies the object.
   or text attribute on a parameter, result or mesh coordinates, apart
   from the machinery of §9.1. The writer would omit these attributes.
 - **References.** `evaluated_from` on
-  a model, a `coordinates` attribute different from the one §10.1 specifies,
+  a model, a `coordinates` attribute that lists other names than §10.1 says,
   or a label whose `category` differs from its name. A mesh label with a
   declared category needs a nonempty table of the label's name.
 - **Storage.** Multiple hard links to one object, a user-defined fill
