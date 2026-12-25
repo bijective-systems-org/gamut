@@ -10,6 +10,7 @@
 #include <exception>
 #include <initializer_list>
 #include <map>
+#include <new>
 #include <optional>
 #include <set>
 #include <utility>
@@ -2494,6 +2495,8 @@ void write_new(const std::string& path, Layout layout) {
       rule = e.rule();
       message = e.what();
       where = e.path();
+    } catch (const std::bad_alloc&) {
+      message = "out of memory";
     } catch (const std::exception& e) {
       message = e.what();
     }

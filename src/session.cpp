@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <random>
 #include <system_error>
+#include <utility>
 #include <vector>
 
 #include "types.hpp"
@@ -266,15 +267,15 @@ long long AppendSession::copies_made() { return copies.load(); }
 
 const std::string& AppendSession::copy() {
   for (int attempt = 0; copy_path_.empty(); ++attempt) {
-    const std::string candidate = target_ + kCopySuffix + hex8();
+    std::string candidate = target_ + kCopySuffix + hex8();
     std::error_code ec;
     if (fs::exists(fs::u8path(candidate), ec)) {
       if (attempt > 16) throw Error("", "cannot name a copy of \"" + target_ + "\"");
       continue;
     }
-    copy_file(target_, candidate);
+    copy_path_ = std::move(candidate);   // before it is made: it is removed whatever comes
+    copy_file(target_, copy_path_);
     ++copies;
-    copy_path_ = candidate;
   }
   return copy_path_;
 }
@@ -333,8 +334,11 @@ void AppendSession::release() {
 
 AppendSession::~AppendSession() {
   if (!published_ && !copy_path_.empty()) {
-    std::error_code ignored;
-    fs::remove(fs::u8path(copy_path_), ignored);
+    try {
+      std::error_code ignored;
+      fs::remove(fs::u8path(copy_path_), ignored);
+    } catch (...) {   // no memory for its path: the next session removes it
+    }
   }
   release();
 }

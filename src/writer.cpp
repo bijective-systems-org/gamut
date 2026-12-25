@@ -7,8 +7,10 @@
 #include <cstdio>
 #include <cstring>
 #include <ctime>
+#include <exception>
 #include <filesystem>
 #include <limits>
+#include <new>
 #include <random>
 #include <set>
 
@@ -495,6 +497,7 @@ std::unique_ptr<Writer> Writer::open_append(const std::string& path,
       need(dtype_of(info.type, &t) && t != DType::String, "E4",
            "\"" + p + "\" is stored as a type this format does not allow, so no runs can be added to it");
       growable(p, info);
+      check_filters(info, p);   // the last chunk is read to add to it
       w->pending_[p] = make_pending(
           p, t, std::vector<hsize_t>(info.shape.begin() + 1, info.shape.end()),
           info.chunk[0], static_cast<std::int64_t>(info.shape[0]));
@@ -572,7 +575,8 @@ std::unique_ptr<Writer> Writer::open_append(const std::string& path,
   } catch (const Error&) {
     // HDF5 writes to a file as it opens it to write.
     throw Error("", "cannot write the copy of \"" + path + "\" that the runs are added to (no "
-                        "space left on the device?); \"" + path + "\" is unchanged");
+                        "space left on the device, or a file its owner may not write?); \"" + path +
+                        "\" is unchanged");
   }
   return w;
 }
@@ -654,7 +658,7 @@ void Writer::set_attribute(const std::string& name, const std::string& value) {
   need(value.size() <= max_root_text_bytes(name), "",
        name + " is " + std::to_string(value.size()) + " bytes, and holds at most " +
            std::to_string(max_root_text_bytes(name)));
-  file_->replace_attr("/", name, AttrValue::text(value));
+  writing([&] { file_->replace_attr("/", name, AttrValue::text(value)); return 0; });
   if (name == "title") schema_.title = value;
   if (name == "license") schema_.license = value;
   if (name == "references") schema_.references = value;
@@ -676,10 +680,13 @@ void Writer::set_note(const std::string& key, const AttrValue& value) {
              " bytes, and a note holds at most " + std::to_string(max_text_attribute_bytes(key)) +
              "; keep a longer text in a file of its own, or as a private record", key);
   }
-  file_->make_group("/notes");
-  // A note is not a boolean (spec section 9.2): 1 or 0.
-  file_->replace_attr("/notes", key,
-                      value.kind() == AttrValue::Kind::Bool ? AttrValue::integer(value.as_bool()) : value);
+  writing([&] {
+    file_->make_group("/notes");
+    // A note is not a boolean (spec section 9.2): 1 or 0.
+    file_->replace_attr("/notes", key,
+                        value.kind() == AttrValue::Kind::Bool ? AttrValue::integer(value.as_bool()) : value);
+    return 0;
+  });
 }
 
 void Writer::set_private(const std::string& name, const std::vector<unsigned char>& bytes) {
@@ -690,12 +697,14 @@ void Writer::store_private(const std::string& name, const std::vector<unsigned c
   need_open();
   const std::string problem = name_problem(name);
   need(problem.empty(), "E8", "the private record \"" + name + "\"" + problem, name);
-  file_->make_group("/private");
   const std::string path = "/private/" + name;
+  halfway_ = true;
+  file_->make_group("/private");
   if (file_->exists(path)) file_->remove_link(path);
   const hsize_t n = static_cast<hsize_t>(bytes.size());
   file_->create_dataset(path, DType::UInt8, 0, {n}, {}, {}, {});
   if (n > 0) file_->write(path, DType::UInt8, {0}, {n}, bytes.data());
+  halfway_ = false;
 }
 
 void Writer::declare_parameter(const Parameter& p) {
@@ -897,6 +906,10 @@ void Writer::declare_coordinates(const std::string& units, DType dtype, int axes
 }
 
 void Writer::set_constant(const Constant& c) {
+  writing([&] { store_constant(c); return 0; });
+}
+
+void Writer::store_constant(const Constant& c) {
   need_open();
   check_new_root_name(c.name);
   check_units(c.units, c.name);
@@ -910,6 +923,8 @@ void Writer::set_constant(const Constant& c) {
                           "stored as infinity; declare float64", c.name);
   }
   const std::string p = root(c.name);
+  need(!file_->exists(p), "E8", "\"" + c.name + "\" is already used; names are unique in a file", c.name);
+  halfway_ = true;
   file_->create_dataset(p, c.dtype, 0, {}, {}, {}, {});
   if (c.dtype == DType::Int64) {
     file_->write(p, DType::Int64, {}, {}, &c.i);
@@ -921,6 +936,7 @@ void Writer::set_constant(const Constant& c) {
   file_->write_attr(p, "role", AttrValue::text("constant"));
   file_->write_attr(p, "units", AttrValue::text(c.units));
   schema_.constants.push_back(c);
+  halfway_ = false;
 }
 
 void Writer::set_generalisation_group(const std::string& label) {
@@ -929,8 +945,8 @@ void Writer::set_generalisation_group(const std::string& label) {
   need(l != nullptr && l->role == "group", "E15",
        "the generalisation group must name a group label, and \"" + label +
            "\" is not one");
+  writing([&] { file_->replace_attr("/", "generalisation_group", AttrValue::text(label)); return 0; });
   schema_.generalisation_group = label;
-  file_->replace_attr("/", "generalisation_group", AttrValue::text(label));
 }
 
 void Writer::set_mesh(const Geometry& g) {
@@ -973,6 +989,7 @@ void Writer::store_mesh(const Geometry& g) {
   m.n_cells = static_cast<std::int64_t>(g.types.size());
   m.n_conn = static_cast<std::int64_t>(g.connectivity.size());
   File& f = *file_;
+  halfway_ = true;
   f.make_group("/mesh");
   f.make_scale("/mesh/node", static_cast<hsize_t>(m.n_nodes), false);
   f.make_scale("/mesh/axis", static_cast<hsize_t>(m.axes), false);
@@ -1024,6 +1041,7 @@ void Writer::store_mesh(const Geometry& g) {
   }
   write_mesh_labels_fixed(g);
   m.set_done = true;
+  halfway_ = false;
 }
 
 void Writer::check_mesh_labels_fixed(const Geometry& g, std::int64_t n_nodes,
@@ -1180,6 +1198,7 @@ void Writer::ensure_datasets(const Batch* first) {
   File& f = *file_;
   Schema& s = schema_;
   Mesh& m = s.mesh;
+  halfway_ = true;
   for (const auto& kv : s.tables) write_table(f, kv.first, kv.second, filters_);
   for (const auto& p : s.parameters) {
     const std::string path = root(p.name);
@@ -1316,6 +1335,7 @@ void Writer::ensure_datasets(const Batch* first) {
     m.set_done = true;
   }
   datasets_ready_ = true;
+  halfway_ = false;
 }
 
 void Writer::create_end_to_end(const std::string& path, DType t,
@@ -1339,6 +1359,7 @@ void Writer::create_end_to_end(const std::string& path, DType t,
 // What a changing mesh with cells holds beyond one without, in a file that
 // was closed before its first geometry said which it is.
 void Writer::add_cell_datasets() {
+  halfway_ = true;
   for (const char* sc : {"/mesh/cell", "/mesh/cell_plus_one", "/mesh/index", "/mesh/cell_value"}) {
     file_->make_scale(sc, 0, true);
   }
@@ -1351,6 +1372,7 @@ void Writer::add_cell_datasets() {
   const auto* z = reinterpret_cast<const unsigned char*>(&zero);
   append_rows("/mesh/instance_cells", z, 1, DType::Int64);
   append_rows("/mesh/cell_offsets", z, 1, DType::Int64);
+  halfway_ = false;
 }
 
 void Writer::append_rows(const std::string& path, const unsigned char* data,
@@ -1474,11 +1496,15 @@ void Writer::grow_table(const std::string& table, const std::vector<std::string>
     }
   }
   const std::size_t old = entries.size();
-  entries.insert(entries.end(), added.begin(), added.end());
+  const std::string next = "/categories/." + table;
+  const bool taken = wider && f.exists(next);
+  halfway_ = true;
   if (!wider) {
+    entries.insert(entries.end(), added.begin(), added.end());
     f.set_scale_length(scale, entries.size());
     f.set_extent(path, {entries.size()});
     f.write_strings(path, old, added);
+    halfway_ = false;
     return;
   }
   // A wider string type is a new dataset (spec section 11.5). It is written
@@ -1486,16 +1512,17 @@ void Writer::grow_table(const std::string& table, const std::vector<std::string>
   // leaves the old table. No table's name starts with a dot. A failed
   // attachment has already lost the scale's REFERENCE_LIST, and its error
   // says the file must be discarded, so it is not undone here.
-  const std::string next = "/categories/." + table;
-  bool made = false;
   try {
+    entries.insert(entries.end(), added.begin(), added.end());
     f.create_dataset(next, DType::String, width, {entries.size()}, {H5S_UNLIMITED},
                      table_chunk(width), filters_);
-    made = true;
     f.write_strings(next, 0, entries);
   } catch (...) {
     entries.resize(old);
-    if (made && !f.failed()) f.remove_link(next);
+    if (!f.failed()) {
+      if (!taken && f.exists(next)) f.remove_link(next);
+      halfway_ = false;
+    }
     throw;
   }
   f.attach_scale(next, scale, 0);
@@ -1503,6 +1530,7 @@ void Writer::grow_table(const std::string& table, const std::vector<std::string>
   f.detach_scale(path, scale, 0);
   f.remove_link(path);
   f.move_link(next, path);
+  halfway_ = false;
 }
 
 void Writer::check_relations() const {
@@ -1576,17 +1604,31 @@ void Writer::check_relations() const {
 }
 
 void Writer::give_up() {
+  // HDF5's own error names one call, and says nothing of why.
+  const bool unwritten = file_->failed();
   closed_ = true;
+  failure_ = "out of memory";   // stays when there is none for the rest
   pending_.clear();
   file_.reset();
   session_.reset();   // an append's copy goes and the file stays as it was
-  failure_ = "cannot write the file (no space left on the device?); ";
-  if (created_) {
-    failure_ += removed(path_);
-  } else {
-    failure_ += "\"" + path_ + "\" is unchanged";
+  std::string rule, path, why = "cannot write the file (no space left on the device?)";
+  if (std::current_exception()) {
+    try {
+      throw;
+    } catch (const std::bad_alloc&) {
+      why = "out of memory";
+    } catch (const Error& e) {
+      if (!unwritten) {
+        why = e.what();
+        rule = e.rule();
+        path = e.path();
+      }
+    } catch (const std::exception& e) {
+      if (!unwritten) why = e.what();
+    }
   }
-  throw Error("", failure_);
+  failure_ = why + "; " + (created_ ? removed(path_) : "\"" + path_ + "\" is unchanged");
+  throw Error(rule, failure_, path);
 }
 
 template <class Step>
@@ -1596,9 +1638,7 @@ std::int64_t Writer::writing(Step step) {
   try {
     result = step();
   } catch (...) {
-    // A failed file's own error names one HDF5 call, and says nothing of
-    // what became of the file.
-    if (file_ && file_->failed()) give_up();
+    if (file_ && (file_->failed() || halfway_)) give_up();
     throw;
   }
   if (file_ && file_->failed()) give_up();
@@ -1634,9 +1674,9 @@ std::int64_t Writer::commit(const Batch& batch, bool check_only) {
     bool active = false;
     ~Restore() {
       if (active) {
-        w->schema_.parameters = parameters;
-        w->schema_.results = results;
-        w->schema_.mesh = mesh;
+        w->schema_.parameters = std::move(parameters);
+        w->schema_.results = std::move(results);
+        w->schema_.mesh = std::move(mesh);
       }
     }
   } restore{this, {}, {}, {}, false};
@@ -1952,6 +1992,7 @@ std::int64_t Writer::commit(const Batch& batch, bool check_only) {
     ids.resize(N);
     for (std::size_t i = 0; i < N; ++i) ids[i] = static_cast<std::int64_t>(next_id_ + i);
   }
+  halfway_ = true;   // until every column holds the batch
   append_rows("/row", reinterpret_cast<const unsigned char*>(ids.data()), n, DType::Int64);
   for (const auto& p : s.parameters) append_rows(root(p.name), root_bytes[p.name].data(), n, p.dtype);
   for (const auto& a : s.arrays) append_rows(root(a.name), root_bytes[a.name].data(), n, a.dtype);
@@ -2036,6 +2077,7 @@ std::int64_t Writer::commit(const Batch& batch, bool check_only) {
   for (const std::int64_t id : ids) next_id_ = next_after(next_id_, id);
   schema_.rows += n;
   schema_.mesh.n_instances = instances_written_;
+  halfway_ = false;
   return first;
 }
 
@@ -2185,8 +2227,9 @@ void Writer::store_model(const std::string& id, const std::string& type,
   // adds nothing); a failure while writing removes the group again.
   check_dict(numbers, true, 0, id);
   const std::string group = "/models/" + id;
-  file_->make_group(group);
+  halfway_ = true;
   try {
+    file_->make_group(group);
     file_->write_attr(group, "type", AttrValue::text(type));
     std::string joined;
     for (const auto& in : inputs) joined += (joined.empty() ? "" : " ") + in;
@@ -2194,9 +2237,9 @@ void Writer::store_model(const std::string& id, const std::string& type,
     if (!repr.empty()) file_->write_attr(group, "repr", AttrValue::text(repr));
     write_dict_group(*file_, group, numbers, true);
   } catch (...) {
-    try {
-      file_->remove_link(group);
-    } catch (...) {
+    if (!file_->failed()) {
+      if (file_->exists(group)) file_->remove_link(group);
+      halfway_ = false;
     }
     throw;
   }
@@ -2207,11 +2250,13 @@ void Writer::store_model(const std::string& id, const std::string& type,
   m.repr = repr;
   schema_.models.push_back(m);
   if (type == "nearest") nearest_[id] = std::move(nm);
+  halfway_ = false;
 }
 
 void Writer::write_pending() {
   if (closed_ || !file_) return;
   File& f = *file_;
+  halfway_ = true;
   for (auto& kv : pending_) {
     Pending& p = *kv.second;
     if (p.buffered == 0) continue;
@@ -2250,6 +2295,7 @@ void Writer::write_pending() {
     }
   }
   f.flush();
+  halfway_ = false;
 }
 
 void Writer::write_cf_coordinates() {
@@ -2327,10 +2373,12 @@ void Writer::finish() {
   }
   ensure_datasets(nullptr);
   flush();
+  halfway_ = true;
   write_cf_coordinates();
   file_->flush();
   file_->close();
   file_.reset();
+  halfway_ = false;
   std::string note;
   if (session_) {
     finished_ = true;

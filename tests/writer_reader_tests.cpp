@@ -27,6 +27,7 @@
 #include <hdf5_hl.h>
 #include <zlib.h>
 
+#include "failing.hpp"
 #include "gamut/gamut.h"
 #include "chunk.hpp"
 #include "copy.hpp"
@@ -2277,6 +2278,171 @@ void test_given_up_file_is_the_one_created() {
   fs::remove_all("wr_made");
 }
 
+#endif
+
+#if defined(__linux__)
+// --- a step that fails halfway ------------------------------------------------
+
+// `n` runs numbered from `first`, each value of which follows from its
+// number: on a shared mesh whose coordinates change per run, or on one that
+// changes per group, five runs to a group.
+Batch numbered(int first, int n, bool changing, const std::string& name) {
+  Batch b;
+  b.runs = n;
+  std::vector<double> x, w, p;
+  for (int i = first; i < first + n; ++i) {
+    x.push_back(i);
+    w.insert(w.end(), {1.0 * i, 2.0 * i});
+    const std::string part = "part " + std::to_string(i / 5);
+    const int nx = changing ? 2 + i / 5 % 2 : 2;
+    p.insert(p.end(), static_cast<std::size_t>(2 * nx), i);
+    b.names["case"].push_back(name + std::to_string(i % 3));
+    if (changing) {
+      b.names["part"].push_back(part);
+      b.member_geometry[part] = grid(nx, 2, i / 5 + 1.0);
+    } else {
+      b.run_geometry.push_back(grid(2, 2, i + 1.0, false));
+    }
+  }
+  b.values["x"] = f64(x);
+  b.values["y"] = f64(x);
+  b.values["w"] = f64(w);
+  b.values["p"] = f64(p);
+  return b;
+}
+
+void numbered_study(const std::string& path, bool changing) {
+  std::remove(path.c_str());
+  auto w = Writer::create(path, "tests", changing ? "changing" : "shared",
+                          changing ? "group:part" : "run");
+  w->declare_coordinates("m", DType::Float32, 2);
+  w->declare_parameter(param("x", "condition", "1"));
+  w->declare_array(array("w", "condition", "1", 2));
+  w->declare_label("case", "categorical", {});
+  if (changing) w->declare_label("part", "group", {});
+  w->declare_result(scalar("y", "1"));
+  w->declare_result(field("p", "node", "1"));
+  if (!changing) {
+    Geometry g = grid(2, 2);
+    g.points = f64({});
+    w->set_mesh(g);
+  }
+  w->set_attribute("title", "old");
+  w->set_note("note", AttrValue::text("old"));
+  w->set_private("record", std::vector<unsigned char>(100, 'o'));
+  w->add_runs(numbered(0, 300, changing, "a"));
+  w->close();
+}
+
+// Whether the study holds runs 0 to 299 and those `added`, each whole, and
+// the note, record and title it had or the new ones.
+bool numbered_whole(const std::string& path, bool changing, const std::vector<int>& added,
+                    bool note, bool record, bool title) {
+  if (validate_file(path).errors() != 0) return false;
+  auto r = Reader::open(path);
+  const std::vector<double> x = read_f64(*r, "x"), w = read_f64(*r, "w");
+  std::vector<double> expected;
+  for (int i = 0; i < 300; ++i) expected.push_back(i);
+  expected.insert(expected.end(), added.begin(), added.end());
+  if (x != expected || read_f64(*r, "y") != x) return false;
+  for (std::size_t k = 0; k < x.size(); k += k + 97 < x.size() ? 97U : 1U) {
+    const auto row = Selection::list({static_cast<std::int64_t>(k)});
+    const int i = static_cast<int>(x[k]);
+    const std::size_t nodes = changing && i / 5 % 2 == 1 ? 6 : 4;
+    const auto points = read_f64(*r, "coordinates", row);
+    if (w[2 * k] != i || w[2 * k + 1] != 2.0 * i || points.back() != (changing ? i / 5 : i) + 1.0 ||
+        read_f64(*r, "node_fields/p", row) != std::vector<double>(nodes, i)) {
+      return false;
+    }
+  }
+  const std::vector<unsigned char> bytes(record ? 90 : 100, record ? 'n' : 'o');
+  std::vector<unsigned char> stored(r->file().dataset_info("/private/record").shape[0]);
+  r->file().read("/private/record", DType::UInt8, {}, stored.data(), stored.size());
+  return stored == bytes && r->schema().title == (title ? "new" : "old") &&
+         r->file().attributes("/notes").size() == 1 &&
+         r->file().attributes("/notes")[0].value == AttrValue::text(note ? "new" : "old");
+}
+
+// One append session in which the k-th allocation (or write) fails, in a
+// program that goes on after an error and closes. Afterwards the study holds
+// what succeeded and nothing else, or is as it was, byte for byte. False when
+// the session had fewer than k.
+bool append_failing_at(long k, long& countdown, const std::string& base, const std::string& path,
+                       bool changing) {
+  std::filesystem::copy_file(base, path, std::filesystem::copy_options::overwrite_existing);
+  const Batch few = numbered(300, 7, changing, "a longer name "), many = numbered(307, 600, changing, "b");
+  const std::vector<unsigned char> record(90, 'n');
+  Constant area;
+  area.name = "area";
+  area.units = "m2";
+  long left = k;
+  bool last = false;
+  std::string said;
+  g_failed = false;
+  auto succeeds = [&](const std::function<void()>& step) {
+    if (!g_failed) countdown = left;
+    last = false;
+    try {
+      step();
+      last = true;
+    } catch (const std::exception& e) {
+      countdown = -1;
+      said += std::string(e.what()) + " | ";
+    }
+    left = countdown;
+    countdown = -1;
+    return last;
+  };
+  bool note = false, private_record = false, title = false;
+  std::vector<int> added;
+  auto w = Writer::open_append(path);
+  if (succeeds([&] { w->add_runs(few); })) {
+    for (int i = 300; i < 307; ++i) added.push_back(i);
+  }
+  note = succeeds([&] { w->set_note("note", AttrValue::text("new")); });
+  private_record = succeeds([&] { w->set_private("record", record); });
+  succeeds([&] { w->set_constant(area); });
+  title = succeeds([&] { w->set_attribute("title", "new"); });
+  if (succeeds([&] { w->add_runs(many); })) {
+    for (int i = 307; i < 907; ++i) added.push_back(i);
+  }
+  if (!succeeds([&] { w->close(); })) succeeds([&] { w->close(); });
+  w.reset();
+  const bool good = beside(path).empty() &&
+                    (last ? numbered_whole(path, changing, added, note, private_record, title)
+                          : file_bytes(path) == file_bytes(base));
+  CHECK(good);
+  if (!good) std::fprintf(stderr, "failure %ld, closed %d: %s\n", k, last, said.c_str());
+  return g_failed;
+}
+
+// Every `step`-th allocation of such a session, or every write, fails in turn.
+void failing_appends(long& countdown, long step) {
+  const std::string base = "wr_halfway_base.gamut", path = "wr_halfway.gamut";
+  for (const bool changing : {false, true}) {
+    numbered_study(base, changing);
+    long k = 0;
+    while (append_failing_at(k, countdown, base, path, changing)) k += step;
+    CHECK(k > 0);
+  }
+  std::remove(base.c_str());
+  std::remove(path.c_str());
+}
+
+void test_append_without_memory() { failing_appends(g_failing_allocation, 401); }
+
+int child_failing_writes() {
+  failing_appends(g_failing_write, 1);
+  return g_failures == 0 ? 0 : 1;
+}
+
+void test_append_with_a_failing_write() {
+  const int status = run_child({"failing_writes"});
+  CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+}
+#endif
+
+#if !defined(_WIN32)
 int child_main(int argc, char** argv) {
   const std::string name = argc > 2 ? argv[2] : "";
   if (name == "write" && argc == 6) {
@@ -2284,6 +2450,9 @@ int child_main(int argc, char** argv) {
                        static_cast<rlim_t>(std::stoull(argv[5])));
   }
   if (name == "moved" && argc == 4) return child_moved(argv[3]);
+#if defined(__linux__)
+  if (name == "failing_writes") return child_failing_writes();
+#endif
   return 8;
 }
 #endif
@@ -3827,6 +3996,10 @@ int main(int argc, char** argv) {
 #if !defined(_WIN32)
       {"no_room", test_write_without_room},
       {"given_up_file", test_given_up_file_is_the_one_created},
+#endif
+#if defined(__linux__)
+      {"without_memory", test_append_without_memory},
+      {"failing_write", test_append_with_a_failing_write},
 #endif
       {"rank", test_threaded_read_of_fewer_axes},
       {"read_limit", test_read_limit_before_allocation},

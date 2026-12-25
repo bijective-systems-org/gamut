@@ -274,6 +274,8 @@ void each_chunk(const std::vector<hsize_t>& grid, const std::vector<hsize_t>& fi
 
 }  // namespace
 
+void check_filters(const DsetInfo& info, const std::string& path) { (void)filters_of(info, path); }
+
 ChunkStore::Dataset& ChunkStore::state(hid_t dset, const std::string& path,
                                        const DsetInfo& info) {
   const auto known = datasets_.find(path);

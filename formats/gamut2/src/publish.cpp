@@ -8,6 +8,7 @@
 #include <cstring>
 #include <exception>
 #include <filesystem>
+#include <new>
 #include <optional>
 #include <random>
 #include <string>
@@ -199,6 +200,8 @@ void before_publication(const std::string& path, const fs::path& staged, Step st
     step();
   } catch (const Error& e) {
     throw Error(e.rule(), unpublished(e.what(), path, staged), e.path());
+  } catch (const std::bad_alloc&) {
+    throw Error("", unpublished("out of memory", path, staged));
   } catch (const std::exception& e) {
     throw Error("", unpublished(e.what(), path, staged));
   }

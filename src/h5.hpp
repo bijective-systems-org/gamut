@@ -286,10 +286,11 @@ class File {
   // Both refuse a file that has failed, and a failure of either makes it one.
   void flush();
   void close();
-  // True once HDF5 could not write or close a dataset or flush or close the file:
-  // what the file holds is then unknown and it cannot be finished. It is
-  // not flushed and no link is removed from it afterwards (HDF5 walks the
-  // open ids in both); all that is left is to release it. HDF5 frees
+  // True once HDF5 could not write or close a dataset, flush or close the
+  // file, or put back an attribute it could not replace: what the file holds
+  // is then unknown and it cannot be finished. It is not flushed and no link
+  // is removed from it afterwards (HDF5 walks the open ids in both); all that
+  // is left is to release it. HDF5 frees
   // such a file's handle and not its metadata cache, which stays
   // allocated until the process ends: about 0.7 MB for a small file, more
   // for a file with many objects (the cache holds up to 32 MB by default).

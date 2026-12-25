@@ -1544,7 +1544,15 @@ void File::replace_attr(const std::string& path, const std::string& name,
   const htri_t exists = H5Aexists(object.get(), name.c_str());
   need(exists >= 0, "cannot inspect the attribute \"" + name + "\"");
   if (exists == 0) {
-    write_attr(path, name, value);
+    try {
+      write_attr(path, name, value);
+    } catch (...) {
+      // Made and not written: it goes again, or the file is not to be kept.
+      if (H5Aexists(object.get(), name.c_str()) != 0 && H5Adelete(object.get(), name.c_str()) < 0) {
+        failed_ = true;
+      }
+      throw;
+    }
     return;
   }
   // Keep a separate copy: H5Arename can delete its source before failing.
@@ -1615,12 +1623,17 @@ void File::replace_attr(const std::string& path, const std::string& name,
          "cannot remove the failed replacement");
     copy_saved(name);
   };
+  // Where the attributes cannot be put back as they were, the file is not to
+  // be kept either.
+  const bool failed = failed_;
   try {
     copy_saved(backup);
   } catch (...) {
     // Nothing has touched the original, even if creating/writing the copy
     // changed the file before reporting failure.
+    failed_ = true;
     remove_copy();
+    failed_ = failed;
     throw;
   }
   try {
@@ -1632,6 +1645,7 @@ void File::replace_attr(const std::string& path, const std::string& name,
   } catch (...) {
     // A failed delete may already have removed the copy. Re-establish it
     // from the bounded snapshot before attempting any recovery mutation.
+    failed_ = true;
     const htri_t present = H5Aexists(object.get(), backup.c_str());
     if (present <= 0) {
       try {
@@ -1647,6 +1661,7 @@ void File::replace_attr(const std::string& path, const std::string& name,
                               "\" on \"" + path + "\"; replacement state is uncertain");
         }
         remove_copy();
+        failed_ = failed;
         throw;
       }
     }
@@ -1657,6 +1672,7 @@ void File::replace_attr(const std::string& path, const std::string& name,
                           backup + "\" on \"" + path + "\"");
     }
     remove_copy();
+    failed_ = failed;
     throw;
   }
 }
