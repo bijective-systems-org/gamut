@@ -328,8 +328,8 @@ def label_names(values: Any, what: str, table: Sequence[str] = ()) -> list[str]:
         if isinstance(x, np.ndarray) and x.ndim == 0:   # text saved with np.savez
             x = x.item()
         if missing(x):
-            raise GamutError("E5", f"{what}: a label is never missing. "
-                             "In a column of numbers, a missing number is NaN, not None, and no run has text", what)
+            raise GamutError("E5", f"{what}: a label is never missing. If {what} is not a label, "
+                             "every value must be a number, or NaN for a missing result", what)
         if isinstance(x, bytes):
             try:
                 x = x.decode("utf-8")

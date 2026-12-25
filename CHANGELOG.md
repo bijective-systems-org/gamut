@@ -7,11 +7,14 @@ corrections concern a value that 3.0.0 stored, read or reported wrongly
 without an error. Some refuse what 3.0.0 accepted, so a script that ran
 before may now stop with an error that says what to give instead.
 
+Compile C++ programs again with the new header. Codes such as E4 and W3 are
+rules of the [specification](https://bijective-systems-org.github.io/gamut/reference/specification.html).
+
 ### What to check in existing files
 
 3.0.1 does not repair a file. Look again at the files that you wrote with
 3.0.0 if you did one of the following. These are the likeliest cases, and the
-next section names the others.
+next two sections name the others.
 
 - You appended a JSON document whose units were not the file's.
 - You gave NumPy masked arrays, labels as bytes, or a DataFrame with two
@@ -68,9 +71,9 @@ most often in a file that another tool wrote.
   last of them, as before, and so do C++ and Rust, without a warning.
 - In Python and Julia, a key of a model's numbers that holds "/" is refused, as
   one array could replace another. Nest a dictionary instead.
-- An int8 array in a model's numbers holds booleans in the file. One with
-  another value is refused (E18), from C and when a file is read. It came back
-  as true.
+- An int8 array in a model's numbers holds booleans in the file. One with a
+  value other than 0 and 1 is refused (E18), when C code gives it and when a
+  file is read. Such a value came back as true.
 - Notes written by another tool are read as they are. True was read as 0, and
   small integers as true.
 
@@ -191,12 +194,14 @@ The refusals above can also stop a script. These changes can too:
   a model's array with a fill value of its own is reported as well.
 - `validate` reports a damaged group, dataset or part of a model (E23) and a
   role that is not text (E3). It passed over them or only warned.
-- `validate` reports more faults in files from other tools. These are a field or
-  mesh label called `row` or `coordinates`, which the specification now rules
-  out everywhere, and illegal names in a model's numbers (E8), a mesh without
-  `per` or `instance_cells` (E2), a model file whose mesh is per group (E6), a
-  field of a vector without its `axis` (E13), and a model that reads coordinates
-  in a file without a mesh (E17).
+- `validate` reports more faults in files from other tools:
+    - a field or mesh label called `row` or `coordinates` (E8), and a field of a
+      vector without its `axis` (E13), which the specification now rules out;
+    - illegal names in a model's numbers (E8);
+    - a mesh without `per`, or a changing mesh with cells without
+      `instance_cells` (E2);
+    - a model file whose mesh is per group (E6);
+    - a model that reads coordinates in a file without a mesh (E17).
 - A file whose numbers are stored in a type that is not one of HDF5's standard
   integers or IEEE floats is refused (E4, E3 or E18). It passed as valid, and
   appending to one could end the program. Files from h5py, netCDF4, MATLAB and
@@ -286,8 +291,8 @@ The refusals above can also stop a script. These changes can too:
 - `evaluate` takes a DataFrame, as `add_runs` does.
 - `evaluate` takes one run's array as a plain vector wherever it stands among
   the inputs.
-- With pandas before 2.2, its nullable numbers are taken as numbers, and float32
-  stays float32.
+- pandas' nullable numbers are also taken with pandas before 2.2. They were
+  refused as text.
 - Big-endian float32 results stay float32. They were stored as float64.
 - One value picked from a DataArray is taken as a value or a label.
 - Ctrl-C, or a signal handler that closes the study, no longer crashes the
