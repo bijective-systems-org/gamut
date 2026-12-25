@@ -8,4 +8,8 @@ defines it. A `gamut/1` reader does not open `gamut/2` files, and a
 release, new `gamut/2` files must stay readable with the first 3.0
 reader.
 
+The specification of `gamut/1` is the file
+[`SPEC.md`](https://github.com/bijective-systems-org/gamut/blob/main/SPEC.md)
+at the top of the repository.
+
 --8<-- "SPEC.md"

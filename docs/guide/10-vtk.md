@@ -62,16 +62,26 @@ written back: ['run_000.vtu', 'run_001.vtu', 'run_002.vtu']
 
 ## What the import decides
 
-- A number column of `parameters.csv` is a parameter, a text column a
-  label. An optional `role` line under the units says otherwise:
-  `condition`, `design`, `time`, `group`, `status`.
+- A number column of `parameters.csv` is a parameter with the role
+  `design`, a text column a label with the role `categorical`. An optional
+  `role` line under the units says otherwise: `design`, `condition` or
+  `time` for a parameter, `group`, `categorical`, `status` or `split` for a
+  label.
 - A parameter with the role `time` and one `group` label make a set of
   transient runs ([time series](05-time-series.md)). Without a group label
   the files are the steps of one run, each at a time of its own.
 - An array of three components becomes a vector of three fields (`U_x`,
-  `U_y`, `U_z`), declared as one vector. Export writes zeros for an axis
-  the vector has no component along (x and y alone stay two components),
-  and calls a vector `U_vector` when another array is called `U`.
+  `U_y`, `U_z`), declared as one vector, and one of two components a
+  vector of two. Any other number of components, such as the six or nine
+  of a tensor, becomes separate fields `S_0`, `S_1` and so on, in VTK's
+  order, which an export does not join again. Export writes zeros for an
+  axis the vector has no component along (x and y alone stay two
+  components), and calls a vector `U_vector` when another array is called
+  `U`.
+- A cell array named as a point array gets `_cell` after its name
+  (`p_cell`). An export keeps that name.
+- Points always have three axes, so a study with one or two comes back
+  from its export with three.
 - An integer array, one value per node or cell, becomes a mesh label, such
   as a zone or a patch; on one mesh it must be the same in every run.
 - VTK's marks of hidden and ghost cells, the array `vtkGhostType`, are
