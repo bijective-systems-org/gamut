@@ -143,18 +143,20 @@ def _precision(value: Any) -> int:
 
 
 def _one_at_a_time(method: Callable[..., Any]) -> Callable[..., Any]:
-    """Holds the study while `method` stages and commits, so threads that add
-    runs to one study take turns."""
+    """Holds the study while `method` uses its handle, so threads take turns on
+    one study: each run goes in whole, and `close` waits for the call another
+    thread is in, whose handle the core would free."""
     @functools.wraps(method)
     def held(self: "Study", *args: Any, **kw: Any) -> Any:
-        with self._staging:
+        with self._turn:
             opened = self._h is not None
             try:
                 return method(self, *args, **kw)
             except GamutError:
                 if opened and self._h is None:    # by a signal handler, which runs on this thread
-                    raise GamutError("", f"{self.path} was closed before this call was done; what the "
-                                          "call was adding is not in the file") from None
+                    raise GamutError("", f"{self.path} was closed before this call was done" +
+                                     ("; what the call was adding is not in the file" if self._writing else "")
+                                     ) from None
                 raise
     return held
 
@@ -195,8 +197,7 @@ class Study:
         self._numbered: dict[str, list[str]] = {}
         self._tables: dict[str, dict[str, None]] = {}
         self._rows: int | None = None
-        # A batch or a mesh is several calls on one handle: held through them.
-        self._staging = threading.RLock()
+        self._turn = threading.RLock()            # see _one_at_a_time
         self._closing: Any = None                 # the core's error record of the last close
         if not writing:
             self._mesh_kind = self._info("mesh_kind")
@@ -491,6 +492,7 @@ class Study:
 
     # --- reading ------------------------------------------------------------
 
+    @_one_at_a_time
     def _info(self, key: str) -> str:
         values = _lib.strings_out("gamut_info", self._handle(), b(key))
         return values[0] if values else ""
@@ -508,6 +510,7 @@ class Study:
         return self._info("type")
 
     @property
+    @_one_at_a_time
     def addons(self) -> list[str]:
         """What the file holds beyond its type: "time", "uncertainty",
         "gradients"."""
@@ -522,6 +525,7 @@ class Study:
             self._rows = int(self._info("row_count"))
         return self._rows
 
+    @_one_at_a_time
     def names(self, group: str) -> list[str]:
         """The names in a group: "parameters", "arrays", "labels", "scalars",
         "constants", "node_fields", "cell_fields", "node_labels",
@@ -529,6 +533,7 @@ class Study:
         self._need_reader()
         return _lib.strings_out("gamut_names", self._handle(), b(group))
 
+    @_one_at_a_time
     def describe(self, name: str | None = None) -> dict[str, str]:
         """A concept's attributes as text, or with no name the file's own."""
         self._need_reader()
@@ -539,6 +544,7 @@ class Study:
             cached = self._described[key] = dict(zip(keys, values))
         return dict(cached)
 
+    @_one_at_a_time
     def model_numbers(self, id: str) -> dict[str, Any]:
         """A model's stored numbers (spec section 12), as the dictionary its
         `save` gave, except that the keys come back in alphabetical order:
@@ -553,6 +559,7 @@ class Study:
         finally:
             _lib._lib.gamut_tree_free(handle)
 
+    @_one_at_a_time
     def _get(self, name: str, rows: Any = None, sites: Any = None,
              dtype: Any = np.float64, squeeze_row: bool = True) -> np.ndarray:
         self._need_reader()
@@ -608,6 +615,7 @@ class Study:
         d = self.describe(name)
         return self._get(name, rows, values, dtype=np.int64 if d.get("dtype") == "int64" else np.float64)
 
+    @_one_at_a_time
     def outside(self, name: str, rows: Any = None) -> np.ndarray:
         """How far each row's value of the parameter `name`, or each value of
         the array `name` (rows x length), lies outside the bounds the file
@@ -622,6 +630,7 @@ class Study:
         out = _lib.outside(self._handle(), name, r)
         return out[0] if r.single else out
 
+    @_one_at_a_time
     def get_label(self, name: str, rows: Any = None) -> np.ndarray:
         """A label's category name in each row."""
         self._need_reader()
@@ -706,6 +715,7 @@ class Study:
         out = self._get(name, rows, dtype=np.int64, squeeze_row=False)
         return out[0] if row is not None and self._mesh_kind == "shared" else out
 
+    @_one_at_a_time
     def categories(self, name: str) -> list[str]:
         """The category table of a label or mesh label: code c names entry c."""
         table = self.describe(name).get("category")
@@ -738,6 +748,7 @@ class Study:
     # --- notes and private records ---------------------------------------------
 
     @property
+    @_one_at_a_time
     def notes(self) -> Any:
         """Free-form public notes: a dict when reading; assign items when
         writing (`study.notes["solver"] = "OpenFOAM v2406"`)."""
@@ -756,6 +767,19 @@ class Study:
         cast = {"int": int, "float": float, "bool": lambda x: x == "1", "text": str}
         return {key: cast[kind](val) for key, kind, val in zip(keys, kinds, values)}
 
+    @_one_at_a_time
+    def _set_note(self, key: str, value: Any) -> None:
+        h = self._handle()
+        if isinstance(value, bool) or isinstance(value, (int, np.integer)):
+            call("gamut_set_note_int", h, b(key), _lib.int64_value(value, key))
+        elif isinstance(value, (float, np.floating)):
+            call("gamut_set_note_float", h, b(key), float(value))
+        elif isinstance(value, str):
+            call("gamut_set_note_text", h, b(key), b(value))
+        else:
+            raise GamutError("", f"a note is text, an integer or a float, not {type(value).__name__}")
+
+    @_one_at_a_time
     def set_private(self, name: str, data: bytes) -> None:
         """A producer's own record: bytes no other reader interprets."""
         self._need_writer()
@@ -764,11 +788,13 @@ class Study:
         buf = bytes(data)
         call("gamut_set_private", self._handle(), b(name), buf, len(buf))
 
+    @_one_at_a_time
     def private_names(self) -> list[str]:
         """The names of the producer's own records (`set_private`)."""
         self._need_reader()
         return _lib.strings_out("gamut_private_names", self._handle())
 
+    @_one_at_a_time
     def get_private(self, name: str) -> bytes:
         """A producer's own record, the bytes `set_private` stored."""
         self._need_reader()
@@ -778,6 +804,7 @@ class Study:
         call("gamut_get_private", self._handle(), b(name), out, n.value, ctypes.byref(n))
         return out.raw[: n.value]
 
+    @_one_at_a_time
     def select(self, where: str) -> np.ndarray:
         """The positions of the rows `where` selects, e.g.
         "mach > 0.5 and status == converged". See the selection reference
@@ -790,6 +817,7 @@ class Study:
              out.size, ctypes.byref(n))
         return out[: n.value].copy()
 
+    @_one_at_a_time
     def related(self, name: str) -> dict[str, Any]:
         """What describes `name` (spec section 6): its std, its quantiles by
         q, its derivatives by what they are taken with respect to
@@ -816,7 +844,7 @@ class Study:
                     f"derivative by {key}" if kind == "derivative" else kind
                 warnings.warn(f"{' and '.join(others)} are each declared as the {what} of {name}; related "
                               f"gives only {others[-1]}. Read each by its own name; describe(name) gives its "
-                              "method, when it has one", stacklevel=2)
+                              "method, when it has one", stacklevel=3)
         return out
 
     def _result_dtype(self, name: str) -> Any:
@@ -833,15 +861,7 @@ class _NotesWriter:
         self._study = study
 
     def __setitem__(self, key: str, value: Any) -> None:
-        h = self._study._handle()
-        if isinstance(value, bool) or isinstance(value, (int, np.integer)):
-            call("gamut_set_note_int", h, b(key), _lib.int64_value(value, key))
-        elif isinstance(value, (float, np.floating)):
-            call("gamut_set_note_float", h, b(key), float(value))
-        elif isinstance(value, str):
-            call("gamut_set_note_text", h, b(key), b(value))
-        else:
-            raise GamutError("", f"a note is text, an integer or a float, not {type(value).__name__}")
+        self._study._set_note(key, value)
 
 
 def create(path: str, *, writer: str, parameters: Mapping[str, Any] | None = None,

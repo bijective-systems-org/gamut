@@ -204,8 +204,9 @@ class ModelFile(Study):
         handle = _to_tree(numbers)
         try:
             names = _lib.texts(inputs)
-            call("gamut_add_model", self._handle(), b(id), b(model.type), _lib.string_array(names),
-                 len(names), handle, b(repr or ""))
+            with self._turn:
+                call("gamut_add_model", self._handle(), b(id), b(model.type), _lib.string_array(names),
+                     len(names), handle, b(repr or ""))
         finally:
             _lib._lib.gamut_tree_free(handle)
 
