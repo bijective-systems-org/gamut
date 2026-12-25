@@ -1567,7 +1567,9 @@ def cmd_get(args: argparse.Namespace) -> int:
         raise _Usage("", "OUT ends in .csv, .npy or .npz, or in .gamut for a smaller study file "
                          f"(got {ext or 'nothing'})")
     if ext == ".csv" and len(data) != 1 and any(v.ndim > 1 for v in data.values()):
-        raise _Usage("", "a field goes to CSV alone (one line per row)")
+        name = next(k for k, v in data.items() if v.ndim > 1)
+        raise _Usage("", f"{name} has many values per row, a column each, so it goes to CSV alone; "
+                         "write each name to a CSV of its own, or all to one .npz")
     if ext == ".csv" and any(v.ndim == 0 for v in data.values()):
         name = next(k for k, v in data.items() if v.ndim == 0)
         raise _Usage("", f"{name} is a constant, one value, and a CSV has a line per row; "

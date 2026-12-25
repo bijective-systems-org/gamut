@@ -765,6 +765,14 @@ def test_a_true_or_false_value_is_said_to_be_a_label_of_two_categories(tmp_path,
     assert _build(tmp_path, capsys, "d", doc, "a,ok\n1,true\n2,false\n", target) == (0, [])
 
 
+def test_an_array_beside_a_scalar_in_a_csv_is_refused_by_its_name(tmp_path, capsys):
+    p = str(tmp_path / "a.gamut")
+    with gamut.create(p, writer="t", arrays={"wall": {"units": "K", "length": 2}}, scalars={"y": "1"}) as s:
+        s.add_run({"wall": [1.0, 2.0], "y": 3.0})
+    code, _, err = run(capsys, "get", p, "y", "wall", "-o", str(tmp_path / "o.csv"))
+    assert code == 2 and "wall has many values per row" in err and "field" not in err
+
+
 def test_int64_values_reach_the_outputs_exactly(tmp_path, capsys):
     p, big = str(tmp_path / "i.gamut"), 2**53 + 1
     with gamut.create(p, writer="t", parameters={"a": "1"}, constants={"seed": (big, "1")},
