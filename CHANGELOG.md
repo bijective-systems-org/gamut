@@ -5,7 +5,8 @@
 This release corrects errors in 3.0.0. Neither file format changes. Most
 corrections concern a value that 3.0.0 stored, read or reported wrongly
 without an error. Some refuse what 3.0.0 accepted, so a script that ran
-before may now stop with an error that says what to give instead.
+before may now stop with an error that says what to give instead. It also
+refuses many damaged or crafted files that made a program crash or hang.
 
 Compile C++ programs again with the new header. Codes such as E4 and W3 are
 rules of the [specification](https://bijective-systems-org.github.io/gamut/reference/specification.html).
@@ -206,18 +207,20 @@ The refusals above can also stop a script. These changes can too:
   integers or IEEE floats is refused (E4, E3 or E18). It passed as valid, and
   appending to one could end the program. Files from h5py, netCDF4, MATLAB and
   Julia with standard types are read as before.
-- A damaged or crafted `gamut/1` file is refused where it could end the program
-  or use its time and memory out of proportion. This is so when its dimension
-  scales are not as HDF5 writes them (E19), or when a dataset of values declares
-  more chunks than the file has bytes (E20).
+- A damaged or crafted `gamut/1` file is refused where it could end the program,
+  or take far more time and memory than its size explains. That is when its
+  dimension scales are not as HDF5 writes them (E19), a dataset of values
+  declares more chunks than the file has bytes (E20), or its mesh is of no kind
+  the format has (E6).
 - Reading a mesh's cells refuses a cell of an unknown type (E6), with the wrong
   number of nodes, or that names a node the mesh does not have (E10). `validate`
   reported such cells, but a read and an export to VTK passed them on.
-- Opening a file to add runs refuses one whose columns do not hold as many rows
-  as the file or do not have the shape the format gives them (E5), and one whose
-  mesh counts or label names do not agree with its data (E19, E21). The new runs
-  were stored against the wrong rows. A file that netCDF4 made with unlimited
-  dimensions can be such a file, and `validate` already reported it.
+- A file is not opened to add runs when a column holds another number of rows
+  than the file or has the wrong shape (E5), or when the counts of its mesh, a
+  field on a changing mesh or the names of a label do not agree with its data
+  (E19, E21). New runs were stored against the wrong rows or nodes. `validate`
+  already reported such files. netCDF4 can make one when it writes with
+  unlimited dimensions.
 - `validate` reports a dimension scale whose attributes cannot be read (E23).
   It passed, and `write_copy` left the attributes out without saying so.
 - `validate` reads coordinates and mesh labels whole to find damage in them, so
@@ -258,12 +261,13 @@ The refusals above can also stop a script. These changes can too:
 
 #### General
 
+- The packages carry a corrected HDF5. Two faults in it let a damaged or
+  crafted file make a program hang or crash. A core built against another
+  HDF5, as in a conda package, can still have them. See
+  [security](https://bijective-systems-org.github.io/gamut/security.html).
 - In a locale with a decimal comma, numbers in `related`, notes and `where`
   conditions keep their decimal point. `related` failed in Python, and `select`
   refused `x > 0.25`.
-- The packages carry HDF5 with two faults corrected, in which a damaged or
-  crafted file could make a program hang or crash. See
-  [security](https://bijective-systems-org.github.io/gamut/security.html).
 - A closed file opens at once, also while a program that was started during the
   writing still runs. It was refused with "cannot open ... as an HDF5 file".
 - On Windows, a program started while a file is open to read no longer keeps an

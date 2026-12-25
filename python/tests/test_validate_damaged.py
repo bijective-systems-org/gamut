@@ -570,3 +570,63 @@ def test_an_attribute_of_a_scale_has_at_most_one_dimension(tmp_path, key):
     assert "E19" in {x.rule for x in gamut.validate(p).errors}
     with pytest.raises(gamut.GamutError, match="E19"):
         gamut.open(p, mode="a")
+
+
+def by_group(path, mesh):
+    cells = ([5], [0, 3], [0, 1, 2])
+    with gamut.create(path, writer="t", mesh=mesh, per="group:wing", coordinates={"units": "m", "axes": 2},
+                      parameters={"r": "m"}, labels={"wing": {"role": "group", "categories": ["a", "b"]}},
+                      fields={"T": "K"}) as s:
+        if mesh == "shared":
+            s.set_mesh(cells=cells, n_nodes=3)
+        for k, wing in enumerate("abab"):
+            new = {"points": np.zeros((3, 2)) + k, **({"cells": cells} if mesh == "changing" else {})}
+            s.add_run({"r": float(k), "wing": wing}, fields={"T": np.zeros(3)}, **(new if k < 2 else {}))
+
+
+@pytest.mark.parametrize("mesh", ["shared", "changing"])
+@pytest.mark.parametrize("instance", [-5, 2, 2**40])
+def test_runs_are_not_added_where_a_run_names_an_instance_the_mesh_does_not_have(tmp_path, mesh, instance):
+    p = str(tmp_path / "s.gamut")
+    by_group(p, mesh)
+    with h5py.File(p, "r+") as f:
+        f["mesh/row_instance"][0] = instance
+    with pytest.raises(gamut.GamutError, match="E21"):
+        with gamut.open(p, mode="a") as s:
+            s.add_run({"r": 9.0, "wing": "a"}, fields={"T": np.zeros(3)})
+
+
+@pytest.mark.parametrize("mesh", ["shared", "changing"])
+@pytest.mark.parametrize("key, value", [("per", "group:r"), ("kind", "other")])
+def test_runs_are_not_added_to_a_mesh_of_no_kind_the_format_has(tmp_path, mesh, key, value):
+    p = str(tmp_path / "s.gamut")
+    by_group(p, mesh)
+    with h5py.File(p, "r+") as f:
+        f["mesh"].attrs[key] = np.bytes_(value)
+    with pytest.raises(gamut.GamutError, match="E6"):
+        with gamut.open(p, mode="a") as s:
+            s.add_run({"r": 9.0, "wing": "a"}, fields={"T": np.zeros(3)}, points=np.zeros((3, 2)))
+
+
+@pytest.mark.parametrize("end", [-5, 2**40])
+def test_geometry_given_again_is_not_compared_past_the_stored_cells(tmp_path, end):
+    p = str(tmp_path / "s.gamut")
+    by_group(p, "changing")
+    with h5py.File(p, "r+") as f:
+        f["mesh/cell_offsets"][1] = end
+    with pytest.raises(gamut.GamutError, match="E10"):
+        with gamut.open(p, mode="a") as s:
+            s.add_run({"r": 9.0, "wing": "a"}, fields={"T": np.zeros(3)}, points=np.zeros((3, 2)),
+                      cells=([5], [0, 3], [0, 1, 2]))
+
+
+@pytest.mark.parametrize("more", [-1, 1])
+def test_runs_are_not_added_to_a_changing_field_of_another_length(tmp_path, more):
+    """The new run's values would be read back at other nodes."""
+    p = str(tmp_path / "s.gamut")
+    changing(p)
+    with h5py.File(p, "r+") as f:
+        field = f["mesh/node_fields/T"]
+        field.resize(field.shape[0] + more, axis=0)
+    with pytest.raises(gamut.GamutError, match="E19"):
+        gamut.open(p, mode="a")

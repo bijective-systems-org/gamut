@@ -522,6 +522,15 @@ std::unique_ptr<Writer> Writer::open_append(const std::string& path,
       const DsetInfo info = f.dataset_info(p, false);
       return info.shape.empty() ? std::int64_t(0) : static_cast<std::int64_t>(info.shape[0]);
     };
+    if (f.is_group("/mesh")) {
+      const std::string& kind = s.mesh.kind;
+      const std::string& per = s.mesh.per;
+      const Label* group = s.label(s.mesh.per_group());
+      need((kind == "shared" || kind == "changing") &&
+               ((per == "fixed" && kind == "shared") || per == "run" || (group != nullptr && group->role == "group")),
+           "E6", "the mesh's kind \"" + kind + "\" and per \"" + per + "\" are not ones this format "
+           "has, so no runs can be added to it", "mesh");
+    }
     f.need_scale("/row");
     for (const auto& kv : s.tables) {   // a table grows when a run brings a new name
       const std::string p = "/categories/" + kv.first;
@@ -617,12 +626,27 @@ std::unique_ptr<Writer> Writer::open_append(const std::string& path,
       };
       w->node_values_ = values("node", w->instance_nodes_);
       w->cell_values_ = cells ? values("cell", w->instance_cells_) : 0;
+      // New values go after the ones a dataset holds, so it must hold those of
+      // the runs, or of the instances, before them.
+      const auto holds = [&](const std::string& p, std::int64_t length) {
+        const auto at = w->pending_.find(p);
+        need(at != w->pending_.end() && at->second->on_disk == length, "E19",
+             "\"" + p + "\" does not hold the " + std::to_string(length) + " values the mesh gives "
+             "it, so no runs can be added to it");
+      };
+      for (const auto& r : s.results) {
+        if (r.where != "scalar") holds(field_path(r), r.where == "node" ? w->node_values_ : w->cell_values_);
+      }
+      for (const auto& ml : m.labels) holds(label_dataset(ml), ml.where == "node" ? m.n_nodes : m.n_cells);
     }
     w->instances_written_ = m.n_instances;
     if (!m.per_group().empty() && s.rows > 0) {
       const std::vector<std::int64_t> codes = f.read_i64("/" + m.per_group());
       const std::vector<std::int64_t> inst = f.read_i64("/mesh/row_instance");
       for (std::size_t i = 0; i < codes.size() && i < inst.size(); ++i) {
+        // What a new run of the same member is counted by.
+        need(inst[i] >= 0 && inst[i] < m.n_instances, "E21",
+             "row " + std::to_string(i) + "'s instance (mesh/row_instance) is not in the mesh");
         w->member_instance_.emplace(codes[i], inst[i]);
       }
     }
@@ -2218,6 +2242,10 @@ std::string Writer::instance_print(std::int64_t instance) {
       f.read("/mesh/cell_offsets", DType::Int64, {Selection::range(c0, c0 + nc + 1)},
              g.offsets.data(), g.offsets.size() * 8);
       const std::int64_t base = g.offsets.front();
+      const DsetInfo conn = f.dataset_info("/mesh/cell_connectivity", false);
+      need(base >= 0 && g.offsets.back() >= base && conn.shape.size() == 1 &&
+               static_cast<hsize_t>(g.offsets.back()) <= conn.shape[0],
+           "E10", "mesh/cell_offsets runs past the connectivity");
       for (auto& o : g.offsets) o -= base;
       g.connectivity.resize(static_cast<std::size_t>(g.offsets.back()));
       if (!g.connectivity.empty()) {
