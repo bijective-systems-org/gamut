@@ -2005,6 +2005,32 @@ void test_append_sessions() {
   std::remove(path.c_str());
 }
 
+// A dimension of more entries than HDF5 puts in one chunk (2^30 float32),
+// which a large solver's nodes and connectivity reach.
+void test_long_dimensions() {
+  const std::string path = "wr_long.gamut";
+  for (const std::int64_t n : {(std::int64_t(1) << 30) - 1, std::int64_t(1) << 30, std::int64_t(5) << 30}) {
+    std::remove(path.c_str());
+    {
+      auto w = Writer::create(path, "tests", "shared", "run");
+      w->declare_coordinates("m", DType::Float64, 3);
+      w->declare_result(field("p", "node", "Pa", DType::Float32));
+      Geometry g;
+      g.n_nodes = n;
+      g.axes = 3;
+      w->set_mesh(g);
+      w->close();
+    }
+    CHECK(validate_file(path).findings.empty());
+    CHECK(Reader::open(path)->schema().mesh.n_nodes == n);
+    File f = File::open_write(path);
+    f.make_scale("/mesh/index", static_cast<hsize_t>(n), false);
+    const DsetInfo i = f.dataset_info("/mesh/index");
+    CHECK(i.is_scale && i.shape == std::vector<hsize_t>({static_cast<hsize_t>(n)}));
+  }
+  std::remove(path.c_str());
+}
+
 // The threaded reader given more selections than a dataset has axes falls
 // back to the serial read, which refuses it, rather than index past them.
 // Many sources in one session (append_files): the result of appending
@@ -4216,6 +4242,7 @@ int main(int argc, char** argv) {
       {"failing_write", test_append_with_a_failing_write},
 #endif
       {"rank", test_threaded_read_of_fewer_axes},
+      {"long_dimensions", test_long_dimensions},
       {"read_limit", test_read_limit_before_allocation},
       {"short_chunk", test_short_unfiltered_chunk},
       {"private_outside", test_private_values_stored_outside},

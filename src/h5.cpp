@@ -1916,7 +1916,9 @@ void File::make_scale(const std::string& path, hsize_t length, bool unlimited) {
   H5Pset_attr_creation_order(dcpl.get(),
                              H5P_CRT_ORDER_TRACKED | H5P_CRT_ORDER_INDEXED);
   H5Pset_obj_track_times(dcpl.get(), 0);
-  const hsize_t chunk = unlimited ? 1 : (length == 0 ? 1 : length);
+  // One chunk, which holds nothing, or more where HDF5's limit of 4 GiB for
+  // a chunk asks it.
+  const hsize_t chunk = unlimited || length == 0 ? 1 : std::min<hsize_t>(length, (hsize_t(1) << 30) - 1);
   H5Pset_chunk(dcpl.get(), 1, &chunk);
   H5Pset_fill_time(dcpl.get(), H5D_FILL_TIME_ALLOC);
   Id dset(H5Dcreate2(id_.get(), path.c_str(), H5T_IEEE_F32BE, space.get(),
