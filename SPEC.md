@@ -989,7 +989,7 @@ Errors make a file invalid; warnings are reported and the file is accepted.
 | W5 | something this version does not define (an attribute, group, role or statistic word), reported and ignored, or read as a plain object (§17) |
 | W6 | a chunk larger than §11.4's default |
 | W7 | a fixed-length string dataset wider than its longest element |
-| W8 | `created` not an ISO 8601 UTC timestamp in the form of §8 |
+| W8 | `created` not an ISO 8601 UTC timestamp in the form of §8, or a date or time that does not exist |
 | W9 | two rows of one run at the same time (decidable with `run_group`) |
 | W10 | a negative `std` |
 | W11 | an array whose values were not checked because it holds more than 2²⁶ (67108864) values, the reference validator's limit |

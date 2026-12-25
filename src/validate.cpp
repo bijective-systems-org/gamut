@@ -573,7 +573,7 @@ void Validator::root_attrs() {
   }
   const std::string created = root.text("created");
   if (root.has("created") && !iso8601_utc(created)) {
-    add("W8", "", "created is \"" + created + "\", not an ISO 8601 UTC timestamp");
+    add("W8", "", "created is \"" + created + "\", not an ISO 8601 UTC timestamp of a time that exists");
   }
   for (const auto& a : file_->attributes("/notes")) {
     if (!a.as_stored) {

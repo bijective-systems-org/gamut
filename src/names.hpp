@@ -71,7 +71,7 @@ std::string strip_nul(const std::string& s);
 // True when `s` holds a NUL byte anywhere but in trailing padding.
 bool embedded_nul(const std::string& s);
 
-// An ISO 8601 UTC timestamp, which W8 asks `created` to be.
+// An ISO 8601 UTC timestamp of a time that exists, which W8 asks `created` to be.
 bool iso8601_utc(const std::string& s);
 
 // The shortest of 15, 16 and 17 significant digits that reads back as v
