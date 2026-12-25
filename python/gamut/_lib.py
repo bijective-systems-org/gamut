@@ -362,6 +362,12 @@ def two_strings_out(name: str, *args: Any) -> tuple[list[str], list[str]]:
     return keys, values
 
 
+def texts(value: Any) -> list[Any]:
+    """The names a list of them gives; one name alone is a list of one, not
+    its letters."""
+    return [value] if isinstance(value, (str, bytes)) else list(value)
+
+
 def string_array(items: Sequence[str]) -> Any:
     arr = (ctypes.c_char_p * max(len(items), 1))()
     for i, s in enumerate(items):
@@ -508,6 +514,9 @@ class Selection:
             self.sel.kind = SEL_INDEX
         else:
             given = np.asarray(sel)
+            if given.dtype.kind in "US":
+                raise GamutError("", f"{what}: positions are integers, a slice or None, not text; "
+                                      "for the rows that meet a condition, give what select returns")
             if given.size and given.dtype.kind not in "iu":
                 raise GamutError("", f"{what}: positions are integers, a slice or None; "
                                       f"got {given.dtype} values")
