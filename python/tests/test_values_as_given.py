@@ -3,6 +3,7 @@ is taken for what it is, or refused by name."""
 
 from __future__ import annotations
 
+import importlib.util
 import multiprocessing
 import os
 import pickle
@@ -305,6 +306,29 @@ def test_a_refusal_crosses_processes():
             pool.map_async(refuse, [0]).get(timeout=60)
 
 
+def open_exchange(path):
+    gamut.exchange.open_study(path)
+
+
+def test_every_refusal_crosses_processes(tmp_path):
+    """A gamut/2 refusal in a worker left Pool.map waiting for ever."""
+    from gamut import cli
+    missing = str(tmp_path / "none.nc")
+    with pytest.raises(gamut.exchange.ExchangeError) as refused:
+        open_exchange(missing)
+    e, usage = refused.value, cli._Usage("", "no such name", "cl")
+    listed = [cli.Problems([("runs", "names no file"), ("mesh.per", "is required")])]
+    if importlib.util.find_spec("pyvista"):
+        from gamut import vtk
+        listed.append(vtk.Problems(["a.vtu: cannot be read", "b.vtu: has other cells"]))
+    for given in (e, usage, *listed):
+        back = pickle.loads(pickle.dumps(given))
+        assert type(back) is type(given) and str(back) == str(given) and vars(back) == vars(given)
+    with multiprocessing.get_context("spawn").Pool(1) as pool:
+        with pytest.raises(gamut.exchange.ExchangeError, match="X1.*no file"):
+            pool.map_async(open_exchange, [missing]).get(timeout=60)
+
+
 @pytest.mark.parametrize("moment", ["before", "after"])
 def test_an_interrupted_close_releases_the_file_once(tmp_path, monkeypatch, moment):
     """An interrupt can land on either side of the core's return; a handle
@@ -576,6 +600,22 @@ except gamut.GamutError as e:
     assert ("was closed before this call was done" if lost else "done") in done.stdout
     with gamut.open(p) as r:
         assert r.get_parameter("a").tolist() == ([1.0] if lost else [1.0, 2.0])
+
+
+def test_a_signal_handler_may_close_a_study_being_read(tmp_path, monkeypatch):
+    p = str(tmp_path / "s.gamut")
+    with labelled(p) as s:
+        s.add_run({"a": 1.0, "s": "ok"})
+    s, call = gamut.open(p), _study._lib.call
+
+    def signalled(name, *args, **kw):
+        call(name, *args, **kw)
+        if name == "gamut_shape":
+            s.close()                    # as a handler does, on the thread that reads
+
+    monkeypatch.setattr(_study._lib, "call", signalled)
+    with pytest.raises(gamut.GamutError, match="was closed before this call was done$"):
+        s.get_parameter("a")
 
 
 def test_get_constant_names_the_call_that_reads_another_kind(tmp_path):

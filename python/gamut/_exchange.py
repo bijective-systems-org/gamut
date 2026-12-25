@@ -25,6 +25,7 @@ is valid only while its owner is.
 
 from __future__ import annotations
 
+import copyreg
 import ctypes as C
 import os
 from typing import NamedTuple, Self
@@ -406,6 +407,12 @@ def safe(text: str | bytes) -> str:
     return "".join(chr(b) if 0x20 <= b < 0x7F and b != 0x5C else f"\\x{b:02X}" for b in data)
 
 
+def safe_message(text: str | bytes) -> str:
+    """A refusal as `safe` shows it, but for the backslashes, which a Windows
+    path in it needs to be read."""
+    return safe(text).replace("\\x5C", "\\")
+
+
 class ExchangeError(Exception):
     """A call the library refused: the gamut/2 rule ("P2") when one applies,
     the path of what it refuses ("quantity/T_left"), and its message."""
@@ -417,7 +424,12 @@ class ExchangeError(Exception):
         self.message = err.message.decode("utf-8", "replace")
         where = (f" [{safe(err.rule)}]" if err.rule else "") + (
             f" at {safe(err.path)}" if err.path else "")
-        super().__init__(f"{call}{where}: {safe(err.message)}")
+        super().__init__(f"{call}{where}: {safe_message(err.message)}")
+
+    def __reduce__(self) -> tuple:
+        # Exception rebuilds by calling the class with the one text it holds,
+        # so a refusal in a worker process would not reach its parent.
+        return copyreg.__newobj__, (type(self), *self.args), self.__dict__
 
 
 def _optional_text(value: str | None, what: str) -> bytes | None:

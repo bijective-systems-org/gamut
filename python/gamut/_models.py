@@ -429,7 +429,10 @@ def evaluate(model_path: str, inputs: Mapping[str, Any], path: str | None = None
         # converts values and calls each model's registered type.
         out_path, temporary, directory = path, path is None, None
         if temporary:
-            directory = tempfile.TemporaryDirectory(prefix="gamut-evaluate-")
+            # Python empties the folder of an answer never closed as it ends,
+            # before the answer lets go of its file, which Windows refuses:
+            # the answer removes both.
+            directory = tempfile.TemporaryDirectory(prefix="gamut-evaluate-", ignore_cleanup_errors=True)
             out_path = os.path.join(directory.name, "result.gamut")
         ev = ctypes.c_void_p()
         try:
