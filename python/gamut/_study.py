@@ -386,8 +386,9 @@ class Study:
         and array in its declared units and each label by name. An integer
         given for a label is a code, the name's place in the label's table
         counted from 0: with the categories "converged" and "failed", 0 is
-        converged and 1 is failed. `fields` gives one value per node or
-        cell."""
+        converged and 1 is failed. A boolean given for a label is the name
+        "true" or "false", or "True" or "False" where the label has those.
+        `fields` gives one value per node or cell."""
         columns = {}
         for name, value in _columns(values, one_run=True).items():
             # Recognize the old (value, units) syntax before NumPy coerces it.
