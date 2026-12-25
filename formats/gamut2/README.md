@@ -1117,7 +1117,7 @@ redirection can overwrite an existing file.
 
 ## Not available
 
-The 2.3.2 packages do not include `gamut/2`. It has no VTK conversion.
+Packages before 3.0 do not include `gamut/2`. It has no VTK conversion.
 It reads whole files and writes new files. Compression, in-place updates
 and automatic transfer of `gamut/1` files are unavailable. A file from an
 earlier development build is refused. Ask the producer for a model contract
