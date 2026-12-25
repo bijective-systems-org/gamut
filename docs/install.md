@@ -71,7 +71,10 @@ backend beside it, `pip install xarray h5netcdf h5py`.
 roles as attributes. Labels arrive as integer codes: code c names entry c
 of the label's table, which `xr.open_dataset("polar.gamut",
 group="categories")` holds. With `h5netcdf` its names are bytes, so
-decode them, `.str.decode("utf-8")`, before comparing.
+decode them, `.str.decode("utf-8")`, before comparing. Use these tools to
+read. A file that xarray saves again no longer follows the format, and
+`gamut validate` lists what it breaks. To keep a changed study, write the
+arrays with `gamut.create`.
 
 **From a checkout.** On platforms without a wheel, or to build the core
 yourself, from the 3.0.1 release:
