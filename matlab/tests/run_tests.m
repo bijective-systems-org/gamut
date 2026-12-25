@@ -671,6 +671,19 @@ for given = {{'parameters', struct('a', struct('role', 'design'))}, ...
 end
 refuses(@() gamut.evaluate(fullfile(tmp, 'linear_fit.gamut'), struct('alpha', {1, 2})), 'gamut:usage', ...
     'inputs as one struct per row');
+refuses(@() gamut.create(bad, 'writer', 'tests', 'labels', struct('g', struct('categories', {}))), 'gamut:usage', ...
+    'an empty struct array that has fields');
+% struct([]), MATLAB's own empty struct, says that nothing is given.
+none = struct([]);
+w = gamut.create(bad, 'writer', 'tests', 'parameters', struct('a', '1'), 'labels', none, 'arrays', none, ...
+    'constants', none, 'scalars', none, 'fields', none, 'meshLabels', none, 'precision', none);
+w.addRun(struct('a', 1), 'fields', none, 'meshLabels', none);
+w.addRuns(struct('a', [2; 3]), 'fields', none);
+w.close();
+r = gamut.open(bad);
+ok(isequal(r.getParameter('a'), [1; 2; 3]), 'struct([]) where nothing is given');
+r.close();
+delete(bad);
 % A column that is empty or of another length is refused by its own name;
 % it never decides how many runs there are.
 w = gamut.create(bad, 'writer', 'tests', 'parameters', struct('m', '1'), 'scalars', struct('y', '1', 'z', '1'), ...
@@ -753,6 +766,17 @@ for name = {'y', 'p', 'n'}
 end
 ok(r.getScalar('n', 'rows', 1) == 2^53, 'an exact integer read as a scalar');
 refuses(@() r.getScalar('n'), 'gamut:E4', 'an integer past 2^53 read as a scalar');
+r.close();
+delete(bad);
+w = gamut.create(bad, 'writer', 'tests', 'constants', struct('k', {{int64(2)^53 + 1, '1'}}));
+w.close();
+r = gamut.open(bad);
+try
+    r.getScalar('k');
+    ok(false, 'a constant past 2^53 read as a scalar refused');
+catch err
+    ok(contains(err.message, 'getConstant'), ['a constant past 2^53 read as a scalar: ' err.message]);
+end
 r.close();
 delete(bad);
 % Every value of an array counts, and NULs that pad a name are not part of it.
@@ -1315,6 +1339,18 @@ catch err
     ok(strcmp(err.identifier, 'gamut:E5'), ['no rows with 0 x nodes coordinates: ' err.message]);
 end
 ok(~isfile(dst), 'refused coordinates for no rows leave no answer');
+% A model that reads the coordinates alone has no other input to be given.
+cp = fullfile(tmp, 'coordinates_alone.gamut');
+s = gamut.createModel(cp, 'writer', 'matlab tests', 'mesh', 'shared', 'per', 'fixed', ...
+    'coordinates', struct('units', 'm', 'axes', 1), ...
+    'fields', struct('t', struct('units', 'm', 'model', 'fit', 'output', 't')));
+s.setMesh([0; 1], {uint8(3), [0 2], [0 1]});
+passthrough = testmodels.Passthrough(); passthrough.Input = 'coordinates'; passthrough.Layout = 'rows first';
+s.addModel('fit', passthrough, {'coordinates'});
+s.close();
+o = gamut.evaluate(cp, struct([]), 'coordinates', [0 1; 2 3; 4 5]);
+ok(isequal(o.getField('t'), [0 1; 2 3; 4 5]), 'evaluate takes struct([]) for no inputs');
+o.close();
 % One stored point of a nearest table read by one array: x is that point's
 % row of values and its output one value, as the layout needs.
 op = fullfile(tmp, 'nearest_one_point.gamut');
