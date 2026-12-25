@@ -2,19 +2,24 @@ classdef Study < handle
     %STUDY A study file open to write (gamut.create) or to read (gamut.open).
     %   Positions (rows, nodes, cells) are 1-based here, as MATLAB indexes;
     %   arrays come back with the logical axes (row, node) in that order.
+    %   A study loaded from a MAT-file, or sent to a parfor worker, is not
+    %   open: open its file again there.
 
     properties (SetAccess = private)
         Path
     end
-    properties (Hidden)
+    properties (Hidden, Transient)
+        % Not saved with a workspace: a study loaded from one is not open.
         Handle
+        RemoveOnClose = false   % an evaluated file in a temporary place
+    end
+    properties (Hidden)
         Writing
         MeshKind
         Per
         Group
         Axes = 3
         Arrays = {}             % the names of the declared arrays
-        RemoveOnClose = false   % an evaluated file in a temporary place
     end
 
     methods
@@ -122,6 +127,9 @@ classdef Study < handle
             p.addParameter('meshLabels', {});
             p.parse(varargin{:});
             if istable(columns), columns = table2struct(columns, 'ToScalar', true); end
+            if ~isstruct(columns)
+                error('gamut:usage', 'columns are a struct of columns or a table, not a %s', class(columns));
+            end
             gamut.internal.oneStruct(columns, 'columns', ...
                 'Add one struct per run as addRuns(struct2table(r)). ');
             gamut.internal.oneStruct(p.Results.fields, 'fields');
@@ -156,7 +164,7 @@ classdef Study < handle
                     'numbers. Save it as a column, v(:), and give it its shape in load.'], ...
                     char(id), strjoin(rows, ', '));
             end
-            gamut_mex('add_model', s.Handle, id, model.Type, cellstr(inputs), numbers, repr);
+            gamut_mex('add_model', s.Handle, id, model.Type, gamut.internal.textCells(inputs), numbers, repr);
         end
 
         % --- reading -------------------------------------------------------
@@ -187,7 +195,9 @@ classdef Study < handle
             %   containers.Map from q to name; r.derivatives, a containers.Map
             %   from what each is taken with respect to ('coordinates:x' for
             %   node position along x) to name; r.vector, the parts of its
-            %   vector, itself among them.
+            %   vector, itself among them.  Where a result has two standard
+            %   deviations, or two of one quantile or derivative, r holds the
+            %   last, with the warning gamut:related, which names both.
             [kinds, keys, names] = gamut_mex('related', s.Handle, name);
             r = struct('std', '', ...
                 'quantiles', containers.Map('KeyType', 'double', 'ValueType', 'char'), ...
@@ -195,9 +205,20 @@ classdef Study < handle
                 'vector', {{}});
             for i = 1:numel(kinds)
                 switch kinds{i}
-                    case 'std', r.std = names{i};
-                    case 'quantile', r.quantiles(str2double(keys{i})) = names{i};
-                    case 'derivative', r.derivatives(keys{i}) = names{i};
+                    case 'std'
+                        if ~isempty(r.std), oneOfTwo(name, 'std', r.std, names{i}); end
+                        r.std = names{i};
+                    case 'quantile'
+                        q = str2double(keys{i});
+                        if isKey(r.quantiles, q)
+                            oneOfTwo(name, ['quantile ' keys{i}], r.quantiles(q), names{i});
+                        end
+                        r.quantiles(q) = names{i};
+                    case 'derivative'
+                        if isKey(r.derivatives, keys{i})
+                            oneOfTwo(name, ['derivative by ' keys{i}], r.derivatives(keys{i}), names{i});
+                        end
+                        r.derivatives(keys{i}) = names{i};
                     case 'vector', r.vector{end + 1} = names{i};
                 end
             end
@@ -205,8 +226,9 @@ classdef Study < handle
 
         function v = modelNumbers(s, id)
             %MODELNUMBERS A model's stored numbers (spec section 12) as a
-            %   struct, as its save gave them, every vector as a column; its
-            %   type need not be registered.
+            %   struct, as its save gave them, every vector as a column and
+            %   the fields in alphabetical order; its type need not be
+            %   registered.
             v = gamut_mex('model_numbers', s.Handle, id);
         end
 
@@ -269,7 +291,16 @@ classdef Study < handle
         end
 
         function v = getConstant(s, name)
+            %GETCONSTANT A constant's value.  Any other name is refused.
             d = s.describe(name);
+            kind = gamut.internal.field(d, 'kind', '');
+            if ~strcmp(kind, 'constant')
+                getters = struct('parameter', 'getParameter', 'array', 'getArray', 'label', 'getLabel', ...
+                    'scalar', 'getScalar', 'field', 'getField', 'mesh_label', 'getMeshLabel');
+                hint = '';
+                if isfield(getters, kind), hint = ['; read it with ' getters.(kind)]; end
+                error('gamut:usage', '%s is not a constant%s', name, hint);
+            end
             if strcmp(d.dtype, 'int64')
                 v = gamut_mex('read', s.Handle, name, ':', ':', 4);
             else
@@ -353,16 +384,18 @@ classdef Study < handle
 
         function t = table(s)
             %TABLE The run table as a MATLAB table: parameters, labels, scalars.
-            t = table();
-            for n = reshape(s.names('parameters'), 1, [])
-                t.(n{1}) = s.getParameter(n{1});
-            end
-            for n = reshape(s.names('labels'), 1, [])
-                t.(n{1}) = categorical(s.getLabel(n{1}));
-            end
-            for n = reshape(s.names('scalars'), 1, [])
-                t.(n{1}) = s.getScalar(n{1});
-            end
+            %   Labels are categorical, which drops the spaces around a name
+            %   and takes an empty one as undefined; getLabel gives them as
+            %   stored.
+            parameters = reshape(s.names('parameters'), 1, []);
+            labels = reshape(s.names('labels'), 1, []);
+            scalars = reshape(s.names('scalars'), 1, []);
+            columns = [cellfun(@(n) s.getParameter(n), parameters, 'UniformOutput', false), ...
+                cellfun(@(n) categorical(s.getLabel(n)), labels, 'UniformOutput', false), ...
+                cellfun(@(n) s.getScalar(n), scalars, 'UniformOutput', false)];
+            % At once: t.(name) = v replaces other columns for a name such as Variables.
+            if isempty(columns), t = table(); return; end
+            t = table(columns{:}, 'VariableNames', [parameters, labels, scalars]);
         end
 
         function rows = select(s, where)
@@ -543,6 +576,11 @@ end
 
 function yes = holdsLabels(labels)
 yes = isstruct(labels) && ~isempty(fieldnames(labels));
+end
+
+function oneOfTwo(name, what, first, last)
+warning('gamut:related', '%s has two results that are its %s, %s and %s; related gives %s', ...
+    char(name), what, first, last, last);
 end
 
 function names = rowVectors(numbers, prefix)

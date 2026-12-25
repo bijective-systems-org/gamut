@@ -18,6 +18,9 @@ p.parse(varargin{:});
 % Explicit coordinates must match the rows even when the array is empty.
 coordinatesGiven = ~any(strcmp(p.UsingDefaults, 'coordinates'));
 if istable(inputs), inputs = table2struct(inputs, 'ToScalar', true); end
+if ~isstruct(inputs)
+    error('gamut:usage', 'inputs are a struct of columns or a table, not a %s', class(inputs));
+end
 gamut.internal.oneStruct(inputs, 'inputs', ...
     'Give one struct per row as struct2table(r). ');
 m = gamut.open(modelPath);

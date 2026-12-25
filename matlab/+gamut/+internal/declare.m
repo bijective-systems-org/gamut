@@ -14,7 +14,7 @@ for k = 1:numel(attrs)
     end
 end
 if isfield(o, 'trainedOn') && ~isempty(o.trainedOn)
-    gamut_mex('set_attribute', h, 'trained_on', strjoin(cellstr(o.trainedOn), ' '));
+    gamut_mex('set_attribute', h, 'trained_on', strjoin(gamut.internal.textCells(o.trainedOn), ' '));
 end
 names = fieldnames(o.labels);
 for k = 1:numel(names)

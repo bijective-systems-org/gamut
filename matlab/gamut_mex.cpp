@@ -1,8 +1,9 @@
 // The MATLAB gateway to the core: one MEX function dispatching on a command
 // name to the C interface.  It converts between MATLAB's column-major arrays
-// and the core's C order, keeps a registry of live handles so a stale or
-// forged handle is refused rather than dereferenced, and turns every core
-// error into a MATLAB error with identifier gamut:<rule>.
+// and the core's C order, numbers the files it opens and never uses a number
+// twice, so a handle left from a closed file is refused and never means
+// another, and turns every core error into a MATLAB error with identifier
+// gamut:<rule>.
 #include <climits>
 #include <cmath>
 #include <cstdint>
@@ -12,6 +13,7 @@
 #include <map>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "mex.h"
@@ -19,15 +21,16 @@
 
 namespace {
 
-std::set<std::uintptr_t> g_files;
+std::map<std::uint64_t, gamut_file*> g_files;
 // Each live evaluation, with the model file it reads: freed before that file
 // closes, whatever order MATLAB clears them in.
-std::map<std::uintptr_t, std::uintptr_t> g_evaluations;
+std::map<std::uint64_t, std::pair<gamut_evaluation*, gamut_file*>> g_evaluations;
+std::uint64_t g_last = 0;   // the last number given to a file or an evaluation
 
-void free_evaluations_of(std::uintptr_t model) {
+void free_evaluations_of(gamut_file* model) {
   for (auto it = g_evaluations.begin(); it != g_evaluations.end();) {
-    if (it->second == model) {
-      gamut_evaluation_free(reinterpret_cast<gamut_evaluation*>(it->first));
+    if (it->second.second == model) {
+      gamut_evaluation_free(it->second.first);
       it = g_evaluations.erase(it);
     } else {
       ++it;
@@ -52,8 +55,8 @@ struct Refusal {
 
 // Open handles keep the gateway loaded, so clear mex cannot orphan them;
 // at exit, each is finished as close would, or abandoned.
-void forget(gamut_file* f) {
-  g_files.erase(reinterpret_cast<std::uintptr_t>(f));
+void forget(std::uint64_t id) {
+  g_files.erase(id);
   if (g_files.empty()) mexUnlock();
 }
 
@@ -93,12 +96,11 @@ mxArray* issue_notices(bool raise) {
 void finish_open_files() {
   // The core outlives this gateway when another user loaded it.
   gamut_set_marking_notice(nullptr, nullptr);
-  for (const auto& kv : g_evaluations) gamut_evaluation_free(reinterpret_cast<gamut_evaluation*>(kv.first));
+  for (const auto& kv : g_evaluations) gamut_evaluation_free(kv.second.first);
   g_evaluations.clear();
-  for (const std::uintptr_t p : g_files) {
-    gamut_file* f = reinterpret_cast<gamut_file*>(p);
+  for (const auto& kv : g_files) {
     gamut_error e{};
-    if (gamut_close(f, &e) != 0) gamut_abandon(f, 0);
+    if (gamut_close(kv.second, &e) != 0) gamut_abandon(kv.second, 0);
   }
   g_files.clear();
 }
@@ -246,22 +248,26 @@ int whole_int(const mxArray* a, const char* what) {
   return static_cast<int>(v);
 }
 
-gamut_file* file(const mxArray* a) {
+std::uint64_t file_id(const mxArray* a) {
+  // A study closed, or loaded from a saved workspace, holds no handle.
+  if (a != nullptr && mxIsEmpty(a)) usage("the study is not open; open its file again with gamut.open");
   if (a == nullptr || !mxIsUint64(a) || mxGetNumberOfElements(a) != 1) usage("not a Gamut handle");
-  const std::uintptr_t p = static_cast<std::uintptr_t>(*static_cast<std::uint64_t*>(mxGetData(a)));
-  if (g_files.count(p) == 0) usage("the file is closed or the handle is not one Gamut made");
-  return reinterpret_cast<gamut_file*>(p);
+  const std::uint64_t id = *static_cast<const std::uint64_t*>(mxGetData(a));
+  if (g_files.count(id) == 0) usage("the file is closed or the handle is not one Gamut made");
+  return id;
 }
 
-std::uintptr_t evaluation_handle(const mxArray* a) {
+gamut_file* file(const mxArray* a) { return g_files.at(file_id(a)); }
+
+std::uint64_t evaluation_id(const mxArray* a) {
   if (a == nullptr || !mxIsUint64(a) || mxGetNumberOfElements(a) != 1) usage("not a Gamut evaluation");
-  return static_cast<std::uintptr_t>(*static_cast<std::uint64_t*>(mxGetData(a)));
+  return *static_cast<const std::uint64_t*>(mxGetData(a));
 }
 
 gamut_evaluation* evaluation(const mxArray* a) {
-  const std::uintptr_t p = evaluation_handle(a);
-  if (g_evaluations.count(p) == 0) usage("the evaluation is over or the handle is not one Gamut made");
-  return reinterpret_cast<gamut_evaluation*>(p);
+  const auto it = g_evaluations.find(evaluation_id(a));
+  if (it == g_evaluations.end()) usage("the evaluation is over or the handle is not one Gamut made");
+  return it->second.first;
 }
 
 // A handle's output is made before the file is acquired, so a MATLAB allocation
@@ -269,32 +275,44 @@ gamut_evaluation* evaluation(const mxArray* a) {
 mxArray* new_handle() { return mxCreateNumericMatrix(1, 1, mxUINT64_CLASS, mxREAL); }
 
 mxArray* handle_out(mxArray* out, gamut_file* f) {
-  const std::uintptr_t p = reinterpret_cast<std::uintptr_t>(f);
+  const std::uint64_t id = ++g_last;
   try {
-    g_files.insert(p);
+    g_files.emplace(id, f);
   } catch (...) {
     gamut_abandon(f, 1);   // a file this handle created is removed; one opened is only closed
     throw;
   }
   if (g_files.size() == 1) mexLock();
-  *static_cast<std::uint64_t*>(mxGetData(out)) = p;
+  *static_cast<std::uint64_t*>(mxGetData(out)) = id;
   return out;
+}
+
+// A string array as a cell array of text.  The C interface does not promise a
+// string array's size, so only the cells are counted.
+mxArray* cells_of_strings(const mxArray* a, const std::string& what) {
+  mxArray* in = const_cast<mxArray*>(a);
+  mxArray *missing = nullptr, *cells = nullptr;
+  if (mexCallMATLABWithTrap(1, &missing, 1, &in, "ismissing") != nullptr ||
+      mexCallMATLABWithTrap(1, &cells, 1, &in, "cellstr") != nullptr) {
+    usage(what + " must be text");
+  }
+  for (mwSize i = 0; i < mxGetNumberOfElements(missing); ++i) {   // cellstr would give it as ''
+    if (mxGetLogicals(missing)[i]) usage(what + ": a string is missing; give its text");
+  }
+  mxDestroyArray(missing);
+  return cells;
 }
 
 std::vector<std::string> cellstr(const mxArray* a, const char* what) {
   std::vector<std::string> out;
-  if (a == nullptr || mxIsEmpty(a)) return out;
-  if (mxIsClass(a, "string")) {   // a string array: one name per element
-    const mwSize n = mxGetNumberOfElements(a);
-    mxArray* in = const_cast<mxArray*>(a);
-    mxArray* cells = nullptr;
-    if (mexCallMATLABWithTrap(1, &cells, 1, &in, "cellstr") != nullptr) {
-      usage(std::string(what) + " must be text");
-    }
-    for (mwSize i = 0; i < n; ++i) out.push_back(text(mxGetCell(cells, i), what));
+  if (a == nullptr) return out;
+  if (mxIsClass(a, "string")) {   // one name per element
+    mxArray* cells = cells_of_strings(a, what);
+    out = cellstr(cells, what);
     mxDestroyArray(cells);
     return out;
   }
+  if (mxIsEmpty(a)) return out;
   if (mxIsChar(a)) {
     out.push_back(text(a, what));
     return out;
@@ -468,15 +486,22 @@ void tree_from(gamut_tree* t, const std::string& prefix, const mxArray* value);
 
 void tree_set(gamut_tree* t, const std::string& key, const mxArray* v) {
   gamut_error e{};
+  if (v == nullptr) usage(key + " was never given a value; give it one, or remove the field");
+  if (mxIsClass(v, "string")) {   // one string as text, several as a list
+    mxArray* cells = cells_of_strings(v, key);
+    tree_set(t, key, mxGetNumberOfElements(cells) == 1 ? mxGetCell(cells, 0) : cells);
+    mxDestroyArray(cells);
+    return;
+  }
   real_only(v, key, "gamut:E18");
   if (mxIsClass(v, "missing")) {
     check(gamut_tree_set_null(t, key.c_str(), &e), e);
   } else if (mxIsStruct(v)) {
     check(gamut_tree_set_dict(t, key.c_str(), &e), e);
     tree_from(t, key, v);
-  } else if (mxIsChar(v) || (mxIsClass(v, "string") && mxGetNumberOfElements(v) == 1)) {
+  } else if (mxIsChar(v)) {
     check(gamut_tree_set_string(t, key.c_str(), text(v, key.c_str()).c_str(), &e), e);
-  } else if (mxIsCell(v) || mxIsClass(v, "string")) {
+  } else if (mxIsCell(v)) {
     if (!mxIsEmpty(v) && (mxGetNumberOfDimensions(v) != 2 || (mxGetM(v) != 1 && mxGetN(v) != 1))) {
       throw Refusal{"gamut:E18", key + ": text is stored as one list of strings; give one row or column"};
     }
@@ -539,7 +564,9 @@ void nearest_tree(gamut_tree* t, const mxArray* numbers) {
   };
   gamut_error e{};
   auto doubles = [&](const mxArray* a, const char* what) {
-    if (!mxIsDouble(a) || mxIsComplex(a) || mxIsSparse(a)) usage(std::string(what) + " is real full double");
+    if (a == nullptr || !mxIsDouble(a) || mxIsComplex(a) || mxIsSparse(a)) {
+      usage(std::string(what) + " is real full double");
+    }
   };
   const auto columns = cellstr(field("columns"), "columns");
   const auto p = pointers(columns);
@@ -700,16 +727,18 @@ static void dispatch(int nlhs, mxArray* plhs[], int nrhs, const mxArray* prhs[])
           e);
     plhs[0] = handle_out(out, f);
   } else if (cmd == "close") {
-    gamut_file* f = file(arg(1));
-    free_evaluations_of(reinterpret_cast<std::uintptr_t>(f));
+    const std::uint64_t id = file_id(arg(1));
+    gamut_file* f = g_files.at(id);
+    free_evaluations_of(f);
     const int status = gamut_close(f, &e);
     // A refused close keeps the handle open (fix and close again, or abandon).
-    if (status == 0) forget(f);
+    if (status == 0) forget(id);
     check(status, e);
   } else if (cmd == "abandon") {
-    gamut_file* f = file(arg(1));
-    free_evaluations_of(reinterpret_cast<std::uintptr_t>(f));
-    forget(f);
+    const std::uint64_t id = file_id(arg(1));
+    gamut_file* f = g_files.at(id);
+    free_evaluations_of(f);
+    forget(id);
     gamut_abandon(f, nrhs > 2 && mxIsLogicalScalarTrue(prhs[2]) ? 1 : 0);
   } else if (cmd == "info" || cmd == "names" || cmd == "table") {
     gamut_strings* s = nullptr;
@@ -901,7 +930,7 @@ static void dispatch(int nlhs, mxArray* plhs[], int nrhs, const mxArray* prhs[])
   } else if (cmd == "set_mesh") {
     check(gamut_set_mesh(file(arg(1)), &e), e);
   } else if (cmd == "batch_begin") {
-    check(gamut_batch_begin(file(arg(1)), static_cast<int64_t>(scalar(arg(2), "rows")), &e), e);
+    check(gamut_batch_begin(file(arg(1)), whole(arg(2), "rows"), &e), e);
   } else if (cmd == "batch_values") {
     // values: a column per run, or rows x sites for a field
     const mxArray* v = arg(3);
@@ -1001,18 +1030,21 @@ static void dispatch(int nlhs, mxArray* plhs[], int nrhs, const mxArray* prhs[])
     mxArray* out = new_handle();
     gamut_evaluation* ev = nullptr;
     check(gamut_evaluation_begin_external(m, one_integer(arg(2)), path.c_str(), &ev, &e), e);
-    const std::uintptr_t p = reinterpret_cast<std::uintptr_t>(ev);
+    const std::uint64_t id = ++g_last;
     try {
-      g_evaluations[p] = reinterpret_cast<std::uintptr_t>(m);
+      g_evaluations.emplace(id, std::make_pair(ev, m));
     } catch (...) {
       gamut_evaluation_free(ev);
       throw;
     }
-    *static_cast<std::uint64_t*>(mxGetData(out)) = p;
+    *static_cast<std::uint64_t*>(mxGetData(out)) = id;
     plhs[0] = out;
   } else if (cmd == "evaluation_free") {
-    const std::uintptr_t p = evaluation_handle(arg(1));
-    if (g_evaluations.erase(p) != 0) gamut_evaluation_free(reinterpret_cast<gamut_evaluation*>(p));
+    const auto it = g_evaluations.find(evaluation_id(arg(1)));
+    if (it != g_evaluations.end()) {
+      gamut_evaluation_free(it->second.first);
+      g_evaluations.erase(it);
+    }
   } else if (cmd == "evaluation_values" || cmd == "evaluation_coordinates") {
     const mxArray* v = arg(cmd == "evaluation_values" ? 3 : 2);
     const int code = dtype_code(mxGetClassID(v));
@@ -1095,12 +1127,12 @@ void mexFunction(int nlhs, mxArray* plhs[], int nrhs, const mxArray* prhs[]) {
   // mexErrMsgIdAndTxt, which leaves without running destructors.
   static char id[64];
   static char message[4096];
-  // The files open before the call, so that a call whose notice is raised
-  // as an error closes what it opened rather than leaving it to exit.
-  static std::set<std::uintptr_t> before;
+  // The last number given before the call, so that a call whose notice is
+  // raised as an error closes what it opened rather than leaving it to exit.
+  static std::uint64_t before;
   bool failed = false, opens = false;
   {
-    before = g_files;
+    before = g_last;
     if (nrhs > 0 && mxIsChar(prhs[0])) {
       char* c = mxArrayToString(prhs[0]);
       opens = c != nullptr && (std::strcmp(c, "open") == 0 || std::strcmp(c, "open_append") == 0);
@@ -1131,14 +1163,11 @@ void mexFunction(int nlhs, mxArray* plhs[], int nrhs, const mxArray* prhs[]) {
     mexErrMsgIdAndTxt(id, "%s", message);
   }
   if (raised != nullptr) {
-    for (auto it = g_files.begin(); it != g_files.end();) {
-      const std::uintptr_t p = *it++;
-      if (before.count(p)) continue;
-      free_evaluations_of(p);
-      gamut_file* f = reinterpret_cast<gamut_file*>(p);
+    for (auto it = g_files.upper_bound(before); it != g_files.end();) {
+      const auto [id, f] = *it++;
       gamut_error e{};
       if (gamut_close(f, &e) != 0) gamut_abandon(f, 0);
-      forget(f);
+      forget(id);
     }
     for (int k = 0; k < nlhs; ++k) {
       if (plhs[k] != nullptr) mxDestroyArray(plhs[k]);

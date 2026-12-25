@@ -23,7 +23,7 @@ p.addParameter('Marking', []);
 p.parse(varargin{:});
 given = ~(isnumeric(p.Results.Marking) && isempty(p.Results.Marking));   % '' is refused
 if iscell(src) || (isstring(src) && ~isscalar(src))
-    args = {char(dst), cellstr(src)};
+    args = {char(dst), gamut.internal.textCells(src)};
     cmd = 'append_files';
 else
     args = {char(dst), char(src)};

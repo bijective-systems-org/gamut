@@ -766,12 +766,69 @@ d = r.describe();
 ok(strcmp(d.title, 'ab'), 'a title padded with NULs');
 r.close();
 delete(bad);
+% A handle left from a closed file means no other, though the core may give
+% the next file the same address.
+handles = zeros(1, 3, 'uint64');
+for k = 1:3
+    r = gamut.open(ca);
+    handles(k) = r.Handle;
+    r.close();
+end
+ok(numel(unique(handles)) == 3, 'a handle is never given twice');
+r = gamut.open(ca);
+refuses(@() gamut_mex('info', handles(3), 'kind'), 'gamut:usage', 'the handle of a closed file');
+refuses(@() gamut_mex('close', handles(3)), 'gamut:usage', 'closing the handle of a closed file');
+ok(r.rowCount() == 4, 'the open file is untouched');
+r.close();
+try
+    r.rowCount();
+    ok(false, 'a closed study refused');
+catch err
+    ok(contains(err.message, 'the study is not open'), ['a closed study: ' err.message]);
+end
+% A name that is no constant is refused with the call that reads it, and of
+% two results that describe one in the same way, both are named.
+w = gamut.create(bad, 'writer', 'tests', 'parameters', struct('a', '1'), 'constants', struct('k', {{2.5, 'm'}}), ...
+    'scalars', struct('cl', '1', 'cl_model', struct('units', '1', 'of', 'cl', 'statistic', 'std'), ...
+        'cl_noise', struct('units', '1', 'of', 'cl', 'statistic', 'std')));
+w.addRuns(struct('a', [1; 2], 'cl', [1; 2], 'cl_model', [3; 4], 'cl_noise', [5; 6]));
+w.close();
+r = gamut.open(bad);
+ok(r.getConstant('k') == 2.5, 'a constant by its getter');
+for given = {{'a', 'getParameter'}, {'cl', 'getScalar'}}
+    try
+        r.getConstant(given{1}{1});
+        ok(false, 'a name that is no constant refused');
+    catch err
+        ok(strcmp(err.identifier, 'gamut:usage') && contains(err.message, given{1}{2}), ...
+            ['a name that is no constant: ' err.message]);
+    end
+end
+lastwarn('');
+rel = r.related('cl');
+[msg, id] = lastwarn();
+ok(strcmp(id, 'gamut:related') && contains(msg, 'cl_model') && contains(msg, 'cl_noise') && ...
+    strcmp(rel.std, 'cl_noise'), ['two standard deviations of one result: ' msg]);
+lastwarn('');
+r.related('cl_model');
+ok(isempty(lastwarn()), 'no warning without two');
+r.close();
+delete(bad);
+refuses(@() gamut.evaluate(fullfile(tmp, 'linear_fit.gamut'), [1; 2]), 'gamut:usage', 'inputs without names');
 % MATLAB only: a string array and its missing element.
 w = gamut.create(bad, 'writer', 'tests', 'parameters', struct('a', '1'), 'labels', struct('g', 'categorical'));
 refuses(@() w.addRuns(struct('a', [1; 2], 'g', ["A"; missing])), 'gamut:E5', 'a missing string label');
 refuses(@() w.addRun(struct('a', 1, 'g', string(missing))), 'gamut:E5', 'one missing string label');
 w.addRun(struct('a', 1, 'g', "A"));
 w.abandon(true);
+for check = {@check_strings, @check_unset, @check_unicode, @check_tables, @check_saved}
+    try
+        check{1}(tmp, @ok, @refuses);
+    catch err
+        ok(false, [func2str(check{1}) ' ran to its end: ' err.identifier ' ' err.message]);
+    end
+end
+ok(registered_after_clear_all(), 'a registered model type outlives clear all');
 
 % The examples in examples/matlab run, and those of the guide write valid
 % files; the README's sweep, and the same file read with ncread, print its
@@ -1276,6 +1333,194 @@ ok(isequal(numbers.x, [300 300 300]) && isequal(numbers.widths, int64(3)), ...
 ok(isempty(gamut.internal.registry('nearest')), 'no test registered a nearest type');
 fprintf('%d checks, %d failures\n', checks, failures);
 if failures > 0, error('gamut:tests', '%d failures', failures); end
+end
+
+% --- MATLAB only: Octave has no string arrays or tables, and saves no objects ----
+
+function check_strings(tmp, ok, refuses)
+% Strings wherever text goes: arrays, and scalars in a cell array.
+p = fullfile(tmp, 'string_text.gamut');
+s = gamut.create(p, 'writer', 'tests', 'parameters', struct('x', 'm'), ...
+    'labels', struct('g', struct('role', 'status', 'categories', ["converged" "failed" "running"])));
+s.addRun(struct('x', 1, 'g', "converged"));
+s.addRuns(struct('x', [2; 3], 'g', {{"failed"; "running"}}));
+s.close();
+r = gamut.open(p);
+ok(isequal(reshape(r.categories('g'), 1, []), {'converged', 'failed', 'running'}), ...
+    'categories given as a string array');
+ok(isequal(r.getLabel('g'), {'converged'; 'failed'; 'running'}), 'labels in a cell array of strings');
+r.close();
+q = {fullfile(tmp, 'string_a.gamut'), fullfile(tmp, 'string_b.gamut')};
+gamut.extract(p, q{1}, 1);
+gamut.extract(p, q{2}, 2);
+ok(gamut.append(p, {string(q{1}), string(q{2})}) == 2, 'append takes files in a cell array of strings');
+bad = fullfile(tmp, 'string_bad.gamut');
+refuses(@() gamut.create(bad, 'writer', 'tests', 'parameters', struct('x', 'm'), ...
+    'labels', struct('g', struct('role', 'categorical', 'categories', ["a" missing]))), ...
+    'gamut:usage', 'a missing string among categories');
+ok(~isfile(bad), 'the refused file is removed');
+m = model_of_x(bad);
+refuses(@() m.addModel('fit', testmodels.Stored('test_stored', struct('names', ["a" missing])), {'x'}), ...
+    'gamut:usage', 'a missing string in model numbers');
+m.addModel('fit', testmodels.Stored('test_stored', struct('k', 1, 'names', ["one" "three"], 'only', "single")), ...
+    {"x"});
+m.close();
+add_number(bad, 'x-mean', 2.5);                     % as another language may name one
+r = gamut.open(bad);
+n = r.modelNumbers('fit');
+r.close();
+ok(isequal(reshape(n.names, 1, []), {'one', 'three'}) && isequal(n.only, 'single'), ...
+    'strings in model numbers are kept whole');
+values = struct2cell(n);
+at = strcmp(fieldnames(n), 'x-mean');
+ok(any(at) && isequal(values{at}, 2.5) && n.k == 1, 'a model number whose name is no MATLAB name');
+end
+
+function add_number(path, name, value)
+% A number of the model 'fit' under a name no struct in MATLAB source can have.
+file = H5F.open(path, 'H5F_ACC_RDWR', 'H5P_DEFAULT');
+group = H5G.open(file, '/models/fit');
+type = H5T.copy('H5T_NATIVE_DOUBLE');
+space = H5S.create('H5S_SCALAR');
+attribute = H5A.create(group, name, type, space, 'H5P_DEFAULT');
+H5A.write(attribute, 'H5ML_DEFAULT', value);
+H5A.close(attribute); H5S.close(space); H5T.close(type); H5G.close(group); H5F.close(file);
+end
+
+function m = model_of_x(path)
+m = gamut.createModel(path, 'writer', 'tests', ...
+    'parameters', struct('x', struct('units', '1', 'lower', 0, 'upper', 1)), ...
+    'scalars', struct('y', struct('units', '1', 'model', 'fit', 'output', 'y')));
+end
+
+function check_unset(tmp, ok, ~)
+% A field that one struct of an array was never given has no value at all
+% for the gateway, or an empty one.
+fits = struct('k', {1, 2});
+fits(2).bias = 0.5;
+m = model_of_x(fullfile(tmp, 'unset.gamut'));
+try
+    m.addModel('fit', testmodels.Stored('test_stored', fits(1)), {'x'});
+    ok(true, 'a model number never given a value taken as empty');
+catch err
+    ok(strcmp(err.identifier, 'gamut:usage') && contains(err.message, 'bias'), ...
+        ['a model number never given a value: ' err.message]);
+end
+m.abandon(true);
+end
+
+function check_unicode(tmp, ok, ~)
+% Accents, Greek and an emoji, in text and in a path.
+words = {['caf' char(233)]; char([945 946 32 916 84]); char([55357 56898])};
+folder = fullfile(tmp, ['r' char(233) 'sultats ' char([945 946])]);
+mkdir(folder);
+p = fullfile(folder, [words{1} '.gamut']);
+s = gamut.create(p, 'writer', words{1}, 'title', words{2}, 'parameters', struct('x', 'm'), ...
+    'labels', struct('g', struct('role', 'categorical', 'categories', {words(1:2)'})));
+s.addRuns(struct('x', [1; 2; 3], 'g', {words}));
+s.close();
+ok(isfile(p), 'a path with accents is written');
+r = gamut.open(p);
+d = r.describe();
+t = r.table();
+ok(strcmp(d.writer, words{1}) && strcmp(d.title, words{2}), 'a writer and a title with accents');
+ok(isequal(r.getLabel('g'), words) && isequal(reshape(r.categories('g'), [], 1), words), 'labels with accents');
+ok(isequal(cellstr(t.g), words), 'labels with accents in a table');
+ok(isequal(r.select(['g == "' words{1} '"']), 1), 'a condition with accents');
+r.close();
+found = gamut.validate(p);
+ok(isempty(found) || ~any(strcmp({found.severity}, 'error')), 'a file at a path with accents validates');
+try
+    gamut.open(fullfile(folder, [words{2} '.gamut']));
+    ok(false, 'a file that is not there refused');
+catch err
+    ok(contains(err.message, words{2}), ['an error names a path with accents: ' err.message]);
+end
+end
+
+function check_tables(tmp, ok, refuses)
+% Tables given and made, and what only looks like one.
+p = fullfile(tmp, 'tables.gamut');
+s = gamut.create(p, 'writer', 'tests', 'arrays', struct('u', struct('units', '1', 'length', 3)));
+s.addRuns(table([1 2 3], 'VariableNames', {'u'}));
+s.close();
+r = gamut.open(p);
+ok(isequal(r.getArray('u'), [1 2 3]) && isempty(r.table()), 'one run of an array, from a table');
+r.close();
+delete(p);
+% Names a table keeps for itself, and one that is no MATLAB name: every
+% value is right, or the table is refused.
+for name = {'Variables', 'Row', 'x-mean'}
+    s = gamut.create(p, 'writer', 'tests', 'parameters', struct('A', 'm'));
+    gamut_mex('declare_parameter', s.Handle, name{1}, 'design', 'm', 0, 0, NaN, NaN, '');
+    gamut_mex('batch_begin', s.Handle, 2);
+    gamut_mex('batch_values', s.Handle, 'A', [1; 2]);
+    gamut_mex('batch_values', s.Handle, name{1}, [10; 20]);
+    gamut_mex('batch_commit', s.Handle);
+    s.close();
+    r = gamut.open(p);
+    try
+        t = r.table();
+        ok(isequal(t{:, 'A'}, [1; 2]) && isequal(t{:, name{1}}, [10; 20]), ['a table with a column ' name{1}]);
+    catch err
+        ok(~strcmp(name{1}, 'x-mean'), ['a table with a column ' name{1} ': ' err.message]);
+    end
+    r.close();
+    delete(p);
+end
+s = gamut.create(p, 'writer', 'tests', 'parameters', struct('x', 'm'));
+try
+    s.addRuns(table([1; 2], datetime(2026, 1, [1; 2]), 'VariableNames', {'x', 'measured'}));
+    ok(false, 'a column of dates refused');
+catch err
+    ok(startsWith(err.identifier, 'gamut:') && contains(err.message, 'measured'), ...
+        ['a column of dates: ' err.message]);
+end
+refuses(@() s.addRuns(timetable(seconds([0; 1]), [1; 2], 'VariableNames', {'x'})), 'gamut:usage', 'a timetable');
+s.abandon(true);
+end
+
+function check_saved(tmp, ok, ~)
+% A study loaded from a MAT-file holds no file: it neither reads nor closes
+% another, and goes without a warning.
+kept = fullfile(tmp, 'saved.mat');
+p = {fullfile(tmp, 'saved_1.gamut'), fullfile(tmp, 'saved_2.gamut')};
+for k = 1:2
+    s = gamut.create(p{k}, 'writer', 'tests', 'parameters', struct('x', 'm'));
+    s.addRun(struct('x', k));
+    if k == 1, save(kept, 's'); end
+    if k == 1
+        [printed, wrong] = load_and_clear(kept);
+        ok(isempty(printed) && ~wrong, ['a study loaded while the first is open: ' printed]);
+    end
+    s.addRun(struct('x', k + 10));                  % the loaded copy closed nothing
+    s.close();
+end
+other = gamut.open(p{2});
+[printed, wrong] = load_and_clear(kept);
+ok(isempty(printed) && ~wrong, ['a study loaded once its file is closed: ' printed]);
+ok(isequal(other.getParameter('x'), [2; 12]), 'the file opened since stays open');
+other.close();
+end
+
+function [printed, wrong] = load_and_clear(kept)
+% What loading a saved study and clearing it prints, and whether it reads.
+wrong = true;
+loaded = struct();
+printed = evalc('loaded = load(kept);');
+try
+    loaded.s.rowCount();
+catch err
+    wrong = ~strcmp(err.identifier, 'gamut:usage');
+end
+printed = [printed evalc('clear loaded')];
+end
+
+function held = registered_after_clear_all()
+gamut.internal.registry('test.kept', 'testmodels.Echo');
+clear all %#ok<CLALL>
+held = strcmp(gamut.internal.registry('test.kept'), 'testmodels.Echo');
+gamut.internal.registry('test.kept', '');
 end
 
 function unregister(types)
