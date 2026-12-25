@@ -98,6 +98,10 @@ void test_names() {
   CHECK(!legal_netcdf_name("a/b"));
   CHECK(!legal_netcdf_name(" a"));
   CHECK(gamut_core::internal::reserved_name("gamut_x"));
+  using gamut_core::internal::name_problem;
+  CHECK(name_problem("mach").empty() && name_problem("row").empty());
+  CHECK(name_problem("two words").find("is not a legal name") != std::string::npos);
+  CHECK(name_problem("gamut_x").find("takes the prefix gamut_") != std::string::npos);
   CHECK(gamut_core::internal::iso8601_utc("2026-10-17T00:00:00Z"));
 }
 
@@ -189,6 +193,10 @@ void test_capi_basics() {
   CHECK(gamut_tree_set_int(tree, "dense", 2, &e) != 0 && std::strcmp(e.rule, "E18") == 0);
   CHECK(gamut_tree_set_dict(tree, "dense", &e) != 0);
   CHECK(gamut_tree_set_int(tree, "dense/kernel", 3, &e) == 0);   // a value may still be replaced
+  const double one = 1.0;
+  const int64_t shape[] = {1};
+  CHECK(gamut_tree_set_array(tree, "dense/bias", GAMUT_FLOAT64, &one, 1, 0, shape, &e) != 0);
+  CHECK(std::strcmp(e.message, "dense/bias: an array has 1 to 8 axes, and 0 were given") == 0);
   gamut_tree_free(tree);
 }
 

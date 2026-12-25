@@ -65,8 +65,8 @@ void need_private_copyable(const File& h, const Refuse& refuse) {
     if (info.has_fill_value_set) refuse("", path, "it carries a custom fill value");
     if (m.links > 1) refuse("", path, "it is one object under " + std::to_string(m.links) + " names");
     checked_count(path, 1, {static_cast<std::int64_t>(info.shape[0])});   // read whole (E26)
-    if (!legal_netcdf_name(m.name) || reserved_name(m.name)) {
-      refuse("E8", path, "the private record's name is not legal; " + std::string(kLegalName));
+    if (const std::string problem = name_problem(m.name); !problem.empty()) {
+      refuse("E8", path, "the private record's name" + problem);
     }
     const std::string attr = h.first_attribute("/" + path);
     if (!attr.empty()) refuse("", path, "the private record carries the attribute " + attr);
@@ -158,8 +158,12 @@ std::set<std::string> need_whole(const Reader& r, const Report& report, const st
   }
 
   // The CF coordinates attribute a writer gives each scalar and no field
-  // (spec section 10.1); a source without one gains it.
+  // (spec section 10.1), its names in any order; a source without one gains it.
   const std::string cf = s.cf_coordinates();
+  auto names_in = [](const std::string& list) {
+    const auto names = split_spaces(list);
+    return std::set<std::string>(names.begin(), names.end());
+  };
   for (const auto& x : s.results) {
     const std::string p = result_path(x);
     const std::string want = x.where == "scalar" ? cf : "";
@@ -167,7 +171,7 @@ std::set<std::string> need_whole(const Reader& r, const Report& report, const st
       check_text(p, a);
       if (a.name != "coordinates") continue;
       const bool text = a.value.kind() == AttrValue::Kind::Str;
-      if (!want.empty() && text && a.value.as_text() == want) continue;
+      if (!want.empty() && text && names_in(a.value.as_text()) == names_in(want)) continue;
       refuse("", p, "its CF coordinates attribute " +
                         (text ? "reads \"" + a.value.as_text() + "\"" : std::string("is not text")) +
                         ", and a copy writes " + (want.empty() ? "none" : "\"" + want + "\""));
@@ -298,9 +302,6 @@ std::set<std::string> need_whole(const Reader& r, const Report& report, const st
       if (a.too_large || !(is_spec_text(a) || is_spec_int64(a.type) || is_spec_float64(a.type))) {
         refuse("", path, "a note is a scalar int64, float64 or fixed-length UTF-8 string "
                          "(spec section 9.2), and this one is not");
-      }
-      if (!legal_netcdf_name(a.name) || reserved_name(a.name)) {
-        refuse("E8", path, "the note key is not a legal name; " + std::string(kLegalName));
       }
     }
   }
@@ -526,7 +527,9 @@ std::unique_ptr<Writer> declare_like(const Reader& src, const std::string& dst,
     for (const auto& r : s.results) w->declare_result(r);
     for (const auto& c : s.constants) w->set_constant(c);
     if (!s.generalisation_group.empty()) w->set_generalisation_group(s.generalisation_group);
-    for (const auto& kv : src.notes()) w->set_note(kv.first, kv.second);
+    for (const auto& kv : src.notes()) {
+      if (name_problem(kv.first).empty()) w->set_note(kv.first, kv.second);   // others: W5
+    }
     for (const auto& name : src.private_names()) w->set_private(name, src.private_record(name));
     if (m.kind == "shared") {
       const Selection all = Selection::all();

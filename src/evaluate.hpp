@@ -65,7 +65,8 @@ class Evaluation {
   // coordinates() then takes their values.
   void coordinates_shape(std::int64_t count, int rank, const std::int64_t* shape);
   // Checks that every input is given and every model can read what it
-  // reads, and lists the W4 findings and what each model is asked for.
+  // reads, and lists the warnings (W4, and coordinates given that no model
+  // reads) and what each model is asked for.
   void ready();
 
   const std::vector<std::string>& warnings() const { return warnings_; }

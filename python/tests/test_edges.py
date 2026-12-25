@@ -153,7 +153,7 @@ def test_changing_mesh_without_cells_writes_no_cell_objects(tmp_path):
         s.add_run({"r": 1.0}, fields={"q": np.arange(3.0)}, points=np.zeros((3, 2)))
         s.add_run({"r": 2.0}, fields={"q": np.arange(5.0)}, points=np.ones((5, 2)))
         pts, cells = grid(2, 2)
-        with pytest.raises(gamut.GamutError, match="have no cells"):
+        with pytest.raises(gamut.GamutError, match="first geometry had none"):
             s.add_run({"r": 3.0}, fields={"q": np.arange(4.0)}, points=pts, cells=cells)
     assert not gamut.validate(p).findings
     with h5py.File(p, "r") as h:

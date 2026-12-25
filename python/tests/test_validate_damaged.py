@@ -103,7 +103,7 @@ def test_a_number_in_either_byte_order_is_read(tmp_path):
     kinds = [">f8", "<f8", ">f4", "<f2", ">i8", "<i8", ">i4", "<i2", ">u2", "i1", "u1"]
     with h5py.File(p, "r+") as f:
         for kind in kinds:
-            f["notes"].attrs[f"as {kind[-2:]} {len(f['notes'].attrs)}"] = np.array(7, dtype=kind)
+            f["notes"].attrs[f"as_{kind[-2:]}_{len(f['notes'].attrs)}"] = np.array(7, dtype=kind)
     assert not gamut.validate(p).findings
     with gamut.open(p) as f:
         assert list(f.notes.values()).count(7) == len(kinds)

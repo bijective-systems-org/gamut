@@ -169,9 +169,8 @@ void check_dict(const Dict& d, bool top_level, int depth, const std::string& whe
   for (const auto& entry : d) {
     const std::string& key = entry.first;
     const Value& v = entry.second;
-    if (!legal_netcdf_name(key) || reserved_name(key)) {
-      throw Error("E8", "the model-data key \"" + key + "\" is not a legal name; " +
-                            std::string(kLegalName));
+    if (const std::string problem = name_problem(key); !problem.empty()) {
+      throw Error("E8", "the model-data key \"" + key + "\"" + problem);
     }
     if (top_level && kTopLevel.count(key)) {
       throw Error("E18", "the model data's top level may not use \"" + key +
@@ -204,9 +203,8 @@ void write_dict_group(File& f, const std::string& path, const Dict& d, bool top_
   for (const auto& entry : d) {
     const std::string& key = entry.first;
     const Value& v = entry.second;
-    if (!legal_netcdf_name(key) || reserved_name(key)) {
-      throw Error("E8", "the model-data key \"" + key + "\" is not a legal name; " +
-                            std::string(kLegalName));
+    if (const std::string problem = name_problem(key); !problem.empty()) {
+      throw Error("E8", "the model-data key \"" + key + "\"" + problem);
     }
     if (top_level && kTopLevel.count(key)) {
       throw Error("E18", "the model data's top level may not use \"" + key +

@@ -244,10 +244,10 @@ void Validator::check_attrs(const Object& o, const AttrSpec& spec) {
 }
 
 void Validator::check_name(const std::string& name, const std::string& concept, bool root) {
-  if (!legal_netcdf_name(name)) {
-    add("E8", concept, "\"" + name + "\" is not a legal name; " + std::string(kLegalName));
-  } else if (reserved_name(name)) {
-    add("E8", concept, "\"" + name + "\" takes the reserved prefix gamut_");
+  if (const std::string problem = name_problem(name); !problem.empty()) {
+    add("E8", concept, "\"" + name + "\"" + problem);
+  } else if (reserved_read_name(name)) {
+    add("E8", concept, "\"" + name + "\" is a reserved name (spec section 9.3)");
   } else if (root && reserved_root_name(name)) {
     add("E8", concept, "\"" + name + "\" is a reserved name at the root (spec section 9.3)");
   }
@@ -575,6 +575,9 @@ void Validator::root_attrs() {
     if (!a.as_stored) {
       add("W5", "notes/" + a.name, "a note is one text, integer or number (spec section 9.2); this "
                                    "one is something else, or cannot be read, and is ignored");
+    } else if (const std::string problem = name_problem(a.name); !problem.empty()) {
+      add("W5", "notes/" + a.name, "the note key \"" + a.name + "\"" + problem + ". It is read, and a "
+                                   "copy cannot keep it");
     }
   }
   if (kind_ == "data" && root.has("trained_on")) {
@@ -913,7 +916,15 @@ void Validator::mesh() {
     add("E6", "mesh", "kind must be shared or changing, and is \"" + mesh_kind_ + "\"");
     return;
   }
+  if (!m.has("per")) {
+    add("E2", "mesh", "the mesh needs its per: fixed, run or group:<label>");
+    return;
+  }
   const bool group = per_.compare(0, 6, "group:") == 0;
+  if (kind_ == "model" && group) {
+    add("E6", "mesh", "per \"" + per_ + "\" is not allowed in a model file, whose mesh is per fixed or run");
+    return;
+  }
   if (!(per_ == "fixed" || per_ == "run" || group) ||
       (mesh_kind_ == "changing" && per_ == "fixed")) {
     add("E6", "mesh", "per \"" + per_ + "\" is not allowed for a " + mesh_kind_ + " mesh");
@@ -1176,6 +1187,10 @@ void Validator::mesh() {
       const auto cn = ints(in);
       std::vector<std::int64_t> cc;
       if (cells) {
+        if (!file_->is_dataset("/mesh/instance_cells")) {
+          add("E2", "mesh/instance_cells", "a changing mesh with cells needs it, and it is absent");
+          return;
+        }
         Object ic = object("/mesh/instance_cells", "mesh/instance_cells", "instance_cells");
         starts_int64(ic);
         check_dims(ic, {"instance_plus_one"}, {"/mesh/instance_plus_one"});
@@ -1351,9 +1366,11 @@ void Validator::models() {
     const auto inputs = split_spaces(o.text("inputs"));
     if (inputs.empty()) add("E17", concept, "a model lists its inputs");
     for (const auto& in : inputs) {
-      if (in != "coordinates" && !parameters_.count(in) && !arrays_.count(in) && !labels_.count(in)) {
-        add("E17", concept, "the input \"" + in + "\" is not a parameter, an array, a label or "
-                            "coordinates");
+      if (in == "coordinates" ? !file_->exists("/mesh")
+                              : !parameters_.count(in) && !arrays_.count(in) && !labels_.count(in)) {
+        add("E17", concept, in == "coordinates" ? "it reads coordinates, and the file has no mesh"
+                                                : "the input \"" + in + "\" is not a parameter, an array, a "
+                                                  "label or coordinates");
       }
     }
     model_ids_.insert(m.name);
@@ -1361,9 +1378,23 @@ void Validator::models() {
     std::function<void(const std::string&, int)> model_scales = [&](const std::string& g,
                                                                      int depth) {
       if (depth >= kMaxDictDepth) return;
+      const auto check_key = [&](const std::string& key) {
+        const std::string problem = name_problem(key);
+        if (!problem.empty()) add("E8", g.substr(1) + "/" + key, "the model-data key \"" + key + "\"" + problem);
+      };
+      for (const RawAttr& a : file_->attributes(g)) {
+        if (!kMachinery.count(a.name)) check_key(a.name);
+      }
       for (const Member& d : members(g)) {
-        if (d.kind != LinkKind::Hard || reserved_name(d.name)) continue;
+        if (d.kind != LinkKind::Hard) continue;
         const std::string p = g + "/" + d.name;
+        // The arrays' dimension scales, and only they, take the reserved prefix (§12).
+        if (!(d.is_dataset && reserved_name(d.name) && file_->dataset_info(p).is_scale)) check_key(d.name);
+        if (reserved_name(d.name)) continue;
+        if (depth == 0 && kModelAttrs.count(d.name)) {
+          add("E18", p.substr(1), "the model data's top level may not use \"" + d.name + "\", which is an "
+                                  "attribute of the model");
+        }
         if (d.is_group) {
           if (d.links == 1) model_scales(p, depth + 1);
           continue;
@@ -1395,6 +1426,13 @@ void Validator::models() {
             add("E19", p.substr(1), "axis " + std::to_string(a) + " has " +
                                     std::to_string(i.shape[a]) + " entries and its scale " + want +
                                     " another number");
+          }
+          const auto grows = [&](const DsetInfo& x, std::size_t axis) {
+            return axis < x.maxshape.size() && x.maxshape[axis] == H5S_UNLIMITED;
+          };
+          if (i.shape[a] != 0 && (grows(i, a) || grows(sc, 0))) {
+            add("E19", p.substr(1), "axis " + std::to_string(a) + " is unlimited, which only an empty axis of "
+                                    "model data may be");
           }
           if (!(sc.attr_order_tracked && sc.attr_order_indexed)) {
             add("E19", p.substr(1), "the scale " + want + " of axis " + std::to_string(a) +
@@ -1514,7 +1552,10 @@ void Validator::relations_and_vectors() {
           add("E12", o.concept, "of names \"" + of + "\", which is not a result");
         } else {
           const Object& target = *t->second;
-          if (!target.text("statistic").empty() || !target.text("with_respect_to").empty()) {
+          // One with a statistic this version does not define is a plain result.
+          const std::string of_stat = target.text("statistic");
+          if (of_stat == "std" || of_stat == "quantile" ||
+              (of_stat.empty() && !target.text("with_respect_to").empty())) {
             add("E12", o.concept, "of names a relation");
           }
           const bool target_field = target.concept.find('/') != std::string::npos;
@@ -1543,6 +1584,7 @@ void Validator::relations_and_vectors() {
     const std::string vec = o.text("vector"), axis = o.text("axis");
     if (!vec.empty()) {
       if (!is_field) add("E13", o.concept, "scalars do not declare vectors");
+      else if (axis.empty()) add("E13", o.concept, "a field of a vector names its axis");
       vectors[vec].push_back(&o);
     } else if (!axis.empty() && wrt != "coordinates") {
       add("E13", o.concept, "axis without vector on a field that is not a derivative");
@@ -1561,10 +1603,11 @@ void Validator::relations_and_vectors() {
           o->text("units") != kv.second[0]->text("units")) {
         add("E13", o->concept, "the fields of vector " + kv.first + " differ in location or units");
       }
-      if (!axes.insert(o->text("axis")).second) {
+      if (!o->text("axis").empty() && !axes.insert(o->text("axis")).second) {
         add("E13", o->concept, "two fields of vector " + kv.first + " claim axis " + o->text("axis"));
       }
       const std::string a = o->text("axis");
+      if (a.empty()) continue;   // reported above
       const int index = a == "x" ? 0 : (a == "y" ? 1 : 2);
       if (axes_ > 0 && index >= axes_) {
         add("E13", o->concept, "axis " + a + " is not among the coordinates' axes");

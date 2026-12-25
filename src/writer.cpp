@@ -231,7 +231,8 @@ void check_cells(const std::vector<std::uint8_t>& types,
   const std::size_t n = types.size();
   if (n == 0) {
     need(offsets.empty() && conn.empty(), "E10",
-         where + ": no cells means no offsets and no connectivity");
+         where + ": it has cell offsets or connectivity and no cells; a mesh that has cells needs at "
+                 "least one in every geometry");
     return;
   }
   need(offsets.size() == n + 1, "E10",
@@ -305,6 +306,22 @@ std::vector<unsigned char> converted(const Column& c, DType target, const std::s
   return convert(c, target, what);
 }
 
+void need_present(const std::vector<unsigned char>& bytes, DType dtype, const std::string& name,
+                  std::int64_t length) {
+  if (dtype != DType::Float64) return;
+  for (std::size_t i = 0; i < bytes.size() / 8; ++i) {
+    double v;
+    std::memcpy(&v, &bytes[i * 8], 8);
+    if (!std::isnan(v)) continue;
+    const std::size_t width = length == 0 ? 1 : static_cast<std::size_t>(length);
+    throw Error("E5", name + ": " + (length == 0 ? "a parameter" : "an array") + " is never missing (run " +
+                          std::to_string(i / width) +
+                          (length == 0 ? "" : ", value " + std::to_string(i % width)) +
+                          ", counting from 0, is NaN)",
+                name);
+  }
+}
+
 std::string new_uuid() {
   std::random_device rd;
   std::mt19937_64 gen((static_cast<std::uint64_t>(rd()) << 32) ^ rd() ^
@@ -373,7 +390,7 @@ std::unique_ptr<Writer> Writer::create(const std::string& path,
                                        const std::string& per) {
   need(mesh_kind.empty() || mesh_kind == "shared" || mesh_kind == "changing",
        "E6", "the mesh kind \"" + mesh_kind + "\" is not shared or changing");
-  const bool group = per.compare(0, 6, "group:") == 0;
+  const bool group = per.size() > 6 && per.compare(0, 6, "group:") == 0;
   if (mesh_kind.empty()) {
     need(per.empty() || per == "fixed", "E6", "a file without a mesh has no per");
   } else {
@@ -614,10 +631,8 @@ void Writer::need_no_runs(const std::string& what) const {
 }
 
 void Writer::check_new_root_name(const std::string& name) const {
-  need(legal_netcdf_name(name), "E8",
-       "\"" + name + "\" is not a legal name; " + std::string(kLegalName), name);
-  need(!reserved_name(name), "E8",
-       "\"" + name + "\" takes the reserved prefix gamut_", name);
+  const std::string problem = name_problem(name);
+  need(problem.empty(), "E8", "\"" + name + "\"" + problem, name);
   need(!reserved_root_name(name), "E8",
        "\"" + name + "\" is a reserved name (spec section 9.3)", name);
   need(!schema_.name_taken(name), "E8",
@@ -651,8 +666,8 @@ void Writer::set_attribute(const std::string& name, const std::string& value) {
 
 void Writer::set_note(const std::string& key, const AttrValue& value) {
   need_open();
-  need(legal_netcdf_name(key) && !reserved_name(key), "E8",
-       "the note key \"" + key + "\" is not a legal name; " + std::string(kLegalName), key);
+  const std::string problem = name_problem(key);
+  need(problem.empty(), "E8", "the note key \"" + key + "\"" + problem, key);
   need(value.kind() != AttrValue::Kind::Str || valid_utf8(value.as_text()), "E3",
        key + ": a note is valid UTF-8", key);
   if (value.kind() == AttrValue::Kind::Str) {
@@ -673,9 +688,8 @@ void Writer::set_private(const std::string& name, const std::vector<unsigned cha
 
 void Writer::store_private(const std::string& name, const std::vector<unsigned char>& bytes) {
   need_open();
-  need(legal_netcdf_name(name) && !reserved_name(name), "E8",
-       "the private record \"" + name + "\" is not a legal name; " + std::string(kLegalName),
-       name);
+  const std::string problem = name_problem(name);
+  need(problem.empty(), "E8", "the private record \"" + name + "\"" + problem, name);
   file_->make_group("/private");
   const std::string path = "/private/" + name;
   if (file_->exists(path)) file_->remove_link(path);
@@ -1030,9 +1044,13 @@ void Writer::check_mesh_labels_fixed(const Geometry& g, std::int64_t n_nodes,
       }
     }
   }
+  check_mesh_labels_declared(g);
+}
+
+void Writer::check_mesh_labels_declared(const Geometry& g) const {
   for (const auto& kv : g.labels) {
     bool known = false;
-    for (const auto& ml : m.labels) known = known || ml.name == kv.first;
+    for (const auto& ml : schema_.mesh.labels) known = known || ml.name == kv.first;
     need(known, "E2", kv.first + " is given but not declared as a mesh label", kv.first);
   }
 }
@@ -1692,13 +1710,7 @@ std::int64_t Writer::commit(const Batch& batch, bool check_only) {
     }
     need(it->second.count == n, "E5", p.name + ": " + per_run(it->second.count, n), p.name);
     root_bytes[p.name] = convert(it->second, p.dtype, p.name);
-    if (p.dtype == DType::Float64) {
-      for (std::size_t i = 0; i < N; ++i) {
-        double v;
-        std::memcpy(&v, &root_bytes[p.name][i * 8], 8);
-        need(!std::isnan(v), "E5", p.name + ": a parameter is never missing", p.name);
-      }
-    }
+    need_present(root_bytes[p.name], p.dtype, p.name, 0);
   }
   for (const auto& a : s.arrays) {
     const auto it = batch.values.find(a.name);
@@ -1717,18 +1729,7 @@ std::int64_t Writer::commit(const Batch& batch, bool check_only) {
              std::to_string(a.length) + " per run, runs x " + std::to_string(a.length),
          a.name);
     root_bytes[a.name] = convert(it->second, a.dtype, a.name);
-    if (a.dtype == DType::Float64) {
-      const std::size_t values = N * static_cast<std::size_t>(a.length);
-      for (std::size_t i = 0; i < values; ++i) {
-        double v;
-        std::memcpy(&v, &root_bytes[a.name][i * 8], 8);
-        need(!std::isnan(v), "E5",
-             a.name + ": an array is never missing (run " +
-                 std::to_string(i / static_cast<std::size_t>(a.length)) + ", value " +
-                 std::to_string(i % static_cast<std::size_t>(a.length)) + ", counting from 0, is NaN)",
-             a.name);
-      }
-    }
+    need_present(root_bytes[a.name], a.dtype, a.name, a.length);
   }
   std::map<std::string, std::vector<std::string>> added;
   std::map<std::string, std::unordered_map<std::string, std::int64_t>> added_codes;
@@ -1750,11 +1751,16 @@ std::int64_t Writer::commit(const Batch& batch, bool check_only) {
       need(bycode != batch.values.end(), "E2", l.name + ": every run needs a value", l.name);
       need(bycode->second.count == n, "E5", l.name + ": " + per_run(bycode->second.count, n, "codes"),
            l.name);
+      need(!is_float(bycode->second.dtype), "E4",
+           l.name + ": a label takes names as text, or integer codes counted from 0, and was given " +
+               dtype_name(bycode->second.dtype) + " values", l.name);
       c = as_i64(bycode->second, l.name);
       const std::int64_t size = static_cast<std::int64_t>(s.tables.at(l.category).size());
       for (const std::int64_t v : c) {
         need(v >= 0 && v < size, "E9",
-             l.name + ": code " + std::to_string(v) + " is outside its table", l.name);
+             l.name + ": code " + std::to_string(v) + " is outside its table; an integer given for a "
+                      "label is a code, counted from 0, and a name is given as text",
+             l.name);
       }
     }
   }
@@ -1856,13 +1862,16 @@ std::int64_t Writer::commit(const Batch& batch, bool check_only) {
       need(g.types.empty() && g.offsets.empty() && g.connectivity.empty() && g.labels.empty(),
            "", who + ": a shared mesh keeps its cells and mesh labels; give coordinates only");
     } else {
-      need(g.axes == m.axes && g.n_nodes >= 1 && g.points.count == g.n_nodes * g.axes, "E5",
+      need(g.axes == m.axes && g.points.count == g.n_nodes * g.axes, "E5",
            who + ": coordinates must be n_nodes x " + std::to_string(m.axes) + " axes");
+      need(g.n_nodes >= 1, "E5", who + " has no nodes; every geometry needs at least one");
       // Whether a changing mesh has cells is fixed by its first instance.
       need((g.types.empty() ? 0 : 1) == m.has_cells, "",
-           who + (m.has_cells == 1 ? ": this mesh's instances have cells; give them"
-                                   : ": this mesh's instances have no cells"));
+           who + (m.has_cells == 1 ? " has no cells; this mesh has cells, so every geometry needs at "
+                                     "least one"
+                                   : " has cells; this mesh's first geometry had none, so no other can"));
       check_cells(g.types, g.offsets, g.connectivity, g.n_nodes, who);
+      check_mesh_labels_declared(g);
       for (const auto& ml : m.labels) {
         const auto it = g.labels.find(ml.name);
         const std::string p = mesh_label_path(ml);
@@ -2042,6 +2051,7 @@ std::string Writer::geometry_print(const Geometry& g) const {
   // What is stored: the points at the coordinates' dtype, then the cells
   // and the mesh labels (by name, at full width, so values out of a label's
   // range never collide with stored ones).
+  check_mesh_labels_declared(g);
   const Mesh& m = schema_.mesh;
   Sha256 h;
   const std::vector<unsigned char> points = convert(g.points, m.coordinate_dtype, "coordinates");
@@ -2142,7 +2152,8 @@ void Writer::store_model(const std::string& id, const std::string& type,
                          const std::string& repr) {
   need_open();
   need(model_, "E16", "models belong to model files (gamut.create_model)");
-  need(legal_netcdf_name(id) && !reserved_name(id), "E8", "\"" + id + "\" is not a legal model id");
+  const std::string problem = name_problem(id);
+  need(problem.empty(), "E8", "the model id \"" + id + "\"" + problem);
   for (const auto& m : schema_.models) {
     need(m.id != id, "E8", "a model called \"" + id + "\" already exists");
   }

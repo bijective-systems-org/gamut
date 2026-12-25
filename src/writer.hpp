@@ -48,6 +48,10 @@ struct Column {
 // integers (range-checked), integers to floats only when exact (E4); never
 // floats to integers.
 std::vector<unsigned char> converted(const Column& c, DType target, const std::string& what);
+// Refuses a missing value (NaN, E5) among a parameter's stored values, or an
+// array's when `length` is not 0, naming the first run that has one.
+void need_present(const std::vector<unsigned char>& bytes, DType dtype, const std::string& name,
+                  std::int64_t length);
 
 // Only an append or a fresh prediction uses the declaration as an
 // instruction. Copying existing values always leaves it as metadata.
@@ -204,6 +208,7 @@ class Writer {
   // (where it fixes whether a changing mesh has cells); writes nothing.
   static void check_preconditions(Schema& s, const Batch* first);
   static void resolve_autos(Schema& s, const Batch* first);
+  void check_mesh_labels_declared(const Geometry& g) const;   // E2 for a label nobody declared
   void check_mesh_labels_fixed(const Geometry& g, std::int64_t n_nodes,
                                std::int64_t n_cells) const;
   void create_root_dataset(const std::string& path, DType dtype,

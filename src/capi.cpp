@@ -1092,7 +1092,7 @@ int gamut_get_private(const gamut_file* f, const char* name, void* out, int64_t 
     need(n != nullptr, "n is NULL");
     const auto bytes = reader_of(f).private_record(str(name));
     *n = static_cast<int64_t>(bytes.size());
-    if (capacity > 0) {
+    if (capacity > 0 && !bytes.empty()) {
       need(out != nullptr, "out is NULL");
       std::memcpy(out, bytes.data(), std::min<std::size_t>(bytes.size(), static_cast<std::size_t>(capacity)));
     }
@@ -1160,7 +1160,8 @@ int gamut_tree_set_array(gamut_tree* t, const char* key, int dtype_code, const v
   try {
     clear(err);
     const DType d = dtype(dtype_code);
-    need(rank >= 1 && rank <= 8 && shape != nullptr, "an array has 1 to 8 axes");
+    need(rank >= 1 && rank <= 8 && shape != nullptr,
+         str(key) + ": an array has 1 to 8 axes, and " + std::to_string(rank) + " were given");
     std::vector<int64_t> s(shape, shape + rank);
     int64_t n = 1;
     for (const auto e : s) {

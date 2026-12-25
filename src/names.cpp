@@ -50,6 +50,8 @@ const std::set<std::string> kMachinery = {
     "CLASS", "NAME", "DIMENSION_LIST", "REFERENCE_LIST", "DIMENSION_LABELS",
     "_Netcdf4Dimid", "_Netcdf4Coordinates", "_nc3_strict", "_NCProperties"};
 
+bool reserved_read_name(const std::string& name) { return name == "row" || name == "coordinates"; }
+
 bool reserved_root_name(const std::string& name) {
   static const std::set<std::string> kRoot = {"row",    "coordinates", "categories", "mesh",
                                               "models", "notes",       "private",    "VTKHDF"};
@@ -106,6 +108,12 @@ bool legal_netcdf_name(const std::string& name) {
 
 bool reserved_name(const std::string& name) {
   return name.rfind("gamut_", 0) == 0;
+}
+
+std::string name_problem(const std::string& name) {
+  if (!legal_netcdf_name(name)) return " is not a legal name; " + std::string(kLegalName);
+  if (reserved_name(name)) return " takes the prefix gamut_, which the format keeps for itself (spec section 9.3)";
+  return std::string();
 }
 
 bool valid_utf8(const std::string& s) {

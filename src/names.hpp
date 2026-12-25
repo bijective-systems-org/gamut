@@ -24,8 +24,16 @@ const char kLegalName[] =
 // The reserved prefix `gamut_`.
 bool reserved_name(const std::string& name);
 
+// What keeps `name` from naming anything, to follow it in a message: not a
+// legal name, or the reserved prefix. Empty when nothing does.
+std::string name_problem(const std::string& name);
+
 // Section 9.3: the names the root keeps for itself, and `category_...`.
 bool reserved_root_name(const std::string& name);
+
+// Section 9.3: `row` and `coordinates`, by which every call asks for the row
+// ids and the mesh's points, are reserved wherever the object is.
+bool reserved_read_name(const std::string& name);
 
 // Section 3: the roles of parameters and of labels.
 extern const std::set<std::string> kParameterRoles;

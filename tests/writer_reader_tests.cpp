@@ -3285,6 +3285,503 @@ void test_last_row_id() {
   }
 }
 
+// A mesh label is declared before a geometry carries it, on every kind of
+// mesh: one that is not is refused (E2), never left out without a word.
+void test_undeclared_mesh_labels() {
+  const std::string path = "wr_undeclared.gamut";
+  const std::string message = "patch is given but not declared as a mesh label";
+  Geometry plain = grid(2, 2), labelled = grid(2, 2);
+  labelled.labels["patch"] = {3};
+  {
+    auto w = Writer::create(path, "tests", "changing", "run");
+    w->declare_coordinates("m", DType::Float64, 2);
+    Batch b;
+    b.runs = 1;
+    b.run_geometry = {labelled};
+    CHECK(refusal([&] { w->add_runs(b); }) == message);
+    CHECK(rule_of([&] { w->add_runs(b); }) == "E2");
+    b.run_geometry = {plain};
+    CHECK(w->add_runs(b) == 0);
+    w->close();
+  }
+  std::remove(path.c_str());
+  {
+    auto w = Writer::create(path, "tests", "changing", "group:member");
+    w->declare_label("member", "group", {});
+    w->declare_coordinates("m", DType::Float64, 2);
+    Batch b;
+    b.runs = 1;
+    b.names["member"] = {"a"};
+    b.member_geometry["a"] = labelled;
+    CHECK(refusal([&] { w->add_runs(b); }) == message);
+    b.member_geometry["a"] = plain;
+    w->add_runs(b);
+    // The stored member's geometry given again.
+    b.member_geometry["a"] = labelled;
+    CHECK(refusal([&] { w->add_runs(b); }) == message);
+    b.member_geometry["a"] = plain;
+    CHECK(w->add_runs(b) == 1);
+    w->close();
+  }
+  std::remove(path.c_str());
+  {
+    auto w = Writer::create(path, "tests", "shared", "group:member");
+    w->declare_label("member", "group", {});
+    w->declare_coordinates("m", DType::Float64, 2);
+    Geometry cells = grid(2, 2);
+    cells.points = Column();
+    w->set_mesh(cells);
+    Batch b;
+    b.runs = 1;
+    b.names["member"] = {"a"};
+    b.member_geometry["a"] = grid(2, 2, 1.0, false);
+    w->add_runs(b);
+    b.member_geometry["a"].labels["patch"] = {3};
+    CHECK(refusal([&] { w->add_runs(b); }) == message);
+    w->close();
+  }
+  if (!std::getenv("GAMUT_KEEP")) std::remove(path.c_str());
+}
+
+// What a writer says of an empty geometry, a label given as numbers and a
+// missing parameter: what is wrong, and where.
+void test_refusals_say_what_to_do() {
+  const std::string path = "wr_messages.gamut";
+  const std::string nodes = " has no nodes; every geometry needs at least one";
+  const std::string cells = " has no cells; this mesh has cells, so every geometry needs at least one";
+  auto says = [](const std::string& message, const std::string& part) {
+    const bool found = message.find(part) != std::string::npos;
+    if (!found) std::fprintf(stderr, "  %s\n", message.c_str());
+    return found;
+  };
+  // A mesh per group names its label.
+  for (const char* kind : {"shared", "changing"}) {
+    CHECK(rule_of([&] { Writer::create(path, "tests", kind, "group:"); }) == "E6");
+    CHECK(!exists(path));
+  }
+  {
+    auto w = Writer::create(path, "tests", "changing", "run");
+    w->declare_coordinates("m", DType::Float64, 2);
+    Batch b;
+    b.runs = 2;
+    Geometry empty;
+    empty.axes = 2;
+    empty.points = f64({});
+    b.run_geometry = {grid(2, 2), empty};
+    CHECK(says(refusal([&] { w->add_runs(b); }), nodes));
+    b.run_geometry = {grid(2, 2), grid(2, 2, 1.0, false)};
+    CHECK(says(refusal([&] { w->add_runs(b); }), cells));
+    Geometry offsets_only = grid(2, 2, 1.0, false);
+    offsets_only.offsets = {0};
+    b.run_geometry = {offsets_only, offsets_only};
+    CHECK(says(refusal([&] { w->add_runs(b); }), "it has cell offsets or connectivity and no cells"));
+    b.run_geometry = {grid(2, 2, 1.0, false), grid(2, 2)};
+    CHECK(says(refusal([&] { w->add_runs(b); }), " has cells; this mesh's first geometry had none"));
+    w->abandon(true);
+  }
+  {
+    auto w = Writer::create(path, "tests", "", "fixed");
+    w->declare_parameter(param("mach", "condition", "1"));
+    w->declare_label("status", "status", {"converged", "failed"});
+    CHECK(says(refusal([&] { w->declare_parameter(param("gamut_x", "condition", "1")); }),
+               "\"gamut_x\" takes the prefix gamut_, which the format keeps for itself"));
+    CHECK(says(refusal([&] { w->set_note("gamut_x", AttrValue::integer(1)); }),
+               "the note key \"gamut_x\" takes the prefix gamut_"));
+    Batch b;
+    b.runs = 3;
+    b.values["mach"] = f64({0.1, 0.2, std::nan("")});
+    b.values["status"] = Column::of(DType::Int64, std::vector<std::int64_t>({0, 1, 0}).data(), 3);
+    CHECK(says(refusal([&] { w->add_runs(b); }),
+               "mach: a parameter is never missing (run 2, counting from 0, is NaN)"));
+    b.values["mach"] = f64({0.1, 0.2, 0.3});
+    b.values["status"] = Column::of(DType::Int64, std::vector<std::int64_t>({0, 1, 2}).data(), 3);
+    CHECK(says(refusal([&] { w->add_runs(b); }),
+               "status: code 2 is outside its table; an integer given for a label is a code, counted "
+               "from 0, and a name is given as text"));
+    b.values["status"] = f64({0, 1, 0});
+    CHECK(says(refusal([&] { w->add_runs(b); }), "status: a label takes names as text, or integer codes "
+                                                 "counted from 0, and was given float64 values"));
+    CHECK(rule_of([&] { w->add_runs(b); }) == "E4");
+    w->abandon(true);
+  }
+}
+
+// `row` and `coordinates` are how a reader asks for the row ids and the
+// mesh's points, so nothing else has these names, wherever it is (spec
+// section 9.3). The names the root keeps are free below it.
+void test_names_kept_for_reading() {
+  const std::string path = "wr_kept_names.gamut";
+  auto concept_of = [](const std::string& object, const std::string& name) {
+    return object.substr(0, object.find('/') + 1) + name;
+  };
+  auto study = [&](const std::string& object, const std::string& name) {
+    std::remove(path.c_str());
+    {
+      auto w = Writer::create(path, "tests", "shared", "fixed");
+      w->declare_coordinates("m", DType::Float64, 2);
+      MeshLabel zone;
+      zone.where = "cell";
+      zone.name = "zone";
+      w->declare_mesh_label(zone, {});
+      w->declare_result(field("p", "node", "Pa"));
+      Geometry g = grid(2, 2);
+      g.labels["zone"] = {1};
+      w->set_mesh(g);
+      Batch b;
+      b.runs = 1;
+      b.values["p"] = f64({1, 2, 3, 4});
+      w->add_runs(b);
+      w->close();
+    }
+    File::open_write(path).move_link("/mesh/" + object, "/mesh/" + concept_of(object, name));
+    return validate_file(path);
+  };
+  for (const std::string object : {"node_fields/p", "cell_labels/zone"}) {
+    for (const std::string name : {"row", "coordinates"}) {
+      CHECK(has_rule(study(object, name), "E8", concept_of(object, name)));
+    }
+    CHECK(study(object, "mesh").errors() == 0);
+  }
+  std::remove(path.c_str());
+}
+
+// A note another program wrote under a name the format does not allow is
+// reported (W5) and read. An extract leaves it out and a copy, which keeps
+// everything, is refused.
+void test_notes_with_other_names() {
+  const std::string path = "wr_note_names.gamut", out = "wr_note_names_out.gamut";
+  xy_table(path, {1, 2});
+  {
+    File f = File::open_write(path);
+    f.make_group("/notes");
+    f.write_attr("/notes", "solver", AttrValue::text("7"));
+    f.write_attr("/notes", "solver version", AttrValue::text("5.2"));
+    f.write_attr("/notes", "gamut_x", AttrValue::integer(1));
+  }
+  const Report rep = validate_file(path);
+  CHECK(rep.errors() == 0);
+  CHECK(has_rule(rep, "W5", "notes/solver version") && has_rule(rep, "W5", "notes/gamut_x"));
+  CHECK(!has_rule(rep, "W5", "notes/solver"));
+  CHECK(Reader::open(path)->notes().size() == 3);
+  std::remove(out.c_str());
+  extract_file(path, out, Selection::all());
+  {
+    auto r = Reader::open(out);
+    CHECK(r->notes().size() == 1 && r->notes().begin()->first == "solver");
+  }
+  CHECK(validate_file(out).findings.empty());
+  std::remove(out.c_str());
+  CHECK(rule_of([&] { write_copy_file(path, out); }) == "W5");
+  CHECK(!exists(out));
+  std::remove(path.c_str());
+}
+
+// Files another program can write that this one does not, each named by the
+// validator with the rule the specification gives.
+void test_foreign_files() {
+  const std::string path = "wr_foreign.gamut", out = "wr_foreign_out.gamut";
+  auto reported = [&](const std::string& rule, const std::string& where) {
+    const Report rep = validate_file(path);
+    const bool found = has_rule(rep, rule, where);
+    if (!found) {
+      std::fprintf(stderr, "  no %s at %s\n", rule.c_str(), where.c_str());
+      for (const auto& line : rules_of(rep)) std::fprintf(stderr, "  %s\n", line.c_str());
+    }
+    return found;
+  };
+  auto drop_attr = [](const File& f, const char* object, const char* name) {
+    CHECK(H5Adelete_by_name(f.get(), object, name, H5P_DEFAULT) >= 0);
+  };
+
+  // Model data (spec section 12).
+  auto model = [&](const std::function<void(File&)>& edit) {
+    std::remove(path.c_str());
+    {
+      auto w = Writer::create_model(path, "tests", "shared", "fixed");
+      Parameter x = param("x", "condition", "1");
+      x.lower = 0.0;
+      x.upper = 1.0;
+      w->declare_parameter(x);
+      w->declare_label("member", "group", {"a"});
+      w->declare_coordinates("m", DType::Float64, 2);
+      w->set_mesh(grid(2, 2));
+      Result y = scalar("y", "1");
+      y.model = "fit";
+      y.output = "y";
+      w->declare_result(y);
+      Dict numbers;
+      numbers["w"] = f64_value({1, 2, 3, 4}, {2, 2});
+      numbers["deep"] = Value::dict({{"b", f64_value({1, 2}, {2})}});
+      w->add_model("fit", "test.external", {"x", "coordinates"}, numbers, "");
+      w->close();
+    }
+    File f = File::open_write(path);
+    edit(f);
+  };
+  model([](File&) {});
+  CHECK(validate_file(path).findings.empty());
+  model([](File& f) { f.write_attr("/models/fit", "gamut_scale", AttrValue::real(2.0)); });
+  CHECK(reported("E8", "models/fit/gamut_scale"));
+  model([](File& f) { f.write_attr("/models/fit/deep", "two words", AttrValue::real(2.0)); });
+  CHECK(reported("E8", "models/fit/deep/two words"));
+  model([](File& f) { f.make_group("/models/fit/gamut_more"); });
+  CHECK(reported("E8", "models/fit/gamut_more"));
+  model([](File& f) { f.make_group("/models/fit/repr"); });
+  CHECK(reported("E18", "models/fit/repr"));
+  // An axis of model data that holds values does not grow (E19).
+  model([](File& f) {
+    f.make_scale("/models/fit/gamut_more_d0", 2, true);
+    f.create_dataset("/models/fit/more", DType::Float64, 0, {2}, {H5S_UNLIMITED}, {2}, {});
+    const double v[2] = {1, 2};
+    f.write("/models/fit/more", DType::Float64, {0}, {2}, v);
+    f.attach_scale("/models/fit/more", "/models/fit/gamut_more_d0", 0);
+  });
+  CHECK(reported("E19", "models/fit/more"));
+
+  // A mesh says how often it changes, and a model file's is not per group.
+  model([&](File& f) { drop_attr(f, "/mesh", "per"); });
+  CHECK(reported("E2", "mesh"));
+  model([](File& f) { f.replace_attr("/mesh", "per", AttrValue::text("group:member")); });
+  CHECK(reported("E6", "mesh"));
+
+  // Coordinates are an input only where there is a mesh.
+  std::remove(path.c_str());
+  {
+    auto w = Writer::create_model(path, "tests", "", "fixed");
+    Parameter x = param("x", "condition", "1");
+    x.lower = 0.0;
+    x.upper = 1.0;
+    w->declare_parameter(x);
+    Result y = scalar("y", "1");
+    y.model = "fit";
+    y.output = "y";
+    w->declare_result(y);
+    w->add_model("fit", "test.external", {"x"}, {}, "");
+    w->close();
+    File f = File::open_write(path);
+    f.replace_attr("/models/fit", "inputs", AttrValue::text("x coordinates"));
+  }
+  CHECK(reported("E17", "models/fit"));
+
+  // A changing mesh with cells and no instance_cells.
+  std::remove(path.c_str());
+  {
+    auto w = Writer::create(path, "tests", "changing", "run");
+    w->declare_coordinates("m", DType::Float64, 2);
+    Batch b;
+    b.runs = 1;
+    b.run_geometry = {grid(2, 2)};
+    w->add_runs(b);
+    w->close();
+    File f = File::open_write(path);
+    f.remove_link("/mesh/instance_cells");
+  }
+  CHECK(reported("E2", "mesh/instance_cells"));
+
+  // A result with a statistic this version does not know is a plain result:
+  // another may be its standard deviation.  One field of a vector without
+  // its axis is named (E13).
+  auto results = [&] {
+    std::remove(path.c_str());
+    auto w = Writer::create(path, "tests", "shared", "fixed");
+    w->declare_coordinates("m", DType::Float64, 2);
+    w->declare_result(scalar("cl", "1"));
+    w->declare_result(scalar("cl_rms", "1"));
+    Result spread = scalar("cl_std", "1");
+    spread.relation.statistic = "std";
+    spread.relation.of = "cl_rms";
+    w->declare_result(spread);
+    for (const char* axis : {"x", "y"}) {
+      Result u = field(std::string("u") + axis, "node", "m s-1");
+      u.vector = "u";
+      u.axis = axis;
+      w->declare_result(u);
+    }
+    w->set_mesh(grid(2, 2));
+    Batch b;
+    b.runs = 1;
+    for (const char* name : {"cl", "cl_rms", "cl_std"}) b.values[name] = f64({1.0});
+    for (const char* name : {"ux", "uy"}) b.values[name] = f64({1, 2, 3, 4});
+    w->add_runs(b);
+    w->close();
+  };
+  results();
+  CHECK(validate_file(path).findings.empty());
+  {
+    File f = File::open_write(path);
+    f.write_attr("/cl_rms", "statistic", AttrValue::text("rms"));
+    f.write_attr("/cl_rms", "of", AttrValue::text("cl"));
+  }
+  CHECK(validate_file(path).errors() == 0 && reported("W5", "cl_rms"));
+  results();
+  {
+    File f = File::open_write(path);
+    drop_attr(f, "/mesh/node_fields/uy", "axis");
+  }
+  const auto found = rules_of(validate_file(path));
+  CHECK(found == std::vector<std::string>({"E13 node_fields/uy: a field of a vector names its axis"}));
+
+  // The CF coordinates attribute lists names, in any order.
+  std::remove(path.c_str());
+  {
+    auto w = Writer::create(path, "tests", "", "fixed");
+    w->declare_parameter(param("alpha", "condition", "1"));
+    w->declare_parameter(param("mach", "condition", "1"));
+    w->declare_result(scalar("cl", "1"));
+    Batch b;
+    b.runs = 1;
+    for (const char* name : {"alpha", "mach", "cl"}) b.values[name] = f64({1.0});
+    w->add_runs(b);
+    w->close();
+  }
+  for (const std::string names : {"mach alpha", "mach"}) {
+    {
+      File f = File::open_write(path);
+      f.replace_attr("/cl", "coordinates", AttrValue::text(names));
+    }
+    std::remove(out.c_str());
+    const std::string why = refusal([&] { write_copy_file(path, out); });
+    CHECK(names == "mach" ? why.find("its CF coordinates attribute reads \"mach\"") != std::string::npos
+                          : why.empty());
+  }
+  if (!std::getenv("GAMUT_KEEP")) {
+    for (const auto& p : {path, out}) std::remove(p.c_str());
+  }
+}
+
+// Coordinates given to an evaluation that no model reads are reported, and a
+// missing input is refused before a model runs, with its row.
+void test_evaluation_inputs() {
+  const std::string model = "wr_inputs_model.gamut", out = "wr_inputs_answer.gamut";
+  const std::vector<double> moved = {0, 0, 2, 0, 0, 2, 2, 2};
+  // `reads`: what the lift model reads; `surface`: a second model that
+  // computes the mesh's coordinates.
+  auto study = [&](const std::vector<std::string>& reads, bool surface) {
+    std::remove(model.c_str());
+    auto w = Writer::create_model(model, "tests", "shared", surface ? "run" : "fixed");
+    Parameter x = param("x", "condition", "1");
+    x.lower = 0.0;
+    x.upper = 1.0;
+    w->declare_parameter(x);
+    Array prof = array("prof", "design", "m", 2);
+    prof.lower = 0.0;
+    prof.upper = 1.0;
+    w->declare_array(prof);
+    w->declare_coordinates("m", DType::Float64, 2, surface ? "shape" : "", surface ? "points" : "");
+    Geometry g = grid(2, 2);
+    if (surface) g.points = Column();
+    w->set_mesh(g);
+    Result y = scalar("y", "1");
+    y.model = "fit";
+    y.output = "y";
+    w->declare_result(y);
+    Result q = scalar("y_q", "1");
+    q.model = "fit";
+    q.output = "y";
+    q.relation.statistic = "quantile";
+    q.relation.of = "y";
+    q.relation.q = 0.05;
+    w->declare_result(q);
+    Result d = scalar("dy_dx", "1");
+    d.model = "fit";
+    d.output = "y";
+    d.relation.of = "y";
+    d.relation.with_respect_to = "x";
+    w->declare_result(d);
+    w->add_model("fit", "test.external", reads, {}, "");
+    if (surface) w->add_model("shape", "test.external", {"x"}, {}, "");
+    w->close();
+  };
+  auto warned = [&](const std::vector<std::string>& reads, bool surface, bool give) {
+    study(reads, surface);
+    auto r = Reader::open(model);
+    std::remove(out.c_str());
+    Evaluation ev(*r, 1, out);
+    ev.values("x", f64({0.5}));
+    ev.values("prof", f64({0.5, 0.5}));
+    if (give) ev.coordinates(f64(moved));
+    ev.ready();
+    return ev.warnings();
+  };
+  CHECK(warned({"x"}, false, false).empty());
+  CHECK(warned({"x", "coordinates"}, false, true).empty());
+  const std::string computed_without =
+      "coordinates were given, but no model that computes these results reads them: the results are "
+      "computed without them, and the new file's mesh is ";
+  CHECK(warned({"x"}, false, true) == std::vector<std::string>({computed_without + "the one given"}));
+  CHECK(warned({"x"}, true, true) ==
+        std::vector<std::string>({computed_without + "the one the model shape computes, not the one given"}));
+
+  study({"x"}, false);
+  {
+    auto r = Reader::open(model);
+    std::remove(out.c_str());
+    const double nan = std::nan("");
+    Evaluation ev(*r, 3, out);
+    CHECK(refusal([&] { ev.values("x", f64({0.1, nan, 0.3})); }) ==
+          "x: a parameter is never missing (run 1, counting from 0, is NaN)");
+    CHECK(refusal([&] { ev.values("prof", f64({0.1, 0.1, 0.1, 0.1, 0.1, nan})); }) ==
+          "prof: an array is never missing (run 2, value 1, counting from 0, is NaN)");
+    ev.values("x", f64({0.1, 0.2, 0.3}));
+    ev.values("prof", f64(std::vector<double>(6, 0.5)));
+    ev.ready();
+    // What was not answered is named in full: the output alone does not say
+    // which of its requests is meant.
+    const Request values{"y", "values", ""};
+    ev.answer("fit", values, f64({1, 2, 3}));
+    for (const Request& q : ev.requests("fit")) {
+      if (q.kind == "values") continue;
+      const std::string name = q.kind == "quantile" ? "quantile 0.05 of y" : "derivative of y with respect to x";
+      CHECK(refusal([&] { ev.answer("fit", q, f64({1})); }) ==
+            "the model fit gave 1 values for the " + name + ", not 3 (rows x 1)");
+      CHECK(refusal([&] { ev.finish(); }) == "the model fit gave no " + name);
+      ev.answer("fit", q, f64({1, 2, 3}));
+    }
+    ev.finish();
+  }
+  for (const auto& p : {model, out}) std::remove(p.c_str());
+}
+
+// Text labels are looked up by name, not by a search through the table for
+// each run, so a table of many entries costs no more than it holds.  A name
+// is its first entry.
+void test_evaluation_of_many_names() {
+  const std::string model = "wr_names_model.gamut", out = "wr_names_answer.gamut";
+  for (const auto& p : {model, out}) std::remove(p.c_str());
+  std::vector<std::string> table;
+  for (int i = 0; i < 20000; ++i) table.push_back("run-" + std::to_string(i));
+  {
+    auto w = Writer::create_model(model, "tests", "", "fixed");
+    Parameter x = param("x", "condition", "1");
+    x.lower = 0.0;
+    x.upper = 1.0;
+    w->declare_parameter(x);
+    w->declare_label("member", "group", table);
+    Result y = scalar("y", "1");
+    y.model = "fit";
+    y.output = "y";
+    w->declare_result(y);
+    w->add_model("fit", "test.external", {"x", "member"}, {}, "");
+    w->close();
+  }
+  auto r = Reader::open(model);
+  Evaluation ev(*r, 20000, out);
+  const std::vector<std::string> given(table.rbegin(), table.rend());
+  ev.values("x", f64(std::vector<double>(20000, 0.5)));
+  std::vector<std::string> unknown = given;
+  unknown.back() = "run-x";
+  CHECK(rule_of([&] { ev.names("member", unknown); }) == "E9");
+  ev.names("member", given);
+  ev.ready();
+  std::vector<std::int64_t> codes(20000), expected;
+  for (std::int64_t i = 19999; i >= 0; --i) expected.push_back(i);
+  CHECK(ev.input("member").size() == codes.size() * 8);
+  std::memcpy(codes.data(), ev.input("member").data(), codes.size() * 8);
+  CHECK(codes == expected);
+  r.reset();
+  std::remove(model.c_str());
+}
+
 int main(int argc, char** argv) {
 #if !defined(_WIN32)
   if (argc > 1 && std::string(argv[1]) == "--child") return child_main(argc, argv);
@@ -3341,6 +3838,13 @@ int main(int argc, char** argv) {
       {"chunk_short_inflate", test_compressed_chunks_that_decode_short},
       {"chunk_filters_skipped", test_chunk_with_filters_skipped},
       {"chunk_other_filter", test_other_filter_is_not_read},
+      {"undeclared_labels", test_undeclared_mesh_labels},
+      {"messages", test_refusals_say_what_to_do},
+      {"kept_names", test_names_kept_for_reading},
+      {"note_names", test_notes_with_other_names},
+      {"foreign", test_foreign_files},
+      {"evaluation_inputs", test_evaluation_inputs},
+      {"evaluation_names", test_evaluation_of_many_names},
   };
   for (const auto& t : tests) {
     if (std::getenv("GAMUT_TRACE")) std::fprintf(stderr, "== %s\n", t.first);
