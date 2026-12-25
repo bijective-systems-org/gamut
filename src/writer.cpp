@@ -1341,15 +1341,24 @@ void Writer::append_rows(const std::string& path, const unsigned char* data,
   need(it != pending_.end(), "", "internal: no pending state for " + path);
   Pending& p = *it->second;
   need(mem == p.dtype, "", "internal: dtype mismatch for " + path);
-  const std::size_t bytes = static_cast<std::size_t>(rows) * p.entry_bytes;
-  p.buffer.insert(p.buffer.end(), data, data + bytes);
-  p.buffered += rows;
   File& f = *file_;
-  while (p.buffered > 0) {
+  while (rows > 0) {
+    // The rows to the next chunk border. A whole chunk goes to the file
+    // straight from the caller's block; only what does not fill one waits.
     const std::int64_t c = static_cast<std::int64_t>(p.chunk_rows);
-    const std::int64_t boundary = (p.on_disk / c + 1) * c;
-    const std::int64_t want = boundary - p.on_disk;
-    if (p.buffered < want) break;
+    const std::int64_t want = c - p.on_disk % c;
+    const std::int64_t take = std::min(rows, want - p.buffered);
+    const std::size_t bytes = static_cast<std::size_t>(take) * p.entry_bytes;
+    const bool whole = p.buffered + take == want;
+    const unsigned char* chunk = data;
+    if (!whole || p.buffered > 0) {
+      p.buffer.insert(p.buffer.end(), data, data + bytes);
+      p.buffered += take;
+      chunk = p.buffer.data();
+    }
+    if (!whole) return;
+    data += bytes;
+    rows -= take;
     std::vector<hsize_t> shape = {static_cast<hsize_t>(p.on_disk + want)};
     std::vector<hsize_t> start = {static_cast<hsize_t>(p.on_disk)};
     std::vector<hsize_t> count = {static_cast<hsize_t>(want)};
@@ -1359,10 +1368,9 @@ void Writer::append_rows(const std::string& path, const unsigned char* data,
       count.push_back(t);
     }
     f.set_extent(p.path, shape);
-    f.write(p.path, p.dtype, start, count, p.buffer.data());
-    const std::size_t done = static_cast<std::size_t>(want) * p.entry_bytes;
-    p.buffer.erase(p.buffer.begin(), p.buffer.begin() + static_cast<std::ptrdiff_t>(done));
-    p.buffered -= want;
+    f.write(p.path, p.dtype, start, count, chunk);
+    p.buffer.clear();
+    p.buffered = 0;
     p.on_disk += want;
   }
 }
@@ -1635,8 +1643,19 @@ std::int64_t Writer::commit(const Batch& batch, bool check_only) {
   const Mesh& m = s.mesh;
   const std::int64_t n = batch.runs;
   need(n >= 0, "", "a batch has zero or more runs");
-  // An empty batch assigns no id. Keep the hint when it is representable.
-  if (n == 0) return next_id_ < ids_end ? static_cast<std::int64_t>(next_id_) : 0;
+  if (n == 0) {   // of columns without values: one that holds some lost its count
+    for (const auto& kv : batch.values) {
+      need(kv.second.count == 0, "E5", kv.first + ": " + per_run(kv.second.count, 0), kv.first);
+    }
+    for (const auto& kv : batch.names) {
+      need(kv.second.empty(), "E5",
+           kv.first + ": " + per_run(static_cast<std::int64_t>(kv.second.size()), 0, "names"), kv.first);
+    }
+    need(batch.run_geometry.empty() && batch.member_geometry.empty(), "E5",
+         "geometry was given for 0 runs");
+    // It assigns no id. Keep the hint when it is representable.
+    return next_id_ < ids_end ? static_cast<std::int64_t>(next_id_) : 0;
+  }
   const std::size_t N = static_cast<std::size_t>(n);
   need(batch.ids.empty() || batch.ids.size() == N, "", "internal: one id per run to keep");
   // Ids kept by a copy are its own; new ids must all fit, or none is given.
@@ -1649,10 +1668,20 @@ std::int64_t Writer::commit(const Batch& batch, bool check_only) {
     }
   }
   // --- check everything before writing anything --------------------------
-  std::set<std::string> known;
+  // First a name nobody declared: a misspelt one leaves the right one missing.
+  std::set<std::string> declared;
+  for (const auto& p : s.parameters) declared.insert(p.name);
+  for (const auto& a : s.arrays) declared.insert(a.name);
+  for (const auto& l : s.labels) declared.insert(l.name);
+  for (const auto& r : s.results) declared.insert(r.name);
+  for (const auto& kv : batch.values) {
+    need(declared.count(kv.first) == 1, "E2", kv.first + " is given but not declared", kv.first);
+  }
+  for (const auto& kv : batch.names) {
+    need(declared.count(kv.first) == 1, "E2", kv.first + " is given but not declared", kv.first);
+  }
   std::map<std::string, std::vector<unsigned char>> root_bytes;
   for (const auto& p : s.parameters) {
-    known.insert(p.name);
     const auto it = batch.values.find(p.name);
     if (it == batch.values.end()) {
       const auto text = batch.names.find(p.name);
@@ -1672,7 +1701,6 @@ std::int64_t Writer::commit(const Batch& batch, bool check_only) {
     }
   }
   for (const auto& a : s.arrays) {
-    known.insert(a.name);
     const auto it = batch.values.find(a.name);
     if (it == batch.values.end()) {
       const auto text = batch.names.find(a.name);
@@ -1706,7 +1734,6 @@ std::int64_t Writer::commit(const Batch& batch, bool check_only) {
   std::map<std::string, std::unordered_map<std::string, std::int64_t>> added_codes;
   std::map<std::string, std::vector<std::int64_t>> codes;
   for (const auto& l : s.labels) {
-    known.insert(l.name);
     std::vector<std::int64_t>& c = codes[l.name];
     const auto byname = batch.names.find(l.name);
     const auto bycode = batch.values.find(l.name);
@@ -1733,7 +1760,6 @@ std::int64_t Writer::commit(const Batch& batch, bool check_only) {
   }
   for (const auto& r : s.results) {
     if (r.where != "scalar") continue;
-    known.insert(r.name);
     const auto it = batch.values.find(r.name);
     if (it == batch.values.end()) {
       const std::vector<double> nan(N, std::nan(""));
@@ -1873,7 +1899,6 @@ std::int64_t Writer::commit(const Batch& batch, bool check_only) {
   std::map<std::string, std::vector<unsigned char>> field_bytes;
   for (const auto& r : s.results) {
     if (r.where == "scalar") continue;
-    known.insert(r.name);
     std::int64_t expected = 0;
     for (std::size_t i = 0; i < N; ++i) expected += r.where == "node" ? inst_nodes[i] : inst_cells[i];
     const auto it = batch.values.find(r.name);
@@ -1892,15 +1917,9 @@ std::int64_t Writer::commit(const Batch& batch, bool check_only) {
     }
     bitround(&field_bytes[r.name], r.dtype, r.round_bits);
   }
-  for (const auto& kv : batch.values) {
-    need(known.count(kv.first) == 1, "E2", kv.first + " is given but not declared", kv.first);
-  }
   for (const auto& kv : batch.names) {
     if (s.label(kv.first) != nullptr) continue;
-    if (s.result(kv.first) != nullptr) {
-      throw Error("E2", given_text(kv.first, "result", kv.second), kv.first);
-    }
-    throw Error("E2", kv.first + " is given by name but is not a label", kv.first);
+    throw Error("E2", given_text(kv.first, "result", kv.second), kv.first);
   }
   check_table_budget(added, "categories");
   // the guard puts back what was resolved

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import ctypes
 import os
+import time
 
 import h5py
 import numpy as np
@@ -237,6 +238,42 @@ def test_a_number_given_as_text_is_named_as_such(tmp_path):
         with pytest.raises(gamut.GamutError, match=r'cl is a result, which takes numbers'):
             s.add_run({"alpha": 4.0, "cl": "0.15"})
         s.add_run({"alpha": 4.0, "cl": 0.15})
+
+
+def test_batches_that_end_around_a_chunk_border_are_stored_as_given(tmp_path):
+    c, rng = 512, np.random.default_rng(0)
+    sizes = [c - 1, 1, c + 1, c - 1, c, 3 * c, 1, 2 * c + 1, 0, 3 * c - 3, c // 2]
+    x = rng.random(sum(sizes))
+    p = rng.random((len(x), 3)).astype("f4")
+    f = str(tmp_path / "t.gamut")
+    with gamut.create(f, writer="t", parameters={"x": "1"}, fields={"p": "Pa"}, mesh="shared", per="fixed",
+                      coordinates={"units": "m", "axes": 2}) as s:
+        s.set_mesh(points=np.arange(6.).reshape(3, 2))
+    at = 0
+    for sessions in (sizes[:4], sizes[4:7], sizes[7:]):
+        with gamut.open(f, "a") as s:
+            for n in sessions:
+                assert s.add_runs({"x": x[at:at + n]}, fields={"p": p[at:at + n]}) == list(range(at, at + n))
+                at += n
+    with gamut.open(f) as s:
+        assert s.get_scalar("x").tolist() == x.tolist()
+        np.testing.assert_array_equal(s.get_field("p"), p)
+    assert gamut.validate(f).ok
+
+
+def test_one_large_batch_takes_no_longer_than_many_small_ones(tmp_path):
+    """What was not yet stored of it was moved in memory for every chunk."""
+    x = np.random.default_rng(0).random(3_000_000)
+
+    def seconds(step):
+        with gamut.create(str(tmp_path / f"{step}.gamut"), writer="t", parameters={"x": "1"},
+                          compression=False) as s:
+            began = time.process_time()
+            for at in range(0, len(x), step):
+                s.add_runs({"x": x[at:at + step]})
+            return time.process_time() - began
+
+    assert seconds(len(x)) < 3 * seconds(10_000)
 
 
 def test_runs_from_a_dataframe(tmp_path):
@@ -562,6 +599,16 @@ def test_a_field_given_sites_by_runs_is_refused(tmp_path):
 def _labelled(path):
     return gamut.create(path, writer="t", parameters={"x": "m"}, scalars={"y": "1"},
                         labels={"status": {"role": "status", "categories": ["converged", "failed"]}})
+
+
+def test_a_misspelt_name_is_the_one_refused(tmp_path):
+    """The name it stands for, missing for that reason, was."""
+    with _labelled(str(tmp_path / "t.gamut")) as s:
+        for wrong in ({"xx": 1., "y": 1., "status": "failed"}, {"x": 1., "y": 1., "statsu": "failed"}):
+            name = (set(wrong) - {"x", "y", "status"}).pop()
+            with pytest.raises(gamut.GamutError) as e:
+                s.add_run(wrong)
+            assert e.value.rule == "E2" and f"{name} is given but not declared" in str(e.value)
 
 
 @pytest.mark.parametrize("missing", [None, float("nan"), np.float32("nan")])

@@ -1852,6 +1852,31 @@ void add_xy(Writer& w, double x) {
   w.add_runs(b);
 }
 
+// A batch of 0 runs stores nothing, so one that holds values is refused:
+// its runs would be lost without a word.
+void test_batch_of_no_runs() {
+  const std::string path = "wr_no_runs.gamut";
+  std::remove(path.c_str());
+  auto w = Writer::create(path, "tests", "changing", "run");
+  w->declare_coordinates("m", DType::Float64, 2);
+  w->declare_parameter(param("x", "condition", "1"));
+  w->declare_label("run", "group", {});
+  Batch empty;
+  empty.values["x"] = f64({});
+  empty.names["run"] = {};
+  CHECK(w->add_runs(empty) == 0);
+  Batch values = empty, names = empty, geometry = empty;
+  values.values["x"] = f64({1, 2, 3});
+  names.names["run"] = {"a"};
+  geometry.run_geometry.resize(1);
+  for (const Batch& b : {values, names, geometry}) {
+    CHECK(rule_of([&] { w->add_runs(b); }) == "E5");
+  }
+  w->close();
+  CHECK(Reader::open(path)->schema().rows == 0);
+  std::remove(path.c_str());
+}
+
 // Spec section 11.5: an append session writes a copy that replaces the file
 // on close; until then the file is as it was and readable, a second session
 // is refused, and a session given up leaves nothing behind.
@@ -3297,6 +3322,7 @@ int main(int argc, char** argv) {
       {"other_major", test_other_major_version},
       {"outside", test_values_stored_outside},
       {"growable", test_append_needs_growable_columns},
+      {"no_runs", test_batch_of_no_runs},
       {"append_sessions", test_append_sessions},
       {"append_many", test_append_many},
       {"append_predictions", test_append_predictions},
