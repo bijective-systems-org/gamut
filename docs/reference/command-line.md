@@ -49,7 +49,8 @@ wrote 6 runs to mach07.gamut
   condition, the output holds no runs and a note on stderr says so. The
   exit status is still 0.
 - An output that exists is refused; `--force` replaces a `.csv`, `.npy` or
-  `.npz` one, and a `.gamut` file is never written over.
+  `.npz` one, and a `.gamut` file is never written over. When the output is
+  a link, `--force` replaces the file it points to.
 - The output's extension decides its form: `.csv` (one line per run, its
   id first; a field goes alone, a column per node; coordinates and mesh
   labels are not one per run and go to the others), `.npy` (one array),
@@ -93,8 +94,9 @@ appended 2 runs to sweep.gamut
 ```
 
 The declarations are those of `gamut.create` ([run tables](../guide/01-run-tables.md)).
-The CSV is UTF-8, each column named once. A blank scalar is a missing
-value. A parameter declared `"dtype": "int64"`
+The document and the CSV are UTF-8, or UTF-16 with a byte order mark, as
+Windows PowerShell can write them. Each column is named once. A blank
+scalar is a missing value. A parameter declared `"dtype": "int64"`
 takes whole numbers.
 
 An appended document needs only its `runs`, whose values are in the

@@ -6,6 +6,8 @@ Install it with `python -m pip install "bijective-gamut[vtk]"`.
 Export writes one `.vtu` file per run with geometry, fields and mesh
 labels. Two tables describe the parameters, run labels and units.
 Use a new output folder. Export can replace files with matching names.
+On Windows, `_` takes the place of a character that no file name there
+can hold, such as the colon in `M0.8:a2`.
 
 Keep the original study. Scalar results, input arrays, constants, the
 names of a mesh label's codes (its zones), relations between results,
@@ -30,7 +32,8 @@ for you to fill in, and stops:
 
 Once they are filled in, the same command writes the study. Every problem
 it finds is listed at once, with the file it concerns. Both tables are
-UTF-8. `--parameters` and `--fields` name tables kept elsewhere. `parameters.csv` names each file by its path from the folder imported or,
+UTF-8. `--parameters` and `--fields` name tables kept elsewhere.
+`parameters.csv` names each file by its path from the folder imported or,
 for a file inside that folder, from the table.
 
 ## From Python
