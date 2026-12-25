@@ -1084,3 +1084,26 @@ def test_the_row_column_of_a_written_csv_is_explained(tmp_path, capsys):
     (tmp_path / "d.json").write_text(json.dumps({"runs": "r.csv"}))
     code, out, err = run(capsys, "append", p, str(tmp_path / "d.json"))
     assert code == 1 and "column row" in out + err and "leave it out" in out + err
+
+
+def test_append_takes_a_study_file_whatever_its_suffix(tmp_path, capsys):
+    dst, src, other = str(tmp_path / "a.gamut"), str(tmp_path / "b.nc"), str(tmp_path / "c.dat")
+    for path in (dst, src, other):
+        with gamut.create(path, writer="t", parameters={"x": "m"}) as s:
+            s.add_run({"x": 1.0})
+    assert run(capsys, "append", dst, src)[:2] == (0, f"appended 1 run from {src} to {dst}\n")
+    assert run(capsys, "append", dst, src, other)[0] == 0
+    with gamut.open(dst) as f:
+        assert f.row_count == 4
+    # A gamut/2 study is named as one, not as bad JSON.
+    with gamut.exchange.new_study() as study:
+        study.create(str(tmp_path / "two.nc"))
+    code, _, err = run(capsys, "append", dst, str(tmp_path / "two.nc"))
+    assert code == 1 and "gamut/2" in err and "JSON" not in err
+    # A damaged study keeps its own refusal, and a document is still one.
+    (tmp_path / "bad.gamut").write_bytes(b"\0" * 64)
+    code, _, err = run(capsys, "append", dst, str(tmp_path / "bad.gamut"))
+    assert code == 1 and "HDF5" in err and "JSON" not in err
+    (tmp_path / "doc.json").write_text("{")
+    code, _, err = run(capsys, "append", dst, str(tmp_path / "doc.json"))
+    assert code == 1 and "is not JSON at line 1" in err

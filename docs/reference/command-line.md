@@ -102,8 +102,8 @@ file's units. What else it declares must be what the file declares, the
 mesh included: a difference in units, for one, is refused. As between two
 files, bounds, rounding, the title and the other texts may differ, and a
 label may gain names. `gamut append` also takes
-another study file and adds all of its runs. Runs whose portion marking is
-not the file's, from a document's `portion_marking` or another study
+another study file, whatever its suffix, and adds all of its runs. Runs
+whose portion marking is not the file's, from a document's `portion_marking` or another study
 file, are refused (E27) unless `--marking TEXT` states the marking the
 result carries. A file evaluated from a model names that model's
 `file_id` in `evaluated_from`. Another study file is appended only when
