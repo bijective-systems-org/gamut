@@ -676,6 +676,8 @@ mktempdir() do tmp
             @test says(refusal(() -> GamutFile.add_runs!(s, [Dict("a" => 1.0), Dict("a" => 2.0)])), "one Dict of columns")
             e = refusal(() -> GamutFile.add_runs!(s, Dict("a" => [1.0, 2.0], "g" => ["u", "v"], "y" => [1, missing])))
             @test says(e, "y: a value is missing; give NaN") && e.rule == "E5"
+            @test says(refusal(() -> GamutFile.add_runs!(s, Dict("a" => 1.0, "g" => "u", "y" => missing))),
+                       "y: a value is missing; give NaN")
             @test says(refusal(() -> GamutFile.add_runs!(s, Dict("a" => [1.0], "g" => ["u"], "y" => ['c']))), "y: values are numbers")
             GamutFile.add_runs!(s, Dict("a" => 1.0, "g" => "steel", "y" => 2))      # one run, its name whole
         end

@@ -283,7 +283,7 @@ classdef Study < handle
                 rounded = v >= 2^63 | int64(v) ~= given;
                 if any(rounded(:))
                     error('gamut:E4', ['%s: an integer past 2^53 is not exact as a float64; ' ...
-                        'read it with getParameter or getArray'], name);
+                        'read it with getParameter, getArray or getConstant'], name);
                 end
                 return
             end

@@ -683,9 +683,9 @@ function add_runs!(s::Study, columns; fields=nothing, points=nothing, cells=noth
     return commit!(s, lengths[1], cols, Dict{String,Any}(pairs_of(fields)), points, cells, mesh_labels)
 end
 
-# Columns by name; a number or a name alone is a column of one, never the
-# letters of the name.
-columns_of(d) = Dict{String,Any}(k => v isa Union{Number,AbstractString} ? [v] : v for (k, v) in pairs_of(d))
+# Columns by name; a number, a name or `missing` alone is a column of one,
+# never the letters of the name.
+columns_of(d) = Dict{String,Any}(k => v isa Union{Number,AbstractString,Missing} ? [v] : v for (k, v) in pairs_of(d))
 
 commit!(s::Study, args...) = @lock s.turn commit_alone!(s, args...)
 

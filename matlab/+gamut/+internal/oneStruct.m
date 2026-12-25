@@ -1,7 +1,8 @@
 function oneStruct(s, what, advice)
 %ONESTRUCT Refuses a struct array where one struct is meant: s.(name) on an
 %   array reads its first element alone, and the others would be lost.
-if isstruct(s) && ~isscalar(s)
+%   struct([]), empty and without fields, says that nothing is given.
+if isstruct(s) && ~isscalar(s) && ~(isempty(s) && isempty(fieldnames(s)))
     if nargin < 3, advice = ''; end
     error('gamut:usage', ['%s: a %d x %d struct array was given where one struct is needed. %sIn ' ...
         'struct(), write a cell array in double braces, struct(''g'', {{''a'', ''b''}}): in single ' ...
