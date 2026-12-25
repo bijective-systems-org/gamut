@@ -5,8 +5,11 @@ and hostile sizes are capped before allocation."""
 from __future__ import annotations
 
 import ctypes
+import operator
 import os
+import random
 import time
+from fractions import Fraction
 
 import h5py
 import numpy as np
@@ -758,6 +761,31 @@ def test_int64_parameters_select_exactly(tmp_path):
         assert list(f.select(f"n == {2**53 + 1}")) == [1]
         assert list(f.select(f"n < {2**53 + 1}")) == [0]
         assert list(f.select("n > 1.5")) == [0, 1]
+
+
+def test_int64_parameters_select_exactly_by_any_form_of_number(tmp_path):
+    rng = random.Random(9)
+    ends = [2**63 - 1, -2**63, 0, 1, -1, 10**18, 10**18 - 56, 10**18 + 8, 2**53 + 1, 17 * 10**17 + 100]
+    values = ends + [rng.choice([-1, 1]) * rng.randrange(10 ** rng.randrange(1, 19)) for _ in range(30)]
+    texts = ["1e18", "1.7e18", "1e400", "-1e400", "1e-400", "-1e-400", "0.0e99", "-0", "9223372036854775807.5",
+             "-9223372036854775808.5", "-9223372036854775809", "9223372036854775808.", ".5", "+3.0E+0",
+             "0" * 50 + "7", "9007199254740993.0", "1e99999999999999999999", "0e99999999999999999999"]
+    for v in values * 3:
+        near, digits = v + rng.choice([0, 0, 1, -1]), rng.randrange(25)
+        sign, whole = "-" if near < 0 else rng.choice(["", "+"]), str(abs(near)) + "0" * digits
+        point = rng.randrange(len(whole) + 1)
+        texts += [f"{near}.{rng.choice(['0', '5', '0000000000001'])}",
+                  f"{sign}{whole[:point] or '0'}.{whole[point:]}e{len(whole) - point - digits}", f"{near:.3e}"]
+    compare = {"==": operator.eq, "!=": operator.ne, "<": operator.lt, "<=": operator.le, ">": operator.gt,
+               ">=": operator.ge}
+    with gamut.create(str(tmp_path / "n.gamut"), writer="t",
+                      parameters={"n": {"units": "1", "dtype": "int64"}}) as s:
+        s.add_runs({"n": np.array(values, dtype=np.int64)})
+    with gamut.open(str(tmp_path / "n.gamut")) as f:
+        for text in texts:
+            exact = Fraction(text.replace("9" * 20, "400"))   # as far past int64, and quicker
+            for op, holds in compare.items():
+                assert list(f.select(f"n {op} {text}")) == [i for i, v in enumerate(values) if holds(v, exact)], (op, text)
 
 
 @pytest.mark.parametrize("dtype", ["float32", "float64"])
