@@ -599,7 +599,27 @@ std::unique_ptr<Writer> Writer::open_append(const std::string& path,
       fixed_scale(array_scale(x.name), x.length, "the runs of " + x.name);
       resume(root(x.name), {static_cast<hsize_t>(x.length)});
     }
-    for (const auto& x : s.labels) resume_rows(root(x.name));
+    for (const auto& x : s.labels) {
+      resume_rows(root(x.name));
+      // A code past the table's end names nothing, and would be given the name
+      // that new runs add there.
+      const auto table = s.tables.find(x.category);
+      if (table == s.tables.end()) continue;
+      const auto entries = static_cast<std::int64_t>(table->second.size());
+      const std::int64_t block = std::int64_t(1) << 16;
+      std::vector<std::int64_t> codes;
+      for (std::int64_t a = 0; a < s.rows; a += block) {
+        codes.resize(static_cast<std::size_t>(std::min(s.rows - a, block)));
+        f.read(root(x.name), DType::Int64, {Selection::range(a, a + static_cast<std::int64_t>(codes.size()))},
+               codes.data(), codes.size() * 8);
+        for (std::size_t i = 0; i < codes.size(); ++i) {
+          if (codes[i] >= 0 && codes[i] < entries) continue;
+          throw Error("E9", x.name + ": row " + std::to_string(a + static_cast<std::int64_t>(i)) +
+                                " (counting from 0) has code " + std::to_string(codes[i]) + ", outside its table, "
+                                "so no runs can be added to \"" + path + "\"", x.name);
+        }
+      }
+    }
     for (auto& r : w->schema_.results) {
       if (r.where == "scalar") resume_rows(root(r.name));
       else if (s.mesh.kind == "shared") {

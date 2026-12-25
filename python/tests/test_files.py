@@ -152,6 +152,22 @@ def test_append_names_a_destination_label_that_does_not_fit_its_table(tmp_path, 
     assert (e.value.rule, e.value.message) == ("E9", f"member: in the destination, {says}")
 
 
+@pytest.mark.parametrize("code", [2, -1])
+def test_a_table_does_not_grow_over_codes_that_name_nothing(tmp_path, code):
+    h5py = pytest.importorskip("h5py")
+    a, b = str(tmp_path / "a.gamut"), str(tmp_path / "b.gamut")
+    table(a, ["p", "q"], [1.0, 2.0])
+    table(b, ["r"], [3.0])
+    with h5py.File(a, "r+") as h:
+        h["case"][1] = code
+    before = open(a, "rb").read()
+    for grow in (lambda: gamut.append(a, b), lambda: gamut.open(a, mode="a")):
+        with pytest.raises(gamut.GamutError, match=rf"row 1 .* has code {code}, outside its table") as e:
+            grow()
+        assert (e.value.rule, e.value.path) == ("E9", "case")
+    assert open(a, "rb").read() == before
+
+
 def changing(path, sizes, start=0.0):
     with gamut.create(path, writer="t", mesh="changing", per="run",
                        coordinates={"units": "m", "axes": 2}, parameters={"r": "m"},
