@@ -133,6 +133,20 @@ bool keep_owner(const struct stat& from, int fd) {
   return ::fchmod(fd, mode) == 0;   // after chown, which can clear bits of it
 }
 
+// Gives the copy its original's owner, group and permissions again when they
+// changed since it was made. Empty, or why it cannot.
+std::string keep_owner_now(const std::string& original, const std::string& copy) {
+  struct stat from{}, to{};
+  const int fd = ::open(copy.c_str(), O_RDONLY | O_CLOEXEC);
+  bool ok = fd >= 0 && ::stat(original.c_str(), &from) == 0 && ::fstat(fd, &to) == 0;
+  if (ok && (from.st_uid != to.st_uid || from.st_gid != to.st_gid || ((from.st_mode ^ to.st_mode) & 07777) != 0)) {
+    ok = keep_owner(from, fd) && ::fsync(fd) == 0;
+  }
+  const std::string why = ok ? std::string() : os_error();
+  if (fd >= 0) ::close(fd);
+  return why;
+}
+
 // Reads the file open as `in` from its start and gives each block to `take`,
 // which returns false to stop. The checksum of what was read, or -1.
 template <class Take>
@@ -435,6 +449,8 @@ std::string AppendSession::publish(bool added) {
     throw unchanged("write the appended copy to disk", why);
   }
   if (!may_replace()) return {};   // the session's end removes the copy
+  why = keep_owner_now(target_, copy_path_);
+  if (!why.empty()) throw unchanged("give the appended copy the file's permissions", why);
   if (::rename(copy_path_.c_str(), target_.c_str()) != 0) {
     throw unchanged("replace the file with its appended copy", os_error());
   }

@@ -354,6 +354,18 @@ def test_what_leaves_the_bytes_alone_does_not_stop_an_append(tmp_path):
     assert beside(p) == beside(p, ".appended-") == []
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows keeps lists of who may do what")
+def test_permissions_changed_while_the_file_is_open_stay_changed(tmp_path):
+    p = str(tmp_path / "p.gamut")
+    table(p, 2)
+    for mode in (0o600, 0o664, 0o440):
+        with gamut.open(p, mode="a") as s:
+            s.add_run({"a": 9.0, "member": "m0", "cl": 9.0})
+            os.chmod(p, mode)
+        assert os.stat(p).st_mode & 0o7777 == mode
+    assert values(p) == [0.0, 1.0, 9.0, 9.0, 9.0]
+
+
 def clones(folder):
     """Whether files in `folder` are copied as clones, which are not read."""
     if sys.platform == "darwin":
