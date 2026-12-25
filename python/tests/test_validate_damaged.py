@@ -277,6 +277,9 @@ def test_a_scale_attribute_hdf5_would_misread_is_e19_not_a_crash(tmp_path, name,
     assert "E19" in {x.rule for x in gamut.validate(p).errors}
     with gamut.open(p) as f:
         assert f.get_scalar("cl").tolist() == [0.0, 0.25, 0.5, 0.75]
+    if name == "row":
+        with pytest.raises(gamut.GamutError, match="E19"):
+            gamut.open(p, mode="a")
     with pytest.raises(gamut.GamutError):
         gamut.append(good, p)
     with pytest.raises(gamut.GamutError):
@@ -428,6 +431,34 @@ def test_cells_are_checked_on_every_read(tmp_path, dataset, at, value, says, par
         assert e.value.rule == ("E6" if part == "types" else "E10")
         with gamut.open(p) as f, pytest.raises(gamut.GamutError):
             f.get_cells(row)
+
+
+def test_runs_are_not_added_to_columns_of_other_lengths(tmp_path):
+    """New rows went after what each dataset held, so against other runs."""
+    p = str(tmp_path / "s.gamut")
+    for name in ("mach", "wing", "cl"):
+        table(p)
+        with h5py.File(p, "r+") as f:
+            f[name].resize((3,))
+        with pytest.raises(gamut.GamutError, match=f'E5.*"/{name}" does not hold the file\'s 4 rows'):
+            gamut.open(p, mode="a")
+        (tmp_path / "s.gamut").unlink()
+
+
+@pytest.mark.parametrize("name, length, rule", [
+    ("mesh/instance_cells", 1, "E21"), ("mesh/node", 9, "E19"),
+    ("mesh/node_value", 5, "E19"), ("mesh/cell_value", 9, "E19"), ("mesh/instance_plus_one", 2, "E19"),
+    ("mesh/row_node_start", 1, "E5")])
+def test_runs_are_not_added_to_a_mesh_whose_counts_disagree(tmp_path, name, length, rule):
+    p = str(tmp_path / "s.gamut")
+    changing(p)
+    with gamut.open(p, mode="a"):
+        pass
+    with h5py.File(p, "r+") as f:
+        f[name].resize((length,))
+    with pytest.raises(gamut.GamutError) as e:
+        gamut.open(p, mode="a")
+    assert e.value.rule == rule, str(e.value)
 
 
 @pytest.mark.parametrize("make, name", [(changing, "mesh/node"), (net, "models/m/gamut_w_d0")])
