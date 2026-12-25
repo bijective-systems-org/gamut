@@ -6,7 +6,7 @@ message: >-
 title: "Gamut: an open file format for simulation studies"
 type: software
 version: 3.0.1
-date-released: 2026-12-24
+date-released: 2026-12-25
 doi: 10.5281/zenodo.24541481
 authors:
   - name: "Bijective Systems"

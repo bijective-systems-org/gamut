@@ -1,6 +1,6 @@
 # Changelog
 
-## 3.0.1 (2026-12-24)
+## 3.0.1 (2026-12-25)
 
 This release corrects errors in 3.0.0. Neither file format changes. Most
 corrections concern a value that 3.0.0 stored, read or reported wrongly
