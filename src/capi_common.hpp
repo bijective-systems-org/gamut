@@ -4,6 +4,7 @@
 #ifndef GAMUT_CORE_CAPI_COMMON_HPP
 #define GAMUT_CORE_CAPI_COMMON_HPP
 
+#include <cfenv>
 #include <cstddef>
 #include <cstring>
 #include <exception>
@@ -31,10 +32,21 @@ namespace internal {
 std::recursive_mutex& hdf5_mutex();
 
 // The lock, taken by every call that reaches HDF5; on the way in it turns
-// off HDF5's error printing on this thread (quiet_hdf5).
+// off HDF5's error printing on this thread (quiet_hdf5).  While it is held
+// the thread computes in the default floating-point environment: a program
+// may trap invalid operations, which a comparison with a missing value (NaN)
+// is.  The caller's own comes back, with its flags, when the call ends.
 struct Lock {
-  explicit Lock(std::recursive_mutex& m) : guard(m) { quiet_hdf5(); }
+  explicit Lock(std::recursive_mutex& m) : guard(m) {
+    std::fegetenv(&callers);
+    std::fesetenv(FE_DFL_ENV);
+    quiet_hdf5();
+  }
+  ~Lock() { std::fesetenv(&callers); }
+  Lock(const Lock&) = delete;
+  Lock& operator=(const Lock&) = delete;
   std::lock_guard<std::recursive_mutex> guard;
+  std::fenv_t callers;
 };
 
 // Copies the `n` bytes at `src` into `dst` of `size` bytes, cut to fit

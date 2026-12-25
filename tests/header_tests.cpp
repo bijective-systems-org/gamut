@@ -3,6 +3,7 @@
 // arrangements, appending, reads, selections, the file copies, validation,
 // the errors, and calls from several threads at once.
 #include <algorithm>
+#include <cfenv>
 #include <chrono>
 #include <clocale>
 #include <cmath>
@@ -990,6 +991,67 @@ void test_marking() {
   gamut::set_marking_notice(nullptr);
 }
 
+// A program may trap invalid operations, round another way or keep its own
+// flags. The library computes in the default environment, where comparing a
+// missing value is no error, and hands the caller's back as it was.
+void test_floating_point_environment() {
+  std::fenv_t before;
+  std::fegetenv(&before);
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  double low = 0.0, wall = 0.0, p = 0.0;
+  std::string rule;
+  bool ok = true;
+  std::feclearexcept(FE_ALL_EXCEPT);
+  std::feraiseexcept(FE_DIVBYZERO);
+  std::fesetround(FE_UPWARD);
+#if defined(__GLIBC__)
+  feenableexcept(FE_INVALID);   // glibc's own: the program ends at a trap that comes
+#endif
+  {
+    auto s = gamut::create("environment.gamut", "header tests");
+    s.declare_parameter("mach", "condition", "1", 0.0, 1.0);
+    s.declare_scalar("cl", "1");
+    gamut_error e;
+    ok = gamut_set_constant(s.handle(), "p", "Pa", GAMUT_FLOAT32, 0.1, 0, &e) == 0;
+    s.add_run({{"mach", 0.5}, {"cl", nan}});
+    s.add_run({{"mach", 0.7}, {"cl", 1.0}});
+    rule = refused([&] { s.add_run({{"mach", nan}}); });
+    s.close();
+  }
+  {
+    const auto s = gamut::open("environment.gamut");
+    low = s.get_scalar("cl")[1];
+    wall = s.get_parameter<double>("mach")[1];
+    p = s.get_constant<double>("p");
+    ok = ok && s.select("cl > 0") == std::vector<int64_t>{1} && gamut::validate("environment.gamut").ok;
+  }
+  const int flags = std::fetestexcept(FE_ALL_EXCEPT), rounding = std::fegetround();
+#if defined(__GLIBC__)
+  const int trapped = fegetexcept();
+#endif
+  std::fesetenv(&before);
+  CHECK(ok && low == 1.0 && wall == 0.7 && p == double(0.1f) && rule == "E5");
+  CHECK(flags == FE_DIVBYZERO && rounding == FE_UPWARD);
+#if defined(__GLIBC__) && defined(__x86_64__)
+  CHECK(trapped == FE_INVALID);
+#endif
+}
+
+// A private record may hold nothing.
+void test_empty_private_record() {
+  gamut_error e;
+  gamut_file* f = nullptr;
+  CHECK(gamut_create("empty_record.gamut", "header tests", nullptr, nullptr, &f, &e) == 0);
+  CHECK(gamut_set_private(f, "nothing", nullptr, 0, &e) == 0);
+  CHECK(gamut_close(f, &e) == 0);
+  CHECK(gamut_open("empty_record.gamut", &f, &e) == 0);
+  char out[4] = {'a', 'b', 'c', 'd'};
+  int64_t n = -1;
+  CHECK(gamut_get_private(f, "nothing", out, sizeof out, &n, &e) == 0);
+  CHECK(n == 0 && std::string(out, 4) == "abcd");
+  CHECK(gamut_close(f, &e) == 0);
+}
+
 int main() {
   namespace fs = std::filesystem;
   const auto original = fs::current_path();
@@ -1015,6 +1077,8 @@ int main() {
       {"nearest_through_the_c_interface", test_nearest_through_the_c_interface},
       {"arrays", test_arrays},
       {"marking", test_marking},
+      {"floating_point_environment", test_floating_point_environment},
+      {"empty_private_record", test_empty_private_record},
   };
   for (const auto& t : tests) {
     try {
