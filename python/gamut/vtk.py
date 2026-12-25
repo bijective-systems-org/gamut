@@ -29,7 +29,7 @@ the runs; on the first call it writes them as templates and stops:
 
 A number column is a parameter (float64), a text column a label; the role
 line can say otherwise. A parameter with role `time` and one `group` label
-make a set of transients. Arrays of three components become vectors
+make a set of transients; without a group, the steps of one run. Arrays of three components become vectors
 (`U_x`, `U_y`, `U_z` with `vector = U`); integer arrays become mesh labels
 (on one mesh, the same in every run). Runs with the same cells share one
 mesh, its geometry stored once if it never moves and per run otherwise;
@@ -51,6 +51,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import io
 import json
 import os
 import re
@@ -63,6 +64,7 @@ import numpy as np
 import pandas as pd
 import pyvista as pv
 from vtkmodules.vtkCommonCore import vtkOutputWindow, vtkStringOutputWindow
+from vtkmodules.vtkIOXML import vtkXMLUnstructuredGridWriter
 
 import gamut
 from gamut._notice import shown as _text
@@ -115,6 +117,41 @@ def from_pyvista(mesh: Any) -> dict[str, Any]:
             "cells": (types, offsets, connectivity),
             "point_data": {k: np.asarray(grid.point_data[k]) for k in grid.point_data.keys()},
             "cell_data": {k: np.asarray(grid.cell_data[k]) for k in grid.cell_data.keys()}}
+
+
+def _home(path: Any) -> Any:
+    """A path with `~` for the home folder, as PyVista takes it."""
+    return None if path is None else os.path.expanduser(path)
+
+
+def _written(path: str, data: bytes) -> None:
+    """Writes one file of an export whole, or leaves none and names it."""
+    file = open(path, "wb")
+    try:
+        with file:
+            file.write(data)
+    except OSError as e:                          # a full disk, which names no file
+        e.filename = path
+        os.remove(path)
+        raise
+
+
+def _table_text(rows: list[list[str]]) -> bytes:
+    text = io.StringIO(newline="")
+    csv.writer(text).writerows(rows)
+    return text.getvalue().encode("utf-8")
+
+
+def _vtu(grid: Any) -> bytes:
+    """A grid as the .vtu file `save` writes. Made in memory: on a full disk
+    VTK's own writer reports success or ends the process."""
+    writer = vtkXMLUnstructuredGridWriter()
+    writer.SetInputDataObject(grid)
+    writer.SetDataModeToBinary()
+    writer.SetCompressorTypeToZLib()
+    writer.SetWriteToOutputString(True)
+    writer.Write()
+    return writer.GetOutputString().encode("utf-8")
 
 
 def _read(folder: str, file: str, notes: list[str] | None = None) -> Any:
@@ -341,6 +378,7 @@ def import_folder(folder: str, out: str, parameters: str | None = None,
     with every problem found before anything is written. The parameters CSV
     names each file by its path from `folder` or, for one inside `folder`,
     from the CSV."""
+    folder, out, parameters, fields = map(_home, (folder, out, parameters, fields))
     # Hidden files are not runs: macOS writes "._name.vtu" beside each file
     # on drives it cannot keep its metadata on.
     found = sorted(f for f in os.listdir(folder)
@@ -411,7 +449,7 @@ def import_folder(folder: str, out: str, parameters: str | None = None,
     if times and len(groups) > 1:
         problems.append(f"{parameters}: a time column needs exactly one group column (the run each step "
                         f"belongs to); found {', '.join(groups)}. Give the others the role categorical")
-    elif times and not groups and len(set(runs[times[0]])) < len(runs):
+    elif times and not groups and pd.to_numeric(runs[times[0]], errors="coerce").dropna().duplicated().any():
         problems.append(f"{parameters}: the column {times[0]} gives one time twice, so its rows are steps of "
                         "several runs; add a column with the role group that names each step's run")
     if problems:
@@ -454,8 +492,9 @@ def import_folder(folder: str, out: str, parameters: str | None = None,
         other = sorted(set(int(x) for x in np.unique(t)) - SPEC_CELLS)
         if other:
             problems.append(f"{f}: VTK cell types {other} are not in version 1")
-        if one_mesh and not (np.array_equal(t, types0) and np.array_equal(o, offsets0)
-                             and np.array_equal(c, conn0)):
+        # Point clouds have no cells to tell them apart, only their size.
+        if one_mesh and not (len(run["points"]) == len(first["points"]) and np.array_equal(t, types0)
+                             and np.array_equal(o, offsets0) and np.array_equal(c, conn0)):
             one_mesh = False
         if one_mesh and not np.array_equal(run["points"], first["points"]):
             fixed_geometry = False
@@ -516,8 +555,8 @@ def import_folder(folder: str, out: str, parameters: str | None = None,
             mesh_labels[stored] = {"at": where}
             label_source[stored] = (where, name)
             if (where, name) in beyond:
-                problems.append(f"array {name}: holds an integer beyond 2147483647 "
-                                f"({beyond[(where, name)]}), more than a mesh label's code; --skip it")
+                problems.append(f"array {name}: holds an integer outside -2147483648 to 2147483647 "
+                                f"({beyond[(where, name)]}), which no mesh label's code can be; --skip it")
             continue
         if v.dtype.kind != "f":
             problems.append(f"array {name}: {v.dtype} arrays are not imported; --skip it")
@@ -620,6 +659,7 @@ def import_folder(folder: str, out: str, parameters: str | None = None,
 def export_study(path: str, folder: str) -> dict[str, Any]:
     """One .vtu per row, with parameters.csv and fields.csv, so `import`
     reads the folder back. The report's notes say what changed or was left out."""
+    path, folder = _home(path), _home(folder)
     os.makedirs(folder, exist_ok=True)
     with gamut.open(path) as study:
         if study.type == "table":
@@ -634,16 +674,13 @@ def export_study(path: str, folder: str) -> dict[str, Any]:
                  for row in range(study.row_count)]
         names = _file_names(stems, ids)
         for row, name in enumerate(names):
-            to_pyvista(study, row).save(os.path.join(folder, name))
+            _written(os.path.join(folder, name), _vtu(to_pyvista(study, row)))
         cols = params + labels
-        with open(os.path.join(folder, "parameters.csv"), "w", newline="", encoding="utf-8") as fh:
-            out = csv.writer(fh)
-            out.writerow(["file"] + cols)
-            out.writerow(["units"] + [study.describe(c).get("units", "") if c in params else ""
-                                      for c in cols])
-            out.writerow(["role"] + [study.describe(c).get("role", "") for c in cols])
-            for row in range(study.row_count):
-                out.writerow([names[row]] + [_cell(table[c][row]) for c in cols])
+        _written(os.path.join(folder, "parameters.csv"), _table_text([
+            ["file"] + cols,
+            ["units"] + [study.describe(c).get("units", "") if c in params else "" for c in cols],
+            ["role"] + [study.describe(c).get("role", "") for c in cols],
+            *([names[row]] + [_cell(table[c][row]) for c in cols] for row in range(study.row_count))]))
         units = {"coordinates": study.describe("coordinates").get("units", "")}
         vectors = _vector_arrays(study)
         for where in ("node", "cell"):
@@ -652,10 +689,7 @@ def export_study(path: str, folder: str) -> dict[str, Any]:
                 array = vectors.get((where, d.get("vector", "")), name) \
                     if d.get("axis") in AXES else name
                 units[array] = d.get("units", "")
-        with open(os.path.join(folder, "fields.csv"), "w", newline="", encoding="utf-8") as fh:
-            out = csv.writer(fh)
-            out.writerow(["name", "units"])
-            out.writerows(units.items())
+        _written(os.path.join(folder, "fields.csv"), _table_text([["name", "units"], *units.items()]))
         notes = _export_notes(study, vectors)
     return {"ok": True, "folder": folder, "files": names, "notes": notes}
 
