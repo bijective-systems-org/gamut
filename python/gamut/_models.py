@@ -16,8 +16,8 @@ import numpy as np
 
 from . import _lib
 from ._lib import GamutError, b, call
-from ._study import (Study, _axes, _columns, _declare_array, _declared, _label_spec, _precision, _set_constant,
-                     _spec, open as _open)
+from ._study import (Study, _axes, _columns, _declare_array, _declare_result, _declared, _label_spec, _precision,
+                     _set_constant, _spec, open as _open)
 
 # --- dictionaries <-> core trees --------------------------------------------
 
@@ -130,6 +130,10 @@ def _from_tree(h: ctypes.c_void_p, prefix: str = "") -> dict[str, Any]:
 _REGISTRY: dict[str, type] = {}
 
 
+def _full_name(cls: type) -> str:
+    return f"{cls.__module__}.{getattr(cls, '__qualname__', type(cls).__qualname__)}"
+
+
 def register_model_type(cls: type) -> type:
     """Registers a model type, so that `evaluate` runs the files that name
     it; usable as a decorator. A file records the type's name and its
@@ -143,7 +147,9 @@ def register_model_type(cls: type) -> type:
     - `type`: its name in files; name it after your project, as
       `"mylab.polynomial"`.
     - `load(numbers)`: a classmethod, the model from the dictionary `save`
-      returned.
+      returned. The keys of every dictionary in it come back in
+      alphabetical order (`layer10` before `layer2`): look each number up
+      by its name, or let `save` store the list of names in their order.
     - `save()`: the model's numbers, a dictionary of numbers, text,
       booleans, NumPy arrays of booleans, int32, int64 or float64, and
       dictionaries of those.
@@ -159,13 +165,21 @@ def register_model_type(cls: type) -> type:
       Values are a value per row for a scalar and rows x nodes (or cells)
       for a field; a std, a quantile or a derivative has the shape of its
       values, except a scalar's derivative with respect to "coordinates",
-      rows x nodes x axes."""
+      rows x nodes x axes.
+
+    A name registered again stands for the new class from then on. When
+    that class is another one, not the same class defined again, a warning
+    names both."""
     name = getattr(cls, "type", None)
     if not isinstance(name, str) or not name:
         raise GamutError("", "a model type has a class attribute `type`, its name")
     for method in ("load", "call", "save"):
         if not callable(getattr(cls, method, None)):
             raise GamutError("", f"a model type provides {method}")
+    old, new = _full_name(_REGISTRY.get(name, cls)), _full_name(cls)
+    if old != new:                       # equal when a notebook cell that defines it runs again
+        warnings.warn(f"the model type {name!r} was {old} and is now {new}: evaluate uses {new} for every "
+                      "file that names it. Give each class a `type` of its own", stacklevel=2)
     _REGISTRY[name] = cls
     return cls
 
@@ -222,7 +236,7 @@ def create_model(path: str, *, writer: str, parameters: Mapping[str, Any] | None
       computes it, as `{"cl": {"units": "1", "model": "fit", "output": "cl"}}`.
       A spread or a derivative is declared as in `create` ("of",
       "statistic", "with_respect_to"), and the model's `call` is asked for
-      it.
+      it. One may give its own "precision" and "round_bits".
     - `trained_on`: the file_id (`study.describe()["file_id"]`) of each
       study the model was fitted on; one alone may be given as text.
     - `portion_marking`: a marking the model's author set, as free text;
@@ -231,7 +245,8 @@ def create_model(path: str, *, writer: str, parameters: Mapping[str, Any] | None
     Then `add_model(id, model, inputs)` stores each model: an object with a
     `type` name and a `save` method. The file keeps the numbers `save`
     returns, never code; a program that evaluates the file registers the
-    type first, with `register_model_type`. Closing refuses a
+    type first, with `register_model_type`. A dictionary's keys are kept in
+    alphabetical order, not in the order `save` gave them. Closing refuses a
     file with no model, or a result whose model was never added.
 
     The whole pattern, with a model type of one's own:
@@ -298,21 +313,11 @@ def create_model(path: str, *, writer: str, parameters: Mapping[str, Any] | None
             call("gamut_declare_coordinates", handle, b(coordinates.get("units")),
                  _precision(coordinates.get("precision")), int(coordinates.get("axes", 3)),
                  b(coordinates.get("model", "")), b(coordinates.get("output", "")))
-
-        def declare(name: str, spec: dict, where: str) -> None:
-            q = spec.get("q")
-            call("gamut_declare_result", handle, b(name), b(where), b(spec.get("units")),
-                 _precision(spec.get("precision")), b(spec.get("of", "")),
-                 b(spec.get("statistic", "")), 0 if q is None else 1, float(q or 0.0),
-                 b(spec.get("method", "")), b(spec.get("with_respect_to", "")),
-                 b(spec.get("axis", "")), b(spec.get("vector", "")), -1,
-                 b(spec.get("model", "")), b(spec.get("output", "")))
-
         for name, value in (scalars or {}).items():
-            declare(name, _spec(value, "units"), "scalar")
+            _declare_result(handle, name, _spec(value, "units"), "scalar")
         for name, value in (fields or {}).items():
             spec = _spec(value, "units")
-            declare(name, spec, spec.get("at", "node"))
+            _declare_result(handle, name, spec, spec.get("at", "node"))
         for name, value in (constants or {}).items():
             _set_constant(handle, name, value)
     except BaseException:
@@ -385,7 +390,10 @@ def _run(m: Study, ev: ctypes.c_void_p, model_id: str, cls: type, inputs: list[s
         else:
             values = record.get("derivatives", {}).get(y)
         if values is None:
-            raise GamutError("", f"the model {model_id} gave no {k} for {o}")
+            asked = {"quantile": f"quantile {ask[-1]}", "derivative": f"derivative by {y}"}.get(k, k)
+            text = [q for q in record.get("quantiles", {}) if isinstance(q, str)] if k == "quantile" else []
+            hint = f"; quantiles are keyed by q as a number, not as text such as {text[0]!r}" if text else ""
+            raise GamutError("", f"the model {model_id} gave no {asked} for {o}{hint}")
         arr = _lib.as_array(values, f"the model {model_id}'s {k} for {o}")
         shape = (ctypes.c_int64 * arr.ndim)(*arr.shape)
         call("gamut_evaluation_answer_array", ev, b(model_id), b(o), b(k), b(y), _lib.dtype_code(arr),
@@ -398,9 +406,11 @@ def evaluate(model_path: str, inputs: Mapping[str, Any], path: str | None = None
     returns the resulting data file, open to read. An explicit `path` must
     not exist. `inputs` maps each
     parameter to values and each label to names from the model file's
-    table, all of one length; `coordinates` (rows x nodes x axes) when a
-    model reads geometry the file does not store.  An array is given as
-    rows x length.  Register each required type with `register_model_type`.
+    table, all of one length.  An array is given as rows x length.  Values
+    are in the units the model file declares (`describe(name)["units"]`);
+    nothing converts them. `coordinates` (rows x nodes x axes) are for a
+    model that reads `coordinates`, to predict on geometry the file does
+    not store.  Register each required type with `register_model_type`.
     A missing type is reported by name before any evaluator runs. An
     input outside a parameter's bounds is evaluated, with a warning (W4),
     and the answer's `outside(name)` says how far each row lies outside.
@@ -410,7 +420,9 @@ def evaluate(model_path: str, inputs: Mapping[str, Any], path: str | None = None
     with _open(model_path) as m:
         labels, params = set(m.names("labels")), set(m.names("parameters"))
         arrays = set(m.names("arrays"))
-        first = next(iter(inputs.values()), coordinates)
+        # The rows are counted on a parameter or a label: one run's array may be a plain vector.
+        first = next((v for k, v in inputs.items() if k in labels | params),
+                     next(iter(inputs.values()), coordinates))
         n = len(np.atleast_1d(np.asarray(first))) if first is not None else 0
         # The core checks the inputs and writes the answer; this layer
         # converts values and calls each model's registered type.
