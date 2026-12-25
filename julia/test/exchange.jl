@@ -117,6 +117,10 @@ mktempdir() do tmp
             # Rows in the caller's order; every dimension kept.
             v, _ = X.block(s, "response", Int64[7, BIG]; spans=Dict("frequency" => 2:3))
             @test size(v) == (2, 3, 2) && isequal(v, response[[2, 1], :, 2:3])
+            for r in (2:5, 0:1)       # refused in the positions given, which count from 1
+                e = refusal(() -> X.block(s, "response", ids; spans=(frequency=r,)))
+                @test occursin("positions $r given, 1:4 are stored", e.message)
+            end
             v, _ = X.block(s, "drive", Int64[7, BIG])
             @test v == drive[[2, 1], :] && eltype(v) == Float32
             v, _ = X.block(s, "count", ids)

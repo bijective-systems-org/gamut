@@ -94,6 +94,9 @@ mktempdir() do tmp
             @test e isa GamutError && occursin("is the Gamut $v core", e.message) &&
                   occursin("GAMUT_LIBRARY", e.message)
         end
+        @test_logs (:warn, r"older than this package.*GAMUT_LIBRARY"s) GamutFile.warn_older("core", "3.0.0")
+        @test_logs GamutFile.warn_older("core", string(pkgversion(GamutFile)))
+        @test_logs GamutFile.warn_older("core", "3.99.0")
         @test_throws ErrorException GamutFile.open_core(joinpath(tmp, GamutFile.library_name()))
         text = joinpath(tmp, "not-a-library")
         write(text, "text")
@@ -123,6 +126,10 @@ mktempdir() do tmp
             @test GamutFile.get_scalar(f, "cl"; rows=1:3) ≈ [0.0, 0.1, 0.2]
             @test GamutFile.get_label(f, "status"; rows=8) == "failed"       # 1-based
             @test GamutFile.get_constant(f, "s_ref") == 12.5
+            for (name, call) in ("mach" => "get_parameter", "status" => "get_label", "cl" => "get_scalar")
+                e = try GamutFile.get_constant(f, name); nothing catch x; x end
+                @test e isa GamutError && e.message == "$name is not a constant; read it with $call"
+            end
             @test eltype(GamutFile.get_scalar(f, "cd")) == Float32             # as given
             @test GamutFile.get_row_ids(f) == collect(0:19)
             @test GamutFile.select(f, "status == failed") == [8]
@@ -300,6 +307,25 @@ mktempdir() do tmp
         GamutFile.open(p) do f
             @test GamutFile.related(f, "cl")["derivatives"] ==
                   Dict("coordinates:x" => "dcl_dx", "coordinates:y" => "dcl_dy")
+        end
+    end
+
+    @testset "of two results that describe one alike, both are named" begin
+        p = joinpath(tmp, "two_stds.gamut")
+        q(name, value) = name => (units="1", of="cl", statistic="quantile", q=value)
+        d(name) = name => (units="1", of="cl", with_respect_to="x")
+        scalars = Dict("cl" => "1", "cl_model" => (units="1", of="cl", statistic="std"),
+                       "cl_noise" => (units="1", of="cl", statistic="std"),
+                       q("p05", 0.05), q("p05_mc", 0.05), q("p95", 0.95), d("adjoint"), d("differences"))
+        GamutFile.create(p; writer="t", parameters=Dict("x" => "1"), scalars=scalars) do s
+            GamutFile.add_run!(s, Dict{String,Any}("x" => 1.0, (k => 1.0 for k in keys(scalars))...))
+        end
+        GamutFile.open(p) do f
+            r = @test_logs((:warn, r"std, cl_model and cl_noise"), (:warn, r"quantile 0.05, p05 and p05_mc"),
+                           (:warn, r"derivative by x, adjoint and differences"), match_mode=:any, GamutFile.related(f, "cl"))
+            @test r["std"] == "cl_noise" && r["quantiles"] == Dict(0.05 => "p05_mc", 0.95 => "p95") &&
+                  r["derivatives"] == Dict("x" => "differences")
+            @test_logs GamutFile.related(f, "p95")
         end
     end
 
@@ -788,6 +814,21 @@ mktempdir() do tmp
             e = try GamutFile.evaluate(mp, Dict("mach" => [0.5, 0.5], "wall" => fill(300.0, 3, 2))); nothing catch x; x end
             @test e isa GamutError && e.rule == "E5"      # rows × length, never length × rows
             # One row: still one row of three values.
+            for name in ("wall", "wall_t", "profile", "a", "z")    # whatever order a Dict keeps them in
+                one = joinpath(tmp, "one_row_$name.gamut")
+                GamutFile.create_model(one; writer="tests",
+                                    parameters=Dict("mach" => (units="1", lower=0.0, upper=1.0)),
+                                    arrays=Dict(name => (units="K", length=3, lower=200.0, upper=400.0)),
+                                    scalars=Dict("y" => (units="1", model="fit", output="y"))) do s
+                    GamutFile.add_model!(s, "fit", Affine(["mach", name], [0.0, 1.0, 0.0, 0.0], 0.0), ["mach", name])
+                end
+                for given in (Dict("mach" => 0.5, name => [300.0, 320.0, 330.0]),
+                              Dict("mach" => [0.5], name => [300.0 320.0 330.0]))
+                    out = GamutFile.evaluate(one, given)
+                    @test GamutFile.get_scalar(out, "y") == [300.0]
+                    close(out)
+                end
+            end
             out = GamutFile.evaluate(mp, Dict("mach" => [0.5], "wall" => [300.0 320.0 330.0]))
             @test GamutFile.get_scalar(out, "q") == [-25.0]
             close(out)

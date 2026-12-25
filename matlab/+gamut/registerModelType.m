@@ -6,7 +6,9 @@ function registerModelType(className)
 %   and save(model) (SPEC.md section 7.3).  numbers is the model's data as
 %   a struct of numbers, text, logicals, arrays and structs.  A vector
 %   comes back as a column, however save gave it, so load gives a row its
-%   shape again (mu = numbers.mu(:).').  No model type is built in.
+%   shape again (mu = numbers.mu(:).').  A struct's fields come back in
+%   alphabetical order (layer10 before layer2), not in the order save gave
+%   them: read each by its name.  No model type is built in.
 %   Registration lasts for the MATLAB session, and opening a file never
 %   calls a registered class.
 %

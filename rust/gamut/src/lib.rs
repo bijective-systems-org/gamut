@@ -672,8 +672,8 @@ impl Study {
         })
     }
 
-    /// role: "categorical", "status", "group" or "split"; without categories
-    /// the table grows as names appear.
+    /// role: "categorical", "status", "group" or "split". A run's name not
+    /// yet in the categories is added to them.
     pub fn declare_label(&mut self, name: &str, role: &str, categories: &[&str]) -> Result<()> {
         let f = self.writer()?;
         let (name, role, cats) = (c(name)?, c(role)?, c_all(categories)?);
@@ -959,6 +959,8 @@ impl Study {
     }
 
     /// What describes a result: its std, quantiles, derivatives and vector.
+    /// Of two results that are its std, or the same derivative, the last by
+    /// name is given; `describe(name)?["of"]` says what each describes.
     pub fn related(&self, name: &str) -> Result<Related> {
         let f = self.reader()?;
         let name = c(name)?;
@@ -1009,7 +1011,8 @@ impl Study {
         Ok(out.into_iter().map(|k| k as usize).collect())
     }
 
-    /// A field as rows x nodes (or cells); a changing mesh's, one row at a time.
+    /// A field as rows x nodes (or cells); a changing mesh's, one row at a
+    /// time, as one axis: that row's nodes (or cells).
     pub fn get_field(&self, name: &str, rows: impl Into<Selection>, sites: impl Into<Selection>) -> Result<Array<f64>> {
         self.read(name, rows, sites)
     }
@@ -1075,8 +1078,16 @@ impl Study {
     }
 
     /// A constant in its type, as get_parameter: f64 (float32 widens
-    /// exactly) or i64.
+    /// exactly) or i64. Any other name is refused.
     pub fn get_constant<T: Number>(&self, name: &str) -> Result<T> {
+        let kind = self.described(name, "kind")?;
+        if kind != "constant" {
+            let hint = match kind.as_str() {
+                "parameter" | "array" | "label" | "scalar" | "field" | "mesh_label" => format!("; read it with get_{kind}"),
+                _ => String::new(),
+            };
+            return Err(Error::new("", format!("{name} is not a constant{hint}")));
+        }
         self.stored_as::<T>(name)?;
         self.read::<T>(name, .., ..)?.values.first().copied().ok_or_else(|| Error::new("", format!("{name} holds no value")))
     }

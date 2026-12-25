@@ -155,6 +155,24 @@ The guide describes
   `ncread(path, name)`.
 - Read a quantity's units with `study.describe(name).units`.
   Values arrive in those units. Convert them in your application if needed.
+- A study is open only in the MATLAB session that opened it. One loaded
+  from a MAT-file, or sent to a `parfor` worker, is not open, and its calls
+  say so. Open its file again there. With `parfor` or `spmd`, open the
+  study and register the model types inside the loop or block.
+- `study.table()` gives labels as `categorical`, which drops the spaces
+  around a name and takes an empty name as undefined. `getLabel` gives the
+  names as stored.
+- `related` gives one standard deviation, and one result for each quantile
+  and derivative. If the file has two, it gives the last and the warning
+  `gamut:related` names both.
+- The fields of a struct in a model's numbers come back in alphabetical
+  order (`layer10` before `layer2`), not in the order `save` gave them.
+  Read each field by its name.
+- MATLAB reads a file whose names are not MATLAB names, such as `cl-alpha`.
+  It cannot evaluate a model that has such an input, or add runs to such a
+  file, because a struct cannot hold the name. If MATLAB will do either,
+  use letters, digits and underscores, with a letter first and at most 63
+  characters.
 - Keep names, table entries and labels to ASCII if MATLAB will read the
   file; the format allows any UTF-8.
 

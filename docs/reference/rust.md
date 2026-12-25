@@ -150,6 +150,11 @@ The guide describes
   `study.model_strings`. In a legacy table, `study.model_strings("fit", "columns")?`
   gives the order of the columns in `x`. The model's `inputs` may list the
   same names in a different order.
+- Look a model's numbers up by key. A file keeps no order of its keys, so a
+  Python model's `layer10` comes before `layer2`.
+- `related` gives one standard deviation, and one result for each
+  derivative. If the file has two, it gives the last by name. To find them
+  all, look for the result's name under `"of"` in `describe` of each result.
 - For `gamut/1`, the crate writes data files. Use the C interface to
   create `gamut/1` model files or access other kinds of model data.
 - `study.handle()` gives the open file to the calls of `gamut.h` the
