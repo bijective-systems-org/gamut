@@ -218,10 +218,11 @@ Schema load_schema(const File& f, const std::string& path) {
       c.name = m.name;
       c.units = a.text("units");
       if (typed) c.dtype = t;
-      if (info.shape.empty()) {
+      c.known = info.shape.empty() && info.type.standard && info.type.klass != H5T_ENUM;
+      if (c.known) {   // else refused when read or copied
         if (c.dtype == DType::Int64) {
           f.read(h5, DType::Int64, {}, &c.i, 8);
-        } else if (info.type.klass == H5T_INTEGER || info.type.klass == H5T_FLOAT) {
+        } else {
           f.read(h5, DType::Float64, {}, &c.f, 8);
         }
       }

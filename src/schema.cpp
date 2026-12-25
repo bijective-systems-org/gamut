@@ -50,6 +50,12 @@ const Constant* Schema::constant(const std::string& name) const {
   return nullptr;
 }
 
+void need_known(const Constant& c) {
+  if (!c.known) {
+    throw Error("E4", "the constant " + c.name + " is not stored as one number of a type this format allows", c.name);
+  }
+}
+
 const MeshLabel* Schema::mesh_label(const std::string& path) const {
   for (const auto& m : mesh.labels) {
     if (mesh_label_path(m) == path) return &m;

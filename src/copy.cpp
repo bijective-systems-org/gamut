@@ -657,6 +657,8 @@ CodeMaps check_same(const Reader& dst, const Reader& src) {
   for (const auto& c : s.constants) {
     const Constant* q = d.constant(c.name);
     same_kind(q, c.name, "constant");
+    need_known(*q);
+    need_known(c);
     same("the constant " + c.name, c.name, {{"units", q->units, c.units}, {"dtype", dtype_name(q->dtype), dtype_name(c.dtype)}});
     // Compared bit for bit, so a NaN constant equals itself.
     if (std::memcmp(&q->f, &c.f, sizeof c.f) != 0 || q->i != c.i) {

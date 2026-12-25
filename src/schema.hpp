@@ -91,6 +91,7 @@ struct Constant {
   DType dtype = DType::Float64;
   double f = 0.0;
   std::int64_t i = 0;
+  bool known = true;              // false: stored as no constant is, so f and i say nothing
 };
 
 // An integer per node or cell describing the mesh (spec section 4.3).
@@ -162,6 +163,9 @@ struct Schema {
   // spaces; "" when there are none, and then a writer gives none.
   std::string cf_coordinates() const;
 };
+
+// Refuses (E4) to copy or compare a constant whose value was not read.
+void need_known(const Constant& c);
 
 // The concept path of a result or mesh label.
 std::string result_path(const Result& r);

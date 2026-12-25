@@ -900,6 +900,7 @@ void Writer::set_constant(const Constant& c) {
   need_open();
   check_new_root_name(c.name);
   check_units(c.units, c.name);
+  need_known(c);
   need(c.dtype == DType::Float32 || c.dtype == DType::Float64 ||
            c.dtype == DType::Int64,
        "E4", c.name + ": a constant is float32, float64 or int64", c.name);
@@ -1692,6 +1693,10 @@ std::int64_t Writer::commit(const Batch& batch, bool check_only) {
   for (const auto& a : s.arrays) declared.insert(a.name);
   for (const auto& l : s.labels) declared.insert(l.name);
   for (const auto& r : s.results) declared.insert(r.name);
+  for (const auto& c : s.constants) {
+    need(batch.values.count(c.name) + batch.names.count(c.name) == 0, "E2",
+         c.name + " is a constant of the study; do not give it with the runs", c.name);
+  }
   for (const auto& kv : batch.values) {
     need(declared.count(kv.first) == 1, "E2", kv.first + " is given but not declared", kv.first);
   }

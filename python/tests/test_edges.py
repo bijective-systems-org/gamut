@@ -1281,6 +1281,43 @@ def test_integer_constants_and_notes_stay_exact_or_are_refused(tmp_path):
                          constants={"c": (value, "1")})
 
 
+def test_a_constant_given_with_the_runs_is_said_to_be_one(tmp_path):
+    p = str(tmp_path / "c.gamut")
+    with gamut.create(p, writer="t", parameters={"x": "1"}, constants={"area": (1.5, "m2")}) as s:
+        with pytest.raises(gamut.GamutError, match="area is a constant of the study"):
+            s.add_run({"x": 1.0, "area": 1.5})
+        s.add_run({"x": 1.0})
+    with gamut.open(p) as f:
+        assert f.row_count == 1 and f.get_constant("area") == 1.5
+
+
+def test_a_constant_of_a_number_type_gamut_does_not_read_leaves_the_rest_readable(tmp_path):
+    h5py = pytest.importorskip("h5py")
+    p, p2 = str(tmp_path / "c.gamut"), str(tmp_path / "d.gamut")
+    for path in (p, p2):
+        with gamut.create(path, writer="t", parameters={"x": "1"}, constants={"c": (1.5, "1"), "d": (2.5, "1")}) as s:
+            s.add_run({"x": 1.0})
+    odd = h5py.h5t.IEEE_F64LE.copy()     # as long double is on many machines, no standard type
+    odd.set_ebias(1000)
+    with h5py.File(p, "r+") as f:
+        kept = {name: (f["c"].attrs[name], f["c"].attrs.get_id(name).dtype) for name in f["c"].attrs}
+        del f["c"]
+        h5py.h5d.create(f.id, b"c", odd, h5py.h5s.create(h5py.h5s.SCALAR))
+        for name, (value, dtype) in kept.items():
+            f["c"].attrs.create(name, value, dtype=dtype)
+    with gamut.open(p) as f:
+        assert f.get_parameter("x").tolist() == [1.0] and f.get_constant("d") == 2.5
+        with pytest.raises(gamut.GamutError) as e:
+            f.get_constant("c")
+        assert e.value.rule == "E4"
+    q = str(tmp_path / "q.gamut")
+    for use in (lambda: gamut.extract(p, q, [0]), lambda: gamut.write_copy(p, q), lambda: gamut.append(p, p2)):
+        with pytest.raises(gamut.GamutError) as e:       # never a copy that holds another value
+            use()
+        assert e.value.rule == "E4"
+    assert not os.path.exists(q)
+
+
 def test_the_c_interface_checks_every_length_it_is_given(tmp_path):
     p = str(tmp_path / "c.gamut")
     pts, cells = grid(3, 2)
