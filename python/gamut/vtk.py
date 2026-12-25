@@ -558,6 +558,11 @@ def import_folder(folder: str, out: str, parameters: str | None = None,
                 if v.dtype.kind in "iu" and v.size and (v.max() > 2**31 - 1 or v.min() < -2**31):
                     beyond.setdefault((where, k), file)
     note_beyond(first, files[0])
+
+    def in_float64(run: dict, held: dict) -> set[Any]:
+        return {key for key, v in held.items() if v.dtype == np.float64} | \
+            ({"coordinates"} if run["points"].dtype == np.float64 else set())
+    double = {files[0]: in_float64(first, arrays)}         # what each file holds in float64
     fixed_geometry = True
     one_mesh = True          # the same cells in every run; otherwise a mesh per run
     for f in files[1:]:
@@ -583,6 +588,7 @@ def import_folder(folder: str, out: str, parameters: str | None = None,
             problems.append(f"{f}: its arrays {sorted(k for _, k in here)} differ from "
                             f"{files[0]}'s {sorted(k for _, k in arrays)}")
             continue
+        double[f] = in_float64(run, here)
         for key, v in here.items():
             if v.shape[1:] != arrays[key].shape[1:] or v.dtype.kind != arrays[key].dtype.kind:
                 problems.append(f"{f}: array {key[1]} has other components or another type")
@@ -596,6 +602,16 @@ def import_folder(folder: str, out: str, parameters: str | None = None,
         # labels; nothing claims node k of one run is node k of another.
         fixed_geometry = False
         labels_fixed = {key: True for key in labels_fixed}
+    # The first run decides what each result is stored in, and float32 cannot hold a later float64.
+    needed = set().union(*double.values()) - ({"coordinates"} if fixed_geometry else set())
+    widest = next((f for f, held in double.items() if needed <= held), None)
+    for key in sorted(needed - double[files[0]], key=str):
+        what, held0 = ("coordinates are", first["points"]) if key == "coordinates" else \
+            (f"{key[0]} array {key[1]} is", arrays[key])
+        problems.append(f"{next(f for f, held in double.items() if key in held)}: its {what} float64, and "
+                        f"{held0.dtype} in {files[0]}, the first run, which decides what is stored; " +
+                        (f"name {widest} first in {parameters}, and every run is stored as float64" if widest
+                         else "write the files again in one precision"))
     # Declarations from the first run's arrays.
     field_decl: dict[str, dict] = {}
     mesh_labels: dict[str, dict] = {}

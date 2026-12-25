@@ -80,6 +80,9 @@ written back: ['run_000.vtu', 'run_001.vtu', 'run_002.vtu']
   `.pvtu` file in `parameters.csv`, as the table written for you does.
   A piece named as a run is refused when the `.pvtu` is beside it or in
   the folder imported.
+- Each array, and the coordinates, are stored in the precision of the first
+  run of `parameters.csv`. A later run in float64 is refused when that is
+  float32: name a run in float64 first.
 - A file VTK cannot read whole, such as an incomplete copy or a `.pvtu`
   with a piece missing, is refused.
 - Results with one value per run, such as a drag coefficient, and VTK's

@@ -737,3 +737,28 @@ def test_pieces_whose_parallel_file_is_not_read_are_refused(tmp_path):
     assert refused(folder, tmp_path / "s.gamut") == [says] and len(os.listdir(folder)) == 3
     fill_tables(str(folder), ["run_0.vtp", "run_1.vtp"])
     assert refused(folder, tmp_path / "s.gamut") == [says]
+
+
+def test_a_later_run_of_higher_precision_names_the_file_and_the_order(tmp_path):
+    def run(k, points, p, q):
+        grid = square(p=np.full(4, k / 3, p), q=np.full(4, k / 7, q))
+        grid.points = (np.asarray(grid.points) + k / 3).astype(points)
+        return grid
+    f4, f8 = np.float32, np.float64
+    folder = write_folder(tmp_path / "a", [run(1, f4, f4, f4), run(2, f4, f8, f4), run(3, f8, f8, f4)],
+                          runs="a\n1\n1\n2\n3\n", fields="p,Pa\nq,Pa\n")
+    table = os.path.join(folder, "parameters.csv")
+    says = f"name run_2.vtu first in {table}, and every run is stored as float64"
+    first = "float64, and float32 in run_0.vtu, the first run, which decides what is stored; "
+    assert refused(folder, tmp_path / "a.gamut") == [f"run_1.vtu: its node array p is {first}{says}",
+                                                    f"run_2.vtu: its coordinates are {first}{says}"]
+    with open(table, "w") as fh:                          # what the message says to do
+        fh.write("file,a\nunits,1\nrun_2.vtu,3\nrun_0.vtu,1\nrun_1.vtu,2\n")
+    assert gamut_vtk.import_folder(folder, str(tmp_path / "a.gamut"))["ok"]
+    with gamut.open(str(tmp_path / "a.gamut")) as s:
+        assert s.get_field("p")[:, 0].tolist() == [3 / 3, float(f4(1 / 3)), 2 / 3]
+        assert s.get_field("q").dtype == f4
+    # No one file is float64 throughout, so no order would do.
+    folder = write_folder(tmp_path / "b", [run(1, f4, f4, f8), run(1, f4, f8, f4)], fields="p,Pa\nq,Pa\n")
+    assert refused(folder, tmp_path / "b.gamut") == [f"run_1.vtu: its node array p is {first}write the files "
+                                                    "again in one precision"]
