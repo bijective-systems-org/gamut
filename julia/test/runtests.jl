@@ -700,6 +700,22 @@ mktempdir() do tmp
         @test done
     end
 
+    @testset "an open study is not copied" begin
+        p = joinpath(tmp, "copied.gamut")
+        GamutFile.create(p; writer="tests", parameters=Dict("a" => "1")) do s
+            GamutFile.add_run!(s, Dict("a" => 1.0))
+        end
+        f = GamutFile.open(p)
+        for held in (f, Dict("case" => (1, f)))
+            e = try deepcopy(held); nothing catch x; x end
+            @test e isa GamutError && occursin("open study cannot be copied", e.message) && occursin(p, e.message)
+        end
+        @test_throws MethodError copy(f)
+        @test GamutFile.get_parameter(f, "a") == [1.0]
+        close(f)
+        @test !isopen(deepcopy(Dict("case" => f))["case"])        # a closed one holds nothing to share
+    end
+
     @testset "numbers keep their type in a column that admits missing" begin
         p = joinpath(tmp, "admits.gamut")
         GamutFile.create(p; writer="tests", parameters=Dict("a" => "1"), scalars=Dict("y" => "1")) do s

@@ -402,6 +402,14 @@ function abandon(s::Study, remove::Bool)
 end
 
 Base.isopen(s::Study) = s.handle != C_NULL
+
+# A copy of an open study would hold the same handle after the study closed.
+# A closed one holds none, and is copied with whatever it is part of.
+function Base.deepcopy_internal(s::Study, seen::IdDict)
+    isopen(s) && throw(GamutError("", "an open study cannot be copied, nor what holds it; open $(s.path) again"))
+    return invoke(Base.deepcopy_internal, Tuple{Any,IdDict}, s, seen)
+end
+
 Base.show(io::IO, s::Study) =
     print(io, "GamutFile.Study(", repr(s.path), s.writing ? ", writing" : "", isopen(s) ? "" : ", closed", ")")
 
