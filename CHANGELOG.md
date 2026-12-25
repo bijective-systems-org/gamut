@@ -250,9 +250,9 @@ The refusals above can also stop a script. These changes can too:
 - An append keeps the file's owner and group where the system allows. They
   became those of the user who appended. On Windows, it keeps the file's own
   permissions; it took those of its folder.
-- On Windows, appending to a file and writing a `gamut/2` file wait a few seconds
-  for a virus scanner or a search indexer that has the new file open. They
-  failed at once.
+- On Windows, appending to a file and writing a `gamut/2` file wait a few
+  seconds for a virus scanner or a search indexer that has the new file open.
+  They failed at once.
 - The time to store a large batch grows with its size, no longer with the square
   of it. A call of `add_runs` with a few million rows could take very long.
 - `evaluate` is faster with labels that have thousands of names. Its time grew
