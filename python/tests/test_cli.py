@@ -7,6 +7,7 @@ import csv
 import errno
 import json
 import os
+import signal
 import subprocess
 import sys
 
@@ -1075,6 +1076,45 @@ sys.exit(cli.main())
     assert not os.path.exists(out)
     with gamut.open(p) as r:
         assert r.row_count == 3
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="sends signals")
+@pytest.mark.parametrize("name", ["SIGTERM", "SIGINT"])
+@pytest.mark.parametrize("ext", ["csv", "npy", "npz"])
+def test_an_output_in_the_making_is_not_taken_for_one(tmp_path, name, ext):
+    """A program that reads every *.csv read half a table, which a stopped job left for good."""
+    p, out = str(tmp_path / "p.gamut"), str(tmp_path / f"out.{ext}")
+    with gamut.create(p, writer="t", parameters={"a": {"units": "1"}}) as s:
+        s.add_runs({"a": np.arange(3.0)})
+    script = f"""
+import os, pathlib, signal, sys
+from gamut import cli
+write = cli._write
+def stopped(path, *args):
+    write(path, *args)
+    folder = pathlib.Path({str(tmp_path)!r})
+    print(sorted(x.name for x in folder.iterdir()), list(folder.glob("*.{ext}")), flush=True)
+    os.kill(os.getpid(), signal.{name})
+cli._write = stopped
+sys.argv[1:] = ["get", {p!r}, "a", "-o", {out!r}]
+sys.exit(cli.main())
+"""
+    done = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, env=dict(os.environ))
+    assert done.returncode == (-signal.SIGTERM if name == "SIGTERM" else 130), done.stderr
+    assert f"['.out.{ext}." in done.stdout and done.stdout.endswith(" []\n"), done.stdout
+    assert os.listdir(tmp_path) == ["p.gamut"]
+
+
+def test_an_output_may_have_the_longest_name(tmp_path, capsys):
+    p, out = str(tmp_path / "p.gamut"), tmp_path / f"{'n' * 251}.csv"
+    with gamut.create(p, writer="t", parameters={"a": {"units": "1"}}) as s:
+        s.add_run({"a": 1.0})
+    try:
+        out.write_text("")
+    except OSError:
+        pytest.skip("this disk takes no name of 255 characters")
+    assert run(capsys, "get", p, "a", "-o", str(out), "--force")[0] == 0
+    assert out.read_text().splitlines() == ["row,a", "0,1.0"]
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="sends SIGINT")

@@ -1543,9 +1543,32 @@ def _write(path: str, ext: str, data: dict[str, np.ndarray], ids: np.ndarray) ->
                 for i in range(len(ids)):
                     w.writerow([int(ids[i])] + [str(v[i]) for v in data.values()])
     elif ext == ".npy":
-        np.save(path, next(iter(data.values())))
+        with open(path, "wb") as fh:              # given a path, NumPy would add .npy to it
+            np.save(fh, next(iter(data.values())))
     else:
         _savez(path, {"row": ids, **data})
+
+
+@contextlib.contextmanager
+def _removed_if_stopped(args: argparse.Namespace, path: str) -> Iterator[None]:
+    """Removes an unfinished output when SIGTERM ends the command, as at a
+    job's time limit; Python would end without tidying up."""
+    if not args.is_the_program or signal.getsignal(signal.SIGTERM) is not signal.SIG_DFL or \
+            threading.current_thread() is not threading.main_thread():
+        yield
+        return
+
+    def stop(number: int, _frame: Any) -> None:
+        with contextlib.suppress(OSError):
+            os.remove(path)
+        signal.signal(number, signal.SIG_DFL)     # ended by the signal, as whoever sent it expects
+        os.kill(os.getpid(), number)
+
+    signal.signal(signal.SIGTERM, stop)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, signal.SIG_DFL)
 
 
 def _mode(path: str) -> int:
@@ -1622,13 +1645,16 @@ def cmd_get(args: argparse.Namespace) -> int:
     target = os.path.realpath(out)                # a link stays one
     tmp = ""
     try:
-        fd, tmp = tempfile.mkstemp(dir=os.path.dirname(target), suffix=ext)
-        os.close(fd)
-        _write(tmp, ext, data, ids)
-        if os.name != "nt":                       # mkstemp's own mode shuts out every other user
-            with contextlib.suppress(OSError):    # a mount that keeps no modes
-                os.chmod(tmp, _mode(target))
-        _replace(tmp, target, out)
+        # A name no program that looks for *.csv takes, and a person knows.
+        fd, tmp = tempfile.mkstemp(dir=os.path.dirname(target), prefix=f".{os.path.basename(target)[:40]}.",
+                                   suffix=".part")
+        with _removed_if_stopped(args, tmp):
+            os.close(fd)
+            _write(tmp, ext, data, ids)
+            if os.name != "nt":                   # mkstemp's own mode shuts out every other user
+                with contextlib.suppress(OSError):    # a mount that keeps no modes
+                    os.chmod(tmp, _mode(target))
+            _replace(tmp, target, out)
     except OSError as e:
         raise OSError(e.errno, e.strerror or str(e), out) from None    # not the file beside it
     finally:
