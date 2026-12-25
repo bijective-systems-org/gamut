@@ -232,8 +232,10 @@ A selection is everything (`GAMUT_SEL_ALL`, or `NULL`), a range
 (`GAMUT_SEL_RANGE`, from `start` up to `stop`), or a strictly increasing list
 of positions (`GAMUT_SEL_INDEX`). `gamut_shape` gives the shape a read will
 have; `gamut_read` converts to the type asked for and fills the buffer from
-the start. It prints the same values Python reads for that node in every
-run:
+the start. Ask for the type `gamut_describe` gives: a value that another type
+does not hold is changed without an error, as when an integer type drops a
+fraction or makes a number of NaN. This read prints the same values Python
+reads for that node in every run:
 
 ```text
 cp at the top of the cylinder, run by run: -3.00 -2.69 -2.39 -2.10 -1.83 -1.57 -1.32 -1.08 -0.86

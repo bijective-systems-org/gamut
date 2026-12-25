@@ -636,7 +636,8 @@ class Study {
     if (described(name, "kind") != "mesh_label") throw Error("", "no mesh label \"" + name + "\"");
     return read<int64_t>(name, one(row), all).values;
   }
-  // Any name, as any element type: the general read the others use.
+  // Any name, as any element type: the general read the others use. A value T
+  // does not hold is changed without an error, as gamut_read changes it.
   template <class T>
   Array<T> read(const std::string& name, const Selection& rows, const Selection& sites) const {
     gamut_error e{};

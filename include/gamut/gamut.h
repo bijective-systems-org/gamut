@@ -285,7 +285,10 @@ GAMUT_API int gamut_related(const gamut_file* f, const char* name, gamut_strings
  * room for `capacity` extents; *rank is always set, and a capacity below it
  * is refused (4 is always enough).  gamut_read converts to dtype and fills out
  * from the start, in C order; out_bytes is its capacity, at least the product
- * of the shape times the dtype's size. */
+ * of the shape times the dtype's size.  A value that dtype does not hold is
+ * changed without an error: float32 rounds, an integer type drops a fraction,
+ * cuts a large number to its limit and makes a number of NaN, and float64
+ * rounds an int64 beyond 2^53.  gamut_describe gives the stored dtype. */
 GAMUT_API int gamut_shape(const gamut_file* f, const char* name, const gamut_sel* rows,
                       const gamut_sel* sites, int* rank, int64_t* shape, int capacity,
                       gamut_error* err);
