@@ -723,6 +723,34 @@ r = gamut.open(bad);
 ok(isequal(r.getPoints(2), tri) && isequal(r.getPoints(6), tri + 1), 'a member''s points, given once');
 r.close();
 delete(bad);
+% An append left open whose runs cannot get into the file, as another program
+% replaced it, warns when MATLAB clears it, unless close has said so.
+for closed = [false true]
+    newer = [bad '.new'];
+    for file = {bad, newer}
+        w = gamut.create(file{1}, 'writer', 'tests', 'parameters', struct('a', '1'));
+        w.addRun(struct('a', numel(file{1})));
+        w.close();
+    end
+    w = gamut.open(bad, 'mode', 'a');
+    w.addRun(struct('a', 2));
+    movefile(newer, bad);
+    lastwarn('', '');
+    quiet = warning('off', 'gamut:notAdded');
+    if closed, refuses(@() w.close(), 'gamut:error', 'closing an append whose file was replaced'); end
+    delete(w);
+    warning(quiet);
+    [said, id] = lastwarn();
+    kept = dir([bad '.appended-*']);
+    ok(numel(kept) == 1, 'the added runs are kept beside the file');
+    if closed
+        ok(isempty(said), 'an append whose error was given says nothing more');
+    else
+        ok(strcmp(id, 'gamut:notAdded') && contains(said, kept(1).name), ['the copy named: ' said]);
+    end
+    delete(fullfile(tmp, kept(1).name));
+    delete(bad);
+end
 % 'precision' applies to parameters and arrays as to results, and a fraction
 % of an axis or of a node is refused.
 w = gamut.create(bad, 'writer', 'tests', 'parameters', struct('seed', '1', 'a', struct('units', '1', 'dtype', 'int64')), ...

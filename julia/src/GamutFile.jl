@@ -305,19 +305,23 @@ mutable struct Study
     reads::Int
     idle::Threads.Condition
     remove_on_close::Bool
+    # Open to append, and no error of close has reached the caller.
+    warns::Bool
     function Study(h, path, writing, mesh_kind="", per="")
         turn = ReentrantLock()
         s = new(h, path, writing, mesh_kind, per,
                 startswith(per, "group:") ? per[7:end] : "", 3,
-                Dict{String,Dict{String,String}}(), turn, 0, Threads.Condition(turn), false)
+                Dict{String,Dict{String,String}}(), turn, 0, Threads.Condition(turn), false, false)
         close_ptr, abandon_ptr = sym(:gamut_close), sym(:gamut_abandon)
         finalizer(s) do x
             # A study left open is finished as close would, its temporary file
-            # removed as close removes it; errors have no one to go to here.
+            # removed as close removes it. An error has no one to go to here:
+            # that of an append is printed, as it can name the copy to look at.
             h = getfield(x, :handle)
             h == C_NULL && return
             err = Ref{CError}()
             if ccall(close_ptr, Cint, (Ptr{Cvoid}, Ref{CError}), h, err) != 0
+                getfield(x, :warns) && print_at_once("Warning: " * text(err[].message) * "\n")
                 ccall(abandon_ptr, Cvoid, (Ptr{Cvoid}, Cint), h, 0)
             end
             setfield!(x, :handle, C_NULL)
@@ -328,6 +332,14 @@ mutable struct Study
             end
         end
         return s
+    end
+end
+
+# On stderr from a finalizer, where a print that switches tasks is an error. The
+# function called takes no more than 1000 bytes at a time.
+function print_at_once(message::String)
+    GC.@preserve message for i in 1:900:ncodeunits(message)
+        @ccall jl_safe_printf("%.900s"::Cstring; pointer(message, i)::Ptr{UInt8})::Cvoid
     end
 end
 
@@ -380,9 +392,14 @@ function Base.close(s::Study)
     @lock s.turn begin                  # after the runs another task is adding
         s.handle == C_NULL && return nothing
         wait_for_reads(s)
-        disable_sigint() do         # an interrupt after the call would free the handle again
-            @mes gamut_close (Ptr{Cvoid},) s.handle
-            s.handle = C_NULL
+        try
+            disable_sigint() do         # an interrupt after the call would free the handle again
+                @mes gamut_close (Ptr{Cvoid},) s.handle
+                s.handle = C_NULL
+            end
+        catch
+            s.warns = false             # the caller is told now
+            rethrow()
         end
     end
     s.remove_on_close && isfile(s.path) && rm(s.path)
@@ -419,10 +436,12 @@ function with_study(f, s::Study)
     catch
         # Leaving on an error: finish the file if it can be finished, else
         # discard a file this study created; the first error stands.
+        warns = s.warns
         try
             close(s)
-        catch
+        catch unfinished
             abandon(s, true)
+            warns && @warn sprint(showerror, unfinished)
         end
         rethrow()
     end
@@ -626,6 +645,7 @@ function open(path::AbstractString; mode::AbstractString="r", threads::Integer=1
         @mes gamut_open_append (Cstring, Ref{Ptr{Cvoid}}) cs(path) out
         s = Study(out[], String(path), true, kind, per)
         s.axes = axes
+        s.warns = true
         return s
     end
     throw(GamutError("", "mode is \"r\" or \"a\""))

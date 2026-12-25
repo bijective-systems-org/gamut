@@ -26,6 +26,7 @@ switch p.Results.mode
         h = gamut_mex('open_append', path);
         s = gamut.Study(h, path, true, kind, per);
         s.Arrays = arrays;
+        s.Warns = true;
     otherwise
         error('gamut:usage', 'mode is ''r'' or ''a''');
 end

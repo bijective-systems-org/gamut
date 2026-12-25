@@ -12,6 +12,7 @@ classdef Study < handle
         % Not saved with a workspace: a study loaded from one is not open.
         Handle
         RemoveOnClose = false   % an evaluated file in a temporary place
+        Warns = false           % open to append, and no error of close has reached the caller
     end
     properties (Hidden)
         Writing
@@ -45,7 +46,12 @@ classdef Study < handle
             %   set, a model file without a model) keeps it open to fix and
             %   close again.
             if ~isempty(s.Handle)
-                gamut_mex('close', s.Handle);
+                try
+                    gamut_mex('close', s.Handle);
+                catch err
+                    s.Warns = false;
+                    rethrow(err);
+                end
                 s.Handle = [];
                 if s.RemoveOnClose && isfile(s.Path)
                     delete(s.Path);
@@ -54,10 +60,14 @@ classdef Study < handle
         end
 
         function delete(s)
+            % An error has no one to go to here: that of an append is a
+            % warning, as it can name the copy that has the added runs.
+            warns = s.Warns;
             try
                 s.close();
-            catch
+            catch err
                 s.abandon(false);
+                if warns, warning('gamut:notAdded', '%s', err.message); end
             end
         end
 

@@ -716,6 +716,47 @@ mktempdir() do tmp
         @test !isopen(deepcopy(Dict("case" => f))["case"])        # a closed one holds nothing to share
     end
 
+    @testset "an append that cannot be finished is told, once" begin
+        table(p, a) = GamutFile.create(p; writer="tests", parameters=Dict("a" => "1")) do s
+            GamutFile.add_run!(s, Dict("a" => a))
+        end
+        # The file as another program replaced it during the append.
+        function replaced(p)
+            s = GamutFile.open(p; mode="a")
+            GamutFile.add_run!(s, Dict("a" => 2.0))
+            table(p * ".new", 3.0)
+            mv(p * ".new", p; force=true)
+            return s
+        end
+        said = joinpath(tmp, "said.txt")
+        printed(f) = (Base.open(io -> redirect_stderr(f, io), said, "w"); Base.read(said, String))
+        p = joinpath(tmp, "forgotten.gamut")
+        table(p, 1.0)
+        text = printed(() -> finalize(replaced(p)))
+        copies = filter(n -> startswith(n, "forgotten.gamut.appended-"), readdir(tmp))
+        @test length(copies) == 1 && startswith(text, "Warning: ") && occursin(copies[1], text)
+        @test GamutFile.open(f -> GamutFile.get_parameter(f, "a"), p) == [3.0]
+
+        p = joinpath(tmp, "told.gamut")
+        table(p, 1.0)
+        s = replaced(p)
+        @test_throws GamutError close(s)
+        @test printed(() -> finalize(s)) == ""
+
+        p = joinpath(tmp, "block.gamut")
+        table(p, 1.0)
+        @test_logs (:warn, r"replaced or changed") @test_throws ErrorException GamutFile.with_study(replaced(p)) do _
+            error("the block's own error")
+        end
+        # A file that can be finished says nothing.
+        p = joinpath(tmp, "finished.gamut")
+        table(p, 1.0)
+        s = GamutFile.open(p; mode="a")
+        GamutFile.add_run!(s, Dict("a" => 2.0))
+        @test printed(() -> finalize(s)) == ""
+        @test GamutFile.open(f -> GamutFile.get_parameter(f, "a"), p) == [1.0, 2.0]
+    end
+
     @testset "numbers keep their type in a column that admits missing" begin
         p = joinpath(tmp, "admits.gamut")
         GamutFile.create(p; writer="tests", parameters=Dict("a" => "1"), scalars=Dict("y" => "1")) do s
