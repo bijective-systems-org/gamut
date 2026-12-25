@@ -242,18 +242,18 @@ def storage_limits(old):
         with h5py.File(copy) as f:
             check(text(f.attrs["portion_marking"]) == "X" * 65488, "truncated marking")
             check(f["lift"].shape == (0,), "empty column changed")
+        # The column of the second is of no standard type, so not gamut/1's either.
         for name, size, custom, where in [("large", 65489, False, b"/"),
                                           ("bias", 12, True, b"/lift")]:
             path = root / (name + ".nc")
             external_table(path, old, size, custom=custom)
-            check(gamut.validate(str(path)).ok, "fixture must pass legacy validation")
+            check(gamut.validate(str(path)).ok != custom, f"legacy validation of {name}")
             check(where in refused("inspect", path, code=2), name)
 
 
 def projection_limits(root):
-    # All are readable as gamut/1. A scale can hold more than positions,
-    # and the legacy reader can convert another numeric encoding.
-    for case in ("positions", "categories", "fill", "encoding"):
+    # All are readable as gamut/1. A scale can hold more than positions.
+    for case in ("positions", "categories", "fill"):
         source, target = root / (case + ".gamut"), root / (case + ".nc")
         with gamut.create(str(source), writer=WRITER,
                           parameters={"x": {"units": "m", "lower": 0., "upper": 1.}},
@@ -270,7 +270,7 @@ def projection_limits(root):
             elif case == "categories":
                 f["category_run"][:] = [10., 20.]
                 expected = {(b"/category_run", b"")}
-            elif case == "fill":
+            else:
                 key = "gamut_wall_d1"
                 dim = f["wall"].dims[1]
                 dim.detach_scale(f[key])
@@ -279,17 +279,6 @@ def projection_limits(root):
                 scale.make_scale(key)
                 dim.attach_scale(scale)
                 expected = {(b"/gamut_wall_d1", b"")}
-            else:
-                dtype = h5py.h5t.IEEE_F64LE.copy()
-                dtype.set_ebias(1022)
-                space = h5py.h5s.create(h5py.h5s.SCALAR)
-                for name, key in (("x", "lower"), ("x", "upper"), ("low", "q")):
-                    value = np.array(f[name].attrs[key], dtype="<f8")
-                    del f[name].attrs[key]
-                    attr = h5py.h5a.create(f[name].id, key.encode(), dtype, space)
-                    attr.write(value)
-                    attr.close()
-                expected = {(b"/x", b"lower"), (b"/x", b"upper"), (b"/low", b"q")}
 
         before = stamp(source)
         status, _ = inspected(source)

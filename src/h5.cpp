@@ -185,6 +185,21 @@ herr_t first_attr_name(hid_t /*object*/, const char* name, const H5A_info_t* /*i
   return 1;
 }
 
+// Whether a number's type is the standard one of its size, in either byte
+// order. Size, sign and byte order alone do not say so: a type can place its
+// bits otherwise, and HDF5 does not convert values to every such type safely.
+bool standard_number(hid_t type) {
+  const hid_t standard[] = {   // not kept: a program that closes HDF5 renumbers them
+      H5T_STD_I8LE,   H5T_STD_I16LE,  H5T_STD_I32LE,  H5T_STD_I64LE,
+      H5T_STD_I8BE,   H5T_STD_I16BE,  H5T_STD_I32BE,  H5T_STD_I64BE,
+      H5T_STD_U8LE,   H5T_STD_U16LE,  H5T_STD_U32LE,  H5T_STD_U64LE,
+      H5T_STD_U8BE,   H5T_STD_U16BE,  H5T_STD_U32BE,  H5T_STD_U64BE,
+      H5T_IEEE_F16LE, H5T_IEEE_F32LE, H5T_IEEE_F64LE,
+      H5T_IEEE_F16BE, H5T_IEEE_F32BE, H5T_IEEE_F64BE};
+  return std::any_of(std::begin(standard), std::end(standard),
+                     [type](hid_t one) { return H5Tequal(type, one) > 0; });
+}
+
 AttrType type_of(hid_t type_id, hid_t space_id) {
   AttrType t;
   t.klass = H5Tget_class(type_id);
@@ -196,8 +211,12 @@ AttrType type_of(hid_t type_id, hid_t space_id) {
   } else if (t.klass == H5T_INTEGER) {
     t.is_signed = H5Tget_sign(type_id) == H5T_SGN_2;
     t.order = H5Tget_order(type_id);
+    t.standard = standard_number(type_id);
   } else if (t.klass == H5T_FLOAT) {
     t.order = H5Tget_order(type_id);
+    t.standard = standard_number(type_id);
+  } else if (t.klass == H5T_ENUM) {
+    t.standard = standard_number(Id(H5Tget_super(type_id)).get());
   }
   if (space_id >= 0) {
     t.scalar_dataspace = H5Sget_simple_extent_type(space_id) == H5S_SCALAR;
@@ -378,17 +397,17 @@ bool is_spec_text(const RawAttr& a) {
 }
 
 bool is_spec_int64(const AttrType& t) {
-  return t.klass == H5T_INTEGER && t.size == 8 && t.is_signed &&
+  return t.standard && t.klass == H5T_INTEGER && t.size == 8 && t.is_signed &&
          t.order == H5T_ORDER_LE && t.scalar_dataspace;
 }
 
 bool is_spec_int32(const AttrType& t) {
-  return t.klass == H5T_INTEGER && t.size == 4 && t.is_signed &&
+  return t.standard && t.klass == H5T_INTEGER && t.size == 4 && t.is_signed &&
          t.order == H5T_ORDER_LE && t.scalar_dataspace;
 }
 
 bool is_spec_float64(const AttrType& t) {
-  return t.klass == H5T_FLOAT && t.size == 8 && t.order == H5T_ORDER_LE &&
+  return t.standard && t.klass == H5T_FLOAT && t.size == 8 && t.order == H5T_ORDER_LE &&
          t.scalar_dataspace;
 }
 
@@ -398,6 +417,7 @@ bool dtype_of(const AttrType& t, DType* out) {
     *out = DType::String;
     return true;
   }
+  if (!t.standard) return false;
   if (t.klass == H5T_FLOAT) {
     if (t.order != H5T_ORDER_LE) return false;
     if (t.size == 8) {
@@ -785,6 +805,8 @@ std::vector<RawAttr> attributes_of(hid_t object_id, const std::string& path,
       }
       a.value = AttrValue::text(strip_nul(a.raw_bytes));
       a.as_stored = valid_utf8(a.value.as_text()) && a.type.points == 1;
+    } else if ((a.type.klass == H5T_INTEGER || a.type.klass == H5T_FLOAT) && !a.type.standard) {
+      a.value = AttrValue::text("");   // never read, and so never taken for a number
     } else if (a.type.klass == H5T_INTEGER && readable) {
       std::vector<std::int64_t> values(points, 0);
       if (H5Aread(attr.get(), H5T_NATIVE_INT64, values.data()) >= 0) {
@@ -807,7 +829,7 @@ std::vector<RawAttr> attributes_of(hid_t object_id, const std::string& path,
         a.value = AttrValue::real(values[0]);
         a.as_stored = a.type.size <= 8;
       }
-    } else if (a.type.klass == H5T_ENUM && readable && a.type.size == 1) {
+    } else if (a.type.klass == H5T_ENUM && a.type.standard && readable && a.type.size == 1) {
       // h5py's boolean: an enum of FALSE and TRUE.
       signed char v = 0;
       char name[8] = "";
@@ -1233,6 +1255,18 @@ bool File::read_gathered(const std::string& path, const std::vector<hsize_t>& sh
   return true;
 }
 
+namespace {
+
+// Before HDF5 converts any value from or to the stored type.
+void need_standard(const AttrType& type, const std::string& path) {
+  if ((type.klass == H5T_INTEGER || type.klass == H5T_FLOAT) && !type.standard) {
+    throw Error("E4", "\"" + path + "\" is stored as a number type that is not one of HDF5's standard "
+                      "integers and IEEE floats", concept_path(path));
+  }
+}
+
+}  // namespace
+
 void File::read(const std::string& path, DType mem,
                 const std::vector<Selection>& sel, void* out,
                 std::size_t out_bytes, int threads) const {
@@ -1240,6 +1274,7 @@ void File::read(const std::string& path, DType mem,
   Id dset;
   const DsetInfo info = opened(path, &dset, false);
   need(info.is_dataset, "\"" + path + "\" is not a dataset");
+  need_standard(info.type, path);
   auto need_bytes = [&](std::size_t n) {
     need(out_bytes == n * dtype_size(mem),
          "\"" + path + "\": the buffer holds " + std::to_string(out_bytes) +
@@ -1577,6 +1612,7 @@ void File::write(const std::string& path, DType mem,
   need(mem != DType::String, "strings are written with write_strings");
   Id dset(open_dataset(path));
   Id space(H5Dget_space(dset.get()));
+  need_standard(type_of(Id(H5Dget_type(dset.get())).get(), space.get()), path);
   const int rank = H5Sget_simple_extent_ndims(space.get());
   need(static_cast<std::size_t>(rank) == start.size() &&
            start.size() == count.size(),

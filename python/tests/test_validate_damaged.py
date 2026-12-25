@@ -43,3 +43,67 @@ def test_validation_goes_on_past_a_damaged_object(tmp_path):
     with gamut.open(p) as f, pytest.raises(gamut.GamutError) as e:
         f.get_scalar("cl")
     assert (e.value.rule, e.value.path) == ("E23", "cl")
+
+
+# How HDF5 stores the types of the numbers, and types of the same size and
+# byte order that place their bits otherwise.
+FLOAT64 = bytes.fromhex("11203f0008000000 00004000340b0034ff030000")
+INT64 = bytes.fromhex("1008000008000000 00004000")
+FLOATS = {"mach", "cl", "chord", "coordinates", "node_fields/p"}
+ODD = {
+    "a precision past its bytes": (FLOAT64, bytes.fromhex("11203f0008000000 00004800340b0034ff030000"), FLOATS),
+    "another exponent bias": (FLOAT64, bytes.fromhex("11203f0008000000 00004000340b0034fe030000"), FLOATS),
+    "a shorter mantissa": (FLOAT64, bytes.fromhex("11203f0008000000 00004000340b0430ff030000"), FLOATS),
+    "40 bits of 64": (INT64, bytes.fromhex("1008000008000000 00002800"), {"blades"}),
+    "40 bits from the ninth": (INT64, bytes.fromhex("1008000008000000 08002800"), {"blades"}),
+}
+
+
+def every_number(path):
+    with gamut.create(path, writer="t", parameters={"mach": {"units": "1", "lower": 0.0, "upper": 1.0}},
+                      labels={"wing": {"role": "categorical", "categories": ["a", "b"]}},
+                      constants={"chord": (1.5, "m"), "blades": (3, "1")}, scalars={"cl": "1"},
+                      fields={"p": "Pa"}, mesh="shared", per="fixed",
+                      coordinates={"units": "m", "axes": 2}) as s:
+        s.set_mesh(np.arange(8.0).reshape(4, 2), cells=([9], [0, 4], [0, 1, 3, 2]))
+        s.add_run({"mach": 0.5, "wing": "a", "cl": 0.25}, fields={"p": np.arange(4.0)})
+        s.add_run({"mach": 0.6, "wing": "b", "cl": 0.5}, fields={"p": np.arange(4.0)})
+        s.notes["count"], s.notes["factor"] = 3, 0.5
+
+
+@pytest.mark.parametrize("standard, odd, paths", ODD.values(), ids=ODD)
+def test_a_number_of_a_type_that_is_not_standard_is_refused(tmp_path, standard, odd, paths):
+    """Its size and byte order alone passed for float64 or int64."""
+    p, q = str(tmp_path / "s.gamut"), str(tmp_path / "q.gamut")
+    every_number(p)
+    raw = (tmp_path / "s.gamut").read_bytes()
+    assert not gamut.validate(p).findings
+    places = [i for i in range(len(raw)) if raw.startswith(standard, i)]
+    assert len(places) > 3
+    refused = set()
+    for i in places:
+        changed = raw[:i] + odd + raw[i + len(odd):]
+        (tmp_path / "q.gamut").write_bytes(changed)
+        report = gamut.validate(q)
+        if report.ok:   # a note, which is left out and said to be
+            assert [(x.rule, x.path.split("/")[0]) for x in report.findings] == [("W5", "notes")]
+        for x in report.errors:
+            if x.rule == "E4" and not x.path.startswith("cells/"):   # an append leaves the cells as they are
+                refused.add(x.path)
+                with pytest.raises(gamut.GamutError, match="E4"):
+                    gamut.append(q, p)
+                assert (tmp_path / "q.gamut").read_bytes() == changed
+    assert refused == paths
+
+
+def test_a_number_in_either_byte_order_is_read(tmp_path):
+    """A note may be of any standard type, and the scale of a dimension too."""
+    p = str(tmp_path / "s.gamut")
+    every_number(p)
+    kinds = [">f8", "<f8", ">f4", "<f2", ">i8", "<i8", ">i4", "<i2", ">u2", "i1", "u1"]
+    with h5py.File(p, "r+") as f:
+        for kind in kinds:
+            f["notes"].attrs[f"as {kind[-2:]} {len(f['notes'].attrs)}"] = np.array(7, dtype=kind)
+    assert not gamut.validate(p).findings
+    with gamut.open(p) as f:
+        assert list(f.notes.values()).count(7) == len(kinds)

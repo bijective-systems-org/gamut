@@ -108,6 +108,9 @@ struct AttrType {
   H5T_str_t strpad = H5T_STR_NULLPAD;
   bool is_signed = true;
   H5T_order_t order = H5T_ORDER_LE;
+  // For a number, and an enum's numbers: its type is exactly (H5Tequal) one of
+  // HDF5's standard integers or IEEE floats, little- or big-endian.
+  bool standard = false;
   bool scalar_dataspace = true;
   std::size_t points = 1;
 };

@@ -86,6 +86,10 @@ Dict read_dict(const File& f, const std::string& path, bool top_level, int depth
         d[a.name] = Value::real(a.value.as_float());
         break;
       case AttrValue::Kind::Str:
+        if (a.type.klass != H5T_STRING) {
+          throw Error("E18", "\"" + path + "\": the number " + a.name + " is neither int64 nor float64, "
+                             "as section 12 stores numbers");
+        }
         if (embedded_nul(a.raw_bytes) || !valid_utf8(a.value.as_text())) {
           throw Error("E18", "\"" + path + "\": the string " + a.name + " is not valid UTF-8 "
                              "without NUL bytes");

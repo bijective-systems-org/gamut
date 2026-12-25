@@ -221,7 +221,7 @@ Schema load_schema(const File& f, const std::string& path) {
       if (info.shape.empty()) {
         if (c.dtype == DType::Int64) {
           f.read(h5, DType::Int64, {}, &c.i, 8);
-        } else if (typed && t != DType::String) {
+        } else if (info.type.klass == H5T_INTEGER || info.type.klass == H5T_FLOAT) {
           f.read(h5, DType::Float64, {}, &c.f, 8);
         }
       }

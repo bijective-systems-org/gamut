@@ -701,10 +701,10 @@ the numbers' top level must not use those three names.
 | Category table | fixed-length UTF-8 |
 | `cell_types` / offsets, connectivity, instance and row starts | uint8 / int64 |
 
-All numeric data is little-endian, C order. A library stores results at
-the precision it is given and converts only when asked. No dataset has a
-user-defined HDF5 fill value or a `_FillValue` attribute; every element is
-written.
+All numeric data is little-endian, C order, in HDF5's standard integer and
+IEEE float types. A library stores results at the precision it is given and
+converts only when asked. No dataset has a user-defined HDF5 fill value or a
+`_FillValue` attribute; every element is written.
 
 ### 11.2 Compression
 

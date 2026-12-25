@@ -475,7 +475,8 @@ std::unique_ptr<Writer> Writer::open_append(const std::string& path,
       const DsetInfo info = f.dataset_info(p, false);
       if (!info.is_dataset || info.shape.empty()) return;
       DType t;
-      if (!dtype_of(info.type, &t) || t == DType::String) return;
+      need(dtype_of(info.type, &t) && t != DType::String, "E4",
+           "\"" + p + "\" is stored as a type this format does not allow, so no runs can be added to it");
       growable(p, info);
       w->pending_[p] = make_pending(
           p, t, std::vector<hsize_t>(info.shape.begin() + 1, info.shape.end()),
