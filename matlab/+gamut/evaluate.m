@@ -5,7 +5,7 @@ function out = evaluate(modelPath, inputs, varargin)
 %   out = gamut.evaluate(modelPath, inputs, 'coordinates', C)
 %   inputs maps each parameter to values, each array to n x length values
 %   and each label to names (a cell array) from the model file's table,
-%   all for the same n rows.  C (n x nodes
+%   all for the same n rows, as a struct of columns or a table.  C (n x nodes
 %   x axes) is needed when a model reads geometry the file does not store.
 %   Returns the resulting data file open to read; without 'path' it lives
 %   in a temporary file removed when it is closed.  An input outside a
@@ -17,6 +17,12 @@ p.addParameter('coordinates', []);
 p.parse(varargin{:});
 % Explicit coordinates must match the rows even when the array is empty.
 coordinatesGiven = ~any(strcmp(p.UsingDefaults, 'coordinates'));
+if istable(inputs), inputs = table2struct(inputs, 'ToScalar', true); end
+if ~isstruct(inputs)
+    error('gamut:usage', 'inputs are a struct of columns or a table, not a %s', class(inputs));
+end
+gamut.internal.oneStruct(inputs, 'inputs', ...
+    'Give one struct per row as struct2table(r). ');
 m = gamut.open(modelPath);
 closeModel = onCleanup(@() m.close());
 labels = m.names('labels');
@@ -26,7 +32,11 @@ given = fieldnames(inputs)';
 n = 0;
 if ~isempty(given)
     first = inputs.(given{1});
-    if any(strcmp(arrays, given{1})), n = size(first, 1); else, n = numel(first); end
+    if any(strcmp(arrays, given{1})) || ischar(first)   % text is one name
+        n = size(first, 1);
+    else
+        n = numel(first);
+    end
 elseif coordinatesGiven
     n = size(p.Results.coordinates, 1);
 end
@@ -43,7 +53,7 @@ freeEvaluation = onCleanup(@() gamut_mex('evaluation_free', ev));
 for k = 1:numel(given)
     name = given{k};
     if any(strcmp(labels, name))
-        gamut_mex('evaluation_names', ev, name, cellstr(inputs.(name)));
+        gamut_mex('evaluation_names', ev, name, gamut.internal.labelNames(inputs.(name), name));
     elseif any(strcmp(arrays, name))      % n x length, rows first
         if strcmp(gamut.internal.field(m.describe(name), 'dtype', ''), 'int64')
             gamut_mex('evaluation_array', ev, name, int64Exactly(inputs.(name), name));
@@ -133,8 +143,8 @@ end
 function v = int64Exactly(v, name)
 % Whole numbers in range only: int64() would round or saturate silently.
 if ~isnumeric(v) || ~isreal(v) || issparse(v) || ...
-        (isfloat(v) && any(v ~= fix(v) | ~isfinite(v) | v >= 2^63 | v < -2^63)) || ...
-        (isa(v, 'uint64') && any(v > uint64(intmax('int64'))))
+        (isfloat(v) && any(v(:) ~= fix(v(:)) | ~isfinite(v(:)) | v(:) >= 2^63 | v(:) < -2^63)) || ...
+        (isa(v, 'uint64') && any(v(:) > uint64(intmax('int64'))))
     error('gamut:E4', '%s is int64 and takes whole numbers in its range', name);
 end
 v = int64(v);
@@ -142,7 +152,10 @@ end
 
 function v = exactDouble(v, name)
 %EXACTDOUBLE double(v), refusing an integer that double() would round (past
-%   2^53) as the core refuses one.
+%   2^53) as the core refuses one, and text, whose codes it would give.
+if ~isnumeric(v) && ~islogical(v)
+    error('gamut:E4', '%s takes numbers, not %s', name, class(v));
+end
 if isa(v, 'int64') || isa(v, 'uint64')
     d = double(v);
     top = 2^63; if isa(v, 'uint64'), top = 2^64; end   % the first double past the class

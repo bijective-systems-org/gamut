@@ -76,6 +76,10 @@ std::string where_word(const std::string& prefix) {
   return prefix.compare(0, 4, "node") == 0 ? "node" : "cell";
 }
 
+// Rows, nodes and cells are said as the file counts them; MATLAB and Julia
+// count from 1.
+const char* const kFromZero = " (counting from 0)";
+
 // One dataset or served object, as the validator sees it.
 struct Object {
   std::string h5;          // HDF5 path
@@ -128,6 +132,13 @@ class Validator {
     }
     return false;
   }
+  // The group's members, those that cannot be read reported (E23) and left out.
+  std::vector<Member> members(const std::string& path) {
+    std::vector<Error> damaged;
+    std::vector<Member> out = file_->members(path, &damaged);
+    for (const Error& e : damaged) add_once(e.rule(), e.path(), e.what());
+    return out;
+  }
   // A fault met again (an object read twice, a filter check_storage already
   // reported) is reported once.
   void add_once(const std::string& rule, const std::string& path, const std::string& message) {
@@ -143,6 +154,7 @@ class Validator {
   bool check_dims(const Object& o, const std::vector<std::string>& dims,
                   const std::vector<std::string>& scale_paths);
   void check_storage(const Object& o, bool leading_class, const std::vector<bool>& growable);
+  void check_written(const Object& o);
   void check_units(const Object& o, bool required);
   std::vector<std::int64_t> ints(const Object& o);
   std::vector<double> floats(const Object& o);
@@ -232,10 +244,10 @@ void Validator::check_attrs(const Object& o, const AttrSpec& spec) {
 }
 
 void Validator::check_name(const std::string& name, const std::string& concept, bool root) {
-  if (!legal_netcdf_name(name)) {
-    add("E8", concept, "\"" + name + "\" is not a legal name; " + std::string(kLegalName));
-  } else if (reserved_name(name)) {
-    add("E8", concept, "\"" + name + "\" takes the reserved prefix gamut_");
+  if (const std::string problem = name_problem(name); !problem.empty()) {
+    add("E8", concept, "\"" + name + "\"" + problem);
+  } else if (reserved_read_name(name)) {
+    add("E8", concept, "\"" + name + "\" is a reserved name (spec section 9.3)");
   } else if (root && reserved_root_name(name)) {
     add("E8", concept, "\"" + name + "\" is a reserved name at the root (spec section 9.3)");
   }
@@ -291,7 +303,11 @@ bool Validator::check_dims(const Object& o, const std::vector<std::string>& dims
                             dims[a] + " that is not " + scale_paths[a].substr(1));
       continue;
     }
-    const DsetInfo s = file_->dataset_info(scale_paths[a], false);
+    const DsetInfo s = file_->dataset_info(scale_paths[a]);
+    if (s.is_dataset && !s.is_scale) {
+      add("E19", o.concept, "axis " + std::to_string(a) + " is attached to " + scale_paths[a].substr(1) +
+                            ", which is not a dimension scale, or whose CLASS or REFERENCE_LIST is damaged");
+    }
     if (s.is_dataset && s.shape.size() == 1 && s.shape[0] != o.info.shape[a]) {
       add("E19", o.concept, "axis " + std::to_string(a) + " has " + std::to_string(o.info.shape[a]) +
                             " entries and its scale " + dims[a] + " says " +
@@ -317,6 +333,25 @@ void Validator::check_storage(const Object& o, bool leading_class,
   if (any_unlimited && !i.chunked) {
     add("E20", o.concept, "a dataset with a growable axis must be chunked");
   }
+  check_written(o);
+  if (i.chunked && !i.shape.empty()) {
+    const std::size_t item = i.type.size == 0 ? 1 : i.type.size;
+    const std::vector<hsize_t> trailing(i.shape.begin() + 1, i.shape.end());
+    const std::vector<hsize_t> dflt =
+        leading_class ? leading_chunk(item, trailing) : end_to_end_chunk(item, trailing);
+    // Only the leading axis is compared for size; trailing axes must not
+    // exceed the default either.
+    if (chunk_larger_than_default(i.chunk, dflt)) {
+      add("W6", o.concept, "its chunks are larger than the default of spec section 11.4, which "
+                           "makes partial reads slower; rewriting the file restores it");
+    }
+  }
+}
+
+// What holds for every dataset, a constant's and a model's too: the filters,
+// no fill value, every element written (E20).
+void Validator::check_written(const Object& o) {
+  const DsetInfo& i = o.info;
   for (const auto& flt : i.filters) {
     const bool ok = flt.first == H5Z_FILTER_SHUFFLE ||
                     (flt.first == H5Z_FILTER_DEFLATE && !flt.second.empty() &&
@@ -330,18 +365,13 @@ void Validator::check_storage(const Object& o, bool leading_class,
     add("E20", o.concept, "sets a fill value; every element is written and no fill value is "
                           "declared (spec section 11.1)");
   }
-  if (i.chunked && !i.shape.empty()) {
-    const std::size_t item = i.type.size == 0 ? 1 : i.type.size;
-    const std::vector<hsize_t> trailing(i.shape.begin() + 1, i.shape.end());
-    const std::vector<hsize_t> dflt =
-        leading_class ? leading_chunk(item, trailing) : end_to_end_chunk(item, trailing);
-    // Only the leading axis is compared for size; trailing axes must not
-    // exceed the default either.
-    if (chunk_larger_than_default(i.chunk, dflt)) {
-      add("W6", o.concept, "its chunks are larger than the default of spec section 11.4, which "
-                           "makes partial reads slower; rewriting the file restores it");
+  guarded(o.concept, [&] {
+    file_->check_chunks(o.h5);
+    if (file_->has_unwritten_part(o.h5)) {
+      add("E20", o.concept, "part of it was never written and would read as zeros; every element is "
+                            "written (spec section 11.1)");
     }
-  }
+  });
 }
 
 namespace {
@@ -444,7 +474,7 @@ bool Validator::check_cells(const Object& t, const Object& o, const Object& c,
     for (std::int64_t j = a; j < b; ++j) {
       const auto type = tv[static_cast<std::size_t>(j - a)];
       if (nodes_of_type(static_cast<int>(type)) == 0) {
-        add("E6", "cells", "cell " + std::to_string(j) + " has type " + std::to_string(type) +
+        add("E6", "cells", "cell " + std::to_string(j) + kFromZero + " has type " + std::to_string(type) +
                                ", not in spec section 15");
         return false;
       }
@@ -477,13 +507,13 @@ bool Validator::check_cells(const Object& t, const Object& o, const Object& c,
       const std::int64_t hi = ov[static_cast<std::size_t>(j - a + 1)];
       // Bounded before the difference, which arbitrary values would overflow.
       if (lo < 0 || hi < lo || hi > nc) {
-        add("E10", "cells", "cell " + std::to_string(j) + "'s offsets decrease or run past the "
+        add("E10", "cells", "cell " + std::to_string(j) + kFromZero + ": its offsets decrease or run past the "
                                 "connectivity's length, " + std::to_string(nc));
         return false;
       }
       const std::int64_t have = hi - lo;
       if ((want > 0 && have != want) || (want < 0 && have < 3)) {
-        add("E10", "cells", "cell " + std::to_string(j) + " has " + std::to_string(have) +
+        add("E10", "cells", "cell " + std::to_string(j) + kFromZero + " has " + std::to_string(have) +
                                 " nodes, which its type does not allow");
         return false;
       }
@@ -542,8 +572,17 @@ void Validator::root_attrs() {
     if (!root.has(req)) add("E2", "", std::string("the file needs the attribute ") + req);
   }
   const std::string created = root.text("created");
-  if (!created.empty() && !iso8601_utc(created)) {
+  if (root.has("created") && !iso8601_utc(created)) {
     add("W8", "", "created is \"" + created + "\", not an ISO 8601 UTC timestamp");
+  }
+  for (const auto& a : file_->attributes("/notes")) {
+    if (!a.as_stored) {
+      add("W5", "notes/" + a.name, "a note is one text, integer or number (spec section 9.2); this "
+                                   "one is something else, or cannot be read, and is ignored");
+    } else if (const std::string problem = name_problem(a.name); !problem.empty()) {
+      add("W5", "notes/" + a.name, "the note key \"" + a.name + "\"" + problem + ". It is read, and a "
+                                   "copy cannot keep it");
+    }
   }
   if (kind_ == "data" && root.has("trained_on")) {
     add("W5", "", "trained_on belongs to model files and is ignored here");
@@ -571,7 +610,7 @@ void Validator::walk_links() {
                                               std::to_string(kMaxGroupDepth) + ")");
       continue;
     }
-    for (const Member& m : file_->members(here.path)) {
+    for (const Member& m : members(here.path)) {
       const std::string child = (here.path == "/" ? "/" : here.path + "/") + m.name;
       if (m.kind != LinkKind::Hard) {
         if (here.open) {
@@ -609,7 +648,7 @@ void Validator::walk_links() {
 void Validator::tables() {
   // The budget a reader opening the file shares across its tables (§9.6).
   std::size_t entries_left = kMaxTableEntries, bytes_left = kMaxTableBytes;
-  for (const Member& m : file_->members("/categories")) {
+  for (const Member& m : members("/categories")) {
     if (m.kind != LinkKind::Hard) continue;
     const std::string concept = "categories/" + m.name;
     guarded(concept, [&] {
@@ -695,7 +734,7 @@ void Validator::row() {
 }
 
 void Validator::root_objects() {
-  for (const Member& m : file_->members("/")) {
+  for (const Member& m : members("/")) {
     if (m.kind != LinkKind::Hard) continue;
     if (m.name == "row") continue;
     // category_<t> is a table's dimension scale; anything else by that
@@ -718,6 +757,11 @@ void Validator::root_objects() {
     guarded(m.name, [&] {
       Object o = object("/" + m.name, m.name, m.name);
       const std::string role = o.text("role");
+      if (role.empty() && o.has("role")) {
+        const std::size_t before = report_.findings.size();
+        check_attrs(o, {{"role", Kind::S}});   // not stored as text (E3)
+        if (report_.findings.size() > before) return;
+      }
       if (role.empty()) {
         if (!o.info.is_scale) add("W5", m.name, "has no role and is ignored");
         return;
@@ -803,6 +847,7 @@ void Validator::root_objects() {
         }
         check_units(o, true);
         if (!o.info.shape.empty()) add("E5", m.name, "a constant has no axes");
+        check_written(o);
         constants_[m.name] = o;
       } else {
         used_names_.erase(m.name);
@@ -829,7 +874,7 @@ void Validator::root_objects() {
     guarded(kv.first, [&] {
       each<std::int64_t>(o, [&](std::size_t i, std::int64_t c) {
         if (c >= 0 && c < size) return true;
-        add("E9", kv.first, "row " + std::to_string(i) + " has code " + std::to_string(c) +
+        add("E9", kv.first, "row " + std::to_string(i) + kFromZero + " has code " + std::to_string(c) +
                             ", outside its table of " + std::to_string(size));
         return false;
       });
@@ -875,7 +920,15 @@ void Validator::mesh() {
     add("E6", "mesh", "kind must be shared or changing, and is \"" + mesh_kind_ + "\"");
     return;
   }
+  if (!m.has("per")) {
+    add("E2", "mesh", "the mesh needs its per: fixed, run or group:<label>");
+    return;
+  }
   const bool group = per_.compare(0, 6, "group:") == 0;
+  if (kind_ == "model" && group) {
+    add("E6", "mesh", "per \"" + per_ + "\" is not allowed in a model file, whose mesh is per fixed or run");
+    return;
+  }
   if (!(per_ == "fixed" || per_ == "run" || group) ||
       (mesh_kind_ == "changing" && per_ == "fixed")) {
     add("E6", "mesh", "per \"" + per_ + "\" is not allowed for a " + mesh_kind_ + " mesh");
@@ -903,7 +956,7 @@ void Validator::mesh() {
       "node_value", "cell_value", "coordinates", "cell_types", "cell_offsets",
       "cell_connectivity", "node_labels", "cell_labels", "node_fields", "cell_fields",
       "row_instance", "instance_nodes", "instance_cells", "row_node_start", "row_cell_start"};
-  for (const Member& mm : file_->members("/mesh")) {
+  for (const Member& mm : members("/mesh")) {
     if (mm.kind == LinkKind::Hard && !known.count(mm.name)) {
       add("W5", "mesh/" + mm.name, "is not defined by this version and is ignored");
     }
@@ -984,7 +1037,7 @@ void Validator::mesh() {
   const bool have_cells = cell_types && cell_offsets && cell_connectivity;
   // Mesh labels.
   for (const char* prefix : {"node_labels", "cell_labels"}) {
-    for (const Member& mm : file_->members(std::string("/mesh/") + prefix)) {
+    for (const Member& mm : members(std::string("/mesh/") + prefix)) {
       if (mm.kind != LinkKind::Hard) continue;
       const std::string concept = std::string(prefix) + "/" + mm.name;
       guarded(concept, [&] {
@@ -1011,6 +1064,8 @@ void Validator::mesh() {
               }
             }
           }
+        } else {
+          each<std::int64_t>(o, [](std::size_t, std::int64_t) { return true; });   // that it can be read
         }
         mesh_labels_[mm.name] = o;
       });
@@ -1018,7 +1073,7 @@ void Validator::mesh() {
   }
   // Fields.
   for (const char* prefix : {"node_fields", "cell_fields"}) {
-    for (const Member& mm : file_->members(std::string("/mesh/") + prefix)) {
+    for (const Member& mm : members(std::string("/mesh/") + prefix)) {
       if (mm.kind != LinkKind::Hard) continue;
       const std::string concept = std::string(prefix) + "/" + mm.name;
       guarded(concept, [&] {
@@ -1047,6 +1102,9 @@ void Validator::mesh() {
       });
     }
   }
+  guarded("coordinates", [&] {   // that they can be read
+    each<double>(coords, [](std::size_t, double) { return true; });
+  });
   if (shared) {
     if (per_ == "fixed") {
       if (check_dims(coords, {"node", "axis"}, {"/mesh/node", "/mesh/axis"})) {
@@ -1119,7 +1177,12 @@ void Validator::mesh() {
         add("E2", "mesh/instance_nodes", "a changing mesh needs it, and it is absent");
         return;
       }
+      const auto starts_int64 = [&](const Object& o) {
+        DType t;
+        if (!dtype_of(o.info.type, &t) || t != DType::Int64) add("E4", o.concept, "it is int64");
+      };
       Object in = object("/mesh/instance_nodes", "mesh/instance_nodes", "instance_nodes");
+      starts_int64(in);
       check_dims(in, {"instance_plus_one"}, {"/mesh/instance_plus_one"});
       check_storage(in, false, {true});
       if (check_dims(coords, {"node", "axis"}, {"/mesh/node", "/mesh/axis"})) {
@@ -1128,7 +1191,12 @@ void Validator::mesh() {
       const auto cn = ints(in);
       std::vector<std::int64_t> cc;
       if (cells) {
+        if (!file_->is_dataset("/mesh/instance_cells")) {
+          add("E2", "mesh/instance_cells", "a changing mesh with cells needs it, and it is absent");
+          return;
+        }
         Object ic = object("/mesh/instance_cells", "mesh/instance_cells", "instance_cells");
+        starts_int64(ic);
         check_dims(ic, {"instance_plus_one"}, {"/mesh/instance_plus_one"});
         check_storage(ic, false, {true});
         cc = ints(ic);
@@ -1182,6 +1250,7 @@ void Validator::mesh() {
           continue;
         }
         Object rs = object(p, std::string("mesh/row_") + which + "_start", "");
+        starts_int64(rs);
         if (check_dims(rs, {"row"}, {"/row"})) check_storage(rs, true, {true});
         const auto starts = ints(rs);
         const auto& cum = std::string(which) == "node" ? cn : cc;
@@ -1192,13 +1261,13 @@ void Validator::mesh() {
         for (std::size_t r = 0; r < starts.size() && r < inst.size(); ++r) {
           const std::int64_t k = inst[r];
           if (k < 0 || k >= static_cast<std::int64_t>(cum.size()) - 1) {
-            add("E21", "mesh", "row " + std::to_string(r) + " names instance " + std::to_string(k) +
+            add("E21", "mesh", "row " + std::to_string(r) + kFromZero + " names instance " + std::to_string(k) +
                                ", which does not exist");
             return;
           }
           if (starts[r] != at) {
             add("E21", "mesh", std::string("row_") + which + "_start disagrees with the instance "
-                               "sizes at row " + std::to_string(r));
+                               "sizes at row " + std::to_string(r) + kFromZero);
             break;
           }
           const std::int64_t size = cum[static_cast<std::size_t>(k + 1)] - cum[static_cast<std::size_t>(k)];
@@ -1225,6 +1294,8 @@ void Validator::mesh() {
         return;
       }
       Object ri = object("/mesh/row_instance", "mesh/row_instance", "row_instance");
+      DType t;
+      if (!dtype_of(ri.info.type, &t) || t != DType::Int64) add("E4", "mesh/row_instance", "it is int64");
       if (check_dims(ri, {"row"}, {"/row"})) check_storage(ri, true, {true});
       const auto inst = ints(ri);
       const std::string label = per_.substr(6);
@@ -1237,14 +1308,14 @@ void Validator::mesh() {
         if (it == of_code.end()) {
           if (inst[r] != next) {
             add("E21", "mesh/row_instance", "instances must be numbered by first appearance; row " +
-                                                std::to_string(r) + " has " + std::to_string(inst[r]) +
+                                                std::to_string(r) + kFromZero + " has " + std::to_string(inst[r]) +
                                                 " where " + std::to_string(next) + " comes next");
             return;
           }
           of_code[codes[r]] = next++;
         } else if (it->second != inst[r]) {
           add("E21", "mesh/row_instance", "two rows of one category have different instances (row " +
-                                              std::to_string(r) + ")");
+                                              std::to_string(r) + ", counting from 0)");
           return;
         }
       }
@@ -1281,7 +1352,7 @@ void Validator::models() {
     add("E16", "models", "a model file holds at least one model");
     return;
   }
-  for (const Member& m : file_->members("/models")) {
+  for (const Member& m : members("/models")) {
     if (m.kind != LinkKind::Hard || !m.is_group) continue;
     const std::string concept = "models/" + m.name;
     Object o;
@@ -1299,9 +1370,11 @@ void Validator::models() {
     const auto inputs = split_spaces(o.text("inputs"));
     if (inputs.empty()) add("E17", concept, "a model lists its inputs");
     for (const auto& in : inputs) {
-      if (in != "coordinates" && !parameters_.count(in) && !arrays_.count(in) && !labels_.count(in)) {
-        add("E17", concept, "the input \"" + in + "\" is not a parameter, an array, a label or "
-                            "coordinates");
+      if (in == "coordinates" ? !file_->exists("/mesh")
+                              : !parameters_.count(in) && !arrays_.count(in) && !labels_.count(in)) {
+        add("E17", concept, in == "coordinates" ? "it reads coordinates, and the file has no mesh"
+                                                : "the input \"" + in + "\" is not a parameter, an array, a "
+                                                  "label or coordinates");
       }
     }
     model_ids_.insert(m.name);
@@ -1309,15 +1382,31 @@ void Validator::models() {
     std::function<void(const std::string&, int)> model_scales = [&](const std::string& g,
                                                                      int depth) {
       if (depth >= kMaxDictDepth) return;
-      for (const Member& d : file_->members(g)) {
-        if (d.kind != LinkKind::Hard || reserved_name(d.name)) continue;
+      const auto check_key = [&](const std::string& key) {
+        const std::string problem = name_problem(key);
+        if (!problem.empty()) add("E8", g.substr(1) + "/" + key, "the model-data key \"" + key + "\"" + problem);
+      };
+      for (const RawAttr& a : file_->attributes(g)) {
+        if (!kMachinery.count(a.name)) check_key(a.name);
+      }
+      for (const Member& d : members(g)) {
+        if (d.kind != LinkKind::Hard) continue;
         const std::string p = g + "/" + d.name;
+        // The arrays' dimension scales, and only they, take the reserved prefix (§12).
+        if (!(d.is_dataset && reserved_name(d.name) && file_->dataset_info(p).is_scale)) check_key(d.name);
+        if (reserved_name(d.name)) continue;
+        if (depth == 0 && kModelAttrs.count(d.name)) {
+          add("E18", p.substr(1), "the model data's top level may not use \"" + d.name + "\", which is an "
+                                  "attribute of the model");
+        }
         if (d.is_group) {
           if (d.links == 1) model_scales(p, depth + 1);
           continue;
         }
         if (!d.is_dataset) continue;
-        const DsetInfo i = file_->dataset_info(p);
+        const Object array = object(p, p.substr(1), d.name);
+        const DsetInfo& i = array.info;
+        check_written(array);
         for (std::size_t a = 0; a < i.shape.size(); ++a) {
           const std::vector<std::string> none;
           const auto& at = a < i.scales.size() ? i.scales[a] : none;
@@ -1336,11 +1425,24 @@ void Validator::models() {
                                     want + " that is not " + sp.substr(1));
             continue;
           }
-          const DsetInfo sc = file_->dataset_info(sp, false);
+          const DsetInfo sc = file_->dataset_info(sp);
+          (void)file_->attributes(sp);   // that they can be read, for a copy
+          if (!sc.is_scale) {
+            add("E19", p.substr(1), "axis " + std::to_string(a) + " is attached to " + sp.substr(1) +
+                                    ", which is not a dimension scale, or whose CLASS or REFERENCE_LIST is "
+                                    "damaged");
+          }
           if (sc.shape.size() != 1 || sc.shape[0] != i.shape[a]) {
             add("E19", p.substr(1), "axis " + std::to_string(a) + " has " +
                                     std::to_string(i.shape[a]) + " entries and its scale " + want +
                                     " another number");
+          }
+          const auto grows = [&](const DsetInfo& x, std::size_t axis) {
+            return axis < x.maxshape.size() && x.maxshape[axis] == H5S_UNLIMITED;
+          };
+          if (i.shape[a] != 0 && (grows(i, a) || grows(sc, 0))) {
+            add("E19", p.substr(1), "axis " + std::to_string(a) + " is unlimited, which only an empty axis of "
+                                    "model data may be");
           }
           if (!(sc.attr_order_tracked && sc.attr_order_indexed)) {
             add("E19", p.substr(1), "the scale " + want + " of axis " + std::to_string(a) +
@@ -1460,7 +1562,10 @@ void Validator::relations_and_vectors() {
           add("E12", o.concept, "of names \"" + of + "\", which is not a result");
         } else {
           const Object& target = *t->second;
-          if (!target.text("statistic").empty() || !target.text("with_respect_to").empty()) {
+          // One with a statistic this version does not define is a plain result.
+          const std::string of_stat = target.text("statistic");
+          if (of_stat == "std" || of_stat == "quantile" ||
+              (of_stat.empty() && !target.text("with_respect_to").empty())) {
             add("E12", o.concept, "of names a relation");
           }
           const bool target_field = target.concept.find('/') != std::string::npos;
@@ -1489,6 +1594,7 @@ void Validator::relations_and_vectors() {
     const std::string vec = o.text("vector"), axis = o.text("axis");
     if (!vec.empty()) {
       if (!is_field) add("E13", o.concept, "scalars do not declare vectors");
+      else if (axis.empty()) add("E13", o.concept, "a field of a vector names its axis");
       vectors[vec].push_back(&o);
     } else if (!axis.empty() && wrt != "coordinates") {
       add("E13", o.concept, "axis without vector on a field that is not a derivative");
@@ -1507,10 +1613,11 @@ void Validator::relations_and_vectors() {
           o->text("units") != kv.second[0]->text("units")) {
         add("E13", o->concept, "the fields of vector " + kv.first + " differ in location or units");
       }
-      if (!axes.insert(o->text("axis")).second) {
+      if (!o->text("axis").empty() && !axes.insert(o->text("axis")).second) {
         add("E13", o->concept, "two fields of vector " + kv.first + " claim axis " + o->text("axis"));
       }
       const std::string a = o->text("axis");
+      if (a.empty()) continue;   // reported above
       const int index = a == "x" ? 0 : (a == "y" ? 1 : 2);
       if (axes_ > 0 && index >= axes_) {
         add("E13", o->concept, "axis " + a + " is not among the coordinates' axes");
@@ -1522,7 +1629,7 @@ void Validator::relations_and_vectors() {
 void Validator::scales() {
   // Every pure dimension scale: creation order (E19).
   std::vector<std::string> candidates;
-  for (const Member& m : file_->members("/")) {
+  for (const Member& m : members("/")) {
     if (m.kind == LinkKind::Hard && m.is_dataset && m.name.compare(0, 9, "category_") == 0) {
       candidates.push_back("/" + m.name);
     }
@@ -1531,10 +1638,11 @@ void Validator::scales() {
   for (const auto& kv : arrays_) {
     if (file_->is_dataset(array_scale(kv.first))) candidates.push_back(array_scale(kv.first));
   }
-  for (const Member& m : file_->members("/mesh")) {
+  for (const Member& m : members("/mesh")) {
     if (m.kind == LinkKind::Hard && m.is_dataset) candidates.push_back("/mesh/" + m.name);
   }
   for (const auto& p : candidates) {
+    guarded(p.substr(1), [&] { (void)file_->attributes(p); });   // that they can be read, for a copy
     const DsetInfo i = file_->dataset_info(p);
     if (!i.is_scale) continue;
     if (!(i.attr_order_tracked && i.attr_order_indexed)) {
@@ -1574,7 +1682,7 @@ void Validator::warnings() {
       }
       const bool named = std::find(names.begin(), names.end(), "converged") != names.end();
       add("W2", kv.first, counted(bad, "row is", "rows are") + " not converged (" + counts +
-                          "), the first row " + std::to_string(first) +
+                          "), the first row " + std::to_string(first) + kFromZero +
                           (named ? "; tools that train on the file skip such rows unless told "
                                    "otherwise"
                                  : "; no status is named converged, the one name that marks a "
@@ -1623,7 +1731,7 @@ void Validator::warnings() {
         }
       }
       add("W3", o.concept, counted(bad, "value is", "values are") + " missing or not finite, the "
-                           "first at " + at);
+                           "first at " + at + kFromZero);
     }
     if (o.text("statistic") == "std" && negative) add("W10", o.concept, "a std is never negative");
   };
@@ -1659,11 +1767,11 @@ void Validator::warnings() {
       each_in_dtype(kv.second, [&](std::size_t r, auto x) {
         if (std::isnan(x) && !missing) {
           missing = true;
-          add("E5", kv.first, "row " + std::to_string(r) + " has no value; a parameter is never "
+          add("E5", kv.first, "row " + std::to_string(r) + kFromZero + " has no value; a parameter is never "
                               "missing (spec section 3.8)");
         } else if (lo && hi && !outside && beyond(x, *lo, *hi)) {
           outside = true;
-          add("W4", kv.first, "row " + std::to_string(r) + " is outside the bounds [" +
+          add("W4", kv.first, "row " + std::to_string(r) + kFromZero + " is outside the bounds [" +
                               format_f64(*lo) + ", " + format_f64(*hi) + "]");
         }
         return !(missing && (outside || !lo || !hi));
@@ -1679,7 +1787,7 @@ void Validator::warnings() {
     bool missing = false, outside = false;
     guarded(kv.first, [&] {
       each_in_dtype(kv.second, [&](std::size_t i, auto x) {
-        const std::string at = "row " + std::to_string(i / width) + ", value " + std::to_string(i % width);
+        const std::string at = "row " + std::to_string(i / width) + ", value " + std::to_string(i % width) + kFromZero;
         if (std::isnan(x) && !missing) {
           missing = true;
           add("E5", kv.first, at + " is missing; an array is never missing (spec section 3.8)");
@@ -1735,7 +1843,7 @@ void Validator::warnings() {
         name = "\"" + table->second[static_cast<std::size_t>(first)] + "\"";
       }
       add("W1", kv.first, "the split places rows of one " + u + " on both sides: " + name +
-                          " (row " + std::to_string(first_row) + ")" +
+                          " (row " + std::to_string(first_row) + ", counting from 0)" +
                           (divided.size() > 1
                                ? " and " + std::to_string(divided.size() - 1) + " more"
                                : std::string()));
@@ -1755,7 +1863,7 @@ void Validator::warnings() {
         if (std::isnan(t[r])) continue;   // E5, not an observation time
         if (!seen.insert({g[r], t[r]}).second) {
           add("W9", kv.first, "two rows of one run share the time " + format(t[r]) +
-                              " (row " + std::to_string(r) + ")");
+                              " (row " + std::to_string(r) + ", counting from 0)");
           break;
         }
       }

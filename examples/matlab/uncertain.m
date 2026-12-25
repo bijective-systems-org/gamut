@@ -26,5 +26,5 @@ fprintf('its 0.05 and 0.95 quantiles: %s %s\n', related.quantiles(0.05), related
 fprintf('its derivative with respect to alpha: %s\n', related.derivatives('alpha'));
 low = study.getScalar(related.quantiles(0.05));
 high = study.getScalar(related.quantiles(0.95));
-fprintf('90 %% band at 8 degrees: %.3f to %.3f\n', low(end), high(end));
+fprintf('90%% band at 8 degrees: %.3f to %.3f\n', low(end), high(end));
 study.close();

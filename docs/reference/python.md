@@ -55,7 +55,7 @@ and a refusal raises `GamutError`, with the rule when one applies.
 ## gamut/2 exchange
 
 `gamut.exchange` reads and writes `gamut/2` studies, model contracts and
-predictions. It comes with the 3.0.0 package
+predictions. The package has it from version 3.0.0 on
 ([installing](../install.md)), and `exchange.FORMAT` names the format,
 `gamut/2`. The functions above keep `gamut/1`.
 

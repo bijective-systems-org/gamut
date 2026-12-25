@@ -1,10 +1,15 @@
 #include "names.hpp"
 
 #include <cctype>
+#include <clocale>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <locale.h>
+#if defined(__APPLE__)
+#include <xlocale.h>
+#endif
 
 namespace gamut_core {
 namespace internal {
@@ -44,6 +49,8 @@ std::string concept_path(const std::string& h5) {
 const std::set<std::string> kMachinery = {
     "CLASS", "NAME", "DIMENSION_LIST", "REFERENCE_LIST", "DIMENSION_LABELS",
     "_Netcdf4Dimid", "_Netcdf4Coordinates", "_nc3_strict", "_NCProperties"};
+
+bool reserved_read_name(const std::string& name) { return name == "row" || name == "coordinates"; }
 
 bool reserved_root_name(const std::string& name) {
   static const std::set<std::string> kRoot = {"row",    "coordinates", "categories", "mesh",
@@ -101,6 +108,12 @@ bool legal_netcdf_name(const std::string& name) {
 
 bool reserved_name(const std::string& name) {
   return name.rfind("gamut_", 0) == 0;
+}
+
+std::string name_problem(const std::string& name) {
+  if (!legal_netcdf_name(name)) return " is not a legal name; " + std::string(kLegalName);
+  if (reserved_name(name)) return " takes the prefix gamut_, which the format keeps for itself (spec section 9.3)";
+  return std::string();
 }
 
 bool valid_utf8(const std::string& s) {
@@ -186,6 +199,24 @@ bool iso8601_utc(const std::string& s) {
   return zone == "Z" || zone == "+00:00" || zone == "-00:00";
 }
 
+namespace {
+
+// printf writes the decimal mark of the process's locale, a comma in
+// Germany. Every other character it writes of a finite number is one of these.
+std::string with_point(const std::string& written) {
+  std::string out;
+  for (const char c : written) {
+    if (std::strchr("0123456789+-e", c) != nullptr) {
+      out += c;
+    } else if (out.empty() || out.back() != '.') {   // a mark may take several bytes
+      out += '.';
+    }
+  }
+  return out;
+}
+
+}  // namespace
+
 std::string format_f64(double v) {
   if (std::isnan(v)) return "nan";
   if (std::isinf(v)) return v > 0 ? "inf" : "-inf";
@@ -196,7 +227,29 @@ std::string format_f64(double v) {
     std::snprintf(buffer, sizeof(buffer), "%.*g", digits, v);
     if (std::strtod(buffer, nullptr) == v) break;
   }
-  return std::string(buffer);
+  return with_point(buffer);
+}
+
+std::string format_f64_17(double v) {
+  char buffer[64];
+  std::snprintf(buffer, sizeof(buffer), "%.17g", v);
+  return std::isfinite(v) ? with_point(buffer) : std::string(buffer);
+}
+
+bool parse_f64(const std::string& text, double* out) {
+#if defined(_WIN32)
+  static const _locale_t c = _create_locale(LC_ALL, "C");
+#else
+  static const locale_t c = newlocale(LC_ALL_MASK, "C", static_cast<locale_t>(nullptr));
+#endif
+  if (text.empty() || c == nullptr) return false;
+  char* end = nullptr;
+#if defined(_WIN32)
+  *out = _strtod_l(text.c_str(), &end, c);
+#else
+  *out = strtod_l(text.c_str(), &end, c);
+#endif
+  return end == text.c_str() + text.size();
 }
 
 std::string format_i64(std::int64_t v) {

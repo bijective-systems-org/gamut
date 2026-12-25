@@ -41,7 +41,7 @@ stored for a label or mesh label count from 0 in every language, since
 they are part of the file. The [reference](../reference/matlab.md) gives
 each language's spelling of the same calls.
 
-Some conveniences live in one language. Python takes and gives pandas
+Some conveniences live in one language. Python takes pandas
 tables, imports and exports VTK, and provides the `gamut` command line.
 Every language reads and writes values in the declared units. The
 application handles any conversion and supplies its own

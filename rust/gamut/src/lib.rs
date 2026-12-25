@@ -265,8 +265,9 @@ pub struct Cells {
 }
 
 /// A run's own geometry, when it changes from run to run or from one group
-/// member to the next: points as nodes x axes in C order, its cells when
-/// they change too, and its mesh labels.
+/// member to the next: points as nodes x axes in C order (as many axes as
+/// declared, see [`Study::set_mesh`]), its cells when they change too, and
+/// its mesh labels.
 #[derive(Debug, Clone, Default)]
 pub struct Geometry<'a> {
     pub points: &'a [f64],
@@ -410,6 +411,20 @@ pub enum Column {
 }
 
 impl Column {
+    /// Whether an array's shape holds its values: the core is given the runs
+    /// and the count of values, never the other extents.
+    fn holds(&self) -> bool {
+        fn fits<T>(a: &Array<T>) -> bool {
+            let product = a.shape.iter().try_fold(1usize, |n, &d| n.checked_mul(d));
+            a.shape.len() < 2 || product == Some(a.values.len())
+        }
+        match self {
+            Column::FloatArray(a) => fits(a),
+            Column::IntArray(a) => fits(a),
+            _ => true,
+        }
+    }
+
     /// Runs: a column's length, an array's first axis.
     fn len(&self) -> usize {
         match self {
@@ -657,8 +672,8 @@ impl Study {
         })
     }
 
-    /// role: "categorical", "status", "group" or "split"; without categories
-    /// the table grows as names appear.
+    /// role: "categorical", "status", "group" or "split". A run's name not
+    /// yet in the categories is added to them.
     pub fn declare_label(&mut self, name: &str, role: &str, categories: &[&str]) -> Result<()> {
         let f = self.writer()?;
         let (name, role, cats) = (c(name)?, c(role)?, c_all(categories)?);
@@ -675,7 +690,9 @@ impl Study {
         self.declare_result(name, "scalar", units, &relation)
     }
 
-    /// at: "node" or "cell".
+    /// at: "node" or "cell". Its values are stored as float64; declare it
+    /// with `gamut_declare_result` of gamut.h and [`Study::handle`] to
+    /// store float32.
     pub fn declare_field(&mut self, name: &str, at: &str, units: &str) -> Result<()> {
         self.declare_result(name, at, units, &Relation::default())
     }
@@ -724,7 +741,9 @@ impl Study {
     }
 
     /// A shared mesh: points (nodes x axes, C order), cells and fixed mesh
-    /// labels, when the geometry is fixed.
+    /// labels, when the geometry is fixed. The count of points is that of
+    /// the values divided by the declared axes, so with 2 axes x, y, z
+    /// triples are read as other points: leave z out.
     pub fn set_mesh(&mut self, points: &[f64], cells: &Cells, labels: &[(&str, &[i64])]) -> Result<()> {
         let f = self.writer()?;
         call(|e| unsafe { sys::gamut_geometry_begin(f, e) })?;
@@ -811,6 +830,9 @@ impl Study {
         };
         let n = first.len();
         for (name, column) in columns {
+            if !column.holds() {
+                return Err(Error::new("E5", format!("{name}: the array's shape does not hold its values")));
+            }
             if column.len() != n {
                 return Err(Error::new(
                     "E5",
@@ -937,6 +959,8 @@ impl Study {
     }
 
     /// What describes a result: its std, quantiles, derivatives and vector.
+    /// Of two results that are its std, or the same derivative, the last by
+    /// name is given; `describe(name)?["of"]` says what each describes.
     pub fn related(&self, name: &str) -> Result<Related> {
         let f = self.reader()?;
         let name = c(name)?;
@@ -987,7 +1011,8 @@ impl Study {
         Ok(out.into_iter().map(|k| k as usize).collect())
     }
 
-    /// A field as rows x nodes (or cells); a changing mesh's, one row at a time.
+    /// A field as rows x nodes (or cells); a changing mesh's, one row at a
+    /// time, as one axis: that row's nodes (or cells).
     pub fn get_field(&self, name: &str, rows: impl Into<Selection>, sites: impl Into<Selection>) -> Result<Array<f64>> {
         self.read(name, rows, sites)
     }
@@ -1008,8 +1033,21 @@ impl Study {
         self.read(name, rows, values)
     }
 
+    /// A scalar in each row. An int64 value an f64 cannot hold is refused
+    /// rather than rounded.
     pub fn get_scalar(&self, name: &str, rows: impl Into<Selection>) -> Result<Vec<f64>> {
-        Ok(self.read(name, rows, ..)?.values)
+        if name != "row" && self.described(name, "dtype")? != "int64" {
+            return Ok(self.read(name, rows, ..)?.values);
+        }
+        let exactly = |v: i64| {
+            let x = v as f64;
+            if x as i128 == v as i128 {
+                Ok(x)
+            } else {
+                Err(Error::new("E4", format!("{name}: {v} is not exact as an f64; read it as i64")))
+            }
+        };
+        self.read::<i64>(name, rows, ..)?.values.into_iter().map(exactly).collect()
     }
 
     pub fn get_label(&self, name: &str, rows: impl Into<Selection>) -> Result<Vec<String>> {
@@ -1040,8 +1078,16 @@ impl Study {
     }
 
     /// A constant in its type, as get_parameter: f64 (float32 widens
-    /// exactly) or i64.
+    /// exactly) or i64. Any other name is refused.
     pub fn get_constant<T: Number>(&self, name: &str) -> Result<T> {
+        let kind = self.described(name, "kind")?;
+        if kind != "constant" {
+            let hint = match kind.as_str() {
+                "parameter" | "array" | "label" | "scalar" | "field" | "mesh_label" => format!("; read it with get_{kind}"),
+                _ => String::new(),
+            };
+            return Err(Error::new("", format!("{name} is not a constant{hint}")));
+        }
         self.stored_as::<T>(name)?;
         self.read::<T>(name, .., ..)?.values.first().copied().ok_or_else(|| Error::new("", format!("{name} holds no value")))
     }
@@ -1072,6 +1118,10 @@ impl Study {
     }
 
     pub fn get_mesh_label(&self, name: &str, row: Option<usize>) -> Result<Vec<i64>> {
+        // Read as integers, any other values would be cut to them.
+        if self.described(name, "kind")? != "mesh_label" {
+            return Err(Error::new("", format!("no mesh label {name:?}")));
+        }
         Ok(self.read(name, one(row), ..)?.values)
     }
 
@@ -1126,6 +1176,11 @@ impl Study {
         let f = self.reader()?;
         let threads = int(threads, "threads")?;
         call(|e| unsafe { sys::gamut_set_threads(f, threads, e) })
+    }
+
+    // One entry of what describe says about a name, or "".
+    fn described(&self, name: &str, key: &str) -> Result<String> {
+        Ok(self.describe(name)?.remove(key).unwrap_or_default())
     }
 
     // Refuses to read `name` as T unless T holds its stored type exactly.
@@ -1451,6 +1506,9 @@ pub fn evaluate(model_path: &str, inputs: &[(&str, Column)], path: &str,
     let mut ev = Free(ptr::null_mut());
     call(|e| unsafe { sys::gamut_evaluation_begin_external(model.f, count(rows), out.as_ptr(), &mut ev.0, e) })?;
     for (name, column) in inputs {
+        if !column.holds() {
+            return Err(Error::new("E5", format!("{name}: the array's shape does not hold its values")));
+        }
         let name = c(name)?;
         match column {
             Column::Float(v) => call(|e| unsafe {
@@ -1505,7 +1563,7 @@ pub fn evaluate(model_path: &str, inputs: &[(&str, Column)], path: &str,
     Ok((open(path)?, warnings.take()))
 }
 
-/// The library's version ("3.0.0"). Its first number is the major
+/// The library's version ("3.0.1"). Its first number is the major
 /// version the linked library, `gamut3`, is named for.
 pub fn version() -> String {
     unsafe { CStr::from_ptr(sys::gamut_version()) }.to_string_lossy().into_owned()

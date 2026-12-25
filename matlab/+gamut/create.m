@@ -40,6 +40,7 @@ if ~isempty(o.coordinates)
 end
 try
     gamut.internal.declare(h, o);
+    s.Arrays = fieldnames(o.arrays);
 catch err
     % A half-declared file is not wanted; the declaration error stands.
     s.abandon(true);

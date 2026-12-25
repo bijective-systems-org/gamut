@@ -1,5 +1,6 @@
 // Unit tests of the core's internals.  Each test states what the spec
 // decides and checks it; the corpus checks whole files.
+#include <clocale>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -97,6 +98,10 @@ void test_names() {
   CHECK(!legal_netcdf_name("a/b"));
   CHECK(!legal_netcdf_name(" a"));
   CHECK(gamut_core::internal::reserved_name("gamut_x"));
+  using gamut_core::internal::name_problem;
+  CHECK(name_problem("mach").empty() && name_problem("row").empty());
+  CHECK(name_problem("two words").find("is not a legal name") != std::string::npos);
+  CHECK(name_problem("gamut_x").find("takes the prefix gamut_") != std::string::npos);
   CHECK(gamut_core::internal::iso8601_utc("2026-10-17T00:00:00Z"));
 }
 
@@ -145,9 +150,54 @@ void test_concept_paths() {
   CHECK(concept_path("").empty());
 }
 
+// A program may set a locale with a decimal comma (Qt does, from the user's
+// settings); numbers read and written as text keep the point.
+void test_numbers_in_a_comma_locale() {
+  using gamut_core::internal::format_f64;
+  using gamut_core::internal::format_f64_17;
+  using gamut_core::internal::parse_f64;
+  auto numbers = [] {
+    CHECK(format_f64(0.25) == "0.25" && format_f64(-1.5e-300) == "-1.5e-300" && format_f64(3.0) == "3");
+    CHECK(format_f64(INFINITY) == "inf" && format_f64(-INFINITY) == "-inf" && format_f64(NAN) == "nan");
+    CHECK(format_f64_17(0.975) == "0.97499999999999998" && format_f64_17(-INFINITY) == "-inf");
+    double v = 0.0;
+    CHECK(parse_f64("0.975", &v) && v == 0.975);
+    CHECK(parse_f64("-2.5e-3", &v) && v == -0.0025);
+    CHECK(parse_f64("4.9406564584124654e-324", &v) && v > 0.0);
+    CHECK(parse_f64("1e999", &v) && std::isinf(v));
+    for (const char* bad : {"", "-", "x", "0,975", "0.975x", "1.2.3"}) CHECK(!parse_f64(bad, &v));
+  };
+  numbers();
+  const std::string before = std::setlocale(LC_ALL, nullptr);
+  const char* set = nullptr;
+  for (const char* name : {"de_DE.UTF-8", "de_DE.utf8", "fr_FR.UTF-8", "de-DE", "German_Germany.1252"}) {
+    if (set == nullptr) set = std::setlocale(LC_ALL, name);
+  }
+  if (set == nullptr || std::localeconv()->decimal_point[0] != ',') {
+    std::printf("SKIPPED: the comma-locale test, as this machine has no de_DE or fr_FR locale\n");
+  } else {
+    numbers();
+  }
+  std::setlocale(LC_ALL, before.c_str());
+}
+
 void test_capi_basics() {
   CHECK(std::strcmp(gamut_format(), "gamut/1") == 0);
   CHECK(std::strlen(gamut_version()) > 0);
+
+  // A value given over a dictionary that holds entries would discard them.
+  gamut_tree* tree = nullptr;
+  gamut_error e{};
+  CHECK(gamut_tree_new(&tree, &e) == 0);
+  CHECK(gamut_tree_set_int(tree, "dense/kernel", 1, &e) == 0);
+  CHECK(gamut_tree_set_int(tree, "dense", 2, &e) != 0 && std::strcmp(e.rule, "E18") == 0);
+  CHECK(gamut_tree_set_dict(tree, "dense", &e) != 0);
+  CHECK(gamut_tree_set_int(tree, "dense/kernel", 3, &e) == 0);   // a value may still be replaced
+  const double one = 1.0;
+  const int64_t shape[] = {1};
+  CHECK(gamut_tree_set_array(tree, "dense/bias", GAMUT_FLOAT64, &one, 1, 0, shape, &e) != 0);
+  CHECK(std::strcmp(e.message, "dense/bias: an array has 1 to 8 axes, and 0 were given") == 0);
+  gamut_tree_free(tree);
 }
 
 void test_h5_roundtrip() {
@@ -319,9 +369,12 @@ void test_attribute_replacement_boundaries() {
     return false;
   };
   for (const std::string& object : {std::string("/"), std::string("/notes")}) {
-    // HDF5 1.14.6 loses the original if it is renamed to a longer backup
-    // name at these compact-message sizes.
-    for (std::size_t size = 65496; size <= 65503; ++size) {
+    // The longest texts an attribute takes. A few bytes more and HDF5 1.14.6
+    // loses the original if it is renamed to a longer backup name; those are
+    // refused before anything is written.
+    const std::size_t most = gamut_core::internal::max_text_attribute_bytes("title");
+    CHECK(most == 65496);
+    for (std::size_t size = most - 7; size <= most; ++size) {
       const std::string path = "core_replace_boundary.gamut";
       {
         File f = File::create(path);
@@ -330,9 +383,11 @@ void test_attribute_replacement_boundaries() {
         for (int i = 1; i <= 8; ++i) {
           f.write_attr(object, std::string(static_cast<std::size_t>(i), '_'), AttrValue::integer(i));
         }
-        CHECK(!raises([&] {
-          f.replace_attr(object, "title", AttrValue::text(std::string(65536, 'x')));
-        }).empty());
+        for (const std::size_t longer : {most + 1, most + 7, std::size_t(65536)}) {
+          CHECK(!raises([&] {
+            f.replace_attr(object, "title", AttrValue::text(std::string(longer, 'x')));
+          }).empty());
+        }
         CHECK(text_is(f, object, "title", std::string(size, 'm')));
         CHECK(f.attributes(object).size() == 9);
         f.replace_attr(object, "title", AttrValue::text("new"));
@@ -358,8 +413,7 @@ void test_attribute_replacement_boundaries() {
       }
       std::remove(path.c_str());
     }
-    // This tight-boundary seed is readable before any replacement. Larger
-    // raw seeds above can already be unreadable after close without replacing.
+    // This tight-boundary seed is readable before any replacement.
     const std::string tight_path = "core_replace_tight.gamut";
     const std::string tight(65496, 'm');
     {
@@ -496,6 +550,7 @@ int main() {
       {"leading_chunk", test_leading_chunk},
       {"concept_paths", test_concept_paths},
       {"format_f64", test_format_f64},
+      {"comma_locale", test_numbers_in_a_comma_locale},
       {"capi", test_capi_basics},
       {"h5", test_h5_roundtrip},
       {"existing_file", test_create_preserves_existing_file},

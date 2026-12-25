@@ -317,7 +317,8 @@ def test_a_refused_gamut2_file_keeps_its_rule_and_path(tmp_path, capsys, write, 
         assert exchange.identify(path) == identified
     e = refusal(opener, path)
     assert e.rule == rule
-    line = f"{e.rule} {exchange.safe(e.path)}: {exchange.safe(e.message)}\n"
+    message = exchange.safe(e.message).replace(r"\x5C", "\\")
+    line = f"{e.rule} {exchange.safe(e.path)}: {message}\n"
     problem = {"rule": e.rule, "path": e.path, "message": e.message}
 
     head = "gamut/2" if identified else "cannot identify file"
@@ -412,6 +413,16 @@ def test_original_missing_path_and_kind_diagnoses(tmp_path, capsys, write):
         {"rule": e.value.rule, "path": e.value.path, "message": e.value.message}]}
     code, out, err = run(capsys, "info", path)
     assert (code, out) == (1, "") and err == cli._text(f"error: {e.value}\n")
+
+
+def test_a_windows_path_in_a_refusal_can_be_read(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    path = r"data\none.nc"
+    with pytest.raises(exchange.ExchangeError) as refused:
+        exchange.open_study(path)
+    e = refused.value
+    assert path in str(e) and "\\x5C" not in str(e) + cli._refusal(e)
+    assert "\x1b" not in cli.safe_message("a\x1b[2J")
 
 
 def test_gamut1_reports_and_notices_are_unchanged(tmp_path, capsys):

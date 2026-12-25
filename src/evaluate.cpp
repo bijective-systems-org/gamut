@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <unordered_map>
 
 #include "names.hpp"
 #include "nearest.hpp"
@@ -92,13 +93,6 @@ std::unique_ptr<Writer> begin_evaluation(const Reader& model, const std::string&
 
 namespace {
 
-// q as text that reads back as the same double.
-std::string exact(double v) {
-  char b[40];
-  std::snprintf(b, sizeof b, "%.17g", v);
-  return b;
-}
-
 std::vector<double> doubles(const Column& c, const std::string& what) {
   const std::vector<unsigned char> b = converted(c, DType::Float64, what);
   std::vector<double> out(static_cast<std::size_t>(c.count));
@@ -110,6 +104,15 @@ std::vector<std::int64_t> integers(const Column& c) {
   std::vector<std::int64_t> out(static_cast<std::size_t>(c.count));
   if (!out.empty()) std::memcpy(out.data(), c.bytes.data(), out.size() * 8);
   return out;
+}
+
+// A request as messages say it: "values of cl", "quantile 0.05 of cl",
+// "derivative of cl with respect to mach".
+std::string asked_text(const Request& r) {
+  if (r.kind == "derivative") return "derivative of " + r.output + " with respect to " + r.key;
+  double q = 0.0;
+  const bool quantile = r.kind == "quantile" && parse_f64(r.key, &q);
+  return r.kind + (quantile ? " " + format_f64(q) : "") + " of " + r.output;
 }
 
 // The position along the coordinates' axis of a derivative with respect to
@@ -212,6 +215,7 @@ void Evaluation::values(const std::string& name, const Column& given, std::int64
                           (a != nullptr ? " (an array is rows x " + std::to_string(a->length) + ")" : ""),
                 name);
   }
+  if (parameters_.count(name) != 0) throw Error("E2", name + " was given twice", name);
   if (a != nullptr) {
     // rows x length; length >= 1, so the division is exact or the count is wrong.
     if (given.count % a->length != 0 || given.count / a->length != rows_) {
@@ -230,6 +234,7 @@ void Evaluation::values(const std::string& name, const Column& given, std::int64
   c.dtype = dtype;
   c.count = given.count;
   c.bytes = converted(given, dtype, name);
+  need_present(c.bytes, dtype, name, a != nullptr ? a->length : 0);
   parameters_[name] = std::move(c);
   ready_ = false;
 }
@@ -247,13 +252,17 @@ void Evaluation::names(const std::string& name, const std::vector<std::string>& 
                           std::to_string(rows_) + " rows; every input needs the same number",
                 name);
   }
-  const auto table = s.tables.find(l->category);
+  if (label_codes_.count(name) != 0) throw Error("E2", name + " was given twice", name);
+  std::unordered_map<std::string, std::int64_t> code_of;
+  if (const auto table = s.tables.find(l->category); table != s.tables.end()) {
+    std::int64_t code = 0;
+    for (const auto& entry : table->second) code_of.emplace(entry, code++);
+  }
   std::vector<std::int64_t> codes;
   for (const auto& g : given) {
-    const auto& entries = table != s.tables.end() ? table->second : std::vector<std::string>();
-    const auto at = std::find(entries.begin(), entries.end(), g);
-    if (at == entries.end()) throw Error("E9", name + ": \"" + g + "\" is not in the model's table", name);
-    codes.push_back(at - entries.begin());
+    const auto at = code_of.find(g);
+    if (at == code_of.end()) throw Error("E9", name + ": \"" + g + "\" is not in the model's table", name);
+    codes.push_back(at->second);
   }
   label_names_[name] = given;
   label_codes_[name] = std::move(codes);
@@ -304,7 +313,7 @@ Evaluation::Asked& Evaluation::asked(const std::string& model_id, const Request&
   for (auto& a : asked_) {
     if (a.model == model_id && a.request == r) return a;
   }
-  throw Error("", "the model " + model_id + " was not asked for the " + r.kind + " of " + r.output);
+  throw Error("", "the model " + model_id + " was not asked for the " + asked_text(r));
 }
 
 const Evaluation::Asked* Evaluation::asked_for(const Result& r) const {
@@ -313,7 +322,7 @@ const Evaluation::Asked* Evaluation::asked_for(const Result& r) const {
     const Relation& rel = r.relation;
     const bool match = rel.statistic == "std" ? a.request.kind == "std"
                        : rel.statistic == "quantile" && rel.q
-                           ? a.request.kind == "quantile" && a.request.key == exact(*rel.q)
+                           ? a.request.kind == "quantile" && a.request.key == format_f64_17(*rel.q)
                        : !rel.with_respect_to.empty()
                            ? a.request.kind == "derivative" && a.request.key == rel.with_respect_to
                            : a.request.kind == "values";
@@ -419,7 +428,7 @@ void Evaluation::ready() {
         q.kind = "std";
       } else if (rel.statistic == "quantile" && rel.q) {
         q.kind = "quantile";
-        q.key = exact(*rel.q);
+        q.key = format_f64_17(*rel.q);
       } else if (!rel.with_respect_to.empty()) {
         q.kind = "derivative";
         q.key = rel.with_respect_to;
@@ -449,6 +458,7 @@ void Evaluation::ready() {
   }
   // Each model exists and can read what it reads.  The core runs none of
   // them: whatever its type, the caller answers every request.
+  bool coordinates_read = false;
   for (const auto& id : order_) {
     const Model* m = nullptr;
     for (const auto& candidate : s.models) {
@@ -465,6 +475,7 @@ void Evaluation::ready() {
       if (in == "coordinates" && !coordinates_available()) {
         throw Error("E2", "the model " + id + " reads coordinates, which were not given", id);
       }
+      coordinates_read = coordinates_read || in == "coordinates";
     }
     // A legacy nearest model's stored data is format (spec section 7.5,
     // E17), checked as the writer checks it whoever answers: the core
@@ -483,6 +494,13 @@ void Evaluation::ready() {
         if (!problem.empty()) throw Error("E17", "the model " + id + ": " + problem, id);
       }
     }
+  }
+  if (coordinates_given_ && !coordinates_read) {
+    warnings_.push_back(std::string("coordinates were given, but no model that computes these results reads "
+                                    "them: the results are computed without them, and the new file's mesh is ") +
+                        (s.mesh.coordinate_model.empty()
+                             ? "the one given"
+                             : "the one the model " + s.mesh.coordinate_model + " computes, not the one given"));
   }
   ready_ = true;
 }
@@ -536,7 +554,7 @@ Evaluation::Asked& Evaluation::counted(const std::string& model_id, const Reques
   Asked& a = asked(model_id, r);
   if (count != rows_ * a.per_row) {
     throw Error("E5", "the model " + model_id + " gave " + std::to_string(count) + " values for the " +
-                          r.kind + " of " + r.output + ", not " + std::to_string(rows_ * a.per_row) +
+                          asked_text(r) + ", not " + std::to_string(rows_ * a.per_row) +
                           " (rows x " + std::to_string(a.per_row) + ")",
                 model_id);
   }
@@ -548,7 +566,7 @@ void Evaluation::answer_shape(const std::string& model_id, const Request& r, std
   const Asked& a = counted(model_id, r, count);
   std::vector<std::int64_t> expected{rows_};
   expected.insert(expected.end(), a.axes.begin(), a.axes.end());
-  check_extents("the model " + model_id + " gave the " + r.kind + " of " + r.output, "rows x " + extents(a.axes),
+  check_extents("the model " + model_id + " gave the " + asked_text(r), "rows x " + extents(a.axes),
                 expected, rank, shape, model_id);
 }
 
@@ -563,7 +581,7 @@ void Evaluation::finish() {
   if (writer_ == nullptr) throw Error("", "the evaluation is finished");
   const Schema& s = model_.schema();
   for (const auto& a : asked_) {
-    if (!a.answered) throw Error("", "the model " + a.model + " gave no " + a.request.kind + " for " + a.request.output, a.model);
+    if (!a.answered) throw Error("", "the model " + a.model + " gave no " + asked_text(a.request), a.model);
   }
   Batch b;
   b.runs = rows_;

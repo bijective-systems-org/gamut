@@ -2,6 +2,7 @@ function out = registry(type, className)
 %REGISTRY Model types registered in this MATLAB session: type -> class name.
 %   Empty until gamut.registerModelType adds one; an empty className
 %   removes the type.
+mlock      % a persistent variable outlives clear all only in a locked function
 persistent map
 if ~isa(map, 'containers.Map')
     map = containers.Map('KeyType', 'char', 'ValueType', 'char');

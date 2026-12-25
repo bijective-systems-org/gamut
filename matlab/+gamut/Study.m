@@ -2,18 +2,24 @@ classdef Study < handle
     %STUDY A study file open to write (gamut.create) or to read (gamut.open).
     %   Positions (rows, nodes, cells) are 1-based here, as MATLAB indexes;
     %   arrays come back with the logical axes (row, node) in that order.
+    %   A study loaded from a MAT-file, or sent to a parfor worker, is not
+    %   open: open its file again there.
 
     properties (SetAccess = private)
         Path
     end
-    properties (Hidden)
+    properties (Hidden, Transient)
+        % Not saved with a workspace: a study loaded from one is not open.
         Handle
+        RemoveOnClose = false   % an evaluated file in a temporary place
+    end
+    properties (Hidden)
         Writing
         MeshKind
         Per
         Group
         Axes = 3
-        RemoveOnClose = false   % an evaluated file in a temporary place
+        Arrays = {}             % the names of the declared arrays
     end
 
     methods
@@ -83,11 +89,14 @@ classdef Study < handle
             p.addParameter('cells', {});
             p.addParameter('meshLabels', struct());
             p.parse(varargin{:});
+            gamut.internal.oneStruct(values, 'values', ...
+                'Add one struct per run as addRuns(struct2table(r)). ');
+            gamut.internal.oneStruct(p.Results.fields, 'fields');
             names = fieldnames(values);
             columns = struct();
             for k = 1:numel(names)
                 v = values.(names{k});
-                if ischar(v) || isstring(v), v = {char(v)}; end
+                if ischar(v), v = {v}; end
                 columns.(names{k}) = v;
             end
             fields = p.Results.fields;
@@ -108,8 +117,9 @@ classdef Study < handle
             %ADDRUNS Adds many runs: columns maps each name to one value per run,
             %   as a struct of columns or a table (readtable's) does, with a
             %   label as names (text or categorical) and an array as runs x
-            %   length; 'fields' rows x sites.  Returns the row ids, an int64
-            %   row of one per run (1 x 0 for none).
+            %   length; 'fields' rows x sites.  A struct array r of one struct
+            %   per run is given as struct2table(r).  Returns the row ids, an
+            %   int64 row of one per run (1 x 0 for none).
             p = inputParser;
             p.addParameter('fields', struct());
             p.addParameter('points', {});
@@ -117,16 +127,21 @@ classdef Study < handle
             p.addParameter('meshLabels', {});
             p.parse(varargin{:});
             if istable(columns), columns = table2struct(columns, 'ToScalar', true); end
-            names = fieldnames(columns);
-            first = columns.(names{1});
-            % Runs: a column's length, an array's rows.
-            if isnumeric(first) && ~isvector(first) && ~isempty(first)
-                n = size(first, 1);
-            else
-                n = numel(first);
+            if ~isstruct(columns)
+                error('gamut:usage', 'columns are a struct of columns or a table, not a %s', class(columns));
             end
-            ids = s.commit(n, columns, p.Results.fields, p.Results.points, p.Results.cells, ...
-                p.Results.meshLabels);
+            gamut.internal.oneStruct(columns, 'columns', ...
+                'Add one struct per run as addRuns(struct2table(r)). ');
+            gamut.internal.oneStruct(p.Results.fields, 'fields');
+            names = fieldnames(columns);
+            if isempty(names)
+                error('gamut:E5', 'addRuns needs at least one column: its length is the number of runs');
+            end
+            for k = 1:numel(names)              % one name, as addRun takes it
+                if ischar(columns.(names{k})), columns.(names{k}) = {columns.(names{k})}; end
+            end
+            ids = s.commit(s.runsIn(columns), columns, p.Results.fields, p.Results.points, ...
+                p.Results.cells, p.Results.meshLabels);
         end
 
         function setNote(s, key, value)
@@ -137,9 +152,19 @@ classdef Study < handle
             %ADDMODEL Adds a model to a model file: its id, the model (an
             %   object with a Type and a save method, as
             %   gamut.registerModelType describes) and the inputs it reads
-            %   (parameters, arrays, labels, 'coordinates').
+            %   (parameters, arrays, labels, 'coordinates').  A vector its save
+            %   returns comes back in load as a column; one saved as a row
+            %   draws the warning gamut:rowVector.
             if nargin < 5, repr = ''; end
-            gamut_mex('add_model', s.Handle, id, model.Type, cellstr(inputs), model.save(), repr);
+            numbers = model.save();
+            rows = rowVectors(numbers, '');
+            if ~isempty(rows)
+                warning('gamut:rowVector', ['model %s: %s: a vector is stored without its orientation and ' ...
+                    'comes back as a column, with which an expression such as (X - mu)./sd gives other ' ...
+                    'numbers. Save it as a column, v(:), and give it its shape in load.'], ...
+                    char(id), strjoin(rows, ', '));
+            end
+            gamut_mex('add_model', s.Handle, id, model.Type, gamut.internal.textCells(inputs), numbers, repr);
         end
 
         % --- reading -------------------------------------------------------
@@ -170,7 +195,9 @@ classdef Study < handle
             %   containers.Map from q to name; r.derivatives, a containers.Map
             %   from what each is taken with respect to ('coordinates:x' for
             %   node position along x) to name; r.vector, the parts of its
-            %   vector, itself among them.
+            %   vector, itself among them.  Where a result has two standard
+            %   deviations, or two of one quantile or derivative, r holds the
+            %   last, with the warning gamut:related, which names both.
             [kinds, keys, names] = gamut_mex('related', s.Handle, name);
             r = struct('std', '', ...
                 'quantiles', containers.Map('KeyType', 'double', 'ValueType', 'char'), ...
@@ -178,9 +205,20 @@ classdef Study < handle
                 'vector', {{}});
             for i = 1:numel(kinds)
                 switch kinds{i}
-                    case 'std', r.std = names{i};
-                    case 'quantile', r.quantiles(str2double(keys{i})) = names{i};
-                    case 'derivative', r.derivatives(keys{i}) = names{i};
+                    case 'std'
+                        if ~isempty(r.std), oneOfTwo(name, 'std', r.std, names{i}); end
+                        r.std = names{i};
+                    case 'quantile'
+                        q = str2double(keys{i});
+                        if isKey(r.quantiles, q)
+                            oneOfTwo(name, ['quantile ' keys{i}], r.quantiles(q), names{i});
+                        end
+                        r.quantiles(q) = names{i};
+                    case 'derivative'
+                        if isKey(r.derivatives, keys{i})
+                            oneOfTwo(name, ['derivative by ' keys{i}], r.derivatives(keys{i}), names{i});
+                        end
+                        r.derivatives(keys{i}) = names{i};
                     case 'vector', r.vector{end + 1} = names{i};
                 end
             end
@@ -188,7 +226,9 @@ classdef Study < handle
 
         function v = modelNumbers(s, id)
             %MODELNUMBERS A model's stored numbers (spec section 12) as a
-            %   struct, as its save gave them; its type need not be registered.
+            %   struct, as its save gave them, every vector as a column and
+            %   the fields in alphabetical order; its type need not be
+            %   registered.
             v = gamut_mex('model_numbers', s.Handle, id);
         end
 
@@ -237,11 +277,30 @@ classdef Study < handle
 
         function v = getScalar(s, name, varargin)
             o = s.opts(varargin);
+            if strcmp(gamut.internal.field(s.describe(name), 'dtype', ''), 'int64')
+                given = gamut_mex('read', s.Handle, name, s.pos(o.rows), ':', 4);
+                v = double(given);
+                rounded = v >= 2^63 | int64(v) ~= given;
+                if any(rounded(:))
+                    error('gamut:E4', ['%s: an integer past 2^53 is not exact as a float64; ' ...
+                        'read it with getParameter, getArray or getConstant'], name);
+                end
+                return
+            end
             v = gamut_mex('read', s.Handle, name, s.pos(o.rows), ':', s.resultCode(name));
         end
 
         function v = getConstant(s, name)
+            %GETCONSTANT A constant's value.  Any other name is refused.
             d = s.describe(name);
+            kind = gamut.internal.field(d, 'kind', '');
+            if ~strcmp(kind, 'constant')
+                getters = struct('parameter', 'getParameter', 'array', 'getArray', 'label', 'getLabel', ...
+                    'scalar', 'getScalar', 'field', 'getField', 'mesh_label', 'getMeshLabel');
+                hint = '';
+                if isfield(getters, kind), hint = ['; read it with ' getters.(kind)]; end
+                error('gamut:usage', '%s is not a constant%s', name, hint);
+            end
             if strcmp(d.dtype, 'int64')
                 v = gamut_mex('read', s.Handle, name, ':', ':', 4);
             else
@@ -276,10 +335,15 @@ classdef Study < handle
         end
 
         function v = getPoints(s, row)
+            %GETPOINTS The points one run used, nodes x axes; a row is
+            %   needed unless the geometry is fixed.
             if nargin < 2, row = ':'; end
             if isnumeric(row) && isempty(row)       % no row: no points
                 v = zeros(0, str2double(gamut.internal.field(s.describe('coordinates'), 'axes', '3')));
                 return
+            end
+            if ~s.isall(row) && numel(row) ~= 1
+                error('gamut:usage', 'row: one position, as the points are one run''s; got %d', numel(row));
             end
             if s.isall(row) && ~any(strcmp(s.Per, {'fixed', ''}))
                 error('gamut:usage', 'this mesh''s geometry changes; give the row');
@@ -301,6 +365,10 @@ classdef Study < handle
 
         function v = getMeshLabel(s, name, row)
             if nargin < 3, row = ':'; end
+            % Read as integers, any other values would be cut to them.
+            if ~strcmp(gamut.internal.field(s.describe(name), 'kind', ''), 'mesh_label')
+                error('gamut:usage', 'no mesh label "%s"', name);
+            end
             v = gamut_mex('read', s.Handle, name, s.pos(row), ':', 4);
         end
 
@@ -316,16 +384,18 @@ classdef Study < handle
 
         function t = table(s)
             %TABLE The run table as a MATLAB table: parameters, labels, scalars.
-            t = table();
-            for n = reshape(s.names('parameters'), 1, [])
-                t.(n{1}) = s.getParameter(n{1});
-            end
-            for n = reshape(s.names('labels'), 1, [])
-                t.(n{1}) = categorical(s.getLabel(n{1}));
-            end
-            for n = reshape(s.names('scalars'), 1, [])
-                t.(n{1}) = s.getScalar(n{1});
-            end
+            %   Labels are categorical, which drops the spaces around a name
+            %   and takes an empty one as undefined; getLabel gives them as
+            %   stored.
+            parameters = reshape(s.names('parameters'), 1, []);
+            labels = reshape(s.names('labels'), 1, []);
+            scalars = reshape(s.names('scalars'), 1, []);
+            columns = [cellfun(@(n) s.getParameter(n), parameters, 'UniformOutput', false), ...
+                cellfun(@(n) categorical(s.getLabel(n)), labels, 'UniformOutput', false), ...
+                cellfun(@(n) s.getScalar(n), scalars, 'UniformOutput', false)];
+            % At once: t.(name) = v replaces other columns for a name such as Variables.
+            if isempty(columns), t = table(); return; end
+            t = table(columns{:}, 'VariableNames', [parameters, labels, scalars]);
         end
 
         function rows = select(s, where)
@@ -377,7 +447,7 @@ classdef Study < handle
             % mask is find(mask).
             if ischar(x) || isstring(x)
                 if ~(isscalar(string(x)) && string(x) == ":")
-                    error('gamut:usage', 'positions are '':'' or numbers');
+                    error('gamut:usage', 'positions are '':'' or numbers; select gives those a condition matches');
                 end
                 p = ':';
             elseif isempty(x)
@@ -390,10 +460,35 @@ classdef Study < handle
             end
         end
 
+        function n = runsIn(s, columns)
+            % The runs in a struct of columns, by its first column with
+            % values: the core refuses each of another length, an empty one
+            % too.  An array counts only when every such column is one, as
+            % one run's array is a row and so may a column of runs be.
+            names = fieldnames(columns);
+            isArray = ismember(names, s.Arrays);
+            n = 0;
+            for k = [find(~isArray); find(isArray)]'
+                v = columns.(names{k});
+                if isempty(v), continue; end
+                if isArray(k) || (isnumeric(v) && ~isvector(v))
+                    n = size(v, 1);
+                else
+                    n = numel(v);
+                end
+                return
+            end
+        end
+
         function stageCells(s, cells, labels)
             % As given: the gateway reads each integer class exactly, and a
             % double conversion would round int64 codes above 2^53.
+            gamut.internal.oneStruct(labels, 'mesh labels');
             if ~isempty(cells)
+                if ~iscell(cells) || numel(cells) ~= 3
+                    error('gamut:usage', ['cells are {types, offsets, connectivity} as VTK gives them: a ' ...
+                        'type per cell, where each cell starts, and node numbers from 0']);
+                end
                 gamut_mex('geometry_cells', s.Handle, cells{1}, cells{2}, cells{3});
             end
             if isstruct(labels)
@@ -412,7 +507,7 @@ classdef Study < handle
             for k = 1:numel(names)
                 v = columns.(names{k});
                 if iscell(v) || isstring(v) || iscategorical(v)
-                    v = cellstr(v);
+                    v = gamut.internal.labelNames(v, names{k});
                     gamut_mex('batch_names', h, names{k}, v);
                     if strcmp(names{k}, s.Group), groupNames = v; end
                 elseif islogical(v)
@@ -429,8 +524,24 @@ classdef Study < handle
             for k = 1:numel(fn)
                 gamut_mex('batch_values', h, fn{k}, fields.(fn{k}));
             end
+            if ~isempty(cells) || ~isempty(meshLabels)
+                alone = false;
+                for i = 1:n
+                    noPoints = isempty(points) || (iscell(points) && i <= numel(points) && isempty(points{i}));
+                    alone = alone || noPoints && ((iscell(cells) && i <= numel(cells) && ~isempty(cells{i})) || ...
+                        (iscell(meshLabels) && i <= numel(meshLabels) && holdsLabels(meshLabels{i})) || ...
+                        (~iscell(meshLabels) && holdsLabels(meshLabels)));
+                end
+                if alone
+                    error('gamut:error', ['cells and mesh labels come with a run''s points; give the ' ...
+                        'points too, or leave them out when the run uses the mesh the file has']);
+                end
+            end
             if ~isempty(points)
+                onePerRun('cells', cells, n);
+                if iscell(meshLabels), onePerRun('meshLabels', meshLabels, n); end
                 if ~isempty(s.Group)
+                    onePerRun('points', points, n);
                     for i = 1:numel(groupNames)
                         if isempty(points{i}), continue; end
                         gamut_mex('geometry_begin', h);
@@ -453,6 +564,38 @@ classdef Study < handle
             ids = first + int64(0:n - 1);
         end
     end
+end
+
+function onePerRun(what, given, n)
+% A list of another length pairs its geometries with the wrong runs.
+if ~isempty(given) && numel(given) ~= n
+    error('gamut:E5', ['%s: %d given for %d runs; give one per run (points may be [] for a ' ...
+        'group member whose geometry is given already)'], what, numel(given), n);
+end
+end
+
+function yes = holdsLabels(labels)
+yes = isstruct(labels) && ~isempty(fieldnames(labels));
+end
+
+function oneOfTwo(name, what, first, last)
+warning('gamut:related', '%s has two results that are its %s, %s and %s; related gives %s', ...
+    char(name), what, first, last, last);
+end
+
+function names = rowVectors(numbers, prefix)
+% The row vectors in a model's numbers, by name.
+names = {};
+if ~isstruct(numbers) || numel(numbers) ~= 1, return; end
+f = fieldnames(numbers);
+for k = 1:numel(f)
+    v = numbers.(f{k});
+    if isstruct(v)
+        names = [names, rowVectors(v, [prefix f{k} '.'])]; %#ok<AGROW>
+    elseif (isnumeric(v) || islogical(v)) && isrow(v) && numel(v) > 1
+        names{end + 1} = [prefix f{k}]; %#ok<AGROW>
+    end
+end
 end
 
 function c = cellAt(cells, i)

@@ -22,18 +22,9 @@ namespace gamut_core {
 namespace internal {
 
 // The most bytes a root text attribute named `name` (a title, a portion
-// marking) holds.  HDF5 keeps it in the root's object header at the
-// writer's libver bounds, as one message of at most 64 KiB whose name is
-// padded to 8 bytes.  Measured with HDF5 1.14.6 for every root text
-// attribute the writer sets, on a new file and over an existing value: up
-// to 65,504 bytes less the padded name it writes a header that opens again
-// (65,496 for title, license and source; 65,488 for references,
-// portion_marking, evaluated_from and trained_on); a few bytes more and it
-// writes one it cannot open, then refuses.  The other attributes make no
-// difference.  A larger value could only be written over an existing one,
-// and no copy of it opens.
+// marking) holds: what any text attribute does.
 inline std::size_t max_root_text_bytes(const std::string& name) {
-  return 65504 - 8 * ((name.size() + 1 + 7) / 8);
+  return max_text_attribute_bytes(name);
 }
 
 // A typed column of values: `count` elements of `dtype`, packed.
@@ -57,6 +48,10 @@ struct Column {
 // integers (range-checked), integers to floats only when exact (E4); never
 // floats to integers.
 std::vector<unsigned char> converted(const Column& c, DType target, const std::string& what);
+// Refuses a missing value (NaN, E5) among a parameter's stored values, or an
+// array's when `length` is not 0, naming the first run that has one.
+void need_present(const std::vector<unsigned char>& bytes, DType dtype, const std::string& name,
+                  std::int64_t length);
 
 // Only an append or a fresh prediction uses the declaration as an
 // instruction. Copying existing values always leaves it as metadata.
@@ -161,11 +156,11 @@ class Writer {
   // Writes every staged partial chunk.  Reading through the same handle
   // flushes first.  When appending, the runs reach the file on close.
   //
-  // add_runs, flush and close write to the disk.  When one of them finds
-  // that HDF5 could not write the file out (a full disk is the usual
-  // reason), the file cannot be finished: the writer releases it, removes
-  // the new file or the copy an append was writing, and the error says
-  // which.  Every later call but abandon repeats that error.
+  // When a call finds that HDF5 could not write the file out (a full disk is
+  // the usual reason), or stops with only part of what it adds written, the
+  // file cannot be finished: the writer releases it, removes the new file or
+  // the copy an append was writing, and the error says which.  Every later
+  // call but abandon repeats that error.
   void flush();
   void close();
   // A fingerprint of a geometry as it would be stored: points at the
@@ -185,11 +180,25 @@ class Writer {
                                                std::int64_t on_disk);
 
   void need_open() const;
+  // Whether this is a copy a fork made of a writer another process has.
+  bool forked() const { return process_id() != process_; }
+  void need_own_process() const;
+  // In a forked child: lets go of everything without touching a file.
+  void forget_files();
+  void add_cell_datasets();
+  void create_end_to_end(const std::string& path, DType t, const std::vector<hsize_t>& trailing,
+                         const std::string& scale, const std::vector<std::string>& more = {});
   std::int64_t commit(const Batch& batch, bool check_only);
+  void store_mesh(const Geometry& g);
+  void store_model(const std::string& id, const std::string& type,
+                   const std::vector<std::string>& inputs, const Dict& numbers,
+                   const std::string& repr);
+  void store_constant(const Constant& c);
+  void store_private(const std::string& name, const std::vector<unsigned char>& bytes);
   void write_pending();
   void finish();
   // Runs a step that writes to the disk, and gives the file up if HDF5
-  // could not write it out meanwhile.
+  // could not write it out meanwhile, or if the step stopped halfway.
   template <class Step>
   std::int64_t writing(Step step);
   [[noreturn]] void give_up();
@@ -200,6 +209,7 @@ class Writer {
   // (where it fixes whether a changing mesh has cells); writes nothing.
   static void check_preconditions(Schema& s, const Batch* first);
   static void resolve_autos(Schema& s, const Batch* first);
+  void check_mesh_labels_declared(const Geometry& g) const;   // E2 for a label nobody declared
   void check_mesh_labels_fixed(const Geometry& g, std::int64_t n_nodes,
                                std::int64_t n_cells) const;
   void create_root_dataset(const std::string& path, DType dtype,
@@ -226,6 +236,7 @@ class Writer {
   void check_relations() const;
   void write_cf_coordinates();
 
+  const long long process_ = process_id();
   std::unique_ptr<File> file_;
   std::string path_;
   std::unique_ptr<AppendSession> session_;   // appending: the copy written
@@ -233,6 +244,7 @@ class Writer {
   Schema schema_;
   FilterPipeline filters_ = default_pipeline();
   bool closed_ = false;
+  bool halfway_ = false;                     // what a step writes is in the file in part
   std::string failure_;                      // set once the file was given up
   bool model_ = false;
   bool created_ = false;

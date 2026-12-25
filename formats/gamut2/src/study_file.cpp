@@ -10,6 +10,7 @@
 #include <exception>
 #include <initializer_list>
 #include <map>
+#include <new>
 #include <optional>
 #include <set>
 #include <utility>
@@ -765,7 +766,7 @@ std::string declared_format(const File& f) {
 
 class Reader {
  public:
-  explicit Reader(const std::string& path) : Reader(open(path)) {}
+  explicit Reader(const std::string& path) : Reader(open(path)) { path_ = path; }
   explicit Reader(File f) : f_(std::move(f)) {}
   // The file at `path`; one HDF5 cannot open is not a gamut/2 file (X1).
   static File open(const std::string& path);
@@ -947,6 +948,7 @@ class Reader {
   };
 
   File f_;
+  std::string path_;                  // as given, for messages
   bool bindings_ = false;             // a study's gamut_operators group
   std::set<std::string> unclaimed_;   // root members not yet accounted for
   std::size_t bytes_ = 0;             // bytes of values read so far
@@ -2089,7 +2091,9 @@ Attrs Reader::root_attributes(bool& is_model) {
   // with the other root attributes.
   const std::string format = declared_format(f_);
   need(format == kExchangeFormat, "X1",
-       "the file is " + quoted(format) + "; this reader reads " + kExchangeFormat + " only", "");
+       "\"" + path_ + "\" is " + format + ", and the exchange interface reads " + kExchangeFormat + " only" +
+           (format == kOriginalFormat ? ". Use the ordinary reader, which opens gamut/1 files" : ""),
+       "");
   const std::vector<RawAttr> root_raw = raw_attributes("/", "the file");
   // What the file holds decides which attributes its root may carry.
   is_model = false;
@@ -2480,6 +2484,7 @@ void write_new(const std::string& path, Layout layout) {
   std::string rule;
   std::string message;
   std::string where;
+  bool unwritten = false;
   {
     File f = File::create(path);
     try {
@@ -2490,20 +2495,38 @@ void write_new(const std::string& path, Layout layout) {
       rule = e.rule();
       message = e.what();
       where = e.path();
+    } catch (const std::bad_alloc&) {
+      message = "out of memory";
     } catch (const std::exception& e) {
       message = e.what();
     }
+    unwritten = f.failed();
   }
+  if (unwritten) message += " (no space left on the device?)";
   // The file is released; what is left of it goes.
   throw Error(rule, message + "; " + internal::removed(path), where);
+}
+
+// What `read` gives; damage that the shared HDF5 layer finds is gamut/1's E23
+// and X2 here.
+template <class Read>
+auto exchange_rules(Read read) {
+  try {
+    return read();
+  } catch (const Error& e) {
+    if (e.rule() == "E23") throw Error("X2", e.what(), e.path());
+    throw;
+  }
 }
 
 }  // namespace
 
 ReaderKind identify(const std::string& path) {
   File f = Reader::open(path);
-  const std::string format = declared_format(f);
-  if (format == kExchangeFormat) return Reader(std::move(f)).identify();
+  const std::string format = exchange_rules([&] { return declared_format(f); });
+  if (format == kExchangeFormat) {
+    return exchange_rules([&] { return Reader(std::move(f)).identify(); });
+  }
   need(format == kOriginalFormat, "X1",
        "the file is " + quoted(format) + "; this library reads " + kOriginalFormat + " and " +
            kExchangeFormat,
@@ -2521,14 +2544,18 @@ void write_fresh(const Study& study, const std::string& path) {
   write_new(path, [&](File& f) { write_layout(f, study); });
 }
 
-Study read_study(const std::string& path) { return Reader(path).read(); }
+Study read_study(const std::string& path) {
+  return exchange_rules([&] { return Reader(path).read(); });
+}
 
 void write_fresh(const Contract& c, const std::string& path) {
   validate_contract(c);
   write_new(path, [&](File& f) { write_contract_layout(f, c); });
 }
 
-Contract read_contract(const std::string& path) { return Reader(path).read_contract(); }
+Contract read_contract(const std::string& path) {
+  return exchange_rules([&] { return Reader(path).read_contract(); });
+}
 
 }  // namespace exchange
 }  // namespace gamut_core

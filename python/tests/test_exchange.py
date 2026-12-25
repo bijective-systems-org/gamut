@@ -10,6 +10,8 @@ from __future__ import annotations
 import copy
 import ctypes
 import importlib
+import platform
+import subprocess
 import sys
 from pathlib import Path
 
@@ -127,6 +129,87 @@ def test_both_formats_declare_themselves_in_one_attribute(tmp_path):
     assert root_text(runs_path, "format") == root_text(model_path, "format") == "gamut/2"
     with pytest.raises(gamut.GamutError):
         gamut.open(str(runs_path))
+
+
+def test_a_mask_and_a_key_read_as_a_path_are_refused(tmp_path):
+    with exchange.new_study() as layout:
+        layout.set_rows(ROWS)
+        with pytest.raises(TypeError, match=r"speed: .*\(a mask would be dropped"):
+            layout.add_typed_quantity("speed", "m/s", np.ma.masked_array(SPEED, mask=SPEED == SPEED[0]))
+    with exchange.new_study() as layout:
+        layout.add_typed_quantity("speed", "m/s", np.empty(0))
+        layout.declare_input("speed", "condition", (0.5, 50.0))
+        layout.add_typed_quantity("heat_flux", "W m-2", np.empty(0))
+        numbers = {"dense/kernel": np.ones(2), "dense": np.zeros(1)}
+        with pytest.raises(ValueError, match="numbers dense/kernel: a key holds no '/'"):
+            layout.create_contract("m", 1, [exchange.Operation("m", "t", ["speed"], {"heat_flux": "flux"}, numbers)],
+                                   tmp_path / "m.nc")
+    assert not (tmp_path / "m.nc").exists()
+
+
+def test_every_public_method_has_a_docstring():
+    for cls in (exchange.Study, exchange.Contract, exchange.Request, exchange.Expected):
+        for name, member in vars(cls).items():
+            assert name.startswith("_") or member.__doc__, f"{cls.__name__}.{name}"
+    # The docstrings that list what a call takes list what it accepts.
+    texts = ("file_id", "title", "license", "source", "references", "note", "marking")
+    with exchange.new_study() as study:
+        for key in texts:
+            assert study.text(key) is None
+            study.set_text(key, "some text")
+            assert study.text(key) == "some text"
+            assert f'"{key}"' in exchange.Study.set_text.__doc__ and f'"{key}"' in exchange.Study.text.__doc__
+        study.set_rows(ROWS)
+        study.add_typed_quantity("speed", "m/s", SPEED)
+        for role in ("design", "condition", "time"):
+            study.declare_input("speed", role)
+            assert study.input("speed") == (role, None) and f'"{role}"' in exchange.Study.declare_input.__doc__
+        for role in ("group", "categorical", "split", "status"):
+            study.add_row_label(role, role, ["a"], np.zeros(3, np.int64))
+            assert study.row_label(role)[0] == role and f'"{role}"' in exchange.Study.add_row_label.__doc__
+
+
+def test_a_wrong_argument_says_what_was_given_and_what_to_give(tmp_path):
+    makes = r"numpy\.asarray\(x, numpy\.{}\) makes one"
+    with exchange.new_study() as study:
+        for call, says in (
+                (lambda: study.set_rows([1, 2]), "row IDs: .*int64 is required, not a list .*" + makes.format("int64")),
+                (lambda: study.set_rows(range(2)), "not a range"),
+                (lambda: study.add_quantity("p", "Pa", [1.0]), "p: .*float64 is required, not a list .*"
+                 + makes.format("float64")),
+                (lambda: study.add_typed_quantity("p", "Pa", [1.0]),
+                 "p: .*float32, int64 or float64 is required, not a list .*" + makes.format("float64")),
+                (lambda: study.add_typed_quantity("p", "Pa", np.ones(1, np.int32)),
+                 "not an array of int32 .*" + makes.format("int64")),
+                (lambda: study.add_row_label("m", "group", ["a"], np.zeros(1, np.int8)),
+                 "m: .*int32 or int64 is required, not an array of int8 .*" + makes.format("int64"))):
+            with pytest.raises(TypeError, match=says) as e:
+                call()
+            assert "mask" not in str(e.value)
+        with pytest.raises(ValueError, match=r"p: shape \(1,\) given.*no rows: call set_rows first"):
+            study.add_quantity("p", "Pa", np.ones(1))
+        study.set_rows(ROWS)
+        with pytest.raises(ValueError, match=r"p: shape \(1,\) given, \(3,\) required for row \(nothing is reshaped\)"):
+            study.add_quantity("p", "Pa", np.ones(1))
+        study.add_quantity("p", "Pa", np.ones(3))
+        for bounds in ((1, None), (1,), 5, ("0", "1")):
+            with pytest.raises(TypeError, match="p: bounds are two numbers"):
+                study.declare_input("p", "design", bounds)
+        study.declare_input("p", "design", (np.float32(0), 1))
+        assert study.input("p") == ("design", (0.0, 1.0))
+        with pytest.raises(ValueError, match="QUANTITIES.*not 'quantities'"):
+            study.names("quantities")
+
+    runs_path, model_path = write_sources(tmp_path)
+    gamut1 = gamut1_round_trip(tmp_path)
+    with exchange.open_study(runs_path) as runs, exchange.open_contract(model_path) as model, \
+            gamut.open(str(gamut1)) as polar:
+        for wrong in (model, polar):
+            with pytest.raises(TypeError, match="query: a study of gamut.exchange is required"):
+                model.prepare_request(wrong, ROWS, "r", 1)
+            with pytest.raises(TypeError, match="batch: a study of gamut.exchange is required"):
+                runs.create_revision(wrong, 2, tmp_path / "r2.nc")
+    assert not (tmp_path / "r2.nc").exists()
 
 
 def test_a_file_of_the_earlier_draft_is_refused(tmp_path):
@@ -367,3 +450,17 @@ def test_gamut1_calls_are_unchanged_after_gamut2_calls(tmp_path, monkeypatch):
     with exchange.open_study(runs_path) as study:
         assert study.quantity("speed")[2].tolist() == SPEED.tolist()
     gamut1_unchanged(tmp_path / "after-glue")
+
+
+@pytest.mark.skipif(platform.libc_ver()[0] != "glibc", reason="feenableexcept is glibc's own")
+def test_a_missing_standard_deviation_in_a_program_that_traps_invalid_operations():
+    code = """if True:
+        import ctypes, numpy as np, gamut.exchange as x
+        study = x.new_study()
+        study.set_rows(np.array([0, 1]))
+        for name in ("p", "p_std"):
+            study.add_typed_quantity(name, "Pa", np.array([1.0, np.nan]), (), None, np.array([0, 1], "u1"))
+        ctypes.CDLL("libm.so.6").feenableexcept(1)
+        study.set_relation("p_std", "p", statistic="std")
+        """
+    assert subprocess.run([sys.executable, "-c", code]).returncode == 0

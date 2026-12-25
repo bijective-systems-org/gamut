@@ -61,6 +61,16 @@ build() {  # source dir, build dir, cmake arguments...
   cmake --install "$bin" --config Release
 }
 
+correct() {  # file of HDF5's src/, lines to change, old text, new text
+  local file=$downloads/hdf5-2.2.0/src/$1
+  if [ "$(grep -c "$3" "$file")" != "$2" ]; then
+    echo "build_deps: the text to correct in $file is not there" >&2
+    exit 1
+  fi
+  sed "s/$3/$4/" "$file" > "$file.new"
+  mv "$file.new" "$file"
+}
+
 if [ ! -f "$prefix/.zlib-1.3.1" ]; then
   fetch https://github.com/madler/zlib/releases/download/v1.3.1/zlib-1.3.1.tar.gz \
         zlib-1.3.1.tar.gz 9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23
@@ -75,15 +85,23 @@ zlib_lib=$prefix/lib/libz.a
 
 # HDF5_USE_GNU_DIRS=OFF installs into lib/ on every system, as zlib does
 # (HDF5 2 would otherwise choose lib64/ on some Linux systems).
-if [ ! -f "$prefix/.hdf5-2.2.0" ]; then
+if [ ! -f "$prefix/.hdf5-2.2.0-corrected" ]; then
   fetch https://github.com/HDFGroup/hdf5/releases/download/2.2.0/hdf5-2.2.0.tar.gz \
         hdf5-2.2.0.tar.gz 1a1ab8209b35586fbc1aa279ba76d102130b95badcb20ca329587219112d8c16
+  # Two faults of HDF5 2.2.0 that a damaged file meets, corrected until a
+  # release does so: an object of a global heap shorter than its own header is
+  # read for ever, and a node of an index is read past its end when it is said
+  # to hold more records than fit. Both are refused as other damage there is.
+  correct H5HGcache.c 1 'if (H5_IS_BUFFER_OVERFLOW(begin, need, p_end))' \
+          'if (need < H5HG_SIZEOF_OBJHDR(f) || H5_IS_BUFFER_OVERFLOW(begin, need, p_end))'
+  correct H5B2cache.c 2 'if (H5F_get_checksums(image, chk_size, ' \
+          'if (chk_size > len || H5F_get_checksums(image, chk_size, '
   build "$downloads/hdf5-2.2.0" "$downloads/hdf5-2.2.0-build" \
         -DBUILD_SHARED_LIBS=OFF -DBUILD_TESTING=OFF -DHDF5_BUILD_TOOLS=OFF \
         -DHDF5_BUILD_EXAMPLES=OFF -DHDF5_BUILD_CPP_LIB=OFF -DHDF5_BUILD_FORTRAN=OFF \
         -DHDF5_BUILD_JAVA=OFF -DHDF5_BUILD_HL_LIB=ON -DHDF5_ENABLE_ZLIB_SUPPORT=ON \
         -DHDF5_ENABLE_SZIP_SUPPORT=OFF -DHDF5_USE_GNU_DIRS=OFF -DZLIB_INCLUDE_DIR="$prefix/include" \
         -DZLIB_LIBRARY="$zlib_lib"
-  touch "$prefix/.hdf5-2.2.0"
+  touch "$prefix/.hdf5-2.2.0-corrected"
 fi
 echo "build_deps: zlib 1.3.1 and HDF5 2.2.0 (static) in $prefix"

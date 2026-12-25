@@ -33,7 +33,8 @@ what it can do.
 
 Declarations are structs, one field per name: `struct('cl', '1')` for a
 scalar in units of 1, `struct('alpha', struct('units', 'degree', 'role',
-'condition'))` for a parameter. `select` returns positions counted from 1,
+'condition'))` for a parameter. A declaration's fields are in camelCase
+too: `runGroup`, `withRespectTo`, `roundBits`. `select` returns positions counted from 1,
 and every read takes them as `'rows'`: left out, or `':'`, is every row,
 and `[]` is none, so the rows of a `select` that matched nothing read
 nothing. Cells are a cell array `{types, offsets, connectivity}` in VTK's
@@ -43,6 +44,19 @@ also count from 0 in every language: a zone's code is its place in
 `categories` minus one. A refusal is an error whose identifier names the
 rule, such as `gamut:E16`, or is `gamut:error` when no rule applies. An
 argument the interface cannot pass on gives `gamut:usage`.
+
+In `struct()`, write a list of names in double braces:
+`struct('status', {{'converged', 'failed'}})`. MATLAB uses the outer pair
+itself. With single braces it makes two structs, one for each name, not
+one struct that holds both. This applies to a label's `categories`, to a
+column of labels given to `addRuns`, and to a constant:
+`struct('s_ref', {{12.5, 'm2'}})`. Assigning a field needs no second pair:
+`columns.status = {'converged', 'failed'}`.
+
+`addRuns` takes one struct that holds a column per name, or a table. If a
+loop collected one struct per run, `r(k).alpha = ...`, give
+`addRuns(struct2table(r))`, with each run's array as a row. A struct array
+is refused, because reading a field of it gives the first run alone.
 
 `addRun` returns a single row id. `addRuns` returns a row vector with one
 id per run. Both use `int64`, just like `getRowIds`. Keep that type to
@@ -133,8 +147,32 @@ The guide describes
 - MATLAB loads its own HDF5. The toolbox's library carries its own HDF5
   linked in, so the two never meet; a gateway built from a checkout needs
   such a core too ([installing](../install.md)).
+- `study.setNote(key, value)` writes a public note. The toolbox does not
+  read notes; use `h5readatt(path, '/notes', key)`. It neither writes nor
+  reads private records. `gamut info` lists both, and Python reads them,
+  with `study.notes` and `study.get_private(name)`.
+- `getLabel` gives names. For a label's stored codes, use
+  `ncread(path, name)`.
 - Read a quantity's units with `study.describe(name).units`.
   Values arrive in those units. Convert them in your application if needed.
+- A study is open only in the MATLAB session that opened it. One loaded
+  from a MAT-file, or sent to a `parfor` worker, is not open, and its calls
+  say so. Open its file again there. With `parfor` or `spmd`, open the
+  study and register the model types inside the loop or block.
+- `study.table()` gives labels as `categorical`, which drops the spaces
+  around a name and takes an empty name as undefined. `getLabel` gives the
+  names as stored.
+- `related` gives one standard deviation, and one result for each quantile
+  and derivative. If the file has two, it gives the last and the warning
+  `gamut:related` names both.
+- The fields of a struct in a model's numbers come back in alphabetical
+  order (`layer10` before `layer2`), not in the order `save` gave them.
+  Read each field by its name.
+- MATLAB reads a file whose names are not MATLAB names, such as `cl-alpha`.
+  It cannot evaluate a model that has such an input, or add runs to such a
+  file, because a struct cannot hold the name. If MATLAB will do either,
+  use letters, digits and underscores, with a letter first and at most 63
+  characters.
 - Keep names, table entries and labels to ASCII if MATLAB will read the
   file; the format allows any UTF-8.
 

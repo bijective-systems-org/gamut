@@ -9,6 +9,7 @@ import sys
 import textwrap
 import time
 
+import numpy as np
 import pytest
 
 import gamut
@@ -82,6 +83,53 @@ def test_an_error_inside_append_keeps_the_runs_before_it(tmp_path):
             raise RuntimeError("stop")
     with gamut.open(p) as r:
         assert r.row_count == 3
+    assert beside(p) == []
+
+
+@pytest.mark.parametrize("stored", [{"fletcher32": True}, {"compression": "lzf"}])
+def test_a_column_stored_as_gamut_does_not_read_is_refused_at_once(tmp_path, stored):
+    # Refused at the first run, or at the close, the session's work was lost.
+    h5py = pytest.importorskip("h5py")
+    p = str(tmp_path / "f.gamut")
+    table(p, 3)
+    with h5py.File(p, "r+") as f:
+        old = f["cl"]
+        new = f.create_dataset("new", data=old[:], maxshape=(None,), chunks=(512,), **stored)
+        for name in set(old.attrs) - {"DIMENSION_LIST"}:
+            new.attrs.create(name, old.attrs[name], dtype=old.attrs.get_id(name).dtype)
+        del f["cl"]
+        f.move("new", "cl")
+        f["cl"].dims[0].attach_scale(f["row"])
+    before = open(p, "rb").read()
+    with pytest.raises(gamut.GamutError, match="E20"):
+        gamut.open(p, mode="a")
+    assert open(p, "rb").read() == before
+    assert beside(p) == []
+
+
+def test_a_damaged_value_met_partway_leaves_the_file_as_it_was(tmp_path):
+    # The runs reach a chunk that no longer reads after other columns took
+    # them; the session ends there, and its close says why.
+    h5py = pytest.importorskip("h5py")
+    p = str(tmp_path / "d.gamut")
+    with gamut.create(p, writer="t", parameters={"a": "1"}, scalars={"q": "1", "r": "1"}) as s:
+        x = np.random.default_rng(0).normal(size=5000)
+        s.add_runs({"a": x, "q": x, "r": x})
+    with h5py.File(p) as f:
+        size = f["q"].chunks[0]
+        last = f["q"].id.get_chunk_info_by_coord((4999 // size * size,))
+    with open(p, "r+b") as f:
+        f.seek(last.byte_offset + last.size // 2)
+        f.write(b"\xff" * 32)
+    before = open(p, "rb").read()
+    x = np.ones(size)
+    s = gamut.open(p, mode="a")
+    with pytest.raises(gamut.GamutError, match="is unchanged") as said:
+        s.add_runs({"a": x, "q": x, "r": x})
+    assert said.value.rule == "E23"
+    with pytest.raises(gamut.GamutError):
+        s.close()
+    assert open(p, "rb").read() == before
     assert beside(p) == []
 
 

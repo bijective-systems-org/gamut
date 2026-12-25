@@ -911,8 +911,9 @@ the same.
 
 A refusal carries one of these identifiers (or of sections 6 to 8), the
 path of what it refuses (`quantity/p`, `support/inlet`, `row`) and a
-message. Two rules of `gamut/1` also apply: E1 for a `gamut/1` kind
-(section 1.1) and E18 for model data (section 7.4).
+message. Four rules of `gamut/1` also apply: E1 for a `gamut/1` kind
+(section 1.1) and, for model data (section 7.4), E18, E8 for a key that
+is not a legal name and E26 for groups nested too deep.
 
 A conforming reader accepts every valid file and refuses every invalid
 one. A file that breaks several rules may be refused under any one of
@@ -923,7 +924,7 @@ a builder or a caller's string concern library calls, not files.
 | Rule | Refused |
 |---|---|
 | X1 | not HDF5 that the reader's HDF5 opens, an absent or unsupported `format`, or a root with `gamut_draft` (section 1.1) |
-| X2 | a precision declaration on an ineligible quantity or a count outside its range, an incomplete or conflicting relationship or component, an invalid or repeated direction, a component on a non-field, unknown or unexpected content: attribute, member, group, link, `gamut_kind`, an object reached by more than one link, a missing required object; an invalid label or input role, a second status label, a run group on an input other than time, or unpaired bounds, an index axis with labels or units, a label axis without `gamut_labels`, or with units or coordinates; an empty `gamut_axes`; a scalar quantity with `gamut_axes`, or an array quantity without it; a reason plane of no quantity, or not marked `"reasons"` |
+| X2 | a precision declaration on an ineligible quantity or a count outside its range, an incomplete or conflicting relationship or component, an invalid or repeated direction, a component on a non-field, unknown or unexpected content: attribute, member, group, link, `gamut_kind`, an object reached by more than one link, a missing required object, an object that cannot be read; an invalid label or input role, a second status label, a run group on an input other than time, or unpaired bounds, an index axis with labels or units, a label axis without `gamut_labels`, or with units or coordinates; an empty `gamut_axes`; a scalar quantity with `gamut_axes`, or an array quantity without it; a reason plane of no quantity, or not marked `"reasons"` |
 | X3 | an invalid method, target or derivative input, a direction outside the coordinate dimensions, or mismatched associations, axes or supports in a relationship or vector; a group reference that does not name a group label, an illegal, reserved, too long or duplicate name; an illegal, empty or too long label; a correspondence on a changing support, a reference to a name that does not exist, including a fixed axis that is not an axis; a quantity using one axis twice |
 | X4 | a dataset or attribute not of its exact type |
 | X5 | a wrong rank or extent, a value array or reason plane whose length does not match its axes, a block reaching past its quantity or a quantity finished short (section 2.8), a label axis whose labels and positions differ in number, a resizable or chunked value dataset except an empty dictionary array (section 7.4), a compact, filtered or external value dataset, a nonempty value dataset whose storage is not allocated, a value dataset with another fill value (section 3) |

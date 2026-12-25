@@ -176,9 +176,15 @@ const unsigned char* decode(const std::vector<int>& filters, unsigned mask, std:
           earlier ? static_cast<std::size_t>(compressBound(static_cast<uLong>(whole))) : whole;
       to.resize(cap);
       uLongf got = static_cast<uLongf>(cap);
-      if (uncompress(to.data(), &got, at, static_cast<uLong>(size)) != Z_OK ||
-          (!earlier && got != whole)) {
+      uLong used = static_cast<uLong>(size);
+      if (uncompress2(to.data(), &got, at, &used) != Z_OK || (!earlier && got != whole)) {
         *why = "does not inflate to its " + std::to_string(whole) + " bytes";
+        return nullptr;
+      }
+      // Bytes past the stream's end are another object's, which a rewrite of
+      // the chunk would give up with it.
+      if (used != size) {
+        *why = "is recorded as " + std::to_string(size) + " bytes and holds " + std::to_string(used);
         return nullptr;
       }
       size = static_cast<std::size_t>(got);
@@ -204,12 +210,25 @@ struct Scan {
   std::vector<StoredChunk>* stored;
   std::size_t whole;
   bool filtered;
+  std::uint64_t left;   // bytes of the file no chunk has taken yet
   std::string why;
+
+  // No two chunks share a byte, so an index that lists more than the file
+  // holds is damaged; stopping there bounds the scan and what it keeps.
+  bool fits(hsize_t size) {
+    if (size > left || left == 0) {
+      why = "lists more stored chunks than the file has room for";
+      return false;
+    }
+    left -= size == 0 ? 1 : size;
+    return true;
+  }
 };
 
 int scan_chunk(const hsize_t* offset, unsigned /*mask*/, haddr_t /*address*/, hsize_t size,
                void* data) {
   Scan& s = *static_cast<Scan*>(data);
+  if (!s.fits(size)) return H5_ITER_STOP;
   std::uint64_t cell = 0;
   for (std::size_t a = 0; a < s.chunk->size(); ++a) {
     const hsize_t c = (*s.chunk)[a];
@@ -266,7 +285,53 @@ void each_chunk(const std::vector<hsize_t>& grid, const std::vector<hsize_t>& fi
   }
 }
 
+// Whether HDF5's last call failed in `function` itself, not in what it called.
+bool failed_in(const char* function) {
+  struct Query {
+    const char* function;
+    bool found;
+  } q{function, false};
+  H5Ewalk2(H5E_DEFAULT, H5E_WALK_UPWARD,
+           [](unsigned n, const H5E_error2_t* e, void* data) -> herr_t {
+             Query& a = *static_cast<Query*>(data);
+             a.found = n == 0 && e->func_name != nullptr && std::strcmp(e->func_name, a.function) == 0;
+             return 1;   // the innermost error only
+           },
+           &q);
+  return q.found;
+}
+
+// The same pass for a chunk index that is an array (HDF5 writes one under its
+// newer format versions, for a dataset with one growable axis or none). Such an
+// index states its own length, which HDF5 walks to the end whatever the
+// dataset's shape is, so each chunk of the shape is looked up instead.
+void scan_array(hid_t dset, const std::string& path, std::uint64_t cells, Scan& s) {
+  const std::vector<hsize_t>& grid = *s.grid;
+  std::vector<hsize_t> at(grid.size(), 0), offset(grid.size(), 0);
+  for (std::uint64_t cell = 0; cell < cells; ++cell) {
+    hsize_t size = 0;
+    if (H5Dget_chunk_storage_size(dset, offset.data(), &size) < 0) {
+      // HDF5 fails alike for a chunk that is not stored and an index it cannot read.
+      need(failed_in("H5D__get_chunk_storage_size"), "cannot read the chunk index of \"" + path + "\"");
+      size = 0;
+    }
+    if (size > 0) {
+      if (!s.fits(size)) return;
+      s.stored->push_back({cell, size, !s.filtered && size == s.whole});
+    }
+    for (std::size_t a = grid.size(); a-- > 0;) {
+      if (++at[a] < grid[a]) {
+        offset[a] += (*s.chunk)[a];
+        break;
+      }
+      at[a] = offset[a] = 0;
+    }
+  }
+}
+
 }  // namespace
+
+void check_filters(const DsetInfo& info, const std::string& path) { (void)filters_of(info, path); }
 
 ChunkStore::Dataset& ChunkStore::state(hid_t dset, const std::string& path,
                                        const DsetInfo& info) {
@@ -301,8 +366,14 @@ ChunkStore::Dataset& ChunkStore::state(hid_t dset, const std::string& path,
   d.filtered = !info.filters.empty();
   d.filter_ids = filters_of(info, path);
   if (cells > 0) {
-    Scan scan{&d.chunk, &d.grid, &d.stored, d.whole, d.filtered, ""};
-    const herr_t done = H5Dchunk_iter(dset, H5P_DEFAULT, scan_chunk, &scan);
+    Scan scan{&d.chunk, &d.grid, &d.stored, d.whole, d.filtered, file_bytes(dset), ""};
+    H5D_chunk_index_t index = H5D_CHUNK_IDX_BTREE;
+    herr_t done = H5Dget_chunk_index_type(dset, &index);
+    if (done >= 0 && (index == H5D_CHUNK_IDX_EARRAY || index == H5D_CHUNK_IDX_FARRAY)) {
+      scan_array(dset, path, cells, scan);
+    } else if (done >= 0) {
+      done = H5Dchunk_iter(dset, H5P_DEFAULT, scan_chunk, &scan);
+    }
     if (!scan.why.empty()) {
       throw Error("E23", "\"" + path + "\" " + scan.why, concept_path(path));
     }
@@ -341,6 +412,13 @@ void ChunkStore::give(std::vector<unsigned char>&& v) {
   if (spare_.size() < 16 && v.capacity() <= (std::size_t(64) << 20)) {
     spare_.push_back(std::move(v));
   }
+}
+
+bool ChunkStore::unwritten(hid_t dset, const std::string& path, const DsetInfo& info) {
+  const Dataset& d = state(dset, path, info);
+  std::uint64_t cells = 1;
+  for (const hsize_t g : d.grid) cells *= g;
+  return d.stored.size() < cells;
 }
 
 bool ChunkStore::stored_whole(hid_t dset, const std::string& path, const DsetInfo& info) {

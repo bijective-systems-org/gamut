@@ -65,18 +65,20 @@ For `gamut/1`, start with [your first file](../../docs/first-file.md).
 
 ## Quickstart
 
-You need Python 3.11 or later, a C++17 compiler, CMake 3.16 or later
-and HDF5 1.14 or later. See the [installation guide](../../docs/install.md)
-and the [build requirements](../../CONTRIBUTING.md). In an activated
-virtual environment at the repository root, install the package.
+You need Python 3.11 or later and a checkout of this repository for the
+example files. In an activated virtual environment, install the package.
 
 ```bash
-python -m pip install .
+python -m pip install "bijective-gamut>=3.0.0"
 ```
 
-If CMake cannot find HDF5, add `CMAKE_ARGS="-DHDF5_ROOT=/path/to/hdf5"`
-before that command. Then run the quickstart with the core the package
-installed.
+The package brings its own compiled core, so this needs no compiler. To
+build it from the checkout instead, see the
+[installation guide](../../docs/install.md) and the
+[build requirements](../../CONTRIBUTING.md).
+
+Then, at the repository root, run the quickstart with the core the
+package installed.
 
 ```bash
 lib=$(python -c "import gamut; print(gamut.library_path())")
@@ -103,6 +105,7 @@ the same shell and use `lib`.
 
 ### Use the library from C or C++
 
+You need a C++17 compiler, CMake 3.16 or later and HDF5 1.14 or later.
 Build the core and the example programs with CMake.
 
 ```bash
@@ -987,9 +990,9 @@ Each row label keeps its code width, category order and role. A time
 input names its run group when one was given. The study retains its
 generalization group. Each source dictionary must have its label's
 name and meet the [dictionary limits](SPEC.md#252-row-labels-and-groups).
-For example, a category containing `/` would be ambiguous and blocks
-migration. A title, license, source description and references can
-travel with the table.
+A category may hold only ASCII letters, digits, `_`, `-`, `.` and `+`, so one
+with a space or `/`, such as `k-omega SST`, blocks migration. A title,
+license, source description and references can travel with the table.
 
 Public notes in `/notes` retain each key and its text, int64 or float64
 value within the [limits](SPEC.md#keyed-public-notes). Empty text
@@ -1105,18 +1108,18 @@ before taking a new path. Keep inputs unchanged throughout each command.
 The receipt checks bytes. It cannot establish who produced them.
 
 Exit status 0 means success, 2 means a blocked source and 1 means a
-command or I/O error. Use a receipt only after a successful command.
-Keep a fresh path for each report too, since shell redirection can
-overwrite an existing file.
+command or I/O error. For a blocked source the command also says on
+standard error how many items are blocked. Use a receipt only after a
+successful command. Keep a fresh path for each report too, since shell
+redirection can overwrite an existing file.
 
 ## Not available
 
-The 2.3.2 packages do not include `gamut/2`. It has no
-standalone validator or VTK conversion. It reads whole files and writes
-new files. Compression, in-place updates and automatic transfer of
-`gamut/1` files are unavailable. A file from an earlier development
-build is refused. Ask the producer for a model contract and a new
-prediction.
+The 2.3.2 packages do not include `gamut/2`. It has no VTK conversion.
+It reads whole files and writes new files. Compression, in-place updates
+and automatic transfer of `gamut/1` files are unavailable. A file from an
+earlier development build is refused. Ask the producer for a model contract
+and a new prediction.
 
 Fields and mesh labels attach to sites or cells. Correspondences
 require stable sites on fixed or moving supports. Model contracts can combine

@@ -40,6 +40,11 @@ stored whole, or does not inflate to its full size, is refused (E23)
 before anything is copied from it; HDF5 trusts these sizes, and a crafted
 file could make it read or write past its own memory.
 
+The cells of a `gamut/1` mesh are checked each time they are read. A cell of
+an unknown type (E6), a cell with the wrong number of nodes, or a cell that
+names a node the mesh does not have (E10) is refused, so a program that draws
+the mesh does not look outside its points.
+
 A `gamut/1` file's portion marking is shown when the file opens, as text the core
 composes the same way in every language: line ends become line feeds, and
 each byte that is not UTF-8, each control character but the line feed and
@@ -83,14 +88,15 @@ These limits apply to `gamut/1` files.
 | groups nested inside each other | 64 levels |
 | parentheses nested in a `where` selection | 64 levels |
 
-Each refusal is rule E26, with the path of what was refused. The limits are
+Each refusal is rule E26, with the path of what was refused. A dataset of
+values that declares more chunks than its file has bytes is refused as never
+written (E20), before any of it is read. The limits are
 far above what a study needs: a field of 8 GiB is read a part at a time,
 which any of the reads in the [guide](guide/08-reading-parts.md) does. The
 [corpus](https://github.com/bijective-systems-org/gamut/tree/main/corpus) holds hostile files built to cross each limit, and
 every language is tested against them. Below the limits, validating takes
-time in proportion to what a file declares: a small file that declares two
-billion cells keeps `gamut validate` busy for about a minute before it
-reports what is wrong. To check label codes and missing results,
+time in proportion to the values a file holds, which can be many more bytes
+than the file has when they are compressed. To check label codes and missing results,
 `gamut validate` reads every value of an array of up to 2²⁶ values (about
 67 million); in a larger array it checks the structure only, and reports
 the array as unchecked (W11).
@@ -105,8 +111,8 @@ content in a study. Because the file is read whole, by `gamut info` and
 
 The HDF5 library reads a file's own bookkeeping before any code of this
 repository sees it, and a damaged or crafted file can make HDF5 itself
-fault or spin. `tools/damaged_files.py` measures this: it damages every
-valid file of the [corpus](https://github.com/bijective-systems-org/gamut/tree/main/corpus) 140 ways (truncated, with single
+fault, spin or take gigabytes of memory. `tools/damaged_files.py` measures
+this: it damages every valid file of the [corpus](https://github.com/bijective-systems-org/gamut/tree/main/corpus) 140 ways (truncated, with single
 bits flipped, or with runs of bytes zeroed), then validates each copy and
 makes every read on it, each in a child process.
 
@@ -122,8 +128,17 @@ copies of 15 files: every read returned or was refused, and validation hung
 on one copy, inside HDF5's read of a dimension-scale attribute. The core
 with 1.14.6 hangs on the same copy.
 
-These measurements cover `gamut/1` files only. HDF5 can also hang on a
-damaged `gamut/2` file.
+Version 3.0.1 corrects two faults in the HDF5 it carries, which
+`tools/build_deps.sh` builds: one that causes such a hang, where a damaged
+list of texts or references is read without end, and one where HDF5 reads
+past the end of a damaged index and can crash. Measured on 25 December 2026
+on 2380 copies of 17 files, validation hung on three copies with HDF5 2.2.0
+as released, and on none with the corrected one, and every read of them
+returned or was refused. A core built against another HDF5, as in a conda
+package, keeps both faults unless that HDF5 has corrected them.
+
+These measurements cover `gamut/1` files only. HDF5 can still have faults
+that none of these copies met, in either format.
 
 So for a file nobody vouches for, a separate process is the protection.
 Check it with `gamut validate FILE` (or `gamut info`) in a child process

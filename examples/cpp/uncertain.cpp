@@ -40,5 +40,5 @@ int main() {
   std::printf("its derivative with respect to alpha: %s\n", related.derivatives.at("alpha").c_str());
   const std::vector<double> low = study.get_scalar(related.quantiles.at(0.05));
   const std::vector<double> high = study.get_scalar(related.quantiles.at(0.95));
-  std::printf("90 %% band at 8 degrees: %.3f to %.3f\n", low.back(), high.back());
+  std::printf("90%% band at 8 degrees: %.3f to %.3f\n", low.back(), high.back());
 }

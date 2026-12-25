@@ -17,6 +17,14 @@
 #include "sha256.hpp"
 #include "writer.hpp"
 
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <shellapi.h>
+#endif
+
 namespace {
 
 namespace core = gamut_core::internal;
@@ -50,7 +58,7 @@ struct Stamp {
 
 Stamp stamp(const string& path) {
   const auto p = std::filesystem::u8path(path);
-  if (!std::filesystem::is_regular_file(p)) throw runtime_error("expected a regular file");
+  if (!std::filesystem::is_regular_file(p)) throw runtime_error("\"" + path + "\" is not a file");
   std::ifstream in(p, std::ios::binary);
   gamut_core::Sha256 hash;
   Stamp result;
@@ -283,11 +291,29 @@ void write_legacy(ex::Projection actual, const ex::LegacyPlan& source, const str
   }
 }
 
-int run(int argc, char** argv) {
-  const string command = argc > 1 ? argv[1] : "";
-  const bool inspect = command == "inspect" && argc == 3;
-  const bool lift = command == "lift" && argc == 5;
-  const bool restore = command == "restore" && argc == 7;
+// The program's arguments in UTF-8, after its own name.
+std::vector<string> arguments(int argc, char** argv) {
+#if defined(_WIN32)
+  // Those main gets are in the system's code page, which lacks most letters.
+  (void)argc;
+  (void)argv;
+  int count = 0;
+  wchar_t** wide = ::CommandLineToArgvW(::GetCommandLineW(), &count);
+  if (wide == nullptr) throw runtime_error("cannot read the command line");
+  std::vector<string> out;
+  for (int i = 1; i < count; ++i) out.push_back(std::filesystem::path(wide[i]).u8string());
+  ::LocalFree(wide);
+  return out;
+#else
+  return argc > 1 ? std::vector<string>(argv + 1, argv + argc) : std::vector<string>();
+#endif
+}
+
+int run(const std::vector<string>& args) {
+  const string command = args.empty() ? "" : args[0];
+  const bool inspect = command == "inspect" && args.size() == 2;
+  const bool lift = command == "lift" && args.size() == 4;
+  const bool restore = command == "restore" && args.size() == 6;
   if (!inspect && !lift && !restore) {
     std::cerr << "usage: exchange_migrate inspect SOURCE\n"
                  "       exchange_migrate lift SOURCE NEW_TARGET NEW_ID\n"
@@ -297,15 +323,22 @@ int run(int argc, char** argv) {
 
   core::DeliverNotices notices;
   core::Lock lock(core::hdf5_mutex());
-  const string source = argv[2];
+  const string source = args[1];
   const Stamp original = stamp(source);
-  if (restore && original.digest != argv[5]) throw runtime_error("source differs from receipt");
+  if (restore && original.digest != args[4]) throw runtime_error("source differs from receipt");
   auto plan = ex::inspect_legacy(source);
   for (const auto& item : plan.items) {
     std::cout << item.status << '\t' << field(item.path) << '\t' << field(item.attribute)
               << '\t' << field(item.detail) << '\n';
   }
-  if (!plan.projection) return 2;
+  if (!plan.projection) {   // said on the terminal too: the list above often goes to a file
+    std::size_t blocked = 0;
+    for (const auto& item : plan.items) blocked += string(item.status) == "blocked";
+    std::cerr << "exchange_migrate: " << (inspect ? "this file cannot be converted" : "nothing was written")
+              << ": " << blocked << (blocked == 1 ? " item is" : " items are")
+              << " blocked; each line marked blocked says why\n";
+    return 2;
+  }
   record("source_bytes", original);
   auto& expected = *plan.projection;
   const auto& old_id = plan.file_id;
@@ -313,15 +346,15 @@ int run(int argc, char** argv) {
             << '\t' << field(plan.created) << '\n';
   if (inspect) return 0;
 
-  const string target = argv[3];
+  const string target = args[2];
   Stamp projection;
   ex::Projection actual;
   if (restore) {
     projection = stamp(target);
-    if (projection.digest != argv[6]) throw runtime_error("target differs from receipt");
+    if (projection.digest != args[5]) throw runtime_error("target differs from receipt");
     actual = read_target(target, expected);
   }
-  const string new_id = lift ? argv[4] : layout(actual).metadata.file_id.value_or("");
+  const string new_id = lift ? args[3] : layout(actual).metadata.file_id.value_or("");
   if (new_id.empty() || new_id == old_id) throw runtime_error("the target needs its own file ID");
   std::cout << "target_id\t" << field(new_id) << '\n';
   layout(expected).metadata.file_id = new_id;
@@ -357,7 +390,7 @@ int run(int argc, char** argv) {
            back.round_widths == plan.round_widths && same(*back.projection, expected);
   };
   if (!std::cout.flush()) throw runtime_error("cannot write the migration report");
-  ex::publish_checked(lift ? target : argv[4], note, sizeof(note), write, matches);
+  ex::publish_checked(lift ? target : args[3], note, sizeof(note), write, matches);
   if (*note) std::cerr << note << '\n';
   record("target_bytes", lift ? output : projection);
   if (restore) record("copy_bytes", output);
@@ -368,7 +401,7 @@ int run(int argc, char** argv) {
 
 int main(int argc, char** argv) {
   try {
-    const int status = run(argc, argv);
+    const int status = run(arguments(argc, argv));
     if (!std::cout.flush()) {
       std::cerr << "incomplete report, check the destination before retrying\n";
       return 1;

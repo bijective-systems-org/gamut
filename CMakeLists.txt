@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(gamut VERSION 3.0.0 LANGUAGES C CXX)
+project(gamut VERSION 3.0.1 LANGUAGES C CXX)
 
 # The shared core: one C++ library behind a plain C interface, gamut/1
 # files through include/gamut/gamut.h and gamut/2 files through
@@ -134,7 +134,7 @@ if(GAMUT_BUILD_TESTS)
                         ZLIB::ZLIB Threads::Threads)
   add_test(NAME core_unit_tests COMMAND core_unit_tests
            WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
-  add_executable(core_writer_reader_tests tests/writer_reader_tests.cpp
+  add_executable(core_writer_reader_tests tests/writer_reader_tests.cpp tests/failing.cpp
                  $<TARGET_OBJECTS:gamut_core_objects>)
   target_include_directories(core_writer_reader_tests PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/include ${CMAKE_CURRENT_SOURCE_DIR}/src ${HDF5_INCLUDE_DIRS})

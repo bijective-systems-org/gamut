@@ -16,7 +16,8 @@ import numpy as np
 
 from . import _lib
 from ._lib import GamutError, b, call
-from ._study import Study, _axes, _declare_array, _declared, _label_spec, _precision, _spec, open as _open
+from ._study import (Study, _axes, _columns, _declare_array, _declare_result, _declared, _label_spec, _precision,
+                     _set_constant, _spec, open as _open)
 
 # --- dictionaries <-> core trees --------------------------------------------
 
@@ -36,6 +37,8 @@ def _fill(h: ctypes.c_void_p, prefix: str, d: Mapping[str, Any]) -> None:
     for key, value in d.items():
         if not isinstance(key, str):
             raise GamutError("E18", f"model-data keys are strings, not {key!r}")
+        if "/" in key:                            # the core would read a path into dictionaries
+            raise GamutError("E8", f"model-data key {key!r} holds a '/'; nest a dictionary instead")
         path = f"{prefix}/{key}" if prefix else key
         if value is None:
             call("gamut_tree_set_null", h, b(path))
@@ -53,6 +56,7 @@ def _fill(h: ctypes.c_void_p, prefix: str, d: Mapping[str, Any]) -> None:
         elif isinstance(value, (list, tuple)) and value and all(isinstance(x, str) for x in value):
             call("gamut_tree_set_strings", h, b(path), _lib.string_array(list(value)), len(value))
         else:
+            _lib.refuse_masked(value, path)
             try:
                 arr = np.asarray(value)
             except ValueError as e:   # a ragged list, say
@@ -63,7 +67,7 @@ def _fill(h: ctypes.c_void_p, prefix: str, d: Mapping[str, Any]) -> None:
                 if isinstance(value, (list, tuple)) or arr.ndim != 1:
                     raise GamutError("E18", f"{path}: text is stored as one list of strings, "
                                              "with no other values in it")
-                items = [str(x) for x in arr.ravel()]
+                items = _lib.label_names(arr, path)
                 call("gamut_tree_set_strings", h, b(path), _lib.string_array(items), len(items))
                 continue
             if arr.dtype == object:
@@ -77,7 +81,7 @@ def _fill(h: ctypes.c_void_p, prefix: str, d: Mapping[str, Any]) -> None:
             elif arr.dtype == np.int32:
                 code = _lib.GAMUT_INT32
             elif arr.dtype.kind in "iu":
-                arr, code = arr.astype(np.int64), _lib.GAMUT_INT64
+                arr, code = _lib.int64_exactly(arr, path), _lib.GAMUT_INT64
             elif arr.dtype == np.float64:
                 code = _lib.GAMUT_FLOAT64
             else:
@@ -126,6 +130,10 @@ def _from_tree(h: ctypes.c_void_p, prefix: str = "") -> dict[str, Any]:
 _REGISTRY: dict[str, type] = {}
 
 
+def _full_name(cls: type) -> str:
+    return f"{cls.__module__}.{getattr(cls, '__qualname__', type(cls).__qualname__)}"
+
+
 def register_model_type(cls: type) -> type:
     """Registers a model type, so that `evaluate` runs the files that name
     it; usable as a decorator. A file records the type's name and its
@@ -139,13 +147,17 @@ def register_model_type(cls: type) -> type:
     - `type`: its name in files; name it after your project, as
       `"mylab.polynomial"`.
     - `load(numbers)`: a classmethod, the model from the dictionary `save`
-      returned.
+      returned. The keys of every dictionary in it come back in
+      alphabetical order (`layer10` before `layer2`): look each number up
+      by its name, or let `save` store the list of names in their order.
     - `save()`: the model's numbers, a dictionary of numbers, text,
       booleans, NumPy arrays of booleans, int32, int64 or float64, and
       dictionaries of those.
     - `call(inputs, wanted)`: `inputs` maps each input the model reads to
       an array whose first axis is the row (rows x length for an array,
-      rows x nodes x axes for coordinates). `wanted` lists what to return,
+      rows x nodes x axes for coordinates). A label comes as its codes,
+      int64, counted from 0 in the order of its categories in the model
+      file, never as names. `wanted` lists what to return,
       each item one of `(output, "values")`, `(output, "std")`,
       `(output, "quantile", q)` or `(output, "derivative", name)`. It
       returns a dictionary keyed by output, each entry holding what was
@@ -153,13 +165,21 @@ def register_model_type(cls: type) -> type:
       Values are a value per row for a scalar and rows x nodes (or cells)
       for a field; a std, a quantile or a derivative has the shape of its
       values, except a scalar's derivative with respect to "coordinates",
-      rows x nodes x axes."""
+      rows x nodes x axes.
+
+    A name registered again stands for the new class from then on. When
+    that class is another one, not the same class defined again, a warning
+    names both."""
     name = getattr(cls, "type", None)
     if not isinstance(name, str) or not name:
         raise GamutError("", "a model type has a class attribute `type`, its name")
     for method in ("load", "call", "save"):
         if not callable(getattr(cls, method, None)):
             raise GamutError("", f"a model type provides {method}")
+    old, new = _full_name(_REGISTRY.get(name, cls)), _full_name(cls)
+    if old != new:                       # equal when a notebook cell that defines it runs again
+        warnings.warn(f"the model type {name!r} was {old} and is now {new}: evaluate uses {new} for every "
+                      "file that names it. Give each class a `type` of its own", stacklevel=2)
     _REGISTRY[name] = cls
     return cls
 
@@ -174,17 +194,19 @@ class ModelFile(Study):
         """Stores a model: `id` is the name the results give as their
         "model"; `model` any object with a `type` name and a `save()`
         method, registered or not; `inputs` the parameters, arrays, labels
-        or "coordinates" it reads. The file keeps the numbers `model.save()`
-        returns; `repr` is an optional one-line description."""
+        or "coordinates" it reads (one alone may be given as its name). The
+        file keeps the numbers `model.save()` returns; `repr` is an optional
+        one-line description."""
         numbers = model.save()
         if not isinstance(numbers, Mapping):
             raise GamutError("E18", f"{id}: save() gave {type(numbers).__name__}; it returns a "
                                      "dictionary of model data")
         handle = _to_tree(numbers)
         try:
-            names = list(inputs)
-            call("gamut_add_model", self._handle(), b(id), b(model.type), _lib.string_array(names),
-                 len(names), handle, b(repr or ""))
+            names = _lib.texts(inputs)
+            with self._turn:
+                call("gamut_add_model", self._handle(), b(id), b(model.type), _lib.string_array(names),
+                     len(names), handle, b(repr or ""))
         finally:
             _lib._lib.gamut_tree_free(handle)
 
@@ -215,16 +237,17 @@ def create_model(path: str, *, writer: str, parameters: Mapping[str, Any] | None
       computes it, as `{"cl": {"units": "1", "model": "fit", "output": "cl"}}`.
       A spread or a derivative is declared as in `create` ("of",
       "statistic", "with_respect_to"), and the model's `call` is asked for
-      it.
+      it. One may give its own "precision" and "round_bits".
     - `trained_on`: the file_id (`study.describe()["file_id"]`) of each
-      study the model was fitted on.
+      study the model was fitted on; one alone may be given as text.
     - `portion_marking`: a marking the model's author set, as free text;
       `evaluate` copies it into every answer file.
 
     Then `add_model(id, model, inputs)` stores each model: an object with a
     `type` name and a `save` method. The file keeps the numbers `save`
     returns, never code; a program that evaluates the file registers the
-    type first, with `register_model_type`. Closing refuses a
+    type first, with `register_model_type`. A dictionary's keys are kept in
+    alphabetical order, not in the order `save` gave them. Closing refuses a
     file with no model, or a result whose model was never added.
 
     The whole pattern, with a model type of one's own:
@@ -272,10 +295,10 @@ def create_model(path: str, *, writer: str, parameters: Mapping[str, Any] | None
             if value is not None:
                 call("gamut_set_attribute", handle, b(key), b(value))
         if trained_on:
-            call("gamut_set_attribute", handle, b("trained_on"), b(" ".join(trained_on)))
+            call("gamut_set_attribute", handle, b("trained_on"), b" ".join(map(b, _lib.texts(trained_on))))
         for name, value in (labels or {}).items():
             spec = _label_spec(value)
-            cats = list(spec.get("categories", []))
+            cats = _lib.texts(spec.get("categories", []))
             call("gamut_declare_label", handle, b(name), b(spec.get("role", "categorical")),
                  _lib.string_array(cats), len(cats))
         for name, value in (parameters or {}).items():
@@ -291,33 +314,13 @@ def create_model(path: str, *, writer: str, parameters: Mapping[str, Any] | None
             call("gamut_declare_coordinates", handle, b(coordinates.get("units")),
                  _precision(coordinates.get("precision")), int(coordinates.get("axes", 3)),
                  b(coordinates.get("model", "")), b(coordinates.get("output", "")))
-
-        def declare(name: str, spec: dict, where: str) -> None:
-            q = spec.get("q")
-            call("gamut_declare_result", handle, b(name), b(where), b(spec.get("units")),
-                 _precision(spec.get("precision")), b(spec.get("of", "")),
-                 b(spec.get("statistic", "")), 0 if q is None else 1, float(q or 0.0),
-                 b(spec.get("method", "")), b(spec.get("with_respect_to", "")),
-                 b(spec.get("axis", "")), b(spec.get("vector", "")), -1,
-                 b(spec.get("model", "")), b(spec.get("output", "")))
-
         for name, value in (scalars or {}).items():
-            declare(name, _spec(value, "units"), "scalar")
+            _declare_result(handle, name, _spec(value, "units"), "scalar")
         for name, value in (fields or {}).items():
             spec = _spec(value, "units")
-            declare(name, spec, spec.get("at", "node"))
+            _declare_result(handle, name, spec, spec.get("at", "node"))
         for name, value in (constants or {}).items():
-            number, units = value
-            if isinstance(number, np.ndarray) and number.ndim == 0:
-                number = number[()]                     # its NumPy scalar
-            if isinstance(number, np.float32):
-                call("gamut_set_constant", handle, b(name), b(units), _lib.GAMUT_FLOAT32, float(number), 0)
-            elif isinstance(number, (int, np.integer)) and not isinstance(number, (bool, np.bool_)):
-                call("gamut_set_constant", handle, b(name), b(units), _lib.GAMUT_INT64, 0.0,
-                     _lib.int64_value(number, name))
-            else:
-                call("gamut_set_constant", handle, b(name), b(units), _lib.GAMUT_FLOAT64,
-                     float(number), 0)
+            _set_constant(handle, name, value)
     except BaseException:
         # A half-declared file is not wanted; the declaration error stands.
         study._abandon(remove=True)
@@ -370,10 +373,15 @@ def _run(m: Study, ev: ctypes.c_void_p, model_id: str, cls: type, inputs: list[s
     wanted = [(o, "quantile", float(y)) if k == "quantile" else (o, k, y) if k == "derivative" else (o, k)
               for o, k, y in zip(outputs, kinds, keys)]
     result = model.call(given, wanted)
+    shape_of = "call returns a dictionary keyed by output, as {\"cl\": {\"values\": ...}}"
+    if not isinstance(result, Mapping):
+        raise GamutError("", f"the model {model_id} gave {type(result).__name__}; {shape_of}")
     for (o, k, y), ask in zip(zip(outputs, kinds, keys), wanted):
         record = result.get(o)
         if record is None:
             raise GamutError("", f"the model {model_id} gave no output {o}")
+        if not isinstance(record, Mapping):
+            raise GamutError("", f"the model {model_id} gave {type(record).__name__} for {o}; {shape_of}")
         if k == "values":
             values = record.get("values")
         elif k == "std":
@@ -383,8 +391,11 @@ def _run(m: Study, ev: ctypes.c_void_p, model_id: str, cls: type, inputs: list[s
         else:
             values = record.get("derivatives", {}).get(y)
         if values is None:
-            raise GamutError("", f"the model {model_id} gave no {k} for {o}")
-        arr = _lib.as_array(values)
+            asked = {"quantile": f"quantile {ask[-1]}", "derivative": f"derivative by {y}"}.get(k, k)
+            text = [q for q in record.get("quantiles", {}) if isinstance(q, str)] if k == "quantile" else []
+            hint = f"; quantiles are keyed by q as a number, not as text such as {text[0]!r}" if text else ""
+            raise GamutError("", f"the model {model_id} gave no {asked} for {o}{hint}")
+        arr = _lib.as_array(values, f"the model {model_id}'s {k} for {o}")
         shape = (ctypes.c_int64 * arr.ndim)(*arr.shape)
         call("gamut_evaluation_answer_array", ev, b(model_id), b(o), b(k), b(y), _lib.dtype_code(arr),
              arr.ctypes.data_as(ctypes.c_void_p), arr.size, arr.ndim, shape)
@@ -396,24 +407,32 @@ def evaluate(model_path: str, inputs: Mapping[str, Any], path: str | None = None
     returns the resulting data file, open to read. An explicit `path` must
     not exist. `inputs` maps each
     parameter to values and each label to names from the model file's
-    table, all of one length; `coordinates` (rows x nodes x axes) when a
-    model reads geometry the file does not store.  An array is given as
-    rows x length.  Register each required type with `register_model_type`.
+    table, all of one length.  An array is given as rows x length.  Values
+    are in the units the model file declares (`describe(name)["units"]`);
+    nothing converts them. `coordinates` (rows x nodes x axes) are for a
+    model that reads `coordinates`, to predict on geometry the file does
+    not store.  Register each required type with `register_model_type`.
     A missing type is reported by name before any evaluator runs. An
     input outside a parameter's bounds is evaluated, with a warning (W4),
     and the answer's `outside(name)` says how far each row lies outside.
     Without `path` the data file is temporary and removed when closed:
     read it in a `with` block, or give `path` to keep it."""
+    inputs = _columns(inputs)
     with _open(model_path) as m:
         labels, params = set(m.names("labels")), set(m.names("parameters"))
         arrays = set(m.names("arrays"))
-        first = next(iter(inputs.values()), coordinates)
+        # The rows are counted on a parameter or a label: one run's array may be a plain vector.
+        first = next((v for k, v in inputs.items() if k in labels | params),
+                     next(iter(inputs.values()), coordinates))
         n = len(np.atleast_1d(np.asarray(first))) if first is not None else 0
         # The core checks the inputs and writes the answer; this layer
         # converts values and calls each model's registered type.
         out_path, temporary, directory = path, path is None, None
         if temporary:
-            directory = tempfile.TemporaryDirectory(prefix="gamut-evaluate-")
+            # Python empties the folder of an answer never closed as it ends,
+            # before the answer lets go of its file, which Windows refuses:
+            # the answer removes both.
+            directory = tempfile.TemporaryDirectory(prefix="gamut-evaluate-", ignore_cleanup_errors=True)
             out_path = os.path.join(directory.name, "result.gamut")
         ev = ctypes.c_void_p()
         try:
@@ -421,7 +440,8 @@ def evaluate(model_path: str, inputs: Mapping[str, Any], path: str | None = None
                 call("gamut_evaluation_begin_external", m._handle(), n, b(out_path), ctypes.byref(ev))
                 for name, given in inputs.items():
                     if name in labels:
-                        names = [str(x) for x in np.atleast_1d(np.asarray(given))]
+                        names = _lib.label_names(given if _lib.iterable(given) else [given], name,
+                                                  m.categories(name))
                         call("gamut_evaluation_names", ev, b(name), _lib.string_array(names), len(names))
                     elif name in arrays:
                         int64 = m.describe(name).get("dtype") == "int64"

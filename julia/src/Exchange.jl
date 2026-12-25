@@ -418,13 +418,19 @@ function reason_codes(reasons, values, what)
     return GamutFile.c_order(reasons)
 end
 
-function spans_of(spans)
+function spans_of(spans, dimensions)
     keep, out = String[], CSpan[]
     spans === nothing && return keep, out
     for (d, r) in (spans isa NamedTuple ? pairs(spans) : spans)
         r isa AbstractUnitRange{<:Integer} ||
             throw(GamutError("", "span $(repr(d)): a range of 1-based positions is required, not $(repr(r))"))
         name = cs(d isa Symbol ? String(d) : d)   # NamedTuple keys are symbols
+        # In the positions given: the core's refusal would count from 0.
+        for (role, dimension, extent) in dimensions
+            dimension == name && role in ("sites", "cells", "axis") && !isempty(r) &&
+                !(1 <= first(r) && last(r) <= extent) &&
+                throw(GamutError("", "span $name: positions $r given, 1:$extent are stored"))
+        end
         push!(keep, name)
         push!(out, CSpan(pointer(name), int64(first(r), "span $name") - 1, length(r)))
     end
@@ -831,6 +837,7 @@ function tree(numbers::AbstractDict, what)
     t = out[]
     try
         for (key, a) in numbers
+            GamutFile.one_key(key)
             a isa AbstractArray && ndims(a) >= 1 && eltype(a) in (UInt8, Int32, Int64, Float64) ||
                 throw(GamutError("", "$what numbers $(repr(key)): an array of UInt8, Int32, Int64 or " *
                                      "Float64 is required, not $(typeof(a)); nothing is converted"))
@@ -1319,7 +1326,7 @@ function read_block(s::Study, name, how::Symbol, on, rows, spans)
     i = find(s, QUANTITIES, name)
     T = type_at(s, i)
     extents = zeros(Int64, rank_of(s, i))
-    keep, chosen = spans_of(spans)
+    keep, chosen = spans_of(spans, describe(s, name).dimensions)
     packed = how === :changing || how === :changing_cells
     function copy_block(values, n_values, reasons, n_reasons, ids, n_ids, offsets, n_offsets)
         if how === :cells

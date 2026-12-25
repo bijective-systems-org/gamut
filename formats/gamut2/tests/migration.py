@@ -99,6 +99,10 @@ def refused(*args, target=None, code=1, message=None):
     if message is not None:
         check(message in shown, shown)
     check(code != 2 or not receipt, f"{shown}; blocked source printed {sorted(receipt)}")
+    if code == 2:   # said on standard error too, since the list often goes to a file
+        blocked = sum(s == "blocked" for s, *_ in items)
+        check(f": {blocked} item{' is' if blocked == 1 else 's are'} blocked; each line marked "
+              "blocked says why" in shown, shown)
     if target:
         check((stamp(target) if target.exists() else None) == before, f"{shown}; {target} touched")
     return {p for s, p, _, _ in items if s == "blocked"}
@@ -242,18 +246,18 @@ def storage_limits(old):
         with h5py.File(copy) as f:
             check(text(f.attrs["portion_marking"]) == "X" * 65488, "truncated marking")
             check(f["lift"].shape == (0,), "empty column changed")
+        # The column of the second is of no standard type, so not gamut/1's either.
         for name, size, custom, where in [("large", 65489, False, b"/"),
                                           ("bias", 12, True, b"/lift")]:
             path = root / (name + ".nc")
             external_table(path, old, size, custom=custom)
-            check(gamut.validate(str(path)).ok, "fixture must pass legacy validation")
+            check(gamut.validate(str(path)).ok != custom, f"legacy validation of {name}")
             check(where in refused("inspect", path, code=2), name)
 
 
 def projection_limits(root):
-    # All are readable as gamut/1. A scale can hold more than positions,
-    # and the legacy reader can convert another numeric encoding.
-    for case in ("positions", "categories", "fill", "encoding"):
+    # All are readable as gamut/1. A scale can hold more than positions.
+    for case in ("positions", "categories", "fill"):
         source, target = root / (case + ".gamut"), root / (case + ".nc")
         with gamut.create(str(source), writer=WRITER,
                           parameters={"x": {"units": "m", "lower": 0., "upper": 1.}},
@@ -270,7 +274,7 @@ def projection_limits(root):
             elif case == "categories":
                 f["category_run"][:] = [10., 20.]
                 expected = {(b"/category_run", b"")}
-            elif case == "fill":
+            else:
                 key = "gamut_wall_d1"
                 dim = f["wall"].dims[1]
                 dim.detach_scale(f[key])
@@ -279,17 +283,6 @@ def projection_limits(root):
                 scale.make_scale(key)
                 dim.attach_scale(scale)
                 expected = {(b"/gamut_wall_d1", b"")}
-            else:
-                dtype = h5py.h5t.IEEE_F64LE.copy()
-                dtype.set_ebias(1022)
-                space = h5py.h5s.create(h5py.h5s.SCALAR)
-                for name, key in (("x", "lower"), ("x", "upper"), ("low", "q")):
-                    value = np.array(f[name].attrs[key], dtype="<f8")
-                    del f[name].attrs[key]
-                    attr = h5py.h5a.create(f[name].id, key.encode(), dtype, space)
-                    attr.write(value)
-                    attr.close()
-                expected = {(b"/x", b"lower"), (b"/x", b"upper"), (b"/low", b"q")}
 
         before = stamp(source)
         status, _ = inspected(source)
@@ -434,6 +427,8 @@ def grouped_runs(root):
         f.add_run({"kind": "a/b"})
     check(b"/categories/kind" in refused("inspect", unsupported, code=2),
           "slash in one name cannot become two categories")
+    detail = details(unsupported)[b"/categories/kind"]
+    check("a/b" in detail and "(gamut/2 rule X" in detail, f"no reason given: {detail}")
 
 
 def observation_warnings(root):
@@ -648,7 +643,9 @@ def point_sets(root):
         with h5py.File(other, "r+") as f:
             f.move("/mesh/node_fields/cp", path)
         before = stamp(other)
-        check(path.encode() in inspected(other)[1], "unwritable field name " + field)
+        # gamut/1 itself refuses a field called coordinates (E8).
+        blocked = refused("inspect", other, code=2) if field == "coordinates" else inspected(other)[1]
+        check(path.encode() in blocked, "unwritable field name " + field)
         refused("lift", other, out, NEW_ID, code=2, target=out)
         check(stamp(other) == before, "field was renamed")
 
@@ -1192,7 +1189,8 @@ def fixed_mesh(root):
 
 
 def tables():
-    with tempfile.TemporaryDirectory() as tmp:
+    # A folder's name in letters that a Windows code page lacks.
+    with tempfile.TemporaryDirectory(prefix="Zürich 東京 ") as tmp:
         d = Path(tmp)
         src, src2, target, copy = d / "source.nc", d / "other.nc", d / "target.nc", d / "copy.nc"
         make(src)

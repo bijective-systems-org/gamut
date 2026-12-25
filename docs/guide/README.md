@@ -26,12 +26,12 @@ run or a model that takes fields as inputs, see
 
 The code on each page comes from a complete program in the Gamut source.
 [Install Gamut](../install.md) for your language first, then get the source
-from the tag that matches the installed version. For 3.0.0, extract the
-[ZIP archive](https://github.com/bijective-systems-org/gamut/archive/refs/tags/v3.0.0.zip)
+from the tag that matches the installed version. For 3.0.1, extract the
+[ZIP archive](https://github.com/bijective-systems-org/gamut/archive/refs/tags/v3.0.1.zip)
 or clone the tag.
 
 ```bash
-git clone --depth 1 --branch v3.0.0 https://github.com/bijective-systems-org/gamut.git gamut-3.0.0
+git clone --depth 1 --branch v3.0.1 https://github.com/bijective-systems-org/gamut.git gamut-3.0.1
 ```
 
 Keep the source folder whole. Some programs use helper files beside them,
@@ -49,7 +49,7 @@ On macOS or Linux:
 ```bash
 mkdir run_table
 cd run_table
-GAMUT_SOURCE="/path/to/gamut-3.0.0"
+GAMUT_SOURCE="/path/to/gamut-3.0.1"
 ```
 
 In PowerShell on Windows:
@@ -57,7 +57,7 @@ In PowerShell on Windows:
 ```powershell
 mkdir run_table
 cd run_table
-$GAMUT_SOURCE = "C:\path\to\gamut-3.0.0"
+$GAMUT_SOURCE = "C:\path\to\gamut-3.0.1"
 ```
 
 The Julia, C++ and Rust commands also use `GAMUT_CORE`, the extracted
@@ -82,7 +82,7 @@ Make the empty folder MATLAB's current folder. Add the programs to the path
 and call one by name, which leaves the current folder unchanged.
 
 ```matlab
-addpath('/path/to/gamut-3.0.0/examples/matlab')
+addpath('/path/to/gamut-3.0.1/examples/matlab')
 run_table
 ```
 

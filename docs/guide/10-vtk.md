@@ -6,10 +6,14 @@ Install it with `python -m pip install "bijective-gamut[vtk]"`.
 Export writes one `.vtu` file per run with geometry, fields and mesh
 labels. Two tables describe the parameters, run labels and units.
 Use a new output folder. Export can replace files with matching names.
+On Windows, `_` takes the place of a character that no file name there
+can hold, such as the colon in `M0.8:a2`.
 
-Keep the original study. Scalar results, input arrays, constants,
-prediction attribution and distribution markings do not travel with
-the export. Check the marking before sharing the VTK files.
+Keep the original study. Scalar results, input arrays, constants, the
+names of a mesh label's codes (its zones), relations between results,
+bounds, run ids, prediction attribution and distribution markings do not
+travel with the export, which reports the main ones. Integer parameters
+come back as float64. Check the marking before sharing the VTK files.
 
 ## From the command line
 
@@ -27,7 +31,10 @@ for you to fill in, and stops:
 - `fields.csv`: the units of each array, and of the coordinates.
 
 Once they are filled in, the same command writes the study. Every problem
-it finds is listed at once, with the file it concerns.
+it finds is listed at once, with the file it concerns. Both tables are
+UTF-8. `--parameters` and `--fields` name tables kept elsewhere.
+`parameters.csv` names each file by its path from the folder imported or,
+for a file inside that folder, from the table.
 
 ## From Python
 
@@ -59,15 +66,32 @@ written back: ['run_000.vtu', 'run_001.vtu', 'run_002.vtu']
   label. An optional `role` line under the units says otherwise:
   `condition`, `design`, `time`, `group`, `status`.
 - A parameter with the role `time` and one `group` label make a set of
-  transient runs ([time series](05-time-series.md)).
+  transient runs ([time series](05-time-series.md)). Without a group label
+  the files are the steps of one run, each at a time of its own.
 - An array of three components becomes a vector of three fields (`U_x`,
-  `U_y`, `U_z`), declared as one vector.
-- An integer array becomes a mesh label, such as a zone or a patch; on one
-  mesh it must be the same in every run.
+  `U_y`, `U_z`), declared as one vector. Export writes zeros for an axis
+  the vector has no component along (x and y alone stay two components),
+  and calls a vector `U_vector` when another array is called `U`.
+- An integer array, one value per node or cell, becomes a mesh label, such
+  as a zone or a patch; on one mesh it must be the same in every run.
+- An array's name becomes a name in the study, which holds no spaces:
+  rename an array such as `Static Pressure` in the VTK files, or skip it.
+- A file VTK cannot read whole, such as an incomplete copy, is refused.
+- Results with one value per run, such as a drag coefficient, and VTK's
+  field data are not imported: leave such columns out of
+  `parameters.csv`. They cannot be added to the study later. To keep them,
+  write the study in Python instead: declare them as `scalars` in
+  `gamut.create`, and give `add_run` the arrays of
+  `from_pyvista(pyvista.read(file))` for each file.
 - Runs with the same cells share [one mesh](02-one-mesh.md), its geometry
   stored once if it never moves and once per run if it does.
 - Runs with different cells, each meshed on its own, keep a mesh each: a
-  [changing mesh](04-changing-meshes.md), read one run at a time.
+  [changing mesh](04-changing-meshes.md), read one run at a time. So do
+  point clouds that differ in their number of points.
+- Files that all hold the same mesh make a one-mesh study, and a folder
+  of one run always does. `gamut append` refuses to add such a study to a
+  study of changing meshes: import its runs together with others, or add
+  them with `from_pyvista` in Python.
 
 ## Notes
 

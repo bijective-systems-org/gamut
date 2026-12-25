@@ -25,6 +25,7 @@ is valid only while its owner is.
 
 from __future__ import annotations
 
+import copyreg
 import ctypes as C
 import os
 from typing import NamedTuple, Self
@@ -87,6 +88,9 @@ class Correspondence(NamedTuple):
 
 
 class Cells(NamedTuple):
+    """A mesh's cells: cell k has the VTK type types[k] and the sites
+    node_ids[offsets[k]:offsets[k + 1]], in order."""
+
     ids: np.ndarray
     types: np.ndarray
     offsets: np.ndarray
@@ -160,6 +164,7 @@ class Expected(NamedTuple):
 
     @property
     def shape(self) -> tuple[int, ...]:
+        """The shape the answer's values have."""
         return tuple(extent for _, _, extent in self.dimensions)
 
 
@@ -402,6 +407,12 @@ def safe(text: str | bytes) -> str:
     return "".join(chr(b) if 0x20 <= b < 0x7F and b != 0x5C else f"\\x{b:02X}" for b in data)
 
 
+def safe_message(text: str | bytes) -> str:
+    """A refusal as `safe` shows it, but for the backslashes, which a Windows
+    path in it needs to be read."""
+    return safe(text).replace("\\x5C", "\\")
+
+
 class ExchangeError(Exception):
     """A call the library refused: the gamut/2 rule ("P2") when one applies,
     the path of what it refuses ("quantity/T_left"), and its message."""
@@ -413,7 +424,12 @@ class ExchangeError(Exception):
         self.message = err.message.decode("utf-8", "replace")
         where = (f" [{safe(err.rule)}]" if err.rule else "") + (
             f" at {safe(err.path)}" if err.path else "")
-        super().__init__(f"{call}{where}: {safe(err.message)}")
+        super().__init__(f"{call}{where}: {safe_message(err.message)}")
+
+    def __reduce__(self) -> tuple:
+        # Exception rebuilds by calling the class with the one text it holds,
+        # so a refusal in a worker process would not reach its parent.
+        return copyreg.__newobj__, (type(self), *self.args), self.__dict__
 
 
 def _optional_text(value: str | None, what: str) -> bytes | None:
@@ -455,13 +471,25 @@ def _notes(entries: dict[str, str | int | float]):
     return (_Note * len(entries))(*(entry(k, v) for k, v in entries.items()))
 
 
+def _not_plain(a, what: str, *dtypes: str) -> TypeError:
+    """The refusal of what is not a plain array of one of these types."""
+    given = f"an array of {a.dtype}" if type(a) is np.ndarray else (
+        f"a {type(a).__module__}.{type(a).__name__}".replace("a builtins.", "a "))
+    if isinstance(a, np.ma.MaskedArray):
+        advice = "a mask would be dropped: give missing values by their reason codes, a uint8 array"
+    else:
+        whole = getattr(getattr(a, "dtype", None), "kind", "") in ("i", "u", "b")
+        to = "int64" if whole and "int64" in dtypes else dtypes[-1]
+        advice = f"nothing is converted here; numpy.asarray(x, numpy.{to}) makes one"
+    wanted = " or ".join(filter(None, [", ".join(dtypes[:-1]), dtypes[-1]]))
+    return TypeError(f"{what}: a plain numpy.ndarray of native {wanted} is required, not {given} ({advice})")
+
+
 def _array(a: np.ndarray, dtype: type, ndim: int, what: str) -> np.ndarray:
     # Exactly ndarray: a subclass may carry meaning the raw buffer does not,
     # such as a masked array's mask, which would be dropped silently.
     if type(a) is not np.ndarray:
-        raise TypeError(f"{what}: a plain numpy.ndarray is required, not "
-                        f"{type(a).__module__}.{type(a).__name__} (a mask would be "
-                        "dropped, give reason codes as their own uint8 array)")
+        raise _not_plain(a, what, np.dtype(dtype).name)
     if a.dtype != np.dtype(dtype):
         raise TypeError(f"{what}: dtype {a.dtype} given, native {np.dtype(dtype)} required "
                         "(nothing is converted)")
@@ -481,13 +509,13 @@ def _points(name, site_ids, points):
 
 def _dtype_code(name, values):
     if type(values) is not np.ndarray or values.dtype not in _TYPES.values():
-        raise TypeError(f"{name}: expected a native float32, int64 or float64 array")
+        raise _not_plain(values, name, "float32", "int64", "float64")
     return next(k for k, t in _TYPES.items() if t == values.dtype)
 
 
 def _code_dtype(name, codes):
     if type(codes) is not np.ndarray or codes.dtype not in _CODES.values():
-        raise TypeError(f"{name}: expected a native int32 or int64 array")
+        raise _not_plain(codes, name, "int32", "int64")
     dtype = next(k for k, t in _CODES.items() if t == codes.dtype)
     _array(codes, _CODES[dtype], 1, name)
     return dtype
@@ -652,6 +680,8 @@ class Library:
         try:
             for key, a in numbers.items():
                 what = f"numbers {key}"
+                if isinstance(key, str) and "/" in key:   # a path into dictionaries to the core
+                    raise ValueError(f"{what}: a key holds no '/'")
                 if type(a) is not np.ndarray or a.dtype not in _NUMBERS:
                     raise TypeError(f"{what}: a native uint8, int32, int64 or float64 array "
                                     "is required")
@@ -665,6 +695,7 @@ class Library:
         return h.value
 
     def new_study(self) -> Study:
+        """An empty study to build."""
         h = _H()
         self.call("gamut_exchange_new", C.byref(h))
         return Study(self, h)
@@ -733,6 +764,14 @@ class _Handle:
         return self._h
 
 
+def _study(value, what: str) -> C.c_void_p:
+    """The handle of a study given to another call."""
+    if not isinstance(value, Study):
+        raise TypeError(f"{what}: a study of gamut.exchange is required (new_study or open_study), "
+                        f"not a {type(value).__module__}.{type(value).__name__}")
+    return value.handle
+
+
 class Study(_Handle):
     """One in-memory study. A contract's layout or a request's inputs
     give a read-only view of the study held by that owner."""
@@ -741,6 +780,7 @@ class Study(_Handle):
 
     @property
     def handle(self) -> C.c_void_p:
+        """The library's handle, valid until this study is released."""
         return self._live()
 
     def _call(self, name: str, *args) -> _Error:
@@ -754,19 +794,28 @@ class Study(_Handle):
         self._call("gamut_exchange_set_notes", notes, len(notes))
 
     def set_text(self, key: str, value: str | None) -> None:
+        """Set one text of the file, or remove it with None. key is
+        "file_id", "title", "license", "source", "references", "note" or
+        "marking"."""
         self._call("gamut_exchange_set_text", _text(key, "key"),
                    None if value is None else _text(value, key))
 
     def set_revision(self, revision: int, parent: int | None = None) -> None:
+        """Number this study, from 1, under its file_id, which is set first;
+        parent is the earlier revision it derives from."""
         self._call("gamut_exchange_set_revision", _int64(revision, "revision"),
                    0 if parent is None else 1, 0 if parent is None else _int64(parent, "parent"))
 
     def set_rows(self, ids: np.ndarray) -> None:
+        """The int64 row IDs, unique and not negative, in row order. Set them
+        before any quantity, row label, or moving or changing support."""
         _array(ids, np.int64, 1, "row IDs")
         self._call("gamut_exchange_set_rows", _i64p(ids), ids.size)
 
     def add_support(self, name: str, units: str, site_ids: np.ndarray,
                     points: np.ndarray) -> None:
+        """A fixed support: int64 site IDs and float64 points
+        [sites, dimensions], one, two or three coordinates per site."""
         _array(site_ids, np.int64, 1, f"{name} site IDs")
         _points(name, site_ids, points)
         self._call("gamut_exchange_add_support_nd", _text(name, "name"), _text(units, "units"),
@@ -868,7 +917,10 @@ class Study(_Handle):
     def add_typed_quantity(self, name: str, units: str, values: np.ndarray,
                            axes: tuple[str, ...] = (), support: str | None = None,
                            reasons: np.ndarray | None = None) -> None:
-        """Supply native float32, int64 or float64 values per row or per node."""
+        """Supply native float32, int64 or float64 values per row or per node.
+        reasons, when given, is uint8 of the same shape: 0 where the value is
+        present, and beside a missing float, which is NaN, 1 (not observed),
+        2 (failed), 3 (withheld) or 4 (unspecified)."""
         self._add_values(name, units, values, axes, support, reasons, _dtype_code(name, values))
 
     def add_cell_quantity(self, name: str, units: str, values: np.ndarray, support: str,
@@ -978,8 +1030,10 @@ class Study(_Handle):
         _array(values, _TYPES[code], len(want), name)
         if values.shape != want:
             shown = ", ".join(_ROLES[r] for r in roles[:rank.value])
+            why = ("this study has no rows: call set_rows first, or give zero rows in a contract's layout"
+                   if _ROLES[roles[0]] == "row" and not self.row_count() else "nothing is reshaped")
             raise ValueError(f"{name}: shape {values.shape} given, {want} required for "
-                             f"{shown} (nothing is reshaped)")
+                             f"{shown} ({why})")
         if reasons is not None:
             _array(reasons, np.uint8, len(want), f"{name} reasons")
             if reasons.shape != values.shape:
@@ -992,8 +1046,14 @@ class Study(_Handle):
 
     def declare_input(self, name: str, role: str | None,
                       bounds: tuple[float, float] | None = None) -> None:
-        """Declare an existing input, or clear its declaration with role=None."""
-        lo, hi = (0.0, 0.0) if bounds is None else bounds
+        """Declare an existing input: role "design", "condition" or "time", and
+        optionally its (lower, upper) bounds, both of them, in its units.
+        role=None clears the declaration."""
+        try:
+            lo, hi = map(C.c_double, (0.0, 0.0) if bounds is None else bounds)
+        except (TypeError, ValueError):
+            raise TypeError(f"{name}: bounds are two numbers, (lower, upper), or None for no "
+                            f"bounds, not {bounds!r}") from None
         self._call("gamut_exchange_declare_input", _text(name, "name"),
                    None if role is None else _text(role, "role"), bounds is not None, lo, hi)
 
@@ -1009,7 +1069,9 @@ class Study(_Handle):
         return None
 
     def add_row_label(self, name: str, role: str, categories: list[str], codes: np.ndarray) -> None:
-        """One code per row, each indexing the supplied list of categories."""
+        """One code per row, int32 or int64, each indexing the supplied list
+        of categories from 0. role is "group", "categorical", "split" or
+        "status"."""
         dtype = _code_dtype(name, codes)
         entries = _names(categories, "categories")
         self._call("gamut_exchange_add_row_label", _text(name, "name"), _text(role, "role"),
@@ -1074,19 +1136,27 @@ class Study(_Handle):
                 dtype.value, size.value)
 
     def set_generalisation_group(self, label: str | None) -> None:
+        """Name the row label of role "group" whose groups a fair test holds
+        out whole, or clear it with None."""
         self._call("gamut_exchange_set_generalisation_group",
                    None if label is None else _text(label, "label"))
 
     def generalisation_group(self) -> str | None:
+        """The row label whose groups a fair test holds out whole, or None."""
         present, label = C.c_int(), C.create_string_buffer(NAME_SIZE)
         self._call("gamut_exchange_get_generalisation_group", C.byref(present), label, NAME_SIZE)
         return label.value.decode("utf-8") if present.value else None
 
     def set_run_group(self, name: str, label: str | None) -> None:
+        """Name the row label of role "group" that says which run each row of
+        a time input belongs to, or clear it with None. Declare the input's
+        role "time" first."""
         self._call("gamut_exchange_set_run_group", _text(name, "name"),
                    None if label is None else _text(label, "label"))
 
     def run_group(self, name: str) -> str | None:
+        """The row label that says which run each row of a time input belongs
+        to, or None."""
         present, label = C.c_int(), C.create_string_buffer(NAME_SIZE)
         self._call("gamut_exchange_quantity_run_group", self._find(QUANTITIES, name),
                    C.byref(present), label, NAME_SIZE)
@@ -1108,7 +1178,7 @@ class Study(_Handle):
         publication ("" when it has none); a failure raises and publishes
         nothing."""
         appended = _I64(-1)
-        err = self._call("gamut_exchange_create_revision", batch.handle,
+        err = self._call("gamut_exchange_create_revision", _study(batch, "batch"),
                          _int64(revision, "revision"), _path(path), C.byref(appended))
         return appended.value, err.message.decode("utf-8", "replace")
 
@@ -1173,6 +1243,8 @@ class Study(_Handle):
         return result
 
     def text(self, key: str) -> str | None:
+        """One text of the file, or None when it has none. key is "file_id",
+        "title", "license", "source", "references", "note" or "marking"."""
         buf = C.create_string_buffer(TEXT_SIZE)
         length, present = _SZ(), C.c_int()
         self._call("gamut_exchange_get_text", _text(key, "key"), buf, TEXT_SIZE,
@@ -1180,17 +1252,20 @@ class Study(_Handle):
         return buf.raw[: length.value].decode("utf-8") if present.value else None
 
     def revision(self) -> tuple[int | None, int | None]:
+        """(revision, parent revision), each None when not given."""
         has, rev, has_parent, parent = C.c_int(), _I64(), C.c_int(), _I64()
         self._call("gamut_exchange_get_revision", C.byref(has), C.byref(rev),
                    C.byref(has_parent), C.byref(parent))
         return (rev.value if has.value else None, parent.value if has_parent.value else None)
 
     def row_count(self) -> int:
+        """The number of rows."""
         n = _I64()
         self._call("gamut_exchange_rows", None, 0, C.byref(n))
         return n.value
 
     def rows(self) -> np.ndarray:
+        """The int64 row IDs, in row order."""
         ids = np.empty(self.row_count(), dtype=np.int64)
         n = _I64()
         self._call("gamut_exchange_rows", _i64p(ids), ids.size, C.byref(n))
@@ -1200,14 +1275,18 @@ class Study(_Handle):
         """The names of the supports (SUPPORTS), quantities (QUANTITIES),
         correspondences (CORRESPONDENCES), fixed axes (AXES), row labels
         (ROW_LABELS) or mesh labels (MESH_LABELS)."""
-        fn, rest = {
+        listed = {
             SUPPORTS: ("gamut_exchange_support_info", [None, 0, None, None, None, None]),
             QUANTITIES: ("gamut_exchange_quantity_info", [None, 0, None, 0, None, None]),
             CORRESPONDENCES: ("gamut_exchange_correspondence", [None, 0, None, 0, None]),
             ROW_LABELS: ("gamut_exchange_row_label", [None, 0, None, None, None]),
             MESH_LABELS: ("gamut_exchange_mesh_label", [None, 0, None, None, None, None]),
             AXES: ("gamut_exchange_axis", [None, None, 0, None]),
-        }[what]
+        }
+        if what not in listed:
+            raise ValueError(f"names takes SUPPORTS, QUANTITIES, CORRESPONDENCES, AXES, ROW_LABELS or "
+                             f"MESH_LABELS of gamut.exchange, as names(exchange.QUANTITIES), not {what!r}")
+        fn, rest = listed[what]
         n = _I64()
         self._call("gamut_exchange_count", what, C.byref(n))
         out = []
@@ -1536,6 +1615,7 @@ class Contract(_Owner):
         return spec.file_id.decode("utf-8"), spec.revision
 
     def parent_revision(self) -> int | None:
+        """The revision of the model this one derives from, or None."""
         spec = self._contents()
         return spec.parent_revision if spec.has_parent else None
 
@@ -1551,7 +1631,8 @@ class Contract(_Owner):
 
     def numbers(self, operation: str) -> dict:
         """A copy of the named operation's data, which only the application
-        interprets: arrays as stored, uint8 as raw bytes."""
+        interprets: arrays as stored, uint8 as raw bytes. Keys come in
+        alphabetical order, not in the order they were given."""
         spec = self._contents()
         for k in range(spec.n_operations):
             op = spec.operations[k]
@@ -1574,8 +1655,8 @@ class Contract(_Owner):
         stays valid after this contract and query are released."""
         _array(rows, np.int64, 1, "row IDs")
         h = _H()
-        self._lib.call("gamut_exchange_prepare_request", self._live(), query.handle, _i64p(rows),
-                       rows.size, _text(result_id, "result_id"),
+        self._lib.call("gamut_exchange_prepare_request", self._live(), _study(query, "query"),
+                       _i64p(rows), rows.size, _text(result_id, "result_id"),
                        _int64(result_revision, "result_revision"), C.byref(h))
         return Request(self._lib, h)
 
@@ -1617,14 +1698,17 @@ class Request(_Owner):
         return out
 
     def model(self) -> tuple[str, int]:
+        """The (file_id, revision) of the model contract."""
         info = self._contents()
         return info.model_id.decode("utf-8"), info.model_revision
 
     def query(self) -> tuple[str, int]:
+        """The (file_id, revision) of the study whose rows are asked."""
         info = self._contents()
         return info.query_id.decode("utf-8"), info.query_revision
 
     def result(self) -> tuple[str, int]:
+        """The (file_id, revision) the prediction will have."""
         info = self._contents()
         return info.result_id.decode("utf-8"), info.result_revision
 

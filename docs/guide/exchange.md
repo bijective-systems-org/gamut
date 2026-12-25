@@ -87,6 +87,25 @@ The temperature and spectrum both have shape `(2, 2)`. Use the declarations
 to tell them apart. An application can convert temperatures after reading
 their units. It also decides how to handle the producer's marking.
 
+### Store a missing value
+
+Keep the row of a run that failed. A missing value is NaN with a reason
+code: 1 means not observed, 2 failed, 3 withheld and 4 missing for an
+unspecified reason. Give `reasons` a `uint8` array with the shape of the
+values and 0 where a value is present. This line, placed before
+`study.create` above, records a lift coefficient that the second run
+does not have because it failed.
+
+```python
+study.add_typed_quantity("cl", "1", np.array([0.44, np.nan]),
+                         reasons=np.array([0, 2], dtype=np.uint8))
+```
+
+A NaN without a reason is refused (X8), and so is a number with one (X12).
+Leave `reasons` out when no value is missing. Integers and inputs are
+never missing. The [`gamut/2` page](https://github.com/bijective-systems-org/gamut/blob/main/formats/gamut2/README.md#fixed-axes-and-missing-values)
+shows how a reader uses the codes.
+
 ## Read one run by ID
 
 Run this block in the folder with `tunnel.nc`. It reads the row IDs

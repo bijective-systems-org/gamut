@@ -181,6 +181,17 @@ that of appending them one by one, in order, but the destination is
 copied once rather than once per file, and it gets every file's runs or
 none; an error names the file it is about.
 
+The destination must exist first. Copy the first job's file, then append
+the others to the copy:
+
+```bash
+cp parts/job_1.gamut study.gamut
+gamut append study.gamut parts/job_2.gamut parts/job_3.gamut
+```
+
+Appending a file twice adds its runs twice. To repeat a merge, delete the
+merged file and start again from the copy.
+
 A file that `evaluate` wrote records the `file_id` of its model file in
 `evaluated_from` ([models](07-models.md)). Append joins two such files
 only when both name the same model file. It refuses to add runs without
@@ -219,7 +230,9 @@ lists the cases.
   it takes `add_run` and `add_runs` as a new file does. A batch refused
   for its data (a missing value, a wrong shape) adds nothing and changes
   no run. The runs go to a copy beside the file, which replaces it when
-  the file closes: a process killed while it appends, by a crash or a
+  the file closes, with its permissions, and its owner and group where the
+  system allows. When the group cannot be kept, the new one gets no rights
+  that only the old one had. A process killed while it appends, by a crash or a
   job's time limit, or a write that fails (a full disk), loses the runs
   of that session and leaves the file as it was, and `append` adds all of
   a source's runs or none. The copy is a clone, which costs nothing, on
@@ -231,7 +244,22 @@ lists the cases.
   cannot replace a file another program has open, closing waits a few
   seconds for readers to let go of the file, then says it is in use:
   calling `close` again retries, while a `with` or `do` block gives the
-  session up and leaves the file as it was.
+  session up and leaves the file as it was. A process killed while it
+  creates a new file leaves an incomplete one; delete it. One killed while
+  it appends can leave its copy beside the file, named after it with
+  `.appending-` and eight more characters; the next append removes it.
+- A job with a time limit can lose only its last batch. Create the file,
+  set its mesh if all runs share one, and close it before the first run.
+  Then open it to append for each batch of runs, and close it after the
+  batch. Declare a float32 result with `"precision": "float32"` when you
+  create the file: one closed without runs stores a result as float64
+  unless told. When the job starts again, first open the file to read,
+  take `row_count` (`rowCount` in MATLAB) to see how many runs it has, and
+  close it. A file open to append does not give its row count, names or
+  declarations.
+- In Python and Julia, threads may add runs to one open study; each run goes
+  in whole. In C and C++, let one thread at a time add runs. A forked
+  process cannot add to a study its parent opened: open the file there.
 - Opening a file that carries a portion marking shows it, once per file
   in a process: a block naming the file, then the marking whole, the same
   in every language. Python prints it on `sys.stderr` (so it shows in a
@@ -244,7 +272,7 @@ lists the cases.
   off takes on any duty to show the marking: Gamut cannot make anything
   display it, since any HDF5 tool reads the file.
 - `validate` checks a file against the rules of the specification. Each
-  finding has its rule, the path of what it concerns and a message; Python
+  finding has its rule, the path of what it concerns and a message. Python,
   C++ and Rust return a report with `ok`, `errors` and `warnings`, MATLAB and
   Julia the findings, each with its severity.
 

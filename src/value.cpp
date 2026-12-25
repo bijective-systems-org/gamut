@@ -134,6 +134,10 @@ void set_path(Dict& root, const std::string& path, Value v) {
     }
     d = &it->second.as_dict();
   }
+  const auto it = d->find(parts.back());
+  if (it != d->end() && it->second.kind() == Value::Kind::Dict && !it->second.as_dict().empty()) {
+    throw Error("E18", "\"" + path + "\" already holds entries, which another value would discard");
+  }
   (*d)[parts.back()] = std::move(v);
 }
 

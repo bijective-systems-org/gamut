@@ -7,14 +7,14 @@
 #include <filesystem>
 #include <random>
 #include <system_error>
+#include <utility>
+#include <vector>
 
 #include "types.hpp"
+#include "held.hpp"
 
 #if defined(_WIN32)
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
+#include <aclapi.h>
 #else
 #include <fcntl.h>
 #include <sys/file.h>
@@ -73,41 +73,105 @@ std::string sync_path(const std::string& path) {
 }
 #endif
 
-// A copy of `src` at `dst`, which does not exist yet: a clone where the
-// filesystem makes one, else the bytes.
-void copy_file(const std::string& src, const std::string& dst) {
-#if defined(__APPLE__)
-  if (::clonefile(src.c_str(), dst.c_str(), 0) == 0) return;
-#elif defined(__linux__) && defined(FICLONE)
-  {
-    const int in = ::open(src.c_str(), O_RDONLY | O_CLOEXEC);
-    if (in >= 0) {
-      struct stat st{};
-      const mode_t mode = ::fstat(in, &st) == 0 ? (st.st_mode & 07777) : 0644;
-      const int out = ::open(dst.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, mode);
-      if (out >= 0) {
-        const bool cloned = ::ioctl(out, FICLONE, in) == 0 && ::fchmod(out, mode) == 0;
-        ::close(out);
-        ::close(in);
-        if (cloned) return;
-        ::unlink(dst.c_str());
-      } else {
-        ::close(in);
-      }
-    }
+[[noreturn]] void cannot_copy(const std::string& src, const std::string& dst, const std::string& why) {
+  std::error_code ignored;
+  fs::remove(fs::u8path(dst), ignored);
+  throw Error("", "cannot copy \"" + src + "\" beside itself to append to it: " + why +
+                      "; the file is unchanged");
+}
+
+#if defined(_WIN32)
+// Gives the copy the file's own list of who may do what, where the system
+// lets this user: a new file has its folder's.
+void keep_access(const std::wstring& from, std::wstring to) {
+  PACL list = nullptr;
+  PSECURITY_DESCRIPTOR held = nullptr;
+  if (::GetNamedSecurityInfoW(from.c_str(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, nullptr, nullptr,
+                              &list, nullptr, &held) != ERROR_SUCCESS) {
+    return;
   }
-#endif
+  SECURITY_DESCRIPTOR_CONTROL control = 0;
+  DWORD revision = 0;
+  if (::GetSecurityDescriptorControl(held, &control, &revision)) {
+    const bool own = (control & SE_DACL_PROTECTED) != 0;   // takes nothing from the folder
+    (void)::SetNamedSecurityInfoW(&to[0], SE_FILE_OBJECT,
+                                  DACL_SECURITY_INFORMATION | (own ? PROTECTED_DACL_SECURITY_INFORMATION
+                                                                   : UNPROTECTED_DACL_SECURITY_INFORMATION),
+                                  nullptr, nullptr, list, nullptr);
+  }
+  ::LocalFree(held);
+}
+
+void copy_file(const std::string& src, const std::string& dst) {
   std::error_code ec;
   const fs::path from = fs::u8path(src), to = fs::u8path(dst);
   fs::copy_file(from, to, fs::copy_options::none, ec);
   if (!ec) fs::permissions(to, fs::status(from, ec).permissions(), ec);
-  if (ec) {
-    std::error_code ignored;
-    fs::remove(to, ignored);
-    throw Error("", "cannot copy \"" + src + "\" beside itself to append to it: " + ec.message() +
-                        "; the file is unchanged");
+  if (ec) cannot_copy(src, dst, ec.message());
+  keep_access(from.wstring(), to.wstring());
+}
+#else
+// Gives the copy open as `fd` its original's group, its owner where the
+// system lets this process, and its permissions, so that a shared file stays
+// its group's after an append. When the group cannot be kept, the copy's own
+// group gets what everyone else has: the original's permissions for its group
+// were not given to another.
+bool keep_owner(const struct stat& from, int fd) {
+  struct stat to{};
+  if (::fstat(fd, &to) != 0) return false;
+  mode_t mode = from.st_mode & 07777;
+  if ((from.st_uid != to.st_uid || from.st_gid != to.st_gid) &&
+      ::fchown(fd, from.st_uid, from.st_gid) != 0 &&
+      ::fchown(fd, static_cast<uid_t>(-1), from.st_gid) != 0) {
+    mode = (mode & 0707) | ((mode & 07) << 3);
+  }
+  return ::fchmod(fd, mode) == 0;   // after chown, which can clear bits of it
+}
+
+// Copies the bytes of `in` to `out`, as a clone where the filesystem makes one.
+bool copy_bytes(int in, int out) {
+#if defined(__linux__) && defined(FICLONE)
+  if (::ioctl(out, FICLONE, in) == 0) return true;
+#endif
+  std::vector<char> block(std::size_t(1) << 20);
+  for (;;) {
+    const ssize_t n = ::read(in, block.data(), block.size());
+    if (n == 0) return true;
+    if (n < 0 && errno != EINTR) return false;
+    for (ssize_t done = 0; done < n;) {
+      const ssize_t w = ::write(out, block.data() + done, static_cast<std::size_t>(n - done));
+      if (w < 0 && errno != EINTR) return false;
+      if (w > 0) done += w;
+    }
   }
 }
+
+// A copy of `src` at `dst`, which does not exist yet. It is this user's alone
+// until its owner, group and permissions are set.
+void copy_file(const std::string& src, const std::string& dst) {
+  struct stat from{};
+  const int in = ::open(src.c_str(), O_RDONLY | O_CLOEXEC);
+  if (in < 0 || ::fstat(in, &from) != 0) {
+    const std::string why = os_error();
+    if (in >= 0) ::close(in);
+    cannot_copy(src, dst, why);
+  }
+  bool copied = false;
+#if defined(__APPLE__)
+  copied = ::clonefile(src.c_str(), dst.c_str(), 0) == 0;
+#endif
+  const int out = copied ? ::open(dst.c_str(), O_RDONLY | O_CLOEXEC)
+                         : ::open(dst.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+  bool ok = out >= 0 && keep_owner(from, out) && (copied || copy_bytes(in, out));
+  std::string why = ok ? std::string() : os_error();
+  if (out >= 0 && ::close(out) != 0 && ok) {
+    ok = false;
+    why = os_error();
+  }
+  ::close(in);
+  if (!ok) cannot_copy(src, dst, why);
+}
+#endif
 
 }  // namespace
 
@@ -119,6 +183,16 @@ std::unique_ptr<AppendSession> AppendSession::lock(const std::string& path) {
   if (ec) throw Error("E1", "cannot open \"" + path + "\": " + ec.message());
   std::unique_ptr<AppendSession> s(new AppendSession());
   s->target_ = target.u8string();
+  // The copy that replaces the file needs no permission on the file itself,
+  // so a file this user may not write is refused here.
+#if defined(_WIN32)
+  const bool writable = (fs::status(target, ec).permissions() & fs::perms::owner_write) != fs::perms::none;
+  const std::string why = "it is read-only";
+#else
+  const bool writable = ::access(s->target_.c_str(), W_OK) == 0;
+  const std::string why = os_error();
+#endif
+  if (!writable) throw Error("", "cannot append to \"" + path + "\": " + why);
   s->lock_path_ = s->target_ + kLockSuffix;
 #if defined(_WIN32)
   // Opened without sharing and deleted when its handle closes, the process's
@@ -139,7 +213,10 @@ std::unique_ptr<AppendSession> AppendSession::lock(const std::string& path) {
   // file is opened to write where it can be, as NFS's emulated flock needs.
   for (int attempt = 0; attempt < 16 && s->fd_ < 0; ++attempt) {
     int fd = ::open(s->lock_path_.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0666);
-    if (fd < 0 && errno == EACCES) fd = ::open(s->lock_path_.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0 && errno == EACCES) {
+      fd = ::open(s->lock_path_.c_str(), O_RDONLY | O_CLOEXEC);
+      if (fd < 0 && errno == ENOENT) errno = EACCES;   // no lock file: the folder refused one
+    }
     if (fd < 0) {
       throw Error("", "cannot create \"" + s->lock_path_ + "\" to append to \"" + path +
                           "\": " + os_error());
@@ -190,15 +267,15 @@ long long AppendSession::copies_made() { return copies.load(); }
 
 const std::string& AppendSession::copy() {
   for (int attempt = 0; copy_path_.empty(); ++attempt) {
-    const std::string candidate = target_ + kCopySuffix + hex8();
+    std::string candidate = target_ + kCopySuffix + hex8();
     std::error_code ec;
     if (fs::exists(fs::u8path(candidate), ec)) {
       if (attempt > 16) throw Error("", "cannot name a copy of \"" + target_ + "\"");
       continue;
     }
-    copy_file(target_, candidate);
+    copy_path_ = std::move(candidate);   // before it is made: it is removed whatever comes
+    copy_file(target_, copy_path_);
     ++copies;
-    copy_path_ = candidate;
   }
   return copy_path_;
 }
@@ -208,41 +285,30 @@ std::string AppendSession::publish() {
     return Error("", "cannot " + what + ": " + why + "; \"" + target_ +
                          "\" is unchanged: close again to retry, or give up and leave it as it was");
   };
-  std::string why;
 #if defined(_WIN32)
   const std::wstring from = fs::u8path(copy_path_).wstring();
   const std::wstring to = fs::u8path(target_).wstring();
-  HANDLE h = ::CreateFileW(from.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
-                           FILE_ATTRIBUTE_NORMAL, nullptr);
-  const bool synced = h != INVALID_HANDLE_VALUE && ::FlushFileBuffers(h);
-  if (!synced) why = std::system_category().message(static_cast<int>(::GetLastError()));
-  if (h != INVALID_HANDLE_VALUE) ::CloseHandle(h);
-  if (!synced) throw unchanged("write the appended copy to disk", why);
+  DWORD error = flush_error(from);
+  if (error != 0) throw unchanged("write the appended copy to disk", windows_reason(error));
   // A reader holding the file open blocks the rename while it does.
-  for (int attempt = 0; attempt < 50; ++attempt) {
-    if (::MoveFileExW(from.c_str(), to.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-      why.clear();
-      break;
-    }
-    const DWORD e = ::GetLastError();
-    why = std::system_category().message(static_cast<int>(e));
-    if (e != ERROR_SHARING_VIOLATION && e != ERROR_ACCESS_DENIED) break;
-    why += " (Windows also refuses while another program has the file open)";
-    ::Sleep(100);
-  }
-  if (!why.empty()) throw unchanged("replace the file with its appended copy", why);
+  error = error_after_waiting([&] {
+    return ::MoveFileExW(from.c_str(), to.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+  });
+  if (error != 0) throw unchanged("replace the file with its appended copy", windows_reason(error));
   published_ = true;
   release();
   return {};
 #else
-  why = sync_path(copy_path_);
+  // Named now: once the file is replaced, nothing may be refused.
+  const std::string folder = fs::u8path(target_).parent_path().u8string();
+  std::string why = sync_path(copy_path_);
   if (!why.empty()) throw unchanged("write the appended copy to disk", why);
   if (::rename(copy_path_.c_str(), target_.c_str()) != 0) {
     throw unchanged("replace the file with its appended copy", os_error());
   }
   published_ = true;
   release();
-  why = sync_path(fs::u8path(target_).parent_path().u8string());
+  why = sync_path(folder);
   if (why.empty()) return {};
   return "the runs were added to \"" + target_ + "\", but its folder could not be written to "
          "disk: " + why + "; after a power failure the file may be as it was before";
@@ -268,8 +334,11 @@ void AppendSession::release() {
 
 AppendSession::~AppendSession() {
   if (!published_ && !copy_path_.empty()) {
-    std::error_code ignored;
-    fs::remove(fs::u8path(copy_path_), ignored);
+    try {
+      std::error_code ignored;
+      fs::remove(fs::u8path(copy_path_), ignored);
+    } catch (...) {   // no memory for its path: the next session removes it
+    }
   }
   release();
 }

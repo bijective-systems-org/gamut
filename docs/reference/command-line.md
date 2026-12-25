@@ -20,9 +20,9 @@ cylinder.gamut: shared mesh, 9 runs
   file        ... kB
 $ gamut validate polar.gamut
 no errors, 3 warnings
-  W2 status: 1 row is not converged (1 failed), the first row 17; tools that train on the file skip such rows unless told otherwise
-  W3 cd: 1 value is missing or not finite, the first at row 17
-  W3 cl: 1 value is missing or not finite, the first at row 17
+  W2 status: 1 row is not converged (1 failed), the first row 17 (counting from 0); tools that train on the file skip such rows unless told otherwise
+  W3 cd: 1 value is missing or not finite, the first at row 17 (counting from 0)
+  W3 cl: 1 value is missing or not finite, the first at row 17 (counting from 0)
 ```
 
 For `gamut/1`, `validate` reports errors and warnings within the
@@ -44,13 +44,22 @@ wrote 6 runs to mach07.gamut
 ```
 
 - `--where` chooses runs by condition, `--rows` by position (`0:3`, or
-  `2,5,9`), and `--zone LABEL=NAME` the nodes or cells of one zone.
+  `2,5,9`), and `--zone LABEL=NAME` the nodes or cells of one zone, for
+  fields, coordinates and mesh labels alike. When no run meets the
+  condition, the output holds no runs and a note on stderr says so. The
+  exit status is still 0.
 - An output that exists is refused; `--force` replaces a `.csv`, `.npy` or
-  `.npz` one, and a `.gamut` file is never written over.
+  `.npz` one, and a `.gamut` file is never written over. When the output is
+  a link, `--force` replaces the file it points to.
 - The output's extension decides its form: `.csv` (one line per run, its
-  id first; a field goes alone, a column per node), `.npy` (one array),
+  id first; a field goes alone, a column per node; coordinates and mesh
+  labels are not one per run and go to the others), `.npy` (one array),
   `.npz` (several, with the row ids), or `.gamut`, a smaller study file with
-  the chosen runs and their ids.
+  the chosen runs and their ids. It keeps everything else of the file:
+  declarations, label names (also those no chosen run has), notes, models
+  and private records. Look at `gamut info` before sending it to someone:
+  it lists what the file still holds, with at most six of a label's names
+  that no run has. `gamut info --json` gives every name.
 
 ## Building a file
 
@@ -85,9 +94,18 @@ appended 2 runs to sweep.gamut
 ```
 
 The declarations are those of `gamut.create` ([run tables](../guide/01-run-tables.md)).
-An appended document needs only its `runs`; `gamut append` also takes
-another study file and adds all of its runs. Runs whose portion marking is
-not the file's, from a document's `portion_marking` or another study
+The document and the CSV are UTF-8, or UTF-16 with a byte order mark, as
+Windows PowerShell can write them. Each column is named once. A blank
+scalar is a missing value. A parameter declared `"dtype": "int64"`
+takes whole numbers.
+
+An appended document needs only its `runs`, whose values are in the
+file's units. What else it declares must be what the file declares, the
+mesh included: a difference in units, for one, is refused. As between two
+files, bounds, rounding, the title and the other texts may differ, and a
+label may gain names. `gamut append` also takes
+another study file, whatever its suffix, and adds all of its runs. Runs
+whose portion marking is not the file's, from a document's `portion_marking` or another study
 file, are refused (E27) unless `--marking TEXT` states the marking the
 result carries. A file evaluated from a model names that model's
 `file_id` in `evaluated_from`. Another study file is appended only when

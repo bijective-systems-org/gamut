@@ -91,10 +91,16 @@ const std::size_t kMaxChunksRead = std::size_t(1) << 20;
 // per row) are read for at most kMaxNamesRead rows at once.
 const std::int64_t kMaxRowsScanned = std::int64_t(1) << 27;
 const std::int64_t kMaxNamesRead = std::int64_t(1) << 25;
+// Of these small chunks, HDF5 is left to read at most this many at once: it
+// takes about 6 kB for each. The core reads more itself, one at a time.
+const std::size_t kMaxChunksByHdf5 = std::size_t(1) << 14;
 struct DsetInfo;
-// The chunks a selection of a chunked dataset touches; E26 above the cap.
-void check_chunks_touched(const std::string& path, const DsetInfo& info,
-                          const std::vector<Selection>& sel);
+// The chunks smaller than the default layout's that a selection of a chunked
+// dataset touches; E26 above the cap.
+std::size_t check_chunks_touched(const std::string& path, const DsetInfo& info,
+                                 const std::vector<Selection>& sel);
+// The bytes of the file `object` is in, those it has not written out included.
+std::uint64_t file_bytes(hid_t object);
 const std::size_t kMaxIndexedObjects = 1u << 20;
 const int kMaxGroupDepth = 64;
 
@@ -108,6 +114,9 @@ struct AttrType {
   H5T_str_t strpad = H5T_STR_NULLPAD;
   bool is_signed = true;
   H5T_order_t order = H5T_ORDER_LE;
+  // For a number, and an enum's numbers: its type is exactly (H5Tequal) one of
+  // HDF5's standard integers or IEEE floats, little- or big-endian.
+  bool standard = false;
   bool scalar_dataspace = true;
   std::size_t points = 1;
 };
@@ -122,6 +131,8 @@ struct RawAttr {
   // H5T_STD_I64LE, its value read without conversion loss.
   bool exact_int = false;
   bool exact_bool = false;  // a signed byte read as a boolean without changing its value
+  int signed_byte = 0;      // the number in it
+  bool as_stored = false;   // `value` is the one value stored, not a stand-in for it
 };
 
 struct DsetInfo {
@@ -167,6 +178,8 @@ class ChunkStore {
  public:
   // True when HDF5 may read and write the chunked dataset `dset` itself.
   bool stored_whole(hid_t dset, const std::string& path, const DsetInfo& info);
+  // True when a chunk of its shape is not stored.
+  bool unwritten(hid_t dset, const std::string& path, const DsetInfo& info);
   // Reads `runs` (one list per axis) of the chunked dataset `dset` into
   // `out`, `elements` values of `mem_type` (`mem_size` bytes each),
   // decoding in up to `threads` threads.
@@ -221,6 +234,56 @@ struct Member {
   unsigned links = 0;   // hard links to the object; a group with more is not a tree
 };
 
+// The most bytes a text attribute named `name` holds.  HDF5 keeps it in
+// its object's header at the writer's libver bounds, as one message of at
+// most 64 KiB whose name is padded to 8 bytes.  Measured with HDF5 1.14.6
+// for every root text attribute the writer sets, on a new file and over an
+// existing value: up to 65,504 bytes less the padded name it writes a
+// header that opens again (65,496 for title, license and source; 65,488 for
+// references, portion_marking, evaluated_from and trained_on); a few bytes
+// more and it writes one it cannot open, then refuses.  The other
+// attributes make no difference, and those of /notes, models and results
+// behave alike.  A larger value could only be written while appending, and
+// no copy of the file could hold it.
+inline std::size_t max_text_attribute_bytes(const std::string& name) {
+  return 65504 - 8 * ((name.size() + 1 + 7) / 8);
+}
+
+// Which process this is, for what a fork copies.
+long long process_id();
+
+// A file open to write, by its descriptor. Another process this one starts
+// must not hold it: HDF5 locks the file, a lock lasts while any copy of its
+// descriptor does, and a forked child that lets go of the file would write
+// its own idea of it. So a program started meanwhile does not inherit the
+// descriptor, and in a forked child it leads nowhere (/dev/null).
+class OwnDescriptor {
+ public:
+  OwnDescriptor() = default;
+  explicit OwnDescriptor(hid_t file);
+  OwnDescriptor(OwnDescriptor&& o) noexcept : slot_(o.slot_) { o.slot_ = -1; }
+  OwnDescriptor& operator=(OwnDescriptor&& o) noexcept {
+    std::swap(slot_, o.slot_);
+    return *this;
+  }
+  ~OwnDescriptor();
+  // Closes the file by `close` and then ends its lock, also for a program
+  // that is still starting and has not let its copy go.
+  template <class Close>
+  bool closing(Close close) {
+    const int held = duplicate();
+    *this = OwnDescriptor();
+    const bool closed = close();
+    unlock(held);
+    return closed;
+  }
+
+ private:
+  int duplicate() const;
+  static void unlock(int fd);
+  int slot_ = -1;
+};
+
 class File {
  public:
   static File open_read(const std::string& path);
@@ -231,10 +294,11 @@ class File {
   // Both refuse a file that has failed, and a failure of either makes it one.
   void flush();
   void close();
-  // True once HDF5 could not close a dataset or flush or close the file:
-  // what the file holds is then unknown and it cannot be finished. It is
-  // not flushed and no link is removed from it afterwards (HDF5 walks the
-  // open ids in both); all that is left is to release it. HDF5 frees
+  // True once HDF5 could not write or close a dataset, flush or close the
+  // file, or put back an attribute it could not replace: what the file holds
+  // is then unknown and it cannot be finished. It is not flushed and no link
+  // is removed from it afterwards (HDF5 walks the open ids in both); all that
+  // is left is to release it. HDF5 frees
   // such a file's handle and not its metadata cache, which stays
   // allocated until the process ends: about 0.7 MB for a small file, more
   // for a file with many objects (the cache holds up to 32 MB by default).
@@ -245,6 +309,8 @@ class File {
   // is not hard, so nothing below a soft or external link is touched.
   LinkKind link_kind(const std::string& path) const;
   bool exists(const std::string& path) const;
+  // A hard link whose object cannot be read is refused (E23), not taken for
+  // neither.
   bool is_group(const std::string& path) const;
   bool is_dataset(const std::string& path) const;
   // Why the dataset at `path` keeps its values outside the file (external
@@ -257,7 +323,10 @@ class File {
   // "" when it holds neither. A writer recreates such a dimension from its
   // length, so either would be lost.
   std::string bare_scale_conflict(const std::string& path) const;
-  std::vector<Member> members(const std::string& path) const;
+  // The links of the group at `path`, none when it is not one. An object that
+  // cannot be read, or a group that cannot be listed, is refused (E23), or,
+  // when `damaged` is given, left out and its error put there.
+  std::vector<Member> members(const std::string& path, std::vector<Error>* damaged = nullptr) const;
   // What identifies the object at `path` in this file, whatever link reaches
   // it; empty when it cannot be read.
   std::string object_key(const std::string& path) const;
@@ -268,6 +337,17 @@ class File {
   std::string first_attribute(const std::string& path) const;
   // `scales = false` skips the dimension-scale lookups, for reads.
   DsetInfo dataset_info(const std::string& path, bool scales = true) const;
+  // Refuses a dataset whose chunks a read would refuse before it touches one:
+  // larger or more than this reader takes (E26), more than the file can hold
+  // (E20), or not indexed whole (E23).
+  void check_chunks(const std::string& path) const;
+  // dataset_info without scales; refuses (E20) a dataset whose shape needs more
+  // chunks than the file can hold, before a buffer is sized for it.
+  DsetInfo check_written(const std::string& path) const;
+  // Whether the dataset at `path` has a part no writer ever wrote, which a
+  // read gives as zeros: a chunk that is not stored, or a contiguous
+  // dataset without storage.
+  bool has_unwritten_part(const std::string& path) const;
   // Only the type and the shape (with maxshape): what opening a file needs,
   // without the storage settings dataset_info reads for the validator.
   DsetInfo dataset_shape(const std::string& path) const;
@@ -330,6 +410,9 @@ class File {
   // Marks an existing dataset as a coordinate variable: a dimension scale
   // whose NAME is its own name (the `row` ids).
   void mark_coordinate_scale(const std::string& path, const std::string& name);
+  // Refuses (E19) a dataset nothing can be attached to: no dimension scale, or
+  // one whose own attributes are not as HDF5 writes them.
+  void need_scale(const std::string& path) const;
   void attach_scale(const std::string& dataset, const std::string& scale,
                     unsigned axis);
   // Before a dataset with an attached scale is deleted, so the scale's
@@ -344,14 +427,27 @@ class File {
   void move_link(const std::string& from, const std::string& to);
 
  private:
+  H5O_type_t object_type(const std::string& path) const;
   void build_object_index() const;
   // dataset_info of `path`, leaving the dataset open in `dset` (invalid
   // when `path` is not a dataset), so a read or write opens it once.
   DsetInfo opened(const std::string& path, Id* dset, bool scales) const;
   DsetInfo described(hid_t dset, bool scales) const;
-  // Opens the dataset at `path`, refusing one whose values are stored
-  // outside the file (E22) before its extent or values are touched.
+  // Refuses (E22) a path with a link that is not hard, before anything
+  // follows it.
+  void need_hard_link(const std::string& path) const;
+  // Opens the dataset at `path`, refusing one reached through another link
+  // than a hard one, or whose values are stored outside the file (E22),
+  // before its extent or values are touched.
   Id open_dataset(const std::string& path) const;
+  // Refuses (E20) a dataset whose shape needs more chunks than the file can
+  // hold, before HDF5 walks its chunk index or reads from it.
+  void need_written(hid_t dset, const std::string& path, const DsetInfo& info) const;
+  // True when the core reads `sel` of a chunked dataset itself (class
+  // ChunkStore): its chunks are filtered, or not all stored whole, or too many
+  // to leave to HDF5. Refuses what no read is made of (E20, E23, E26).
+  bool read_here(hid_t dset, const std::string& path, const DsetInfo& info,
+                 const std::vector<Selection>& sel) const;
   // After a dataset, or a group of them, is created or removed.
   void forget(const std::string& path);
   // Reads a selection of many scattered blocks as its bounding box and
@@ -361,8 +457,14 @@ class File {
   std::string dataset_path(hid_t object) const;
 
   void need_not_failed() const;
+  // Notes what H5Dwrite returned: a write that failed leaves the file failed.
+  bool written(herr_t status) {
+    if (status < 0) failed_ = true;
+    return status >= 0;
+  }
 
   Id id_;
+  OwnDescriptor descriptor_;   // when open to write
   mutable bool failed_ = false;
   mutable ChunkStore chunks_;
   mutable std::set<std::string> inside_;   // datasets checked to hold their own values
@@ -370,6 +472,10 @@ class File {
   mutable bool object_index_built_ = false;
 };
 
+// Refuses a dataset with a filter this reader does not undo (E20).
+void check_filters(const DsetInfo& info, const std::string& path);
+// Refuses to make a file by a name Windows takes for something else.
+void check_new_name(const std::string& path);
 // Removes the file at `path`, one this process created and could not
 // finish, and says what became of it, for the error that reports the write.
 std::string removed(const std::string& path);

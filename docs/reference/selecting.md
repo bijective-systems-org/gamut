@@ -27,6 +27,15 @@ an operator; the message says which ones are. A name that itself holds a
 double quote cannot be written in a condition; choose those runs by
 position instead.
 
+A result stored as float32 is compared as it is stored: 0.1 in float32 is
+not the number 0.1, so `cd == 0.1` does not choose it. Compare with `<` and
+`>` there.
+
+A computed value can also differ from the number you write, in its last
+digit. `numpy.arange(0.5, 0.95, 0.1)` gives 0.7999999999999999, which
+`mach == 0.8` does not choose. Use `mach > 0.79 and mach < 0.81`, or round
+the values before you store them.
+
 ## Combining
 
 `not` binds tightest, then `and`, then `or`; parentheses group.

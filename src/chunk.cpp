@@ -6,8 +6,14 @@ namespace internal {
 namespace {
 
 hsize_t product(const std::vector<hsize_t>& v, std::size_t from) {
+  // Held at a bound a shape from a file cannot take past 64 bits, which
+  // would wrap to 0; every chunk rule only asks how it compares with T.
+  const hsize_t most = hsize_t(1) << 31;
   hsize_t n = 1;
-  for (std::size_t i = from; i < v.size(); ++i) n *= (v[i] == 0 ? 1 : v[i]);
+  for (std::size_t i = from; i < v.size(); ++i) {
+    const hsize_t x = v[i] == 0 ? 1 : v[i];
+    n = x > most / n ? most : n * x;
+  }
   return n;
 }
 

@@ -14,9 +14,9 @@ name: docs
 on:
   push:
     branches: [main]
-    paths: ['docs/**', 'overrides/**', 'python/gamut/**', mkdocs.yml, .github/workflows/docs.yml]
+    paths: ['docs/**', 'overrides/**', 'python/gamut/**', CHANGELOG.md, SPEC.md, mkdocs.yml, .github/workflows/docs.yml]
   pull_request:
-    paths: ['docs/**', 'overrides/**', 'python/gamut/**', mkdocs.yml, .github/workflows/docs.yml]
+    paths: ['docs/**', 'overrides/**', 'python/gamut/**', CHANGELOG.md, SPEC.md, mkdocs.yml, .github/workflows/docs.yml]
   workflow_dispatch:
 
 permissions:

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import ctypes
 import os
+import time
 
 import h5py
 import numpy as np
@@ -152,7 +153,7 @@ def test_changing_mesh_without_cells_writes_no_cell_objects(tmp_path):
         s.add_run({"r": 1.0}, fields={"q": np.arange(3.0)}, points=np.zeros((3, 2)))
         s.add_run({"r": 2.0}, fields={"q": np.arange(5.0)}, points=np.ones((5, 2)))
         pts, cells = grid(2, 2)
-        with pytest.raises(gamut.GamutError, match="have no cells"):
+        with pytest.raises(gamut.GamutError, match="first geometry had none"):
             s.add_run({"r": 3.0}, fields={"q": np.arange(4.0)}, points=pts, cells=cells)
     assert not gamut.validate(p).findings
     with h5py.File(p, "r") as h:
@@ -237,6 +238,42 @@ def test_a_number_given_as_text_is_named_as_such(tmp_path):
         with pytest.raises(gamut.GamutError, match=r'cl is a result, which takes numbers'):
             s.add_run({"alpha": 4.0, "cl": "0.15"})
         s.add_run({"alpha": 4.0, "cl": 0.15})
+
+
+def test_batches_that_end_around_a_chunk_border_are_stored_as_given(tmp_path):
+    c, rng = 512, np.random.default_rng(0)
+    sizes = [c - 1, 1, c + 1, c - 1, c, 3 * c, 1, 2 * c + 1, 0, 3 * c - 3, c // 2]
+    x = rng.random(sum(sizes))
+    p = rng.random((len(x), 3)).astype("f4")
+    f = str(tmp_path / "t.gamut")
+    with gamut.create(f, writer="t", parameters={"x": "1"}, fields={"p": "Pa"}, mesh="shared", per="fixed",
+                      coordinates={"units": "m", "axes": 2}) as s:
+        s.set_mesh(points=np.arange(6.).reshape(3, 2))
+    at = 0
+    for sessions in (sizes[:4], sizes[4:7], sizes[7:]):
+        with gamut.open(f, "a") as s:
+            for n in sessions:
+                assert s.add_runs({"x": x[at:at + n]}, fields={"p": p[at:at + n]}) == list(range(at, at + n))
+                at += n
+    with gamut.open(f) as s:
+        assert s.get_scalar("x").tolist() == x.tolist()
+        np.testing.assert_array_equal(s.get_field("p"), p)
+    assert gamut.validate(f).ok
+
+
+def test_one_large_batch_takes_no_longer_than_many_small_ones(tmp_path):
+    """What was not yet stored of it was moved in memory for every chunk."""
+    x = np.random.default_rng(0).random(3_000_000)
+
+    def seconds(step):
+        with gamut.create(str(tmp_path / f"{step}.gamut"), writer="t", parameters={"x": "1"},
+                          compression=False) as s:
+            began = time.process_time()
+            for at in range(0, len(x), step):
+                s.add_runs({"x": x[at:at + step]})
+            return time.process_time() - began
+
+    assert seconds(len(x)) < 3 * seconds(10_000)
 
 
 def test_runs_from_a_dataframe(tmp_path):
@@ -562,6 +599,16 @@ def test_a_field_given_sites_by_runs_is_refused(tmp_path):
 def _labelled(path):
     return gamut.create(path, writer="t", parameters={"x": "m"}, scalars={"y": "1"},
                         labels={"status": {"role": "status", "categories": ["converged", "failed"]}})
+
+
+def test_a_misspelt_name_is_the_one_refused(tmp_path):
+    """The name it stands for, missing for that reason, was."""
+    with _labelled(str(tmp_path / "t.gamut")) as s:
+        for wrong in ({"xx": 1., "y": 1., "status": "failed"}, {"x": 1., "y": 1., "statsu": "failed"}):
+            name = (set(wrong) - {"x", "y", "status"}).pop()
+            with pytest.raises(gamut.GamutError) as e:
+                s.add_run(wrong)
+            assert e.value.rule == "E2" and f"{name} is given but not declared" in str(e.value)
 
 
 @pytest.mark.parametrize("missing", [None, float("nan"), np.float32("nan")])
@@ -912,7 +959,7 @@ def test_negative_changing_mesh_offsets_are_refused_on_reading(tmp_path):
     with gamut.open(p) as f:
         with pytest.raises(gamut.GamutError, match="cell_offsets is negative") as e:
             f._get("cells/offsets", [0], dtype=np.int64)
-    assert e.value.rule == "E21"
+    assert e.value.rule == "E10"
 
 
 def test_int64_literals_beyond_the_range_compare_exactly(tmp_path):
@@ -1232,6 +1279,43 @@ def test_integer_constants_and_notes_stay_exact_or_are_refused(tmp_path):
         with pytest.raises(gamut.GamutError, match="outside int64's range"):
             gamut.create(str(tmp_path / "d.gamut"), writer="t", parameters={"x": "1"},
                          constants={"c": (value, "1")})
+
+
+def test_a_constant_given_with_the_runs_is_said_to_be_one(tmp_path):
+    p = str(tmp_path / "c.gamut")
+    with gamut.create(p, writer="t", parameters={"x": "1"}, constants={"area": (1.5, "m2")}) as s:
+        with pytest.raises(gamut.GamutError, match="area is a constant of the study"):
+            s.add_run({"x": 1.0, "area": 1.5})
+        s.add_run({"x": 1.0})
+    with gamut.open(p) as f:
+        assert f.row_count == 1 and f.get_constant("area") == 1.5
+
+
+def test_a_constant_of_a_number_type_gamut_does_not_read_leaves_the_rest_readable(tmp_path):
+    h5py = pytest.importorskip("h5py")
+    p, p2 = str(tmp_path / "c.gamut"), str(tmp_path / "d.gamut")
+    for path in (p, p2):
+        with gamut.create(path, writer="t", parameters={"x": "1"}, constants={"c": (1.5, "1"), "d": (2.5, "1")}) as s:
+            s.add_run({"x": 1.0})
+    odd = h5py.h5t.IEEE_F64LE.copy()     # as long double is on many machines, no standard type
+    odd.set_ebias(1000)
+    with h5py.File(p, "r+") as f:
+        kept = {name: (f["c"].attrs[name], f["c"].attrs.get_id(name).dtype) for name in f["c"].attrs}
+        del f["c"]
+        h5py.h5d.create(f.id, b"c", odd, h5py.h5s.create(h5py.h5s.SCALAR))
+        for name, (value, dtype) in kept.items():
+            f["c"].attrs.create(name, value, dtype=dtype)
+    with gamut.open(p) as f:
+        assert f.get_parameter("x").tolist() == [1.0] and f.get_constant("d") == 2.5
+        with pytest.raises(gamut.GamutError) as e:
+            f.get_constant("c")
+        assert e.value.rule == "E4"
+    q = str(tmp_path / "q.gamut")
+    for use in (lambda: gamut.extract(p, q, [0]), lambda: gamut.write_copy(p, q), lambda: gamut.append(p, p2)):
+        with pytest.raises(gamut.GamutError) as e:       # never a copy that holds another value
+            use()
+        assert e.value.rule == "E4"
+    assert not os.path.exists(q)
 
 
 def test_the_c_interface_checks_every_length_it_is_given(tmp_path):

@@ -43,6 +43,16 @@ with `declare_scalar_of` or `declare_field_of` and `gamut::std_of`,
 `gamut::Array` with its `shape` for a field, indexed `cp[[run, node]]`.
 Cells are a `gamut::Cells` in VTK's convention, as in every language.
 
+Points are a plain slice, nodes × axes, so the number of nodes is its
+length divided by the axes you declared. With 2 axes, leave z out:
+`x, y, z` triples would be stored as other points, and nothing reports it
+unless a node field shows the wrong length.
+
+Fields and scalars are stored as float64. To store one as float32, declare
+it with `gamut_sys::gamut_declare_result(study.handle(), ...)` and
+`GAMUT_FLOAT32`, in place of `declare_field` or `declare_scalar`. `add_run`
+then takes `f64` values as before and stores float32, four bytes a value.
+
 `close` finishes a file and says why when it cannot (a shared mesh never
 set); the file stays open to fix and close again. A study dropped without
 `close` is finished if it can be, and removed if it cannot.
@@ -104,7 +114,7 @@ bounds or on one, negative below them, positive above.
 ## gamut/2 exchange
 
 `gamut::exchange` reads and writes `gamut/2` studies, model contracts and
-predictions, in the 3.0.0 crate
+predictions, in the same crate
 ([installing](../install.md)). The calls above keep `gamut/1`.
 
 | Python | Rust, in `gamut::exchange` |
@@ -140,9 +150,14 @@ The guide describes
   `study.model_strings`. In a legacy table, `study.model_strings("fit", "columns")?`
   gives the order of the columns in `x`. The model's `inputs` may list the
   same names in a different order.
+- Look a model's numbers up by key. A file keeps no order of its keys, so a
+  Python model's `layer10` comes before `layer2`.
+- `related` gives one standard deviation, and one result for each
+  derivative. If the file has two, it gives the last by name. To find them
+  all, look for the result's name under `"of"` in `describe` of each result.
 - For `gamut/1`, the crate writes data files. Use the C interface to
   create `gamut/1` model files or access other kinds of model data.
 - `study.handle()` gives the open file to the calls of `gamut.h` the
-  crate does not cover, through `bijective-gamut-sys` (`gamut_sys`).
+  crate does not cover, notes and private records among them, through `bijective-gamut-sys` (`gamut_sys`).
 - The crates carry the version of the core they are made for, and are
   added from the same release tag.

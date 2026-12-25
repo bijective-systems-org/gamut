@@ -8,6 +8,8 @@
 #include <map>
 #include <memory>
 
+#include "names.hpp"
+
 namespace gamut_core {
 namespace internal {
 
@@ -101,9 +103,8 @@ bool integer(const std::string& w, std::int64_t* out, int* beyond) {
 
 bool number(const std::string& w, double* out) {
   if (w.empty()) return false;
-  char* end = nullptr;
-  const double v = std::strtod(w.c_str(), &end);
-  if (end == nullptr || *end != '\0') return false;
+  double v = 0.0;
+  if (!parse_f64(w, &v)) return false;
   // strtod accepts "nan" and "inf"; the grammar's numbers are decimal.
   for (const char c : w) {
     if (!(std::isdigit(static_cast<unsigned char>(c)) || c == '.' || c == 'e' || c == 'E' ||

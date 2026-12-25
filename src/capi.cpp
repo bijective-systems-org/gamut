@@ -75,7 +75,7 @@ namespace {
 
 // Its first number is the major version the library file is named for;
 // the bindings check it before calling anything else.
-const char kVersion[] = "3.0.0";
+const char kVersion[] = "3.0.1";
 const char kFormat[] = "gamut/1";
 
 std::string str(const char* s) { return s == nullptr ? std::string() : std::string(s); }
@@ -626,6 +626,7 @@ int gamut_batch_commit(gamut_file* f, int64_t* first_id, gamut_error* err) {
   } catch (...) {
     // A refused batch is discarded; nothing of it was written.
     if (f != nullptr) {
+      const Lock lock(hdf5_mutex());   // the one above is released already
       f->batch = Batch();
       f->batch_open = false;
     }
@@ -1056,13 +1057,10 @@ int gamut_notes(const gamut_file* f, gamut_strings** keys, gamut_strings** kinds
         case gamut_core::AttrValue::Kind::Str: t.push_back("text"); v.push_back(kv.second.as_text()); break;
         case gamut_core::AttrValue::Kind::Int: t.push_back("int"); v.push_back(std::to_string(kv.second.as_int())); break;
         case gamut_core::AttrValue::Kind::Bool: t.push_back("bool"); v.push_back(kv.second.as_bool() ? "1" : "0"); break;
-        case gamut_core::AttrValue::Kind::Float: {
-          char buf[40];
-          std::snprintf(buf, sizeof buf, "%.17g", kv.second.as_float());
+        case gamut_core::AttrValue::Kind::Float:
           t.push_back("float");
-          v.push_back(buf);
+          v.push_back(gamut_core::internal::format_f64_17(kv.second.as_float()));
           break;
-        }
       }
     }
     *keys = strings(std::move(k));
@@ -1094,7 +1092,7 @@ int gamut_get_private(const gamut_file* f, const char* name, void* out, int64_t 
     need(n != nullptr, "n is NULL");
     const auto bytes = reader_of(f).private_record(str(name));
     *n = static_cast<int64_t>(bytes.size());
-    if (capacity > 0) {
+    if (capacity > 0 && !bytes.empty()) {
       need(out != nullptr, "out is NULL");
       std::memcpy(out, bytes.data(), std::min<std::size_t>(bytes.size(), static_cast<std::size_t>(capacity)));
     }
@@ -1162,7 +1160,8 @@ int gamut_tree_set_array(gamut_tree* t, const char* key, int dtype_code, const v
   try {
     clear(err);
     const DType d = dtype(dtype_code);
-    need(rank >= 1 && rank <= 8 && shape != nullptr, "an array has 1 to 8 axes");
+    need(rank >= 1 && rank <= 8 && shape != nullptr,
+         str(key) + ": an array has 1 to 8 axes, and " + std::to_string(rank) + " were given");
     std::vector<int64_t> s(shape, shape + rank);
     int64_t n = 1;
     for (const auto e : s) {

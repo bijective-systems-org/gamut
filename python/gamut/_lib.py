@@ -6,7 +6,9 @@ from __future__ import annotations
 import ctypes
 import numbers
 import os
+import re
 import sys
+import warnings
 from decimal import Decimal
 from fractions import Fraction
 from pathlib import Path
@@ -40,6 +42,11 @@ class GamutError(Exception):
         self.rule = rule
         self.message = message
         self.path = path
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        # Exception rebuilds from the one text it was given, so a refusal in a
+        # worker process would not reach its parent.
+        return type(self), (self.rule, self.message, self.path)
 
 
 class _Error(ctypes.Structure):
@@ -99,6 +106,24 @@ def _check_major(path: str, version: str) -> None:
     if version.split(".", 1)[0] != str(MAJOR):
         raise ImportError(f"{path} is the Gamut {version} core; this package needs a "
                           f"{MAJOR}.x core. {_fix()}")
+
+
+def _warn_older(path: str, version: str) -> None:
+    """Warns of a core older than this package, which GAMUT_LIBRARY can go on
+    naming after an upgrade."""
+    if Path(path).parent == Path(__file__).resolve().parent / "_native":
+        return                                    # the package's own, installed with it
+    # Imported here because it is slow to import, and seldom needed.
+    from importlib import metadata
+    try:
+        package = metadata.version("bijective-gamut") or ""
+    except (metadata.PackageNotFoundError, KeyError):   # a source tree, or an installation left unfinished
+        return
+    core, own = ([int(n) for n in re.findall(r"\d+", v)[:3]] for v in (version, package))
+    if core < own:
+        chosen = "GAMUT_LIBRARY names" if os.environ.get("GAMUT_LIBRARY") else "gamut loaded"
+        warnings.warn(f"{chosen} the Gamut {version} core, {path}, which is older than this package, {package}, "
+                      f"and lacks what later releases corrected. {_fix()}", stacklevel=4)
 
 
 def _load(path: str) -> ctypes.CDLL:
@@ -238,13 +263,17 @@ for _name, (_res, _args) in _SIGNATURES.items():
                           f"core, but lacks {_name}. {_fix()}")
     _fn.restype = _res
     _fn.argtypes = _args
+_warn_older(path, _lib.gamut_version().decode("utf-8", "replace"))
 
 
-def b(text: str | None) -> bytes | None:
-    """UTF-8 for the C side; None stays NULL.  A C string ends at its first
-    NUL, so text holding one is refused rather than cut short."""
+def b(text: str | bytes | None) -> bytes | None:
+    """UTF-8 for the C side; None stays NULL, and bytes (as h5py reads text)
+    are UTF-8 already.  A C string ends at its first NUL, so text holding one
+    is refused rather than cut short."""
     if text is None:
         return None
+    if isinstance(text, bytes):
+        text = text.decode("utf-8", "surrogateescape")
     # surrogateescape keeps a file name that is not UTF-8 as the bytes it was
     # given; the core refuses such bytes in a name (E8) and opens such a path.
     raw = str(text).encode("utf-8", "surrogateescape")
@@ -253,9 +282,72 @@ def b(text: str | None) -> bytes | None:
     return raw
 
 
-def call(name: str, *args: Any) -> None:
-    """Calls a gamut_* function that returns a status, raising GamutError."""
-    err = _Error()
+def refuse_masked(values: Any, what: str) -> None:
+    """NumPy drops a mask on conversion, and the fill value under it would be
+    stored as data."""
+    if isinstance(values, np.ma.MaskedArray):
+        n = int(np.ma.count_masked(values))
+        if n:
+            raise GamutError("E5", f"{what}: {n} of {values.size} values are masked; give a missing "
+                                   "result as NaN (values.astype(float).filled(np.nan)). "
+                                   "An input or a label is never missing", what)
+    elif isinstance(values, (list, tuple)):
+        for v in values:
+            # NumPy reads the constant `masked`, one missing value of a list, as NaN.
+            if isinstance(v, (np.ma.MaskedArray, list, tuple)) and v is not np.ma.masked:
+                refuse_masked(v, what)
+
+
+def missing(x: Any) -> bool:
+    """None, NaN, or what pandas and NumPy put for a value that is not there."""
+    if isinstance(x, (str, bytes)):
+        return False
+    if x is None or x is np.ma.masked:
+        return True
+    try:
+        return bool(x != x)
+    except TypeError:                             # pandas.NA has no truth value
+        return True
+    except ValueError:                            # an array
+        return False
+
+
+def label_names(values: Any, what: str, table: Sequence[str] = ()) -> list[str]:
+    """Label values as the names they give: text, or a number or boolean
+    written as text. A boolean is "true" or "false", as `bool` declares a
+    label, unless a `table` given or the text beside it spells it Python's
+    way."""
+    refuse_masked(values, what)
+    # Checked and named as given: NumPy turns None and NaN beside text into
+    # "None" and "nan", and drops trailing NULs.
+    arr = np.asarray(values)
+    given = list(values) if isinstance(values, (list, tuple)) or arr.ndim == 0 and iterable(arr.item()) \
+        else arr.ravel().tolist()
+    names = []
+    for x in given:
+        if isinstance(x, np.ndarray) and x.ndim == 0:   # text saved with np.savez
+            x = x.item()
+        if missing(x):
+            raise GamutError("E5", f"{what}: a label is never missing. If {what} is not a label, "
+                             "every value must be a number, or NaN for a missing result", what)
+        if isinstance(x, bytes):
+            try:
+                x = x.decode("utf-8")
+            except UnicodeDecodeError:
+                raise GamutError("E3", f"{what}: the label {x!r} is not UTF-8; decode it first", what) from None
+        elif isinstance(x, (bool, np.bool_)):
+            x = str(bool(x)) if arr.dtype.kind in "US" or str(bool(x)) in table else str(bool(x)).lower()
+        elif iterable(x):
+            raise GamutError("E5", f"{what}: {x!r} is not one value; a label takes one name per run, "
+                                   "an array numbers, runs x length", what)
+        names.append(str(x))
+    return names
+
+
+def call(name: str, *args: Any, err: _Error | None = None) -> None:
+    """Calls a gamut_* function that returns a status, raising GamutError.
+    `err` is the core's error record, for a caller that reads it after."""
+    err = _Error() if err is None else err
     status = getattr(_lib, name)(*args, ctypes.byref(err))
     if status != 0:
         raise GamutError(err.rule.decode("utf-8", "replace"),
@@ -292,6 +384,12 @@ def two_strings_out(name: str, *args: Any) -> tuple[list[str], list[str]]:
     return keys, values
 
 
+def texts(value: Any) -> list[Any]:
+    """The names a list of them gives; one name alone is a list of one, not
+    its letters."""
+    return [value] if isinstance(value, (str, bytes)) else list(value)
+
+
 def string_array(items: Sequence[str]) -> Any:
     arr = (ctypes.c_char_p * max(len(items), 1))()
     for i, s in enumerate(items):
@@ -311,6 +409,7 @@ def int64_exactly(values: Any, what: str) -> np.ndarray:
     """Values as int64 when each is a whole number within its range, compared
     exactly; a cast would round a fraction or wrap a large unsigned value
     without a word."""
+    refuse_masked(values, what)
     arr = np.asarray(values)
     if arr.dtype.kind == "i" or (arr.dtype.kind == "u" and arr.dtype.itemsize < 8):
         return arr.astype(np.int64)
@@ -352,6 +451,7 @@ def float64_exactly(values: Any, what: str) -> np.ndarray:
     sees them. Values NumPy itself reads as floats (a float array, a list
     with a float in it) are floats already. Booleans, complex numbers and
     text are refused, as the writer refuses them, rather than cast."""
+    refuse_masked(values, what)
     arr = np.asarray(values)
     if arr.dtype.kind in "bcUSTVMm":
         raise GamutError("E4", f"{what}: values of dtype {arr.dtype} are not real numbers")
@@ -377,23 +477,40 @@ def float64_exactly(values: Any, what: str) -> np.ndarray:
 
 def int64_value(value: Any, what: str) -> int:
     """One integer as a Python int in int64's range: ctypes would wrap one
-    outside it without a word."""
+    outside it, and int() cut a fraction, without a word."""
     v = int(value)
+    if isinstance(value, (numbers.Real, Decimal)) and v != value:
+        raise GamutError("E4", f"{what}: {value} is not a whole number")
     if not -2**63 <= v < 2**63:
         raise GamutError("E4", f"{what}: {v} is outside int64's range")
     return v
 
 
-def as_array(values: Any) -> np.ndarray:
-    """A C-contiguous numeric array; Python ints become int64, floats float64."""
+def column(values: Any) -> np.ndarray:
+    """A column as NumPy has it. pandas before 2.2 gives its nullable numbers
+    as objects; they are numbers here, a missing one NaN."""
     arr = np.asarray(values)
+    dtype = getattr(values, "dtype", None)
+    if arr.dtype == object and getattr(dtype, "kind", "") in ("i", "u", "f") and hasattr(values, "isna"):
+        wide = dtype.numpy_dtype if dtype.kind == "f" else float
+        gaps = bool(np.any(values.isna()))
+        arr = values.to_numpy(wide, na_value=np.nan) if gaps else values.to_numpy(dtype.numpy_dtype)
+    return arr
+
+
+def as_array(values: Any, what: str = "values") -> np.ndarray:
+    """A C-contiguous numeric array; Python ints become int64, floats float64."""
+    refuse_masked(values, what)
+    arr = column(values)
+    if arr.dtype.kind in "iuf":                   # big-endian, as netCDF-3 and FITS files hold them
+        arr = arr.astype(arr.dtype.newbyteorder("="), copy=False)
     if arr.dtype == np.bool_:
         raise GamutError("", "booleans are label values; declare the label with "
                               "categories ['false', 'true'] (or as bool)")
     if arr.dtype.kind == "i" and arr.dtype not in _DTYPE_CODE:
         arr = arr.astype(np.int64)
     if arr.dtype.kind == "u" and arr.dtype != np.uint8:
-        arr = int64_exactly(arr, "values")
+        arr = int64_exactly(arr, what)
     if arr.dtype.kind == "f" and arr.dtype not in _DTYPE_CODE:
         arr = arr.astype(np.float64)
     return np.ascontiguousarray(arr)
@@ -419,6 +536,9 @@ class Selection:
             self.sel.kind = SEL_INDEX
         else:
             given = np.asarray(sel)
+            if given.dtype.kind in "US":
+                raise GamutError("", f"{what}: positions are integers, a slice or None, not text; "
+                                      "for the rows that meet a condition, give what select returns")
             if given.size and given.dtype.kind not in "iu":
                 raise GamutError("", f"{what}: positions are integers, a slice or None; "
                                       f"got {given.dtype} values")

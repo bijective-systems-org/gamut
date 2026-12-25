@@ -379,7 +379,9 @@ class NumbersView {
   const gamut_tree* t_ = nullptr;
 
   void need(const std::string& key, int want) const {
-    if (kind(key) != want) throw Error("", key + " holds another kind of value");
+    const int held = kind(key);
+    if (held == GAMUT_TREE_ABSENT) throw Error("", "there is no \"" + key + "\" here");
+    if (held != want) throw Error("", key + " holds another kind of value");
   }
   std::pair<int64_t, double> scalar(const std::string& key, int want) const {
     need(key, want);

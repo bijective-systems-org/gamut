@@ -42,13 +42,22 @@ does not find a 2.x core by that name.
 Model files, notes and private records are written and read through
 `gamut.h`; `study.handle()` gives the open file to pass to it.
 
+`gamut.hpp` stores fields and scalars as float64. To store one as float32,
+declare it with `gamut_declare_result(study.handle(), ...)` and
+`GAMUT_FLOAT32`, in place of `declare_field` or `declare_scalar`. `add_run`
+then takes doubles as before and stores float32, four bytes a value.
+`get_field` returns doubles either way.
+
 ### Conventions
 
 `create` takes the path, the writer, the mesh (`""` for a table of runs,
 `"shared"` or `"changing"`) and how often the geometry changes (`"fixed"`,
 `"run"` or `"group:<label>"`). Declarations come next, then the mesh, then
 runs. `points` are nodes × axes in C order and `cells` a `gamut::Cells` in
-VTK's convention, node numbers from 0. Each run gives its parameters and
+VTK's convention, node numbers from 0. `points` carries no shape, so the
+number of nodes is its length divided by the axes you declared. With 2
+axes, leave z out: `x, y, z` triples would be stored as other points, and
+nothing reports it unless a node field shows the wrong length. Each run gives its parameters and
 scalars as numbers (a parameter is a double unless declared with
 `declare_parameter<int64_t>`) and its labels by name, then its fields;
 `add_run` writes it all or nothing and returns its id, and takes a
@@ -60,9 +69,15 @@ writes many runs at once from a column per name, an array's as a
 `select` returns positions counted from 0, which every `get_` call takes
 as rows: `gamut::all`, positions such as `{12}`, or
 `gamut::Selection::range(start, stop)`. A field comes back as a
-`gamut::Array<double>`: the values in C order and their shape, with
-`block(run, k)` for one value. `gamut::open(path, "r", 4)` decompresses
-large reads in four threads.
+`gamut::Array<double>`: the values in C order and their shape. If you read
+it into `cp`, `cp(run, k)` is one value. `gamut::open(path, "r", 4)`
+decompresses large reads in four threads. On a changing mesh a field is read
+one row at a time and has one axis, that row's nodes or cells.
+
+`related` gives one standard deviation, and one result for each quantile
+and derivative. If the file has two, it gives the last by name. To find
+them all, look for the result's name under `"of"` in `describe` of each
+result.
 
 A call that is refused throws `gamut::Error`, whose `rule()` names the rule
 of the specification (`"E7"`) when one applies and `path()` what it
@@ -108,7 +123,9 @@ the model's lift at 2.2 and 7.9 degrees: 0.24 0.87
 
 `gamut_model_numbers` returns a tree for any model type. Inspect each
 array's rank, dimensions and element type before reading into a buffer.
-In a `gamut/1` model, `GAMUT_INT8` represents booleans. The
+`gamut_tree_keys` lists the keys in alphabetical order (`layer10` before
+`layer2`), not in the order the model was saved with: look each number up
+by its name. In a `gamut/1` model, `GAMUT_INT8` represents booleans. The
 [`gamut/2` exchange](#gamut2-exchange) also accepts `GAMUT_UINT8` for
 raw bytes in an operation's data. A tree containing those bytes cannot be saved with
 `gamut_add_model`.
@@ -192,7 +209,9 @@ static void add_run(gamut_file* f, double gamma) {
 ```
 
 `gamut_open_append` opens an existing file, and runs are added to it the
-same way.
+same way. Runs staged but not committed are dropped by the next
+`gamut_batch_begin` and by `gamut_close`. A mesh label staged twice for one
+geometry keeps the last values.
 
 `gamut_declare_result` takes every attribute a result can have; an empty
 string leaves a text attribute out, `has_q = 0` the quantile and
@@ -247,7 +266,7 @@ The full program is [`examples/c/one_mesh.c`](https://github.com/bijective-syste
 
 ## gamut/2 exchange
 
-Gamut 3.0.0 installs two more headers for `gamut/2`
+The library installs two more headers for `gamut/2`
 studies, model contracts and predictions:
 [`gamut/exchange.h`](https://github.com/bijective-systems-org/gamut/blob/main/formats/gamut2/include/gamut/exchange.h)
 for C and

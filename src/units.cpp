@@ -17,6 +17,8 @@
 #include <cstddef>
 #include <string>
 
+#include "names.hpp"
+
 namespace gamut_core {
 namespace {
 
@@ -309,7 +311,7 @@ bool has_wide_space(const std::string& s) {
 }  // namespace
 
 bool units_parse(const std::string& units) {
-  if (units.size() > kMaxBytes || has_wide_space(units)) return false;
+  if (units.size() > kMaxBytes || !internal::valid_utf8(units) || has_wide_space(units)) return false;
   return Grammar(units).whole();
 }
 

@@ -1,5 +1,396 @@
 # Changelog
 
+## 3.0.1 (2026-12-25)
+
+This release corrects errors in 3.0.0. Neither file format changes. Most
+corrections concern a value that 3.0.0 stored, read or reported wrongly
+without an error. Some refuse what 3.0.0 accepted, so a script that ran
+before may now stop with an error that says what to give instead. It also
+refuses many damaged or crafted files that made a program crash or hang.
+
+Compile C++ programs again with the new header. Codes such as E4 and W3 are
+rules of the [specification](https://bijective-systems-org.github.io/gamut/reference/specification.html).
+
+### What to check in existing files
+
+3.0.1 does not repair a file. Look again at the files that you wrote with
+3.0.0 if you did one of the following. These are the likeliest cases, and the
+next two sections name the others.
+
+- You appended a JSON document whose units were not the file's.
+- You gave NumPy masked arrays, labels as bytes, or a DataFrame with two
+  columns of one name.
+- You gave MATLAB a struct array or complex values.
+- You added runs to one open study from several threads.
+- You appended to a file while the same program, or the process it was forked
+  from, was still writing that file.
+- You gave a value beyond the range of float32 to a result declared float32.
+  It was stored as infinity.
+- You gave a changing mesh a mesh label that you had not declared. It was left
+  out.
+- You imported VTK files with `--parameters` and a table in another folder.
+
+`gamut validate` does not find these errors. It only warns that a value is
+not finite (W3). It may now report an error in a file that it passed before,
+most often in a file that another tool wrote.
+
+### Results that could be wrong or lost
+
+#### General
+
+- A finite value beyond the range of float32 is refused for a result declared
+  float32 (E4). It was stored as infinity.
+- In Python and Julia, threads that add runs to one open study take turns, and
+  `close` waits for the run that another thread is adding. A row could hold one
+  run's inputs and another's results, and a Julia program could crash.
+- A C or C++ program must still take turns itself: one thread at a time, from
+  the first call of a batch to its commit.
+- `open` and `append` refuse a file that the same program is still writing
+  (E1). The file read as one without runs, and appending to it lost the runs
+  that were being written.
+- A forked process can no longer add to, finish or damage a file that its
+  parent is writing. When the file is finished, a worker forked during the
+  writing reads all of it. It saw the file as it was at the fork, and runs
+  could be lost when it appended.
+- A mesh label that was not declared is refused on a changing mesh too (E2).
+  It was left out.
+- An append that runs out of memory partway is given up, and the study stays as
+  it was. Closing the file afterwards could replace the study by a damaged one.
+- In Python, MATLAB and Julia, `cells` and `mesh_labels` (`meshLabels`) given
+  without `points` are refused. They could be left out without an error.
+- In Python, MATLAB and Julia, geometries given for the members of a group are
+  refused when they are not one per run. They could go to the wrong member.
+- `get_mesh_label` refuses a name that is not a mesh label, and `get_scalar`
+  refuses an integer that a float64 cannot hold. In Python and Julia,
+  `get_label_codes` refuses a name that is not a label. All three returned
+  changed numbers.
+- `get_constant` (`getConstant`) refuses a name that is not a constant. For a
+  parameter or a result, MATLAB and Julia returned the values of every run, and
+  C++ and Rust the first run's.
+- In Python, MATLAB and Julia, `related` warns when a result has two results
+  of one kind, such as two standard deviations, and names both. It returns the
+  last of them, as before, and so do C++ and Rust, without a warning.
+- In Python and Julia, a key of a model's numbers that holds "/" is refused, as
+  one array could replace another. Nest a dictionary instead.
+- An int8 array in a model's numbers holds booleans in the file. One with a
+  value other than 0 and 1 is refused (E18), when C code gives it and when a
+  file is read. Such a value came back as true.
+- Notes written by another tool are read as they are. True was read as 0, and
+  small integers as true.
+
+#### Python
+
+- Masked arrays with a masked value are refused. The fill value under the mask
+  was stored as data. A single `numpy.ma.masked` result is still stored as NaN.
+- Labels given as bytes, as h5py reads them, are taken as UTF-8 text. They were
+  stored as `b'x'`. In such a file, runs appended with the label `x` make a
+  second category.
+- `pandas.NA` as a label is refused, as None and NaN are. It was stored as the
+  name `<NA>`.
+- Two DataFrame columns of one name are refused. Only the last was stored.
+- A label given to `add_run` as a list, a Series or a DataArray of one name is
+  refused. Its printed text was stored, such as `['a']`. Give the name itself.
+- Where a label's names are numbers, an integer that is another name's code is
+  refused. Give such names as text.
+- Cell types, offsets, connectivity and mesh labels must be whole numbers in
+  range. Fractions were cut off. A mesh label of several columns is refused.
+- `trained_on`, a model's `inputs` and a label's `categories` take one name
+  given as text. They took its letters one by one, so a model file did not name
+  the study it was fitted on.
+- `create_model` stores the `round_bits` of a result. It ignored them.
+
+#### MATLAB
+
+- `addRun`, `addRuns` and `evaluate` refuse a struct array. Only its first
+  struct was used. For one struct per run, give `addRuns(struct2table(r))`.
+- `struct()` makes a struct array of a list in single braces, so declarations
+  written that way are refused too. Write the list in double braces.
+- Complex values are refused. Their imaginary part was dropped.
+- `addRuns` refuses an empty column. It added no runs when that column came
+  first.
+- `evaluate` checks every value given for an int64 array, and refuses text
+  where a number belongs. It used the text's character codes.
+- `addModel` warns (`gamut:rowVector`) of a row vector, which comes back as a
+  column. A loaded model can then answer wrong numbers or fail. Keep such
+  numbers as columns.
+- A mesh label declared as text, `struct('zone', 'node')`, is on the nodes. The
+  text was ignored and the label was put on the cells.
+- `getPoints` refuses several rows. It returned the points of the first.
+- Undefined categorical values and missing strings are refused as labels.
+- A study loaded from a MAT-file is not open, and its calls say so. They could
+  read or close another file that was opened since.
+- `study.table()` no longer mixes up columns when a parameter is called
+  `Variables`.
+
+#### Julia
+
+- A number or a name alone is taken as one run, or as one row of inputs. A name
+  was split into its letters.
+- `evaluate` refuses characters where numbers belong, and a missing label. It
+  used the characters' codes, and took `missing` as a name.
+
+#### C, C++ and Rust
+
+- C and Rust: `evaluate` refuses an input that is given twice.
+- C++ and Rust: `add_runs`, and `evaluate` in Rust, refuse an array whose shape
+  does not hold its values.
+
+#### Command line
+
+- `gamut append` refuses a document whose units, roles, constants, mesh or
+  other declarations are not the file's. It stored the values as if they were
+  in the file's units. Units are compared as text, so write `m/s` as the file
+  does.
+- `gamut get` applies `--zone` to coordinates and mesh labels. They came whole.
+- `gamut get` refuses an empty `--where ""` or `--zone ""`. An empty condition
+  selected every run.
+- `gamut get` writes an int64 array to a CSV as whole numbers. Large ones were
+  rounded.
+- `gamut get` refuses to write coordinates to a CSV, and mesh labels that are
+  not one line per run. They were written when the mesh happened to have as
+  many nodes or cells as there were runs.
+- `gamut build` and `gamut append` refuse a name that is given twice, and an
+  integer that a float64 cannot hold. They took the last of the two, and rounded
+  the integer.
+- On a changing mesh, `gamut build` and `gamut append` check the field files of
+  each run against that run's mesh. Only the total was checked.
+
+#### VTK
+
+- With `--parameters`, `gamut-vtk import` looks for the files in the folder it
+  is given. It looked beside the table, where files of the same names could
+  belong to another campaign.
+- `gamut-vtk import` refuses files that VTK could read only in part, integer
+  arrays of several components and integers that a float64 cannot hold.
+- `gamut-vtk export` and `to_pyvista` write a vector that has only x and z as x,
+  0, z. Its z was in the place of y.
+- `gamut-vtk export` gives each run a file of its own when names collide, and no
+  longer overwrites a field that is named like a vector.
+- `gamut-vtk export` stops and names the file when the disk is full. It could
+  report success with a file cut short, or crash.
+
+### What may stop a script that worked
+
+The refusals above can also stop a script. These changes can too:
+
+#### General
+
+- An append refuses a file that the user may not write. It replaced the file.
+- On Windows, a new file whose name has a colon, such as `run 12:30.gamut`, is
+  refused. The data went to a hidden part of an empty file named `run 12`, which
+  a mail or a zip file loses.
+- Text longer than an attribute holds (about 65,490 bytes) is refused in notes,
+  `method` and a model's text while appending too. `extract` and `write_copy`
+  could not copy a file that held it.
+- Text that is not UTF-8 is refused in `writer`, `method` and the name of a
+  vector (E3).
+- In MATLAB and C++, text with a NUL character inside it is refused. It was cut
+  there.
+- In Python and Julia, `get_mesh_label` with one `row` on a shared mesh returns
+  one code per node or cell. The result had one more axis, of length 1.
+- `create` refuses a mesh `per="group:"` that does not name a label (E6). The
+  file took no run and was not valid.
+- `validate` reports values, constants and model arrays that were never written
+  (E20), as another HDF5 tool can leave them. They read as zeros. A constant or
+  a model's array with a fill value of its own is reported as well.
+- `validate` reports a damaged group, dataset or part of a model (E23) and a
+  role that is not text (E3). It passed over them or only warned.
+- `validate` reports more faults in files from other tools:
+    - a field or mesh label called `row` or `coordinates` (E8), and a field of a
+      vector without its `axis` (E13), which the specification now rules out;
+    - illegal names in a model's numbers (E8);
+    - a mesh without `per`, or a changing mesh with cells without
+      `instance_cells` (E2);
+    - a model file whose mesh is per group (E6);
+    - a model that reads coordinates in a file without a mesh (E17).
+- A file whose numbers are stored in a type that is not one of HDF5's standard
+  integers or IEEE floats is refused (E4, E3 or E18). It passed as valid, and
+  appending to one could end the program. Files from h5py, netCDF4, MATLAB and
+  Julia with standard types are read as before.
+- A damaged or crafted `gamut/1` file is refused where it could end the program,
+  or take far more time and memory than its size explains. That is when its
+  dimension scales are not as HDF5 writes them (E19), a dataset of values
+  declares more chunks than the file has bytes (E20), or its mesh is of no kind
+  the format has (E6).
+- Reading a mesh's cells refuses a cell of an unknown type (E6), with the wrong
+  number of nodes, or that names a node the mesh does not have (E10). `validate`
+  reported such cells, but a read and an export to VTK passed them on.
+- A file is not opened to add runs when a column holds another number of rows
+  than the file or has the wrong shape (E5), or when the counts of its mesh, a
+  field on a changing mesh or the names of a label do not agree with its data
+  (E19, E21). New runs were stored against the wrong rows or nodes. `validate`
+  already reported such files. netCDF4 can make one when it writes with
+  unlimited dimensions.
+- `validate` reports a dimension scale whose attributes cannot be read (E23).
+  It passed, and `write_copy` left the attributes out without saying so.
+- `validate` reads coordinates and mesh labels whole to find damage in them, so
+  it takes longer on a file with a large mesh. So do `extract`, `write_copy` and
+  `append`, which validate their source first.
+
+#### MATLAB
+
+- `'precision'` applies to parameters and arrays, where it was ignored. Give the
+  values of one named int64 as an integer class, such as `int64(5)`. A parameter
+  or array named float32 is refused.
+- Declarations refuse `run_group`, `round_bits` and `with_respect_to`, and name
+  the MATLAB spelling, such as `runGroup`. They were ignored.
+- A fractional `axes` or number of nodes is refused.
+- A char matrix, a cell array of model text with several rows and columns, and
+  int8 arrays in a model are refused. Give int32 or int64 for int8.
+
+#### Julia
+
+- Text matrices in a model's numbers are refused.
+
+#### C++
+
+- Compile C++ programs again with the new header. In a locale with a decimal
+  comma, `related` in a program built with the 3.0.0 header reads the quantile
+  `0.975` as 0.
+
+#### Command line and VTK
+
+- `gamut get --force` on a link replaces the file that the link points to. It
+  replaced the link.
+- `gamut get --where` with a name that its label does not have exits with status
+  2, as for other wrong commands. The status was 1.
+- `gamut-vtk import .` writes `NAME.gamut` beside the folder and names it after
+  the folder. It wrote `..gamut` inside the folder.
+
+### Other corrections
+
+#### General
+
+- The packages carry a corrected HDF5. Two faults in it let a damaged or
+  crafted file make a program hang or crash. A core built against another
+  HDF5, as in a conda package, can still have them. See
+  [security](https://bijective-systems-org.github.io/gamut/security.html).
+- In a locale with a decimal comma, numbers in `related`, notes and `where`
+  conditions keep their decimal point. `related` failed in Python, and `select`
+  refused `x > 0.25`.
+- A closed file opens at once, also while a program that was started during the
+  writing still runs. It was refused with "cannot open ... as an HDF5 file".
+- On Windows, a program started while a file is open to read no longer keeps an
+  append from replacing the file.
+- A file that cannot be opened says why, such as "Permission denied", still
+  being written, or left unfinished by a program that stopped.
+- An append keeps the file's owner and group where the system allows. They
+  became those of the user who appended. On Windows, it keeps the file's own
+  permissions; it took those of its folder.
+- On Windows, appending to a file and writing a `gamut/2` file wait a few
+  seconds for a virus scanner or a search indexer that has the new file open.
+  They failed at once.
+- The time to store a large batch grows with its size, no longer with the square
+  of it. A call of `add_runs` with a few million rows could take very long.
+- `evaluate` is faster with labels that have thousands of names. Its time grew
+  with the square of their number.
+- `evaluate` warns when it is given coordinates that no model reads. The results
+  are computed without them.
+- The library works in a program that traps floating-point errors or changes the
+  rounding, and gives that program's settings back after each call. A missing
+  value could end such a program.
+- A study on a changing mesh that was closed before its first run takes runs
+  with cells.
+- A study whose parameter and label names together exceed about 65,000 bytes
+  can be closed. It goes without the `coordinates` attribute that netCDF tools
+  use.
+- `extract` works on a file that holds a note with an illegal name, written by
+  another program. It leaves that note out, and `validate` names it (W5).
+- Error messages say more, in every language and on the command line: which name
+  is misspelt or missing, which run holds a missing value, which column has the
+  wrong length, which line of a CSV is at fault, which values differ in an
+  append, and what became of a file when the disk filled up. They say that rows
+  and cells count from 0.
+- The `gamut/1` specification says more exactly what a file may hold, for those
+  who write their own reader or writer. Examples are the form of `created`, the
+  names `row` and `coordinates`, and the bits that rounding may keep.
+- The documentation says that a model's numbers come back in alphabetical order
+  of their names (`layer10` before `layer2`). Look each number up by its name.
+
+#### Python
+
+- `evaluate` takes a DataFrame, as `add_runs` does.
+- `evaluate` takes one run's array as a plain vector wherever it stands among
+  the inputs.
+- pandas' nullable numbers are also taken with pandas before 2.2. They were
+  refused as text.
+- Big-endian float32 results stay float32. They were stored as float64.
+- One value picked from a DataArray is taken as a value or a label.
+- Ctrl-C, or a signal handler that closes the study, no longer crashes the
+  process while a run is added or the file is closed. A run that was being added
+  when the study was closed is not stored.
+- Closing a study waits for the reads of other threads, and a later read says
+  that the study is closed. The process crashed, most often when a `with` block
+  ended on an error while a thread pool still read.
+- The package's errors can be pickled, so they reach the parent of a worker
+  process. A refused `gamut/2` file made `multiprocessing.Pool.map` wait for
+  ever.
+- On Windows, an answer of `evaluate` that is never closed no longer ends the
+  program with an error.
+- `register_model_type` warns when it gives a type's name to another class.
+- `import gamut` warns when the core it loads is older than the package, as when
+  `GAMUT_LIBRARY` still names the 3.0.0 core after an upgrade.
+- Every method of `gamut.exchange` has a docstring.
+
+#### MATLAB
+
+- `addRuns` takes one run whose columns are arrays, and text as one label name.
+- `evaluate` takes a table of inputs.
+- Categories and a model's text may be given as a string array. A missing string
+  is refused.
+- Labels, model inputs and files to append may be given as a cell array of
+  strings, such as `{"a"; "b"}`.
+- A registered model type stays registered after `clear all`.
+
+#### Julia
+
+- A Float32 column whose type admits `missing` stays float32.
+- A text column whose type admits `missing` is taken when no value is missing.
+- `evaluate` takes one run whose array is given as a plain vector, whatever the
+  array is called.
+- The package warns when `GAMUT_LIBRARY` names an older core.
+- In a `gamut/2` file, a span past the end is refused in the positions that were
+  given, counted from 1.
+
+#### Command line
+
+- `gamut append` takes a study file whatever its suffix. It read one that was
+  not named `.gamut` as JSON.
+- `gamut build` and `gamut append` take int64 parameters. They refused them.
+- CSV and JSON files are read and written as UTF-8 on every system. A byte order
+  mark is accepted, and with one UTF-16, as Windows PowerShell writes it.
+- On Windows, `gamut append study.gamut parts\*.gamut` takes the files that the
+  wildcard names. It said that there is no such file.
+- On Windows, `gamut get` says which output is open in another program, such as
+  Excel. It named a temporary file.
+- On Windows, `exchange_migrate` takes paths with accents and other letters.
+- Ctrl-C during `gamut append` leaves the file as it was. The runs had been
+  added. During `gamut get -o OUT.gamut`, it leaves no output.
+- A full disk or a closed pipe on the standard output no longer changes the exit
+  status of an append that was done.
+- The outputs of `gamut get` have the permissions of a new file, or those of the
+  file they replace. Only their owner could read them.
+- `gamut get` says on standard error when no run meets the condition.
+- `gamut info` lists notes, private records and label names that no run has. A
+  smaller study made by `gamut get` still holds them. `--json` adds `notes` and
+  `private_records`.
+- `exchange_migrate` says why each item is refused, and says on standard error
+  that nothing was written.
+
+#### VTK
+
+- `gamut-vtk import` takes point clouds that differ in their number of points,
+  as a changing mesh.
+- `gamut-vtk import` takes a `time` column without a `group` as the steps of one
+  run.
+- `gamut-vtk export` reports what it leaves out, such as scalar results.
+- On Windows, `gamut-vtk export` writes `_` for a character that a file name
+  cannot hold. A run called `M0.8:a2` went into a hidden part of an empty file.
+- `gamut.vtk` takes `~` in a path as the home folder for every file. An export
+  put its tables in a folder called `~`.
+- `gamut-vtk` reports a missing folder, a multiblock file or an output it cannot
+  write as a problem, also under `--json`.
+
 ## 3.0.0 (2026-12-21)
 
 ### Choose the file format

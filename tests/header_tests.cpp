@@ -3,18 +3,36 @@
 // arrangements, appending, reads, selections, the file copies, validation,
 // the errors, and calls from several threads at once.
 #include <algorithm>
+#include <cfenv>
 #include <chrono>
+#include <clocale>
 #include <cmath>
 #include <filesystem>
+#include <functional>
+#include <initializer_list>
+#include <limits>
+#include <locale>
+#include <map>
+#include <mutex>
+#include <optional>
+#include <sstream>
 #include <stdexcept>
 #include <cstdint>
 #include <cstdio>
 #include <string>
 #include <memory>
 #include <thread>
+#include <type_traits>
+#include <utility>
+#include <variant>
 #include <vector>
 
+// As <windows.h> defines them unless told not to.
+#define min(a, b) (((a) < (b)) ? (a) : (b))
+#define max(a, b) (((a) > (b)) ? (a) : (b))
 #include <gamut/gamut.hpp>
+#undef min
+#undef max
 
 namespace {
 
@@ -120,6 +138,13 @@ void test_table() {
   CHECK(s.get_label("status", {5}) == std::vector<std::string>{"failed"});
   CHECK(s.get_parameter<double>("alpha", gamut::Selection::range(1, 3)) == (std::vector<double>{-2.0, 0.0}));
   CHECK(std::fabs(s.get_constant<double>("reference_area") - 12.5) < 1e-12);
+  try {                                                           // never the first run's value
+    s.get_constant<double>("alpha");
+    CHECK(false);
+  } catch (const gamut::Error& e) {
+    CHECK(std::string(e.what()) == "alpha is not a constant; read it with get_parameter");
+  }
+  CHECK(refused([&] { s.get_constant<double>("row"); }) != "");
   CHECK(refused([&] { s.get_parameter<int64_t>("alpha"); }) == "error");   // float64 is not truncated
   CHECK(s.get_row_ids() == (std::vector<int64_t>{0, 1, 2, 3, 4, 5}));
   CHECK(s.select("alpha > 0 and status == converged") == (std::vector<int64_t>{3, 4}));
@@ -195,10 +220,26 @@ void test_shared_fixed_and_append() {
   CHECK(p.values == points);
   CHECK(s.get_cells().connectivity == cells.connectivity);
   CHECK(s.get_mesh_label("surface") == wall);
+  CHECK(refused([&] { s.get_mesh_label("p"); }) == "error");        // a field's values are not cut to codes
+  CHECK(refused([&] { s.get_mesh_label("gamma"); }) == "error");
   CHECK(s.categories("surface")[1] == "wall");
   CHECK(gamut::validate("shared.gamut").ok);
   // A reader does not write.
   CHECK(refused([&] { s.add_run({{"gamma", 5.0}}); }) == "error");
+  // A field declared float32 through the C interface takes doubles.
+  {
+    auto w = gamut::create("float32.gamut", "header tests", "shared", "fixed");
+    w.declare_coordinates("m", 2);
+    gamut_error e{};
+    CHECK(gamut_declare_result(w.handle(), "p", "node", "Pa", GAMUT_FLOAT32, "", "", 0, 0.0, "", "", "", "",
+                               -1, "", "", &e) == 0);
+    w.set_mesh(points, cells);
+    w.add_run({}, {{"p", std::vector<double>(16, 0.1)}});
+    w.close();
+  }
+  auto f = gamut::open("float32.gamut");
+  CHECK(f.describe("p").at("dtype") == "float32");
+  CHECK(f.get_field("p")(0, 15) == double(0.1f));
 }
 
 void test_family_and_changing() {
@@ -331,6 +372,18 @@ void test_integers_batches_and_reads() {
   CHECK(s.get_scalar("cl", std::vector<int64_t>{}).empty());       // no positions, no values
   CHECK(s.describe("t")["run_group"] == "run");
   CHECK((s.select("run == b") == std::vector<int64_t>{2, 3}));
+  CHECK((s.get_scalar("n", {4}) == std::vector<double>{5}));       // an exact integer as a double
+  CHECK((s.get_scalar("row", {0, 1}) == std::vector<double>{0, 1}));
+  {
+    auto w = gamut::create("wide.gamut", "header tests");
+    w.declare_parameter<int64_t>("n", "design", "1");
+    w.add_runs({{"n", std::vector<int64_t>{(int64_t{1} << 53) + 1, int64_t{1} << 60, INT64_MAX}}});
+    w.close();
+    const auto wide = gamut::open("wide.gamut");
+    CHECK(refused([&] { wide.get_scalar("n"); }) == "E4");         // refused, never rounded
+    CHECK(refused([&] { wide.get_scalar("n", {2}); }) == "E4");
+    CHECK((wide.get_scalar("n", {1}) == std::vector<double>{std::ldexp(1.0, 60)}));
+  }
   const gamut::Array<double> cl = s.get_field("cl");               // any name reads as an array
   double total = 0;
   for (double v : cl) total += v;
@@ -392,6 +445,77 @@ void test_refusals_before_the_library() {
   CHECK(!report.ok && !report.errors.empty() && report.errors[0].rule == "E1");
 }
 
+// Text holding a NUL would reach the C interface cut short there, making two
+// labels one, so it is refused wherever a name or text is given.
+void test_text_with_a_nul() {
+  const std::string cut("ab\0cd", 5);
+  // "nul" itself is a device to Windows, with any ending.
+  auto s = gamut::create("with_nul.gamut", "header tests");
+  s.declare_parameter("x", "design", "1");
+  s.declare_label("g", "categorical");
+  CHECK(refused([&] { s.set_attribute("title", cut); }) == "error");
+  CHECK(refused([&] { s.declare_scalar(cut, "1"); }) == "error");
+  CHECK(refused([&] { s.declare_label("h", "categorical", {"a", cut}); }) == "error");
+  CHECK(refused([&] { s.add_run({{"x", 1.0}, {"g", cut}}); }) == "error");
+  CHECK(refused([&] {
+          s.add_runs({{"x", std::vector<double>{1, 2}},
+                      {"g", std::vector<std::string>{std::string("A\0" "1", 3), std::string("A\0" "2", 3)}}});
+        }) == "error");
+  s.add_run({{"x", 1.0}, {"g", "A"}});                              // the refused batches left nothing
+  s.close();
+  const auto r = gamut::open("with_nul.gamut");
+  CHECK(r.row_count() == 1 && r.categories("g") == std::vector<std::string>{"A"});
+  CHECK(refused([&] { r.get_parameter<double>(std::string("x\0y", 3)); }) == "error");
+  CHECK(refused([&] { r.select(std::string("x > 0\0 and x > 5", 17)); }) == "error");
+  CHECK(refused([&] { gamut::create(std::string("cut.gamut\0x", 11), "header tests"); }) == "error");
+  CHECK(!std::filesystem::exists("cut.gamut"));
+  // A fixed-width field, padded with them, names what it did.
+  auto padded = gamut::create("with_nul.gamut2", std::string("tests\0\0\0", 8));
+  padded.declare_label("g", "categorical", {std::string("A\0\0\0", 4)});
+  padded.close();
+  CHECK(gamut::open("with_nul.gamut2").categories("g") == std::vector<std::string>{"A"});
+}
+
+// The library's numbers read alike whatever locale the program set, one with a
+// decimal comma included, and the comma an older library wrote reads too.
+void test_numbers_in_a_comma_locale() {
+  auto numbers = [] {
+    using gamut::detail::number;
+    const double inf = std::numeric_limits<double>::infinity();
+    CHECK(number("0.975") == 0.975 && number("0,975") == 0.975 && number("-2.5e-3") == -0.0025);
+    CHECK(number("0") == 0.0 && number("1") == 1.0 && number("1234567.5") == 1234567.5);
+    CHECK(number("inf") == inf && number("-inf") == -inf && std::isnan(number("nan")));
+    CHECK(number("4.9406564584124654e-324") == std::numeric_limits<double>::denorm_min());
+    CHECK(number("1.7976931348623157e+308") == std::numeric_limits<double>::max());
+    for (const char* bad : {"", "-", "x", "0.975x", "1.234.5", "1e999"})
+      CHECK(refused([&] { number(bad); }) == "error");
+  };
+  numbers();
+  const std::string before = std::setlocale(LC_ALL, nullptr);
+  const char* set = nullptr;
+  for (const char* name : {"de_DE.UTF-8", "de_DE.utf8", "fr_FR.UTF-8", "de-DE", "German_Germany.1252"})
+    if (!set) set = std::setlocale(LC_ALL, name);
+  if (!set || std::localeconv()->decimal_point[0] != ',') {
+    std::printf("SKIPPED: the comma-locale test, as this machine has no de_DE or fr_FR locale\n");
+    std::setlocale(LC_ALL, before.c_str());
+    return;
+  }
+  const std::locale global = std::locale::global(std::locale(set));    // C++ streams' default too
+  numbers();
+  {
+    auto s = gamut::create("comma.gamut", "header tests");
+    s.declare_scalar("cl", "1");
+    s.declare_scalar("cl_p97", "1", gamut::quantile_of("cl", 0.975));
+    s.declare_scalar("cl_low", "1", gamut::quantile_of("cl", 1e-310));
+    s.add_run({{"cl", 1.5}, {"cl_p97", 2.5}, {"cl_low", 0.5}});
+    s.close();
+  }
+  const auto related = gamut::open("comma.gamut").related("cl");
+  CHECK((related.quantiles == std::map<double, std::string>{{0.975, "cl_p97"}, {1e-310, "cl_low"}}));
+  std::locale::global(global);
+  std::setlocale(LC_ALL, before.c_str());
+}
+
 }  // namespace
 
 // Threads that write and read their own files and read a shared one at the
@@ -442,6 +566,56 @@ void test_calls_from_several_threads() {
   std::remove("threads_shared.gamut");
 }
 
+// Threads that add runs to one study through the C interface: a batch is
+// built and committed under the caller's turn, and each run goes in whole.
+void test_threads_that_share_one_study() {
+  {
+    auto s = gamut::create("one_study.gamut", "header tests");
+    s.declare_parameter("x", "design", "1");
+    s.declare_scalar("y", "1");
+    std::mutex turn;
+    std::string failed;
+    std::vector<std::thread> pool;
+    for (int t = 0; t < 6; ++t)
+      pool.emplace_back([t, &s, &turn, &failed] {
+        for (int k = 0; k < 40; ++k) {
+          const std::lock_guard<std::mutex> mine(turn);
+          try {
+            s.add_run({{"x", 100.0 * t + k}, {"y", -(100.0 * t + k)}});
+          } catch (const std::exception& e) {
+            failed = e.what();
+          }
+        }
+      });
+    for (auto& t : pool) t.join();
+    CHECK(failed == "");
+    s.close();
+  }
+  const auto f = gamut::open("one_study.gamut");
+  const std::vector<double> x = f.get_parameter<double>("x"), y = f.get_scalar("y");
+  CHECK(x.size() == 240);
+  for (std::size_t i = 0; i < x.size(); ++i) CHECK(y[i] == -x[i]);
+}
+
+// A float32 constant the type cannot hold is refused; it was stored as infinity.
+void test_constant_beyond_float32() {
+  gamut_file* f = nullptr;
+  gamut_error e{};
+  CHECK(gamut_create("constant.gamut", "header tests", "", "", &f, &e) == 0);
+  CHECK(gamut_set_constant(f, "k", "1", GAMUT_FLOAT32, 1e300, 0, &e) != 0);
+  CHECK(std::string(e.rule) == "E4");
+  CHECK(gamut_set_constant(f, "k", "1", GAMUT_FLOAT32, 1e30, 0, &e) == 0);
+  // Text in another encoding is refused when given; the file it made was invalid.
+  const char* const latin = "\xB0" "C";
+  CHECK(gamut_units_valid(latin) == 0 && gamut_units_valid("\xC2\xB0" "C") == 1);
+  CHECK(gamut_set_constant(f, "t", latin, GAMUT_FLOAT64, 1.0, 0, &e) != 0);
+  CHECK(std::string(e.rule) == "E7");
+  gamut_file* g = nullptr;
+  CHECK(gamut_create("latin.gamut", latin, "", "", &g, &e) != 0);
+  CHECK(std::string(e.rule) == "E3" && !std::filesystem::exists("latin.gamut"));
+  gamut_abandon(f, 1);
+}
+
 // The core's evaluation, driven through the C interface as a binding drives
 // it: a model of a registered type (here, this program) asked for its
 // answers, the W4 finding, and the refusals of an evaluation used wrongly.
@@ -464,6 +638,16 @@ void test_evaluation_through_the_c_interface() {
     const char* reads[] = {"alpha"};
     CHECK(ok(gamut_add_model(f, "fit", "linear", reads, 1, numbers, "", &e)));
     gamut_tree_free(numbers);
+    // An int8 array is read back as booleans, so it holds no other number.
+    const signed char counts[] = {0, 3};
+    const std::int64_t shape[] = {2};
+    gamut_tree* small = nullptr;
+    CHECK(ok(gamut_tree_new(&small, &e)));
+    if (gamut_tree_set_array(small, "counts", GAMUT_INT8, counts, 2, 1, shape, &e) == 0) {
+      CHECK(gamut_add_model(f, "small", "linear", reads, 1, small, "", &e) != 0);
+    }
+    CHECK(std::string(e.rule) == "E18");
+    gamut_tree_free(small);
     CHECK(ok(gamut_close(f, &e)));
   }
   const gamut::Study model = gamut::open("lift_model.gamut");
@@ -700,6 +884,13 @@ void test_arrays() {
     CHECK(refused([&] {
             s.add_runs({{"mach", std::vector<double>{0.8, 0.9}}, {"wall_t", sideways}, {"plies", plies}});
           }) != "");
+    // So is one whose shape does not hold its values, though the runs and the count fit.
+    for (const std::vector<int64_t>& shape : {std::vector<int64_t>{2, 2}, {2, -3}, {2, 3, 2}}) {
+      gamut::Array<double> misshapen{shape, {1, 2, 3, 4, 5, 6}};
+      CHECK(refused([&] {
+              s.add_runs({{"mach", std::vector<double>{0.8, 0.9}}, {"wall_t", misshapen}, {"plies", plies}});
+            }) == "E5");
+    }
   }
   const auto s = gamut::open("arrays.gamut");
   CHECK(s.names("arrays") == (std::vector<std::string>{"plies", "wall_t"}));
@@ -807,6 +998,68 @@ void test_marking() {
   gamut::set_marking_notice(nullptr);
 }
 
+// A program may trap invalid operations, round another way or keep its own
+// flags. The library computes in the default environment, where comparing a
+// missing value is no error, and hands the caller's back as it was.
+void test_floating_point_environment() {
+  std::fenv_t before;
+  std::fegetenv(&before);
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  double low = 0.0, wall = 0.0, p = 0.0;
+  std::string rule;
+  bool ok = true;
+  std::feclearexcept(FE_ALL_EXCEPT);
+  std::feraiseexcept(FE_DIVBYZERO);
+  std::fesetround(FE_UPWARD);
+  const int raised = std::fetestexcept(FE_ALL_EXCEPT);   // a compiler may leave out what raises it
+#if defined(__GLIBC__)
+  feenableexcept(FE_INVALID);   // glibc's own: the program ends at a trap that comes
+#endif
+  {
+    auto s = gamut::create("environment.gamut", "header tests");
+    s.declare_parameter("mach", "condition", "1", 0.0, 1.0);
+    s.declare_scalar("cl", "1");
+    gamut_error e;
+    ok = gamut_set_constant(s.handle(), "p", "Pa", GAMUT_FLOAT32, 0.1, 0, &e) == 0;
+    s.add_run({{"mach", 0.5}, {"cl", nan}});
+    s.add_run({{"mach", 0.7}, {"cl", 1.0}});
+    rule = refused([&] { s.add_run({{"mach", nan}}); });
+    s.close();
+  }
+  {
+    const auto s = gamut::open("environment.gamut");
+    low = s.get_scalar("cl")[1];
+    wall = s.get_parameter<double>("mach")[1];
+    p = s.get_constant<double>("p");
+    ok = ok && s.select("cl > 0") == std::vector<int64_t>{1} && gamut::validate("environment.gamut").ok;
+  }
+  const int flags = std::fetestexcept(FE_ALL_EXCEPT), rounding = std::fegetround();
+#if defined(__GLIBC__)
+  const int trapped = fegetexcept();
+#endif
+  std::fesetenv(&before);
+  CHECK(ok && low == 1.0 && wall == 0.7 && p == double(0.1f) && rule == "E5");
+  CHECK(flags == raised && rounding == FE_UPWARD);
+#if defined(__GLIBC__) && defined(__x86_64__)
+  CHECK(trapped == FE_INVALID);
+#endif
+}
+
+// A private record may hold nothing.
+void test_empty_private_record() {
+  gamut_error e;
+  gamut_file* f = nullptr;
+  CHECK(gamut_create("empty_record.gamut", "header tests", nullptr, nullptr, &f, &e) == 0);
+  CHECK(gamut_set_private(f, "nothing", nullptr, 0, &e) == 0);
+  CHECK(gamut_close(f, &e) == 0);
+  CHECK(gamut_open("empty_record.gamut", &f, &e) == 0);
+  char out[4] = {'a', 'b', 'c', 'd'};
+  int64_t n = -1;
+  CHECK(gamut_get_private(f, "nothing", out, sizeof out, &n, &e) == 0);
+  CHECK(n == 0 && std::string(out, 4) == "abcd");
+  CHECK(gamut_close(f, &e) == 0);
+}
+
 int main() {
   namespace fs = std::filesystem;
   const auto original = fs::current_path();
@@ -814,21 +1067,42 @@ int main() {
       ("gamut-header-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
   if (!fs::create_directory(directory)) throw std::runtime_error("test directory already exists");
   fs::current_path(directory);
-  test_table();
-  test_outside_bounds();
-  test_shared_fixed_and_append();
-  test_family_and_changing();
-  test_copies_and_errors();
-  test_integers_batches_and_reads();
-  test_geometry_per_run_and_members();
-  test_refusals_before_the_library();
-  test_calls_from_several_threads();
-  test_evaluation_through_the_c_interface();
-  test_nearest_through_the_c_interface();
-  test_arrays();
-  test_marking();
+  const std::pair<const char*, void (*)()> tests[] = {
+      {"table", test_table},
+      {"outside_bounds", test_outside_bounds},
+      {"shared_fixed_and_append", test_shared_fixed_and_append},
+      {"family_and_changing", test_family_and_changing},
+      {"copies_and_errors", test_copies_and_errors},
+      {"integers_batches_and_reads", test_integers_batches_and_reads},
+      {"geometry_per_run_and_members", test_geometry_per_run_and_members},
+      {"refusals_before_the_library", test_refusals_before_the_library},
+      {"text_with_a_nul", test_text_with_a_nul},
+      {"numbers_in_a_comma_locale", test_numbers_in_a_comma_locale},
+      {"calls_from_several_threads", test_calls_from_several_threads},
+      {"threads_that_share_one_study", test_threads_that_share_one_study},
+      {"constant_beyond_float32", test_constant_beyond_float32},
+      {"evaluation_through_the_c_interface", test_evaluation_through_the_c_interface},
+      {"nearest_through_the_c_interface", test_nearest_through_the_c_interface},
+      {"arrays", test_arrays},
+      {"marking", test_marking},
+      {"floating_point_environment", test_floating_point_environment},
+      {"empty_private_record", test_empty_private_record},
+  };
+  for (const auto& t : tests) {
+    try {
+      t.second();
+    } catch (const std::exception& e) {
+      ++g_failures;
+      std::fprintf(stderr, "%s: unexpected exception: %s\n", t.first, e.what());
+    }
+  }
   std::printf("%d checks, %d failures\n", g_checks, g_failures);
   fs::current_path(original);
-  fs::remove_all(directory);
+  std::error_code left;
+  fs::remove_all(directory, left);   // a file still open cannot go on Windows
+  if (left) {
+    ++g_failures;
+    std::fprintf(stderr, "cannot remove %s: %s\n", directory.string().c_str(), left.message().c_str());
+  }
   return g_failures == 0 ? 0 : 1;
 }

@@ -4,6 +4,7 @@ the format holds, written with the library and read back with it."""
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -332,12 +333,14 @@ def test_a_core_of_another_major_version_is_refused(version):
     assert f"/elsewhere/libgamut.so is the Gamut {version} core" in str(refused.value)
 
 
-def _import_gamut_with(library: str) -> subprocess.CompletedProcess:
-    """`import gamut` in a new process whose GAMUT_LIBRARY is `library`."""
+def _import_gamut_with(library: str, *path: str) -> subprocess.CompletedProcess:
+    """`import gamut` in a new process whose GAMUT_LIBRARY is `library`, with
+    the folders of `path` searched first."""
     env = dict(os.environ, GAMUT_LIBRARY=library)
     package = Path(__file__).resolve().parents[1]
     if Path(gamut.__file__).resolve().is_relative_to(package):
         env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(package), env.get("PYTHONPATH")]))
+    env["PYTHONPATH"] = os.pathsep.join(filter(None, [*path, env.get("PYTHONPATH")]))
     return subprocess.run([sys.executable, "-c", "import gamut"], env=env, capture_output=True,
                           text=True, timeout=120)
 
@@ -360,6 +363,21 @@ def test_an_explicit_library_that_is_not_a_core_is_refused_on_import():
     result = _import_gamut_with(other)
     assert result.returncode != 0
     assert "is not a Gamut core library: it has no gamut_version" in result.stderr
+
+
+def test_a_core_older_than_the_package_warns_on_import(tmp_path):
+    installed = tmp_path / "bijective_gamut-0.dist-info"      # what pip would have recorded
+    installed.mkdir()
+    core = shutil.copy(gamut.library_path(), tmp_path)        # not the package's own, which is as old as it
+    warned = "GAMUT_LIBRARY names the Gamut"
+    for version, older in ((f"{gamut._lib.MAJOR}.999.0", True), (gamut._lib.version(), False), ("0.1", False)):
+        (installed / "METADATA").write_text(f"Metadata-Version: 2.1\nName: bijective-gamut\nVersion: {version}\n")
+        result = _import_gamut_with(core, str(tmp_path))
+        assert result.returncode == 0, result.stderr
+        assert (result.stderr.count(warned) == 1) is older, result.stderr
+        if older:
+            assert gamut._lib.version() in result.stderr and version in result.stderr
+            assert core in result.stderr
 
 
 def test_portion_marking_is_free_text_under_64_kib(tmp_path):

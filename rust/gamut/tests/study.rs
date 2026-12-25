@@ -91,6 +91,19 @@ fn refusals_carry_the_rule() {
     let e = s.get_parameter::<f64>("seed", ..).err().unwrap();
     assert_eq!(e.message(), "seed is stored as int64; read it as i64");
     assert!(s.get_parameter::<i64>("alpha", ..).is_err());
+    // Never the first run's value.
+    let e = s.get_constant::<f64>("alpha").err().unwrap();
+    assert_eq!(e.message(), "alpha is not a constant; read it with get_parameter");
+    assert!(s.get_constant::<i64>("row").is_err());
+    assert_eq!(s.get_mesh_label("cl", None).err().unwrap().message(), "no mesh label \"cl\"");
+    assert_eq!(s.get_scalar("seed", ..).unwrap(), [1.0, 2.0, 3.0, (1i64 << 60) as f64]);   // each exact
+    let mut w = gamut::create(&dir.path("wide.gamut"), "tests", "", "").unwrap();
+    w.declare_parameter_with("n", "design", "1", Parameter::default().int64()).unwrap();
+    w.add_runs(&[("n", vec![(1i64 << 53) + 1, i64::MAX].into())], &[]).unwrap();
+    w.close().unwrap();
+    let wide = gamut::open(&dir.path("wide.gamut")).unwrap();
+    assert_eq!(wide.get_scalar("n", 0).err().unwrap().rule(), "E4");
+    assert_eq!(wide.get_scalar("n", 1).err().unwrap().rule(), "E4");
     // A file open to read takes no runs; a NUL in a name is refused here.
     let mut s = s;
     assert!(s.add_run(&[("alpha", 1.0.into())], &[]).is_err());
@@ -214,6 +227,14 @@ fn answers_keep_their_shape_and_type() -> Result<(), gamut::Error> {
                             || Array { shape: vec![2, 1], values: vec![0.5, 1.5] }.into())?;
     assert_eq!(column.get_scalar("s", ..)?, [0.5, 1.5]);
 
+    // As add_runs does, evaluate refuses an input named twice or whose shape is not its values'.
+    let twice = gamut::evaluate(&model, &[("x", vec![0.25].into()), ("x", vec![0.75].into())],
+                                &dir.path("twice.gamut"), probe).err().unwrap();
+    assert_eq!(twice.rule(), "E2");
+    let odd = gamut::Array { shape: vec![2, 3], values: vec![0.25, 0.75] };
+    let odd = gamut::evaluate(&model, &[("x", odd.into())], &dir.path("odd.gamut"), probe).err().unwrap();
+    assert_eq!(odd.rule(), "E5");
+    assert!(!std::path::Path::new(&dir.path("twice.gamut")).exists());
     let none = gamut::evaluate(&model, &[("x", Vec::<f64>::new().into())], &dir.path("none.gamut"), probe)?.0;
     assert_eq!(none.row_count()?, 0);
     assert_eq!(none.get_scalar("s", ..)?, Vec::<f64>::new());
@@ -403,7 +424,8 @@ fn open_append_knows_the_group_and_the_axes() -> Result<(), gamut::Error> {
     s.declare_coordinates("m", 2)?;
     s.declare_label("member", "group", &["a", "b"])?;
     s.declare_parameter("mach", "condition", "1")?;
-    s.set_mesh_nodes(4, &cells, &[])?;
+    s.declare_mesh_label("zone", "cell", &["inner", "outer"])?;
+    s.set_mesh_nodes(4, &cells, &[("zone", &[1])])?;
     s.add_run_with_geometry(&[("member", "a".into()), ("mach", 0.5.into())], &[], &at_small)?;
     s.add_run(&[("member", "a".into()), ("mach", 0.6.into())], &[])?;
     s.close()?;
@@ -421,6 +443,7 @@ fn open_append_knows_the_group_and_the_axes() -> Result<(), gamut::Error> {
     a.close()?;
     let f = gamut::open(&path)?;
     assert_eq!((f.get_points(Some(1))?.values, f.get_points(Some(2))?.values), (small.to_vec(), large.to_vec()));
+    assert_eq!(f.get_mesh_label("zone", None)?, [1]);
     Ok(())
 }
 
@@ -443,6 +466,13 @@ fn an_array_is_written_and_read_by_run_and_value() -> Result<(), gamut::Error> {
     let sideways = gamut::Array { shape: vec![3, 2], values: vec![1.0; 6] };
     assert!(s.add_runs(&[("mach", vec![0.6, 0.7].into()), ("wall", sideways.into()), ("plies", plies.clone().into())],
                        &[]).is_err());
+    // A shape that does not hold its values, though the runs and the count fit.
+    for shape in [vec![2, 2], vec![2, 3, 2], vec![2, usize::MAX]] {
+        let misshapen = gamut::Array { shape, values: vec![1.0; 6] };
+        let e = s.add_runs(&[("mach", vec![0.6, 0.7].into()), ("wall", misshapen.into()),
+                             ("plies", plies.clone().into())], &[]).unwrap_err();
+        assert!(e.rule() == "E5" && e.message().contains("shape"), "{e}");
+    }
     assert_eq!(s.add_runs(&[("mach", vec![0.6, 0.7].into()), ("wall", wall.into()), ("plies", plies.into())], &[])?,
                vec![1, 2]);
     s.close()?;

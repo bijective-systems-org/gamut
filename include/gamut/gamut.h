@@ -25,7 +25,9 @@
  * Any function may be called from any thread.  Calls that reach a file
  * take turns, one at a time across the process, so threads reading
  * different files do not run in parallel; gamut_set_threads is what reads
- * one large field faster.
+ * one large field faster.  A batch, and a geometry, is several calls on one
+ * handle: threads that add runs to one file take turns from
+ * gamut_batch_begin (or gamut_geometry_begin) to the commit.
  */
 #ifndef GAMUT_H
 #define GAMUT_H
@@ -77,7 +79,7 @@ typedef struct {
   int64_t count;
 } gamut_sel;
 
-/* The library's version ("3.0.0") and the format the calls of this
+/* The library's version ("3.0.1") and the format the calls of this
  * header write ("gamut/1"); gamut_exchange_format gives gamut/2's.  Static
  * strings; never freed.  The version's first number is the major version
  * the library file is named for (libgamut3, gamut3.dll); a caller that

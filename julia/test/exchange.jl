@@ -117,6 +117,10 @@ mktempdir() do tmp
             # Rows in the caller's order; every dimension kept.
             v, _ = X.block(s, "response", Int64[7, BIG]; spans=Dict("frequency" => 2:3))
             @test size(v) == (2, 3, 2) && isequal(v, response[[2, 1], :, 2:3])
+            for r in (2:5, 0:1)       # refused in the positions given, which count from 1
+                e = refusal(() -> X.block(s, "response", ids; spans=(frequency=r,)))
+                @test occursin("positions $r given, 1:4 are stored", e.message)
+            end
             v, _ = X.block(s, "drive", Int64[7, BIG])
             @test v == drive[[2, 1], :] && eltype(v) == Float32
             v, _ = X.block(s, "count", ids)
@@ -496,6 +500,10 @@ mktempdir() do tmp
             @test_throws GamutError cooling(both; numbers=[:scale => [1.0], :scale => [2.0]])
             @test_throws GamutError cooling(both; numbers=Dict(:scale => [1.0], "scale" => [2.0]))
             @test rule(() -> X.create_contract(layout, "duct-model", 2, [cooling(both[1:1])], model_path)) == "M6"
+            # A "/" in a key would be read as a path, and one array lost to the other.
+            slashed = Dict("dense/kernel" => [1.0], "dense" => [2.0])
+            e = refusal(() -> X.create_contract(layout, "duct-model", 2, [cooling(both; numbers=slashed)], model_path))
+            @test e isa GamutError && occursin("dense/kernel", e.message) && !ispath(model_path)
             e = refusal(() -> X.create_contract(layout, "duct-model", 2,
                                                 [cooling(both; numbers=Dict("weights" => Float32.(WEIGHTS)))], model_path))
             @test e isa GamutError && occursin("nothing is converted", e.message)
