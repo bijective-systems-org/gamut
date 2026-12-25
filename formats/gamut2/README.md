@@ -990,8 +990,8 @@ Each row label keeps its code width, category order and role. A time
 input names its run group when one was given. The study retains its
 generalization group. Each source dictionary must have its label's
 name and meet the [dictionary limits](SPEC.md#252-row-labels-and-groups).
-For example, a category containing `/` would be ambiguous and blocks
-migration. A title, license, source description and references can
+For example, a category containing a space or `/`, such as
+`k-omega SST`, blocks migration. A title, license, source description and references can
 travel with the table.
 
 Public notes in `/notes` retain each key and its text, int64 or float64

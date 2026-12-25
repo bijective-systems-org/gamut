@@ -10,6 +10,8 @@ from __future__ import annotations
 import copy
 import ctypes
 import importlib
+import platform
+import subprocess
 import sys
 from pathlib import Path
 
@@ -448,3 +450,17 @@ def test_gamut1_calls_are_unchanged_after_gamut2_calls(tmp_path, monkeypatch):
     with exchange.open_study(runs_path) as study:
         assert study.quantity("speed")[2].tolist() == SPEED.tolist()
     gamut1_unchanged(tmp_path / "after-glue")
+
+
+@pytest.mark.skipif(platform.libc_ver()[0] != "glibc", reason="feenableexcept is glibc's own")
+def test_a_missing_standard_deviation_in_a_program_that_traps_invalid_operations():
+    code = """if True:
+        import ctypes, numpy as np, gamut.exchange as x
+        study = x.new_study()
+        study.set_rows(np.array([0, 1]))
+        for name in ("p", "p_std"):
+            study.add_typed_quantity(name, "Pa", np.array([1.0, np.nan]), (), None, np.array([0, 1], "u1"))
+        ctypes.CDLL("libm.so.6").feenableexcept(1)
+        study.set_relation("p_std", "p", statistic="std")
+        """
+    assert subprocess.run([sys.executable, "-c", code]).returncode == 0
