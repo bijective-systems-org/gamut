@@ -116,7 +116,10 @@ the Julia model's drag at 5 degrees: 0.0225
 ```
 
 Give each parameter the range the model was fitted on, `lower` and
-`upper`, and each result the model and output that computes it. Python and
+`upper`, and each result the model and output that computes it. A file
+writes a `Dict`'s keys in alphabetical order (`layer10` before `layer2`).
+Look each number up by its name, and store an order that matters as a list
+of the names. Python and
 MATLAB evaluate the file too, with a class registered for the same type
 name.
 
@@ -162,8 +165,12 @@ The guide describes
 - Register a loader with `GamutFile.register_model_type(name, loader)`.
   Gamut calls it with the stored numbers when you ask for predictions.
   To inspect just the numbers, use `GamutFile.model_numbers(study, id)`.
+- `related` gives one standard deviation, and one result for each quantile
+  and derivative. If the file has two, it gives the last and a warning
+  names both.
 - `GamutFile.library_path()` names the core library in use, set by
   `GAMUT_LIBRARY`. The package calls a core only when its version is
-  3.x, and says so otherwise.
+  3.x, and says so otherwise. It warns once when the core is older than
+  the package: point `GAMUT_LIBRARY` at the core from the same release.
 
 Next: [C++ and C](c-and-cpp.md).

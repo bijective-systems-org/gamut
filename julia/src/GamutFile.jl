@@ -52,6 +52,15 @@ function check_major(p, version)
     return nothing
 end
 
+# An older core of the same major version works, without what was fixed since.
+function warn_older(p, version)
+    core, package = tryparse(VersionNumber, version), pkgversion(@__MODULE__)
+    isnothing(core) || isnothing(package) || core >= package ||
+        @warn "$p is the Gamut $version core, older than this package, $package: what was " *
+              "fixed since then is missing. $(fix())"
+    return nothing
+end
+
 # The core at p, once its version names CORE_MAJOR: nothing else is called
 # before that.
 function open_core(p)
@@ -68,7 +77,9 @@ function open_core(p)
         f = Libdl.dlsym(h, :gamut_version; throw_error=false)
         isnothing(f) && throw(GamutError("", "$p is not a Gamut core library: it has no " *
                                              "gamut_version. $(fix())"))
-        check_major(p, unsafe_string(ccall(f, Cstring, ())))
+        version = unsafe_string(ccall(f, Cstring, ()))
+        check_major(p, version)
+        warn_older(p, version)
     catch
         Libdl.dlclose(h)
         rethrow()
@@ -466,6 +477,14 @@ function declare(h, kw)
     end
 end
 
+function axes_of(kw)
+    c = get(kw, :coordinates, nothing)
+    c === nothing && return 3
+    v = get(spec(c, "units"), "axes", 3)
+    (v isa Integer && !(v isa Bool)) || throw(GamutError("E24", "coordinates: axes is 1, 2 or 3, not $(repr(v))"))
+    return Int(v)
+end
+
 """
     GamutFile.create(path; writer, parameters, arrays, labels, scalars, fields,
                   mesh_labels, constants, mesh, per, coordinates, precision, round_bits,
@@ -478,14 +497,6 @@ to its specification, as in Python: `parameters = Dict("mach" => "1")`,
 `arrays = Dict("wall" => (units = "K", length = 200))`,
 `fields = Dict("p" => (units = "Pa", at = "node"))`.
 """
-function axes_of(kw)
-    c = get(kw, :coordinates, nothing)
-    c === nothing && return 3
-    v = get(spec(c, "units"), "axes", 3)
-    (v isa Integer && !(v isa Bool)) || throw(GamutError("E24", "coordinates: axes is 1, 2 or 3, not $(repr(v))"))
-    return Int(v)
-end
-
 function create(path::AbstractString; writer::AbstractString, mesh=nothing, per=nothing, kw...)
     axes_of(kw)                      # before the file exists: a refusal leaves none
     out = Ref{Ptr{Cvoid}}(C_NULL)
@@ -845,7 +856,13 @@ Base.haskey(d::Declaration, key) = haskey(d.entries, key)
 Base.getindex(d::Declaration, key) = haskey(d.entries, key) ? d.entries[key] :
     throw(GamutError("", "$(d.name) has no $key; gamut validate says what the file breaks", d.name))
 
-"""    model_numbers(study, id)    A model's stored numbers (spec section 12) as a Dict; its type need not be registered."""
+"""
+    model_numbers(study, id)
+
+A model's stored numbers (spec section 12) as a Dict; its type need not be
+registered. A file keeps no order of a Dict's keys, so look each up by its
+name.
+"""
 function model_numbers(s::Study, id)
     need_reader(s)
     out = Ref{Ptr{Cvoid}}(C_NULL)
@@ -943,7 +960,11 @@ function get_label(s::Study, name; rows=nothing)
     return r.single ? v[1] : v
 end
 
+"""    get_constant(study, name)    A constant's value. Any other name is refused."""
 function get_constant(s::Study, name)
+    kind = get(describe(s, name), "kind", "")
+    kind == "constant" || throw(GamutError("", "$name is not a constant" *
+        (kind in ("parameter", "array", "label", "scalar", "field", "mesh_label") ? "; read it with get_$kind" : "")))
     get(describe(s, name), "dtype", "") == "int64" ? read(s, name, nothing, nothing, Int64) :
         read(s, name, nothing, nothing, Float64)
 end
@@ -1030,7 +1051,13 @@ function select(s::Study, where)
     return out[1:n[]] .+ 1
 end
 
-"""    related(study, name)    its std, quantiles, derivatives and vector parts (spec section 6)."""
+"""
+    related(study, name)
+
+The names of its std, quantiles, derivatives and vector parts (spec section
+6). Of two results that are its std, or the same quantile or derivative, the
+last is given, with a warning that names both.
+"""
 function related(s::Study, name)
     need_reader(s)
     t, k, n = Ref{Ptr{Cvoid}}(C_NULL), Ref{Ptr{Cvoid}}(C_NULL), Ref{Ptr{Cvoid}}(C_NULL)
@@ -1038,10 +1065,18 @@ function related(s::Study, name)
     kinds, keys, names = take_strings(t[]), take_strings(k[]), take_strings(n[])
     out = Dict{String,Any}("std" => nothing, "quantiles" => Dict{Float64,String}(),
                            "derivatives" => Dict{String,String}(), "vector" => String[])
+    function only_one(what, first, last)
+        first === nothing || @warn "$name has two results that are its $what, $first and $last; related gives $last"
+        return last
+    end
     for (kind, key, other) in zip(kinds, keys, names)
-        kind == "std" && (out["std"] = other)
-        kind == "quantile" && (out["quantiles"][parse(Float64, key)] = other)
-        kind == "derivative" && (out["derivatives"][key] = other)
+        kind == "std" && (out["std"] = only_one("std", out["std"], other))
+        if kind == "quantile"
+            q = parse(Float64, key)
+            out["quantiles"][q] = only_one("quantile $key", get(out["quantiles"], q, nothing), other)
+        end
+        kind == "derivative" &&
+            (out["derivatives"][key] = only_one("derivative by $key", get(out["derivatives"], key, nothing), other))
         kind == "vector" && push!(out["vector"], other)
     end
     return out
@@ -1245,7 +1280,11 @@ end
 """The type name the application stores in a model file."""
 function model_type end
 
-"""The model state as a Dict of numbers, text, Bools, arrays and Dicts (spec section 12)."""
+"""
+The model state as a Dict of numbers, text, Bools, arrays and Dicts (spec
+section 12). A file writes a Dict's keys in alphabetical order (`layer10`
+before `layer2`): give an order that matters as a list of the names.
+"""
 function save end
 
 """
@@ -1315,9 +1354,11 @@ function evaluate(model_path::AbstractString, inputs; path=nothing, coordinates=
     open(model_path) do m
         params, labels, arrays = names(m, "parameters"), names(m, "labels"), names(m, "arrays")
         given = columns_of(inputs)
-        rows_of(v) = v isa AbstractMatrix ? size(v, 1) : length(v)
+        # The rows: a parameter's or label's length, else an array's; a vector
+        # may be one row of an array, so it counts only when nothing else tells.
+        rows_of((name, v)) = v isa AbstractMatrix ? (2, size(v, 1)) : (name in arrays ? 1 : 3, length(v))
         n = isempty(given) ? (coordinates === nothing ? 0 : size(coordinates, 1)) :
-                             rows_of(first(values(given)))
+                             last(maximum(rows_of, given))
         out_path = path === nothing ? tempname() * ".gamut" : String(path)
         # The core checks the inputs and writes the answer; this layer
         # converts values and calls the registered types. A core without
