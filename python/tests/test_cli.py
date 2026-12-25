@@ -751,6 +751,25 @@ def test_integers_in_the_runs_csv_are_kept_or_refused(tmp_path, capsys):
         assert f.get_parameter("a").tolist() == [2.0**60, 0.0] * 2 and f.get_scalar("y")[:2].tolist() == [100, 1000]
 
 
+def test_a_number_float64_cannot_hold_is_refused_and_inf_kept(tmp_path, capsys):
+    doc = {"writer": "t", "parameters": {"a": "1"}, "scalars": {"y": {"units": "1", "precision": "float32"}}}
+    target = tmp_path / "s.gamut"
+    code, problems = _build(tmp_path, capsys, "d", doc, f"a,y\n1,1e400\n-1e400,1\n{10**400},1\n", target)
+    assert code == 1 and [p.split(" is ")[1] for p in problems] == ["outside float64's range"] * 3
+    assert problems[0].startswith("runs line 2, column y: E4: 1e400") and \
+        problems[1].startswith("runs line 3, column a: E4: -1e400")
+    assert _build(tmp_path, capsys, "d", doc, "a,y\ninf,1\n1,-Infinity\n", target) == (0, [])
+    with gamut.open(str(target)) as f:
+        assert f.get_parameter("a").tolist() == [np.inf, 1.0] and f.get_scalar("y").tolist() == [1.0, -np.inf]
+
+    text = '{"writer": "t", "runs": "d.csv", "parameters": {"a": "1"}, "constants": {"c": [%s, "m"]}}'
+    for number, status in (("1e400", 1), (str(-10**400), 1), ("Infinity", 0)):
+        (tmp_path / "c.json").write_text(text % number)
+        (tmp_path / "d.csv").write_text("a\n1\n")
+        code, _, err = run(capsys, "build", str(tmp_path / "c.json"), "-o", str(tmp_path / "c.gamut"))
+        assert code == status and (not status or "c is " in err and "outside float64's range" in err), err
+
+
 @pytest.mark.parametrize("section, spec", [
     ("labels", "bool"), ("labels", {"role": "boolean"}), ("labels", True),
     ("parameters", {"units": "1", "dtype": "bool"}), ("scalars", {"units": "1", "precision": "bool"})])

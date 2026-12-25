@@ -414,6 +414,16 @@ def test_an_integer_no_float64_equals_is_refused_with_its_line(tmp_path):
     assert len(problems) == 1 and f"line 4, column a: E4: {big} is not exact" in problems[0]
 
 
+def test_a_number_float64_cannot_hold_is_refused_with_its_line(tmp_path):
+    folder = write_folder(tmp_path / "r", [square(p=np.zeros(4))] * 2, runs="a\n1\n1\n-1e400\n")
+    problems = refused(folder, tmp_path / "s.gamut")
+    assert len(problems) == 1 and "line 4, column a: E4: -1e400 is outside float64's range" in problems[0]
+    folder = write_folder(tmp_path / "i", [square(p=np.zeros(4))] * 2, runs="a\n1\n1\ninf\n")
+    gamut_vtk.import_folder(str(folder), str(tmp_path / "i.gamut"))
+    with gamut.open(str(tmp_path / "i.gamut")) as f:
+        assert f.get_parameter("a").tolist() == [1.0, np.inf]
+
+
 def test_vector_components_keep_their_axes(tmp_path):
     out, back = str(tmp_path / "again.gamut"), str(tmp_path / "b")
     path = square_study(tmp_path / "s.gamut", {"ux": component("x"), "uz": component("z")})

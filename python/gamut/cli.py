@@ -37,6 +37,7 @@ import functools
 import glob
 import io
 import json
+import math
 import os
 import re
 import signal
@@ -45,7 +46,7 @@ import tempfile
 import threading
 import time
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from typing import Any
 
 import numpy as np
@@ -759,9 +760,25 @@ def _whole(text: str) -> bool:
     return re.fullmatch(r"\s*[+-]?[0-9]+\s*", text) is not None
 
 
+def _beyond(text: str) -> bool:
+    """Whether this number is one that float64 holds only as infinity, which
+    `inf` itself gives on purpose."""
+    try:
+        return "inf" not in text.lower() and math.isinf(float(text))
+    except ValueError:
+        return False
+
+
+def _shortened(text: str) -> str:
+    text = text.strip()
+    return text if len(text) <= 40 else f"{text[:20]}... ({len(text)} characters)"
+
+
 def _float(text: str, rounded: bool = False) -> float:
     """A cell as a float64. An integer no float64 equals is refused, as the
     core refuses it from an array (E4), unless it is `rounded` anyway (float32)."""
+    if _beyond(text):
+        raise ValueError(f"E4: {_shortened(text)} is outside float64's range")
     try:
         value = float("_" if "_" in text else text)               # Python alone reads 1_000
         exact = rounded or not _whole(text) or (np.isfinite(value) and int(value) == int(text))
@@ -1274,17 +1291,28 @@ class _Usage(GamutError):
     """A command used wrongly: exit status 2."""
 
 
+class _Beyond(str):
+    """The text of a number in a document that float64 holds only as infinity."""
+
+
 def _document(path: str) -> Any:
     """A build or append document, parsed; one that cannot be read or does not
     parse is a document with errors (exit 1), as a data file that cannot be is."""
     twice: list[str] = []
+    beyond: list[str] = []
 
     def once(pairs: list[tuple[str, Any]]) -> dict:
         twice.extend(_repeated([k for k, _ in pairs]))
+        beyond.extend(f"{k} is {_shortened(x)}" for k, v in pairs
+                      for x in (v if isinstance(v, list) else [v]) if isinstance(x, _Beyond))
         return dict(pairs)
 
+    def number(kind: type) -> Callable[[str], Any]:
+        return lambda text: _Beyond(text) if _beyond(text) else kind(text)
+
     try:
-        doc = json.loads(_read_text(path), object_pairs_hook=once)
+        doc = json.loads(_read_text(path), object_pairs_hook=once, parse_float=number(float),
+                         parse_int=number(int))
     except OSError as e:
         raise GamutError("", f"cannot read {path}: {e.strerror}", path) from None
     except RecursionError:
@@ -1297,6 +1325,8 @@ def _document(path: str) -> Any:
     if twice:                           # JSON keeps the last of two without a word
         raise GamutError("", f"{path} gives {', '.join(repr(k) for k in twice)} twice in one object; "
                               "keep one", path)
+    if beyond:
+        raise GamutError("E4", f"{path}: {', '.join(beyond)}, outside float64's range", path)
     if not isinstance(doc, dict):
         raise GamutError("", f"{path} holds {type(doc).__name__}, not a JSON object of keys "
                               "(gamut build --example shows one)", path)
