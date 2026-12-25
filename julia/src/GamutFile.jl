@@ -266,6 +266,8 @@ function selection(v::AbstractVector, what)
     keep = Int64[i - 1 for i in v]
     return Selection(CSel(2, 0, 0, pointer(keep), length(keep)), keep, false)
 end
+selection(x::AbstractString, what) = throw(GamutError("", "$what: positions are integers, ranges or nothing; " *
+                                                          "select(study, $(repr(x))) gives those a condition matches"))
 selection(x, what) = throw(GamutError("", "$what: positions are integers, ranges or " *
                                            "nothing; got $(typeof(x))"))
 
@@ -383,6 +385,8 @@ spec(v, key) = throw(GamutError("", "a declaration is units text, a NamedTuple o
 pairs_of(::Nothing) = Pair{String,Any}[]
 pairs_of(d::AbstractDict) = [string(k) => v for (k, v) in d]
 pairs_of(d::NamedTuple) = [string(k) => v for (k, v) in pairs(d)]
+pairs_of(d) = throw(GamutError("", "names and what belongs to them are given as one Dict or NamedTuple, not " *
+                                   "$(typeof(d)); many runs are one Dict of columns, never a Dict per run"))
 
 getstr(d, k, default="") = string(get(d, k, default))
 
@@ -449,6 +453,8 @@ function declare(h, kw)
         @mes gamut_set_generalisation_group (Ptr{Cvoid}, Cstring) h cs(g)
     end
     for (name, v) in pairs_of(get(kw, :constants, nothing))
+        (v isa Union{Number,AbstractString} || length(v) != 2) &&
+            throw(GamutError("", "$name: a constant is its value and its units, (12.5, \"m2\")"))
         number, units = v
         if number isa Float32
             @mes gamut_set_constant (Ptr{Cvoid}, Cstring, Cstring, Cint, Cdouble, Int64) h cs(name) cs(units) 5 Float64(number) 0
@@ -593,6 +599,9 @@ function stage_geometry(s::Study, points, cells, labels)
         end
     end
     if cells !== nothing
+        (cells isa AbstractArray{<:Number} || length(cells) != 3) &&
+            throw(GamutError("", "cells are (types, offsets, connectivity) as VTK gives them: a type per " *
+                                 "cell, where each cell starts, and node numbers from 0"))
         types = Vector{UInt8}(cells[1])
         offsets = Vector{Int64}(cells[2])
         conn = Vector{Int64}(cells[3])
@@ -654,7 +663,7 @@ each array to runs × length; `fields` to runs × sites (a changing mesh: every 
 group member whose geometry is given already).
 """
 function add_runs!(s::Study, columns; fields=nothing, points=nothing, cells=nothing, mesh_labels=nothing)
-    cols = Dict{String,Any}(pairs_of(columns))
+    cols = columns_of(columns)
     # Runs: a column's length, an array's rows.
     lengths = unique(v isa AbstractMatrix ? size(v, 1) : length(v) for v in values(cols))
     length(lengths) == 1 || throw(GamutError("E5", "every column needs the same number of runs; given " *
@@ -662,6 +671,10 @@ function add_runs!(s::Study, columns; fields=nothing, points=nothing, cells=noth
                                               for (k, v) in sort!(collect(cols); by=first)), ", "))))
     return commit!(s, lengths[1], cols, Dict{String,Any}(pairs_of(fields)), points, cells, mesh_labels)
 end
+
+# Columns by name; a number or a name alone is a column of one, never the
+# letters of the name.
+columns_of(d) = Dict{String,Any}(k => v isa Union{Number,AbstractString} ? [v] : v for (k, v) in pairs_of(d))
 
 commit!(s::Study, args...) = @lock s.turn commit_alone!(s, args...)
 
@@ -682,13 +695,13 @@ function commit_alone!(s::Study, n, columns, fields, points, cells, mesh_labels)
             name == s.group && (group_names = names)
             continue
         end
-        buf = numbers(c_order(v))      # an array, runs × length, in C order
+        buf = numbers(c_order(v), name)      # an array, runs × length, in C order
         push!(keep, buf)
         first = ndims(v) > 1 ? size(v, 1) : 0
         @mes gamut_batch_values (Ptr{Cvoid}, Cstring, Cint, Ptr{Cvoid}, Int64, Int64) h cs(name) DTYPE[eltype(buf)] pointer(buf) first length(buf)
     end
     for (name, vals) in fields
-        buf = numbers(c_order(vals))
+        buf = numbers(c_order(vals), name)
         push!(keep, buf)
         first = ndims(vals) > 1 ? size(vals, 1) : 0
         @mes gamut_batch_values (Ptr{Cvoid}, Cstring, Cint, Ptr{Cvoid}, Int64, Int64) h cs(name) DTYPE[eltype(buf)] pointer(buf) first length(buf)
@@ -749,19 +762,21 @@ end
 
 # Values as one of the core's dtypes, kept as given (precision is the
 # core's to resolve).
-function numbers(v::AbstractArray)
+function numbers(v::AbstractArray, name)
     T = eltype(v)
     if T !== Missing && Missing <: T && !any(ismissing, v)   # a table's column that has no gap
         T = nonmissingtype(T)
         v = convert(AbstractArray{T}, v)
     end
     T <: Union{Float32,Float64,Int8,UInt8,Int32,Int64} && return collect(v)
-    T <: Bool && throw(GamutError("E4", "booleans are given as a label's names"))
+    T <: Bool && throw(GamutError("E4", "$name: booleans are given as a label's names"))
     T <: Integer && return Vector{Int64}(vec(v))
-    T <: Real && return float64_exactly(vec(v), "a value")
+    T <: Real && return float64_exactly(vec(v), name)
     all(x -> x isa Integer && !(x isa Bool), v) && return Int64[x for x in v]
-    all(x -> x isa Real, v) && return float64_exactly(vec(v), "a value")
-    throw(GamutError("E4", "values are numbers; got $(T)"))
+    all(x -> x isa Real, v) && return float64_exactly(vec(v), name)
+    any(ismissing, v) && throw(GamutError("E5", "$name: a value is missing; give NaN for a result a run " *
+                                                "does not have. An input or a label is never missing"))
+    throw(GamutError("E4", "$name: values are numbers; got $(T)"))
 end
 
 """    set_note!(study, key, value)    Free-form public notes: text, integers, floats."""
@@ -1299,7 +1314,7 @@ file's table, all for the same rows. Without `path` the file is temporary, remov
 function evaluate(model_path::AbstractString, inputs; path=nothing, coordinates=nothing)
     open(model_path) do m
         params, labels, arrays = names(m, "parameters"), names(m, "labels"), names(m, "arrays")
-        given = Dict{String,Any}(pairs_of(inputs))
+        given = columns_of(inputs)
         rows_of(v) = v isa AbstractMatrix ? size(v, 1) : length(v)
         n = isempty(given) ? (coordinates === nothing ? 0 : size(coordinates, 1)) :
                              rows_of(first(values(given)))
@@ -1391,7 +1406,7 @@ function run_model(m::Study, ev::Ptr{Cvoid}, id, loader, reads)
             kind == "quantile" ? get(get(record, "quantiles", Dict()), ask[3], nothing) :
             get(get(record, "derivatives", Dict()), key, nothing)
         v === nothing && throw(GamutError("", "the model $id gave no $kind for $out"))
-        flat = numbers(c_order(v))      # as given: the core converts it as written values
+        flat = numbers(c_order(v), out)      # as given: the core converts it as written values
         shape = Int64[size(v)...]
         GC.@preserve flat shape @mes gamut_evaluation_answer_array (Ptr{Cvoid}, Cstring, Cstring, Cstring, Cstring, Cint, Ptr{Cvoid}, Int64, Cint, Ptr{Int64}) ev cs(id) cs(out) cs(kind) cs(key) DTYPE[eltype(flat)] pointer(flat) length(flat) length(shape) pointer(shape)
     end

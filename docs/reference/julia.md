@@ -24,6 +24,7 @@ folder with `julia --project=<checkout>/julia <checkout>/examples/julia/run_tabl
 | `study.row_count`, `study.type` | `study.row_count`, `study.type` |
 | `study.related("cl")` | `GamutFile.related(study, "cl")` |
 | `study.model_numbers("fit")` | `GamutFile.model_numbers(study, "fit")` |
+| `gamut.create_model(path, writer=w, ...)`, `model.add_model("fit", m, inputs=[...])` | `GamutFile.create_model(path; writer=w, ...) do model`, `GamutFile.add_model!(model, "fit", m, [...])`: [an example](#writing-a-model-file) |
 | `gamut.append`, `extract`, `write_copy`, `validate` | `GamutFile.append!`, `extract`, [`write_copy`](../guide/09-combining-files.md#write-copy), `validate` |
 | `gamut.set_marking_notice(show)` | `GamutFile.set_marking_notice(show)`: `true` logs with `@info` |
 
@@ -82,11 +83,48 @@ degrees outside the fitted range: 0 2
 `outside` gives a number per row in the parameter's units: 0 inside the
 bounds or on one, negative below them, positive above.
 
+## Writing a model file
+
+`GamutFile.create_model` writes a [model file](../guide/07-models.md), and
+`add_model!` puts a model in it. Two short methods tell Gamut what to
+store for your type: `model_type` gives the name the file records, and
+`save` the model's numbers, as a `Dict` of numbers, text, `Bool`s, arrays
+and `Dict`s. This fits a quadratic with the `Polynomial` above, in the same
+program:
+
+```julia
+GamutFile.model_type(::Polynomial) = "example.polynomial"
+GamutFile.save(p::Polynomial) = Dict("coefficients" => p.coefficients)
+
+alpha = [0.0, 2.0, 4.0, 6.0, 8.0, 10.0]
+drag = 0.01 .+ 0.0005 .* alpha .^ 2
+fitted = Polynomial([alpha .^ 2 alpha ones(6)] \ drag)     # least squares
+
+GamutFile.create_model("julia_model.gamut"; writer="example fit",
+                       parameters=Dict("alpha" => (units="degree", lower=0.0, upper=10.0)),
+                       scalars=Dict("cd" => (units="1", model="fit", output="cd"))) do model
+    GamutFile.add_model!(model, "fit", fitted, ["alpha"])
+end
+
+answer = GamutFile.evaluate("julia_model.gamut", Dict("alpha" => [5.0]))
+println("the Julia model's drag at 5 degrees: ", @sprintf("%.4f", GamutFile.get_scalar(answer, "cd")[1]))
+close(answer)
+```
+
+```text
+the Julia model's drag at 5 degrees: 0.0225
+```
+
+Give each parameter the range the model was fitted on, `lower` and
+`upper`, and each result the model and output that computes it. Python and
+MATLAB evaluate the file too, with a class registered for the same type
+name.
+
 ## gamut/2 exchange
 
 `GamutFile.Exchange` reads and writes `gamut/2` studies, model contracts
-and predictions, with the package and a core from the same 3.0.0
-release ([installing](../install.md)). The functions above keep
+and predictions, with the package and a core from the same release
+([installing](../install.md)). The functions above keep
 `gamut/1`.
 
 | Python | Julia, in `GamutFile.Exchange` |
@@ -115,6 +153,10 @@ The guide describes
 
 ## Notes
 
+- `GamutFile.set_note!(study, key, value)` writes a public note, but the
+  Julia package does not read notes, and it neither writes nor reads
+  private records. `gamut info` lists both, and Python reads them, with
+  `study.notes` and `study.get_private(name)`.
 - Read a quantity's units with `GamutFile.describe(study, name)["units"]`.
   Values arrive in those units. Convert them in your application if needed.
 - Register a loader with `GamutFile.register_model_type(name, loader)`.

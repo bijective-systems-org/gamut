@@ -164,6 +164,8 @@ A model type is a class with a `type` name and three methods: `load`
 builds the model from its stored numbers, `save` turns it back into
 numbers, and `call` answers. Here is one type, `example.polynomial`, in
 Python and in MATLAB; both store the same numbers, the coefficients.
+Julia writes model files as well
+([an example](../reference/julia.md#writing-a-model-file)).
 
 /// tab | Python
 
