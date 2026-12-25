@@ -15,6 +15,7 @@
 #include <map>
 #include <set>
 #include <initializer_list>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -153,6 +154,14 @@ struct DsetInfo {
   std::vector<std::vector<std::string>> scale_keys;
   bool has_fill_value_set = false;
 };
+
+// The length a dimension scale gives its dimension (spec section 9.4): that of
+// its first axis, since the names of a netCDF coordinate variable can take a
+// second. A scalar gives none.
+inline std::optional<hsize_t> scale_length(const DsetInfo& scale) {
+  if (scale.shape.empty()) return std::nullopt;
+  return scale.shape[0];
+}
 
 // Positions along one axis as increasing (start, count) runs.
 using Runs = std::vector<std::pair<std::int64_t, std::int64_t>>;

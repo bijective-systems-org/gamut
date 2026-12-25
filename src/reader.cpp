@@ -249,6 +249,14 @@ Schema load_schema(const File& f, const std::string& path) {
       const DsetInfo i = f.dataset_shape(p);
       return i.is_dataset && i.shape.size() == 1 ? static_cast<std::int64_t>(i.shape[0]) : 0;
     };
+    // A length no scale gives would read as no values.
+    auto dimension = [&](const std::string& p) -> std::int64_t {
+      const DsetInfo i = f.dataset_shape(p);
+      if (!i.is_dataset) return 0;
+      const auto n = scale_length(i);
+      need(n.has_value(), "E19", "\"" + p + "\" is a scalar, which gives its dimension no length", p.substr(1));
+      return static_cast<std::int64_t>(*n);
+    };
     auto [coord_attrs, coords] = f.inspect("/mesh/coordinates");
     const Attrs ca{std::move(coord_attrs)};
     if (coords.is_dataset) {
@@ -264,12 +272,12 @@ Schema load_schema(const File& f, const std::string& path) {
     mesh.coordinate_output = ca.text("output");
     mesh.coordinate_units = ca.text("units");
     if (mesh.kind == "shared") {
-      mesh.n_nodes = length("/mesh/node");
-      mesh.n_cells = length("/mesh/cell");
+      mesh.n_nodes = dimension("/mesh/node");
+      mesh.n_cells = dimension("/mesh/cell");
       if (mesh.per == "run") {
         mesh.n_instances = s.rows;
       } else if (!mesh.per_group().empty()) {
-        mesh.n_instances = length("/mesh/instance");
+        mesh.n_instances = dimension("/mesh/instance");
       }
     } else {
       mesh.n_instances = std::max<std::int64_t>(0, length("/mesh/instance_nodes") - 1);
