@@ -490,7 +490,12 @@ class Walk {
       too_many(path);
       return;
     }
-    const std::vector<Member> members = f_.members(path);
+    std::vector<Error> damaged;
+    const std::vector<Member> members = f_.members(path, &damaged);
+    if (!damaged.empty()) {
+      stop(path, damaged.front().what());
+      return;
+    }
     if (members.size() != expected) {
       stop(path, "its links cannot all be listed");
       return;

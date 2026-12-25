@@ -146,6 +146,13 @@ def test_rules_fire_on_a_broken_table(table, tmp_path, rule, edit):
     fires(broken(table, tmp_path, edit), rule)
 
 
+def test_a_dataset_whose_role_is_empty_is_reported_as_ignored(table, tmp_path):
+    def edit(f):
+        f["extra"] = np.zeros(2)
+        f["extra"].attrs.create("role", "", dtype=h5py.string_dtype("utf-8", 1))
+    fires(broken(table, tmp_path, edit), "W5", "extra")
+
+
 @pytest.mark.parametrize("rule, edit", [
     ("E4", lambda f: (f["mesh/node_fields"].__delitem__("p"),
                       f["mesh/node_fields"].create_dataset("p", data=np.zeros((2, 9), dtype="i4")))),

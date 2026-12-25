@@ -2480,6 +2480,7 @@ void write_new(const std::string& path, Layout layout) {
   std::string rule;
   std::string message;
   std::string where;
+  bool unwritten = false;
   {
     File f = File::create(path);
     try {
@@ -2493,17 +2494,33 @@ void write_new(const std::string& path, Layout layout) {
     } catch (const std::exception& e) {
       message = e.what();
     }
+    unwritten = f.failed();
   }
+  if (unwritten) message += " (no space left on the device?)";
   // The file is released; what is left of it goes.
   throw Error(rule, message + "; " + internal::removed(path), where);
+}
+
+// What `read` gives; damage that the shared HDF5 layer finds is gamut/1's E23
+// and X2 here.
+template <class Read>
+auto exchange_rules(Read read) {
+  try {
+    return read();
+  } catch (const Error& e) {
+    if (e.rule() == "E23") throw Error("X2", e.what(), e.path());
+    throw;
+  }
 }
 
 }  // namespace
 
 ReaderKind identify(const std::string& path) {
   File f = Reader::open(path);
-  const std::string format = declared_format(f);
-  if (format == kExchangeFormat) return Reader(std::move(f)).identify();
+  const std::string format = exchange_rules([&] { return declared_format(f); });
+  if (format == kExchangeFormat) {
+    return exchange_rules([&] { return Reader(std::move(f)).identify(); });
+  }
   need(format == kOriginalFormat, "X1",
        "the file is " + quoted(format) + "; this library reads " + kOriginalFormat + " and " +
            kExchangeFormat,
@@ -2521,14 +2538,18 @@ void write_fresh(const Study& study, const std::string& path) {
   write_new(path, [&](File& f) { write_layout(f, study); });
 }
 
-Study read_study(const std::string& path) { return Reader(path).read(); }
+Study read_study(const std::string& path) {
+  return exchange_rules([&] { return Reader(path).read(); });
+}
 
 void write_fresh(const Contract& c, const std::string& path) {
   validate_contract(c);
   write_new(path, [&](File& f) { write_contract_layout(f, c); });
 }
 
-Contract read_contract(const std::string& path) { return Reader(path).read_contract(); }
+Contract read_contract(const std::string& path) {
+  return exchange_rules([&] { return Reader(path).read_contract(); });
+}
 
 }  // namespace exchange
 }  // namespace gamut_core

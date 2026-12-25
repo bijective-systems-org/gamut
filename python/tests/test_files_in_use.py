@@ -397,6 +397,101 @@ def test_a_group_that_cannot_be_listed_is_not_an_empty_one(tmp_path):
         gamut.write_copy(p, str(tmp_path / "copy.gamut"))
 
 
+@posix
+@pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root may read any file")
+def test_a_file_one_may_not_read_says_so(tmp_path):
+    """It was "not an HDF5 file", and `validate` said the same."""
+    p, q = table(tmp_path / "s.gamut"), table(tmp_path / "q.gamut")
+    os.chmod(p, 0o200)
+    for use in (gamut.open, lambda path: gamut.append(q, path), lambda path: gamut.append(path, q)):
+        with pytest.raises(gamut.GamutError, match='^E1: cannot open "[^"]*": Permission denied$'):
+            use(p)
+    assert gamut.validate(p).errors[0].message.endswith("Permission denied")
+
+
+@posix
+def test_one_file_more_than_a_process_may_open_says_so(tmp_path):
+    import resource
+    p, held = table(tmp_path / "s.gamut"), []
+    limits = resource.getrlimit(resource.RLIMIT_NOFILE)
+    try:
+        resource.setrlimit(resource.RLIMIT_NOFILE, (64, limits[1]))
+        with pytest.raises(OSError):
+            while True:
+                held.append(open(p))
+        with pytest.raises(gamut.GamutError, match="Too many open files"):
+            gamut.open(p)
+        assert "Too many open files" in gamut.validate(p).errors[0].message
+    finally:
+        for f in held:
+            f.close()
+        resource.setrlimit(resource.RLIMIT_NOFILE, limits)
+
+
+KILLED = """
+import gamut, numpy as np, os, signal, sys
+mesh = dict(mesh="shared", per="fixed", fields={"p": "Pa"}, coordinates={"units": "m", "axes": 2}) if sys.argv[2] == "mesh" else {}
+s = gamut.create(sys.argv[1], writer="t", parameters={"a": "1"}, **mesh)
+if mesh:
+    s.set_mesh(np.random.rand(500, 2))
+for i in range(int(sys.argv[3])):
+    s.add_run({"a": i}, **({"fields": {"p": np.random.rand(500)}} if mesh else {}))
+os.kill(os.getpid(), signal.SIGKILL)
+"""
+
+
+@posix
+@pytest.mark.parametrize("kind", ["table", "mesh"])
+@pytest.mark.parametrize("runs", [0, 1, 300, 5000])
+def test_a_file_whose_program_was_stopped_says_so(tmp_path, kind, runs):
+    """It was "not an HDF5 file" or named a rule of the other format; a job that ran out of time
+    leaves one, and whoever finds it needs to know that it can go."""
+    p, q = str(tmp_path / "s.gamut"), table(tmp_path / "q.gamut")
+    subprocess.run([sys.executable, "-c", KILLED, p, kind, str(runs)], check=False)
+    says = "is not finished: .*delete the file and run the job again"
+    for use in (gamut.open, lambda path: gamut.open(path, "a"), lambda path: gamut.append(q, path),
+                lambda path: gamut.append(path, q)):
+        with pytest.raises(gamut.GamutError, match=says):
+            use(p)
+    findings = gamut.validate(p).findings
+    assert [x.rule for x in findings] == ["E1"] and "is not finished" in findings[0].message
+    for read in (gamut.exchange.open_study, gamut.exchange.open_contract, gamut.exchange.identify):
+        with pytest.raises(gamut.exchange.ExchangeError, match=says) as e:
+            read(p)
+        assert e.value.rule == "X1"
+
+
+def test_a_cut_or_damaged_file_is_not_called_unfinished(tmp_path):
+    h5py = pytest.importorskip("h5py")
+    p = table(tmp_path / "s.gamut", 100)
+    raw = (tmp_path / "s.gamut").read_bytes()
+    with h5py.File(p) as f:
+        root = h5py.h5o.get_info(f["/"].id).addr
+    for damaged in (raw[:len(raw) // 2], raw[:200], raw[:root] + bytes(16) + raw[root + 16:], b"", b"x" * 5000):
+        (tmp_path / "s.gamut").write_bytes(damaged)
+        with pytest.raises(gamut.GamutError) as e:
+            gamut.open(p)
+        assert "finished" not in str(e.value) and "as an HDF5 file" in str(e.value)
+
+
+@posix
+def test_a_file_still_being_written_without_file_locks_is_not_called_damaged(tmp_path):
+    """HDF5_USE_FILE_LOCKING=FALSE, as clusters set it: nothing tells a writer from a stopped one."""
+    p = str(tmp_path / "s.gamut")
+    script = """
+import gamut, subprocess, sys
+s = gamut.create(sys.argv[1], writer="t", parameters={"a": "1"})
+s.add_run({"a": 1.0})
+read = "import gamut, sys\\ntry: gamut.open(sys.argv[1])\\nexcept gamut.GamutError as e: print(e)"
+print(subprocess.run([sys.executable, "-c", read, sys.argv[1]], capture_output=True, text=True).stdout)
+s.close()
+print(gamut.open(sys.argv[1]).row_count)
+"""
+    says = subprocess.run([sys.executable, "-c", script, p], capture_output=True, text=True,
+                          env={**os.environ, "HDF5_USE_FILE_LOCKING": "FALSE"}).stdout
+    assert "is still writing it" in says and says.strip().endswith("1"), says
+
+
 @pytest.mark.skipif(os.name == "nt" or os.geteuid() != 0, reason="needs to become another user")
 def test_an_append_gives_the_groups_permissions_to_no_other_group():
     """The user may write the file but is not in its group: the copy that
@@ -419,3 +514,27 @@ def test_an_append_gives_the_groups_permissions_to_no_other_group():
         assert (now.st_uid, now.st_gid, stat.S_IMODE(now.st_mode)) == (12345, 34567, 0o600)
         with gamut.open(p) as f:
             assert f.row_count == 2
+
+
+def test_a_study_open_to_read_is_not_held_by_a_program_started_meanwhile(tmp_path):
+    """On Windows the program would keep the append from replacing the file."""
+    p, q = table(tmp_path / "s.gamut"), table(tmp_path / "q.gamut")
+    with gamut.open(p):
+        started = subprocess.Popen([sys.executable, "-c", "input()"], stdin=subprocess.PIPE, close_fds=False)
+    try:
+        assert gamut.append(p, q) == 1
+    finally:
+        started.communicate(b"\n")
+
+
+def test_a_note_of_a_form_gamut_does_not_replace_says_what_to_do(tmp_path):
+    h5py = pytest.importorskip("h5py")
+    p = table(tmp_path / "s.gamut")
+    with h5py.File(p, "r+") as f:
+        f.require_group("notes").attrs["solver"] = "v1"   # variable-length text
+    with gamut.open(p, "a") as s:
+        with pytest.raises(gamut.GamutError, match="another tool wrote it.*delete it with that tool"):
+            s.notes["solver"] = "v2"
+        s.notes["mesh"] = "new"
+    with gamut.open(p) as s:
+        assert s.notes == {"solver": "v1", "mesh": "new"}

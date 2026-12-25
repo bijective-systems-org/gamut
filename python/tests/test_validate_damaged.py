@@ -107,3 +107,122 @@ def test_a_number_in_either_byte_order_is_read(tmp_path):
     assert not gamut.validate(p).findings
     with gamut.open(p) as f:
         assert list(f.notes.values()).count(7) == len(kinds)
+
+
+def headers(path, *names):
+    """Where each object's header is in the file."""
+    with h5py.File(path) as f:
+        return {name: h5py.h5o.get_info(f[name].id).addr for name in names}
+
+
+def test_a_damaged_object_is_named_and_not_left_out(tmp_path):
+    """It was gone without a word from a file that validated, and from its extract."""
+    p, q, out = (str(tmp_path / f"{n}.gamut") for n in ("s", "q", "out"))
+    every_number(p)
+    with gamut.open(p, "a") as s:
+        s.set_private("deck", b"restart data")
+    raw = (tmp_path / "s.gamut").read_bytes()
+    for name, at in headers(p, "cl", "mesh/node_fields", "mesh/node_fields/p", "private/deck").items():
+        (tmp_path / "q.gamut").write_bytes(raw[:at] + bytes(16) + raw[at + 16:])
+        assert ("E23", name.replace("mesh/node_fields/", "node_fields/")) in {(x.rule, x.path) for x in gamut.validate(q).errors}
+        with pytest.raises(gamut.GamutError, match=f'E23.*"/{name}"'):
+            gamut.extract(q, out, [0])
+    # The others are still checked.
+    with h5py.File(p, "r+") as f:
+        f["mach"][0] = 2.0
+    raw, at = (tmp_path / "s.gamut").read_bytes(), headers(p, "cl")["cl"]
+    (tmp_path / "q.gamut").write_bytes(raw[:at] + bytes(16) + raw[at + 16:])
+    assert [(x.rule, x.path) for x in gamut.validate(q).findings] == [("E23", "cl"), ("W4", "mach")]
+
+
+class Net:
+    type = "acme/net"
+
+    def save(self):
+        return {"w": np.arange(6.0), "on": np.array([True, False]), "layer": {"k": np.arange(4)}}
+
+
+def net(path):
+    with gamut.create_model(path, writer="t", parameters={"x": {"units": "1", "lower": 0.0, "upper": 1.0}},
+                            scalars={"y": {"units": "1", "model": "m", "output": "y"}}) as s:
+        s.add_model("m", Net(), inputs=["x"])
+
+
+def test_a_damaged_part_of_a_models_numbers_is_not_left_out(tmp_path):
+    """The model could be evaluated without it."""
+    p, q = str(tmp_path / "m.gamut"), str(tmp_path / "q.gamut")
+    net(p)
+    raw = (tmp_path / "m.gamut").read_bytes()
+    for name, at in headers(p, "models/m/w", "models/m/layer").items():
+        (tmp_path / "q.gamut").write_bytes(raw[:at] + bytes(16) + raw[at + 16:])
+        assert ("E23", name) in {(x.rule, x.path) for x in gamut.validate(q).errors}
+        with gamut.open(q) as f, pytest.raises(gamut.GamutError, match=f'"/{name}"'):
+            f.model_numbers("m")
+
+
+def test_a_models_boolean_array_holding_other_numbers_is_refused(tmp_path):
+    """It read as true, and 3.0.0's C interface could write it."""
+    p = str(tmp_path / "m.gamut")
+    net(p)
+    assert not gamut.validate(p).findings
+    with h5py.File(p, "r+") as f:
+        f["models/m/on"][1] = 3
+    assert [x.rule for x in gamut.validate(p).errors] == ["E18"]
+    with gamut.open(p) as f, pytest.raises(gamut.GamutError, match='E18.*"on".*the value 3'):
+        f.model_numbers("m")
+
+
+def test_a_note_whose_text_cannot_be_read_is_not_an_empty_one(tmp_path):
+    p = str(tmp_path / "s.gamut")
+    every_number(p)
+    with h5py.File(p, "r+") as f:
+        f["notes"].attrs["solver"] = "v2406, mesh 3, run by night"   # variable-length, in a heap of its own
+    raw = bytearray((tmp_path / "s.gamut").read_bytes())
+    at = raw.rfind(b"GCOL")
+    raw[at:at + 4] = bytes(4)
+    (tmp_path / "s.gamut").write_bytes(raw)
+    with gamut.open(p) as f:
+        assert "solver" not in f.notes
+    assert [(x.rule, x.path) for x in gamut.validate(p).findings] == [("W5", "notes/solver")]
+
+
+def test_chunks_no_reader_takes_are_found(tmp_path):
+    """Every read of them is refused (E26); validate read none of the values and said nothing."""
+    p = str(tmp_path / "s.gamut")
+    with gamut.create(p, writer="t", parameters={"a": "1"}, scalars={"y": "1"}):
+        pass
+    with h5py.File(p, "r+") as f:
+        scale, kept = f["row"], dict(f["y"].attrs)
+        f["y"].dims[0].detach_scale(scale)
+        del f["y"]
+        d = f.create_dataset("y", (0,), "<f8", maxshape=(None,), chunks=((1 << 27) + 1,))
+        d.dims[0].attach_scale(scale)
+        for key in ("role", "units"):
+            d.attrs[key] = np.bytes_(kept[key])
+    assert ("E26", "y") in {(x.rule, x.path) for x in gamut.validate(p).errors}
+
+
+@pytest.mark.parametrize("n", [4, 16])
+def test_damage_to_an_exchange_file_is_a_rule_of_its_own_format(tmp_path, n):
+    """gamut/2 has no E23."""
+    p, q = tmp_path / "s.nc", tmp_path / "q.nc"
+    with gamut.exchange.new_study() as s:
+        s.set_rows(np.array([1, 2]))
+        s.add_support("wall", "m", np.arange(3), np.arange(6.0).reshape(3, 2))
+        s.add_quantity("p", "Pa", np.arange(6.0).reshape(2, 3), "wall")
+        s.create(str(p))
+    raw = p.read_bytes()
+    with h5py.File(p) as f:
+        names = list(f)
+    damaged = [raw[:at] + bytes(n) + raw[at + n:] for at in headers(p, "/", *names).values()]
+    at = raw.index(b"gamut_support\0")   # an attribute of p, and before it the kind of its message
+    damaged.append(raw[:at - 8] + b"\x07" + raw[at - 7:])
+    for data in damaged:
+        q.write_bytes(data)
+        with pytest.raises(gamut.exchange.ExchangeError) as e:
+            gamut.exchange.open_study(str(q))
+        assert e.value.rule.startswith("X"), str(e.value)
+        try:
+            gamut.exchange.identify(str(q))   # reads no dataset, so not every damage
+        except gamut.exchange.ExchangeError as e:
+            assert e.rule.startswith("X"), str(e)

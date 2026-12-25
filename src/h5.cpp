@@ -144,9 +144,15 @@ herr_t collect_scale(hid_t /*did*/, unsigned /*dim*/, hid_t dsid, void* data) {
   return 0;
 }
 
+struct MemberVisit {
+  std::vector<Member> members;
+  std::vector<std::string> unreadable;   // hard links whose object cannot be read
+};
+
 herr_t collect_member(hid_t group, const char* name, const H5L_info2_t* linfo,
                       void* data) {
-  std::vector<Member>* out = static_cast<std::vector<Member>*>(data);
+  MemberVisit* visit = static_cast<MemberVisit*>(data);
+  std::vector<Member>* out = &visit->members;
   Member m;
   m.name = name == nullptr ? std::string() : std::string(name);
   if (linfo == nullptr) {
@@ -162,11 +168,13 @@ herr_t collect_member(hid_t group, const char* name, const H5L_info2_t* linfo,
   if (m.kind == LinkKind::Hard) {
     H5O_info2_t oinfo;
     if (H5Oget_info_by_name3(group, m.name.c_str(), &oinfo, H5O_INFO_BASIC,
-                             H5P_DEFAULT) >= 0) {
-      m.is_group = oinfo.type == H5O_TYPE_GROUP;
-      m.is_dataset = oinfo.type == H5O_TYPE_DATASET;
-      m.links = oinfo.rc;
+                             H5P_DEFAULT) < 0) {
+      visit->unreadable.push_back(m.name);
+      return 0;
     }
+    m.is_group = oinfo.type == H5O_TYPE_GROUP;
+    m.is_dataset = oinfo.type == H5O_TYPE_DATASET;
+    m.links = oinfo.rc;
   }
   out->push_back(m);
   return 0;
@@ -457,14 +465,18 @@ namespace {
 void close_inherited() {}
 }  // namespace
 
+namespace {
 // A program started meanwhile must not hold the file, which an append then
 // could not replace.
-OwnDescriptor::OwnDescriptor(hid_t file) {
+void keep_from_started_programs(hid_t file) {
   void* handle = nullptr;
   if (H5Fget_vfd_handle(file, H5P_DEFAULT, &handle) < 0 || handle == nullptr) return;
   const auto own = reinterpret_cast<HANDLE>(::_get_osfhandle(*static_cast<int*>(handle)));
   if (own != INVALID_HANDLE_VALUE) ::SetHandleInformation(own, HANDLE_FLAG_INHERIT, 0);
 }
+}  // namespace
+
+OwnDescriptor::OwnDescriptor(hid_t file) { keep_from_started_programs(file); }
 OwnDescriptor::~OwnDescriptor() = default;
 int OwnDescriptor::duplicate() const { return -1; }
 void OwnDescriptor::unlock(int) {}
@@ -560,29 +572,62 @@ void OwnDescriptor::unlock(int fd) {
 
 namespace {
 
-// Whether another handle, here or in another program, has the file open to
-// write: HDF5 holds a lock on it then.
-bool being_written(const std::string& path) {
+// Opens the file to read, or returns -1 and leaves the reason in errno.
+int open_descriptor(const std::string& path) {
 #if defined(_WIN32)
-  (void)path;
-  return false;
+  return ::_wopen(std::filesystem::u8path(path).wstring().c_str(), _O_RDONLY | _O_BINARY | _O_NOINHERIT);
 #else
-  const int fd = ::open(path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
-  if (fd < 0) return false;
-  const bool held = ::flock(fd, LOCK_SH | LOCK_NB) != 0 && errno == EWOULDBLOCK;
-  ::close(fd);   // and with it the lock, if it was given
-  return held;
+  return ::open(path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
 #endif
 }
 
-// HDF5 says only that the open failed; a missing file is the usual reason.
-std::string cannot_open(const std::string& path, const std::string& as) {
+// Whether another handle, here or in another program, has the file open to
+// write: HDF5 holds a lock on it then.
+bool being_written(int fd) {
+#if defined(_WIN32)
+  (void)fd;
+  return false;
+#else
+  if (::flock(fd, LOCK_SH | LOCK_NB) != 0) return errno == EWOULDBLOCK;
+  ::flock(fd, LOCK_UN);
+  return false;
+#endif
+}
+
+// Whether the file is as File::create left it, but for what was added
+// behind: HDF5 records a file's length at its start (12 + 8 + 8 bytes in)
+// when it is made, 2048, and next when it is flushed or closed.
+bool never_closed(int fd) {
+  unsigned char head[36];
+#if defined(_WIN32)
+  if (::_read(fd, head, sizeof head) != static_cast<int>(sizeof head)) return false;
+#else
+  if (::read(fd, head, sizeof head) != static_cast<ssize_t>(sizeof head)) return false;
+#endif
+  const unsigned char made[8] = {0x00, 0x08, 0, 0, 0, 0, 0, 0};
+  return std::memcmp(head, "\211HDF\r\n\032\n\002", 9) == 0 && std::memcmp(head + 28, made, 8) == 0;
+}
+
+// Why the file cannot be opened: HDF5 says only that it cannot.
+std::string cannot_open(const std::string& path, const std::string& otherwise) {
   std::error_code ec;
   if (!std::filesystem::exists(std::filesystem::u8path(path), ec) && !ec)
     return "there is no file \"" + path + "\"";
-  if (being_written(path))
-    return "\"" + path + "\" is still being written; close it in the program that has it open first";
-  return "cannot open \"" + path + "\" " + as;
+  const int fd = open_descriptor(path);
+  if (fd < 0) return "cannot open \"" + path + "\": " + std::strerror(errno);
+  std::string why = "cannot open \"" + path + "\" " + otherwise;
+  if (being_written(fd)) {
+    why = "\"" + path + "\" is still being written; close it in the program that has it open first";
+  } else if (never_closed(fd)) {
+    why = "\"" + path + "\" is not finished: the program that was creating it stopped before closing "
+          "it, or is still writing it. If it stopped, delete the file and run the job again";
+  }
+#if defined(_WIN32)
+  ::_close(fd);
+#else
+  ::close(fd);
+#endif
+  return why;
 }
 
 // Creates an empty file at `path`, which must not exist: the one step that
@@ -624,12 +669,19 @@ File File::open_read(const std::string& path) {
   if (!f.id_.valid()) {
     throw Error("E1", cannot_open(path, "as an HDF5 file"));
   }
+#if defined(_WIN32)
+  keep_from_started_programs(f.id_.get());
+#endif
   // Another handle of this process has it open to write: HDF5 shares that
   // one, without the runs not yet written, and an append from it would
   // replace the file under the handle.
   unsigned intent = 0;
   if (H5Fget_intent(f.id_.get(), &intent) >= 0 && (intent & H5F_ACC_RDWR) != 0) {
     throw Error("E1", "\"" + path + "\" is still being written; close it first");
+  }
+  // One that a program did not finish opens and has no root group.
+  if (!Id(H5Oopen(f.id_.get(), "/", H5P_DEFAULT)).valid()) {
+    throw Error("E1", cannot_open(path, "as an HDF5 file: its root group cannot be read"));
   }
   return f;
 }
@@ -715,38 +767,51 @@ bool File::exists(const std::string& path) const {
   return link_kind(path) != LinkKind::Missing;
 }
 
-bool File::is_group(const std::string& path) const {
-  if (link_kind(path) != LinkKind::Hard) return false;
+namespace {
+
+Error unreadable(const std::string& path) {
+  return Error("E23", "cannot read \"" + path + "\"; the file is damaged there", concept_path(path));
+}
+
+}  // namespace
+
+H5O_type_t File::object_type(const std::string& path) const {
+  if (link_kind(path) != LinkKind::Hard) return H5O_TYPE_UNKNOWN;
   H5O_info2_t info;
   if (H5Oget_info_by_name3(id_.get(), path.c_str(), &info, H5O_INFO_BASIC,
                            H5P_DEFAULT) < 0) {
-    return false;
+    throw unreadable(path);
   }
-  return info.type == H5O_TYPE_GROUP;
+  return info.type;
+}
+
+bool File::is_group(const std::string& path) const {
+  return object_type(path) == H5O_TYPE_GROUP;
 }
 
 bool File::is_dataset(const std::string& path) const {
-  if (link_kind(path) != LinkKind::Hard) return false;
-  H5O_info2_t info;
-  if (H5Oget_info_by_name3(id_.get(), path.c_str(), &info, H5O_INFO_BASIC,
-                           H5P_DEFAULT) < 0) {
-    return false;
-  }
-  return info.type == H5O_TYPE_DATASET;
+  return object_type(path) == H5O_TYPE_DATASET;
 }
 
-std::vector<Member> File::members(const std::string& path) const {
-  std::vector<Member> out;
-  if (!is_group(path)) return out;
-  Id group(H5Gopen2(id_.get(), path.c_str(), H5P_DEFAULT));
-  need(group.valid(), "cannot open the group \"" + path + "\"");
-  // One ordered iteration, never a lookup per index, which is quadratic
-  // on groups in dense link storage.
-  hsize_t at = 0;
-  if (H5Literate2(group.get(), H5_INDEX_NAME, H5_ITER_INC, &at, collect_member, &out) < 0) {
-    throw Error("E23", "cannot list the group \"" + path + "\"", concept_path(path));
+std::vector<Member> File::members(const std::string& path, std::vector<Error>* damaged) const {
+  MemberVisit visit;
+  std::vector<Error> errors;
+  if (is_group(path)) {
+    Id group(H5Gopen2(id_.get(), path.c_str(), H5P_DEFAULT));
+    need(group.valid(), "cannot open the group \"" + path + "\"");
+    // One ordered iteration, never a lookup per index, which is quadratic
+    // on groups in dense link storage.
+    hsize_t at = 0;
+    if (H5Literate2(group.get(), H5_INDEX_NAME, H5_ITER_INC, &at, collect_member, &visit) < 0) {
+      errors.push_back(Error("E23", "cannot list the group \"" + path + "\"", concept_path(path)));
+    }
+    for (const std::string& name : visit.unreadable) {
+      errors.push_back(unreadable((path == "/" ? path : path + "/") + name));
+    }
   }
-  return out;
+  if (damaged == nullptr && !errors.empty()) throw errors.front();
+  if (damaged != nullptr) *damaged = std::move(errors);
+  return std::move(visit.members);
 }
 
 namespace {
@@ -784,14 +849,14 @@ std::vector<RawAttr> attributes_of(hid_t object_id, const std::string& path,
     if (points > 1) a.too_large = true;
 
     if (a.type.klass == H5T_STRING && readable) {
+      bool read = false;
       if (a.type.variable_length) {
         std::vector<char*> values(points, nullptr);
         Id mem(H5Tcopy(H5T_C_S1));
         H5Tset_size(mem.get(), H5T_VARIABLE);
         H5Tset_cset(mem.get(), a.type.cset);
-        if (H5Aread(attr.get(), mem.get(), values.data()) >= 0) {
-          if (values[0] != nullptr) a.raw_bytes = values[0];
-        }
+        read = H5Aread(attr.get(), mem.get(), values.data()) >= 0;
+        if (read && values[0] != nullptr) a.raw_bytes = values[0];
         for (char* p : values) {
           if (p != nullptr) H5free_memory(p);
         }
@@ -799,12 +864,11 @@ std::vector<RawAttr> attributes_of(hid_t object_id, const std::string& path,
         a.too_large = true;
       } else {
         std::string bytes(a.type.size * points, '\0');
-        if (!bytes.empty() && H5Aread(attr.get(), type.get(), &bytes[0]) >= 0) {
-          a.raw_bytes = bytes.substr(0, a.type.size);
-        }
+        read = !bytes.empty() && H5Aread(attr.get(), type.get(), &bytes[0]) >= 0;
+        if (read) a.raw_bytes = bytes.substr(0, a.type.size);
       }
       a.value = AttrValue::text(strip_nul(a.raw_bytes));
-      a.as_stored = valid_utf8(a.value.as_text()) && a.type.points == 1;
+      a.as_stored = read && valid_utf8(a.value.as_text());
     } else if ((a.type.klass == H5T_INTEGER || a.type.klass == H5T_FLOAT) && !a.type.standard) {
       a.value = AttrValue::text("");   // never read, and so never taken for a number
     } else if (a.type.klass == H5T_INTEGER && readable) {
@@ -915,6 +979,12 @@ std::string File::bare_scale_conflict(const std::string& path) const {
     return "a dimension without a variable cannot carry a custom fill value";
   }
   return {};
+}
+
+void File::check_chunks(const std::string& path) const {
+  Id dset = open_dataset(path);
+  const DsetInfo info = described(dset.get(), false);
+  if (info.chunked && !info.shape.empty()) (void)chunks_.stored_whole(dset.get(), path, info);
 }
 
 bool File::has_unwritten_part(const std::string& path) const {
@@ -1492,7 +1562,8 @@ void File::replace_attr(const std::string& path, const std::string& name,
     const H5T_class_t kind = H5Tget_class(type.get());
     need(kind == H5T_INTEGER || kind == H5T_FLOAT ||
              (kind == H5T_STRING && H5Tis_variable_str(type.get()) == 0),
-         "cannot replace \"" + name + "\": its type cannot be copied safely for recovery");
+         "cannot replace \"" + name + "\": another tool wrote it, in a form this library does not "
+         "replace; delete it with that tool first");
     const hssize_t count = H5Sget_simple_extent_npoints(space.get());
     const std::size_t item = H5Tget_size(type.get());
     need(count >= 0 && item > 0, "cannot size the attribute \"" + name + "\"");
@@ -1762,7 +1833,10 @@ void File::build_object_index() const {
     todo.pop_back();
     if (here.second > kMaxGroupDepth) continue;
     if (object_paths_.size() >= kMaxIndexedObjects) return;
-    for (const Member& m : members(here.first)) {
+    // Called from inside HDF5, which an exception must not cross: what is
+    // damaged is refused where it is read.
+    std::vector<Error> damaged;
+    for (const Member& m : members(here.first, &damaged)) {
       if (m.kind != LinkKind::Hard) continue;
       const std::string child =
           (here.first == "/" ? std::string("/") : here.first + "/") + m.name;

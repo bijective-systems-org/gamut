@@ -380,6 +380,23 @@ with gamut.create_model({p!r}, writer="t", parameters={{"x": {{"units": "1", "lo
     assert not os.path.exists(p)
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="limits a process's file size")
+def test_an_exchange_file_that_does_not_fit_the_disk_names_the_disk(tmp_path):
+    p = str(tmp_path / "full.nc")
+    script = f"""
+import resource, signal, numpy as np, gamut.exchange
+signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+resource.setrlimit(resource.RLIMIT_FSIZE, (200_000, 200_000))
+with gamut.exchange.new_study() as s:
+    s.set_rows(np.arange(400_000))
+    s.add_quantity("p", "Pa", np.arange(400_000.0))
+    s.create({p!r})
+"""
+    done = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, env=dict(os.environ))
+    assert "(no space left on the device?)" in done.stderr and "was removed" in done.stderr, done.stderr
+    assert not os.path.exists(p)
+
+
 def test_a_label_that_holds_its_name_in_a_container_is_refused(tmp_path):
     """A one-row Series or DataArray was stored as its printed text."""
     pd = pytest.importorskip("pandas")

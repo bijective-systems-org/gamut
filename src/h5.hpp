@@ -300,6 +300,8 @@ class File {
   // is not hard, so nothing below a soft or external link is touched.
   LinkKind link_kind(const std::string& path) const;
   bool exists(const std::string& path) const;
+  // A hard link whose object cannot be read is refused (E23), not taken for
+  // neither.
   bool is_group(const std::string& path) const;
   bool is_dataset(const std::string& path) const;
   // Why the dataset at `path` keeps its values outside the file (external
@@ -312,7 +314,10 @@ class File {
   // "" when it holds neither. A writer recreates such a dimension from its
   // length, so either would be lost.
   std::string bare_scale_conflict(const std::string& path) const;
-  std::vector<Member> members(const std::string& path) const;
+  // The links of the group at `path`, none when it is not one. An object that
+  // cannot be read, or a group that cannot be listed, is refused (E23), or,
+  // when `damaged` is given, left out and its error put there.
+  std::vector<Member> members(const std::string& path, std::vector<Error>* damaged = nullptr) const;
   // What identifies the object at `path` in this file, whatever link reaches
   // it; empty when it cannot be read.
   std::string object_key(const std::string& path) const;
@@ -323,6 +328,9 @@ class File {
   std::string first_attribute(const std::string& path) const;
   // `scales = false` skips the dimension-scale lookups, for reads.
   DsetInfo dataset_info(const std::string& path, bool scales = true) const;
+  // Refuses a dataset whose chunks a read would refuse before it touches one:
+  // larger or more than this reader takes (E26), or not indexed whole (E23).
+  void check_chunks(const std::string& path) const;
   // Whether the dataset at `path` has a part no writer ever wrote, which a
   // read gives as zeros: a chunk that is not stored, or a contiguous
   // dataset without storage.
@@ -403,6 +411,7 @@ class File {
   void move_link(const std::string& from, const std::string& to);
 
  private:
+  H5O_type_t object_type(const std::string& path) const;
   void build_object_index() const;
   // dataset_info of `path`, leaving the dataset open in `dset` (invalid
   // when `path` is not a dataset), so a read or write opens it once.

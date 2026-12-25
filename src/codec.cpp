@@ -151,6 +151,7 @@ Dict read_dict(const File& f, const std::string& path, bool top_level, int depth
     std::vector<unsigned char> bytes(n * dtype_size(t));
     if (n > 0) f.read(child, t, {}, bytes.data(), bytes.size());
     d[m.name] = Value::numbers(t, shape, std::move(bytes));
+    check_array_dtype(d[m.name], m.name, codec);
   }
   return d;
 }

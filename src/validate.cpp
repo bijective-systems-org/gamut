@@ -132,6 +132,13 @@ class Validator {
     }
     return false;
   }
+  // The group's members, those that cannot be read reported (E23) and left out.
+  std::vector<Member> members(const std::string& path) {
+    std::vector<Error> damaged;
+    std::vector<Member> out = file_->members(path, &damaged);
+    for (const Error& e : damaged) add_once(e.rule(), e.path(), e.what());
+    return out;
+  }
   // A fault met again (an object read twice, a filter check_storage already
   // reported) is reported once.
   void add_once(const std::string& rule, const std::string& path, const std::string& message) {
@@ -354,10 +361,13 @@ void Validator::check_written(const Object& o) {
     add("E20", o.concept, "sets a fill value; every element is written and no fill value is "
                           "declared (spec section 11.1)");
   }
-  if (file_->has_unwritten_part(o.h5)) {
-    add("E20", o.concept, "part of it was never written and would read as zeros; every element is "
-                          "written (spec section 11.1)");
-  }
+  guarded(o.concept, [&] {
+    file_->check_chunks(o.h5);
+    if (file_->has_unwritten_part(o.h5)) {
+      add("E20", o.concept, "part of it was never written and would read as zeros; every element is "
+                            "written (spec section 11.1)");
+    }
+  });
 }
 
 namespace {
@@ -564,7 +574,7 @@ void Validator::root_attrs() {
   for (const auto& a : file_->attributes("/notes")) {
     if (!a.as_stored) {
       add("W5", "notes/" + a.name, "a note is one text, integer or number (spec section 9.2); this "
-                                   "one is something else and is ignored");
+                                   "one is something else, or cannot be read, and is ignored");
     }
   }
   if (kind_ == "data" && root.has("trained_on")) {
@@ -593,7 +603,7 @@ void Validator::walk_links() {
                                               std::to_string(kMaxGroupDepth) + ")");
       continue;
     }
-    for (const Member& m : file_->members(here.path)) {
+    for (const Member& m : members(here.path)) {
       const std::string child = (here.path == "/" ? "/" : here.path + "/") + m.name;
       if (m.kind != LinkKind::Hard) {
         if (here.open) {
@@ -631,7 +641,7 @@ void Validator::walk_links() {
 void Validator::tables() {
   // The budget a reader opening the file shares across its tables (§9.6).
   std::size_t entries_left = kMaxTableEntries, bytes_left = kMaxTableBytes;
-  for (const Member& m : file_->members("/categories")) {
+  for (const Member& m : members("/categories")) {
     if (m.kind != LinkKind::Hard) continue;
     const std::string concept = "categories/" + m.name;
     guarded(concept, [&] {
@@ -717,7 +727,7 @@ void Validator::row() {
 }
 
 void Validator::root_objects() {
-  for (const Member& m : file_->members("/")) {
+  for (const Member& m : members("/")) {
     if (m.kind != LinkKind::Hard) continue;
     if (m.name == "row") continue;
     // category_<t> is a table's dimension scale; anything else by that
@@ -741,8 +751,9 @@ void Validator::root_objects() {
       Object o = object("/" + m.name, m.name, m.name);
       const std::string role = o.text("role");
       if (role.empty() && o.has("role")) {
+        const std::size_t before = report_.findings.size();
         check_attrs(o, {{"role", Kind::S}});   // not stored as text (E3)
-        return;
+        if (report_.findings.size() > before) return;
       }
       if (role.empty()) {
         if (!o.info.is_scale) add("W5", m.name, "has no role and is ignored");
@@ -930,7 +941,7 @@ void Validator::mesh() {
       "node_value", "cell_value", "coordinates", "cell_types", "cell_offsets",
       "cell_connectivity", "node_labels", "cell_labels", "node_fields", "cell_fields",
       "row_instance", "instance_nodes", "instance_cells", "row_node_start", "row_cell_start"};
-  for (const Member& mm : file_->members("/mesh")) {
+  for (const Member& mm : members("/mesh")) {
     if (mm.kind == LinkKind::Hard && !known.count(mm.name)) {
       add("W5", "mesh/" + mm.name, "is not defined by this version and is ignored");
     }
@@ -1011,7 +1022,7 @@ void Validator::mesh() {
   const bool have_cells = cell_types && cell_offsets && cell_connectivity;
   // Mesh labels.
   for (const char* prefix : {"node_labels", "cell_labels"}) {
-    for (const Member& mm : file_->members(std::string("/mesh/") + prefix)) {
+    for (const Member& mm : members(std::string("/mesh/") + prefix)) {
       if (mm.kind != LinkKind::Hard) continue;
       const std::string concept = std::string(prefix) + "/" + mm.name;
       guarded(concept, [&] {
@@ -1047,7 +1058,7 @@ void Validator::mesh() {
   }
   // Fields.
   for (const char* prefix : {"node_fields", "cell_fields"}) {
-    for (const Member& mm : file_->members(std::string("/mesh/") + prefix)) {
+    for (const Member& mm : members(std::string("/mesh/") + prefix)) {
       if (mm.kind != LinkKind::Hard) continue;
       const std::string concept = std::string(prefix) + "/" + mm.name;
       guarded(concept, [&] {
@@ -1322,7 +1333,7 @@ void Validator::models() {
     add("E16", "models", "a model file holds at least one model");
     return;
   }
-  for (const Member& m : file_->members("/models")) {
+  for (const Member& m : members("/models")) {
     if (m.kind != LinkKind::Hard || !m.is_group) continue;
     const std::string concept = "models/" + m.name;
     Object o;
@@ -1350,7 +1361,7 @@ void Validator::models() {
     std::function<void(const std::string&, int)> model_scales = [&](const std::string& g,
                                                                      int depth) {
       if (depth >= kMaxDictDepth) return;
-      for (const Member& d : file_->members(g)) {
+      for (const Member& d : members(g)) {
         if (d.kind != LinkKind::Hard || reserved_name(d.name)) continue;
         const std::string p = g + "/" + d.name;
         if (d.is_group) {
@@ -1565,7 +1576,7 @@ void Validator::relations_and_vectors() {
 void Validator::scales() {
   // Every pure dimension scale: creation order (E19).
   std::vector<std::string> candidates;
-  for (const Member& m : file_->members("/")) {
+  for (const Member& m : members("/")) {
     if (m.kind == LinkKind::Hard && m.is_dataset && m.name.compare(0, 9, "category_") == 0) {
       candidates.push_back("/" + m.name);
     }
@@ -1574,7 +1585,7 @@ void Validator::scales() {
   for (const auto& kv : arrays_) {
     if (file_->is_dataset(array_scale(kv.first))) candidates.push_back(array_scale(kv.first));
   }
-  for (const Member& m : file_->members("/mesh")) {
+  for (const Member& m : members("/mesh")) {
     if (m.kind == LinkKind::Hard && m.is_dataset) candidates.push_back("/mesh/" + m.name);
   }
   for (const auto& p : candidates) {

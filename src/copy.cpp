@@ -29,6 +29,7 @@ void need(bool ok, const std::string& rule, const std::string& message,
 // be refused halfway, so it is refused before the first row.  Returns the
 // source's findings.
 Report need_valid(const std::string& path) {
+  (void)File::open_read(path);   // one that cannot be opened says so itself
   Report r = validate_file(path);
   for (const auto& f : r.findings) {
     if (f.severity != "error") continue;
