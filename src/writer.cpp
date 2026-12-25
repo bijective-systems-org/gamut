@@ -485,18 +485,23 @@ std::unique_ptr<Writer> Writer::open_append(const std::string& path,
     w->schema_.mesh.set_done = !w->schema_.mesh.kind.empty();
     // A fixed layout is valid and read-only (spec section 11.5): everything an
     // append grows, the scales of what it grows included, is checked first.
-    auto growable = [&](const std::string& p, const DsetInfo& info) {
+    // `trailing`: the length of each axis after the first.
+    using Shape = std::vector<hsize_t>;
+    auto growable = [&](const std::string& p, const DsetInfo& info, const Shape& trailing) {
+      need(info.shape.empty() || Shape(info.shape.begin() + 1, info.shape.end()) == trailing, "E5",
+           "\"" + p + "\" does not have the shape its place in the file gives it, so no runs can be "
+           "added to it");
       need(info.chunked && !info.maxshape.empty() && info.maxshape[0] == H5S_UNLIMITED, "E25",
            "\"" + p + "\" has a fixed size, so this file is read-only; write_copy makes a copy "
            "runs can be added to");
     };
-    auto resume = [&](const std::string& p) {
+    auto resume = [&](const std::string& p, const Shape& trailing = {}) {
       const DsetInfo info = f.check_written(p);
       if (!info.is_dataset || info.shape.empty()) return;
       DType t;
       need(dtype_of(info.type, &t) && t != DType::String, "E4",
            "\"" + p + "\" is stored as a type this format does not allow, so no runs can be added to it");
-      growable(p, info);
+      growable(p, info, trailing);
       check_filters(info, p);   // the last chunk is read to add to it
       w->pending_[p] = make_pending(
           p, t, std::vector<hsize_t>(info.shape.begin() + 1, info.shape.end()),
@@ -507,7 +512,7 @@ std::unique_ptr<Writer> Writer::open_append(const std::string& path,
     // would be cut back, which takes HDF5 as long as the length claims.
     auto growable_scale = [&](const std::string& p, std::int64_t length, const std::string& data) {
       const DsetInfo info = f.dataset_info(p, false);
-      growable(p, info);
+      growable(p, info, {});
       f.need_scale(p);
       need(static_cast<std::int64_t>(info.shape[0]) == length, "E19",
            "\"" + p + "\" says " + std::to_string(info.shape[0]) + " and " + data + " hold " +
@@ -520,7 +525,7 @@ std::unique_ptr<Writer> Writer::open_append(const std::string& path,
     f.need_scale("/row");
     for (const auto& kv : s.tables) {   // a table grows when a run brings a new name
       const std::string p = "/categories/" + kv.first;
-      growable(p, f.dataset_info(p, false));
+      growable(p, f.dataset_info(p, false), {});
       growable_scale("/category_" + kv.first, along(p), "the names of " + p.substr(1));
     }
     // The mesh scales flush() extends, whatever datasets use them; those of the
@@ -531,18 +536,18 @@ std::unique_ptr<Writer> Writer::open_append(const std::string& path,
     if (s.mesh.kind == "changing") {
       growable_scale("/mesh/instance_plus_one", along("/mesh/instance_nodes"), "the instances' starts");
       growable_scale("/mesh/node", along("/mesh/coordinates"), "the coordinates");
-      growable("/mesh/node_value", f.dataset_info("/mesh/node_value", false));
+      growable("/mesh/node_value", f.dataset_info("/mesh/node_value", false), {});
       if (f.exists("/mesh/cell_types")) {
         growable_scale("/mesh/cell", along("/mesh/cell_types"), "the cell types");
         growable_scale("/mesh/cell_plus_one", along("/mesh/cell_offsets"), "the cell offsets");
         growable_scale("/mesh/index", along("/mesh/cell_connectivity"), "the cells");
-        growable("/mesh/cell_value", f.dataset_info("/mesh/cell_value", false));
+        growable("/mesh/cell_value", f.dataset_info("/mesh/cell_value", false), {});
       }
     }
     resume("/row");
     // New rows go after the rows a dataset holds, so it must hold the file's.
-    auto resume_rows = [&](const std::string& p) {
-      resume(p);
+    auto resume_rows = [&](const std::string& p, const Shape& trailing = {}) {
+      resume(p, trailing);
       const auto at = w->pending_.find(p);
       need(at != w->pending_.end() && at->second->on_disk == s.rows, "E5",
            "\"" + p + "\" does not hold the file's " + std::to_string(s.rows) + " rows, so no runs can be "
@@ -553,24 +558,27 @@ std::unique_ptr<Writer> Writer::open_append(const std::string& path,
       // Runs added by a library that does not know arrays left this one
       // short; adding more would put its rows against other runs (E5).
       need(x.stored_rows == s.rows && x.length >= 1, "E5", array_rows_message(x, s.rows), x.name);
-      resume(root(x.name));
+      resume(root(x.name), {static_cast<hsize_t>(x.length)});
     }
     for (const auto& x : s.labels) resume_rows(root(x.name));
     for (auto& r : w->schema_.results) {
       if (r.where == "scalar") resume_rows(root(r.name));
-      else if (s.mesh.kind == "shared") resume_rows(field_path(r));
+      else if (s.mesh.kind == "shared") {
+        resume_rows(field_path(r), {static_cast<hsize_t>(r.where == "node" ? s.mesh.n_nodes : s.mesh.n_cells)});
+      }
       else resume(field_path(r));
       use_declared_rounding(r);
     }
     const Mesh& m = s.mesh;
-    if (m.kind == "shared" && m.per == "run") resume_rows("/mesh/coordinates");
-    if (m.kind == "shared" && !m.per_group().empty()) resume("/mesh/coordinates");
+    const Shape points = {static_cast<hsize_t>(m.n_nodes), static_cast<hsize_t>(m.axes)};
+    if (m.kind == "shared" && m.per == "run") resume_rows("/mesh/coordinates", points);
+    if (m.kind == "shared" && !m.per_group().empty()) resume("/mesh/coordinates", points);
     if (!m.per_group().empty()) resume_rows("/mesh/row_instance");
     if (m.kind == "changing") {
       for (const char* p : {"/mesh/instance_nodes", "/mesh/instance_cells",
                             "/mesh/coordinates", "/mesh/cell_types",
                             "/mesh/cell_offsets", "/mesh/cell_connectivity"}) {
-        resume(p);
+        resume(p, std::string(p) == "/mesh/coordinates" ? Shape{static_cast<hsize_t>(m.axes)} : Shape{});
       }
       resume_rows("/mesh/row_node_start");
       if (f.exists("/mesh/cell_types")) resume_rows("/mesh/row_cell_start");

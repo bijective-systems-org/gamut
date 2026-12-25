@@ -88,9 +88,9 @@ These limits apply to `gamut/1` files.
 | groups nested inside each other | 64 levels |
 | parentheses nested in a `where` selection | 64 levels |
 
-Each refusal is rule E26, with the path of what was refused. A dataset that
-declares more chunks than its file has bytes is refused as never written
-(E20), before any of it is read. The limits are
+Each refusal is rule E26, with the path of what was refused. A dataset of
+values that declares more chunks than its file has bytes is refused as never
+written (E20), before any of it is read. The limits are
 far above what a study needs: a field of 8 GiB is read a part at a time,
 which any of the reads in the [guide](guide/08-reading-parts.md) does. The
 [corpus](https://github.com/bijective-systems-org/gamut/tree/main/corpus) holds hostile files built to cross each limit, and
@@ -111,8 +111,8 @@ content in a study. Because the file is read whole, by `gamut info` and
 
 The HDF5 library reads a file's own bookkeeping before any code of this
 repository sees it, and a damaged or crafted file can make HDF5 itself
-fault or spin. `tools/damaged_files.py` measures this: it damages every
-valid file of the [corpus](https://github.com/bijective-systems-org/gamut/tree/main/corpus) 140 ways (truncated, with single
+fault, spin or take gigabytes of memory. `tools/damaged_files.py` measures
+this: it damages every valid file of the [corpus](https://github.com/bijective-systems-org/gamut/tree/main/corpus) 140 ways (truncated, with single
 bits flipped, or with runs of bytes zeroed), then validates each copy and
 makes every read on it, each in a child process.
 
@@ -129,13 +129,13 @@ on one copy, inside HDF5's read of a dimension-scale attribute. The core
 with 1.14.6 hangs on the same copy.
 
 Version 3.0.1 corrects two faults in the HDF5 it carries, which
-`tools/build_deps.sh` builds: the one behind these hangs, where a damaged
+`tools/build_deps.sh` builds: one that causes such a hang, where a damaged
 list of texts or references is read without end, and one where HDF5 reads
 past the end of a damaged index and can crash. Measured on 25 December 2026
 on 2380 copies of 17 files, validation hung on three copies with HDF5 2.2.0
 as released, and on none with the corrected one, and every read of them
 returned or was refused. A core built against another HDF5, as in a conda
-package, keeps both faults.
+package, keeps both faults unless that HDF5 has corrected them.
 
 These measurements cover `gamut/1` files only. HDF5 can still have faults
 that none of these copies met, in either format.

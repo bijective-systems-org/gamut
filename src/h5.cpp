@@ -140,7 +140,9 @@ bool class_ok(hid_t dset) {
   Id attr(H5Aopen(dset, "CLASS", H5P_DEFAULT));
   if (!attr.valid()) return false;
   Id space(H5Aget_space(attr.get()));
-  return space.valid() && H5Sget_simple_extent_npoints(space.get()) == 1;
+  // HDF5 writes one word past an array of its own for a space of 32 dimensions.
+  return space.valid() && H5Sget_simple_extent_ndims(space.get()) <= 1 &&
+         H5Sget_simple_extent_npoints(space.get()) == 1;
 }
 
 // They also trust REFERENCE_LIST, the scale's own list of what it is attached
@@ -153,7 +155,7 @@ bool reference_list_ok(hid_t scale) {
   Id type(H5Aget_type(attr.get()));
   Id space(H5Aget_space(attr.get()));
   if (!type.valid() || !space.valid() || H5Tget_class(type.get()) != H5T_COMPOUND ||
-      H5Tget_nmembers(type.get()) != 2) {
+      H5Tget_nmembers(type.get()) != 2 || H5Sget_simple_extent_ndims(space.get()) > 1) {
     return false;
   }
   Id object(H5Tget_member_type(type.get(), 0)), axis(H5Tget_member_type(type.get(), 1));
@@ -1870,6 +1872,9 @@ void File::write_strings(const std::string& path, hsize_t start,
 void File::set_extent(const std::string& path,
                       const std::vector<hsize_t>& shape) {
   Id dset(open_dataset(path));
+  Id space(H5Dget_space(dset.get()));
+  need(H5Sget_simple_extent_ndims(space.get()) == static_cast<int>(shape.size()),
+       "\"" + path + "\" has another number of axes than what is added to it");
   need(H5Dset_extent(dset.get(), shape.data()) >= 0,
        "cannot resize \"" + path + "\"");
   chunks_.resized(path, shape);
@@ -1936,7 +1941,9 @@ namespace {
 // Before HDF5 changes the scales `dset` is attached to.
 void need_dimension_list(hid_t dset, const std::string& path) {
   Id space(H5Dget_space(dset));
-  if (!class_ok(dset) || !dimension_list_ok(dset, H5Sget_simple_extent_ndims(space.get()))) {
+  // H5DSdetach_scale frees pointers it never read when the list cannot be read.
+  if (!class_ok(dset) || !dimension_list_ok(dset, H5Sget_simple_extent_ndims(space.get())) ||
+      H5DSget_num_scales(dset, 0) < 0) {
     throw Error("E19", "\"" + path + "\": its CLASS or DIMENSION_LIST is not what a dataset with "
                        "dimension scales has", concept_path(path));
   }

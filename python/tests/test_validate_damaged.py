@@ -463,7 +463,7 @@ def test_runs_are_not_added_to_a_mesh_whose_counts_disagree(tmp_path, name, leng
 
 @pytest.mark.parametrize("make, name", [(changing, "mesh/node"), (net, "models/m/gamut_w_d0")])
 def test_a_scale_whose_attributes_cannot_be_read_is_reported(tmp_path, make, name):
-    """The file was valid, and could not be copied."""
+    """The file was valid, and its copy went without them."""
     p = str(tmp_path / "s.gamut")
     make(p)
     with h5py.File(p, "r+") as f:
@@ -474,3 +474,99 @@ def test_a_scale_whose_attributes_cannot_be_read_is_reported(tmp_path, make, nam
     assert raw.count(b"FRHP") == 1
     (tmp_path / "s.gamut").write_bytes(raw.replace(b"FRHP", bytes(4)))
     assert ("E23", name) in {(x.rule, x.path) for x in gamut.validate(p).errors}
+
+
+def widened(d, extent):
+    """The dataset again with a second axis, or a longer last one."""
+    f, name = d.file, d.name
+    shape = (*d.shape[:-1], extent) if d.ndim > 1 else (*d.shape, extent)
+    attributes = [(k, d.attrs[k], d.attrs.get_id(k).dtype) for k in d.attrs
+                  if k not in ("DIMENSION_LIST", "CLASS", "NAME", "REFERENCE_LIST")]
+    scales = [f[axis[0].name] for axis in d.dims if len(axis)] if not d.is_scale else []
+    for axis, scale in enumerate(scales):
+        d.dims[axis].detach_scale(scale)
+    kind = d.dtype
+    del f[name]
+    d = f.create_dataset(name, shape, kind, maxshape=(None, *shape[1:]), chunks=(1, *shape[1:]))
+    for key, value, dtype in attributes:
+        d.attrs.create(key, value, dtype=dtype)
+    for axis, scale in enumerate(scales):
+        d.dims[axis].attach_scale(scale)
+
+
+@pytest.mark.parametrize("name", ["cl", "mach", "wing", "row", "mesh/coordinates", "mesh/node_fields/T",
+                                  "mesh/row_node_start", "mesh/instance_nodes", "mesh/cell_types"])
+def test_runs_are_not_added_to_a_dataset_of_another_shape(tmp_path, name):
+    """A run's part of it is as long as the format says."""
+    p = str(tmp_path / "s.gamut")
+    (changing if name.startswith("mesh/") else table)(p)
+    with h5py.File(p, "r+") as f:
+        widened(f[name], 4096)
+    assert not gamut.validate(p).ok
+    before = (tmp_path / "s.gamut").read_bytes()
+    with pytest.raises(gamut.GamutError):
+        with gamut.open(p, mode="a") as s:   # the coordinates' second axis says how many a point has
+            assert name == "mesh/coordinates"
+            s.add_run({"r": 9.0}, points=np.zeros((3, 2)), cells=([5], [0, 3], [0, 1, 2]),
+                      fields={"T": np.zeros(3), "q": np.zeros(1)})
+    assert name == "mesh/coordinates" or (tmp_path / "s.gamut").read_bytes() == before
+
+
+def test_runs_are_not_added_to_a_shared_field_or_an_array_of_another_length(tmp_path):
+    p = str(tmp_path / "s.gamut")
+    for name in ("mesh/node_fields/p", "prof"):
+        with gamut.create(p, writer="t", mesh="shared", per="fixed", coordinates={"units": "m", "axes": 2},
+                          parameters={"r": "m"}, arrays={"prof": {"units": "m", "length": 3}},
+                          fields={"p": "Pa"}) as s:
+            s.set_mesh(np.arange(8.0).reshape(4, 2))
+            s.add_run({"r": 1.0, "prof": [1.0, 2.0, 3.0]}, fields={"p": np.arange(4.0)})
+        with h5py.File(p, "r+") as f:
+            for axis in range(2):
+                f[name].dims[axis].detach_scale(f[name].dims[axis][0])
+            widened(f[name], 4096)
+        with pytest.raises(gamut.GamutError):
+            with gamut.open(p, mode="a") as s:   # an array's own second axis says how long it is
+                assert name == "prof"
+                s.add_run({"r": 2.0, "prof": [1.0, 2.0, 3.0]}, fields={"p": np.arange(4.0)})
+        (tmp_path / "s.gamut").unlink()
+
+
+@pytest.mark.parametrize("name", ["category_wing", "categories/wing"])
+def test_runs_are_not_added_to_a_scale_or_a_table_of_names_with_two_axes(tmp_path, name):
+    p = str(tmp_path / "s.gamut")
+    table(p)
+    with h5py.File(p, "r+") as f:
+        scale, names = f["category_wing"], f["categories/wing"]
+        names.dims[0].detach_scale(scale)
+        if name == "categories/wing":
+            text, kind = names[()], names.dtype
+            del f[name]
+            names = f.create_dataset(name, (len(text), 2), kind, maxshape=(None, 2), chunks=(1, 2))
+            names[:, 0] = text
+        else:
+            length = len(scale)
+            del f[name]
+            scale = f.create_dataset(name, (length, 2), "i4", maxshape=(None, 2), chunks=(1, 2),
+                                     track_order=True)
+            scale.make_scale(name)
+        names.dims[0].attach_scale(scale)
+    with pytest.raises(gamut.GamutError):
+        with gamut.open(p, mode="a") as s:
+            s.add_run({"mach": 1.0, "wing": "a name longer than the others", "cl": 1.0})
+
+
+@pytest.mark.parametrize("key", ["CLASS", "REFERENCE_LIST"])
+def test_an_attribute_of_a_scale_has_at_most_one_dimension(tmp_path, key):
+    """HDF5 allows for no more where it reads them."""
+    p = str(tmp_path / "s.gamut")
+    table(p)
+    with h5py.File(p, "r+") as f:
+        scale = f["category_wing"]
+        value, kind = scale.attrs[key], scale.attrs.get_id(key).dtype
+        del scale.attrs[key]
+        many = np.empty((1,) * 32, kind)
+        many[...] = value if key == "CLASS" else value[0]
+        scale.attrs.create(key, many, dtype=kind)
+    assert "E19" in {x.rule for x in gamut.validate(p).errors}
+    with pytest.raises(gamut.GamutError, match="E19"):
+        gamut.open(p, mode="a")
