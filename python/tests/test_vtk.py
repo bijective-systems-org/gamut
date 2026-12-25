@@ -609,3 +609,14 @@ def test_a_home_folder_path_is_one_place_for_every_file(tmp_path, monkeypatch):
     assert sorted(os.listdir(home / "out")) == ["fields.csv", "parameters.csv", "run_000000.vtu"]
     assert gamut_vtk.import_folder("~/out", "~/back.gamut", "~/out/parameters.csv", "~/out/fields.csv")["ok"]
     assert (home / "back.gamut").is_file() and os.listdir(here) == []
+
+
+def test_a_mesh_whose_cells_name_nodes_it_lacks_is_not_exported(tmp_path):
+    """The file written crashed the programs that drew it."""
+    h5py = pytest.importorskip("h5py")
+    p = square_study(tmp_path / "s.gamut", {"T": {"units": "K"}})
+    with h5py.File(p, "r+") as f:
+        f["mesh/cell_connectivity"][2] = 10**9
+    with pytest.raises(gamut.GamutError, match="E10.*names node 1000000000"):
+        gamut_vtk.export_study(p, str(tmp_path / "out"))
+    assert not list(tmp_path.glob("out/*.vtu"))

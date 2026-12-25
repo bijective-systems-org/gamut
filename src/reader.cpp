@@ -5,6 +5,7 @@
 #include <cstring>
 #include <limits>
 #include <set>
+#include <tuple>
 
 #include "codec.hpp"
 #include "names.hpp"
@@ -619,7 +620,7 @@ std::vector<std::int64_t> Reader::unchecked_shape(const std::string& path,
     std::int64_t lo = 0, hi = 0;
     file_->read("/mesh/cell_offsets", DType::Int64, {Selection::range(c.first, c.first + 1)}, &lo, 8);
     file_->read("/mesh/cell_offsets", DType::Int64, {Selection::range(c.second, c.second + 1)}, &hi, 8);
-    need(lo >= 0 && hi >= lo, "E21", path + ": /mesh/cell_offsets decreases", path);
+    need(lo >= 0 && hi >= lo, "E10", path + ": /mesh/cell_offsets decreases", path);
     return {hi - lo};
   }
   throw Error("", "nothing is called \"" + path + "\"", path);
@@ -662,38 +663,7 @@ void Reader::read(const std::string& path, const Selection& runs,
   const Result* r = s.result(path);
   const MeshLabel* ml = s.mesh_label(path);
   if (path.compare(0, 6, "cells/") == 0) {
-    const std::string which = path.substr(6);
-    if (m.kind == "shared") {
-      f.read("/mesh/cell_" + which, mem, {}, out, out_bytes);
-      return;
-    }
-    const std::int64_t run = single_run(runs, s.rows, path);
-    const std::int64_t k = instance_of_run(run);
-    const auto c = span("/mesh/instance_cells", k, path);
-    const std::int64_t c0 = c.first, c1 = c.second;
-    if (which == "types") {
-      f.read("/mesh/cell_types", mem, {Selection::range(c0, c1)}, out, out_bytes);
-      return;
-    }
-    const DsetInfo oi = f.dataset_info("/mesh/cell_offsets", false);
-    need(oi.shape.size() == 1 && static_cast<hsize_t>(c1) < oi.shape[0], "E21",
-         path + ": instance_cells runs past cell_offsets", path);
-    std::vector<std::int64_t> offs(checked_count(path, 8, {c1 - c0 + 1}));
-    f.read("/mesh/cell_offsets", DType::Int64, {Selection::range(c0, c1 + 1)},
-           offs.data(), offs.size() * 8);
-    need(offs.front() >= 0, "E21", path + ": /mesh/cell_offsets is negative", path);
-    for (std::size_t i = 1; i < offs.size(); ++i) {
-      need(offs[i] >= offs[i - 1], "E21", path + ": /mesh/cell_offsets decreases", path);
-    }
-    if (which == "offsets") {
-      const std::int64_t base = offs[0];
-      for (auto& o : offs) o -= base;
-      need(mem == DType::Int64, "", path + " is read as int64", path);
-      std::memcpy(out, offs.data(), out_bytes);
-      return;
-    }
-    f.read("/mesh/cell_connectivity", mem,
-           {Selection::range(offs.front(), offs.back())}, out, out_bytes);
+    read_cells(path, runs, mem, out, out_bytes);
     return;
   }
   const std::string where = r ? r->where : (ml ? ml->where : "node");
@@ -757,6 +727,113 @@ void Reader::read(const std::string& path, const Selection& runs,
         std::lower_bound(uniq.begin(), uniq.end(), codes[i]) - uniq.begin());
     std::memcpy(static_cast<char*>(out) + i * one, block.data() + at * one, one);
   }
+}
+
+// Whoever draws a mesh or integrates over it indexes with these numbers, so
+// they are checked on every read (E6, E10), as label codes are (E9).
+void Reader::read_cells(const std::string& path, const Selection& runs, DType mem, void* out,
+                        std::size_t out_bytes) const {
+  const File& f = *file_;
+  const Mesh& m = schema_.mesh;
+  const std::string which = path.substr(6);
+  const bool shared = m.kind == "shared";
+  // The cells [c0, c1) of the file, and how many nodes they may name.
+  std::int64_t c0 = 0, c1 = m.n_cells, nodes = m.n_nodes;
+  if (!shared) {
+    const std::int64_t k = instance_of_run(single_run(runs, schema_.rows, path));
+    std::tie(c0, c1) = span("/mesh/instance_cells", k, path);
+    if (which == "connectivity") {
+      const auto n = span("/mesh/instance_nodes", k, path);
+      nodes = n.second - n.first;
+    }
+  }
+  // A shared mesh's arrays are read whole, so one of another length than its
+  // scale is refused; a changing mesh's, the instance's part.
+  const auto part = [&](std::int64_t a, std::int64_t b) {
+    return shared ? std::vector<Selection>{} : std::vector<Selection>{Selection::range(a, b)};
+  };
+  std::vector<std::uint8_t> types;
+  if (which != "connectivity") {
+    types.resize(checked_count(path, 1, {c1 - c0}));
+    if (!types.empty()) {
+      f.read("/mesh/cell_types", DType::UInt8, part(c0, c1), types.data(), types.size());
+    }
+  }
+  if (which == "types") {
+    for (std::size_t j = 0; j < types.size(); ++j) {
+      if (nodes_of_type(types[j]) != 0) continue;
+      throw Error("E6", path + ": cell " + std::to_string(j) + " (counting from 0) has type " +
+                            std::to_string(types[j]) + ", not in spec section 15", path);
+    }
+    if (mem == DType::UInt8) std::memcpy(out, types.data(), out_bytes);
+    else f.read("/mesh/cell_types", mem, part(c0, c1), out, out_bytes);
+    return;
+  }
+  // Integers are checked as stored: in `out` when it takes int64, else apart.
+  std::vector<std::int64_t> held;
+  const auto whole = [&](const char* h5, std::int64_t a, std::int64_t b, bool to_out) {
+    std::int64_t* v = static_cast<std::int64_t*>(out);
+    if (!to_out) {
+      held.resize(checked_count(path, 8, {b - a}));
+      v = held.data();
+    }
+    if (b > a) f.read(h5, DType::Int64, part(a, b), v, static_cast<std::size_t>(b - a) * 8);
+    return v;
+  };
+  std::int64_t from = 0, to = m.n_conn;   // the cells' part of the connectivity
+  if (which == "offsets" || !shared) {
+    if (!shared) {
+      const DsetInfo oi = f.dataset_info("/mesh/cell_offsets", false);
+      need(oi.shape.size() == 1 && static_cast<hsize_t>(c1) < oi.shape[0], "E21",
+           path + ": instance_cells runs past cell_offsets", path);
+    }
+    const bool here = which == "offsets" && mem == DType::Int64;
+    std::int64_t* offs = whole("/mesh/cell_offsets", c0, c1 + 1, here);
+    const std::size_t n = static_cast<std::size_t>(c1 - c0);
+    from = offs[0];
+    to = offs[n];
+    need(from >= 0, "E10", path + ": /mesh/cell_offsets is negative", path);
+    need(!shared || from == 0, "E10", path + ": /mesh/cell_offsets must start at 0", path);
+    for (std::size_t j = 0; j < n; ++j) {
+      if (offs[j + 1] < offs[j]) {
+        throw Error("E10", path + ": /mesh/cell_offsets decreases at cell " + std::to_string(j) +
+                               " (counting from 0)", path);
+      }
+      if (types.empty()) continue;
+      const int want = nodes_of_type(types[j]);
+      const std::int64_t have = offs[j + 1] - offs[j];
+      if (want > 0 ? have != want : have < 3) {
+        throw Error("E10", path + ": cell " + std::to_string(j) + " (counting from 0) has " +
+                               std::to_string(have) + " nodes, which its type does not allow", path);
+      }
+    }
+    need(shared ? to == m.n_conn : to <= m.n_conn, "E10",
+         path + ": /mesh/cell_offsets ends at " + std::to_string(to) + " and the connectivity holds " +
+             std::to_string(m.n_conn) + " node numbers", path);
+    if (which == "offsets") {
+      for (std::size_t j = 0; !shared && j <= n; ++j) offs[j] -= from;
+      if (here) return;
+      need(shared, "", path + " is read as int64", path);
+      f.read("/mesh/cell_offsets", mem, {}, out, out_bytes);
+      return;
+    }
+  }
+  const std::int64_t* v = whole("/mesh/cell_connectivity", from, to, mem == DType::Int64);
+  const std::size_t n = static_cast<std::size_t>(to - from);
+  // The top bit of x | (nodes - 1 - x) is set when x is below 0 or not below
+  // nodes.  One pass without a branch, which a compiler makes fast; the one
+  // that names the entry runs only when there is something to say.
+  std::uint64_t outside = 0;
+  for (std::size_t i = 0; i < n; ++i) {
+    const std::uint64_t x = static_cast<std::uint64_t>(v[i]);
+    outside |= x | (static_cast<std::uint64_t>(nodes) - 1 - x);
+  }
+  if (outside >> 63 != 0) {
+    const std::int64_t* bad = std::find_if(v, v + n, [&](std::int64_t x) { return x < 0 || x >= nodes; });
+    throw Error("E10", path + ": a cell names node " + std::to_string(*bad) + ", and the mesh has " +
+                           std::to_string(nodes) + " (counting from 0)", path);
+  }
+  if (mem != DType::Int64) f.read("/mesh/cell_connectivity", mem, part(from, to), out, out_bytes);
 }
 
 std::vector<std::pair<std::string, AttrValue>> Reader::notes() const {

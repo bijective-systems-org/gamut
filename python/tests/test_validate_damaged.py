@@ -393,6 +393,43 @@ def test_a_chunk_larger_than_numbers_go_is_refused(tmp_path):
             f.get_scalar("cl")
 
 
+CELLS = {
+    "a node past the mesh": ("cell_connectivity", 1, 10**9, "names node 1000000000", "connectivity"),
+    "a node below 0": ("cell_connectivity", 1, -1, "names node -1", "connectivity"),
+    "a cell with too many nodes": ("cell_offsets", 1, 4, "has 4 nodes", "offsets"),
+    "a decrease": ("cell_offsets", 1, -5, "decreases", "offsets"),
+    "an end past the connectivity": ("cell_offsets", 2, 2**40, "nodes, which its type|ends at", "offsets"),
+    "a start other than 0": ("cell_offsets", 0, 1, "start at 0", "offsets"),
+    "an unknown type": ("cell_types", 1, 42, "has type 42", "types"),
+}
+
+
+@pytest.mark.parametrize("dataset, at, value, says, part", CELLS.values(), ids=CELLS)
+def test_cells_are_checked_on_every_read(tmp_path, dataset, at, value, says, part):
+    """Whoever draws the mesh indexes with them."""
+    for name, make in (("fixed", None), ("changing", changing)):
+        p = str(tmp_path / f"{name}.gamut")
+        if make:
+            make(p)
+        else:
+            with gamut.create(p, writer="t", mesh="shared", per="fixed", coordinates={"units": "m", "axes": 2},
+                              parameters={"r": "m"}) as s:
+                s.set_mesh(np.arange(8.0).reshape(4, 2), ([5, 5], [0, 3, 6], [0, 1, 2, 1, 3, 2]))
+                s.add_run({"r": 1.0})
+        row = 0 if make else None
+        with gamut.open(p) as f:
+            assert [x.tolist() for x in f.get_cells(row)] == [[5, 5], [0, 3, 6], [0, 1, 2, 1, 3, 2]]
+        with h5py.File(p, "r+") as f:
+            f["mesh"][dataset][at] = value
+        if make and "start" in says:
+            continue   # an instance's part starts where the one before it ends
+        with gamut.open(p) as f, pytest.raises(gamut.GamutError, match=says) as e:
+            f._get(f"cells/{part}", None if row is None else [row])
+        assert e.value.rule == ("E6" if part == "types" else "E10")
+        with gamut.open(p) as f, pytest.raises(gamut.GamutError):
+            f.get_cells(row)
+
+
 @pytest.mark.parametrize("make, name", [(changing, "mesh/node"), (net, "models/m/gamut_w_d0")])
 def test_a_scale_whose_attributes_cannot_be_read_is_reported(tmp_path, make, name):
     """The file was valid, and could not be copied."""
