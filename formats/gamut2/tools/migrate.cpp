@@ -305,7 +305,14 @@ int run(int argc, char** argv) {
     std::cout << item.status << '\t' << field(item.path) << '\t' << field(item.attribute)
               << '\t' << field(item.detail) << '\n';
   }
-  if (!plan.projection) return 2;
+  if (!plan.projection) {   // said on the terminal too: the list above often goes to a file
+    std::size_t blocked = 0;
+    for (const auto& item : plan.items) blocked += string(item.status) == "blocked";
+    std::cerr << "exchange_migrate: " << (inspect ? "this file cannot be converted" : "nothing was written")
+              << ": " << blocked << (blocked == 1 ? " item is" : " items are")
+              << " blocked; each line marked blocked says why\n";
+    return 2;
+  }
   record("source_bytes", original);
   auto& expected = *plan.projection;
   const auto& old_id = plan.file_id;

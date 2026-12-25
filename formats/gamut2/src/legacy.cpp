@@ -105,6 +105,14 @@ std::string rule_text(const std::string& rule) {
   return rule;
 }
 
+// Why something was refused, with the rule it breaks: E rules are gamut/1's.
+std::string reason(const std::string& rule, const std::string& message) {
+  if (rule.empty()) return message;
+  return message + " (" + (rule[0] == 'E' ? "gamut/1" : "gamut/2") + " rule " + rule + ")";
+}
+
+std::string reason(const Error& e) { return reason(e.rule(), e.what()); }
+
 // The HDF5 path of a gamut/1 concept path.
 std::string absolute(const std::string& where) {
   if (where.empty()) return "/";
@@ -1005,9 +1013,8 @@ class Mapper {
       try {
         check_row_label(label, 0);
       } catch (const Error& e) {
-        block("/categories/" + l.category, "the label declaration cannot be carried: " +
-                                                    rule_text(e.rule()));
-        block("/" + l.name, "its label declaration is not representable");
+        block("/categories/" + l.category, "the label declaration cannot be carried: " + reason(e));
+        block("/" + l.name, "its label declaration is not representable: " + reason(e));
         continue;
       }
       study.labels.push_back(std::move(label));
@@ -1077,7 +1084,7 @@ class Mapper {
         }
       } catch (const Error& e) {
         block(changing_mesh() ? "/mesh" : moving_mesh() ? "/mesh/coordinates" : "/mesh/node",
-              "the support it maps to is refused: " + rule_text(e.rule()));
+              "the support it maps to is refused: " + reason(e));
         return unchecked("the study exceeds the format's limits");
       }
       Support mesh;
@@ -1134,7 +1141,7 @@ class Mapper {
         check_cell_counts(cells, cells, cells + 1, refs, support_path(kLegacySupport));
         check_cell_bytes_with(study, cells, refs);
       } catch (const Error& e) {
-        block("/mesh/cell", "the cells it maps to are refused: " + rule_text(e.rule()));
+        block("/mesh/cell", "the cells it maps to are refused: " + reason(e));
         return unchecked("the study exceeds the format's limits");
       }
       Cells c;
@@ -1170,7 +1177,7 @@ class Mapper {
         codes = check_mesh_label_shape(study, label);
         check_bytes_with(study, Piece::Label, codes);
       } catch (const Error& e) {
-        block(at, "the mesh label it maps to is refused: " + rule_text(e.rule()));
+        block(at, "the mesh label it maps to is refused: " + reason(e));
         return unchecked("the study exceeds the format's limits");
       }
       label.codes.resize(codes);
@@ -1178,10 +1185,9 @@ class Mapper {
         check_mesh_label(study, label);
       } catch (const Error& e) {
         if (!ml.category.empty()) {
-          block("/categories/" + ml.category, "the label declaration cannot be carried: " +
-                                                     rule_text(e.rule()));
+          block("/categories/" + ml.category, "the label declaration cannot be carried: " + reason(e));
         }
-        block(at, "its label declaration is not representable: " + rule_text(e.rule()));
+        block(at, "its label declaration is not representable: " + reason(e));
         continue;
       }
       study.mesh_labels.push_back(std::move(label));
@@ -1223,14 +1229,14 @@ class Mapper {
     try {
       check_row_limits(study, rows_);
     } catch (const Error& e) {
-      block(item_path(e.path()), "the study it maps to is refused: " + rule_text(e.rule()));
+      block(item_path(e.path()), "the study it maps to is refused: " + reason(e));
       return unchecked("the study exceeds the format's limits");
     }
     const std::size_t n = static_cast<std::size_t>(rows_);
     const Selection all = Selection::all();
     bool keep = !any_blocked(plan_);
     const auto refuse = [&](const std::string& at, const Error& e) {
-      block(at, "its values cannot be carried: " + rule_text(e.rule()));
+      block(at, "its values cannot be carried: " + reason(e));
       keep = false;
     };
     if (eligible("/row")) {
@@ -1499,7 +1505,7 @@ class Mapper {
     try {
       check_row_limits(study, rows_, masked);
     } catch (const Error& e) {
-      block(item_path(e.path()), "the study it maps to is refused: " + rule_text(e.rule()));
+      block(item_path(e.path()), "the study it maps to is refused: " + reason(e));
       return;
     }
     for (Quantity& q : study.quantities) {
@@ -1523,7 +1529,7 @@ class Mapper {
       }
     } catch (const Error& e) {
       block(item_path(e.path()), std::string(model_file_ ? "the model contract" : "the study") +
-                                     " it maps to is refused: " + rule_text(e.rule()));
+                                     " it maps to is refused: " + reason(e));
     }
   }
 
@@ -2101,7 +2107,7 @@ class Mapper {
           count_note_bytes(bytes, key, value);
           keyed_notes_.emplace(key, std::move(value));
         } catch (const Error& e) {
-          why = "gamut/2 refuses this note: " + rule_text(e.rule());
+          why = "gamut/2 refuses this note: " + reason(e);
         }
       }
       verdicts[key] = why.empty() ? Verdict{kPreserved, "the note's key, type and value"}
@@ -2159,7 +2165,7 @@ class Mapper {
       try {
         numbers_.emplace(id, read_operation_data(rd_.file(), n.path, model_data_, true));
       } catch (const Error& e) {
-        why = "its numbers cannot be carried: " + rule_text(e.rule());
+        why = "its numbers cannot be carried: " + reason(e);
       }
     }
     if (!why.empty()) refused_models_.emplace(id, why);
@@ -2429,7 +2435,7 @@ LegacyPlan inspect_legacy(const std::string& path) {
       for (const internal::Finding& f : report.findings) {
         if (f.severity != "error") continue;
         plan.items.push_back({absolute(f.path), "", kBlocked,
-                              "refused by gamut/1 validation: " + rule_text(f.rule)});
+                              "refused by gamut/1 validation: " + reason(f.rule, f.message)});
       }
       return plan;
     }
@@ -2454,7 +2460,7 @@ LegacyPlan inspect_legacy(const std::string& path) {
     mapper.annotate();
   } catch (const Error& e) {
     plan.items.push_back({absolute(e.path()), "", kBlocked,
-                          "cannot be inspected: " + rule_text(e.rule())});
+                          "cannot be inspected: " + reason(e)});
   } catch (...) {
     plan.items.push_back({"/", "", kBlocked, "cannot be inspected: the inspection failed"});
   }

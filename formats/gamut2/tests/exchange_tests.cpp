@@ -278,6 +278,8 @@ void test_buffers() {
   CHECK(length == 42 && present == -1);
   CHECK(outcome(gamut_exchange_get_text(s.get(), "author", nullptr, 0, &length, &present, &err),
                 err) == "error");
+  CHECK(std::string(err.message) == "unknown metadata key author; expected file_id, title, license, "
+                                    "source, references, note or marking");
 
   // Indices, handles and collections are checked.
   CHECK(outcome(gamut_exchange_quantity_values(s.get(), 4, nullptr, 0, &err), err) == "error");
@@ -838,6 +840,10 @@ void test_identify() {
   CHECK(gamut_close(out, &err) == 0);
   CHECK(gamut_exchange_identify(data.c_str(), &reader, &err) == 0);
   CHECK(reader == GAMUT_EXCHANGE_V1_DATA);
+  std::string message;
+  CHECK(opened(data, nullptr, &message) == "X1");
+  CHECK(message == "\"" + data + "\" is gamut/1, and the exchange interface reads gamut/2 only. Use the "
+                   "ordinary reader, which opens gamut/1 files");
   refused(broken(data, "unknown_kind", [](hid_t f) { return text_attr(f, "/", "kind", "other"); }),
           "E1");
   refused(broken(data, "other_format", [](hid_t f) { return text_attr(f, "/", "format", "other"); }),

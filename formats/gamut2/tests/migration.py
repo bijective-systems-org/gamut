@@ -99,6 +99,10 @@ def refused(*args, target=None, code=1, message=None):
     if message is not None:
         check(message in shown, shown)
     check(code != 2 or not receipt, f"{shown}; blocked source printed {sorted(receipt)}")
+    if code == 2:   # said on standard error too, since the list often goes to a file
+        blocked = sum(s == "blocked" for s, *_ in items)
+        check(f": {blocked} item{' is' if blocked == 1 else 's are'} blocked; each line marked "
+              "blocked says why" in shown, shown)
     if target:
         check((stamp(target) if target.exists() else None) == before, f"{shown}; {target} touched")
     return {p for s, p, _, _ in items if s == "blocked"}
@@ -423,6 +427,8 @@ def grouped_runs(root):
         f.add_run({"kind": "a/b"})
     check(b"/categories/kind" in refused("inspect", unsupported, code=2),
           "slash in one name cannot become two categories")
+    detail = details(unsupported)[b"/categories/kind"]
+    check("a/b" in detail and "(gamut/2 rule X" in detail, f"no reason given: {detail}")
 
 
 def observation_warnings(root):
@@ -637,7 +643,9 @@ def point_sets(root):
         with h5py.File(other, "r+") as f:
             f.move("/mesh/node_fields/cp", path)
         before = stamp(other)
-        check(path.encode() in inspected(other)[1], "unwritable field name " + field)
+        # gamut/1 itself refuses a field called coordinates (E8).
+        blocked = refused("inspect", other, code=2) if field == "coordinates" else inspected(other)[1]
+        check(path.encode() in blocked, "unwritable field name " + field)
         refused("lift", other, out, NEW_ID, code=2, target=out)
         check(stamp(other) == before, "field was renamed")
 

@@ -209,6 +209,13 @@ void test_first_study() {
   CHECK(s.block<float>("wall", {}).values.empty());
   CHECK(refused([&] { s.block<float>("wall", {42}, {{"depth", 0, 1}}); }) != "");
   CHECK(refused([&] { s.block<float>("wall", {5}); }) != "");
+  try {
+    s.block<double>("wall", {42});
+    CHECK(false);
+  } catch (const gamut::Error& e) {
+    CHECK(std::string(e.what()) ==
+          "wall is stored as float32, and was asked for as float64; read it in its stored type");
+  }
 
   // A dimension of extent zero still has its place.
   CHECK(s.describe("spectrum").shape() == (std::vector<int64_t>{3, 0}));

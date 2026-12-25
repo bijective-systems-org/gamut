@@ -1108,18 +1108,18 @@ before taking a new path. Keep inputs unchanged throughout each command.
 The receipt checks bytes. It cannot establish who produced them.
 
 Exit status 0 means success, 2 means a blocked source and 1 means a
-command or I/O error. Use a receipt only after a successful command.
-Keep a fresh path for each report too, since shell redirection can
-overwrite an existing file.
+command or I/O error. For a blocked source the command also says on
+standard error how many items are blocked. Use a receipt only after a
+successful command. Keep a fresh path for each report too, since shell
+redirection can overwrite an existing file.
 
 ## Not available
 
-The 2.3.2 packages do not include `gamut/2`. It has no
-standalone validator or VTK conversion. It reads whole files and writes
-new files. Compression, in-place updates and automatic transfer of
-`gamut/1` files are unavailable. A file from an earlier development
-build is refused. Ask the producer for a model contract and a new
-prediction.
+The 2.3.2 packages do not include `gamut/2`. It has no VTK conversion.
+It reads whole files and writes new files. Compression, in-place updates
+and automatic transfer of `gamut/1` files are unavailable. A file from an
+earlier development build is refused. Ask the producer for a model contract
+and a new prediction.
 
 Fields and mesh labels attach to sites or cells. Correspondences
 require stable sites on fixed or moving supports. Model contracts can combine

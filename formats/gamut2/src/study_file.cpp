@@ -765,7 +765,7 @@ std::string declared_format(const File& f) {
 
 class Reader {
  public:
-  explicit Reader(const std::string& path) : Reader(open(path)) {}
+  explicit Reader(const std::string& path) : Reader(open(path)) { path_ = path; }
   explicit Reader(File f) : f_(std::move(f)) {}
   // The file at `path`; one HDF5 cannot open is not a gamut/2 file (X1).
   static File open(const std::string& path);
@@ -947,6 +947,7 @@ class Reader {
   };
 
   File f_;
+  std::string path_;                  // as given, for messages
   bool bindings_ = false;             // a study's gamut_operators group
   std::set<std::string> unclaimed_;   // root members not yet accounted for
   std::size_t bytes_ = 0;             // bytes of values read so far
@@ -2089,7 +2090,9 @@ Attrs Reader::root_attributes(bool& is_model) {
   // with the other root attributes.
   const std::string format = declared_format(f_);
   need(format == kExchangeFormat, "X1",
-       "the file is " + quoted(format) + "; this reader reads " + kExchangeFormat + " only", "");
+       "\"" + path_ + "\" is " + format + ", and the exchange interface reads " + kExchangeFormat + " only" +
+           (format == kOriginalFormat ? ". Use the ordinary reader, which opens gamut/1 files" : ""),
+       "");
   const std::vector<RawAttr> root_raw = raw_attributes("/", "the file");
   // What the file holds decides which attributes its root may carry.
   is_model = false;

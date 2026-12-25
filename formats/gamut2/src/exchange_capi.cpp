@@ -286,8 +286,10 @@ struct BlockCount {
 // alone needs no values buffer.
 BlockCount check_block_out(const ex::Quantity& q, const ex::Block& block, const BlockOut& o,
                            DType dtype) {
-  need(o.values == nullptr || dtype == q.values.dtype(),
-       "the values buffer must match the quantity's element type");
+  if (o.values != nullptr && dtype != q.values.dtype()) {
+    throw Error("", q.name + " is stored as " + dtype_name(q.values.dtype()) + ", and was asked for as " +
+                        dtype_name(dtype) + "; read it in its stored type");
+  }
   BlockCount c;
   // Within the quantity's own values, so within kMaxValues.
   c.values = static_cast<std::size_t>(block.shape.size.values());
