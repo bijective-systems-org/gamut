@@ -43,8 +43,8 @@ $ gamut get polar.gamut --where "mach == 0.7" -o mach07.gamut
 wrote 6 runs to mach07.gamut
 ```
 
-- `--where` chooses runs by condition, `--rows` by position (`0:3`, or
-  `2,5,9`), and `--zone LABEL=NAME` the nodes or cells of one zone, for
+- `--where` chooses runs by condition, `--rows` by increasing position
+  (`0:3`, or `2,5,9`), and `--zone LABEL=NAME` the nodes or cells of one zone, for
   fields, coordinates and mesh labels alike. When no run meets the
   condition, the output holds no runs and a note on stderr says so. The
   exit status is still 0.

@@ -10,8 +10,10 @@ marking on stderr, once per file; `gamut-vtk --no-marking-notice ...` turns
 that off.
 
 `import` turns a folder of VTK runs (one .vtu, .vtp or legacy .vtk file per
-run) into one study file. It needs two small tables beside
-the runs; on the first call it writes them as templates and stops:
+run) into one study file. A run that a parallel program wrote in pieces is
+named by its .pvtu file, never by its pieces. The import needs two small
+tables beside the runs; on the first call it writes them as templates and
+stops:
 
   parameters.csv   one line per run: the file, then each parameter or label
 
@@ -58,7 +60,9 @@ import re
 import shutil
 import sys
 import tempfile
+import warnings
 from typing import Any
+from xml.etree import ElementTree
 
 import numpy as np
 import pandas as pd
@@ -71,9 +75,14 @@ from gamut._notice import shown as _text
 from gamut.cli import _csv_lines, _float, _repeated, _say
 
 VTK_SUFFIXES = (".vtu", ".vtp", ".vtk")
+# Parallel files, each naming the pieces of one run. PyVista reads the first three.
+PARALLEL_READ = (".pvtu", ".pvtr", ".pvti")
+PARALLEL_SUFFIXES = PARALLEL_READ + (".pvts", ".pvtp")
 PARAMETER_ROLES = {"design", "condition", "time"}
 LABEL_ROLES = {"group", "categorical", "status", "split"}
 AXES = ("x", "y", "z")
+# Which cells and points VTK hides or takes as another piece's, by this name and in uint8 alone.
+GHOSTS = "vtkGhostType"
 
 
 class Problems(Exception):
@@ -177,7 +186,14 @@ def _read(folder: str, file: str, notes: list[str] | None = None) -> Any:
                 if notes is not None:
                     notes.append(f"{file} ends without a line end; if its copy was cut short, its "
                                  "last number is wrong")
-            mesh = pv.read(whole)
+            with warnings.catch_warnings():
+                # An error of the reader itself, such as a piece that is missing, which PyVista
+                # keeps from VTK's output.
+                warnings.filterwarnings("error", r"(?s)The VTK reader .* raised an error")
+                mesh = pv.read(whole)
+    except UserWarning as e:
+        raise Problems([f"{file}: VTK could not read it whole ({_last(str(e))}); copy or write the "
+                        "file again"]) from None
     except Exception as e:                        # a file PyVista cannot read, whatever it raises
         raise Problems([f"{file}: cannot be read ({_first(said.GetOutput()) or e})"]) from None
     finally:
@@ -212,6 +228,53 @@ def _first(text: str) -> str:
     return re.sub(r"^\w+ \([0-9A-Fa-fx]+\): ", "", lines[1] if len(lines) > 1 else "".join(lines))
 
 
+def _last(text: str) -> str:
+    """The last line of a message, without the quotes around it."""
+    return text.strip().splitlines()[-1].strip().strip('"')
+
+
+def _parallel(folder: str, files: list[str]) -> dict[str, list[str]]:
+    """The parallel files in `folder` and beside `files`, each with the pieces it names;
+    all as paths from `folder`."""
+    out = {}
+    for inner in sorted({""} | {os.path.dirname(f) for f in files}):
+        if not os.path.isdir(os.path.join(folder, inner)):
+            continue                              # a file that does not exist is reported by its name
+        for name in sorted(os.listdir(os.path.join(folder, inner))):
+            if not name.lower().endswith(PARALLEL_SUFFIXES) or name.startswith("."):
+                continue
+            whole = os.path.join(inner, name)
+            try:
+                pieces = [p.get("Source") for p in ElementTree.parse(os.path.join(folder, whole)).iter("Piece")]
+            except (ElementTree.ParseError, OSError, ValueError, LookupError):
+                continue                          # damaged; VTK says so where it is named as a run
+            out[whole] = [os.path.normpath(os.path.join(inner, p)) for p in pieces if p]
+    return out
+
+
+def _pieces(folder: str, files: list[str], parallel: dict[str, list[str]]) -> dict[str, list[str]]:
+    """Which of `files` are pieces, by the parallel file that names them. The
+    only piece of its run is the run."""
+    named = {p.casefold(): (whole, p) for whole, pieces in parallel.items() if len(pieces) > 1
+             for p in pieces}
+    out: dict[str, list[str]] = {}
+    for f in files:
+        whole, piece = named.get(os.path.normpath(f).casefold(), ("", ""))
+        # Letters of another case name the same file only where the disk says so.
+        given, held = os.path.join(folder, f), os.path.join(folder, piece)
+        if whole and os.path.exists(given) and os.path.exists(held) and os.path.samefile(given, held):
+            out.setdefault(whole, []).append(f)
+    return out
+
+
+def _piece_problem(whole: str, pieces: list[str], parameters: str) -> str:
+    some = ", ".join(pieces[:3]) + (f" and {len(pieces) - 3} more" if len(pieces) > 3 else "")
+    held = f"{some} is a piece" if len(pieces) == 1 else f"{some} are pieces"
+    what_to_do = f"name that file in {parameters} instead" if whole.lower().endswith(PARALLEL_READ) else \
+        "gamut-vtk does not read that file, so write the run as one file"
+    return f"{held} of one run, {whole}; {what_to_do}"
+
+
 def _vector_arrays(study: gamut.Study) -> dict[tuple[str, str], str]:
     """The array each vector is written as, by location and name: its own
     name, unless a field, a mesh label or another vector has it."""
@@ -236,7 +299,8 @@ def to_pyvista(study: gamut.Study, row: int) -> pv.UnstructuredGrid:
     """One row of a study file as a PyVista grid: its geometry, every field
     (vector components joined back into one array, with zeros for an axis
     the file has no component on) and the mesh labels. A vector named as
-    another array is gets `_vector` after its name."""
+    another array is gets `_vector` after its name. The mesh label
+    `vtkGhostType` keeps the name and type by which VTK hides cells."""
     fixed = study.describe("coordinates").get("per", "fixed") == "fixed"
     points = study.get_points() if fixed else study.get_points(row=row)
     types, offsets, connectivity = study.get_cells(row=row) if study.type == "changing" \
@@ -261,7 +325,11 @@ def to_pyvista(study: gamut.Study, row: int) -> pv.UnstructuredGrid:
             zero = np.zeros_like(next(iter(parts.values())))
             data[arrays[where, vector]] = np.stack([parts.get(a, zero) for a in axes], axis=1)
         for name in study.names(f"{where}_labels"):
-            data[name] = study.get_mesh_label(name, row=row if study.type == "changing" else None)
+            values = study.get_mesh_label(name, row=row if study.type == "changing" else None)
+            ghosts = name == GHOSTS or (where, name) == ("cell", f"{GHOSTS}_cell")
+            if ghosts and not ((values < 0) | (values > 255)).any():
+                name, values = GHOSTS, values.astype(np.uint8)
+            data[name] = values
     return grid
 
 
@@ -375,6 +443,30 @@ def _below(folder: str, path: str) -> str | None:
     return os.path.relpath(path, parent)
 
 
+def _refusal(**declared: Any) -> gamut.GamutError | None:
+    """The library's refusal of a declaration, tried in a file of its own,
+    since `gamut.create` stops at the first."""
+    with tempfile.TemporaryDirectory() as scratch:
+        try:
+            gamut.create(os.path.join(scratch, "trial.gamut"), writer="gamut-vtk", **declared) \
+                ._abandon(remove=True)
+        except gamut.GamutError as e:
+            return e
+    return None
+
+
+def _illegal_names(arrays: dict[tuple[str, str], np.ndarray]) -> list[str]:
+    """Every array whose name cannot be a name in the study."""
+    out: dict[str, str] = {}
+    for (_, name), v in sorted(arrays.items()):
+        refused = _refusal(labels={name if v.ndim == 1 else f"{name}_x": "categorical"})
+        if refused is not None:
+            # A comma separates the names that --skip takes.
+            out[name] = f"array {name}: {refused}; rename it in the VTK files" + \
+                ("" if "," in name else ", or --skip it")
+    return list(out.values())
+
+
 def import_folder(folder: str, out: str, parameters: str | None = None,
                   fields: str | None = None, skip: tuple[str, ...] = (),
                   round_bits: int | None = None) -> dict[str, Any]:
@@ -387,6 +479,11 @@ def import_folder(folder: str, out: str, parameters: str | None = None,
     # on drives it cannot keep its metadata on.
     found = sorted(f for f in os.listdir(folder)
                    if f.lower().endswith(VTK_SUFFIXES) and not f.startswith("."))
+    # A run in pieces is offered as the file that names them, never as its pieces.
+    parallel = _parallel(folder, [])
+    pieces = _pieces(folder, found, parallel)
+    whole = {w for w, held in parallel.items() if w.lower().endswith(".pvtu") and held and held[0] not in found}
+    found = sorted((set(found) - {f for held in pieces.values() for f in held}) | set(pieces) | whole)
     named = [f"{p}: does not exist" for p in (parameters, fields) if p and not os.path.exists(p)]
     if named:
         raise Problems(named)
@@ -394,13 +491,19 @@ def import_folder(folder: str, out: str, parameters: str | None = None,
     fields = fields or os.path.join(folder, "fields.csv")
     if not os.path.exists(parameters) or not os.path.exists(fields):
         if not found:
-            raise Problems([f"{folder}: no .vtu, .vtp or .vtk files"])
+            raise Problems([f"{folder}: no .vtu, .vtp, .vtk or .pvtu files"])
+        unread = [_piece_problem(w, held, parameters) for w, held in pieces.items()
+                  if not w.lower().endswith(PARALLEL_READ)]
+        if unread:
+            raise Problems(unread)
         first = _read(folder, found[0])
         data = {**first["point_data"], **first["cell_data"]}
         # Float arrays need units; integer arrays become mesh labels.
         arrays = sorted(k for k, v in data.items() if v.dtype.kind == "f" and k not in skip)
         written = write_templates(folder, found, arrays, parameters, fields)
-        return {"ok": False, "templates": written,
+        kept = {(where, k): v for where in ("node", "cell")
+                for k, v in first["point_data" if where == "node" else "cell_data"].items() if k not in skip}
+        return {"ok": False, "templates": written, "problems": _illegal_names(kept),
                 "next": "fill in the units (and parameter values), then run import again"}
 
     runs, units, roles, problems = read_parameters(parameters)
@@ -409,6 +512,8 @@ def import_folder(folder: str, out: str, parameters: str | None = None,
         raise Problems(problems)
     files, missed = _in_folder(folder, parameters, files)
     problems += missed
+    problems += [_piece_problem(w, held, parameters)
+                 for w, held in _pieces(folder, files, _parallel(folder, files)).items()]
     # A name given in other letters is a file's own where the disk ignores case.
     imported = {os.path.basename(f) for f in files}
     respelled = {f.casefold() for f in imported - set(found) if os.path.exists(os.path.join(folder, f))}
@@ -451,6 +556,9 @@ def import_folder(folder: str, out: str, parameters: str | None = None,
         else:
             problems.append(f"{parameters}: column {c}: role {role!r} is none of "
                             f"{sorted(PARAMETER_ROLES | LABEL_ROLES)}")
+        refused = _refusal(labels={c: "categorical"})
+        if refused is not None:
+            problems.append(f"{parameters}: column {c}: {refused}")
     groups = [c for c, r in label_cols.items() if r == "group"]
     times = [c for c, r in param_cols.items() if r == "time"]
     if times and len(groups) > 1:
@@ -480,12 +588,21 @@ def import_folder(folder: str, out: str, parameters: str | None = None,
     labels_fixed = {key: True for key, v in arrays.items() if v.dtype.kind in "iu"}
     beyond: dict[tuple[str, str], str] = {}      # integer arrays past int32, and the first file with one
 
+    hidden: list[str] = []                       # the files whose ghost marks say anything
+
     def note_beyond(run: dict, file: str) -> None:
+        if GHOSTS not in skip and any(run[d][GHOSTS].any() for d in ("point_data", "cell_data") if GHOSTS in run[d]):
+            hidden.append(file)
         for where in ("node", "cell"):
             for k, v in run["point_data" if where == "node" else "cell_data"].items():
                 if v.dtype.kind in "iu" and v.size and (v.max() > 2**31 - 1 or v.min() < -2**31):
                     beyond.setdefault((where, k), file)
     note_beyond(first, files[0])
+
+    def in_float64(run: dict, held: dict) -> set[Any]:
+        return {key for key, v in held.items() if v.dtype == np.float64} | \
+            ({"coordinates"} if run["points"].dtype == np.float64 else set())
+    double = {files[0]: in_float64(first, arrays)}         # what each file holds in float64
     fixed_geometry = True
     one_mesh = True          # the same cells in every run; otherwise a mesh per run
     for f in files[1:]:
@@ -511,6 +628,7 @@ def import_folder(folder: str, out: str, parameters: str | None = None,
             problems.append(f"{f}: its arrays {sorted(k for _, k in here)} differ from "
                             f"{files[0]}'s {sorted(k for _, k in arrays)}")
             continue
+        double[f] = in_float64(run, here)
         for key, v in here.items():
             if v.shape[1:] != arrays[key].shape[1:] or v.dtype.kind != arrays[key].dtype.kind:
                 problems.append(f"{f}: array {key[1]} has other components or another type")
@@ -524,6 +642,17 @@ def import_folder(folder: str, out: str, parameters: str | None = None,
         # labels; nothing claims node k of one run is node k of another.
         fixed_geometry = False
         labels_fixed = {key: True for key in labels_fixed}
+    # The first run decides what each result is stored in, and float32 cannot hold a later float64.
+    needed = set().union(*double.values()) - ({"coordinates"} if fixed_geometry else set())
+    widest = next((f for f, held in double.items() if needed <= held), None)
+    for key in sorted(needed - double[files[0]], key=str):
+        what, held0 = ("coordinates are", first["points"]) if key == "coordinates" else \
+            (f"{key[0]} array {key[1]} is", arrays[key])
+        problems.append(f"{next(f for f, held in double.items() if key in held)}: its {what} float64, and "
+                        f"{held0.dtype} in {files[0]}, the first run, which decides what is stored; " +
+                        (f"name {widest} first in {parameters}, and every run is stored as float64" if widest
+                         else "write the files again in one precision"))
+    problems += _illegal_names(arrays)
     # Declarations from the first run's arrays.
     field_decl: dict[str, dict] = {}
     mesh_labels: dict[str, dict] = {}
@@ -542,6 +671,9 @@ def import_folder(folder: str, out: str, parameters: str | None = None,
                                                                    "quadrilaterals")):
         if vtk_type in first["converted"]:
             notes.append(word)
+    if hidden:
+        notes.append(f"{hidden[0]}: {GHOSTS} marks cells or points as hidden or as copies of another piece's; "
+                     f"they are imported as all others are, and the mesh label {GHOSTS} keeps the marks")
     for (where, name), v in sorted(arrays.items()):
         # A cell array named like a point array (foamToVTK writes both) is
         # kept as <name>_cell.
@@ -602,8 +734,13 @@ def import_folder(folder: str, out: str, parameters: str | None = None,
     coordinate_units = field_units.get("coordinates", "")
     if not coordinate_units:
         problems.append(f"{fields}: give the units of the coordinates (a `coordinates` line)")
-    if problems:
-        raise Problems(problems)
+    trials = [(parameters, _refusal(parameters={c: units[c]})) for c in param_cols]
+    trials += [(fields, _refusal(mesh="shared", per="fixed", coordinates={"units": coordinate_units or "1"}))]
+    trials += [(fields, _refusal(scalars={parts[0]: field_decl[parts[0]]["units"]})) for parts in split.values()]
+    refused_units = [f"{table}: {e}" for table, e in trials if e is not None and e.rule == "E7"]
+    # One alone is left to `create` below, whose error carries its rule and name.
+    if problems or len(refused_units) > 1:
+        raise Problems(problems + refused_units)
 
     # Second pass: write, one run at a time.
     label_spec = {c: {"role": r} for c, r in label_cols.items()}
@@ -773,7 +910,7 @@ def main(argv: list[str] | None = None) -> int:
                     help="do not print a marked file's portion marking on stderr when it opens")
     sub = ap.add_subparsers(dest="command", required=True)
     imp = sub.add_parser("import", help="a folder of VTK runs to one study file")
-    imp.add_argument("folder", help="the folder of runs, a .vtu, .vtp or .vtk file per run")
+    imp.add_argument("folder", help="the folder of runs, a .vtu, .vtp, .vtk or .pvtu file per run")
     imp.add_argument("-o", "--output", default=None,
                      help="the study file to write (default: the folder's name with .gamut)")
     imp.add_argument("--parameters", help="the runs' table (default: parameters.csv in the folder)")
@@ -822,6 +959,8 @@ def main(argv: list[str] | None = None) -> int:
         _say(json.dumps(report, indent=1), raw=True)
     elif "templates" in report:
         _say("wrote " + " and ".join(report["templates"]) + "; " + report["next"])
+        for line in report["problems"]:
+            _say(f"  {line}")
     elif a.command == "import":
         geometry = {"fixed": "one fixed geometry", "per run": "a geometry per run"}.get(
             report["geometry"], report["geometry"])

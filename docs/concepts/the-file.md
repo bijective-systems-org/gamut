@@ -4,8 +4,10 @@ A Gamut file is HDF5, laid out so that it is also a valid netCDF-4 file:
 named dimensions, attributes that are strings or numbers, groups for
 structure, and nothing a netCDF tool cannot read. h5py, netCDF4, xarray,
 the netCDF command-line tools and MATLAB's `ncread` all read it without
-this package; ParaView shows a study through the VTK files `gamut-vtk`
-writes ([VTK](../guide/10-vtk.md)). The root attribute
+this package. They are for reading: a file that xarray saves again no
+longer follows the format ([installing](../install.md)). ParaView shows a
+study through the VTK files `gamut-vtk` writes
+([VTK](../guide/10-vtk.md)). The root attribute
 `format`, `gamut/1`, says what it is; the `.gamut` extension is only a
 convention.
 
