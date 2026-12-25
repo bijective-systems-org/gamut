@@ -28,7 +28,7 @@ Nothing in either file format changes. Most entries refuse a value that
   is writing. A worker forked during the writing reads the finished file; it
   saw the file as it was at the fork, and its append removed the runs added
   since.
-- A file that the same program still writes is refused by `open` and
+- A file that the same program is still writing is refused by `open` and
   `append` (E1). It read as a file without runs, and appending to it lost
   the runs being written.
 - An append keeps the file's group and owner where the system allows,
@@ -40,8 +40,8 @@ Nothing in either file format changes. Most entries refuse a value that
 - A changing-mesh study closed before its first run takes runs with cells.
 - `validate` finds values, constants and model arrays that were never
   written (E20), as another HDF5 tool can leave; they read as zeros. A
-  damaged group is refused (E23), where its contents were missing without a
-  word. A role that is not text is found (E3). Rows and cells it names say
+  damaged group, dataset or part of a model is named and refused (E23),
+  where it was missing without a word. A role that is not text is found (E3). Rows and cells it names say
   that they count from 0.
 - Notes written by another tool are read as they are: true was read as 0,
   small integers as true or cut. One that is not a single text or number is
@@ -50,12 +50,32 @@ Nothing in either file format changes. Most entries refuse a value that
   as the units of a result.
 - Text that is not UTF-8, in units, `writer`, `method` or a vector's name,
   is refused when given.
-- A model's int8 array holds booleans, and any other value is refused (E18);
-  it came back as true. Give int32 or int64.
+- A model's int8 array holds booleans, and any other value is refused (E18),
+  also when a file is read; it came back as true. Give int32 or int64.
+- A file whose numbers are stored in a type that is not one of HDF5's
+  standard integers or IEEE floats is refused (E4, E3 or E18). It passed as
+  valid, and appending to one could end the program. Files from h5py,
+  netCDF4, MATLAB and Julia with standard types are read as before.
+- A large batch is stored in time with its size. A call of `add_runs` with a
+  few million rows, or one run of millions of nodes, took time with the
+  square of it.
+- A new file whose program was stopped before closing it says that it is not
+  finished: delete it and run the job again. It was "not an HDF5 file" or
+  had a member that could not be opened.
+- A file that cannot be opened says why, such as "Permission denied" or "Too
+  many open files", also from `validate`.
+- A misspelt name is named; `add_run` said that the right one needs a value.
+- A batch of 0 runs that holds values is refused (E5); its runs were lost.
+- `validate` reads coordinates and mesh labels whole, to find damage in them,
+  so it takes longer on a file with a large mesh. So do `extract`,
+  `write_copy` and `append`, which validate their source first.
+- On Windows, a program started while a file is open to read no longer keeps
+  an append from replacing the file.
 - A study with thousands of parameters and labels closes; it goes without
   the `coordinates` attribute that netCDF tools use.
 - `gamut/2`: units that are not UTF-8 are refused when given (X9), not on
-  publication.
+  publication. A file that does not fit on the disk says that the disk may
+  be full.
 
 ### Python
 
@@ -83,6 +103,12 @@ Nothing in either file format changes. Most entries refuse a value that
   float32 results stay float32 when nullable or big-endian.
 - `get_mesh_label(name, row)` on a shared mesh returns one code per node or
   cell, in Julia too; it had one more axis, of length 1.
+- One name given as text is one name: `trained_on`, a model's `inputs` and a
+  label's `categories` took its letters one by one, so a model file named no
+  study it was fitted on.
+- `evaluate` takes a DataFrame, as `add_runs` does.
+- A signal handler may close a study while it adds a run; the process
+  crashed. The run being added is not stored.
 - `GamutError` can be pickled, so it reaches the parent of a worker process.
 - An interrupt as a study closes no longer ends the process.
 
@@ -106,6 +132,14 @@ Nothing in either file format changes. Most entries refuse a value that
 - `gamut-vtk export` gives each run its own file when names collide, keeps
   vector components on their axes, no longer overwrites a field named like a
   vector, and reports what it leaves out.
+- `gamut-vtk import` takes point clouds that differ in their number of
+  points, as a changing mesh, and a `time` column without a `group` as the
+  steps of one run.
+- `gamut-vtk export` stops and names the file when the disk is full. It could
+  report success with a file cut short, or crash inside VTK.
+- `gamut.vtk` takes `~` in a path as the home folder for every file; an export
+  put its tables in a folder called `~`.
+- `gamut get` says on stderr when no run meets the condition.
 - `gamut-vtk` reports a missing folder, a multiblock file or an unusable
   output as a problem, also under `--json`.
 - Ctrl-C during `gamut append` or `gamut get -o OUT.gamut` leaves the file
@@ -124,13 +158,24 @@ Nothing in either file format changes. Most entries refuse a value that
 - MATLAB: `evaluate` checks every value of an int64 array input given as
   doubles, and refuses text for a number, whose character codes it took.
   Julia refuses characters too.
+- Julia: a number or a name alone is taken as one run or one input row. A
+  name was split into its letters.
 - Julia: a Float32 column whose type admits `missing` stays float32.
 - Rust: `evaluate` refuses an array whose shape does not hold its values.
   An input given twice is refused in Rust and C.
 - MATLAB: `addModel` warns (`gamut:rowVector`) of a row vector, which comes
   back as a column: a loaded model could then answer wrong numbers or fail.
   Keep such numbers as columns.
-- MATLAB: `addRuns` takes one run whose first column is an array.
+- MATLAB: `addRun` and `addRuns` refuse a struct array, of which only the
+  first run was stored. Give `addRuns(struct2table(r))` for one struct per
+  run. `evaluate`, fields and declarations refuse one too, which also catches
+  names written in single braces inside `struct()`.
+- MATLAB: `addRuns` refuses an empty column; it added no runs when that
+  column came first. A column with the wrong number of values is named.
+- MATLAB: `addRuns` takes one run whose columns are arrays, and text as one
+  label name. `evaluate` takes a table of inputs.
+- MATLAB: a mesh label declared as text, `struct('zone', 'node')`, is on the
+  nodes. The text was ignored and the label put on the cells.
 - MATLAB: complex values are refused; their imaginary part was dropped.
   `getPoints` refuses several rows; it returned the first one's points.
 - MATLAB: undefined categorical and missing string labels, char matrices
