@@ -31,6 +31,10 @@ named for its major version (`libgamut3.so`, `libgamut3.dylib`,
 If Python or Julia finds a core of another major version, the error
 names the file to replace.
 
+`GAMUT_LIBRARY` overrides the core that the Python package carries, also
+after an upgrade. If it is set, point it at the 3.0.1 library or unset
+it. `import gamut` warns when the core it loads is older than the package.
+
 Gamut 3.0 reads and writes `gamut/1` by default. Model evaluation
 changed in every language, and Python no longer converts units. The
 [changelog](reference/changelog.md) lists each breaking change and
@@ -210,7 +214,7 @@ a C++17 compiler and HDF5 1.14 or later. Start outside the checkout.
 ```bash
 git clone --depth 1 --branch v3.0.1 https://github.com/bijective-systems-org/gamut.git
 cd gamut
-cmake -S . -B build -DHDF5_ROOT=/path/to/hdf5
+cmake -S . -B build -DHDF5_ROOT=/path/to/hdf5 -DCMAKE_INSTALL_LIBDIR=lib
 cmake --build build --config Release
 cmake --install build --config Release --prefix /path/to/gamut-core
 ```

@@ -6,7 +6,9 @@ from __future__ import annotations
 import ctypes
 import numbers
 import os
+import re
 import sys
+import warnings
 from decimal import Decimal
 from fractions import Fraction
 from pathlib import Path
@@ -104,6 +106,24 @@ def _check_major(path: str, version: str) -> None:
     if version.split(".", 1)[0] != str(MAJOR):
         raise ImportError(f"{path} is the Gamut {version} core; this package needs a "
                           f"{MAJOR}.x core. {_fix()}")
+
+
+def _warn_older(path: str, version: str) -> None:
+    """Warns of a core older than this package, which GAMUT_LIBRARY can go on
+    naming after an upgrade."""
+    if Path(path).parent == Path(__file__).resolve().parent / "_native":
+        return                                    # the package's own, installed with it
+    # Imported here because it is slow to import, and seldom needed.
+    from importlib import metadata
+    try:
+        package = metadata.version("bijective-gamut") or ""
+    except (metadata.PackageNotFoundError, KeyError):   # a source tree, or an installation left unfinished
+        return
+    core, own = ([int(n) for n in re.findall(r"\d+", v)[:3]] for v in (version, package))
+    if core < own:
+        chosen = "GAMUT_LIBRARY names" if os.environ.get("GAMUT_LIBRARY") else "gamut loaded"
+        warnings.warn(f"{chosen} the Gamut {version} core, {path}, which is older than this package, {package}, "
+                      f"and lacks what later releases corrected. {_fix()}", stacklevel=4)
 
 
 def _load(path: str) -> ctypes.CDLL:
@@ -243,6 +263,7 @@ for _name, (_res, _args) in _SIGNATURES.items():
                           f"core, but lacks {_name}. {_fix()}")
     _fn.restype = _res
     _fn.argtypes = _args
+_warn_older(path, _lib.gamut_version().decode("utf-8", "replace"))
 
 
 def b(text: str | bytes | None) -> bytes | None:
