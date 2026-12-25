@@ -1722,6 +1722,8 @@ void Writer::give_up() {
   closed_ = true;
   failure_ = "out of memory";   // stays when there is none for the rest
   pending_.clear();
+  std::string left;   // of the file, for the message
+  if (created_) left = file_->discard(path_);
   file_.reset();
   session_.reset();   // an append's copy goes and the file stays as it was
   std::string rule, path, why = "cannot write the file (no space left on the device?)";
@@ -1740,7 +1742,7 @@ void Writer::give_up() {
       if (!unwritten) why = e.what();
     }
   }
-  failure_ = why + "; " + (created_ ? removed(path_) : "\"" + path_ + "\" is unchanged");
+  failure_ = why + "; " + (created_ ? left : "\"" + path_ + "\" is unchanged");
   throw Error(rule, failure_, path);
 }
 
@@ -2439,9 +2441,9 @@ void Writer::abandon(bool remove) {
   }
   closed_ = true;
   pending_.clear();
+  if (remove && created_ && file_) (void)file_->discard(path_);
   file_.reset();
   session_.reset();   // the copy goes and the file stays as it was
-  if (remove && created_) removed(path_);
 }
 
 void Writer::publish() {

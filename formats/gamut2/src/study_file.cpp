@@ -2484,27 +2484,22 @@ void write_new(const std::string& path, Layout layout) {
   std::string rule;
   std::string message;
   std::string where;
-  bool unwritten = false;
-  {
-    File f = File::create(path);
-    try {
-      layout(f);
-      f.close();
-      return;
-    } catch (const Error& e) {
-      rule = e.rule();
-      message = e.what();
-      where = e.path();
-    } catch (const std::bad_alloc&) {
-      message = "out of memory";
-    } catch (const std::exception& e) {
-      message = e.what();
-    }
-    unwritten = f.failed();
+  File f = File::create(path);
+  try {
+    layout(f);
+    f.close();
+    return;
+  } catch (const Error& e) {
+    rule = e.rule();
+    message = e.what();
+    where = e.path();
+  } catch (const std::bad_alloc&) {
+    message = "out of memory";
+  } catch (const std::exception& e) {
+    message = e.what();
   }
-  if (unwritten) message += " (no space left on the device?)";
-  // The file is released; what is left of it goes.
-  throw Error(rule, message + "; " + internal::removed(path), where);
+  if (f.failed()) message += " (no space left on the device?)";
+  throw Error(rule, message + "; " + f.discard(path), where);
 }
 
 // What `read` gives; damage that the shared HDF5 layer finds is gamut/1's E23

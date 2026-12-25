@@ -86,32 +86,6 @@ std::string sync_path(const std::string& path) {
 }
 
 #if defined(_WIN32)
-// What is at `path` now, or nothing there. Empty, or why it cannot be told.
-std::string state_of(const std::string& path, FileState& state) {
-  state = FileState();
-  HANDLE h = INVALID_HANDLE_VALUE;
-  const std::wstring name = fs::u8path(path).wstring();
-  const DWORD error = error_after_waiting([&] {
-    h = ::CreateFileW(name.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                      nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
-    return h != INVALID_HANDLE_VALUE;
-  });
-  if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND) return {};
-  if (error != 0) return windows_reason(error);
-  BY_HANDLE_FILE_INFORMATION info{};
-  const DWORD unread = ::GetFileInformationByHandle(h, &info) ? 0 : ::GetLastError();
-  ::CloseHandle(h);
-  if (unread != 0) return windows_reason(unread);
-  auto joined = [](DWORD high, DWORD low) { return (static_cast<std::uint64_t>(high) << 32) | low; };
-  state.exists = true;
-  state.device = info.dwVolumeSerialNumber;
-  state.id = joined(info.nFileIndexHigh, info.nFileIndexLow);
-  state.size = joined(info.nFileSizeHigh, info.nFileSizeLow);
-  state.modified = {static_cast<std::int64_t>(joined(info.ftLastWriteTime.dwHighDateTime,
-                                                     info.ftLastWriteTime.dwLowDateTime)), 0};
-  return {};
-}
-
 // Gives the copy the file's own list of who may do what, where the system
 // lets this user: a new file has its folder's.
 void keep_access(const std::wstring& from, std::wstring to) {
@@ -157,35 +131,6 @@ bool keep_owner(const struct stat& from, int fd) {
     mode = (mode & 0707) | ((mode & 07) << 3);
   }
   return ::fchmod(fd, mode) == 0;   // after chown, which can clear bits of it
-}
-
-// What is at `path` now, or nothing there. Empty, or why it cannot be told.
-std::string state_of(const std::string& path, FileState& state) {
-  state = FileState();
-  struct stat st{};
-  // A network drive answers from what it remembers, for a second or more.
-  // Opening the file makes NFS ask the server, and Linux has a call that asks
-  // on any drive and leaves the answer for fstat.
-  const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
-#if defined(__linux__) && defined(AT_STATX_FORCE_SYNC) && defined(STATX_BASIC_STATS)
-  struct statx asked{};
-  if (fd >= 0) (void)::statx(fd, "", AT_EMPTY_PATH | AT_STATX_FORCE_SYNC, STATX_BASIC_STATS, &asked);
-#endif
-  bool read = fd >= 0 && ::fstat(fd, &st) == 0;
-  if (fd >= 0) ::close(fd);
-  if (!read) read = ::stat(path.c_str(), &st) == 0;
-  if (!read) return errno == ENOENT || errno == ENOTDIR ? std::string() : os_error();
-  state.exists = true;
-  state.device = static_cast<std::uint64_t>(st.st_dev);
-  state.id = static_cast<std::uint64_t>(st.st_ino);
-  state.size = static_cast<std::uint64_t>(st.st_size);
-#if defined(__APPLE__)
-  const struct timespec& modified = st.st_mtimespec;
-#else
-  const struct timespec& modified = st.st_mtim;
-#endif
-  state.modified = {static_cast<std::int64_t>(modified.tv_sec), static_cast<std::int64_t>(modified.tv_nsec)};
-  return {};
 }
 
 // Reads the file open as `in` from its start and gives each block to `take`,
@@ -366,7 +311,7 @@ AppendSession::Change AppendSession::change(std::string& unknown, bool opening) 
   if (!unknown.empty()) return Change::Unknown;
   if (!now.exists) return Change::Gone;
   if (now.size != original_.size) return Change::Replaced;
-  const bool same_file = now.device == original_.device && now.id == original_.id;
+  const bool same_file = now.same_file(original_);
   if (same_file && now.modified == original_.modified) return Change::None;
   // The checksum is of what was copied, which another file may have been.
   if (opening && !same_file) return Change::Replaced;
@@ -379,8 +324,7 @@ AppendSession::Change AppendSession::change(std::string& unknown, bool opening) 
     unknown = state_of(target_, after);
     if (!unknown.empty()) return Change::Unknown;
     if (!after.exists) return Change::Gone;
-    if (after.device == now.device && after.id == now.id && after.size == now.size &&
-        after.modified == now.modified) {
+    if (after.same_file(now) && after.size == now.size && after.modified == now.modified) {
       original_ = now;
       return Change::None;
     }

@@ -9,19 +9,12 @@
 #include <cstdint>
 #include <memory>
 #include <string>
-#include <utility>
 
+#include "file_state.hpp"
 #include "types.hpp"
 
 namespace gamut_core {
 namespace internal {
-
-// Which file is at a path, and whether it was written.
-struct FileState {
-  bool exists = false;
-  std::uint64_t device = 0, id = 0, size = 0;
-  std::pair<std::int64_t, std::int64_t> modified;
-};
 
 class AppendSession {
  public:

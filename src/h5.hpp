@@ -20,6 +20,7 @@
 #include <utility>
 #include <vector>
 
+#include "file_state.hpp"
 #include "types.hpp"
 
 namespace gamut_core {
@@ -313,6 +314,9 @@ class File {
   // for a file with many objects (the cache holds up to 32 MB by default).
   // HDF5 offers no call that frees a cache it could not write out.
   bool failed() const { return failed_; }
+  // Releases a file that `create` made at `path` and that cannot be finished,
+  // and removes it, unless it is no longer the file there. Says which.
+  std::string discard(const std::string& path);
 
   // The kind of the last link of `path`, stopping at the first link that
   // is not hard, so nothing below a soft or external link is touched.
@@ -474,6 +478,7 @@ class File {
 
   Id id_;
   OwnDescriptor descriptor_;   // when open to write
+  FileState made_;             // the file `create` made
   mutable bool failed_ = false;
   mutable ChunkStore chunks_;
   mutable std::set<std::string> inside_;   // datasets checked to hold their own values
@@ -485,9 +490,6 @@ class File {
 void check_filters(const DsetInfo& info, const std::string& path);
 // Refuses to make a file by a name Windows takes for something else.
 void check_new_name(const std::string& path);
-// Removes the file at `path`, one this process created and could not
-// finish, and says what became of it, for the error that reports the write.
-std::string removed(const std::string& path);
 std::string scale_name_attribute(hsize_t length);
 FilterPipeline pipeline_of(const DsetInfo& info);
 Id string_type(std::size_t size);
