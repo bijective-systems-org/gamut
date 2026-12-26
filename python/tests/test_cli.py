@@ -10,6 +10,7 @@ import os
 import signal
 import subprocess
 import sys
+import time
 
 import numpy as np
 import pytest
@@ -923,7 +924,7 @@ def test_append_takes_the_files_a_wildcard_names(tmp_path, capsys, monkeypatch, 
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(os, "name", "nt")
     code, out, err = run(capsys, "append", "study.gamut", pattern.replace("/", os.sep))
-    assert code == 0 and "appended 3 runs from 2 files" in out, err
+    assert code == 0 and "appended 3 runs from 2 files to" in out, err
     with gamut.open("study.gamut") as s:
         assert s.get_parameter("a").tolist() == [9.0, 0.0, 1.0, 2.0]      # in the order of their names
     code, _, err = run(capsys, "append", "study.gamut", "other/*.gamut")
@@ -1077,6 +1078,31 @@ sys.exit(cli.main())
     assert not os.path.exists(out)
     with gamut.open(p) as r:
         assert r.row_count == 3
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="sends signals")
+@pytest.mark.parametrize("name", ["SIGTERM", "SIGINT"])
+def test_a_long_extraction_ends_at_once_and_leaves_nothing(tmp_path, name):
+    """It went on to its end, and a job killed meanwhile left part of a file."""
+    p, out = str(tmp_path / "p.gamut"), str(tmp_path / "out.gamut")
+    with gamut.create(p, writer="t", parameters={"a": {"units": "1"}}) as s:
+        s.add_runs({"a": np.arange(3.0)})
+    script = f"""
+import ctypes, os, signal, sys, threading
+from gamut import cli
+def long(src, dst, rows):
+    open(dst, "wb").close()
+    threading.Timer(0.2, os.kill, (os.getpid(), signal.{name})).start()
+    ctypes.CDLL(None).sleep(60)                   # one call, as the core's is
+cli.gamut_extract = long
+sys.argv[1:] = ["get", {p!r}, "-o", {out!r}]
+sys.exit(cli.main())
+"""
+    began = time.monotonic()
+    done = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, env=dict(os.environ))
+    assert time.monotonic() - began < 30
+    assert done.returncode == (-signal.SIGTERM if name == "SIGTERM" else 130), done.stderr
+    assert "Traceback" not in done.stderr and os.listdir(tmp_path) == ["p.gamut"]
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="sends signals")

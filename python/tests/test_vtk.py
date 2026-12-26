@@ -627,6 +627,24 @@ def test_an_export_replaces_a_file_whole_or_leaves_it(tmp_path, capsys, monkeypa
         assert (folder / "fields.csv").is_symlink() and kept.stat().st_mode & 0o777 == 0o664
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows refuses such a file, which another program has open")
+def test_an_export_writes_a_file_whose_folder_lets_no_other_take_its_place(tmp_path, monkeypatch):
+    # A folder without write permission, or a sticky one with another user's file.
+    path, folder = square_study(tmp_path / "s.gamut", {"p": {"units": "Pa"}}, n=1), tmp_path / "out"
+    assert gamut_vtk.main(["export", path, str(folder)]) == 0
+    for name in os.listdir(folder):
+        (folder / name).write_text("as it was")
+
+    def refused(*_, **__):
+        raise PermissionError(errno.EPERM, os.strerror(errno.EPERM))
+    for step in ("_replace", "tempfile.mkstemp"):
+        with monkeypatch.context() as m:
+            m.setattr(gamut_vtk if step == "_replace" else gamut_vtk.tempfile, step.split(".")[-1], refused)
+            assert gamut_vtk.main(["export", path, str(folder)]) == 0
+        assert (folder / "fields.csv").read_text().startswith("name,units")
+        assert not [x for x in os.listdir(folder) if x.endswith(".part")]
+
+
 def test_a_vtu_reads_as_the_file_pyvista_saves(tmp_path):
     path = square_study(tmp_path / "s.gamut", {"p": {"units": "Pa"}})
     gamut_vtk.export_study(path, str(tmp_path / "out"))

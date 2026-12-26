@@ -899,3 +899,30 @@ def test_related_warns_of_two_results_of_one_kind(tmp_path):
         with warnings.catch_warnings():
             warnings.simplefilter("error")
             assert f.related("cd")["std"] == "cd_std"
+
+
+def test_a_number_without_units_can_say_so_with_the_number_one(tmp_path):
+    p = str(tmp_path / "u.gamut")
+    given = {"a": (1.4, 1), "b": (1.4, np.int64(1)), "c": (2.0, np.array("m"))}
+    with gamut.create(p, writer="t", parameters={"x": "1"}, constants=given) as s:
+        s.add_run({"x": 1.0})
+    with gamut.open(p) as f:
+        assert [f.describe(n)["units"] for n in "abc"] == ["1", "1", "m"]
+    for units in (2, 1.5, True, np.array([1])):
+        with pytest.raises(gamut.GamutError, match='is not units .*has "1"'):
+            gamut.create(str(tmp_path / "v.gamut"), writer="t", parameters={"x": "1"}, constants={"a": (1.4, units)})
+
+
+def test_a_label_that_names_every_run_does_not_slow_the_next(tmp_path):
+    names = gamut.create(str(tmp_path / "n.gamut"), writer="t", parameters={"x": "1"}, labels={"case": "group"})
+    with names as s:
+        class Counted(dict):
+            def __iter__(self):
+                raise AssertionError("the whole table was read for one run")
+        s.add_run({"x": 0.0, "case": "c0"})
+        s._tables["case"] = Counted(s._tables["case"])
+        s.add_run({"x": 1.0, "case": "c1"})
+        s.add_run({"x": 2.0, "case": "True"})
+        s.add_run({"x": 3.0, "case": True})
+    with gamut.open(str(tmp_path / "n.gamut")) as f:
+        assert list(f.get_label("case")) == ["c0", "c1", "True", "True"]

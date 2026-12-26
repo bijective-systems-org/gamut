@@ -72,9 +72,13 @@ def _set_constant(handle: Any, name: str, value: Any) -> None:
         raise GamutError("", f"{name}: a constant is its value and its units, as (12.5, \"m2\"); "
                               f"got {value!r}", name)
     number, units = value
+    if isinstance(units, np.ndarray) and units.ndim == 0:
+        units = units[()]
+    if isinstance(units, (int, np.integer)) and not isinstance(units, bool) and units == 1:
+        units = "1"                                     # a number without units
     if isinstance(units, (numbers.Number, np.generic, np.ndarray, list, tuple, dict)) and not isinstance(units, str):
         raise GamutError("E7", f"{name}: a constant is its value and its units, as (12.5, \"m2\"); "
-                               f"{units!r} is not units", name)
+                               f"{units!r} is not units (a number without units has \"1\")", name)
     number = _lib.real(number, name)
     if not isinstance(number, np.generic) and getattr(number, "ndim", None) == 0:
         number = np.asarray(number)[()]                 # its NumPy scalar
@@ -448,9 +452,9 @@ class Study:
         """The names that booleans given for `label` take: "True" and "False"
         where its table has them, as a CSV that pandas wrote does, else none
         of their own."""
-        python = {"True", "False"}
-        table = set(self._tables.get(label, ()))
-        return sorted(python) if table & python and not table & {"true", "false"} else ()
+        table = self._tables.get(label, {})       # looked up, not copied: a label can name every run
+        python = "True" in table or "False" in table
+        return ("False", "True") if python and not ("true" in table or "false" in table) else ()
 
     def _refuse_ambiguous(self, label: str, codes: np.ndarray) -> None:
         """An integer given for a label is its code. Where the names are

@@ -601,24 +601,6 @@ std::unique_ptr<Writer> Writer::open_append(const std::string& path,
     }
     for (const auto& x : s.labels) {
       resume_rows(root(x.name));
-      // A code past the table's end names nothing, and would be given the name
-      // that new runs add there.
-      const auto table = s.tables.find(x.category);
-      if (table == s.tables.end()) continue;
-      const auto entries = static_cast<std::int64_t>(table->second.size());
-      const std::int64_t block = std::int64_t(1) << 16;
-      std::vector<std::int64_t> codes;
-      for (std::int64_t a = 0; a < s.rows; a += block) {
-        codes.resize(static_cast<std::size_t>(std::min(s.rows - a, block)));
-        f.read(root(x.name), DType::Int64, {Selection::range(a, a + static_cast<std::int64_t>(codes.size()))},
-               codes.data(), codes.size() * 8);
-        for (std::size_t i = 0; i < codes.size(); ++i) {
-          if (codes[i] >= 0 && codes[i] < entries) continue;
-          throw Error("E9", x.name + ": row " + std::to_string(a + static_cast<std::int64_t>(i)) +
-                                " (counting from 0) has code " + std::to_string(codes[i]) + ", outside its table, "
-                                "so no runs can be added to \"" + path + "\"", x.name);
-        }
-      }
     }
     for (auto& r : w->schema_.results) {
       if (r.where == "scalar") resume_rows(root(r.name));
@@ -1614,6 +1596,31 @@ void Writer::check_table_budget(const std::map<std::string, std::vector<std::str
        path);
 }
 
+void Writer::check_codes(const std::string& table) {
+  // Those of the file as it was opened to append, once; this session's are checked as they come.
+  if (session_ == nullptr || !checked_codes_.insert(table).second) return;
+  const auto entries = static_cast<std::int64_t>(schema_.tables.at(table).size());
+  constexpr std::int64_t block = std::int64_t(1) << 16;
+  std::vector<std::int64_t> codes;
+  for (const auto& x : schema_.labels) {
+    if (x.category != table) continue;
+    const auto stored = pending_.find(root(x.name));
+    const std::int64_t rows = stored == pending_.end() ? 0 : stored->second->on_disk;
+    for (std::int64_t a = 0; a < rows; a += block) {
+      codes.resize(static_cast<std::size_t>(std::min(rows - a, block)));
+      file_->read(root(x.name), DType::Int64, {Selection::range(a, a + static_cast<std::int64_t>(codes.size()))},
+                  codes.data(), codes.size() * 8);
+      for (std::size_t i = 0; i < codes.size(); ++i) {
+        if (codes[i] >= 0 && codes[i] < entries) continue;
+        checked_codes_.erase(table);
+        throw Error("E9", x.name + ": row " + std::to_string(a + static_cast<std::int64_t>(i)) +
+                              " (counting from 0) has code " + std::to_string(codes[i]) + ", outside its table, so "
+                              "runs with new names cannot be added to this file", x.name);
+      }
+    }
+  }
+}
+
 void Writer::grow_table(const std::string& table, const std::vector<std::string>& added) {
   if (added.empty()) return;
   File& f = *file_;
@@ -2118,6 +2125,9 @@ std::int64_t Writer::commit(const Batch& batch, bool check_only) {
     throw Error("E2", given_text(kv.first, "result", kv.second), kv.first);
   }
   check_table_budget(added, "categories");
+  for (const auto& kv : added) {
+    if (!kv.second.empty()) check_codes(kv.first);
+  }
   // the guard puts back what was resolved
   if (check_only) return new_ids ? static_cast<std::int64_t>(next_id_) : batch.ids.front();
   // --- write -----------------------------------------------------------------

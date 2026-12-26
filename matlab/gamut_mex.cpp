@@ -204,8 +204,12 @@ void one_row_each(const mxArray* a, const std::string& what) {
     size += " x " + std::to_string(d[i]);
   }
   if (wide > 1) {
+    std::string turned = "1";
+    for (mwSize i = mxGetNumberOfDimensions(a); i > 1; --i) turned += " " + std::to_string(i);
     throw Refusal{"gamut:E5", what + ": the values are " + size + "; give each run's in one row, in the order of the " +
-                                  "sites, as reshape(values, size(values, 1), []) does"};
+                                  "sites. Where a grid's first axis varies fastest along them, that is " +
+                                  "reshape(values, size(values, 1), []); where its last one does, " +
+                                  "reshape(permute(values, [" + turned + "]), size(values, 1), [])"};
   }
 }
 

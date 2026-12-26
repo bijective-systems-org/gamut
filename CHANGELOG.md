@@ -14,9 +14,13 @@ if you did one of the following.
 - You gave Python a masked value as a constant, such as the mean of an array
   whose values are all masked. 3.0.1 stored 0.0, or the number under the mask.
 - You gave `add_runs!` in Julia or `addRuns` in MATLAB a field, or an array
-  parameter, as runs × nx × ny. Nodes got each other's values.
+  parameter, as runs × nx × ny. Unless ny varied fastest along your nodes, they
+  got each other's values.
 - You gave Python or `gamut build` booleans for a label whose names are
   `True` and `False`. They were added as other names, `true` and `false`.
+- You gave Python a member of a `str` Enum as a label. 3.0.1 stored
+  `Status.CONVERGED` and 3.0.2 stores its value, `converged`. If you append to
+  such a file, one state gets two names.
 - You imported the pieces of a `.pvtu` with `gamut-vtk`. Each piece became a
   run of its own.
 - You read a file that xarray or netCDF4 had saved again. Packed numbers,
@@ -27,7 +31,8 @@ if you did one of the following.
 - Python refuses masked and complex values as constants, bounds, `q` and
   lengths.
 - Julia and MATLAB refuse a batch of fields or arrays in which each run is a
-  grid, such as runs × nx × ny. Give each run's values as one row.
+  grid, such as runs × nx × ny. Give each run's values as one row. The message
+  shows how, for either order of the grid.
 - Python uses the names `True` and `False` that a label has for booleans, and
   `select` matches them.
 - Python stores a member of a `str` Enum as its value. `Status.CONVERGED`
@@ -45,8 +50,10 @@ if you did one of the following.
 - `gamut-vtk import` takes a `.pvtu` in place of its pieces, and refuses one
   with a missing piece. It was read as a run without nodes.
 - `gamut info` shows ranges to 15 digits, and int64 ranges exactly.
-- Python refuses a constant's units that are not text, and mixed lists among a
-  model's numbers.
+- Python and Julia refuse a constant's units that are not text. The number 1 is
+  still taken as `"1"`.
+- Python refuses booleans among the numbers of one list in a model, and integers
+  above 2^53 in a list with floats.
 - Julia no longer splits one name given as text into letters, and `nothing` is
   not stored as text.
 
@@ -58,7 +65,8 @@ if you did one of the following.
   without a message. Now the newer file stays, closing is refused, and the
   earlier file with the added runs is kept beside it as
   `<file>.appended-<8 hex digits>`. A file that was deleted meanwhile does not
-  come back at its path.
+  come back at its path. Opening the file with h5py to write (`r+`) changes it
+  too, even if you edit nothing.
 - Python, Julia and MATLAB warn when an append that you did not close, or whose
   block ended on another error, could not be finished. Before, only the missing
   runs told.
@@ -72,11 +80,14 @@ if you did one of the following.
 - `gamut get -o` writes a CSV or NumPy file under a hidden name until it is
   complete, so a pattern such as `*.csv` does not match it. SIGTERM, as at a
   job's time limit, removes an unfinished output.
+- Ctrl-C ends `gamut get -o NAME.gamut` at once and removes the unfinished file.
+  Before, the command went on to its end.
 - `gamut get` takes names on both sides of an option.
 - `gamut-vtk export` leaves an older file of the same name as it was when it
   cannot write the new one. A failed import removes only the file it created.
 - Permissions that you change during an append are kept, except on Windows.
-- Runs are not added to a file that has label codes outside their table.
+- A file that has label codes outside their table takes no runs with new names. A
+  new name would have become the name of such a code.
 - A mesh of 2^30 nodes or more can be written.
 
 ### Error messages and checks
@@ -93,7 +104,9 @@ if you did one of the following.
   type VTK needs.
 - Python refuses an object that is not a path, and `trained_on` ids that are
   empty or hold a space.
-- MATLAB refuses options and mesh labels that it ignored.
+- MATLAB refuses options and mesh labels that it ignored, and a number of
+  threads that is not whole.
+- `gamut append` says how many of several files had no runs.
 - A `gamut/2` contract whose data holds a link or external storage is refused
   under the rules for these, X2 and X5.
 

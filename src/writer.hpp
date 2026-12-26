@@ -7,6 +7,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -233,6 +234,9 @@ class Writer {
   // written, so that no file is written that cannot be opened.
   void check_table_budget(const std::map<std::string, std::vector<std::string>>& more,
                           const std::string& path) const;
+  // Before a table of a file being appended to grows: a code past its end
+  // names nothing, and would be given the name that the new runs add there.
+  void check_codes(const std::string& table);
   void write_mesh_labels_fixed(const Geometry& g);
   void check_relations() const;
   void write_cf_coordinates();
@@ -256,6 +260,7 @@ class Writer {
     std::unordered_map<std::string, std::int64_t> codes;
   };
   mutable std::map<std::string, TableCodes> table_codes_;
+  std::set<std::string> checked_codes_;   // the tables check_codes has passed
   std::uint64_t next_id_ = 0;           // one past the largest retained row id
   std::int64_t instances_written_ = 0;   // per-group or per-run geometries on disk
   std::int64_t node_values_ = 0;         // changing mesh: entries in node fields

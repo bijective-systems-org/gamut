@@ -561,8 +561,10 @@ function declare(h, kw)
             throw(GamutError("", "$name: a constant is its value and its units, (12.5, \"m2\")"))
         number, units = v
         units = something(units, "")           # the core refuses it, with the name
+        units isa Integer && !(units isa Bool) && units == 1 && (units = "1")   # a number without units
         units isa Union{Number,AbstractArray,Tuple} && throw(GamutError("E7",
-            "$name: a constant is its value and its units, (12.5, \"m2\"); $(repr(units)) is not units", string(name)))
+            "$name: a constant is its value and its units, (12.5, \"m2\"); $(repr(units)) is not units " *
+            "(a number without units has \"1\")", string(name)))
         if number isa Float32
             @mes gamut_set_constant (Ptr{Cvoid}, Cstring, Cstring, Cint, Cdouble, Int64) h cs(name) cs(units) 5 Float64(number) 0
         elseif number isa Integer && !(number isa Bool)
@@ -767,7 +769,8 @@ end
 
 Adds many runs at once: `columns` maps each name to one value per run, and
 each array to runs × length; `fields` to runs × sites (a changing mesh: every run's values end to end),
-where values on a grid, runs × nx × ny, are given as `reshape(p, size(p, 1), :)`;
+where values on a grid, runs × nx × ny, are given as `reshape(p, size(p, 1), :)`
+if nx varies fastest along the sites;
 `points`, `cells`, `mesh_labels` one per run (`nothing` for the points of a
 group member whose geometry is given already).
 """
@@ -788,7 +791,9 @@ runs_in(v) = v isa AbstractArray && ndims(v) > 1 ? size(v, 1) : length(v)
 function one_row_each(v, name)
     ndims(v) > 2 && count(>(1), size(v)[2:end]) > 1 &&
         throw(GamutError("E5", "$name: the values are $(join(size(v), " × ")); give each run's in one row, " *
-                               "in the order of the sites, as reshape(values, size(values, 1), :) does"))
+                               "in the order of the sites. Where a grid's first axis varies fastest along them, " *
+                               "that is reshape(values, size(values, 1), :); where its last one does, " *
+                               "reshape(permutedims(values, $((1, reverse(2:ndims(v))...))), size(values, 1), :)"))
     return v
 end
 
@@ -992,8 +997,8 @@ function read(s::Study, name, rows, sites, ::Type{T}; squeeze=true) where {T}
     rk, xk = r.keep, x.keep
     dims, buf = GC.@preserve rk xk @reading s begin
         @mes gamut_shape (Ptr{Cvoid}, Cstring, Ref{CSel}, Ref{CSel}, Ref{Cint}, Ptr{Int64}, Cint) handle(s) cs(name) rsel ssel rank shape length(shape)
-        dims = shape[1:rank[]]
-        buf = Vector{T}(undef, prod(dims; init=1))
+        local dims = shape[1:rank[]]           # local, or Julia boxes the function's own
+        local buf = Vector{T}(undef, prod(dims; init=1))
         @mes gamut_read (Ptr{Cvoid}, Cstring, Ref{CSel}, Ref{CSel}, Cint, Ptr{Cvoid}, Int64) handle(s) cs(name) rsel ssel DTYPE[T] pointer(buf) sizeof(buf)
         dims, buf
     end
@@ -1048,8 +1053,8 @@ function outside(s::Study, name; rows=nothing)
         @mes gamut_shape (Ptr{Cvoid}, Cstring, Ref{CSel}, Ptr{CSel}, Ref{Cint}, Ptr{Int64}, Cint) handle(s) cs(name) rsel C_NULL rank shape length(shape)
         # Sized as a read of the parameter or array; for any other name the
         # core refuses.
-        dims = rank[] >= 1 ? shape[1:rank[]] : Int64[0]
-        out = Vector{Float64}(undef, prod(dims))
+        local dims = rank[] >= 1 ? shape[1:rank[]] : Int64[0]
+        local out = Vector{Float64}(undef, prod(dims))
         @mes gamut_outside (Ptr{Cvoid}, Cstring, Ref{CSel}, Ptr{Float64}, Int64) handle(s) cs(name) rsel out sizeof(out)
         dims, out
     end

@@ -132,7 +132,8 @@ classdef Study < handle
             %   as a struct of columns or a table (readtable's) does, with a
             %   label as names (text or categorical) and an array as runs x
             %   length; 'fields' rows x sites, where values on a grid, runs x
-            %   nx x ny, are given as reshape(P, size(P, 1), []); 'points',
+            %   nx x ny, are given as reshape(P, size(P, 1), []) if nx
+            %   varies fastest along the sites; 'points',
             %   'cells' and 'meshLabels' a cell array of one per run.  A
             %   struct array r of one struct per run is given as
             %   struct2table(r).  Returns the row ids, an int64 row of one per

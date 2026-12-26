@@ -10,8 +10,6 @@
 #include <utility>
 #include <vector>
 
-#include <zlib.h>
-
 #include "types.hpp"
 #include "held.hpp"
 
@@ -147,31 +145,116 @@ std::string keep_owner_now(const std::string& original, const std::string& copy)
   return why;
 }
 
-// Reads the file open as `in` from its start and gives each block to `take`,
-// which returns false to stop. The checksum of what was read, or -1.
-template <class Take>
-std::int64_t read_all(int in, Take take) {
-  std::vector<char> block(std::size_t(1) << 20);
-  uLong sum = ::crc32(0, nullptr, 0);
-  for (off_t at = 0;;) {
-    const ssize_t n = ::pread(in, block.data(), block.size(), at);
-    if (n == 0) return static_cast<std::int64_t>(sum);
-    if (n < 0) {
-      if (errno == EINTR) continue;
-      return -1;
+// A checksum of a file's bytes that takes far less time than reading them:
+// four sums of 64-bit words, each step one that no two words or sums share.
+// It finds changes, not attacks.
+class Checksum {
+ public:
+  // Every block but the last is a multiple of 32 bytes.
+  void add(const char* data, std::size_t n) {
+    std::size_t at = 0;
+    for (; at + 32 <= n; at += 32) mix(data + at);
+    if (at < n) {
+      char last[32] = {};
+      std::memcpy(last, data + at, n - at);
+      mix(last);
     }
-    if (!take(block.data(), static_cast<std::size_t>(n))) return -1;
-    sum = ::crc32(sum, reinterpret_cast<const Bytef*>(block.data()), static_cast<uInt>(n));
-    at += n;
+    bytes_ += n;
+  }
+  std::uint64_t value() const {
+    std::uint64_t all = bytes_;
+    for (const std::uint64_t one : sums_) all = step(all, one);
+    return all;
+  }
+
+ private:
+  static std::uint64_t step(std::uint64_t sum, std::uint64_t word) {
+    sum = (sum ^ word) * 0x9E3779B185EBCA87u;
+    return (sum << 31) | (sum >> 33);
+  }
+  void mix(const char* data) {
+    std::uint64_t words[4];
+    std::memcpy(words, data, sizeof words);
+    for (int k = 0; k < 4; ++k) sums_[k] = step(sums_[k], words[k]);
+  }
+  std::uint64_t sums_[4] = {1, 2, 3, 4};
+  std::uint64_t bytes_ = 0;
+};
+
+// Reads the file open as `in` from its start and gives each block to `take`,
+// which returns false to stop. The checksum of what was read, or none.
+template <class Take>
+std::optional<std::uint64_t> read_all(int in, Take take) {
+  std::vector<char> block(std::size_t(1) << 20);
+  Checksum sum;
+  off_t at = 0;
+  for (;;) {
+    std::size_t held = 0;
+    while (held < block.size()) {   // whole blocks, as the checksum needs, however the reads come
+      const ssize_t n = ::pread(in, block.data() + held, block.size() - held, at);
+      if (n < 0 && errno == EINTR) continue;
+      if (n < 0) return std::nullopt;
+      if (n == 0) break;
+      held += static_cast<std::size_t>(n);
+      at += n;
+    }
+    if (held != 0 && !take(block.data(), held)) return std::nullopt;
+    sum.add(block.data(), held);
+    if (held < block.size()) return sum.value();
   }
 }
 
-// Copies the bytes of `in` to `out`, as a clone where the filesystem makes
-// one. `sum` is the checksum of a copy that was read, and -1 of a clone.
-bool copy_bytes(int in, int out, std::int64_t& sum) {
+std::optional<std::uint64_t> checksum(int in) {
+  return read_all(in, [](const char*, std::size_t) { return true; });
+}
+
+// The checksum of the file at `path` now, or none when it cannot be read.
+std::optional<std::uint64_t> checksum(const std::string& path) {
+  const int in = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+  if (in < 0) return std::nullopt;
+  const auto sum = checksum(in);
+  ::close(in);
+  return sum;
+}
+
+// Clones the file open as `in` to the empty one open as `out`, where the
+// filesystem can.
+bool cloned(int in, int out) {
 #if defined(__linux__) && defined(FICLONE)
-  if (::ioctl(out, FICLONE, in) == 0) return true;
+  return ::ioctl(out, FICLONE, in) == 0;
+#else
+  (void)in;
+  (void)out;
+  return false;
 #endif
+}
+
+// A second clone of the copy at `copy`, open and without a name, so that it is
+// gone when the session is; -1 when there is none.
+int second_clone(const std::string& copy) {
+  const std::string name = copy.substr(0, copy.size() - 8) + hex8();
+#if defined(__APPLE__)
+  if (::clonefile(copy.c_str(), name.c_str(), 0) != 0) return -1;
+  const int fd = ::open(name.c_str(), O_RDONLY | O_CLOEXEC);
+  ::unlink(name.c_str());
+#else
+  int fd = ::open(name.c_str(), O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+  if (fd < 0) return -1;
+  ::unlink(name.c_str());
+  const int in = ::open(copy.c_str(), O_RDONLY | O_CLOEXEC);
+  if (in < 0 || !cloned(in, fd)) {
+    ::close(fd);
+    fd = -1;
+  }
+  if (in >= 0) ::close(in);
+#endif
+  return fd;
+}
+
+// Copies the bytes of `in` to `out`, as a clone where the filesystem makes
+// one. `sum` is the checksum of a copy that was read, and none of a clone.
+bool copy_bytes(int in, int out, std::optional<std::uint64_t>& sum) {
+  if (cloned(in, out)) return true;
   sum = read_all(in, [&](const char* data, std::size_t n) {
     for (std::size_t done = 0; done < n;) {
       const ssize_t w = ::write(out, data + done, n - done);
@@ -180,13 +263,13 @@ bool copy_bytes(int in, int out, std::int64_t& sum) {
     }
     return true;
   });
-  return sum >= 0;
+  return sum.has_value();
 }
 
 // A copy of `src` at `dst`, which does not exist yet. It is this user's alone
 // until its owner, group and permissions are set. Returns what copy_bytes
 // gives as `sum`.
-std::int64_t copy_file(const std::string& src, const std::string& dst) {
+std::optional<std::uint64_t> copy_file(const std::string& src, const std::string& dst) {
   struct stat from{};
   const int in = ::open(src.c_str(), O_RDONLY | O_CLOEXEC);
   if (in < 0 || ::fstat(in, &from) != 0) {
@@ -198,7 +281,7 @@ std::int64_t copy_file(const std::string& src, const std::string& dst) {
 #if defined(__APPLE__)
   copied = ::clonefile(src.c_str(), dst.c_str(), 0) == 0;
 #endif
-  std::int64_t sum = -1;
+  std::optional<std::uint64_t> sum;
   const int out = copied ? ::open(dst.c_str(), O_RDONLY | O_CLOEXEC)
                          : ::open(dst.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
   bool ok = out >= 0 && keep_owner(from, out) && (copied || copy_bytes(in, out, sum));
@@ -209,16 +292,6 @@ std::int64_t copy_file(const std::string& src, const std::string& dst) {
   }
   ::close(in);
   if (!ok) cannot_copy(src, dst, why);
-  return sum;
-}
-
-// The checksum copy_bytes gives, of the file at `path` now; -1 when it cannot
-// be read.
-std::int64_t checksum(const std::string& path) {
-  const int in = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
-  if (in < 0) return -1;
-  const std::int64_t sum = read_all(in, [](const char*, std::size_t) { return true; });
-  ::close(in);
   return sum;
 }
 #endif
@@ -333,7 +406,8 @@ AppendSession::Change AppendSession::change(std::string& unknown, bool opening) 
   // A time or a number alone can move with nothing written: `touch`, a server
   // that sets the time after a file is closed, a filesystem that makes its
   // numbers up. The bytes settle it, unless the file changed as they were read.
-  if (sum_ >= 0 && checksum(target_) == sum_) {
+  if (!sum_ && clone_ >= 0) sum_ = checksum(clone_);
+  if (sum_ && checksum(target_) == sum_) {
     FileState after;
     unknown = state_of(target_, after);
     if (!unknown.empty()) return Change::Unknown;
@@ -360,6 +434,7 @@ const std::string& AppendSession::copy() {
     copy_file(target_, copy_path_);
 #else
     sum_ = copy_file(target_, copy_path_);
+    if (!sum_) clone_ = second_clone(copy_path_);
 #endif
     ++copies;
   }
@@ -470,6 +545,8 @@ void AppendSession::release() {
     handle_ = nullptr;
   }
 #else
+  if (clone_ >= 0) ::close(clone_);
+  clone_ = -1;
   if (fd_ >= 0) {
     // Removed while still locked, so a session waiting on this file sees
     // it replaced and takes the next one.

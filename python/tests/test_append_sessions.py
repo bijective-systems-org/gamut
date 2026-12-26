@@ -366,21 +366,9 @@ def test_permissions_changed_while_the_file_is_open_stay_changed(tmp_path):
     assert values(p) == [0.0, 1.0, 9.0, 9.0, 9.0]
 
 
-def clones(folder):
-    """Whether files in `folder` are copied as clones, which are not read."""
-    if sys.platform == "darwin":
-        return True
-    a, b = os.path.join(folder, "clone_a"), os.path.join(folder, "clone_b")
-    with open(a, "wb") as f:
-        f.write(b"x" * 4096)
-    return subprocess.run(["cp", "--reflink=always", a, b], capture_output=True).returncode == 0
-
-
 @pytest.mark.skipif(os.name == "nt", reason="Windows copies without giving the bytes")
 def test_a_time_that_moved_alone_does_not_stop_an_append(tmp_path):
     # A network drive can set a file's time after the program that wrote it is done.
-    if clones(str(tmp_path)):
-        pytest.skip("the copy is a clone")
     p = str(tmp_path / "t.gamut")
     table(p, 2)
     with gamut.open(p, mode="a") as s:
@@ -409,8 +397,6 @@ def test_a_link_to_the_file_is_followed_and_a_new_link_is_not(tmp_path):
 @pytest.mark.skipif(not os.path.isdir("/proc/self/fd"), reason="needs /proc")
 def test_a_file_replaced_while_its_bytes_are_compared_is_kept(tmp_path):
     # A time that moved alone has the bytes read, which takes a while.
-    if clones(str(tmp_path)):
-        pytest.skip("the copy is a clone")
     p, new = str(tmp_path / "b.gamut"), str(tmp_path / "new.gamut")
     with gamut.create(p, writer="t", parameters={"a": "1"}, scalars={"cl": "1"}) as s:
         s.add_runs({"a": np.random.default_rng(1).random(4_000_000), "cl": np.zeros(4_000_000)})

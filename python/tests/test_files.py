@@ -161,11 +161,21 @@ def test_a_table_does_not_grow_over_codes_that_name_nothing(tmp_path, code):
     with h5py.File(a, "r+") as h:
         h["case"][1] = code
     before = open(a, "rb").read()
-    for grow in (lambda: gamut.append(a, b), lambda: gamut.open(a, mode="a")):
+
+    def by_hand():
+        with gamut.open(a, mode="a") as s:
+            s.add_run({"x": 3.0, "case": "r", "y": 6.0})
+
+    for grow in (lambda: gamut.append(a, b), by_hand):
         with pytest.raises(gamut.GamutError, match=rf"row 1 .* has code {code}, outside its table") as e:
             grow()
         assert (e.value.rule, e.value.path) == ("E9", "case")
-    assert open(a, "rb").read() == before
+        if grow is not by_hand:
+            assert open(a, "rb").read() == before
+    with gamut.open(a, mode="a") as s:            # a name the table has takes no code
+        s.add_run({"x": 3.0, "case": "p", "y": 6.0})
+    with gamut.open(a) as f:
+        assert f.get_label_codes("case").tolist() == [0, code, 0] and f.categories("case") == ["p", "q"]
 
 
 def changing(path, sizes, start=0.0):

@@ -1206,10 +1206,12 @@ def cmd_append(args: argparse.Namespace) -> int:
                 raise _Usage("", about(k) + "the source and the destination are one file")
         with open_file(args.file) as f:
             _rows_kept(f, "appending")
+        empty = 0
         for k, source in enumerate(sources):
             try:
                 with open_file(source) as f:
                     _rows_kept(f, "appending")
+                    empty += not f.row_count
             except GamutError as e:
                 if not about(k):
                     raise
@@ -1224,7 +1226,8 @@ def cmd_append(args: argparse.Namespace) -> int:
             if e.rule:
                 raise
             raise _Usage("", e.message, e.path) from None
-        origin = args.document if len(sources) == 1 else _counted(len(sources), "file")
+        origin = args.document if len(sources) == 1 else _counted(len(sources), "file") + (
+            f" ({empty} without runs)" if empty else "")      # a job that stopped early leaves such a file
         _emit(args, {"appended": args.file, "rows": n},
               f"appended {_counted(n, 'run')} from {origin} to {args.file}")
         return 0
@@ -1419,8 +1422,9 @@ def _get_study(args: argparse.Namespace) -> int:
     try:
         # Not there before: _usable_output saw to it.
         with _removed_if_stopped(args, args.output):
-            gamut_extract(args.file, args.output, np.asarray(positions, dtype=np.int64))
-    except KeyboardInterrupt:                     # raised with the file complete; it was not there before
+            _while_signals_come(args, lambda: gamut_extract(args.file, args.output,
+                                                            np.asarray(positions, dtype=np.int64)))
+    except KeyboardInterrupt:                     # it was not there before
         with contextlib.suppress(OSError):
             os.remove(args.output)
         raise
@@ -1601,6 +1605,38 @@ def _removed_if_stopped(args: argparse.Namespace, path: str) -> Iterator[None]:
         yield
     finally:
         signal.signal(signal.SIGTERM, signal.SIG_DFL)
+
+
+def _while_signals_come(args: argparse.Namespace, work: Callable[[], None]) -> None:
+    """Runs a long call of the core in a thread. Python acts on a signal only
+    between its own steps, so a call made here would end first, and a job that
+    is killed soon after SIGTERM would leave part of a file. Ctrl-C ends the
+    command while the thread still works, for it would otherwise be waited for."""
+    if not args.is_the_program or os.name == "nt" or threading.current_thread() is not threading.main_thread():
+        work()
+        return
+    failed: list[BaseException] = []
+
+    def run() -> None:
+        try:
+            work()
+        except BaseException as e:                # raised again below
+            failed.append(e)
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    try:
+        while thread.is_alive():
+            thread.join(0.1)
+    except KeyboardInterrupt:
+        if not thread.is_alive():
+            raise
+        with contextlib.suppress(OSError):
+            os.remove(args.output)
+        print("interrupted", file=sys.stderr, flush=True)
+        os._exit(130)
+    if failed:
+        raise failed[0]
 
 
 def _mode(path: str) -> int:

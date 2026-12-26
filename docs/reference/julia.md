@@ -35,8 +35,11 @@ role="condition")`, or a units string alone for a result. `select` returns
 positions counted from 1, and every read takes them as `rows`; arrays come
 back with their axes in logical order, `cp[run, node]`. `add_runs!` and
 `evaluate` take them so too, each run's values in one row. Values kept on a
-grid, runs × nx × ny, are refused: give `reshape(p, size(p, 1), :)`, in which
-nx varies fastest, and list the points in that order. Cells are a tuple
+grid, runs × nx × ny, are refused, because the order of a grid's values and
+that of the points must agree. If nx varies fastest along your points, give
+`reshape(p, size(p, 1), :)`. If ny does, give
+`reshape(permutedims(p, (1, 3, 2)), size(p, 1), :)`. On a shared mesh
+`add_run!` takes one run's nx × ny values as `vec` lists them, nx fastest. Cells are a tuple
 `(types, offsets, connectivity)` in VTK's convention, as in every
 language, so the node numbers inside `connectivity` count from 0, and the
 stored codes of a label or mesh label count from 0 too: a zone's code is

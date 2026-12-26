@@ -8,6 +8,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 
 #include "file_state.hpp"
@@ -59,7 +60,10 @@ class AppendSession {
   void* handle_ = nullptr;  // the lock file, deleted when this handle closes
 #else
   int fd_ = -1;
-  std::int64_t sum_ = -1;   // the original's checksum, where copying it read it
+  // What tells whether the file's bytes are still those copied: their checksum,
+  // or, of a copy the filesystem cloned without reading it, a second clone.
+  std::optional<std::uint64_t> sum_;
+  int clone_ = -1;
 #endif
 };
 

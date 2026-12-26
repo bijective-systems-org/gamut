@@ -149,14 +149,22 @@ def _written(path: str, data: bytes) -> None:
             return
         if os.path.exists(target) and not os.access(target, os.W_OK):
             raise PermissionError(errno.EACCES, os.strerror(errno.EACCES))
-        fd, part = tempfile.mkstemp(dir=os.path.dirname(target), prefix=f".{os.path.basename(target)[:40]}.",
-                                    suffix=".part")
-        with open(fd, "wb") as file:
-            file.write(data)
-        if os.name != "nt":                       # mkstemp's own mode shuts out every other user
-            with contextlib.suppress(OSError):
-                os.chmod(part, _mode(target))
-        _replace(part, target, path)
+        try:
+            fd, part = tempfile.mkstemp(dir=os.path.dirname(target), prefix=f".{os.path.basename(target)[:40]}.",
+                                        suffix=".part")
+            with open(fd, "wb") as file:
+                file.write(data)
+            if os.name != "nt":                   # mkstemp's own mode shuts out every other user
+                with contextlib.suppress(OSError):
+                    os.chmod(part, _mode(target))
+            _replace(part, target, path)
+        except PermissionError:
+            if os.name == "nt" or not os.path.exists(target):
+                raise
+            # A folder that takes no new file, or lets no other user's go, can
+            # hold a file that may be written.
+            with open(target, "wb") as file:
+                file.write(data)
     except OSError as e:                          # a full disk names no file
         e.filename, e.filename2 = path, None
         raise

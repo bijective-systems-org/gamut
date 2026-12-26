@@ -812,6 +812,10 @@ mktempdir() do tmp
             for (w, f) in ((rows, grid_values), (grid_values, rows))
                 e = refusal(() -> GamutFile.add_runs!(s, Dict("a" => [1.0, 2.0], "w" => w); fields=Dict("p" => f)))
                 @test e isa GamutError && e.rule == "E5" && occursin("2 × 2 × 3", e.message) && occursin("reshape", e.message)
+                # Its second way is for points of which the last axis varies fastest.
+                @test occursin("reshape(permutedims(values, (1, 3, 2)), size(values, 1), :)", e.message)
+                turned = [100run + x + 10y for run in 1:2 for x in 0:1 for y in 0:2]
+                @test vec(permutedims(reshape(permutedims(grid_values, (1, 3, 2)), 2, :))) == turned
             end
             GamutFile.add_runs!(s, Dict("a" => [1.0, 2.0], "w" => rows); fields=Dict("p" => rows))
             # One run's grid keeps its order, and an axis of one changes none.

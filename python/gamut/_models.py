@@ -100,6 +100,8 @@ def _fill(h: ctypes.c_void_p, prefix: str, d: Mapping[str, Any]) -> None:
 def _refuse_mixed(value: Sequence[Any], dtype: np.dtype, path: str) -> None:
     """NumPy reads a boolean beside numbers as 1 or 0, and an integer beside
     a float as a float64, which may be another number (spec section 12)."""
+    if set(map(type, value)) == {float}:          # most lists, and some are long
+        return
     for x in value:
         if isinstance(x, (list, tuple)):
             _refuse_mixed(x, dtype, path)
