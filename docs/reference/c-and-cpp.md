@@ -232,8 +232,10 @@ A selection is everything (`GAMUT_SEL_ALL`, or `NULL`), a range
 (`GAMUT_SEL_RANGE`, from `start` up to `stop`), or a strictly increasing list
 of positions (`GAMUT_SEL_INDEX`). `gamut_shape` gives the shape a read will
 have; `gamut_read` converts to the type asked for and fills the buffer from
-the start. It prints the same values Python reads for that node in every
-run:
+the start. Ask for the type `gamut_describe` gives: a value that another type
+does not hold is changed without an error, as when an integer type drops a
+fraction or makes a number of NaN. This read prints the same values Python
+reads for that node in every run:
 
 ```text
 cp at the top of the cylinder, run by run: -3.00 -2.69 -2.39 -2.10 -1.83 -1.57 -1.32 -1.08 -0.86
@@ -243,7 +245,9 @@ cp at the top of the cylinder, run by run: -3.00 -2.69 -2.39 -2.10 -1.83 -1.57 -
 
 - `gamut_close` finishes a file. If it refuses (a shared mesh never set),
   the handle stays open to fix and close again; `gamut_abandon` gives up,
-  and can delete a file the handle created.
+  and can delete a file the handle created. When another program replaced a
+  file open to append to, only `gamut_abandon` is left, and the error names
+  the copy that has the added runs.
 - `gamut_validate`, `gamut_append`, `gamut_extract` and `gamut_write_copy` work on
   paths, as in every language; `gamut_append_marked` states the marking
   the result carries. Appending needs the same `evaluated_from` in both

@@ -79,7 +79,7 @@ typedef struct {
   int64_t count;
 } gamut_sel;
 
-/* The library's version ("3.0.1") and the format the calls of this
+/* The library's version ("3.0.2") and the format the calls of this
  * header write ("gamut/1"); gamut_exchange_format gives gamut/2's.  Static
  * strings; never freed.  The version's first number is the major version
  * the library file is named for (libgamut3, gamut3.dll); a caller that
@@ -208,12 +208,16 @@ GAMUT_API int gamut_set_private(gamut_file* f, const char* name, const void* byt
  * file cannot be written out (no space left on the device), adding rows,
  * flushing and closing fail and the file is given up: a new file is
  * removed at the path it was created at (the error says so if it could
- * not be), a file being appended to is unchanged.  The handle is then
- * good only for gamut_abandon. */
+ * not be, or if another file is there by now), a file being appended to is
+ * unchanged.  When another program
+ * replaced, changed or removed a file being appended to, closing fails, that
+ * program's file stays, and the error names the copy that has the added rows.
+ * After either the handle is good only for gamut_abandon. */
 GAMUT_API int gamut_close(gamut_file* f, gamut_error* err);
 /* Gives up on a file and frees the handle without finishing it: nothing
  * more is written.  remove_file (non-zero) deletes a file this handle
- * created; a file opened for appending is left as it was.  f may be NULL.
+ * created, unless another file has taken its path; a file opened for
+ * appending is left as it was.  f may be NULL.
  * For a writer whose earlier call failed and whose file is not wanted. */
 GAMUT_API void gamut_abandon(gamut_file* f, int remove_file);
 
@@ -281,7 +285,10 @@ GAMUT_API int gamut_related(const gamut_file* f, const char* name, gamut_strings
  * room for `capacity` extents; *rank is always set, and a capacity below it
  * is refused (4 is always enough).  gamut_read converts to dtype and fills out
  * from the start, in C order; out_bytes is its capacity, at least the product
- * of the shape times the dtype's size. */
+ * of the shape times the dtype's size.  A value that dtype does not hold is
+ * changed without an error: float32 rounds, an integer type drops a fraction,
+ * cuts a large number to its limit and makes a number of NaN, and float64
+ * rounds an int64 beyond 2^53.  gamut_describe gives the stored dtype. */
 GAMUT_API int gamut_shape(const gamut_file* f, const char* name, const gamut_sel* rows,
                       const gamut_sel* sites, int* rank, int64_t* shape, int capacity,
                       gamut_error* err);

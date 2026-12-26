@@ -212,6 +212,17 @@ def test_a_wrong_argument_says_what_was_given_and_what_to_give(tmp_path):
     assert not (tmp_path / "r2.nc").exists()
 
 
+def test_a_cell_field_read_as_a_node_field_names_the_call_that_reads_it():
+    with exchange.new_study() as study:
+        study.set_rows(ROWS)
+        study.add_support("plate", "m", np.arange(3), np.array([[0.0, 0], [1, 0], [0, 1]]))
+        study.set_cells("plate", np.array([0]), np.array([5], "u1"), np.array([0, 3]), np.arange(3))
+        study.add_cell_quantity("heat", "W", np.ones((3, 1)), "plate")
+        with pytest.raises(exchange.ExchangeError, match=r"heat is a cell field; read it with cell_block \("):
+            study.block("heat", ROWS)
+        assert study.cell_block("heat", "plate", ROWS)[0].shape == (3, 1)
+
+
 def test_a_file_of_the_earlier_draft_is_refused(tmp_path):
     runs_path, _ = write_sources(tmp_path)
     with h5py.File(runs_path, "r+") as f:     # the draft's root marker in place of format

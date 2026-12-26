@@ -308,10 +308,14 @@ bool Validator::check_dims(const Object& o, const std::vector<std::string>& dims
       add("E19", o.concept, "axis " + std::to_string(a) + " is attached to " + scale_paths[a].substr(1) +
                             ", which is not a dimension scale, or whose CLASS or REFERENCE_LIST is damaged");
     }
-    if (s.is_dataset && s.shape.size() == 1 && s.shape[0] != o.info.shape[a]) {
+    const auto length = scale_length(s);
+    if (s.is_dataset && !length) {
+      add("E19", o.concept, "axis " + std::to_string(a) + " is attached to " + scale_paths[a].substr(1) +
+                            ", which is a scalar and gives no length");
+    } else if (s.is_dataset && *length != o.info.shape[a]) {
       add("E19", o.concept, "axis " + std::to_string(a) + " has " + std::to_string(o.info.shape[a]) +
                             " entries and its scale " + dims[a] + " says " +
-                            std::to_string(s.shape[0]));
+                            std::to_string(*length));
     }
   }
   return true;
@@ -573,7 +577,7 @@ void Validator::root_attrs() {
   }
   const std::string created = root.text("created");
   if (root.has("created") && !iso8601_utc(created)) {
-    add("W8", "", "created is \"" + created + "\", not an ISO 8601 UTC timestamp");
+    add("W8", "", "created is \"" + created + "\", not an ISO 8601 UTC timestamp of a time that exists");
   }
   for (const auto& a : file_->attributes("/notes")) {
     if (!a.as_stored) {
@@ -942,11 +946,19 @@ void Validator::mesh() {
   }
   auto scale_len = [&](const std::string& p) -> std::int64_t {
     const DsetInfo i = file_->dataset_info(p, false);
-    return i.is_dataset && i.shape.size() == 1 ? static_cast<std::int64_t>(i.shape[0]) : -1;
+    const auto length = scale_length(i);
+    return i.is_dataset && length ? static_cast<std::int64_t>(*length) : -1;
   };
   const bool shared = mesh_kind_ == "shared";
   n_nodes_ = scale_len("/mesh/node");
   n_cells_ = std::max<std::int64_t>(0, scale_len("/mesh/cell"));
+  for (const std::string p : {"mesh/node", "mesh/cell"}) {
+    const DsetInfo i = file_->dataset_info("/" + p, false);
+    if (!i.is_dataset || !i.shape.empty()) continue;
+    add("E19", p, "a dimension scale has at least one axis, and this is a scalar, which gives no length");
+    n_nodes_ = n_cells_ = -1;   // nothing is measured against it
+    return;
+  }
   if (n_nodes_ < 0) {
     add("E2", "mesh", "the mesh needs its node dimension scale");
     return;
@@ -1417,7 +1429,7 @@ void Validator::models() {
             continue;
           }
           // The scale beside the dataset, as §12 places it, and no other of its
-          // name; then as every scale (§9.4): one axis, the axis's extent, its
+          // name; then as every scale (§9.4): the axis's extent, its
           // attribute creation order tracked and indexed.
           const std::string sp = g + "/" + want;
           if (i.scale_keys[a].size() != 1 || i.scale_keys[a][0] != file_->object_key(sp)) {
@@ -1432,10 +1444,14 @@ void Validator::models() {
                                     ", which is not a dimension scale, or whose CLASS or REFERENCE_LIST is "
                                     "damaged");
           }
-          if (sc.shape.size() != 1 || sc.shape[0] != i.shape[a]) {
+          const auto length = scale_length(sc);
+          if (!length) {
+            add("E19", p.substr(1), "axis " + std::to_string(a) + " is attached to " + sp.substr(1) +
+                                    ", which is a scalar and gives no length");
+          } else if (*length != i.shape[a]) {
             add("E19", p.substr(1), "axis " + std::to_string(a) + " has " +
                                     std::to_string(i.shape[a]) + " entries and its scale " + want +
-                                    " another number");
+                                    " says " + std::to_string(*length));
           }
           const auto grows = [&](const DsetInfo& x, std::size_t axis) {
             return axis < x.maxshape.size() && x.maxshape[axis] == H5S_UNLIMITED;
@@ -1683,8 +1699,8 @@ void Validator::warnings() {
       const bool named = std::find(names.begin(), names.end(), "converged") != names.end();
       add("W2", kv.first, counted(bad, "row is", "rows are") + " not converged (" + counts +
                           "), the first row " + std::to_string(first) + kFromZero +
-                          (named ? "; tools that train on the file skip such rows unless told "
-                                   "otherwise"
+                          (named ? "; tools that train on the file may leave such rows out or "
+                                   "refuse the file"
                                  : "; no status is named converged, the one name that marks a "
                                    "row as usable"));
     }

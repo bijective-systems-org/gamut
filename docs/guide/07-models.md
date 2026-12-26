@@ -97,6 +97,9 @@ the answer is a valid study file: yes
   in `evaluated_from`, and carries the model file's `portion_marking` when
   its author set one (free text with `create_model`; `extract` and
   `write_copy` keep it).
+- `evaluate` holds the whole answer in memory, several times over. For a
+  large answer, evaluate the inputs in parts, each with a `path`, and join
+  the files with [`append`](09-combining-files.md).
 
 Whoever receives the file sees what the model takes and gives, with none
 of the model's software installed:
@@ -418,10 +421,10 @@ The former `Nearest` classes and automatic evaluation have been removed.
 
 ## Notes
 
-- `save` may return nested dictionaries of numbers, text, booleans and
-  NumPy arrays of booleans, int32, int64 or float64 (in MATLAB, a struct
-  of the same). Anything else is refused when the file is written, not
-  when it is read.
+- `save` may return nested dictionaries of numbers, text, booleans,
+  `None`, lists of numbers, of booleans or of text, and NumPy arrays of booleans,
+  int32, int64 or float64 (in MATLAB, a struct of the same). Anything
+  else is refused when the file is written, not when it is read.
 - The keys of a dictionary (in MATLAB, the fields of a struct) come back
   in alphabetical order, capital letters first, so `layer10` comes before
   `layer2`. In `load`, look each number up by its name, or save the list

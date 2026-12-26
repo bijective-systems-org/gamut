@@ -4,8 +4,10 @@ A Gamut file is HDF5, laid out so that it is also a valid netCDF-4 file:
 named dimensions, attributes that are strings or numbers, groups for
 structure, and nothing a netCDF tool cannot read. h5py, netCDF4, xarray,
 the netCDF command-line tools and MATLAB's `ncread` all read it without
-this package; ParaView shows a study through the VTK files `gamut-vtk`
-writes ([VTK](../guide/10-vtk.md)). The root attribute
+this package. They are for reading: a file that xarray saves again no
+longer follows the format ([installing](../install.md)). ParaView shows a
+study through the VTK files `gamut-vtk` writes
+([VTK](../guide/10-vtk.md)). The root attribute
 `format`, `gamut/1`, says what it is; the `.gamut` extension is only a
 convention.
 
@@ -42,8 +44,10 @@ Every array that grows with the runs is chunked along that dimension, so
 runs can be appended a batch at a time without rewriting what is there. Chunked arrays are compressed with gzip and shuffle, level 1 by
 default, filters every HDF5 build has, MATLAB's and Julia's included. A file keeps track of
 the space a rewritten chunk leaves free, so a file appended one run at a
-time stays the size of its data: 3000 single-row appends of 20 columns,
-the file reopened for each, give 0.49 MB, against 32 MB without.
+time stays within a few times the size of its data: 3000 single-row
+appends of 20 columns, the file reopened for each, gave 0.5 to 1.3 MB,
+against 0.49 MB written at once and 32 MB without. `write_copy` brings
+such a file back to 0.49 MB.
 
 Results and coordinates are stored at the precision they were given,
 float32 or float64, and converted only when asked; parameters are float64,

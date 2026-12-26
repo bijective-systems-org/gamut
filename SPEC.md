@@ -19,8 +19,8 @@ errors, `W` rules warnings.
 
 ## 1. Purpose
 
-A file holds one parametric simulation study, or one model of such a
-study, and says what every number is: its name, units, role and where it
+A file holds one parametric simulation study, or one or more models of
+such a study, and says what every number is: its name, units, role and where it
 lives. A study is a set of runs of a simulation over design parameters and
 operating conditions; each run produces single-number results and,
 optionally, fields on a mesh. The format is for sharing studies between
@@ -114,12 +114,14 @@ names entry c of the table. It is read back as names. Roles:
 |---|---|
 | `group` | Rows that belong together: one geometry of a family, one transient run, one case |
 | `categorical` | Any other category: fidelity, solver, turbulence model, configuration, a yes/no switch |
-| `status` | Whether a row's results are fit to use; `converged`, `failed` and `partial` are recommended; rows not `converged` are reported (W2) and skipped by training by default |
+| `status` | Whether a row's results are fit to use; `converged`, `failed` and `partial` are recommended; rows not `converged` are reported (W2), and a training tool may leave them out or refuse the file |
 | `split` | A split the producer publishes with the data, such as a benchmark's official train and test sets |
 
-At most one `status` label. Any number of the others. A yes/no value is a
-`categorical` label whose table is `false`, `true` (codes 0 and 1); a
-library accepts booleans and writes that table itself.
+At most one `status` label. Any number of the others. A yes/no value is best
+declared as a `categorical` label whose table is `false`, `true` (codes 0 and
+1). Python and Julia write that table for a label declared as `bool` or
+`Bool`; elsewhere, declare its `categories` as `false`, `true`. A reader
+takes the meaning from the table, never from the code.
 
 **Unit of generalization.** The root may name one group label in
 `generalisation_group`: the group a fair test holds out whole, such as the
@@ -520,7 +522,11 @@ dimension's name is the scale's link name, never its `NAME`; a reader
 resolves attached scales through a map from object address to link name
 built during its own walk, never by asking HDF5 for a path. A scale may be unlimited only where the layout lets its dimension grow
 (§10), and its extent equals the extent of every axis attached to it: a
-writer extends scales as it appends (E19). A writer makes every growable
+writer extends scales as it appends (E19). The extent of a scale is that of
+its first axis. A netCDF coordinate variable can have more axes, such as the
+characters of `axis(axis, nchar)`, and is a scale of `axis` alone; `row` has
+one axis. A scalar has no extent, so it is not a scale of any axis (E19). A
+writer makes every growable
 dimension unlimited; a file whose growable dimensions are fixed, as some
 netCDF writers leave them, is valid and read-only (§11.5). The encoding
 above (float32 big-endian, `NAME`) is what a writer produces; a reader
@@ -773,8 +779,8 @@ A writer creates files with HDF5's persistent free-space management
 from the earliest to 1.10, which that needs. A compressed chunk rewritten
 larger leaves its old space free, and without tracking that space is lost
 when the file closes. Measured (20 float64 columns, 3000 appends of one
-row, the file reopened for each): 32 MB without, 0.49 MB with, the size of
-the data; chunks of 32768 entries without it reached 196 MB. Readers need
+row, the file reopened for each): 32 MB without, 0.5 to 1.3 MB with,
+and 0.49 MB for the same rows written at once; chunks of 32768 entries without it reached 196 MB. Readers need
 HDF5 1.10 or later; netCDF4, xarray and MATLAB R2026a (HDF5 1.14.4) read
 such files. Writers also buffer appends to whole chunks within a session.
 
@@ -784,7 +790,9 @@ Rows can be appended in place when every growable dimension is unlimited,
 as a writer of this format makes them, so new runs may bring new members (a
 group table grows) or new instances. A file whose growable dimensions are
 fixed is read-only: appending refuses it (E25), and a copy rewritten with
-the default layout (`write_copy`) can grow. Every check of a batch's own data is made before its first write, so
+the default layout (`write_copy`) can grow. A file in which the scale of a
+growable dimension has more than one axis (§9.4) is read-only too, since an
+append has no values for it; `extract` writes the study without them. Every check of a batch's own data is made before its first write, so
 a batch refused for its data adds nothing and changes no run. Opening a file
 to append and closing it can still change its bytes and the metadata a writer
 sets on close, such as the `coordinates` attributes. HDF5 does not keep
@@ -798,7 +806,12 @@ only its own rows; the next session removes the copy it left. One session
 appends to a file at a time: it holds a lock on `<file>.appending`, and a
 second is refused, as is a session where the filesystem has no file locks;
 readers keep reading the file until the copy replaces it, and an open that
-meets the rename is tried again. Windows cannot replace a file another
+meets the rename is tried again. A program that does not take the lock can
+replace, change or delete the file meanwhile. The session then leaves what
+it finds, keeps its copy as `<file>.appended-<8 hex digits>`, which no later
+session removes, and closing refuses, naming both. A library may take a new
+size, time or file number as a change, whatever the bytes are. A copy to
+which nothing was added is not kept. Windows cannot replace a file another
 program has open, so there closing waits a few seconds for readers to close
 the file, then reports it in use; a writer closed by hand can close again
 to retry, while a `with` or `do` block gives the session up, leaving the
@@ -963,13 +976,13 @@ Errors make a file invalid; warnings are reported and the file is accepted.
 | E16 | a data file with a result naming a `model`, or with `/models`; coordinates naming a `model` or `output` outside a model file whose mesh is per run, or a model file whose mesh is per run without that model; a model file with rows, a result without `model`, no model, or a parameter or an array without bounds; in any file, only one of `lower` and `upper`, bounds that are not finite or have `lower` > `upper`, or bounds on a label |
 | E17 | a result or computed coordinates naming a model that does not exist, or without `output`; a model without `type` or `inputs`; an `inputs` entry naming anything but a parameter, an array, a label or `coordinates`, or `coordinates` in a file without a mesh; a `nearest` model breaking §7.5 (columns, widths, bounds, no points) |
 | E18 | model data that §12 cannot represent (an integer not int64, a number not float64, a group reachable by more than one hard link), or whose top level uses `type`, `inputs` or `repr` |
-| E19 | an axis of a dataset that is not itself a scale with no dimension scale, more than one, or one not named as §10 gives; a scale without attribute creation order tracked and indexed; a scale whose extent differs from an axis attached to it; an unlimited dimension §10 does not let grow (a zero-extent axis inside model data excepted, §12) |
+| E19 | an axis of a dataset that is not itself a scale with no dimension scale, more than one, or one not named as §10 gives; a scale without attribute creation order tracked and indexed; a scale that is a scalar, or whose extent (that of its first axis, §9.4) differs from an axis attached to it; an unlimited dimension §10 does not let grow (a zero-extent axis inside model data excepted, §12) |
 | E20 | an unlimited dimension that is not chunked; a filter other than gzip 1–9 and shuffle; a user-defined fill value or a `_FillValue` attribute; values never written (§11.1) |
 | E21 | instances inconsistent: `row_instance` naming an instance that does not exist, giving two rows of one category different instances, or not numbering instances by first appearance; changing-mesh offsets not starting at 0, decreasing, or not ending at the node or cell count; row starts disagreeing with the instance sizes and row order |
 | E22 | a soft or external link in the public tree (outside `/private` and `/VTKHDF`); a dataset whose values are stored outside the file (HDF5 external storage, a virtual dataset) |
 | E23 | an object the reader cannot read: a chunk index it cannot use, a chunk not stored whole or of another size than the chunk's, stored or decoded, or a filter that fails (§9.6) |
 | E24 | coordinates with other than one to three axes |
-| E25 | on appending, a growable dimension that is fixed: the file is valid and read-only (§11.5); a refusal, never a finding of validation |
+| E25 | on appending, a growable dimension that is fixed, or whose scale has more than one axis: the file is valid and read-only (§11.5); a refusal, never a finding of validation |
 | E26 | a count past a cap §9.6 has a reader or writer state: nesting deeper than its cap, an eager read above its element limit, tables or a model's arrays above the budget they share, a chunk larger than it decodes, a chunk grid larger than it indexes, more chunks than one read may touch, more rows than a selection scans, or `where` nested past its cap |
 | E27 | on appending, a source whose `portion_marking` is not the destination's (§11.5); a refusal, never a finding of validation |
 
@@ -984,7 +997,7 @@ Errors make a file invalid; warnings are reported and the file is accepted.
 | W5 | something this version does not define (an attribute, group, role or statistic word), reported and ignored, or read as a plain object (§17) |
 | W6 | a chunk larger than §11.4's default |
 | W7 | a fixed-length string dataset wider than its longest element |
-| W8 | `created` not an ISO 8601 UTC timestamp in the form of §8 |
+| W8 | `created` not an ISO 8601 UTC timestamp in the form of §8, or a date or time that does not exist |
 | W9 | two rows of one run at the same time (decidable with `run_group`) |
 | W10 | a negative `std` |
 | W11 | an array whose values were not checked because it holds more than 2²⁶ (67108864) values, the reference validator's limit |
@@ -1098,8 +1111,8 @@ Each of these is the simpler of the choices considered.
 13. **Constants may be int64** as well as floating point.
 14. **Persistent free-space management and a 512-entry cap on leading
     chunks**, so a file appended one run at a time, even reopened each
-    time, stays the size of its data (measured: 20 columns and 3000
-    single-row appends, each reopening the file, give 0.49 MB, against
+    time, stays within a few times the size of its data (measured: 20 columns and 3000
+    single-row appends, each reopening the file, give 0.5 to 1.3 MB, against
     32 MB without).
 15. **An array is its own kind of input, with its own role words.** A
     parameter with a second axis would read, to a library that knows only

@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -145,6 +146,10 @@ struct Schema {
   std::map<std::string, std::vector<std::string>> tables;   // name -> entries
   Mesh mesh;
   std::vector<Model> models;
+  // By concept path, what other programs' conventions say of stored numbers
+  // that are then not the values: reads refuse them.
+  std::set<std::string> packed;             // scale_factor, add_offset
+  std::map<std::string, AttrValue> fills;   // _FillValue, or netCDF's own
 
   const Parameter* parameter(const std::string& name) const;
   const Array* array(const std::string& name) const;

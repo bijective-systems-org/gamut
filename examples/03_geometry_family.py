@@ -5,8 +5,11 @@ k is the same place on every member (a correspondence, which a mapping or
 morphing tool builds for real geometry). Each member is run at several circulations. The
 coordinates are stored once per member; fields stay one block of runs x
 nodes, comparable node by node across the whole family. The MATLAB, Julia
-and C++ examples family are the same program and print the same lines.
+and C++ examples family are the same program and print the same lines, but
+for the last part, which copies the family to a new file with one more field.
 """
+import numpy as np
+
 import gamut
 from _cylinder import pressure, ring
 
@@ -37,3 +40,21 @@ with gamut.open("family.gamut") as study:
     print("cp at the first node, run by run:", " ".join(f"{v:.2f}" for v in cp))
     test = study.select("split == test")
     print("held out for testing:", len(test), "runs of", ", ".join(sorted(set(study.get_label("member", rows=test)))))
+
+with gamut.open("family.gamut") as old, \
+        gamut.create("family_speed.gamut", writer="example family", mesh="shared", per="group:member",
+                     coordinates={"units": old.describe("coordinates")["units"], "axes": 2},
+                     labels={name: {"role": old.describe(name)["role"], "categories": old.categories(name)}
+                             for name in old.names("labels")},
+                     generalisation_group="member",
+                     parameters={"gamma": {"units": "m2 s-1", "role": "condition"}},
+                     fields={"cp": {"units": "1", "at": "node"},
+                             "speed": {"units": "m s-1", "at": "node"}}) as new:
+    points = [old.get_points(row=row) for row in range(old.row_count)]
+    cp = old.get_field("cp")
+    new.set_mesh(cells=old.get_cells(), n_nodes=len(points[0]))
+    new.add_runs(old.table(), points=points,
+                 fields={"cp": cp, "speed": np.sqrt(np.maximum(1 - cp, 0))})
+with gamut.open("family_speed.gamut") as study:
+    print(study.row_count, "runs with", " and ".join(study.names("node_fields")))
+    print(f"fastest flow on a wide cylinder: {study.get_field('speed', rows=test).max():.2f} m/s")

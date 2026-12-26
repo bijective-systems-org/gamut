@@ -58,6 +58,14 @@ loop collected one struct per run, `r(k).alpha = ...`, give
 `addRuns(struct2table(r))`, with each run's array as a row. A struct array
 is refused, because reading a field of it gives the first run alone.
 
+An array is runs × length and a field runs × sites, each run's values in
+one row. Values kept on a grid, runs × nx × ny, are refused, because the
+order of a grid's values and that of the points must agree. If nx varies
+fastest along your points, give `reshape(p, size(p, 1), [])`. If ny does,
+give `reshape(permute(p, [1 3 2]), size(p, 1), [])`. On a shared mesh
+`addRun` takes one run's nx × ny values as `p(:)` lists them, nx fastest. `'points'`, `'cells'` and `'meshLabels'` are cell
+arrays with one entry per run.
+
 `addRun` returns a single row id. `addRuns` returns a row vector with one
 id per run. Both use `int64`, just like `getRowIds`. Keep that type to
 preserve distinct ids above 2^53.

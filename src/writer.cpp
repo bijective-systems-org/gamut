@@ -30,7 +30,7 @@ namespace {
 // A number given as text, as a spreadsheet's cell often is ("4.0").
 std::string given_text(const std::string& name, const char* kind,
                        const std::vector<std::string>& names) {
-  return name + " is a " + kind + ", which takes numbers, and was given text" +
+  return name + " is " + with_article(kind) + ", which takes numbers, and was given text" +
          (names.empty() ? std::string() : " (\"" + names.front() + "\")") +
          "; convert it to a number first";
 }
@@ -403,6 +403,7 @@ std::unique_ptr<Writer> Writer::create(const std::string& path,
          "a changing mesh changes per run or per group, never fixed");
   }
   need(valid_utf8(writer_name), "E3", "writer is not valid UTF-8");
+  need(!path.empty(), "", "the path of the new file is empty");
   std::unique_ptr<Writer> w(new Writer());
   // The whole path now: the file made here is the one removed if it cannot
   // be finished, wherever the program's current folder is by then.
@@ -508,15 +509,38 @@ std::unique_ptr<Writer> Writer::open_append(const std::string& path,
           info.chunk[0], static_cast<std::int64_t>(info.shape[0]));
     };
     const Schema& s = w->schema_;
-    // A scale an append extends is as long as its data (E19): one that is not
+    // Every scale says how long its dimension is (E19).
+    const auto scale_info = [&](const std::string& p) {
+      const DsetInfo info = f.dataset_info(p, false);
+      need(!info.is_dataset || !info.shape.empty(), "E19",
+           "\"" + p + "\" is a scalar, which gives its dimension no length, so no runs can be added to "
+           "the file");
+      return info;
+    };
+    const auto says = [&](const std::string& p, const DsetInfo& info, std::int64_t length,
+                          const std::string& data) {
+      need(info.shape.empty() || static_cast<std::int64_t>(info.shape[0]) == length, "E19",
+           "\"" + p + "\" says " + std::to_string(info.shape.empty() ? 0 : info.shape[0]) + " and " +
+               data + " hold " + std::to_string(length));
+    };
+    const auto extends = [&](const std::string& p, const DsetInfo& info) {
+      need(info.shape.size() <= 1, "E25",
+           "\"" + p + "\" is a coordinate variable with " + std::to_string(info.shape.size()) +
+               " axes, whose values an append cannot extend, so this file is read-only; extract makes a "
+               "copy without them that runs can be added to");
+      growable(p, info, {});
+    };
+    // A scale an append extends is as long as its data: one that is not
     // would be cut back, which takes HDF5 as long as the length claims.
     auto growable_scale = [&](const std::string& p, std::int64_t length, const std::string& data) {
-      const DsetInfo info = f.dataset_info(p, false);
-      growable(p, info, {});
+      const DsetInfo info = scale_info(p);
+      if (info.shape.size() > 1) says(p, info, length, data);
+      extends(p, info);
       f.need_scale(p);
-      need(static_cast<std::int64_t>(info.shape[0]) == length, "E19",
-           "\"" + p + "\" says " + std::to_string(info.shape[0]) + " and " + data + " hold " +
-               std::to_string(length));
+      says(p, info, length, data);
+    };
+    const auto fixed_scale = [&](const std::string& p, std::int64_t length, const std::string& data) {
+      says(p, scale_info(p), length, data);   // one that is missing is left to validate
     };
     const auto along = [&](const std::string& p) {
       const DsetInfo info = f.dataset_info(p, false);
@@ -537,6 +561,11 @@ std::unique_ptr<Writer> Writer::open_append(const std::string& path,
       growable(p, f.dataset_info(p, false), {});
       growable_scale("/category_" + kv.first, along(p), "the names of " + p.substr(1));
     }
+    if (!s.mesh.kind.empty()) fixed_scale("/mesh/axis", s.mesh.axes, "the coordinates' points");
+    if (s.mesh.kind == "shared" && f.exists("/mesh/cell_types")) {
+      fixed_scale("/mesh/cell_plus_one", along("/mesh/cell_offsets"), "the cell offsets");
+      fixed_scale("/mesh/index", along("/mesh/cell_connectivity"), "the cells");
+    }
     // The mesh scales flush() extends, whatever datasets use them; those of the
     // values of a changing mesh are checked below.
     if (s.mesh.kind == "shared" && !s.mesh.per_group().empty()) {
@@ -545,12 +574,12 @@ std::unique_ptr<Writer> Writer::open_append(const std::string& path,
     if (s.mesh.kind == "changing") {
       growable_scale("/mesh/instance_plus_one", along("/mesh/instance_nodes"), "the instances' starts");
       growable_scale("/mesh/node", along("/mesh/coordinates"), "the coordinates");
-      growable("/mesh/node_value", f.dataset_info("/mesh/node_value", false), {});
+      extends("/mesh/node_value", scale_info("/mesh/node_value"));
       if (f.exists("/mesh/cell_types")) {
         growable_scale("/mesh/cell", along("/mesh/cell_types"), "the cell types");
         growable_scale("/mesh/cell_plus_one", along("/mesh/cell_offsets"), "the cell offsets");
         growable_scale("/mesh/index", along("/mesh/cell_connectivity"), "the cells");
-        growable("/mesh/cell_value", f.dataset_info("/mesh/cell_value", false), {});
+        extends("/mesh/cell_value", scale_info("/mesh/cell_value"));
       }
     }
     resume("/row");
@@ -567,9 +596,12 @@ std::unique_ptr<Writer> Writer::open_append(const std::string& path,
       // Runs added by a library that does not know arrays left this one
       // short; adding more would put its rows against other runs (E5).
       need(x.stored_rows == s.rows && x.length >= 1, "E5", array_rows_message(x, s.rows), x.name);
+      fixed_scale(array_scale(x.name), x.length, "the runs of " + x.name);
       resume(root(x.name), {static_cast<hsize_t>(x.length)});
     }
-    for (const auto& x : s.labels) resume_rows(root(x.name));
+    for (const auto& x : s.labels) {
+      resume_rows(root(x.name));
+    }
     for (auto& r : w->schema_.results) {
       if (r.where == "scalar") resume_rows(root(r.name));
       else if (s.mesh.kind == "shared") {
@@ -1564,6 +1596,31 @@ void Writer::check_table_budget(const std::map<std::string, std::vector<std::str
        path);
 }
 
+void Writer::check_codes(const std::string& table) {
+  // Those of the file as it was opened to append, once; this session's are checked as they come.
+  if (session_ == nullptr || !checked_codes_.insert(table).second) return;
+  const auto entries = static_cast<std::int64_t>(schema_.tables.at(table).size());
+  constexpr std::int64_t block = std::int64_t(1) << 16;
+  std::vector<std::int64_t> codes;
+  for (const auto& x : schema_.labels) {
+    if (x.category != table) continue;
+    const auto stored = pending_.find(root(x.name));
+    const std::int64_t rows = stored == pending_.end() ? 0 : stored->second->on_disk;
+    for (std::int64_t a = 0; a < rows; a += block) {
+      codes.resize(static_cast<std::size_t>(std::min(rows - a, block)));
+      file_->read(root(x.name), DType::Int64, {Selection::range(a, a + static_cast<std::int64_t>(codes.size()))},
+                  codes.data(), codes.size() * 8);
+      for (std::size_t i = 0; i < codes.size(); ++i) {
+        if (codes[i] >= 0 && codes[i] < entries) continue;
+        checked_codes_.erase(table);
+        throw Error("E9", x.name + ": row " + std::to_string(a + static_cast<std::int64_t>(i)) +
+                              " (counting from 0) has code " + std::to_string(codes[i]) + ", outside its table, so "
+                              "runs with new names cannot be added to this file", x.name);
+      }
+    }
+  }
+}
+
 void Writer::grow_table(const std::string& table, const std::vector<std::string>& added) {
   if (added.empty()) return;
   File& f = *file_;
@@ -1693,6 +1750,8 @@ void Writer::give_up() {
   closed_ = true;
   failure_ = "out of memory";   // stays when there is none for the rest
   pending_.clear();
+  std::string left;   // of the file, for the message
+  if (created_) left = file_->discard(path_);
   file_.reset();
   session_.reset();   // an append's copy goes and the file stays as it was
   std::string rule, path, why = "cannot write the file (no space left on the device?)";
@@ -1711,7 +1770,7 @@ void Writer::give_up() {
       if (!unwritten) why = e.what();
     }
   }
-  failure_ = why + "; " + (created_ ? removed(path_) : "\"" + path_ + "\" is unchanged");
+  failure_ = why + "; " + (created_ ? left : "\"" + path_ + "\" is unchanged");
   throw Error(rule, failure_, path);
 }
 
@@ -1726,16 +1785,22 @@ std::int64_t Writer::writing(Step step) {
     throw;
   }
   if (file_ && file_->failed()) give_up();
+  added_ = true;   // what adds nothing puts it back
   return result;
 }
 
 std::int64_t Writer::add_runs(const Batch& batch, bool check_only) {
-  return writing([&] { return commit(batch, check_only); });
+  const bool before = added_;
+  const std::int64_t result = writing([&] { return commit(batch, check_only); });
+  if (check_only || batch.runs == 0) added_ = before;
+  return result;
 }
 
 void Writer::flush() {
   need_own_process();
+  const bool before = added_;
   writing([&] { write_pending(); return 0; });
+  added_ = before;
 }
 
 void Writer::close() {
@@ -2060,6 +2125,9 @@ std::int64_t Writer::commit(const Batch& batch, bool check_only) {
     throw Error("E2", given_text(kv.first, "result", kv.second), kv.first);
   }
   check_table_budget(added, "categories");
+  for (const auto& kv : added) {
+    if (!kv.second.empty()) check_codes(kv.first);
+  }
   // the guard puts back what was resolved
   if (check_only) return new_ids ? static_cast<std::int64_t>(next_id_) : batch.ids.front();
   // --- write -----------------------------------------------------------------
@@ -2404,17 +2472,31 @@ void Writer::abandon(bool remove) {
   }
   closed_ = true;
   pending_.clear();
+  if (remove && created_ && file_) (void)file_->discard(path_);
   file_.reset();
   session_.reset();   // the copy goes and the file stays as it was
-  if (remove && created_) removed(path_);
+}
+
+void Writer::publish() {
+  std::string note;
+  try {
+    note = session_->publish(added_);
+  } catch (const Error& e) {
+    if (session_->ended()) {   // another program changed the file: closing again cannot help
+      session_.reset();
+      closed_ = true;
+      failure_ = e.what();
+    }
+    throw;
+  }
+  session_.reset();
+  closed_ = true;
+  if (!note.empty()) throw Error("", note);
 }
 
 void Writer::finish() {
   if (finished_) {   // a rename that failed before: tried again
-    const std::string note = session_->publish();
-    session_.reset();
-    closed_ = true;
-    if (!note.empty()) throw Error("", note);
+    publish();
     return;
   }
   // Checked before anything is written, so a refused close can be fixed
@@ -2467,14 +2549,11 @@ void Writer::finish() {
   file_->close();
   file_.reset();
   halfway_ = false;
-  std::string note;
   if (session_) {
     finished_ = true;
-    note = session_->publish();
-    session_.reset();
+    publish();
   }
   closed_ = true;
-  if (!note.empty()) throw Error("", note);
 }
 
 }  // namespace internal

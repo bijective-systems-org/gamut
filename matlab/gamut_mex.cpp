@@ -193,6 +193,26 @@ void real_only(const mxArray* a, const std::string& what, const char* rule) {
   }
 }
 
+// The core takes the values in C order, which gives a run's values on a grid,
+// runs x nx x ny, to other sites than X(:) lists: each run's are one row.
+void one_row_each(const mxArray* a, const std::string& what) {
+  const mwSize* d = mxGetDimensions(a);
+  int wide = 0;
+  std::string size = std::to_string(d[0]);
+  for (mwSize i = 1; i < mxGetNumberOfDimensions(a); ++i) {
+    if (d[i] > 1) ++wide;
+    size += " x " + std::to_string(d[i]);
+  }
+  if (wide > 1) {
+    std::string turned = "1";
+    for (mwSize i = mxGetNumberOfDimensions(a); i > 1; --i) turned += " " + std::to_string(i);
+    throw Refusal{"gamut:E5", what + ": the values are " + size + "; give each run's in one row, in the order of the " +
+                                  "sites. Where a grid's first axis varies fastest along them, that is " +
+                                  "reshape(values, size(values, 1), []); where its last one does, " +
+                                  "reshape(permute(values, [" + turned + "]), size(values, 1), [])"};
+  }
+}
+
 // One int64 value, read only when there is exactly one.
 int64_t one_int64(const mxArray* v) {
   if (mxGetNumberOfElements(v) != 1) usage("an int64 value is one number");
@@ -818,7 +838,7 @@ static void dispatch(int nlhs, mxArray* plhs[], int nrhs, const mxArray* prhs[])
                                 static_cast<int>(scalar(arg(3), "shuffle")), &e),
           e);
   } else if (cmd == "set_threads") {
-    check(gamut_set_threads(file(arg(1)), static_cast<int>(scalar(arg(2), "threads")), &e), e);
+    check(gamut_set_threads(file(arg(1)), whole_int(arg(2), "threads"), &e), e);
   } else if (cmd == "validate") {
     gamut_report* r = nullptr;
     check(gamut_validate(text(arg(1), "path").c_str(), &r, &e), e);
@@ -941,6 +961,7 @@ static void dispatch(int nlhs, mxArray* plhs[], int nrhs, const mxArray* prhs[])
             (mxIsNumeric(v) ? "; convert them with double or int64" : ""));
     }
     real_only(v, name, "gamut:E4");
+    one_row_each(v, name);
     std::vector<int64_t> dims;
     const auto bytes = to_c_order(v, mxGetNumberOfDimensions(v), &dims);
     // A vector, row or column, is flat; anything else has a first axis.
@@ -1063,9 +1084,11 @@ static void dispatch(int nlhs, mxArray* plhs[], int nrhs, const mxArray* prhs[])
     const mxArray* v = arg(3);
     const int code = dtype_code(mxGetClassID(v));
     if (code < 0 || mxIsLogical(v) || mxIsComplex(v) || mxIsSparse(v)) usage("values are real full numeric");
+    const std::string name = text(arg(2), "name");
+    one_row_each(v, name);
     std::vector<int64_t> dims;
     const auto bytes = to_c_order(v, mxGetNumberOfDimensions(v), &dims);
-    check(gamut_evaluation_array(evaluation(arg(1)), text(arg(2), "name").c_str(), code, bytes.data(),
+    check(gamut_evaluation_array(evaluation(arg(1)), name.c_str(), code, bytes.data(),
                                  static_cast<int64_t>(mxGetDimensions(v)[0]),
                                  static_cast<int64_t>(mxGetNumberOfElements(v)), &e),
           e);

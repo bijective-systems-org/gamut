@@ -990,9 +990,11 @@ Each row label keeps its code width, category order and role. A time
 input names its run group when one was given. The study retains its
 generalization group. Each source dictionary must have its label's
 name and meet the [dictionary limits](SPEC.md#252-row-labels-and-groups).
-A category may hold only ASCII letters, digits, `_`, `-`, `.` and `+`, so one
-with a space or `/`, such as `k-omega SST`, blocks migration. A title,
-license, source description and references can travel with the table.
+A category may hold only ASCII letters, digits, `_`, `-`, `.` and `+`,
+and starts with a letter, a digit or `_`. A row or mesh label with any
+other name in its table, such as `k-omega SST`, `a/b` or `-5`, blocks
+migration, even if no row uses the name. A title, license, source
+description and references can travel with the table.
 
 Public notes in `/notes` retain each key and its text, int64 or float64
 value within the [limits](SPEC.md#keyed-public-notes). Empty text
@@ -1115,7 +1117,7 @@ redirection can overwrite an existing file.
 
 ## Not available
 
-The 2.3.2 packages do not include `gamut/2`. It has no VTK conversion.
+Packages before 3.0 do not include `gamut/2`. It has no VTK conversion.
 It reads whole files and writes new files. Compression, in-place updates
 and automatic transfer of `gamut/1` files are unavailable. A file from an
 earlier development build is refused. Ask the producer for a model contract

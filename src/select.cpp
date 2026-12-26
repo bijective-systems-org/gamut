@@ -84,21 +84,52 @@ bool is_op(const std::string& w) {
   return w == "==" || w == "!=" || w == "<" || w == "<=" || w == ">" || w == ">=";
 }
 
-// An optional sign and decimal digits. *beyond is 1 above int64's range, -1
-// below it, and 0 when *out holds the value.
-bool integer(const std::string& w, std::int64_t* out, int* beyond) {
-  const std::size_t start = !w.empty() && (w[0] == '-' || w[0] == '+') ? 1 : 0;
-  if (start == w.size()) return false;
-  for (std::size_t k = start; k < w.size(); ++k) {
-    if (!std::isdigit(static_cast<unsigned char>(w[k]))) return false;
+// A decimal number against int64, exactly: a double would round it past 2^53.
+struct Decimal {
+  std::int64_t whole = 0;   // its whole part, toward zero
+  int rest = 0;             // the sign of what is left, 0 for nothing
+  int beyond = 0;           // 1 above int64's range, -1 below it
+
+  // -1, 0 or 1, as x is below, at or above the number.
+  int compared(std::int64_t x) const {
+    if (beyond != 0) return -beyond;
+    return x < whole ? -1 : x > whole ? 1 : -rest;
   }
-  errno = 0;
-  char* end = nullptr;
-  const long long v = std::strtoll(w.c_str(), &end, 10);
-  if (end == nullptr || *end != '\0') return false;
-  *beyond = errno == ERANGE ? (w[0] == '-' ? -1 : 1) : 0;
-  *out = static_cast<std::int64_t>(v);
-  return true;
+};
+
+// `w` is a number by `number`, below.
+Decimal decimal(const std::string& w) {
+  const int sign = w[0] == '-' ? -1 : 1;
+  const std::size_t e = w.find_first_of("eE");
+  std::string digits;
+  std::int64_t power = 0;   // the digits are times this power of ten
+  if (e != std::string::npos) {
+    // One past any text's length is as good as a larger one.
+    const std::int64_t most = std::int64_t(1) << 40;
+    power = std::clamp<std::int64_t>(std::strtoll(w.c_str() + e + 1, nullptr, 10), -most, most);
+  }
+  bool point = false;
+  for (const char c : w.substr(0, e)) {
+    if (c == '.') point = true;
+    if (!std::isdigit(static_cast<unsigned char>(c))) continue;
+    if (point) --power;
+    if (c != '0' || !digits.empty()) digits += c;
+  }
+  Decimal out;
+  if (digits.empty()) return out;
+  const std::int64_t places = static_cast<std::int64_t>(digits.size()) + power;   // before the point
+  const std::size_t kept = places <= 0 ? 0 : std::min(digits.size(), static_cast<std::size_t>(places));
+  if (digits.find_first_not_of('0', kept) != std::string::npos) out.rest = sign;
+  if (places > 19) {
+    out.beyond = sign;
+  } else if (places > 0) {
+    std::string whole = (sign < 0 ? "-" : "") + digits.substr(0, kept);
+    whole.append(static_cast<std::size_t>(places) - kept, '0');
+    errno = 0;
+    out.whole = std::strtoll(whole.c_str(), nullptr, 10);
+    if (errno == ERANGE) out.beyond = sign;
+  }
+  return out;
 }
 
 bool number(const std::string& w, double* out) {
@@ -253,22 +284,19 @@ class Parser {
       throw Error("", "where: " + name.text + " compares with a number, and \"" + value.text +
                           "\" is not one");
     }
-    // An int64 column against an integer literal compares exactly: as doubles,
-    // values above 2^53 that differ would compare equal.
+    // An int64 column compares exactly: as doubles, values above 2^53 that
+    // differ would compare equal.
     const DType dtype = s.parameter(name.text) ? s.parameter(name.text)->dtype
                                                : s.result(name.text)->dtype;
-    std::int64_t iv = 0;
-    int beyond = 0;
-    if (dtype == DType::Int64 && integer(value.text, &iv, &beyond)) {
+    if (dtype == DType::Int64) {
+      const Decimal literal = decimal(value.text);
       for (std::int64_t a = 0; a < rows_; a += block) {
         const std::int64_t b = std::min(rows_, a + block);
         std::vector<std::int64_t> col(static_cast<std::size_t>(b - a));
         r_.read(name.text, Selection::range(a, b), all, DType::Int64, col.data(),
                 col.size() * 8);
         for (std::int64_t i = a; i < b; ++i) {
-          const std::int64_t x = col[static_cast<std::size_t>(i - a)];
-          // How x compares with the literal; one outside int64 is beyond every x.
-          const int c = beyond != 0 ? -beyond : x < iv ? -1 : x > iv ? 1 : 0;
+          const int c = literal.compared(col[static_cast<std::size_t>(i - a)]);
           out[static_cast<std::size_t>(i)] = op == "==" ? c == 0 : op == "!=" ? c != 0
                                              : op == "<"  ? c < 0  : op == "<=" ? c <= 0
                                              : op == ">"  ? c > 0  : c >= 0;

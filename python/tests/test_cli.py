@@ -7,15 +7,17 @@ import csv
 import errno
 import json
 import os
+import signal
 import subprocess
 import sys
+import time
 
 import numpy as np
 import pytest
 
 import gamut
 from gamut import _study, cli
-from _model_types import legacy_nearest
+from _model_types import Stored, legacy_nearest
 
 
 def run(capsys, *argv):
@@ -751,6 +753,47 @@ def test_integers_in_the_runs_csv_are_kept_or_refused(tmp_path, capsys):
         assert f.get_parameter("a").tolist() == [2.0**60, 0.0] * 2 and f.get_scalar("y")[:2].tolist() == [100, 1000]
 
 
+def test_a_number_float64_cannot_hold_is_refused_and_inf_kept(tmp_path, capsys):
+    doc = {"writer": "t", "parameters": {"a": "1"}, "scalars": {"y": {"units": "1", "precision": "float32"}}}
+    target = tmp_path / "s.gamut"
+    code, problems = _build(tmp_path, capsys, "d", doc, f"a,y\n1,1e400\n-1e400,1\n{10**400},1\n", target)
+    assert code == 1 and [p.split(" is ")[1] for p in problems] == ["outside float64's range"] * 3
+    assert problems[0].startswith("runs line 2, column y: E4: 1e400") and \
+        problems[1].startswith("runs line 3, column a: E4: -1e400")
+    assert _build(tmp_path, capsys, "d", doc, "a,y\ninf,1\n1,-Infinity\n", target) == (0, [])
+    with gamut.open(str(target)) as f:
+        assert f.get_parameter("a").tolist() == [np.inf, 1.0] and f.get_scalar("y").tolist() == [1.0, -np.inf]
+
+    text = '{"writer": "t", "runs": "d.csv", "parameters": {"a": "1"}, "constants": {"c": [%s, "m"]}}'
+    for number, status in (("1e400", 1), (str(-10**400), 1), ("Infinity", 0)):
+        (tmp_path / "c.json").write_text(text % number)
+        (tmp_path / "d.csv").write_text("a\n1\n")
+        code, _, err = run(capsys, "build", str(tmp_path / "c.json"), "-o", str(tmp_path / "c.gamut"))
+        assert code == status and (not status or "c is " in err and "outside float64's range" in err), err
+
+
+@pytest.mark.parametrize("section, spec", [
+    ("labels", "bool"), ("labels", {"role": "boolean"}), ("labels", True),
+    ("parameters", {"units": "1", "dtype": "bool"}), ("scalars", {"units": "1", "precision": "bool"})])
+def test_a_true_or_false_value_is_said_to_be_a_label_of_two_categories(tmp_path, capsys, section, spec):
+    doc = {"writer": "t", "parameters": {"a": "1"}}
+    doc[section] = {**doc.get(section, {}), "ok": spec}
+    target = tmp_path / "s.gamut"
+    code, problems = _build(tmp_path, capsys, "d", doc, "a,ok\n1,true\n2,false\n", target)
+    advice = '{"categories": ["false", "true"]}'
+    assert code == 1 and len(problems) == 1 and problems[0].endswith(advice)
+    doc = {"writer": "t", "parameters": {"a": "1"}, "labels": {"ok": json.loads(advice)}}
+    assert _build(tmp_path, capsys, "d", doc, "a,ok\n1,true\n2,false\n", target) == (0, [])
+
+
+def test_an_array_beside_a_scalar_in_a_csv_is_refused_by_its_name(tmp_path, capsys):
+    p = str(tmp_path / "a.gamut")
+    with gamut.create(p, writer="t", arrays={"wall": {"units": "K", "length": 2}}, scalars={"y": "1"}) as s:
+        s.add_run({"wall": [1.0, 2.0], "y": 3.0})
+    code, _, err = run(capsys, "get", p, "y", "wall", "-o", str(tmp_path / "o.csv"))
+    assert code == 2 and "wall has many values per row" in err and "field" not in err
+
+
 def test_int64_values_reach_the_outputs_exactly(tmp_path, capsys):
     p, big = str(tmp_path / "i.gamut"), 2**53 + 1
     with gamut.create(p, writer="t", parameters={"a": "1"}, constants={"seed": (big, "1")},
@@ -881,7 +924,7 @@ def test_append_takes_the_files_a_wildcard_names(tmp_path, capsys, monkeypatch, 
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(os, "name", "nt")
     code, out, err = run(capsys, "append", "study.gamut", pattern.replace("/", os.sep))
-    assert code == 0 and "appended 3 runs from 2 files" in out, err
+    assert code == 0 and "appended 3 runs from 2 files to" in out, err
     with gamut.open("study.gamut") as s:
         assert s.get_parameter("a").tolist() == [9.0, 0.0, 1.0, 2.0]      # in the order of their names
     code, _, err = run(capsys, "append", "study.gamut", "other/*.gamut")
@@ -950,7 +993,8 @@ def test_an_output_that_cannot_be_written_is_named_as_given(tmp_path, capsys, mo
     monkeypatch.setattr(cli, "_write", full)
     out = str(tmp_path / "x.npy")
     code, _, err = run(capsys, "get", m, "x", "-o", out)
-    assert code == 2 and err == f"error: {out}: 400 requested and 0 written\n"
+    assert code == 2 and err == (f"error: {out}: not written whole, no space left on the device? "
+                                 "(400 requested and 0 written)\n")
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX permissions and links")
@@ -1036,6 +1080,112 @@ sys.exit(cli.main())
         assert r.row_count == 3
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="sends signals")
+@pytest.mark.parametrize("name", ["SIGTERM", "SIGINT"])
+def test_a_long_extraction_ends_at_once_and_leaves_nothing(tmp_path, name):
+    """It went on to its end, and a job killed meanwhile left part of a file."""
+    p, out = str(tmp_path / "p.gamut"), str(tmp_path / "out.gamut")
+    with gamut.create(p, writer="t", parameters={"a": {"units": "1"}}) as s:
+        s.add_runs({"a": np.arange(3.0)})
+    script = f"""
+import atexit, ctypes, os, signal, sys, threading
+from gamut import cli
+atexit.register(print, "ended around the thread", file=sys.stderr)     # HDF5 closes under it: a crash
+def long(src, dst, rows):
+    open(dst, "wb").close()
+    threading.Timer(0.2, os.kill, (os.getpid(), signal.{name})).start()
+    ctypes.CDLL(None).sleep(60)                   # one call, as the core's is
+cli.gamut_extract = long
+sys.argv[1:] = ["get", {p!r}, "-o", {out!r}]
+sys.exit(cli.main())
+"""
+    began = time.monotonic()
+    done = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, env=dict(os.environ))
+    assert time.monotonic() - began < 30
+    assert done.returncode == (-signal.SIGTERM if name == "SIGTERM" else 130), done.stderr
+    assert done.stderr == ("" if name == "SIGTERM" else "interrupted\n") and os.listdir(tmp_path) == ["p.gamut"]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="sends signals")
+@pytest.mark.parametrize("name", ["SIGTERM", "SIGINT"])
+@pytest.mark.parametrize("ext", ["csv", "npy", "npz"])
+def test_an_output_in_the_making_is_not_taken_for_one(tmp_path, name, ext):
+    """A program that reads every *.csv read half a table, which a stopped job left for good."""
+    p, out = str(tmp_path / "p.gamut"), str(tmp_path / f"out.{ext}")
+    with gamut.create(p, writer="t", parameters={"a": {"units": "1"}}) as s:
+        s.add_runs({"a": np.arange(3.0)})
+    script = f"""
+import os, pathlib, signal, sys
+from gamut import cli
+write = cli._write
+def stopped(path, *args):
+    write(path, *args)
+    folder = pathlib.Path({str(tmp_path)!r})
+    print(sorted(x.name for x in folder.iterdir()), list(folder.glob("*.{ext}")), flush=True)
+    os.kill(os.getpid(), signal.{name})
+cli._write = stopped
+sys.argv[1:] = ["get", {p!r}, "a", "-o", {out!r}]
+sys.exit(cli.main())
+"""
+    done = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, env=dict(os.environ))
+    assert done.returncode == (-signal.SIGTERM if name == "SIGTERM" else 130), done.stderr
+    assert f"['.out.{ext}." in done.stdout and done.stdout.endswith(" []\n"), done.stdout
+    assert os.listdir(tmp_path) == ["p.gamut"]
+
+
+def test_info_gives_ranges_with_the_digits_they_have(tmp_path, capsys):
+    p, m = str(tmp_path / "p.gamut"), str(tmp_path / "m.gamut")
+    whole = {"units": "1", "dtype": "int64"}
+    with gamut.create(p, writer="t", parameters={"seed": whole, "id": whole, "p": "Pa", "t": "s", "a": "1"},
+                      arrays={"w": {**whole, "length": 2}}, scalars={
+                          "y": "1", "y_hi": {"units": "1", "of": "y", "statistic": "quantile", "q": 0.99999999}}) as s:
+        s.add_runs({"seed": [20260101, 20260131], "id": [2**53 + 1, 2**53 + 3], "p": [101325.6] * 2,
+                    "t": [1735084801.25, 1735084900], "a": [0.1 + 0.2, 1e-7], "w": [[2**53 + 1, 0], [1, 2]],
+                    "y": [1.0, 2.0], "y_hi": [1.0, 2.0]})
+    _, out, _ = run(capsys, "info", p)
+    for shown in ("seed [1] 20260101 to 20260131", "id [1] 9007199254740993 to 9007199254740995", "p [Pa] 101325.6,",
+                  "t [s] 1735084801.25 to 1735084900", "a [1] 1e-07 to 0.3,", "w [1] (2 values) 0 to 9007199254740993",
+                  "99.999999% quantile"):
+        assert shown in out
+    doc = json.loads(run(capsys, "info", p, "--json")[1])
+    ranges = {x["name"]: x["range"] for x in doc["parameters"] + doc["arrays"]}
+    assert ranges["id"] == [2**53 + 1, 2**53 + 3] and ranges["w"] == [0, 2**53 + 1]
+    assert ranges["a"] == [1e-7, 0.1 + 0.2] and ranges["t"] == [1735084801.25, 1735084900.0]
+
+    with gamut.create_model(m, writer="t", parameters={"x": {"units": "K", "lower": 299.99999, "upper": 300.0000001},
+                                                       "n": {**whole, "lower": 2, "upper": 20260131}},
+                            scalars={"y": {"units": "1", "model": "m", "output": "y"}}) as f:
+        f.add_model("m", Stored("t.data", {"k": 1}), ["x", "n"])
+    _, out, _ = run(capsys, "info", m)
+    assert "x [K] 299.99999 to 300.0000001" in out and "n [1] 2 to 20260131" in out
+
+
+def test_names_may_stand_on_both_sides_of_an_option(tmp_path, capsys):
+    p = str(tmp_path / "p.gamut")
+    with gamut.create(p, writer="t", parameters={"a": "1", "b": "1"}) as s:
+        s.add_run({"a": 1.0, "b": 2.0})
+    out = ["-o", str(tmp_path / "x.csv")]
+    assert run(capsys, "get", p, "a", "--where", "a > 0", "b", *out)[0] == 0
+    code, said, _ = run(capsys, "get", p, "a", "--rows", "0", "b", "--json", "--force", *out)
+    assert code == 0 and json.loads(said)["names"] == ["a", "b"]
+    with pytest.raises(SystemExit):
+        cli.main(["get", p, "a", "--nowhere", *out])
+    assert "unrecognized arguments: --nowhere\n" in capsys.readouterr().err
+    assert run(capsys, "get", p, "--where", "a > 0", "a", "b", "--force", *out)[0] == 0
+
+
+def test_an_output_may_have_the_longest_name(tmp_path, capsys):
+    p, out = str(tmp_path / "p.gamut"), tmp_path / f"{'n' * 251}.csv"
+    with gamut.create(p, writer="t", parameters={"a": {"units": "1"}}) as s:
+        s.add_run({"a": 1.0})
+    try:
+        out.write_text("")
+    except OSError:
+        pytest.skip("this disk takes no name of 255 characters")
+    assert run(capsys, "get", p, "a", "-o", str(out), "--force")[0] == 0
+    assert out.read_text().splitlines() == ["row,a", "0,1.0"]
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="sends SIGINT")
 @pytest.mark.parametrize("ignored", [False, True])
 def test_an_interrupted_append_of_a_document_adds_no_runs(tmp_path, ignored):
@@ -1107,7 +1257,13 @@ def test_an_interrupted_append_of_a_document_says_the_runs_were_added(tmp_path, 
         monkeypatch.setattr(_study, "call", call)
         with gamut.open(p) as r:
             assert (code, r.row_count) == (130, runs)
-        assert ("2 rows were already added" in err) is (runs == 3), err
+        assert ("2 rows were already added" in err) is (runs == 3) and err.count("already") <= 1, err
+
+    # A build leaves no file, so it does not say that the file has the runs.
+    (tmp_path / "d.json").write_text(json.dumps({"writer": "t", "parameters": {"a": "1"}, "runs": "r.csv"}))
+    monkeypatch.setattr(_study, "call", interrupted("gamut_batch_commit"))
+    code, _, err = run(capsys, "build", str(tmp_path / "d.json"), "-o", str(tmp_path / "new.gamut"))
+    assert code == 130 and err.strip() == "interrupted" and not (tmp_path / "new.gamut").exists()
 
 
 def test_a_report_goes_to_any_object_that_can_be_written_to(tmp_path, monkeypatch, capsys):

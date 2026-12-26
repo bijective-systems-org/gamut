@@ -28,7 +28,7 @@ where they are made, not when someone else opens the file.
 ```console
 $ gamut validate polar.gamut
 no errors, 3 warnings
-  W2 status: 1 row is not converged (1 failed), the first row 17 (counting from 0); tools that train on the file skip such rows unless told otherwise
+  W2 status: 1 row is not converged (1 failed), the first row 17 (counting from 0); tools that train on the file may leave such rows out or refuse the file
   W3 cd: 1 value is missing or not finite, the first at row 17 (counting from 0)
   W3 cl: 1 value is missing or not finite, the first at row 17 (counting from 0)
 $ gamut validate cylinder.gamut

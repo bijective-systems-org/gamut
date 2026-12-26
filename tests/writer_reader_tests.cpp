@@ -1,5 +1,6 @@
 // Writer and reader of the core, end to end on real files: every file type,
 // appends in one session and across reopenings, and refusals by rule.
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -2005,6 +2006,32 @@ void test_append_sessions() {
   std::remove(path.c_str());
 }
 
+// A dimension of more entries than HDF5 puts in one chunk (2^30 float32),
+// which a large solver's nodes and connectivity reach.
+void test_long_dimensions() {
+  const std::string path = "wr_long.gamut";
+  for (const std::int64_t n : {(std::int64_t(1) << 30) - 1, std::int64_t(1) << 30, std::int64_t(5) << 30}) {
+    std::remove(path.c_str());
+    {
+      auto w = Writer::create(path, "tests", "shared", "run");
+      w->declare_coordinates("m", DType::Float64, 3);
+      w->declare_result(field("p", "node", "Pa", DType::Float32));
+      Geometry g;
+      g.n_nodes = n;
+      g.axes = 3;
+      w->set_mesh(g);
+      w->close();
+    }
+    CHECK(validate_file(path).findings.empty());
+    CHECK(Reader::open(path)->schema().mesh.n_nodes == n);
+    File f = File::open_write(path);
+    f.make_scale("/mesh/index", static_cast<hsize_t>(n), false);
+    const DsetInfo i = f.dataset_info("/mesh/index");
+    CHECK(i.is_scale && i.shape == std::vector<hsize_t>({static_cast<hsize_t>(n)}));
+  }
+  std::remove(path.c_str());
+}
+
 // The threaded reader given more selections than a dataset has axes falls
 // back to the serial read, which refuses it, rather than index past them.
 // Many sources in one session (append_files): the result of appending
@@ -2278,6 +2305,80 @@ void test_given_up_file_is_the_one_created() {
   fs::remove_all("wr_made");
 }
 
+// A writer that gives up removes the file it created and no other: when that
+// one was moved or deleted and another job put its file at the path, that
+// job's file stays, and the message says so.
+void test_giving_up_leaves_another_file() {
+  namespace fs = std::filesystem;
+  const std::string path = "wr_taken.gamut", moved = "wr_taken_moved.gamut";
+  auto began = [&] {
+    std::remove(path.c_str());
+    auto w = Writer::create(path, "tests", "shared", "fixed");   // cannot be closed: its mesh is not set
+    w->declare_coordinates("m", DType::Float64, 2);
+    return w;
+  };
+  auto another = [&] { std::ofstream(path) << kUnrelated; };
+
+  began()->abandon(true);
+  CHECK(!fs::exists(path));
+  for (const bool keep : {false, true}) {   // the first file is deleted, or lives on by another name
+    auto w = began();
+    if (keep) fs::rename(path, moved);
+    else fs::remove(path);
+    another();
+    w->abandon(true);
+    CHECK(file_bytes(path) == kUnrelated);
+    CHECK(fs::exists(moved) == keep);
+  }
+  {   // another study, finished meanwhile
+    auto w = began();
+    fs::remove(path);
+    xy_table(path, {1, 2, 3});
+    w->abandon(true);
+    CHECK(Reader::open(path)->schema().rows == 3);
+  }
+
+  // What the error of a failed write says of it.
+  auto gives_up = [&](const std::function<void()>& meanwhile) {
+    std::remove(path.c_str());
+    File f = File::create(path);
+    meanwhile();
+    return f.discard(path);
+  };
+  const std::string named = fs::path(path).string();
+  CHECK(gives_up([] {}) == "the incomplete \"" + named + "\" was removed");
+  CHECK(!fs::exists(path));
+  CHECK(gives_up([&] { fs::remove(path); }) == "the incomplete file is no longer at \"" + named + "\"");
+  CHECK(gives_up([&] { fs::remove(path); another(); }).find("\" was left as it is") != std::string::npos);
+  CHECK(file_bytes(path) == kUnrelated);
+
+  // An evaluation is a writer too.
+  const std::string model = "wr_taken_model.gamut";
+  std::remove(model.c_str());
+  {
+    auto w = Writer::create_model(model, "tests", "", "fixed");
+    Parameter x = param("x", "condition", "1");
+    x.lower = 0.0;
+    x.upper = 1.0;
+    w->declare_parameter(x);
+    Result y = scalar("y", "1");
+    y.model = "fit";
+    y.output = "y";
+    w->declare_result(y);
+    w->add_model("fit", "test.external", {"x"}, {}, "");
+    w->close();
+  }
+  std::remove(path.c_str());
+  {
+    const auto r = Reader::open(model);
+    Evaluation unfinished(*r, 1, path);
+    fs::remove(path);
+    another();
+  }
+  CHECK(file_bytes(path) == kUnrelated);
+  for (const std::string& p : {path, moved, model}) std::remove(p.c_str());
+}
+
 #endif
 
 #if defined(__linux__)
@@ -2534,6 +2635,54 @@ void test_append_many() {
                           "am_m2", "am_m3", "am_ab", "am_a_only"}) {
       std::remove((std::string(p) + ".gamut").c_str());
     }
+  }
+}
+
+// Another program that takes no lock replaces the file while it is open to
+// append to: its file stays, and the runs stay in a copy of their own.
+void test_append_to_a_replaced_file() {
+  const std::string path = "rf.gamut", other = "rf_other.gamut";
+  std::string kept;
+  xy_table(path, {1, 2});
+  xy_table(other, {7});
+  const std::string theirs = file_bytes(other);
+  gamut_file* f = nullptr;
+  gamut_error err{};
+  CHECK(gamut_open_append(path.c_str(), &f, &err) == 0);
+  CHECK(gamut_set_note_float(f, "bound", 1.0, &err) == 0);
+  std::filesystem::rename(other, path);
+  CHECK(gamut_close(f, &err) != 0);
+  const std::string first = err.message;
+  CHECK(first.find("replaced or changed") != std::string::npos);
+  CHECK(gamut_close(f, &err) != 0 && err.message == first);   // the handle is good for this and gamut_abandon
+  gamut_abandon(f, 1);
+  CHECK(file_bytes(path) == theirs && beside(path).empty());
+  for (const auto& e : std::filesystem::directory_iterator(".")) {
+    const std::string name = e.path().filename().u8string();
+    if (name.rfind(path + ".appended-", 0) == 0) kept = name;
+  }
+  CHECK(!kept.empty() && first.find(kept) != std::string::npos);
+  if (!kept.empty()) CHECK(Reader::open(kept)->schema().rows == 2);
+
+  // Replaced after the lock is taken and before the copy is made: refused
+  // then, since what was checked is not what would be copied.
+  xy_table(other, {8, 9});
+  const std::string second = file_bytes(other);
+  {
+    const auto s = AppendSession::lock(path);
+    std::filesystem::rename(other, path);
+    CHECK(refusal([&] { s->copy(); }).find("while it was being opened") != std::string::npos);
+  }
+  // So is the same file written to meanwhile, whatever is copied then.
+  {
+    const auto s = AppendSession::lock(path);
+    std::filesystem::last_write_time(path, std::filesystem::last_write_time(path) + std::chrono::seconds(2));
+    CHECK(refusal([&] { s->copy(); }).find("while it was being opened") != std::string::npos);
+  }
+  CHECK(file_bytes(path) == second && beside(path).empty());
+  if (!std::getenv("GAMUT_KEEP")) {
+    std::remove(path.c_str());
+    if (!kept.empty()) std::remove(kept.c_str());
   }
 }
 
@@ -3523,6 +3672,7 @@ void test_refusals_say_what_to_do() {
     if (!found) std::fprintf(stderr, "  %s\n", message.c_str());
     return found;
   };
+  CHECK(says(refusal([&] { Writer::create("", "tests", "", "fixed"); }), "the path of the new file is empty"));
   // A mesh per group names its label.
   for (const char* kind : {"shared", "changing"}) {
     CHECK(rule_of([&] { Writer::create(path, "tests", kind, "group:"); }) == "E6");
@@ -3818,6 +3968,102 @@ void test_foreign_files() {
   }
 }
 
+// Numbers and names stored by another program's conventions are refused where
+// they are not the values; the rest of the file is read. Whatever validate
+// accepts is read as it is stored.
+void test_other_conventions() {
+  const std::string path = "wr_conventions.gamut";
+  auto study = [&](const std::function<void(File&)>& edit) {
+    std::remove(path.c_str());
+    {
+      auto w = Writer::create(path, "tests", "shared", "fixed");
+      w->declare_parameter(param("x", "condition", "1"));
+      w->declare_label("grid", "group", {"G01", "G02"});
+      w->declare_result(scalar("cl", "1"));
+      w->declare_result(field("p", "node", "Pa"));
+      w->declare_coordinates("m", DType::Float64, 2);
+      w->set_mesh(grid(2, 1, 1.0, false));
+      Batch b;
+      b.runs = 3;
+      b.values["x"] = b.values["cl"] = f64({1, 2, 3});
+      b.values["p"] = f64({1, 2, 3, 4, 5, 6});
+      b.names["grid"] = {"G01", "G02", "G01"};
+      w->add_runs(b);
+      w->close();
+    }
+    File f = File::open_write(path);
+    edit(f);
+  };
+  // The dataset at `at` again as `type`, its attributes and values kept.
+  auto stored_as = [](File& f, const char* at, hid_t type, std::vector<hsize_t> shape) {
+    std::vector<double> v(static_cast<std::size_t>(shape.size() == 2 ? shape[0] * shape[1] : shape[0]));
+    f.read(at, DType::Float64, {}, v.data(), v.size() * 8);
+    const auto attrs = f.attributes(at);
+    f.remove_link(at);
+    Id space(H5Screate_simple(static_cast<int>(shape.size()), shape.data(), nullptr));
+    Id d(H5Dcreate2(f.get(), at, type, space.get(), H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT));
+    CHECK(H5Dwrite(d.get(), H5T_NATIVE_DOUBLE, H5S_ALL, H5S_ALL, H5P_DEFAULT, v.data()) >= 0);
+    d.close();
+    for (const auto& a : attrs) {
+      if (a.name == "role" || a.name == "units") f.write_attr(at, a.name, a.value);
+    }
+  };
+  auto rest_reads = [](const Reader& r) {
+    return read_f64(r, "x") == std::vector<double>({1, 2, 3}) &&
+           r.label_names("grid", Selection::all()) == std::vector<std::string>({"G01", "G02", "G01"});
+  };
+
+  // Packed: an integer with a scale or an offset (E4).
+  for (const char* name : {"scale_factor", "add_offset"}) {
+    study([&](File& f) {
+      stored_as(f, "/cl", H5T_STD_I16LE, {3});
+      f.write_attr("/cl", name, AttrValue::real(0.5));
+      stored_as(f, "/mesh/node_fields/p", H5T_STD_I16LE, {3, 2});
+      f.write_attr("/mesh/node_fields/p", name, AttrValue::real(0.5));
+    });
+    CHECK(has_rule(validate_file(path), "E4", "cl"));
+    const auto r = Reader::open(path);
+    CHECK(rule_of([&] { read_f64(*r, "cl"); }) == "E4");
+    CHECK(rule_of([&] { read_f64(*r, "node_fields/p", Selection::range(1, 2)); }) == "E4");
+    CHECK(rule_of([&] { select_rows(*r, "cl > 1"); }) == "E4");
+    CHECK(rest_reads(*r));
+  }
+  // An integer that packs nothing is its value, though the file is invalid,
+  // and a scale beside a type of the format changes nothing (W5).
+  study([&](File& f) {
+    stored_as(f, "/cl", H5T_STD_I16LE, {3});
+    f.write_attr("/cl", "scale_factor", AttrValue::real(1.0));
+  });
+  CHECK(read_f64(*Reader::open(path), "cl") == std::vector<double>({1, 2, 3}));
+  study([](File& f) { f.write_attr("/cl", "scale_factor", AttrValue::real(0.5)); });
+  CHECK(validate_file(path).errors() == 0);
+  CHECK(read_f64(*Reader::open(path), "cl") == std::vector<double>({1, 2, 3}));
+
+  // A fill value stands for a missing one (E20), and only where it is read.
+  study([](File& f) { f.write_attr("/cl", "_FillValue", AttrValue::real(3.0)); });
+  CHECK(has_rule(validate_file(path), "E20", "cl"));
+  {
+    const auto r = Reader::open(path);
+    CHECK(rule_of([&] { read_f64(*r, "cl"); }) == "E20");
+    CHECK(read_f64(*r, "cl", Selection::range(0, 2)) == std::vector<double>({1, 2}));
+    CHECK(rest_reads(*r));
+  }
+  study([](File& f) { f.write_attr("/cl", "_FillValue", AttrValue::real(std::nan(""))); });
+  CHECK(read_f64(*Reader::open(path), "cl") == std::vector<double>({1, 2, 3}));
+
+  // Names stored as characters, a letter to an entry (E5).
+  study([](File& f) {
+    f.remove_link("/categories/grid");
+    const hsize_t shape[2] = {2, 3};
+    Id space(H5Screate_simple(2, shape, nullptr));
+    Id d(H5Dcreate2(f.get(), "/categories/grid", H5T_C_S1, space.get(), H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT));
+    CHECK(H5Dwrite(d.get(), H5T_C_S1, H5S_ALL, H5S_ALL, H5P_DEFAULT, "G01G02") >= 0);
+  });
+  CHECK(has_rule(validate_file(path), "E5", "categories/grid"));
+  CHECK(rule_of([&] { Reader::open(path); }) == "E5");
+  std::remove(path.c_str());
+}
+
 // Coordinates given to an evaluation that no model reads are reported, and a
 // missing input is refused before a model runs, with its row.
 void test_evaluation_inputs() {
@@ -3991,17 +4237,20 @@ int main(int argc, char** argv) {
       {"no_runs", test_batch_of_no_runs},
       {"append_sessions", test_append_sessions},
       {"append_many", test_append_many},
+      {"append_to_a_replaced_file", test_append_to_a_replaced_file},
       {"append_predictions", test_append_predictions},
       {"extract_private", test_extract_private_records},
 #if !defined(_WIN32)
       {"no_room", test_write_without_room},
       {"given_up_file", test_given_up_file_is_the_one_created},
+      {"another_file", test_giving_up_leaves_another_file},
 #endif
 #if defined(__linux__)
       {"without_memory", test_append_without_memory},
       {"failing_write", test_append_with_a_failing_write},
 #endif
       {"rank", test_threaded_read_of_fewer_axes},
+      {"long_dimensions", test_long_dimensions},
       {"read_limit", test_read_limit_before_allocation},
       {"short_chunk", test_short_unfiltered_chunk},
       {"private_outside", test_private_values_stored_outside},
@@ -4016,6 +4265,7 @@ int main(int argc, char** argv) {
       {"kept_names", test_names_kept_for_reading},
       {"note_names", test_notes_with_other_names},
       {"foreign", test_foreign_files},
+      {"other_conventions", test_other_conventions},
       {"evaluation_inputs", test_evaluation_inputs},
       {"evaluation_names", test_evaluation_of_many_names},
   };

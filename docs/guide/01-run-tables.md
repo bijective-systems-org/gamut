@@ -423,7 +423,7 @@ package and counts rows from 0, so row 17 is the 18th run.
 ```console
 $ gamut validate polar.gamut
 no errors, 3 warnings
-  W2 status: 1 row is not converged (1 failed), the first row 17 (counting from 0); tools that train on the file skip such rows unless told otherwise
+  W2 status: 1 row is not converged (1 failed), the first row 17 (counting from 0); tools that train on the file may leave such rows out or refuse the file
   W3 cd: 1 value is missing or not finite, the first at row 17 (counting from 0)
   W3 cl: 1 value is missing or not finite, the first at row 17 (counting from 0)
 ```
@@ -440,5 +440,9 @@ no errors, 3 warnings
 - `add_run` adds one run and `add_runs` adds many from columns, as in
   First file. MATLAB names them `addRun` and `addRuns`, and Julia names
   them `add_run!` and `add_runs!`.
+- Each column adds storage of its own, and above about 2,500 columns the
+  file grows faster than their number: 10,000 results of 20 runs take 175 MB.
+  Store thousands of inputs per run as one array, and thousands of results
+  as a field on a mesh.
 
 Next: [one mesh](02-one-mesh.md).

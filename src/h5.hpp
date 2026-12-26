@@ -15,10 +15,12 @@
 #include <map>
 #include <set>
 #include <initializer_list>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
 
+#include "file_state.hpp"
 #include "types.hpp"
 
 namespace gamut_core {
@@ -153,6 +155,14 @@ struct DsetInfo {
   std::vector<std::vector<std::string>> scale_keys;
   bool has_fill_value_set = false;
 };
+
+// The length a dimension scale gives its dimension (spec section 9.4): that of
+// its first axis, since the names of a netCDF coordinate variable can take a
+// second. A scalar gives none.
+inline std::optional<hsize_t> scale_length(const DsetInfo& scale) {
+  if (scale.shape.empty()) return std::nullopt;
+  return scale.shape[0];
+}
 
 // Positions along one axis as increasing (start, count) runs.
 using Runs = std::vector<std::pair<std::int64_t, std::int64_t>>;
@@ -304,6 +314,9 @@ class File {
   // for a file with many objects (the cache holds up to 32 MB by default).
   // HDF5 offers no call that frees a cache it could not write out.
   bool failed() const { return failed_; }
+  // Releases a file that `create` made at `path` and that cannot be finished,
+  // and removes it, unless it is no longer the file there. Says which.
+  std::string discard(const std::string& path);
 
   // The kind of the last link of `path`, stopping at the first link that
   // is not hard, so nothing below a soft or external link is touched.
@@ -351,7 +364,8 @@ class File {
   // Only the type and the shape (with maxshape): what opening a file needs,
   // without the storage settings dataset_info reads for the validator.
   DsetInfo dataset_shape(const std::string& path) const;
-  // The attributes and dataset_shape together, opening the object once.
+  // The attributes and dataset_shape together, and whether a fill value is
+  // set, opening the object once.
   std::pair<std::vector<RawAttr>, DsetInfo> inspect(const std::string& path) const;
 
   // Reads the selection into `out`, converting to `mem`.  `sel` gives
@@ -465,6 +479,7 @@ class File {
 
   Id id_;
   OwnDescriptor descriptor_;   // when open to write
+  FileState made_;             // the file `create` made
   mutable bool failed_ = false;
   mutable ChunkStore chunks_;
   mutable std::set<std::string> inside_;   // datasets checked to hold their own values
@@ -476,9 +491,6 @@ class File {
 void check_filters(const DsetInfo& info, const std::string& path);
 // Refuses to make a file by a name Windows takes for something else.
 void check_new_name(const std::string& path);
-// Removes the file at `path`, one this process created and could not
-// finish, and says what became of it, for the error that reports the write.
-std::string removed(const std::string& path);
 std::string scale_name_attribute(hsize_t length);
 FilterPipeline pipeline_of(const DsetInfo& info);
 Id string_type(std::size_t size);

@@ -167,7 +167,8 @@ bool embedded_nul(const std::string& s) {
 
 bool iso8601_utc(const std::string& s) {
   // YYYY-MM-DDThh:mm:ss, then an optional fractional part, then "Z" or
-  // "+00:00".  Anything else is not a UTC timestamp in this format.
+  // "+00:00".  Anything else, and a date or time that does not exist, is
+  // not a UTC timestamp in this format.
   if (s.size() < 20) return false;
   auto digits = [&](std::size_t at, std::size_t n) {
     for (std::size_t k = 0; k < n; ++k) {
@@ -185,6 +186,14 @@ bool iso8601_utc(const std::string& s) {
       !digits(17, 2)) {
     return false;
   }
+  auto two = [&](std::size_t k) { return (s[k] - '0') * 10 + (s[k + 1] - '0'); };
+  const int year = two(0) * 100 + two(2), month = two(5), day = two(8);
+  if (month < 1 || month > 12) return false;
+  const bool leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+  const int days = month == 2 ? (leap ? 29 : 28)
+                   : month == 4 || month == 6 || month == 9 || month == 11 ? 30 : 31;
+  // 60 is a leap second.
+  if (day < 1 || day > days || two(11) > 23 || two(14) > 59 || two(17) > 60) return false;
   std::size_t at = 19;
   if (at < s.size() && s[at] == '.') {
     ++at;
@@ -262,6 +271,11 @@ std::string format_i64(std::int64_t v) {
 std::string basename(const std::string& path) {
   const std::size_t at = path.find_last_of('/');
   return at == std::string::npos ? path : path.substr(at + 1);
+}
+
+std::string with_article(const std::string& kind) {
+  const bool vowel = !kind.empty() && std::strchr("aeiou", kind.front()) != nullptr;
+  return (vowel ? "an " : "a ") + kind;
 }
 
 std::vector<std::string> split_spaces(const std::string& s) {

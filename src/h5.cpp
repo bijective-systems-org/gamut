@@ -362,16 +362,6 @@ bool Id::close() {
   return status >= 0;
 }
 
-std::string removed(const std::string& path) {
-  std::error_code ec;
-  const std::filesystem::path file = std::filesystem::u8path(path);
-  std::filesystem::remove(file, ec);
-  if (!ec && !std::filesystem::exists(file, ec) && !ec) {
-    return "the incomplete \"" + path + "\" was removed";
-  }
-  return "the incomplete \"" + path + "\" could not be removed and is still there";
-}
-
 const char* link_kind_name(LinkKind kind) {
   switch (kind) {
     case LinkKind::Missing: return "missing";
@@ -676,8 +666,8 @@ std::string cannot_open(const std::string& path, const std::string& otherwise) {
 // Creates an empty file at `path`, which must not exist: the one step that
 // tells an existing file from a file that cannot be made. HDF5 reports both
 // as a failed create, and leaves an empty file behind when it could make
-// the file and not write to it.
-void create_exclusively(const std::string& path) {
+// the file and not write to it. Returns which file it made.
+FileState create_exclusively(const std::string& path) {
 #if defined(_WIN32)
   const int fd = ::_wopen(std::filesystem::u8path(path).wstring().c_str(),
                           _O_WRONLY | _O_CREAT | _O_EXCL | _O_BINARY, _S_IREAD | _S_IWRITE);
@@ -691,11 +681,33 @@ void create_exclusively(const std::string& path) {
     }
     throw Error("", "cannot create new file \"" + path + "\": " + std::strerror(errno));
   }
+  const FileState made = state_of(fd);
 #if defined(_WIN32)
   ::_close(fd);
 #else
   ::close(fd);
 #endif
+  return made;
+}
+
+// Removes the file `made`, which this process could not finish, where `now`
+// is what is at its path, and says what became of it, for the error that
+// reports the write. Another program may have moved it and put its own there,
+// and some network drives number a file anew each time: what is not surely
+// `made` stays.
+std::string removed(const std::string& path, const FileState& made, const FileState& now, bool known) {
+  if (known && !now.exists) return "the incomplete file is no longer at \"" + path + "\"";
+  if (!known || made.id == 0 || !now.same_file(made)) {   // some drives give every file the number 0
+    return "\"" + path + "\" was left as it is: it could not be recognized as the incomplete file, and may "
+           "be another";
+  }
+  std::error_code ec;
+  const std::filesystem::path file = std::filesystem::u8path(path);
+  std::filesystem::remove(file, ec);
+  if (!ec && !std::filesystem::exists(file, ec) && !ec) {
+    return "the incomplete \"" + path + "\" was removed";
+  }
+  return "the incomplete \"" + path + "\" could not be removed and is still there";
 }
 
 }  // namespace
@@ -769,15 +781,25 @@ File File::create(const std::string& path) {
   Id fapl(H5Pcreate(H5P_FILE_ACCESS));
   need(H5Pset_libver_bounds(fapl.get(), H5F_LIBVER_EARLIEST, H5F_LIBVER_V110) >= 0,
        "cannot set the library version bounds");
-  create_exclusively(path);
+  f.made_ = create_exclusively(path);
   // HDF5 then writes into the file made here.
   f.id_ = Id(H5Fcreate(path.c_str(), H5F_ACC_TRUNC, fcpl.get(), fapl.get()));
   if (!f.id_.valid()) {
     throw Error("", "cannot write the new file \"" + path +
-                        "\" (no space left on the device?); " + removed(path));
+                        "\" (no space left on the device?); " + f.discard(path));
   }
   f.descriptor_ = OwnDescriptor(f.id_.get());
   return f;
+}
+
+std::string File::discard(const std::string& path) {
+  // Asked while the file is still open, so that no other has its number.
+  FileState now;
+  const bool known = state_of(path, now).empty();
+  const FileState made = made_;
+  descriptor_ = OwnDescriptor();   // before its number is free, as its destructor would
+  *this = File();
+  return removed(path, made, now, known);
 }
 
 void File::need_not_failed() const {
@@ -1080,6 +1102,11 @@ bool more_chunks_than_bytes(hid_t dset, const DsetInfo& info) {
   return more;
 }
 
+bool fill_value_set(hid_t dcpl) {
+  H5D_fill_value_t fill = H5D_FILL_VALUE_DEFAULT;
+  return H5Pfill_value_defined(dcpl, &fill) >= 0 && fill == H5D_FILL_VALUE_USER_DEFINED;
+}
+
 }  // namespace
 
 void File::need_written(hid_t dset, const std::string& path, const DsetInfo& info) const {
@@ -1135,6 +1162,7 @@ std::pair<std::vector<RawAttr>, DsetInfo> File::inspect(const std::string& path)
     inside_.insert(path);
     info.is_dataset = true;
     with_shape(object.get(), info);
+    info.has_fill_value_set = fill_value_set(Id(H5Dget_create_plist(object.get())).get());
   }
   return {attributes_of(object.get(), path), info};
 }
@@ -1181,10 +1209,7 @@ DsetInfo File::described(hid_t dset, bool scales) const {
     if (given < params.size()) params.resize(given);
     info.filters.emplace_back(static_cast<int>(id), params);
   }
-  H5D_fill_value_t fill = H5D_FILL_VALUE_DEFAULT;
-  if (H5Pfill_value_defined(dcpl.get(), &fill) >= 0) {
-    info.has_fill_value_set = fill == H5D_FILL_VALUE_USER_DEFINED;
-  }
+  info.has_fill_value_set = fill_value_set(dcpl.get());
   unsigned crt_order = 0;
   if (H5Pget_attr_creation_order(dcpl.get(), &crt_order) >= 0) {
     info.attr_order_tracked = (crt_order & H5P_CRT_ORDER_TRACKED) != 0;
@@ -1891,7 +1916,9 @@ void File::make_scale(const std::string& path, hsize_t length, bool unlimited) {
   H5Pset_attr_creation_order(dcpl.get(),
                              H5P_CRT_ORDER_TRACKED | H5P_CRT_ORDER_INDEXED);
   H5Pset_obj_track_times(dcpl.get(), 0);
-  const hsize_t chunk = unlimited ? 1 : (length == 0 ? 1 : length);
+  // One chunk, which holds nothing, or more where HDF5's limit of 4 GiB for
+  // a chunk asks it.
+  const hsize_t chunk = unlimited || length == 0 ? 1 : std::min<hsize_t>(length, (hsize_t(1) << 30) - 1);
   H5Pset_chunk(dcpl.get(), 1, &chunk);
   H5Pset_fill_time(dcpl.get(), H5D_FILL_TIME_ALLOC);
   Id dset(H5Dcreate2(id_.get(), path.c_str(), H5T_IEEE_F32BE, space.get(),

@@ -1563,7 +1563,7 @@ pub fn evaluate(model_path: &str, inputs: &[(&str, Column)], path: &str,
     Ok((open(path)?, warnings.take()))
 }
 
-/// The library's version ("3.0.1"). Its first number is the major
+/// The library's version ("3.0.2"). Its first number is the major
 /// version the linked library, `gamut3`, is named for.
 pub fn version() -> String {
     unsafe { CStr::from_ptr(sys::gamut_version()) }.to_string_lossy().into_owned()

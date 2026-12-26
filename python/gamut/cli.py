@@ -37,6 +37,7 @@ import functools
 import glob
 import io
 import json
+import math
 import os
 import re
 import signal
@@ -45,7 +46,7 @@ import tempfile
 import threading
 import time
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from typing import Any
 
 import numpy as np
@@ -363,11 +364,7 @@ def _summary(path: str) -> dict:
                 if k in p:
                     entry[k] = float(p[k]) if k in ("lower", "upper") else p[k]
             if f.row_count:
-                lo, hi = np.inf, -np.inf
-                for v in _blocks(f, f.get_parameter, name):
-                    if v.size and not np.all(np.isnan(v)):
-                        lo, hi = min(lo, float(np.nanmin(v))), max(hi, float(np.nanmax(v)))
-                entry["range"] = [lo, hi]
+                _add_range(entry, _blocks(f, f.get_parameter, name))
             doc["parameters"].append(entry)
         for name in f.names("arrays"):
             a = f.describe(name)
@@ -377,11 +374,8 @@ def _summary(path: str) -> dict:
                 if k in a:
                     entry[k] = float(a[k])
             if f.row_count:
-                lo, hi = np.inf, -np.inf
-                for v in _blocks(f, f.get_array, name, size=max(1, (1 << 20) // max(1, entry["length"]))):
-                    if v.size and not np.all(np.isnan(v)):
-                        lo, hi = min(lo, float(np.nanmin(v))), max(hi, float(np.nanmax(v)))
-                entry["range"] = [lo, hi]
+                _add_range(entry, _blocks(f, f.get_array, name,
+                                          size=max(1, (1 << 20) // max(1, entry["length"]))))
             doc["arrays"].append(entry)
         for name in f.names("labels"):
             l = f.describe(name)
@@ -391,10 +385,11 @@ def _summary(path: str) -> dict:
             if f.row_count:
                 # Counted from the codes a block at a time: no string per row.
                 counts = np.zeros(len(table), dtype=np.int64)
-                for codes in _blocks(f, f.get_label_codes, name):
-                    counts += np.bincount(codes[(codes >= 0) & (codes < len(table))],
-                                          minlength=len(table))
-                entry["counts"] = {c: int(counts[i]) for i, c in enumerate(table)}
+                with _unreadable(entry):
+                    for codes in _blocks(f, f.get_label_codes, name):
+                        counts += np.bincount(codes[(codes >= 0) & (codes < len(table))],
+                                              minlength=len(table))
+                    entry["counts"] = {c: int(counts[i]) for i, c in enumerate(table)}
             doc["labels"].append(entry)
         for name in f.names("scalars"):
             doc["scalars"].append({"name": name, **f.describe(name)})
@@ -427,6 +422,27 @@ def _summary(path: str) -> dict:
     return doc
 
 
+@contextlib.contextmanager
+def _unreadable(entry: dict) -> Iterator[None]:
+    """A column another program saved in a way that is not read: the rest of
+    the file is reported all the same, and `gamut validate` says what is wrong."""
+    try:
+        yield
+    except GamutError as e:
+        if e.rule not in ("E4", "E20"):
+            raise
+        entry["unreadable"] = e.message
+
+
+def _add_range(entry: dict, blocks: Any) -> None:
+    lo, hi = np.inf, -np.inf
+    with _unreadable(entry):
+        for v in blocks:
+            if v.size and not np.all(np.isnan(v)):
+                lo, hi = min(lo, np.nanmin(v).item()), max(hi, np.nanmax(v).item())
+        entry["range"] = [lo, hi]
+
+
 def _number(described: dict) -> str:
     """A constant's value as a person writes it: 12.5, not 1.25e+01."""
     text = described.get("value", "")
@@ -438,6 +454,22 @@ def _number(described: dict) -> str:
 
 def _single(described: dict) -> str:
     return " float32" if described.get("dtype") == "float32" else ""
+
+
+def _digits(x: float) -> str:
+    """A number with every digit a person gave it: 101325.6, and 0.3 where
+    arithmetic left 0.30000000000000004."""
+    return f"{x:.15g}"
+
+
+def _range(entry: dict) -> str:
+    """The least and greatest value of a parameter or an array, or its bounds
+    where the file holds no rows."""
+    if "unreadable" in entry:
+        return " (cannot be read; gamut validate says why)"
+    ends = entry.get("range") or ([entry["lower"], entry["upper"]] if "lower" in entry else [])
+    texts = [str(int(x)) if entry["dtype"] == "int64" and float(x).is_integer() else _digits(x) for x in ends]
+    return " " + " to ".join(dict.fromkeys(texts)) if texts else ""
 
 
 def _human(doc: dict) -> str:
@@ -471,21 +503,19 @@ def _human(doc: dict) -> str:
     if doc["parameters"]:
         items = []
         for p in doc["parameters"]:
-            rng = p.get("range") or ([p["lower"], p["upper"]] if "lower" in p else None)
-            r = "" if not rng else f" {rng[0]:g}" if rng[0] == rng[1] else f" {rng[0]:g} to {rng[1]:g}"
-            items.append(f"{p['name']} [{p['units']}]{r}")
+            items.append(f"{p['name']} [{p['units']}]{_range(p)}")
         lines.append("  parameters  " + ", ".join(items))
     if doc["arrays"]:
         items = []
         for a in doc["arrays"]:
-            rng = a.get("range") or ([a["lower"], a["upper"]] if "lower" in a else None)
-            r = "" if not rng else f" {rng[0]:g}" if rng[0] == rng[1] else f" {rng[0]:g} to {rng[1]:g}"
-            items.append(f"{a['name']} [{a['units']}] ({_counted(a['length'], 'value')}){r}")
+            items.append(f"{a['name']} [{a['units']}] ({_counted(a['length'], 'value')}){_range(a)}")
         lines.append("  arrays      " + ", ".join(items))
     held_out = doc["metadata"].get("generalisation_group")
     for l in doc["labels"]:
         counts = {c: n for c, n in (l.get("counts") or {}).items() if n}
         names = list(counts) if counts else l["categories"]
+        if "unreadable" in l:
+            names = ["(cannot be read; gamut validate says why)"]
         if len(names) > 6:
             # Many names (a family's members): how many, and a few of them.
             spread = sorted(set(counts.values()))
@@ -522,7 +552,7 @@ def _human(doc: dict) -> str:
             if s.get("statistic") == "std":
                 words.append(f"{s['name']} (std of {s['of']})")
             elif s.get("statistic") == "quantile":
-                words.append(f"{s['name']} ({float(s['q']) * 100:g}% quantile of {s['of']})")
+                words.append(f"{s['name']} ({_digits(float(s['q']) * 100)}% quantile of {s['of']})")
             else:
                 words.append(f"{s['name']} (d{s['of']}/d{s.get('with_respect_to')})")
         lines.append("  also        " + ", ".join(words))
@@ -554,7 +584,8 @@ def cmd_info(args: argparse.Namespace) -> int:
     """--json: {"file", "format", "kind", "type", "addons", "row_count", "file_bytes",
     "metadata": {...}, "parameters": [{name, role, units, dtype, lower?, upper?,
     run_group?, range?}], "arrays": [{name, role, units, dtype, length, lower?,
-    upper?, range?}], "labels": [{name, role, categories, counts?}],
+    upper?, range?}], "labels": [{name, role, categories, counts?}], each with
+    "unreadable", the reason, in place of its range or counts where it cannot be read,
     "scalars": [{name, ...describe}], "constants": [...], "mesh"?: {kind, per,
     coordinate_units, axes, precision, nodes?, cells?, support_id?, node_fields,
     cell_fields, mesh_labels}, "models": [{id, type, inputs, repr?}],
@@ -640,6 +671,11 @@ _KNOWN_KEYS = {"writer", "title", "license", "references", "source", "portion_ma
                "runs", "generalisation_group"}
 
 
+# JSON has no form for Python's `bool` as a label's declaration.
+_YES_NO = ("declare a true or false value as a label with two categories: "
+           "{\"categories\": [\"false\", \"true\"]}")
+
+
 def _json_kind(value: Any) -> str:
     return {dict: "an object", list: "a list", str: "text", bool: "true or false",
             type(None): "null"}.get(type(value), "a number")
@@ -677,11 +713,19 @@ def _check_document(doc: dict, base: str, appending: bool) -> list[tuple[str, st
             elif not _lib.units_valid(units):
                 problems.append((f"{group}.{name}.units",
                                  f"\"{units}\" does not parse; use UDUNITS form such as m s-1"))
+            if isinstance(spec, dict):
+                for key in ("dtype", "precision"):
+                    if spec.get(key) in ("bool", "boolean"):
+                        problems.append((f"{group}.{name}.{key}", f"is not a type of number; {_YES_NO}"))
             if group == "arrays":
                 length = spec.get("length") if isinstance(spec, dict) else None
                 if isinstance(length, bool) or not isinstance(length, int) or length < 1:
                     problems.append((f"arrays.{name}.length", "is the number of values per run, "
                                                               "a whole number of at least 1"))
+    for name, spec in (doc.get("labels") or {}).items() if "labels" not in wrong else ():
+        role = spec.get("role") if isinstance(spec, dict) else spec
+        if isinstance(role, bool) or role in ("bool", "boolean"):
+            problems.append((f"labels.{name}", f"{json.dumps(role)} is not a role; {_YES_NO}"))
     if "constants" not in wrong:
         for name, value in (doc.get("constants") or {}).items():
             if not (isinstance(value, list) and len(value) == 2 and isinstance(value[1], str)):
@@ -746,9 +790,25 @@ def _whole(text: str) -> bool:
     return re.fullmatch(r"\s*[+-]?[0-9]+\s*", text) is not None
 
 
+def _beyond(text: str) -> bool:
+    """Whether this number is one that float64 holds only as infinity, which
+    `inf` itself gives on purpose."""
+    try:
+        return "inf" not in text.lower() and math.isinf(float(text))
+    except ValueError:
+        return False
+
+
+def _shortened(text: str) -> str:
+    text = text.strip()
+    return text if len(text) <= 40 else f"{text[:20]}... ({len(text)} characters)"
+
+
 def _float(text: str, rounded: bool = False) -> float:
     """A cell as a float64. An integer no float64 equals is refused, as the
     core refuses it from an array (E4), unless it is `rounded` anyway (float32)."""
+    if _beyond(text):
+        raise ValueError(f"E4: {_shortened(text)} is outside float64's range")
     try:
         value = float("_" if "_" in text else text)               # Python alone reads 1_000
         exact = rounded or not _whole(text) or (np.isfinite(value) and int(value) == int(text))
@@ -962,7 +1022,8 @@ def cmd_build(args: argparse.Namespace) -> int:
         return _report_problems(args, e.problems)
     except GamutError:
         raise
-    except KeyboardInterrupt:                     # also one raised with the file complete
+    except KeyboardInterrupt as e:                # also one raised with the file complete
+        vars(e).pop("__notes__", None)            # the runs add_runs says were added go with the file
         if study is not None:
             study._abandon(remove=True)
             with contextlib.suppress(OSError):
@@ -1145,10 +1206,12 @@ def cmd_append(args: argparse.Namespace) -> int:
                 raise _Usage("", about(k) + "the source and the destination are one file")
         with open_file(args.file) as f:
             _rows_kept(f, "appending")
+        empty = 0
         for k, source in enumerate(sources):
             try:
                 with open_file(source) as f:
                     _rows_kept(f, "appending")
+                    empty += not f.row_count
             except GamutError as e:
                 if not about(k):
                     raise
@@ -1163,7 +1226,8 @@ def cmd_append(args: argparse.Namespace) -> int:
             if e.rule:
                 raise
             raise _Usage("", e.message, e.path) from None
-        origin = args.document if len(sources) == 1 else _counted(len(sources), "file")
+        origin = args.document if len(sources) == 1 else _counted(len(sources), "file") + (
+            f" ({empty} without runs)" if empty else "")      # a job that stopped early leaves such a file
         _emit(args, {"appended": args.file, "rows": n},
               f"appended {_counted(n, 'run')} from {origin} to {args.file}")
         return 0
@@ -1220,6 +1284,7 @@ def cmd_append(args: argparse.Namespace) -> int:
     except GamutError:
         raise
     except KeyboardInterrupt as e:                # in a program that calls `main`, once the core has finished
+        vars(e).pop("__notes__", None)            # add_runs's own, given before the file was closed
         with contextlib.suppress(GamutError), open_file(args.file) as f:
             if before is not None and f.row_count > before:
                 e.add_note(f"{n} rows were already added to {args.file}; do not append them again")
@@ -1261,17 +1326,28 @@ class _Usage(GamutError):
     """A command used wrongly: exit status 2."""
 
 
+class _Beyond(str):
+    """The text of a number in a document that float64 holds only as infinity."""
+
+
 def _document(path: str) -> Any:
     """A build or append document, parsed; one that cannot be read or does not
     parse is a document with errors (exit 1), as a data file that cannot be is."""
     twice: list[str] = []
+    beyond: list[str] = []
 
     def once(pairs: list[tuple[str, Any]]) -> dict:
         twice.extend(_repeated([k for k, _ in pairs]))
+        beyond.extend(f"{k} is {_shortened(x)}" for k, v in pairs
+                      for x in (v if isinstance(v, list) else [v]) if isinstance(x, _Beyond))
         return dict(pairs)
 
+    def number(kind: type) -> Callable[[str], Any]:
+        return lambda text: _Beyond(text) if _beyond(text) else kind(text)
+
     try:
-        doc = json.loads(_read_text(path), object_pairs_hook=once)
+        doc = json.loads(_read_text(path), object_pairs_hook=once, parse_float=number(float),
+                         parse_int=number(int))
     except OSError as e:
         raise GamutError("", f"cannot read {path}: {e.strerror}", path) from None
     except RecursionError:
@@ -1284,6 +1360,8 @@ def _document(path: str) -> Any:
     if twice:                           # JSON keeps the last of two without a word
         raise GamutError("", f"{path} gives {', '.join(repr(k) for k in twice)} twice in one object; "
                               "keep one", path)
+    if beyond:
+        raise GamutError("E4", f"{path}: {', '.join(beyond)}, outside float64's range", path)
     if not isinstance(doc, dict):
         raise GamutError("", f"{path} holds {type(doc).__name__}, not a JSON object of keys "
                               "(gamut build --example shows one)", path)
@@ -1342,8 +1420,11 @@ def _get_study(args: argparse.Namespace) -> int:
         if args.where is not None:
             positions = np.intersect1d(_select(f, args.where), positions)
     try:
-        gamut_extract(args.file, args.output, np.asarray(positions, dtype=np.int64))
-    except KeyboardInterrupt:                     # raised with the file complete; it was not there before
+        # Not there before: _usable_output saw to it.
+        with _removed_if_stopped(args, args.output, at_once=True):
+            _while_signals_come(args, lambda: gamut_extract(args.file, args.output,
+                                                            np.asarray(positions, dtype=np.int64)))
+    except KeyboardInterrupt:                     # it was not there before
         with contextlib.suppress(OSError):
             os.remove(args.output)
         raise
@@ -1498,9 +1579,73 @@ def _write(path: str, ext: str, data: dict[str, np.ndarray], ids: np.ndarray) ->
                 for i in range(len(ids)):
                     w.writerow([int(ids[i])] + [str(v[i]) for v in data.values()])
     elif ext == ".npy":
-        np.save(path, next(iter(data.values())))
+        with open(path, "wb") as fh:              # given a path, NumPy would add .npy to it
+            np.save(fh, next(iter(data.values())))
     else:
         _savez(path, {"row": ids, **data})
+
+
+@contextlib.contextmanager
+def _removed_if_stopped(args: argparse.Namespace, path: str, at_once: bool = False) -> Iterator[None]:
+    """Removes an unfinished output when SIGTERM ends the command, as at a
+    job's time limit; Python would end without tidying up. `at_once`: Ctrl-C
+    does the same, for a thread of the core's (`_while_signals_come`) that an
+    interrupt raised here would leave at work while Python ends around it."""
+    if not args.is_the_program or signal.getsignal(signal.SIGTERM) is not signal.SIG_DFL or \
+            threading.current_thread() is not threading.main_thread():
+        yield
+        return
+
+    def stop(number: int, _frame: Any) -> None:
+        with contextlib.suppress(OSError):
+            os.remove(path)
+        signal.signal(number, signal.SIG_DFL)     # ended by the signal, as whoever sent it expects
+        os.kill(os.getpid(), number)
+
+    def interrupted(_number: int, _frame: Any) -> None:
+        try:
+            print("interrupted", file=sys.stderr, flush=True)
+        finally:                                  # last, for the thread may only now have made the file
+            with contextlib.suppress(OSError):
+                os.remove(path)
+            os._exit(130)
+
+    at_once = at_once and os.name != "nt" and signal.getsignal(signal.SIGINT) is signal.default_int_handler
+    signal.signal(signal.SIGTERM, stop)
+    if at_once:
+        signal.signal(signal.SIGINT, interrupted)
+    try:
+        yield
+    finally:
+        if at_once:
+            signal.signal(signal.SIGINT, signal.default_int_handler)
+        signal.signal(signal.SIGTERM, signal.SIG_DFL)
+
+
+def _while_signals_come(args: argparse.Namespace, work: Callable[[], None]) -> None:
+    """Runs a long call of the core in a thread, inside `_removed_if_stopped`.
+    Python acts on a signal only between its own steps, so a call made here
+    would end first, and a job that is killed soon after SIGTERM would leave
+    part of a file."""
+    if not args.is_the_program or os.name == "nt" or threading.current_thread() is not threading.main_thread():
+        work()
+        return
+    failed: list[BaseException] = []
+    ended = threading.Event()
+
+    def run() -> None:
+        try:
+            work()
+        except BaseException as e:                # raised again below
+            failed.append(e)
+        finally:
+            ended.set()
+
+    threading.Thread(target=run, daemon=True).start()
+    while not ended.wait(0.1):
+        pass
+    if failed:
+        raise failed[0]
 
 
 def _mode(path: str) -> int:
@@ -1554,7 +1699,9 @@ def cmd_get(args: argparse.Namespace) -> int:
         raise _Usage("", "OUT ends in .csv, .npy or .npz, or in .gamut for a smaller study file "
                          f"(got {ext or 'nothing'})")
     if ext == ".csv" and len(data) != 1 and any(v.ndim > 1 for v in data.values()):
-        raise _Usage("", "a field goes to CSV alone (one line per row)")
+        name = next(k for k, v in data.items() if v.ndim > 1)
+        raise _Usage("", f"{name} has many values per row, a column each, so it goes to CSV alone; "
+                         "write each name to a CSV of its own, or all to one .npz")
     if ext == ".csv" and any(v.ndim == 0 for v in data.values()):
         name = next(k for k, v in data.items() if v.ndim == 0)
         raise _Usage("", f"{name} is a constant, one value, and a CSV has a line per row; "
@@ -1575,15 +1722,20 @@ def cmd_get(args: argparse.Namespace) -> int:
     target = os.path.realpath(out)                # a link stays one
     tmp = ""
     try:
-        fd, tmp = tempfile.mkstemp(dir=os.path.dirname(target), suffix=ext)
-        os.close(fd)
-        _write(tmp, ext, data, ids)
-        if os.name != "nt":                       # mkstemp's own mode shuts out every other user
-            with contextlib.suppress(OSError):    # a mount that keeps no modes
-                os.chmod(tmp, _mode(target))
-        _replace(tmp, target, out)
+        # A name no program that looks for *.csv takes, and a person knows.
+        fd, tmp = tempfile.mkstemp(dir=os.path.dirname(target), prefix=f".{os.path.basename(target)[:40]}.",
+                                   suffix=".part")
+        with _removed_if_stopped(args, tmp):
+            os.close(fd)
+            _write(tmp, ext, data, ids)
+            if os.name != "nt":                   # mkstemp's own mode shuts out every other user
+                with contextlib.suppress(OSError):    # a mount that keeps no modes
+                    os.chmod(tmp, _mode(target))
+            _replace(tmp, target, out)
     except OSError as e:
-        raise OSError(e.errno, e.strerror or str(e), out) from None    # not the file beside it
+        # NumPy says only how many values it could write where the disk is full.
+        why = e.strerror or f"not written whole, no space left on the device? ({e})"
+        raise OSError(e.errno, why, out) from None    # not the file beside it
     finally:
         if os.path.exists(tmp):
             os.remove(tmp)
@@ -1607,6 +1759,17 @@ class _Parser(argparse.ArgumentParser):
         if _Parser.wants_json:
             raise _Usage("", message)
         super().error(message)
+
+    def parse_args(self, args: Any = None, namespace: Any = None) -> Any:
+        """argparse takes the names of a list only where they stand together,
+        and before Python 3.13 none after an option; it leaves the others
+        over. They are names all the same."""
+        parsed, rest = self.parse_known_args(args, namespace)
+        if rest and getattr(parsed, "command", "") == "get" and not any(x.startswith("-") for x in rest):
+            parsed.names, rest = [*parsed.names, *rest], []
+        if rest:
+            self.error(f"unrecognized arguments: {' '.join(rest)}")
+        return parsed
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1639,10 +1802,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--json", action="store_true", help=as_json)
     p.set_defaults(func=cmd_build)
     p = sub.add_parser("append", help="add runs to a file, from a JSON document or every row "
-                                      "of other study files (.gamut), all of them or none")
+                                      "of other study files, all of them or none")
     p.add_argument("file", help="the gamut/1 study file to add runs to")
     p.add_argument("document", nargs="+", metavar="document",
-                   help="a JSON document, or one or more study files (.gamut)")
+                   help="a JSON document, or one or more study files, whatever their names end in")
     p.add_argument("--marking", help="the portion marking the result carries, whatever the "
                                      "file and its sources carried")
     p.add_argument("--json", action="store_true", help=as_json)

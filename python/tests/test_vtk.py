@@ -3,6 +3,7 @@ imported, read back with the library, exported and imported again."""
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import shutil
@@ -414,6 +415,16 @@ def test_an_integer_no_float64_equals_is_refused_with_its_line(tmp_path):
     assert len(problems) == 1 and f"line 4, column a: E4: {big} is not exact" in problems[0]
 
 
+def test_a_number_float64_cannot_hold_is_refused_with_its_line(tmp_path):
+    folder = write_folder(tmp_path / "r", [square(p=np.zeros(4))] * 2, runs="a\n1\n1\n-1e400\n")
+    problems = refused(folder, tmp_path / "s.gamut")
+    assert len(problems) == 1 and "line 4, column a: E4: -1e400 is outside float64's range" in problems[0]
+    folder = write_folder(tmp_path / "i", [square(p=np.zeros(4))] * 2, runs="a\n1\n1\ninf\n")
+    gamut_vtk.import_folder(str(folder), str(tmp_path / "i.gamut"))
+    with gamut.open(str(tmp_path / "i.gamut")) as f:
+        assert f.get_parameter("a").tolist() == [1.0, np.inf]
+
+
 def test_vector_components_keep_their_axes(tmp_path):
     out, back = str(tmp_path / "again.gamut"), str(tmp_path / "b")
     path = square_study(tmp_path / "s.gamut", {"ux": component("x"), "uz": component("z")})
@@ -585,7 +596,53 @@ def test_an_export_that_cannot_write_a_file_whole_fails_and_names_it(tmp_path, c
     (folder / name).symlink_to("/dev/full")
     assert gamut_vtk.main(["export", path, str(folder)]) == 1
     assert f"{folder / name}: No space left on device" in capsys.readouterr().err
-    assert not os.path.lexists(folder / name)
+
+
+def test_an_export_replaces_a_file_whole_or_leaves_it(tmp_path, capsys, monkeypatch):
+    path, folder = square_study(tmp_path / "s.gamut", {"p": {"units": "Pa"}}, n=1), tmp_path / "out"
+    folder.mkdir()
+    kept = tmp_path / "elsewhere.csv"
+    kept.write_text("as it was")
+    (folder / "fields.csv.part").write_text("someone else's")
+
+    def full(*_):
+        raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+    links = os.name != "nt"                       # where a link needs no right of its own
+    if links:
+        kept.chmod(0o664)
+        (folder / "fields.csv").symlink_to(kept)
+    else:
+        kept = folder / "fields.csv"
+        kept.write_text("as it was")
+    with monkeypatch.context() as m:
+        m.setattr(gamut_vtk, "_replace", full)
+        assert gamut_vtk.main(["export", path, str(folder)]) == 1
+    assert "No space left" in capsys.readouterr().err or not links
+    assert kept.read_text() == "as it was"
+    assert sorted(os.listdir(folder)) == ["fields.csv", "fields.csv.part"]
+    assert gamut_vtk.main(["export", path, str(folder)]) == 0
+    assert kept.read_text().startswith("name,units")
+    assert (folder / "fields.csv.part").read_text() == "someone else's"
+    if links:
+        assert (folder / "fields.csv").is_symlink() and kept.stat().st_mode & 0o777 == 0o664
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows refuses such a file, which another program has open")
+def test_an_export_writes_a_file_whose_folder_lets_no_other_take_its_place(tmp_path, monkeypatch):
+    # A folder without write permission, or a sticky one with another user's file.
+    path, folder = square_study(tmp_path / "s.gamut", {"p": {"units": "Pa"}}, n=1), tmp_path / "out"
+    assert gamut_vtk.main(["export", path, str(folder)]) == 0
+    for name in os.listdir(folder):
+        (folder / name).write_text("as it was")
+
+    def refused(*_, **__):
+        raise PermissionError(errno.EPERM, os.strerror(errno.EPERM))
+    for step in ("_replace", "tempfile.mkstemp"):
+        with monkeypatch.context() as m:
+            m.setattr(gamut_vtk if step == "_replace" else gamut_vtk.tempfile, step.split(".")[-1], refused)
+            assert gamut_vtk.main(["export", path, str(folder)]) == 0
+        assert (folder / "fields.csv").read_text().startswith("name,units")
+        assert not [x for x in os.listdir(folder) if x.endswith(".part")]
 
 
 def test_a_vtu_reads_as_the_file_pyvista_saves(tmp_path):
@@ -658,3 +715,151 @@ def test_a_mesh_whose_cells_name_nodes_it_lacks_is_not_exported(tmp_path):
     with pytest.raises(gamut.GamutError, match="E10.*names node 1000000000"):
         gamut_vtk.export_study(p, str(tmp_path / "out"))
     assert not list(tmp_path.glob("out/*.vtu"))
+
+
+def write_in_pieces(folder, name, pieces, inside="", ghost_level=0):
+    """One run as a parallel writer leaves it: a file per piece, and the .pvtu that names them."""
+    os.makedirs(os.path.join(folder, inside), exist_ok=True)
+    sources = [f"{inside}{name}_{i}.vtu" for i in range(len(pieces))]
+    for source, grid in zip(sources, pieces):
+        grid.save(os.path.join(folder, source))
+    arrays = {where: "".join(f'<PDataArray type="{t}" Name="{k}"/>' for k, v in data.items()
+                             for t in ["UInt8" if v.dtype == np.uint8 else "Float64"])
+              for where, data in (("Point", pieces[0].point_data), ("Cell", pieces[0].cell_data))}
+    with open(os.path.join(folder, f"{name}.pvtu"), "w") as fh:
+        fh.write('<VTKFile type="PUnstructuredGrid" version="1.0" byte_order="LittleEndian" header_type="UInt32">'
+                 f'<PUnstructuredGrid GhostLevel="{ghost_level}"><PPointData>{arrays["Point"]}</PPointData>'
+                 f'<PCellData>{arrays["Cell"]}</PCellData>'
+                 '<PPoints><PDataArray type="Float64" Name="Points" NumberOfComponents="3"/></PPoints>' +
+                 "".join(f'<Piece Source="{s}"/>' for s in sources) + "</PUnstructuredGrid></VTKFile>")
+    return sources
+
+
+def halves(run):
+    right = square(p=np.arange(4.0) + 10 * run + 4)
+    right.points[:, 0] += 1
+    return [square(p=np.arange(4.0) + 10 * run), right]
+
+
+@pytest.mark.parametrize("inside", ["", "parts/"])
+def test_the_pieces_of_a_parallel_file_are_not_runs(tmp_path, inside):
+    folder = tmp_path / "r"
+    pieces = [write_in_pieces(folder, f"run_{k}", halves(k), inside) for k in range(2)]
+    square(p=np.zeros(4)).save(folder / "whole.vtu")
+    out, table = tmp_path / "s.gamut", folder / "parameters.csv"
+    assert not gamut_vtk.import_folder(str(folder), str(out))["ok"]
+    assert table.read_text().split() == ["file", "units", "run_0.pvtu", "run_1.pvtu", "whole.vtu"]
+    (folder / "fields.csv").write_text("name,units\ncoordinates,m\np,Pa\n")
+    table.write_text("file,a\nunits,1\n" + "".join(f"{f},1\n" for f in pieces[0] + pieces[1][:1]))
+    assert refused(folder, out) == [
+        f"{', '.join(pieces[0])} are pieces of one run, run_0.pvtu; name that file in {table} instead, "
+        "or move it away if its pieces are runs of their own",
+        f"{pieces[1][0]} is a piece of one run, run_1.pvtu; name that file in {table} instead, "
+        "or move it away if its pieces are runs of their own"]
+    table.write_text("file,a\nunits,1\nrun_0.pvtu,1\nrun_1.pvtu,2\n")
+    assert gamut_vtk.import_folder(str(folder), str(out))["left_out"] == ["whole.vtu"]
+    with gamut.open(str(out)) as s:
+        assert s.get_field("p").tolist() == [[10.0 * k + i for i in range(8)] for k in range(2)]
+    os.remove(folder / pieces[1][1])                      # read as a run without a node
+    out.unlink()
+    assert "run_1.pvtu: VTK could not read it whole" in refused(folder, out)[0]
+
+
+def test_the_only_piece_of_a_parallel_file_is_a_run(tmp_path):
+    folder = tmp_path / "r"
+    for k in range(2):
+        write_in_pieces(folder, f"run_{k}", halves(k)[:1])
+    fill_tables(str(folder), ["run_0_0.vtu", "run_1_0.vtu"])
+    report = gamut_vtk.import_folder(str(folder), str(tmp_path / "s.gamut"))
+    assert report["ok"] and report["left_out"] == []
+
+
+def test_pieces_whose_parallel_file_is_not_read_are_refused(tmp_path):
+    folder = tmp_path / "r"
+    folder.mkdir()
+    for i in range(2):
+        pv.Plane(center=(i, 0, 0)).save(folder / f"run_{i}.vtp")
+    (folder / "run.pvtp").write_text('<VTKFile type="PPolyData"><PPolyData><Piece Source="run_0.vtp"/>'
+                                     '<Piece Source="run_1.vtp"/></PPolyData></VTKFile>')
+    says = "run_0.vtp, run_1.vtp are pieces of one run, run.pvtp; gamut-vtk does not read that file, so " \
+           "write the run as one file"
+    assert refused(folder, tmp_path / "s.gamut") == [says] and len(os.listdir(folder)) == 3
+    fill_tables(str(folder), ["run_0.vtp", "run_1.vtp"])
+    assert refused(folder, tmp_path / "s.gamut") == [says]
+
+
+def test_a_later_run_of_higher_precision_names_the_file_and_the_order(tmp_path):
+    def run(k, points, p, q):
+        grid = square(p=np.full(4, k / 3, p), q=np.full(4, k / 7, q))
+        grid.points = (np.asarray(grid.points) + k / 3).astype(points)
+        return grid
+    f4, f8 = np.float32, np.float64
+    folder = write_folder(tmp_path / "a", [run(1, f4, f4, f4), run(2, f4, f8, f4), run(3, f8, f8, f4)],
+                          runs="a\n1\n1\n2\n3\n", fields="p,Pa\nq,Pa\n")
+    table = os.path.join(folder, "parameters.csv")
+    says = f"name run_2.vtu first in {table}, and every run is stored as float64"
+    first = "float64, and float32 in run_0.vtu, the first run, which decides what is stored; "
+    assert refused(folder, tmp_path / "a.gamut") == [f"run_1.vtu: its node array p is {first}{says}",
+                                                    f"run_2.vtu: its coordinates are {first}{says}"]
+    with open(table, "w") as fh:                          # what the message says to do
+        fh.write("file,a\nunits,1\nrun_2.vtu,3\nrun_0.vtu,1\nrun_1.vtu,2\n")
+    assert gamut_vtk.import_folder(folder, str(tmp_path / "a.gamut"))["ok"]
+    with gamut.open(str(tmp_path / "a.gamut")) as s:
+        assert s.get_field("p")[:, 0].tolist() == [3 / 3, float(f4(1 / 3)), 2 / 3]
+        assert s.get_field("q").dtype == f4
+    # No one file is float64 throughout, so no order would do.
+    folder = write_folder(tmp_path / "b", [run(1, f4, f4, f8), run(1, f4, f8, f4)], fields="p,Pa\nq,Pa\n")
+    assert refused(folder, tmp_path / "b.gamut") == [f"run_1.vtu: its node array p is {first}write the files "
+                                                    "again in one precision"]
+
+
+def test_every_name_that_is_not_legal_is_listed_at_once(tmp_path, capsys):
+    folder = tmp_path / "r"
+    folder.mkdir()
+    grid = square(**{"Static Pressure": np.zeros(4), "T, K": np.zeros(4), "row": np.zeros(4, np.int32),
+                     "Wall Shear": np.zeros((4, 3)), "p": np.zeros(4)})
+    grid.cell_data["Static Pressure"] = np.zeros(1)
+    grid.save(folder / "a.vtu")
+
+    def listed(problems):
+        return [p.partition(": ")[0] for p in problems]
+    names = ["array Static Pressure", "array T, K", "array Wall Shear", "array row"]
+    assert gamut_vtk.main(["import", str(folder), "--json"]) == 2      # before the tables are filled in
+    assert listed(json.loads(capsys.readouterr().out)["problems"]) == names
+    (folder / "fields.csv").unlink()
+    assert gamut_vtk.main(["import", str(folder), "--skip", "Wall Shear,row"]) == 2
+    says = capsys.readouterr().out
+    assert says.count("is not a legal name") == 2 and says.count("rename it in the VTK files, or --skip it") == 1
+    (folder / "fields.csv").write_text("name,units\ncoordinates,m\nStatic Pressure,Pa\n\"T, K\",K\n"
+                                       "Wall Shear,Pa\np,Pa\n")
+    (folder / "parameters.csv").write_text("file,a\nunits,1\na.vtu,1\n")
+    assert listed(refused(folder, tmp_path / "s.gamut")) == names
+    (folder / "parameters.csv").write_text("file,Mach number,b c\nunits,1,\na.vtu,1,x\n")
+    assert [p.split('"')[1] for p in refused(folder, tmp_path / "s.gamut")] == ["Mach number", "b c"]
+
+
+def test_every_unit_that_does_not_parse_is_listed_at_once(tmp_path):
+    folder = write_folder(tmp_path / "r", [square(p=np.zeros(4), U=np.zeros((4, 3)))], runs="a\nm//s\n1\n",
+                          fields="p,Pa//s\nU,m s-1\n")
+    a, f = os.path.join(folder, "parameters.csv"), os.path.join(folder, "fields.csv")
+    assert [p.split(": the units")[0] for p in refused(folder, tmp_path / "s.gamut")] == \
+        [f"{a}: E7: a", f"{f}: E7: p"]
+
+
+@pytest.mark.parametrize("points_too", [False, True])
+def test_hidden_cells_are_hidden_again_in_the_export(tmp_path, points_too):
+    grid = plate()
+    grid.point_data["p"] = np.zeros(grid.n_points)
+    grid.cell_data["vtkGhostType"] = np.array([0, 0, 0, 0, 0, 32], np.uint8)      # HIDDENCELL
+    if points_too:                                        # the cell array becomes vtkGhostType_cell
+        grid.point_data["vtkGhostType"] = np.zeros(grid.n_points, np.uint8)
+    folder = write_folder(tmp_path / "r", [grid, grid])
+    report = gamut_vtk.import_folder(folder, str(tmp_path / "s.gamut"))
+    assert report["fields"] == ["p"]
+    assert [n.split(" marks")[0] for n in report["notes"] if "marks" in n] == ["run_0.vtu: vtkGhostType"]
+    gamut_vtk.export_study(str(tmp_path / "s.gamut"), str(tmp_path / "back"))
+    back = pv.read(tmp_path / "back" / "run_1.vtu")
+    for data in (back.cell_data, *([back.point_data] if points_too else [])):
+        assert data["vtkGhostType"].dtype == np.uint8
+    assert back.cell_data["vtkGhostType"].tolist() == [0, 0, 0, 0, 0, 32]
+    assert "vtkGhostType_cell" not in back.cell_data

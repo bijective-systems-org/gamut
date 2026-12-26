@@ -15,7 +15,7 @@ from typing import Any, Mapping, Sequence
 import numpy as np
 
 from . import _lib
-from ._lib import GamutError, b, call
+from ._lib import GamutError, b, call, file_path
 from ._study import (Study, _axes, _columns, _declare_array, _declare_result, _declared, _label_spec, _precision,
                      _set_constant, _spec, open as _open)
 
@@ -61,7 +61,11 @@ def _fill(h: ctypes.c_void_p, prefix: str, d: Mapping[str, Any]) -> None:
                 arr = np.asarray(value)
             except ValueError as e:   # a ragged list, say
                 raise GamutError("E18", f"{path}: not an array of model data ({e})") from None
-            if arr.dtype.kind in "US":
+            if arr.dtype.kind in "iuf":           # in this machine's byte order
+                arr = arr.astype(arr.dtype.newbyteorder("="), copy=False)
+                if isinstance(value, (list, tuple)):
+                    _refuse_mixed(value, arr.dtype, path)
+            if arr.dtype.kind in "UST":
                 # A list of strings was stored above: text here is mixed with
                 # other values, or has more than one axis (spec section 12).
                 if isinstance(value, (list, tuple)) or arr.ndim != 1:
@@ -91,6 +95,31 @@ def _fill(h: ctypes.c_void_p, prefix: str, d: Mapping[str, Any]) -> None:
             shape = (ctypes.c_int64 * arr.ndim)(*arr.shape)
             call("gamut_tree_set_array", h, b(path), code, arr.ctypes.data_as(ctypes.c_void_p),
                  arr.size, arr.ndim, shape)
+
+
+def _refuse_mixed(value: Sequence[Any], dtype: np.dtype, path: str) -> None:
+    """NumPy reads a boolean beside numbers as 1 or 0, and an integer beside
+    a float as a float64, which may be another number (spec section 12)."""
+    if set(map(type, value)) == {float}:          # most lists, and some are long
+        return
+    for x in value:
+        if isinstance(x, (list, tuple)):
+            _refuse_mixed(x, dtype, path)
+            continue
+        if isinstance(x, np.ndarray) and x.ndim and x.dtype != object:   # one type: no look at each number
+            if x.dtype == np.bool_:
+                x = np.True_
+            elif dtype.kind == "f" and x.dtype.kind in "iu":
+                inexact = x[x.astype(np.float64).astype(object) != x.astype(object)] if np.any(
+                    (x > 2**53) | (x < -(2**53))) else x[:0]
+                x = inexact.flat[0] if inexact.size else 0
+            else:
+                continue
+        if isinstance(x, (bool, np.bool_)):
+            raise GamutError("E18", f"{path}: a list holds booleans or numbers, not both")
+        if dtype.kind == "f" and isinstance(x, (int, np.integer)) and int(float(x)) != x:
+            raise GamutError("E18", f"{path}: {x} is in a list with other numbers, all kept as float64, which "
+                                    "holds every integer only to 2^53; keep the integers in a list of their own")
 
 
 def _from_tree(h: ctypes.c_void_p, prefix: str = "") -> dict[str, Any]:
@@ -151,8 +180,9 @@ def register_model_type(cls: type) -> type:
       alphabetical order (`layer10` before `layer2`): look each number up
       by its name, or let `save` store the list of names in their order.
     - `save()`: the model's numbers, a dictionary of numbers, text,
-      booleans, NumPy arrays of booleans, int32, int64 or float64, and
-      dictionaries of those.
+      booleans, `None`, lists of numbers, of booleans or of text, NumPy
+      arrays of booleans, int32, int64 or float64, and dictionaries of
+      those.
     - `call(inputs, wanted)`: `inputs` maps each input the model reads to
       an array whose first axis is the row (rows x length for an array,
       rows x nodes x axes for coordinates). A label comes as its codes,
@@ -211,6 +241,20 @@ class ModelFile(Study):
             _lib._lib.gamut_tree_free(handle)
 
 
+def _trained_on(given: Any) -> bytes:
+    """The file_ids as the file holds them, separated by single spaces (spec
+    section 8). One text may be that whole attribute, copied from another
+    model file."""
+    ids = _lib.texts(given)
+    for x in given.split(b" " if isinstance(given, bytes) else " ") if isinstance(given, (str, bytes)) else ids:
+        text = b(x)
+        if not text or b" " in text:
+            raise GamutError("", f"trained_on: {x!r} cannot be listed, for spaces separate the file_ids: each holds "
+                                 "one character or more and no space; name such a study in `source` instead",
+                             "trained_on")
+    return b" ".join(map(b, ids))
+
+
 def create_model(path: str, *, writer: str, parameters: Mapping[str, Any] | None = None,
                  arrays: Mapping[str, Any] | None = None, labels: Mapping[str, Any] | None = None, scalars: Mapping[str, Any] | None = None,
                  fields: Mapping[str, Any] | None = None, constants: Mapping[str, Any] | None = None,
@@ -239,7 +283,8 @@ def create_model(path: str, *, writer: str, parameters: Mapping[str, Any] | None
       "statistic", "with_respect_to"), and the model's `call` is asked for
       it. One may give its own "precision" and "round_bits".
     - `trained_on`: the file_id (`study.describe()["file_id"]`) of each
-      study the model was fitted on; one alone may be given as text.
+      study the model was fitted on; one alone may be given as text. The
+      file separates them by spaces, so one that holds a space is refused.
     - `portion_marking`: a marking the model's author set, as free text;
       `evaluate` copies it into every answer file.
 
@@ -285,17 +330,17 @@ def create_model(path: str, *, writer: str, parameters: Mapping[str, Any] | None
     """
     axes = _axes(coordinates)        # before the file exists: a refusal leaves none
     handle = ctypes.c_void_p()
-    call("gamut_create_model", b(path), b(writer), b(mesh or ""), b(per), ctypes.byref(handle))
     study = ModelFile(handle, path, writing=True)
     study._mesh_kind, study._per = mesh or "", per if mesh else ""
     study._axes = axes
     try:
+        call("gamut_create_model", file_path(path), b(writer), b(mesh or ""), b(per), ctypes.byref(handle))
         for key, value in (("title", title), ("license", license), ("references", references),
                            ("source", source), ("portion_marking", portion_marking)):
             if value is not None:
                 call("gamut_set_attribute", handle, b(key), b(value))
         if trained_on:
-            call("gamut_set_attribute", handle, b("trained_on"), b" ".join(map(b, _lib.texts(trained_on))))
+            call("gamut_set_attribute", handle, b("trained_on"), _trained_on(trained_on))
         for name, value in (labels or {}).items():
             spec = _label_spec(value)
             cats = _lib.texts(spec.get("categories", []))
@@ -306,7 +351,8 @@ def create_model(path: str, *, writer: str, parameters: Mapping[str, Any] | None
             has = "lower" in spec or "upper" in spec
             call("gamut_declare_parameter", handle, b(name), b(spec.get("role", "design")),
                  b(spec.get("units")), _precision(spec.get("dtype")), 1 if has else 0,
-                 float(spec.get("lower", math.nan)), float(spec.get("upper", math.nan)),
+                 float(_lib.real(spec.get("lower", math.nan), f"{name}: lower")),
+                 float(_lib.real(spec.get("upper", math.nan), f"{name}: upper")),
                  b(spec.get("run_group", "")))
         for name, value in (arrays or {}).items():
             _declare_array(handle, name, value)
@@ -322,7 +368,8 @@ def create_model(path: str, *, writer: str, parameters: Mapping[str, Any] | None
         for name, value in (constants or {}).items():
             _set_constant(handle, name, value)
     except BaseException:
-        # A half-declared file is not wanted; the declaration error stands.
+        # A half-declared file is not wanted; the declaration error stands. An
+        # interrupt is raised once the core has created the file.
         study._abandon(remove=True)
         raise
     return study
@@ -437,7 +484,7 @@ def evaluate(model_path: str, inputs: Mapping[str, Any], path: str | None = None
         ev = ctypes.c_void_p()
         try:
             try:
-                call("gamut_evaluation_begin_external", m._handle(), n, b(out_path), ctypes.byref(ev))
+                call("gamut_evaluation_begin_external", m._handle(), n, file_path(out_path), ctypes.byref(ev))
                 for name, given in inputs.items():
                     if name in labels:
                         names = _lib.label_names(given if _lib.iterable(given) else [given], name,

@@ -75,6 +75,15 @@ function grid(nx, ny)
     return pts, (fill(UInt8(9), n), collect(Int64, 0:4:4n), conn)
 end
 
+# A matrix whose transpose is one of its own type, as a sparse or a diagonal
+# one's is: it is not in memory as the core reads it.
+struct Permuted{T} <: AbstractMatrix{T}
+    values::Matrix{T}
+end
+Base.size(a::Permuted) = size(a.values)
+Base.getindex(a::Permuted, i::Int, j::Int) = a.values[i, j]
+Base.permutedims(a::Permuted, order) = Permuted(permutedims(a.values, order))
+
 # A logger that throws on every message, for the marking notice's fallback.
 struct Throwing <: Base.CoreLogging.AbstractLogger end
 Base.CoreLogging.min_enabled_level(::Throwing) = Base.CoreLogging.Debug
@@ -655,6 +664,243 @@ mktempdir() do tmp
                 @test f.row_count == done[]
                 @test GamutFile.get_parameter(f, "a") == GamutFile.get_scalar(f, "b")
             end
+        end
+    end
+
+    @testset "closing waits for the reads other tasks are in" begin
+        p = joinpath(tmp, "reading.gamut")
+        GamutFile.create(p; writer="tests", parameters=Dict("a" => "1"), labels=Dict("l" => "group"),
+                         scalars=Dict("y" => "1")) do s
+            GamutFile.add_runs!(s, Dict("a" => 1.0:2000.0, "y" => 1.0:2000.0, "l" => ["g$(i % 5)" for i in 1:2000]))
+        end
+        # In a process of its own with several threads: without the wait it crashes.
+        script = """
+            using GamutFile
+            const p = $(repr(p))
+            const calls = [f -> GamutFile.get_scalar(f, "y")[2000] == 2000, f -> length(GamutFile.get_label(f, "l")) == 2000,
+                           f -> GamutFile.select(f, "y > 1999") == [2000], f -> f.row_count == 2000 && "y" in GamutFile.names(f, "scalars")]
+            function reads(f, call)
+                try
+                    while true
+                        call(f) || error("read wrongly")
+                    end
+                catch e
+                    e isa GamutError && e.message == "\$p is closed" || rethrow()
+                end
+            end
+            for round in 1:150
+                tasks = Task[]
+                try
+                    GamutFile.open(p) do f
+                        append!(tasks, [Threads.@spawn(reads(f, c)) for c in calls])
+                        sleep(0.002)
+                        error("the block ends early")
+                    end
+                catch e
+                    e isa ErrorException || rethrow()
+                end
+                foreach(wait, tasks)
+            end
+            """
+        out = IOBuffer()
+        command = `$(Base.julia_cmd()) --startup-file=no --threads=4 --project=$(Base.active_project()) -e $script`
+        done = success(pipeline(ignorestatus(command); stdout=out, stderr=out))
+        done || println(first(String(take!(out)), 3000))
+        @test done
+    end
+
+    # In a process of its own, for an interrupt goes to the whole process.
+    Sys.iswindows() || @testset "an interrupted read does not keep close waiting" begin
+        p = joinpath(tmp, "interrupted.gamut")
+        GamutFile.create(p; writer="tests", parameters=Dict("a" => "1"), scalars=Dict("y" => "1")) do s
+            GamutFile.add_runs!(s, Dict("a" => 1.0:200000.0, "y" => 1.0:200000.0))
+        end
+        script = """
+            using GamutFile
+            Base.exit_on_sigint(false)
+            const p = $(repr(p))
+            for round in 1:10
+                f = GamutFile.open(p)
+                run(`bash -c "sleep 0.05; kill -INT \$(getpid())"`; wait=false)
+                try
+                    stop = time() + 0.5
+                    while time() < stop
+                        GamutFile.get_scalar(f, "y")
+                    end
+                catch e
+                    e isa InterruptException || rethrow()
+                end
+                closing = Threads.@spawn close(f)
+                timedwait(() -> istaskdone(closing), 10.0) === :ok || (println("close waits"); ccall(:_exit, Cvoid, (Cint,), 3))
+                fetch(closing)
+            end
+            """
+        out = IOBuffer()
+        command = `$(Base.julia_cmd()) --startup-file=no --threads=2 --project=$(Base.active_project()) -e $script`
+        done = success(pipeline(ignorestatus(command); stdout=out, stderr=out))
+        done || println(first(String(take!(out)), 3000))
+        @test done
+    end
+
+    @testset "an open study is not copied" begin
+        p = joinpath(tmp, "copied.gamut")
+        GamutFile.create(p; writer="tests", parameters=Dict("a" => "1")) do s
+            GamutFile.add_run!(s, Dict("a" => 1.0))
+        end
+        f = GamutFile.open(p)
+        for held in (f, Dict("case" => (1, f)))
+            e = try deepcopy(held); nothing catch x; x end
+            @test e isa GamutError && occursin("open study cannot be copied", e.message) && occursin(p, e.message)
+        end
+        @test_throws MethodError copy(f)
+        @test GamutFile.get_parameter(f, "a") == [1.0]
+        close(f)
+        @test !isopen(deepcopy(Dict("case" => f))["case"])        # a closed one holds nothing to share
+    end
+
+    @testset "an append that cannot be finished is told, once" begin
+        table(p, a) = GamutFile.create(p; writer="tests", parameters=Dict("a" => "1")) do s
+            GamutFile.add_run!(s, Dict("a" => a))
+        end
+        # The file as another program replaced it during the append.
+        function replaced(p)
+            s = GamutFile.open(p; mode="a")
+            GamutFile.add_run!(s, Dict("a" => 2.0))
+            table(p * ".new", 3.0)
+            mv(p * ".new", p; force=true)
+            return s
+        end
+        said = joinpath(tmp, "said.txt")
+        printed(f) = (Base.open(io -> redirect_stderr(f, io), said, "w"); Base.read(said, String))
+        p = joinpath(tmp, "forgotten.gamut")
+        table(p, 1.0)
+        text = printed(() -> finalize(replaced(p)))
+        copies = filter(n -> startswith(n, "forgotten.gamut.appended-"), readdir(tmp))
+        @test length(copies) == 1 && startswith(text, "Warning: ") && occursin(copies[1], text)
+        @test GamutFile.open(f -> GamutFile.get_parameter(f, "a"), p) == [3.0]
+
+        p = joinpath(tmp, "told.gamut")
+        table(p, 1.0)
+        s = replaced(p)
+        @test_throws GamutError close(s)
+        @test printed(() -> finalize(s)) == ""
+
+        p = joinpath(tmp, "block.gamut")
+        table(p, 1.0)
+        @test_logs (:warn, r"replaced or changed") @test_throws ErrorException GamutFile.with_study(replaced(p)) do _
+            error("the block's own error")
+        end
+        # A file that can be finished says nothing.
+        p = joinpath(tmp, "finished.gamut")
+        table(p, 1.0)
+        s = GamutFile.open(p; mode="a")
+        GamutFile.add_run!(s, Dict("a" => 2.0))
+        @test printed(() -> finalize(s)) == ""
+        @test GamutFile.open(f -> GamutFile.get_parameter(f, "a"), p) == [1.0, 2.0]
+    end
+
+    @testset "each run's values are one row" begin
+        refusal(f) = try f(); nothing catch x; x end
+        p = joinpath(tmp, "grid_values.gamut")
+        points = [k == 1 ? x : y for (x, y) in vec([(x, y) for x in 0.0:1.0, y in 0.0:2.0]), k in 1:2]
+        grid_values = [100run + x + 10y for run in 1:2, x in 0:1, y in 0:2]     # runs × nx × ny
+        GamutFile.create(p; writer="tests", mesh="shared", per="fixed", coordinates=(units="m", axes=2),
+                         parameters=Dict("a" => "1"), arrays=Dict("w" => (units="1", length=6)),
+                         fields=Dict("p" => "1")) do s
+            GamutFile.set_mesh!(s; points, cells=([1], [0, 1], [0]))
+            rows = reshape(grid_values, 2, :)
+            for (w, f) in ((rows, grid_values), (grid_values, rows))
+                e = refusal(() -> GamutFile.add_runs!(s, Dict("a" => [1.0, 2.0], "w" => w); fields=Dict("p" => f)))
+                @test e isa GamutError && e.rule == "E5" && occursin("2 × 2 × 3", e.message) && occursin("reshape", e.message)
+                # Its second way is for points of which the last axis varies fastest.
+                @test occursin("reshape(permutedims(values, (1, 3, 2)), size(values, 1), :)", e.message)
+                turned = [100run + x + 10y for run in 1:2 for x in 0:1 for y in 0:2]
+                @test vec(permutedims(reshape(permutedims(grid_values, (1, 3, 2)), 2, :))) == turned
+            end
+            GamutFile.add_runs!(s, Dict("a" => [1.0, 2.0], "w" => rows); fields=Dict("p" => rows))
+            # One run's grid keeps its order, and an axis of one changes none.
+            GamutFile.add_run!(s, Dict("a" => 3.0, "w" => rows[1, :]); fields=Dict("p" => grid_values[1, :, :]))
+            GamutFile.add_runs!(s, Dict("a" => [4.0, 5.0], "w" => reshape(rows, 2, 6, 1)); fields=Dict("p" => reshape(rows, 2, 1, 6)))
+        end
+        GamutFile.open(p) do f
+            want = points[:, 1] .+ 10points[:, 2]
+            @test GamutFile.get_field(f, "p") == [100r + v for r in (1, 2, 1, 1, 2), v in want]
+            @test GamutFile.get_array(f, "w") == GamutFile.get_field(f, "p")
+        end
+        mp = joinpath(tmp, "grid_model.gamut")
+        GamutFile.create_model(mp; writer="tests", arrays=Dict("w" => (units="1", length=6, lower=0.0, upper=900.0)),
+                               scalars=Dict("y" => (units="1", model="fit", output="y"))) do s
+            GamutFile.add_model!(s, "fit", Affine(["w"], zeros(6), 0.0), "w")       # one input, its name whole
+        end
+        registered("test.affine", load_affine) do
+            e = refusal(() -> GamutFile.evaluate(mp, Dict("w" => grid_values)))
+            @test e isa GamutError && e.rule == "E5" && occursin("reshape", e.message)
+            out = GamutFile.evaluate(mp, Dict("w" => reshape(grid_values, 2, :)))
+            @test GamutFile.get_array(out, "w") == reshape(grid_values, 2, :)
+            close(out)
+        end
+    end
+
+    @testset "text is what was given, and nothing is not given" begin
+        refusal(f) = try f(); nothing catch x; x end
+        n = 0
+        # The study these declarations make, with one run, open to read.
+        function made(f=identity; labels=nothing, kw...)
+            p = joinpath(tmp, "text$(n += 1).gamut")
+            GamutFile.create(p; merge((writer="tests", parameters=Dict("x" => "1"), scalars=Dict("y" => "1")), (; labels, kw...))...) do s
+                f(s)
+                GamutFile.add_run!(s, merge(Dict{String,Any}("x" => 1.0, "y" => 2.0), labels === nothing ? Dict() : Dict("l" => "open")))
+            end
+            return p
+        end
+        about(p, name) = GamutFile.open(f -> GamutFile.describe(f, name), p)
+        p = made(; labels=Dict("l" => (role="status", categories="open")))
+        @test GamutFile.open(f -> GamutFile.categories(f, "l"), p) == ["open"]
+        p = made(; labels=Dict("l" => (role=nothing, categories=nothing)))
+        @test about(p, "l")["role"] == "categorical"
+        for bad in ((scalars=Dict("y" => (units=nothing,)),), (constants=Dict("c" => (1.0, nothing)),),
+                    (mesh="shared", per="fixed", coordinates=(units=nothing,)))
+            e = refusal(() -> made(; bad...))
+            @test e isa GamutError && e.rule == "E7"
+        end
+        for bad in ((title=missing,), (scalars=Dict("y" => (units="1", method=missing)),),
+                    (constants=Dict("c" => [1.0, 2.0]),), (references=["doi:1", missing],))
+            @test refusal(() -> made(; bad...)) isa GamutError
+        end
+        p = made(; title=nothing, references=("doi:1", "doi:2"), source=2026,
+                 parameters=Dict("x" => (units=1, lower=nothing, upper=nothing, role=nothing)),
+                 scalars=Dict("y" => (units="1", of=nothing, method=nothing)))
+        @test !haskey(about(p, nothing), "title")
+        @test about(p, nothing)["references"] == "doi:1 doi:2" && about(p, nothing)["source"] == "2026"
+        @test about(p, "x")["units"] == "1" && about(p, "x")["role"] == "design" && !haskey(about(p, "x"), "lower")
+        @test !haskey(about(p, "y"), "method") && !haskey(about(p, "y"), "of")
+        made() do s
+            for bad in (nothing, missing)
+                @test refusal(() -> GamutFile.set_note!(s, "a", bad)) isa GamutError
+            end
+            for value in (3, 2.5, 1 // 2, "text", [64, 64])
+                @test (GamutFile.set_note!(s, "a", value); true)
+            end
+        end
+        @test GamutFile.open(f -> GamutFile.table(f; names="y"), made()) == Dict("y" => [2.0])
+    end
+
+    @testset "columns and points of the wider array types" begin
+        p = joinpath(tmp, "types.gamut")
+        points = [2.0 0.0; 0.0 3.0]
+        GamutFile.create(p; writer="tests", mesh="shared", per="run", coordinates=(units="m", axes=2),
+                         parameters=Dict("a" => "1"), labels=Dict("ok" => Bool), fields=Dict("p" => "1")) do s
+            GamutFile.set_mesh!(s; n_nodes=2, cells=([1], [0, 1], [0]))
+            GamutFile.add_runs!(s, Dict("a" => Union{Int,Float64}[1, 2.5, 3], "ok" => Union{Missing,Bool}[true, false, true]);
+                                fields=Dict("p" => ones(3, 2)), points=[Permuted(points), Float16.(points), big.(points)])
+            e = try GamutFile.add_runs!(s, Dict("a" => [1.0, 2.0], "ok" => [true, missing]); fields=Dict("p" => ones(2, 2)),
+                                        points=[points, points]); nothing catch x; x end
+            @test e isa GamutError && e.rule == "E5"
+        end
+        GamutFile.open(p) do f
+            @test GamutFile.get_parameter(f, "a") == [1.0, 2.5, 3.0]
+            @test GamutFile.get_label(f, "ok") == ["true", "false", "true"]
+            @test all(GamutFile.get_points(f; row=i) == points for i in 1:3)
         end
     end
 

@@ -139,6 +139,7 @@ def fires(report, rule, path=None):
     ("W5", lambda f: f["cl"].attrs.create("colour", np.bytes_(b"blue"))),
     ("W5", lambda f: f["cl"].attrs.modify("role", np.bytes_(b"future-role"))),
     ("W8", lambda f: f.attrs.modify("created", np.bytes_(b"yesterday"))),
+    ("W8", lambda f: f.attrs.modify("created", np.bytes_(b"2026-99-99T99:99:99Z"))),
     ("W9", lambda f: f["t"].__setitem__(1, 0.0)),
     ("W10", lambda f: f["cl_std"].__setitem__(0, -1.0)),
 ])

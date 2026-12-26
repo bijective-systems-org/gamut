@@ -785,6 +785,29 @@ void test_storage() {
     }
     CHECK(outcome([&] { ex::read_contract(changed); }) == "E18");
   }
+  // A link in the data, and values kept outside the file, by this format's rules.
+  for (const std::string kind : {"soft", "external", "storage"}) {
+    const auto changed = scratch.file(kind + ".nc");
+    std::filesystem::copy_file(path, changed);
+    {
+      auto file = gamut_core::internal::File::open_write(changed);
+      const std::string link = "/gamut_operators/stiffness/data/elsewhere";
+      if (kind == "soft") {
+        CHECK(H5Lcreate_soft("/gamut_operators", file.get(), link.c_str(), H5P_DEFAULT, H5P_DEFAULT) >= 0);
+      } else if (kind == "external") {
+        CHECK(H5Lcreate_external("other.nc", "/", file.get(), link.c_str(), H5P_DEFAULT, H5P_DEFAULT) >= 0);
+      } else {
+        const hsize_t three = 3;
+        gamut_core::internal::Id space(H5Screate_simple(1, &three, nullptr));
+        gamut_core::internal::Id dcpl(H5Pcreate(H5P_DATASET_CREATE));
+        CHECK(H5Pset_external(dcpl.get(), "other.bin", 0, 24) >= 0);
+        gamut_core::internal::Id dset(H5Dcreate2(file.get(), link.c_str(), H5T_IEEE_F64LE, space.get(),
+                                                 H5P_DEFAULT, dcpl.get(), H5P_DEFAULT));
+        CHECK(dset.valid());
+      }
+    }
+    CHECK(outcome([&] { ex::read_contract(changed); }) == (kind == "storage" ? "X5" : "X2"));
+  }
   op.type = "other.id";
   CHECK(outcome([&] { ex::publish_contract(c, path, nullptr, 0); }) != "ok");
   CHECK(ex::read_contract(path).operations.at("stiffness").type == "fem.linear/2");

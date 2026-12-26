@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(gamut VERSION 3.0.1 LANGUAGES C CXX)
+project(gamut VERSION 3.0.2 LANGUAGES C CXX)
 
 # The shared core: one C++ library behind a plain C interface, gamut/1
 # files through include/gamut/gamut.h and gamut/2 files through
@@ -74,6 +74,7 @@ set(GAMUT_CORE_SOURCES
   src/nearest.cpp
   src/evaluate.cpp
   src/copy.cpp
+  src/file_state.cpp
   src/session.cpp
   src/notice.cpp
   src/select.cpp

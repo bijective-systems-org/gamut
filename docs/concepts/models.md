@@ -33,7 +33,8 @@ the stored numbers to a working model; **call**, from a table of inputs
 to the outputs asked for, with their standard deviations, quantiles and
 derivatives when asked; and **save**, back to numbers. Python and MATLAB
 register classes. Julia registers a loader. Rust takes an evaluator
-at the call site.
+at the call site. C and C++ programs answer each request themselves
+through the [C functions](../reference/c-and-cpp.md).
 
 ## Evaluating
 

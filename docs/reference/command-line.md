@@ -20,7 +20,7 @@ cylinder.gamut: shared mesh, 9 runs
   file        ... kB
 $ gamut validate polar.gamut
 no errors, 3 warnings
-  W2 status: 1 row is not converged (1 failed), the first row 17 (counting from 0); tools that train on the file skip such rows unless told otherwise
+  W2 status: 1 row is not converged (1 failed), the first row 17 (counting from 0); tools that train on the file may leave such rows out or refuse the file
   W3 cd: 1 value is missing or not finite, the first at row 17 (counting from 0)
   W3 cl: 1 value is missing or not finite, the first at row 17 (counting from 0)
 ```
@@ -43,8 +43,8 @@ $ gamut get polar.gamut --where "mach == 0.7" -o mach07.gamut
 wrote 6 runs to mach07.gamut
 ```
 
-- `--where` chooses runs by condition, `--rows` by position (`0:3`, or
-  `2,5,9`), and `--zone LABEL=NAME` the nodes or cells of one zone, for
+- `--where` chooses runs by condition, `--rows` by increasing position
+  (`0:3`, or `2,5,9`), and `--zone LABEL=NAME` the nodes or cells of one zone, for
   fields, coordinates and mesh labels alike. When no run meets the
   condition, the output holds no runs and a note on stderr says so. The
   exit status is still 0.
@@ -167,11 +167,27 @@ exchange_migrate lift loads.gamut loads.nc loads-study-1 > loads.tsv
 `inspect` changes nothing. Items marked `preserved` or `mapped` carry
 over. A `source` item, such as the original file ID, stays with the
 original and appears in the receipt. Any `blocked` item prevents conversion.
+Two causes are common:
+
+- The file names the files it came from: `trained_on` in a model file, or
+  `evaluated_from` in a study that holds a model's results. `gamut/2` does
+  not carry them.
+- A label's table holds a name that `gamut/2` does not allow. A name holds
+  only ASCII letters, digits, `_`, `-`, `.` and `+`, and starts with a
+  letter, a digit or `_`. A space or `/` blocks the conversion, as in
+  `k-omega SST`.
 
 `lift` writes a new `gamut/2` file under the ID you give and prints a
 receipt. Keep the original. `restore` checks both files against the
-receipt and writes a `gamut/1` copy with the same meaning. The exit
-status is 0 on success, 2 for a file that cannot be converted and 1
-for any other error.
+receipt and writes a `gamut/1` copy with the same meaning. Give it the
+SHA-256 digests in the third column of the receipt's `source_bytes` and
+`target_bytes` lines, in that order:
+
+```bash
+exchange_migrate restore loads.gamut loads.nc back.gamut SOURCE_SHA256 TARGET_SHA256
+```
+
+The exit status is 0 on success, 2 for a file that cannot be converted
+and 1 for any other error.
 
 Next: [MATLAB](matlab.md).

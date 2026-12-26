@@ -33,13 +33,26 @@ folder with `julia --project=<checkout>/julia <checkout>/examples/julia/run_tabl
 Declarations are `Dict`s whose values are named tuples, `(units="degree",
 role="condition")`, or a units string alone for a result. `select` returns
 positions counted from 1, and every read takes them as `rows`; arrays come
-back with their axes in logical order, `cp[run, node]`. Cells are a tuple
+back with their axes in logical order, `cp[run, node]`. `add_runs!` and
+`evaluate` take them so too, each run's values in one row. Values kept on a
+grid, runs × nx × ny, are refused, because the order of a grid's values and
+that of the points must agree. If nx varies fastest along your points, give
+`reshape(p, size(p, 1), :)`. If ny does, give
+`reshape(permutedims(p, (1, 3, 2)), size(p, 1), :)`. On a shared mesh
+`add_run!` takes one run's nx × ny values as `vec` lists them, nx fastest. Cells are a tuple
 `(types, offsets, connectivity)` in VTK's convention, as in every
 language, so the node numbers inside `connectivity` count from 0, and the
 stored codes of a label or mesh label count from 0 too: a zone's code is
 its place in `categories` minus one. A `do` block finishes the file when
 it ends, and removes it if the block throws and the file cannot be
 finished. A refusal throws a `GamutError`, with the rule when one applies.
+
+The table lists the most used calls. Among the others are `add_runs!`,
+`set_mesh!`, `get_points`, `get_cells`, `table`, `names` and
+`categories`. Julia's help describes them: type
+`?GamutFile.add_runs!` at the prompt, for example.
+`get_label_codes(study, name)` returns a label's stored codes, counted
+from 0.
 
 ## Inputs outside a model's range
 

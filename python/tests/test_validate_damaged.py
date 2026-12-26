@@ -562,10 +562,13 @@ def test_an_attribute_of_a_scale_has_at_most_one_dimension(tmp_path, key):
     table(p)
     with h5py.File(p, "r+") as f:
         scale = f["category_wing"]
-        kind = scale.attrs.get_id(key).get_type()
+        was = scale.attrs.get_id(key)
+        kind, value = was.get_type(), scale.attrs[key]
         del scale.attrs[key]
-        # Left unwritten: h5py's own HDF5 has the fault too, and a write of references meets it.
-        h5py.h5a.create(scale.id, key.encode(), kind, h5py.h5s.create_simple((1,) * 32))
+        a = h5py.h5a.create(scale.id, key.encode(), kind, h5py.h5s.create_simple((1,) * 32))
+        if key == "CLASS":                        # its value is the right one, so only its shape is wrong
+            a.write(np.full((1,) * 32, value, dtype=was.dtype))
+        # References are left unwritten: h5py's own HDF5 has the fault too, and writing them meets it.
     assert "E19" in {x.rule for x in gamut.validate(p).errors}
     with pytest.raises(gamut.GamutError, match="E19"):
         gamut.open(p, mode="a")

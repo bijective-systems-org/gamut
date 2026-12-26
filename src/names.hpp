@@ -71,7 +71,7 @@ std::string strip_nul(const std::string& s);
 // True when `s` holds a NUL byte anywhere but in trailing padding.
 bool embedded_nul(const std::string& s);
 
-// An ISO 8601 UTC timestamp, which W8 asks `created` to be.
+// An ISO 8601 UTC timestamp of a time that exists, which W8 asks `created` to be.
 bool iso8601_utc(const std::string& s);
 
 // The shortest of 15, 16 and 17 significant digits that reads back as v
@@ -84,6 +84,9 @@ bool parse_f64(const std::string& text, double* out);
 std::string format_i64(std::int64_t v);
 
 std::string basename(const std::string& path);
+
+// "a parameter", "an array": a kind's name with its article.
+std::string with_article(const std::string& kind);
 
 // Splits a space-separated attribute value (spec section 9.2).
 std::vector<std::string> split_spaces(const std::string& s);

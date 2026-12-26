@@ -3,6 +3,7 @@ is taken for what it is, or refused by name."""
 
 from __future__ import annotations
 
+import enum
 import importlib.util
 import multiprocessing
 import os
@@ -15,7 +16,7 @@ import numpy as np
 import pytest
 
 import gamut
-from gamut import _study
+from gamut import _models, _study
 from _model_types import Stored
 
 SQUARE = np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]])
@@ -71,6 +72,40 @@ def test_one_missing_value_is_nan(tmp_path):
         np.testing.assert_array_equal(g.get_scalar("c"), [np.nan, np.nan, 1.5])
 
 
+@pytest.mark.parametrize("given, message", [
+    (np.ma.masked, "E5: .*masked"),               # netCDF4's value for a variable never written
+    (np.ma.array([1.2, 1.3], mask=[1, 1]).mean(), "E5: .*masked"),
+    (np.ma.array(3.0, mask=True), "E5: .*masked"),
+    (np.ma.array(3, mask=True), "E5: .*masked"),
+    (np.complex128(2 + 3j), "E4: .*complex"),
+    (np.array(2 + 3j), "E4: .*complex"),
+])
+@pytest.mark.filterwarnings("error")
+def test_a_declared_number_that_is_masked_or_complex_is_refused(tmp_path, given, message):
+    p = tmp_path / "c.gamut"
+    model = {"writer": "t", "parameters": {"x": {"units": "1", "lower": 0, "upper": 9}},
+             "scalars": {"y": {"units": "1", "model": "m", "output": "y"}}}
+    bounds = {"units": "1", "lower": 0.0, "upper": given}
+    for declare, name in (
+            (lambda: table(p, constants={"area": (given, "m2")}), "area"),
+            (lambda: gamut.create_model(str(p), constants={"area": (given, "m2")}, **model), "area"),
+            (lambda: gamut.create(str(p), writer="t", parameters={"x": bounds}), "x: upper"),
+            (lambda: gamut.create_model(str(p), **{**model, "parameters": {"x": bounds}}), "x: upper"),
+            (lambda: table(p, arrays={"w": {**bounds, "length": 2}}), "w: upper")):
+        with pytest.raises(gamut.GamutError, match=message) as e:
+            declare()
+        assert e.value.path == name and not p.exists()
+
+
+def test_a_constant_whose_mask_hides_nothing_is_stored(tmp_path):
+    p = str(tmp_path / "c.gamut")
+    with table(p, constants={"u": (np.ma.array(3.5, mask=False), "m"), "n": (np.ma.array(3), "1"),
+                             "z": (np.complex128(2), "1")}):
+        pass
+    with gamut.open(p) as g:
+        assert [g.get_constant(k) for k in "unz"] == [3.5, 3, 2.0]
+
+
 def test_masked_fields_arrays_labels_and_points_are_refused(tmp_path):
     with meshed(tmp_path / "f.gamut", arrays={"w": {"units": "K", "length": 2}}, labels={"s": "group"}) as s:
         with pytest.raises(gamut.GamutError, match="points: 1 of 8 values are masked"):
@@ -114,6 +149,55 @@ def test_labels_read_as_bytes_are_their_text(tmp_path, given):
     with gamut.open(str(p)) as g:
         assert g.get_label("s").tolist() == ["x", "café"]
         assert g.categories("s") == ["x", "café"]
+
+
+class Status(str, enum.Enum):
+    CONVERGED = "converged"
+    FAILED = "2"
+
+
+class Shown(str):
+    def __str__(self):
+        return "shown"
+
+
+@pytest.mark.parametrize("given", [Status.CONVERGED, enum.StrEnum("S", {"C": "converged"}).C,
+                                   np.str_("converged"), Shown("converged")])
+def test_text_of_a_type_of_its_own_is_its_characters(tmp_path, given):
+    """str() of a member of Status is "Status.CONVERGED"."""
+    p = str(tmp_path / "e.gamut")
+    with table(p, title=given, labels={"s": {"role": "status", "categories": ["converged"]}}) as s:
+        s.add_run({"a": 1.0, "s": given, "c": 1.0})
+        s.add_runs({"a": [1.0, 2.0], "s": [given, "failed"], "c": [1.0, 2.0]})
+        s.notes["last"] = given
+    with gamut.open(p) as g:
+        assert g.categories("s") == ["converged", "failed"]
+        assert g.select("s == converged").tolist() == [0, 1]
+        assert g.describe()["title"] == g.notes["last"] == "converged"
+
+
+def test_an_enum_of_text_declares_its_values_as_categories(tmp_path):
+    p = str(tmp_path / "e.gamut")
+    with table(p, labels={"s": {"role": "status", "categories": Status}}) as s:
+        s.add_run({"a": 1.0, "s": Status.FAILED, "c": 1.0})
+        with pytest.raises(gamut.GamutError, match="E9: s: the integer 1 .* the name '2'"):
+            s.add_run({"a": 1.0, "s": 1, "c": 1.0})
+    with gamut.open(p) as g:
+        assert g.categories("s") == ["converged", "2"]
+        assert g.get_label("s").tolist() == ["2"]
+
+
+def test_labels_in_numpys_own_text_type(tmp_path):
+    p = str(tmp_path / "t.gamut")
+    if not hasattr(getattr(np, "dtypes", None), "StringDType"):
+        pytest.skip("this NumPy has no StringDType")
+    kind = np.dtypes.StringDType(na_object=np.nan)
+    with table(p, labels={"s": "group"}) as s:
+        s.add_runs({"a": [1.0, 2.0], "s": np.array(["x", "caf\u00e9"], dtype=kind), "c": [1.0, 2.0]})
+        with pytest.raises(gamut.GamutError, match="E5: s: a label is never missing"):
+            s.add_runs({"a": [1.0, 2.0], "s": np.array(["x", np.nan], dtype=kind), "c": [1.0, 2.0]})
+    with gamut.open(p) as g:
+        assert g.get_label("s").tolist() == ["x", "caf\u00e9"]
 
 
 def test_bytes_that_are_not_text_and_values_that_are_not_there_are_refused(tmp_path):
@@ -175,7 +259,30 @@ def test_labels_in_the_shapes_programs_hold_them(tmp_path):
         s.add_runs({"a": [1.0, 2.0], "s": [True, "unknown"], "c": [1.0, 2.0]})
         s.add_run({"a": 1.0, "s": True, "c": 1.0})
     with gamut.open(p) as g:
-        assert g.get_label("s").tolist() == ["x", "x", "y", "z", "True", "unknown", "true"]
+        assert g.get_label("s").tolist() == ["x", "x", "y", "z", "True", "unknown", "True"]
+
+
+@pytest.mark.parametrize("names, kept", [
+    (["True", "False"], ["True", "False"]),       # a CSV that pandas wrote
+    (["True"], ["True", "False"]),
+    (["True", "unknown"], ["True", "unknown", "False"]),
+    (["False", "True", "unknown"], ["False", "True", "unknown"]),
+    (["false", "true"], ["false", "true"]),
+    (["True", "False", "true", "false"], ["True", "False", "true", "false"]),
+    ([], ["true", "false"]),
+])
+def test_booleans_take_the_names_a_label_already_has(tmp_path, names, kept):
+    p = str(tmp_path / "b.gamut")
+    with table(p, labels={"s": {"categories": names}}) as s:
+        s.add_runs({"a": [1.0, 2.0], "s": np.array([True, False]), "c": [1.0, 2.0]})
+        s.add_run({"a": 3.0, "s": True, "c": 3.0})
+    with gamut.open(p, "a") as s:
+        s.add_runs({"a": [4.0, 5.0], "s": [False, True], "c": [4.0, 5.0]})
+    with gamut.open(p) as g:
+        yes = "true" if "true" in kept else "True"
+        assert g.categories("s") == kept
+        assert g.select(f"s == {yes}").tolist() == [0, 2, 4]
+        assert g.select(f"s != {yes}").tolist() == [1, 3]
 
 
 def test_a_column_name_given_twice_is_refused(tmp_path):
@@ -184,7 +291,21 @@ def test_a_column_name_given_twice_is_refused(tmp_path):
     with table(tmp_path / "d.gamut") as s:
         with pytest.raises(gamut.GamutError, match="E5: two columns are called c"):
             s.add_runs(runs)
+        for _, row in runs.iterrows():
+            with pytest.raises(gamut.GamutError, match="E5: two columns are called c"):
+                s.add_run(row)
+            s.add_run(row.iloc[:2])
         s.add_runs(runs.iloc[:, :2])
+
+
+def test_what_does_not_name_its_values_is_refused_by_its_type(tmp_path):
+    class DataFrame:                              # another library's, which has no `items`
+        pass
+    with table(tmp_path / "d.gamut") as s:
+        with pytest.raises(gamut.GamutError, match=r"a pandas DataFrame, not a test_values_as_given\..*DataFrame;"):
+            s.add_runs(DataFrame())
+        with pytest.raises(gamut.GamutError, match="one value per name, .* not a list"):
+            s.add_run([1.0, 2.0])
 
 
 @pytest.mark.parametrize("cells, labels, message", [
@@ -260,12 +381,58 @@ def test_model_data_keeps_its_keys_and_integers(tmp_path):
                 ({"n": np.array([2**63 + 1], np.uint64)}, "E4: n: 9223372036854775809 is above int64")):
             with pytest.raises(gamut.GamutError, match=message):
                 f.add_model("m", Stored("t.data", numbers), ["x"])
-        f.add_model("m", Stored("t.data", {"dense": {"kernel": np.array([7], np.uint64)}, "names": np.array([b"u", b"v"])}),
+        f.add_model("m", Stored("t.data", {"dense": {"kernel": np.array([7], np.uint64)}, "names": np.array([b"u", b"v"]),
+                                           "swapped": np.array([1, 2], ">i4"), "wide": np.array([0.1], ">f8")}),
                     ["x"])
     with gamut.open(str(tmp_path / "k.gamut")) as g:
         stored = g.model_numbers("m")
         assert stored["dense"]["kernel"].tolist() == [7]
         assert stored["names"] == ["u", "v"]
+        assert stored["swapped"].tolist() == [1, 2] and stored["swapped"].dtype == np.int32
+        assert stored["wide"].tolist() == [0.1]
+
+
+@pytest.mark.parametrize("given, stored", [
+    (["wing runs", "b"], None), (["a", ""], None), ([""], None), ([None], None), ("a  b", None), (" a", None),
+    (["a", b"b"], "a b"), ("a", "a"), ("a b", "a b"),   # the attribute of another model file
+])
+def test_a_training_file_that_spaces_would_split_is_refused(tmp_path, given, stored):
+    """A gamut/2 file_id is free text; "wing runs" became two files that do not exist."""
+    p = tmp_path / "k.gamut"
+
+    def model():
+        return gamut.create_model(str(p), writer="t", trained_on=given,
+                                  parameters={"x": {"units": "1", "lower": 0, "upper": 9}},
+                                  scalars={"y": {"units": "1", "model": "m", "output": "y"}})
+    if stored is None:
+        with pytest.raises(gamut.GamutError, match="trained_on: .* spaces separate the file_ids"):
+            model()
+        assert not p.exists()
+        return
+    with model() as f:
+        f.add_model("m", Stored("t.data", {"k": 1}), ["x"])
+    with gamut.open(str(p)) as g:
+        assert g.describe()["trained_on"] == stored
+
+
+def test_a_mixed_list_of_model_data_is_refused(tmp_path):
+    with gamut.create_model(str(tmp_path / "k.gamut"), writer="t",
+                            parameters={"x": {"units": "1", "lower": 0, "upper": 9}},
+                            scalars={"y": {"units": "1", "model": "m", "output": "y"}}) as f:
+        for given, message in (
+                ([True, 2], "booleans or numbers, not both"),
+                ([[1.5, 2.0], [0.0, np.True_]], "booleans or numbers, not both"),
+                ([np.array([1, 2]), np.array([True, False])], "booleans or numbers, not both"),
+                ([2**53 + 1, 0.5], "9007199254740993 is in a list with other numbers"),
+                ((np.int64(2**53 + 1), np.float64(0.5)), "9007199254740993 is in a list"),
+                ([2**64 - 1, -1], "18446744073709551615 is in a list")):
+            with pytest.raises(gamut.GamutError, match=f"E18: k: .*{message}"):
+                f.add_model("m", Stored("t.data", {"k": given}), ["x"])
+        f.add_model("m", Stored("t.data", {"a": [1, 2.5], "b": [True, False], "c": [2**53 + 1, 2],
+                                           "d": [2**60, 0.5], "e": []}), ["x"])
+    with gamut.open(str(tmp_path / "k.gamut")) as g:
+        stored = {k: v.tolist() for k, v in g.model_numbers("m").items()}
+    assert stored == {"a": [1.0, 2.5], "b": [True, False], "c": [2**53 + 1, 2], "d": [2.0**60, 0.5], "e": []}
 
 
 def test_getters_answer_only_for_the_kind_they_name(tmp_path):
@@ -353,6 +520,68 @@ def test_an_interrupted_close_releases_the_file_once(tmp_path, monkeypatch, mome
     s.close()
     with gamut.open(p) as g:
         assert g.get_scalar("c").tolist() == [2.0]
+
+
+@pytest.mark.parametrize("moment", ["gamut_batch_begin", "gamut_batch_commit"])
+def test_an_interrupted_add_says_when_the_runs_were_added(tmp_path, monkeypatch, moment):
+    """The cell run again added them twice."""
+    p = str(tmp_path / "i.gamut")
+    call = _study.call
+
+    def interrupted(name, *args, **kwargs):       # as Python does with a Ctrl-C while the core works
+        call(name, *args, **kwargs)
+        if name == moment:
+            raise KeyboardInterrupt
+
+    added = moment == "gamut_batch_commit"
+    with table(p, labels={"s": "group"}) as s:
+        for add, note in (
+                (lambda: s.add_runs({"a": [1.0, 2.0], "s": ["7", "8"], "c": [1.0, 2.0]}),
+                 f"the 2 runs were already added to {p}; do not add them again"),
+                (lambda: s.add_run({"a": 3.0, "s": "7", "c": 3.0}),
+                 f"the run was already added to {p}; do not add it again")):
+            monkeypatch.setattr(_study, "call", interrupted)
+            with pytest.raises(KeyboardInterrupt) as e:
+                add()
+            monkeypatch.setattr(_study, "call", call)
+            assert getattr(e.value, "__notes__", []) == ([note] if added else [])
+        if added:                                 # the names that came with them are known
+            with pytest.raises(gamut.GamutError, match="E9: s: the integer 1 .* the name '8'"):
+                s.add_run({"a": 3.0, "s": 1, "c": 3.0})
+    with gamut.open(p) as g:
+        assert g.row_count == (3 if added else 0)
+
+
+@pytest.mark.parametrize("name, use", [
+    ("gamut_open_append", lambda p: gamut.open(p, "a")),
+    ("gamut_open", gamut.open),
+    ("gamut_create", lambda p: table(p + ".new")),
+    ("gamut_create_model", lambda p: gamut.create_model(p + ".new", writer="t")),
+])
+def test_an_interrupt_as_a_file_opens_gives_it_up(tmp_path, monkeypatch, name, use):
+    """Python raises it once the core has the file, before anyone holds it: a
+    second append was refused as long as the first process ran."""
+    p = str(tmp_path / "i.gamut")
+    with table(p) as s:
+        s.add_run({"a": 1.0, "c": 2.0})
+    call, opened = _study.call, []
+
+    def interrupted(which, *args, **kwargs):
+        call(which, *args, **kwargs)
+        if which == name:
+            opened.append(args[-1]._obj)
+            raise KeyboardInterrupt
+
+    for module in (_study, _models):
+        monkeypatch.setattr(module, "call", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        use(p)
+    monkeypatch.undo()
+    assert [h.value for h in opened] == [None] and os.listdir(tmp_path) == ["i.gamut"]
+    with gamut.open(p, "a") as s:
+        s.add_run({"a": 1.0, "c": 3.0})
+    with gamut.open(p) as g:
+        assert g.get_scalar("c").tolist() == [2.0, 3.0]
 
 
 def test_numbers_read_alike_in_a_locale_with_a_decimal_comma(tmp_path):
@@ -575,6 +804,8 @@ def test_what_is_given_in_the_wrong_shape_says_the_right_one(tmp_path):
     for make in (gamut.create, gamut.create_model):
         with pytest.raises(gamut.GamutError, match="A: a constant is its value and its units.*got 12.5"):
             make(str(tmp_path / "c.gamut"), writer="t", constants={"A": 12.5})
+        with pytest.raises(gamut.GamutError, match="E7.*A: a constant is its value and its units.*2.0 is not units"):
+            make(str(tmp_path / "c.gamut"), writer="t", constants={"A": [1.0, 2.0]})
 
 
 @pytest.mark.parametrize("moment", ["gamut_batch_begin", "gamut_batch_values", "gamut_batch_commit", "gamut_close"])
@@ -668,3 +899,30 @@ def test_related_warns_of_two_results_of_one_kind(tmp_path):
         with warnings.catch_warnings():
             warnings.simplefilter("error")
             assert f.related("cd")["std"] == "cd_std"
+
+
+def test_a_number_without_units_can_say_so_with_the_number_one(tmp_path):
+    p = str(tmp_path / "u.gamut")
+    given = {"a": (1.4, 1), "b": (1.4, np.int64(1)), "c": (2.0, np.array("m"))}
+    with gamut.create(p, writer="t", parameters={"x": "1"}, constants=given) as s:
+        s.add_run({"x": 1.0})
+    with gamut.open(p) as f:
+        assert [f.describe(n)["units"] for n in "abc"] == ["1", "1", "m"]
+    for units in (2, 1.5, True, np.array([1])):
+        with pytest.raises(gamut.GamutError, match='is not units .*has "1"'):
+            gamut.create(str(tmp_path / "v.gamut"), writer="t", parameters={"x": "1"}, constants={"a": (1.4, units)})
+
+
+def test_a_label_that_names_every_run_does_not_slow_the_next(tmp_path):
+    names = gamut.create(str(tmp_path / "n.gamut"), writer="t", parameters={"x": "1"}, labels={"case": "group"})
+    with names as s:
+        class Counted(dict):
+            def __iter__(self):
+                raise AssertionError("the whole table was read for one run")
+        s.add_run({"x": 0.0, "case": "c0"})
+        s._tables["case"] = Counted(s._tables["case"])
+        s.add_run({"x": 1.0, "case": "c1"})
+        s.add_run({"x": 2.0, "case": "True"})
+        s.add_run({"x": 3.0, "case": True})
+    with gamut.open(str(tmp_path / "n.gamut")) as f:
+        assert list(f.get_label("case")) == ["c0", "c1", "True", "True"]

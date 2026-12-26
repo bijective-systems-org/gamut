@@ -134,6 +134,50 @@ def test_append_family_shares_member_geometry(tmp_path):
     assert not gamut.validate(a).findings
 
 
+@pytest.mark.parametrize("change, says", [
+    (lambda h: h["member"].__setitem__(0, 7), "row 0 (counting from 0) has code 7, outside its table"),
+    (lambda h: h["member"].__setitem__(1, -1), "row 1 (counting from 0) has code -1, outside its table"),
+    (lambda h: h["member"].attrs.__delitem__("category"), "its category names no table"),
+])
+def test_append_names_a_destination_label_that_does_not_fit_its_table(tmp_path, change, says):
+    h5py = pytest.importorskip("h5py")
+    scale = {"a": 1.0, "b": 2.0}
+    a, b = str(tmp_path / "a.gamut"), str(tmp_path / "b.gamut")
+    family(a, ["a", "b"], scale)
+    family(b, ["b"], scale)
+    with h5py.File(a, "r+") as h:
+        change(h)
+    with pytest.raises(gamut.GamutError) as e:
+        gamut.append(a, b)
+    assert (e.value.rule, e.value.message) == ("E9", f"member: in the destination, {says}")
+
+
+@pytest.mark.parametrize("code", [2, -1])
+def test_a_table_does_not_grow_over_codes_that_name_nothing(tmp_path, code):
+    h5py = pytest.importorskip("h5py")
+    a, b = str(tmp_path / "a.gamut"), str(tmp_path / "b.gamut")
+    table(a, ["p", "q"], [1.0, 2.0])
+    table(b, ["r"], [3.0])
+    with h5py.File(a, "r+") as h:
+        h["case"][1] = code
+    before = open(a, "rb").read()
+
+    def by_hand():
+        with gamut.open(a, mode="a") as s:
+            s.add_run({"x": 3.0, "case": "r", "y": 6.0})
+
+    for grow in (lambda: gamut.append(a, b), by_hand):
+        with pytest.raises(gamut.GamutError, match=rf"row 1 .* has code {code}, outside its table") as e:
+            grow()
+        assert (e.value.rule, e.value.path) == ("E9", "case")
+        if grow is not by_hand:
+            assert open(a, "rb").read() == before
+    with gamut.open(a, mode="a") as s:            # a name the table has takes no code
+        s.add_run({"x": 3.0, "case": "p", "y": 6.0})
+    with gamut.open(a) as f:
+        assert f.get_label_codes("case").tolist() == [0, code, 0] and f.categories("case") == ["p", "q"]
+
+
 def changing(path, sizes, start=0.0):
     with gamut.create(path, writer="t", mesh="changing", per="run",
                        coordinates={"units": "m", "axes": 2}, parameters={"r": "m"},

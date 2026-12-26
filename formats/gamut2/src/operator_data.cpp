@@ -271,7 +271,7 @@ void check_group(const File& f, const std::string& path, bool top, bool original
   for (const Member& m : members) {
     const std::string child = path + "/" + m.name;
     if (m.kind != internal::LinkKind::Hard) {
-      throw Error("E22",
+      throw Error(original ? "E22" : "X2",
                   quoted(child) + " is " + internal::link_kind_name(m.kind) +
                       "; a reader never follows one",
                   child.substr(1));
