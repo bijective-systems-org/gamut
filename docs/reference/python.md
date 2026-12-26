@@ -38,7 +38,10 @@ and a refusal raises `GamutError`, with the rule when one applies.
 
 ## VTK
 
-The guide [imports and exports a folder](../guide/10-vtk.md).
+The guide [imports and exports a folder](../guide/10-vtk.md). These
+functions refuse with `gamut.vtk.Problems`, which is not a `GamutError`
+and lists every problem found in `problems`. A file that Gamut itself
+refuses still raises `GamutError`.
 
 ::: gamut.vtk.import_folder
 
@@ -47,6 +50,8 @@ The guide [imports and exports a folder](../guide/10-vtk.md).
 ::: gamut.vtk.from_pyvista
 
 ::: gamut.vtk.to_pyvista
+
+::: gamut.vtk.Problems
 
 ## Checking
 

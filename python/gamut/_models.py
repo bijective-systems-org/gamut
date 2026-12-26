@@ -151,8 +151,9 @@ def register_model_type(cls: type) -> type:
       alphabetical order (`layer10` before `layer2`): look each number up
       by its name, or let `save` store the list of names in their order.
     - `save()`: the model's numbers, a dictionary of numbers, text,
-      booleans, NumPy arrays of booleans, int32, int64 or float64, and
-      dictionaries of those.
+      booleans, `None`, lists of numbers, of booleans or of text, NumPy
+      arrays of booleans, int32, int64 or float64, and dictionaries of
+      those.
     - `call(inputs, wanted)`: `inputs` maps each input the model reads to
       an array whose first axis is the row (rows x length for an array,
       rows x nodes x axes for coordinates). A label comes as its codes,
