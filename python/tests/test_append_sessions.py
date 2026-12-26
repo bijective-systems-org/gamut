@@ -377,6 +377,26 @@ def test_a_time_that_moved_alone_does_not_stop_an_append(tmp_path):
     assert values(p) == [0.0, 1.0, 9.0]
 
 
+@pytest.mark.parametrize("bits", [(7, 0x80, 35, 0x40), (3, 0x80, 31, 0x40), (0, 1, 8, 1), (0, 1, 32, 1)])
+def test_two_small_changes_do_not_hide_each_other(tmp_path, bits):
+    # -1 to 1 and 0 to 2 in float32 are a bit each, and once cancelled in the checksum.
+    p = str(tmp_path / "t.gamut")
+    table(p, 2)
+    s = gamut.open(p, mode="a")
+    s.add_run({"a": 9.0, "member": "m0", "cl": 9.0})
+    with open(p, "r+b") as f:
+        theirs = bytearray(f.read())
+        for at, bit in (bits[:2], bits[2:]):
+            theirs[1024 + at] ^= bit
+        f.seek(0)
+        f.write(theirs)
+    os.utime(p, (1.0, 1.0))
+    with pytest.raises(gamut.GamutError, match="replaced or changed"):
+        s.close()
+    with open(p, "rb") as f:
+        assert f.read() == theirs
+
+
 @pytest.mark.skipif(os.name == "nt", reason="a symbolic link needs a right on Windows")
 def test_a_link_to_the_file_is_followed_and_a_new_link_is_not(tmp_path):
     p, link = str(tmp_path / "f.gamut"), str(tmp_path / "link.gamut")

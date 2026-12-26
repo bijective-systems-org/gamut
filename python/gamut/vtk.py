@@ -158,11 +158,12 @@ def _written(path: str, data: bytes) -> None:
                 with contextlib.suppress(OSError):
                     os.chmod(part, _mode(target))
             _replace(part, target, path)
-        except PermissionError:
-            if os.name == "nt" or not os.path.exists(target):
+        except OSError as e:
+            if os.name == "nt" or not os.path.exists(target) or \
+                    e.errno not in (errno.EACCES, errno.EPERM, errno.EROFS, errno.EBUSY):
                 raise
             # A folder that takes no new file, or lets no other user's go, can
-            # hold a file that may be written.
+            # hold a file that may be written, as can one mounted by itself.
             with open(target, "wb") as file:
                 file.write(data)
     except OSError as e:                          # a full disk names no file

@@ -1421,7 +1421,7 @@ def _get_study(args: argparse.Namespace) -> int:
             positions = np.intersect1d(_select(f, args.where), positions)
     try:
         # Not there before: _usable_output saw to it.
-        with _removed_if_stopped(args, args.output):
+        with _removed_if_stopped(args, args.output, at_once=True):
             _while_signals_come(args, lambda: gamut_extract(args.file, args.output,
                                                             np.asarray(positions, dtype=np.int64)))
     except KeyboardInterrupt:                     # it was not there before
@@ -1586,9 +1586,11 @@ def _write(path: str, ext: str, data: dict[str, np.ndarray], ids: np.ndarray) ->
 
 
 @contextlib.contextmanager
-def _removed_if_stopped(args: argparse.Namespace, path: str) -> Iterator[None]:
+def _removed_if_stopped(args: argparse.Namespace, path: str, at_once: bool = False) -> Iterator[None]:
     """Removes an unfinished output when SIGTERM ends the command, as at a
-    job's time limit; Python would end without tidying up."""
+    job's time limit; Python would end without tidying up. `at_once`: Ctrl-C
+    does the same, for a thread of the core's (`_while_signals_come`) that an
+    interrupt raised here would leave at work while Python ends around it."""
     if not args.is_the_program or signal.getsignal(signal.SIGTERM) is not signal.SIG_DFL or \
             threading.current_thread() is not threading.main_thread():
         yield
@@ -1600,41 +1602,48 @@ def _removed_if_stopped(args: argparse.Namespace, path: str) -> Iterator[None]:
         signal.signal(number, signal.SIG_DFL)     # ended by the signal, as whoever sent it expects
         os.kill(os.getpid(), number)
 
+    def interrupted(_number: int, _frame: Any) -> None:
+        try:
+            print("interrupted", file=sys.stderr, flush=True)
+        finally:                                  # last, for the thread may only now have made the file
+            with contextlib.suppress(OSError):
+                os.remove(path)
+            os._exit(130)
+
+    at_once = at_once and os.name != "nt" and signal.getsignal(signal.SIGINT) is signal.default_int_handler
     signal.signal(signal.SIGTERM, stop)
+    if at_once:
+        signal.signal(signal.SIGINT, interrupted)
     try:
         yield
     finally:
+        if at_once:
+            signal.signal(signal.SIGINT, signal.default_int_handler)
         signal.signal(signal.SIGTERM, signal.SIG_DFL)
 
 
 def _while_signals_come(args: argparse.Namespace, work: Callable[[], None]) -> None:
-    """Runs a long call of the core in a thread. Python acts on a signal only
-    between its own steps, so a call made here would end first, and a job that
-    is killed soon after SIGTERM would leave part of a file. Ctrl-C ends the
-    command while the thread still works, for it would otherwise be waited for."""
+    """Runs a long call of the core in a thread, inside `_removed_if_stopped`.
+    Python acts on a signal only between its own steps, so a call made here
+    would end first, and a job that is killed soon after SIGTERM would leave
+    part of a file."""
     if not args.is_the_program or os.name == "nt" or threading.current_thread() is not threading.main_thread():
         work()
         return
     failed: list[BaseException] = []
+    ended = threading.Event()
 
     def run() -> None:
         try:
             work()
         except BaseException as e:                # raised again below
             failed.append(e)
+        finally:
+            ended.set()
 
-    thread = threading.Thread(target=run, daemon=True)
-    thread.start()
-    try:
-        while thread.is_alive():
-            thread.join(0.1)
-    except KeyboardInterrupt:
-        if not thread.is_alive():
-            raise
-        with contextlib.suppress(OSError):
-            os.remove(args.output)
-        print("interrupted", file=sys.stderr, flush=True)
-        os._exit(130)
+    threading.Thread(target=run, daemon=True).start()
+    while not ended.wait(0.1):
+        pass
     if failed:
         raise failed[0]
 

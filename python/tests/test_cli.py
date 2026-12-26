@@ -1088,8 +1088,9 @@ def test_a_long_extraction_ends_at_once_and_leaves_nothing(tmp_path, name):
     with gamut.create(p, writer="t", parameters={"a": {"units": "1"}}) as s:
         s.add_runs({"a": np.arange(3.0)})
     script = f"""
-import ctypes, os, signal, sys, threading
+import atexit, ctypes, os, signal, sys, threading
 from gamut import cli
+atexit.register(print, "ended around the thread", file=sys.stderr)     # HDF5 closes under it: a crash
 def long(src, dst, rows):
     open(dst, "wb").close()
     threading.Timer(0.2, os.kill, (os.getpid(), signal.{name})).start()
@@ -1102,7 +1103,7 @@ sys.exit(cli.main())
     done = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, env=dict(os.environ))
     assert time.monotonic() - began < 30
     assert done.returncode == (-signal.SIGTERM if name == "SIGTERM" else 130), done.stderr
-    assert "Traceback" not in done.stderr and os.listdir(tmp_path) == ["p.gamut"]
+    assert done.stderr == ("" if name == "SIGTERM" else "interrupted\n") and os.listdir(tmp_path) == ["p.gamut"]
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="sends signals")

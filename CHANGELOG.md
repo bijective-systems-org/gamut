@@ -52,8 +52,8 @@ if you did one of the following.
 - `gamut info` shows ranges to 15 digits, and int64 ranges exactly.
 - Python and Julia refuse a constant's units that are not text. The number 1 is
   still taken as `"1"`.
-- Python refuses booleans among the numbers of one list in a model, and integers
-  above 2^53 in a list with floats.
+- Python refuses booleans among the numbers of one list in a model, and an
+  integer that float64 cannot hold in a list with floats.
 - Julia no longer splits one name given as text into letters, and `nothing` is
   not stored as text.
 
@@ -80,8 +80,8 @@ if you did one of the following.
 - `gamut get -o` writes a CSV or NumPy file under a hidden name until it is
   complete, so a pattern such as `*.csv` does not match it. SIGTERM, as at a
   job's time limit, removes an unfinished output.
-- Ctrl-C ends `gamut get -o NAME.gamut` at once and removes the unfinished file.
-  Before, the command went on to its end.
+- Ctrl-C ends `gamut get -o NAME.gamut` at once and removes the unfinished file,
+  except on Windows, where the command first goes on to its end, as before.
 - `gamut get` takes names on both sides of an option.
 - `gamut-vtk export` leaves an older file of the same name as it was when it
   cannot write the new one. A failed import removes only the file it created.

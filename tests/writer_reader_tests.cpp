@@ -1,5 +1,6 @@
 // Writer and reader of the core, end to end on real files: every file type,
 // appends in one session and across reopenings, and refusals by rule.
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -2670,6 +2671,12 @@ void test_append_to_a_replaced_file() {
   {
     const auto s = AppendSession::lock(path);
     std::filesystem::rename(other, path);
+    CHECK(refusal([&] { s->copy(); }).find("while it was being opened") != std::string::npos);
+  }
+  // So is the same file written to meanwhile, whatever is copied then.
+  {
+    const auto s = AppendSession::lock(path);
+    std::filesystem::last_write_time(path, std::filesystem::last_write_time(path) + std::chrono::seconds(2));
     CHECK(refusal([&] { s->copy(); }).find("while it was being opened") != std::string::npos);
   }
   CHECK(file_bytes(path) == second && beside(path).empty());

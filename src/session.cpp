@@ -146,8 +146,8 @@ std::string keep_owner_now(const std::string& original, const std::string& copy)
 }
 
 // A checksum of a file's bytes that takes far less time than reading them:
-// four sums of 64-bit words, each step one that no two words or sums share.
-// It finds changes, not attacks.
+// four sums of 64-bit words, each step one that gives two sums, or two words,
+// different results. It finds changes, not attacks.
 class Checksum {
  public:
   // Every block but the last is a multiple of 32 bytes.
@@ -170,7 +170,8 @@ class Checksum {
  private:
   static std::uint64_t step(std::uint64_t sum, std::uint64_t word) {
     sum = (sum ^ word) * 0x9E3779B185EBCA87u;
-    return (sum << 31) | (sum >> 33);
+    // Multiplied again: the top bit of a product is that of the sum alone.
+    return ((sum << 31) | (sum >> 33)) * 0xC2B2AE3D27D4EB4Fu;
   }
   void mix(const char* data) {
     std::uint64_t words[4];
@@ -400,8 +401,8 @@ AppendSession::Change AppendSession::change(std::string& unknown, bool opening) 
   if (now.size != original_.size) return Change::Replaced;
   const bool same_file = now.same_file(original_);
   if (same_file && now.modified == original_.modified) return Change::None;
-  // The checksum is of what was copied, which another file may have been.
-  if (opening && !same_file) return Change::Replaced;
+  // The checksum is of what was copied, and not of what was read from the file before.
+  if (opening) return Change::Replaced;
 #if !defined(_WIN32)
   // A time or a number alone can move with nothing written: `touch`, a server
   // that sets the time after a file is closed, a filesystem that makes its
