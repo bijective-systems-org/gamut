@@ -1,12 +1,15 @@
 # Changelog
 
-## Unreleased
+## 3.0.2 (2026-12-26)
 
-Neither file format changes. Some corrections refuse what 3.0.1 accepted, so
-a script that ran before may now stop with an error that says what to give
-instead.
+This release corrects errors in 3.0.1, most of them in uncommon use. Neither
+file format changes. Some corrections refuse what 3.0.1 accepted, so a script
+that ran before may now stop with an error that says what to give instead.
 
 ### What to check in existing files
+
+3.0.2 does not repair a file. Look again at what you wrote or read with 3.0.1
+if you did one of the following.
 
 - You gave Python a masked value as a constant, such as the mean of an array
   whose values are all masked. 3.0.1 stored 0.0, or the number under the mask.
