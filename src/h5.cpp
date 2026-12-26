@@ -697,7 +697,7 @@ FileState create_exclusively(const std::string& path) {
 // `made` stays.
 std::string removed(const std::string& path, const FileState& made, const FileState& now, bool known) {
   if (known && !now.exists) return "the incomplete file is no longer at \"" + path + "\"";
-  if (!known || !now.same_file(made)) {
+  if (!known || made.id == 0 || !now.same_file(made)) {   // some drives give every file the number 0
     return "\"" + path + "\" was left as it is: it could not be recognized as the incomplete file, and may "
            "be another";
   }

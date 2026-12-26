@@ -364,11 +364,7 @@ def _summary(path: str) -> dict:
                 if k in p:
                     entry[k] = float(p[k]) if k in ("lower", "upper") else p[k]
             if f.row_count:
-                lo, hi = np.inf, -np.inf
-                for v in _blocks(f, f.get_parameter, name):
-                    if v.size and not np.all(np.isnan(v)):
-                        lo, hi = min(lo, np.nanmin(v).item()), max(hi, np.nanmax(v).item())
-                entry["range"] = [lo, hi]
+                _add_range(entry, _blocks(f, f.get_parameter, name))
             doc["parameters"].append(entry)
         for name in f.names("arrays"):
             a = f.describe(name)
@@ -378,11 +374,8 @@ def _summary(path: str) -> dict:
                 if k in a:
                     entry[k] = float(a[k])
             if f.row_count:
-                lo, hi = np.inf, -np.inf
-                for v in _blocks(f, f.get_array, name, size=max(1, (1 << 20) // max(1, entry["length"]))):
-                    if v.size and not np.all(np.isnan(v)):
-                        lo, hi = min(lo, np.nanmin(v).item()), max(hi, np.nanmax(v).item())
-                entry["range"] = [lo, hi]
+                _add_range(entry, _blocks(f, f.get_array, name,
+                                          size=max(1, (1 << 20) // max(1, entry["length"]))))
             doc["arrays"].append(entry)
         for name in f.names("labels"):
             l = f.describe(name)
@@ -392,10 +385,11 @@ def _summary(path: str) -> dict:
             if f.row_count:
                 # Counted from the codes a block at a time: no string per row.
                 counts = np.zeros(len(table), dtype=np.int64)
-                for codes in _blocks(f, f.get_label_codes, name):
-                    counts += np.bincount(codes[(codes >= 0) & (codes < len(table))],
-                                          minlength=len(table))
-                entry["counts"] = {c: int(counts[i]) for i, c in enumerate(table)}
+                with _unreadable(entry):
+                    for codes in _blocks(f, f.get_label_codes, name):
+                        counts += np.bincount(codes[(codes >= 0) & (codes < len(table))],
+                                              minlength=len(table))
+                    entry["counts"] = {c: int(counts[i]) for i, c in enumerate(table)}
             doc["labels"].append(entry)
         for name in f.names("scalars"):
             doc["scalars"].append({"name": name, **f.describe(name)})
@@ -428,6 +422,27 @@ def _summary(path: str) -> dict:
     return doc
 
 
+@contextlib.contextmanager
+def _unreadable(entry: dict) -> Iterator[None]:
+    """A column another program saved in a way that is not read: the rest of
+    the file is reported all the same, and `gamut validate` says what is wrong."""
+    try:
+        yield
+    except GamutError as e:
+        if e.rule not in ("E4", "E20"):
+            raise
+        entry["unreadable"] = e.message
+
+
+def _add_range(entry: dict, blocks: Any) -> None:
+    lo, hi = np.inf, -np.inf
+    with _unreadable(entry):
+        for v in blocks:
+            if v.size and not np.all(np.isnan(v)):
+                lo, hi = min(lo, np.nanmin(v).item()), max(hi, np.nanmax(v).item())
+        entry["range"] = [lo, hi]
+
+
 def _number(described: dict) -> str:
     """A constant's value as a person writes it: 12.5, not 1.25e+01."""
     text = described.get("value", "")
@@ -450,6 +465,8 @@ def _digits(x: float) -> str:
 def _range(entry: dict) -> str:
     """The least and greatest value of a parameter or an array, or its bounds
     where the file holds no rows."""
+    if "unreadable" in entry:
+        return " (cannot be read; gamut validate says why)"
     ends = entry.get("range") or ([entry["lower"], entry["upper"]] if "lower" in entry else [])
     texts = [str(int(x)) if entry["dtype"] == "int64" and float(x).is_integer() else _digits(x) for x in ends]
     return " " + " to ".join(dict.fromkeys(texts)) if texts else ""
@@ -497,6 +514,8 @@ def _human(doc: dict) -> str:
     for l in doc["labels"]:
         counts = {c: n for c, n in (l.get("counts") or {}).items() if n}
         names = list(counts) if counts else l["categories"]
+        if "unreadable" in l:
+            names = ["(cannot be read; gamut validate says why)"]
         if len(names) > 6:
             # Many names (a family's members): how many, and a few of them.
             spread = sorted(set(counts.values()))
@@ -565,7 +584,8 @@ def cmd_info(args: argparse.Namespace) -> int:
     """--json: {"file", "format", "kind", "type", "addons", "row_count", "file_bytes",
     "metadata": {...}, "parameters": [{name, role, units, dtype, lower?, upper?,
     run_group?, range?}], "arrays": [{name, role, units, dtype, length, lower?,
-    upper?, range?}], "labels": [{name, role, categories, counts?}],
+    upper?, range?}], "labels": [{name, role, categories, counts?}], each with
+    "unreadable", the reason, in place of its range or counts where it cannot be read,
     "scalars": [{name, ...describe}], "constants": [...], "mesh"?: {kind, per,
     coordinate_units, axes, precision, nodes?, cells?, support_id?, node_fields,
     cell_fields, mesh_labels}, "models": [{id, type, inputs, repr?}],
@@ -1397,7 +1417,9 @@ def _get_study(args: argparse.Namespace) -> int:
         if args.where is not None:
             positions = np.intersect1d(_select(f, args.where), positions)
     try:
-        gamut_extract(args.file, args.output, np.asarray(positions, dtype=np.int64))
+        # Not there before: _usable_output saw to it.
+        with _removed_if_stopped(args, args.output):
+            gamut_extract(args.file, args.output, np.asarray(positions, dtype=np.int64))
     except KeyboardInterrupt:                     # raised with the file complete; it was not there before
         with contextlib.suppress(OSError):
             os.remove(args.output)
@@ -1695,12 +1717,13 @@ class _Parser(argparse.ArgumentParser):
 
     def parse_args(self, args: Any = None, namespace: Any = None) -> Any:
         """argparse takes the names of a list only where they stand together,
-        and calls the others unrecognized."""
+        and before Python 3.13 none after an option; it leaves the others
+        over. They are names all the same."""
         parsed, rest = self.parse_known_args(args, namespace)
+        if rest and getattr(parsed, "command", "") == "get" and not any(x.startswith("-") for x in rest):
+            parsed.names, rest = [*parsed.names, *rest], []
         if rest:
-            hint = "; give the names together, before the options" if getattr(parsed, "command", "") == "get" and \
-                not any(x.startswith("-") for x in rest) else ""
-            self.error(f"unrecognized arguments: {' '.join(rest)}{hint}")
+            self.error(f"unrecognized arguments: {' '.join(rest)}")
         return parsed
 
 

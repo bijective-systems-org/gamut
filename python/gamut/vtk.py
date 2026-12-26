@@ -54,6 +54,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import csv
+import errno
 import io
 import json
 import os
@@ -73,11 +74,12 @@ from vtkmodules.vtkIOXML import vtkXMLUnstructuredGridWriter
 
 import gamut
 from gamut._notice import shown as _text
-from gamut.cli import _csv_lines, _float, _repeated, _say
+from gamut.cli import _csv_lines, _float, _mode, _repeated, _replace, _say
 
 VTK_SUFFIXES = (".vtu", ".vtp", ".vtk")
 # Parallel files, each naming the pieces of one run. PyVista reads the first three.
 PARALLEL_READ = (".pvtu", ".pvtr", ".pvti")
+NUMBER = r"[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?"
 PARALLEL_SUFFIXES = PARALLEL_READ + (".pvts", ".pvtp")
 PARAMETER_ROLES = {"design", "condition", "time"}
 LABEL_ROLES = {"group", "categorical", "status", "split"}
@@ -139,17 +141,28 @@ def _home(path: Any) -> Any:
 
 def _written(path: str, data: bytes) -> None:
     """Writes one file of an export whole, or leaves what was there and names it."""
-    part = path + ".part"
+    target, part = os.path.realpath(path), ""     # a link stays one
     try:
-        with open(part, "wb") as file:
+        if os.path.exists(target) and not os.path.isfile(target):       # a device, say
+            with open(target, "wb") as file:
+                file.write(data)
+            return
+        if os.path.exists(target) and not os.access(target, os.W_OK):
+            raise PermissionError(errno.EACCES, os.strerror(errno.EACCES))
+        fd, part = tempfile.mkstemp(dir=os.path.dirname(target), prefix=f".{os.path.basename(target)[:40]}.",
+                                    suffix=".part")
+        with open(fd, "wb") as file:
             file.write(data)
-        os.replace(part, path)
-    except BaseException as e:
-        with contextlib.suppress(OSError):
-            os.remove(part)
-        if isinstance(e, OSError):                # a full disk names no file
-            e.filename, e.filename2 = path, None
+        if os.name != "nt":                       # mkstemp's own mode shuts out every other user
+            with contextlib.suppress(OSError):
+                os.chmod(part, _mode(target))
+        _replace(part, target, path)
+    except OSError as e:                          # a full disk names no file
+        e.filename, e.filename2 = path, None
         raise
+    finally:
+        if part and os.path.exists(part):
+            os.remove(part)
 
 
 def _table_text(rows: list[list[str]]) -> bytes:
@@ -274,7 +287,8 @@ def _pieces(folder: str, files: list[str], parallel: dict[str, list[str]]) -> di
 def _piece_problem(whole: str, pieces: list[str], parameters: str) -> str:
     some = ", ".join(pieces[:3]) + (f" and {len(pieces) - 3} more" if len(pieces) > 3 else "")
     held = f"{some} is a piece" if len(pieces) == 1 else f"{some} are pieces"
-    what_to_do = f"name that file in {parameters} instead" if whole.lower().endswith(PARALLEL_READ) else \
+    what_to_do = f"name that file in {parameters} instead, or move it away if its pieces are runs of their own" \
+        if whole.lower().endswith(PARALLEL_READ) else \
         "gamut-vtk does not read that file, so write the run as one file"
     return f"{held} of one run, {whole}; {what_to_do}"
 
@@ -530,7 +544,8 @@ def import_folder(folder: str, out: str, parameters: str | None = None,
         role = roles.get(c, "")
         given = runs[c][runs[c].str.strip() != ""]          # blanks are reported above
         missing = given.str.strip().str.lower().isin(["nan", "+nan", "-nan"])
-        text = pd.to_numeric(given, errors="coerce").isna()
+        # pandas before 3 calls a number text that float64 cannot hold.
+        text = pd.to_numeric(given, errors="coerce").isna() & ~given.str.strip().str.fullmatch(NUMBER)
         if missing.any() and (text == missing).all() and role not in LABEL_ROLES:
             # A result of a run that failed, most often: never a name.
             problems.append(f"{parameters}: line {runs.attrs['lines'][missing.idxmax()]}, column {c}: nan; "

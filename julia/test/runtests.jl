@@ -709,6 +709,39 @@ mktempdir() do tmp
         @test done
     end
 
+    # In a process of its own, for an interrupt goes to the whole process.
+    Sys.iswindows() || @testset "an interrupted read does not keep close waiting" begin
+        p = joinpath(tmp, "interrupted.gamut")
+        GamutFile.create(p; writer="tests", parameters=Dict("a" => "1"), scalars=Dict("y" => "1")) do s
+            GamutFile.add_runs!(s, Dict("a" => 1.0:200000.0, "y" => 1.0:200000.0))
+        end
+        script = """
+            using GamutFile
+            Base.exit_on_sigint(false)
+            const p = $(repr(p))
+            for round in 1:10
+                f = GamutFile.open(p)
+                run(`bash -c "sleep 0.05; kill -INT \$(getpid())"`; wait=false)
+                try
+                    stop = time() + 0.5
+                    while time() < stop
+                        GamutFile.get_scalar(f, "y")
+                    end
+                catch e
+                    e isa InterruptException || rethrow()
+                end
+                closing = Threads.@spawn close(f)
+                timedwait(() -> istaskdone(closing), 10.0) === :ok || (println("close waits"); ccall(:_exit, Cvoid, (Cint,), 3))
+                fetch(closing)
+            end
+            """
+        out = IOBuffer()
+        command = `$(Base.julia_cmd()) --startup-file=no --threads=2 --project=$(Base.active_project()) -e $script`
+        done = success(pipeline(ignorestatus(command); stdout=out, stderr=out))
+        done || println(first(String(take!(out)), 3000))
+        @test done
+    end
+
     @testset "an open study is not copied" begin
         p = joinpath(tmp, "copied.gamut")
         GamutFile.create(p; writer="tests", parameters=Dict("a" => "1")) do s

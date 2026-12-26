@@ -3,11 +3,14 @@ stored as it means is read, and what is not is refused."""
 
 from __future__ import annotations
 
+import json
+
 import numpy as np
 import pytest
 
 import gamut
 
+h5py = pytest.importorskip("h5py")
 nc = pytest.importorskip("netCDF4")
 xr = pytest.importorskip("xarray")
 
@@ -45,6 +48,23 @@ def test_packed_numbers_and_fill_values_are_not_read_as_results(tmp_path, encodi
                 read()
             assert e.value.rule == rule and "gamut validate" in str(e.value)
         assert f.get_scalar("cd").tolist() == [1, 2, 3] and f.get_parameter("x").tolist() == [1, 2, 3]
+
+
+@pytest.mark.parametrize("name", ["a", "s"])
+def test_info_reports_the_rest_of_a_file_with_a_column_it_cannot_read(tmp_path, name, capsys):
+    from gamut import cli
+    p = str(tmp_path / "i.gamut")
+    with gamut.create(p, writer="t", parameters={"a": "1", "b": "1"}, labels={"s": "group"}) as s:
+        s.add_runs({"a": [1.0, 2.0], "b": [3.0, 4.0], "s": ["x", "y"]})
+    with h5py.File(p, "r+") as f:
+        f[name].attrs["_FillValue"] = f[name][0]
+    assert cli.main(["info", p]) == 0
+    said = capsys.readouterr().out
+    assert "b [1] 3 to 4" in said and said.count("cannot be read") == 1
+    assert cli.main(["info", p, "--json"]) == 0
+    doc = json.loads(capsys.readouterr().out)
+    entry, = [x for x in doc["parameters"] + doc["labels"] if x["name"] == name]
+    assert "fill" in entry["unreadable"] and "range" not in entry and "counts" not in entry
 
 
 def written_by_netcdf(path, names, length):

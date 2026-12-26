@@ -7,6 +7,7 @@ import contextlib
 import ctypes
 import functools
 import math
+import numbers
 import os
 import threading
 import warnings
@@ -71,7 +72,7 @@ def _set_constant(handle: Any, name: str, value: Any) -> None:
         raise GamutError("", f"{name}: a constant is its value and its units, as (12.5, \"m2\"); "
                               f"got {value!r}", name)
     number, units = value
-    if units is not None and not isinstance(units, (str, bytes)):
+    if isinstance(units, (numbers.Number, np.generic, np.ndarray, list, tuple, dict)) and not isinstance(units, str):
         raise GamutError("E7", f"{name}: a constant is its value and its units, as (12.5, \"m2\"); "
                                f"{units!r} is not units", name)
     number = _lib.real(number, name)
@@ -449,8 +450,7 @@ class Study:
         of their own."""
         python = {"True", "False"}
         table = set(self._tables.get(label, ()))
-        return sorted(python) if table and (table <= python or table >= python) and \
-            not table & {"true", "false"} else ()
+        return sorted(python) if table & python and not table & {"true", "false"} else ()
 
     def _refuse_ambiguous(self, label: str, codes: np.ndarray) -> None:
         """An integer given for a label is its code. Where the names are

@@ -311,8 +311,8 @@ mutable struct Study
     turn::ReentrantLock
     # The reads that are using the handle, and what close waits on until there
     # are none; both change with `turn` held.
-    reads::Int
-    idle::Threads.Condition
+    @atomic reads::Int
+    @atomic closing::Bool
     remove_on_close::Bool
     # Open to append, and no error of close has reached the caller.
     warns::Bool
@@ -320,7 +320,7 @@ mutable struct Study
         turn = ReentrantLock()
         s = new(h, path, writing, mesh_kind, per,
                 startswith(per, "group:") ? per[7:end] : "", 3,
-                Dict{String,Dict{String,String}}(), turn, 0, Threads.Condition(turn), false, false)
+                Dict{String,Dict{String,String}}(), turn, 0, false, false, false)
         close_ptr, abandon_ptr = sym(:gamut_close), sym(:gamut_abandon)
         finalizer(s) do x
             # A study left open is finished as close would, its temporary file
@@ -372,12 +372,15 @@ end
 macro reading(s, body)
     return quote
         local study = $(esc(s))
-        GC.@preserve study begin
-            @lock study.turn study.reads += 1
+        GC.@preserve study disable_sigint() do     # an interrupt would leave the count raised
+            GC.disable_finalizers()    # one that closes this study would wait for this read
+            @atomic study.reads += 1
             try
+                (@atomic study.closing) && throw(GamutError("", "$(study.path) is closed"))
                 $(esc(body))
             finally
-                @lock study.turn (study.reads -= 1) == 0 && notify(study.idle)
+                @atomic study.reads -= 1
+                GC.enable_finalizers()
             end
         end
     end
@@ -385,13 +388,14 @@ end
 
 # With the study's turn held: lets the reads that have begun end, and none begin.
 function wait_for_reads(s::Study)
-    h, s.handle = s.handle, C_NULL
+    @atomic s.closing = true
     try
-        while s.reads > 0
-            wait(s.idle)
+        while (@atomic s.reads) > 0
+            sleep(0.001)
         end
-    finally
-        s.handle = h
+    catch
+        @atomic s.closing = false
+        rethrow()
     end
 end
 
@@ -408,6 +412,7 @@ function Base.close(s::Study)
             end
         catch
             s.warns = false             # the caller is told now
+            @atomic s.closing = false
             rethrow()
         end
     end
@@ -556,6 +561,8 @@ function declare(h, kw)
             throw(GamutError("", "$name: a constant is its value and its units, (12.5, \"m2\")"))
         number, units = v
         units = something(units, "")           # the core refuses it, with the name
+        units isa Union{Number,AbstractArray,Tuple} && throw(GamutError("E7",
+            "$name: a constant is its value and its units, (12.5, \"m2\"); $(repr(units)) is not units", string(name)))
         if number isa Float32
             @mes gamut_set_constant (Ptr{Cvoid}, Cstring, Cstring, Cint, Cdouble, Int64) h cs(name) cs(units) 5 Float64(number) 0
         elseif number isa Integer && !(number isa Bool)

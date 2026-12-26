@@ -100,7 +100,19 @@ def _fill(h: ctypes.c_void_p, prefix: str, d: Mapping[str, Any]) -> None:
 def _refuse_mixed(value: Sequence[Any], dtype: np.dtype, path: str) -> None:
     """NumPy reads a boolean beside numbers as 1 or 0, and an integer beside
     a float as a float64, which may be another number (spec section 12)."""
-    for x in np.array(value, dtype=object).flat:
+    for x in value:
+        if isinstance(x, (list, tuple)):
+            _refuse_mixed(x, dtype, path)
+            continue
+        if isinstance(x, np.ndarray) and x.ndim and x.dtype != object:   # one type: no look at each number
+            if x.dtype == np.bool_:
+                x = np.True_
+            elif dtype.kind == "f" and x.dtype.kind in "iu":
+                inexact = x[x.astype(np.float64).astype(object) != x.astype(object)] if np.any(
+                    (x > 2**53) | (x < -(2**53))) else x[:0]
+                x = inexact.flat[0] if inexact.size else 0
+            else:
+                continue
         if isinstance(x, (bool, np.bool_)):
             raise GamutError("E18", f"{path}: a list holds booleans or numbers, not both")
         if dtype.kind == "f" and isinstance(x, (int, np.integer)) and int(float(x)) != x:

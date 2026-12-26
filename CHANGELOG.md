@@ -23,8 +23,8 @@ instead.
 
 - Python refuses masked and complex values as constants, bounds, `q` and
   lengths.
-- Julia and MATLAB refuse fields and arrays with more dimensions than a run
-  has. Dimensions of length 1 still work.
+- Julia and MATLAB refuse a batch of fields or arrays in which each run is a
+  grid, such as runs × nx × ny. Give each run's values as one row.
 - Python uses the names `True` and `False` that a label has for booleans, and
   `select` matches them.
 - Python stores a member of a `str` Enum as its value. `Status.CONVERGED`
@@ -33,9 +33,9 @@ instead.
   The last was taken.
 - Conditions on an int64 parameter are exact for numbers with a point or an
   exponent, also above 2^53.
-- A read of packed numbers (`scale_factor`, `add_offset`) or of a fill value is
-  refused (E4, E20), and so is a file whose label names are stored as
-  characters (E5).
+- A read of numbers packed as integers (`scale_factor`, `add_offset`), or of
+  the fill value that netCDF declares, is refused (E4, E20), and so is a file
+  whose label names are stored as characters (E5).
 - `gamut build`, `gamut append` and `gamut-vtk import` refuse a number that
   float64 cannot hold, such as `1e400`. It was stored as infinity. `inf` is
   still accepted.
@@ -66,8 +66,10 @@ instead.
   read another file.
 - Python: Ctrl-C while a file opens to append leaves no lock and no copy, and
   an interrupted `add_run` or `add_runs` says when its runs were added already.
-- `gamut get -o` writes under a hidden name until the output is complete, so a
-  pattern such as `*.csv` does not match it.
+- `gamut get -o` writes a CSV or NumPy file under a hidden name until it is
+  complete, so a pattern such as `*.csv` does not match it. SIGTERM, as at a
+  job's time limit, removes an unfinished output.
+- `gamut get` takes names on both sides of an option.
 - `gamut-vtk export` leaves an older file of the same name as it was when it
   cannot write the new one. A failed import removes only the file it created.
 - Permissions that you change during an append are kept, except on Windows.

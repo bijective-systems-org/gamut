@@ -3,6 +3,7 @@ imported, read back with the library, exported and imported again."""
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import shutil
@@ -592,12 +593,38 @@ def test_an_export_that_cannot_write_a_file_whole_fails_and_names_it(tmp_path, c
     """VTK's writer reported success, or ended the process."""
     path, folder = square_study(tmp_path / "s.gamut", {"p": {"units": "Pa"}}, n=3), tmp_path / "out"
     folder.mkdir()
-    (folder / name).write_text("as it was")
-    (folder / f"{name}.part").symlink_to("/dev/full")   # what is written first
+    (folder / name).symlink_to("/dev/full")
     assert gamut_vtk.main(["export", path, str(folder)]) == 1
     assert f"{folder / name}: No space left on device" in capsys.readouterr().err
-    assert (folder / name).read_text() == "as it was"
-    assert not os.path.lexists(folder / f"{name}.part")
+
+
+def test_an_export_replaces_a_file_whole_or_leaves_it(tmp_path, capsys, monkeypatch):
+    path, folder = square_study(tmp_path / "s.gamut", {"p": {"units": "Pa"}}, n=1), tmp_path / "out"
+    folder.mkdir()
+    kept = tmp_path / "elsewhere.csv"
+    kept.write_text("as it was")
+    (folder / "fields.csv.part").write_text("someone else's")
+
+    def full(*_):
+        raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+    links = os.name != "nt"                       # where a link needs no right of its own
+    if links:
+        kept.chmod(0o664)
+        (folder / "fields.csv").symlink_to(kept)
+    else:
+        kept = folder / "fields.csv"
+        kept.write_text("as it was")
+    with monkeypatch.context() as m:
+        m.setattr(gamut_vtk, "_replace", full)
+        assert gamut_vtk.main(["export", path, str(folder)]) == 1
+    assert "No space left" in capsys.readouterr().err or not links
+    assert kept.read_text() == "as it was"
+    assert sorted(os.listdir(folder)) == ["fields.csv", "fields.csv.part"]
+    assert gamut_vtk.main(["export", path, str(folder)]) == 0
+    assert kept.read_text().startswith("name,units")
+    assert (folder / "fields.csv.part").read_text() == "someone else's"
+    if links:
+        assert (folder / "fields.csv").is_symlink() and kept.stat().st_mode & 0o777 == 0o664
 
 
 def test_a_vtu_reads_as_the_file_pyvista_saves(tmp_path):
@@ -707,8 +734,10 @@ def test_the_pieces_of_a_parallel_file_are_not_runs(tmp_path, inside):
     (folder / "fields.csv").write_text("name,units\ncoordinates,m\np,Pa\n")
     table.write_text("file,a\nunits,1\n" + "".join(f"{f},1\n" for f in pieces[0] + pieces[1][:1]))
     assert refused(folder, out) == [
-        f"{', '.join(pieces[0])} are pieces of one run, run_0.pvtu; name that file in {table} instead",
-        f"{pieces[1][0]} is a piece of one run, run_1.pvtu; name that file in {table} instead"]
+        f"{', '.join(pieces[0])} are pieces of one run, run_0.pvtu; name that file in {table} instead, "
+        "or move it away if its pieces are runs of their own",
+        f"{pieces[1][0]} is a piece of one run, run_1.pvtu; name that file in {table} instead, "
+        "or move it away if its pieces are runs of their own"]
     table.write_text("file,a\nunits,1\nrun_0.pvtu,1\nrun_1.pvtu,2\n")
     assert gamut_vtk.import_folder(str(folder), str(out))["left_out"] == ["whole.vtu"]
     with gamut.open(str(out)) as s:

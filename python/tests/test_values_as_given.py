@@ -259,12 +259,13 @@ def test_labels_in_the_shapes_programs_hold_them(tmp_path):
         s.add_runs({"a": [1.0, 2.0], "s": [True, "unknown"], "c": [1.0, 2.0]})
         s.add_run({"a": 1.0, "s": True, "c": 1.0})
     with gamut.open(p) as g:
-        assert g.get_label("s").tolist() == ["x", "x", "y", "z", "True", "unknown", "true"]
+        assert g.get_label("s").tolist() == ["x", "x", "y", "z", "True", "unknown", "True"]
 
 
 @pytest.mark.parametrize("names, kept", [
     (["True", "False"], ["True", "False"]),       # a CSV that pandas wrote
     (["True"], ["True", "False"]),
+    (["True", "unknown"], ["True", "unknown", "False"]),
     (["False", "True", "unknown"], ["False", "True", "unknown"]),
     (["false", "true"], ["false", "true"]),
     (["True", "False", "true", "false"], ["True", "False", "true", "false"]),
