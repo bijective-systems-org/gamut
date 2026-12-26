@@ -169,8 +169,8 @@ append them, state the marking the result carries:
 in MATLAB, `GamutFile.append!(dst, src; marking=m)` in Julia,
 `gamut::append(dst, src, m)` in C++, `gamut::append_marked(dst, src, m)`
 in Rust, and `gamut append FILE SRC --marking TEXT` on the command line.
-The destination then carries it, whatever the two files did; an empty
-marking is none, and is never stated.
+The destination then carries it, whatever the two files did. An empty
+marking is refused: append cannot remove a marking.
 
 Jobs that run at once each write their runs to a file of their own, and
 the last step appends them all in one call: a list of files in Python
@@ -189,7 +189,8 @@ cp parts/job_1.gamut study.gamut
 gamut append study.gamut parts/job_2.gamut parts/job_3.gamut
 ```
 
-Appending a file twice adds its runs twice. To repeat a merge, delete the
+Appending a file in two calls adds its runs twice; naming it twice in one
+call is refused. To repeat a merge, delete the
 merged file and start again from the copy.
 
 A file that `evaluate` wrote records the `file_id` of its model file in
@@ -247,7 +248,8 @@ lists the cases.
   session up and leaves the file as it was. A process killed while it
   creates a new file leaves an incomplete one; delete it. One killed while
   it appends can leave its copy beside the file, named after it with
-  `.appending-` and eight more characters; the next append removes it.
+  `.appending-` and eight more characters, and a lock file named after
+  it with `.appending`; the next append removes both.
 - Close a file that you opened to append before another program writes it.
   The lock stops only a second append. A program that exports to the same path, a
   move or a copy can still replace the file. When the append closes, Gamut

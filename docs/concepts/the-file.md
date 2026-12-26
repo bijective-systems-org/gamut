@@ -44,8 +44,10 @@ Every array that grows with the runs is chunked along that dimension, so
 runs can be appended a batch at a time without rewriting what is there. Chunked arrays are compressed with gzip and shuffle, level 1 by
 default, filters every HDF5 build has, MATLAB's and Julia's included. A file keeps track of
 the space a rewritten chunk leaves free, so a file appended one run at a
-time stays the size of its data: 3000 single-row appends of 20 columns,
-the file reopened for each, give 0.49 MB, against 32 MB without.
+time stays within a few times the size of its data: 3000 single-row
+appends of 20 columns, the file reopened for each, gave 0.5 to 1.3 MB,
+against 0.49 MB written at once and 32 MB without. `write_copy` brings
+such a file back to 0.49 MB.
 
 Results and coordinates are stored at the precision they were given,
 float32 or float64, and converted only when asked; parameters are float64,

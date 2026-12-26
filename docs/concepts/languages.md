@@ -58,7 +58,7 @@ changes since Gamut 2.
 | Language | `gamut/2` interface |
 |---|---|
 | Python | `gamut.exchange` |
-| MATLAB | the `gamutexchange` package in `formats/gamut2/matlab`, through the gateway `build_mex` builds |
+| MATLAB | the `gamutexchange` package, included in the toolbox |
 | Julia | `GamutFile.Exchange` |
 | C++ | `gamut/exchange.hpp` |
 | C | `gamut/exchange.h` |

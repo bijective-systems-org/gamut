@@ -17,7 +17,8 @@ The open stops at the first refusal.
 In both formats, every count taken from a file
 is checked against a limit before a buffer is sized, so a file that claims
 a billion rows cannot make a reader allocate for them. A soft or external
-link in a file is an error (E22, X2) and is never followed. A
+link in a file is never followed, and is an error (E22, X2) except in the
+`/private` and `/VTKHDF` groups of a `gamut/1` file. A
 dataset whose values HDF5 would fetch from elsewhere (external storage, a
 virtual dataset) is also an error (E22, X5). A file cannot make a reader or
 a writer open another file or path.

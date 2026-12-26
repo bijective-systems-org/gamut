@@ -138,8 +138,8 @@ package from different folders.
 To read a file only, MATLAB needs nothing installed: its own `ncread`
 reads every array ([reading without the package](reference/matlab.md#reading-without-the-package)).
 
-**Compiling the gateway.** For an earlier MATLAB or an Intel Mac, compile
-the gateway yourself. The package is the `matlab` folder of a checkout,
+**Compiling the gateway.** On an Intel Mac, compile the gateway yourself.
+MATLAB R2023b is the earliest version that is tested. The package is the `matlab` folder of a checkout,
 and its gateway is compiled once against a core library of the same
 version with HDF5 linked in: a release's `gamut-core-<version>-<platform>`
 archive, or the Python wheel's, which

@@ -19,8 +19,8 @@ errors, `W` rules warnings.
 
 ## 1. Purpose
 
-A file holds one parametric simulation study, or one model of such a
-study, and says what every number is: its name, units, role and where it
+A file holds one parametric simulation study, or one or more models of
+such a study, and says what every number is: its name, units, role and where it
 lives. A study is a set of runs of a simulation over design parameters and
 operating conditions; each run produces single-number results and,
 optionally, fields on a mesh. The format is for sharing studies between
@@ -117,9 +117,11 @@ names entry c of the table. It is read back as names. Roles:
 | `status` | Whether a row's results are fit to use; `converged`, `failed` and `partial` are recommended; rows not `converged` are reported (W2), and a training tool may leave them out or refuse the file |
 | `split` | A split the producer publishes with the data, such as a benchmark's official train and test sets |
 
-At most one `status` label. Any number of the others. A yes/no value is a
-`categorical` label whose table is `false`, `true` (codes 0 and 1); a
-library accepts booleans and writes that table itself.
+At most one `status` label. Any number of the others. A yes/no value is best
+declared as a `categorical` label whose table is `false`, `true` (codes 0 and
+1). Python and Julia write that table for a label declared as `bool` or
+`Bool`; elsewhere, declare its `categories` as `false`, `true`. A reader
+takes the meaning from the table, never from the code.
 
 **Unit of generalization.** The root may name one group label in
 `generalisation_group`: the group a fair test holds out whole, such as the
@@ -777,8 +779,8 @@ A writer creates files with HDF5's persistent free-space management
 from the earliest to 1.10, which that needs. A compressed chunk rewritten
 larger leaves its old space free, and without tracking that space is lost
 when the file closes. Measured (20 float64 columns, 3000 appends of one
-row, the file reopened for each): 32 MB without, 0.49 MB with, the size of
-the data; chunks of 32768 entries without it reached 196 MB. Readers need
+row, the file reopened for each): 32 MB without, 0.5 to 1.3 MB with,
+and 0.49 MB for the same rows written at once; chunks of 32768 entries without it reached 196 MB. Readers need
 HDF5 1.10 or later; netCDF4, xarray and MATLAB R2026a (HDF5 1.14.4) read
 such files. Writers also buffer appends to whole chunks within a session.
 
@@ -1109,8 +1111,8 @@ Each of these is the simpler of the choices considered.
 13. **Constants may be int64** as well as floating point.
 14. **Persistent free-space management and a 512-entry cap on leading
     chunks**, so a file appended one run at a time, even reopened each
-    time, stays the size of its data (measured: 20 columns and 3000
-    single-row appends, each reopening the file, give 0.49 MB, against
+    time, stays within a few times the size of its data (measured: 20 columns and 3000
+    single-row appends, each reopening the file, give 0.5 to 1.3 MB, against
     32 MB without).
 15. **An array is its own kind of input, with its own role words.** A
     parameter with a second axis would read, to a library that knows only
