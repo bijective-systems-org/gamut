@@ -124,6 +124,56 @@ inline const char* role_name(int role) {
 
 }  // namespace detail
 
+// How one call writes or reads a file; what is not set stays at its default.
+// for_reader "3.1" or "3.0" is the version to write; compression 0 to 9 and
+// shuffle how; check "as_read", the default, checks each value before it is
+// returned, and "all" reads and checks a whole file as it opens; memory bounds the bytes
+// that values read may take together; strict refuses a query that differs
+// from its contract in something a request does not use.
+struct Options {
+  std::optional<std::string> for_reader{};
+  std::optional<int> compression{};
+  std::optional<bool> shuffle{};
+  std::optional<std::string> check{};
+  std::optional<int64_t> memory{};
+  bool strict = false;
+};
+
+namespace detail {
+
+// The options as C takes them, for the length of a call: NULL when none is
+// set.
+class Given {
+ public:
+  explicit Given(const Options& o) {
+    try {
+      if (o.for_reader) set("for_reader", *o.for_reader);
+      if (o.compression) set("compression", std::to_string(*o.compression));
+      if (o.shuffle) set("shuffle", *o.shuffle ? "1" : "0");
+      if (o.check) set("check", *o.check);
+      if (o.memory) set("memory", std::to_string(*o.memory));
+      if (o.strict) set("strict", "1");
+    } catch (...) {
+      gamut_exchange_options_release(o_);
+      throw;
+    }
+  }
+  Given(const Given&) = delete;
+  Given& operator=(const Given&) = delete;
+  ~Given() { gamut_exchange_options_release(o_); }
+  const gamut_exchange_options* get() const { return o_; }
+
+ private:
+  void set(const char* key, const std::string& value) {
+    gamut_error e{};
+    if (!o_) detail::check(gamut_exchange_options_new(&o_, &e), e);
+    detail::check(gamut_exchange_options_set(o_, key, text(value, key), &e), e);
+  }
+  gamut_exchange_options* o_ = nullptr;
+};
+
+}  // namespace detail
+
 // --- values ------------------------------------------------------------------
 
 // One dimension of a quantity: a GAMUT_EXCHANGE_*_DIMENSION, its name
@@ -246,6 +296,24 @@ struct ChangingCells : Cells {
   std::vector<int64_t> instance_offsets;
 };
 
+// One instance of a support alone: its ID (nullopt for a fixed support), its
+// sites, their points [sites, dimensions] and its cells with offsets from 0,
+// none for a point set.
+struct Geometry {
+  std::optional<int64_t> instance;
+  int64_t dimensions = 0;
+  std::vector<int64_t> site_ids;
+  std::vector<double> points;
+  std::optional<Cells> cells;
+};
+
+// What adding results wrote: the values the study did not have, those it had
+// and was given again, and the notice after publication.
+struct Added {
+  int64_t values = 0, repeated = 0;
+  std::string notice;
+};
+
 // A fixed axis: GAMUT_EXCHANGE_COORDINATES with coordinates and units,
 // GAMUT_EXCHANGE_LABELS with labels, or GAMUT_EXCHANGE_INDEX with a length
 // alone.
@@ -361,9 +429,9 @@ class NumbersView {
   Array<T> get_array(const std::string& key) const {
     need(key, GAMUT_TREE_NUMBERS);
     int dtype = 0, rank = 0;
-    int64_t shape[8] = {};
+    int64_t shape[32] = {};
     gamut_error e{};
-    detail::check(gamut_tree_array_info(t_, key.c_str(), &dtype, &rank, shape, 8, &e), e);
+    detail::check(gamut_tree_array_info(t_, key.c_str(), &dtype, &rank, shape, 32, &e), e);
     if (dtype != detail::dtype<T>()) throw Error("", key + " is stored as another element type");
     Array<T> a;
     a.shape.assign(shape, shape + rank);
@@ -501,7 +569,10 @@ class StudyView {
 
   // --- reading ---------------------------------------------------------------
 
-  // file_id, title, license, source, references, note or marking.
+  // file_id, title, license, source, references, note, marking,
+  // computed_from_version_id or trained_on_version_ids; format_version,
+  // version_id, ancestor_version_ids, created and writer; in a prediction
+  // model_version_id and query_version_id.
   std::optional<std::string> text(const std::string& key) const {
     std::vector<char> buffer(GAMUT_EXCHANGE_TEXT_SIZE);
     size_t length = 0;
@@ -511,6 +582,24 @@ class StudyView {
                                           &length, &present, &e), e);
     if (!present) return std::nullopt;
     return std::string(buffer.data(), length);
+  }
+  // The name for people of a support, axis, quantity, label or
+  // correspondence, when it has one.
+  std::optional<std::string> display_name(const std::string& name) const {
+    char shown[GAMUT_EXCHANGE_DISPLAY_SIZE] = "";
+    size_t length = 0;
+    int present = 0;
+    gamut_error e{};
+    detail::check(gamut_exchange_display_name(s_, detail::text(name, "the name"), shown, sizeof shown, &length,
+                                              &present, &e), e);
+    return present ? std::optional<std::string>(std::string(shown, length)) : std::nullopt;
+  }
+  // Whether every value has been checked.
+  bool checked() const {
+    int out = 0;
+    gamut_error e{};
+    detail::check(gamut_exchange_checked(s_, &out, &e), e);
+    return out != 0;
   }
   // The revision and the parent revision, each when declared.
   std::pair<std::optional<int64_t>, std::optional<int64_t>> revision() const {
@@ -748,6 +837,49 @@ class StudyView {
     if (has_group) out.group = group;
     return out;
   }
+  // One instance of a moving or changing support, read alone.  A fixed
+  // support takes no instance.  row_instances gives the instance of a row.
+  Geometry geometry(const std::string& name, std::optional<int64_t> chosen = {}) const {
+    const int64_t index = find(GAMUT_EXCHANGE_SUPPORTS, name);
+    const SupportInfo about = support_at(index);
+    if (chosen.has_value() == (about.kind == GAMUT_EXCHANGE_FIXED_SUPPORT)) {
+      throw Error("", name + (chosen ? " is a fixed support, without instances"
+                                     : " has instances; name one, such as row_instances gives"));
+    }
+    const int64_t instance = chosen.value_or(0);
+    int64_t n_sites = 0, n_cells = 0, refs = 0;
+    gamut_error e{};
+    detail::check(gamut_exchange_instance_info(s_, index, instance, &n_sites, &n_cells, &refs, &e), e);
+    int has_cells = 0;
+    if (about.kind == GAMUT_EXCHANGE_CHANGING_SUPPORT) {
+      detail::check(gamut_exchange_changing_cell_info(s_, index, &has_cells, nullptr, nullptr, nullptr, &e), e);
+    } else {
+      has_cells = n_cells > 0;
+    }
+    Geometry out;
+    if (about.kind != GAMUT_EXCHANGE_FIXED_SUPPORT) out.instance = instance;
+    out.dimensions = about.dimensions;
+    out.site_ids.resize(static_cast<size_t>(n_sites));
+    out.points.resize(static_cast<size_t>(n_sites * about.dimensions));
+    Cells c;
+    sized(c, n_cells, refs);
+    detail::check(gamut_exchange_instance(s_, index, instance, about.dimensions, out.site_ids.data(), n_sites,
+                                          out.points.data(), detail::count(out.points.size()), c.ids.data(),
+                                          c.types.data(), n_cells, c.offsets.data(),
+                                          detail::count(c.offsets.size()), c.node_ids.data(), refs, &e), e);
+    if (has_cells) out.cells = std::move(c);
+    return out;
+  }
+  // The instance ID that each row named in `rows` has on a moving or
+  // changing support.
+  std::vector<int64_t> row_instances(const std::string& support, const std::vector<int64_t>& rows) const {
+    std::vector<int64_t> out(rows.size());
+    gamut_error e{};
+    detail::check(gamut_exchange_row_instances(s_, find(GAMUT_EXCHANGE_SUPPORTS, support), rows.data(),
+                                               detail::count(rows.size()), out.data(), detail::count(out.size()),
+                                               &e), e);
+    return out;
+  }
   // The instance each row named in `rows`, in that order, selects on a
   // changing support, even one that holds no field.
   Selection selection(const std::string& support, const std::vector<int64_t>& rows) const {
@@ -809,7 +941,7 @@ class StudyView {
       detail::check(gamut_exchange_axis_coordinates(s_, index, out.coordinates.data(), out.length, &e), e);
     } else if (out.kind == GAMUT_EXCHANGE_LABELS) {
       for (int64_t k = 0; k < out.length; ++k) {
-        char label[GAMUT_EXCHANGE_NAME_SIZE] = "";
+        char label[GAMUT_EXCHANGE_CATEGORY_SIZE] = "";
         size_t length = 0;
         detail::check(gamut_exchange_axis_label(s_, index, k, label, sizeof label, &length, &e), e);
         out.labels.emplace_back(label, length);
@@ -843,7 +975,7 @@ class StudyView {
   // The result a quantity describes, when it declares one.
   std::optional<Relation> relation(const std::string& name) const {
     char of[GAMUT_EXCHANGE_NAME_SIZE] = "", statistic[GAMUT_EXCHANGE_NAME_SIZE] = "";
-    char method[GAMUT_EXCHANGE_NAME_SIZE] = "", with_respect_to[GAMUT_EXCHANGE_NAME_SIZE] = "";
+    char method[GAMUT_EXCHANGE_DISPLAY_SIZE] = "", with_respect_to[GAMUT_EXCHANGE_NAME_SIZE] = "";
     int present = 0, has_q = 0;
     double q = 0;
     gamut_error e{};
@@ -949,28 +1081,59 @@ class StudyView {
   // library's notice after publication: "" or a cleanup notice beginning
   // "published; ".  A failure throws and publishes nothing.
 
-  std::string create(const std::string& path) const {
+  std::string create(const std::string& path, const Options& options = {}) const {
+    const detail::Given given(options);
     detail::Notice notice;
     gamut_error e{};
-    detail::check(gamut_exchange_create(s_, detail::text(path, "the path"), &e), e);
+    detail::check(gamut_exchange_create_with(s_, detail::text(path, "the path"), given.get(), &e), e);
     return notice.take(e);
   }
   // Revision `revision` of this study with batch's rows: the rows added
   // and the notice.
   std::pair<int64_t, std::string> create_revision(const StudyView& batch, int64_t revision,
-                                                  const std::string& path) const {
+                                                  const std::string& path, const Options& options = {}) const {
+    const detail::Given given(options);
     int64_t appended = 0;
     detail::Notice notice;
     gamut_error e{};
-    detail::check(gamut_exchange_create_revision(s_, batch.s_, revision, detail::text(path, "the path"),
-                                                 &appended, &e), e);
+    detail::check(gamut_exchange_create_revision_with(s_, batch.s_, revision, detail::text(path, "the path"),
+                                                      given.get(), &appended, &e), e);
     return {appended, notice.take(e)};
+  }
+  // Revision `revision` of this study with what `results`, a study without
+  // file_id, holds for some of its rows: quantities this study lacks and
+  // values it is missing.  Nothing it holds changes.  `belong` states that
+  // the two belong together where results do not name this study
+  // (computed_from_version_id).  missing_reason, a reason code, says why a
+  // new quantity misses the rows results lack.  `status` gives rows of
+  // results another category of the status label: look at the status of the
+  // rows filled in, which can still say that a run failed.
+  Added add_results(const StudyView& results, int64_t revision, const std::string& path, bool belong = false,
+                    int missing_reason = 0, const std::map<int64_t, std::string>& status = {},
+                    const Options& options = {}) const {
+    const detail::Given given(options);
+    std::vector<int64_t> rows;
+    std::vector<const char*> categories;
+    for (const auto& [row, category] : status) {
+      rows.push_back(row);
+      categories.push_back(detail::text(category, "a status"));
+    }
+    Added out;
+    detail::Notice notice;
+    gamut_error e{};
+    detail::check(gamut_exchange_add_results(s_, results.s_, revision, detail::text(path, "the path"),
+                                             belong ? 1 : 0, missing_reason, rows.data(), categories.data(),
+                                             detail::count(rows.size()), given.get(), &out.values, &out.repeated,
+                                             &e), e);
+    out.notice = notice.take(e);
+    return out;
   }
   // A model contract whose layout is this study, of no rows and no
   // identity of its own.
   std::string create_contract(const std::string& model_id, int64_t revision,
                               const std::vector<Operation>& operations, const std::string& path,
-                              std::optional<int64_t> parent = std::nullopt) const {
+                              std::optional<int64_t> parent = std::nullopt, const Options& options = {}) const {
+    const detail::Given given(options);
     std::vector<std::vector<const char*>> inputs, results, outputs;
     std::vector<gamut_exchange_operation> ops;
     inputs.reserve(operations.size());
@@ -996,7 +1159,7 @@ class StudyView {
                                                detail::count(ops.size())};
     detail::Notice notice;
     gamut_error e{};
-    detail::check(gamut_exchange_create_contract(&spec, detail::text(path, "the path"), &e), e);
+    detail::check(gamut_exchange_create_contract_with(&spec, detail::text(path, "the path"), given.get(), &e), e);
     return notice.take(e);
   }
 
@@ -1020,7 +1183,7 @@ class StudyView {
   std::vector<std::string> label_categories(CategoryReader read, int64_t index, int64_t n) const {
     std::vector<std::string> out;
     for (int64_t k = 0; k < n; ++k) {
-      char category[GAMUT_EXCHANGE_NAME_SIZE] = "";
+      char category[GAMUT_EXCHANGE_CATEGORY_SIZE] = "";
       size_t length = 0;
       gamut_error e{};
       detail::check(read(s_, index, k, category, sizeof category, &length, &e), e);
@@ -1110,6 +1273,16 @@ class Study : public StudyView {
     detail::check(gamut_exchange_new(&s, &e), e);
     s_ = s;
   }
+  // An empty study built straight into the new file at `path`, for one larger
+  // than memory: values supplied in parts go to the disk as they come, and
+  // create(path) finishes and publishes it.
+  static Study at(const std::string& path, const Options& options = {}) {
+    const detail::Given given(options);
+    gamut_exchange* s = nullptr;
+    gamut_error e{};
+    detail::check(gamut_exchange_new_at(detail::text(path, "the path"), given.get(), &s, &e), e);
+    return Study(s);
+  }
   // Takes ownership of a study gamut/exchange.h made.
   explicit Study(gamut_exchange* owned) noexcept : StudyView(owned) {}
   Study(Study&& other) noexcept : StudyView(std::exchange(other.s_, nullptr)) {}
@@ -1127,6 +1300,12 @@ class Study : public StudyView {
   gamut_exchange* handle() & { return const_cast<gamut_exchange*>(s_); }   // owned here, never const
   using StudyView::handle;
 
+  // Checks every value of the study.
+  void validate() {
+    gamut_error e{};
+    detail::check(gamut_exchange_validate(handle(), &e), e);
+  }
+
   // --- building --------------------------------------------------------------
   // Each piece is checked as it is added; a refused piece leaves the study
   // as it was.
@@ -1136,6 +1315,12 @@ class Study : public StudyView {
     gamut_error e{};
     detail::check(gamut_exchange_set_text(handle(), detail::text(key, "the key"),
                                           detail::text_or_null(value, key.c_str()), &e), e);
+  }
+  // A name for people, such as "L/D"; nullopt removes it.
+  void set_display_name(const std::string& name, const std::optional<std::string>& display) {
+    gamut_error e{};
+    detail::check(gamut_exchange_set_display_name(handle(), detail::text(name, "the name"),
+                                                  detail::text_or_null(display, "the display name"), &e), e);
   }
   // Replaces every keyed note; an empty map clears them.  A key never
   // sets the marking or other text().
@@ -1315,6 +1500,91 @@ class Study : public StudyView {
                          const std::vector<std::string>& axes = {}, const std::vector<uint8_t>& reasons = {}) {
     supply(name, units, shape, values, axes, support, reasons, GAMUT_EXCHANGE_CELL_VALUES);
   }
+  // A quantity supplied a part at a time: next(values, reasons) puts the next
+  // values, in the order of add_typed_quantity, into the vectors it is given
+  // empty and returns true, or returns false after the last.  reasons left
+  // empty means all are present.  association: GAMUT_EXCHANGE_ROW_VALUES,
+  // _SITE_VALUES or _CELL_VALUES.  A failure drops the whole quantity.
+  template <class T, class Next>
+  void add_quantity_in_parts(const std::string& name, const std::string& units, Next next,
+                             const std::vector<std::string>& axes = {}, const std::string& support = "",
+                             int association = GAMUT_EXCHANGE_ROW_VALUES) {
+    static_assert(detail::is_value<T>, "values are double, float or int64_t");
+    const std::vector<const char*> a = detail::texts(axes, "an axis");
+    int64_t n = 0;
+    gamut_error e{};
+    detail::check(gamut_exchange_begin_typed_quantity(handle(), detail::text(name, "the name"),
+                                                      detail::text(units, "the units"),
+                                                      detail::support_or_null(support), a.data(),
+                                                      detail::count(a.size()), detail::dtype<T>(), association, &n,
+                                                      &e), e);
+    try {
+      std::vector<T> values;
+      std::vector<uint8_t> reasons;
+      for (int64_t first = 0; next(values, reasons);) {
+        if (!values.empty()) {
+          detail::check(gamut_exchange_write_typed_values(handle(), first, detail::dtype<T>(), values.data(),
+                                                          detail::count(values.size()),
+                                                          reasons.empty() ? nullptr : reasons.data(),
+                                                          detail::count(reasons.size()), &e), e);
+        }
+        first += detail::count(values.size());
+        values.clear();
+        reasons.clear();
+      }
+      detail::check(gamut_exchange_finish_quantity(handle(), &e), e);
+    } catch (...) {
+      gamut_exchange_discard_quantity(handle(), nullptr);
+      throw;
+    }
+  }
+  // A moving support whose positions are supplied an instance at a time, in
+  // the order of instance_ids: points(k) gives the points [sites, dimensions]
+  // of instance k as a std::vector<double>.
+  template <class Points>
+  void add_moving_support_in_parts(const std::string& name, const std::string& units, int64_t dimensions,
+                                   const std::vector<int64_t>& instance_ids, const std::vector<int64_t>& site_ids,
+                                   Points points, const std::vector<int64_t>& selectors,
+                                   const std::optional<std::string>& group = std::nullopt) {
+    gamut_error e{};
+    detail::check(gamut_exchange_begin_moving_support(
+                      handle(), detail::text(name, "the name"), detail::text(units, "the units"), dimensions,
+                      instance_ids.data(), detail::count(instance_ids.size()), site_ids.data(),
+                      detail::count(site_ids.size()), selectors.data(), detail::count(selectors.size()),
+                      detail::text_or_null(group, "the group"), &e), e);
+    by_instance(instance_ids, [&](size_t k) {
+      Geometry g;
+      g.points = points(k);
+      return g;
+    });
+  }
+  // A changing support supplied an instance at a time: instance(k) gives the
+  // Geometry of instance k, its cell offsets from 0.  site_counts holds the
+  // sites of each instance, cell_counts its cells, or nothing for a support
+  // without cells, and n_node_ids the node IDs of all cells together.
+  template <class Instance>
+  void add_changing_support_in_parts(const std::string& name, const std::string& units, int64_t dimensions,
+                                     const std::vector<int64_t>& instance_ids,
+                                     const std::vector<int64_t>& site_counts, Instance instance,
+                                     const std::vector<int64_t>& selectors,
+                                     const std::vector<int64_t>& cell_counts = {}, int64_t n_node_ids = 0,
+                                     const std::optional<std::string>& group = std::nullopt) {
+    const auto offsets = [](const std::vector<int64_t>& counts) {
+      std::vector<int64_t> out{0};
+      for (int64_t n : counts) out.push_back(out.back() + n);
+      return out;
+    };
+    const std::vector<int64_t> sites = offsets(site_counts), cells = offsets(cell_counts);
+    const bool has_cells = !cell_counts.empty();
+    gamut_error e{};
+    detail::check(gamut_exchange_begin_changing_support(
+                      handle(), detail::text(name, "the name"), detail::text(units, "the units"), dimensions,
+                      instance_ids.data(), detail::count(instance_ids.size()), sites.data(),
+                      detail::count(sites.size()), has_cells ? cells.data() : nullptr,
+                      has_cells ? detail::count(cells.size()) : 0, n_node_ids, selectors.data(),
+                      detail::count(selectors.size()), detail::text_or_null(group, "the group"), &e), e);
+    by_instance(instance_ids, instance);
+  }
   // One value for the whole study, kept bit for bit.
   template <class T>
   void add_constant(const std::string& name, const std::string& units, T value) {
@@ -1411,6 +1681,28 @@ class Study : public StudyView {
   }
 
  private:
+  // Supplies each instance of the support just begun; a failure drops it.
+  template <class Instance>
+  void by_instance(const std::vector<int64_t>& ids, Instance instance) {
+    try {
+      gamut_error e{};
+      for (size_t k = 0; k < ids.size(); ++k) {
+        const Geometry g = instance(k);
+        const Cells none, &c = g.cells ? *g.cells : none;
+        if (c.ids.size() != c.types.size())
+          throw Error("", "instance " + std::to_string(ids[k]) + " has another number of cell IDs than of types");
+        detail::check(gamut_exchange_write_instance(
+                          handle(), ids[k], g.site_ids.data(), detail::count(g.site_ids.size()), g.points.data(),
+                          detail::count(g.points.size()), c.ids.data(), c.types.data(),
+                          detail::count(c.ids.size()), c.offsets.data(), detail::count(c.offsets.size()),
+                          c.node_ids.data(), detail::count(c.node_ids.size()), &e), e);
+      }
+      detail::check(gamut_exchange_finish_support(handle(), &e), e);
+    } catch (...) {
+      gamut_exchange_discard_support(handle(), nullptr);
+      throw;
+    }
+  }
   // The flat vector alone cannot show which value belongs where: its shape
   // must be the plan's before C reads it.
   template <class T>
@@ -1436,12 +1728,15 @@ class Study : public StudyView {
   }
 };
 
-// Reads a whole study file, checked against gamut/2, into a study the
-// builders refuse.
-inline Study open(const std::string& path) {
+// Opens a study file as a study the builders refuse.  The values stay in the
+// file, open until the study is released, and each is checked before it is
+// returned; validate() checks the rest.  With the options' check "all" the
+// whole file is checked and read into memory first.
+inline Study open(const std::string& path, const Options& options = {}) {
+  const detail::Given given(options);
   gamut_exchange* s = nullptr;
   gamut_error e{};
-  detail::check(gamut_exchange_open(detail::text(path, "the path"), &s, &e), e);
+  detail::check(gamut_exchange_open_with(detail::text(path, "the path"), given.get(), &s, &e), e);
   return Study(s);
 }
 
@@ -1506,6 +1801,14 @@ class Request {
   // constants.  It has no identity and is read-only.
   StudyView inputs() const& { return StudyView(info().inputs); }
   StudyView inputs() const&& = delete;
+  // What the query says that the request does not use: where a constant, or
+  // a support or axis of results alone, differs from the contract's; then how
+  // many of the requested rows have each status.
+  std::vector<std::string> remarks() const {
+    std::vector<std::string> out;
+    while (const char* text = gamut_exchange_request_remark(r_, detail::count(out.size()))) out.emplace_back(text);
+    return out;
+  }
   std::vector<int64_t> rows() const { return std::vector<int64_t>(info().rows, info().rows + info().n_rows); }
   std::vector<Expected> expected() const {
     std::vector<Expected> out;
@@ -1528,7 +1831,8 @@ class Request {
   // binding.  Returns the notice, as StudyView::create.  A refusal leaves
   // the request as it was, to answer again.
   std::string publish(const std::vector<int64_t>& rows, const std::vector<Answer>& answers,
-                      const std::string& path) const {
+                      const std::string& path, const Options& options = {}) const {
+    const detail::Given how(options);
     std::vector<std::vector<gamut_exchange_dimension>> dimensions;
     std::vector<gamut_exchange_answer> given;
     dimensions.reserve(answers.size());
@@ -1553,9 +1857,9 @@ class Request {
     }
     detail::Notice notice;
     gamut_error e{};
-    detail::check(gamut_exchange_publish_prediction(r_, rows.data(), detail::count(rows.size()), given.data(),
-                                                    detail::count(given.size()), detail::text(path, "the path"),
-                                                    &e), e);
+    detail::check(gamut_exchange_publish_prediction_with(r_, rows.data(), detail::count(rows.size()), given.data(),
+                                                         detail::count(given.size()),
+                                                         detail::text(path, "the path"), how.get(), &e), e);
     return notice.take(e);
   }
 
@@ -1620,22 +1924,27 @@ class Contract {
   }
   NumbersView numbers(const std::string&) const&& = delete;
   // The whole contract at a new path; returns the notice.
-  std::string copy(const std::string& path) const {
+  std::string copy(const std::string& path, const Options& options = {}) const {
+    const detail::Given given(options);
     detail::Notice notice;
     gamut_error e{};
-    detail::check(gamut_exchange_create_contract(&spec(), detail::text(path, "the path"), &e), e);
+    detail::check(gamut_exchange_create_contract_with(&spec(), detail::text(path, "the path"), given.get(), &e),
+                  e);
     return notice.take(e);
   }
   // Checks a request to apply every operation to the rows of query named
   // in `rows`, in that order, for a result identified as result_id,
-  // result_revision.  Nothing is computed.
+  // result_revision.  Nothing is computed.  Request::remarks says where the
+  // query differs in something the request does not use; the option strict
+  // refuses that.
   Request prepare_request(const StudyView& query, const std::vector<int64_t>& rows, const std::string& result_id,
-                          int64_t result_revision) const {
+                          int64_t result_revision, const Options& options = {}) const {
+    const detail::Given given(options);
     gamut_exchange_request* r = nullptr;
     gamut_error e{};
-    detail::check(gamut_exchange_prepare_request(c_, query.handle(), rows.data(), detail::count(rows.size()),
-                                                 detail::text(result_id, "the result_id"), result_revision, &r,
-                                                 &e), e);
+    detail::check(gamut_exchange_prepare_request_with(c_, query.handle(), rows.data(), detail::count(rows.size()),
+                                                      detail::text(result_id, "the result_id"), result_revision,
+                                                      given.get(), &r, &e), e);
     return Request(r);
   }
 
@@ -1648,10 +1957,11 @@ class Contract {
   const gamut_exchange_contract_spec* spec_ = nullptr;
 };
 
-inline Contract open_contract(const std::string& path) {
+inline Contract open_contract(const std::string& path, const Options& options = {}) {
+  const detail::Given given(options);
   gamut_exchange_contract* c = nullptr;
   gamut_error e{};
-  detail::check(gamut_exchange_open_contract(detail::text(path, "the path"), &c, &e), e);
+  detail::check(gamut_exchange_open_contract_with(detail::text(path, "the path"), given.get(), &c, &e), e);
   return Contract(c);
 }
 
@@ -1663,6 +1973,30 @@ inline int identify(const std::string& path) {
   gamut_error e{};
   detail::check(gamut_exchange_identify(detail::text(path, "the path"), &reader, &e), e);
   return reader;
+}
+
+// Writes the study or model at `from` again to a new file at `to` as Gamut
+// stores it, every value checked: a file that netCDF, xarray, h5py or
+// h5repack saved, one of version 3.0 to compress, or one for a reader that
+// has Gamut 3.0 (options.for_reader).  `complete` names arrays you know to be
+// wholly written where the file does not show it; a refusal lists them.
+// Returns the notice.
+inline std::string repack(const std::string& from, const std::string& to,
+                          const std::vector<std::string>& complete = {}, const Options& options = {}) {
+  const detail::Given given(options);
+  const std::vector<const char*> names = detail::texts(complete, "an array");
+  detail::Notice notice;
+  gamut_error e{};
+  detail::check(gamut_exchange_repack(detail::text(from, "the path"), detail::text(to, "the new path"),
+                                      names.data(), detail::count(names.size()), given.get(), &e), e);
+  return notice.take(e);
+}
+
+// The version this process writes from now on where a call's options do not
+// say: "3.1", or "3.0" for receivers that have Gamut 3.0.
+inline void set_for_reader(const std::string& version) {
+  gamut_error e{};
+  detail::check(gamut_exchange_set_for_reader(detail::text(version, "the version"), &e), e);
 }
 
 // The format this header writes, "gamut/2"; gamut::format() gives gamut/1's.

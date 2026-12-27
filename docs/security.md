@@ -12,7 +12,10 @@ Opening a `gamut/1` file reads its groups and attributes, never field
 values or model data. Values are read when asked for. Opening a `gamut/2`
 file reads it whole, model data included, and checks it against its
 [specification](https://github.com/bijective-systems-org/gamut/blob/main/formats/gamut2/SPEC.md).
-The open stops at the first refusal.
+The open stops at the first refusal. A study of version 3.1 is opened
+[without reading its values](guide/large-studies.md#read-without-loading)
+unless the program asks for `check="all"`. Each value is then checked before it
+is returned, and `validate` checks the rest.
 
 In both formats, every count taken from a file
 is checked against a limit before a buffer is sized, so a file that claims
@@ -30,14 +33,15 @@ untrusted input to your evaluator too.
 
 `gamut/1` allows only
 the gzip and shuffle filters, which HDF5 has built in, and a file naming
-another filter is refused. `gamut/2` allows no filters. The core in the
+another filter is refused. `gamut/2` files of version 3.1 have the same two
+and a checksum after them, and those of version 3.0 no filter. The core in the
 wheels, the toolbox and the
 release archives, which carries its own HDF5, also switches HDF5's filter
 plugins off; a core built against a shared HDF5, from source or in a conda
 package, leaves that switch to the other HDF5 users in the process. The core
-reads the compressed data of a `gamut/1` file itself, chunk by chunk, and a
+reads the compressed data of both formats itself, chunk by chunk, and a
 chunk that is not
-stored whole, or does not inflate to its full size, is refused (E23)
+stored whole, or does not inflate to its full size, is refused (E23, V3)
 before anything is copied from it; HDF5 trusts these sizes, and a crafted
 file could make it read or write past its own memory.
 
@@ -46,7 +50,7 @@ an unknown type (E6), a cell with the wrong number of nodes, or a cell that
 names a node the mesh does not have (E10) is refused, so a program that draws
 the mesh does not look outside its points.
 
-A `gamut/1` file's portion marking is shown when the file opens, as text the core
+A file's marking is shown when the file opens, as text the core
 composes the same way in every language: line ends become line feeds, and
 each byte that is not UTF-8, each control character but the line feed and
 the tab, each C1 control and each bidirectional override or isolate
@@ -58,11 +62,9 @@ that turns it off takes on any duty to show the marking. Appending keeps
 the destination's marking and refuses runs marked otherwise unless the
 call states the result's (E27).
 
-Opening a `gamut/2` file shows no notice. Read the `marking` text from the
-opened study, or from the layout of an opened model contract. The exchange
-interface returns that text as stored, so escape it before printing it to a
-terminal. In Python, `exchange.safe` does this. `gamut info` shows the
-marking a `gamut/2` file declares.
+The exchange interface for `gamut/2` returns the `marking` of a study or of a
+contract's layout as it is stored, so escape it before printing it to a
+terminal. In Python, `exchange.safe` does this.
 
 `gamut validate` reports the rules a `gamut/1` file breaks, with where and
 why, within the limits below. For a `gamut/2` file it reports the first
@@ -71,6 +73,14 @@ the rules of its format. The check cannot establish that its values are
 physically correct or that the producer's claims are true. A
 read that cannot be carried out safely is refused with the rule and the
 path of what it concerns.
+
+The checksums in a `gamut/2` file of version 3.1 show accidental damage to
+its values: a chunk whose bytes changed is refused (V3). They do not show a
+change that somebody made on purpose, or values that were wrong when they were
+written. In a `gamut/1` file the compression of each chunk has a checksum of
+its own, which shows damage to compressed values (E23). Values stored without
+compression have none, in `gamut/1` files and in `gamut/2` files of version
+3.0, so damage there can go unnoticed.
 
 ## The limits
 
@@ -104,9 +114,13 @@ the array as unchecked (W11).
 
 The limits of `gamut/2` are part of the format, in
 [section 5 of its specification](https://github.com/bijective-systems-org/gamut/blob/main/formats/gamut2/SPEC.md#5-limits).
-A file beyond them is refused (X11). They allow 2³¹ bytes of numeric
-content in a study. Because the file is read whole, by `gamut info` and
-`gamut validate` too, peak memory can be higher.
+A file of version 3.0 beyond them is refused (X11). They allow 2³¹ bytes of
+numeric content in a study, and such a file is always read whole. A file of
+version 3.1 has no such limits. Instead the reader takes at most half of the
+computer's memory for the values of a file, and at least 3 GB, unless the
+`memory` option says otherwise. Reading a whole array beyond that is refused
+(V2) before memory is taken for it. A block is as large as the program asks for,
+and is not counted.
 
 ## What it does not protect against
 

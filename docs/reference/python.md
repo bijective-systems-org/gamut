@@ -83,7 +83,14 @@ Open a model with `open_contract` and the study to evaluate with
 against the contract. Your application reads the request's inputs,
 computes the answers in the units the contract declares and passes them
 to `Request.publish`, which writes the prediction with both sources.
-`Study.create_revision` adds rows as a new revision.
+`Study.create_revision` adds rows as a new revision, and
+`Study.add_results` adds results that arrived later. For a study
+[larger than memory](../guide/large-studies.md), build it with
+`new_study(path)`. `open_study` leaves the values in the file and checks each
+before it returns it. `check="all"` checks and loads everything first. The
+calls that write a
+file take `for_reader="3.0"` for a receiver with Gamut 3.0, and
+`compression` and `shuffle`.
 
 File, model and result IDs are text (`str`). Row, site, cell and instance
 IDs are signed 64-bit integers, passed as `int64` arrays. Arrays must be
@@ -111,6 +118,10 @@ and describes
 
 ::: gamut.exchange.new_study
 
+::: gamut.exchange.repack
+
+::: gamut.exchange.set_for_reader
+
 ::: gamut.exchange.Study
 
 ::: gamut.exchange.Contract
@@ -128,6 +139,10 @@ and describes
 ::: gamut.exchange.Attribution
 
 ::: gamut.exchange.Expected
+
+::: gamut.exchange.Added
+
+::: gamut.exchange.Geometry
 
 ::: gamut.exchange.Cells
 

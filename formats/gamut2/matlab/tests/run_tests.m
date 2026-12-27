@@ -1000,6 +1000,145 @@ if nargin > 0 && ~isempty(receiverDir)
     end
 end
 
+% --- what version 3.1 adds ------------------------------------------------------
+
+partsPath = fullfile(tmp, 'parts.gamut');
+triangle = struct('ids', int64(4), 'types', uint8(5), 'offsets', int64([0; 3]), 'nodeIds', int64([7; 8; 9]));
+corners = [0 0; 1 0; 0 1];
+s = gamutexchange.newStudy(partsPath, 'compression', 1);
+s.setText('file_id', 'parts');
+s.setRevision(1);
+s.setRows(int64([5; 9]));
+statuses = {'converged'; ['stopped, limit (k-' char(969) ' SST)']};
+s.addRowLabel('status', 'status', statuses, int32([0; 1]));
+s.addTypedQuantity('lift_to_drag', '1', [10; 12]);
+s.setDisplayName('lift_to_drag', 'L/D');
+ok(strcmp(s.displayName('lift_to_drag'), 'L/D') && isempty(s.displayName('status')), 'a display name');
+s.beginChangingSupport('mesh', 'm', 2, int64([20; 30]), int64([3; 2]), int64([1; 0]), ...
+    'cellCounts', int64([1; 0]), 'nodeIdCount', 3);
+refused(@() s.writeInstance(int64(30), corners, int64([7; 8; 9]), triangle), 'gamutexchange:X13', ...
+    'instances come in order');
+refused(@() s.rows(), 'gamutexchange:error', 'a study with a support begun takes no other call');
+s.writeInstance(int64(20), corners, int64([7; 8; 9]), triangle);
+s.writeInstance(int64(30), [5 5; 6 6], int64([7; 1]));
+s.finishSupport();
+s.beginMovingSupport('wing', 'm', 1, int64([0; 1]), int64([3; 4]), int64([0; 1]));
+for k = 0:1, s.writeInstance(int64(k), [0.5; 1.5 + k]); end
+s.finishSupport();
+ok(s.beginQuantity('p', 'Pa', 'single', 'support', 'mesh') == 5, 'the values of a quantity begun');
+s.writeValues(single([0; 1]));
+s.writeValues(single([2; NaN; 4]), uint8([0; 2; 0]));
+s.finishQuantity();
+s.beginQuantity('dropped', '1', 'double');
+s.discardQuantity();
+s.beginQuantity('w', 'm', 'double', 'support', 'wing');
+s.writeValues([1 2]);
+s.writeValues([3 4]);
+s.finishQuantity();
+s.addIndexAxis('part', 3);
+s.addSupport('floor', 'm', int64([1; 2]), [0 0; 1 0]);
+s.beginQuantity('blocks', 'm', 'double', 'support', 'wing', 'axes', {'part'});
+refused(@() s.writeValues(zeros(3, 2)), 'gamutexchange:usage', 'a transposed part');
+refused(@() s.writeValues(zeros(2, 2, 2)), 'gamutexchange:usage', 'a part of other rows');
+s.writeValues([1 2 3; 4 5 6]);                       % one row
+s.writeValues(7);                                    % a value of the next row
+refused(@() s.writeValues([7 8 9; 10 11 12]), 'gamutexchange:usage', 'a row that begins inside one');
+s.writeValues([8 9 10 11 12]);
+s.finishQuantity();
+b = s.block('blocks', s.rows());
+ok(isequal(squeeze(b(1, :, :)), [1 2 3; 4 5 6]) && isequal(squeeze(b(2, :, :)), [7 8 9; 10 11 12]), ...
+    'parts of several axes');
+refused(@() s.beginQuantity('c', '1', 'double', 'support', 'wing', 'cells', 1), 'gamutexchange:usage', ...
+    'a flag that is not logical');
+s.create(partsPath);
+s.release();
+
+s = gamutexchange.openStudy(partsPath, 'check', 'all');
+ok(s.checked(), 'a study checked whole');
+s.release();
+s = gamutexchange.openStudy(partsPath);
+ok(~s.checked() && strcmp(s.text('format_version'), '3.1'), 'a study left in its file');
+g = s.geometry('mesh', 'row', int64(9));
+ok(g.instance == 20 && isequal(g.siteIds, int64([7; 8; 9])) && isequal(g.points, corners) && ...
+    isequal(g.cells, triangle), 'one mesh of a row');
+g = s.geometry('mesh', 'instance', int64(30));
+ok(isequal(g.points, [5 5; 6 6]) && isempty(g.cells.ids), 'one mesh of the catalog');
+g = s.geometry('floor');
+ok(isempty(g.instance) && isequal(g.points, [0 0; 1 0]), 'a fixed support has one geometry');
+refused(@() s.geometry('floor', 'row', int64(9)), 'gamutexchange:usage', 'a row of a fixed support');
+g = s.geometry('wing', 'instance', 1);
+ok(isequal(g.points, [0.5; 2.5]) && isempty(g.cells), 'one instance of a moving support');
+refused(@() s.geometry('mesh'), 'gamutexchange:usage', 'a row or an instance');
+refused(@() s.geometry('mesh', 'instance', 1), 'gamutexchange:X13', 'an unknown instance');
+ok(isequal(s.block('w', int64([9; 5]), {'wing', 2}), [4; 2]), 'one site over all rows');
+ok(isequal(size(s.block('w', int64([9; 5]), {'wing', []})), [2 0]), 'no site');
+refused(@() s.block('w', int64(9), {'wing', [1 3]}), 'gamutexchange:usage', 'a span with a gap');
+refused(@() s.block('w', int64(9), {'wing', 0:1}), 'gamutexchange:usage', 'positions start at 1');
+refused(@() s.block('w', int64(9), {'wing', 2:3}), 'gamutexchange:', 'a span past the end');
+l = s.rowLabel('status');
+ok(isequal(l.categories, statuses), 'a category of any text');
+s.validate();
+ok(s.checked(), 'the study is checked');
+
+late = gamutexchange.newStudy();
+late.setText('computed_from_version_id', s.text('version_id'));
+late.setRows(int64(9));
+late.addChangingSupport('mesh', 'm', int64(20), int64([0; 3]), int64([7; 8; 9]), corners, int64(0));
+late.setChangingCells('mesh', int64([0; 1]), triangle.ids, triangle.types, triangle.offsets, triangle.nodeIds);
+late.addTypedQuantity('p', 'Pa', single([2; 33; 4]), 'support', 'mesh');
+late.addTypedQuantity('drag', 'N', 0.5);
+second = fullfile(tmp, 'second.gamut');
+refused(@() s.addResults(late, 2, second), 'gamutexchange:R5', 'a new quantity needs a reason for other rows');
+added = s.addResults(late, 2, second, 'missing', 1, 'status', {int64(9), 'converged'});
+ok(added.values == 2 && added.repeated == 2 && isequal(added.status, {int64(9), 'converged'}), 'results added');
+late.release();
+two = gamutexchange.openStudy(second);
+ok(isequal(two.changingBlock('p', 'mesh', int64(9)), single([2; 33; 4])), 'a missing value filled in');
+[~, codes] = two.block('drag', int64([5; 9]));
+ok(isequal(codes, uint8([1; 0])), 'a new quantity says why it misses a row');
+ok(strcmp(two.text('ancestor_version_ids'), s.text('version_id')), 'the version it grew from');
+two.release();
+s.release();
+
+s = gamutexchange.newStudy();
+s.setRows(int64(1));
+s.addTypedQuantity('p', 'Pa', 1.5);
+oldPath = fullfile(tmp, 'old.gamut');
+s.create(oldPath, 'forReader', '3.0');
+refused(@() s.create(fullfile(tmp, 'x.gamut'), 'compression', 10), 'gamutexchange:', 'a compression level');
+refused(@() s.create(fullfile(tmp, 'x.gamut'), 'level', 1), 'gamutexchange:usage', 'an unknown option');
+s.release();
+newPath = fullfile(tmp, 'new.gamut');
+gamutexchange.repack(oldPath, newPath);
+s = gamutexchange.openStudy(newPath);
+ok(strcmp(s.text('format_version'), '3.1') && isequal(s.values('p'), 1.5), 'an older file repacked');
+s.release();
+refused(@() gamutexchange.repack(oldPath, fullfile(tmp, 'y.gamut'), 'complete', {'none'}), ...
+    'gamutexchange:error', 'an array the file does not have');
+
+L = gamutexchange.newStudy();
+L.addConstant('area', 'm2', 2);
+L.addTypedQuantity('mach', '1', zeros(0, 1));
+L.declareInput('mach', 'condition', [0 1]);
+L.addTypedQuantity('cl', '1', zeros(0, 1));
+areaPath = fullfile(tmp, 'area.gamut');
+L.createContract('area-model', 1, struct('name', 'm', 'type', 'example/1', 'inputs', {{'mach'}}, ...
+    'results', {{'cl', 'y'}}), areaPath);
+L.release();
+q = gamutexchange.newStudy();
+q.setText('file_id', 'query');
+q.setRevision(1);
+q.setRows(int64(1));
+q.addConstant('area', 'm2', 3);
+q.addTypedQuantity('mach', '1', 0.5);
+c = gamutexchange.openContract(areaPath);
+r = c.prepareRequest(q, int64(1), 'answer', 1);
+ok(numel(r.remarks()) == 1 && contains(r.remarks(), '3 m2'), 'a remark on another reference area');
+r.release();
+refused(@() c.prepareRequest(q, int64(1), 'answer', 1, 'strict', true), 'gamutexchange:P2', 'refused when strict');
+c.release();
+q.release();
+
 % --- handles across a reload of the gateway -----------------------------------
 % A reloaded gateway numbers its objects from 1 again. A view reads its
 % owner's handle on every call and nothing saved keeps one, so neither can

@@ -51,6 +51,99 @@ use crate::{
 
 const NAME_SIZE: usize = x::GAMUT_EXCHANGE_NAME_SIZE as usize;
 const TEXT_SIZE: usize = x::GAMUT_EXCHANGE_TEXT_SIZE as usize;
+const DISPLAY_SIZE: usize = x::GAMUT_EXCHANGE_DISPLAY_SIZE as usize;
+const CATEGORY_SIZE: usize = x::GAMUT_EXCHANGE_CATEGORY_SIZE as usize;
+
+// --- options -----------------------------------------------------------------
+
+/// How one call writes or reads a file; what is not set stays at its default.
+///
+/// ```no_run
+/// use gamut::exchange::{self, Options};
+/// let study = exchange::open_with("runs.gamut", &Options::new().memory(8_000_000_000))?;
+/// study.create_with("for-an-older-reader.gamut", &Options::new().for_reader("3.0"))?;
+/// # Ok::<(), gamut::Error>(())
+/// ```
+#[derive(Debug, Clone, Default)]
+pub struct Options {
+    set: BTreeMap<&'static str, String>,
+}
+
+impl Options {
+    pub fn new() -> Options {
+        Options::default()
+    }
+
+    /// The version to write: "3.1", or "3.0" for a reader that has Gamut 3.0.
+    pub fn for_reader(self, version: &str) -> Options {
+        self.with("for_reader", version.into())
+    }
+
+    /// The gzip level of a new file, 0 to 9; 4 unless set.
+    pub fn compression(self, level: u8) -> Options {
+        self.with("compression", level.to_string())
+    }
+
+    /// Whether the bytes of the values are ordered before they are
+    /// compressed, which makes most of them smaller; true unless set.
+    pub fn shuffle(self, shuffle: bool) -> Options {
+        self.with("shuffle", u8::from(shuffle).to_string())
+    }
+
+    /// Checks the whole file as it opens and reads it into memory. Without
+    /// it the values stay in the file and each is checked before it is
+    /// returned.
+    pub fn check_all(self) -> Options {
+        self.with("check", "all".into())
+    }
+
+    /// The bytes that values read from a file may take together; half of the
+    /// computer's memory unless set.
+    pub fn memory(self, bytes: u64) -> Options {
+        self.with("memory", bytes.to_string())
+    }
+
+    /// Refuses a query that differs from its contract in something a request
+    /// does not use, which [`Request::remarks`] otherwise reports.
+    pub fn strict(self) -> Options {
+        self.with("strict", "1".into())
+    }
+
+    fn with(mut self, key: &'static str, value: String) -> Options {
+        self.set.insert(key, value);
+        self
+    }
+
+    // As C takes them: NULL when none is set.
+    fn given(&self) -> Result<Given> {
+        let mut given = Given(ptr::null_mut());
+        if !self.set.is_empty() {
+            call(|e| unsafe { x::gamut_exchange_options_new(&mut given.0, e) })?;
+        }
+        for (key, value) in &self.set {
+            let (key, value) = (c(key)?, c(value)?);
+            call(|e| unsafe {
+                x::gamut_exchange_options_set(given.0, key.as_ptr(), value.as_ptr(), e)
+            })?;
+        }
+        Ok(given)
+    }
+}
+
+struct Given(*mut x::gamut_exchange_options);
+
+impl Drop for Given {
+    fn drop(&mut self) {
+        unsafe { x::gamut_exchange_options_release(self.0) }
+    }
+}
+
+/// The version this process writes from now on where a call's options do not
+/// say: "3.1", or "3.0" for receivers that have Gamut 3.0.
+pub fn set_for_reader(version: &str) -> Result<()> {
+    let version = c(version)?;
+    call(|e| unsafe { x::gamut_exchange_set_for_reader(version.as_ptr(), e) })
+}
 
 // --- element types -----------------------------------------------------------
 
@@ -451,6 +544,39 @@ pub struct ChangingCells {
     pub instance_offsets: Vec<i64>,
 }
 
+/// One instance of a support alone: its ID (none for a fixed support), its
+/// sites, their points [sites, dimensions] in C order and its cells with
+/// offsets from 0, none for a point set.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Geometry {
+    pub instance: Option<i64>,
+    pub site_ids: Vec<i64>,
+    pub points: Vec<f64>,
+    pub cells: Option<Cells>,
+}
+
+/// What [`StudyView::add_results`] may be told beside the results.
+#[derive(Debug, Clone, Default)]
+pub struct Adding<'a> {
+    /// States that the results belong to the study, where they do not name it
+    /// by the text computed_from_version_id.
+    pub belong: bool,
+    /// Why a new quantity misses the rows that the results lack.
+    pub missing: Option<Reason>,
+    /// Rows of the results and the category that the status label gives them
+    /// from now on.
+    pub status: &'a [(i64, &'a str)],
+}
+
+/// What adding results wrote: the values the study did not have, those it had
+/// and was given again, and the notice after publication.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Added {
+    pub values: i64,
+    pub repeated: i64,
+    pub notice: String,
+}
+
 /// A label's codes in the width they are stored with: a row label's one per
 /// row in row order, a mesh label's one per site or cell in its support's
 /// order.
@@ -637,7 +763,10 @@ impl StudyView {
 
     // --- reading ---------------------------------------------------------------
 
-    /// file_id, title, license, source, references, note or marking, when set.
+    /// file_id, title, license, source, references, note, marking,
+    /// computed_from_version_id or trained_on_version_ids, when set;
+    /// format_version, version_id, ancestor_version_ids, created and writer;
+    /// in a prediction model_version_id and query_version_id.
     pub fn text(&self, key: &str) -> Result<Option<String>> {
         let key = c(key)?;
         let mut buffer = vec![0u8; TEXT_SIZE];
@@ -655,6 +784,33 @@ impl StudyView {
         })?;
         buffer.truncate(length);
         Ok((present != 0).then(|| String::from_utf8_lossy(&buffer).into_owned()))
+    }
+
+    /// The name for people of a support, axis, quantity, label or
+    /// correspondence, when it has one.
+    pub fn display_name(&self, name: &str) -> Result<Option<String>> {
+        let name = c(name)?;
+        let mut buffer = vec![0u8; DISPLAY_SIZE];
+        let (mut length, mut present) = (0, 0);
+        call(|e| unsafe {
+            x::gamut_exchange_display_name(
+                self.handle(),
+                name.as_ptr(),
+                buffer.as_mut_ptr().cast(),
+                buffer.len(),
+                &mut length,
+                &mut present,
+                e,
+            )
+        })?;
+        Ok((present != 0).then(|| string(&buffer)))
+    }
+
+    /// Whether every value of the study has been checked.
+    pub fn checked(&self) -> Result<bool> {
+        let mut all = 0;
+        call(|e| unsafe { x::gamut_exchange_checked(self.handle(), &mut all, e) })?;
+        Ok(all != 0)
     }
 
     /// The revision and the parent revision, each when declared.
@@ -1348,6 +1504,81 @@ impl StudyView {
         Ok(picked)
     }
 
+    /// The instance ID that each of the rows has on a moving or changing
+    /// support.
+    pub fn row_instances(&self, support: &str, rows: &[i64]) -> Result<Vec<i64>> {
+        let index = self.find(Collection::Supports, support)?;
+        let mut instances = vec![0; rows.len()];
+        call(|e| unsafe {
+            x::gamut_exchange_row_instances(
+                self.handle(),
+                index,
+                rows.as_ptr(),
+                count(rows.len()),
+                out(&mut instances),
+                count(rows.len()),
+                e,
+            )
+        })?;
+        Ok(instances)
+    }
+
+    /// One instance of a moving or changing support, read alone. A fixed
+    /// support is one instance, whatever `instance` is.
+    /// [`StudyView::row_instances`] gives the instance of a row.
+    pub fn geometry(&self, name: &str, instance: i64) -> Result<Geometry> {
+        let (s, index) = (self.handle(), self.find(Collection::Supports, name)?);
+        let about = self.support_at(index)?;
+        let (mut sites, mut n, mut refs) = (0, 0, 0);
+        call(|e| unsafe {
+            x::gamut_exchange_instance_info(s, index, instance, &mut sites, &mut n, &mut refs, e)
+        })?;
+        let mut has_cells = c_int::from(n > 0);
+        if about.kind == SupportKind::Changing {
+            call(|e| unsafe {
+                x::gamut_exchange_changing_cell_info(
+                    s,
+                    index,
+                    &mut has_cells,
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                    e,
+                )
+            })?;
+        }
+        let dimensions = extent(about.dimensions)?;
+        let mut cells = Cells::sized(size(n)?, size(refs)?);
+        let mut geometry = Geometry {
+            instance: (about.kind != SupportKind::Fixed).then_some(instance),
+            site_ids: vec![0; size(sites)?],
+            points: vec![0.0; size(sites)? * about.dimensions],
+            cells: None,
+        };
+        call(|e| unsafe {
+            x::gamut_exchange_instance(
+                s,
+                index,
+                instance,
+                dimensions,
+                out(&mut geometry.site_ids),
+                sites,
+                out(&mut geometry.points),
+                count(geometry.points.len()),
+                out(&mut cells.ids),
+                out(&mut cells.types),
+                n,
+                out(&mut cells.offsets),
+                count(cells.offsets.len()),
+                out(&mut cells.node_ids),
+                refs,
+                e,
+            )
+        })?;
+        geometry.cells = (has_cells != 0).then_some(cells);
+        Ok(geometry)
+    }
+
     /// The cells of a changing support; none when it declares none.
     pub fn changing_cells(&self, support: &str) -> Result<Option<ChangingCells>> {
         let (s, index) = (self.handle(), self.find(Collection::Supports, support)?);
@@ -1421,14 +1652,14 @@ impl StudyView {
             }
             x::GAMUT_EXCHANGE_LABELS => (0..length)
                 .map(|k| {
-                    let mut label = [0u8; NAME_SIZE];
+                    let mut label = [0u8; CATEGORY_SIZE];
                     call(|e| unsafe {
                         x::gamut_exchange_axis_label(
                             s,
                             index,
                             k,
                             label.as_mut_ptr().cast(),
-                            NAME_SIZE,
+                            CATEGORY_SIZE,
                             ptr::null_mut(),
                             e,
                         )
@@ -1481,7 +1712,7 @@ impl StudyView {
     pub fn relation(&self, name: &str) -> Result<Option<Relation>> {
         let index = self.find(Collection::Quantities, name)?;
         let (mut of, mut statistic) = ([0u8; NAME_SIZE], [0u8; NAME_SIZE]);
-        let (mut method, mut with_respect_to) = ([0u8; NAME_SIZE], [0u8; NAME_SIZE]);
+        let (mut method, mut with_respect_to) = ([0u8; DISPLAY_SIZE], [0u8; NAME_SIZE]);
         let (mut present, mut has_q, mut q) = (0, 0, 0.0);
         call(|e| unsafe {
             x::gamut_exchange_quantity_relation(
@@ -1493,7 +1724,7 @@ impl StudyView {
                 statistic.as_mut_ptr().cast(),
                 NAME_SIZE,
                 method.as_mut_ptr().cast(),
-                NAME_SIZE,
+                DISPLAY_SIZE,
                 &mut has_q,
                 &mut q,
                 with_respect_to.as_mut_ptr().cast(),
@@ -1634,7 +1865,7 @@ impl StudyView {
                 index,
                 k,
                 category,
-                NAME_SIZE,
+                CATEGORY_SIZE,
                 ptr::null_mut(),
                 e,
             )
@@ -1675,7 +1906,7 @@ impl StudyView {
                 index,
                 k,
                 category,
-                NAME_SIZE,
+                CATEGORY_SIZE,
                 ptr::null_mut(),
                 e,
             )
@@ -1737,8 +1968,57 @@ impl StudyView {
     // "published; ". A refusal publishes nothing.
 
     pub fn create(&self, path: &str) -> Result<String> {
-        let path = c(path)?;
-        published(|e| unsafe { x::gamut_exchange_create(self.handle(), path.as_ptr(), e) })
+        self.create_with(path, &Options::new())
+    }
+
+    /// [`StudyView::create`] with options.
+    pub fn create_with(&self, path: &str, options: &Options) -> Result<String> {
+        let (path, given) = (c(path)?, options.given()?);
+        published(|e| unsafe {
+            x::gamut_exchange_create_with(self.handle(), path.as_ptr(), given.0, e)
+        })
+    }
+
+    /// Revision `revision` of this study with what `results`, a study without
+    /// file_id, holds for some of its rows: quantities this study lacks and
+    /// values it is missing. Nothing it holds changes. Look at the status of
+    /// the rows filled in, which can still say that a run failed.
+    pub fn add_results(
+        &self,
+        results: &StudyView,
+        revision: i64,
+        path: &str,
+        how: &Adding<'_>,
+        options: &Options,
+    ) -> Result<Added> {
+        let (path, given) = (c(path)?, options.given()?);
+        let rows: Vec<i64> = how.status.iter().map(|s| s.0).collect();
+        let names: Vec<&str> = how.status.iter().map(|s| s.1).collect();
+        let names = c_all(&names)?;
+        let categories = pointers(&names);
+        let (mut values, mut repeated) = (0, 0);
+        let notice = published(|e| unsafe {
+            x::gamut_exchange_add_results(
+                self.handle(),
+                results.handle(),
+                revision,
+                path.as_ptr(),
+                c_int::from(how.belong),
+                how.missing.map_or(0, |reason| reason as c_int),
+                rows.as_ptr(),
+                categories.as_ptr(),
+                count(rows.len()),
+                given.0,
+                &mut values,
+                &mut repeated,
+                e,
+            )
+        })?;
+        Ok(Added {
+            values,
+            repeated,
+            notice,
+        })
     }
 
     /// Revision `revision` of this study with batch's rows after its own:
@@ -1749,14 +2029,26 @@ impl StudyView {
         revision: i64,
         path: &str,
     ) -> Result<(i64, String)> {
-        let path = c(path)?;
+        self.create_revision_with(batch, revision, path, &Options::new())
+    }
+
+    /// [`StudyView::create_revision`] with options.
+    pub fn create_revision_with(
+        &self,
+        batch: &StudyView,
+        revision: i64,
+        path: &str,
+        options: &Options,
+    ) -> Result<(i64, String)> {
+        let (path, given) = (c(path)?, options.given()?);
         let mut appended = 0;
         let notice = published(|e| unsafe {
-            x::gamut_exchange_create_revision(
+            x::gamut_exchange_create_revision_with(
                 self.handle(),
                 batch.handle(),
                 revision,
                 path.as_ptr(),
+                given.0,
                 &mut appended,
                 e,
             )
@@ -1774,7 +2066,27 @@ impl StudyView {
         operations: &[Operation<'_>],
         path: &str,
     ) -> Result<String> {
-        let (model_id, path) = (c(model_id)?, c(path)?);
+        self.create_contract_with(
+            model_id,
+            revision,
+            parent,
+            operations,
+            path,
+            &Options::new(),
+        )
+    }
+
+    /// [`StudyView::create_contract`] with options.
+    pub fn create_contract_with(
+        &self,
+        model_id: &str,
+        revision: i64,
+        parent: Option<i64>,
+        operations: &[Operation<'_>],
+        path: &str,
+        options: &Options,
+    ) -> Result<String> {
+        let (model_id, path, given) = (c(model_id)?, c(path)?, options.given()?);
         let strings = operations
             .iter()
             .map(|op| {
@@ -1823,7 +2135,9 @@ impl StudyView {
             operations: ops.as_ptr(),
             n_operations: count(ops.len()),
         };
-        published(|e| unsafe { x::gamut_exchange_create_contract(&spec, path.as_ptr(), e) })
+        published(|e| unsafe {
+            x::gamut_exchange_create_contract_with(&spec, path.as_ptr(), given.0, e)
+        })
     }
 }
 
@@ -1855,6 +2169,22 @@ impl Study {
         let mut s = ptr::null_mut();
         call(|e| unsafe { x::gamut_exchange_new(&mut s, e) })?;
         Ok(Study { s })
+    }
+
+    /// An empty study built straight into the new file at `path`, for one
+    /// larger than memory: values supplied in parts go to the disk as they
+    /// come, and [`StudyView::create`] with the same path finishes and
+    /// publishes it.
+    pub fn at(path: &str, options: &Options) -> Result<Study> {
+        let (path, given) = (c(path)?, options.given()?);
+        let mut s = ptr::null_mut();
+        call(|e| unsafe { x::gamut_exchange_new_at(path.as_ptr(), given.0, &mut s, e) })?;
+        Ok(Study { s })
+    }
+
+    /// Checks every value of the study.
+    pub fn validate(&mut self) -> Result<()> {
+        call(|e| unsafe { x::gamut_exchange_validate(self.s, e) })
     }
 
     /// The study, for the builders of exchange.h this module does not cover.
@@ -1981,6 +2311,146 @@ impl Study {
                 e,
             )
         })
+    }
+
+    /// A name for people, such as "L/D", for a support, axis, quantity, label
+    /// or correspondence; `None` removes it.
+    pub fn set_display_name(&mut self, name: &str, display: Option<&str>) -> Result<()> {
+        let (name, display) = (c(name)?, display.map(c).transpose()?);
+        call(|e| unsafe {
+            x::gamut_exchange_set_display_name(self.s, name.as_ptr(), or_null(&display), e)
+        })
+    }
+
+    /// A moving support whose positions are supplied an instance at a time:
+    /// `support` as for [`Study::add_moving_support`], its `points` empty, and
+    /// `points(k)` the points [sites, dimensions] of its instance k.
+    pub fn add_moving_support_in_parts(
+        &mut self,
+        name: &str,
+        support: &MovingSupport,
+        mut points: impl FnMut(usize) -> Vec<f64>,
+    ) -> Result<()> {
+        let m = support;
+        if m.shape.len() != 3 || !m.points.is_empty() {
+            return Err(Error::new(
+                "",
+                format!("{name}: a support supplied in parts has a shape of [instances, sites, dimensions] and no points of its own"),
+            ));
+        }
+        let (c_name, units, dimensions) = (c(name)?, c(&m.units)?, extent(m.shape[2])?);
+        let group = m.group.as_deref().map(c).transpose()?;
+        call(|e| unsafe {
+            x::gamut_exchange_begin_moving_support(
+                self.s,
+                c_name.as_ptr(),
+                units.as_ptr(),
+                dimensions,
+                m.instance_ids.as_ptr(),
+                count(m.instance_ids.len()),
+                m.site_ids.as_ptr(),
+                count(m.site_ids.len()),
+                m.selectors.as_ptr(),
+                count(m.selectors.len()),
+                or_null(&group),
+                e,
+            )
+        })?;
+        self.by_instance(&m.instance_ids, |k| Geometry {
+            points: points(k),
+            ..Geometry::default()
+        })
+    }
+
+    /// A changing support supplied an instance at a time: `catalog` as for
+    /// [`Study::add_changing_support`], its sites and points empty, and
+    /// `instance(k)` the sites, points and cells of its instance k, the cell
+    /// offsets from 0. `cells` gives the first cell of each instance and one
+    /// past the last, as [`ChangingCells`]' instance_offsets, and the node IDs
+    /// of all cells together; none for a support without cells.
+    pub fn add_changing_support_in_parts(
+        &mut self,
+        name: &str,
+        catalog: &Catalog,
+        selectors: &[i64],
+        cells: Option<(&[i64], usize)>,
+        instance: impl FnMut(usize) -> Geometry,
+    ) -> Result<()> {
+        let k = catalog;
+        let (c_name, units, dimensions) = (c(name)?, c(&k.units)?, extent(k.dimensions)?);
+        let group = k.group.as_deref().map(c).transpose()?;
+        let (bounds, refs) = cells.unwrap_or((&[], 0));
+        call(|e| unsafe {
+            x::gamut_exchange_begin_changing_support(
+                self.s,
+                c_name.as_ptr(),
+                units.as_ptr(),
+                dimensions,
+                k.instance_ids.as_ptr(),
+                count(k.instance_ids.len()),
+                k.geometry.as_ptr(),
+                count(k.geometry.len()),
+                if cells.is_some() {
+                    bounds.as_ptr()
+                } else {
+                    ptr::null()
+                },
+                count(bounds.len()),
+                count(refs),
+                selectors.as_ptr(),
+                count(selectors.len()),
+                or_null(&group),
+                e,
+            )
+        })?;
+        self.by_instance(&k.instance_ids, instance)
+    }
+
+    // Supplies each instance of the support just begun; a failure drops it.
+    fn by_instance(&mut self, ids: &[i64], mut part: impl FnMut(usize) -> Geometry) -> Result<()> {
+        let s = self.s;
+        let mut supply = || {
+            for (k, &id) in ids.iter().enumerate() {
+                let g = part(k);
+                let none = Cells {
+                    ids: vec![],
+                    types: vec![],
+                    offsets: vec![],
+                    node_ids: vec![],
+                };
+                let cells = g.cells.as_ref().unwrap_or(&none);
+                if cells.ids.len() != cells.types.len() {
+                    return Err(Error::new(
+                        "",
+                        format!("instance {id} has another number of cell IDs than of types"),
+                    ));
+                }
+                call(|e| unsafe {
+                    x::gamut_exchange_write_instance(
+                        s,
+                        id,
+                        g.site_ids.as_ptr(),
+                        count(g.site_ids.len()),
+                        g.points.as_ptr(),
+                        count(g.points.len()),
+                        cells.ids.as_ptr(),
+                        cells.types.as_ptr(),
+                        count(cells.ids.len()),
+                        cells.offsets.as_ptr(),
+                        count(cells.offsets.len()),
+                        cells.node_ids.as_ptr(),
+                        count(cells.node_ids.len()),
+                        e,
+                    )
+                })?;
+            }
+            call(|e| unsafe { x::gamut_exchange_finish_support(s, e) })
+        };
+        let done = supply();
+        if done.is_err() {
+            unsafe { x::gamut_exchange_discard_support(s, ptr::null_mut()) };
+        }
+        done
     }
 
     /// A moving support, once the rows are set, as [`StudyView::moving_support`]
@@ -2345,12 +2815,19 @@ impl Study {
     }
 }
 
-/// Reads a whole study file, checked against gamut/2, into a study the
-/// builders refuse.
+/// Opens a study file as a study the builders refuse. The values stay in the
+/// file, open until the study is dropped, and each is checked before it is
+/// returned; [`Study::validate`] checks the rest.
 pub fn open(path: &str) -> Result<Study> {
-    let path = c(path)?;
+    open_with(path, &Options::new())
+}
+
+/// [`open`] with options, such as [`Options::check_all`] to check the whole
+/// file first.
+pub fn open_with(path: &str, options: &Options) -> Result<Study> {
+    let (path, given) = (c(path)?, options.given()?);
     let mut s = ptr::null_mut();
-    call(|e| unsafe { x::gamut_exchange_open(path.as_ptr(), &mut s, e) })?;
+    call(|e| unsafe { x::gamut_exchange_open_with(path.as_ptr(), given.0, &mut s, e) })?;
     Ok(Study { s })
 }
 
@@ -2468,6 +2945,71 @@ impl<'a> NewQuantity<'a> {
         })
     }
 
+    /// Adds the quantity a part at a time, for one larger than memory: each
+    /// part's values follow the last one's in C order, with a reason per value
+    /// or none when all are present. A failure drops the whole quantity.
+    pub fn add_in_parts<T: Value>(
+        self,
+        parts: impl IntoIterator<Item = (Vec<T>, Vec<Reason>)>,
+    ) -> Result<()> {
+        let d = self.declared()?;
+        let (s, axes, mut n) = (self.study.s, pointers(&d.axes), 0);
+        call(|e| unsafe {
+            x::gamut_exchange_begin_typed_quantity(
+                s,
+                d.name.as_ptr(),
+                d.units.as_ptr(),
+                d.support(),
+                axes.as_ptr(),
+                count(axes.len()),
+                T::DTYPE,
+                self.association(),
+                &mut n,
+                e,
+            )
+        })?;
+        let supply = || {
+            let mut first = 0;
+            for (values, reasons) in parts {
+                if values.is_empty() {
+                    continue;
+                }
+                let r = if reasons.is_empty() {
+                    ptr::null()
+                } else {
+                    reasons.as_ptr().cast::<u8>()
+                };
+                call(|e| unsafe {
+                    x::gamut_exchange_write_typed_values(
+                        s,
+                        first,
+                        T::DTYPE,
+                        values.as_ptr().cast(),
+                        count(values.len()),
+                        r,
+                        count(reasons.len()),
+                        e,
+                    )
+                })?;
+                first += count(values.len());
+            }
+            call(|e| unsafe { x::gamut_exchange_finish_quantity(s, e) })
+        };
+        let done = supply();
+        if done.is_err() {
+            unsafe { x::gamut_exchange_discard_quantity(s, ptr::null_mut()) };
+        }
+        done
+    }
+
+    fn association(&self) -> c_int {
+        match (self.support, self.cells) {
+            (Some(_), true) => x::GAMUT_EXCHANGE_CELL_VALUES,
+            (Some(_), false) => x::GAMUT_EXCHANGE_SITE_VALUES,
+            (None, _) => x::GAMUT_EXCHANGE_ROW_VALUES,
+        }
+    }
+
     fn declared(&self) -> Result<Declared> {
         Ok(Declared {
             name: c(self.name)?,
@@ -2482,11 +3024,7 @@ impl<'a> NewQuantity<'a> {
         let capacity = axes.len() + 2;
         let (mut roles, mut shape) = (vec![0; capacity], vec![0; capacity]);
         let (mut rank, mut n) = (0, 0);
-        let association = match (self.support, self.cells) {
-            (Some(_), true) => x::GAMUT_EXCHANGE_CELL_VALUES,
-            (Some(_), false) => x::GAMUT_EXCHANGE_SITE_VALUES,
-            (None, _) => x::GAMUT_EXCHANGE_ROW_VALUES,
-        };
+        let association = self.association();
         call(|e| unsafe {
             x::gamut_exchange_plan_quantity(
                 self.study.s,
@@ -2540,9 +3078,16 @@ impl Drop for Contract {
 
 /// Opens a model contract.
 pub fn open_contract(path: &str) -> Result<Contract> {
-    let path = c(path)?;
+    open_contract_with(path, &Options::new())
+}
+
+/// [`open_contract`] with options.
+pub fn open_contract_with(path: &str, options: &Options) -> Result<Contract> {
+    let (path, given) = (c(path)?, options.given()?);
     let mut handle = ptr::null_mut();
-    call(|e| unsafe { x::gamut_exchange_open_contract(path.as_ptr(), &mut handle, e) })?;
+    call(|e| unsafe {
+        x::gamut_exchange_open_contract_with(path.as_ptr(), given.0, &mut handle, e)
+    })?;
     let mut contract = Contract {
         c: handle,
         spec: ptr::null(),
@@ -2610,8 +3155,15 @@ impl Contract {
     /// The whole contract at a new path; returns the notice, as
     /// [`StudyView::create`].
     pub fn copy(&self, path: &str) -> Result<String> {
-        let path = c(path)?;
-        published(|e| unsafe { x::gamut_exchange_create_contract(self.spec, path.as_ptr(), e) })
+        self.copy_with(path, &Options::new())
+    }
+
+    /// [`Contract::copy`] with options.
+    pub fn copy_with(&self, path: &str, options: &Options) -> Result<String> {
+        let (path, given) = (c(path)?, options.given()?);
+        published(|e| unsafe {
+            x::gamut_exchange_create_contract_with(self.spec, path.as_ptr(), given.0, e)
+        })
     }
 
     /// Checks a request to apply every operation to the rows of query whose
@@ -2624,16 +3176,30 @@ impl Contract {
         result_id: &str,
         result_revision: i64,
     ) -> Result<Request> {
-        let result_id = c(result_id)?;
+        self.prepare_request_with(query, rows, result_id, result_revision, &Options::new())
+    }
+
+    /// [`Contract::prepare_request`] with options, such as
+    /// [`Options::strict`].
+    pub fn prepare_request_with(
+        &self,
+        query: &StudyView,
+        rows: &[i64],
+        result_id: &str,
+        result_revision: i64,
+        options: &Options,
+    ) -> Result<Request> {
+        let (result_id, given) = (c(result_id)?, options.given()?);
         let mut handle = ptr::null_mut();
         call(|e| unsafe {
-            x::gamut_exchange_prepare_request(
+            x::gamut_exchange_prepare_request_with(
                 self.c,
                 query.handle(),
                 rows.as_ptr(),
                 count(rows.len()),
                 result_id.as_ptr(),
                 result_revision,
+                given.0,
                 &mut handle,
                 e,
             )
@@ -2718,6 +3284,17 @@ impl Request {
         unsafe { StudyView::from_ptr(self.view().inputs) }
     }
 
+    /// What the query says that the request does not use: constants, and
+    /// supports and axes of results alone, that differ from the contract's;
+    /// then how many of the requested rows have each status.
+    pub fn remarks(&self) -> Vec<String> {
+        (0..)
+            .map(|k| unsafe { x::gamut_exchange_request_remark(self.r, k) })
+            .take_while(|text| !text.is_null())
+            .map(|text| unsafe { owned(text) })
+            .collect()
+    }
+
     /// The requested row IDs in the request's order.
     pub fn rows(&self) -> &[i64] {
         let info = self.view();
@@ -2781,7 +3358,18 @@ impl Request {
     /// binding. Returns the notice, as [`StudyView::create`]. A refusal
     /// leaves the request as it was, to answer again.
     pub fn publish(&self, rows: &[i64], answers: &[Answer<'_>], path: &str) -> Result<String> {
-        let path = c(path)?;
+        self.publish_with(rows, answers, path, &Options::new())
+    }
+
+    /// [`Request::publish`] with options.
+    pub fn publish_with(
+        &self,
+        rows: &[i64],
+        answers: &[Answer<'_>],
+        path: &str,
+        options: &Options,
+    ) -> Result<String> {
+        let (path, how) = (c(path)?, options.given()?);
         let strings = answers
             .iter()
             .map(|a| {
@@ -2833,13 +3421,14 @@ impl Request {
             })
             .collect();
         published(|e| unsafe {
-            x::gamut_exchange_publish_prediction(
+            x::gamut_exchange_publish_prediction_with(
                 self.r,
                 rows.as_ptr(),
                 count(rows.len()),
                 given.as_ptr(),
                 count(given.len()),
                 path.as_ptr(),
+                how.0,
                 e,
             )
         })
@@ -2897,7 +3486,7 @@ impl NumbersView {
     /// for booleans, u8 for raw bytes).
     pub fn get_array<T: Element>(&self, key: &str) -> Result<Array<T>> {
         let (t, key) = (self.handle(), self.entry(key, sys::GAMUT_TREE_NUMBERS)?);
-        let (mut dtype, mut rank, mut shape) = (0, 0, [0; 8]);
+        let (mut dtype, mut rank, mut shape) = (0, 0, [0; 32]);
         call(|e| unsafe {
             sys::gamut_tree_array_info(
                 t,
@@ -2905,7 +3494,7 @@ impl NumbersView {
                 &mut dtype,
                 &mut rank,
                 shape.as_mut_ptr(),
-                8,
+                32,
                 e,
             )
         })?;
@@ -3057,6 +3646,27 @@ pub fn identify(path: &str) -> Result<Reader> {
     }
 }
 
+/// Writes the study or model at `from` again to a new file at `to` as Gamut
+/// stores it, every value checked: a file that netCDF, xarray, h5py or h5repack
+/// saved, one of version 3.0 to compress, or one for a reader that has Gamut
+/// 3.0 ([`Options::for_reader`]). `complete` names arrays you know to be wholly
+/// written where the file does not show it; a refusal lists them. Returns the
+/// notice, as [`StudyView::create`].
+pub fn repack(from: &str, to: &str, complete: &[&str], options: &Options) -> Result<String> {
+    let (from, to, given, names) = (c(from)?, c(to)?, options.given()?, c_all(complete)?);
+    let names = pointers(&names);
+    published(|e| unsafe {
+        x::gamut_exchange_repack(
+            from.as_ptr(),
+            to.as_ptr(),
+            names.as_ptr(),
+            count(names.len()),
+            given.0,
+            e,
+        )
+    })
+}
+
 /// The format the exchange writes, "gamut/2".
 pub fn format() -> String {
     unsafe { CStr::from_ptr(x::gamut_exchange_format()) }
@@ -3113,14 +3723,14 @@ fn string(buffer: &[u8]) -> String {
 }
 
 // A label's n dictionary entries in order, as `read` copies entry k into a
-// buffer of NAME_SIZE bytes.
+// buffer of CATEGORY_SIZE bytes.
 fn categories(
     n: i64,
     read: impl Fn(i64, *mut c_char, *mut sys::gamut_error) -> c_int,
 ) -> Result<Vec<String>> {
     (0..n)
         .map(|k| {
-            let mut category = [0u8; NAME_SIZE];
+            let mut category = [0u8; CATEGORY_SIZE];
             call(|e| read(k, category.as_mut_ptr().cast(), e))?;
             Ok(string(&category))
         })

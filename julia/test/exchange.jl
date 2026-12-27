@@ -703,4 +703,107 @@ mktempdir() do tmp
             @test X.attribution(p).operations[1].inputs == ["coating", "speed"]
         end
     end
+
+    @testset "what version 3.1 adds" begin
+        file(name) = joinpath(tmp, name)
+        path = file("parts.gamut")
+        meshes = [(Int64[7, 8, 9], [0.0 0.0; 1.0 0.0; 0.0 1.0], (Int64[4], UInt8[5], Int64[0, 3], Int64[7, 8, 9])),
+                  (Int64[7, 1], [5.0 5.0; 6.0 6.0], nothing)]
+        s = X.new_study(path; compression=1)
+        X.set_text!(s, "file_id", "parts")
+        X.set_revision!(s, 1)
+        X.set_rows!(s, Int64[5, 9])
+        X.add_row_label!(s, "status", "status", ["converged", "gestoppt, k-ω SST"], Int32[0, 1])
+        X.add_typed_quantity!(s, "lift_to_drag", "1", [10.0, 12.0])
+        X.set_display_name!(s, "lift_to_drag", "L/D")
+        @test X.display_name(s, "lift_to_drag") == "L/D" && X.display_name(s, "status") === nothing
+        supply(counts) = X.add_changing_support_in_parts!(s, "mesh", "m", Int64[20, 30], counts, meshes, Int64[1, 0];
+                                                          dimensions=2, cell_counts=Int64[1, 0], node_id_count=3)
+        @test rule(() -> supply(Int64[3, 3])) == "X13" && isempty(X.names(s, X.SUPPORTS))
+        supply(Int64[3, 2])
+        X.add_moving_support_in_parts!(s, "wing", "m", Int64[0, 1], Int64[3, 4], ([0.5; 1.5 + k;;] for k in 0:1),
+                                       Int64[0, 1]; dimensions=1)
+        # Two samples, then three with one missing.
+        X.add_quantity_in_parts!(s, "p", "Pa", Float32,
+                                 [Float32[0, 1], (Float32[2, NaN, 4], UInt8[0, X.FAILED, 0])]; support="mesh")
+        # A matrix the other way round is refused, never read as other runs.
+        for wrong in (zeros(2, 3), zeros(1, 2, 2))
+            @test rule(() -> X.add_quantity_in_parts!(s, "q", "Pa", Float64, [wrong]; support="wing")) == ""
+        end
+        @test rule(() -> X.add_quantity_in_parts!(s, "q", "Pa", Float64, [[0.0], [1.0 10.0], [11.0]]; support="wing")) == ""
+        whole = [0.0 1.0; 10.0 11.0]
+        for parts in ([whole], [whole[1, :], whole[2:2, :]], [vec(permutedims(whole))])
+            name = "q$(length(X.names(s, X.QUANTITIES)))"
+            X.add_quantity_in_parts!(s, name, "Pa", Float64, parts; support="wing")
+            @test X.block(s, name, X.rows(s)).values == whole
+        end
+        @test published(X.create(s, path))
+        X.release(s)
+
+        @test X.open_study(X.checked, path; check="all")
+        s = X.open_study(path)
+        @test !X.checked(s) && X.text(s, "format_version") == "3.1"
+        g = X.geometry(s, "mesh"; row=9)
+        @test g.instance == 20 && g.site_ids == [7, 8, 9] && g.points == meshes[1][2]
+        @test g.cells.offsets == [0, 3] && g.cells.node_ids == [7, 8, 9]
+        @test X.geometry(s, "mesh"; instance=30).points == meshes[2][2]
+        @test X.geometry(s, "wing"; instance=1).points == [0.5; 2.5;;] && X.geometry(s, "wing"; row=5).cells === nothing
+        @test rule(() -> X.geometry(s, "mesh"; instance=1)) == "X13" && rule(() -> X.geometry(s, "mesh")) == ""
+        @test X.changing_block(s, "p", "mesh", Int64[9]).reasons == [0, X.FAILED, 0]
+        @test X.row_label(s, "status").categories[2] == "gestoppt, k-ω SST"
+        X.validate(s)
+        @test X.checked(s)
+
+        late = X.new_study()
+        X.set_text!(late, "computed_from_version_id", X.text(s, "version_id"))
+        X.set_rows!(late, Int64[9])
+        X.add_changing_support!(late, "mesh", "m", Int64[20], Int64[0, 3], Int64[7, 8, 9], meshes[1][2], Int64[0])
+        X.set_changing_cells!(late, "mesh", Int64[0, 1], meshes[1][3]...)
+        X.add_typed_quantity!(late, "p", "Pa", Float32[2, 33, 4]; support="mesh")
+        X.add_typed_quantity!(late, "drag", "N", [0.5])
+        second = file("second.gamut")
+        @test rule(() -> X.add_results(s, late, 2, second)) == "R5"
+        out = X.add_results(s, late, 2, second; missing=X.NOT_OBSERVED, status=Dict(Int64(9) => "converged"))
+        @test (out.values, out.repeated, out.status) == (2, 2, Dict(9 => "converged"))
+        X.release(late)
+        X.open_study(second) do two
+            @test X.changing_block(two, "p", "mesh", Int64[9]).values == Float32[2, 33, 4]
+            @test X.block(two, "drag", Int64[5, 9]).reasons == [X.NOT_OBSERVED, 0]
+            @test X.text(two, "ancestor_version_ids") == X.text(s, "version_id")
+        end
+        X.release(s)
+
+        X.new_study() do p
+            X.set_rows!(p, Int64[1])
+            X.add_typed_quantity!(p, "p", "Pa", [1.5])
+            X.create(p, file("old.gamut"); for_reader="3.0")
+            @test rule(() -> X.create(p, file("x.gamut"); compression=10)) == ""
+        end
+        @test X.open_study(p -> X.text(p, "format_version"), file("old.gamut")) == "3.0"
+        @test published(X.repack(file("old.gamut"), file("new.gamut")))
+        @test X.open_study(p -> X.block(p, "p", Int64[1]).values, file("new.gamut")) == [1.5]
+        @test rule(() -> X.repack(file("old.gamut"), file("y.gamut"); complete=["nothing"])) == ""
+
+        X.new_study() do layout
+            X.add_constant!(layout, "area", "m2", 2.0)
+            X.add_typed_quantity!(layout, "mach", "1", Float64[])
+            X.declare_input!(layout, "mach", "condition"; bounds=(0.0, 1.0))
+            X.add_typed_quantity!(layout, "cl", "1", Float64[])
+            X.create_contract(layout, "area-model", 1, [X.Operation("m", "example/1", ["mach"], ["cl" => "y"])],
+                              file("area.gamut"))
+        end
+        X.new_study() do query
+            X.set_text!(query, "file_id", "query")
+            X.set_revision!(query, 1)
+            X.set_rows!(query, Int64[1])
+            X.add_constant!(query, "area", "m2", 3.0)
+            X.add_typed_quantity!(query, "mach", "1", [0.5])
+            X.open_contract(file("area.gamut")) do m
+                X.prepare_request(m, query, Int64[1], "answer", 1) do request
+                    @test length(X.remarks(request)) == 1 && occursin("3 m2", X.remarks(request)[1])
+                end
+                @test rule(() -> X.prepare_request(m, query, Int64[1], "answer", 1; strict=true)) == "P2"
+            end
+        end
+    end
 end

@@ -13,15 +13,19 @@
 #include <random>
 #include <string>
 #include <system_error>
+#include <utility>
 #include <vector>
 
 #include "contract.hpp"
+#include "gamut/gamut.h"
 #include "h5.hpp"
 #include "held.hpp"
+#include "spool.hpp"
 #include "types.hpp"
 
 #if !defined(_WIN32)
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #endif
 
@@ -65,7 +69,18 @@ bool same_metadata(const Metadata& m, const Metadata& n) {
   return m.file_id == n.file_id && m.revision == n.revision &&
          m.parent_revision == n.parent_revision && m.note == n.note && m.marking == n.marking &&
          m.title == n.title && m.license == n.license && m.references == n.references &&
-         m.source == n.source && same_keyed_notes(m.keyed_notes, n.keyed_notes);
+         m.source == n.source && m.computed_from == n.computed_from &&
+         same_keyed_notes(m.keyed_notes, n.keyed_notes);
+}
+
+// The version ids of a file and of the versions it grew from.
+bool same_versions(const Study& a, const Study& b) {
+  const Metadata &m = a.metadata, &n = b.metadata;
+  return m.version_id == n.version_id && m.created == n.created && m.ancestors == n.ancestors &&
+         m.trained_on == n.trained_on && m.writer == n.writer;
+}
+bool same_versions(const Contract& a, const Contract& b) {
+  return same_versions(a.layout, b.layout);
 }
 
 // The same cells, in the same order: none on both, or every vector equal,
@@ -85,44 +100,48 @@ bool same_support(const Support& a, const Support& b) {
          a.site_ids == b.site_ids && same_bits(a.points, b.points) &&
          a.instance_ids == b.instance_ids && a.geometry == b.geometry &&
          a.selectors == b.selectors && a.row_offsets == b.row_offsets &&
-         same_cells(a.cells, b.cells) && a.group == b.group;
+         same_cells(a.cells, b.cells) && a.group == b.group && a.display == b.display;
 }
 
 bool same_axis(const Axis& a, const Axis& b) {
   return a.kind == b.kind && a.units == b.units && same_bits(a.coordinates, b.coordinates) &&
-         a.labels == b.labels && a.size() == b.size();
+         a.labels == b.labels && a.size() == b.size() && a.display == b.display;
 }
 
 bool same_values(const Quantity& a, const Quantity& b) {
   return a.units == b.units && a.association == b.association && a.support == b.support &&
          a.axes == b.axes && same_declaration(a, b) && a.relation == b.relation &&
-         a.component == b.component && a.round_bits == b.round_bits && a.reasons == b.reasons &&
+         a.component == b.component && a.round_bits == b.round_bits && a.display == b.display &&
+         a.reasons == b.reasons &&
          same_bits(a.values, b.values);
 }
 
 bool same_pairs(const Correspondence& a, const Correspondence& b) {
-  return a.from == b.from && a.to == b.to && a.from_sites == b.from_sites &&
+  return a.from == b.from && a.to == b.to && a.display == b.display && a.from_sites == b.from_sites &&
          a.to_sites == b.to_sites;
 }
 
 // The same role, dictionary in the same order, stored width and codes.
 bool same_label(const RowLabel& a, const RowLabel& b) {
   return a.role == b.role && a.categories == b.categories && a.dtype == b.dtype &&
-         a.codes == b.codes;
+         a.codes == b.codes && a.display == b.display;
 }
 
 // The same association, support, stored width, dictionary in the same order
 // (or none on both) and code at each site or cell position.
 bool same_mesh_label(const MeshLabel& a, const MeshLabel& b) {
   return a.association == b.association && a.support == b.support && a.dtype == b.dtype &&
-         a.categories == b.categories && a.codes == b.codes;
+         a.categories == b.categories && a.codes == b.codes && a.display == b.display;
 }
 
 // The typed parts of publication, one overload per content.
-void check(const Study& s) { validate(s); }
-void check(const Contract& c) { validate_contract(c); }
-
-Study read_back(const Study&, const std::string& path) { return read_study(path); }
+// A marked file is read in parts, so that a study larger than memory can be
+// compared.
+Study read_back(const Study& expected, const std::string& path) {
+  ReadOptions options;
+  options.as_read = expected.version != Version::V3_0;
+  return read_study(path, options);
+}
 Contract read_back(const Contract&, const std::string& path) { return read_contract(path); }
 
 bool same(const Contract& a, const Contract& b) { return same_contract(a, b); }
@@ -153,6 +172,13 @@ std::string folder_of(const std::string& path) {
 Error exists_error(const std::string& path) {
   return Error("", "cannot create new file " + quote_path(path) +
                        "; an existing file is never replaced");
+}
+
+// Whether anything has the name `path`, a link that leads nowhere included.
+bool occupied(const std::string& path) {
+  std::error_code ec;
+  const fs::file_type type = fs::symlink_status(fs::u8path(path), ec).type();
+  return type != fs::file_type::not_found && type != fs::file_type::none;
 }
 
 std::string hex8(unsigned value) {
@@ -192,6 +218,12 @@ std::string unpublished(const char* what, const std::string& path, const fs::pat
   return out;
 }
 
+std::string new_staging_name_of(const std::string& path) {
+  if (occupied(path)) throw exists_error(path);
+  internal::check_new_name(path);
+  return staging_name(path);
+}
+
 // Runs `step`, work before publication. A failure keeps its rule and path
 // and says that nothing was published; `staged`, when given, is removed.
 template <class Step>
@@ -218,18 +250,16 @@ void flush_staged(const std::string& staged) {
 }
 
 // A move that replaces nothing: it fails when `path` exists.
-void take_path(const std::string& staged, const std::string& path) {
+bool take_path(const std::string& staged, const std::string& path) {
   const std::wstring from = wide(staged), to = wide(path);
   const DWORD e = internal::error_after_waiting(
       [&] { return ::MoveFileExW(from.c_str(), to.c_str(), MOVEFILE_WRITE_THROUGH) != 0; });
-  if (e == 0) return;
+  if (e == 0) return false;
   if (e == ERROR_ALREADY_EXISTS || e == ERROR_FILE_EXISTS) throw exists_error(path);
   throw Error("", "cannot move " + quote_path(staged) + " to " + quote_path(path) + ": " +
                       internal::windows_reason(e));
 }
 #else
-std::string os_error() { return std::strerror(errno); }
-
 // Appends `text` to the NUL-terminated `note` of `size` bytes, cut short
 // when it is full. Nothing is allocated, so it is safe after publication.
 void append(char* note, std::size_t size, const char* text) noexcept {
@@ -264,54 +294,190 @@ void flush_staged(const std::string& staged) {
 }
 
 // A second name for the staged file, made in one step that fails when
-// `path` exists.
-void take_path(const std::string& staged, const std::string& path) {
-  if (::link(staged.c_str(), path.c_str()) == 0) return;
+// `path` exists. Some filesystems, exFAT among them, have no second names.
+// There the name is taken first with an empty file, which fails too when
+// `path` exists, and the staged file then moves onto that. Whether the
+// staging name is still there.
+bool take_path(const std::string& staged, const std::string& path) {
+  if (::link(staged.c_str(), path.c_str()) == 0) return true;
   if (errno == EEXIST) throw exists_error(path);
-  throw Error("", "cannot link " + quote_path(staged) + " as " + quote_path(path) + ": " + os_error() +
-                      " (publishing needs a filesystem with hard links)");
+  const int link_failed = errno;
+  if (link_failed == ENOTSUP || link_failed == EOPNOTSUPP || link_failed == EPERM ||
+      link_failed == ENOSYS) {
+    const int fd = ::open(path.c_str(), O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0666);
+    if (fd < 0 && errno == EEXIST) throw exists_error(path);
+    if (fd >= 0) {
+      // Another program could have replaced the empty file meanwhile. What is
+      // there is then left as it is.
+      struct stat mine, there;
+      const bool known = ::fstat(fd, &mine) == 0;
+      ::close(fd);
+      const auto still_mine = [&] {
+        return known && ::lstat(path.c_str(), &there) == 0 && there.st_dev == mine.st_dev &&
+               there.st_ino == mine.st_ino && there.st_size == 0;
+      };
+      if (!still_mine()) throw exists_error(path);
+      if (::rename(staged.c_str(), path.c_str()) == 0) return false;
+      const int e = errno;
+      if (still_mine()) ::unlink(path.c_str());
+      throw Error("", "cannot move " + quote_path(staged) + " to " + quote_path(path) + ": " +
+                          std::strerror(e));
+    }
+  }
+  throw Error("", "cannot link " + quote_path(staged) + " as " + quote_path(path) + ": " +
+                      std::strerror(link_failed));
 }
 #endif
 
 template <class Content>
-void publish(const Content& content, const std::string& path, char* note, std::size_t size) {
+void publish(Content content, const std::string& path, char* note, std::size_t size,
+             const WriteOptions& options) {
   clear_note(note, size);
-  check(content);
+  const Content ready = prepared(std::move(content), options.version);
   publish_checked(path, note, size,
-                  [&](const std::string& staged) { write_fresh(content, staged); },
-                  [&](const std::string& staged) { return same(read_back(content, staged), content); });
+                  [&](const std::string& staged) { write_fresh(ready, staged, options); },
+                  [&](const std::string& staged) {
+                    const Content back = read_back(ready, staged);
+                    return same(back, ready) && same_versions(back, ready);
+                  });
 }
 
 }  // namespace
 
 bool same_study(const Study& a, const Study& b) { return same(a, b); }
 
+std::string new_staging_name(const std::string& path) { return new_staging_name_of(path); }
+std::string further_staging_name(const std::string& path) { return staging_name(path); }
+
+bool same_path(const std::string& a, const std::string& b) {
+  if (a == b) return true;
+  const auto place = [](const std::string& path, std::error_code& ec) {
+    const fs::path given = fs::absolute(fs::u8path(path), ec);
+    const fs::path folder = ec ? given : fs::canonical(given.parent_path(), ec);
+    return folder / given.filename();
+  };
+  std::error_code ec, ed;
+  const fs::path x = place(a, ec), y = place(b, ed);
+  return !ec && !ed && x == y;
+}
+
+void publish_spooled(const Study& study, Spool& spool, char* note, std::size_t size) {
+  const Study ready = prepared(study, kLatest);
+  try {
+    publish_checked(
+        spool.path(), note, size,
+        [&](const std::string&) {
+          try {
+            finish_spooled(ready, spool.file());
+          } catch (...) {
+            spool.finish();   // the values are still there to be read
+            throw;
+          }
+          spool.finish();
+        },
+        [&](const std::string& staged) {
+          const Study back = read_back(ready, staged);
+          return same(back, ready) && same_versions(back, ready);
+        },
+        spool.staged());
+  } catch (...) {
+    if (spool.finished()) spool.unpublished();
+    throw;
+  }
+  spool.published();
+}
+
+namespace {
+
+void stamp(Study& study, Version version) {
+  study.version = version;
+  Metadata& m = study.metadata;
+  if (version == Version::V3_0) {
+    m.version_id.reset();
+    m.ancestors.clear();
+    if (study.attribution) {
+      study.attribution->model_version_id.reset();
+      study.attribution->query_version_id.reset();
+    }
+    m.created.reset();
+    m.writer.reset();
+    return;
+  }
+  // What was read and is written again unchanged is still that version.
+  if (!m.version_id || !(m.file_id || m.computed_from)) {
+    m.version_id = new_version_id();
+    m.created = utc_now();
+  }
+  m.writer = std::string("Gamut ") + gamut_version();
+}
+
+// A study is saved with an identity, so that it can be extended and asked
+// about later. Results for another study's rows have none of their own.
+// Nor does a file for 3.0 get one, which takes no batch or layout that has.
+void identify_study(Metadata& m, Version version) {
+  if (m.computed_from || version == Version::V3_0) return;
+  if (!m.file_id) {
+    m.file_id = new_version_id();
+    m.version_id.reset();
+  }
+  if (!m.revision) {
+    m.revision = 1;
+    m.version_id.reset();
+  }
+}
+
+}  // namespace
+
+Study prepared(Study study, Version version) {
+  need(study.metadata.trained_on.empty(), "X2",
+       "trained_on_version_ids belongs to a model, and this is a study", "trained_on_version_ids");
+  identify_study(study.metadata, version);
+  stamp(study, version);
+  validate(study);
+  return study;
+}
+
+Contract prepared(Contract c, Version version) {
+  stamp(c.layout, version);
+  validate_contract(c);
+  return c;
+}
+
 void publish_checked(const std::string& path, char* note, std::size_t size,
                      const std::function<void(const std::string&)>& write,
-                     const std::function<bool(const std::string&)>& matches) {
+                     const std::function<bool(const std::string&)>& matches,
+                     const std::string& begun) {
   clear_note(note, size);
   need(!path.empty(), "", "the path is empty", "");
   std::string staged;
   std::string folder;
+  bool linked = true;
   fs::path staged_file;
   before_publication(path, {}, [&] {
-    std::error_code ec;
-    if (fs::exists(fs::u8path(path), ec)) throw exists_error(path);
+    if (occupied(path)) throw exists_error(path);
     internal::check_new_name(path);
-    staged = staging_name(path);
-    staged_file = fs::u8path(staged);
+    staged = begun.empty() ? staging_name(path) : begun;
     folder = folder_of(path);        // sized now, not once published
-    write(staged);
+    if (begun.empty()) {
+      staged_file = fs::u8path(staged);
+      write(staged);
+    }
   });
+  // A file begun earlier belongs to its study, which keeps it when this fails.
+  if (!begun.empty()) before_publication(path, {}, [&] { write(staged); });
   before_publication(path, staged_file, [&] {
-    need(matches(staged), "",
+    const auto read_back = [&] {
+      const ReadingBack comparing;
+      return matches(staged);
+    };
+    need(read_back(), "",
          "the staged " + quote_path(staged) + " did not read back as it was written", "");
     flush_staged(staged);
-    take_path(staged, path);
+    linked = take_path(staged, path);
   });
   // Published: a refusal now would misreport it, and a retry would find
   // the path taken. Nothing below throws or allocates.
-  tidy_published(staged.c_str(), folder.c_str(), note, size);
+  tidy_published(linked ? staged.c_str() : nullptr, folder.c_str(), note, size);
 }
 
 #if defined(_WIN32)
@@ -322,7 +488,7 @@ void tidy_published(const char*, const char*, char* note, std::size_t size) noex
 void tidy_published(const char* staged, const char* folder, char* note,
                     std::size_t size) noexcept {
   clear_note(note, size);
-  const int removal = ::unlink(staged) == 0 ? 0 : errno;
+  const int removal = staged == nullptr || ::unlink(staged) == 0 ? 0 : errno;
   const int flush = sync_path(folder);
   if (removal == 0 && flush == 0) return;
   // Said first, so a notice is never read as a failure to create.
@@ -345,12 +511,18 @@ void tidy_published(const char* staged, const char* folder, char* note,
 }
 #endif
 
-void publish_study(const Study& study, const std::string& path, char* note, std::size_t size) {
-  publish(study, path, note, size);
+void publish_study(const Study& study, const std::string& path, char* note, std::size_t size,
+                   const WriteOptions& options) {
+  publish(study, path, note, size, options);
 }
 
-void publish_contract(const Contract& c, const std::string& path, char* note, std::size_t size) {
-  publish(c, path, note, size);
+void publish_contract(Contract c, const std::string& path, char* note, std::size_t size,
+                      const WriteOptions& options) {
+  publish(std::move(c), path, note, size, options);
+}
+
+void publish_contract(Contract c, const std::string& path, char* note, std::size_t size) {
+  publish(std::move(c), path, note, size, WriteOptions());
 }
 
 }  // namespace exchange

@@ -171,7 +171,7 @@ def check_fill(lib, folder):
                            ("fold", "i4"), ("gamut_reason_pressure", "u1")):
             np.testing.assert_equal(fill_state(f[name]), h5py.h5d.FILL_VALUE_USER_DEFINED)
             np.testing.assert_equal(f[name].fillvalue, netCDF4.default_fillvals[kind])
-    with lib.open_study(source):
+    with lib.open_study(source, check="all"):
         pass
     unfilled = folder / "no-fill.nc"
     write(unfilled, fill=False)
@@ -192,14 +192,14 @@ def check_fill(lib, folder):
         write(changed, fills={name: value})
         if k == 0:
             with np.testing.assert_raises(ExchangeError) as error:
-                with lib.open_study(changed):
+                with lib.open_study(changed, check="all"):
                     raise AssertionError("accepted _FillValue")
             np.testing.assert_equal(error.exception.rule, "X2")
         with h5py.File(changed, "r+") as f:
             del f[name].attrs["_FillValue"]
             np.testing.assert_equal(fill_state(f[name]), h5py.h5d.FILL_VALUE_USER_DEFINED)
         with np.testing.assert_raises(ExchangeError) as error:
-            with lib.open_study(changed):
+            with lib.open_study(changed, check="all"):
                 raise AssertionError(f"accepted {name} fill {value!r}")
         np.testing.assert_equal(error.exception.rule, "X5")
         if "fill value" not in error.exception.message:
@@ -251,7 +251,7 @@ def check_support_dimensions(lib, folder):
                 v.dims[1].attach_scale(other)
         if variant != "good":
             with np.testing.assert_raises(ExchangeError) as error:
-                with lib.open_study(src):
+                with lib.open_study(src, check="all"):
                     raise AssertionError(f"accepted {variant} scale")
             np.testing.assert_equal(error.exception.rule, "X6")
             if variant in ("fill", "populated"):
@@ -343,7 +343,7 @@ def check_cells(lib, folder):
                 f[key("cell_boundary")][:] = [0., 1., 2.]
         if variant != "good":
             with np.testing.assert_raises(ExchangeError) as error:
-                with lib.open_study(src):
+                with lib.open_study(src, check="all"):
                     raise AssertionError(variant)
             np.testing.assert_equal(error.exception.rule, failures[variant])
             continue
@@ -419,7 +419,7 @@ def check_cells(lib, folder):
         with h5py.File(broken, "r+") as f:
             f[key(name)][i] = wrong
         with np.testing.assert_raises(ExchangeError) as error:
-            with lib.open_study(broken):
+            with lib.open_study(broken, check="all"):
                 raise AssertionError((name, i, wrong))
         np.testing.assert_equal(error.exception.rule, rule)
 
@@ -646,6 +646,8 @@ def check_local_cells(lib, folder):
             with np.testing.assert_raises(ExchangeError):
                 read()
         study.create(out)
+        # detach_scale needs a REFERENCE_LIST, which a file of version 3.1 has not.
+        study.create(folder / "cells30.nc", for_reader="3.0")
     with netCDF4.Dataset(src) as a, netCDF4.Dataset(out) as b:
         np.testing.assert_equal(set(a.variables), set(b.variables))
         for name, v in a.variables.items():
@@ -656,13 +658,13 @@ def check_local_cells(lib, folder):
                         ("tip", "gamut_cells_rail"), ("zone", "gamut_sites_rail"),
                         ("gamut_cell_geometry_rail", "row"),
                         ("gamut_cell_starts_rail", "gamut_cell_boundary_rail")):
-        shutil.copyfile(out, altered)
+        shutil.copyfile(folder / "cells30.nc", altered)
         with h5py.File(altered, "r+") as f:
             dim = f[name].dims[0]
             dim.detach_scale(dim[0])
             dim.attach_scale(f[wrong])
         with np.testing.assert_raises(ExchangeError) as err:
-            with lib.open_study(altered):
+            with lib.open_study(altered, check="all"):
                 raise AssertionError(name)
         np.testing.assert_equal(err.exception.rule, "X6")
 
@@ -808,7 +810,7 @@ def check_cell_fields(lib, folder):
             base.set_relation("load", "pressure", with_respect_to="speed")
         np.testing.assert_equal(err.exception.rule, "X3")
         with np.testing.assert_raises(ExchangeError) as err:
-            base.declare_input("load", "design")
+            base.declare_input("load", "time")   # a field is no time
         np.testing.assert_equal(err.exception.rule, "X2")
         with np.testing.assert_raises(ExchangeError) as err:
             base.set_generalisation_group("patch")
@@ -854,18 +856,20 @@ def check_cell_fields(lib, folder):
             with np.testing.assert_raises(ExchangeError):
                 read()
 
-    # All swaps preserve every extent.
+    # All swaps preserve every extent. They need a file with REFERENCE_LIST.
+    with lib.open_study(path) as study:
+        study.create(folder / "shell30.nc", for_reader="3.0")
     for name, axis, wrong in (("pressure", 1, "gamut_cells_shell"), ("flux", 1, "shell"),
                               ("gamut_reason_flux", 1, "shell"), ("zone", 0, "gamut_cells_shell"),
                               ("patch", 0, "shell")):
         altered = folder / "wrong-scale.nc"
-        shutil.copyfile(path, altered)
+        shutil.copyfile(folder / "shell30.nc", altered)
         with h5py.File(altered, "r+") as f:
             dim = f[name].dims[axis]
             dim.detach_scale(dim[0])
             dim.attach_scale(f[wrong])
         with np.testing.assert_raises(ExchangeError) as err:
-            with lib.open_study(altered):
+            with lib.open_study(altered, check="all"):
                 raise AssertionError(name)
         np.testing.assert_equal(err.exception.rule, "X6")
 
@@ -1140,7 +1144,7 @@ def check_changes(lib, src, dst, changes):
                 elif value is not None:
                     attrs[attr] = value
         try:
-            with lib.open_study(dst):
+            with lib.open_study(dst, check="all"):
                 raise AssertionError(f"accepted {name} {attr} = {value}")
         except ExchangeError as e:
             if e.rule != rule:
@@ -1239,7 +1243,7 @@ if __name__ == "__main__":
             chunked = Path(folder) / ("deflated.nc" if compressed else "chunked.nc")
             write(chunked, pressure_storage={"chunksizes": (1, 2), "zlib": compressed})
             with np.testing.assert_raises(ExchangeError) as error:
-                with library.open_study(chunked):
+                with library.open_study(chunked, check="all"):
                     raise AssertionError("accepted chunked pressure")
             np.testing.assert_equal(error.exception.rule, "X5")
         check_support_dimensions(library, Path(folder))

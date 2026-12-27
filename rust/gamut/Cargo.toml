@@ -12,7 +12,7 @@ build = "build.rs"
 name = "gamut"
 
 [dependencies]
-gamut-sys = { package = "bijective-gamut-sys", path = "../gamut-sys", version = "=3.0.2" }
+gamut-sys = { package = "bijective-gamut-sys", path = "../gamut-sys", version = "=3.1.0" }
 
 # The examples of the documentation, one program per page.
 [[example]]

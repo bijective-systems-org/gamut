@@ -10,6 +10,7 @@
 #include <cstring>
 #include <limits>
 #include <map>
+#include <memory>
 #include <optional>
 #include <set>
 #include <string>
@@ -18,9 +19,13 @@
 #include <variant>
 #include <vector>
 
+#include "array.hpp"
 #include "types.hpp"
 
 namespace gamut_core {
+namespace internal {
+class File;
+}
 namespace exchange {
 
 // The format the exchange interface reads and writes, the value of the root attribute
@@ -44,7 +49,20 @@ static_assert(std::numeric_limits<double>::is_iec559 && sizeof(double) == 8,
 static_assert(std::numeric_limits<float>::is_iec559 && sizeof(float) == 4,
               "float32 quantity values are IEEE binary32");
 
-// The limits of SPEC.md sections 2 and 5.
+// The versions of the format (SPEC.md 1.2). A file of 3.0 is unmarked; a file
+// of a later one carries a marker that names it.
+enum class Version { V3_0, V3_1 };
+const Version kLatest = Version::V3_1;
+// The version new files get, and new studies are held to, unless a call says
+// otherwise: the latest, or what the program has set for all its files.
+Version writing_version();
+void set_writing_version(Version version);
+
+// The largest count, offset or total of values of any version (SPEC.md 5.1).
+const std::uint64_t kMaxCount = std::uint64_t(std::numeric_limits<std::int64_t>::max());
+
+// The limits of SPEC.md sections 2 and 5. Those of section 5 bound an
+// unmarked file alone (check_unmarked).
 const std::size_t kMaxNameBytes = 128;
 const std::size_t kMaxUnitsBytes = 255;
 const std::size_t kMaxFileIdBytes = 255;
@@ -72,6 +90,14 @@ const std::size_t kMaxAxes = 64;
 const std::size_t kMaxAxisLength = std::size_t(1) << 24;
 const std::size_t kMaxLabels = 256;
 const std::size_t kMaxLabelBytes = 64;
+// An entry of a category table (SPEC.md 2.5.7), and a display name or the
+// text of a marker (2.1.1, 1.2).
+const std::size_t kMaxEntryBytes = 4096;
+const std::size_t kMaxDisplayBytes = 1024;
+// The version ids of its ancestors that a revision names (SPEC.md 2.4.1).
+const std::size_t kMaxAncestors = 1024;
+// The studies a model says it was trained on.
+const std::size_t kMaxTrainedOn = 1024;
 const std::size_t kMaxQuantityAxes = 8;
 // Categorical row labels a study holds; each has a dictionary of 1 to
 // kMaxLabels entries, each as an axis label.
@@ -108,6 +134,9 @@ using NoteValue = std::variant<std::string, std::int64_t, double>;
 using KeyedNotes = std::map<std::string, NoteValue>;
 const std::size_t kMaxKeyedNotes = 1024;
 const std::size_t kMaxNoteBytes = std::size_t(1) << 22;
+// The attributes of one object of a marked file, notes included, leave room
+// for the layout's own (SPEC.md 5.1).
+const std::size_t kMaxMarkedNotes = 65535 - 64;
 const std::size_t kNoteNumberBytes = 8;
 const char kKeyedNotePrefix[] = "gamut_note_";
 
@@ -119,6 +148,18 @@ struct Metadata {
   std::optional<std::string> marking;
   std::optional<std::string> title, license, references, source;
   KeyedNotes keyed_notes;
+  // Of a marked file alone (SPEC.md 2.4.1): its own version id and when that
+  // version was made, which the writer sets and an unchanged copy keeps; the
+  // ids of the versions it grew from, the newest first; that of the study
+  // whose rows a results file holds results for; and those of the studies
+  // that a model was trained on.
+  std::optional<std::string> version_id;
+  std::optional<std::string> created;
+  std::vector<std::string> ancestors;
+  std::optional<std::string> computed_from;
+  std::vector<std::string> trained_on;
+  // The library that wrote the file (SPEC.md 2.4.1), of a marked file.
+  std::optional<std::string> writer;
 
   bool has_description() const { return title || license || references || source; }
 };
@@ -159,12 +200,12 @@ enum class SupportKind { Fixed, Changing, Moving };
 // quantity on the support, derived by set_changing_cells. A changing point
 // set has no collection. Both vectors are empty on a fixed or moving support.
 struct Cells {
-  std::vector<std::int64_t> ids;
-  std::vector<std::uint8_t> types;
-  std::vector<std::int64_t> offsets;
-  std::vector<std::int64_t> node_ids;
-  std::vector<std::int64_t> instance_offsets = {};
-  std::vector<std::int64_t> row_offsets = {};
+  Array<std::int64_t> ids;
+  Array<std::uint8_t> types;
+  Array<std::int64_t> offsets;
+  Array<std::int64_t> node_ids;
+  Array<std::int64_t> instance_offsets = {};
+  Array<std::int64_t> row_offsets = {};
 };
 
 // Sites with int64 IDs and float64 points of `dimensions` coordinates
@@ -212,19 +253,26 @@ struct Cells {
 struct Support {
   std::string name;
   std::string units;
-  std::vector<std::int64_t> site_ids;
-  std::vector<double> points;
+  Array<std::int64_t> site_ids;
+  Array<double> points;
   SupportKind kind = SupportKind::Fixed;
-  std::vector<std::int64_t> instance_ids;  // changing or moving
-  std::vector<std::int64_t> geometry;      // changing only
-  std::vector<std::int64_t> selectors;     // changing or moving
-  std::vector<std::int64_t> row_offsets;   // changing only
+  Array<std::int64_t> instance_ids;  // changing or moving
+  Array<std::int64_t> geometry;      // changing only
+  Array<std::int64_t> selectors;     // changing or moving
+  Array<std::int64_t> row_offsets;   // changing only
   // Coordinates per point. Existing initializers use the default of two.
   std::size_t dimensions = 2;
   // The optional cells, on a changing support segmented by instance.
   std::optional<Cells> cells = std::nullopt;
+  // The sites and cells that the rows select on a changing support, as the
+  // dimensions of a file give them, while its row offsets are not yet read.
+  // The offsets are checked against them.
+  std::optional<std::uint64_t> declared_samples = std::nullopt;
+  std::optional<std::uint64_t> declared_cell_samples = std::nullopt;
   // The group label a moving or changing support's instance IDs code.
   std::optional<std::string> group = std::nullopt;
+  // Here and below: the name shown to people (SPEC.md 2.1.1), or empty.
+  std::string display = {};
 
   bool changing() const { return kind == SupportKind::Changing; }
   bool moving() const { return kind == SupportKind::Moving; }
@@ -244,10 +292,11 @@ struct Axis {
   std::string name;
   AxisKind kind = AxisKind::Coordinates;
   std::string units;                  // coordinates only
-  std::vector<double> coordinates;    // coordinates only
+  Array<double> coordinates;          // coordinates only
   std::vector<std::string> labels;    // labels only
 
   std::size_t length = 0;             // index only
+  std::string display = {};
 
   std::size_t size() const {
     if (kind == AxisKind::Index) return length;
@@ -276,15 +325,15 @@ constexpr DType value_dtype() {
 
 // A quantity's values in C order, of exactly one element type: float64 (the
 // default, and the only type before typed quantities), float32 or int64.
-// The type is the vector held, the one record of it: nothing is converted
+// The type is that of the array held, the one record of it: nothing is converted
 // between types, and no other copy is kept. Code that handles float64 only
-// takes the float64 vector (as<double>, float64_values) and refuses the
+// takes the float64 array (as<double>, float64_values) and refuses the
 // others; code that handles every type visits the one held.
 class QuantityValues {
  public:
-  using Float64 = std::vector<double>;
-  using Float32 = std::vector<float>;
-  using Int64 = std::vector<std::int64_t>;
+  using Float64 = Array<double>;
+  using Float32 = Array<float>;
+  using Int64 = Array<std::int64_t>;
 
   // No values, float64.
   QuantityValues() = default;
@@ -292,6 +341,10 @@ class QuantityValues {
   QuantityValues(Float64 v) noexcept : data_(std::move(v)) {}
   QuantityValues(Float32 v) noexcept : data_(std::move(v)) {}
   QuantityValues(Int64 v) noexcept : data_(std::move(v)) {}
+  // The same from plain vectors.
+  QuantityValues(std::vector<double> v) noexcept : data_(Float64(std::move(v))) {}
+  QuantityValues(std::vector<float> v) noexcept : data_(Float32(std::move(v))) {}
+  QuantityValues(std::vector<std::int64_t> v) noexcept : data_(Int64(std::move(v))) {}
   // No values, of `dtype`: Float64, Float32 or Int64. Any other is refused,
   // with no rule.
   static QuantityValues none(DType dtype);
@@ -300,17 +353,17 @@ class QuantityValues {
   std::size_t size() const;
   bool empty() const { return size() == 0; }
 
-  // The values as a vector of T, or null when they are of another type.
+  // The values as an array of T, or null when they are of another type.
   template <class T>
-  const std::vector<T>* as() const {
-    return std::get_if<std::vector<T>>(&data_);
+  const Array<T>* as() const {
+    return std::get_if<Array<T>>(&data_);
   }
   template <class T>
-  std::vector<T>* as() {
-    return std::get_if<std::vector<T>>(&data_);
+  Array<T>* as() {
+    return std::get_if<Array<T>>(&data_);
   }
 
-  // f(v), v the vector held, of its own type.
+  // f(v), v the array held, of its own type.
   template <class F>
   decltype(auto) visit(F&& f) const {
     return std::visit(std::forward<F>(f), data_);
@@ -326,13 +379,6 @@ class QuantityValues {
 
 // Typed data must survive publication and restoration bit for bit,
 // including signed zeros and the payloads of missing values.
-template <class T>
-bool same_bits(const std::vector<T>& a, const std::vector<T>& b) {
-  static_assert(std::is_arithmetic_v<T>);
-  return a.size() == b.size() &&
-         (a.empty() || std::memcmp(a.data(), b.data(), a.size() * sizeof(T)) == 0);
-}
-
 bool same_bits(const QuantityValues& a, const QuantityValues& b);
 
 // What a result declares it describes (gamut/1 section 6): the result `of`
@@ -363,7 +409,8 @@ inline bool operator!=(const Relation& a, const Relation& b) { return !(a == b);
 // The statistics an uncertainty names, and the longest method.
 const char kStdStatistic[] = "std";
 const char kQuantileStatistic[] = "quantile";
-const std::size_t kMaxMethodBytes = 255;
+const std::size_t kMaxMethodBytes = 1024;
+const std::size_t kMaxUnmarkedMethodBytes = 255;
 
 // A vector groups fields by name (gamut/1 section 4.4). Its name
 // does not refer to a study object. Each field keeps its own values,
@@ -434,7 +481,7 @@ struct Quantity {
   std::string support;
   std::vector<std::string> axes;
   QuantityValues values;
-  std::vector<std::uint8_t> reasons;
+  Array<std::uint8_t> reasons;
   std::string role;
   std::optional<double> lower;
   std::optional<double> upper;
@@ -442,6 +489,7 @@ struct Quantity {
   Relation relation;
   Component component;
   std::optional<std::int64_t> round_bits;
+  std::string display = {};
 };
 
 // The roles an input declaration names.
@@ -466,7 +514,8 @@ struct RowLabel {
   std::string role;
   std::vector<std::string> categories;
   DType dtype = DType::Int32;
-  std::vector<std::int64_t> codes;
+  Array<std::int64_t> codes;
+  std::string display = {};
 };
 
 // The roles a row label declares.
@@ -496,13 +545,14 @@ struct MeshLabel {
   std::string support;
   std::vector<std::string> categories;
   DType dtype = DType::Int32;
-  std::vector<std::int64_t> codes;
+  Array<std::int64_t> codes;
+  std::string display = {};
 };
 
 // The float64 values of `q`. A quantity of another type is refused, with no
 // rule: `call`, as messages name it, reads float64 values only and converts
 // none.
-const std::vector<double>& float64_values(const Quantity& q, const std::string& call);
+const Array<double>& float64_values(const Quantity& q, const std::string& call);
 
 // Pair k claims that site from_sites[k] of support `from` is site
 // to_sites[k] of support `to`.
@@ -510,8 +560,9 @@ struct Correspondence {
   std::string name;
   std::string from;
   std::string to;
-  std::vector<std::int64_t> from_sites;
-  std::vector<std::int64_t> to_sites;
+  Array<std::int64_t> from_sites;
+  Array<std::int64_t> to_sites;
+  std::string display = {};
 };
 
 // What one operation of a model computes, as a contract (SPEC.md 7.4) and a
@@ -549,13 +600,22 @@ struct Attribution {
   std::string query_id;
   std::int64_t query_revision = 0;
   Bindings operations;
+  // Of a source that has one (SPEC.md 8.3).
+  std::optional<std::string> model_version_id = std::nullopt;
+  std::optional<std::string> query_version_id = std::nullopt;
 };
 
 bool operator==(const Attribution& a, const Attribution& b);
 
+class StoredStudy;   // stored.hpp
+class Spool;         // spool.hpp
+
 struct Study {
+  // The rules the study is held to. One of 3.0 is refused what an unmarked
+  // file cannot hold as it is built, not only when it is written.
+  Version version = writing_version();
   Metadata metadata;
-  std::vector<std::int64_t> rows;
+  Array<std::int64_t> rows;
   std::vector<Support> supports;
   std::vector<Axis> axes;
   std::vector<Quantity> quantities;
@@ -567,6 +627,16 @@ struct Study {
   std::optional<std::string> generalisation_group;
   // Present only in a prediction; it fixes the study's content.
   std::optional<Attribution> attribution;
+  // Where the arrays are when they are read from an open file, each checked
+  // as it is read; null for a study in memory. A study with other arrays has
+  // none.
+  std::shared_ptr<StoredStudy> stored = nullptr;
+  // Its values have been decided, so validate looks at its declarations
+  // alone: of a study composed from decided ones.
+  bool decided = false;
+  // The new file that the study is built into, when it is; its large
+  // quantities are there and not in memory.
+  std::shared_ptr<Spool> spool = nullptr;
 
   const Support* find_support(const std::string& name) const;
   const Axis* find_axis(const std::string& name) const;
@@ -594,14 +664,16 @@ std::string join_names(const std::vector<std::string>& names);
 std::vector<std::string> split_names(const std::string& joined);
 
 // A product of extents as SPEC.md section 5 bounds it: the product of the
-// nonzero extents, given as kMaxValues + 1 once it is above kMaxValues, so
+// nonzero extents, given as kMaxCount + 1 once it is above kMaxCount, so
 // it never overflows whatever their number and order; and the values they
 // hold, that product, or 0 when any extent is 0.
 class ExtentProduct {
  public:
   void multiply(std::uint64_t extent);
   std::uint64_t nonzero() const { return nonzero_; }
-  bool fits() const { return nonzero_ <= kMaxValues; }
+  bool fits(Version version) const {
+    return nonzero_ <= (version == Version::V3_0 ? std::uint64_t(kMaxValues) : kMaxCount);
+  }
   std::uint64_t values() const { return zero_ ? 0 : nonzero_; }
 
  private:
@@ -866,7 +938,8 @@ struct Span {
 // may be empty for cells, `segments` in the rows' order,
 // its extent their total. A segment is never split: no span selects
 // within it. `whole_tail` says every fixed axis is taken whole, so a
-// segment is one contiguous run. `instance_ids` holds the ID of the
+// segment is one contiguous run. `rows` holds the rows' positions here too.
+// `instance_ids` holds the ID of the
 // instance each selected row selects, beside its segment: the one
 // selection from which a block's row offsets and geometry are reported.
 struct Block {
@@ -938,17 +1011,32 @@ void Block::each_run(Run run) const {
   }
 }
 
+// A value in a message; a float32 is shown by the double it equals exactly.
+std::string shown(double v);
+std::string shown(float v);
+std::string shown(std::int64_t v);
+
 // --- validation (SPEC.md section 2) ----------------------------------
 // Each throws gamut_core::Error with an X rule. The parts check one piece
 // against the study it joins, so a builder refuses a piece as it is added;
 // validate decides a whole study, before every write and after every read.
 void check_name(const std::string& name, const std::string& path);
+// A display name, when there is one: 1 to kMaxDisplayBytes bytes of UTF-8
+// without control characters (X3).
+void check_display(const std::string& display, const std::string& path);
+// Whether `text` is UTF-8 without a control character (U+0000 to U+001F and
+// U+007F to U+009F).
+bool plain_text(const std::string& text);
+// A version id in its canonical form (SPEC.md 2.4.1).
+bool canonical_uuid(const std::string& id);
 void check_units(const std::string& units, const std::string& path);
 // Every number is finite and not netCDF's default fill value (X8).
-void check_numbers(const std::vector<double>& values, const std::string& what,
+void check_numbers(const Array<double>& values, const std::string& what, const std::string& path);
+// The `n` values from position `first` on.
+void check_numbers(const double* values, std::size_t first, std::size_t n, const std::string& what,
                    const std::string& path);
 // Includes check_keyed_notes.
-void check_metadata(const Metadata& m);
+void check_metadata(const Metadata& m, Version version = kLatest);
 // A model requires an identity (M5).
 void require_model_identity(const Metadata& m);
 // At most kMaxKeyedNotes notes (X11) of at most kMaxNoteBytes together
@@ -956,7 +1044,7 @@ void require_model_identity(const Metadata& m);
 // (X3); each text UTF-8 without NUL within its root attribute's length
 // (X10); each number finite and not netCDF's default fill value of its
 // type (X8).
-void check_keyed_notes(const KeyedNotes& notes);
+void check_keyed_notes(const KeyedNotes& notes, Version version = kLatest);
 // An operator identity is 1 to kMaxOperatorBytes bytes of UTF-8 without
 // NUL; nothing else about it is checked or recognized. Throws `rule` with
 // `path` otherwise.
@@ -1298,6 +1386,66 @@ void add_changing_support(Study& study, Support s);
 void check_catalog_bytes_with(const Study& study, const CatalogCounts& c, const std::string& path);
 void validate(const Study& study);
 
+// The same in parts, for a study whose values are not in memory (SPEC.md
+// 4.1). check_declarations decides everything that is declared, and the
+// lengths of every array against it, reading no array; a changing support
+// then gives its samples in Support::declared_samples. The others decide the
+// values of the arrays they name, their declarations decided.
+void check_declarations(const Study& study);
+void check_support_declared(const Support& s);
+void check_support_index(const Support& s);
+void check_axis_declared(const Axis& a);
+void check_coordinates(const Axis& a);
+void check_row_label_declared(const RowLabel& l, std::size_t rows);
+void check_row_codes(const RowLabel& l);
+void check_mesh_label_declared(const Study& study, const MeshLabel& l);
+void check_quantity_declared(const Study& study, const Quantity& q);
+void check_reasons_declared(const Quantity& q);
+void check_correspondence_declared(const Study& study, const Correspondence& c);
+void check_pairs(const Study& study, const Correspondence& c);
+void check_links_declared(const Study& study);
+void check_relation_declared(const Study& study, const Quantity& q);
+// The stored positions of an index or label axis run from 0 in order (X7).
+void check_positions(const Axis& a, const Array<std::int64_t>& stored);
+// The offsets that divide the cells of a changing support among its
+// instances (X13).
+void check_cell_geometry(const Support& s);
+// Each row takes the instance its group gives it (X13).
+void check_grouped_rows(const Study& study, const Support& s);
+// The site IDs of the instance at catalog position `k`, unique in it (X7),
+// and its cells with the sites they refer to (X7, X14). The support's index
+// is decided, with cells their instance offsets too.
+void check_instance(const Support& s, std::size_t k);
+void check_instance_cells(const Support& s, std::size_t k);
+// `n` codes of `l` from position `first` on.
+void check_mesh_codes(const MeshLabel& l, std::size_t first, const std::int64_t* codes,
+                      std::size_t n);
+// `n` values of a quantity from position `first` on, each against its code or
+// present when `codes` is null, as check_value decides one. Whether one is
+// missing.
+bool check_value_block(const double* values, const std::uint8_t* codes, std::size_t first,
+                       std::size_t n, const std::string& path);
+bool check_value_block(const float* values, const std::uint8_t* codes, std::size_t first,
+                       std::size_t n, const std::string& path);
+bool check_value_block(const std::int64_t* values, const std::uint8_t* codes, std::size_t first,
+                       std::size_t n, const std::string& path);
+// No value of a standard deviation is negative (X7).
+void check_deviations(const double* values, std::size_t n, const std::string& path);
+void check_deviations(const float* values, std::size_t n, const std::string& path);
+void check_deviations(const std::int64_t* values, std::size_t n, const std::string& path);
+// What only a marked file can hold (SPEC.md section 5 and the parts of 3.1):
+// refuses a study that no unmarked file can hold, naming the first thing that
+// does not fit. The counts are read first, so nothing overflows.
+void check_unmarked(const Study& study);
+// The same for one label's or label axis's categories, and for the counts of
+// one changing or moving support, for a study held to version 3.0 as it is
+// built.
+void check_unmarked_labels(const std::vector<std::string>& labels, const std::string& path);
+void check_unmarked_counts(const ChangingCounts& c, const std::string& path);
+void check_unmarked_counts(const MovingCounts& c, const std::string& path);
+// Whether an unmarked file can hold the names as one list, in gamut_labels.
+bool fits_label_list(const std::vector<std::string>& labels);
+
 // --- supplying a quantity (SPEC.md 2.8) ------------------------------
 // A new quantity filled in C order, whole or in consecutive blocks: the one
 // path by which a builder adds a quantity's values. Declaring it checks all
@@ -1320,10 +1468,14 @@ class QuantitySupply {
   // `q` is declared and holds no values or reasons.
   QuantitySupply(const Study& study, Quantity q);
 
+  ~QuantitySupply();
+  QuantitySupply(QuantitySupply&&) noexcept;
+  QuantitySupply& operator=(QuantitySupply&&) noexcept;
+
   const Quantity& quantity() const { return q_; }
   const QuantityShape& shape() const { return shape_; }
   std::size_t expected() const { return static_cast<std::size_t>(shape_.size.values()); }
-  std::size_t written() const { return q_.values.size(); }
+  std::size_t written() const;
 
   // Every value at once, `n` of them with `n_codes` codes, decided before
   // either is read: n is what the shape holds, n_codes 0 or n (X5).
@@ -1361,18 +1513,29 @@ class QuantitySupply {
   QuantityShape check_joins(const Study& study, std::uint64_t& others) const;
 
   Quantity q_;
+  // Where the values go instead when the study is built into its file.
+  struct Spooled;
+  std::unique_ptr<Spooled> spooled_;
   std::string path_;
+  Version version_;
   QuantityShape shape_;
   // The numeric bytes the study holds without this quantity.
   std::uint64_t others_ = 0;
 };
 
 // --- the file (SPEC.md section 3) ------------------------------------
-// Writes a validated study straight to a file created exclusively at
-// `path`; a file left incomplete by a failure is removed. The staging step
-// of publication only: a public write goes through publish.hpp.
-void write_fresh(const Study& study, const std::string& path);
-// Reads a whole file, checking its layout, then validates the study.
+// Writes a study that publish.cpp has validated and made ready for the
+// version of `options` to a file created exclusively at `path`; a file left
+// incomplete by a failure is removed. The staging step of publication only:
+// a public write goes through publish.hpp.
+struct WriteOptions;   // storage.hpp
+struct ReadOptions;
+void write_fresh(const Study& study, const std::string& path, const WriteOptions& options);
+// The same into the open file that holds the study's spooled values already.
+void finish_spooled(const Study& study, internal::File& file);
+// Reads a whole file into memory, checking its layout, then validates the
+// study.
+Study read_study(const std::string& path, const ReadOptions& options);
 Study read_study(const std::string& path);
 
 }  // namespace exchange

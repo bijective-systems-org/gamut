@@ -5,6 +5,7 @@ and diagnoses as they were."""
 from __future__ import annotations
 
 import json
+import re
 import os
 import sys
 
@@ -26,6 +27,7 @@ def ids(*values):
 
 
 def run(capsys, *argv):
+    capsys.readouterr()   # what the test itself opened may have shown a marking
     code = cli.main([str(a) for a in argv])
     out = capsys.readouterr()
     return code, out.out, out.err
@@ -98,12 +100,20 @@ def refusal(call, *args):
     return e.value
 
 
+def undated(out):
+    """The lines of info without the time and the version of Gamut."""
+    lines = out.splitlines()
+    made = [k for k, line in enumerate(lines) if line.startswith("  made  ")]
+    assert made == [2]
+    return lines[:2] + lines[3:]
+
+
 def test_info_describes_a_study(tmp_path, capsys):
     path = write_study(tmp_path / "tunnel.nc")
     code, out, err = run(capsys, "info", path)
     assert (code, err) == (0, "")
-    assert out.splitlines() == [
-        "tunnel.nc: gamut/2 study, 2 rows",
+    assert undated(out) == [
+        "tunnel.nc: gamut/2 study of version 3.1, 2 rows",
         f"  identity        tunnel revision {LARGE}, parent revision 1",
         f"  marking         {MARKING}",
         "  support         probes [m] fixed, 2 dimensions, 2 sites",
@@ -118,14 +128,16 @@ def test_info_describes_a_study(tmp_path, capsys):
         "  row label       case (group; generalisation group): 3 categories",
         "  mesh label      zone on cells of wing: 1 category",
         "  correspondence  seam from probes to wing: 1 pair",
+        "  checked         what the file declares; gamut validate checks every value",
     ]
 
     code, out, err = run(capsys, "info", path, "--json")
     doc = json.loads(out)
-    assert (code, err) == (0, "")
+    assert code == 0 and err.count(BLOCK) == 1 and MARKING in err   # as for gamut/1
     assert (doc["file"], doc["format"], doc["kind"]) == (str(path), "gamut/2", "study")
     assert (doc["file_id"], doc["revision"], doc["parent_revision"]) == ("tunnel", LARGE, 1)
     assert doc["row_count"] == 2 and doc["file_bytes"] == path.stat().st_size
+    assert doc["format_version"] == "3.1" and doc["validated"] is False and len(doc["version_id"]) == 36
     assert doc["metadata"] == {"marking": MARKING, "generalisation_group": "case"}
     assert "operations" not in doc and "attribution" not in doc
     quantities = {q["name"]: q for q in doc["quantities"]}
@@ -152,7 +164,7 @@ def test_exchange_info_displays_the_original_path_bytes(tmp_path, capsys):
     doc = json.loads(run(capsys, "info", path, "--json")[1])
     # Some filesystems refuse this name, so exercise display after the checked open.
     doc["file"] = os.fsdecode(b"cell-\xff.nc")
-    prefix = r"cell-\xFF.nc: gamut/2 study"
+    prefix = r"cell-\xFF.nc: gamut/2 study of version 3.1"
     assert cli._exchange_human(doc).startswith(prefix)
     if sys.platform.startswith("linux"):
         renamed = path.rename(tmp_path / doc["file"])
@@ -173,11 +185,12 @@ def test_info_counts_a_changing_support_and_states_what_is_absent(tmp_path, caps
         s.create(path)
     code, out, _ = run(capsys, "info", path)
     assert code == 0
-    assert "  identity        no file_id declared\n  marking         none declared\n" in out
+    assert re.search(r"  identity        [0-9a-f-]{36} revision 1\n  made            20\S+Z with Gamut \S+\n  marking         none declared\n", out)
     assert "pipe [m] changing, 1 dimension, 5 stored sites, 2 instances, group grid" in out
     assert "p [kPa] float64: samples pipe 8" in out
     doc = json.loads(run(capsys, "info", path, "--json")[1])
-    assert doc["file_id"] is None and doc["revision"] is None and doc["metadata"] == {}
+    assert len(doc["file_id"]) == 36 and doc["revision"] == 1 and doc["metadata"] == {}
+    assert doc["created"].endswith("Z") and doc["writer"].startswith("Gamut ")
     assert doc["supports"] == [{"name": "pipe", "kind": "changing", "units": "m", "dimensions": 1,
                                 "sites": 5, "cells": 0, "instances": 2, "group": "grid"}]
 
@@ -237,8 +250,8 @@ def test_info_describes_a_contract_and_a_prediction(tmp_path, capsys):
                       "lift from output force")
     code, out, err = run(capsys, "info", contract)
     assert (code, err) == (0, "")
-    assert out.splitlines() == [
-        "model.nc: gamut/2 model contract",
+    assert undated(out) == [
+        "model.nc: gamut/2 model contract of version 3.1",
         "  identity        lift-model revision 3",
         f"  marking         {MARKING}",
         operation_line,
@@ -254,8 +267,8 @@ def test_info_describes_a_contract_and_a_prediction(tmp_path, capsys):
     prediction = write_prediction(tmp_path / "answers.nc", write_study(tmp_path / "s.nc"), contract)
     code, out, _ = run(capsys, "info", prediction)
     assert code == 0
-    assert out.splitlines()[:6] == [
-        "answers.nc: gamut/2 prediction, 1 row",
+    assert undated(out)[:6] == [
+        "answers.nc: gamut/2 prediction of version 3.1, 1 row",
         "  identity        lift-answers revision 1",
         f"  marking         {MARKING}",
         "  model           lift-model revision 3, as the prediction declares",
@@ -340,7 +353,7 @@ def test_gamut2_text_cannot_act_on_a_terminal(tmp_path, capsys):
     code, out, _ = run(capsys, "info", path)
     shown = exchange.safe(HOSTILE)
     assert code == 0
-    assert f"  identity        {shown} revision 3\n  marking         {shown}\n" in out
+    assert f"  identity        {shown} revision 3\n  marking         {shown}\n" in "\n".join(undated(out))
     assert f"fit of type {shown} takes" in out
     assert not any(c in out for c in "\x1b\u202e")
     doc = json.loads(run(capsys, "info", path, "--json")[1])
@@ -454,7 +467,7 @@ def test_other_commands_refuse_gamut2_and_help_says_what_is_checked(tmp_path, ca
     code, out, _ = run(capsys, "get", path, "angle", "-o", out_file, "--json")
     assert code == 1 and json.loads(out)["problems"][0]["rule"] == "E1" and not out_file.exists()
     for command, says in (("validate", "the first error in a gamut/2 file"),
-                          ("info", "A gamut/2 file is read and checked whole first.")):
+                          ("info", "Of a large gamut/2 file only the declarations are checked.")):
         with pytest.raises(SystemExit) as stop:
             cli.main([command, "--help"])
         assert stop.value.code == 0

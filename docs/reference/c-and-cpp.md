@@ -285,6 +285,12 @@ namespace `gamut::exchange`, for C++17. They use the same library and
 | Open a model contract | `gamut_exchange_open_contract` | `gamut::exchange::open_contract` |
 | Build and publish a study | `gamut_exchange_new`, then `gamut_exchange_create` | `gamut::exchange::Study`, then `create` |
 | Add rows as a new revision | `gamut_exchange_create_revision` | `study.create_revision` |
+| Add results that arrived later | `gamut_exchange_add_results` | `study.add_results` |
+| Build a study [larger than memory](../guide/large-studies.md) | `gamut_exchange_new_at`, then `gamut_exchange_begin_typed_quantity` | `gamut::exchange::Study::at`, then `add_quantity_in_parts` |
+| Check and load a whole study as it opens | `gamut_exchange_open_with` and the option `check` | `gamut::exchange::open(path, options)` |
+| Read the mesh of one run | `gamut_exchange_row_instances`, then `gamut_exchange_instance` | `study.row_instances`, then `study.geometry` |
+| Write a file for Gamut 3.0 | the option `for_reader` of the calls ending in `_with` | `Options::for_reader` |
+| Restore a file that another program saved | `gamut_exchange_repack` | `gamut::exchange::repack` |
 | Write a model contract | `gamut_exchange_create_contract` | `study.create_contract` |
 | Ask a model for chosen rows | `gamut_exchange_prepare_request`, then `gamut_exchange_request_view` | `contract.prepare_request`, then `request.inputs()` |
 | Publish the answers as a prediction | `gamut_exchange_publish_prediction` | `request.publish` |
@@ -294,8 +300,7 @@ every answer, in the units the contract declares. C calls that return
 `int` return 0 on success, or nonzero and fill a `gamut_error`. C++ throws
 `gamut::Error`. Both give the rule when one applies. After a C call that
 publishes a file, read the error's `message` even on success, since it can
-carry a cleanup notice. Only C writes a quantity in parts. Each header
-comments its calls.
+carry a cleanup notice. Each header comments its calls.
 
 - [`receiver.cpp`](https://github.com/bijective-systems-org/gamut/blob/main/formats/gamut2/examples/receiver.cpp)
   writes a study and a contract, computes a prediction and reads it back

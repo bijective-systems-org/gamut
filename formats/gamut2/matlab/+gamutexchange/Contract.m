@@ -61,20 +61,23 @@ classdef Contract < handle
             n = gamutexchange_mex('numbers', c.Handle, operation);
         end
 
-        function notice = copy(c, path)
+        function notice = copy(c, path, varargin)
             %COPY Publishes the whole contract unchanged at a new path and
-            %   returns the library's notice, as gamutexchange.Study/create.
-            notice = gamutexchange_mex('copy', c.Handle, path);
+            %   returns the library's notice, as gamutexchange.Study/create,
+            %   whose options it takes.
+            notice = gamutexchange_mex('copy', c.Handle, path, struct(varargin{:}));
         end
 
-        function r = prepareRequest(c, query, rows, resultId, resultRevision)
+        function r = prepareRequest(c, query, rows, resultId, resultRevision, varargin)
             %PREPAREREQUEST Checks a request to apply every operation to the
             %   rows of query (a gamutexchange.Study) whose int64 IDs rows
             %   holds, in that order, for a result identified as resultId,
             %   resultRevision. Nothing is computed. The request stays valid
-            %   after this contract and the query are released.
+            %   after this contract and the query are released. Its remarks say
+            %   where the query differs from the contract in something the
+            %   request does not use; 'strict', true refuses such a query.
             r = gamutexchange.Request(gamutexchange_mex('prepare_request', c.Handle, ...
-                query.Handle, rows, resultId, resultRevision));
+                query.Handle, rows, resultId, resultRevision, struct(varargin{:})));
         end
     end
 end

@@ -56,11 +56,16 @@ bool same_contract(const Contract& a, const Contract& b);
 
 // Writes a validated contract to a file created exclusively at `path`, as
 // write_fresh writes a study: the staging step of publication only.
-void write_fresh(const Contract& c, const std::string& path);
+void write_fresh(const Contract& c, const std::string& path, const WriteOptions& options);
 // Reads a whole contract file, checking its layout, then validates it.
+Contract read_contract(const std::string& path, const ReadOptions& options);
 Contract read_contract(const std::string& path);
 // Publishes a contract as publish_study publishes a study (publish.hpp).
-void publish_contract(const Contract& c, const std::string& path, char* note, std::size_t size);
+void publish_contract(Contract c, const std::string& path, char* note, std::size_t size,
+                      const WriteOptions& options);
+void publish_contract(Contract c, const std::string& path, char* note, std::size_t size);
+// As prepared for a study (publish.hpp).
+Contract prepared(Contract c, Version version);
 
 }  // namespace exchange
 }  // namespace gamut_core

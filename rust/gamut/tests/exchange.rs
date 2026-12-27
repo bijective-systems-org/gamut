@@ -11,10 +11,10 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use gamut::exchange::{
-    self, Answer, Axis, Catalog, Cells, ChangingCells, Code, Codes, Collection, Component,
-    Correspondence, Dimension, Dtype, Identity, MeshLabel, MovingSupport, Note, Numbers,
-    NumbersView, Operation, Reader, Reason, Relation, Role, RowLabel, Selection, Span, Study,
-    StudyView, SupportInfo, SupportKind,
+    self, Added, Adding, Answer, Axis, Catalog, Cells, ChangingCells, Code, Codes, Collection,
+    Component, Correspondence, Dimension, Dtype, Geometry, Identity, MeshLabel, MovingSupport,
+    Note, Numbers, NumbersView, Operation, Options, Reader, Reason, Relation, Role, RowLabel,
+    Selection, Span, Study, StudyView, SupportInfo, SupportKind,
 };
 
 // A folder of its own per test, removed at the end.
@@ -2269,5 +2269,221 @@ fn a_revision_appends_rows_with_the_same_declarations() {
     assert_eq!(
         s.row_label("run").unwrap().codes,
         Codes::Int32(vec![0, 1, 0])
+    );
+}
+
+// What version 3.1 added: options, names for people, values and geometry
+// supplied in parts, reading without loading, results added later, remarks on
+// a request, and a file written again.
+#[test]
+fn version_3_1() {
+    let folder = Folder::new("version-3-1");
+    let path = folder.path("parts.gamut");
+    let triangle = Geometry {
+        instance: Some(20),
+        site_ids: vec![7, 8, 9],
+        points: vec![0.0, 0.0, 1.0, 0.0, 0.0, 1.0],
+        cells: Some(Cells {
+            ids: vec![4],
+            types: vec![5],
+            offsets: vec![0, 3],
+            node_ids: vec![7, 8, 9],
+        }),
+    };
+    let pair = Geometry {
+        instance: Some(30),
+        site_ids: vec![7, 1],
+        points: vec![5.0, 5.0, 6.0, 6.0],
+        // The support has cells, this instance none.
+        cells: Some(Cells {
+            ids: vec![],
+            types: vec![],
+            offsets: vec![0],
+            node_ids: vec![],
+        }),
+    };
+    let status = ["converged", "stopped, limit (k-\u{3c9} SST)"];
+    {
+        let mut s = Study::at(&path, &Options::new().compression(1)).unwrap();
+        s.set_text("file_id", Some("parts")).unwrap();
+        s.set_revision(1, None).unwrap();
+        s.set_rows(&[5, 9]).unwrap();
+        s.add_row_label("status", "status", &status, &[0i32, 1])
+            .unwrap();
+        s.quantity("lift_to_drag", "1")
+            .add(&[2], &[10.0, 12.0])
+            .unwrap();
+        s.set_display_name("lift_to_drag", Some("L/D")).unwrap();
+        assert_eq!(
+            s.display_name("lift_to_drag").unwrap().as_deref(),
+            Some("L/D")
+        );
+        assert_eq!(s.display_name("status").unwrap(), None);
+        let mut catalog = Catalog {
+            units: "m".into(),
+            dimensions: 2,
+            instance_ids: vec![20, 30],
+            geometry: vec![0, 3, 6],
+            site_ids: vec![],
+            points: vec![],
+            group: None,
+        };
+        let part = |k: usize| [&triangle, &pair][k].clone();
+        let cells = Some((&[0i64, 1, 1][..], 3));
+        let wrong = s.add_changing_support_in_parts("mesh", &catalog, &[1, 0], cells, part);
+        assert_eq!(refused(wrong), "X13");
+        assert!(s.names(Collection::Supports).unwrap().is_empty());
+        catalog.geometry = vec![0, 3, 5];
+        s.add_changing_support_in_parts("mesh", &catalog, &[1, 0], cells, part)
+            .unwrap();
+        let wing = MovingSupport {
+            units: "m".into(),
+            shape: vec![2, 2, 1],
+            instance_ids: vec![0, 1],
+            site_ids: vec![3, 4],
+            points: vec![],
+            selectors: vec![0, 1],
+            group: None,
+        };
+        s.add_moving_support_in_parts("wing", &wing, |k| vec![0.5, 1.5 + k as f64])
+            .unwrap();
+        s.quantity("p", "Pa")
+            .on("mesh")
+            .add_in_parts([
+                (vec![0.0f32, 1.0], vec![]),
+                (
+                    vec![2.0, f32::NAN, 4.0],
+                    vec![Reason::Present, Reason::Failed, Reason::Present],
+                ),
+            ])
+            .unwrap();
+        s.create(&path).unwrap();
+    }
+    let whole = exchange::open_with(&path, &Options::new().check_all()).unwrap();
+    assert!(whole.checked().unwrap());
+    let mut s = exchange::open(&path).unwrap();
+    assert!(!s.checked().unwrap());
+    assert_eq!(s.text("format_version").unwrap().as_deref(), Some("3.1"));
+    assert_eq!(s.row_instances("mesh", &[9, 5]).unwrap(), [20, 30]);
+    assert_eq!(s.geometry("mesh", 20).unwrap(), triangle);
+    assert_eq!(s.geometry("mesh", 30).unwrap(), pair);
+    assert_eq!(s.geometry("wing", 1).unwrap().points, [0.5, 2.5]);
+    assert_eq!(refused(s.geometry("mesh", 21)), "X13");
+    assert_eq!(s.row_label("status").unwrap().categories, status);
+    s.validate().unwrap();
+    assert!(s.checked().unwrap());
+
+    // The value that failed arrives later, with a new quantity.
+    let mut late = Study::new().unwrap();
+    let version = s.text("version_id").unwrap();
+    late.set_text("computed_from_version_id", version.as_deref())
+        .unwrap();
+    late.set_rows(&[9]).unwrap();
+    let catalog = Catalog {
+        units: "m".into(),
+        dimensions: 2,
+        instance_ids: vec![20],
+        geometry: vec![0, 3],
+        site_ids: triangle.site_ids.clone(),
+        points: triangle.points.clone(),
+        group: None,
+    };
+    late.add_changing_support("mesh", &catalog, &[0]).unwrap();
+    let c = triangle.cells.as_ref().unwrap();
+    late.set_changing_cells("mesh", &[0, 1], &c.ids, &c.types, &c.offsets, &c.node_ids)
+        .unwrap();
+    late.quantity("p", "Pa")
+        .on("mesh")
+        .add(&[3], &[2.0f32, 33.0, 4.0])
+        .unwrap();
+    late.quantity("drag", "N").add(&[1], &[0.5]).unwrap();
+    let second = folder.path("second.gamut");
+    let plain = Options::new();
+    assert_eq!(
+        refused(s.add_results(&late, 2, &second, &Adding::default(), &plain)),
+        "R5"
+    );
+    let how = Adding {
+        missing: Some(Reason::NotObserved),
+        status: &[(9, "converged")],
+        ..Adding::default()
+    };
+    let Added {
+        values, repeated, ..
+    } = s.add_results(&late, 2, &second, &how, &plain).unwrap();
+    assert_eq!((values, repeated), (2, 2));
+    let two = exchange::open(&second).unwrap();
+    let p = two.changing_block::<f32>("p", "mesh", &[9], &[]).unwrap();
+    assert_eq!(p.block.values, [2.0, 33.0, 4.0]);
+    assert_eq!(
+        two.row_label("status").unwrap().codes,
+        Codes::Int32(vec![0, 0])
+    );
+    assert_eq!(two.text("ancestor_version_ids").unwrap(), version);
+
+    // Written again for a reader of version 3.0, and back.
+    let (old, new) = (folder.path("old.gamut"), folder.path("new.gamut"));
+    let mut one = Study::new().unwrap();
+    one.set_rows(&[1]).unwrap();
+    one.quantity("p", "Pa").add(&[1], &[1.5]).unwrap();
+    one.create_with(&old, &Options::new().for_reader("3.0"))
+        .unwrap();
+    assert_eq!(
+        exchange::open(&old)
+            .unwrap()
+            .text("format_version")
+            .unwrap()
+            .as_deref(),
+        Some("3.0")
+    );
+    exchange::repack(&old, &new, &[], &plain).unwrap();
+    assert_eq!(
+        exchange::open(&new)
+            .unwrap()
+            .typed_values::<f64>("p")
+            .unwrap()
+            .values,
+        [1.5]
+    );
+    assert_eq!(
+        refused(exchange::repack(
+            &old,
+            &folder.path("x.gamut"),
+            &["none"],
+            &plain
+        )),
+        "error"
+    );
+    assert_eq!(
+        refused(one.create_with(&folder.path("y.gamut"), &Options::new().compression(10))),
+        "error"
+    );
+
+    // A model of another reference area than the query's.
+    let model = folder.path("model.gamut");
+    let mut layout = Study::new().unwrap();
+    layout.add_constant("area", "m2", 2.0).unwrap();
+    layout.quantity("mach", "1").add::<f64>(&[0], &[]).unwrap();
+    layout
+        .declare_input("mach", Some("condition"), Some((0.0, 1.0)))
+        .unwrap();
+    layout.quantity("cl", "1").add::<f64>(&[0], &[]).unwrap();
+    let operation = Operation::new("m", "example/1", &["mach"], &[("cl", "y")]);
+    layout
+        .create_contract("model", 1, None, &[operation], &model)
+        .unwrap();
+    let mut query = Study::new().unwrap();
+    query.set_text("file_id", Some("query")).unwrap();
+    query.set_revision(1, None).unwrap();
+    query.set_rows(&[1]).unwrap();
+    query.add_constant("area", "m2", 3.0).unwrap();
+    query.quantity("mach", "1").add(&[1], &[0.5]).unwrap();
+    let contract = exchange::open_contract(&model).unwrap();
+    let request = contract.prepare_request(&query, &[1], "answer", 1).unwrap();
+    assert_eq!(request.remarks().len(), 1);
+    let strict = Options::new().strict();
+    assert_eq!(
+        refused(contract.prepare_request_with(&query, &[1], "answer", 1, &strict)),
+        "P2"
     );
 }

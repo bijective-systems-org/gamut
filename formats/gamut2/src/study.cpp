@@ -11,6 +11,9 @@
 
 #include "names.hpp"
 #include "schema.hpp"
+#include "spool.hpp"
+#include "storage.hpp"
+#include "stored.hpp"
 #include "types.hpp"
 #include "units.hpp"
 #include "writer.hpp"
@@ -19,6 +22,10 @@ namespace gamut_core {
 namespace exchange {
 
 const char kExchangeFormat[] = "gamut/2";
+
+std::string shown(double v) { return internal::format_f64(v); }
+std::string shown(float v) { return internal::format_f64(static_cast<double>(v)); }
+std::string shown(std::int64_t v) { return internal::format_i64(v); }
 
 namespace {
 
@@ -68,6 +75,12 @@ void check_count(std::uint64_t n, std::size_t most, const std::string& what) {
        "");
 }
 
+// Room for one more `what` beside the `held` of a study held to the limits
+// of an unmarked file.
+void check_room_for(const Study& study, std::size_t held, std::size_t most, const char* what) {
+  if (study.version == Version::V3_0) check_count(held + 1, most, what);
+}
+
 template <class T>
 const T* find_named(const std::vector<T>& items, const std::string& name) {
   for (const T& item : items) {
@@ -77,12 +90,14 @@ const T* find_named(const std::vector<T>& items, const std::string& name) {
 }
 
 // The nonzero extents of a quantity, the rows among them, multiply to at
-// most kMaxValues, so an extent of 0 hides no oversized shape and a
-// revision cannot grow one.
-void check_size(const QuantityShape& shape, const std::string& path) {
-  need(shape.size.fits(), "X11",
+// most what the version allows, so an extent of 0 hides no oversized shape
+// and a revision cannot grow one.
+void check_size(const QuantityShape& shape, const std::string& path, Version version) {
+  need(shape.size.fits(version), "X11",
        path + ": its nonzero extents (rows, sites or cells, fixed axes) multiply to more than " +
-           std::to_string(kMaxValues) + ", the most values gamut/2 reads",
+           (version == Version::V3_0
+                ? std::to_string(kMaxValues) + ", the most values of an unmarked gamut/2 file"
+                : "2^63 - 1"),
        path);
 }
 
@@ -357,11 +372,6 @@ bool storable(double v) { return std::isfinite(v) && v != kNetcdfFillDouble; }
 bool storable(float v) { return std::isfinite(v) && v != kNetcdfFillFloat; }
 bool storable(std::int64_t v) { return v != kNetcdfFillInt64; }
 
-// A value in a message; a float32 is shown by the double it equals exactly.
-std::string shown(double v) { return format_f64(v); }
-std::string shown(float v) { return format_f64(static_cast<double>(v)); }
-std::string shown(std::int64_t v) { return format_i64(v); }
-
 // What a present value of the type of `v` is, for a message.
 std::string present_rule(double) {
   return "every present value is finite and not the netCDF default fill value " +
@@ -410,6 +420,29 @@ void check_typed_value(T v, std::uint8_t code, std::uint64_t index, const std::s
   }
 }
 
+// check_typed_value for `n` values from `first` on, present when `codes` is
+// null. Whether one is missing.
+template <class T>
+bool check_typed_block(const T* values, const std::uint8_t* codes, std::size_t first, std::size_t n,
+                       const std::string& path) {
+  bool missing = false;
+  for (std::size_t i = 0; i < n; ++i) {
+    const std::uint8_t code = codes == nullptr ? kPresent : codes[i];
+    check_typed_value(values[i], code, first + i, path);
+    missing = missing || code != kPresent;
+  }
+  return missing;
+}
+
+// Of a standard deviation, no value is negative (X7). Missing floats have
+// already been checked against their reason codes. isless compares a NaN
+// without raising the floating-point flag that a program may trap.
+template <class T>
+void check_no_negative(const T* values, std::size_t n, const std::string& path) {
+  const bool negative = std::any_of(values, values + n, [](T v) { return std::isless(v, 0); });
+  need(!negative, "X7", path + ": a standard deviation cannot be negative", path);
+}
+
 // --- changing supports -----------------------------------------------------
 // Every check reads a structural entry only after the entries it depends on
 // are decided, and builds a message only for the entry refused.
@@ -455,20 +488,35 @@ void check_geometry(const Support& s, const std::string& path) {
                         "site", path);
 }
 
-// Site IDs are unique within each instance, which may repeat another's.
-// One copy, sorted instance by instance: no scan across instances.
+// The IDs [first, last) of one instance, sorted into `out`: nonnegative and
+// none twice (X7). `what` names them, "site" or "cell".
+void sort_instance_ids(Window<std::int64_t>& ids, std::int64_t first, std::int64_t last,
+                       const char* what, std::int64_t instance, const std::string& path,
+                       std::vector<std::int64_t>& out) {
+  const std::size_t n = static_cast<std::size_t>(last - first);
+  const std::int64_t* from = ids.at(static_cast<std::size_t>(first), n);
+  out.assign(from, from + n);
+  std::sort(out.begin(), out.end());
+  if (!out.empty() && out.front() < 0) {
+    throw Error("X7", path + ": " + what + " ID " + format_i64(out.front()) +
+                          " is negative; IDs are nonnegative", path);
+  }
+  const auto twice = std::adjacent_find(out.begin(), out.end());
+  if (twice == out.end()) return;
+  throw Error("X7",
+              path + ": " + what + " ID " + format_i64(*twice) +
+                  " appears more than once in instance ID " + format_i64(instance),
+              path);
+}
+
+// Site IDs are unique within each instance, which may repeat another's:
+// each instance on its own, no scan across instances.
 void check_instance_sites(const Support& s, const std::string& path) {
-  std::vector<std::int64_t> ids = s.site_ids;
+  Window<std::int64_t> ids(s.site_ids);
+  std::vector<std::int64_t> sorted_ids;
   for (std::size_t k = 0; k + 1 < s.geometry.size(); ++k) {
-    const auto first = ids.begin() + static_cast<std::ptrdiff_t>(s.geometry[k]);
-    const auto last = ids.begin() + static_cast<std::ptrdiff_t>(s.geometry[k + 1]);
-    std::sort(first, last);
-    const auto twice = std::adjacent_find(first, last);
-    if (twice == last) continue;
-    throw Error("X7",
-                path + ": site ID " + format_i64(*twice) +
-                    " appears more than once in instance ID " + format_i64(s.instance_ids[k]),
-                path);
+    sort_instance_ids(ids, s.geometry[k], s.geometry[k + 1], "site", s.instance_ids[k], path,
+                      sorted_ids);
   }
 }
 
@@ -491,22 +539,21 @@ std::uint64_t selected_count(const std::vector<std::int64_t>& boundaries,
   return static_cast<std::uint64_t>(boundaries[i + 1] - boundaries[i]);
 }
 
-// At most kMaxValues sampled sites or cells (`counted`), each kind bounded
-// on its own.
-void check_samples(std::uint64_t samples, const std::string& path,
-                   const char* counted = "sites") {
-  need(samples <= kMaxValues, "X11",
-       path + " selects " + count_text(samples) + " " + counted +
-           " over its rows; gamut/2 reads at most " + count_text(kMaxValues),
-       path);
+// The product of two counts, or kMaxCount + 1 when it is more than any
+// count can be.
+std::uint64_t product(std::uint64_t a, std::uint64_t b) {
+  ExtentProduct p;
+  p.multiply(a);
+  p.multiply(b);
+  return p.values();
 }
 
 // One of the two row segmentations of a changing support: its sites, by the
 // catalog geometry and the row offsets, or its cells, by their instance
 // offsets and row offsets. `counted` and `offsets` name them in messages.
 struct Segmentation {
-  const std::vector<std::int64_t>* boundaries;
-  const std::vector<std::int64_t>* row_offsets;
+  const Array<std::int64_t>* boundaries;
+  const Array<std::int64_t>* row_offsets;
   const char* counted;
   const char* offsets;
 };
@@ -522,20 +569,21 @@ Segmentation cell_segmentation(const Support& s) {
 
 // The offsets `boundaries` derive for `selectors`: 0, then each row's
 // instance's count added. Every selector is decided and the total bounded
-// (X11) before anything is allocated. At most 2^24 rows of 2^24: no
-// overflow. `what` and `counted` name the boundaries and their entries.
+// (X11) before anything is allocated. `what` and `counted` name the
+// boundaries and their entries.
 std::vector<std::int64_t> derive_offsets(const std::vector<std::int64_t>& boundaries,
                                          const std::vector<std::int64_t>& selectors,
                                          const std::string& path, const char* what,
                                          const char* counted) {
-  check_count(selectors.size(), kMaxRows, "rows");
   need(!boundaries.empty(), "X13",
        path + " has no " + what + " offsets; the first is 0", path);
   std::uint64_t total = 0;
   for (std::size_t r = 0; r < selectors.size(); ++r) {
-    total += selected_count(boundaries, selectors, r, path);
+    const std::uint64_t more = selected_count(boundaries, selectors, r, path);
+    need(more <= kMaxCount - total, "X11",
+         path + " selects more than 2^63 - 1 " + counted + " over its rows", path);
+    total += more;
   }
-  check_samples(total, path, counted);
   std::vector<std::int64_t> offsets;
   offsets.reserve(selectors.size() + 1);
   std::uint64_t at = 0;
@@ -570,7 +618,6 @@ void check_row_offsets(const Segmentation& g, const std::vector<std::int64_t>& s
                     " of the instances its rows select add up to " + count_text(at),
                 path);
   }
-  check_samples(at, path, g.counted);
 }
 
 // The sampled sites or cells of the row at position `r` of the changing
@@ -590,20 +637,14 @@ Segment row_segment(const Support& s, const Segmentation& g, std::size_t r) {
   return {static_cast<std::size_t>(o[r]), static_cast<std::size_t>(o[r + 1] - o[r])};
 }
 
-// The counts of a changing support apart from its sampled sites: at most
-// kMaxSites sites and so instances, at least one site per instance, at most
-// kMaxRows rows, and an empty catalog only without rows.
+// The counts of a changing support apart from its sampled sites: at least
+// one site per instance, and an empty catalog only without rows.
 void check_catalog_size(std::uint64_t instances, std::uint64_t sites, std::uint64_t rows,
                         const std::string& path) {
-  need(sites <= kMaxSites && instances <= kMaxSites, "X11",
-       path + " has " + count_text(instances) + " instances of " + count_text(sites) +
-           " sites in all; gamut/2 reads at most " + count_text(kMaxSites) + " sites",
-       path);
   need(instances <= sites, "X13",
        path + " has " + count_text(instances) + " instances and " + count_text(sites) +
            " sites; each instance holds at least one",
        path);
-  check_count(rows, kMaxRows, "rows");
   need(rows == 0 || instances > 0, "X13",
        path + " has an empty catalog and " + count_text(rows) +
            " rows; each row selects an instance",
@@ -619,6 +660,7 @@ void check_selecting_room(const Study& study, std::uint64_t rows, std::uint64_t 
        path + " selects instances for " + count_text(rows) + " rows and the study has " +
            count_text(study.rows.size()),
        path);
+  if (study.version != Version::V3_0) return;
   const std::uint64_t held = total_bytes(study, study.rows.size(), has_reasons);
   check_bytes(held);
   need(more <= kMaxTotalBytes - held, "X11",
@@ -714,18 +756,6 @@ void check_moving_rows(const Support& s, std::size_t rows, const std::string& pa
 // Each check reads an entry only after the entries it depends on are
 // decided, and builds a message only for the entry refused.
 
-// At most kMaxSites cells and kMaxValues site references (X11).
-void check_cell_limits(std::uint64_t cells, std::uint64_t refs, const std::string& path) {
-  need(cells <= kMaxSites, "X11",
-       path + " has " + count_text(cells) + " cells; gamut/2 reads at most " +
-           count_text(kMaxSites),
-       path);
-  need(refs <= kMaxValues, "X11",
-       path + " has " + count_text(refs) + " cell site references; gamut/2 reads at most " +
-           count_text(kMaxValues),
-       path);
-}
-
 // At least one site reference per cell (X14).
 void check_refs_per_cell(std::uint64_t cells, std::uint64_t refs, const std::string& path) {
   need(refs >= cells, "X14",
@@ -744,7 +774,7 @@ void check_catalog_cells(std::uint64_t instances, std::uint64_t cells, const std
 }
 
 // One type per cell, one offset more than the cells and at least one
-// reference per cell (X14), the cells within check_cell_limits.
+// reference per cell (X14).
 void check_cell_lengths(std::uint64_t cells, std::uint64_t types, std::uint64_t offsets,
                         std::uint64_t refs, const std::string& path) {
   need(types == cells, "X14",
@@ -758,107 +788,125 @@ void check_cell_lengths(std::uint64_t cells, std::uint64_t types, std::uint64_t 
   check_refs_per_cell(cells, refs, path);
 }
 
-// The offsets, types and site counts of the cells `c`, whose lengths are
-// decided: offsets 0 first, nondecreasing within the references, the last
-// their count, and each cell holding the sites its type has (X14). The same
-// for every kind of support, so a changing support's cells index their
-// references across all instances.
-void check_cell_offsets(const Cells& c, const std::string& path) {
-  const std::vector<std::int64_t>& o = c.offsets;
+// Reads the cells of one collection in order, whether they are in memory or
+// not.
+struct CellWindows {
+  explicit CellWindows(const Cells& c)
+      : ids(c.ids), types(c.types), offsets(c.offsets), node_ids(c.node_ids) {}
+  Window<std::int64_t> ids;
+  Window<std::uint8_t> types;
+  Window<std::int64_t> offsets;
+  Window<std::int64_t> node_ids;
+};
+
+// The cells [first, last) of `c`, whose lengths are decided: their offsets do
+// not decrease and stay within the references, each cell holds the sites its
+// type has, and each reference is among the sorted site IDs `known` (X14),
+// those of the support or of the instance whose ID is `instance`.
+// Connectivity is by site ID. Taken in parts, so many cells need no more
+// memory than few.
+void check_cell_range(const Cells& c, CellWindows& w, std::size_t first, std::size_t last,
+                      const std::vector<std::int64_t>& known, const std::int64_t* instance,
+                      const std::string& path) {
+  const auto refs = static_cast<std::int64_t>(c.node_ids.size());
+  const std::size_t kPart = std::size_t(1) << 16;
+  for (std::size_t at = first; at < last; at += kPart) {
+    const std::size_t n = std::min(kPart, last - at);
+    const std::int64_t* ids = w.ids.at(at, n);
+    const std::uint8_t* types = w.types.at(at, n);
+    const std::int64_t* o = w.offsets.at(at, n + 1);
+    need(o[0] >= 0 && o[0] <= refs, "X14",
+         path + ": cell offset " + count_text(at) + " is " + format_i64(o[0]) +
+             "; the offsets do not decrease and end at the count of site references, " +
+             format_i64(refs),
+         path);
+    for (std::size_t k = 0; k < n; ++k) {
+      // Bounded before the difference, which arbitrary values would overflow.
+      if (o[k + 1] < o[k] || o[k + 1] > refs) {
+        throw Error("X14",
+                    path + ": cell offset " + count_text(at + k + 1) + " is " +
+                        format_i64(o[k + 1]) + " after " + format_i64(o[k]) +
+                        "; the offsets do not decrease and end at the count of site references, " +
+                        format_i64(refs),
+                    path);
+      }
+      const int type = static_cast<int>(types[k]);
+      const int want = internal::nodes_of_type(type);
+      if (want == 0) {
+        throw Error("X14", path + ": cell ID " + format_i64(ids[k]) + " has unknown VTK type " +
+                               std::to_string(type),
+                    path);
+      }
+      const std::int64_t have = o[k + 1] - o[k];
+      // A positive count is exact; a negative one is the least a cell of a
+      // variable-size type holds.
+      if (want > 0 ? have != want : have < -want) {
+        throw Error("X14",
+                    path + ": cell ID " + format_i64(ids[k]) + " of type " +
+                        std::to_string(type) + " holds " + format_i64(have) +
+                        " sites; its type holds " +
+                        (want > 0 ? std::to_string(want) : std::to_string(-want) + " or more"),
+                    path);
+      }
+    }
+    for (std::size_t k = 0; k < n; ++k) {
+      const auto count = static_cast<std::size_t>(o[k + 1] - o[k]);
+      const std::int64_t* refs_of = w.node_ids.at(static_cast<std::size_t>(o[k]), count);
+      for (std::size_t j = 0; j < count; ++j) {
+        if (std::binary_search(known.begin(), known.end(), refs_of[j])) continue;
+        throw Error("X14",
+                    path + ": cell ID " + format_i64(ids[k]) + " refers to site ID " +
+                        format_i64(refs_of[j]) + ", which is not a site of " +
+                        (instance ? "its instance ID " + format_i64(*instance)
+                                  : std::string("the support")),
+                    path);
+      }
+    }
+  }
+}
+
+// The ends of the offsets of the cells `c`, whose lengths are decided: 0
+// first and the count of the references last (X14).
+void check_cell_ends(const Cells& c, CellWindows& w, const std::string& path) {
   const std::size_t cells = c.ids.size();
   const auto refs = static_cast<std::int64_t>(c.node_ids.size());
-  need(o[0] == 0, "X14", path + ": cell offset 0 is " + format_i64(o[0]) + ", not 0", path);
-  for (std::size_t k = 0; k < cells; ++k) {
-    // Bounded before the difference, which arbitrary values would overflow.
-    if (o[k + 1] < o[k] || o[k + 1] > refs) {
-      throw Error("X14",
-                  path + ": cell offset " + count_text(k + 1) + " is " + format_i64(o[k + 1]) +
-                      " after " + format_i64(o[k]) +
-                      "; the offsets do not decrease and end at the count of site references, " +
-                      format_i64(refs),
-                  path);
-    }
-    const int type = static_cast<int>(c.types[k]);
-    const int want = internal::nodes_of_type(type);
-    if (want == 0) {
-      throw Error("X14", path + ": cell ID " + format_i64(c.ids[k]) +
-                             " has unknown VTK type " + std::to_string(type),
-                  path);
-    }
-    const std::int64_t have = o[k + 1] - o[k];
-    // A positive count is exact; a negative one is the least a cell of a
-    // variable-size type holds.
-    if (want > 0 ? have == want : have >= -want) continue;
-    throw Error("X14",
-                path + ": cell ID " + format_i64(c.ids[k]) + " of type " + std::to_string(type) +
-                    " holds " + format_i64(have) + " sites; its type holds " +
-                    (want > 0 ? std::to_string(want) : std::to_string(-want) + " or more"),
-                path);
-  }
-  need(o[cells] == refs, "X14",
-       path + ": the last cell offset is " + format_i64(o[cells]) + " and the cells hold " +
+  const std::int64_t first = w.offsets.at(0);
+  need(first == 0, "X14", path + ": cell offset 0 is " + format_i64(first) + ", not 0", path);
+  const std::int64_t last = w.offsets.at(cells);
+  need(last == refs, "X14",
+       path + ": the last cell offset is " + format_i64(last) + " and the cells hold " +
            format_i64(refs) + " site references",
        path);
 }
 
-// Connectivity by site ID: each reference of the cells [first, last) of
-// `c`, their offsets decided, is among the sorted site IDs [known,
-// known_end) (X14), those of the support or of the instance whose ID is
-// `instance`.
-template <class It>
-void check_references(const Cells& c, std::size_t first, std::size_t last, It known,
-                      It known_end, const std::int64_t* instance, const std::string& path) {
-  for (std::size_t k = first; k < last; ++k) {
-    for (auto j = c.offsets[k]; j < c.offsets[k + 1]; ++j) {
-      const std::int64_t id = c.node_ids[static_cast<std::size_t>(j)];
-      if (std::binary_search(known, known_end, id)) continue;
-      throw Error("X14",
-                  path + ": cell ID " + format_i64(c.ids[k]) + " refers to site ID " +
-                      format_i64(id) + ", which is not a site of " +
-                      (instance ? "its instance ID " + format_i64(*instance)
-                                : std::string("the support")),
-                  path);
-    }
-  }
+// The cells of the instance at position `k` of the changing support `s`,
+// whose catalog and cell geometry are valid: their IDs unique in it, and
+// each cell referring to the sites of its own instance alone.
+void check_cells_of(const Support& s, const Cells& c, CellWindows& w,
+                    Window<std::int64_t>& sites, std::size_t k, const std::string& path,
+                    std::vector<std::int64_t>& scratch) {
+  const std::int64_t instance = s.instance_ids[k];
+  const std::int64_t first = c.instance_offsets[k], last = c.instance_offsets[k + 1];
+  sort_instance_ids(w.ids, first, last, "cell", instance, path, scratch);
+  sort_instance_ids(sites, s.geometry[k], s.geometry[k + 1], "site", instance, path, scratch);
+  check_cell_range(c, w, static_cast<std::size_t>(first), static_cast<std::size_t>(last), scratch,
+                   &instance, path);
 }
 
 // The cells `c` of the changing support `s`, its catalog valid, as
-// check_cells describes them. One copy each of the cell IDs and site IDs,
-// sorted instance by instance: no scan across instances, O(n log n).
+// check_cells describes them.
 void check_changing_cells(const Support& s, const Cells& c, const std::string& path) {
   check_changing_cell_counts(s, {c.ids.size(), c.types.size(), c.offsets.size(),
                                  c.node_ids.size(), c.instance_offsets.size()},
                              path);
-  check_nonnegative(c.ids, path + ": cell ID", path);
-  const std::vector<std::int64_t>& g = c.instance_offsets;
   const std::size_t instances = s.instance_ids.size();
-  check_catalog_offsets(g, instances, c.ids.size(), false, "cell geometry", "cell", path);
-  const auto at = [](std::vector<std::int64_t>& v, std::int64_t k) {
-    return v.begin() + static_cast<std::ptrdiff_t>(k);
-  };
-  // Cell IDs are unique within each instance, which may repeat another's.
-  std::vector<std::int64_t> ids = c.ids;
-  for (std::size_t k = 0; k < instances; ++k) {
-    const auto first = at(ids, g[k]);
-    const auto last = at(ids, g[k + 1]);
-    std::sort(first, last);
-    const auto twice = std::adjacent_find(first, last);
-    if (twice == last) continue;
-    throw Error("X7",
-                path + ": cell ID " + format_i64(*twice) +
-                    " appears more than once in instance ID " + format_i64(s.instance_ids[k]),
-                path);
-  }
-  check_cell_offsets(c, path);
-  // Each cell refers to the sites of its own instance alone.
-  std::vector<std::int64_t> known = s.site_ids;
-  for (std::size_t k = 0; k < instances; ++k) {
-    const auto first = at(known, s.geometry[k]);
-    const auto last = at(known, s.geometry[k + 1]);
-    std::sort(first, last);
-    check_references(c, static_cast<std::size_t>(g[k]), static_cast<std::size_t>(g[k + 1]),
-                     first, last, &s.instance_ids[k], path);
-  }
+  check_catalog_offsets(c.instance_offsets, instances, c.ids.size(), false, "cell geometry",
+                        "cell", path);
+  CellWindows w(c);
+  Window<std::int64_t> sites(s.site_ids);
+  std::vector<std::int64_t> scratch;
+  for (std::size_t k = 0; k < instances; ++k) check_cells_of(s, c, w, sites, k, path, scratch);
+  check_cell_ends(c, w, path);
 }
 
 }  // namespace
@@ -867,7 +915,6 @@ void check_changing_cell_counts(const Support& s, const ChangingCellCounts& c,
                                 const std::string& path) {
   need(s.changing(), "", path + " is a " + support_kind_name(s) + " support, not a changing one",
        path);
-  check_cell_limits(c.cells, c.refs, path);
   check_cell_lengths(c.cells, c.types, c.offsets, c.refs, path);
   const std::uint64_t instances = s.instance_ids.size();
   need(c.instance_offsets == instances + 1, "X13",
@@ -890,25 +937,46 @@ void check_cells(const Support& s, const Cells& c, const std::string& path) {
        path);
   check_nonnegative(c.ids, path + ": cell ID", path);
   check_unique(c.ids, "cell ID", path);
-  check_cell_offsets(c, path);
-  const std::vector<std::int64_t> known = sorted(s.site_ids);
-  check_references(c, 0, c.ids.size(), known.begin(), known.end(), nullptr, path);
+  CellWindows w(c);
+  check_cell_range(c, w, 0, c.ids.size(), sorted(s.site_ids), nullptr, path);
+  check_cell_ends(c, w, path);
+}
+
+void check_cell_geometry(const Support& s) {
+  check_catalog_offsets(s.cells->instance_offsets, s.instance_ids.size(), s.cells->ids.size(),
+                        false, "cell geometry", "cell", support_path(s.name));
+}
+
+void check_instance(const Support& s, std::size_t k) {
+  const std::string path = support_path(s.name);
+  Window<std::int64_t> sites(s.site_ids);
+  std::vector<std::int64_t> scratch;
+  sort_instance_ids(sites, s.geometry[k], s.geometry[k + 1], "site", s.instance_ids[k], path,
+                    scratch);
+}
+
+void check_instance_cells(const Support& s, std::size_t k) {
+  CellWindows w(*s.cells);
+  Window<std::int64_t> sites(s.site_ids);
+  std::vector<std::int64_t> scratch;
+  check_cells_of(s, *s.cells, w, sites, k, support_path(s.name), scratch);
 }
 
 namespace {
 
 // --- labels ------------------------------------------------------------------
 
-// The entries of a label axis or a row label's dictionary: each 1 to
-// kMaxLabelBytes bytes and a legal name (X3), none twice (X7). A label
-// names no object, so it may begin gamut_ or be row. The count is the
-// caller's to bound first.
+// The entries of a label axis or a label's dictionary: each 1 to
+// kMaxEntryBytes bytes of UTF-8 without control characters (X3), none twice
+// (X7), as a category table holds them. What gamut_labels asks beyond that
+// is check_unmarked's.
 void check_label_list(const std::vector<std::string>& labels, const std::string& path) {
   for (const std::string& label : labels) {
-    need(!label.empty() && label.size() <= kMaxLabelBytes, "X3",
-         path + ": a label is 1 to " + std::to_string(kMaxLabelBytes) + " bytes", path);
-    need(internal::legal_netcdf_name(label), "X3",
-         path + ": " + quoted(label) + " is not a legal label; " + internal::kLegalName, path);
+    need(!label.empty() && label.size() <= kMaxEntryBytes, "X3",
+         path + ": a category is 1 to " + std::to_string(kMaxEntryBytes) + " bytes", path);
+    need(plain_text(label), "X3",
+         path + ": the category " + quoted(label) + " is not UTF-8 text without control characters",
+         path);
   }
   std::vector<std::string> order = labels;
   std::sort(order.begin(), order.end());
@@ -928,26 +996,18 @@ void check_code_dtype(DType dtype, const std::string& path, const char* what) {
        path);
 }
 
-// A label's dictionary: at most kMaxLabels entries (X11), each as an axis
-// label (X3), none twice (X7). Whether it may be empty is the caller's.
-void check_dictionary(const std::vector<std::string>& categories, const std::string& path) {
-  need(categories.size() <= kMaxLabels, "X11",
-       path + " has " + std::to_string(categories.size()) +
-           " categories; gamut/2 reads at most " + std::to_string(kMaxLabels),
-       path);
-  check_label_list(categories, path);
-}
-
-// Each code a zero-based position among `n` categories (X7); `position`
-// names what the codes are indexed by: "row", "site" or "cell".
-void check_codes_in(const std::vector<std::int64_t>& codes, std::size_t n,
-                    const std::string& path, const char* position) {
+// The `count` codes from position `first` on, each a zero-based position
+// among `n` categories (X7); `position` names what the codes are indexed by:
+// "row", "site" or "cell".
+void check_codes_in(const std::int64_t* codes, std::size_t first, std::size_t count,
+                    std::size_t n, const std::string& path, const char* position) {
   const auto most = static_cast<std::int64_t>(n);
-  for (std::size_t k = 0; k < codes.size(); ++k) {
+  for (std::size_t k = 0; k < count; ++k) {
     const std::int64_t c = codes[k];
     if (c >= 0 && c < most) continue;
     throw Error("X7",
-                path + ": the code at " + position + " position " + std::to_string(k) + " is " +
+                path + ": the code at " + position + " position " + std::to_string(first + k) +
+                    " is " +
                     format_i64(c) + "; a code is the zero-based position of one of its " +
                     std::to_string(n) + " categories",
                 path);
@@ -956,22 +1016,22 @@ void check_codes_in(const std::vector<std::int64_t>& codes, std::size_t n,
 
 // Raw codes, IDs with no dictionary: each representable in `dtype` (X4) and
 // not netCDF's default fill value of it (X8). Any other value is legal.
-void check_raw_codes(const std::vector<std::int64_t>& codes, DType dtype,
+void check_raw_codes(const std::int64_t* codes, std::size_t first, std::size_t count, DType dtype,
                      const std::string& path, const char* position) {
   const bool narrow = dtype == DType::Int32;
   const std::int64_t fill = narrow ? std::int64_t(kNetcdfFillInt32) : kNetcdfFillInt64;
-  for (std::size_t k = 0; k < codes.size(); ++k) {
+  for (std::size_t k = 0; k < count; ++k) {
     const std::int64_t c = codes[k];
     if (narrow && (c < std::numeric_limits<std::int32_t>::min() ||
                    c > std::numeric_limits<std::int32_t>::max())) {
       throw Error("X4",
-                  path + ": the code at " + position + " position " + std::to_string(k) +
+                  path + ": the code at " + position + " position " + std::to_string(first + k) +
                       " is " + format_i64(c) + ", which int32 does not hold; declare int64 codes",
                   path);
     }
     if (c != fill) continue;
     throw Error("X8",
-                path + ": the code at " + position + " position " + std::to_string(k) + " is " +
+                path + ": the code at " + position + " position " + std::to_string(first + k) + " is " +
                     format_i64(c) + ", the netCDF default " + (narrow ? "int" : "int64") +
                     " fill value, which no stored code equals",
                 path);
@@ -1118,7 +1178,7 @@ DType QuantityValues::dtype() const {
 bool same_bits(const QuantityValues& a, const QuantityValues& b) {
   return a.visit([&](const auto& x) {
     using T = typename std::decay_t<decltype(x)>::value_type;
-    const std::vector<T>* y = b.as<T>();
+    const Array<T>* y = b.as<T>();
     return y != nullptr && same_bits(x, *y);
   });
 }
@@ -1127,8 +1187,8 @@ std::size_t QuantityValues::size() const {
   return visit([](const auto& v) { return v.size(); });
 }
 
-const std::vector<double>& float64_values(const Quantity& q, const std::string& call) {
-  const std::vector<double>* v = q.values.as<double>();
+const Array<double>& float64_values(const Quantity& q, const std::string& call) {
+  const Array<double>* v = q.values.as<double>();
   if (v != nullptr) return *v;
   throw Error("", quoted(q.name) + " holds " + dtype_name(q.values.dtype()) + " values; " + call +
                       " reads float64 values only and converts none");
@@ -1179,7 +1239,7 @@ void ExtentProduct::multiply(std::uint64_t extent) {
     zero_ = true;
     return;
   }
-  const std::uint64_t over = std::uint64_t(kMaxValues) + 1;
+  const std::uint64_t over = kMaxCount + 1;
   // nonzero_ <= over / extent, so the product is at most over.
   nonzero_ = nonzero_ > over / extent ? over : nonzero_ * extent;
 }
@@ -1197,33 +1257,35 @@ const char* support_kind_name(const Support& s) {
 ChangingCounts changing_counts(const Support& s) {
   const std::string path = support_path(s.name);
   need(s.changing(), "", path + " is a " + support_kind_name(s) + " support", path);
-  need(!s.row_offsets.empty() && s.row_offsets.back() >= 0, "X13",
-       path + " has no last row offset, the count of the sites its rows select", path);
+  const auto last = [&](const std::optional<std::uint64_t>& declared,
+                        const Array<std::int64_t>& offsets, const char* what) {
+    if (declared) return *declared;
+    need(!offsets.empty() && offsets.back() >= 0, "X13", path + " has no last " + what, path);
+    return static_cast<std::uint64_t>(offsets.back());
+  };
   ChangingCounts c;
   c.instances = s.instance_ids.size();
   c.sites = s.site_ids.size();
   c.rows = s.selectors.size();
-  c.samples = static_cast<std::uint64_t>(s.row_offsets.back());
+  c.samples = last(s.declared_samples, s.row_offsets,
+                   "row offset, the count of the sites its rows select");
   c.dimensions = s.dimensions;
   if (!s.cells) return c;
-  const std::vector<std::int64_t>& o = s.cells->row_offsets;
-  need(!o.empty() && o.back() >= 0, "X13",
-       path + " has no last cell row offset, the count of the cells its rows select", path);
   c.has_cells = true;
   c.cells = s.cells->ids.size();
   c.cell_refs = s.cells->node_ids.size();
-  c.cell_samples = static_cast<std::uint64_t>(o.back());
+  c.cell_samples = last(s.declared_cell_samples, s.cells->row_offsets,
+                        "cell row offset, the count of the cells its rows select");
   return c;
 }
 
 void check_changing_counts(const ChangingCounts& c, const std::string& path) {
   check_catalog_size(c.instances, c.sites, c.rows, path);
   check_dimensions(c.dimensions, path);
-  check_samples(c.samples, path);
   // Each row selects one instance, of at least one site and at most the
-  // sites the others leave: all within 2^48, so nothing overflows.
+  // sites the others leave.
   const std::uint64_t largest = c.instances == 0 ? 0 : c.sites - c.instances + 1;
-  need(c.samples >= c.rows && c.samples <= c.rows * largest, "X13",
+  need(c.samples >= c.rows && c.samples <= product(c.rows, largest), "X13",
        path + ": " + count_text(c.rows) + " rows cannot select " + count_text(c.samples) +
            " sites from " + count_text(c.instances) + " instances of " + count_text(c.sites) +
            " sites",
@@ -1233,12 +1295,9 @@ void check_changing_counts(const ChangingCounts& c, const std::string& path) {
          path + " counts cells and has no cell collection", path);
     return;
   }
-  // Each kind bounded on its own, before the products below (within 2^48).
-  check_cell_limits(c.cells, c.cell_refs, path);
-  check_samples(c.cell_samples, path, "cells");
   check_refs_per_cell(c.cells, c.cell_refs, path);
   check_catalog_cells(c.instances, c.cells, path);
-  need(c.cell_samples <= c.rows * c.cells, "X13",
+  need(c.cell_samples <= product(c.rows, c.cells), "X13",
        path + ": " + count_text(c.rows) + " rows cannot select " + count_text(c.cell_samples) +
            " cells from a catalog of " + count_text(c.cells),
        path);
@@ -1253,21 +1312,15 @@ MovingCounts moving_counts(const Support& s) {
 }
 
 void check_moving_counts(const MovingCounts& c, const std::string& path) {
-  need(c.instances <= kMaxSites && c.sites <= kMaxSites, "X11",
-       path + " has " + count_text(c.instances) + " instances of " + count_text(c.sites) +
-           " sites; gamut/2 reads at most " + count_text(kMaxSites) + " of each",
-       path);
-  check_count(c.rows, kMaxRows, "rows");
   check_dimensions(c.dimensions, path);
   // The positions as one array, bounded as a quantity's extents are.
   ExtentProduct positions;
   positions.multiply(c.instances);
   positions.multiply(c.sites);
   positions.multiply(c.dimensions);
-  need(positions.fits(), "X11",
+  need(positions.fits(kLatest), "X11",
        path + ": its positions [instances, sites, dimensions] have nonzero extents multiplying "
-              "to more than " +
-           count_text(kMaxValues) + ", the most values gamut/2 reads",
+              "to more than 2^63 - 1",
        path);
   need(c.sites >= 1, "X13", path + " has no sites; a moving support has at least one", path);
   need(c.rows == 0 || c.instances > 0, "X13",
@@ -1350,7 +1403,7 @@ Segment instance_sites(const Support& s, std::size_t k) {
 }
 
 Segment instance_cells(const Support& s, std::size_t k) {
-  const std::vector<std::int64_t>* g =
+  const Array<std::int64_t>* g =
       s.changing() && s.cells ? &s.cells->instance_offsets : nullptr;
   if (g == nullptr || g->empty() || k >= g->size() - 1) {
     throw Error("", quoted(s.name) + " has no cells of an instance at position " + count_text(k),
@@ -1521,6 +1574,7 @@ Block select_block(const Study& study, const Quantity& q, const std::vector<std:
       samples += b.segments.back().count;
     }
     b.shape.dims[0].extent = samples;
+    b.rows = std::move(positions);
   } else {
     b.rows = std::move(positions);
     b.shape.dims[0].extent = b.rows.size();
@@ -1548,17 +1602,25 @@ bool operator==(const Binding& a, const Binding& b) {
 bool operator==(const Attribution& a, const Attribution& b) {
   return a.model_id == b.model_id && a.model_revision == b.model_revision &&
          a.query_id == b.query_id && a.query_revision == b.query_revision &&
+         a.model_version_id == b.model_version_id && a.query_version_id == b.query_version_id &&
          a.operations == b.operations;
 }
 
 // The message is built only for the value refused.
-void check_numbers(const std::vector<double>& values, const std::string& what,
+void check_numbers(const Array<double>& values, const std::string& what,
                    const std::string& path) {
-  for (std::size_t i = 0; i < values.size(); ++i) {
+  values.each_block([&](std::size_t first, const double* block, std::size_t n) {
+    check_numbers(block, first, n, what, path);
+  });
+}
+
+void check_numbers(const double* values, std::size_t first, std::size_t n, const std::string& what,
+                   const std::string& path) {
+  for (std::size_t i = 0; i < n; ++i) {
     const double v = values[i];
     if (std::isfinite(v) && v != kNetcdfFillDouble) continue;
     throw Error("X8",
-                path + ": " + what + " " + std::to_string(i) + " is " + format_f64(v) +
+                path + ": " + what + " " + std::to_string(first + i) + " is " + format_f64(v) +
                     "; every value is finite and not the netCDF default fill value " +
                     format_f64(kNetcdfFillDouble),
                 path);
@@ -1590,7 +1652,7 @@ void require_model_identity(const Metadata& m) {
   need(m.file_id && m.revision, "M5", "a model requires a file_id and a revision", "file_id");
 }
 
-void check_metadata(const Metadata& m) {
+void check_metadata(const Metadata& m, Version version) {
   check_text(m.file_id, "file_id", kMaxFileIdBytes);
   check_text(m.note, "note", kMaxTextBytes);
   check_text(m.marking, "marking", kMaxTextBytes);
@@ -1613,7 +1675,49 @@ void check_metadata(const Metadata& m) {
              format_i64(*m.revision - 1) + ")",
          "parent_revision");
   }
-  check_keyed_notes(m.keyed_notes);
+  // Version ids record where a file comes from (SPEC.md 2.4.1).
+  const auto id = [](const std::string& given, const char* key) {
+    need(canonical_uuid(given), "X10",
+         std::string(key) + " is " + quoted(given) + ", not a UUID in lower case with hyphens",
+         key);
+  };
+  const auto ids = [&](const std::vector<std::string>& given, std::size_t most,
+                       const std::string& key) {
+    need(given.size() <= most, "X10",
+         key + " names more than " + std::to_string(most) + " versions", key);
+    std::set<std::string> seen;
+    for (const std::string& a : given) {
+      id(a, key.c_str());
+      need(seen.insert(a).second && a != m.version_id, "X10",
+           key + " names " + quoted(a) + " twice or the file itself", key);
+    }
+  };
+  if (m.version_id) id(*m.version_id, "version_id");
+  if (m.created) {
+    need(utc_time(*m.created), "X10",
+         "created is " + quoted(*m.created) + ", not a UTC time such as 2027-01-31T08:15:00Z",
+         "created");
+  }
+  if (m.writer) {
+    need(!m.writer->empty(), "X10", "writer is empty; it names the library that wrote the file",
+         "writer");
+    check_text(m.writer, "writer", kMaxDisplayBytes);
+  }
+  if (!m.ancestors.empty()) {
+    need(m.parent_revision.has_value(), "X10",
+         "ancestor_version_ids belong to a revision with a parent_revision",
+         "ancestor_version_ids");
+    ids(m.ancestors, kMaxAncestors, "ancestor_version_ids");
+  }
+  ids(m.trained_on, kMaxTrainedOn, "trained_on_version_ids");
+  if (m.computed_from) {
+    id(*m.computed_from, "computed_from_version_id");
+    need(!m.file_id, "X10",
+         "computed_from_version_id marks a file of results for another study's rows, which has "
+         "no file_id of its own",
+         "computed_from_version_id");
+  }
+  check_keyed_notes(m.keyed_notes, version);
 }
 
 std::string keyed_note_path(const std::string& key) { return "keyed_note/" + key; }
@@ -1647,12 +1751,17 @@ void count_note_bytes(std::size_t& bytes, const std::string& key, const NoteValu
   bytes += key.size() + size;
 }
 
-void check_keyed_notes(const KeyedNotes& notes) {
+void check_keyed_notes(const KeyedNotes& notes, Version version) {
   const std::string all = "keyed_notes";
-  need(notes.size() <= kMaxKeyedNotes, "X11",
-       "a file holds at most " + std::to_string(kMaxKeyedNotes) + " public notes", all);
-  std::size_t bytes = 0;
-  for (const auto& note : notes) count_note_bytes(bytes, note.first, note.second);
+  if (version == Version::V3_0) {
+    need(notes.size() <= kMaxKeyedNotes, "X11",
+         "an unmarked file holds at most " + std::to_string(kMaxKeyedNotes) + " public notes",
+         all);
+    std::size_t bytes = 0;
+    for (const auto& note : notes) count_note_bytes(bytes, note.first, note.second);
+  }
+  need(notes.size() <= kMaxMarkedNotes, "X11",
+       "a file holds at most " + std::to_string(kMaxMarkedNotes) + " public notes", all);
   for (const auto& note : notes) {
     const std::string& key = note.first;
     need(!key.empty() && key.size() <= kMaxNameBytes, "X3",
@@ -1771,7 +1880,7 @@ void check_bound_layout(const Study& s, const char* rule) {
     // Half a domain is the study's own refusal (X2).
     need(q.role.empty() || q.lower || q.upper, rule,
          qp + " declares the role " + quoted(q.role) +
-             " without limits; a row input requires both bounds",
+             " without limits; an operation's input with a role has both bounds",
          qp);
   }
   for (const RowLabel& l : s.labels) {
@@ -1791,8 +1900,8 @@ BindingCheck::BindingCheck(const Study& layout, std::size_t operations, const ch
                            const char* type_rule)
     : layout_(layout), rule_(rule), type_rule_(type_rule) {
   need(operations != 0, rule, "no operation is bound; one or more are", "operation");
-  need(operations <= kMaxOperations, "X11",
-       std::to_string(operations) + " operations are bound; gamut/2 reads at most " +
+  need(operations <= kMaxOperations || layout.version != Version::V3_0, "X11",
+       std::to_string(operations) + " operations are bound; an unmarked file holds at most " +
            std::to_string(kMaxOperations),
        "operation");
 }
@@ -1877,11 +1986,50 @@ void BindingCheck::finish() const {
 }
 
 void check_rows(const std::vector<std::int64_t>& rows) {
-  check_count(rows.size(), kMaxRows, "rows");
   check_nonnegative(rows, "row ID", "row");
   const auto twice = repeated(rows);
   need(!twice, "X7", twice ? "row ID " + format_i64(*twice) + " appears more than once" : "",
        "row");
+}
+
+bool plain_text(const std::string& text) {
+  if (!internal::valid_utf8(text)) return false;
+  for (std::size_t i = 0; i < text.size(); ++i) {
+    const auto c = static_cast<unsigned char>(text[i]);
+    if (c < 0x20 || c == 0x7F) return false;
+    // U+0080 to U+009F are C2 80 to C2 9F.
+    if (c == 0xC2 && static_cast<unsigned char>(text[i + 1]) < 0xA0) return false;
+  }
+  return true;
+}
+
+void check_display(const std::string& display, const std::string& path) {
+  need(display.size() <= kMaxDisplayBytes && plain_text(display), "X3",
+       path + ": a display name is 1 to " + std::to_string(kMaxDisplayBytes) +
+           " bytes of UTF-8 without control characters",
+       path);
+}
+
+bool canonical_uuid(const std::string& id) {
+  if (id.size() != 36) return false;
+  bool zero = true;
+  for (std::size_t i = 0; i < id.size(); ++i) {
+    const char c = id[i];
+    if (i == 8 || i == 13 || i == 18 || i == 23) {
+      if (c != '-') return false;
+      continue;
+    }
+    if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
+    zero = zero && c == '0';
+  }
+  return !zero;
+}
+
+bool fits_label_list(const std::vector<std::string>& labels) {
+  return labels.size() <= kMaxLabels &&
+         std::all_of(labels.begin(), labels.end(), [](const std::string& label) {
+           return label.size() <= kMaxLabelBytes && internal::legal_netcdf_name(label);
+         });
 }
 
 void check_dimensions(std::size_t dimensions, const std::string& path) {
@@ -1898,19 +2046,24 @@ std::uint64_t site_bytes(std::size_t dimensions) {
 
 void check_site_counts(std::size_t sites, std::size_t coordinates, const std::string& path,
                        std::size_t dimensions) {
-  need(sites <= kMaxSites, "X11",
-       path + " has " + std::to_string(sites) + " sites; gamut/2 reads at most " +
-           std::to_string(kMaxSites),
-       path);
-  // The width first, so the product below is at most 3 x 2^24.
+  // The width first, so the product below cannot overflow.
   check_dimensions(dimensions, path);
-  need(coordinates == dimensions * sites, "X5",
+  need(sites <= kMaxCount / kMaxDimensions && coordinates == dimensions * sites, "X5",
        path + " has " + std::to_string(sites) + " sites and " + std::to_string(coordinates) +
            " coordinates; each site has " + std::to_string(dimensions),
        path);
 }
 
 void check_support(const Support& s) {
+  check_support_declared(s);
+  check_support_index(s);
+  const std::string path = support_path(s.name);
+  if (s.changing()) check_instance_sites(s, path);
+  check_numbers(s.points, "coordinate", path);
+  if (s.cells) check_cells(s, *s.cells, path);
+}
+
+void check_support_declared(const Support& s) {
   const std::string path = support_path(s.name);
   check_name(s.name, path);
   check_units(s.units, path);
@@ -1932,31 +2085,32 @@ void check_support(const Support& s) {
                s.row_offsets.empty(),
            "X2", path + " is a fixed support; it has no instances, selectors or offsets", path);
     } else {
-      need(s.instance_ids.size() <= kMaxSites, "X11",
-           path + " has " + count_text(s.instance_ids.size()) +
-               " instances; gamut/2 reads at most " + count_text(kMaxSites),
+      need(s.geometry.size() == s.instance_ids.size() + 1, "X13",
+           path + " has " + count_text(s.geometry.size()) + " geometry offsets for " +
+               count_text(s.instance_ids.size()) +
+               " instances; it has one more than its instances",
            path);
-      check_geometry(s, path);
     }
   }
-  check_numbers(s.points, "coordinate", path);
+}
+
+void check_support_index(const Support& s) {
+  const std::string path = support_path(s.name);
+  if (s.changing()) check_geometry(s, path);
   if (!s.fixed()) {
     check_nonnegative(s.instance_ids, path + ": instance ID", path);
     check_unique(s.instance_ids, "instance ID", path);
   }
-  check_nonnegative(s.site_ids, path + ": site ID", path);
-  if (s.changing()) {
-    check_instance_sites(s, path);
-  } else {
-    // Fixed and moving supports share one topology across all rows.
+  // Fixed and moving supports share one topology across all rows; the sites
+  // of a changing one are checked instance by instance.
+  if (!s.changing()) {
+    check_nonnegative(s.site_ids, path + ": site ID", path);
     check_unique(s.site_ids, "site ID", path);
   }
-  if (s.cells) check_cells(s, *s.cells, path);
 }
 
 void check_cell_counts(std::size_t cells, std::size_t types, std::size_t offsets,
                        std::size_t refs, const std::string& path) {
-  check_cell_limits(cells, refs, path);
   // Only a changing support's catalog may divide no cell among instances.
   need(cells >= 1, "X14",
        path + " has a cell collection without cells; a support without cells has no collection",
@@ -1965,6 +2119,7 @@ void check_cell_counts(std::size_t cells, std::size_t types, std::size_t offsets
 }
 
 void check_cell_bytes_with(const Study& study, std::size_t cells, std::size_t refs) {
+  if (study.version != Version::V3_0) return;
   // Bounded first, so the bytes below are exact and below 2^32.
   need(cells <= kMaxSites && refs <= kMaxValues, "X11",
        "a cell collection of " + count_text(cells) + " cells and " + count_text(refs) +
@@ -2046,8 +2201,6 @@ void set_changing_cells(Study& study, const std::string& support, Cells cells) {
               "supplied",
        path);
   check_cells(s, cells, path);
-  // Counted above; refused (X11) past kMaxValues sampled cells before it
-  // is allocated.
   cells.row_offsets = derive_cell_row_offsets(cells.instance_offsets, s.selectors, path);
   // Decided whole; moving the vectors in does not throw.
   s.cells = std::move(cells);
@@ -2075,45 +2228,70 @@ void check_support_rows(const Support& s, std::size_t rows) {
 }
 
 void check_axis(const Axis& a) {
+  check_axis_declared(a);
+  if (a.kind == AxisKind::Coordinates) check_coordinates(a);
+}
+
+void check_positions(const Axis& a, const Array<std::int64_t>& stored) {
+  const std::string path = axis_path(a.name);
+  stored.each_block([&](std::size_t first, const std::int64_t* at, std::size_t n) {
+    for (std::size_t k = 0; k < n; ++k) {
+      if (at[k] == static_cast<std::int64_t>(first + k)) continue;
+      throw Error("X7",
+                  path + ": position " + std::to_string(first + k) + " holds " +
+                      format_i64(at[k]) + "; positions must run from 0 in order",
+                  path);
+    }
+  });
+}
+
+void check_coordinates(const Axis& a) {
+  const std::string path = axis_path(a.name);
+  check_numbers(a.coordinates, "coordinate", path);
+  // Equal coordinates are one position, however they are spelled: 0 and
+  // -0 compare equal.
+  std::vector<double> order = a.coordinates;
+  std::sort(order.begin(), order.end());
+  const auto twice = std::adjacent_find(order.begin(), order.end());
+  need(twice == order.end(), "X7",
+       twice == order.end()
+           ? std::string()
+           : path + ": coordinate " + format_f64(*twice) + " appears more than once",
+       path);
+}
+
+void check_axis_declared(const Axis& a) {
   const std::string path = axis_path(a.name);
   check_name(a.name, path);
   if (a.kind == AxisKind::Index) {
     need(a.units.empty() && a.coordinates.empty() && a.labels.empty(), "X2",
          path + " is an index axis and has only a length", path);
-    need(a.length <= kMaxAxisLength, "X11", path + " has too many positions", path);
     return;
   }
   need(a.length == 0, "X2", path + " already gives its positions", path);
   if (a.kind == AxisKind::Coordinates) {
     check_units(a.units, path);
     need(a.labels.empty(), "X2", path + " is a coordinate axis and has no labels", path);
-    need(a.coordinates.size() <= kMaxAxisLength, "X11",
-         path + " has " + std::to_string(a.coordinates.size()) +
-             " coordinates; gamut/2 reads at most " + std::to_string(kMaxAxisLength),
-         path);
-    check_numbers(a.coordinates, "coordinate", path);
-    // Equal coordinates are one position, however they are spelled: 0 and
-    // -0 compare equal.
-    std::vector<double> order = a.coordinates;
-    std::sort(order.begin(), order.end());
-    const auto twice = std::adjacent_find(order.begin(), order.end());
-    need(twice == order.end(), "X7",
-         twice == order.end()
-             ? std::string()
-             : path + ": coordinate " + format_f64(*twice) + " appears more than once",
-         path);
     return;
   }
   need(a.units.empty() && a.coordinates.empty(), "X2",
        path + " is a label axis; it has labels, and neither coordinates nor units", path);
-  need(a.labels.size() <= kMaxLabels, "X11",
-       path + " has " + std::to_string(a.labels.size()) + " labels; gamut/2 reads at most " +
-           std::to_string(kMaxLabels),
-       path);
   check_label_list(a.labels, path);
 }
 
 void check_row_label(const RowLabel& l, std::size_t rows) {
+  check_row_label_declared(l, rows);
+  check_row_codes(l);
+}
+
+void check_row_codes(const RowLabel& l) {
+  const std::string path = label_path(l.name);
+  l.codes.each_block([&](std::size_t first, const std::int64_t* codes, std::size_t n) {
+    check_codes_in(codes, first, n, l.categories.size(), path, "row");
+  });
+}
+
+void check_row_label_declared(const RowLabel& l, std::size_t rows) {
   const std::string path = label_path(l.name);
   check_name(l.name, path);
   need(l.role == kGroupRole || l.role == kCategoricalRole || l.role == kSplitRole ||
@@ -2124,18 +2302,15 @@ void check_row_label(const RowLabel& l, std::size_t rows) {
        path);
   check_code_dtype(l.dtype, path, "a row label");
   need(!l.categories.empty(), "X7",
-       path + " has no categories; a row label's dictionary holds 1 to " +
-           std::to_string(kMaxLabels),
-       path);
-  check_dictionary(l.categories, path);
+       path + " has no categories; a row label's dictionary holds at least one", path);
+  check_label_list(l.categories, path);
   need(l.codes.size() == rows, "X5",
        path + " has " + std::to_string(l.codes.size()) + " codes for " + std::to_string(rows) +
            " rows; it has one per row",
        path);
-  check_codes_in(l.codes, l.categories.size(), path, "row");
 }
 
-void check_links(const Study& study) {
+void check_links_declared(const Study& study) {
   for (const RowLabel& l : study.labels) check_second_status(study, l);
   if (study.generalisation_group) {
     check_group(study, *study.generalisation_group, "the generalisation group",
@@ -2147,6 +2322,18 @@ void check_links(const Study& study) {
     check_run_group_on(q, q.role);
     check_group(study, *q.run_group, path + ": the run group", path);
   }
+  for (const Support& s : study.supports) {
+    if (!s.fixed() && s.group) {
+      const std::string path = support_path(s.name);
+      check_group(study, *s.group, path + ": the group", path);
+    }
+  }
+}
+
+void check_grouped_rows(const Study& study, const Support& s) { check_selecting_group(study, s); }
+
+void check_links(const Study& study) {
+  check_links_declared(study);
   for (const Support& s : study.supports) check_selecting_group(study, s);
 }
 
@@ -2175,7 +2362,28 @@ void set_generalisation_group(Study& study, const std::optional<std::string>& gr
   study.generalisation_group.swap(next);
 }
 
+void check_deviations(const double* values, std::size_t n, const std::string& path) {
+  check_no_negative(values, n, path);
+}
+void check_deviations(const float* values, std::size_t n, const std::string& path) {
+  check_no_negative(values, n, path);
+}
+void check_deviations(const std::int64_t* values, std::size_t n, const std::string& path) {
+  need(std::none_of(values, values + n, [](std::int64_t v) { return v < 0; }), "X7",
+       path + ": a standard deviation cannot be negative", path);
+}
+
 void check_relation(const Study& study, const Quantity& q) {
+  check_relation_declared(study, q);
+  if (q.relation.statistic != kStdStatistic) return;
+  q.values.visit([&](const auto& values) {
+    values.each_block([&](std::size_t, const auto* block, std::size_t n) {
+      check_deviations(block, n, quantity_path(q.name));
+    });
+  });
+}
+
+void check_relation_declared(const Study& study, const Quantity& q) {
   const Relation& r = q.relation;
   if (r.empty()) return;
   const std::string path = quantity_path(q.name);
@@ -2247,14 +2455,6 @@ void check_relation(const Study& study, const Quantity& q) {
          path + " is in " + quoted(q.units) + " and " + quoted(of->name) + " in " +
              quoted(of->units) + "; an uncertainty has the units of the result it describes",
          path);
-    if (r.statistic == kStdStatistic) {
-      // Missing floats have already been checked against their reason codes.
-      // isless compares a NaN without raising the floating-point flag that a program may trap.
-      const bool negative = q.values.visit([](const auto& values) {
-        return std::any_of(values.begin(), values.end(), [](auto v) { return std::isless(v, 0); });
-      });
-      need(!negative, "X7", path + ": a standard deviation cannot be negative", path);
-    }
     return;
   }
   // A derivative's units are the producer's; only what it is taken with
@@ -2367,8 +2567,9 @@ void set_component(Study& study, const std::string& quantity, Component componen
 void add_row_label(Study& study, RowLabel l) {
   const std::string path = label_path(l.name);
   check_unused(study, l.name, path);
-  check_count(study.labels.size() + 1, kMaxRowLabels, "row labels");
+  check_room_for(study, study.labels.size(), kMaxRowLabels, "row labels");
   check_row_label(l, study.rows.size());
+  if (study.version == Version::V3_0) check_unmarked_labels(l.categories, path);
   check_second_status(study, l);
   check_bytes_with(study, Piece::Label, l.codes.size());
   // Moving a label does not throw, so a push_back that fails to grow the
@@ -2399,21 +2600,34 @@ std::size_t check_mesh_label_shape(const Study& study, const MeshLabel& l) {
 }
 
 void check_mesh_label(const Study& study, const MeshLabel& l) {
+  check_mesh_label_declared(study, l);
+  l.codes.each_block([&](std::size_t first, const std::int64_t* codes, std::size_t count) {
+    check_mesh_codes(l, first, codes, count);
+  });
+}
+
+void check_mesh_label_declared(const Study& study, const MeshLabel& l) {
   const std::string path = mesh_label_path(l.name);
   const std::size_t n = check_mesh_label_shape(study, l);
   check_code_dtype(l.dtype, path, "a mesh label");
   // No dictionary: the codes are raw IDs, never positions.
   const bool dictionary = !l.categories.empty();
-  if (dictionary) check_dictionary(l.categories, path);
+  if (dictionary) check_label_list(l.categories, path);
   const char* position = l.association == Association::Cell ? "cell" : "site";
   need(l.codes.size() == n, "X5",
        path + " has " + std::to_string(l.codes.size()) + " codes for " + std::to_string(n) +
            " " + position + "s; it has one per " + position,
        path);
-  if (dictionary) {
-    check_codes_in(l.codes, l.categories.size(), path, position);
+}
+
+void check_mesh_codes(const MeshLabel& l, std::size_t first, const std::int64_t* codes,
+                      std::size_t n) {
+  const std::string path = mesh_label_path(l.name);
+  const char* position = l.association == Association::Cell ? "cell" : "site";
+  if (l.categories.empty()) {
+    check_raw_codes(codes, first, n, l.dtype, path, position);
   } else {
-    check_raw_codes(l.codes, l.dtype, path, position);
+    check_codes_in(codes, first, n, l.categories.size(), path, position);
   }
 }
 
@@ -2424,8 +2638,9 @@ void add_mesh_label(Study& study, MeshLabel l) {
        "attribution");
   const std::string path = mesh_label_path(l.name);
   check_unused(study, l.name, path);
-  check_count(study.mesh_labels.size() + 1, kMaxMeshLabels, "mesh labels");
+  check_room_for(study, study.mesh_labels.size(), kMaxMeshLabels, "mesh labels");
   check_mesh_label(study, l);
+  if (study.version == Version::V3_0) check_unmarked_labels(l.categories, path);
   check_bytes_with(study, Piece::Label, l.codes.size());
   // Moving a label does not throw, so a push_back that fails to grow the
   // list leaves the study unchanged.
@@ -2462,7 +2677,7 @@ QuantityShape check_quantity_shape(const Study& study, const Quantity& q) {
          path);
   }
   QuantityShape shape = shape_of(study, q);
-  check_size(shape, path);
+  check_size(shape, path, study.version);
   return shape;
 }
 
@@ -2470,36 +2685,62 @@ void check_value_count(const QuantityShape& shape, std::uint64_t n, const std::s
   check_count_of(n, shape.size.values(), path);
 }
 
-void check_values(const Quantity& q, const std::string& path) {
-  if (const std::vector<double>* f64 = q.values.as<double>(); f64 != nullptr && q.reasons.empty()) {
-    check_numbers(*f64, "value", path);
-    return;
-  }
+void check_reasons_declared(const Quantity& q) {
+  const std::string path = quantity_path(q.name);
   need(q.association != Association::Constant || q.reasons.empty(), "X12",
        path + " is a constant and has a reason plane; a constant misses no value", path);
   need(q.values.dtype() != DType::Int64 || q.reasons.empty(), "X12",
        path + " holds int64 values and has a reason plane; an int64 quantity misses no value",
        path);
+  need(q.reasons.empty() || q.reasons.size() == q.values.size(), "X5",
+       path + " has " + std::to_string(q.reasons.size()) + " reason codes for " +
+           std::to_string(q.values.size()) +
+           " values; a reason plane has its quantity's shape",
+       path);
+}
+
+void check_values(const Quantity& q, const std::string& path) {
+  // Values with a checksum went to the file one by one as QuantitySupply
+  // decided them, and its reasons only once a value was missing.
+  if (q.values.visit([](const auto& values) { return values.checksum().has_value(); })) {
+    check_reasons_declared(q);
+    return;
+  }
+  if (const Array<double>* f64 = q.values.as<double>(); f64 != nullptr && q.reasons.empty()) {
+    check_numbers(*f64, "value", path);
+    return;
+  }
+  check_reasons_declared(q);
+  bool missing = false;
+  Window<std::uint8_t> codes(q.reasons);
   q.values.visit([&](const auto& values) {
-    if (q.reasons.empty()) {
-      for (std::size_t i = 0; i < values.size(); ++i) check_value(values[i], kPresent, i, path);
-      return;
-    }
-    need(q.reasons.size() == values.size(), "X5",
-         path + " has " + std::to_string(q.reasons.size()) + " reason codes for " +
-             std::to_string(values.size()) +
-             " values; a reason plane has its quantity's shape",
-         path);
-    bool missing = false;
-    for (std::size_t i = 0; i < values.size(); ++i) {
-      check_value(values[i], q.reasons[i], i, path);
-      missing = missing || q.reasons[i] != kPresent;
-    }
-    need(missing, "X12",
-         path + " has a reason plane in which every value is present; an all-present quantity "
-                "has none",
-         path);
+    values.each_block([&](std::size_t first, const auto* block, std::size_t n) {
+      // Codes and values may be stored in different blocks.
+      const std::size_t kPart = std::size_t(1) << 18;
+      for (std::size_t at = 0; at < n; at += kPart) {
+        const std::size_t part = std::min(kPart, n - at);
+        const std::uint8_t* reasons = q.reasons.empty() ? nullptr : codes.at(first + at, part);
+        missing = check_value_block(block + at, reasons, first + at, part, path) || missing;
+      }
+    });
   });
+  need(missing || q.reasons.empty(), "X12",
+       path + " has a reason plane in which every value is present; an all-present quantity "
+              "has none",
+       path);
+}
+
+bool check_value_block(const double* values, const std::uint8_t* codes, std::size_t first,
+                       std::size_t n, const std::string& path) {
+  return check_typed_block(values, codes, first, n, path);
+}
+bool check_value_block(const float* values, const std::uint8_t* codes, std::size_t first,
+                       std::size_t n, const std::string& path) {
+  return check_typed_block(values, codes, first, n, path);
+}
+bool check_value_block(const std::int64_t* values, const std::uint8_t* codes, std::size_t first,
+                       std::size_t n, const std::string& path) {
+  return check_typed_block(values, codes, first, n, path);
 }
 
 void check_value(double v, std::uint8_t code, std::uint64_t index, const std::string& path) {
@@ -2554,13 +2795,13 @@ void check_declaration(const Quantity& q, const std::string& role,
   const std::string named = role.size() <= kMaxNameBytes ? " " + quoted(role) : std::string();
   need(role == kDesignRole || role == kConditionRole || role == kTimeRole, "X2",
        path + ": the role" + named + " is not \"design\", \"condition\" or \"time\"", path);
-  need(q.association == Association::Row, "X2",
+  need(q.association != Association::Constant, "X2",
        path + " is " + quantity_description(q) + " and declares the role" + named +
-           "; only a row scalar or array can declare an input role",
+           "; an input varies from row to row",
        path);
-  need(role != kTimeRole || q.axes.empty(), "X2",
-       path + " has fixed axes and declares the role \"time\"; a time is a scalar quantity, one "
-              "value per row",
+  need(role != kTimeRole || (q.association == Association::Row && q.axes.empty()), "X2",
+       path + (q.association == Association::Row ? " has fixed axes" : " is a field") +
+           " and declares the role \"time\"; a time is a scalar quantity, one value per row",
        path);
   need(q.reasons.empty(), "X12",
        path + " misses values and declares the role" + named + "; an input is complete", path);
@@ -2639,13 +2880,23 @@ bool same_declaration(const Quantity& a, const Quantity& b) {
 }
 
 void check_quantity(const Study& study, const Quantity& q) {
+  check_quantity_declared(study, q);
+  check_values(q, quantity_path(q.name));
+}
+
+void check_quantity_declared(const Study& study, const Quantity& q) {
   const std::string path = quantity_path(q.name);
   check_value_count(check_quantity_shape(study, q), q.values.size(), path);
-  check_values(q, path);
+  check_reasons_declared(q);
   check_declaration(q, q.role, q.lower, q.upper);
 }
 
 void check_correspondence(const Study& study, const Correspondence& c) {
+  check_correspondence_declared(study, c);
+  check_pairs(study, c);
+}
+
+void check_correspondence_declared(const Study& study, const Correspondence& c) {
   const std::string path = correspondence_path(c.name);
   check_name(c.name, path);
   const Support* from = study.find_support(c.from);
@@ -2666,8 +2917,10 @@ void check_correspondence(const Study& study, const Correspondence& c) {
            std::to_string(c.to_sites.size()) + " on the other",
        path);
   need(!c.from_sites.empty(), "X7", path + " has no pairs", path);
-  need(c.from_sites.size() <= kMaxSites, "X11", path + " has more pairs than gamut/2 reads",
-       path);
+}
+
+void check_pairs(const Study& study, const Correspondence& c) {
+  const std::string path = correspondence_path(c.name);
   const auto check_side = [&](const std::vector<std::int64_t>& ids, const Support& s) {
     const std::vector<std::int64_t> known = sorted(s.site_ids);
     for (const std::int64_t id : ids) {
@@ -2683,8 +2936,8 @@ void check_correspondence(const Study& study, const Correspondence& c) {
                : "",
          path);
   };
-  check_side(c.from_sites, *from);
-  check_side(c.to_sites, *to);
+  check_side(c.from_sites, *study.find_support(c.from));
+  check_side(c.to_sites, *study.find_support(c.to));
 }
 
 void check_unused(const Study& study, const std::string& name, const std::string& path) {
@@ -2696,58 +2949,191 @@ void check_unused(const Study& study, const std::string& name, const std::string
        path);
 }
 
+void check_declarations(const Study& study) {
+  check_metadata(study.metadata, study.version);
+  std::set<std::string> names;
+  const auto claim = [&](const std::string& name, const std::string& display,
+                         const std::string& path) {
+    check_display(display, path);
+    need(names.insert(name).second, "X3",
+         quoted(name) + " names more than one support, axis, quantity, correspondence or label",
+         path);
+  };
+  for (const Support& s : study.supports) {
+    check_support_declared(s);
+    claim(s.name, s.display, support_path(s.name));
+  }
+  for (const Axis& a : study.axes) {
+    check_axis_declared(a);
+    claim(a.name, a.display, axis_path(a.name));
+  }
+  for (const Quantity& q : study.quantities) {
+    check_quantity_declared(study, q);
+    claim(q.name, q.display, quantity_path(q.name));
+  }
+  for (const Correspondence& c : study.correspondences) {
+    check_correspondence_declared(study, c);
+    claim(c.name, c.display, correspondence_path(c.name));
+  }
+  for (const RowLabel& l : study.labels) {
+    check_row_label_declared(l, study.rows.size());
+    claim(l.name, l.display, label_path(l.name));
+  }
+  for (const MeshLabel& l : study.mesh_labels) {
+    check_mesh_label_declared(study, l);
+    claim(l.name, l.display, mesh_label_path(l.name));
+  }
+  check_links_declared(study);
+  // Every quantity is in the study, so each relation is decided against all
+  // of them, whatever order they were added or read in.
+  for (const Quantity& q : study.quantities) check_relation_declared(study, q);
+  // Likewise each vector's components, in one pass over the quantities.
+  check_components(study);
+  check_attribution(study);
+}
+
 void validate(const Study& study) {
-  check_metadata(study.metadata);
+  // A study in its file is decided there, part by part. What is declared can
+  // have changed since, such as the version it is to be written for.
+  if (study.stored) study.stored->check_all();
+  if (study.stored || study.decided) {
+    check_declarations(study);
+    if (study.version == Version::V3_0) check_unmarked(study);
+    return;
+  }
+  // The counts of a changing support's quantities come from its row offsets,
+  // so the supports are decided whole before anything uses them.
+  check_metadata(study.metadata, study.version);
   check_rows(study.rows);
+  for (const Support& s : study.supports) {
+    check_support(s);
+    check_support_rows(s, study.rows.size());
+  }
+  check_declarations(study);
+  for (const Axis& a : study.axes) {
+    if (a.kind == AxisKind::Coordinates) check_coordinates(a);
+  }
+  for (const Quantity& q : study.quantities) check_values(q, quantity_path(q.name));
+  for (const Correspondence& c : study.correspondences) check_pairs(study, c);
+  for (const RowLabel& l : study.labels) check_row_codes(l);
+  for (const MeshLabel& l : study.mesh_labels) check_mesh_label(study, l);
+  check_links(study);
+  check_relations(study);
+  if (study.version == Version::V3_0) check_unmarked(study);
+}
+
+void check_unmarked_labels(const std::vector<std::string>& labels, const std::string& path) {
+  need(labels.size() <= kMaxLabels, "X11",
+       path + " has " + std::to_string(labels.size()) +
+           " categories; an unmarked gamut/2 file holds at most " + std::to_string(kMaxLabels),
+       path);
+  for (const std::string& label : labels) {
+    need(label.size() <= kMaxLabelBytes && internal::legal_netcdf_name(label), "X3",
+         path + ": the category " + quoted(label) + " needs version 3.1 of gamut/2. In a file " +
+             "for 3.0 a category has 1 to " + std::to_string(kMaxLabelBytes) + " bytes; " +
+             internal::kLegalName,
+         path);
+  }
+}
+
+void check_unmarked_counts(const ChangingCounts& c, const std::string& path) {
+  const auto most = [&](std::uint64_t n, std::size_t limit, const char* what) {
+    need(n <= limit, "X11",
+         path + " has " + count_text(n) + " " + what + "; an unmarked gamut/2 file holds at most " +
+             count_text(limit),
+         path);
+  };
+  most(c.instances, kMaxSites, "instances");
+  most(c.sites, kMaxSites, "sites");
+  most(c.rows, kMaxRows, "rows");
+  most(c.samples, kMaxValues, "sites selected over its rows");
+  most(c.cells, kMaxSites, "cells");
+  most(c.cell_refs, kMaxValues, "cell site references");
+  most(c.cell_samples, kMaxValues, "cells selected over its rows");
+}
+
+void check_unmarked_counts(const MovingCounts& c, const std::string& path) {
+  check_unmarked_counts(ChangingCounts{c.instances, c.sites, c.rows, 0, c.dimensions}, path);
+  ExtentProduct positions;
+  for (const std::uint64_t n : {c.instances, c.sites, std::uint64_t(c.dimensions)}) {
+    positions.multiply(n);
+  }
+  need(positions.fits(Version::V3_0), "X11",
+       path + ": its positions [instances, sites, dimensions] have nonzero extents multiplying "
+              "to more than " +
+           count_text(kMaxValues) + ", the most values of an unmarked gamut/2 file",
+       path);
+}
+
+void check_unmarked(const Study& study) {
+  const Metadata& m = study.metadata;
+  need(!m.version_id && m.ancestors.empty() && !m.computed_from && m.trained_on.empty(), "X2",
+       "an unmarked file has no version ids; gamut/2 has them from version 3.1 on",
+       "version_id");
+  const auto display = [](const std::string& given, const std::string& path) {
+    need(given.empty(), "X2",
+         path + " has a display name, which gamut/2 has from version 3.1 on", path);
+  };
+  check_count(study.rows.size(), kMaxRows, "rows");
   check_count(study.supports.size(), kMaxSupports, "supports");
   check_count(study.axes.size(), kMaxAxes, "axes");
   check_count(study.quantities.size(), kMaxQuantities, "quantities");
   check_count(study.correspondences.size(), kMaxCorrespondences, "correspondences");
   check_count(study.labels.size(), kMaxRowLabels, "row labels");
   check_count(study.mesh_labels.size(), kMaxMeshLabels, "mesh labels");
-
-  std::set<std::string> names;
-  const auto claim = [&](const std::string& name, const std::string& path) {
-    need(names.insert(name).second, "X3",
-         quoted(name) + " names more than one support, axis, quantity, correspondence or label",
-         path);
-  };
   for (const Support& s : study.supports) {
-    check_support(s);
-    check_support_rows(s, study.rows.size());
-    claim(s.name, support_path(s.name));
+    const std::string path = support_path(s.name);
+    display(s.display, path);
+    if (s.changing()) {
+      check_unmarked_counts(changing_counts(s), path);
+      continue;
+    }
+    if (s.moving()) check_unmarked_counts(moving_counts(s), path);
+    ChangingCounts c{0, s.site_ids.size(), 0, 0};
+    if (s.cells) {
+      c.cells = s.cells->ids.size();
+      c.cell_refs = s.cells->node_ids.size();
+    }
+    check_unmarked_counts(c, path);
   }
   for (const Axis& a : study.axes) {
-    check_axis(a);
-    claim(a.name, axis_path(a.name));
-  }
-  for (const Quantity& q : study.quantities) {
-    check_quantity(study, q);
-    claim(q.name, quantity_path(q.name));
-  }
-  for (const Correspondence& c : study.correspondences) {
-    check_correspondence(study, c);
-    claim(c.name, correspondence_path(c.name));
+    const std::string path = axis_path(a.name);
+    display(a.display, path);
+    check_count(a.size(), a.kind == AxisKind::Labels ? kMaxLabels : kMaxAxisLength,
+                "positions of " + path);
+    check_unmarked_labels(a.labels, path);
   }
   for (const RowLabel& l : study.labels) {
-    check_row_label(l, study.rows.size());
-    claim(l.name, label_path(l.name));
+    display(l.display, label_path(l.name));
+    check_unmarked_labels(l.categories, label_path(l.name));
   }
-  // Decided against the supports and cells checked above, never the rows.
   for (const MeshLabel& l : study.mesh_labels) {
-    check_mesh_label(study, l);
-    claim(l.name, mesh_label_path(l.name));
+    display(l.display, mesh_label_path(l.name));
+    check_unmarked_labels(l.categories, mesh_label_path(l.name));
   }
-  check_links(study);
-  // Every quantity is in the study, so each relation is decided against all
-  // of them, whatever order they were added or read in.
-  check_relations(study);
-  // Likewise each vector's components, in one pass over the quantities.
-  check_components(study);
-  // Each quantity and label now holds exactly what its axes need, so this
-  // counts what reading the study back would allocate.
+  for (const Correspondence& c : study.correspondences) {
+    display(c.display, correspondence_path(c.name));
+    check_count(c.from_sites.size(), kMaxSites, "pairs of " + correspondence_path(c.name));
+  }
+  for (const Quantity& q : study.quantities) {
+    display(q.display, quantity_path(q.name));
+    check_size(shape_of(study, q), quantity_path(q.name), Version::V3_0);
+    need(q.role.empty() || q.association == Association::Row, "X2",
+         quantity_path(q.name) + " is a field with an input role, which gamut/2 has from version "
+                                 "3.1 on",
+         quantity_path(q.name));
+    need(q.relation.method.size() <= kMaxUnmarkedMethodBytes, "X3",
+         quantity_path(q.name) + ": its method has " + std::to_string(q.relation.method.size()) +
+             " bytes. In a file for 3.0 it has at most " + std::to_string(kMaxUnmarkedMethodBytes) +
+             "; more needs version 3.1 of gamut/2",
+         quantity_path(q.name));
+  }
+  if (study.attribution) {
+    need(!study.attribution->model_version_id && !study.attribution->query_version_id, "X2",
+         "an unmarked prediction names no version ids of its sources", "attribution");
+  }
+  // What reading the study back would allocate.
   check_total_bytes(study, study.rows.size(), has_reasons);
-  check_attribution(study);
 }
 
 void check_replacement_rows(const Study& study, std::uint64_t rows) {
@@ -2782,6 +3168,7 @@ void check_row_limits(const Study& study, std::uint64_t rows, const std::set<std
 
 void check_row_limits(const Study& study, std::uint64_t rows, const std::set<std::string>& masked,
                       const ChangingPlan& plan) {
+  if (study.version != Version::V3_0) return;
   check_count(rows, kMaxRows, "rows");
   for (const auto& planned : plan) {
     const std::string path = support_path(planned.first);
@@ -2803,6 +3190,7 @@ void check_row_limits(const Study& study, std::uint64_t rows, const std::set<std
                            : " has no cells and is planned with them"),
            path);
       check_changing_counts(c, path);
+      check_unmarked_counts(c, path);
       continue;
     }
     // A moving support's plan grows its catalog only: the same sites and
@@ -2824,10 +3212,13 @@ void check_row_limits(const Study& study, std::uint64_t rows, const std::set<std
     positions.multiply(c.sites);
     positions.multiply(c.dimensions);
     // Past kMaxValues the product is refused (X11) before the count is read.
-    check_moving_counts({c.instances, c.sites, c.rows, positions.values(), c.dimensions}, path);
+    const MovingCounts planned_counts{c.instances, c.sites, c.rows, positions.values(),
+                                      c.dimensions};
+    check_moving_counts(planned_counts, path);
+    check_unmarked_counts(planned_counts, path);
   }
   for (const Quantity& q : study.quantities) {
-    check_size(shape_with(study, q, rows, &plan), quantity_path(q.name));
+    check_size(shape_with(study, q, rows, &plan), quantity_path(q.name), study.version);
   }
   check_bytes(total_bytes(
       study, rows, [&](const Quantity& q) { return masked.count(q.name) == 1; }, &plan));
@@ -2838,6 +3229,7 @@ void check_row_limits(const Study& study, std::uint64_t rows, const std::set<std
 void check_bytes_with(const Study& study, Piece piece, std::uint64_t n, std::size_t dimensions) {
   // A support's width prices its sites, so it is decided before any count.
   if (piece == Piece::Support) check_dimensions(dimensions, "");
+  if (study.version != Version::V3_0) return;
   const std::uint64_t held = total_bytes(study, study.rows.size(), has_reasons);
   const PieceBytes each = piece_bytes(piece, dimensions);
   check_bytes(held);
@@ -2851,7 +3243,8 @@ void check_bytes_with(const Study& study, Piece piece, std::uint64_t n, std::siz
 
 void check_bytes_with(const Study& study, const ChangingCounts& c, const std::string& path) {
   check_changing_counts(c, path);
-  // Within its limits the support's bytes, cells included, are below 2^32.
+  if (study.version == Version::V3_0) check_unmarked_counts(c, path);
+  // Within those limits the support's bytes, cells included, are below 2^32.
   const std::uint64_t cells =
       c.has_cells ? changing_cell_bytes(c.cells, c.cell_refs, c.instances, c.rows) : 0;
   check_selecting_room(study, c.rows,
@@ -2860,7 +3253,8 @@ void check_bytes_with(const Study& study, const ChangingCounts& c, const std::st
 
 void check_moving_bytes_with(const Study& study, const MovingCounts& c, const std::string& path) {
   check_moving_counts(c, path);
-  // Within its limits the support's bytes are below 2^32: no overflow.
+  if (study.version == Version::V3_0) check_unmarked_counts(c, path);
+  // Within those limits the support's bytes are below 2^32: no overflow.
   check_selecting_room(study, c.rows, moving_bytes(c.instances, c.sites, c.rows, c.dimensions),
                        path);
 }
@@ -2880,7 +3274,7 @@ void check_adding(const Study& study, const Support& s, SupportKind kind, const 
            (kind == SupportKind::Moving ? "moving" : "changing") + " one",
        path);
   check_unused(study, s.name, path);
-  check_count(study.supports.size() + 1, kMaxSupports, "supports");
+  check_room_for(study, study.supports.size(), kMaxSupports, "supports");
 }
 
 // The support `s`, decided apart from its group, joins `study` once its
@@ -2940,29 +3334,63 @@ void check_catalog_bytes_with(const Study& study, const CatalogCounts& c, const 
                        catalog_bytes(c.instances, c.sites, c.selectors, c.dimensions), path);
 }
 
+// The values of a quantity on their way into the study's file.
+struct QuantitySupply::Spooled {
+  std::shared_ptr<Spool> spool;
+  std::vector<hsize_t> shape;
+  std::variant<std::unique_ptr<SpoolWriter<double>>, std::unique_ptr<SpoolWriter<float>>,
+               std::unique_ptr<SpoolWriter<std::int64_t>>>
+      values;
+  std::unique_ptr<SpoolWriter<std::uint8_t>> codes;   // from the first missing value on
+};
+
+namespace {
+// A smaller quantity stays in memory until the study is written.
+const std::uint64_t kSpooledBytes = std::uint64_t(1) << 20;
+}  // namespace
+
+QuantitySupply::~QuantitySupply() = default;
+QuantitySupply::QuantitySupply(QuantitySupply&&) noexcept = default;
+QuantitySupply& QuantitySupply::operator=(QuantitySupply&&) noexcept = default;
+
 QuantitySupply::QuantitySupply(const Study& study, Quantity q)
-    : q_(std::move(q)), path_(quantity_path(q_.name)) {
-  // check_quantity_shape bounds it by kMaxValues.
+    : q_(std::move(q)), path_(quantity_path(q_.name)), version_(study.version) {
   shape_ = check_joins(study, others_);
+  const DType dtype = q_.values.dtype();
+  if (!study.spool || shape_.size.values() < kSpooledBytes / dtype_size(dtype)) return;
+  spooled_ = std::make_unique<Spooled>();
+  spooled_->spool = spool_for(study);
+  for (const Dimension& d : shape_.dims) spooled_->shape.push_back(d.extent);
+  q_.values.visit([&](const auto& none) {
+    using T = typename std::decay_t<decltype(none)>::value_type;
+    spooled_->values =
+        std::make_unique<SpoolWriter<T>>(spooled_->spool, q_.name, dtype, spooled_->shape);
+  });
+}
+
+std::size_t QuantitySupply::written() const {
+  if (!spooled_) return q_.values.size();
+  return std::visit([](const auto& writer) { return writer->written(); }, spooled_->values);
 }
 
 QuantityShape QuantitySupply::check_joins(const Study& study, std::uint64_t& others) const {
   check_unused(study, q_.name, path_);
-  check_count(study.quantities.size() + 1, kMaxQuantities, "quantities");
+  check_room_for(study, study.quantities.size(), kMaxQuantities, "quantities");
   QuantityShape shape = check_quantity_shape(study, q_);
   // With the reasons supplied so far: none at the declaration, all of them
   // when it joins the study.
   check_declaration(q_, q_.role, q_.lower, q_.upper);
   if (!q_.component.empty()) check_components(study, &q_);
-  const std::uint64_t held = total_bytes(study, study.rows.size(), has_reasons);
-  check_bytes(held + quantity_bytes(shape.size.values(), q_.values.dtype(), has_reasons(q_)));
-  others = held;
+  if (study.version == Version::V3_0) {
+    others = total_bytes(study, study.rows.size(), has_reasons);
+    check_bytes(others + quantity_bytes(shape.size.values(), q_.values.dtype(), has_reasons(q_)));
+  }
   return shape;
 }
 
 void QuantitySupply::check_room(std::size_t n) const {
   const std::size_t at = written();
-  // at <= expected(), and both are at most kMaxValues.
+  // at <= expected(), so nothing overflows.
   if (n > expected() - at) {
     throw Error("X5",
                 path_ + ": values " + std::to_string(at) + " to " + std::to_string(at + n - 1) +
@@ -3005,8 +3433,8 @@ template <class T>
 void QuantitySupply::append_as(const T* values, std::size_t n, const std::uint8_t* reasons) {
   // The declared type, decided before any value is read: a block of another
   // type is never converted into it.
-  std::vector<T>* out = q_.values.as<T>();
-  if (out == nullptr) {
+  Array<T>* held = q_.values.as<T>();
+  if (held == nullptr) {
     throw Error("", quoted(q_.name) + " is declared with " + dtype_name(q_.values.dtype()) +
                         " values and is given " + dtype_name(value_dtype<T>()) +
                         " values; values are never converted");
@@ -3022,27 +3450,44 @@ void QuantitySupply::append_as(const T* values, std::size_t n, const std::uint8_
     check_value(values[k], code, at + k, path_);
     missing = missing || code != kPresent;
   }
+  if (spooled_) {
+    Spooled& s = *spooled_;
+    if (s.codes) s.codes->need_whole();
+    if (missing && !s.codes) {
+      s.codes = std::make_unique<SpoolWriter<std::uint8_t>>(s.spool, "gamut_reason_" + q_.name,
+                                                            DType::UInt8, s.shape);
+      s.codes->append_same(kPresent, at);
+    }
+    std::get<std::unique_ptr<SpoolWriter<T>>>(s.values)->append(values, n);
+    if (s.codes && reasons == nullptr) s.codes->append_same(kPresent, n);
+    if (s.codes && reasons != nullptr) s.codes->append(reasons, n);
+    return;
+  }
   // The first missing value starts the plane, a code of 0 for each value
   // before it, once the study can hold it; explicit zeros alone never do.
   // An int64 value is never missing, so an int64 quantity never starts one.
   const bool start = missing && q_.reasons.empty();
   std::vector<std::uint8_t> started;
   if (start) {
-    check_bytes(others_ + quantity_bytes(expected(), value_dtype<T>(), true));
+    if (version_ == Version::V3_0) {
+      check_bytes(others_ + quantity_bytes(expected(), value_dtype<T>(), true));
+    }
     started.reserve(expected());
     started.assign(at, kPresent);
   }
+  std::vector<T>* out = &held->edit();
   // Delay the reservation until the first block and its counts have
   // passed. After this point neither vector needs to allocate.
   if (at == 0) out->reserve(expected());
-  if (start) q_.reasons.swap(started);
+  if (start) q_.reasons.edit().swap(started);
   out->insert(out->end(), values, values + n);
   // Starting a plane in the first block has no prefix of present codes.
   if (!start && q_.reasons.empty()) return;
+  std::vector<std::uint8_t>& codes = q_.reasons.edit();
   if (reasons == nullptr) {
-    q_.reasons.insert(q_.reasons.end(), n, kPresent);
+    codes.insert(codes.end(), n, kPresent);
   } else {
-    q_.reasons.insert(q_.reasons.end(), reasons, reasons + n);
+    codes.insert(codes.end(), reasons, reasons + n);
   }
 }
 
@@ -3053,6 +3498,10 @@ void QuantitySupply::add_to(Study& study) {
                     std::to_string(expected()) + " values are written; the next is value " +
                     std::to_string(written()),
                 path_);
+  }
+  if (spooled_) {
+    std::visit([&](const auto& writer) { q_.values = writer->array(); }, spooled_->values);
+    if (spooled_->codes) q_.reasons = spooled_->codes->array();
   }
   // Decided against `study` as it is now, not as it was at the declaration,
   // and as check_quantity decides a quantity: the shape again, then the
@@ -3065,6 +3514,10 @@ void QuantitySupply::add_to(Study& study) {
   static_assert(std::is_nothrow_move_constructible<Quantity>::value,
                 "a supplied quantity moves into its study without throwing");
   study.quantities.push_back(std::move(q_));
+  if (spooled_) {
+    std::visit([](const auto& writer) { writer->keep(); }, spooled_->values);
+    if (spooled_->codes) spooled_->codes->keep();
+  }
 }
 
 }  // namespace exchange

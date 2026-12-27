@@ -26,6 +26,9 @@ std::string marking_notice(const Schema& s, const std::string& path);
 // the calling thread.  A file is its file_id, or for a file evaluated from a
 // model the model file's, or its path when it has neither.
 void marking_opened(const Schema& s, const std::string& path);
+// The same for a gamut/2 file.
+void marking_opened(const std::string& marking, const std::string& file_id,
+                    const std::string& path);
 
 // Gives the notices queued during one call to the sink.  A C entry point
 // that can open a file holds one, declared before its lock, so delivery

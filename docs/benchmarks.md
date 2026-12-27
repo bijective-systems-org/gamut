@@ -9,7 +9,7 @@ support.
 
 All results on this page are historical. They were measured with Gamut
 1.0.0.dev0 and 1.1.0, at the source commit given above each table. This
-page has no measurements of Gamut 3.0.
+page has no measurements of Gamut 3.
 
 HDF5 and netCDF-4 are Gamut's foundations. The matched h5py baseline below
 reads the **same Gamut file**, with identical arrays, chunks and filters.
@@ -22,10 +22,10 @@ AirfRANS results predate the format's change of name, and the writer at
 that commit identified its file as `mestra/1`. The labels were later
 changed to Gamut without repeating the measurements.
 
-A `gamut/2` file stores its values uncompressed and is written and read
-whole, within the limits of its specification, so these partial-read and
-size results do not apply to it. To choose between the formats, see
-[exchanging studies](guide/exchange.md).
+These results do not apply to `gamut/2` files. The guide to
+[studies larger than memory](guide/large-studies.md#what-it-costs) has
+measurements of one large `gamut/2` study. To choose between the formats,
+see [exchanging studies](guide/exchange.md).
 
 ## Native simulation formats — 20 October 2026
 

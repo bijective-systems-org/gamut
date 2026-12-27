@@ -58,22 +58,24 @@ or [write your first study](#first-file).
 
 ## Which format fits the study?
 
-Gamut 3.0 includes both formats in one installation.
+Gamut 3 includes both formats in one installation.
 
 - Use [`gamut/1`](https://github.com/bijective-systems-org/gamut/blob/main/SPEC.md) for run tables and studies with up to one mesh
-  per run. This is the default. It supports appending rows, compression
-  and reading selected parts of large fields.
+  per run. This is the default and stays so. It supports appending rows to a
+  file in place, selecting runs by a condition, evaluating a model from its
+  file and conversion from and to VTK.
 - Choose [`gamut/2`](https://github.com/bijective-systems-org/gamut/blob/main/formats/gamut2/README.md) to put several
   supports on a row. A pressure field can live on wing cells, a temperature
   field on probe sites and a spectrum on a frequency axis without a mesh.
   A model can take fields and scalars together. A prediction records the
-  model and query revisions its producer names.
+  model and query revisions its producer names. Studies
+  [larger than memory](https://bijective-systems-org.github.io/gamut/guide/large-studies.html)
+  are written and read a part at a time.
 
 Both formats carry units and distribution markings. Applications convert
-units and decide how to handle a marking. Gamut 3.0 reads a `gamut/2`
-study into memory and stores it uncompressed. Check the
-[limits](https://github.com/bijective-systems-org/gamut/blob/main/formats/gamut2/SPEC.md#5-limits) before choosing it for
-large campaigns. Opening a file leaves its format unchanged.
+units and decide how to handle a marking. Opening a file leaves its format
+unchanged. Gamut 3.0 does not open the `gamut/2` files that Gamut 3.1 writes
+by default. Pass `for_reader="3.0"` to write one that it opens.
 
 ## First file
 

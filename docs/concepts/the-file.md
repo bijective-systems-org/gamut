@@ -55,9 +55,9 @@ or int64 for counts. A writer may round a result's mantissa to
 fewer bits, recording how many it kept as netCDF-C does for the same
 algorithm; it is off by default.
 
-A `gamut/2` file is stored differently: its values are uncompressed and
-it is written and read whole, so rows are added by writing a new file
-([exchanging studies](../guide/exchange.md)).
+A `gamut/2` file of version 3.1 is stored in the same way, at gzip level 4,
+with a checksum for each chunk. Rows and results are added by writing a new
+file ([exchanging studies](../guide/exchange.md)).
 
 ## When a write fails
 

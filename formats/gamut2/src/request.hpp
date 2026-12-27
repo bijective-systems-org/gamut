@@ -25,6 +25,7 @@ namespace exchange {
 // contract handle keeps it apart. Nothing else of the operations than their
 // bindings is read.
 struct ContractView {
+  // The layout holds the version id in either case.
   ContractView(const Study& l, const std::string& id, std::int64_t revision,
                const std::map<std::string, Operation>& ops)
       : layout(l), model_id(id), model_revision(revision), operations(ops) {}
@@ -117,6 +118,9 @@ class Request {
     std::int64_t query_revision = 0;
     std::string result_id;
     std::int64_t result_revision = 0;
+    // Of a source that has one.
+    std::optional<std::string> model_version_id = std::nullopt;
+    std::optional<std::string> query_version_id = std::nullopt;
   };
 
   // The request to apply `model` to `rows` of `query`, both valid as
@@ -124,9 +128,16 @@ class Request {
   // `result_revision`. The result's identity is decided first: legal (X10)
   // and neither the model's file_id nor the query's (P5); then the request,
   // as select_inputs decides it, its results' size included (X11). No
-  // result's values are sized here.
+  // result's values are sized here. With `strict`, a difference that
+  // remarks() would report is refused (P2).
   Request(const ContractView& model, const Study& query, const std::vector<std::int64_t>& rows,
-          const std::string& result_id, std::int64_t result_revision);
+          const std::string& result_id, std::int64_t result_revision, bool strict = false);
+
+  // What the query says that the request does not use, a sentence each: a
+  // constant with another value than the model's, or a support or axis that
+  // only results use and that is not the model's; then how many of the
+  // requested rows its status label gives each category.
+  const std::vector<std::string>& remarks() const { return remarks_; }
 
   const Identity& identity() const { return identity_; }
   const Bindings& operations() const { return operations_; }
@@ -166,6 +177,7 @@ class Request {
   Study results_;
   // Each result's shape for the request's rows, beside results_.quantities.
   std::vector<QuantityShape> shapes_;
+  std::vector<std::string> remarks_;
 };
 
 }  // namespace exchange

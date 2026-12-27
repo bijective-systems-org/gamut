@@ -46,11 +46,13 @@ findings to a script. Readers make the checks a read needs on what they
 read, within the limits in [files from outside](../security.md).
 
 For a `gamut/2` file, `gamut validate` selects the reader the root
-declares and opens the file with it. The open reads the whole file, checks
-it against the
+declares and checks every value of the file against the
 [`gamut/2` rules](https://github.com/bijective-systems-org/gamut/blob/main/formats/gamut2/SPEC.md#4-rules)
 and stops at the first refusal. A corrected file can therefore meet
-another. The open calls of the exchange interfaces make the same checks.
+another. Opening a study in a program checks what the file declares, and each
+value is checked
+[before it is returned](../guide/large-studies.md#read-without-loading).
+`Study.validate` and `check="all"` make every check.
 Opening a model contract does not run it.
 
 ## Versions
@@ -62,8 +64,10 @@ a file that uses a later addition stays readable; `validate` reports it
 (W5). A change that
 would make an existing file mean something else needs a different format
 marker, and a reader refuses a marker it does not know, naming it.
-`gamut/2` takes no additions. Its reader refuses anything its
-specification does not define.
+`gamut/2` grows by numbered versions. A file that uses something added after
+version 3.0 carries a marker that names the version it needs, such as
+`NEEDS_GAMUT_3.1_OR_LATER`, and an older reader refuses it. Nothing is
+ignored: a reader refuses anything that the file's version does not define.
 
 The version of the format is not the version of the libraries: Gamut 2
 writes and reads `gamut/1` files, the same files Gamut 1 wrote. Gamut 3
@@ -71,6 +75,7 @@ still does so by default. It also writes and reads `gamut/2` through
 separate interfaces that name that format. Neither reader opens the
 other's files, and files from the earlier `gamut-draft/2` prototype are
 refused. `gamut info` and `gamut validate` select the reader for either
-format. For at least two years
-after the 3.0 release, every `gamut/2` file Gamut writes must still open
-in the 3.0 reader ([exchanging studies](../guide/exchange.md)).
+format. Every 3.x release reads all versions of `gamut/2` before it, and
+later major releases do so for at least two years after the last release that
+writes a version. `for_reader="3.0"` writes a file that Gamut 3.0 opens
+([exchanging studies](../guide/exchange.md)).

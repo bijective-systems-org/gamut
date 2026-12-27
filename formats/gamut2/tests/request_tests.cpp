@@ -28,6 +28,7 @@
 #include "scratch_dir.hpp"
 #include "study.hpp"
 #include "types.hpp"
+#include "for_reader.hpp"
 
 namespace {
 
@@ -290,8 +291,8 @@ void test_selection() {
   const ex::Contract model = duct();
   ex::Study query = runs();
   // Equivalent coordinates select the contract's original bit pattern.
-  item(query.axes, "station").coordinates[0] = -0.0;
-  item(query.supports, "inlet").points[0] = -0.0;
+  item(query.axes, "station").coordinates.edit()[0] = -0.0;
+  item(query.supports, "inlet").points.edit()[0] = -0.0;
   CHECK(outcome([&] { ex::validate_contract(model); }) == "ok");
   CHECK(outcome([&] { ex::validate(query); }) == "ok");
   ex::Study in;
@@ -354,7 +355,7 @@ void test_results_ignored() {
   CHECK(prepared([](ex::Study& q) {
           ex::Quantity outflow = field("outflow", "K", ex::Association::Node, "inlet");
           outflow.values = std::vector<double>(12, kNan);
-          outflow.reasons.assign(12, ex::kUnspecified);
+          outflow.reasons.edit().assign(12, ex::kUnspecified);
           q.quantities.push_back(outflow);
         }) == "ok");
 }
@@ -390,10 +391,10 @@ void test_geometry() {
         "P2");
   CHECK(prepared([](ex::Study& q) { item(q.supports, "inlet").site_ids = {12, 11, 10}; }) ==
         "P2");
-  CHECK(prepared([](ex::Study& q) { item(q.supports, "inlet").points[3] = 1.5; }) == "P2");
+  CHECK(prepared([](ex::Study& q) { item(q.supports, "inlet").points.edit()[3] = 1.5; }) == "P2");
   CHECK(prepared([](ex::Study& q) { item(q.supports, "inlet").units = "mm"; }) == "P2");
   // Points compare by number: 0 and -0 are one position.
-  CHECK(prepared([](ex::Study& q) { item(q.supports, "inlet").points[0] = -0.0; }) == "ok");
+  CHECK(prepared([](ex::Study& q) { item(q.supports, "inlet").points.edit()[0] = -0.0; }) == "ok");
   // The same sites at the same points under another name, and the same
   // positions on another axis, are other inputs.
   CHECK(prepared([](ex::Study& q) { item(q.quantities, "inflow").support = "probe"; }) == "P2");
@@ -419,7 +420,7 @@ void test_declarations() {
   CHECK(prepared([](ex::Study& q) {
           ex::Quantity& inflow = item(q.quantities, "inflow");
           inflow.values = std::vector<double>(12, 1.0);
-          inflow.reasons.clear();
+          inflow.reasons.edit().clear();
         }) == "P2");
   CHECK(prepared([](ex::Study& q) { item(q.quantities, "load").units = "kN"; }) == "P2");
   CHECK(prepared([](ex::Study& q) { drop(q.quantities, "wall_t"); }) == "P2");
@@ -480,8 +481,8 @@ ex::Study flow_runs(std::size_t rows) {
   ex::Study s;
   s.metadata.file_id = "flow-runs";
   s.metadata.revision = 1;
-  s.rows.resize(rows);
-  std::iota(s.rows.begin(), s.rows.end(), std::int64_t(0));
+  s.rows.edit().resize(rows);
+  std::iota(s.rows.edit().begin(), s.rows.edit().end(), std::int64_t(0));
   ex::Quantity pressure = quantity("pressure", "Pa");
   std::vector<double> values(rows);
   std::iota(values.begin(), values.end(), 1e5);
@@ -512,6 +513,7 @@ void test_scalar_only() {
 // the rows and the other quantities take over the total; 14 rows fit, and
 // the request holds the result's declaration, never 14 x 2^24 values.
 void test_result_limits() {
+  const gamut_test::Writing old("3.0");
   ex::Contract model = flow_fit();
   ex::Axis bins;
   bins.name = "bins";
@@ -757,7 +759,7 @@ void test_prediction_refused() {
         "P7");
   CHECK(predicted([](ex::Study& s) {
           ex::Quantity& d = item(s.quantities, "deflection");
-          (*d.values.as<double>())[0] = kNan;
+          (*d.values.as<double>()).edit()[0] = kNan;
           d.reasons = {ex::kFailed, 0, 0, 0};
         }) == "P7");
 
@@ -1166,9 +1168,12 @@ void test_c_prediction() {
   // Read back: what the core makes of the same answers, the identity, and
   // the sources and bindings without the contract's numbers.
   CHECK(outcome([&] {
-          if (!ex::same_study(ex::read_study(path), duct_prediction(r))) {
-            throw gamut_core::Error("", "another study");
-          }
+          const ex::Study read = ex::read_study(path);
+          // The versions of its sources, which their files gave them.
+          ex::Study want = duct_prediction(r);
+          want.attribution->model_version_id = read.attribution->model_version_id;
+          want.attribution->query_version_id = read.attribution->query_version_id;
+          if (!ex::same_study(read, want)) throw gamut_core::Error("", "another study");
         }) == "ok");
   gamut_exchange* opened = nullptr;
   CHECK(gamut_exchange_open(path.c_str(), &opened, &err) == 0);

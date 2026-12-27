@@ -23,6 +23,7 @@
 #include <gamut/exchange.hpp>
 
 #include "scratch_dir.hpp"
+#include "for_reader.hpp"
 
 namespace {
 
@@ -983,6 +984,124 @@ void test_contract_request() {
   CHECK(refused([&] { prediction.set_text("title", "edited"); }) == "P7");
 }
 
+// What version 3.1 added: options, names for people, values and geometry
+// supplied in parts, reading without loading, results added later, remarks
+// on a request, and a file written again.
+void test_version_3_1() {
+  const gamut_test::ScratchDir dir("exchange_header_3_1");
+  const std::string path = dir.file("parts.gamut");
+  gx::Options quick;
+  quick.compression = 1;
+  gx::Study s = gx::Study::at(path, quick);
+  s.set_text("file_id", "parts");
+  s.set_revision(1);
+  s.set_rows({5, 9});
+  s.add_row_label<int32_t>("status", "status", {"converged", "stopped, limit (k-omega SST)"}, {0, 1});
+  s.add_typed_quantity<double>("lift_to_drag", "1", {2}, {10.0, 12.0});
+  s.set_display_name("lift_to_drag", "L/D");
+  CHECK(s.display_name("lift_to_drag") == std::optional<std::string>("L/D"));
+  CHECK(!s.display_name("status"));
+  CHECK(refused([&] { s.set_display_name("lift_to_drag", "a\nb"); }) == "X3");
+  // Two meshes of their own: a triangle, and two points without cells.
+  const auto mesh = [](size_t k) {
+    gx::Geometry g;
+    if (k == 0) {
+      g.site_ids = {7, 8, 9};
+      g.points = {0, 0, 1, 0, 0, 1};
+      g.cells = gx::Cells{{4}, {5}, {0, 3}, {7, 8, 9}};
+    } else {
+      g.site_ids = {7, 1};
+      g.points = {5, 5, 6, 6};
+    }
+    return g;
+  };
+  CHECK(refused([&] {
+          s.add_changing_support_in_parts("mesh", "m", 2, {20, 30}, {3, 3}, mesh, {1, 0}, {1, 0}, 3);
+        }) == "X13");
+  CHECK(s.count(GAMUT_EXCHANGE_SUPPORTS) == 0);
+  s.add_changing_support_in_parts("mesh", "m", 2, {20, 30}, {3, 2}, mesh, {1, 0}, {1, 0}, 3);
+  s.add_moving_support_in_parts("wing", "m", 1, {0, 1}, {3, 4},
+                                [](size_t k) { return std::vector<double>{0.5, 1.5 + static_cast<double>(k)}; },
+                                {0, 1});
+  int given = 0;
+  s.add_quantity_in_parts<float>("p", "Pa", [&](std::vector<float>& values, std::vector<uint8_t>& reasons) {
+    if (given == 5) return false;
+    values.push_back(given == 3 ? std::numeric_limits<float>::quiet_NaN() : static_cast<float>(given));
+    reasons.push_back(given == 3 ? GAMUT_EXCHANGE_FAILED : 0);
+    ++given;
+    return true;
+  }, {}, "mesh", GAMUT_EXCHANGE_SITE_VALUES);
+  s.create(path);
+
+  gx::Options all;
+  all.check = "all";
+  CHECK(gx::open(path, all).checked());
+  gx::Study read = gx::open(path);
+  CHECK(!read.checked() && read.text("format_version") == std::optional<std::string>("3.1"));
+  CHECK(read.row_instances("mesh", {9, 5}) == (std::vector<int64_t>{20, 30}));
+  const gx::Geometry g = read.geometry("mesh", 20);
+  CHECK(g.instance == std::optional<int64_t>(20) && g.site_ids == (std::vector<int64_t>{7, 8, 9}));
+  CHECK(g.cells && g.cells->offsets == (std::vector<int64_t>{0, 3}) && g.cells->ids.at(0) == 4);
+  CHECK(read.geometry("wing", 1).points == (std::vector<double>{0.5, 2.5}));
+  CHECK(!read.geometry("wing", 1).cells);
+  CHECK(refused([&] { read.geometry("mesh", 21); }) == "X13");
+  const gx::ChangingBlock<float> p = read.changing_block<float>("p", "mesh", {5, 9});
+  CHECK(p.n_missing == 1 && p.values.at(4) == 4.0f && p.reasons.at(3) == GAMUT_EXCHANGE_FAILED);
+  CHECK(read.row_label("status").categories.at(1) == "stopped, limit (k-omega SST)");
+  read.validate();
+  CHECK(read.checked());
+
+  // The value that failed arrives later, with a new quantity.
+  gx::Study late;
+  late.set_text("computed_from_version_id", read.text("version_id"));
+  late.set_rows({9});
+  late.add_changing_support("mesh", "m", 2, {20}, {0, 3}, {7, 8, 9}, {0, 0, 1, 0, 0, 1}, {0});
+  late.set_changing_cells("mesh", {0, 1}, {4}, {5}, {0, 3}, {7, 8, 9});
+  late.add_typed_quantity<float>("p", "Pa", {3}, {2.0f, 33.0f, 4.0f}, {}, "mesh");
+  late.add_typed_quantity<double>("drag", "N", {1}, {0.5});
+  const std::string second = dir.file("second.gamut");
+  CHECK(refused([&] { read.add_results(late, 2, second); }) == "R5");   // no reason for row 5
+  const gx::Added added = read.add_results(late, 2, second, false, GAMUT_EXCHANGE_NOT_OBSERVED, {{9, "converged"}});
+  CHECK(added.values == 2 && added.repeated == 2);
+  const gx::Study whole = gx::open(second);
+  CHECK(whole.changing_block<float>("p", "mesh", {9}).values == (std::vector<float>{2.0f, 33.0f, 4.0f}));
+  CHECK(std::get<std::vector<int32_t>>(whole.row_label("status").codes) == (std::vector<int32_t>{0, 0}));
+  CHECK(whole.text("ancestor_version_ids") == read.text("version_id"));
+
+  // Written again for a reader of version 3.0, which cannot hold this status.
+  gx::Options old;
+  old.for_reader = "3.0";
+  CHECK(refused([&] { gx::repack(second, dir.file("old.gamut"), {}, old); }) == "X3");
+  gx::Study plain;
+  plain.set_rows({1});
+  plain.add_typed_quantity<double>("p", "Pa", {1}, {1.5});
+  plain.create(dir.file("plain.gamut"));
+  gx::repack(dir.file("plain.gamut"), dir.file("old.gamut"), {}, old);
+  CHECK(gx::open(dir.file("old.gamut")).text("format_version") == std::optional<std::string>("3.0"));
+  gx::Options wrong;
+  wrong.compression = 10;
+  CHECK(refused([&] { plain.create(dir.file("x.gamut"), wrong); }) == "error");
+
+  // A model of another reference area than the query's.
+  gx::Study layout;
+  layout.add_constant<double>("area", "m2", 2.0);
+  layout.add_typed_quantity<double>("mach", "1", {0}, {});
+  layout.declare_input("mach", "condition", 0.0, 1.0);
+  layout.add_typed_quantity<double>("cl", "1", {0}, {});
+  layout.create_contract("model", 1, {{"m", "example/1", {"mach"}, {{"cl", "y"}}}}, dir.file("model.gamut"));
+  gx::Study query;
+  query.set_text("file_id", "query");
+  query.set_revision(1);
+  query.set_rows({1});
+  query.add_constant<double>("area", "m2", 3.0);
+  query.add_typed_quantity<double>("mach", "1", {1}, {0.5});
+  const gx::Contract model = gx::open_contract(dir.file("model.gamut"));
+  CHECK(model.prepare_request(query, {1}, "answer", 1).remarks().size() == 1);
+  gx::Options strict;
+  strict.strict = true;
+  CHECK(refused([&] { model.prepare_request(query, {1}, "answer", 1, strict); }) == "P2");
+}
+
 }  // namespace
 
 int main() {
@@ -994,6 +1113,7 @@ int main() {
     test_declarations();
     test_mesh_labels();
     test_contract_request();
+    test_version_3_1();
   } catch (const std::exception& e) {
     ++g_failures;
     std::fprintf(stderr, "unexpected exception: %s\n", e.what());

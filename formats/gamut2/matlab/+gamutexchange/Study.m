@@ -21,6 +21,8 @@ classdef Study < handle
     properties (Access = private, Transient)
         Own = []     % the handle of a study this object owns; [] for a view
         Owner = []   % the contract or request a view reads
+        Written = 0  % values of the quantity being written in parts
+        RowSize = []  % and the size of one row of it
     end
 
     properties (Dependent, Hidden, GetAccess = {?gamutexchange.Study, ?gamutexchange.Contract}, ...
@@ -69,9 +71,17 @@ classdef Study < handle
         % study as it was.
 
         function setText(s, key, value)
-            %SETTEXT file_id, title, license, source, references, note or
-            %   marking; value [] removes the key.
+            %SETTEXT file_id, title, license, source, references, note,
+            %   marking, computed_from_version_id or, on a model's layout,
+            %   trained_on_version_ids; value [] removes the key.
             gamutexchange_mex('set_text', s.Handle, key, value);
+        end
+
+        function setDisplayName(s, name, display)
+            %SETDISPLAYNAME A name for people, such as 'L/D', for the
+            %   support, axis, quantity, label or correspondence name;
+            %   display [] removes it.
+            gamutexchange_mex('set_display_name', s.Handle, name, display);
         end
 
         function setNotes(s, notes)
@@ -187,6 +197,103 @@ classdef Study < handle
                 p.Results.axes, support, p.Results.reasons);
         end
 
+        function n = beginQuantity(s, name, units, class, varargin)
+            %BEGINQUANTITY A quantity written a part at a time, for one
+            %   larger than memory: class is 'double', 'single' or 'int64',
+            %   and 'axes' and 'support' are as for addTypedQuantity, with
+            %   'cells', true for a cell field. n is the number of values it
+            %   has. Give them in order with writeValues, the rows first,
+            %   then finishQuantity. Until then the study takes no other call.
+            p = inputParser;
+            p.addParameter('axes', {});
+            p.addParameter('support', '');
+            p.addParameter('cells', false);
+            p.parse(varargin{:});
+            [n, s.RowSize] = gamutexchange_mex('begin_quantity', s.Handle, name, units, class, ...
+                p.Results.axes, p.Results.support, p.Results.cells);
+            s.Written = 0;
+        end
+
+        function writeValues(s, values, reasons)
+            %WRITEVALUES The next values of the quantity begun: some whole
+            %   rows in the arrangement of addTypedQuantity, such as k x
+            %   sites x axes, or one row, sites x axes (on a changing
+            %   support samples in place of rows and sites), or any number
+            %   of values as a vector, the last axis fastest. reasons is a
+            %   uint8 code for each when any is missing.
+            if nargin < 3, reasons = []; end
+            if ~isvector(values) && ~isempty(values)
+                given = size(values);
+                row = s.RowSize(1:max([0, find(s.RowSize ~= 1, 1, 'last')]));
+                one = given(1:find(given ~= 1, 1, 'last'));
+                if ~isequal(one, row) && ~isequal(one(2:end), row)
+                    error('gamutexchange:usage', ['a part of size %s given; it is whole rows, ' ...
+                        'k x %s, or one row of that size, or a vector; nothing is reshaped'], ...
+                        strjoin(string(given), ' x '), strjoin(string(s.RowSize), ' x '));
+                end
+                if mod(s.Written, prod(s.RowSize)) ~= 0
+                    error('gamutexchange:usage', ['rows are given where %d values of a row ' ...
+                        'are written; finish it with a vector first'], mod(s.Written, prod(s.RowSize)));
+                end
+            end
+            s.Written = s.Written + gamutexchange_mex('write_values', s.Handle, s.Written, values, reasons);
+        end
+
+        function finishQuantity(s)
+            %FINISHQUANTITY Adds the quantity once all its values are given.
+            gamutexchange_mex('finish_quantity', s.Handle);
+        end
+
+        function discardQuantity(s)
+            %DISCARDQUANTITY Drops the quantity begun.
+            gamutexchange_mex('discard_quantity', s.Handle);
+        end
+
+        function beginMovingSupport(s, name, units, dimensions, instanceIds, siteIds, selectors, group)
+            %BEGINMOVINGSUPPORT A moving support whose positions are given an
+            %   instance at a time with writeInstance, for geometry larger
+            %   than memory; the rest is as for addMovingSupport.
+            if nargin < 8, group = []; end
+            gamutexchange_mex('begin_moving_support', s.Handle, name, units, dimensions, ...
+                instanceIds, siteIds, selectors, group);
+        end
+
+        function beginChangingSupport(s, name, units, dimensions, instanceIds, siteCounts, selectors, varargin)
+            %BEGINCHANGINGSUPPORT A changing support given an instance at a
+            %   time with writeInstance: siteCounts holds the sites of each
+            %   instance (int64). For a support with cells give 'cellCounts',
+            %   the cells of each, and 'nodeIdCount', the node IDs of all
+            %   cells together. 'group' as for addMovingSupport.
+            p = inputParser;
+            p.addParameter('cellCounts', []);
+            p.addParameter('nodeIdCount', 0);
+            p.addParameter('group', []);
+            p.parse(varargin{:});
+            gamutexchange_mex('begin_changing_support', s.Handle, name, units, dimensions, ...
+                instanceIds, siteCounts, p.Results.cellCounts, p.Results.nodeIdCount, selectors, ...
+                p.Results.group);
+        end
+
+        function writeInstance(s, instanceId, points, siteIds, cells)
+            %WRITEINSTANCE The next instance of the support begun, in the
+            %   order of its instance IDs: points, sites x dimensions, and on
+            %   a changing support the siteIds and the cells, a struct of
+            %   ids, types, offsets from 0 and nodeIds, or [] for none.
+            if nargin < 4, siteIds = []; end
+            if nargin < 5, cells = []; end
+            gamutexchange_mex('write_instance', s.Handle, instanceId, siteIds, points, cells);
+        end
+
+        function finishSupport(s)
+            %FINISHSUPPORT Adds the support once every instance is given.
+            gamutexchange_mex('finish_support', s.Handle);
+        end
+
+        function discardSupport(s)
+            %DISCARDSUPPORT Drops the support begun.
+            gamutexchange_mex('discard_support', s.Handle);
+        end
+
         function addConstant(s, name, units, value)
             %ADDCONSTANT One value for the whole study, double, single or
             %   int64, kept bit for bit.
@@ -263,23 +370,72 @@ classdef Study < handle
         % --- new files -----------------------------------------------------
         % Each publishes a new file and never replaces one. It returns the
         % library's notice after publication: '' or a cleanup notice
-        % beginning 'published; '. A refusal publishes nothing.
+        % beginning 'published; '. A refusal publishes nothing. Each takes
+        % the options 'forReader', '3.0' to write a file that Gamut 3.0
+        % opens, 'compression', the gzip level 0 to 9, 4 unless given, and
+        % 'shuffle', true or false.
 
-        function notice = create(s, path)
-            notice = gamutexchange_mex('create', s.Handle, path);
+        function notice = create(s, path, varargin)
+            %CREATE Publishes the study at a new path.
+            notice = gamutexchange_mex('create', s.Handle, path, struct(varargin{:}));
         end
 
-        function [appended, notice] = createRevision(s, batch, revision, path)
+        function added = addResults(s, results, revision, path, varargin)
+            %ADDRESULTS Revision revision of this study with what results, a
+            %   gamutexchange.Study, holds for some of its
+            %   rows: quantities this study lacks, and values it is missing.
+            %   Nothing it holds changes. results names the study it was
+            %   computed from in the text computed_from_version_id; without
+            %   it, 'belong', true is your word for it. 'missing' is the
+            %   reason code, 1 to 4, why a new quantity misses the rows that
+            %   results lacks. 'status' gives rows of results another
+            %   category of the status label, an n x 2 cell array of int64
+            %   row ID and category.
+            %
+            %   added holds values, the number this study did not have,
+            %   repeated, the number it had and was given again, status, the
+            %   category of each row of results now (n x 2, [] without a
+            %   status label), and notice. A row that was filled in can
+            %   still say that it failed.
+            [own, options] = gamutexchange.internal.split(varargin, {'belong', 'missing', 'status'});
+            if ~isfield(own, 'belong'), own.belong = false; end
+            if ~isfield(own, 'missing') || isempty(own.missing), own.missing = 0; end
+            if ~isfield(own, 'status') || isempty(own.status), own.status = cell(0, 2); end
+            changed = zeros(0, 1, 'int64');
+            for k = 1:size(own.status, 1)
+                id = own.status{k, 1};
+                if ~isa(id, 'int64') || ~isscalar(id)
+                    error('gamutexchange:usage', 'the row IDs of status are int64 numbers');
+                end
+                changed(k, 1) = id;
+            end
+            added = gamutexchange_mex('add_results', s.Handle, results.Handle, revision, path, ...
+                own.belong, own.missing, changed, own.status(:, 2), options);
+            now = [];
+            for name = s.names('row_labels')'
+                l = s.rowLabel(name{1});
+                if ~strcmp(l.role, 'status'), continue; end
+                rows = results.rows();
+                [~, at] = ismember(rows, s.rows());
+                now = [num2cell(rows), l.categories(double(l.codes(at)) + 1)];
+                [given, k] = ismember(rows, changed);
+                now(given, 2) = own.status(k(given), 2);
+            end
+            added = struct('values', added.values, 'repeated', added.repeated, 'status', {now}, ...
+                'notice', added.notice);
+        end
+
+        function [appended, notice] = createRevision(s, batch, revision, path, varargin)
             %CREATEREVISION Revision revision of this study, which has a
             %   file_id and a lower revision, with the new rows of batch, a
             %   gamutexchange.Study of the same declarations and no
             %   identity: this study's rows, then batch's. appended is the
             %   number of rows batch added.
             [appended, notice] = gamutexchange_mex('create_revision', s.Handle, batch.Handle, ...
-                revision, path);
+                revision, path, struct(varargin{:}));
         end
 
-        function notice = createContract(s, modelId, revision, operations, path, parent)
+        function notice = createContract(s, modelId, revision, operations, path, parent, varargin)
             %CREATECONTRACT A model contract whose layout is this study, of
             %   no rows. operations is a struct array: name, type, inputs
             %   (in the order the operation takes them), results (an n x 2
@@ -288,15 +444,47 @@ classdef Study < handle
             %   axis, uint8 raw bytes) and repr (descriptive text).
             if nargin < 6, parent = []; end
             notice = gamutexchange_mex('create_contract', s.Handle, modelId, revision, ...
-                operations, path, parent);
+                operations, path, parent, struct(varargin{:}));
         end
 
         % --- reading -------------------------------------------------------
 
         function [value, present] = text(s, key)
-            %TEXT file_id, title, license, source, references, note or
-            %   marking; present is false, and value '', when it is absent.
+            %TEXT file_id, title, license, source, references, note,
+            %   marking, computed_from_version_id or
+            %   trained_on_version_ids; format_version, version_id,
+            %   ancestor_version_ids, created and writer; in a prediction
+            %   model_version_id and query_version_id. present is false, and
+            %   value '', when it is absent.
             [value, present] = gamutexchange_mex('text', s.Handle, key);
+        end
+
+        function d = displayName(s, name)
+            %DISPLAYNAME The name for people of an object, or [] for none.
+            d = gamutexchange_mex('display_name', s.Handle, name);
+        end
+
+        function validate(s)
+            %VALIDATE Checks every value of the study.
+            gamutexchange_mex('validate', s.Handle);
+        end
+
+        function tf = checked(s)
+            %CHECKED Whether every value of the study has been checked.
+            tf = gamutexchange_mex('checked', s.Handle);
+        end
+
+        function g = geometry(s, support, varargin)
+            %GEOMETRY The geometry that one row has, geometry(name, 'row',
+            %   id), or one instance of the catalog, geometry(name,
+            %   'instance', id), read alone; a fixed support takes neither. g
+            %   holds instance ([] on a fixed support), siteIds, points,
+            %   sites x dimensions, and cells with offsets from 0, or [].
+            p = inputParser;
+            p.addParameter('row', []);
+            p.addParameter('instance', []);
+            p.parse(varargin{:});
+            g = gamutexchange_mex('geometry', s.Handle, support, p.Results.instance, p.Results.row);
         end
 
         function n = notes(s)
@@ -337,35 +525,43 @@ classdef Study < handle
             [v, reasons] = gamutexchange_mex('values', s.Handle, name);
         end
 
-        function [values, reasons] = block(s, name, rows)
+        function [values, reasons] = block(s, name, rows, spans)
             %BLOCK Row values or a node field on a fixed or moving support for
             %   the int64 row IDs in rows, in that order, with their reason
-            %   codes. The block keeps every dimension.
-            [values, reasons] = gamutexchange_mex('block', s.Handle, name, rows);
+            %   codes. The block keeps every dimension. spans, an n x 2 cell
+            %   array such as {'wall', 5:9; 'band', 2}, takes a range of
+            %   positions of a dimension, the first being 1.
+            if nargin < 4, spans = []; end
+            [values, reasons] = gamutexchange_mex('block', s.Handle, name, rows, spans);
         end
 
-        function [values, reasons] = cellBlock(s, name, support, rows)
+        function [values, reasons] = cellBlock(s, name, support, rows, spans)
             %CELLBLOCK A cell field on the cells of support for the int64 row
             %   IDs in rows, in that order, with its reason codes: rows x
-            %   cells x axes... The block keeps every dimension.
-            [values, reasons] = gamutexchange_mex('cell_block', s.Handle, name, support, rows);
+            %   cells x axes... The block keeps every dimension. spans as for
+            %   block.
+            if nargin < 5, spans = []; end
+            [values, reasons] = gamutexchange_mex('cell_block', s.Handle, name, support, rows, spans);
         end
 
-        function [values, reasons, instanceIds, rowOffsets] = changingBlock(s, name, support, rows)
+        function [values, reasons, instanceIds, rowOffsets] = changingBlock(s, name, support, rows, spans)
             %CHANGINGBLOCK A node field on the changing support for the
             %   int64 row IDs in rows, in that order, whole rows packed:
             %   samples x axes..., with its reason codes. Row k selects
             %   instance instanceIds(k) and holds the samples
-            %   rowOffsets(k)+1:rowOffsets(k+1), in its sites' order.
+            %   rowOffsets(k)+1:rowOffsets(k+1), in its sites' order. spans as
+            %   for block, of fixed axes alone.
+            if nargin < 5, spans = []; end
             [values, reasons, instanceIds, rowOffsets] = gamutexchange_mex('changing_block', ...
-                s.Handle, name, support, rows);
+                s.Handle, name, support, rows, spans);
         end
 
-        function [values, reasons, instanceIds, rowOffsets] = changingCellBlock(s, name, support, rows)
+        function [values, reasons, instanceIds, rowOffsets] = changingCellBlock(s, name, support, rows, spans)
             %CHANGINGCELLBLOCK As changingBlock, for a cell field: cell
             %   samples x axes..., with its own offsets.
+            if nargin < 5, spans = []; end
             [values, reasons, instanceIds, rowOffsets] = gamutexchange_mex('changing_cell_block', ...
-                s.Handle, name, support, rows);
+                s.Handle, name, support, rows, spans);
         end
 
         function v = constant(s, name)

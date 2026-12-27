@@ -21,7 +21,7 @@ loses its files when `gamut-format` is removed;
 Every language uses the same core library, written in C++. The Python
 wheels and the MATLAB toolbox carry it with HDF5 linked inside, so it
 never meets another HDF5 in the same process: h5py's, MATLAB's or a
-solver's. The minimum versions for Gamut 3.0 are Python 3.11, NumPy
+solver's. The minimum versions for Gamut 3 are Python 3.11, NumPy
 1.26, MATLAB R2023b and Julia 1.10.
 
 **Gamut 3.0.2.** Use each language binding with a core from the same
@@ -35,7 +35,7 @@ names the file to replace.
 after an upgrade. If it is set, point it at the 3.0.2 library or unset
 it. `import gamut` warns when the core it loads is older than the package.
 
-Gamut 3.0 reads and writes `gamut/1` by default. Model evaluation
+Gamut 3 reads and writes `gamut/1` by default. In 3.0 model evaluation
 changed in every language, and Python no longer converts units. The
 [changelog](reference/changelog.md) lists each breaking change and
 how to update your code.

@@ -26,6 +26,9 @@ WRITER = "tést 100%"
 MARKING = "Exämple — équipe A  "                  # trailing spaces are content
 NEW_ID = "target-1"
 STATUSES = {"preserved", "mapped", "source", "blocked"}
+# The version of the targets. A target of version 3.1 has no REFERENCE_LIST,
+# which detach_scale needs, so the cases that move a scale run for 3.0.
+FOR_READER = os.environ.get("GAMUT_TEST_FOR_READER", "3.1")
 RECEIPT = {"source_bytes", "legacy", "target_id", "target_bytes", "copy_bytes"}
 FIELD = re.compile(rb"(?:[\x20-\x24\x26-\x7e]|%[0-9A-F]{2})*")
 
@@ -67,7 +70,7 @@ def unescape(field):
 
 
 def run(*args):
-    p = subprocess.run([EXE, *map(str, args)], capture_output=True, timeout=30)
+    p = subprocess.run([EXE, "--for-reader", FOR_READER, *map(str, args)], capture_output=True, timeout=30)
     shown = f"{args[0]} exited {p.returncode}; stderr: {p.stderr.decode(errors='replace')}"
     check(p.stdout == b"" or p.stdout.endswith(b"\n"), f"{shown}; unterminated stdout")
     items, receipt = [], {}
@@ -425,6 +428,15 @@ def grouped_runs(root):
     unsupported = root / "unsupported.gamut"
     with gamut.create(str(unsupported), writer=WRITER, labels={"kind": "categorical"}) as f:
         f.add_run({"kind": "a/b"})
+    if FOR_READER != "3.0":   # a category table holds any name
+        kept, back = root / "kept.nc", root / "kept-back.gamut"
+        _, receipt = succeeds("lift", unsupported, kept, NEW_ID, records=RECEIPT - {"copy_bytes"})
+        succeeds("restore", unsupported, kept, back, stamp(unsupported)[1],
+                 receipt["target_bytes"][1], records=RECEIPT)
+        with h5py.File(kept, "r") as f, gamut.open(str(back)) as b:
+            check(f["gamut_table_kind"][:].tolist() == [b"a/b"], "category table")
+            check(b.categories("kind") == ["a/b"], "category restored")
+        return
     check(b"/categories/kind" in refused("inspect", unsupported, code=2),
           "slash in one name cannot become two categories")
     detail = details(unsupported)[b"/categories/kind"]
@@ -1224,9 +1236,14 @@ def tables():
         check(r["target_id"] == [NEW_ID] and r["target_bytes"] == lifted, f"lift receipt {r}")
         with h5py.File(target, "r") as f:
             attrs = {k: text(v) for k, v in f.attrs.items()}
+            if FOR_READER == "3.1":
+                check(attrs.pop("NEEDS_GAMUT_3.1_OR_LATER") and len(attrs.pop("version_id")) == 36,
+                      "marker or version id")
+                check(attrs.pop("writer").startswith("Gamut ") and len(attrs.pop("created")) == 20,
+                      "writer or time")
             check(attrs == {"format": "gamut/2", "file_id": NEW_ID, "revision": "1",
                             "marking": MARKING},
-                  f"target root attributes {attrs}")    # no parent, writer, created or old ID
+                  f"target root attributes {attrs}")    # no parent or old ID
             check(set(f) == {"row", "lift", "drag"}, f"target members {sorted(f)}")
             check(f["row"].dtype == "<i8" and np.array_equal(f["row"][()], ROWS), "target rows")
             for name, values in (("lift", LIFT), ("drag", DRAG)):
@@ -1419,6 +1436,8 @@ def model_declarations(root):
     # stored numbers no longer agree with the original.
     for key in ("inputs", "outputs", "type", "value", "marking", "bound",
                 "columns", "dimensions", "missing_data", "extra_attribute", "bytes"):
+        if FOR_READER != "3.0" and key in ("bytes", "dimensions"):
+            continue
         altered, out = root / "altered.nc", root / "unused.gamut"
         shutil.copyfile(target, altered)
         with h5py.File(altered, "r+") as d:
@@ -1457,11 +1476,13 @@ def model_declarations(root):
         chunked_table(f["models/second/lookup"])
     contiguous = root / "contiguous.nc"
     succeeds("lift", chunked, contiguous, NEW_ID, records=RECEIPT - {"copy_bytes"})
-    with h5py.File(contiguous, "r+") as f:
-        group = f["gamut_operators/second/data/lookup"]
-        check(group["table"].chunks is None, "nonempty target array is chunked")
-        chunked_table(group)
-    refused("restore", chunked, contiguous, out, stamp(chunked)[1], stamp(contiguous)[1], target=out)
+    if FOR_READER == "3.0":
+        with h5py.File(contiguous, "r+") as f:
+            group = f["gamut_operators/second/data/lookup"]
+            check(group["table"].chunks is None, "nonempty target array is chunked")
+            chunked_table(group)
+        refused("restore", chunked, contiguous, out, stamp(chunked)[1], stamp(contiguous)[1],
+                target=out)
 
     # A model can be valid for the original reader yet not representable
     # in full; one holding bytes is not valid at all. Preserve the original

@@ -22,6 +22,7 @@
 #include "scratch_dir.hpp"
 #include "study.hpp"
 #include "types.hpp"
+#include "for_reader.hpp"
 
 namespace {
 
@@ -489,6 +490,7 @@ std::string rule_of(Call call) {
 // parts or whole, is refused before anything is reserved for it or any
 // value is read, and leaves nothing pending.
 void test_byte_preflight() {
+  const gamut_test::Writing old("3.0");
   gamut_error err;
   Study s = fresh();
   const int64_t row = 1;
@@ -515,6 +517,7 @@ void test_byte_preflight() {
 // allocating them. Explicit zeros are accepted, a late first missing value
 // is refused (X11) and changes nothing, and the quantity finishes present.
 void test_late_plane() {
+  const gamut_test::Writing old("3.0");
   const std::size_t side = 16382;
   const std::size_t n = 16000;
   // One row ID, the coordinates of a, b and c, the declared [row, a, b]
@@ -607,6 +610,7 @@ ex::Quantity scalar(const std::string& name) {
 // boundary and one past it, and at a full study; no count wraps. The rows
 // are decided in place of the study's own, never added to them.
 void test_builder_bytes() {
+  const gamut_test::Writing old("3.0");
   ex::Study study = bulk();
   CHECK(ex::kMaxTotalBytes - kBulkBytes == 262136);
   // A coordinate axis of 32667 positions leaves 800 bytes.
@@ -652,6 +656,7 @@ void test_builder_bytes() {
 // first took, the last place for a quantity, or the bytes the first spent
 // refuse it, and leave the study and the refused supply as they were.
 void test_stale_supply() {
+  const gamut_test::Writing old("3.0");
   ex::Study named;
   named.rows = {1, 2};
   const std::vector<double> two = {1, 2};

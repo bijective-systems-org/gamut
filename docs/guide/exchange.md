@@ -23,26 +23,36 @@ label may be easier to select.
 
 ## Choose a format
 
-[Install Gamut 3.0](../install.md) for both formats. The 2.3.2 package
+[Install Gamut 3](../install.md) for both formats. The 2.3.2 package
 has no `gamut.exchange`.
 
-- Use `gamut.create` and `gamut.open` for `gamut/1`. Choose it for
-  compression, appending runs or reading parts of a large field. The
+- Use `gamut.create` and `gamut.open` for `gamut/1`, the default. Choose it
+  for run tables and studies with one mesh per run, above all when runs are
+  added one at a time. It can select runs by a condition, evaluate a model
+  from its file and convert from and to VTK. The
   [command line](../reference/command-line.md) can also build, append
   and extract data from these files.
 - Use `gamut.exchange` for `gamut/2`. Choose it for multiple supports,
-  named axes, explicit correspondence or models with field inputs.
-  A revision writes a new file. The reader loads the whole study into
-  memory. Study values are uncompressed. The numeric content is limited
-  to 2 GiB, and peak memory can exceed that. A support has at most
-  2²⁴ stored sites, summed over instances for changing sites.
-  Check [all limits](https://github.com/bijective-systems-org/gamut/blob/main/formats/gamut2/SPEC.md#5-limits)
-  in section 5 of `formats/gamut2/SPEC.md` before collecting a large study.
+  named axes, explicit correspondence or models with field inputs, and when
+  results arrive after their study. A study can be
+  [larger than memory](large-studies.md).
+
+`gamut/2` does not replace `gamut/1`. Adding runs or results to a `gamut/2`
+study writes the whole study to a new file, which takes as long as writing it
+the first time. Models whose geometry is computed, and derivatives with respect
+to node positions, need `gamut/1`.
+
+Gamut 3.0 refuses the `gamut/2` files that Gamut 3.1 writes, and names the
+version they need. For a receiver who still has 3.0, pass
+`for_reader="3.0"` to the call that writes the file. Such a file is
+uncompressed and has the
+[limits of version 3.0](https://github.com/bijective-systems-org/gamut/blob/main/formats/gamut2/SPEC.md#5-limits),
+2 GiB of values among them.
 
 ## Write two runs
 
 Run this example in an empty directory with the Python package from
-Gamut 3.0. Row IDs, site IDs and cell IDs are integers. Keep them as
+Gamut 3. Row IDs, site IDs and cell IDs are integers. Keep them as
 integers even when exchanging them with another tool.
 
 ```python

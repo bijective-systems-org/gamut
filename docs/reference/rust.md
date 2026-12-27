@@ -133,6 +133,12 @@ predictions, in the same crate
 | `request.publish(rows, answers, path)` | `request.publish(&rows, &answers, path)?` |
 | `study.create_revision(batch, revision, path)` | `study.create_revision(&batch, revision, path)?`: the rows added and the notice |
 | `study.block(name, rows)`, `study.attribution()` | `study.block::<f64>(name, &rows, &[])?`, `study.attribution()?` |
+| `study.add_results(results, revision, path)` | `study.add_results(&results, revision, path, &Adding::default(), &Options::new())?` |
+| `exchange.new_study(path)`, `study.add_quantity_in_parts(...)` | `Study::at(path, &Options::new())?`, `study.quantity(name, units).add_in_parts(parts)?` |
+| `exchange.open_study(path, check="all")` | `open_with(path, &Options::new().check_all())?` |
+| `study.geometry(name, row=7)` | `study.geometry(name, study.row_instances(name, &[7])?[0])?` |
+| `study.create(path, for_reader="3.0")` | `study.create_with(path, &Options::new().for_reader("3.0"))?` |
+| `exchange.repack(source, path)` | `repack(source, path, &[], &Options::new())?` |
 
 Values keep their element type, `f64`, `f32` or `i64`, in C order with
 their shape, and row, site and cell IDs are `i64`. File, model and result

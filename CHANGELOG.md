@@ -1,5 +1,99 @@
 # Changelog
 
+## 3.1.0 (unreleased)
+
+`gamut/2` files are now compressed, carry checksums and have no size limits,
+and a study can be larger than the computer's memory. Results that arrive
+later can be added to a study. `gamut/1` stays the default, and its files and
+calls do not change.
+
+### Gamut 3.0 does not open the new files
+
+The specification in Gamut 3.0.0 to 3.0.2 promised that for two years every
+`gamut/2` file that Gamut writes would open in Gamut 3.0.0. **Gamut 3.1
+withdraws that promise.** Version 3.0 could not compress and stopped at 2 GiB
+of values, and keeping the promise would have kept those limits.
+
+- Gamut 3.0 refuses a `gamut/2` file that Gamut 3.1 writes, and names the
+  attribute `NEEDS_GAMUT_3.1_OR_LATER`. It never reads part of one.
+- To send a file to someone with Gamut 3.0, pass `for_reader="3.0"` to the call
+  that writes it, or run `gamut repack FILE -o NEW --for-reader 3.0`. The file
+  then has the limits of version 3.0.
+- Gamut 3.1 reads every `gamut/2` file that 3.0 wrote.
+
+What holds from now on: every 3.x release reads the `gamut/2` files of all
+versions before it. Later major releases go on reading each version for at
+least two years after the last release that writes it. The format grows by
+numbered versions, and a file names the version it needs. The name `gamut/2`
+stays ([versions](formats/gamut2/SPEC.md#12-versions)).
+
+### Larger studies
+
+- Values are stored in chunks with gzip and a checksum for each. A chunk whose
+  bytes were damaged is refused (V3). `compression` sets the gzip level.
+- `open_study(path)` leaves the values in a file of version 3.1. Each is
+  checked before it is returned, `Study.validate` checks the rest, and the file
+  stays open until the study is released. `check="all"` checks and loads the
+  whole file first and closes it, as is still done for every file of version
+  3.0. A program that changes the file while the study is open, or keeps
+  hundreds of studies open, needs it.
+- `new_study(path)` builds a study straight into its file.
+  `add_quantity_in_parts`, `add_moving_support_in_parts` and
+  `add_changing_support_in_parts` take values and meshes a part at a time.
+- `Study.geometry` reads the mesh of one run.
+- Revisions and predictions do not load the whole study either.
+- A guide shows [studies larger than memory](docs/guide/large-studies.md) and
+  what they cost.
+
+### Studies that grow
+
+- `Study.add_results` writes a new revision with results that arrived later: a
+  new quantity, or values that were missing. It joins rows, sites and cells by
+  ID and never replaces a value.
+- A revision can bring new categories, such as a new geometry, after those the
+  study has.
+- Every version of a study gets an id of its own, `version_id`, and a revision
+  names the ids it grew from. Two people who both extend revision 6 can be told
+  apart. A copy keeps the id. A program that changes a file in place, such as
+  h5py, must give it a new one.
+- A study saved without a `file_id` gets a random one and revision 1, so it can
+  be revised and used as a query. A study that 3.0 saved without one can be
+  revised too.
+- A file says when it was made (`created`) and by which Gamut (`writer`). A model
+  can name the studies it was trained on (`trained_on_version_ids`).
+- A field can be declared as an input, such as a heat flux given to a solver.
+- A prediction records the version ids of its model and query.
+  `Request.remarks` says where the query differs from the model in something
+  the request does not use, such as another reference area, and how many of
+  the requested runs have each status. `strict=True` refuses such a query.
+
+### Names
+
+- Categories can be any text, such as `k-omega SST`, and more than 256.
+- A quantity, support, axis or label can have a display name such as `L/D`.
+- The method of an uncertainty can have 1024 bytes.
+
+### Files from other programs
+
+- `gamut repack` and `exchange.repack` check a file that netCDF, xarray, h5py or
+  h5repack saved and write it again as Gamut stores it. They refuse a file in
+  which a value may never have been written.
+- `exchange_migrate` converts labels with any category names. With
+  `--for-reader 3.0` it writes a file for Gamut 3.0.
+
+### Changed behavior
+
+- Opening a `gamut/2` file that has a marking gives the same notice as a
+  `gamut/1` file, on standard error, as a warning in MATLAB and as a message in
+  Julia. `set_marking_notice` turns it off.
+- `gamut info` checks what a `gamut/2` study of version 3.1 declares, which is
+  quick at any size, and says so. `gamut validate` checks every value.
+- h5py's `detach_scale` does not work on the new files, which leave out
+  `REFERENCE_LIST`.
+- Programs built against Gamut 3.0 run with the 3.1 library. A category and the
+  method of an uncertainty can now be longer than `GAMUT_EXCHANGE_NAME_SIZE`. A
+  call with a shorter buffer fails and writes nothing.
+
 ## 3.0.2 (2026-12-26)
 
 This release corrects errors in 3.0.1, most of them in uncommon use. Neither

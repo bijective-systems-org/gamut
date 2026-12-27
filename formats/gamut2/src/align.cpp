@@ -1,0 +1,503 @@
+#include "align.hpp"
+
+#include <algorithm>
+#include <map>
+#include <numeric>
+
+#include "names.hpp"
+#include "types.hpp"
+
+namespace gamut_core {
+namespace exchange {
+
+using internal::format_i64;
+
+namespace {
+
+void need(bool ok, const char* rule, const std::string& message, const std::string& path) {
+  if (!ok) throw Error(rule, message, path);
+}
+
+std::string quoted(const std::string& s) { return "\"" + s + "\""; }
+
+// --- sites and cells -------------------------------------------------------
+// A fixed or moving support's sites are one set, and its cells one
+// collection; a changing support's are a set and a collection per instance.
+// Both are matched by the one rule below, by ID within the set or the
+// collection, sites and cells never by each other's IDs, and the values and
+// mesh codes on each follow that map. A moving support's positions belong
+// to its instances, so they are compared per instance through the site map
+// (plan_moving), never here.
+
+// The base's IDs `mine` of `base_ids` and the batch's `theirs` of
+// `batch_ids` are the same IDs, in any order: out[i] is set to the position
+// within `theirs` of the base's i-th, once same(a, b), given the two
+// positions within the sets, has accepted the rest of what they carry.
+// `what` ("site" or "cell") and `where` name them in a refusal, at `path`;
+// `index` is scratch. IDs are unique within each set, so at most
+// theirs.count are found before one is missing: out is never written past
+// them.
+template <class Same>
+void match_ids(Window<std::int64_t>& base_window, Segment mine,
+               Window<std::int64_t>& batch_window, Segment theirs, const char* what,
+               const std::string& path, const std::string& where, SiteIndex& index,
+               std::size_t* out, Same same) {
+  const std::int64_t* base_ids = base_window.at(mine.first, mine.count);
+  const std::int64_t* batch_ids = batch_window.at(theirs.first, theirs.count);
+  index.clear();
+  index.reserve(theirs.count);
+  for (std::size_t j = 0; j < theirs.count; ++j) index.emplace_back(batch_ids[j], j);
+  std::sort(index.begin(), index.end());
+  for (std::size_t i = 0; i < mine.count; ++i) {
+    const std::int64_t id = base_ids[i];
+    const auto found =
+        std::lower_bound(index.begin(), index.end(), std::make_pair(id, std::size_t(0)));
+    if (found == index.end() || found->first != id) {
+      throw Error("R3",
+                  path + where + ": " + what + " ID " + format_i64(id) +
+                      " is missing from the batch",
+                  path);
+    }
+    out[i] = found->second;
+    same(i, found->second);
+  }
+  if (theirs.count == mine.count) return;
+  // Every base ID was found, so the batch has more: name one.
+  std::vector<std::int64_t> known(base_ids, base_ids + mine.count);
+  std::sort(known.begin(), known.end());
+  for (const auto& entry : index) {
+    if (std::binary_search(known.begin(), known.end(), entry.first)) continue;
+    throw Error("R3",
+                path + where + ": " + what + " ID " + format_i64(entry.first) +
+                    " of the batch is not in the base",
+                path);
+  }
+}
+
+// A support's sites and cells, read a part at a time.
+struct SupportWindows {
+  explicit SupportWindows(const Support& s) : sites(s.site_ids), points(s.points) {
+    if (!s.cells) return;
+    cell_ids.emplace(s.cells->ids);
+    types.emplace(s.cells->types);
+    offsets.emplace(s.cells->offsets);
+    node_ids.emplace(s.cells->node_ids);
+  }
+  Window<std::int64_t> sites;
+  Window<double> points;
+  std::optional<Window<std::int64_t>> cell_ids;
+  std::optional<Window<std::uint8_t>> types;
+  std::optional<Window<std::int64_t>> offsets, node_ids;
+};
+
+// The base's sites `mine` and the batch's `theirs` are the same site IDs
+// and, with `points`, at the same points (match_ids). Without `points` no
+// coordinate is read, so an empty moving catalog is never indexed.
+void match_sites(const Support& base, SupportWindows& a, Segment mine, SupportWindows& b,
+                 Segment theirs, bool points, const std::string& where, SiteIndex& index,
+                 std::size_t* out) {
+  const std::string path = support_path(base.name);
+  // Both supports have the one width same_support decided.
+  const std::size_t d = base.dimensions;
+  const double* here = points ? a.points.at(d * mine.first, d * mine.count) : nullptr;
+  const double* there = points ? b.points.at(d * theirs.first, d * theirs.count) : nullptr;
+  match_ids(a.sites, mine, b.sites, theirs, "site", path, where, index, out,
+            [&](std::size_t i, std::size_t j) {
+              if (!points) return;
+              for (std::size_t c = 0; c < d; ++c) {
+                if (there[d * j + c] == here[d * i + c]) continue;
+                throw Error("R3",
+                            path + where + ": site ID " + format_i64(a.sites.at(mine.first, mine.count)[i]) +
+                                " is at another point in the batch",
+                            path);
+              }
+            });
+}
+
+// The base's cells `mine` and the batch's `theirs`, both supports with
+// cells, are the same cell IDs (match_ids), each with the same type and the
+// same site IDs in the same order, which carries orientation. On a changing
+// support the site IDs are local to the instance both segments belong to.
+// The offsets of each valid input bound its references.
+void match_cells(const Support& base, SupportWindows& a, Segment mine, SupportWindows& b,
+                 Segment theirs, const std::string& where, SiteIndex& index, std::size_t* out) {
+  const std::string path = support_path(base.name);
+  const std::uint8_t* types = a.types->at(mine.first, mine.count);
+  const std::uint8_t* their_types = b.types->at(theirs.first, theirs.count);
+  const std::int64_t* offsets = a.offsets->at(mine.first, mine.count + 1);
+  const std::int64_t* their_offsets = b.offsets->at(theirs.first, theirs.count + 1);
+  const auto refs = [](Window<std::int64_t>& w, const std::int64_t* o, std::size_t n) {
+    return w.at(static_cast<std::size_t>(o[0]), static_cast<std::size_t>(o[n] - o[0]));
+  };
+  const std::int64_t* nodes = refs(*a.node_ids, offsets, mine.count);
+  const std::int64_t* their_nodes = refs(*b.node_ids, their_offsets, theirs.count);
+  match_ids(*a.cell_ids, mine, *b.cell_ids, theirs, "cell", path, where, index, out,
+            [&](std::size_t i, std::size_t j) {
+              const auto cell = [&] {
+                return path + where + ": cell ID " +
+                       format_i64(a.cell_ids->at(mine.first, mine.count)[i]);
+              };
+              if (types[i] != their_types[j]) {
+                throw Error("R3",
+                            cell() + " has type " + std::to_string(static_cast<int>(types[i])) +
+                                " in the base and " +
+                                std::to_string(static_cast<int>(their_types[j])) +
+                                " in the batch",
+                            path);
+              }
+              const std::int64_t* x = nodes + (offsets[i] - offsets[0]);
+              const std::int64_t* y = their_nodes + (their_offsets[j] - their_offsets[0]);
+              if (std::equal(x, x + (offsets[i + 1] - offsets[i]), y,
+                             y + (their_offsets[j + 1] - their_offsets[j]))) {
+                return;
+              }
+              throw Error("R3",
+                          cell() + " has different site IDs or a different site order in the "
+                                   "batch",
+                          path);
+            });
+}
+
+void same_support(const Support& base, const Support& batch) {
+  const std::string path = support_path(base.name);
+  need(batch.kind == base.kind, "R3",
+       path + " is a " + support_kind_name(base) + " support in the base and a " +
+           support_kind_name(batch) + " one in the batch; a support keeps its kind, whatever "
+           "its IDs and counts",
+       path);
+  // A group equates instance IDs with one label's codes; the revision keeps
+  // the base's, so the batch states the same one, or none in both.
+  need(batch.group == base.group, "R3",
+       path + " codes its instances by " +
+           (base.group ? "the group " + quoted(*base.group) : std::string("no group")) +
+           " in the base and by " +
+           (batch.group ? "the group " + quoted(*batch.group) : std::string("no group")) +
+           " in the batch",
+       path);
+  need(batch.units == base.units, "R3",
+       path + " is in " + quoted(base.units) + " in the base and " + quoted(batch.units) +
+           " in the batch",
+       path);
+  // Decided by the declaration, even when neither input holds a site.
+  need(batch.dimensions == base.dimensions, "R3",
+       path + " has points of " + std::to_string(base.dimensions) + " coordinates in the base and " +
+           std::to_string(batch.dimensions) + " in the batch; a support keeps its width",
+       path);
+  // Whether it has cells, whatever its kind; which cells, per support or
+  // per shared instance, plan_support decides by cell ID.
+  need(base.cells.has_value() == batch.cells.has_value(), "R3",
+       path + " has cells in " + (base.cells ? "the base" : "the batch") + " and none in " +
+           (base.cells ? "the batch" : "the base"),
+       path);
+}
+
+// The base's instance IDs, each with its catalog position, sorted by ID: an
+// instance is found by its ID alone, never by its position or its sites.
+SiteIndex catalog_index(const Support& base) {
+  SiteIndex at;
+  at.reserve(base.instance_ids.size());
+  for (std::size_t k = 0; k < base.instance_ids.size(); ++k) {
+    at.emplace_back(base.instance_ids[k], k);
+  }
+  std::sort(at.begin(), at.end());
+  return at;
+}
+
+// The base catalog position of the instance `id` in `at`, or none.
+std::optional<std::size_t> find_instance(const SiteIndex& at, std::int64_t id) {
+  const auto found = std::lower_bound(at.begin(), at.end(), std::make_pair(id, std::size_t(0)));
+  if (found == at.end() || found->first != id) return std::nullopt;
+  return found->second;
+}
+
+// The catalog of the moving support `base` in the revision, its sites
+// already matched in plan.sites: every batch instance, used or not, is the
+// base's of the same ID or new. A shared ID puts each site ID at the same
+// position, compared by number without tolerance (0 and -0 are one
+// position); the revision keeps the base's bits. Equal positions under two
+// IDs relate nothing. An empty base catalog is never indexed.
+void plan_moving(const Support& base, SupportWindows& a, const Support& batch, SupportWindows& b,
+                 SupportPlan& plan) {
+  const std::string path = support_path(base.name);
+  // Both inputs hold the same sites and width, so an instance is the same
+  // block of values in each: [sites, width], C order.
+  const std::size_t sites = base.site_ids.size();
+  const std::size_t d = base.dimensions;
+  const std::size_t block = sites * d;
+  const SiteIndex at = catalog_index(base);
+  plan.target.resize(batch.instance_ids.size());
+  std::size_t next = base.instance_ids.size();
+  for (std::size_t k = 0; k < batch.instance_ids.size(); ++k) {
+    const std::int64_t id = batch.instance_ids[k];
+    const std::optional<std::size_t> m = find_instance(at, id);
+    if (!m) {
+      plan.target[k] = next++;
+      plan.added.push_back(k);
+      continue;
+    }
+    const double* mine = a.points.at(*m * block, block);
+    const double* theirs = b.points.at(k * block, block);
+    for (std::size_t i = 0; i < sites; ++i) {
+      const std::size_t j = plan.sites.at(i, i);
+      for (std::size_t c = 0; c < d; ++c) {
+        if (theirs[j * d + c] == mine[i * d + c]) continue;
+        throw Error("R3",
+                    path + ", instance ID " + format_i64(id) + ": site ID " +
+                        format_i64(base.site_ids[i]) + " is at another position in the batch",
+                    path);
+      }
+    }
+    plan.target[k] = *m;
+  }
+}
+
+std::vector<std::pair<std::int64_t, std::int64_t>> pairs_of(const Correspondence& c) {
+  std::vector<std::pair<std::int64_t, std::int64_t>> pairs;
+  pairs.reserve(c.from_sites.size());
+  for (std::size_t k = 0; k < c.from_sites.size(); ++k) {
+    pairs.emplace_back(c.from_sites[k], c.to_sites[k]);
+  }
+  std::sort(pairs.begin(), pairs.end());
+  return pairs;
+}
+
+}  // namespace
+
+Segment instance_part(const Support& s, std::size_t k, bool cells) {
+  return cells ? instance_cells(s, k) : instance_sites(s, k);
+}
+
+SupportPlan plan_support(const Support& base, const Support& batch, std::size_t batch_rows,
+                         SiteIndex& index) {
+  same_support(base, batch);
+  SupportPlan plan;
+  SupportWindows a(base), b(batch);
+  const bool cells = base.cells.has_value();
+  // A dense quantity's segment of a row is the whole set.
+  const auto dense = [&](std::size_t n) {
+    std::vector<Group> rows;
+    for (std::size_t r = 0; r < batch_rows; ++r) rows.push_back({r * n, n, 0});
+    return rows;
+  };
+  if (!base.changing()) {
+    // One collection of cells and one set of sites for every row; a moving
+    // support's positions are its instances', compared below by the same
+    // site map.
+    if (cells) {
+      const std::size_t n = base.cells->ids.size();
+      std::vector<std::size_t> take(n);
+      match_cells(base, a, {0, n}, b, {0, batch.cells->ids.size()}, "", index, take.data());
+      plan.cells.set(std::move(take), {{0, n}});
+      plan.cells.rows = dense(n);
+    }
+    const std::size_t n = base.site_ids.size();
+    std::vector<std::size_t> take(n);
+    match_sites(base, a, {0, n}, b, {0, batch.site_ids.size()}, base.fixed(), "", index,
+                take.data());
+    plan.sites.set(std::move(take), {{0, n}});
+    plan.sites.rows = dense(n);
+    if (base.moving()) plan_moving(base, a, batch, b, plan);
+    return plan;
+  }
+  // Both maps are laid out by the batch's catalog, so each is filled one
+  // instance at a time and none is ever compared across instances.
+  std::vector<std::size_t> site_take(batch.site_ids.size());
+  std::vector<std::size_t> cell_take(cells ? batch.cells->ids.size() : 0);
+  std::vector<Segment> site_parts, cell_parts;
+  plan.target.resize(batch.instance_ids.size());
+  const SiteIndex at = catalog_index(base);
+  std::size_t next = base.instance_ids.size();
+  for (std::size_t k = 0; k < batch.instance_ids.size(); ++k) {
+    const std::int64_t id = batch.instance_ids[k];
+    const Segment theirs = instance_sites(batch, k);
+    site_parts.push_back(theirs);
+    std::size_t* out = site_take.data() + theirs.first;
+    // An instance may hold no cell: an empty segment, matched or appended
+    // as any other.
+    const Segment their_cells = cells ? instance_cells(batch, k) : Segment{};
+    if (cells) cell_parts.push_back(their_cells);
+    std::size_t* cell_out = their_cells.count ? cell_take.data() + their_cells.first : nullptr;
+    const std::optional<std::size_t> found = find_instance(at, id);
+    if (found) {
+      const std::string where = ", instance ID " + format_i64(id);
+      match_sites(base, a, instance_sites(base, *found), b, theirs, true, where, index, out);
+      if (cells) {
+        match_cells(base, a, instance_cells(base, *found), b, their_cells, where, index,
+                    cell_out);
+      }
+      plan.target[k] = *found;
+      continue;
+    }
+    // A new instance, its sites and cells as the batch lists them.
+    std::iota(out, out + theirs.count, std::size_t(0));
+    plan.target[k] = next++;
+    plan.added.push_back(k);
+    plan.added_sites += theirs.count;
+    if (their_cells.count == 0) continue;
+    std::iota(cell_out, cell_out + their_cells.count, std::size_t(0));
+    plan.added_cells += their_cells.count;
+    plan.added_refs +=
+        static_cast<std::uint64_t>(b.offsets->at(their_cells.first + their_cells.count) -
+                                   b.offsets->at(their_cells.first));
+  }
+  plan.sites.set(std::move(site_take), site_parts);
+  plan.cells.set(std::move(cell_take), cell_parts);
+  // On a changing support each row's segment is placed by its own offsets.
+  for (std::size_t r = 0; r < batch_rows; ++r) {
+    const auto k = static_cast<std::size_t>(batch.selectors[r]);
+    plan.sites.rows.push_back({static_cast<std::size_t>(batch.row_offsets[r]),
+                               site_parts[k].count, site_parts[k].first});
+    if (!cells) continue;
+    plan.cells.rows.push_back({static_cast<std::size_t>(batch.cells->row_offsets[r]),
+                               cell_parts[k].count, cell_parts[k].first});
+  }
+  return plan;
+}
+
+void same_axis(const Axis& base, const Axis& batch) {
+  const std::string path = axis_path(base.name);
+  need(batch.kind == base.kind, "R3",
+       path + " has a different axis kind in the batch", path);
+  need(batch.units == base.units, "R3",
+       path + " is in " + quoted(base.units) + " in the base and " + quoted(batch.units) +
+           " in the batch",
+       path);
+  need(batch.size() == base.size() && batch.coordinates.held() == base.coordinates.held() &&
+           batch.labels == base.labels, "R3",
+       path + " has other positions in the batch than in the base, or the same in another "
+              "order; gamut/2 does not realign axes",
+       path);
+}
+
+void same_quantity(const Quantity& base, const Quantity& batch) {
+  const std::string path = quantity_path(base.name);
+  need(batch.units == base.units, "R3",
+       path + " is in " + quoted(base.units) + " in the base and " + quoted(batch.units) +
+           " in the batch",
+       path);
+  need(batch.association == base.association && batch.support == base.support &&
+           batch.axes == base.axes,
+       "R3",
+       path + " is " + quantity_description(base) + " in the base and " +
+           quantity_description(batch) + " in the batch",
+       path);
+  // The batch's values join the base's in the base's type, never converted.
+  need(batch.values.dtype() == base.values.dtype(), "R3",
+       path + " holds " + dtype_name(base.values.dtype()) + " values in the base and " +
+           dtype_name(batch.values.dtype()) + " values in the batch",
+       path);
+  // The revision keeps the base's declaration, so the batch states the same
+  // one: the same role, limits bit for bit and run group, or none in both.
+  need(same_declaration(base, batch), "R3",
+       path + " declares another input role, other limits or another run group in the batch "
+              "than in the base",
+       path);
+  // The revision keeps the base's relation whole, so the batch states the
+  // same one, or none in both.
+  need(batch.relation == base.relation, "R3",
+       path + " declares another relation in the batch than in the base, or one in only one of "
+              "them",
+       path);
+  // Likewise its component: the same vector and axis, or none in both.
+  need(batch.component == base.component, "R3",
+       path + " declares another vector component in the batch than in the base, or one in "
+              "only one of them",
+       path);
+  need(batch.round_bits == base.round_bits, "R3",
+       path + " must declare the same round_bits in both studies or omit it in both",
+       path);
+  // A constant keeps its one value: the batch repeats it exactly.
+  need(base.association != Association::Constant || same_bits(base.values, batch.values), "R3",
+       path + " is a constant with another value in the batch than in the base; a constant "
+              "keeps one value, bit for bit",
+       path);
+}
+
+void same_label(const RowLabel& base, const RowLabel& batch, bool continues) {
+  const std::string path = label_path(base.name);
+  need(batch.role == base.role, "R3",
+       path + " has the role " + quoted(base.role) + " in the base and " + quoted(batch.role) +
+           " in the batch",
+       path);
+  need(batch.dtype == base.dtype, "R3",
+       path + " stores " + dtype_name(base.dtype) + " codes in the base and " +
+           dtype_name(batch.dtype) + " codes in the batch",
+       path);
+  const bool begins =
+      batch.categories.size() >= base.categories.size() &&
+      std::equal(base.categories.begin(), base.categories.end(), batch.categories.begin());
+  need(batch.categories == base.categories || (continues && begins), "R3",
+       path + " has other categories in the batch than in the base, or the same in another "
+              "order" +
+           (continues ? "; a batch can add categories only after all of the base's, in their order"
+                      : "; gamut/2 does not realign dictionaries"),
+       path);
+}
+
+void same_mesh_label(const MeshLabel& base, const MeshLabel& batch, const Support& mine,
+                     const Support& theirs, const SupportPlan& plan) {
+  const std::string path = mesh_label_path(base.name);
+  const auto labels = [](const MeshLabel& l) {
+    return std::string(l.association == Association::Cell ? "the cells" : "the sites") + " of " +
+           quoted(l.support);
+  };
+  need(batch.association == base.association && batch.support == base.support, "R3",
+       path + " labels " + labels(base) + " in the base and " + labels(batch) + " in the batch",
+       path);
+  need(batch.dtype == base.dtype, "R3",
+       path + " stores " + dtype_name(base.dtype) + " codes in the base and " +
+           dtype_name(batch.dtype) + " codes in the batch",
+       path);
+  need(batch.categories == base.categories, "R3",
+       path + " has other categories in the batch than in the base, the same in another order, "
+              "or a dictionary in only one of them; gamut/2 does not realign dictionaries",
+       path);
+  // Both inputs are valid and their sites or cells matched, so each label
+  // holds one code per stored position and the map is a permutation of
+  // them, of the whole support or of each shared instance.
+  const bool cell = base.association == Association::Cell;
+  const PositionMap& map = cell ? plan.cells : plan.sites;
+  // Base code a, batch code b, for the ID at base position a, of the
+  // instance ID `instance` when given.
+  Window<std::int64_t> codes(base.codes), their_codes(batch.codes);
+  Window<std::int64_t> ids(cell ? mine.cells->ids : mine.site_ids);
+  const auto compare = [&](std::size_t a, std::size_t b, const std::int64_t* instance) {
+    if (codes.at(a) == their_codes.at(b)) return;
+    const std::int64_t id = ids.at(a);
+    throw Error("R3",
+                path + (instance ? ", instance ID " + format_i64(*instance) : std::string()) +
+                    ": " + (cell ? "cell ID " : "site ID ") + format_i64(id) + " has the code " +
+                    format_i64(codes.at(a)) + " in the base and " + format_i64(their_codes.at(b)) +
+                    " in the batch",
+                path);
+  };
+  if (!mine.changing()) {
+    for (std::size_t k = 0; k < base.codes.size(); ++k) compare(k, map.at(k, k), nullptr);
+    return;
+  }
+  // A batch instance at a base position is shared; one past the base's
+  // catalog is new, its codes appended as they are.
+  const std::size_t known = mine.instance_ids.size();
+  for (std::size_t k = 0; k < theirs.instance_ids.size(); ++k) {
+    const std::size_t m = plan.target[k];
+    if (m >= known) continue;
+    const Segment a = instance_part(mine, m, cell);
+    const Segment b = instance_part(theirs, k, cell);
+    for (std::size_t i = 0; i < a.count; ++i) {
+      compare(a.first + i, b.first + map.at(b.first + i, i), &theirs.instance_ids[k]);
+    }
+  }
+}
+
+void same_correspondence(const Correspondence& base, const Correspondence& batch) {
+  const std::string path = correspondence_path(base.name);
+  need(batch.from == base.from && batch.to == base.to, "R3",
+       path + " relates " + quoted(base.from) + " to " + quoted(base.to) + " in the base and " +
+           quoted(batch.from) + " to " + quoted(batch.to) + " in the batch",
+       path);
+  need(pairs_of(batch) == pairs_of(base), "R3",
+       path + " claims other pairs in the batch than in the base", path);
+}
+
+}  // namespace exchange
+}  // namespace gamut_core

@@ -6,6 +6,7 @@
 #include <hdf5.h>
 
 #include <algorithm>
+#include <cerrno>
 #include <cstring>
 #include <exception>
 #include <initializer_list>
@@ -18,11 +19,16 @@
 #include "bare_dimension.hpp"
 #include "codec.hpp"
 #include "contract.hpp"
+#include "marker.hpp"
 #include "operator_data.hpp"
 #include "h5.hpp"
 #include "identify.hpp"
 #include "names.hpp"
 #include "reader.hpp"
+#include "slabs.hpp"
+#include "spool.hpp"
+#include "storage.hpp"
+#include "stored.hpp"
 #include "types.hpp"
 
 namespace gamut_core {
@@ -49,6 +55,23 @@ const char kSupportAttr[] = "gamut_support";
 // kNameSeparator.
 const char kAxesAttr[] = "gamut_axes";
 const char kLabelsAttr[] = "gamut_labels";
+// Of a marked file: a display name, and the mark of a label or label axis
+// whose categories stand in a table, with the table and its dimension.
+const char kDisplayAttr[] = "gamut_name";
+const char kTableAttr[] = "gamut_table";
+const char kTableForm[] = "1";
+const char kTablePrefix[] = "gamut_table_";
+const char kEntryPrefix[] = "gamut_entry_";
+const char kTableKind[] = "table";
+// Its version ids at the root (SPEC.md 2.4.1).
+const char kVersionIdAttr[] = "version_id";
+const char kAncestorsAttr[] = "ancestor_version_ids";
+const char kComputedFromAttr[] = "computed_from_version_id";
+const char kTrainedOnAttr[] = "trained_on_version_ids";
+const char kCreatedAttr[] = "created";
+const char kWriterAttr[] = "writer";
+const char kModelVersionAttr[] = "gamut_model_version_id";
+const char kQueryVersionAttr[] = "gamut_query_version_id";
 // A quantity's element type when it is not float64: "float32" or "int64",
 // declared beside the stored type, which must be exactly that one. Absent
 // for float64, the one form a float64 quantity has.
@@ -209,9 +232,15 @@ std::string quoted(const std::string& s) { return "\"" + s + "\""; }
 // bytes, with no stored NUL. Both require valid UTF-8. A variable-length
 // string (NC_STRING) is neither. A refusal names `subject` and carries
 // `path`.
-void check_text(const RawAttr& a, const std::string& subject, const std::string& path) {
+// The text of a `foreign` file can be a variable-length string.
+void check_text(const RawAttr& a, const std::string& subject, const std::string& path,
+                bool foreign) {
   const std::string where = subject + ": the attribute " + quoted(a.name);
   const internal::AttrType& t = a.type;
+  if (foreign && t.klass == H5T_STRING && t.variable_length && t.points == 1) {
+    need(internal::valid_utf8(a.value.as_text()), "X4", where + " is not valid UTF-8", path);
+    return;
+  }
   const bool whole = !a.too_large && t.klass == H5T_STRING && !t.variable_length &&
                      t.scalar_dataspace && a.raw_bytes.size() == t.size;
   const bool fixed_text = internal::is_spec_string(t) && !internal::embedded_nul(a.raw_bytes);
@@ -326,41 +355,118 @@ bool netcdf_fill(hid_t dcpl, hid_t type) {
 
 // --- writing -------------------------------------------------------------
 
-// A coordinate variable: the dimension `name` and its n values.
-void write_coordinate(File& f, const std::string& name, DType dtype, std::size_t n,
-                      const void* data) {
+// Writes the values of the dataset at `path` in blocks of whole chunks, each
+// chunk once. `values(first, n)` gives a pointer to n consecutive values.
+template <class T, class Values>
+void write_blocks(File& f, const std::string& path, DType dtype, const std::vector<hsize_t>& shape,
+                  Values values) {
+  std::size_t first = 0;
+  for (Slabs slabs(sizeof(T), shape); slabs.more(); slabs.next()) {
+    f.write_chunks(path, dtype, slabs.start(), slabs.count(), values(first, slabs.size()),
+                   read_threads(slabs.size() * sizeof(T)));
+    first += slabs.size();
+  }
+}
+
+template <class T>
+void write_blocks(File& f, const std::string& path, DType dtype, const std::vector<hsize_t>& shape,
+                  const Array<T>& values) {
+  Window<T> window(values);
+  Checksum sum;
+  const bool in_memory = values.in_memory();
+  write_blocks<T>(f, path, dtype, shape, [&](std::size_t first, std::size_t n) {
+    const T* block = window.at(first, n);
+    if (!in_memory) sum.add(block, n * sizeof(T));
+    return block;
+  });
+  // Values from another file are compared with what was written by their
+  // checksum, not read again.
+  if (!in_memory && !values.checksum()) values.set_checksum(sum.value());
+}
+
+// A coordinate variable: the dimension `name` and its values.
+template <class T>
+void write_coordinate(File& f, const std::string& name, const Array<T>& values) {
   const std::string path = at_root(name);
-  f.create_dataset(path, dtype, 0, {extent(n)}, {}, {}, {}, true);
-  f.write(path, dtype, {0}, {extent(n)}, data);
+  const DType dtype = std::is_same<T, double>::value ? DType::Float64 : DType::Int64;
+  const std::vector<hsize_t> shape = {extent(values.size())};
+  if (!spooled_in(values, f, path)) {
+    f.create_dataset(path, dtype, 0, shape, {}, {}, {}, true);
+    write_blocks(f, path, dtype, shape, values);
+  }
   f.mark_coordinate_scale(path, name);
 }
 
-void write_coordinate(File& f, const std::string& name, const std::vector<std::int64_t>& ids) {
-  write_coordinate(f, name, DType::Int64, ids.size(), ids.data());
-}
-
 // The positions of an index or label axis.
-std::vector<std::int64_t> positions(std::size_t n) {
+Array<std::int64_t> positions(std::size_t n) {
   std::vector<std::int64_t> out(n);
   for (std::size_t k = 0; k < n; ++k) out[k] = static_cast<std::int64_t>(k);
   return out;
 }
 
-// A contiguous dataset of `shape`, written whole, axis k attached to the
-// dimension scale scales[k].
+// Axis k of the dataset `name` attached to the dimension scale scales[k].
+void attach(File& f, const std::string& name, const std::vector<std::string>& scales) {
+  std::vector<std::string> paths;
+  for (const std::string& scale : scales) paths.push_back(at_root(scale));
+  f.attach_scales(at_root(name), paths);
+}
+
+// A dataset of `shape`, stored as the file's version says, axis k attached
+// to the dimension scale scales[k].
+template <class T>
 void write_array(File& f, const std::string& name, DType dtype, const std::vector<hsize_t>& shape,
-                 const void* data, const std::vector<std::string>& scales) {
+                 const Array<T>& values, const std::vector<std::string>& scales) {
   const std::string path = at_root(name);
-  f.create_dataset(path, dtype, 0, shape, {}, {}, {});
-  f.write(path, dtype, std::vector<hsize_t>(shape.size(), 0), shape, data);
-  for (std::size_t axis = 0; axis < scales.size(); ++axis) {
-    f.attach_scale(path, at_root(scales[axis]), static_cast<unsigned>(axis));
+  if (!spooled_in(values, f, path)) {
+    f.create_dataset(path, dtype, 0, shape, {}, {}, {});
+    write_blocks(f, path, dtype, shape, values);
   }
+  attach(f, name, scales);
+}
+
+// The name an object shows to people, when it has one.
+void write_display(File& f, const std::string& path, const std::string& display) {
+  if (!display.empty()) f.write_attr(path, kDisplayAttr, text(display));
+}
+
+// The categories of the label or label axis `name`: as one attribute when
+// they fit it, and otherwise in a table.
+void write_categories(File& f, const std::string& name, const std::vector<std::string>& labels) {
+  const std::string path = at_root(name);
+  if (fits_label_list(labels)) {
+    f.write_attr(path, kLabelsAttr, text(join_names(labels)));
+    return;
+  }
+  f.write_attr(path, kTableAttr, text(kTableForm));
+  const std::string table = kTablePrefix + name, entry = kEntryPrefix + name;
+  std::size_t width = 2;
+  for (const std::string& label : labels) width = std::max(width, label.size());
+  f.make_scale(at_root(entry), extent(labels.size()), false);
+  f.create_dataset(at_root(table), DType::String, width, {extent(labels.size())}, {}, {}, {});
+  const std::size_t chunk =
+      static_cast<std::size_t>(internal::marked_chunk(width, {extent(labels.size())})[0]);
+  for (std::size_t first = 0; first < labels.size(); first += chunk) {
+    const std::size_t last = std::min(labels.size(), first + chunk);
+    f.write_strings(at_root(table), first,
+                    {labels.begin() + static_cast<std::ptrdiff_t>(first),
+                     labels.begin() + static_cast<std::ptrdiff_t>(last)});
+  }
+  attach(f, table, {entry});
+  f.write_attr(at_root(table), kKindAttr, text(kTableKind));
 }
 
 // The format and the metadata, which a study and a model share.
-void write_root(File& f, const Metadata& m) {
+void write_root(File& f, const Metadata& m, Version version) {
   f.write_attr("/", kFormatAttr, text(kExchangeFormat));
+  if (version != Version::V3_0) {
+    f.write_attr("/", marker_name(version), text(kMarkerText));
+    f.write_attr("/", kVersionIdAttr, text(*m.version_id));
+    if (!m.ancestors.empty()) f.write_attr("/", kAncestorsAttr, text(join_names(m.ancestors)));
+    if (m.computed_from) f.write_attr("/", kComputedFromAttr, text(*m.computed_from));
+    if (!m.trained_on.empty()) f.write_attr("/", kTrainedOnAttr, text(join_names(m.trained_on)));
+    if (m.created) f.write_attr("/", kCreatedAttr, text(*m.created));
+    if (m.writer) f.write_attr("/", kWriterAttr, text(*m.writer));
+  }
   if (m.file_id) f.write_attr("/", kFileIdAttr, text(*m.file_id));
   if (m.revision) f.write_attr("/", kRevisionAttr, AttrValue::integer(*m.revision));
   if (m.parent_revision) f.write_attr("/", kParentAttr, AttrValue::integer(*m.parent_revision));
@@ -378,10 +484,11 @@ void write_root(File& f, const Metadata& m) {
 }
 
 // A dataset of the layout of a changing support, marked with its kind.
+template <class T>
 void write_part(File& f, const std::string& name, const char* kind, DType dtype,
-                const std::vector<hsize_t>& shape, const void* data,
+                const std::vector<hsize_t>& shape, const Array<T>& values,
                 const std::vector<std::string>& scales) {
-  write_array(f, name, dtype, shape, data, scales);
+  write_array(f, name, dtype, shape, values, scales);
   f.write_attr(at_root(name), kKindAttr, text(kind));
 }
 
@@ -399,17 +506,17 @@ void write_changing(File& f, const Support& s) {
   f.make_scale(at_root(sites), n_sites, false);
   f.make_scale(at_root(boundary), extent(s.geometry.size()), false);
   f.make_scale(at_root(samples_of(s.name)), static_cast<hsize_t>(s.row_offsets.back()), false);
-  write_part(f, ids_of(s.name), kIdsKind, DType::Int64, {n_sites}, s.site_ids.data(), {sites});
+  write_part(f, ids_of(s.name), kIdsKind, DType::Int64, {n_sites}, s.site_ids, {sites});
   const std::string points = points_of(s.name);
   write_part(f, points, kPointsKind, DType::Float64, {n_sites, extent(s.dimensions)},
-             s.points.data(), {sites, coordinates_of(s)});
+             s.points, {sites, coordinates_of(s)});
   f.write_attr(at_root(points), kUnitsAttr, text(s.units));
   write_part(f, geometry_of(s.name), kGeometryKind, DType::Int64, {extent(s.geometry.size())},
-             s.geometry.data(), {boundary});
+             s.geometry, {boundary});
   write_part(f, selector_of(s.name), kSelectorKind, DType::Int64, {extent(s.selectors.size())},
-             s.selectors.data(), {kRow});
+             s.selectors, {kRow});
   write_part(f, offsets_of(s.name), kOffsetsKind, DType::Int64, {extent(s.row_offsets.size())},
-             s.row_offsets.data(), {kRowBoundaryDim});
+             s.row_offsets, {kRowBoundaryDim});
 }
 
 // The cells of a support, in the order held: their IDs as their own
@@ -425,17 +532,17 @@ void write_cells(File& f, const Support& s) {
   f.make_scale(at_root(boundary), extent(c.offsets.size()), false);
   f.make_scale(at_root(entry), extent(c.node_ids.size()), false);
   write_part(f, cell_types_of(s.name), kCellTypesKind, DType::UInt8, {extent(c.types.size())},
-             c.types.data(), {cells});
+             c.types, {cells});
   write_part(f, cell_offsets_of(s.name), kCellOffsetsKind, DType::Int64,
-             {extent(c.offsets.size())}, c.offsets.data(), {boundary});
+             {extent(c.offsets.size())}, c.offsets, {boundary});
   write_part(f, cell_nodes_of(s.name), kCellNodesKind, DType::Int64,
-             {extent(c.node_ids.size())}, c.node_ids.data(), {entry});
+             {extent(c.node_ids.size())}, c.node_ids, {entry});
   if (s.changing()) {
     // These count cells, independently of the offsets into node_ids.
     write_part(f, cell_geometry_of(s.name), kCellGeometryKind, DType::Int64,
-               {extent(c.instance_offsets.size())}, c.instance_offsets.data(), {boundary_of(s.name)});
+               {extent(c.instance_offsets.size())}, c.instance_offsets, {boundary_of(s.name)});
     write_part(f, cell_starts_of(s.name), kCellStartsKind, DType::Int64,
-               {extent(c.row_offsets.size())}, c.row_offsets.data(), {kRowBoundaryDim});
+               {extent(c.row_offsets.size())}, c.row_offsets, {kRowBoundaryDim});
     f.make_scale(at_root(cell_samples_of(s.name)), static_cast<hsize_t>(c.row_offsets.back()), false);
   }
 }
@@ -456,10 +563,31 @@ void write_moving(File& f, const Support& s) {
   const std::string points = points_of(s.name);
   write_part(f, points, kPointsKind, DType::Float64,
              {extent(s.instance_ids.size()), extent(s.site_ids.size()), extent(s.dimensions)},
-             s.points.data(), {instances, s.name, coordinates_of(s)});
+             s.points, {instances, s.name, coordinates_of(s)});
   f.write_attr(at_root(points), kUnitsAttr, text(s.units));
   write_part(f, selector_of(s.name), kSelectorKind, DType::Int64, {extent(s.selectors.size())},
-             s.selectors.data(), {kRow});
+             s.selectors, {kRow});
+  if (s.cells) write_cells(f, s);
+}
+
+void write_support(File& f, const Support& s) {
+  if (s.changing()) {
+    write_changing(f, s);
+    if (s.cells) write_cells(f, s);
+    return;
+  }
+  if (s.moving()) {
+    write_moving(f, s);
+    return;
+  }
+  write_coordinate(f, s.name, s.site_ids);
+  f.write_attr(at_root(s.name), kKindAttr, text(kSupportKind));
+  // The units belong to the coordinates, not to the site IDs.
+  const std::string points = points_of(s.name);
+  write_array(f, points, DType::Float64, {extent(s.site_ids.size()), extent(s.dimensions)},
+              s.points, {s.name, coordinates_of(s)});
+  f.write_attr(at_root(points), kKindAttr, text(kPointsKind));
+  f.write_attr(at_root(points), kUnitsAttr, text(s.units));
   if (s.cells) write_cells(f, s);
 }
 
@@ -473,26 +601,8 @@ void write_supports(File& f, const std::vector<Support>& supports) {
     if (used[w]) f.make_scale(at_root(kCoordinateDims[w]), extent(w + 1), false);
   }
   for (const Support& sup : supports) {
-    if (sup.changing()) {
-      write_changing(f, sup);
-      if (sup.cells) write_cells(f, sup);
-      continue;
-    }
-    if (sup.moving()) {
-      write_moving(f, sup);
-      continue;
-    }
-    write_coordinate(f, sup.name, sup.site_ids);
-    f.write_attr(at_root(sup.name), kKindAttr, text(kSupportKind));
-    // The units belong to the coordinates, not to the site IDs.
-    const std::string points = points_of(sup.name);
-    write_array(f, points, DType::Float64,
-                {extent(sup.site_ids.size()), extent(sup.dimensions)}, sup.points.data(),
-                {sup.name, coordinates_of(sup)});
-    f.write_attr(at_root(points), kKindAttr, text(kPointsKind));
-    f.write_attr(at_root(points), kUnitsAttr, text(sup.units));
-    // Without cells the layout is exactly as before.
-    if (sup.cells) write_cells(f, sup);
+    write_support(f, sup);
+    write_display(f, at_root(sup.name), sup.display);
   }
 }
 
@@ -502,18 +612,19 @@ void write_axes(File& f, const std::vector<Axis>& axes) {
   for (const Axis& a : axes) {
     const std::string path = at_root(a.name);
     if (a.kind == AxisKind::Coordinates) {
-      write_coordinate(f, a.name, DType::Float64, a.coordinates.size(), a.coordinates.data());
+      write_coordinate(f, a.name, a.coordinates);
       f.write_attr(path, kKindAttr, text(kCoordinatesKind));
       f.write_attr(path, kUnitsAttr, text(a.units));
     } else {
       write_coordinate(f, a.name, positions(a.size()));
       if (a.kind == AxisKind::Labels) {
         f.write_attr(path, kKindAttr, text(kLabelsKind));
-        f.write_attr(path, kLabelsAttr, text(join_names(a.labels)));
+        write_categories(f, a.name, a.labels);
       } else {
         f.write_attr(path, kKindAttr, text(kIndexKind));
       }
     }
+    write_display(f, path, a.display);
   }
 }
 
@@ -541,6 +652,8 @@ void write_attribution(File& f, const Attribution& a) {
   f.write_attr("/", kModelRevisionAttr, AttrValue::integer(a.model_revision));
   f.write_attr("/", kQueryIdAttr, text(a.query_id));
   f.write_attr("/", kQueryRevisionAttr, AttrValue::integer(a.query_revision));
+  if (a.model_version_id) f.write_attr("/", kModelVersionAttr, text(*a.model_version_id));
+  if (a.query_version_id) f.write_attr("/", kQueryVersionAttr, text(*a.query_version_id));
   f.make_group(at_root(kOperations));
   for (const auto& op : a.operations) write_binding(f, op.first, op.second);
 }
@@ -556,17 +669,23 @@ std::string mesh_label_scale(const Study& study, const MeshLabel& l) {
 // its codes identify. Validation has checked that every code fits.
 template <class Label>
 void write_codes(File& f, const Label& l, const std::string& scale) {
-  const hsize_t n = extent(l.codes.size());
+  const std::vector<hsize_t> shape = {extent(l.codes.size())};
   if (l.dtype == DType::Int64) {
-    write_array(f, l.name, DType::Int64, {n}, l.codes.data(), {scale});
+    write_array(f, l.name, DType::Int64, shape, l.codes, {scale});
     f.write_attr(at_root(l.name), kDtypeAttr, text(dtype_name(DType::Int64)));
-  } else {
-    std::vector<std::int32_t> stored(l.codes.size());
-    for (std::size_t i = 0; i < stored.size(); ++i) {
-      stored[i] = static_cast<std::int32_t>(l.codes[i]);
-    }
-    write_array(f, l.name, DType::Int32, {n}, stored.data(), {scale});
+    return;
   }
+  const std::string path = at_root(l.name);
+  f.create_dataset(path, DType::Int32, 0, shape, {}, {}, {});
+  Window<std::int64_t> codes(l.codes);
+  std::vector<std::int32_t> stored;
+  write_blocks<std::int32_t>(f, path, DType::Int32, shape, [&](std::size_t first, std::size_t n) {
+    const std::int64_t* from = codes.at(first, n);
+    stored.resize(n);
+    for (std::size_t i = 0; i < n; ++i) stored[i] = static_cast<std::int32_t>(from[i]);
+    return static_cast<const std::int32_t*>(stored.data());
+  });
+  attach(f, l.name, {scale});
 }
 
 void write_labels(File& f, const Study& s) {
@@ -575,7 +694,8 @@ void write_labels(File& f, const Study& s) {
     write_codes(f, l, kRow);
     f.write_attr(path, kKindAttr, text(kRowLabelKind));
     f.write_attr(path, kRoleAttr, text(l.role));
-    f.write_attr(path, kLabelsAttr, text(join_names(l.categories)));
+    write_categories(f, l.name, l.categories);
+    write_display(f, path, l.display);
   }
   for (const MeshLabel& l : s.mesh_labels) {
     const std::string path = at_root(l.name);
@@ -583,12 +703,13 @@ void write_labels(File& f, const Study& s) {
     f.write_attr(path, kKindAttr,
                  text(l.association == Association::Cell ? kCellLabelKind : kNodeLabelKind));
     f.write_attr(path, kSupportAttr, text(l.support));
-    if (!l.categories.empty()) f.write_attr(path, kLabelsAttr, text(join_names(l.categories)));
+    if (!l.categories.empty()) write_categories(f, l.name, l.categories);
+    write_display(f, path, l.display);
   }
 }
 
-void write_layout(File& f, const Study& s) {
-  write_root(f, s.metadata);
+void write_layout(File& f, const Study& s, Version version) {
+  write_root(f, s.metadata, version);
   if (s.generalisation_group) {
     f.write_attr("/", kGeneralisationGroupAttr, text(*s.generalisation_group));
   }
@@ -615,7 +736,7 @@ void write_layout(File& f, const Study& s) {
     // dimension.
     const DType dtype = q.values.dtype();
     q.values.visit(
-        [&](const auto& values) { write_array(f, q.name, dtype, shape, values.data(), scales); });
+        [&](const auto& values) { write_array(f, q.name, dtype, shape, values, scales); });
     if (q.association == Association::Constant) {
       f.write_attr(path, kKindAttr, text(kConstantKind));
     } else if (q.association == Association::Node || q.association == Association::Cell) {
@@ -626,6 +747,7 @@ void write_layout(File& f, const Study& s) {
       f.write_attr(path, kKindAttr, text(q.axes.empty() ? kScalarKind : kArrayKind));
     }
     f.write_attr(path, kUnitsAttr, text(q.units));
+    write_display(f, path, q.display);
     if (!q.axes.empty()) f.write_attr(path, kAxesAttr, text(join_names(q.axes)));
     if (dtype != DType::Float64) f.write_attr(path, kDtypeAttr, text(dtype_name(dtype)));
     // The declaration as held: each limit a scalar little-endian IEEE
@@ -651,7 +773,7 @@ void write_layout(File& f, const Study& s) {
     // is present.
     if (!q.reasons.empty()) {
       const std::string plane = reasons_of(q.name);
-      write_array(f, plane, DType::UInt8, shape, q.reasons.data(), scales);
+      write_array(f, plane, DType::UInt8, shape, q.reasons, scales);
       f.write_attr(at_root(plane), kKindAttr, text(kReasonsKind));
     }
   }
@@ -665,8 +787,9 @@ void write_layout(File& f, const Study& s) {
       pairs[2 * k + 1] = c.to_sites[k];
     }
     f.make_scale(at_root(pairs_of(c.name)), extent(n), false);
-    write_array(f, c.name, DType::Int64, {extent(n), 2}, pairs.data(),
+    write_array(f, c.name, DType::Int64, {extent(n), 2}, Array<std::int64_t>(std::move(pairs)),
                 {pairs_of(c.name), kEndDim});
+    write_display(f, at_root(c.name), c.display);
     const std::string path = at_root(c.name);
     f.write_attr(path, kKindAttr, text(kCorrespondenceKind));
     f.write_attr(path, kFromAttr, text(c.from));
@@ -677,15 +800,15 @@ void write_layout(File& f, const Study& s) {
 
 // The quantity declarations use the study layout. Each operation owns
 // its data. Its public inputs need not have the order of any stored array.
-void write_contract_layout(File& f, const Contract& c) {
-  write_layout(f, c.layout);
+void write_contract_layout(File& f, const Contract& c, Version version) {
+  write_layout(f, c.layout, version);
   f.write_attr("/", kContentAttr, text(kModelContent));
   f.make_group(at_root(kOperations));
   for (const auto& entry : c.operations) {
     const Operation& op = entry.second;
     const std::string path = write_binding(f, entry.first, op);
     if (op.repr) f.write_attr(path, "repr", text(*op.repr));
-    f.make_group(path + "/data");
+    f.make_group(path + "/data", internal::many_short(op.numbers));
     internal::write_dict_group(f, path + "/data", op.numbers, true, 0, internal::Codec::Exchange);
   }
 }
@@ -700,6 +823,19 @@ struct AttrRule {
 using Attrs = std::map<std::string, AttrValue>;
 
 enum class Content { Study, Contract };
+
+// Whether the attribute _FillValue of an array of `type` is netCDF's default
+// for it or NaN, which no value of a study is.
+bool names_no_value(const RawAttr& a, const internal::AttrType& type) {
+  if (!a.as_stored || a.type.klass != type.klass) return false;
+  if (type.klass == H5T_FLOAT) {
+    const double v = a.value.as_float();
+    return std::isnan(v) || v == kNetcdfFillDouble || v == static_cast<double>(kNetcdfFillFloat);
+  }
+  if (type.klass != H5T_INTEGER || a.type.size != type.size) return false;
+  if (type.size == 1) return !a.type.is_signed && a.value.as_int() == kNetcdfFillUByte;
+  return a.value.as_int() == (type.size == 8 ? kNetcdfFillInt64 : kNetcdfFillInt32);
+}
 
 // The element type a quantity declares, float64 when it declares none; the
 // stored type must be exactly that one, even with no values (X4). A float32
@@ -729,6 +865,21 @@ DType label_dtype(const Attrs& attrs, const std::string& subject) {
            "; it is \"int64\", and absent for int32 codes",
        subject);
   return DType::Int64;
+}
+
+// The name an object shows to people, empty without one.
+std::string display_of(const Attrs& attrs) {
+  const auto given = attrs.find(kDisplayAttr);
+  return given == attrs.end() ? std::string() : given->second.as_text();
+}
+
+// Labels that stand joined in one attribute, which holds names alone (X3).
+void check_joined_labels(const std::vector<std::string>& labels, const std::string& subject) {
+  need(fits_label_list(labels), "X3",
+       subject + ": " + kLabelsAttr + " holds at most " + std::to_string(kMaxLabels) +
+           " labels of 1 to " + std::to_string(kMaxLabelBytes) + " bytes; " + internal::kLegalName +
+           ". Other categories stand in a table",
+       subject);
 }
 
 // A root member that is not the layout's, with its gamut_kind.
@@ -766,8 +917,13 @@ std::string declared_format(const File& f) {
 
 class Reader {
  public:
-  explicit Reader(const std::string& path) : Reader(open(path)) { path_ = path; }
-  explicit Reader(File f) : f_(std::move(f)) {}
+  explicit Reader(const std::string& path, const ReadOptions& options = {})
+      : Reader(open(path), options) {
+    path_ = path;
+  }
+  explicit Reader(File f, const ReadOptions& options = {})
+      : file_(std::make_shared<File>(std::move(f))), f_(*file_), memory_(options.memory),
+        wants_as_read_(options.as_read), foreign_(options.foreign), opened_(f_.state()) {}
   // The file at `path`; one HDF5 cannot open is not a gamut/2 file (X1).
   static File open(const std::string& path);
   Study read();
@@ -822,8 +978,8 @@ class Reader {
   // alone (X2), as text (X4); at the root also each keyed note, text or a
   // number by its stored class; anything else is unknown (X2).
   Attrs checked(const std::string& name, const std::vector<RawAttr>& raw,
-                std::initializer_list<AttrRule> rules, const std::string& subject) const;
-  Attrs attributes(const std::string& name, std::initializer_list<AttrRule> rules,
+                const std::vector<AttrRule>& rules, const std::string& subject) const;
+  Attrs attributes(const std::string& name, const std::vector<AttrRule>& rules,
                    const std::string& subject) const {
     return checked(name, raw_attributes(name, subject), rules, subject);
   }
@@ -884,12 +1040,30 @@ class Reader {
   // the one `scales` names.
   void check_axes(const std::string& name, const DsetInfo& info, const Attrs& attrs,
                   const std::vector<std::string>& scales, const std::string& subject);
+  // Its values: read now, or left in the file when `as_read_`.
+  template <class T>
+  Array<T> array(const std::string& name, const DsetInfo& info, DType dtype,
+                 const std::string& subject);
   template <class T>
   std::vector<T> read_all(const std::string& name, const DsetInfo& info, DType dtype,
                           const std::string& subject);
+  // That the values read from another program's file were all written (X5):
+  // none is netCDF's fill value, and no chunk is missing.
+  template <class T>
+  void check_written(const std::string& name, const std::vector<T>& values,
+                     const std::string& subject) const;
+  // The entries of a category table of such a file, in any form of text.
+  std::vector<std::string> foreign_table(const std::string& table, const DsetInfo& info,
+                                         hsize_t n, const std::string& entry,
+                                         const std::string& subject);
+  // Refuses the arrays that may be partly written, all of them at once.
+  void check_unsure() const;
+  // The values of a quantity in the element type it declares.
+  QuantityValues read_values(const std::string& name, const DsetInfo& info, DType dtype,
+                             const std::string& subject);
 
   Metadata read_metadata(const Attrs& root) const;
-  std::vector<std::int64_t> read_rows();
+  Array<std::int64_t> read_rows();
   Support read_support(const std::string& name, const std::vector<RawAttr>& raw);
   // The cells of the fixed or moving support `s`, whose cell IDs the file holds: all
   // six parts claimed (X2), each decided by its marking, type, rank,
@@ -914,14 +1088,14 @@ class Reader {
   Quantity read_constant(const std::string& name, const std::vector<RawAttr>& raw);
   // The reason plane of the quantity `name`, on its dimensions `scales` of
   // extents `want`.
-  std::vector<std::uint8_t> read_reasons(const std::string& name,
+  Array<std::uint8_t> read_reasons(const std::string& name,
                                          const std::vector<std::string>& scales,
                                          const std::vector<hsize_t>& want,
                                          const std::string& subject);
   Correspondence read_correspondence(const std::string& name, const std::vector<RawAttr>& raw);
   // One code per position on the declared scale. The storage width
   // must agree even with zero positions.
-  std::vector<std::int64_t> read_codes(const std::string& name, const Attrs& attrs, DType dtype,
+  Array<std::int64_t> read_codes(const std::string& name, const Attrs& attrs, DType dtype,
                                         std::size_t count, const std::string& scale,
                                         const std::string& subject);
   RowLabel read_label(const std::string& name, const std::vector<RawAttr>& raw, std::size_t rows);
@@ -931,8 +1105,9 @@ class Reader {
   // (X5) on that support's own scale (X6), with no row axis.
   MeshLabel read_mesh_label(const std::string& name, const std::string& kind,
                             const std::vector<RawAttr>& raw, const Study& study);
-  // Counts `bytes` more of values held, refused (X11) past the limit.
-  void charge(std::size_t bytes, const std::string& subject);
+  // Counts `n` more values of `width` bytes held, refused past the limit of
+  // an unmarked file (X11) or the memory given for a marked one (V2).
+  void charge(std::uint64_t n, std::uint64_t width, const std::string& subject);
 
   // The dimension IDs claimed so far, against the objects read.
   struct DimensionIds {
@@ -947,11 +1122,34 @@ class Reader {
     std::vector<Claim> claims;                        // each variable's IDs
   };
 
-  File f_;
+  bool is_marked() const { return version_ != Version::V3_0; }
+  // The versions and storage of an object of a marked file (SPEC.md 3.2):
+  // its header's version, and no long attribute stored outside it.
+  void check_header(const std::string& name, const std::vector<RawAttr>& attrs,
+                    const std::string& subject) const;
+  // The storage of the values of a marked file: `shape` nonempty extents or
+  // none.
+  void check_marked_values(const std::string& name, hid_t dcpl, hid_t type, const DsetInfo& info,
+                           const std::string& subject) const;
+  // The categories of the label or label axis `name`, which has gamut_labels
+  // or declares a table. `empty_ok`: a list without entries is allowed.
+  std::vector<std::string> read_categories(const std::string& name, const Attrs& attrs,
+                                           const std::string& subject, bool empty_ok);
+
+  std::shared_ptr<File> file_;
+  File& f_;
+  Version version_ = Version::V3_0;   // set from the root before anything else
+  std::uint64_t memory_;              // what the values read may take
+  bool wants_as_read_;
+  bool as_read_ = false;              // for a marked file, when asked
+  Foreign* foreign_;                  // set for another program's file
+  internal::FileState opened_;        // the file as it was opened
+  std::shared_ptr<OpenFile> open_;    // the file, for arrays left in it
+  std::map<std::string, Array<std::int64_t>> positions_;   // of index and label axes
   std::string path_;                  // as given, for messages
   bool bindings_ = false;             // a study's gamut_operators group
   std::set<std::string> unclaimed_;   // root members not yet accounted for
-  std::size_t bytes_ = 0;             // bytes of values read so far
+  std::uint64_t bytes_ = 0;           // bytes of values read so far
   DimensionIds dimension_ids_;
   // The coordinate dimensions the file holds, by object identity, each
   // with its width; and which widths a support's points use.
@@ -963,13 +1161,20 @@ File Reader::open(const std::string& path) {
   try {
     return File::open_read(path);
   } catch (const Error& e) {
-    throw Error("X1", e.what());
+    // Too many open files says nothing about this one.
+    const std::string why = e.what();
+    for (const int full : {EMFILE, ENFILE}) {
+      if (why.find(std::strerror(full)) != std::string::npos) throw Error("", why);
+    }
+    throw Error("X1", why);
   }
 }
 
 // Bound the note collection before File::attributes materializes any
 // strings. HDF5 calls this for each name and must never see an exception.
 struct RootListing {
+  bool marked = false;
+  bool foreign = false;
   std::size_t notes = 0;
   std::size_t bytes = 0;
   std::exception_ptr error;
@@ -979,7 +1184,8 @@ herr_t list_root_attribute(hid_t root, const char* name, const H5A_info_t*, void
   auto& list = *static_cast<RootListing*>(data);
   try {
     if (std::strncmp(name, kKeyedNotePrefix, kNotePrefixBytes) != 0) return 0;
-    need(++list.notes <= kMaxKeyedNotes, "X11", "too many keyed notes", "keyed_notes");
+    need(++list.notes <= (list.marked ? kMaxMarkedNotes : kMaxKeyedNotes), "X11",
+         "too many keyed notes", "keyed_notes");
     const auto key = std::strlen(name) - kNotePrefixBytes;
     need(key <= kMaxNameBytes, "X3", "a note key exceeds the name limit", "keyed_notes");
     const auto path = keyed_note_path(name + kNotePrefixBytes);
@@ -988,12 +1194,12 @@ herr_t list_root_attribute(hid_t root, const char* name, const H5A_info_t*, void
     need(type.valid(), "X2", "cannot read the type of " + path, path);
     std::size_t size = kNoteNumberBytes;
     if (H5Tget_class(type.get()) == H5T_STRING) {
-      need(H5Tis_variable_str(type.get()) == 0, "X4", path + " needs fixed-length text", path);
+      need(list.foreign || H5Tis_variable_str(type.get()) == 0, "X4", path + " needs fixed-length text", path);
       size = H5Tget_size(type.get());
       // One byte may encode the empty value. Validation counts the actual bytes.
       if (size == 1) size = 0;
     }
-    need(size <= kMaxNoteBytes && list.bytes + key + size <= kMaxNoteBytes, "X11",
+    need(list.marked || (size <= kMaxNoteBytes && list.bytes + key + size <= kMaxNoteBytes), "X11",
          "the public notes exceed the byte limit", "keyed_notes");
     list.bytes += key + size;
     return 0;
@@ -1011,22 +1217,25 @@ std::vector<RawAttr> Reader::raw_attributes(const std::string& name,
       H5Oget_info_by_name3(f_.get(), path.c_str(), &info, H5O_INFO_NUM_ATTRS, H5P_DEFAULT);
   need(status >= 0, "X2", "cannot read the attributes of " + subject, subject);
   const auto limit = kMaxAttributes + (name == "/" ? kMaxKeyedNotes : 0);
-  need(info.num_attrs <= limit, "X11",
+  need(is_marked() || info.num_attrs <= limit, "X11",
        subject + " has " + std::to_string(info.num_attrs) +
            " attributes and the limit is " + std::to_string(limit), subject);
   if (name == "/") {
     RootListing list;
+    list.marked = is_marked();
+    list.foreign = foreign_ != nullptr;
     hsize_t at = 0;
     const herr_t result = H5Aiterate_by_name(f_.get(), "/", H5_INDEX_NAME, H5_ITER_INC, &at,
                                              list_root_attribute, &list, H5P_DEFAULT);
     if (list.error) std::rethrow_exception(list.error);
     need(result == 0, "X2", "cannot list the root attributes", subject);
-    need(info.num_attrs <= kMaxAttributes + list.notes, "X11",
+    need(is_marked() || info.num_attrs <= kMaxAttributes + list.notes, "X11",
          "too many root attributes besides the public notes", subject);
   }
   // A partial list could silently drop optional metadata such as the marking.
   auto attrs = f_.attributes(path);
   need(attrs.size() == info.num_attrs, "X2", "cannot read all attributes of " + subject, subject);
+  if (is_marked() && !foreign_) check_header(name, attrs, subject);
   return attrs;
 }
 
@@ -1050,13 +1259,13 @@ AttrValue Reader::number(const std::string& name, const RawAttr& a, bool real,
 }
 
 Attrs Reader::checked(const std::string& name, const std::vector<RawAttr>& raw,
-                      std::initializer_list<AttrRule> rules, const std::string& subject) const {
+                      const std::vector<AttrRule>& rules, const std::string& subject) const {
   Attrs out;
   for (const RawAttr& a : raw) {
     if (a.name == kNcPropertiesAttr) {
       need(name == "/", "X2",
            subject + " carries " + quoted(a.name) + ", which only the root carries", subject);
-      check_text(a, subject, subject);
+      check_text(a, subject, subject, foreign_ != nullptr);
       out[a.name] = a.value;
       continue;
     }
@@ -1064,6 +1273,9 @@ Attrs Reader::checked(const std::string& name, const std::vector<RawAttr>& raw,
       need(name != "/", "X2",
            subject + " carries " + quoted(a.name) +
                "; dimension-scale attributes belong to dimension scales and variables",
+           subject);
+      need(!is_marked() || foreign_ || a.name != "REFERENCE_LIST", "X2",
+           subject + " carries " + quoted(a.name) + ", which a file of version 3.1 does not",
            subject);
       out[a.name] = a.value;
       continue;
@@ -1077,12 +1289,22 @@ Attrs Reader::checked(const std::string& name, const std::vector<RawAttr>& raw,
       out[a.name] = a.value;
       continue;
     }
+    if (foreign_ && a.name == "_FillValue" && name != "/") {
+      need(names_no_value(a, f_.dataset_shape(at_root(name)).type), "X2",
+           subject + " declares the _FillValue " +
+               (a.type.klass == H5T_FLOAT ? shown(a.value.as_float())
+                : a.type.klass == H5T_INTEGER && a.type.size > 1 ? internal::format_i64(a.value.as_int())
+                                                                 : std::string("of its own")) +
+               ", which could stand for missing values; reasons say why a value is missing",
+           subject);
+      continue;
+    }
     // Only the root allows notes. The stored type selects the value kind.
     if (name == "/" && starts_with(a.name, kKeyedNotePrefix)) {
       const std::string path = keyed_note_path(a.name.substr(kNotePrefixBytes));
       if (a.type.klass == H5T_STRING) {
-        check_text(a, subject, path);
-        need(a.raw_bytes.size() == std::max<std::size_t>(1, a.value.as_text().size()), "X4",
+        check_text(a, subject, path, foreign_ != nullptr);
+        need(foreign_ || a.raw_bytes.size() == std::max<std::size_t>(1, a.value.as_text().size()), "X4",
              path + " must use exactly the stored text length, or one NUL for empty text", path);
         out[a.name] = a.value;
         continue;
@@ -1094,15 +1316,24 @@ Attrs Reader::checked(const std::string& name, const std::vector<RawAttr>& raw,
       out[a.name] = number(name, a, a.type.klass == H5T_FLOAT, path);
       continue;
     }
+    // A name for people, on what the producer names (SPEC.md 2.1.1).
+    if (is_marked() && a.name == kDisplayAttr && name != "/" && name != kRow &&
+        !internal::reserved_name(name)) {
+      check_text(a, subject, subject, foreign_ != nullptr);
+      need(!a.value.as_text().empty(), "X3", subject + " has an empty display name", subject);
+      out[a.name] = a.value;
+      continue;
+    }
     const AttrRule* rule = nullptr;
     for (const AttrRule& r : rules) {
+      if (!is_marked() && r.name == kTableAttr) continue;
       if (a.name == r.name) rule = &r;
     }
     need(rule != nullptr, "X2",
          subject + " has the attribute " + quoted(a.name) + ", which gamut/2 does not define",
          subject);
     if (rule->kind == AttrKind::Text) {
-      check_text(a, subject, subject);
+      check_text(a, subject, subject, foreign_ != nullptr);
     } else {
       out[a.name] = number(name, a, rule->kind == AttrKind::Float, subject);
       continue;
@@ -1233,6 +1464,7 @@ DsetInfo Reader::values(const std::string& name, hid_t type, std::size_t rank,
   const std::string outside = f_.stored_outside(path);
   need(outside.empty(), "X5", outside, subject);
   H5D_layout_t layout = H5D_LAYOUT_ERROR;
+  bool unsure = false;
   {
     Id dset(H5Dopen2(f_.get(), path.c_str(), H5P_DEFAULT));
     need(dset.valid(), "X2", "cannot open " + quoted(name), subject);
@@ -1247,7 +1479,8 @@ DsetInfo Reader::values(const std::string& name, hid_t type, std::size_t rank,
     Id dcpl(H5Dget_create_plist(dset.get()));
     need(dcpl.valid(), "X5", "cannot read how " + quoted(name) + " is stored", subject);
     layout = H5Pget_layout(dcpl.get());
-    need(netcdf_fill(dcpl.get(), type), "X5",
+    unsure = foreign_ && foreign_->complete.count(name) == 0 && !shows_unwritten(dcpl.get(), type);
+    need(foreign_ || netcdf_fill(dcpl.get(), type), "X5",
          quoted(name) + " sets a fill value other than netCDF's default for its type; a value " +
              "dataset sets none or that one",
          subject);
@@ -1257,8 +1490,25 @@ DsetInfo Reader::values(const std::string& name, hid_t type, std::size_t rank,
        quoted(name) + " has " + std::to_string(info.shape.size()) + " axes and needs " +
            std::to_string(rank),
        subject);
+  if (foreign_) {
+    // An array without values has none that could be missing.
+    if (unsure && std::find(info.shape.begin(), info.shape.end(), hsize_t(0)) == info.shape.end()) {
+      foreign_->unsure.push_back(name);
+    }
+    return info;
+  }
   need(info.maxshape == info.shape, "X5", quoted(name) + " is resizable; datasets are fixed",
        subject);
+  if (is_marked() && std::find(info.shape.begin(), info.shape.end(), hsize_t(0)) == info.shape.end()) {
+    Id dset(H5Dopen2(f_.get(), path.c_str(), H5P_DEFAULT));
+    Id dcpl(dset.valid() ? H5Dget_create_plist(dset.get()) : H5I_INVALID_HID);
+    need(dcpl.valid(), "X5", "cannot read how " + quoted(name) + " is stored", subject);
+    // A null dataspace has no axes either; the caller refuses it.
+    if (!info.shape.empty() || info.type.scalar_dataspace) {
+      check_marked_values(name, dcpl.get(), type, info, subject);
+    }
+    return info;
+  }
   // The layout itself, not the absence of chunks: compact storage is
   // neither chunked nor contiguous.
   need(layout == H5D_CONTIGUOUS, "X5",
@@ -1267,6 +1517,19 @@ DsetInfo Reader::values(const std::string& name, hid_t type, std::size_t rank,
   need(info.filters.empty(), "X5", quoted(name) + " is filtered; datasets are unfiltered",
        subject);
   return info;
+}
+
+void Reader::check_marked_values(const std::string& name, hid_t dcpl, hid_t type,
+                                 const DsetInfo& info, const std::string& subject) const {
+  const std::string problem = marked_storage_problem(dcpl, type, info);
+  need(problem.empty(), "X5", quoted(name) + " " + problem, subject);
+}
+
+void Reader::check_header(const std::string& name, const std::vector<RawAttr>& attrs,
+                          const std::string& subject) const {
+  const std::string problem = marked_header_problem(f_, name == "/" ? name : at_root(name), attrs);
+  need(problem.empty(), "X5", (name == "/" ? std::string("the root") : quoted(name)) + " " + problem,
+       subject);
 }
 
 void Reader::check_coordinate(const std::string& name, const DsetInfo& info, const Attrs& attrs,
@@ -1318,7 +1581,7 @@ hsize_t Reader::dimension(const std::string& name, const hsize_t* length,
   need(attrs.count(kDimIdsAttr) == 0, "X6",
        "the dimension " + quoted(name) + " is not a variable and carries " + kDimIdsAttr,
        subject);
-  const auto conflict = dimension_conflict(f_, path, info);
+  const auto conflict = dimension_conflict(f_, path, info, foreign_ != nullptr);
   need(conflict.empty(), "X6", quoted(name) + ": " + conflict, subject);
   note_scale(name, attrs, subject);
   return info.shape[0];
@@ -1429,19 +1692,41 @@ void Reader::check_axes(const std::string& name, const DsetInfo& info, const Att
 }
 
 template <class T>
+void Reader::check_written(const std::string& name, const std::vector<T>& values,
+                           const std::string& subject) const {
+  const auto refuse = [&](const std::string& what) {
+    throw Error("X5",
+                quoted(name) + " " + what +
+                    ", which HDF5 gives where nothing was written; the file is incomplete",
+                subject);
+  };
+  if (!values.empty() && f_.has_unwritten_part(at_root(name))) refuse("has a part that is not stored");
+  const T fill = std::is_same<T, double>::value         ? static_cast<T>(kNetcdfFillDouble)
+                 : std::is_same<T, float>::value        ? static_cast<T>(kNetcdfFillFloat)
+                 : std::is_same<T, std::int64_t>::value ? static_cast<T>(kNetcdfFillInt64)
+                 : std::is_same<T, std::int32_t>::value ? static_cast<T>(kNetcdfFillInt32)
+                                                        : static_cast<T>(kNetcdfFillUByte);
+  const auto at = std::find(values.begin(), values.end(), fill);
+  if (at != values.end()) {
+    refuse("holds netCDF's fill value at position " + std::to_string(at - values.begin()));
+  }
+}
+
+template <class T>
 std::vector<T> Reader::read_all(const std::string& name, const DsetInfo& info, DType dtype,
                                 const std::string& subject) {
   // Bounded as a quantity is: an extent of 0 hides no oversized product.
   ExtentProduct size;
   for (const hsize_t e : info.shape) size.multiply(e);
-  need(size.fits(), "X11",
+  need(size.fits(version_), "X11",
        quoted(name) + ": its nonzero extents multiply to more than " +
-           std::to_string(kMaxValues) + ", the most values gamut/2 reads",
+           (is_marked() ? std::string("2^63 - 1")
+                     : std::to_string(kMaxValues) + ", the most values of an unmarked file"),
        subject);
+  charge(size.values(), sizeof(T), subject);
   const std::size_t n = static_cast<std::size_t>(size.values());
   const std::size_t bytes = n * sizeof(T);
-  charge(bytes, subject);
-  if (n > 0) {
+  if (n > 0 && !is_marked()) {
     // HDF5 reads a dataset whose storage was never allocated as its fill
     // value, never as an error: such a dataset holds no values. An
     // allocated one may still hold regions never written; that is not
@@ -1455,16 +1740,45 @@ std::vector<T> Reader::read_all(const std::string& name, const DsetInfo& info, D
          quoted(name) + " has no stored values; its storage was never written", subject);
   }
   std::vector<T> out(n);
-  f_.read(at_root(name), dtype, {}, out.data(), bytes);
+  f_.read(at_root(name), dtype, {}, out.data(), bytes, is_marked() ? read_threads(bytes) : 1);
+  if (foreign_) check_written(name, out, subject);
   return out;
 }
 
-void Reader::charge(std::size_t bytes, const std::string& subject) {
-  need(bytes <= kMaxTotalBytes - bytes_, "X11",
-       "the file holds more than " + std::to_string(kMaxTotalBytes) +
-           " bytes of values, more than gamut/2 reads",
-       subject);
-  bytes_ += bytes;
+template <class T>
+Array<T> Reader::array(const std::string& name, const DsetInfo& info, DType dtype,
+                       const std::string& subject) {
+  if (!as_read_) return read_all<T>(name, info, dtype, subject);
+  ExtentProduct size;
+  for (const hsize_t e : info.shape) size.multiply(e);
+  need(size.fits(version_), "X11",
+       quoted(name) + ": its nonzero extents multiply to more than 2^63 - 1", subject);
+  return Array<T>(
+      std::make_shared<StoredArray<T>>(open_, at_root(name), dtype, info.shape, info.chunk));
+}
+
+QuantityValues Reader::read_values(const std::string& name, const DsetInfo& info, DType dtype,
+                                   const std::string& subject) {
+  switch (dtype) {
+    case DType::Float32: return array<float>(name, info, dtype, subject);
+    case DType::Int64: return array<std::int64_t>(name, info, dtype, subject);
+    default: return array<double>(name, info, DType::Float64, subject);
+  }
+}
+
+void Reader::charge(std::uint64_t n, std::uint64_t width, const std::string& subject) {
+  if (!is_marked()) {
+    need(n <= (kMaxTotalBytes - bytes_) / width, "X11",
+         "the file holds more than " + std::to_string(kMaxTotalBytes) +
+             " bytes of values, more than an unmarked gamut/2 file does",
+         subject);
+  } else {
+    need(bytes_ <= memory_ && n <= (memory_ - bytes_) / width, "V2",
+         "reading the whole file into memory takes more than the budget of " +
+             bytes_text(memory_) + "; open it to be checked as it is read, or raise the budget",
+         subject);
+  }
+  bytes_ += n * width;
 }
 
 Metadata Reader::read_metadata(const Attrs& root) const {
@@ -1488,6 +1802,19 @@ Metadata Reader::read_metadata(const Attrs& root) const {
   m.license = text_of("license");
   m.references = text_of("references");
   m.source = text_of("source");
+  m.version_id = text_of(kVersionIdAttr);
+  m.computed_from = text_of(kComputedFromAttr);
+  m.created = text_of(kCreatedAttr);
+  m.writer = text_of(kWriterAttr);
+  const auto list_of = [&](const char* key) -> std::vector<std::string> {
+    const auto list = text_of(key);
+    if (!list) return {};
+    // An empty list is not a list of one empty id.
+    need(!list->empty(), "X10", std::string(key) + " is empty", key);
+    return split_names(*list);
+  };
+  m.ancestors = list_of(kAncestorsAttr);
+  m.trained_on = list_of(kTrainedOnAttr);
   // Each as checked() kept it: text, an int64 or a float64 with its bits.
   for (auto at = root.lower_bound(kKeyedNotePrefix);
        at != root.end() && starts_with(at->first, kKeyedNotePrefix); ++at) {
@@ -1500,17 +1827,17 @@ Metadata Reader::read_metadata(const Attrs& root) const {
   return m;
 }
 
-std::vector<std::int64_t> Reader::read_rows() {
+Array<std::int64_t> Reader::read_rows() {
   const std::string subject = kRow;
   claim(kRow, subject);
   const Attrs attrs = attributes(kRow, {}, subject);
   const DsetInfo info = values(kRow, H5T_STD_I64LE, 1, subject);
   check_coordinate(kRow, info, attrs, subject);
-  need(info.shape[0] <= kMaxRows, "X11",
+  need(is_marked() || info.shape[0] <= kMaxRows, "X11",
        "the file has " + std::to_string(info.shape[0]) + " rows; gamut/2 reads at most " +
            std::to_string(kMaxRows),
        subject);
-  return read_all<std::int64_t>(kRow, info, DType::Int64, subject);
+  return array<std::int64_t>(kRow, info, DType::Int64, subject);
 }
 
 Support Reader::read_support(const std::string& name, const std::vector<RawAttr>& raw) {
@@ -1518,20 +1845,21 @@ Support Reader::read_support(const std::string& name, const std::vector<RawAttr>
   const Attrs attrs = checked(name, raw, {{kKindAttr, AttrKind::Text}}, subject);
   Support s;
   s.name = name;
+  s.display = display_of(attrs);
 
   const DsetInfo info = values(name, H5T_STD_I64LE, 1, subject);
   check_coordinate(name, info, attrs, subject);
   const hsize_t sites = info.shape[0];
-  need(sites <= kMaxSites, "X11",
+  need(is_marked() || sites <= kMaxSites, "X11",
        subject + " has " + std::to_string(sites) + " sites; gamut/2 reads at most " +
            std::to_string(kMaxSites),
        subject);
-  s.site_ids = read_all<std::int64_t>(name, info, DType::Int64, subject);
+  s.site_ids = array<std::int64_t>(name, info, DType::Int64, subject);
 
   const std::string points = points_of(name);
   const DsetInfo point_info =
       points_part(points, {name}, {sites}, "sites", subject, s.units, s.dimensions);
-  s.points = read_all<double>(points, point_info, DType::Float64, subject);
+  s.points = array<double>(points, point_info, DType::Float64, subject);
   // The cell IDs mark a collection; any other part without them stays
   // unclaimed and is refused as unknown (X2).
   if (unclaimed_.count(cells_of(name)) == 1) read_cells(s, subject);
@@ -1565,7 +1893,8 @@ void Reader::read_cells(Support& s, const std::string& subject) {
   const DsetInfo nodes_info =
       layout_part(nodes, kCellNodesKind, H5T_STD_I64LE, {entry}, {n_entry}, subject);
   // Bounded before any length is held as a size, then related by the core.
-  need(n_cells <= kMaxSites && n_boundary <= kMaxSites + 1 && n_entry <= kMaxValues, "X11",
+  need(is_marked() || (n_cells <= kMaxSites && n_boundary <= kMaxSites + 1 && n_entry <= kMaxValues),
+       "X11",
        subject + " has " + std::to_string(n_cells) + " cells, " + std::to_string(n_boundary) +
            " cell offsets and " + std::to_string(n_entry) +
            " cell site references; gamut/2 reads at most " + std::to_string(kMaxSites) +
@@ -1584,19 +1913,20 @@ void Reader::read_cells(Support& s, const std::string& subject) {
     const DsetInfo r = layout_part(starts, kCellStartsKind, H5T_STD_I64LE, {kRowBoundaryDim},
                                   {extent(s.row_offsets.size())}, subject);
     check_changing_cell_counts(s, {n_cells, n_cells, n_boundary, n_entry, g.shape[0]}, subject);
-    c.instance_offsets = read_all<std::int64_t>(geometry, g, DType::Int64, subject);
-    c.row_offsets = read_all<std::int64_t>(starts, r, DType::Int64, subject);
+    c.instance_offsets = array<std::int64_t>(geometry, g, DType::Int64, subject);
+    c.row_offsets = array<std::int64_t>(starts, r, DType::Int64, subject);
   } else {
     check_cell_counts(static_cast<std::size_t>(n_cells), static_cast<std::size_t>(n_cells),
                       static_cast<std::size_t>(n_boundary), static_cast<std::size_t>(n_entry),
                       subject);
   }
-  c.ids = read_all<std::int64_t>(cells, info, DType::Int64, subject);
-  c.types = read_all<std::uint8_t>(types, types_info, DType::UInt8, subject);
-  c.offsets = read_all<std::int64_t>(offsets, offsets_info, DType::Int64, subject);
-  c.node_ids = read_all<std::int64_t>(nodes, nodes_info, DType::Int64, subject);
+  c.ids = array<std::int64_t>(cells, info, DType::Int64, subject);
+  c.types = array<std::uint8_t>(types, types_info, DType::UInt8, subject);
+  c.offsets = array<std::int64_t>(offsets, offsets_info, DType::Int64, subject);
+  c.node_ids = array<std::int64_t>(nodes, nodes_info, DType::Int64, subject);
   s.cells = std::move(c);
-  if (s.changing()) {
+  if (s.changing() && as_read_) s.declared_cell_samples = samples;
+  if (s.changing() && !as_read_) {
     check_cells(s, *s.cells, subject);
     check_support_rows(s, s.selectors.size());
     need(samples == static_cast<hsize_t>(s.cells->row_offsets.back()), "X5",
@@ -1616,7 +1946,7 @@ Support Reader::read_changing_support(const std::string& name, const std::vector
   const DsetInfo info = values(name, H5T_STD_I64LE, 1, subject);
   check_coordinate(name, info, attrs, subject);
   const hsize_t instances = info.shape[0];
-  need(instances <= kMaxSites, "X11",
+  need(is_marked() || instances <= kMaxSites, "X11",
        subject + " has " + std::to_string(instances) + " instances; gamut/2 reads at most " +
            std::to_string(kMaxSites),
        subject);
@@ -1636,6 +1966,7 @@ Support Reader::read_changing_support(const std::string& name, const std::vector
       layout_part(ids, kIdsKind, H5T_STD_I64LE, {sites}, {n_sites}, subject);
   Support s;
   s.name = name;
+  s.display = display_of(attrs);
   const auto group = attrs.find(kGroupAttr);
   if (group != attrs.end()) s.group = group->second.as_text();
   s.kind = SupportKind::Changing;
@@ -1653,21 +1984,25 @@ Support Reader::read_changing_support(const std::string& name, const std::vector
                                             {kRowBoundaryDim}, {n_rows + 1}, subject);
   check_catalog_counts({instances, n_geometry, n_sites, n_rows, s.dimensions}, subject);
 
-  s.instance_ids = read_all<std::int64_t>(name, info, DType::Int64, subject);
-  s.site_ids = read_all<std::int64_t>(ids, ids_info, DType::Int64, subject);
-  s.points = read_all<double>(points, point_info, DType::Float64, subject);
-  s.geometry = read_all<std::int64_t>(geometry, geometry_info, DType::Int64, subject);
-  s.selectors = read_all<std::int64_t>(selector, selector_info, DType::Int64, subject);
-  s.row_offsets = read_all<std::int64_t>(offsets, offsets_info, DType::Int64, subject);
-  // The catalog before the selectors index it; every row offset against
-  // the one the selectors derive. Its quantities' shapes depend on them.
-  check_support(s);
-  check_support_rows(s, rows);
-  const auto selected = static_cast<std::uint64_t>(s.row_offsets.back());
-  need(n_samples == selected, "X5",
-       "the dimension " + quoted(samples) + " is of length " + std::to_string(n_samples) +
-           " and the rows of " + subject + " select " + std::to_string(selected) + " sites",
-       subject);
+  s.instance_ids = array<std::int64_t>(name, info, DType::Int64, subject);
+  s.site_ids = array<std::int64_t>(ids, ids_info, DType::Int64, subject);
+  s.points = array<double>(points, point_info, DType::Float64, subject);
+  s.geometry = array<std::int64_t>(geometry, geometry_info, DType::Int64, subject);
+  s.selectors = array<std::int64_t>(selector, selector_info, DType::Int64, subject);
+  s.row_offsets = array<std::int64_t>(offsets, offsets_info, DType::Int64, subject);
+  if (as_read_) {
+    s.declared_samples = n_samples;
+  } else {
+    // The catalog before the selectors index it; every row offset against
+    // the one the selectors derive.
+    check_support(s);
+    check_support_rows(s, rows);
+    const auto selected = static_cast<std::uint64_t>(s.row_offsets.back());
+    need(n_samples == selected, "X5",
+         "the dimension " + quoted(samples) + " is of length " + std::to_string(n_samples) +
+             " and the rows of " + subject + " select " + std::to_string(selected) + " sites",
+         subject);
+  }
   if (unclaimed_.count(cells_of(name)) == 1) read_cells(s, subject);
   return s;
 }
@@ -1679,6 +2014,7 @@ Support Reader::read_moving_support(const std::string& name, const std::vector<R
       checked(name, raw, {{kKindAttr, AttrKind::Text}, {kGroupAttr, AttrKind::Text}}, subject);
   Support s;
   s.name = name;
+  s.display = display_of(attrs);
   s.kind = SupportKind::Moving;
   // As stored, an empty one included: its spelling is check_support's (X3),
   // what it names check_links' once the row labels are read (X3, X13).
@@ -1717,14 +2053,16 @@ Support Reader::read_moving_support(const std::string& name, const std::vector<R
                       subject);
 
   // Each read is charged against the total before it is allocated.
-  s.site_ids = read_all<std::int64_t>(name, info, DType::Int64, subject);
-  s.instance_ids = read_all<std::int64_t>(instances, instance_info, DType::Int64, subject);
-  s.points = read_all<double>(points, point_info, DType::Float64, subject);
-  s.selectors = read_all<std::int64_t>(selector, selector_info, DType::Int64, subject);
+  s.site_ids = array<std::int64_t>(name, info, DType::Int64, subject);
+  s.instance_ids = array<std::int64_t>(instances, instance_info, DType::Int64, subject);
+  s.points = array<double>(points, point_info, DType::Float64, subject);
+  s.selectors = array<std::int64_t>(selector, selector_info, DType::Int64, subject);
   // Cells name stable site IDs, as on a fixed support.
   if (unclaimed_.count(cells_of(name)) == 1) read_cells(s, subject);
-  check_support(s);
-  check_support_rows(s, rows);
+  if (!as_read_) {
+    check_support(s);
+    check_support_rows(s, rows);
+  }
   return s;
 }
 
@@ -1739,43 +2077,44 @@ Axis Reader::read_axis(const std::string& name, const std::string& kind,
     const auto units = attrs.find(kUnitsAttr);
     need(units != attrs.end(), "X9", subject + " has no units", subject);
     a.units = units->second.as_text();
+    a.display = display_of(attrs);
     const DsetInfo info = values(name, H5T_IEEE_F64LE, 1, subject);
     check_coordinate(name, info, attrs, subject);
-    need(info.shape[0] <= kMaxAxisLength, "X11",
+    need(is_marked() || info.shape[0] <= kMaxAxisLength, "X11",
          subject + " has " + std::to_string(info.shape[0]) +
              " coordinates; gamut/2 reads at most " + std::to_string(kMaxAxisLength),
          subject);
-    a.coordinates = read_all<double>(name, info, DType::Float64, subject);
+    a.coordinates = array<double>(name, info, DType::Float64, subject);
     return a;
   }
   const Attrs attrs =
-      checked(name, raw, {{kKindAttr, AttrKind::Text}, {kLabelsAttr, AttrKind::Text}}, subject);
-  const auto labels = attrs.find(kLabelsAttr);
+      checked(name, raw,
+              {{kKindAttr, AttrKind::Text}, {kLabelsAttr, AttrKind::Text},
+               {kTableAttr, AttrKind::Text}},
+              subject);
+  a.display = display_of(attrs);
   const DsetInfo info = values(name, H5T_STD_I64LE, 1, subject);
   check_coordinate(name, info, attrs, subject);
   const hsize_t n = info.shape[0];
   if (kind == kIndexKind) {
-    need(labels == attrs.end(), "X2", subject + " is an index axis and has no labels", subject);
-    need(n <= kMaxAxisLength, "X11", subject + " has too many positions", subject);
+    need(attrs.count(kLabelsAttr) + attrs.count(kTableAttr) == 0, "X2",
+         subject + " is an index axis and has no labels", subject);
+    need(is_marked() || n <= kMaxAxisLength, "X11", subject + " has too many positions", subject);
     a.kind = AxisKind::Index;
     a.length = static_cast<std::size_t>(n);
   } else {
     a.kind = AxisKind::Labels;
-    need(labels != attrs.end(), "X2", subject + " is missing its labels", subject);
-    need(n <= kMaxLabels, "X11", subject + " has too many labels", subject);
-    const std::string joined = labels->second.as_text();
-    need(joined.size() <= kMaxLabelsBytes, "X11", subject + " label list is too long", subject);
-    a.labels = split_names(joined);
+    need(attrs.count(kLabelsAttr) + attrs.count(kTableAttr) > 0, "X2",
+         subject + " is missing its labels", subject);
+    need(is_marked() || n <= kMaxLabels, "X11", subject + " has too many labels", subject);
+    a.labels = read_categories(name, attrs, subject, true);
     need(a.labels.size() == n, "X5", subject + " needs one label per position", subject);
   }
-  const std::vector<std::int64_t> at = read_all<std::int64_t>(name, info, DType::Int64, subject);
-  for (std::size_t k = 0; k < at.size(); ++k) {
-    if (at[k] == static_cast<std::int64_t>(k)) continue;
-    throw Error("X7",
-                subject + ": position " + std::to_string(k) + " holds " +
-                    internal::format_i64(at[k]) +
-                    "; positions must run from 0 in order",
-                subject);
+  const Array<std::int64_t> at = array<std::int64_t>(name, info, DType::Int64, subject);
+  if (as_read_) {
+    positions_.emplace(name, at);
+  } else {
+    check_positions(a, at);
   }
   return a;
 }
@@ -1866,11 +2205,8 @@ Quantity Reader::read_quantity(const std::string& name, const std::string& kind,
   const auto units = attrs.find(kUnitsAttr);
   need(units != attrs.end(), "X9", subject + " has no units", subject);
   q.units = units->second.as_text();
-  switch (dtype) {
-    case DType::Float32: q.values = read_all<float>(name, info, dtype, subject); break;
-    case DType::Int64: q.values = read_all<std::int64_t>(name, info, dtype, subject); break;
-    default: q.values = read_all<double>(name, info, DType::Float64, subject); break;
-  }
+  q.display = display_of(attrs);
+  q.values = read_values(name, info, dtype, subject);
   // A plane is the quantity's only when it is the one its name gives; any
   // other stays unclaimed and is refused as unknown.
   if (unclaimed_.count(reasons_of(name)) == 1) {
@@ -1942,17 +2278,14 @@ Quantity Reader::read_constant(const std::string& name, const std::vector<RawAtt
   const auto units = attrs.find(kUnitsAttr);
   need(units != attrs.end(), "X9", subject + " has no units", subject);
   q.units = units->second.as_text();
+  q.display = display_of(attrs);
   need(unclaimed_.count(reasons_of(name)) == 0, "X12",
        subject + " is a constant and has a reason plane; a constant misses no value", subject);
-  switch (dtype) {
-    case DType::Float32: q.values = read_all<float>(name, info, dtype, subject); break;
-    case DType::Int64: q.values = read_all<std::int64_t>(name, info, dtype, subject); break;
-    default: q.values = read_all<double>(name, info, DType::Float64, subject); break;
-  }
+  q.values = read_values(name, info, dtype, subject);
   return q;
 }
 
-std::vector<std::uint8_t> Reader::read_reasons(const std::string& name,
+Array<std::uint8_t> Reader::read_reasons(const std::string& name,
                                                const std::vector<std::string>& scales,
                                                const std::vector<hsize_t>& want,
                                                const std::string& subject) {
@@ -1969,10 +2302,26 @@ std::vector<std::uint8_t> Reader::read_reasons(const std::string& name,
   check_axes(plane, info, attrs, scales, subject);
   // In memory an empty vector means there was no plane. Reject an
   // explicitly empty plane before that distinction disappears.
-  auto reasons = read_all<std::uint8_t>(plane, info, DType::UInt8, subject);
+  auto reasons = array<std::uint8_t>(plane, info, DType::UInt8, subject);
   need(!reasons.empty(), "X12", subject + " has an empty reason plane", subject);
   return reasons;
 }
+
+// One side of the pairs of a correspondence, which are stored together.
+class PairSide : public Source<std::int64_t> {
+ public:
+  PairSide(Array<std::int64_t> pairs, std::size_t side) : pairs_(std::move(pairs)), side_(side) {}
+  std::size_t size() const override { return pairs_.size() / 2; }
+  void read(std::size_t first, std::size_t n, std::int64_t* out) const override {
+    std::vector<std::int64_t> both(2 * n);
+    pairs_.read(2 * first, 2 * n, both.data());
+    for (std::size_t k = 0; k < n; ++k) out[k] = both[2 * k + side_];
+  }
+
+ private:
+  Array<std::int64_t> pairs_;
+  std::size_t side_;
+};
 
 Correspondence Reader::read_correspondence(const std::string& name,
                                            const std::vector<RawAttr>& raw) {
@@ -1989,43 +2338,162 @@ Correspondence Reader::read_correspondence(const std::string& name,
   c.name = name;
   c.from = from->second.as_text();
   c.to = to->second.as_text();
+  c.display = display_of(attrs);
 
   const DsetInfo info = values(name, H5T_STD_I64LE, 2, subject);
   need(info.shape[1] == 2, "X5", subject + " is not pairs x 2", subject);
-  need(info.shape[0] <= kMaxSites, "X11", subject + " has more pairs than gamut/2 reads",
+  need(is_marked() || info.shape[0] <= kMaxSites, "X11", subject + " has more pairs than gamut/2 reads",
        subject);
   const std::string dim = pairs_of(name);
   claim(dim, subject);
   check_dimension(dim, info.shape[0], subject);
   check_axes(name, info, attrs, {dim, kEndDim}, subject);
-  const std::vector<std::int64_t> pairs = read_all<std::int64_t>(name, info, DType::Int64, subject);
-  const std::size_t n = pairs.size() / 2;
-  c.from_sites.resize(n);
-  c.to_sites.resize(n);
-  for (std::size_t k = 0; k < n; ++k) {
-    c.from_sites[k] = pairs[2 * k];
-    c.to_sites[k] = pairs[2 * k + 1];
+  const Array<std::int64_t> pairs = array<std::int64_t>(name, info, DType::Int64, subject);
+  c.from_sites = Array<std::int64_t>(std::make_shared<PairSide>(pairs, 0));
+  c.to_sites = Array<std::int64_t>(std::make_shared<PairSide>(pairs, 1));
+  if (!as_read_) {
+    c.from_sites = Array<std::int64_t>(c.from_sites.held());
+    c.to_sites = Array<std::int64_t>(c.to_sites.held());
   }
   return c;
 }
 
-std::vector<std::string> label_categories(const Attrs& attrs, const std::string& subject,
-                                          bool required) {
+std::vector<std::string> Reader::read_categories(const std::string& name, const Attrs& attrs,
+                                                 const std::string& subject, bool empty_ok) {
   const auto labels = attrs.find(kLabelsAttr);
-  if (labels == attrs.end()) {
-    need(!required, "X2", subject + " is missing its " + kLabelsAttr, subject);
-    return {};
+  const auto declared = attrs.find(kTableAttr);
+  if (declared == attrs.end()) {
+    const std::string& joined = labels->second.as_text();
+    need(joined.size() <= kMaxLabelsBytes, "X11",
+         subject + ": " + kLabelsAttr + " is longer than " + std::to_string(kMaxLabelsBytes) +
+             " bytes",
+         subject);
+    // Absent means raw IDs. An empty dictionary cannot round-trip as absent.
+    need(empty_ok || !joined.empty(), "X7", subject + " declares an empty dictionary", subject);
+    std::vector<std::string> out = split_names(joined);
+    // What only a table can hold is refused here in every version.
+    if (is_marked()) check_joined_labels(out, subject);
+    return out;
   }
-  const std::string& joined = labels->second.as_text();
-  need(joined.size() <= kMaxLabelsBytes, "X11",
-       subject + ": " + kLabelsAttr + " is longer than " + std::to_string(kMaxLabelsBytes) +
-           " bytes", subject);
-  // Absent means raw IDs. An empty dictionary cannot round-trip as absent.
-  need(!joined.empty(), "X7", subject + " declares an empty dictionary", subject);
-  return split_names(joined);
+  need(labels == attrs.end(), "X2",
+       subject + " has both " + kLabelsAttr + " and a category table; it has one", subject);
+  need(declared->second.as_text() == kTableForm, "X2",
+       subject + ": " + kTableAttr + " is " + quoted(declared->second.as_text()) + ", not \"1\"",
+       subject);
+  const std::string table = kTablePrefix + name, entry = kEntryPrefix + name;
+  claim(table, subject);
+  claim(entry, subject);
+  const hsize_t n = dimension(entry, nullptr, subject);
+  need(n > 0, "X7", subject + " has a category table without entries", subject);
+  const Attrs given = attributes(table, {{kKindAttr, AttrKind::Text}}, subject);
+  const auto kind = given.find(kKindAttr);
+  need(kind != given.end() && kind->second.as_text() == kTableKind, "X2",
+       quoted(table) + " is not marked as the categories of " + subject, subject);
+  const std::string path = at_root(table);
+  const DsetInfo info = f_.dataset_info(path);
+  if (foreign_) return foreign_table(table, info, n, entry, subject);
+  need(info.type.klass == H5T_STRING && !info.type.variable_length &&
+           info.type.cset == H5T_CSET_UTF8 && info.type.strpad == H5T_STR_NULLPAD &&
+           info.type.size >= 2 && info.type.size <= kMaxEntryBytes,
+       "X4",
+       quoted(table) + " is not fixed-length, NUL-padded UTF-8 text of 2 to " +
+           std::to_string(kMaxEntryBytes) + " bytes",
+       subject);
+  need(info.shape == std::vector<hsize_t>{n} && info.maxshape == info.shape, "X5",
+       quoted(table) + " does not have the fixed length of " + quoted(entry), subject);
+  {
+    Id dset(H5Dopen2(f_.get(), path.c_str(), H5P_DEFAULT));
+    Id dcpl(dset.valid() ? H5Dget_create_plist(dset.get()) : H5I_INVALID_HID);
+    need(dcpl.valid(), "X5", "cannot read how " + quoted(table) + " is stored", subject);
+    const std::string problem = marked_storage_problem(dcpl.get(), H5I_INVALID_HID, info, true);
+    need(problem.empty(), "X5", quoted(table) + " " + problem, subject);
+  }
+  check_axes(table, info, given, {entry}, subject);
+  charge(n, info.type.size, subject);
+  std::vector<std::string> out = f_.read_strings(path, static_cast<std::size_t>(n),
+                                                 std::numeric_limits<std::size_t>::max());
+  // An entry that was never written reads as empty text.
+  for (std::size_t k = 0; k < out.size(); ++k) {
+    need(!out[k].empty(), "X7",
+         subject + ": category " + std::to_string(k) + " is empty in " + quoted(table), subject);
+  }
+  return out;
 }
 
-std::vector<std::int64_t> Reader::read_codes(const std::string& name, const Attrs& attrs,
+std::vector<std::string> Reader::foreign_table(const std::string& table, const DsetInfo& info,
+                                               hsize_t n, const std::string& entry,
+                                               const std::string& subject) {
+  const std::string path = at_root(table);
+  const bool characters = info.shape.size() == 2 && info.type.size == 1;
+  need(info.type.klass == H5T_STRING && (info.shape.size() == 1 || characters) &&
+           info.shape[0] == n,
+       "X5", quoted(table) + " is not one text for each of the " + std::to_string(n) + " entries",
+       subject);
+  const std::string outside = f_.stored_outside(path);
+  need(outside.empty(), "X5", outside, subject);
+  const auto on = [&](std::size_t axis, const std::string& scale) {
+    const std::string want = f_.object_key(at_root(scale));
+    need(info.scale_keys.size() == info.shape.size() && info.scale_keys[axis].size() == 1 &&
+             !want.empty() && info.scale_keys[axis][0] == want,
+         "X6", quoted(table) + ": axis " + std::to_string(axis) + " is not attached to " +
+                   quoted(scale), subject);
+  };
+  on(0, entry);
+  need(n == 0 || !f_.has_unwritten_part(path), "X5",
+       quoted(table) + " has a part that is not stored; the file is incomplete", subject);
+  const hsize_t width = characters ? info.shape[1] : info.type.size;
+  std::vector<std::string> out(static_cast<std::size_t>(n));
+  Id dset(H5Dopen2(f_.get(), path.c_str(), H5P_DEFAULT));
+  Id type(dset.valid() ? H5Dget_type(dset.get()) : H5I_INVALID_HID);
+  Id space(dset.valid() ? H5Dget_space(dset.get()) : H5I_INVALID_HID);
+  need(type.valid() && space.valid(), "X4", "cannot read " + quoted(table), subject);
+  if (info.type.variable_length) {
+    charge(n, sizeof(char*), subject);
+    std::vector<char*> texts(out.size(), nullptr);
+    const herr_t read =
+        H5Dread(dset.get(), type.get(), H5S_ALL, H5S_ALL, H5P_DEFAULT, texts.data());
+    for (std::size_t k = 0; read >= 0 && k < texts.size(); ++k) {
+      if (texts[k] != nullptr) out[k] = texts[k];
+    }
+    H5Treclaim(type.get(), space.get(), H5P_DEFAULT, texts.data());
+    need(read >= 0, "X4", "cannot read " + quoted(table), subject);
+  } else {
+    need(width > 0 && width <= kMaxEntryBytes, "X4",
+         quoted(table) + " has entries of more than " + std::to_string(kMaxEntryBytes) + " bytes",
+         subject);
+    charge(n, width, subject);
+    std::string bytes(static_cast<std::size_t>(n * width), '\0');
+    need(H5Dread(dset.get(), type.get(), H5S_ALL, H5S_ALL, H5P_DEFAULT, &bytes[0]) >= 0, "X4",
+         "cannot read " + quoted(table), subject);
+    for (std::size_t k = 0; k < out.size(); ++k) {
+      out[k] = bytes.substr(k * width, width);
+      if (info.type.strpad == H5T_STR_SPACEPAD) out[k].resize(out[k].find_last_not_of(' ') + 1);
+      const std::size_t end = out[k].find('\0');
+      if (end == std::string::npos) continue;
+      need(out[k].find_first_not_of('\0', end) == std::string::npos, "X4",
+           subject + ": category " + std::to_string(k) + " has a NUL inside", subject);
+      out[k].resize(end);
+    }
+  }
+  for (std::size_t k = 0; k < out.size(); ++k) {
+    need(!out[k].empty(), "X7",
+         subject + ": category " + std::to_string(k) + " is empty in " + quoted(table), subject);
+  }
+  return out;
+}
+
+void Reader::check_unsure() const {
+  if (foreign_ == nullptr || foreign_->unsure.empty()) return;
+  std::string names;
+  for (const std::string& name : foreign_->unsure) names += (names.empty() ? "" : ", ") + name;
+  throw Error("X5",
+              "nothing in the file shows whether every value was written in " + names +
+                  ": a value that was not would read as an ordinary number. Name the arrays that "
+                  "are complete, if you know that they are",
+              "");
+}
+
+Array<std::int64_t> Reader::read_codes(const std::string& name, const Attrs& attrs,
                                               DType dtype, std::size_t count,
                                               const std::string& scale,
                                               const std::string& subject) {
@@ -2035,11 +2503,12 @@ std::vector<std::int64_t> Reader::read_codes(const std::string& name, const Attr
        subject + " holds " + std::to_string(info.shape[0]) + " codes for " +
            std::to_string(count) + " positions on " + quoted(scale), subject);
   check_axes(name, info, attrs, {scale}, subject);
-  if (wide) return read_all<std::int64_t>(name, info, dtype, subject);
+  // Left in the file, narrow codes are widened as they are read.
+  if (wide || as_read_) return array<std::int64_t>(name, info, DType::Int64, subject);
 
   // The core holds int64 codes. Account for the difference before read_all
   // charges the stored width and allocates the buffer.
-  charge(count * (sizeof(std::int64_t) - sizeof(std::int32_t)), subject);
+  charge(count, sizeof(std::int64_t) - sizeof(std::int32_t), subject);
   const auto stored = read_all<std::int32_t>(name, info, dtype, subject);
   return std::vector<std::int64_t>(stored.begin(), stored.end());
 }
@@ -2049,7 +2518,8 @@ RowLabel Reader::read_label(const std::string& name, const std::vector<RawAttr>&
   const std::string subject = label_path(name);
   const Attrs attrs = checked(name, raw,
                               {{kKindAttr, AttrKind::Text}, {kRoleAttr, AttrKind::Text},
-                               {kLabelsAttr, AttrKind::Text}, {kDtypeAttr, AttrKind::Text}},
+                               {kLabelsAttr, AttrKind::Text}, {kTableAttr, AttrKind::Text},
+                               {kDtypeAttr, AttrKind::Text}},
                               subject);
   RowLabel l;
   l.name = name;
@@ -2057,7 +2527,10 @@ RowLabel Reader::read_label(const std::string& name, const std::vector<RawAttr>&
   need(role != attrs.end(), "X2", subject + " has no " + kRoleAttr + "; a row label has a role",
        subject);
   l.role = role->second.as_text();
-  l.categories = label_categories(attrs, subject, true);
+  need(attrs.count(kLabelsAttr) + attrs.count(kTableAttr) > 0, "X2",
+       subject + " is missing its " + kLabelsAttr, subject);
+  l.categories = read_categories(name, attrs, subject, false);
+  l.display = display_of(attrs);
   l.dtype = label_dtype(attrs, subject);
   l.codes = read_codes(name, attrs, l.dtype, rows, kRow, subject);
   return l;
@@ -2068,7 +2541,8 @@ MeshLabel Reader::read_mesh_label(const std::string& name, const std::string& ki
   const std::string subject = mesh_label_path(name);
   const Attrs attrs = checked(name, raw,
                               {{kKindAttr, AttrKind::Text}, {kSupportAttr, AttrKind::Text},
-                               {kLabelsAttr, AttrKind::Text}, {kDtypeAttr, AttrKind::Text}},
+                               {kLabelsAttr, AttrKind::Text}, {kTableAttr, AttrKind::Text},
+                               {kDtypeAttr, AttrKind::Text}},
                               subject);
   MeshLabel l;
   l.name = name;
@@ -2078,7 +2552,10 @@ MeshLabel Reader::read_mesh_label(const std::string& name, const std::string& ki
        subject + " names no " + kSupportAttr + "; a mesh label names the support it labels",
        subject);
   l.support = support->second.as_text();
-  l.categories = label_categories(attrs, subject, false);
+  if (attrs.count(kLabelsAttr) + attrs.count(kTableAttr) > 0) {
+    l.categories = read_categories(name, attrs, subject, false);
+  }
+  l.display = display_of(attrs);
   l.dtype = label_dtype(attrs, subject);
   const std::size_t count = check_mesh_label_shape(study, l);
   l.codes = read_codes(name, attrs, l.dtype, count, mesh_label_scale(study, l), subject);
@@ -2094,48 +2571,75 @@ Attrs Reader::root_attributes(bool& is_model) {
        "\"" + path_ + "\" is " + format + ", and the exchange interface reads " + kExchangeFormat + " only" +
            (format == kOriginalFormat ? ". Use the ordinary reader, which opens gamut/1 files" : ""),
        "");
+  // The version next, before anything else is judged.
+  version_ = version_of(f_);
+  // What another program saved is read by the rules of the latest version,
+  // whose files it becomes one of.
+  const bool marked = is_marked();
+  if (foreign_) {
+    version_ = kLatest;
+    f_.allow_checksums();
+  }
+  if (is_marked() && !foreign_) {
+    f_.read_marked();
+    need(f_.superblock_version() == 3, "X5",
+         "the file has HDF5's older structures, which carry no checksums; gamut repack rewrites "
+         "such a file",
+         "the file");
+  }
   const std::vector<RawAttr> root_raw = raw_attributes("/", "the file");
   // What the file holds decides which attributes its root may carry.
   is_model = false;
   for (const RawAttr& a : root_raw) {
     if (a.name != kContentAttr) continue;
-    check_text(a, "the file", "the file");
+    check_text(a, "the file", "the file", foreign_ != nullptr);
     need(a.value.as_text() == kModelContent, "X2",
          std::string("the file holds ") + quoted(a.value.as_text()) + "; " + kContentAttr +
              " is " + quoted(kModelContent) + " or absent",
          "the file");
     is_model = true;
   }
-  const Attrs root = is_model ? checked("/", root_raw,
-                                        {{kFormatAttr, AttrKind::Text},
-                                         {kContentAttr, AttrKind::Text},
-                                         {kFileIdAttr, AttrKind::Text},
-                                         {kRevisionAttr, AttrKind::Int},
-                                         {kParentAttr, AttrKind::Int},
-                                         {kNoteAttr, AttrKind::Text},
-                                         {"title", AttrKind::Text},
-                                         {"license", AttrKind::Text},
-                                         {"references", AttrKind::Text},
-                                         {"source", AttrKind::Text},
-                                         {kMarkingAttr, AttrKind::Text}},
-                                        "the file")
-                              : checked("/", root_raw,
-                                        {{kFormatAttr, AttrKind::Text},
-                                         {kFileIdAttr, AttrKind::Text},
-                                         {kRevisionAttr, AttrKind::Int},
-                                         {kParentAttr, AttrKind::Int},
-                                         {kNoteAttr, AttrKind::Text},
-                                         {"title", AttrKind::Text},
-                                         {"license", AttrKind::Text},
-                                         {"references", AttrKind::Text},
-                                         {"source", AttrKind::Text},
-                                         {kMarkingAttr, AttrKind::Text},
-                                         {kGeneralisationGroupAttr, AttrKind::Text},
-                                         {kModelIdAttr, AttrKind::Text},
-                                         {kModelRevisionAttr, AttrKind::Int},
-                                         {kQueryIdAttr, AttrKind::Text},
-                                         {kQueryRevisionAttr, AttrKind::Int}},
-                                        "the file");
+  std::vector<AttrRule> rules = {
+      {kFormatAttr, AttrKind::Text},  {kFileIdAttr, AttrKind::Text},
+      {kRevisionAttr, AttrKind::Int}, {kParentAttr, AttrKind::Int},
+      {kNoteAttr, AttrKind::Text},    {"title", AttrKind::Text},
+      {"license", AttrKind::Text},    {"references", AttrKind::Text},
+      {"source", AttrKind::Text},     {kMarkingAttr, AttrKind::Text}};
+  const auto allow = [&](std::initializer_list<AttrRule> more) {
+    rules.insert(rules.end(), more);
+  };
+  if (is_model) {
+    allow({{kContentAttr, AttrKind::Text}});
+  } else {
+    allow({{kGeneralisationGroupAttr, AttrKind::Text},
+           {kModelIdAttr, AttrKind::Text},
+           {kModelRevisionAttr, AttrKind::Int},
+           {kQueryIdAttr, AttrKind::Text},
+           {kQueryRevisionAttr, AttrKind::Int}});
+  }
+  const std::string marker = marked ? marker_name(version_) : std::string();
+  if (marked) allow({{marker.c_str(), AttrKind::Text}});
+  if (is_marked()) {
+    allow({{kVersionIdAttr, AttrKind::Text},
+           {kAncestorsAttr, AttrKind::Text},
+           {kCreatedAttr, AttrKind::Text},
+           {kWriterAttr, AttrKind::Text}});
+    if (is_model) {
+      allow({{kTrainedOnAttr, AttrKind::Text}});
+    } else {
+      allow({{kComputedFromAttr, AttrKind::Text},
+             {kModelVersionAttr, AttrKind::Text},
+             {kQueryVersionAttr, AttrKind::Text}});
+    }
+  }
+  const Attrs root = checked("/", root_raw, rules, "the file");
+  if (marked) {
+    const std::string& why = root.at(marker).as_text();
+    need(!why.empty() && why.size() <= kMaxDisplayBytes, "X10",
+         marker + " says why in 1 to " + std::to_string(kMaxDisplayBytes) + " bytes", "the file");
+    need(foreign_ || root.count(kVersionIdAttr) == 1, "X2",
+         std::string("the file has no ") + kVersionIdAttr, "the file");
+  }
   return root;
 }
 
@@ -2145,7 +2649,7 @@ Content Reader::root_members(bool is_model) {
   bool operations = false;
   H5G_info_t group;
   need(H5Gget_info(f_.get(), &group) >= 0, "X2", "cannot list the root group", "");
-  need(group.nlinks <= kMaxRootLinks, "X11",
+  need(is_marked() || group.nlinks <= kMaxRootLinks, "X11",
        "the root holds " + std::to_string(group.nlinks) + " links; gamut/2 reads at most " +
            std::to_string(kMaxRootLinks),
        "");
@@ -2199,7 +2703,7 @@ ReaderKind Reader::identify() {
   const Attrs root = root_attributes(is_model);
   const Content held = root_members(is_model);
   const Metadata metadata = read_metadata(root);
-  check_metadata(metadata);
+  check_metadata(metadata, version_);
   if (is_model) require_model_identity(metadata);
   // The members that distinguish the layouts by name. Their dimensions,
   // storage and values are for the selected reader.
@@ -2211,6 +2715,24 @@ ReaderKind Reader::identify() {
 std::vector<Named> Reader::named_objects() {
   // Their names come back in byte order.
   std::vector<Named> out;
+  if (foreign_) {
+    // The dimensions of the characters of tables stored as characters, which
+    // several can share.
+    std::set<std::string> widths;
+    for (const std::string& name : unclaimed_) {
+      if (!starts_with(name, kTablePrefix)) continue;
+      const DsetInfo info = f_.dataset_info(at_root(name));
+      if (info.type.klass != H5T_STRING || info.scales.size() != 2 || info.scales[1].size() != 1) {
+        continue;
+      }
+      // Never a dimension of the study, which says what it is.
+      const std::string& width = info.scales[1][0];
+      bool declared = false;
+      for (const RawAttr& a : raw_attributes(width, width)) declared |= a.name == kKindAttr;
+      if (!declared) widths.insert(width);
+    }
+    for (const std::string& name : widths) unclaimed_.erase(name);
+  }
   const std::set<std::string> members = unclaimed_;
   for (const std::string& name : members) {
     if (internal::reserved_name(name)) continue;   // layout, claimed by its owner
@@ -2220,7 +2742,7 @@ std::vector<Named> Reader::named_objects() {
     n.raw = raw_attributes(name, quoted(name));
     for (const RawAttr& a : n.raw) {
       if (a.name != kKindAttr) continue;
-      check_text(a, quoted(name), name);
+      check_text(a, quoted(name), name, foreign_ != nullptr);
       n.kind = a.value.as_text();
     }
     need(!n.kind.empty(), "X2", quoted(name) + " has no " + kKindAttr, name);
@@ -2284,7 +2806,11 @@ std::optional<Attribution> Reader::read_attribution(const Attrs& root) const {
   for (const char* key : {kModelIdAttr, kModelRevisionAttr, kQueryIdAttr, kQueryRevisionAttr}) {
     sources += root.count(key);
   }
-  if (sources == 0 && !bindings_) return std::nullopt;
+  if (sources == 0 && !bindings_) {
+    need(root.count(kModelVersionAttr) + root.count(kQueryVersionAttr) == 0, "X2",
+         "the file names the version of a model or query and is no prediction", "attribution");
+    return std::nullopt;
+  }
   need(sources == 4 && bindings_, "X2",
        "the file carries part of a prediction's attribution; it carries both sources and the "
        "bindings, or none",
@@ -2294,17 +2820,30 @@ std::optional<Attribution> Reader::read_attribution(const Attrs& root) const {
   a.model_revision = root.at(kModelRevisionAttr).as_int();
   a.query_id = root.at(kQueryIdAttr).as_text();
   a.query_revision = root.at(kQueryRevisionAttr).as_int();
+  if (root.count(kModelVersionAttr) == 1) a.model_version_id = root.at(kModelVersionAttr).as_text();
+  if (root.count(kQueryVersionAttr) == 1) a.query_version_id = root.at(kQueryVersionAttr).as_text();
   return a;
 }
 
 Study Reader::read() {
-  Study s = read_layout(read_root(Content::Study));
-  validate(s);
-  return s;
+  const Attrs root = read_root(Content::Study);
+  as_read_ = wants_as_read_ && is_marked() && !foreign_;
+  if (!as_read_) {
+    Study s = read_layout(root);
+    check_unsure();
+    validate(s);
+    return s;
+  }
+  open_ = std::make_shared<OpenFile>(file_, memory_);
+  open_->settle(opened_);   // as it was before anything was read
+  Study raw = read_layout(root);
+  check_declarations(raw);
+  return StoredStudy::make(std::move(raw), std::move(positions_))->study();
 }
 
 Study Reader::read_layout(const Attrs& root) {
   Study study;
+  study.version = version_;
   study.metadata = read_metadata(root);
   study.attribution = read_attribution(root);
   if (study.attribution) study.attribution->operations = read_bindings();
@@ -2335,14 +2874,15 @@ Study Reader::read_layout(const Attrs& root) {
                             ", which gamut/2 does not define in a study", n.name);
     }
   }
-  need(supports.size() <= kMaxSupports && axes.size() <= kMaxAxes &&
-           quantities.size() <= kMaxQuantities && correspondences.size() <= kMaxCorrespondences &&
-           labels.size() <= kMaxRowLabels,
+  need(is_marked() ||
+           (supports.size() <= kMaxSupports && axes.size() <= kMaxAxes &&
+            quantities.size() <= kMaxQuantities && correspondences.size() <= kMaxCorrespondences &&
+            labels.size() <= kMaxRowLabels),
        "X11",
        "the file holds more supports, axes, quantities, correspondences or row labels than this "
        "format permits",
        "");
-  need(mesh_labels.size() <= kMaxMeshLabels, "X11",
+  need(is_marked() || mesh_labels.size() <= kMaxMeshLabels, "X11",
        "the file holds " + std::to_string(mesh_labels.size()) +
            " mesh labels; gamut/2 reads at most " + std::to_string(kMaxMeshLabels),
        "");
@@ -2423,7 +2963,9 @@ void Reader::each_operation(Read each) {
   const std::string parent = at_root(kOperations);
   need(raw_attributes(kOperations, parent).empty(), "X2",
        parent + " must have no attributes", parent);
-  for (const auto& member : operation_groups(f_, parent, kMaxOperations)) {
+  for (const auto& member :
+       operation_groups(f_, parent, is_marked() ? std::numeric_limits<std::size_t>::max()
+                                             : kMaxOperations)) {
     const std::string link_name = std::string(kOperations) + "/" + member.name;
     const std::string path = at_root(link_name);
     check_name(member.name, path);
@@ -2439,7 +2981,7 @@ std::map<std::string, std::string> Reader::operation_attributes(const std::strin
     need(a.name == "type" || (repr && a.name == "repr") || a.name == "inputs" ||
              a.name == "results" || a.name == "outputs",
          "X2", path + " has an unexpected attribute " + quoted(a.name), path);
-    check_text(a, path, path);
+    check_text(a, path, path, foreign_ != nullptr);
     attrs.emplace(a.name, a.value.as_text());
   }
   return attrs;
@@ -2460,7 +3002,7 @@ Contract Reader::read_contract() {
   const Attrs root = read_root(Content::Contract);
   Contract c;
   c.layout = read_layout(root);
-  DataBudget data;
+  DataBudget data(version_, memory_, foreign_);
   each_operation([&](const std::string& name, const std::string& link_name,
                      const std::string& path) {
     const auto children = operation_groups(f_, path, 1);
@@ -2473,6 +3015,7 @@ Contract Reader::read_contract() {
     if (repr != attrs.end()) op.repr = repr->second;
     op.numbers = read_operation_data(f_, path + "/data", data);
   });
+  check_unsure();
   validate_contract(c);
   return c;
 }
@@ -2480,11 +3023,13 @@ Contract Reader::read_contract() {
 // Runs `layout` on a file created exclusively at `path`: an existing file
 // is refused and never touched again, and what a failure leaves is removed.
 template <class Layout>
-void write_new(const std::string& path, Layout layout) {
+void write_new(const std::string& path, const WriteOptions& options, Layout layout) {
   std::string rule;
   std::string message;
   std::string where;
-  File f = File::create(path);
+  File f = options.version == Version::V3_0
+               ? File::create(path)
+               : File::create_marked(path, options.level, options.shuffle);
   try {
     layout(f);
     f.close();
@@ -2517,11 +3062,13 @@ auto exchange_rules(Read read) {
 
 }  // namespace
 
-ReaderKind identify(const std::string& path) {
+ReaderKind identify(const std::string& path) { return identify(path, ReadOptions()); }
+
+ReaderKind identify(const std::string& path, const ReadOptions& options) {
   File f = Reader::open(path);
   const std::string format = exchange_rules([&] { return declared_format(f); });
   if (format == kExchangeFormat) {
-    return exchange_rules([&] { return Reader(std::move(f)).identify(); });
+    return exchange_rules([&] { return Reader(std::move(f), options).identify(); });
   }
   need(format == kOriginalFormat, "X1",
        "the file is " + quoted(format) + "; this library reads " + kOriginalFormat + " and " +
@@ -2535,23 +3082,26 @@ ReaderKind identify(const std::string& path) {
   return root.kind == "data" ? ReaderKind::LegacyData : ReaderKind::LegacyModel;
 }
 
-void write_fresh(const Study& study, const std::string& path) {
-  validate(study);
-  write_new(path, [&](File& f) { write_layout(f, study); });
+void write_fresh(const Study& study, const std::string& path, const WriteOptions& options) {
+  write_new(path, options, [&](File& f) { write_layout(f, study, options.version); });
 }
 
-Study read_study(const std::string& path) {
-  return exchange_rules([&] { return Reader(path).read(); });
+void finish_spooled(const Study& study, File& f) { write_layout(f, study, kLatest); }
+
+Study read_study(const std::string& path, const ReadOptions& options) {
+  return exchange_rules([&] { return Reader(path, options).read(); });
 }
 
-void write_fresh(const Contract& c, const std::string& path) {
-  validate_contract(c);
-  write_new(path, [&](File& f) { write_contract_layout(f, c); });
+void write_fresh(const Contract& c, const std::string& path, const WriteOptions& options) {
+  write_new(path, options, [&](File& f) { write_contract_layout(f, c, options.version); });
 }
 
-Contract read_contract(const std::string& path) {
-  return exchange_rules([&] { return Reader(path).read_contract(); });
+Contract read_contract(const std::string& path, const ReadOptions& options) {
+  return exchange_rules([&] { return Reader(path, options).read_contract(); });
 }
+
+Study read_study(const std::string& path) { return read_study(path, ReadOptions()); }
+Contract read_contract(const std::string& path) { return read_contract(path, ReadOptions()); }
 
 }  // namespace exchange
 }  // namespace gamut_core

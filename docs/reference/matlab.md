@@ -119,7 +119,7 @@ bounds or on one, negative below them, positive above.
 ## gamut/2 exchange
 
 The `gamutexchange` package reads and writes `gamut/2` studies, model
-contracts and predictions. The 3.0 toolbox includes both `gamutexchange`
+contracts and predictions. The toolbox includes both `gamutexchange`
 and the original `gamut` package for `gamut/1`. When building from
 source, [build both gateways and set the MATLAB path](../install.md).
 
@@ -133,6 +133,13 @@ source, [build both gateways and set the MATLAB path](../install.md).
 | `request.publish(rows, answers, path)` | `request.publish(rows, answers, path)` |
 | `study.create_revision(batch, revision, path)` | `study.createRevision(batch, revision, path)` |
 | `study.block(name, rows)`, `study.attribution()` | `study.block(name, rows)`, `study.attribution()` |
+| `study.block(name, rows, {"wall": (4, 5)})` | `study.block(name, rows, {'wall', 5:9})`, positions from 1 |
+| `study.add_results(results, revision, path)` | `study.addResults(results, revision, path)` |
+| `exchange.new_study(path)`, `study.add_quantity_in_parts(...)` | `gamutexchange.newStudy(path)`, then `beginQuantity`, `writeValues` for each part and `finishQuantity` |
+| `exchange.open_study(path, check="all")` | `gamutexchange.openStudy(path, 'check', 'all')` |
+| `study.geometry(name, row=7)` | `study.geometry(name, 'row', int64(7))` |
+| `study.create(path, for_reader="3.0")` | `study.create(path, 'forReader', '3.0')` |
+| `exchange.repack(source, path)` | `gamutexchange.repack(source, path)` |
 
 Values keep their class, `double`, `single` or `int64`, with rows first.
 Row, site and cell IDs are `int64`. File, model and result IDs are text.

@@ -2,7 +2,8 @@
 
 Use [`gamut info` and `gamut validate`](../inspect.md) with either
 file format. Both commands choose a reader from the file's declarations.
-`get`, `build` and `append` work with `gamut/1` studies.
+`get`, `build` and `append` work with `gamut/1` studies, and `repack` with
+[`gamut/2` files](#gamut2-files).
 
 The sessions below run in a folder holding the files of the first two
 examples (`polar.gamut`, `cylinder.gamut`) and the documents in
@@ -30,7 +31,7 @@ For `gamut/1`, `validate` reports errors and warnings within the
 describe failed runs or missing values in a valid file. W11 means
 some values were too large in number to check. A row in a finding is
 a position counted from 0, separate from the row ID.
-For `gamut/2`, see [whole-file checks](#gamut2-files).
+For `gamut/2`, see [the commands for its files](#gamut2-files).
 
 ## Taking data out
 
@@ -136,26 +137,37 @@ both explained.
 
 ## gamut/2 files
 
-`info` and `validate` open the whole file in memory, including model state,
-and stop at the first error. Neither command evaluates a model.
+`validate` checks every value of a file, in bounded memory for a study of
+version 3.1, and stops at the first error. `info` checks what such a study
+declares and other `gamut/2` files whole. Neither command evaluates a model.
 
 - `gamut info FILE --json` reports the file's `format`, `kind`,
   identity, revision, metadata, supports, axes and quantities. Inspect
   `metadata.marking` if present. A model contract lists `operations`.
   A prediction names its model and query under `attribution`.
-  The summary omits user notes and observation arrays.
+  `format_version` is `3.0` or `3.1`, and `validated` is false when only the
+  declarations were checked. The summary omits user notes and observation
+  arrays.
 - `gamut validate FILE --json` returns `file`, `ok`, `errors`,
   `warnings` and `findings`. An identified `gamut/2` file adds
   `"format": "gamut/2"`. A failed identification has no format.
   For example, a retired draft gives X1. A successful check cannot
   establish whether a model can run.
+- `gamut repack FILE -o NEW` checks a `gamut/2` file and writes it again as
+  Gamut stores it. Use it on a file that netCDF, xarray, h5py or h5repack
+  saved, to compress a file of version 3.0, or with `--for-reader 3.0` to
+  write one that Gamut 3.0 opens. `--compression` is the gzip level, 0 to 9.
+  If nothing in the file shows whether every value of an array was written,
+  the command names those arrays and stops. Give `--complete NAME` for each
+  one you know to be complete. With `--json` it returns `file`, `output` and
+  `bytes`.
 
 Use the [exchange interface](../guide/exchange.md) to read individual
 values or create a study, model contract or prediction.
 
 ### Move an existing file
 
-The native 3.0 package also installs `exchange_migrate`, which
+The native package also installs `exchange_migrate`, which
 checks what a `gamut/1` study or model would keep in `gamut/2`.
 Inspect the inventory before converting.
 
@@ -172,13 +184,14 @@ Two causes are common:
 - The file names the files it came from: `trained_on` in a model file, or
   `evaluated_from` in a study that holds a model's results. `gamut/2` does
   not carry them.
-- A label's table holds a name that `gamut/2` does not allow. A name holds
-  only ASCII letters, digits, `_`, `-`, `.` and `+`, and starts with a
-  letter, a digit or `_`. A space or `/` blocks the conversion, as in
-  `k-omega SST`.
+- With `--for-reader 3.0`, a label's table holds a name that version 3.0 does
+  not allow. A name there holds only ASCII letters, digits, `_`, `-`, `.` and
+  `+`, and starts with a letter, a digit or `_`. A space or `/` blocks the
+  conversion, as in `k-omega SST`. Version 3.1 takes any name.
 
 `lift` writes a new `gamut/2` file under the ID you give and prints a
-receipt. Keep the original. `restore` checks both files against the
+receipt. `exchange_migrate --for-reader 3.0 lift ...` writes one that Gamut
+3.0 opens. Keep the original. `restore` checks both files against the
 receipt and writes a `gamut/1` copy with the same meaning. Give it the
 SHA-256 digests in the third column of the receipt's `source_bytes` and
 `target_bytes` lines, in that order:

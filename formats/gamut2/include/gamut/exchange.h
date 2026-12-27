@@ -37,8 +37,9 @@
  * strings are UTF-8 and NUL-terminated within the format's limits.
  *
  * A handle is an in-memory study.  One made by gamut_exchange_new is built
- * with the builders.  One read by gamut_exchange_open is a snapshot of its
- * file and is read-only: the builders refuse it, so it cannot be edited and
+ * with the builders.  One read by gamut_exchange_open is its file as it was
+ * then: once the file is changed, every read of values is refused.  It is
+ * read-only: the builders refuse it, so it cannot be edited and
  * written again under the file_id and revision it was read with.  It may be
  * inspected, written to a new file unchanged, and used as a base, batch,
  * query or model layout; new rows make a new revision
@@ -78,6 +79,11 @@ extern "C" {
 
 /* Enough bytes for any name or units string and its NUL. */
 #define GAMUT_EXCHANGE_NAME_SIZE 256
+/* Enough bytes for any display name or method, or for any category of a
+ * label or label axis, and its NUL.  A file of version 3.0 holds none longer
+ * than a name. */
+#define GAMUT_EXCHANGE_DISPLAY_SIZE 1025
+#define GAMUT_EXCHANGE_CATEGORY_SIZE 4097
 /* Enough bytes for any metadata string and its NUL. */
 #define GAMUT_EXCHANGE_TEXT_SIZE 65536
 
@@ -129,9 +135,43 @@ enum {
 
 typedef struct gamut_exchange gamut_exchange;
 
+/* The version of the format that this process writes from now on, wherever a
+ * call does not say otherwise: "3.1", the latest and the default, or "3.0",
+ * for receivers that still have Gamut 3.0.  A file for 3.0 has no
+ * compression or checksums and the size limits of SPEC.md section 5.  What
+ * it cannot hold is refused, as it is built or when it is written.  Studies
+ * already made keep the limits they were made with until they are written. */
+GAMUT_API int gamut_exchange_set_for_reader(const char* version, gamut_error* err);
+
 /* The format the calls of this header write, "gamut/2", the value of the
  * root attribute format.  A static string.  gamut_format gives gamut/1's. */
 GAMUT_API const char* gamut_exchange_format(void);
+
+/* Options of one call, each a key and a value as text.  A new version adds
+ * keys, never members.  The calls ending in _with take them; NULL gives the
+ * defaults.
+ *
+ * for_reader   "3.1" or "3.0": the version to write
+ *              (gamut_exchange_set_for_reader), this file only
+ * compression  "0" to "9": the gzip level of a new file, "4" by default and
+ *              "0" for none
+ * shuffle      "1", the default, orders the bytes of the values before they
+ *              are compressed, which makes most of them smaller; "0" does not
+ * check        "as_read", the default: opening checks what the file declares,
+ *              and each value is checked before it is returned (SPEC.md
+ *              section 4.1); or "all": opening checks every rule for every
+ *              value and brings the study into memory
+ * memory       the bytes that values read from a file may take together,
+ *              half of the computer's memory by default.  A file of version
+ *              3.0 has limits of its own instead
+ * strict       "1": gamut_exchange_prepare_request_with refuses a query that
+ *              differs from the contract in something the request does not
+ *              use; "0", the default, reports it */
+typedef struct gamut_exchange_options gamut_exchange_options;
+GAMUT_API int gamut_exchange_options_new(gamut_exchange_options** out, gamut_error* err);
+GAMUT_API int gamut_exchange_options_set(gamut_exchange_options* o, const char* key,
+                                         const char* value, gamut_error* err);
+GAMUT_API void gamut_exchange_options_release(gamut_exchange_options* o);
 
 /* The readers gamut_exchange_identify selects.  Both gamut/1 kinds use
  * gamut_open.  A gamut/2 prediction is a study: check
@@ -152,29 +192,60 @@ enum {
  * validated, and its values and model numbers are not read, so the
  * selected reader can still refuse it.  The file is
  * not opened for that reader; the caller calls it.  A gamut/1 root queues
- * its usual portion marking notice; for gamut/2, read "marking" from the
- * opened study or contract layout. */
+ * its usual portion marking notice.  A gamut/2 study or contract gives the
+ * same notice when it is opened (gamut_set_marking_notice), once per file
+ * and process. */
 GAMUT_API int gamut_exchange_identify(const char* path, int* reader, gamut_error* err);
 
 /* An empty study: no rows, supports, quantities, correspondences or
  * metadata. */
 GAMUT_API int gamut_exchange_new(gamut_exchange** out, gamut_error* err);
+/* An empty study that is built straight into its new file, for a study larger
+ * than memory.  Quantities of a megabyte and more go to the disk as they are
+ * supplied, whole or in parts, into a staging file beside path, with the
+ * compression that options give.  gamut_exchange_create with the same path
+ * and no options finishes and publishes it.  A study released before that
+ * leaves nothing.  path must be free.  The file is of version 3.1. */
+GAMUT_API int gamut_exchange_new_at(const char* path, const gamut_exchange_options* options,
+                                    gamut_exchange** out, gamut_error* err);
 /* Releases a study; NULL is ignored. */
 GAMUT_API void gamut_exchange_release(gamut_exchange* s);
 
 /* --- Building ------------------------------------------------------------
  * Each piece is checked as it is added, by the validation that writing and
- * reading use; a refused piece leaves the study as it was.  The numeric
- * byte limit (X11, SPEC.md section 5) applies at each step.  The builder
+ * reading use; a refused piece leaves the study as it was.
+ *
+ * Counts and bytes given below as limits are those of a file for Gamut 3.0
+ * (SPEC.md section 5).  Version 3.1 has none of them (section 5.1): there a
+ * label can have any number of categories, of 1 to 4096 bytes and of any
+ * spelling, and a study any number of axes, labels, sites and values.  They
+ * are checked when the file is written, or at each step once
+ * gamut_exchange_set_for_reader has set version 3.0.  The builder
  * checks counts before copying arrays and counts replacement rows in
  * place of the old rows.  A study read from a file is refused, with no
  * rule.  A prediction is refused (P7). */
 
 /* key: "file_id" (1 to 255 bytes), "references" (1 to 65488 bytes),
  * "title", "license", "source", "note" or "marking" (1 to 65496 bytes
- * each); value NULL removes it. */
+ * each), or "computed_from_version_id", which marks a study without file_id
+ * as results for the rows of the study of that version id (SPEC.md 6.4), or,
+ * on the layout of a model, "trained_on_version_ids", the version ids of the
+ * studies it was trained on, joined by "/"; value NULL removes it.
+ *
+ * A new file of a study without file_id gets a random one, and revision 1
+ * when it has none, so that it can be revised and asked about later. */
 GAMUT_API int gamut_exchange_set_text(gamut_exchange* s, const char* key, const char* value,
                                       gamut_error* err);
+/* A name for people, 1 to 1024 bytes of UTF-8 without control characters,
+ * for the support, axis, quantity, label or correspondence `name`: "L/D"
+ * for a quantity named lift_to_drag.  It need not be unique, and nothing
+ * refers to it.  NULL removes it.  *length is its length in bytes without
+ * the NUL, 0 when there is none. */
+GAMUT_API int gamut_exchange_set_display_name(gamut_exchange* s, const char* name,
+                                              const char* display, gamut_error* err);
+GAMUT_API int gamut_exchange_display_name(const gamut_exchange* s, const char* name, char* display,
+                                          size_t display_size, size_t* length, int* present,
+                                          gamut_error* err);
 /* A public note has a key and one value. kind selects the member to
  * read. TEXT takes a non-NULL string, which may be empty. The other
  * members are ignored. A key never sets file metadata such as marking. */
@@ -327,8 +398,8 @@ GAMUT_API int gamut_exchange_add_coordinate_axis(gamut_exchange* s, const char* 
                                                  const char* units, const double* coordinates,
                                                  int64_t n, gamut_error* err);
 /* A fixed labeled axis of n labels, possibly none, kept in the caller's
- * order: unique, each 1 to 64 bytes and a legal name (so never holding
- * '/').  At most 256 labels.  A label axis has no units. */
+ * order: unique, and in a file for 3.0 at most 256, each 1 to 64 bytes and a
+ * legal name (so never holding '/').  A label axis has no units. */
 GAMUT_API int gamut_exchange_add_label_axis(gamut_exchange* s, const char* name,
                                             const char* const* labels, int64_t n,
                                             gamut_error* err);
@@ -459,7 +530,8 @@ GAMUT_API int gamut_exchange_add_constant(gamut_exchange* s, const char* name, c
  *   of (X9).  A present standard deviation is nonnegative (X7).
  *   A quantile gives q, its probability, above 0 and below 1
  *   (X7); has_q is nonzero for a quantile only (X2).  method, optional,
- *   says how it was obtained: 1 to 255 bytes of UTF-8 on one line (X3).
+ *   says how it was obtained: 1 to 1024 bytes of UTF-8 on one line (X3),
+ *   at most 255 in a file for 3.0.
  * - with_respect_to names a scalar input, a scalar quantity declaring a
  *   role (X3): a derivative, whose units are the producer's, not checked.
  *   It gives no q or method (X2).
@@ -479,8 +551,8 @@ GAMUT_API int gamut_exchange_add_constant(gamut_exchange* s, const char* name, c
  *
  * gamut_exchange_quantity_relation describes the relation of quantity
  * `index`: *present is 1 when it has one, when of, statistic, method and
- * with_respect_to (GAMUT_EXCHANGE_NAME_SIZE bytes hold any; an undeclared
- * part is "") and *has_q are filled, and q too when *has_q is 1; 0
+ * with_respect_to (GAMUT_EXCHANGE_NAME_SIZE bytes hold any but the method,
+ * GAMUT_EXCHANGE_DISPLAY_SIZE that; an undeclared part is "") and *has_q are filled, and q too when *has_q is 1; 0
  * otherwise, when every other output is left as it is.  Nothing is written
  * unless every requested string fits. */
 GAMUT_API int gamut_exchange_set_relation(gamut_exchange* s, const char* quantity, const char* of,
@@ -525,8 +597,9 @@ GAMUT_API int gamut_exchange_quantity_component(const gamut_exchange* s, int64_t
 /* --- Input declarations --------------------------------------------------------
  * A quantity may declare that it is an explanatory input of the study: its
  * role is "design", "condition" or "time", optionally with a lower and an
- * upper limit.  Only a scalar or array quantity of any element type, with
- * no missing value, declares one; a time is a scalar quantity.  The limits
+ * upper limit.  Any quantity but a constant, of any element type and with no
+ * missing value, declares one; a time is a scalar quantity, and an input
+ * field needs version 3.1 of the format.  The limits
  * are finite, not netCDF's default double fill value, lower <= upper, and
  * kept bit for bit; they describe the input, and no value is checked
  * against them.  A quantity that declares nothing has no role and no limits.
@@ -556,12 +629,12 @@ GAMUT_API int gamut_exchange_quantity_input(const gamut_exchange* s, int64_t ind
                                             int* has_limits, double* lower, double* upper,
                                             gamut_error* err);
 /* --- Supplying a quantity in parts (SPEC.md section 2.8) -------------------
- * Only float64 row or node quantities may be supplied in consecutive
- * blocks. A support name declares a node field. The study holds its
+ * A quantity may be supplied in consecutive blocks.  The study holds its
  * values in memory exactly as gamut_exchange_add_quantity_with_reasons
- * would; nothing reaches a file before the study is written whole.
+ * would, or, made with gamut_exchange_new_at, puts them into its file.
  *
- * gamut_exchange_begin_quantity declares it, checked as
+ * gamut_exchange_begin_quantity declares a float64 row or, with a support
+ * name, node quantity, checked as
  * gamut_exchange_add_quantity_with_reasons checks a declaration, and sets
  * *n_values to the number of values its dimensions hold, possibly 0.  It
  * is then pending: one per study, never readable.  Until
@@ -577,7 +650,10 @@ GAMUT_API int gamut_exchange_quantity_input(const gamut_exchange* s, int64_t ind
  * reasons is NULL with n_reasons 0 for values all present, or holds one
  * code per value, as gamut_exchange_add_quantity_with_reasons takes them.
  * Every count and value is checked before anything changes.  A refused
- * block changes nothing, so the same or a corrected block may follow.
+ * block changes nothing, so the same or a corrected block may follow.  In a
+ * study of gamut_exchange_new_at a write to the new file can fail as well, as
+ * on a full disk.  That ends the quantity: discard it, make room and begin it
+ * again.  What the study had before stays.
  *
  * gamut_exchange_finish_quantity adds the quantity once all *n_values
  * values are written, and fails, leaving it pending, otherwise (X5).  The
@@ -589,10 +665,59 @@ GAMUT_API int gamut_exchange_begin_quantity(gamut_exchange* s, const char* name,
 GAMUT_API int gamut_exchange_write_values(gamut_exchange* s, int64_t first, const double* values,
                                           int64_t n_values, const uint8_t* reasons,
                                           int64_t n_reasons, gamut_error* err);
+/* The same for a quantity of any kind and element type: dtype is
+ * GAMUT_FLOAT64, GAMUT_FLOAT32 or GAMUT_INT64, given again with each block,
+ * and association is GAMUT_EXCHANGE_ROW_VALUES, _SITE_VALUES or
+ * _CELL_VALUES. */
+GAMUT_API int gamut_exchange_begin_typed_quantity(gamut_exchange* s, const char* name,
+                                                  const char* units, const char* support,
+                                                  const char* const* axes, int64_t n_axes,
+                                                  int dtype, int association, int64_t* n_values,
+                                                  gamut_error* err);
+GAMUT_API int gamut_exchange_write_typed_values(gamut_exchange* s, int64_t first, int dtype,
+                                                const void* values, int64_t n_values,
+                                                const uint8_t* reasons, int64_t n_reasons,
+                                                gamut_error* err);
 GAMUT_API int gamut_exchange_finish_quantity(gamut_exchange* s, gamut_error* err);
 /* Drops the pending quantity; the study is as it was before
  * gamut_exchange_begin_quantity.  Fails when none is pending. */
 GAMUT_API int gamut_exchange_discard_quantity(gamut_exchange* s, gamut_error* err);
+
+/* --- Supplying a support by instance (SPEC.md section 2.8) ------------------
+ * A moving or changing support given one instance at a time, for geometry
+ * larger than memory in a study made with gamut_exchange_new_at.  The first
+ * call declares everything but what the instances bring.  A moving support
+ * then takes the points of each; its cells, shared by all instances, follow
+ * with gamut_exchange_set_cells.  A changing support takes the site IDs,
+ * points and cells of each: site_offsets and cell_offsets, n_instances + 1
+ * each, count the sites and cells before each instance, and n_node_ids is
+ * the number of node IDs of all cells.  cell_offsets NULL with 0 declares no
+ * cells.
+ *
+ * gamut_exchange_write_instance gives the next instance, in the order of
+ * instance_ids.  The cell offsets of an instance start at 0.  What does not
+ * apply is NULL with 0.  A refused instance changes nothing.
+ * gamut_exchange_finish_support checks the support as the call that takes it
+ * whole does, and adds it.  Until then, or until
+ * gamut_exchange_discard_support drops it, every other call on the study
+ * fails, as for a pending quantity. */
+GAMUT_API int gamut_exchange_begin_moving_support(
+    gamut_exchange* s, const char* name, const char* units, int64_t dimensions,
+    const int64_t* instance_ids, int64_t n_instances, const int64_t* site_ids, int64_t n_sites,
+    const int64_t* selectors, int64_t n_selectors, const char* group, gamut_error* err);
+GAMUT_API int gamut_exchange_begin_changing_support(
+    gamut_exchange* s, const char* name, const char* units, int64_t dimensions,
+    const int64_t* instance_ids, int64_t n_instances, const int64_t* site_offsets,
+    int64_t n_site_offsets, const int64_t* cell_offsets, int64_t n_cell_offsets,
+    int64_t n_node_ids, const int64_t* selectors, int64_t n_selectors, const char* group,
+    gamut_error* err);
+GAMUT_API int gamut_exchange_write_instance(
+    gamut_exchange* s, int64_t instance_id, const int64_t* site_ids, int64_t n_sites,
+    const double* points, int64_t n_point_values, const int64_t* cell_ids, const uint8_t* types,
+    int64_t n_cells, const int64_t* offsets, int64_t n_offsets, const int64_t* node_ids,
+    int64_t n_node_ids, gamut_error* err);
+GAMUT_API int gamut_exchange_finish_support(gamut_exchange* s, gamut_error* err);
+GAMUT_API int gamut_exchange_discard_support(gamut_exchange* s, gamut_error* err);
 
 /* Pair k claims that site from_sites[k] of from_support is site to_sites[k]
  * of to_support. */
@@ -604,12 +729,12 @@ GAMUT_API int gamut_exchange_add_correspondence(gamut_exchange* s, const char* n
 /* --- Row labels ------------------------------------------------------------
  * A row label gives each row one category of an ordered dictionary: codes[r]
  * is the zero-based position in categories of row r's category.  Every row
- * has a code and none is missing.  The dictionary holds 1 to 256 unique
- * entries, each 1 to 64 bytes and a legal name, as a label axis's labels
- * (never holding '/'), in the caller's order.  role is "group",
+ * has a code and none is missing.  The dictionary holds unique entries, at
+ * least one, in the caller's order, with the limits of a label axis's labels
+ * in a file for 3.0.  role is "group",
  * "categorical", "split" or "status" (X2); a study holds at most one status
  * label (X2).  A label's name shares the one namespace of supports, axes,
- * quantities and correspondences.  A study holds at most 64 row labels.
+ * quantities and correspondences.
  * The library gives no category a meaning and selects no row by one.
  *
  * dtype is the stored width of the codes, GAMUT_INT32 or GAMUT_INT64, and
@@ -637,7 +762,7 @@ GAMUT_API int gamut_exchange_row_label(const gamut_exchange* s, int64_t index, c
                                        int64_t* n_categories, int* dtype, int64_t* n_codes,
                                        gamut_error* err);
 /* The dictionary entry at `position` of row label `index`;
- * GAMUT_EXCHANGE_NAME_SIZE bytes hold any.  *length is its length in bytes
+ * GAMUT_EXCHANGE_CATEGORY_SIZE bytes hold any.  *length is its length in bytes
  * without the NUL. */
 GAMUT_API int gamut_exchange_row_label_category(const gamut_exchange* s, int64_t index,
                                                 int64_t position, char* category,
@@ -712,19 +837,44 @@ GAMUT_API int gamut_exchange_quantity_run_group(const gamut_exchange* s, int64_t
 /* Publishes the study as a new file at path (see New files above).  A
  * success may report in err->message what could not be tidied away. */
 GAMUT_API int gamut_exchange_create(const gamut_exchange* s, const char* path, gamut_error* err);
-/* Reads a whole file, checked against gamut/2, into a new study. */
+GAMUT_API int gamut_exchange_create_with(const gamut_exchange* s, const char* path,
+                                         const gamut_exchange_options* options, gamut_error* err);
+/* Opens a study.  Its file stays open until the study is released, and is not
+ * opened again by its path.  Every call reads
+ * what it returns from the file and checks it first, with what it depends
+ * on.  A value that fails is never returned.  A failure of the file is
+ * reported again to every later call that needs the same object, while
+ * other objects can still be read.  A failure to fit the memory budget (V2)
+ * and a wrong request have no such effect.  After a failed read the buffers
+ * for values and reasons hold what they held or no value: NaN or netCDF's
+ * default int64 fill value, each with code 4.  Calls that
+ * return a whole array bring it into memory only when it fits the budget;
+ * the block calls fill the caller's arrays and take a bounded buffer besides.
+ *
+ * With the option check "all", and for every file of version 3.0, the whole
+ * file is checked and read into memory first, and closed. */
 GAMUT_API int gamut_exchange_open(const char* path, gamut_exchange** out, gamut_error* err);
+GAMUT_API int gamut_exchange_open_with(const char* path, const gamut_exchange_options* options,
+                                       gamut_exchange** out, gamut_error* err);
+/* Checks every rule for every value of a study, also of one whose values are
+ * larger than memory.  0 says the study is valid.  V2 says
+ * that a budget stopped it before it was decided.  *all in
+ * gamut_exchange_checked is 1 once this has succeeded, and for every study in
+ * memory. */
+GAMUT_API int gamut_exchange_validate(gamut_exchange* s, gamut_error* err);
+GAMUT_API int gamut_exchange_checked(const gamut_exchange* s, int* all, gamut_error* err);
 
 /* --- Revisions (SPEC.md section 6) ----------------------------------------
  * Writes to a new file at path revision `revision` of base: base's rows
  * and then batch's, with base's file_id, note, keyed notes, description
- * and marking. The base has a file_id and a revision below `revision`
- * that becomes the parent. The batch has no file_id, revision or
- * parent_revision (R1), no description, note or keyed notes and the
+ * and marking. The base's revision is below `revision` and becomes the
+ * parent. A base without file_id gets a new one and counts as revision 1.  The batch's own identity is left behind.  It has
+ * no description, note or keyed notes and the
  * same marking as base (R2). Supply new row IDs and the same supports,
  * axes, quantities (including input declarations, run groups, relationships,
  * vector components and declared precision), correspondences, row
- * labels (role, dtype and dictionary in the same order) and
+ * labels (role, dtype and dictionary in the same order, which may go on with
+ * new categories at its end) and
  * generalisation group (rules R1 to R4).  Each row label takes base's
  * codes, then batch's.  Match stable sites and cells by local ID in
  * any order, keeping the base order.  Each cell must have the same type
@@ -743,6 +893,60 @@ GAMUT_API int gamut_exchange_create_revision(const gamut_exchange* base,
                                              const gamut_exchange* batch, int64_t revision,
                                              const char* path, int64_t* appended,
                                              gamut_error* err);
+GAMUT_API int gamut_exchange_create_revision_with(const gamut_exchange* base,
+                                                  const gamut_exchange* batch, int64_t revision,
+                                                  const char* path,
+                                                  const gamut_exchange_options* options,
+                                                  int64_t* appended, gamut_error* err);
+
+/* --- Adding results (SPEC.md section 6.4) ---------------------------------
+ * Results that arrive after their study: writes revision `revision` of base
+ * to a new file at path, with what another study, `results`, holds
+ * for rows of base.  It adds quantities that base lacks and fills in values
+ * that base is missing.  Nothing that base holds changes, and no row is
+ * added.
+ *
+ * Rows are joined by row ID, instances, sites and cells by theirs.  Inputs,
+ * labels, constants and geometry that both hold are equal (R3), except a
+ * status label, where base's stands.  A value that base has already may be
+ * given again with the same bits; another is refused (R6).
+ *
+ * That the two belong together is shown by computed_from_version_id
+ * (gamut_exchange_set_text) in results, the version id of base or of a
+ * version it grew from.  Without it, belong nonzero is the caller's word for
+ * it; with neither the call is refused (R5).
+ *
+ * missing_reason, a GAMUT_EXCHANGE_* reason code, says why a new quantity
+ * misses the rows of base that results lack; 0 where results have them all.
+ * status_rows and status_categories, n_status each, give rows of results
+ * another category of base's status label; NULL and 0 for none.  Look at the
+ * status of the rows filled in: a row can still say it failed.
+ *
+ * *added is the number of values base did not have, *repeated that of the
+ * values given again. */
+GAMUT_API int gamut_exchange_add_results(const gamut_exchange* base,
+                                         const gamut_exchange* results, int64_t revision,
+                                         const char* path, int belong, int missing_reason,
+                                         const int64_t* status_rows,
+                                         const char* const* status_categories, int64_t n_status,
+                                         const gamut_exchange_options* options, int64_t* added,
+                                         int64_t* repeated, gamut_error* err);
+
+/* --- Repacking (SPEC.md section 3.3) -------------------------------------
+ * Reads the study or model at from, checks every value and writes it again
+ * to a new file at to, as this library stores it: to restore a file that
+ * netCDF, xarray, h5py or h5repack saved, to compress a file of version 3.0,
+ * or with the option for_reader to write one for a reader that still has it.
+ * The content is the same; the new file has a version id of its own.
+ *
+ * Another program's file may use any storage and form of text that section
+ * 3.3 lists.  Where nothing in it shows whether every value of an array was
+ * written, the call is refused (X5) and names those arrays.  complete names
+ * the ones you know to be complete, n_complete of them: a quantity, label or
+ * other array of the file, or model data by its path in the file. */
+GAMUT_API int gamut_exchange_repack(const char* from, const char* to,
+                                    const char* const* complete, int64_t n_complete,
+                                    const gamut_exchange_options* options, gamut_error* err);
 
 /* --- Inspecting -----------------------------------------------------------
  * Collections are indexed from 0; a study read from a file lists each in
@@ -754,7 +958,12 @@ GAMUT_API int gamut_exchange_count(const gamut_exchange* s, int what, int64_t* n
 GAMUT_API int gamut_exchange_find(const gamut_exchange* s, int what, const char* name,
                                   int64_t* index, gamut_error* err);
 /* *present is 1 when the key is set; *length is its length in bytes
- * without the NUL (0 when absent). */
+ * without the NUL (0 when absent).  Beside the keys of
+ * gamut_exchange_set_text: "format_version", "3.0" or "3.1"; "version_id",
+ * the id the library gave the file (SPEC.md 2.4.1); "ancestor_version_ids",
+ * those of the versions it grew from, the newest first, joined by "/"; and
+ * in a prediction "model_version_id" and "query_version_id", of a source
+ * that has one. */
 GAMUT_API int gamut_exchange_get_text(const gamut_exchange* s, const char* key, char* value,
                                       size_t size, size_t* length, int* present,
                                       gamut_error* err);
@@ -845,6 +1054,31 @@ GAMUT_API int gamut_exchange_support_catalog_nd(
     const gamut_exchange* s, int64_t index, int64_t dimensions, int64_t* instance_ids,
     int64_t instances_capacity, int64_t* geometry, int64_t geometry_capacity, int64_t* site_ids,
     int64_t sites_capacity, double* points, int64_t points_capacity, gamut_error* err);
+/* One instance of a support alone: its sites, points and cells, with cell
+ * offsets from 0.  For a fixed support, which is one instance, instance_id
+ * has no effect.  This reads no other instance of a study opened with check
+ * "as_read" beyond what checking the IDs needs.  *n_cells and *n_node_ids
+ * are 0 without cells.  site_ids needs *n_sites, points dimensions x
+ * *n_sites, cell_ids and types *n_cells each, offsets *n_cells + 1 and
+ * node_ids *n_node_ids; NULL omits one.  gamut_exchange_row_instances gives
+ * the instance of a row. */
+GAMUT_API int gamut_exchange_instance_info(const gamut_exchange* s, int64_t index,
+                                           int64_t instance_id, int64_t* n_sites,
+                                           int64_t* n_cells, int64_t* n_node_ids,
+                                           gamut_error* err);
+GAMUT_API int gamut_exchange_instance(const gamut_exchange* s, int64_t index,
+                                      int64_t instance_id, int64_t dimensions,
+                                      int64_t* site_ids, int64_t sites_capacity, double* points,
+                                      int64_t points_capacity, int64_t* cell_ids, uint8_t* types,
+                                      int64_t cells_capacity, int64_t* offsets,
+                                      int64_t offsets_capacity, int64_t* node_ids,
+                                      int64_t node_ids_capacity, gamut_error* err);
+/* The instance ID that each of the n_rows rows row_ids selects in a moving
+ * or changing support.  instance_ids needs n_rows. */
+GAMUT_API int gamut_exchange_row_instances(const gamut_exchange* s, int64_t index,
+                                           const int64_t* row_ids, int64_t n_rows,
+                                           int64_t* instance_ids, int64_t capacity,
+                                           gamut_error* err);
 /* The rows of a changing support whose IDs row_ids holds, in that order,
  * each once; n_rows 0 selects none.  instance_ids (capacity >= n_rows)
  * receives the ID of the instance each row selects, whose sites are that
@@ -986,7 +1220,9 @@ GAMUT_API int gamut_exchange_quantity_block(const gamut_exchange* s, int64_t ind
  *
  * Values need their reasons when the block misses any.  Every count,
  * capacity and pointer is decided before any output, counts and extents
- * included, is written; a failure writes none. */
+ * included, is written.  Of a study read from a file the values are checked,
+ * and missing ones counted, as they are read: a failure then leaves no value,
+ * NaN or netCDF's default int64 fill value with code 4, in the buffers. */
 GAMUT_API int gamut_exchange_changing_block(
     const gamut_exchange* s, int64_t index, const char* support, const int64_t* row_ids,
     int64_t n_rows, const gamut_exchange_span* spans, int64_t n_spans, int64_t* extents,
@@ -1019,7 +1255,9 @@ GAMUT_API int gamut_exchange_changing_cell_block(
  * rows by ID. A span naming support selects cells by position. The
  * remaining spans select fixed axes as in gamut_exchange_typed_block.
  * Values and missing reasons have the same shape. Pass NULL for values
- * and reasons to query extents. No output changes on failure. */
+ * and reasons to query extents. No output changes on failure, except that a
+ * failed read from a file leaves no value in the buffers for values and
+ * reasons, as gamut_exchange_changing_block says. */
 GAMUT_API int gamut_exchange_cell_block(
     const gamut_exchange* s, int64_t index, const char* support, const int64_t* row_ids,
     int64_t n_rows, const gamut_exchange_span* spans, int64_t n_spans, int64_t* extents,
@@ -1035,7 +1273,7 @@ GAMUT_API int gamut_exchange_axis(const gamut_exchange* s, int64_t index, char* 
 GAMUT_API int gamut_exchange_axis_coordinates(const gamut_exchange* s, int64_t index,
                                               double* coordinates, int64_t capacity,
                                               gamut_error* err);
-/* The label at `position` of a label axis; GAMUT_EXCHANGE_NAME_SIZE bytes
+/* The label at `position` of a label axis; GAMUT_EXCHANGE_CATEGORY_SIZE bytes
  * hold any.  *length is its length in bytes without the NUL.  A coordinate
  * axis fails. */
 GAMUT_API int gamut_exchange_axis_label(const gamut_exchange* s, int64_t index, int64_t position,
@@ -1058,9 +1296,10 @@ GAMUT_API int gamut_exchange_correspondence_pairs(const gamut_exchange* s, int64
  * one or the other, taken by at least one operation or given by exactly
  * one, never both.  A row role (gamut_exchange_declare_input) describes a
  * row input: a scalar or array quantity with a role, and limits, is an
- * input, and one without a role is a result.  A field never has a role:
- * whether it is an input or a result is read from the bindings alone, by
- * finding its name in some operation's inputs or results.  A row label is
+ * input, and one without a role is a result.  Whether a field is an input or
+ * a result is read from the bindings alone, by finding its name in some
+ * operation's inputs or results; one that is an input can have a role with
+ * limits from version 3.1 on.  A row label is
  * an input, of the role "categorical".
  *
  * Input order belongs to the operation.  Results and outputs are paired by
@@ -1098,8 +1337,16 @@ typedef struct gamut_exchange_contract gamut_exchange_contract;
 
 GAMUT_API int gamut_exchange_create_contract(const gamut_exchange_contract_spec* spec,
                                              const char* path, gamut_error* err);
+GAMUT_API int gamut_exchange_create_contract_with(const gamut_exchange_contract_spec* spec,
+                                                  const char* path,
+                                                  const gamut_exchange_options* options,
+                                                  gamut_error* err);
 GAMUT_API int gamut_exchange_open_contract(const char* path, gamut_exchange_contract** out,
                                            gamut_error* err);
+/* A model is always read whole, whatever the option check says. */
+GAMUT_API int gamut_exchange_open_contract_with(const char* path,
+                                                const gamut_exchange_options* options,
+                                                gamut_exchange_contract** out, gamut_error* err);
 /* On success *out and everything it points to, including the layout and
  * trees, belong to c. They are read-only and valid until c is released.
  * Release only c. Operations and result names are in name order. To copy
@@ -1192,6 +1439,20 @@ GAMUT_API int gamut_exchange_prepare_request(const gamut_exchange_contract* c,
                                              int64_t n_rows, const char* result_id,
                                              int64_t result_revision,
                                              gamut_exchange_request** out, gamut_error* err);
+GAMUT_API int gamut_exchange_prepare_request_with(const gamut_exchange_contract* c,
+                                                  const gamut_exchange* query,
+                                                  const int64_t* rows, int64_t n_rows,
+                                                  const char* result_id, int64_t result_revision,
+                                                  const gamut_exchange_options* options,
+                                                  gamut_exchange_request** out, gamut_error* err);
+/* Remark k of the request, from 0, or NULL after the last: a sentence about
+ * something the query says that the request does not use.  First come the
+ * differences, which the option strict refuses (P2): a constant with another
+ * value in the query, or a support or axis that only results use and that is
+ * another in the query.  Then how many of the requested rows have each
+ * category of the query's status label, if it has one.  The text belongs to
+ * r. */
+GAMUT_API const char* gamut_exchange_request_remark(const gamut_exchange_request* r, int64_t k);
 /* On success *out and everything it points to belong to r.  They are
  * read-only and valid until r is released. */
 GAMUT_API int gamut_exchange_request_view(const gamut_exchange_request* r,
@@ -1221,6 +1482,12 @@ GAMUT_API int gamut_exchange_publish_prediction(const gamut_exchange_request* r,
                                                 const gamut_exchange_answer* answers,
                                                 int64_t n_answers, const char* path,
                                                 gamut_error* err);
+GAMUT_API int gamut_exchange_publish_prediction_with(const gamut_exchange_request* r,
+                                                     const int64_t* rows, int64_t n_rows,
+                                                     const gamut_exchange_answer* answers,
+                                                     int64_t n_answers, const char* path,
+                                                     const gamut_exchange_options* options,
+                                                     gamut_error* err);
 /* Releases a request and its view; NULL is ignored. */
 GAMUT_API void gamut_exchange_request_release(gamut_exchange_request* r);
 

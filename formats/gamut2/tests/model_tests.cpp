@@ -28,6 +28,7 @@
 #include "gamut/exchange.h"
 #include "one_operation.hpp"
 #include "scratch_dir.hpp"
+#include "for_reader.hpp"
 
 namespace {
 
@@ -221,7 +222,8 @@ Study open_study(const std::string& path) {
 std::string opened_study(const std::string& path, std::string* where = nullptr) {
   gamut_error err;
   gamut_exchange* s = nullptr;
-  const int status = gamut_exchange_open(path.c_str(), &s, &err);
+  const int status = gamut_exchange_open(path.c_str(), &s, &err) != 0
+                         ? 1 : gamut_exchange_validate(s, &err);
   gamut_exchange_release(s);
   if (where != nullptr) *where = err.path;
   return outcome(status, err);
@@ -793,10 +795,11 @@ void test_widths() {
 // What the C interface decides of a contract it is given, each count before
 // its array is read. A few of the core's rules, reached through it.
 void test_contract_refusals() {
+  const gamut_test::Writing old("3.0");
   const Study layout = build(Spec());
   std::string where;
 
-  // The identity is given apart from the layout, which has none of its own.
+  // The identity is given apart from the layout, whose own is not the model's.
   ContractArgs a;
   a.id = nullptr;
   CHECK(create(layout.get(), a, "no_id.nc", &where) == "M5");
@@ -809,7 +812,7 @@ void test_contract_refusals() {
   Spec identified;
   identified.file_id = "layout";
   identified.revision = 1;
-  CHECK(create(build(identified).get(), ContractArgs(), "identified.nc") == "error");
+  CHECK(create(build(identified).get(), ContractArgs(), "identified.nc") == "ok");
 
   // A layout holds no observation; a type is 1 to 255 bytes of UTF-8.
   Spec observed;
@@ -945,8 +948,10 @@ void test_contract_file_rules() {
     });
   };
   CHECK(opened_contract(unstored("data_at_limit.nc", "abcdef")) == "X5");
-  CHECK(opened_contract(unstored("data_past_limit.nc", "abcdefg"), &where) == "X11");
-  CHECK(where == "gamut_operators/conduct/data/w");
+  if (gamut_test::g_for_3_0) {
+    CHECK(opened_contract(unstored("data_past_limit.nc", "abcdefg"), &where) == "X11");
+    CHECK(where == "gamut_operators/conduct/data/w");
+  }
 
   // M1 and X2: what the file holds.
   const std::string unlabeled = broken(
@@ -1204,9 +1209,11 @@ void test_answer_refusals() {
   CHECK(direct(ids, -1, sites, 2, values, 4) == "error");
   CHECK(direct(ids, 2, sites, -1, values, 4) == "error");
   CHECK(direct(ids, 2, sites, 2, values, -1) == "error");
-  CHECK(direct(ids, kTooManyRows, sites, 2, values, 4) == "X11");
-  CHECK(direct(ids, 2, sites, kTooManyRows, values, 4) == "X11");
-  CHECK(direct(ids, 2, sites, 2, nullptr, kTooManyValues) == "X11");
+  // Past the limits of 3.0, and otherwise simply not what was asked for.
+  const char* over = gamut_test::g_for_3_0 ? "X11" : "P9";
+  CHECK(direct(ids, kTooManyRows, sites, 2, values, 4) == over);
+  CHECK(direct(ids, 2, sites, kTooManyRows, values, 4) == over);
+  CHECK(direct(ids, 2, sites, 2, nullptr, kTooManyValues) == over);
   // A size mismatch is knowable before reading even the first ID.
   CHECK(direct(nullptr, 3, sites, 2, values, 4) == "P9");
   CHECK(direct(ids, 2, nullptr, 3, values, 4) == "P9");
@@ -1359,7 +1366,7 @@ void test_request_refusals() {
   const int64_t row = 10;
   gamut_exchange_request* out = nullptr;
   CHECK(outcome(gamut_exchange_prepare_request(c.get(), query.get(), &row, kTooManyRows,
-                                               "forecast", 1, &out, &err), err) == "X11");
+                                               "forecast", 1, &out, &err), err) == (gamut_test::g_for_3_0 ? "X11" : "P3"));
   CHECK(out == nullptr);
   CHECK(outcome(gamut_exchange_prepare_request(c.get(), query.get(), &row, -1, "forecast", 1,
                                                &out, &err), err) == "error");
@@ -1424,6 +1431,7 @@ void test_distinct_sources() {
 // read. A result on an axis brings the axis into the prediction, which no
 // builder or edited file then extends.
 void test_fixed_axes() {
+  const gamut_test::Writing old("3.0");
   std::string where;
   CHECK(create(build(Spec()).get(), ContractArgs(), "plain_fields.nc") == "ok");
   Spec on_axis;

@@ -31,6 +31,8 @@ void check_dict(const Dict& d, bool top_level, int depth, const std::string& whe
 // Writes `d` into the existing group `path`, keys in UTF-8 byte order.
 // Refuses what section 12 cannot represent (E18), an array dtype `codec`
 // does not allow (E18) and illegal keys (E8).
+// Whether the group of `d` gets many attributes and none long (File::make_group).
+bool many_short(const Dict& d);
 void write_dict_group(File& f, const std::string& path, const Dict& d, bool top_level,
                       int depth = 0, Codec codec = Codec::Original);
 

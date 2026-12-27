@@ -133,6 +133,17 @@ def test_exchange_guide(tmp_path, monkeypatch, capsys):
     assert (tmp_path / "lift.csv").read_text().splitlines() == ["row,cl", "0,0.0", "1,0.22", "2,0.44"]
 
 
+@pytest.mark.skipif(not PAGES, reason="the guide to large studies is not beside this test")
+def test_large_studies_guide(tmp_path, monkeypatch, capsys):
+    page = (ROOT / "docs/guide/large-studies.md").read_text(encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    names = {}
+    for block in re.findall(r"^```python\n(.*?)^```", page, re.M | re.S):
+        exec(block, names)      # one script in four parts
+    expected = "".join(re.findall(r"^```text\n(.*?)^```", page, re.M | re.S))
+    assert capsys.readouterr().out == expected
+
+
 def test_the_package_overview_runs(tmp_path, monkeypatch):
     # help(gamut) opens on the whole pattern; it runs as shown.
     code = re.search(r"The whole pattern:\n\n(.*?)\n\n\S", gamut.__doc__, re.S)[1]

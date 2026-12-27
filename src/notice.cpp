@@ -108,19 +108,34 @@ std::string marking_notice(const Schema& s, const std::string& path) {
   return text + "---- end of portion marking ----";
 }
 
+namespace {
+
+// Whether this marking of the file known as `file` was not shown before.
+bool first_seen(const std::string& file, const std::string& marking) {
+  Sink& k = sink();
+  const std::lock_guard<std::mutex> lock(k.mutex);
+  return k.shown.insert(file + '\0' + marking).second;
+}
+
+}  // namespace
+
 void marking_opened(const Schema& s, const std::string& path) {
   if (s.portion_marking.empty()) return;
   // A file evaluated from a model carries the model file's marking (spec
   // section 7.4), and is known by that file's id: every answer of a loop
   // of evaluations is a new file, and its marking was shown with the model.
   const std::string& id = !s.evaluated_from.empty() ? s.evaluated_from : s.file_id;
-  const std::string key = (id.empty() ? path : id) + '\0' + s.portion_marking;
-  {
-    Sink& k = sink();
-    const std::lock_guard<std::mutex> lock(k.mutex);
-    if (!k.shown.insert(key).second) return;
-  }
+  if (!first_seen(id.empty() ? path : id, s.portion_marking)) return;
   pending.emplace_back(shown_text(path), marking_notice(s, path));
+}
+
+void marking_opened(const std::string& marking, const std::string& file_id,
+                    const std::string& path) {
+  if (marking.empty()) return;
+  Schema s;
+  s.file_id = file_id;
+  s.portion_marking = marking;
+  marking_opened(s, path);
 }
 
 DeliverNotices::DeliverNotices() { pending.clear(); }

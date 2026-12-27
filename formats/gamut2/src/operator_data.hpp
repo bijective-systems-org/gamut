@@ -7,18 +7,31 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <string>
 
 #include "h5.hpp"
+#include "storage.hpp"
+#include "study.hpp"
 #include "value.hpp"
 
 namespace gamut_core {
 namespace exchange {
 
 // Count keys and stored values across operations (section 7.4). Readers,
-// writers and migration share this limit, separate from the study layout.
+// writers and migration share this limit, separate from the study layout:
+// what an unmarked file can hold (X11), or for a marked one what the reader
+// has memory for (V2). A writer of a marked file sets no limit.
 class DataBudget {
  public:
+  explicit DataBudget(Version version = Version::V3_0,
+                      std::uint64_t memory = std::numeric_limits<std::uint64_t>::max(),
+                      Foreign* foreign = nullptr);
+  bool marked() const { return marked_; }
+  // Another program's file, whose storage is its own; or null.
+  Foreign* foreign() const { return foreign_; }
+  bool stored_as_marked() const { return marked_ && foreign_ == nullptr; }
+  Version version() const { return marked_ ? kLatest : Version::V3_0; }
   // One more entry, `key`, whose value stores `payload` bytes.
   void add(const std::string& key, std::uint64_t payload, const std::string& path);
   // One more entry, `key`, holding `v`; a dictionary's entries are added
@@ -28,8 +41,14 @@ class DataBudget {
   void add_values(std::uint64_t n, std::uint64_t width, const std::string& path);
 
  private:
+  bool marked_;
+  Foreign* foreign_;
+  std::uint64_t most_entries_;
+  std::uint64_t most_bytes_;
   std::uint64_t entries_ = 0;
   std::uint64_t bytes_ = 0;
+  // The rule, what is limited and by what, for a refusal.
+  [[noreturn]] void refuse(const char* what, const std::string& path) const;
 };
 
 // Reads the dictionary on the hard-linked group `path` (absolute), possibly

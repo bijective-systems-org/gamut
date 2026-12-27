@@ -8,14 +8,14 @@ Install: `pip install bijective-gamut`, then `import gamut` (Python 3.11 or late
 
 ## Choose the reader before interpreting a file
 
-Install Gamut 3.0 for both formats. The 2.3.2 package has no
+Install Gamut 3 for both formats. The 2.3.2 package has no
 `gamut.exchange`. Start with `gamut info FILE --json` and `gamut validate FILE --json`.
 Both commands select the reader from the declarations. For `gamut/2`,
-both load the whole file and stop at the first error. A failed identification
+`validate` checks every value and stops at the first error, and `info` checks what a study declares. A failed identification
 has no format. Check `ok` and `findings` before using values. The remaining
 commands and the Python examples below use `gamut/1`. Opening a file does
 not upgrade it. For `gamut/2`, use `from gamut import exchange` with the
-3.0 package. `exchange.identify(path)` reads the declaration. Open with
+Gamut 3 package. `exchange.identify(path)` reads the declaration. A study larger than memory is written with `exchange.new_study(path)` and `add_quantity_in_parts` and read a part at a time with `exchange.open_study(path)`. Gamut 3.0 does not open the files that 3.1 writes unless they are written with `for_reader="3.0"`. Open with
 the selected reader before relying on any values. Use
 [the exchange guide](https://raw.githubusercontent.com/bijective-systems-org/gamut/main/formats/gamut2/README.md)
 and [the second specification](https://raw.githubusercontent.com/bijective-systems-org/gamut/main/formats/gamut2/SPEC.md).
@@ -125,6 +125,7 @@ with gamut.evaluate("lift.gamut", {"alpha": [1.0, 5.0]}) as answer:   # an ordin
 - [Reading parts](https://raw.githubusercontent.com/bijective-systems-org/gamut/main/docs/guide/08-reading-parts.md): runs by condition, nodes by zone, values in their stored units
 - [Combining files](https://raw.githubusercontent.com/bijective-systems-org/gamut/main/docs/guide/09-combining-files.md): append, extract, rewrite
 - [VTK](https://raw.githubusercontent.com/bijective-systems-org/gamut/main/docs/guide/10-vtk.md): a folder of VTK files as one study, and back
+- [Several supports in one study](https://raw.githubusercontent.com/bijective-systems-org/gamut/main/docs/guide/exchange.md) and [studies larger than memory](https://raw.githubusercontent.com/bijective-systems-org/gamut/main/docs/guide/large-studies.md): `gamut/2`
 - [Command line](https://raw.githubusercontent.com/bijective-systems-org/gamut/main/docs/reference/command-line.md): inspect, validate, build from CSV and extract without code
 - [MATLAB](https://raw.githubusercontent.com/bijective-systems-org/gamut/main/docs/reference/matlab.md), [Julia](https://raw.githubusercontent.com/bijective-systems-org/gamut/main/docs/reference/julia.md), [C++ and C](https://raw.githubusercontent.com/bijective-systems-org/gamut/main/docs/reference/c-and-cpp.md), [Rust](https://raw.githubusercontent.com/bijective-systems-org/gamut/main/docs/reference/rust.md): the same calls in each language
 - [Selecting rows](https://raw.githubusercontent.com/bijective-systems-org/gamut/main/docs/reference/selecting.md): the grammar of `select`

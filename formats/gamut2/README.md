@@ -1,6 +1,6 @@
 # Exchanging studies and models
 
-Gamut 3.0 adds the `gamut/2` format for exchanging studies, model
+`gamut/2` is Gamut's format for exchanging studies, model
 contracts and the predictions an application computes from them.
 `gamut.open` and `gamut.create` still read and write `gamut/1` files
 unchanged. To write `gamut/2`, call the exchange interface of your
@@ -18,9 +18,13 @@ language.
 The languages cover different parts of the interface. The file linked
 for each lists what it offers.
 
-Gamut 3.0.0 is the first release that reads `gamut/2`. For at least two years after its release,
-files that later versions write as `gamut/2` stay readable by the 3.0.0
-reader. Files that earlier development builds marked `gamut-draft/2`
+Gamut 3.0.0 is the first release that reads `gamut/2`. Every later 3.x release
+reads the files of all versions before it, and later major releases do so for
+at least two years after the last release that writes a version. An older
+release can meet a newer file. It refuses the file and names the version it
+needs. To write a file that Gamut 3.0 opens, pass `for_reader="3.0"`.
+
+Files that earlier development builds marked `gamut-draft/2`
 are refused. Ask the producer to write them again.
 
 Start with the observation. A run can give one pressure, a spectrum at
@@ -220,8 +224,8 @@ Probe 9007199254740993 (blue stripe), gain 0.125
 `study.notes()["marking"]` gives the stripe. These public notes hold
 text, int64 or float64. Keep measurements with units in quantities.
 Use `set_notes` to replace the entire collection on a new study.
-The original `gamut/1` notice applies during identification. With
-`gamut/2` files, open first and read the `marking` key explicitly.
+Opening a marked file of either format gives a notice, once per file and
+process. To use the text, open the file and read the `marking` key.
 
 | `gamut/2` file | Where to read the distribution statement in C |
 |---|---|
@@ -721,6 +725,10 @@ Use fixed dimensions and contiguous variables without filters, scale
 factors, offsets or fill attributes. With Python's `netCDF4`, use
 `f.marking = text.encode("utf-8")` to store non-ASCII text as fixed bytes.
 A Unicode string can select the unsupported variable-length type instead.
+`gamut repack` lifts these restrictions. It reads a file with
+compression, unlimited dimensions or variable-length text, checks every value
+and writes it as Gamut stores it. Leave netCDF's fill mode on, so that a value
+that was never written shows.
 Read raw values with `f.set_auto_maskandscale(False)` and use the reason
 plane to distinguish missing values. Keep IDs as integers.
 
@@ -820,8 +828,8 @@ A model is evaluated only for rows whose inputs are all present.
 Each named span restricts one other dimension by position. Omitted
 dimensions are read in full. On a changing support a block takes whole
 rows in the requested order. The same read returns the field values,
-missing reasons, instance IDs and row offsets. The core loads the study
-into memory before copying a block.
+missing reasons, instance IDs and row offsets. From a file of version 3.1
+the core reads only what the block needs.
 
 **Writing in blocks.** A C producer can supply a quantity a few values
 at a time. Begin with its shape, write consecutive blocks and finish
@@ -831,9 +839,10 @@ The core still holds the complete array in memory.
 [Supplying a quantity in parts](SPEC.md#28-supplying-a-quantity-in-parts)
 gives the calls and the coverage checks.
 
-**Adding rows.** A revision combines a base study with a batch, an
-anonymous study holding only the new rows. The batch has no `file_id`,
-revision, note, keyed notes or descriptive fields. Repeat the base's
+**Adding rows.** A revision combines a base study with a batch, a
+study holding only the new rows. It keeps the base's `file_id`, or makes one
+if the base has none. The batch has no note, keyed notes or descriptive
+fields. Repeat the base's
 marking, supports, quantities, correspondences and generalization group.
 Row labels use the same declarations and supply codes for the new rows.
 Fixed axes
@@ -901,7 +910,9 @@ the bias per row. A different application can store its own representation
 without changing Gamut. Document the encoding and evaluator alongside a
 model you intend to share.
 
-**File handling.** Files are read whole, within the limits of the spec.
+**File handling.** Files of version 3.0 are read whole, within the limits of
+the spec. A study of version 3.1 can be read a part at a time
+([large studies](../../docs/guide/large-studies.md)).
 HDF5 itself can hang on a damaged file. Open files from others in a
 separate process, as [security](../../docs/security.md) describes. Treat
 model bytes as untrusted data in your application.
@@ -989,11 +1000,11 @@ must use little-endian IEEE float64.
 Each row label keeps its code width, category order and role. A time
 input names its run group when one was given. The study retains its
 generalization group. Each source dictionary must have its label's
-name and meet the [dictionary limits](SPEC.md#252-row-labels-and-groups).
-A category may hold only ASCII letters, digits, `_`, `-`, `.` and `+`,
-and starts with a letter, a digit or `_`. A row or mesh label with any
-other name in its table, such as `k-omega SST`, `a/b` or `-5`, blocks
-migration, even if no row uses the name. A title, license, source
+name. A table with any name other than ASCII letters, digits, `_`, `-`, `.`
+and `+`, such as `k-omega SST`, `a/b` or `-5`, travels as a
+[category table](SPEC.md#257-category-tables-31), which needs version 3.1.
+With `--for-reader 3.0` it blocks migration, even if no row uses the name.
+A title, license, source
 description and references can travel with the table.
 
 Public notes in `/notes` retain each key and its text, int64 or float64
@@ -1118,8 +1129,8 @@ redirection can overwrite an existing file.
 ## Not available
 
 Packages before 3.0 do not include `gamut/2`. It has no VTK conversion.
-It reads whole files and writes new files. Compression, in-place updates
-and automatic transfer of `gamut/1` files are unavailable. A file from an
+It writes new files. In-place updates and automatic transfer of `gamut/1`
+files are unavailable. A file from an
 earlier development build is refused. Ask the producer for a model contract
 and a new prediction.
 
@@ -1153,3 +1164,4 @@ For what version 1 offers, see the
   [examples/remeshing.py](examples/remeshing.py) and
   [examples/moving.py](examples/moving.py), listed in
   [examples/README.md](examples/README.md)
+- [Studies larger than memory](../../docs/guide/large-studies.md)

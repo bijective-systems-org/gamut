@@ -23,11 +23,13 @@ with the Python package.
 For a run table, [record a failed run and select the successful ones](guide/01-run-tables.md).
 For a field, [place values on nodes or cells](guide/02-one-mesh.md).
 These examples use `gamut/1`, which also supports appending runs,
-compression and reading parts of a large field.
+selecting them by a condition and reading parts of a large field.
 
 For [several supports in one run](guide/exchange.md), use `gamut/2`.
 Start with a wing mesh, a set of probes and a frequency axis. Then
 [exchange a model or a prediction](guide/exchange.md#exchange-a-model-or-a-prediction).
+A study [larger than memory](guide/large-studies.md) is written and read a
+part at a time.
 
 Browse [all examples](guide/README.md), [concepts](concepts/README.md),
 the [command line](reference/command-line.md) or the

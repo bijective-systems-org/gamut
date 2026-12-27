@@ -123,10 +123,51 @@ void unshuffle(const unsigned char* in, unsigned char* out, std::size_t bytes,
   if (done < bytes) std::memcpy(out + done, in + done, bytes - done);
 }
 
+const std::size_t kChecksumBytes = 4;
+
+// HDF5's Fletcher32 (filter 3): over 16-bit words, the first byte the high
+// one, an odd last byte as a word of its own.
+std::uint32_t fletcher32(const unsigned char* data, std::size_t size) {
+  std::uint32_t one = 0, two = 0;
+  const auto fold = [&] {
+    one = (one & 0xffffu) + (one >> 16);
+    two = (two & 0xffffu) + (two >> 16);
+  };
+  std::size_t words = size / 2;
+  while (words > 0) {
+    // As many words as cannot overflow the sums.
+    std::size_t part = std::min<std::size_t>(words, 360);
+    words -= part;
+    for (; part > 0; --part, data += 2) {
+      one += (std::uint32_t(data[0]) << 8) | data[1];
+      two += one;
+    }
+    fold();
+  }
+  if (size % 2 != 0) {
+    one += std::uint32_t(*data) << 8;
+    two += one;
+    fold();
+  }
+  fold();
+  return (two << 16) | one;
+}
+
+// The checksum in the last kChecksumBytes of `size` bytes.
+std::uint32_t stored_checksum(const unsigned char* data, std::size_t size) {
+  std::uint32_t sum = 0;
+  for (std::size_t k = 0; k < kChecksumBytes; ++k) {
+    sum |= std::uint32_t(data[size - kChecksumBytes + k]) << (8 * k);
+  }
+  return sum;
+}
+
 // A dataset's filters in the order HDF5 applied them when writing. Only
-// gzip and shuffle are read (spec section 11.2); shuffle must move
-// elements of the stored size, which is what HDF5 records for it.
-std::vector<int> filters_of(const DsetInfo& info, const std::string& path) {
+// gzip and shuffle are read (spec section 11.2), and Fletcher32 with
+// `checksums`; shuffle must move elements of the stored size, which is what
+// HDF5 records for it.
+std::vector<int> filters_of(const DsetInfo& info, const std::string& path,
+                            bool checksums = false) {
   if (info.filters.size() > 32) {
     throw Error("E20", "\"" + path + "\" has more filters than HDF5 records",
                 concept_path(path));
@@ -138,9 +179,11 @@ std::vector<int> filters_of(const DsetInfo& info, const std::string& path) {
         throw Error("E20", "\"" + path + "\" shuffles elements of another size than it holds",
                     concept_path(path));
       }
-    } else if (flt.first != H5Z_FILTER_DEFLATE) {
+    } else if (flt.first != H5Z_FILTER_DEFLATE &&
+               !(checksums && flt.first == H5Z_FILTER_FLETCHER32)) {
       throw Error("E20", "\"" + path + "\" uses filter " + std::to_string(flt.first) +
-                             "; only gzip and shuffle are read (spec section 11.2)",
+                             (checksums ? "; only gzip, shuffle and Fletcher32 are read"
+                                        : "; only gzip and shuffle are read (spec section 11.2)"),
                   concept_path(path));
     }
     ids.push_back(flt.first);
@@ -168,17 +211,21 @@ const unsigned char* decode(const std::vector<int>& filters, unsigned mask, std:
     if (filters[i - 1] == H5Z_FILTER_DEFLATE) {
       // Gzip gives back the whole chunk unless an earlier gzip, not skipped,
       // compressed it first; that one's output is at most zlib's bound.
+      // A checksum before it adds its bytes.
       bool earlier = false;
+      std::size_t want = whole;
       for (std::size_t j = 0; j + 1 < i; ++j) {
-        earlier = earlier || (filters[j] == H5Z_FILTER_DEFLATE && !(mask & (1u << j)));
+        if (mask & (1u << j)) continue;
+        earlier = earlier || filters[j] == H5Z_FILTER_DEFLATE;
+        if (filters[j] == H5Z_FILTER_FLETCHER32) want += kChecksumBytes;
       }
       const std::size_t cap =
-          earlier ? static_cast<std::size_t>(compressBound(static_cast<uLong>(whole))) : whole;
+          earlier ? static_cast<std::size_t>(compressBound(static_cast<uLong>(want))) : want;
       to.resize(cap);
       uLongf got = static_cast<uLongf>(cap);
       uLong used = static_cast<uLong>(size);
-      if (uncompress2(to.data(), &got, at, &used) != Z_OK || (!earlier && got != whole)) {
-        *why = "does not inflate to its " + std::to_string(whole) + " bytes";
+      if (uncompress2(to.data(), &got, at, &used) != Z_OK || (!earlier && got != want)) {
+        *why = "does not inflate to its " + std::to_string(want) + " bytes";
         return nullptr;
       }
       // Bytes past the stream's end are another object's, which a rewrite of
@@ -188,6 +235,14 @@ const unsigned char* decode(const std::vector<int>& filters, unsigned mask, std:
         return nullptr;
       }
       size = static_cast<std::size_t>(got);
+    } else if (filters[i - 1] == H5Z_FILTER_FLETCHER32) {
+      if (size < kChecksumBytes ||
+          fletcher32(at, size - kChecksumBytes) != stored_checksum(at, size)) {
+        *why = "is damaged: its checksum is wrong";
+        return nullptr;
+      }
+      size -= kChecksumBytes;
+      continue;
     } else {
       // Shuffle keeps whatever size it is given, as HDF5's does.
       to.resize(size);
@@ -212,6 +267,7 @@ struct Scan {
   bool filtered;
   std::uint64_t left;   // bytes of the file no chunk has taken yet
   std::string why;
+  bool checked = false;   // of a marked file, whose damage has a rule
 
   // No two chunks share a byte, so an index that lists more than the file
   // holds is damaged; stopping there bounds the scan and what it keeps.
@@ -312,7 +368,10 @@ void scan_array(hid_t dset, const std::string& path, std::uint64_t cells, Scan& 
     hsize_t size = 0;
     if (H5Dget_chunk_storage_size(dset, offset.data(), &size) < 0) {
       // HDF5 fails alike for a chunk that is not stored and an index it cannot read.
-      need(failed_in("H5D__get_chunk_storage_size"), "cannot read the chunk index of \"" + path + "\"");
+      if (!failed_in("H5D__get_chunk_storage_size")) {
+        throw Error(s.checked ? "V3" : "", "cannot read the chunk index of \"" + path + "\"",
+                    concept_path(path));
+      }
       size = 0;
     }
     if (size > 0) {
@@ -329,9 +388,80 @@ void scan_array(hid_t dset, const std::string& path, std::uint64_t cells, Scan& 
   }
 }
 
+
+// The chunk of `whole` bytes that `raw`, a stored chunk of a marked file,
+// holds: a zlib stream and its Fletcher32 checksum, shuffled by `item` bytes
+// when `shuffled`. Null with `why` set when it is not exactly that.
+const unsigned char* decode_checked(bool shuffled, std::size_t item, std::size_t whole,
+                                    const std::vector<unsigned char>& raw,
+                                    std::vector<unsigned char>& a, std::vector<unsigned char>& b,
+                                    std::string* why) {
+  if (raw.size() <= kChecksumBytes) {
+    *why = "is stored in " + std::to_string(raw.size()) + " bytes, too few for its checksum";
+    return nullptr;
+  }
+  const std::size_t size = raw.size() - kChecksumBytes;
+  const unsigned char* sum = raw.data() + size;
+  const std::uint32_t stored = std::uint32_t(sum[0]) | (std::uint32_t(sum[1]) << 8) |
+                               (std::uint32_t(sum[2]) << 16) | (std::uint32_t(sum[3]) << 24);
+  if (fletcher32(raw.data(), size) != stored) {
+    *why = "is damaged: its checksum is wrong";
+    return nullptr;
+  }
+  a.resize(whole);
+  uLongf got = static_cast<uLongf>(whole);
+  uLong used = static_cast<uLong>(size);
+  if (uncompress2(a.data(), &got, raw.data(), &used) != Z_OK || got != whole || used != size) {
+    *why = "is not one gzip stream of its " + std::to_string(whole) + " bytes";
+    return nullptr;
+  }
+  if (!shuffled) return a.data();
+  b.resize(whole);
+  unshuffle(a.data(), b.data(), whole, item);
+  return b.data();
+}
+
+// The most bytes a stored chunk of `whole` decoded bytes takes in a marked
+// file (formats/gamut2/SPEC.md 3.2).
+std::size_t most_stored(std::size_t whole) { return whole + whole / 100 + 64; }
+
 }  // namespace
 
 void check_filters(const DsetInfo& info, const std::string& path) { (void)filters_of(info, path); }
+
+std::vector<unsigned char> encode_checked(const unsigned char* chunk, std::size_t whole,
+                                          std::size_t item, bool shuffle, int level) {
+  std::vector<unsigned char> shuffled;
+  if (shuffle && item > 1) {
+    shuffled.resize(whole);
+    const std::size_t n = whole / item;
+    for (std::size_t j = 0; j < item; ++j) {
+      unsigned char* to = shuffled.data() + j * n;
+      for (std::size_t i = 0; i < n; ++i) to[i] = chunk[i * item + j];
+    }
+    chunk = shuffled.data();
+  }
+  uLongf size = compressBound(static_cast<uLong>(whole));
+  std::vector<unsigned char> out(size + kChecksumBytes);
+  if (compress2(out.data(), &size, chunk, static_cast<uLong>(whole), level) != Z_OK) {
+    throw Error("", "cannot compress a chunk");
+  }
+  const std::uint32_t sum = fletcher32(out.data(), size);
+  for (std::size_t k = 0; k < kChecksumBytes; ++k) {
+    out[size + k] = static_cast<unsigned char>(sum >> (8 * k));
+  }
+  out.resize(size + kChecksumBytes);
+  return out;
+}
+
+bool checked_filters(const DsetInfo& info) {
+  const auto& f = info.filters;
+  const std::size_t n = f.size();
+  return (n == 2 || (n == 3 && f[0].first == H5Z_FILTER_SHUFFLE && f[0].second.size() == 1 &&
+                     f[0].second[0] == info.type.size)) &&
+         f[n - 2].first == H5Z_FILTER_DEFLATE && f[n - 2].second.size() == 1 &&
+         f[n - 2].second[0] <= 9 && f[n - 1].first == H5Z_FILTER_FLETCHER32;
+}
 
 ChunkStore::Dataset& ChunkStore::state(hid_t dset, const std::string& path,
                                        const DsetInfo& info) {
@@ -342,6 +472,8 @@ ChunkStore::Dataset& ChunkStore::state(hid_t dset, const std::string& path,
   }
   const std::size_t rank = info.shape.size();
   need(rank > 0 && info.chunk.size() == rank, "\"" + path + "\" is not chunked");
+  const char* const damaged = checked_only_ ? "V3" : "E23";
+  const char* const too_large = checked_only_ ? "V2" : "E26";
   Dataset d;
   d.shape = info.shape;
   d.chunk = info.chunk;
@@ -351,22 +483,35 @@ ChunkStore::Dataset& ChunkStore::state(hid_t dset, const std::string& path,
   for (std::size_t a = 0; a < rank; ++a) {
     const hsize_t c = info.chunk[a];
     if (c == 0 || d.whole == 0 || d.whole > kMaxChunkBytes / c) {
-      throw Error("E26", "a chunk of \"" + path + "\" is larger than this reader decodes",
+      throw Error(too_large, "a chunk of \"" + path + "\" is larger than this reader decodes",
                   concept_path(path));
     }
     d.whole *= static_cast<std::size_t>(c);
     const hsize_t g = info.shape[a] / c + (info.shape[a] % c != 0 ? 1 : 0);
     if (g != 0 && cells > kMaxChunkGrid / g) {
-      throw Error("E26", "\"" + path + "\" has more chunks than this reader indexes",
+      throw Error(too_large, "\"" + path + "\" has more chunks than this reader indexes",
                   concept_path(path));
     }
     d.grid.push_back(g);
     cells *= g;
   }
   d.filtered = !info.filters.empty();
-  d.filter_ids = filters_of(info, path);
+  d.checked = checked_only_;
+  if (!d.checked) {
+    d.filter_ids = filters_of(info, path, checksums_);
+  } else {
+    if (!checked_filters(info)) {
+      throw Error("X5", "\"" + path + "\" is not stored with gzip and a checksum",
+                  concept_path(path));
+    }
+    if (cells > file_bytes(dset)) {
+      throw Error("V3", "\"" + path + "\" has more chunks by its shape than the file has bytes, "
+                        "so part of it was never written", concept_path(path));
+    }
+    for (const auto& f : info.filters) d.filter_ids.push_back(f.first);
+  }
   if (cells > 0) {
-    Scan scan{&d.chunk, &d.grid, &d.stored, d.whole, d.filtered, file_bytes(dset), ""};
+    Scan scan{&d.chunk, &d.grid, &d.stored, d.whole, d.filtered, file_bytes(dset), "", checked_only_};
     H5D_chunk_index_t index = H5D_CHUNK_IDX_BTREE;
     herr_t done = H5Dget_chunk_index_type(dset, &index);
     if (done >= 0 && (index == H5D_CHUNK_IDX_EARRAY || index == H5D_CHUNK_IDX_FARRAY)) {
@@ -375,15 +520,18 @@ ChunkStore::Dataset& ChunkStore::state(hid_t dset, const std::string& path,
       done = H5Dchunk_iter(dset, H5P_DEFAULT, scan_chunk, &scan);
     }
     if (!scan.why.empty()) {
-      throw Error("E23", "\"" + path + "\" " + scan.why, concept_path(path));
+      throw Error(damaged, "\"" + path + "\" " + scan.why, concept_path(path));
     }
-    need(done >= 0, "cannot read the chunk index of \"" + path + "\"");
+    if (done < 0) {
+      throw Error(checked_only_ ? "V3" : "", "cannot read the chunk index of \"" + path + "\"",
+                  concept_path(path));
+    }
   }
   std::sort(d.stored.begin(), d.stored.end(),
             [](const StoredChunk& x, const StoredChunk& y) { return x.cell < y.cell; });
   for (std::size_t i = 1; i < d.stored.size(); ++i) {
     if (d.stored[i].cell == d.stored[i - 1].cell) {
-      throw Error("E23", "\"" + path + "\" lists a chunk twice in its index",
+      throw Error(damaged, "\"" + path + "\" lists a chunk twice in its index",
                   concept_path(path));
     }
   }
@@ -444,13 +592,19 @@ void ChunkStore::fetch(hid_t dset, const std::string& path, const Dataset& d,
   // stored as is, with gzip marked skipped); shuffle keeps the size.
   bool deflate = false;
   std::size_t bound = d.whole;
+  std::size_t sums = 0;
   for (const int id : d.filter_ids) {
+    if (id == H5Z_FILTER_FLETCHER32) {
+      bound += kChecksumBytes;
+      sums += kChecksumBytes;
+    }
     if (id != H5Z_FILTER_DEFLATE) continue;
     deflate = true;
     bound = std::max<std::size_t>(bound, compressBound(static_cast<uLong>(bound)));
   }
-  if (size == 0 || size > bound || (!deflate && size != d.whole)) {
-    throw Error("E23", "a chunk of \"" + path + "\" " +
+  if (d.checked) bound = most_stored(d.whole);
+  if (size == 0 || size > bound || (!deflate && (size < d.whole || size > d.whole + sums))) {
+    throw Error(d.checked ? "V3" : "E23", "a chunk of \"" + path + "\" " +
                            size_mismatch(static_cast<std::size_t>(size), d.whole),
                 concept_path(path));
   }
@@ -460,10 +614,12 @@ void ChunkStore::fetch(hid_t dset, const std::string& path, const Dataset& d,
   // HDF5 2 is also told the buffer's size, and gives back the chunk's: when
   // the buffer is short it reads nothing.
   std::size_t room = raw.size();
-  need(H5Dread_chunk2(dset, H5P_DEFAULT, offset.data(), &got, raw.data(), &room) >= 0,
-       "cannot read a chunk of \"" + path + "\"");
+  if (H5Dread_chunk2(dset, H5P_DEFAULT, offset.data(), &got, raw.data(), &room) < 0) {
+    throw Error(d.checked ? "V3" : "", "cannot read a chunk of \"" + path + "\"",
+                d.checked ? concept_path(path) : std::string());
+  }
   if (room != raw.size()) {
-    throw Error("E23", "a chunk of \"" + path + "\" is stored in " + std::to_string(room) +
+    throw Error(d.checked ? "V3" : "E23", "a chunk of \"" + path + "\" is stored in " + std::to_string(room) +
                            " bytes, not the " + std::to_string(raw.size()) + " its index gives",
                 concept_path(path));
   }
@@ -552,9 +708,17 @@ void ChunkStore::read(hid_t dset, const std::string& path, const DsetInfo& info,
       }
       StoredChunk* c = find(d, cell);
       job.stored = c != nullptr;
+      if (d.checked && !job.stored) {
+        throw Error("V3", "\"" + path + "\" lacks a chunk; part of it was never written",
+                    concept_path(path));
+      }
       if (job.stored) {
         job.raw = take();
         fetch(dset, path, d, *c, offset, job.raw, &job.mask);
+        if (d.checked && job.mask != 0) {
+          throw Error("V3", "a chunk of \"" + path + "\" was stored without its filters",
+                      concept_path(path));
+        }
         held += std::max(job.raw.size(), d.whole);
       } else {
         fill_chunk();
@@ -578,6 +742,7 @@ void ChunkStore::read(hid_t dset, const std::string& path, const DsetInfo& info,
     std::atomic<std::size_t> next{0};
     std::atomic<bool> failed{false};
     std::string failure;
+    bool no_memory = false;   // which says nothing about the file
     std::mutex failure_lock;
     auto work = [&](std::size_t w) {
       try {
@@ -590,8 +755,10 @@ void ChunkStore::read(hid_t dset, const std::string& path, const DsetInfo& info,
           const unsigned char* data = fill.data();
           if (job.stored) {
             std::string why;
-            data = decode(filters, job.mask, d.item, d.whole, job.raw, spare[2 * w],
-                          spare[2 * w + 1], &why);
+            data = d.checked ? decode_checked(filters.size() == 3, d.item, d.whole, job.raw,
+                                              spare[2 * w], spare[2 * w + 1], &why)
+                             : decode(filters, job.mask, d.item, d.whole, job.raw, spare[2 * w],
+                                      spare[2 * w + 1], &why);
             if (data == nullptr) {
               std::lock_guard<std::mutex> guard(failure_lock);
               if (!failed) failure = "a chunk of \"" + path + "\" " + why;
@@ -601,6 +768,10 @@ void ChunkStore::read(hid_t dset, const std::string& path, const DsetInfo& info,
           }
           place(data, d.chunk, d.item, segs, out_stride, stage);
         }
+      } catch (const std::bad_alloc&) {
+        std::lock_guard<std::mutex> guard(failure_lock);
+        no_memory = true;
+        failed = true;
       } catch (const std::exception& e) {
         // An exception must not leave a thread (std::terminate); it is
         // reported after the join.
@@ -622,7 +793,8 @@ void ChunkStore::read(hid_t dset, const std::string& path, const DsetInfo& info,
     }
     if (failed) {
       for (auto& v : spare) give(std::move(v));
-      throw Error("E23", failure, concept_path(path));
+      if (no_memory) throw std::bad_alloc();
+      throw Error(d.checked ? "V3" : "E23", failure, concept_path(path));
     }
   }
   for (auto& v : spare) give(std::move(v));

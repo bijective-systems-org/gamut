@@ -12,7 +12,10 @@
 #include <string>
 #include <vector>
 
+#include "geometry_supply.hpp"
 #include "gamut/exchange.h"
+#include "storage.hpp"
+#include "publish.hpp"
 #include "study.hpp"
 #include "types.hpp"
 
@@ -37,6 +40,18 @@ struct AttributionView {
 }  // namespace exchange
 }  // namespace gamut_core
 
+// What a caller asks of a file to write or read, beyond the defaults. An
+// option of the other kind is kept and has no effect, so one set of options
+// can serve both.
+struct gamut_exchange_options {
+  std::optional<gamut_core::exchange::Version> version;
+  std::optional<int> level;
+  std::optional<bool> shuffle;
+  std::optional<std::uint64_t> memory;
+  std::optional<bool> as_read;
+  bool strict = false;
+};
+
 // A study handle. `opened` marks one read by gamut_exchange_open: a snapshot
 // of a file, whose content belongs to the file_id and revision it carries.
 // While `pending` holds a quantity supplied in parts, the study is reached
@@ -47,7 +62,16 @@ struct gamut_exchange {
   gamut_core::exchange::Study study;
   bool opened = false;
   std::optional<gamut_core::exchange::QuantitySupply> pending;
+  // The same for a support whose instances are supplied one at a time.
+  std::optional<gamut_core::exchange::GeometrySupply> geometry;
   const gamut_core::exchange::Study* borrowed = nullptr;
+  // The view of the contract whose layout this is.
+  const gamut_exchange_contract_spec* of_contract = nullptr;
+  // What the files saved of a study being built were given: an identity where
+  // the caller set none, for good, and a version while the study is what it was
+  // when that was saved.
+  mutable std::optional<std::string> file_id, version_id, created;
+  mutable std::unique_ptr<const gamut_core::exchange::Study> saved;
   mutable std::unique_ptr<const gamut_core::exchange::capi::AttributionView> attribution;
 };
 
@@ -84,6 +108,15 @@ inline std::size_t count_in(int64_t n, std::size_t most, const char* what) {
                            std::to_string(most) + ")");
   }
   return static_cast<std::size_t>(n);
+}
+
+// More elements than any computer's memory holds: a larger count from a
+// caller is a mistake, refused before the array beside it is read.
+const std::size_t kAnyCount = (std::size_t(1) << 40) - 1;
+// The most of a count that `study` takes: `old`, the limit of an unmarked
+// file, when it is held to one, and otherwise what a count can be.
+inline std::size_t limit(const Study& study, std::size_t old) {
+  return study.version == Version::V3_0 ? old : kAnyCount;
 }
 
 // A caller's array of `n` elements, checked against `most` before it is
@@ -127,6 +160,24 @@ void array_out(const std::vector<T>& v, T* out, int64_t capacity, const char* wh
   if (!v.empty()) std::memcpy(out, v.data(), v.size() * sizeof(T));
 }
 
+// All of `v` into `out`, which holds no value of it when a check fails.
+template <class T>
+void read_or_none(const Array<T>& v, T* out) {
+  try {
+    v.read(0, v.size(), out);
+  } catch (...) {
+    std::fill(out, out + v.size(), no_value<T>());
+    throw;
+  }
+}
+
+template <class T>
+void array_out(const Array<T>& v, T* out, int64_t capacity, const char* what) {
+  if (out == nullptr) return;
+  fits(out, capacity, v.size(), what);
+  read_or_none(v, out);
+}
+
 template <class T>
 void put(T* out, T value) {
   if (out != nullptr) *out = value;
@@ -146,6 +197,72 @@ inline DType quantity_dtype_in(int code) {
            " is not an element type of quantity values; it is GAMUT_FLOAT64, GAMUT_FLOAT32 or "
            "GAMUT_INT64");
   return t;
+}
+
+// A version of the format that this library writes, by its number.
+inline Version version_in(const char* version) {
+  const std::string given = text_in(version, kMaxNameBytes, "the version");
+  if (given == "3.0") return Version::V3_0;
+  if (given == "3.1") return Version::V3_1;
+  throw Error("", "\"" + given + "\" is not a version of gamut/2 this library writes; it is "
+                  "\"3.0\" or \"3.1\"");
+}
+
+// A whole number of an option, between `least` and `most`.
+inline std::uint64_t option_number(const std::string& key, const std::string& value,
+                                   std::uint64_t least, std::uint64_t most) {
+  std::uint64_t n = 0;
+  bool ok = !value.empty() && value.size() <= 19;
+  for (const char c : value) {
+    ok = ok && c >= '0' && c <= '9';
+    if (ok) n = 10 * n + static_cast<std::uint64_t>(c - '0');
+  }
+  need(ok && n >= least && n <= most,
+       "the option " + key + " is \"" + value + "\"; it is a whole number from " +
+           std::to_string(least) + " to " + std::to_string(most));
+  return n;
+}
+
+inline void set_option(gamut_exchange_options& o, const std::string& key,
+                       const std::string& value) {
+  if (key == "for_reader") {
+    o.version = version_in(value.c_str());
+  } else if (key == "compression") {
+    o.level = static_cast<int>(option_number(key, value, 0, 9));
+  } else if (key == "shuffle") {
+    o.shuffle = option_number(key, value, 0, 1) == 1;
+  } else if (key == "memory") {
+    o.memory = option_number(key, value, 1, kMaxCount);
+  } else if (key == "check") {
+    need(value == "all" || value == "as_read",
+         "the option check is \"" + value + "\"; it is \"all\" or \"as_read\"");
+    o.as_read = value == "as_read";
+  } else if (key == "strict") {
+    o.strict = option_number(key, value, 0, 1) == 1;
+  } else {
+    throw Error("", "\"" + key + "\" is not an option; the options are for_reader, compression, "
+                    "shuffle, check, memory and strict");
+  }
+}
+
+inline WriteOptions write_options(const gamut_exchange_options* o) {
+  WriteOptions out;
+  if (o == nullptr) return out;
+  if (o->version) out.version = *o->version;
+  if (o->level) out.level = *o->level;
+  if (o->shuffle) out.shuffle = *o->shuffle;
+  need(out.version != Version::V3_0 || (!o->level && !o->shuffle),
+       "a file for Gamut 3.0 has no compression; leave out compression and shuffle, or for_reader");
+  return out;
+}
+
+inline ReadOptions read_options(const gamut_exchange_options* o) {
+  ReadOptions out;
+  out.as_read = true;   // unless the caller asks for the whole file at once
+  if (o == nullptr) return out;
+  if (o->memory) out.memory = *o->memory;
+  if (o->as_read) out.as_read = *o->as_read;
+  return out;
 }
 
 // A dimension's role as gamut/exchange.h codes it, and back.
@@ -215,6 +332,12 @@ inline const Study& settled(const gamut_exchange* s) {
                         "gamut_exchange_finish_quantity adds it or "
                         "gamut_exchange_discard_quantity drops it");
   }
+  if (s->geometry) {
+    throw Error("", "support \"" + s->geometry->name() +
+                        "\" is being written by instance; the study is not used until "
+                        "gamut_exchange_finish_support adds it or "
+                        "gamut_exchange_discard_support drops it");
+  }
   return s->borrowed != nullptr ? *s->borrowed : s->study;
 }
 
@@ -225,6 +348,71 @@ inline Study& study_of(gamut_exchange* s) {
 }
 
 inline const Study& study_of(const gamut_exchange* s) { return settled(s); }
+
+// Whether a study being built is what it was when it was last saved. Its
+// arrays are shared with what is kept of it until they are changed, so this
+// compares declarations.
+inline bool as_saved(const gamut_exchange* s) {
+  return s->saved != nullptr && same_study(*s->saved, s->study);
+}
+
+// The study as the files saved of it say it is.
+inline Study saved_study(const gamut_exchange* s) {
+  Study study = study_of(s);
+  Metadata& m = study.metadata;
+  if (s->borrowed != nullptr || s->opened) return study;
+  if (!m.file_id && !m.computed_from && s->file_id) m.file_id = s->file_id;
+  if (!as_saved(s)) return study;
+  if (m.file_id && !m.revision) m.revision = 1;
+  m.version_id = s->version_id;
+  m.created = s->created;
+  return study;
+}
+
+// The same for a file about to be saved, whose identity and version are made
+// here when there are none, so that every file of one content has the same.
+// The handle has them once done() says that the file was published.
+class Saving {
+ public:
+  Saving(const gamut_exchange* s, Version version) : s_(s), study_(saved_study(s)) {
+    if (s->borrowed != nullptr || s->opened) return;
+    if (version == Version::V3_0) {
+      study_ = s->study;
+      return;
+    }
+    if (as_saved(s)) return;
+    kept_ = std::make_unique<const Study>(s->study);
+    Metadata& m = study_.metadata;
+    if (!m.file_id && !m.computed_from) m.file_id = new_version_id();
+    if (m.file_id && !m.revision) m.revision = 1;
+    m.version_id = new_version_id();
+    m.created = utc_now();
+  }
+  const Study& study() const { return study_; }
+  void done() noexcept {
+    if (!kept_) return;
+    if (!kept_->metadata.file_id && study_.metadata.file_id) {
+      s_->file_id.swap(study_.metadata.file_id);
+    }
+    s_->version_id.swap(study_.metadata.version_id);
+    s_->created.swap(study_.metadata.created);
+    s_->saved = std::move(kept_);
+  }
+
+ private:
+  const gamut_exchange* s_;
+  Study study_;
+  std::unique_ptr<const Study> kept_;
+};
+
+// The support being written by instance.
+inline GeometrySupply& geometry_of(gamut_exchange* s) {
+  need(s != nullptr, "the study is NULL");
+  need(s->geometry.has_value(),
+       "no support is being written by instance; gamut_exchange_begin_moving_support or "
+       "gamut_exchange_begin_changing_support starts one");
+  return *s->geometry;
+}
 
 // The quantity being written in parts.
 inline QuantitySupply& pending_of(gamut_exchange* s) {
@@ -253,7 +441,20 @@ inline Study& buildable(gamut_exchange* s) {
   return study;
 }
 
-KeyedNotes notes_in(const gamut_exchange_note* notes, int64_t count);
+// The row IDs a caller selects from `study`, each once: more than it has
+// rows are refused before any is read.
+inline std::vector<std::int64_t> rows_in(const Study& study, const std::int64_t* ids, int64_t n,
+                                         const char* rule = "") {
+  const std::size_t count = count_in(n, limit(study, kMaxRows), "row IDs");
+  if (count > study.rows.size()) {
+    throw Error(rule, std::to_string(count) + " rows are requested, each once, and the study has " +
+                          std::to_string(study.rows.size()),
+                "row");
+  }
+  return array_in(ids, n, count, "row IDs");
+}
+
+KeyedNotes notes_in(const gamut_exchange_note* notes, int64_t count, Version version);
 void note_out(const KeyedNotes& notes, int64_t index, char* key, std::size_t key_size, int* kind,
               char* text, std::size_t text_size, int64_t* integer, double* real);
 
@@ -267,14 +468,45 @@ auto text_slot(M& m, const std::string& key) -> decltype(&m.file_id) {
   if (key == "license") return &m.license;
   if (key == "references") return &m.references;
   if (key == "source") return &m.source;
+  if (key == "computed_from_version_id") return &m.computed_from;
   throw Error("", "unknown metadata key " + key +
-                      "; expected file_id, title, license, source, references, note or marking");
+                      "; expected file_id, title, license, source, references, note, marking, "
+                      "computed_from_version_id or trained_on_version_ids");
 }
 
 // A short buffer leaves the text and both optional outputs untouched.
-inline void metadata_out(const Metadata& md, const char* key, char* value, std::size_t size,
+// Beside the texts a caller sets: the version of the format, and the version
+// ids of the file, its ancestors and a prediction's sources, which the
+// library makes.
+// The lists of version ids: the library makes a file's ancestors, and the
+// caller names what a model was trained on.
+const char kTrainedOnKey[] = "trained_on_version_ids";
+
+inline void metadata_out(const Study& study, const char* key, char* value, std::size_t size,
                          std::size_t* length, int* present) {
-  const auto& slot = *text_slot(md, text_in(key, kMaxNameBytes, "the key"));
+  const Metadata& md = study.metadata;
+  const std::string given = text_in(key, kMaxNameBytes, "the key");
+  std::optional<std::string> made;
+  if (given == "format_version") {
+    made = study.version == Version::V3_0 ? "3.0" : "3.1";
+  } else if (given == "ancestor_version_ids" && !md.ancestors.empty()) {
+    made = join_names(md.ancestors);
+  } else if (given == kTrainedOnKey && !md.trained_on.empty()) {
+    made = join_names(md.trained_on);
+  } else if (given == "created") {
+    made = md.created;
+  } else if (given == "writer") {
+    made = md.writer;
+  }
+  const bool source = given == "model_version_id" || given == "query_version_id";
+  if (source && study.attribution) {
+    made = given == "model_version_id" ? study.attribution->model_version_id
+                                       : study.attribution->query_version_id;
+  }
+  const bool computed = made || source || given == "ancestor_version_ids" ||
+                        given == kTrainedOnKey || given == "created" || given == "writer";
+  const auto& slot = computed ? made
+                     : given == "version_id" ? md.version_id : *text_slot(md, given);
   if (slot) text_out(*slot, value, size, "the value");
   put(present, slot ? 1 : 0);
   put(length, slot ? slot->size() : std::size_t{0});

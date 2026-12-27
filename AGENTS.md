@@ -28,7 +28,7 @@ interface in each language. The CLI uses core identification for
 | `matlab/`, `julia/` | the MATLAB and Julia layers and their tests; `matlab/build_mex.m` builds both MATLAB gateways; `matlab/package_toolbox.m` packages the MATLAB toolbox; `julia/src/Exchange.jl` is Julia's `gamut/2` interface |
 | `rust/` | the Rust crates: `bijective-gamut-sys` (`gamut-sys/`), the declarations of `gamut.h` and `exchange.h` that `generate.py` writes, and `bijective-gamut` (`gamut/`, `gamut` in code) over it, with its tests, the corpus check and the `gamut/2` receiver example |
 | `examples/` | runnable examples; each guide page quotes one, and `docs/first-file.md` quotes the starter programs in five languages; the MATLAB, Julia, C++ and Rust model examples evaluate the files `07_models.py` writes |
-| `docs/` | install, the guide, reference, security, comparison, benchmarks; `docs/guide/exchange.md` for `gamut/2` |
+| `docs/` | install, the guide, reference, security, comparison, benchmarks; `docs/guide/exchange.md` and `docs/guide/large-studies.md` for `gamut/2` |
 | `bench/` | historical benchmark scripts and results, with source versions in the tables; `bench/figures.py` writes the page's tables and figures |
 | `tools/` | `build_deps.sh` (static zlib and HDF5), `build_core.sh` (the core as a release carries it), `damaged_files.py` |
 | `licenses/` | the licenses of HDF5 and zlib, which packages link in and carry |
@@ -51,8 +51,10 @@ use `gamut/1`. `gamut/2` is reached only through the
 exchange interfaces, which name it explicitly. Neither reader opens the
 other's files. `exchange_migrate` moves a `gamut/1` file to `gamut/2`
 where the content can be represented. Files of the retired draft,
-`gamut-draft/2`, are refused. For at least two years after the 3.0
-release, a `gamut/2` file must still open in the 3.0 reader. The
+`gamut-draft/2`, are refused. `gamut/2` grows by versions, and a file that
+uses anything newer than 3.0 carries a marker that names the version it needs
+(section 1.2 of its specification, which also binds whoever adds a version).
+Every 3.x release reads all versions before it. The
 examples check that the memory they pass to C represents the caller's
 arrays faithfully. The core checks what those arrays mean in a file.
 
@@ -69,13 +71,14 @@ arrays faithfully. The core checks what those arrays mean in a file.
   the same point in every run; the file cannot check physical meaning.
 - **Untrusted files.** Counts are checked against stated limits before
   buffers are sized; links are never followed; the packaged core loads no
-  HDF5 plugins. A `gamut/2` file is read whole, within the limits of its
-  specification. HDF5 itself can hang on a damaged file: the defense is a
+  HDF5 plugins. A marked `gamut/2` study can be left in its file; no call
+  returns a value before what it depends on was checked
+  (`formats/gamut2/src/stored.hpp`). HDF5 itself can hang on a damaged file: the defense is a
   process boundary (`docs/security.md`).
 - **HDF5 linked in.** Packages link HDF5 statically and export only the
   `gamut_*` symbols: on Linux a core linked to a shared HDF5 crashes beside a
   second HDF5 in the process (h5py's, MATLAB's).
-- **Versions.** The package version (`3.0.2`) is not the format version
+- **Versions.** The package version (`3.1.0`) is not the format version
   (`gamut/1`, `gamut/2`); a reader refuses another major format version. The core
   library is named for the package's major version (`libgamut3`,
   `gamut3.dll`). MATLAB, C++ and Rust link it by that name; Python and

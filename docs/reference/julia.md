@@ -153,6 +153,12 @@ and predictions, with the package and a core from the same release
 | `request.publish(rows, answers, path)` | `publish(request, rows, answers, path)` |
 | `study.create_revision(batch, revision, path)` | `create_revision(study, batch, revision, path)` |
 | `study.block(name, rows)`, `study.attribution()` | `block(study, name, rows)`, `attribution(study)` |
+| `study.add_results(results, revision, path)` | `add_results(study, results, revision, path)` |
+| `exchange.new_study(path)`, `study.add_quantity_in_parts(...)` | `new_study(path)`, `add_quantity_in_parts!(study, ...)` |
+| `exchange.open_study(path, check="all")` | `open_study(path; check="all")` |
+| `study.geometry(name, row=7)` | `geometry(study, name; row=7)` |
+| `study.create(path, for_reader="3.0")` | `create(study, path; for_reader="3.0")` |
+| `exchange.repack(source, path)` | `repack(source, path)` |
 
 Values keep their element type, `Float64`, `Float32` or `Int64`, with
 their axes in logical order, `values[row, site, k]`. Row, site and cell

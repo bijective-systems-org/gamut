@@ -8,6 +8,7 @@
 #include <functional>
 #include <string>
 
+#include "storage.hpp"
 #include "study.hpp"
 
 namespace gamut_core {
@@ -21,17 +22,41 @@ namespace exchange {
 // could not be tidied (the staged name, the folder's flush) is written to
 // `note`, at most `size` bytes with its NUL, and `note` is empty when there
 // is nothing. `note` may be null.
-void publish_study(const Study& study, const std::string& path, char* note, std::size_t size);
+void publish_study(const Study& study, const std::string& path, char* note, std::size_t size,
+                   const WriteOptions& options = {});
+
+// `study` as a new file of `version` holds it: with a new version id in a
+// marked file, and without version ids in an unmarked one, which has none.
+// Refuses what the version cannot hold, naming it.
+Study prepared(Study study, Version version);
 
 // The same publication sequence for a different file encoding. The
 // writer must create exclusively and remove its own incomplete file on
 // failure. The reader compares the closed file with the requested data.
+// `begun`: the staged file when it exists already; write then finishes it.
 void publish_checked(const std::string& path, char* note, std::size_t size,
                      const std::function<void(const std::string&)>& write,
-                     const std::function<bool(const std::string&)>& matches);
+                     const std::function<bool(const std::string&)>& matches,
+                     const std::string& begun = std::string());
+// The same content, whatever file it is in: version ids are not compared.
 bool same_study(const Study& a, const Study& b);
 
-// The tidying after publication: removes the staged name and asks the
+// Publishes the study that `spool` was begun for at the spool's path: writes
+// what is not in its file yet, and otherwise as publish_study. Until then an
+// occupied path leaves the study as it is; another failure removes the staged
+// file with the values in it.
+class Spool;   // spool.hpp
+void publish_spooled(const Study& study, Spool& spool, char* note, std::size_t size);
+// A free name beside `path`, which nothing occupies, for a file on its way
+// there.
+std::string new_staging_name(const std::string& path);
+// The same without asking whether `path` is free.
+std::string further_staging_name(const std::string& path);
+// Whether two paths of files that need not exist name the same place.
+bool same_path(const std::string& a, const std::string& b);
+
+// The tidying after publication: removes the staged name, unless it is null
+// because the file moved and left none, and asks the
 // system to write `folder` to disk, writing what failed to `note` as the
 // publishers do. Never throws or allocates. On Windows the move took the
 // staged name and wrote through, and `note` is left empty.

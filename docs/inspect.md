@@ -1,13 +1,14 @@
 # Inspect a file
 
 Start with the file you received. The name alone cannot tell you which
-reader to use. Gamut 3.0 chooses the reader from declarations inside
+reader to use. Gamut 3 chooses the reader from declarations inside
 the file. Neither command below changes the file or runs a model.
 
 [Install the Python package](install.md) for the command line. Run
 `gamut --version` to check that it lists both formats. For a file from
 an unfamiliar source, [use a separate process with a time limit](security.md).
-Both commands load a whole `gamut/2` file into memory.
+For a `gamut/2` study, `info` checks what the file declares, which is quick at
+any size. `validate` checks every value.
 
 ## Choose the reader
 
@@ -45,8 +46,9 @@ before the quantities. To reproduce this example,
 
 ```console
 $ gamut info tunnel.nc
-tunnel.nc: gamut/2 study, 2 rows
+tunnel.nc: gamut/2 study of version 3.1, 2 rows
   identity        tunnel revision 1
+  made            ... with Gamut ...
   marking         Example data for the design team
   support         probes [m] fixed, 2 dimensions, 2 sites
   support         wing [m] fixed, 2 dimensions, 3 sites, 1 cell
@@ -55,6 +57,7 @@ tunnel.nc: gamut/2 study, 2 rows
   quantity        pressure [Pa] float64: 2 rows, cells wing 1
   quantity        spectrum [Pa] float64: 2 rows, axis frequency 2
   quantity        temperature [K] float64: 2 rows, sites probes 2
+  checked         what the file declares; gamut validate checks every value
 $ gamut validate tunnel.nc
 gamut/2: no errors
 ```

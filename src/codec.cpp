@@ -195,6 +195,20 @@ void check_dict(const Dict& d, bool top_level, int depth, const std::string& whe
   }
 }
 
+bool many_short(const Dict& d) {
+  const std::size_t kMany = 64, kShort = 3500;
+  std::size_t scalars = 0;
+  for (const auto& entry : d) {
+    const Value& v = entry.second;
+    if (v.kind() == Value::Kind::Str && v.as_text().size() > kShort) return false;
+    if (v.kind() != Value::Kind::Dict && v.kind() != Value::Kind::Numbers &&
+        v.kind() != Value::Kind::Strings) {
+      ++scalars;
+    }
+  }
+  return scalars > kMany;
+}
+
 void write_dict_group(File& f, const std::string& path, const Dict& d, bool top_level,
                       int depth, Codec codec) {
   if (depth >= kMaxDictDepth) {
@@ -255,15 +269,16 @@ void write_dict_group(File& f, const std::string& path, const Dict& d, bool top_
             f.write(child, v.dtype(), start, shape, v.bytes().data());
           }
         }
+        std::vector<std::string> scales;
         for (std::size_t axis = 0; axis < shape.size(); ++axis) {
-          const std::string s = path + "/" + scale_name(key, axis);
-          f.make_scale(s, shape[axis], shape[axis] == 0);
-          f.attach_scale(child, s, static_cast<unsigned>(axis));
+          scales.push_back(path + "/" + scale_name(key, axis));
+          f.make_scale(scales.back(), shape[axis], shape[axis] == 0);
         }
+        f.attach_scales(child, scales);
         break;
       }
       case Value::Kind::Dict:
-        f.make_group(child);
+        f.make_group(child, many_short(v.as_dict()));
         write_dict_group(f, child, v.as_dict(), false, depth + 1, codec);
         break;
     }

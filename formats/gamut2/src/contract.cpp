@@ -60,11 +60,12 @@ void check_storage(const Dict& d, DataBudget& budget, const std::string& path) {
            "a text value exceeds the attribute limit", path + "/" + key);
     }
     if (array) {
-      need(v.shape().size() <= 8, "X11", "model arrays have at most eight axes",
-           path + "/" + entry.first);
+      const std::size_t most = budget.marked() ? 32 : 8;
+      need(v.shape().size() <= most, "X11",
+           "model arrays have at most " + std::to_string(most) + " axes", path + "/" + entry.first);
       ExtentProduct count;
       for (const auto n : v.shape()) count.multiply(static_cast<std::uint64_t>(n));
-      need(count.fits(), "X11", "an array exceeds the value limit", path + "/" + entry.first);
+      need(count.fits(budget.version()), "X11", "an array exceeds the value limit", path + "/" + entry.first);
     }
     if (v.kind() == Value::Kind::Numbers && v.dtype() == DType::Int8) {
       need(std::all_of(v.bytes().begin(), v.bytes().end(), [](unsigned char x) { return x <= 1; }),
@@ -134,7 +135,7 @@ bool same_operation(const Operation& a, const Operation& b) {
 void validate_contract(const Contract& c) {
   check_layout(c.layout);
   BindingCheck bindings(c.layout, c.operations.size(), "M6", "M2");
-  DataBudget data;
+  DataBudget data(c.layout.version);
   for (const auto& op : c.operations) {
     bindings.add(op.first, op.second);
     check_stored(op.first, op.second, data);

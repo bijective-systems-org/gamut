@@ -84,8 +84,8 @@ def test_one_core_serves_both_formats():
 
 def test_a_core_of_an_earlier_commit_is_refused():
     for core, shown in ((_Earlier(_lib._lib, "gamut_exchange_format"), "lacks gamut_exchange_format"),
-                        (_Earlier(_lib._lib, "gamut_exchange_publish_prediction"),
-                         "lacks gamut_exchange_publish_prediction"),
+                        (_Earlier(_lib._lib, "gamut_exchange_publish_prediction_with"),
+                         "lacks gamut_exchange_publish_prediction_with"),
                         (_Earlier(_lib._lib, format=b"gamut-draft/2"),
                          "writes gamut-draft/2, not gamut/2")):
         with pytest.raises(ImportError, match="GAMUT_LIBRARY") as refused:
@@ -231,6 +231,65 @@ def test_a_file_of_the_earlier_draft_is_refused(tmp_path):
     for read in (exchange.identify, exchange.open_study):
         with pytest.raises(exchange.ExchangeError):
             read(runs_path)
+
+
+def test_a_prediction_records_the_versions_it_was_made_from(tmp_path):
+    runs_path, model_path = write_sources(tmp_path)
+    with exchange.open_study(runs_path, check="as_read") as runs, exchange.open_contract(model_path) as model:
+        request = model.prepare_request(runs, ROWS, "duct-out", 1, strict=True)
+        assert request.remarks() == []
+        answers = []
+        for e in request.expected():
+            shape = tuple(d[2] for d in e.dimensions)
+            answers.append(exchange.Answer(e.result, e.units, e.dimensions, e.entities,
+                                           np.ones(shape, e.dtype)))
+        request.publish(ROWS, answers, tmp_path / "out.nc")
+        request.publish(ROWS, answers, tmp_path / "out30.nc", for_reader="3.0")
+        versions = model.layout().text("version_id"), runs.text("version_id")
+    with exchange.open_study(tmp_path / "out.nc") as out:
+        assert (out.text("model_version_id"), out.text("query_version_id")) == versions
+        assert None not in versions and len({*versions, out.text("version_id")}) == 3
+        assert out.attribution().query == ("duct-runs", 1)
+    with exchange.open_study(tmp_path / "out30.nc") as out:
+        assert out.text("model_version_id") is None and out.text("query_version_id") is None
+
+
+def test_a_request_says_what_it_does_not_use(tmp_path):
+    with exchange.new_study() as layout:
+        layout.add_support("wall", "m", np.array([1, 2]), np.array([[0.0], [1.0]]))
+        layout.add_coordinate_axis("freq", "Hz", np.array([1.0, 2.0]))
+        layout.add_constant("area", "m2", np.array(2.5))
+        layout.add_typed_quantity("speed", "m/s", np.empty(0))
+        layout.declare_input("speed", "condition", (0.5, 50.0))
+        layout.add_typed_quantity("p", "Pa", np.empty((0, 2, 2)), ("freq",), "wall")
+        layout.create_contract("m", 1, [exchange.Operation("m", "t", ["speed"], {"p": "p"}, {})],
+                               tmp_path / "m.gamut")
+
+    def query(area=2.5, move=0.0, freq=2.0):
+        s = exchange.new_study()
+        s.set_text("file_id", "q")
+        s.set_revision(1)
+        s.set_rows(ROWS)
+        s.add_support("wall", "m", np.array([1, 2]), np.array([[0.0], [1.0 + move]]))
+        s.add_coordinate_axis("freq", "Hz", np.array([1.0, freq]))
+        s.add_constant("area", "m2", np.array(area))
+        s.add_typed_quantity("speed", "m/s", np.array([1.0, 2.0, 3.0]))
+        s.add_row_label("status", "status", ["converged", "failed"], np.array([0, 1, 0]))
+        return s
+
+    with exchange.open_contract(tmp_path / "m.gamut") as model:
+        same = model.prepare_request(query(), ROWS, "r", 1, strict=True)
+        assert same.remarks() == ['label/status of the requested rows is "converged" in 2, "failed" in 1']
+        other = query(area=3.0, move=0.5, freq=4.0)
+        remarks = model.prepare_request(other, ROWS[1:2], "r", 1).remarks()
+        assert len(remarks) == 4
+        assert remarks[0] == "quantity/area is 3 m2 in the query and 2.5 m2 in the model, whose value is used"
+        assert "site ID 2 is at another point" in remarks[1] and remarks[1].startswith("support/wall")
+        assert remarks[2].startswith("axis/freq has other positions")
+        assert remarks[3] == 'label/status of the requested rows is "failed" in 1'
+        with pytest.raises(exchange.ExchangeError, match="area is 3 m2.*first of 3 differences") as e:
+            model.prepare_request(other, ROWS, "r", 1, strict=True)
+        assert e.value.rule == "P2"
 
 
 def test_a_contract_reads_back_without_running_anything(tmp_path):

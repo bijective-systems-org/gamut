@@ -14,6 +14,7 @@
 #include <utility>
 
 #include "names.hpp"
+#include "stored.hpp"
 #include "types.hpp"
 
 namespace gamut_core {
@@ -75,9 +76,10 @@ const Quantity& match_quantity(const Quantity& want, const Study& query) {
   need(!got->round_bits, "P2",
        qp + " declares round_bits in the query, which the model's input does not carry", qp);
   // Plain values may fill a declared input; a declaration the query gives
-  // is the model's, and the request keeps the model's.
-  need((got->role.empty() || got->role == want.role) && agrees(got->lower, want.lower) &&
-           agrees(got->upper, want.upper),
+  // is the model's, and the request keeps the model's. A model need not
+  // declare a role for a field, whose operation says that it is an input.
+  need(want.role.empty() || ((got->role.empty() || got->role == want.role) &&
+                             agrees(got->lower, want.lower) && agrees(got->upper, want.upper)),
        "P2", qp + " declares another input role or other limits in the query than in the model",
        qp);
   need(!got->run_group, "P2",
@@ -107,13 +109,18 @@ void match_support(const Support& want, const Study& query) {
        sp);
   need(got->site_ids == want.site_ids, "P2",
        sp + " needs the model's site IDs in the same order", sp);
-  for (std::size_t k = 0; k < want.points.size(); ++k) {
-    if (got->points[k] == want.points[k]) continue;
-    throw Error("P2",
-                sp + ": site ID " + format_i64(want.site_ids[k / want.dimensions]) +
-                    " is at another point in the query than in the model",
-                sp);
-  }
+  Window<double> theirs(want.points);
+  got->points.each_block([&](std::size_t first, const double* points, std::size_t n) {
+    const double* model = theirs.at(first, n);
+    for (std::size_t k = 0; k < n; ++k) {
+      if (points[k] == model[k]) continue;
+      throw Error("P2",
+                  sp + ": site ID " +
+                      format_i64(Window<std::int64_t>(want.site_ids).at((first + k) / want.dimensions)) +
+                      " is at another point in the query than in the model",
+                  sp);
+    }
+  });
   // Topology is part of the support: never dropped or added to match.
   need(got->cells.has_value() == want.cells.has_value(), "P2",
        sp + (want.cells ? " has no cells in the query and has cells in the model"
@@ -141,7 +148,7 @@ void match_axis(const Axis& want, const Study& query) {
        ap + " is in " + quoted(got->units) + " in the query and " + quoted(want.units) +
            " in the model",
        ap);
-  need(got->size() == want.size() && got->coordinates == want.coordinates &&
+  need(got->size() == want.size() && got->coordinates.held() == want.coordinates.held() &&
            got->labels == want.labels,
        "P2",
        ap + " has other positions in the query than in the model, or the same in another order; "
@@ -173,13 +180,11 @@ const RowLabel& match_label(const RowLabel& want, const Study& query) {
 // refused, never handed over in part. Rows not requested may miss values.
 void check_present(const Input& in, const std::vector<std::size_t>& at,
                    const std::vector<std::int64_t>& rows) {
-  const std::vector<std::uint8_t>& reasons = in.query->reasons;
-  if (reasons.empty()) return;
+  if (in.query->reasons.empty()) return;
+  Window<std::uint8_t> reasons(in.query->reasons);
   for (std::size_t k = 0; k < at.size(); ++k) {
-    const auto first = reasons.begin() + static_cast<std::ptrdiff_t>(at[k] * in.width);
-    const auto last = first + static_cast<std::ptrdiff_t>(in.width);
-    const auto missing = std::find_if(first, last, [](std::uint8_t c) { return c != kPresent; });
-    if (missing == last) continue;
+    const std::uint8_t* row = reasons.at(at[k] * in.width, in.width);
+    if (std::all_of(row, row + in.width, [](std::uint8_t c) { return c == kPresent; })) continue;
     throw Error("P8",
                 "the input " + quoted(in.query->name) + " misses a value in row ID " +
                     format_i64(rows[k]) + "; a prediction is made from present inputs only",
@@ -191,11 +196,9 @@ void check_present(const Input& in, const std::vector<std::size_t>& at,
 // of the query's type and bits.
 QuantityValues take_rows(const Input& in, const std::vector<std::size_t>& at) {
   return in.query->values.visit([&](const auto& from) {
-    std::remove_cv_t<std::remove_reference_t<decltype(from)>> out;
-    out.reserve(at.size() * in.width);
-    for (const std::size_t r : at) {
-      const auto first = from.begin() + static_cast<std::ptrdiff_t>(r * in.width);
-      out.insert(out.end(), first, first + static_cast<std::ptrdiff_t>(in.width));
+    typename std::decay_t<decltype(from)>::Vector out(at.size() * in.width);
+    for (std::size_t k = 0; k < at.size(); ++k) {
+      from.read(at[k] * in.width, in.width, out.data() + k * in.width);
     }
     return QuantityValues(std::move(out));
   });
@@ -290,6 +293,76 @@ void check_given(const Borrowed<T>& v, const std::string& path) {
   }
 }
 
+// The same type and numbers; 0 equals -0.
+bool same_numbers(const QuantityValues& a, const QuantityValues& b) {
+  return a.dtype() == b.dtype() && a.visit([&](const auto& mine) {
+    using T = typename std::decay_t<decltype(mine)>::value_type;
+    return mine.held() == b.as<T>()->held();
+  });
+}
+
+// What the query says of objects that the model has and the request takes
+// from the model alone (SPEC.md 8.1 ignores it).
+std::vector<std::string> differences(const Study& layout, const Study& query,
+                                     const Study& inputs) {
+  std::vector<std::string> out;
+  for (const Quantity& c : layout.quantities) {
+    if (c.association != Association::Constant) continue;
+    const Quantity* got = query.find_quantity(c.name);
+    if (got == nullptr) continue;
+    const std::string qp = quantity_path(c.name);
+    if (got->association != Association::Constant || got->axes != c.axes) {
+      out.push_back(qp + " is " + quantity_description(*got) + " in the query and " +
+                    quantity_description(c) + " in the model, whose value is used");
+    } else if (got->units != c.units || !same_numbers(got->values, c.values)) {
+      const auto value = [](const Quantity& q) {
+        return (q.values.size() == 1
+                    ? q.values.visit([](const auto& v) { return shown(v[0]); }) + " "
+                    : "another set of values in ") + q.units;
+      };
+      out.push_back(qp + " is " + value(*got) + " in the query and " + value(c) +
+                    " in the model, whose value is used");
+    }
+  }
+  const auto look = [&](const auto& want, const auto* got, const auto* taken, auto match) {
+    if (got == nullptr || taken != nullptr) return;
+    try {
+      match(want, query);
+    } catch (const Error& e) {
+      if (e.rule() != std::string("P2")) throw;
+      out.push_back(std::string(e.what()) + "; the results are given on the model's");
+    }
+  };
+  for (const Support& s : layout.supports) {
+    look(s, query.find_support(s.name), inputs.find_support(s.name), match_support);
+  }
+  for (const Axis& a : layout.axes) {
+    look(a, query.find_axis(a.name), inputs.find_axis(a.name), match_axis);
+  }
+  return out;
+}
+
+// How many of the requested rows each status of the query's has, empty
+// without a status label.
+std::string statuses(const Study& query, const std::vector<std::int64_t>& rows) {
+  for (const RowLabel& l : query.labels) {
+    if (l.role != kStatusRole) continue;
+    std::vector<std::uint64_t> of(l.categories.size());
+    for (const std::size_t r : row_positions(query, rows, "P3", "the query")) {
+      ++of[static_cast<std::size_t>(l.codes[r])];
+    }
+    std::string out = label_path(l.name) + " of the requested rows is";
+    const char* between = " ";
+    for (std::size_t c = 0; c < of.size(); ++c) {
+      if (of[c] == 0) continue;
+      out += between + quoted(l.categories[c]) + " in " + count(of[c]);
+      between = ", ";
+    }
+    return out;
+  }
+  return {};
+}
+
 // The contract's file_id, once it has its identity (M5).
 const std::string& identified(const Metadata& m) {
   require_model_identity(m);
@@ -377,8 +450,8 @@ Study select_inputs(const ContractView& model, const Study& query,
   }
   for (const auto& pair : labels) {
     RowLabel l = *pair.first;
-    l.codes.reserve(at.size());
-    for (const std::size_t r : at) l.codes.push_back(pair.second->codes[r]);
+    l.codes.edit().reserve(at.size());
+    for (const std::size_t r : at) l.codes.edit().push_back(pair.second->codes[r]);
     out.labels.push_back(std::move(l));
   }
   validate(out);
@@ -387,9 +460,11 @@ Study select_inputs(const ContractView& model, const Study& query,
 
 Request::Request(const ContractView& model, const Study& query,
                  const std::vector<std::int64_t>& rows, const std::string& result_id,
-                 std::int64_t result_revision) {
+                 std::int64_t result_revision, bool strict) {
   const Study& layout = model.layout;
   const Metadata& qm = query.metadata;
+  // The prediction names the whole query, not only what it takes from it.
+  if (query.stored) query.stored->check_all();
   Metadata result;
   result.file_id = result_id;
   result.revision = result_revision;
@@ -400,7 +475,15 @@ Request::Request(const ContractView& model, const Study& query,
        "file_id");
   inputs_ = select_inputs(model, query, rows);
   identity_ = {model.model_id,     model.model_revision, *qm.file_id,
-               *qm.revision,       result_id,            result_revision};
+               *qm.revision,       result_id,            result_revision,
+               layout.metadata.version_id, qm.version_id};
+  remarks_ = differences(layout, query, inputs_);
+  need(!strict || remarks_.empty(), "P2",
+       (remarks_.empty() ? std::string() : remarks_.front()) +
+           (remarks_.size() > 1 ? ", the first of " + count(remarks_.size()) + " differences" : ""),
+       "");
+  const std::string status = statuses(query, rows);
+  if (!status.empty()) remarks_.push_back(status);
 
   std::set<std::string> given;
   for (const auto& op : model.operations) {
@@ -484,6 +567,8 @@ Study Request::answered(Borrowed<std::int64_t> rows, const std::vector<Answer>& 
   a.query_id = identity_.query_id;
   a.query_revision = identity_.query_revision;
   a.operations = operations_;
+  a.model_version_id = identity_.model_version_id;
+  a.query_version_id = identity_.query_version_id;
   validate(out);
   return out;
 }

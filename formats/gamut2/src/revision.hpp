@@ -26,7 +26,9 @@ namespace exchange {
 // Throws gamut_core::Error (an R or X rule) when the two do not compose;
 // the combined counts are checked against the limits before anything is
 // sized for them. Neither input changes.
-Study compose_revision(const Study& base, const Study& batch, std::int64_t revision);
+// Held to the limits of `version`, or to the base's where that is later.
+Study compose_revision(const Study& base, const Study& batch, std::int64_t revision,
+                       Version version = Version::V3_0);
 
 }  // namespace exchange
 }  // namespace gamut_core

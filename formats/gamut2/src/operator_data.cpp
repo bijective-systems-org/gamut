@@ -6,6 +6,9 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cmath>
+#include <cstdlib>
+#include <cstring>
 #include <exception>
 #include <map>
 #include <set>
@@ -16,6 +19,7 @@
 #include "bare_dimension.hpp"
 #include "codec.hpp"
 #include "names.hpp"
+#include "storage.hpp"
 #include "study.hpp"
 #include "types.hpp"
 
@@ -33,6 +37,8 @@ using internal::RawAttr;
 
 // Section 12: one NUL byte then "null", size 5.
 const char kNull[5] = {'\0', 'n', 'u', 'l', 'l'};
+// What an entry takes in memory beside its value, roughly.
+const std::uint64_t kEntryBytes = 256;
 const char kBarePhrase[] = "This is a netCDF dimension but not a netCDF variable.";
 // A stored model's own attributes, beside its numbers.
 const std::set<std::string> kModelAttributes = {"type", "inputs", "repr"};
@@ -90,12 +96,16 @@ void count_scalars(const File& f, const std::string& path, bool top, DataBudget&
 }
 
 // A partial list would silently remove a dictionary entry on the next write.
-std::vector<RawAttr> all_attributes(const File& f, const std::string& path) {
+std::vector<RawAttr> all_attributes(const File& f, const std::string& path, bool marked) {
   H5O_info2_t info;
   auto attrs = f.attributes(path);
   need(H5Oget_info_by_name3(f.get(), path.c_str(), &info, H5O_INFO_NUM_ATTRS, H5P_DEFAULT) >= 0 &&
            info.num_attrs == attrs.size(),
        "X2", "cannot read all attributes of " + path, path);
+  if (marked) {
+    const std::string problem = marked_header_problem(f, path, attrs);
+    need(problem.empty(), "X5", quoted(path) + " " + problem, path);
+  }
   return attrs;
 }
 
@@ -131,7 +141,8 @@ void check_attribute(const File& f, const std::string& path, const RawAttr& a) {
 
 // The scale of one axis: a dimension without a variable as both writers
 // make it, of the axis's length, labeled so and attached to that axis only.
-void check_scale(const File& f, const std::string& scale, hsize_t length) {
+void check_scale(const File& f, const std::string& scale, hsize_t length, bool marked,
+                 bool foreign) {
   const DsetInfo info = f.dataset_info(scale);
   const std::string conflict = dimension_conflict(f, scale, info, length == 0);
   need(conflict.empty(), "X6", quoted(scale) + ": " + conflict, scale);
@@ -141,15 +152,15 @@ void check_scale(const File& f, const std::string& scale, hsize_t length) {
        quoted(scale) + " has length " + count(info.shape[0]) + " and its axis " + count(length),
        scale);
   bool labeled = false;
-  for (const RawAttr& a : all_attributes(f, scale)) {
+  for (const RawAttr& a : all_attributes(f, scale, marked)) {
     if (a.name == "NAME") {
       labeled = scale_text(a) && a.value.as_text().rfind(kBarePhrase, 0) == 0;
     } else if (a.name == "CLASS") {
       need(scale_text(a) && a.value.as_text() == "DIMENSION_SCALE", "X6",
            quoted(scale) + " needs the HDF5 dimension scale class", scale);
-    } else if (a.name == "REFERENCE_LIST") {
+    } else if (a.name == "REFERENCE_LIST" && !marked) {
       need(a.type.points == 1, "X6", quoted(scale) + " is attached to more than one axis", scale);
-    } else {
+    } else if (!foreign || a.name != "_Netcdf4Dimid") {   // netCDF's own
       throw Error("X2", quoted(scale) + " carries the attribute " + quoted(a.name) +
                             ", which a dimension without a variable does not",
                   scale);
@@ -159,13 +170,43 @@ void check_scale(const File& f, const std::string& scale, hsize_t length) {
 }
 
 // An array as the codec writes it, holding nothing the codec does not read.
+// Whether any of the `n` values of an array is its fill value, which HDF5
+// gives where nothing was written: an empty text, or a NaN when that is what
+// the fill value is.
+bool holds_fill(hid_t dset, hid_t dcpl, hid_t type, const DsetInfo& info, std::uint64_t n) {
+  const std::size_t width = info.type.size;
+  std::vector<unsigned char> fill(width, 0);
+  need(H5Pget_fill_value(dcpl, type, fill.data()) >= 0, "X5", "cannot read a fill value", "");
+  double number = 0.0;
+  const bool nan = info.type.klass == H5T_FLOAT &&
+                   H5Pget_fill_value(dcpl, H5T_NATIVE_DOUBLE, &number) >= 0 && std::isnan(number);
+  std::vector<unsigned char> values(static_cast<std::size_t>(n) * width);
+  need(H5Dread(dset, type, H5S_ALL, H5S_ALL, H5P_DEFAULT, values.data()) >= 0, "X5",
+       "cannot read model data", "");
+  if (nan) {
+    need(H5Tconvert(type, H5T_NATIVE_DOUBLE, static_cast<std::size_t>(n), values.data(), nullptr,
+                    H5P_DEFAULT) >= 0, "X5", "cannot convert model data", "");
+    for (std::size_t k = 0; k < n; ++k) {
+      double v = 0.0;
+      std::memcpy(&v, values.data() + k * sizeof v, sizeof v);
+      if (std::isnan(v)) return true;
+    }
+    return false;
+  }
+  for (std::size_t k = 0; k < n; ++k) {
+    if (std::memcmp(values.data() + k * width, fill.data(), width) == 0) return true;
+  }
+  return false;
+}
+
 // The scales of its axes are taken out of `scales`, the group's gamut_
 // members, and its values as stored added to `budget`.
 void check_array(const File& f, const std::string& path, const std::string& name,
                  std::map<std::string, Member>& scales, DataBudget& budget, bool original) {
   const std::string child = path + "/" + name;
   const DsetInfo info = f.dataset_info(child);   // E22 for values kept elsewhere
-  for (const RawAttr& a : all_attributes(f, child)) {
+  for (const RawAttr& a : all_attributes(f, child, budget.stored_as_marked())) {
+    if (budget.foreign() != nullptr && a.name == "_Netcdf4Coordinates") continue;   // netCDF's own
     need(a.name == "DIMENSION_LIST", "X2",
          quoted(child) + " carries the attribute " + quoted(a.name) +
              ", which model data does not hold",
@@ -192,16 +233,35 @@ void check_array(const File& f, const std::string& path, const std::string& name
 
   ExtentProduct size;
   for (const hsize_t e : info.shape) size.multiply(e);
-  need(size.fits(), "X11",
-       quoted(child) + ": its nonzero extents multiply to more than " + count(kMaxValues) +
-           ", the most values gamut/2 reads",
+  need(size.fits(budget.version()), "X11",
+       quoted(child) + ": its nonzero extents multiply to more than " +
+           (budget.marked() ? "2^63 - 1"
+                            : count(kMaxValues) + ", the most values of an unmarked file"),
        child);
   const std::uint64_t n = size.values();
   budget.add_values(n, info.type.size, child);
 
   // The original codec can store chunks. A gamut/2 array uses them
   // only when a zero extent requires an unlimited dimension.
-  if (!original) {
+  if (budget.foreign() != nullptr) {
+    // A path from the root, as members of the root are named.
+    const std::string given = child.substr(1);
+    Id dcpl(H5Dget_create_plist(dset.get()));
+    // Model data may hold any number, so a value that is the fill value is not
+    // known to be missing, nor known to be there.
+    if (n > 0 && budget.foreign()->complete.count(given) == 0 &&
+        !(dcpl.valid() && (text || shows_unwritten(dcpl.get(), type.get())) &&
+          !holds_fill(dset.get(), dcpl.get(), type.get(), info, n))) {
+      budget.foreign()->unsure.push_back(given);
+    }
+    need(n == 0 || !f.has_unwritten_part(child), "X5",
+         quoted(child) + " has a part that is not stored; the file is incomplete", child);
+  } else if (!original && budget.marked() && n > 0) {
+    Id dcpl(H5Dget_create_plist(dset.get()));
+    need(dcpl.valid(), "X5", "cannot read how " + quoted(child) + " is stored", child);
+    const std::string problem = marked_storage_problem(dcpl.get(), type.get(), info, text);
+    need(problem.empty(), "X5", quoted(child) + " " + problem, child);
+  } else if (!original) {
     Id layout(H5Dget_create_plist(dset.get()));
     const auto expected = n ? H5D_CONTIGUOUS : H5D_CHUNKED;
     need(layout.valid() && H5Pget_layout(layout.get()) == expected &&
@@ -209,10 +269,10 @@ void check_array(const File& f, const std::string& path, const std::string& name
          "X5", quoted(child) + " must be unfiltered and " +
                    (n ? "contiguous" : "chunked for a zero extent"), child);
   }
-  need(!info.has_fill_value_set, "X5",
+  need((!original && budget.marked() && n > 0) || !info.has_fill_value_set, "X5",
        quoted(child) + " has a fill value of its own, which model data does not carry", child);
   H5D_space_status_t status = H5D_SPACE_STATUS_ERROR;
-  need(n == 0 || (H5Dget_space_status(dset.get(), &status) >= 0 &&
+  need(n == 0 || budget.marked() || (H5Dget_space_status(dset.get(), &status) >= 0 &&
                   status == H5D_SPACE_STATUS_ALLOCATED),
        "X5", quoted(child) + " has values that were never stored", child);
   need(!info.is_scale, "X6",
@@ -233,7 +293,7 @@ void check_array(const File& f, const std::string& path, const std::string& name
     need(info.scale_keys.size() == info.shape.size() && info.scale_keys[axis].size() == 1 &&
              !key.empty() && info.scale_keys[axis][0] == key,
          "X6", where + " must be attached to " + quoted(own) + " alone", child);
-    check_scale(f, scale, info.shape[axis]);
+    check_scale(f, scale, info.shape[axis], budget.stored_as_marked(), budget.foreign() != nullptr);
   }
 }
 
@@ -246,7 +306,7 @@ void check_group(const File& f, const std::string& path, bool top, bool original
   }
   count_scalars(f, path, top, budget);
   std::set<std::string> names;
-  for (const RawAttr& a : all_attributes(f, path)) {
+  for (const RawAttr& a : all_attributes(f, path, budget.stored_as_marked())) {
     if (top && kModelAttributes.count(a.name)) {
       need(original, "X2",
            path + " carries " + quoted(a.name) +
@@ -265,7 +325,8 @@ void check_group(const File& f, const std::string& path, bool top, bool original
   need(H5Gget_info_by_name(f.get(), path.c_str(), &info, H5P_DEFAULT) >= 0, "X2",
        "cannot count the members of " + path, path);
   // At most one link for the entry and eight for its dimension scales.
-  need(info.nlinks <= 9 * kMaxDataEntries, "X11", "too many links in " + path, path);
+  need(budget.marked() || info.nlinks <= 9 * kMaxDataEntries, "X11", "too many links in " + path,
+       path);
   const auto members = f.members(path);
   need(members.size() == info.nlinks, "X2", "cannot read all members of " + path, path);
   for (const Member& m : members) {
@@ -304,16 +365,30 @@ void check_group(const File& f, const std::string& path, bool top, bool original
 
 }  // namespace
 
+DataBudget::DataBudget(Version version, std::uint64_t memory, Foreign* foreign)
+    : marked_(version != Version::V3_0),
+      foreign_(foreign),
+      most_entries_(marked_ ? memory / kEntryBytes : kMaxDataEntries),
+      most_bytes_(marked_ ? memory : kMaxTotalBytes) {}
+
+void DataBudget::refuse(const char* what, const std::string& path) const {
+  const std::string holds = std::string("the operations' data hold more ") + what;
+  if (marked_) {
+    need(false, "V2", holds + " than the memory budget of " + bytes_text(most_bytes_) + " allows",
+         path);
+  }
+  need(false, "X11",
+       holds + " than an unmarked gamut/2 file: " + count(most_entries_) + " entries and " +
+           count(most_bytes_) + " bytes as stored",
+       path);
+  std::abort();
+}
+
 void DataBudget::add(const std::string& key, std::uint64_t payload, const std::string& path) {
-  need(entries_ < kMaxDataEntries, "X11",
-       "the operations' data hold more than " + count(kMaxDataEntries) +
-           " entries; gamut/2 reads at most that",
-       path);
-  need(key.size() <= kMaxTotalBytes - bytes_ && payload <= kMaxTotalBytes - bytes_ - key.size(),
-       "X11",
-       "the operations' data hold more than " + count(kMaxTotalBytes) +
-           " bytes as stored; gamut/2 reads at most that",
-       path);
+  if (entries_ >= most_entries_) refuse("entries", path);
+  if (key.size() > most_bytes_ - bytes_ || payload > most_bytes_ - bytes_ - key.size()) {
+    refuse("bytes", path);
+  }
   ++entries_;
   bytes_ += key.size() + payload;
 }
@@ -342,10 +417,7 @@ void DataBudget::add(const std::string& key, const internal::Value& v, const std
 }
 
 void DataBudget::add_values(std::uint64_t n, std::uint64_t width, const std::string& path) {
-  need(width == 0 || n <= (kMaxTotalBytes - bytes_) / width, "X11",
-       "the operations' data hold more than " + count(kMaxTotalBytes) +
-           " bytes as stored; gamut/2 reads at most that",
-       path);
+  if (width != 0 && n > (most_bytes_ - bytes_) / width) refuse("bytes", path);
   bytes_ += n * width;
 }
 

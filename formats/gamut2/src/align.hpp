@@ -1,0 +1,130 @@
+// Matching two studies that describe the same things: the same declarations,
+// and the same sites and cells by their IDs in whatever order each lists
+// them. A revision and results that arrive later are both composed by it
+// (SPEC.md 6). Refusals are R3 and call the second study the batch. Internal.
+#ifndef GAMUT_EXCHANGE_ALIGN_HPP
+#define GAMUT_EXCHANGE_ALIGN_HPP
+
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <optional>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "compose.hpp"
+#include "study.hpp"
+
+namespace gamut_core {
+namespace exchange {
+
+template <class T>
+const T* named(const std::vector<T>& items, const std::string& name) {
+  for (const T& item : items) {
+    if (item.name == name) return &item;
+  }
+  return nullptr;
+}
+
+using SiteIndex = std::vector<std::pair<std::int64_t, std::size_t>>;
+
+// The sites or, with `cells`, the cells of instance `k` of the changing
+// support `s`, valid.
+Segment instance_part(const Support& s, std::size_t k, bool cells);
+
+// One support's map from the batch's values to the revision's along one of
+// its dimensions, its sites or its cells, shared by every quantity on that
+// dimension whatever its fixed axes.
+struct PositionMap {
+  // Fixed or moving: for each base site, or each base cell, in the base's
+  // order, its batch position, the same in every row.
+  // Changing: for each batch instance, at its catalog offset, the
+  // batch-local position of each of its sites, or cells, in the revision's
+  // order. A mesh label reads it by catalog offset and a quantity by row
+  // segment, so one map serves the stored and the sampled positions alike.
+  // Null when every position is where it was, the usual case.
+  Order take;
+  std::size_t at(std::size_t i, std::size_t local) const { return take ? (*take)[i] : local; }
+  // Each batch row's segment, in the order of the batch's rows.
+  std::vector<Group> rows;
+
+  // Keeps `positions`, unless it leaves everything in place: each run of
+  // `segments` counts from 0.
+  void set(std::vector<std::size_t> positions, const std::vector<Segment>& segments) {
+    bool same = true;
+    for (const Segment& s : segments) {
+      for (std::size_t i = 0; same && i < s.count; ++i) same = positions[s.first + i] == i;
+    }
+    if (!same) take = std::make_shared<const std::vector<std::size_t>>(std::move(positions));
+  }
+};
+
+// What the revision makes of one support. A changing support keeps the
+// base's catalog, every instance where it is, used or not, and appends
+// the batch's instances the base lacks, once each, in the batch's catalog
+// order; an instance in both is the same sites at the same points, matched
+// by site ID within it, and the same cells, matched by cell ID within it.
+// Instance IDs, site IDs and cell IDs of two instances are never related.
+// A moving support's catalog grows the same way, but its sites and cells
+// are the support's own: an instance in both puts each site ID at the same
+// position, and a new one is reordered to the base's sites.
+struct SupportPlan {
+  PositionMap sites;
+  // Each cell's batch position, matched by cell ID as `sites` is by site
+  // ID. A site may have the same numeric ID.
+  PositionMap cells;
+  std::vector<std::size_t> added;   // batch positions of the new instances
+  std::uint64_t added_sites = 0;    // changing only
+  std::uint64_t added_cells = 0;    // changing with cells only
+  std::uint64_t added_refs = 0;     // their site references
+  std::vector<std::size_t> target;  // each batch instance's revision position
+};
+
+// Decides that the batch's support is the base's, and how the batch's
+// `batch_rows` rows follow it. `index` is scratch.
+SupportPlan plan_support(const Support& base, const Support& batch, std::size_t batch_rows,
+                         SiteIndex& index);
+
+// The same axis exactly: its kind, units, and every coordinate or label at
+// the same position. Axes are never realigned.
+void same_axis(const Axis& base, const Axis& batch);
+
+// The same declaration: units, dimensions, element type, input role, relation
+// and the rest, and a constant's one value.
+void same_quantity(const Quantity& base, const Quantity& batch);
+
+// The same label but for its codes: the role, the stored width and the
+// dictionary in the same order, so each batch code names the category it
+// names in the base. With `continues`, the batch's dictionary may have more
+// entries at its end. Dictionaries are never realigned.
+void same_label(const RowLabel& base, const RowLabel& batch, bool continues = false);
+
+// The same mesh label: its association, support, stored width and
+// dictionary in the same order, or none in both, and at each site or cell
+// of `mine`, the base's support, the code the batch gives the same site or
+// cell ID; on a changing support within each instance both catalogs hold,
+// used or not. The batch's codes are found through `plan`, the support's
+// own site or cell map, so the batch may list them in any order. The
+// revision keeps the base's codes: a label has no rows to extend, and a
+// changing support's gains only its new instances' (append_mesh_codes).
+void same_mesh_label(const MeshLabel& base, const MeshLabel& batch, const Support& mine,
+                     const Support& theirs, const SupportPlan& plan);
+
+// The same claim: the same supports, in the same direction, and the same
+// pairs of site IDs in any order.
+void same_correspondence(const Correspondence& base, const Correspondence& batch);
+
+// The batch's `in` as the revision takes it, positions of `block` values
+// each: each row's sites or cells in the order `map` gives. A null `map`, a
+// row quantity's, and one that moves nothing give `in` as it is.
+template <class T>
+Array<T> aligned(const Array<T>& in, const PositionMap* map, std::size_t block) {
+  if (map == nullptr || !map->take || in.empty()) return in;
+  return regrouped(in, map->rows, map->take, block);
+}
+
+}  // namespace exchange
+}  // namespace gamut_core
+
+#endif  // GAMUT_EXCHANGE_ALIGN_HPP

@@ -30,6 +30,7 @@
 #include "scratch_dir.hpp"
 #include "study.hpp"
 #include "types.hpp"
+#include "for_reader.hpp"
 
 namespace {
 
@@ -401,29 +402,39 @@ void test_refusals() {
   const Study base = build(base_spec());
   std::string where;
 
-  // R1: lineage. A later revision of an identified base, from a batch with
-  // no identity of its own, the same or another.
+  // R1: lineage. A later revision than the base's. A base without identity
+  // counts as revision 1, and a batch's own identity is left behind.
   CHECK(revise(base.get(), batch_spec(), "same_revision.nc", 3, &where) == "R1");
   CHECK(where == "revision");
   CHECK(revise(base.get(), batch_spec(), "earlier_revision.nc", 2) == "R1");
   Spec anonymous = base_spec();
   anonymous.file_id = nullptr;
   anonymous.revision = 0;
-  CHECK(revise(build(anonymous).get(), batch_spec(), "anonymous_base.nc") == "R1");
+  CHECK(revise(build(anonymous).get(), batch_spec(), "anonymous_early.nc", 1) == "R1");
+  CHECK(revise(build(anonymous).get(), batch_spec(), "anonymous_base.nc") == "ok");
   Spec unrevised = base_spec();
   unrevised.revision = 0;
-  CHECK(revise(build(unrevised).get(), batch_spec(), "unrevised_base.nc") == "R1");
+  CHECK(revise(build(unrevised).get(), batch_spec(), "unrevised_base.nc") == "ok");
   Spec named = batch_spec();
   named.file_id = "lineage";
-  CHECK(revise(base.get(), named, "same_id_batch.nc", 4, &where) == "R1");
-  CHECK(where == "file_id");
+  CHECK(revise(base.get(), named, "same_id_batch.nc") == "ok");
   named.file_id = "elsewhere";
-  CHECK(revise(base.get(), named, "other_id_batch.nc") == "R1");
+  CHECK(revise(base.get(), named, "other_id_batch.nc") == "ok");
+  {
+    gamut_error err;
+    gamut_exchange* raw = nullptr;
+    CHECK(gamut_exchange_open(file("other_id_batch.nc").c_str(), &raw, &err) == 0);
+    const Study made(raw, gamut_exchange_release);
+    char id[GAMUT_EXCHANGE_NAME_SIZE] = "";
+    int present = 0;
+    CHECK(gamut_exchange_get_text(made.get(), "file_id", id, sizeof id, nullptr, &present, &err) == 0);
+    CHECK(std::string(id) == "lineage");
+  }
   {
     gamut_error err;
     const std::string path = file("itself.nc");
     CHECK(outcome(gamut_exchange_create_revision(base.get(), base.get(), 4, path.c_str(), nullptr,
-                                                 &err), err) == "R1");
+                                                 &err), err) == "R2");   // it has a note
   }
 
   // R2: the base's marking, and no note of the batch's to lose.
@@ -891,9 +902,7 @@ void test_new_files() {
   }
 
 #if !defined(_WIN32)
-  // Publication refused after staging: a dangling link occupies the path,
-  // which a check for an existing file does not see and the one step that
-  // takes the path does. The staged copy is removed; the link is untouched.
+  // A dangling link occupies the path too, and is left untouched.
   for (const bool model : {false, true}) {
     const std::string occupied = file(model ? "dangling_model.nc" : "dangling.nc");
     const std::string nowhere = file("nowhere.nc");
@@ -904,7 +913,6 @@ void test_new_files() {
                              : gamut_exchange_create(study.get(), occupied.c_str(), &err);
     CHECK(outcome(status, err) == "error");
     CHECK(std::strstr(err.message, "never replaced; nothing was published at") != nullptr);
-    CHECK(std::strstr(err.message, "was removed") != nullptr);
     CHECK(std::filesystem::is_symlink(std::filesystem::symlink_status(occupied)));
     CHECK(!std::filesystem::exists(nowhere));
     std::filesystem::remove(occupied);
@@ -938,6 +946,7 @@ ex::Quantity scalar_quantity(const std::string& name) {
 // Each limit at its boundary and one past it. The shapes hold sites but no
 // rows or values, so nothing near the limits is allocated.
 void test_row_limits() {
+  const gamut_test::Writing old("3.0");
   const ex::Study empty;
   CHECK(limits(empty, ex::kMaxRows) == "ok");
   CHECK(limits(empty, ex::kMaxRows + 1) == "X11");
@@ -950,7 +959,7 @@ void test_row_limits() {
   ex::Support mesh;
   mesh.name = "mesh";
   mesh.units = "m";
-  mesh.site_ids.resize(32);
+  mesh.site_ids.edit().resize(32);
   node.supports.push_back(mesh);
   ex::Quantity heat;
   heat.name = "temp";
@@ -992,14 +1001,15 @@ ex::Axis coordinate_axis(const std::string& name, std::size_t n) {
   ex::Axis a;
   a.name = name;
   a.units = "1";
-  a.coordinates.reserve(n);
-  for (std::size_t i = 0; i < n; ++i) a.coordinates.push_back(static_cast<double>(i));
+  a.coordinates.edit().reserve(n);
+  for (std::size_t i = 0; i < n; ++i) a.coordinates.edit().push_back(static_cast<double>(i));
   return a;
 }
 
 // Fixed axes multiply into a quantity's values per row, with a check at
 // every step, and bound it even with no rows.
 void test_axis_limits() {
+  const gamut_test::Writing old("3.0");
   // Two axes of 2^10: 2^20 values a row. At 2^8 rows the array is full and
   // the total over; one row fewer fits; one more, the array is refused.
   ex::Study square;
@@ -1037,7 +1047,7 @@ void test_axis_limits() {
   CHECK(limits(wide, 1, &where) == "X11");
   for (const std::size_t empty_at : {std::size_t(0), ex::kMaxQuantityAxes - 1}) {
     ex::Study hollow = wide;
-    hollow.axes[empty_at].coordinates.clear();
+    hollow.axes[empty_at].coordinates.edit().clear();
     where = "unset";
     CHECK(limits(hollow, 1, &where) == "X11");
     CHECK(where == "quantity/wide");
@@ -1271,7 +1281,7 @@ void test_changing_compose() {
   // A reordered catalog of the same instances is the base's, selected by ID.
   const ex::Support& base_p = *base.find_support("probe");
   CHECK(probe->instance_ids == base_p.instance_ids && probe->site_ids == base_p.site_ids &&
-        probe->points == base_p.points && probe->units == "mm");
+        ex::same_bits(probe->points, base_p.points) && probe->units == "mm");
   CHECK((probe->selectors == Ids{0, 1, 0, 1, 0, 1}));
   CHECK((probe->row_offsets == Ids{0, 3, 4, 7, 8, 11, 12}));
   CHECK(!fixed->changing() && (fixed->site_ids == Ids{1, 2}));
@@ -1364,7 +1374,7 @@ void test_changing_empty_base() {
   if (mesh == nullptr || probe == nullptr) return;
   const ex::Support& in = *batch.find_support("mesh");
   CHECK(mesh->instance_ids == in.instance_ids && mesh->geometry == in.geometry &&
-        mesh->site_ids == in.site_ids && mesh->points == in.points);
+        mesh->site_ids == in.site_ids && ex::same_bits(mesh->points, in.points));
   CHECK((mesh->selectors == Ids{1, 0, 3}) && (mesh->row_offsets == Ids{0, 3, 5, 7}));
   CHECK((probe->instance_ids == Ids{7, 9}) && (probe->selectors == Ids{1, 0, 1}));
   check_fields(next);
@@ -1374,6 +1384,7 @@ void test_changing_empty_base() {
 // sized: on a support with no field, and through a quantity whose empty
 // axis holds no value but whose nonzero extents are bounded.
 void test_changing_limits() {
+  const gamut_test::Writing old("3.0");
   // c: one instance of 2^14 sites. A base row and 2^14 - 1 batch rows select
   // 2^28 sites, kMaxValues; one batch row more is refused.
   const std::size_t wide = std::size_t(1) << 14;

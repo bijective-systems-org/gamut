@@ -6,6 +6,8 @@
 
 #include <string>
 
+#include "storage.hpp"
+
 namespace gamut_core {
 namespace exchange {
 
@@ -18,6 +20,7 @@ enum class ReaderKind { LegacyData, LegacyModel, Study, Contract };
 // the retired draft marker gamut_draft is refused (X1). Reads the root
 // once, leaving dataset contents and nested groups to the selected reader.
 ReaderKind identify(const std::string& path);
+ReaderKind identify(const std::string& path, const ReadOptions& options);
 
 }  // namespace exchange
 }  // namespace gamut_core

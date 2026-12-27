@@ -1,0 +1,80 @@
+#include "repack.hpp"
+
+#include <optional>
+#include <utility>
+
+#include "contract.hpp"
+#include "identify.hpp"
+#include "publish.hpp"
+#include "stored.hpp"
+
+namespace gamut_core {
+namespace exchange {
+
+namespace {
+
+// Whether a refusal under `rule` can come from how another program stored the
+// file. Damage (V3), a file of a later version (V1), one over the memory
+// budget (V2) and one of another format (X1) stay refused.
+bool of_storage(const std::string& rule) {
+  return rule != "V1" && rule != "V2" && rule != "V3" && rule != "X1" && !rule.empty();
+}
+
+bool is_model(const std::string& path, const ReadOptions& options) {
+  switch (identify(path, options)) {
+    case ReaderKind::Contract: return true;
+    case ReaderKind::Study: return false;
+    default: break;
+  }
+  throw Error("X1", "the file is gamut/1; repack writes gamut/2 files again");
+}
+
+}  // namespace
+
+void repack(const std::string& from, const std::string& to, const std::set<std::string>& complete,
+            const ReadOptions& read, const WriteOptions& write, char* note, std::size_t size) {
+  if (!complete.empty()) {
+    Foreign unknown;
+    ReadOptions any;
+    any.foreign = &unknown;
+    identify(from, any);   // a file of another format, or none, is refused as such
+    const internal::File f = internal::File::open_read(from);
+    for (const std::string& name : complete) {
+      if (f.is_dataset("/" + name)) continue;
+      throw Error("", "\"" + name + "\" is named as complete, and the file has no such array");
+    }
+  }
+  Foreign foreign;
+  foreign.complete = complete;
+  ReadOptions options = read;
+  options.as_read = true;   // the study is checked whole, in bounded memory
+  std::optional<Study> study;
+  std::optional<Contract> model;
+  const auto open = [&] {
+    if (is_model(from, options)) {
+      model = read_contract(from, options);
+    } else {
+      study = read_study(from, options);
+      validate(*study);
+    }
+  };
+  try {
+    open();
+  } catch (const Error& e) {
+    if (!of_storage(e.rule())) throw;
+    options.foreign = &foreign;
+    open();
+    // Another program may have changed what it saved.
+    Metadata& m = model ? model->layout.metadata : study->metadata;
+    m.version_id.reset();
+    m.ancestors.clear();
+  }
+  if (model) {
+    publish_contract(std::move(*model), to, note, size, write);
+  } else {
+    publish_study(*study, to, note, size, write);
+  }
+}
+
+}  // namespace exchange
+}  // namespace gamut_core
