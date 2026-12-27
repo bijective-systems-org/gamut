@@ -339,8 +339,8 @@ def test_a_changed_file_is_not_read(tmp_path):
     s.create(tmp_path / "b.gamut", compression=0)
     a = exchange.open_study(tmp_path / "a.gamut")
     if os.name == "nt":   # nor can it be changed
-        with pytest.raises(PermissionError):
-            open(tmp_path / "a.gamut", "r+b")
+        with pytest.raises(PermissionError), open(tmp_path / "a.gamut", "r+b") as f:
+            f.write((tmp_path / "b.gamut").read_bytes())
         return
     with open(tmp_path / "a.gamut", "r+b") as f:
         f.write((tmp_path / "b.gamut").read_bytes())
