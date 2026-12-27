@@ -25,7 +25,7 @@ What holds from now on: every 3.x release reads the `gamut/2` files of all
 versions before it. Later major releases go on reading each version for at
 least two years after the last release that writes it. The format grows by
 numbered versions, and a file names the version it needs. The name `gamut/2`
-stays ([versions](formats/gamut2/SPEC.md#12-versions)).
+stays ([versions](https://github.com/bijective-systems-org/gamut/blob/main/formats/gamut2/SPEC.md#12-versions)).
 
 ### Larger studies
 
@@ -42,7 +42,7 @@ stays ([versions](formats/gamut2/SPEC.md#12-versions)).
   `add_changing_support_in_parts` take values and meshes a part at a time.
 - `Study.geometry` reads the mesh of one run.
 - Revisions and predictions do not load the whole study either.
-- A guide shows [studies larger than memory](docs/guide/large-studies.md) and
+- A guide shows [studies larger than memory](https://bijective-systems-org.github.io/gamut/guide/large-studies.html) and
   what they cost.
 
 ### Studies that grow

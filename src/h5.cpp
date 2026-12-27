@@ -24,7 +24,9 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <limits>
 #include <set>
+#include <system_error>
 #include <thread>
 
 #include "chunk.hpp"

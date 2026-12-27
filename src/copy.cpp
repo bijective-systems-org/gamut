@@ -8,6 +8,7 @@
 #include <map>
 #include <memory>
 #include <set>
+#include <system_error>
 
 #include "codec.hpp"
 #include "names.hpp"
