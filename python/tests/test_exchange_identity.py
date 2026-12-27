@@ -220,8 +220,12 @@ def test_a_builder_goes_on_after_its_file(tmp_path):
     values = b.block("b", b.rows(), {"k": (5, 1)})[0]
     assert values.ravel().tolist() == [7.0, 8.0, 9.0]
     # What it reads is its own, whatever is at the path by now.
-    (tmp_path / "a.gamut").unlink()
-    begun(tmp_path / "a.gamut", 1).create(tmp_path / "a.gamut")
+    if os.name == "nt":   # the file cannot go while it is open
+        with pytest.raises(PermissionError):
+            (tmp_path / "a.gamut").unlink()
+    else:
+        (tmp_path / "a.gamut").unlink()
+        begun(tmp_path / "a.gamut", 1).create(tmp_path / "a.gamut")
     assert s.block("a", s.rows(), {"k": (0, 1)})[0].ravel().tolist() == [0.0, 1.0, 2.0]
     s.release()
     assert sorted(p.name for p in tmp_path.iterdir()) == ["a.gamut", "b.gamut"]
@@ -334,6 +338,10 @@ def test_a_changed_file_is_not_read(tmp_path):
     s.add_quantity("cl", "1", np.array([7.0, 8.0]))
     s.create(tmp_path / "b.gamut", compression=0)
     a = exchange.open_study(tmp_path / "a.gamut")
+    if os.name == "nt":   # nor can it be changed
+        with pytest.raises(PermissionError):
+            open(tmp_path / "a.gamut", "r+b")
+        return
     with open(tmp_path / "a.gamut", "r+b") as f:
         f.write((tmp_path / "b.gamut").read_bytes())
     for read in (lambda: a.block("cl", a.rows()), a.validate, lambda: a.create(tmp_path / "c.gamut")):
