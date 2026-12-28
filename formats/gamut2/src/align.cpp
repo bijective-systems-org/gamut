@@ -377,7 +377,7 @@ void same_axis(const Axis& base, const Axis& batch) {
        path);
 }
 
-void same_quantity(const Quantity& base, const Quantity& batch) {
+void same_quantity(const Quantity& base, const Quantity& batch, Bounds bounds) {
   const std::string path = quantity_path(base.name);
   need(batch.units == base.units, "R3",
        path + " is in " + quoted(base.units) + " in the base and " + quoted(batch.units) +
@@ -394,11 +394,21 @@ void same_quantity(const Quantity& base, const Quantity& batch) {
        path + " holds " + dtype_name(base.values.dtype()) + " values in the base and " +
            dtype_name(batch.values.dtype()) + " values in the batch",
        path);
-  // The revision keeps the base's declaration, so the batch states the same
-  // one: the same role, limits bit for bit and run group, or none in both.
-  need(same_declaration(base, batch), "R3",
-       path + " declares another input role, other limits or another run group in the batch "
-              "than in the base",
+  // The batch states the base's declaration: the same role and run group, and
+  // limits or none in both.
+  need(batch.role == base.role && batch.run_group == base.run_group &&
+           batch.lower.has_value() == base.lower.has_value(),
+       "R3",
+       path + " declares another input role or another run group in the batch than in the base, or "
+              "limits in only one of them",
+       path);
+  need(!base.lower || bounds == Bounds::Both ||
+           (*base.lower <= *batch.lower && *batch.upper <= *base.upper),
+       "R3",
+       base.lower ? path + " has the limits " + shown(*batch.lower) + " to " + shown(*batch.upper) +
+                        " in the batch and " + shown(*base.lower) + " to " + shown(*base.upper) +
+                        " in the base; results have the base's limits or narrower ones"
+                  : std::string(),
        path);
   // The revision keeps the base's relation whole, so the batch states the
   // same one, or none in both.
@@ -421,7 +431,13 @@ void same_quantity(const Quantity& base, const Quantity& batch) {
        path);
 }
 
-void same_label(const RowLabel& base, const RowLabel& batch, bool continues) {
+bool same_beginning(const std::vector<std::string>& a, const std::vector<std::string>& b) {
+  const std::vector<std::string>& brief = a.size() < b.size() ? a : b;
+  const std::vector<std::string>& full = a.size() < b.size() ? b : a;
+  return std::equal(brief.begin(), brief.end(), full.begin());
+}
+
+void same_label(const RowLabel& base, const RowLabel& batch, bool longer) {
   const std::string path = label_path(base.name);
   need(batch.role == base.role, "R3",
        path + " has the role " + quoted(base.role) + " in the base and " + quoted(batch.role) +
@@ -431,14 +447,13 @@ void same_label(const RowLabel& base, const RowLabel& batch, bool continues) {
        path + " stores " + dtype_name(base.dtype) + " codes in the base and " +
            dtype_name(batch.dtype) + " codes in the batch",
        path);
-  const bool begins =
-      batch.categories.size() >= base.categories.size() &&
-      std::equal(base.categories.begin(), base.categories.end(), batch.categories.begin());
-  need(batch.categories == base.categories || (continues && begins), "R3",
+  need(same_beginning(base.categories, batch.categories) &&
+           (longer || batch.categories.size() <= base.categories.size()),
+       "R3",
        path + " has other categories in the batch than in the base, or the same in another "
               "order" +
-           (continues ? "; a batch can add categories only after all of the base's, in their order"
-                      : "; gamut/2 does not realign dictionaries"),
+           (longer ? "; a batch can add categories only after all of the base's, in their order"
+                   : "; gamut/2 does not realign dictionaries"),
        path);
 }
 

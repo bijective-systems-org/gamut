@@ -977,6 +977,7 @@ class Mapper {
       }
     }
     Study study;
+    study.ordered = false;   // the source is not known to list its own
     if (!s_.portion_marking.empty()) study.metadata.marking = s_.portion_marking;
     if (!s_.title.empty()) study.metadata.title = s_.title;
     if (!s_.license.empty()) study.metadata.license = s_.license;

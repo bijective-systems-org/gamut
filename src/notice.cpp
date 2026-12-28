@@ -138,6 +138,10 @@ void marking_opened(const std::string& marking, const std::string& file_id,
   marking_opened(s, path);
 }
 
+void tell(const std::string& path, const std::string& text) {
+  pending.emplace_back(shown_text(path), "gamut: " + shown_text(text));
+}
+
 DeliverNotices::DeliverNotices() { pending.clear(); }
 
 DeliverNotices::~DeliverNotices() {

@@ -49,7 +49,8 @@ stays ([versions](https://github.com/bijective-systems-org/gamut/blob/main/forma
 
 - `Study.add_results` writes a new revision with results that arrived later: a
   new quantity, or values that were missing. It joins rows, sites and cells by
-  ID and never replaces a value.
+  ID and never replaces a value. A row that the study has in part is completed
+  only by the whole row, so that two runs are never mixed in one field.
 - A revision can bring new categories, such as a new geometry, after those the
   study has.
 - Every version of a study gets an id of its own, `version_id`, and a revision
@@ -61,11 +62,31 @@ stays ([versions](https://github.com/bijective-systems-org/gamut/blob/main/forma
   revised too.
 - A file says when it was made (`created`) and by which Gamut (`writer`). A model
   can name the studies it was trained on (`trained_on_version_ids`).
-- A field can be declared as an input, such as a heat flux given to a solver.
+  A revision names the files whose runs or results went into it
+  (`added_version_ids`), and a study can name the files it was made from, such as
+  the family of shapes of a sweep (`derived_from_version_ids`).
+- A revision can widen the bounds of an input, which is reported on standard
+  error. Two ranges with a gap between them are refused.
+
+### What the numbers mean
+
+- A quantity, support, axis or label can have a description, such as "positive
+  nose up" (`Study.set_description`).
+- Everything is listed in the order in which its producer added it.
+- A field can be declared as an input, such as a heat flux given to a solver, and
+  a category as a result, such as a flow regime. An input can have a standard
+  deviation or quantiles.
+- `Study.set_relation` asks for a method where one quantity gets a second
+  standard deviation, so that a reader can tell the two apart.
+
+### Asking a model
+
+- A request is refused when the query states another value of a constant than
+  the model, such as another reference area. Gamut 3.0 used the model's without a
+  word. `model_values=True` asks for the model's.
+- Inputs outside the model's bounds are reported on standard error when the
+  request is made, and by `Request.remarks`. `strict=True` refuses them.
 - A prediction records the version ids of its model and query.
-  `Request.remarks` says where the query differs from the model in something
-  the request does not use, such as another reference area, and how many of
-  the requested runs have each status. `strict=True` refuses such a query.
 
 ### Predicted shapes
 
@@ -86,6 +107,12 @@ stays ([versions](https://github.com/bijective-systems-org/gamut/blob/main/forma
 - Categories can be any text, such as `k-omega SST`, and more than 256.
 - A quantity, support, axis or label can have a display name such as `L/D`.
 - The method of an uncertainty can have 1024 bytes.
+
+### Models
+
+- In Python and Julia the numbers of an operation can also be texts, lists of
+  texts, booleans, single numbers, `None` or `nothing`, and dictionaries of
+  these. C++, Rust and MATLAB take lists of texts too.
 
 ### Files from other programs
 

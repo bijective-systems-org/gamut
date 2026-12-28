@@ -158,10 +158,10 @@ fn a_study_reads_back_exactly() {
     assert!(s.attribution().unwrap().is_none());
     assert_eq!(
         s.names(Collection::Quantities).unwrap(),
-        ["area", "count", "drag", "seed", "spectrum", "speed", "wall"]
+        ["speed", "drag", "count", "wall", "spectrum", "area", "seed"]
     );
     assert_eq!(s.names(Collection::Supports).unwrap(), ["face"]);
-    assert_eq!(s.names(Collection::Axes).unwrap(), ["band", "station"]);
+    assert_eq!(s.names(Collection::Axes).unwrap(), ["station", "band"]);
 
     // Exact: the sign of a zero, an int64 above 2^53, a float32.
     let v = s.typed_values::<f64>("speed").unwrap();
@@ -464,6 +464,9 @@ fn write_contract(path: &str) {
     numbers.set_float("scale", 0.5).unwrap();
     numbers.set_bool("damped", false).unwrap();
     numbers.set_string("method", "table").unwrap();
+    numbers.set_strings("names", &["mean", "std"]).unwrap();
+    numbers.set_strings("no_names", &[]).unwrap();
+    numbers.set_null("nothing").unwrap();
     numbers.set_dict("solver").unwrap();
     numbers.set_float("solver/tolerance", 1e-9).unwrap();
     numbers
@@ -571,11 +574,14 @@ fn a_contract_is_inspected_without_running_anything() {
 
     // Typed numbers, each read as what it is.
     let numbers = op.numbers.unwrap();
-    assert_eq!(numbers.keys("").unwrap().len(), 7);
+    assert_eq!(numbers.keys("").unwrap().len(), 10);
     assert_eq!(numbers.get_int("order").unwrap(), 2);
     assert_eq!(numbers.get_float("scale").unwrap(), 0.5);
     assert!(!numbers.get_bool("damped").unwrap());
     assert_eq!(numbers.get_string("method").unwrap(), "table");
+    assert_eq!(numbers.get_strings("names").unwrap(), ["mean", "std"]);
+    assert!(numbers.get_strings("no_names").unwrap().is_empty());
+    assert!(numbers.is_null("nothing") && !numbers.is_null("names"));
     assert_eq!(numbers.get_float("solver/tolerance").unwrap(), 1e-9);
     let bytes = numbers.get_array::<u8>("calibration").unwrap();
     assert_eq!(bytes.shape, [4]);
@@ -1085,7 +1091,7 @@ fn cells_and_row_labels_read_back_exactly() {
 
     // Codes keep their width and the rows' order; the dictionary keeps its
     // unused entry.
-    assert_eq!(s.names(Collection::RowLabels).unwrap(), ["fold", "solver"]);
+    assert_eq!(s.names(Collection::RowLabels).unwrap(), ["solver", "fold"]);
     assert_eq!(
         s.row_label("solver").unwrap(),
         RowLabel {
@@ -1922,7 +1928,7 @@ fn mesh_labels_read_back_exactly() {
     let s = exchange::open(&path).unwrap();
     assert_eq!(
         s.names(Collection::MeshLabels).unwrap(),
-        ["part", "probe", "region", "station", "tag", "zone"]
+        ["zone", "region", "tag", "probe", "station", "part"]
     );
     assert_eq!(
         s.mesh_label("zone").unwrap(),
@@ -2319,6 +2325,8 @@ fn version_3_1() {
             Some("L/D")
         );
         assert_eq!(s.display_name("status").unwrap(), None);
+        s.set_description("lift_to_drag", Some("trimmed, \u{3b1} positive nose up\n"))
+            .unwrap();
         let mut catalog = Catalog {
             units: "m".into(),
             dimensions: 2,
@@ -2413,9 +2421,17 @@ fn version_3_1() {
         ..Adding::default()
     };
     let Added {
-        values, repeated, ..
+        values,
+        repeated,
+        compared,
+        ..
     } = s.add_results(&late, 2, &second, &how, &plain).unwrap();
-    assert_eq!((values, repeated), (2, 2));
+    assert_eq!((values, repeated, compared), (2, 2, 0));
+    assert_eq!(
+        s.description("lift_to_drag").unwrap().as_deref(),
+        Some("trimmed, \u{3b1} positive nose up\n")
+    );
+    assert_eq!(s.description("status").unwrap(), None);
     let two = exchange::open(&second).unwrap();
     let p = two.changing_block::<f32>("p", "mesh", &[9], &[]).unwrap();
     assert_eq!(p.block.values, [2.0, 33.0, 4.0]);
@@ -2483,13 +2499,15 @@ fn version_3_1() {
     query.add_constant("area", "m2", 3.0).unwrap();
     query.quantity("mach", "1").add(&[1], &[0.5]).unwrap();
     let contract = exchange::open_contract(&model).unwrap();
-    let request = contract.prepare_request(&query, &[1], "answer", 1).unwrap();
-    assert_eq!(request.remarks().len(), 1);
-    let strict = Options::new().strict();
     assert_eq!(
-        refused(contract.prepare_request_with(&query, &[1], "answer", 1, &strict)),
+        refused(contract.prepare_request(&query, &[1], "answer", 1)),
         "P2"
     );
+    let own = Options::new().model_values();
+    let request = contract
+        .prepare_request_with(&query, &[1], "answer", 1, &own)
+        .unwrap();
+    assert_eq!(request.remarks().len(), 1);
 }
 
 #[test]

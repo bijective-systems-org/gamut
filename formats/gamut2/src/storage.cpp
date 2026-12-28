@@ -224,5 +224,16 @@ std::string marked_header_problem(const internal::File& f, const std::string& pa
   return "";
 }
 
+bool names_no_value(const internal::RawAttr& a, const internal::AttrType& type) {
+  if (!a.as_stored || a.type.klass != type.klass) return false;
+  if (type.klass == H5T_FLOAT) {
+    const double v = a.value.as_float();
+    return std::isnan(v) || v == kNetcdfFillDouble || v == static_cast<double>(kNetcdfFillFloat);
+  }
+  if (type.klass != H5T_INTEGER || a.type.size != type.size) return false;
+  if (type.size == 1) return !a.type.is_signed && a.value.as_int() == kNetcdfFillUByte;
+  return a.value.as_int() == (type.size == 8 ? kNetcdfFillInt64 : kNetcdfFillInt32);
+}
+
 }  // namespace exchange
 }  // namespace gamut_core

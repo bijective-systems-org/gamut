@@ -68,6 +68,8 @@ void repack(const std::string& from, const std::string& to, const std::set<std::
     Metadata& m = model ? model->layout.metadata : study->metadata;
     m.version_id.reset();
     m.ancestors.clear();
+    m.ancestor_rows.clear();
+    m.added.clear();
   }
   if (model) {
     publish_contract(std::move(*model), to, note, size, write);

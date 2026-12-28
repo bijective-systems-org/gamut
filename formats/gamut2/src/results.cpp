@@ -201,6 +201,23 @@ bool equal_bits(T a, T b) {
   return std::memcmp(&a, &b, sizeof a) == 0;
 }
 
+// What came after the first `known` of a study read from a file has the places
+// after theirs, or none where they state none.
+template <class T>
+void place(std::vector<T>& items, std::size_t known) {
+  std::optional<std::int64_t> last = -1;
+  for (std::size_t i = 0; i < items.size(); ++i) {
+    std::optional<std::int64_t>& at = items[i].shown.place;
+    if (i < known) {
+      if (!at) last.reset();
+      if (last) last = std::max(*last, *at);
+    } else {
+      if (last == std::numeric_limits<std::int64_t>::max()) last.reset();
+      at = last ? std::optional<std::int64_t>(++*last) : std::nullopt;
+    }
+  }
+}
+
 class Adding {
  public:
   Adding(const Study& base, const Study& results, const ResultsOptions& options)
@@ -219,6 +236,10 @@ class Adding {
   void add_mesh_labels();
   void add_correspondences();
   void add_quantities();
+  // A shape that the base has in part is completed by all of itself or not.
+  void check_shapes() const;
+  // The components of one vector in a row are of one result.
+  void check_vectors() const;
   // The shared supports' rows select the same instances.
   void check_instances(const Support& mine, const Support& theirs) const;
   // A moving or changing support that the base lacks, its rows in the base's
@@ -233,7 +254,7 @@ class Adding {
   template <class T>
   void merge(Quantity& out, const Quantity& q, const Quantity* mine, std::shared_ptr<Rows> rows,
              const PositionMap* map, std::size_t block);
-  void keep_display(std::string& mine, const std::string& theirs, const std::string& path) const;
+  void keep_shown(Shown& mine, const Shown& theirs, const std::string& path);
 
   bool all_rows() const { return row_of_.size() == base_.rows.size(); }
 
@@ -246,6 +267,13 @@ class Adding {
   std::map<std::string, SupportPlan> plans_;   // of the supports both hold
   std::map<std::string, std::shared_ptr<const Rows::Places>> places_;   // by what is sampled
   bool any_ = false;                      // something was given for the base's rows
+  // Of the components in the results: the rows in which they give what the
+  // base lacks, and those in which they leave out what it has.
+  struct Given {
+    std::shared_ptr<const Rows> rows;
+    std::vector<std::size_t> fills, leaves;
+  };
+  std::map<std::string, Given> components_;
 };
 
 void Adding::check_inputs() const {
@@ -273,13 +301,26 @@ void Adding::check_belong() const {
          "computed_from_version_id");
     return;
   }
-  const bool known = m.version_id == *from || std::find(m.ancestors.begin(), m.ancestors.end(),
-                                                        *from) != m.ancestors.end();
-  need(known, "R5",
+  if (m.version_id == *from) return;
+  const auto known = std::find(m.ancestors.begin(), m.ancestors.end(), *from);
+  // Of a file that was joined to the base, which has its rows.
+  if (known == m.ancestors.end() &&
+      std::find(m.added.begin(), m.added.end(), *from) != m.added.end()) {
+    return;
+  }
+  need(known != m.ancestors.end(), "R5",
        "the results were computed from the version " + *from +
            ", which is neither this base nor a version it grew from" +
            (m.version_id ? "" : "; the base is of version 3.0 and has no version id"),
        "computed_from_version_id");
+  // The rows it had stand first, in every version that grew from it.
+  const std::int64_t rows = m.ancestor_rows[static_cast<std::size_t>(known - m.ancestors.begin())];
+  for (std::size_t r = 0; r < row_of_.size(); ++r) {
+    need(static_cast<std::int64_t>(row_of_[r]) < rows, "R5",
+         "the results were computed from the version " + *from + ", which has no row ID " +
+             format_i64(results_.rows[r]) + "; the base got that row later",
+         "row");
+  }
 }
 
 void Adding::join_rows() {
@@ -299,11 +340,18 @@ const T* Adding::shared(const std::vector<T>& mine, const std::string& name,
   return found;
 }
 
-void Adding::keep_display(std::string& mine, const std::string& theirs,
-                          const std::string& path) const {
-  need(mine.empty() || theirs.empty() || mine == theirs, "R3",
-       path + " has another display name in the results than in the base", path);
-  if (mine.empty()) mine = theirs;
+void Adding::keep_shown(Shown& mine, const Shown& theirs, const std::string& path) {
+  const auto keep = [&](std::string& has, const std::string& given, const char* what) {
+    need(has.empty() || given.empty() || has == given, "R3",
+         path + " has another " + what + " in the results than in the base", path);
+    if (has.empty()) has = given;
+  };
+  keep(mine.name, theirs.name, "display name");
+  if (mine.description.empty() && !theirs.description.empty()) {
+    out_.told.push_back(path + " is described in the results only; the description now covers "
+                               "what the base holds too");
+  }
+  keep(mine.description, theirs.description, "description");
 }
 
 void Adding::check_instances(const Support& mine, const Support& theirs) const {
@@ -362,7 +410,7 @@ void Adding::add_supports() {
     });
     if (mine->selecting()) check_instances(*mine, theirs);
     for (Support& s : out_.next.supports) {
-      if (s.name == theirs.name) keep_display(s.display, theirs.display, path);
+      if (s.name == theirs.name) keep_shown(s.shown, theirs.shown, path);
     }
   }
 }
@@ -377,7 +425,7 @@ void Adding::add_axes() {
     }
     of_results([&] { same_axis(*mine, theirs); });
     for (Axis& a : out_.next.axes) {
-      if (a.name == theirs.name) keep_display(a.display, theirs.display, path);
+      if (a.name == theirs.name) keep_shown(a.shown, theirs.shown, path);
     }
   }
 }
@@ -386,14 +434,29 @@ void Adding::check_labels() {
   for (const RowLabel& theirs : results_.labels) {
     const std::string path = label_path(theirs.name);
     const RowLabel* mine = shared(base_.labels, theirs.name, path);
-    need(mine != nullptr, "R3", path + " of the results is not a row label of the base", path);
-    of_results([&] { same_label(*mine, theirs); });
+    if (mine == nullptr) {
+      need(theirs.role == kResultRole, "R3",
+           path + " of the results is not a row label of the base; a new one has the role \"result\"",
+           path);
+      need(all_rows(), "R5",
+           path + " is new and a label misses no row; the results need every row of the base to add it",
+           path);
+      RowLabel l = theirs;
+      std::vector<std::int64_t> codes(base_.rows.size());
+      for (std::size_t r = 0; r < row_of_.size(); ++r) codes[row_of_[r]] = theirs.codes[r];
+      l.codes = std::move(codes);
+      out_.next.labels.push_back(std::move(l));
+      any_ = true;
+      continue;
+    }
+    of_results([&] { same_label(*mine, theirs, false); });
     for (RowLabel& l : out_.next.labels) {
-      if (l.name == theirs.name) keep_display(l.display, theirs.display, path);
+      if (l.name == theirs.name) keep_shown(l.shown, theirs.shown, path);
     }
     // What a run has become can differ from what it was when it was handed
     // out; the base's status stands unless the caller changes it.
     if (mine->role == kStatusRole) continue;
+    if (mine->role != kResultRole) ++out_.compared;
     for (std::size_t r = 0; r < row_of_.size(); ++r) {
       const std::int64_t a = mine->codes[row_of_[r]], b = theirs.codes[r];
       if (a == b) continue;
@@ -441,7 +504,7 @@ void Adding::add_mesh_labels() {
                         *results_.find_support(theirs.support), plans_.at(mine->support));
       });
       for (MeshLabel& l : out_.next.mesh_labels) {
-        if (l.name == theirs.name) keep_display(l.display, theirs.display, path);
+        if (l.name == theirs.name) keep_shown(l.shown, theirs.shown, path);
       }
       continue;
     }
@@ -464,7 +527,7 @@ void Adding::add_correspondences() {
     }
     of_results([&] { same_correspondence(*mine, theirs); });
     for (Correspondence& c : out_.next.correspondences) {
-      if (c.name == theirs.name) keep_display(c.display, theirs.display, path);
+      if (c.name == theirs.name) keep_shown(c.shown, theirs.shown, path);
     }
   }
 }
@@ -497,17 +560,31 @@ void Adding::merge(Quantity& out, const Quantity& q, const Quantity* mine,
   // missing; writing makes the second.
   const bool input = !q.role.empty();
   bool missing = false;
+  // Part of a row's values from one run and the rest from another are not a
+  // result. Values that complete a row come with those that the base has.
+  bool fills = false, leaves = false;
+  Given* component = nullptr;
+  if (!q.component.empty()) {
+    component = &components_[q.name];
+    component->rows = rows;
+  }
   for (std::size_t r = 0; r < rows->rows(); ++r) {
     const std::size_t first = rows->start(r), n = rows->start(r + 1) - first;
     if (rows->theirs(r) == kNoRow && mine != nullptr && mine->reasons.empty()) continue;
+    fills = leaves = false;
     merge->each_part(first, n, [&](std::size_t at, std::size_t part, const T* a,
                                    const std::uint8_t* a_codes, const T* b,
                                    const std::uint8_t* b_codes) {
       for (std::size_t k = 0; k < part; ++k) {
         missing = missing || merge->code(a, a_codes, b, b_codes, k) != kPresent;
-        if (b == nullptr || (b_codes != nullptr && b_codes[k] != kPresent)) continue;
-        if (a == nullptr || (a_codes != nullptr && a_codes[k] != kPresent)) {
+        const bool have = a != nullptr && (a_codes == nullptr || a_codes[k] == kPresent);
+        if (b == nullptr || (b_codes != nullptr && b_codes[k] != kPresent)) {
+          leaves = leaves || have;
+          continue;
+        }
+        if (!have) {
           ++out_.added;
+          fills = true;
           continue;
         }
         if (equal_bits(a[k], b[k])) {
@@ -523,8 +600,18 @@ void Adding::merge(Quantity& out, const Quantity& q, const Quantity* mine,
                     path);
       }
     });
+    need(!fills || !leaves, "R5",
+         path + ": the results complete row ID " + format_i64(base_.rows[r]) +
+             " and leave out values that the base has there. Give the whole row, so that the "
+             "values that both have show that it is the same result",
+         path);
+    if (component != nullptr && fills) component->fills.push_back(r);
+    if (component != nullptr && leaves) component->leaves.push_back(r);
   }
-  if (input) return;   // equal, so the base's stand
+  if (input) {   // equal, so the base's stand
+    ++out_.compared;
+    return;
+  }
   any_ = true;
   out.values = QuantityValues(Array<T>(std::make_shared<MergedValues<T>>(merge)));
   out.reasons = missing ? Array<std::uint8_t>(std::make_shared<MergedCodes<T>>(merge))
@@ -534,16 +621,20 @@ void Adding::merge(Quantity& out, const Quantity& q, const Quantity* mine,
 void Adding::add_quantity(const Quantity& q, const Quantity* mine) {
   const std::string path = quantity_path(q.name);
   if (mine != nullptr) {
-    of_results([&] { same_quantity(*mine, q); });
+    // A results file that was handed out before the bounds grew has the old.
+    of_results([&] { same_quantity(*mine, q, Bounds::Within); });
   } else {
     need(q.role.empty(), "R5",
-         path + " is an input that the base lacks; results add results", path);
+         path + " is an input that the base lacks; results add results. Where the same shapes or "
+                "designs were run at other conditions, make a new study whose rows are the runs, and "
+                "name this one in derived_from_version_ids",
+         path);
     need(q.association != Association::Constant, "R5",
          path + " is a constant that the base lacks; a constant belongs to the whole study, and "
                 "results add results", path);
   }
   Quantity out = mine != nullptr ? *mine : q;
-  if (mine != nullptr) keep_display(out.display, q.display, path);
+  if (mine != nullptr) keep_shown(out.shown, q.shown, path);
   if (q.association != Association::Constant) {
     // The base's rows on the quantity's own dimensions.
     const Support* support = q.support.empty() ? nullptr : named(out_.next.supports, q.support);
@@ -590,18 +681,91 @@ void Adding::add_quantity(const Quantity& q, const Quantity* mine) {
   }
 }
 
+void Adding::check_shapes() const {
+  for (const Support& mine : base_.supports) {
+    const Support* theirs = results_.find_support(mine.name);
+    if (!mine.position_fields() || theirs == nullptr) continue;
+    const auto here = position_components(base_, mine), there = position_components(results_, *theirs);
+    const std::size_t sites = mine.site_ids.size();
+    std::array<Array<std::uint8_t>, kMaxDimensions> codes;   // in the base's order of sites
+    std::vector<Window<std::uint8_t>> had, given;
+    for (std::size_t c = 0; c < mine.dimensions; ++c) {
+      codes[c] = aligned(there[c]->reasons, &plans_.at(mine.name).sites, 1);
+      had.emplace_back(here[c]->reasons);
+      given.emplace_back(codes[c]);
+    }
+    for (std::size_t r = 0; sites != 0 && r < row_of_.size(); ++r) {
+      bool fills = false, lacks = false;
+      for (std::size_t c = 0; c < mine.dimensions; ++c) {
+        const std::uint8_t* a = here[c]->reasons.empty() ? nullptr : had[c].at(row_of_[r] * sites, sites);
+        const std::uint8_t* b = there[c]->reasons.empty() ? nullptr : given[c].at(r * sites, sites);
+        for (std::size_t k = 0; k < sites; ++k) {
+          const bool present = b == nullptr || b[k] == kPresent;
+          lacks = lacks || !present;
+          fills = fills || (present && a != nullptr && a[k] != kPresent);
+        }
+      }
+      need(!fills || !lacks, "R5",
+           support_path(mine.name) + ": the results complete the shape of row ID " +
+               format_i64(results_.rows[r]) +
+               " with some of its positions only. Give all of them, so that the ones the base has "
+               "show that it is the same shape",
+           support_path(mine.name));
+    }
+  }
+}
+
+void Adding::check_vectors() const {
+  for (const auto& given : components_) {
+    const std::string& vector = results_.find_quantity(given.first)->component.vector;
+    for (const Quantity& other : base_.quantities) {
+      if (other.component.vector != vector || other.name == given.first) continue;
+      const Quantity& mine = *results_.find_quantity(given.first);
+      if (other.support != mine.support || other.association != mine.association ||
+          other.axes != mine.axes) {
+        continue;   // no components of one vector, which is refused with the declarations
+      }
+      const auto theirs = components_.find(other.name);
+      const Rows& rows = *given.second.rows;
+      Window<std::uint8_t> codes(other.reasons);
+      for (const std::size_t r : given.second.fills) {
+        bool leaves = false;
+        if (theirs != components_.end()) {
+          const std::vector<std::size_t>& of = theirs->second.leaves;
+          leaves = std::binary_search(of.begin(), of.end(), r);
+        } else {   // it leaves out all that the base has
+          for (std::size_t at = rows.start(r); !leaves && at < rows.start(r + 1);) {
+            if (other.reasons.empty()) { leaves = true; break; }
+            const std::size_t n = std::min(rows.start(r + 1) - at, std::size_t(1) << 18);
+            const std::uint8_t* c = codes.at(at, n);
+            leaves = std::find(c, c + n, kPresent) != c + n;
+            at += n;
+          }
+        }
+        need(!leaves, "R5",
+             quantity_path(given.first) + ": the results complete the vector " + quoted(vector) +
+                 " in row ID " + format_i64(base_.rows[r]) + " and leave out values of " +
+                 quantity_path(other.name) + " that the base has there. Give every component, so "
+                 "that the values that both have show that it is the same result",
+             quantity_path(given.first));
+      }
+    }
+  }
+}
+
 void Adding::add_quantities() {
   for (const Quantity& q : results_.quantities) {
     add_quantity(q, shared(base_.quantities, q.name, quantity_path(q.name)));
   }
+  check_vectors();
   need(any_, "R5", "the results hold no result for the base's rows", "the results");
 }
 
 AddedResults Adding::add(std::int64_t revision) {
-  const Metadata metadata = continued(base_.metadata, revision);
+  const Metadata metadata = continued(base_, results_, revision);
   check_inputs();
-  check_belong();
   join_rows();
+  check_belong();
   Study& next = out_.next;
   next = base_;
   next.stored.reset();
@@ -614,7 +778,14 @@ AddedResults Adding::add(std::int64_t revision) {
   change_status();
   add_mesh_labels();
   add_correspondences();
+  check_shapes();
   add_quantities();
+  place(next.supports, base_.supports.size());
+  place(next.axes, base_.axes.size());
+  place(next.quantities, base_.quantities.size());
+  place(next.correspondences, base_.correspondences.size());
+  place(next.labels, base_.labels.size());
+  place(next.mesh_labels, base_.mesh_labels.size());
   // Its values are those of two valid studies. A new support's rows are in
   // another order than they were.
   for (const Support& s : next.supports) {
@@ -628,7 +799,8 @@ AddedResults Adding::add(std::int64_t revision) {
 
 }  // namespace
 
-Metadata continued(const Metadata& base, std::int64_t revision) {
+Metadata continued(const Study& from, const Study& added, std::int64_t revision) {
+  const Metadata& base = from.metadata;
   need(!base.computed_from, "R1",
        "the base holds results for rows of another study (computed_from_version_id); add them to "
        "that study instead",
@@ -643,11 +815,37 @@ Metadata continued(const Metadata& base, std::int64_t revision) {
   next.revision = revision;
   next.parent_revision = parent;
   next.ancestors.clear();
+  next.ancestor_rows.clear();
   if (base.version_id) {
     next.ancestors.push_back(*base.version_id);
-    for (const std::string& id : base.ancestors) {
-      if (next.ancestors.size() == kMaxAncestors) break;
-      next.ancestors.push_back(id);
+    next.ancestor_rows.push_back(static_cast<std::int64_t>(from.rows.size()));
+    const auto more = static_cast<std::ptrdiff_t>(std::min(base.ancestors.size(), kMaxAncestors - 1));
+    next.ancestors.insert(next.ancestors.end(), base.ancestors.begin(), base.ancestors.begin() + more);
+    next.ancestor_rows.insert(next.ancestor_rows.end(), base.ancestor_rows.begin(),
+                              base.ancestor_rows.begin() + more);
+  }
+  // The file that the new rows or results came in, then the versions it grew
+  // from and the files that went into it, before those the base has.
+  std::vector<std::string> from_added;
+  const auto take = [&](const std::vector<std::string>& ids) {
+    for (const std::string& id : ids) {
+      const auto has = [&](const std::vector<std::string>& list) {
+        return std::find(list.begin(), list.end(), id) != list.end();
+      };
+      if (!has(from_added) && !has(next.ancestors)) from_added.push_back(id);
+    }
+  };
+  if (added.metadata.version_id) take({*added.metadata.version_id});
+  take(added.metadata.ancestors);
+  take(added.metadata.added);
+  take(next.added);
+  if (from_added.size() > kMaxAncestors) from_added.resize(kMaxAncestors);
+  next.added = std::move(from_added);
+  // What the rows of either were made from.
+  for (const std::string& id : added.metadata.derived_from) {
+    const std::vector<std::string>& has = next.derived_from;
+    if (has.size() < kMaxAncestors && std::find(has.begin(), has.end(), id) == has.end()) {
+      next.derived_from.push_back(id);
     }
   }
   next.version_id.reset();

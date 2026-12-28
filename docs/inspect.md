@@ -50,13 +50,13 @@ tunnel.nc: gamut/2 study of version 3.1, 2 rows
   identity        tunnel revision 1
   made            ... with Gamut ...
   marking         Example data for the design team
-  support         probes [m] fixed, 2 dimensions, 2 sites
   support         wing [m] fixed, 2 dimensions, 3 sites, 1 cell
+  support         probes [m] fixed, 2 dimensions, 2 sites
   axis            frequency [Hz] coordinates, 2 positions
-  quantity        angle [degree] float64: 2 rows
+  quantity        angle [degree] float64: 2 rows; input condition
   quantity        pressure [Pa] float64: 2 rows, cells wing 1
-  quantity        spectrum [Pa] float64: 2 rows, axis frequency 2
   quantity        temperature [K] float64: 2 rows, sites probes 2
+  quantity        spectrum [Pa] float64: 2 rows, axis frequency 2
   checked         what the file declares; gamut validate checks every value
 $ gamut validate tunnel.nc
 gamut/2: no errors

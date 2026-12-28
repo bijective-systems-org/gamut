@@ -87,13 +87,19 @@ modification time again, which can hide the change. On Windows an open file
 can't be changed, replaced or deleted. To keep hundreds of studies open at
 once, use `check="all"`, which closes the file.
 
+A program that is stopped while it writes leaves a file whose name ends in
+`.staging-` and eight characters beside the one it was writing. It is
+incomplete. Delete it once no program is writing.
+
 ## Add results that arrive later
 
 Run 17 was repeated. Its result comes as a study of its own that names the
 version of the study it was computed from. An unchanged copy of a study has the
 same version, so results computed from a copy fit too. `add_results` writes a new
 revision with the missing values filled in. It joins rows, sites and cells by
-their IDs, and refuses to replace a value that is there.
+their IDs, and refuses to replace a value that is there. If the study has part
+of a run's field, give the whole field: the part that both have must agree, so
+that two runs are never mixed.
 
 ```python
 with exchange.open_study("sweep.gamut") as study:
@@ -109,6 +115,11 @@ with exchange.open_study("sweep.gamut") as study:
 ```text
 20000 values added, run 17 is now converged
 ```
+
+`added.compared` counts the inputs and row labels that both files hold, without
+labels of the role `status` or `result`. Here it
+is 0, so only the run's ID says that the values are in the right row. Repeat an
+input in the results, and a mix-up is refused.
 
 Without `status` the run would still say that it stopped early, so look at the
 status that is returned. A quantity that the study did not have can be added

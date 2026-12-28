@@ -30,6 +30,10 @@ struct AddedResults {
   Study next;
   std::uint64_t added = 0;      // values the base did not have
   std::uint64_t repeated = 0;   // values it had, given again with equal bits
+  // Inputs and row labels that both hold and that agree: with none, nothing
+  // but the row IDs says that a result is in its row.
+  std::uint64_t compared = 0;
+  std::vector<std::string> told;   // what a person should know
 };
 
 // The study that revision `revision` of `base` holds with the results of
@@ -42,7 +46,7 @@ AddedResults add_results(const Study& base, const Study& results, std::int64_t r
 // identity at `revision`, with the versions it grew from. A base without a
 // file_id, as 3.0 and other programs can write one, gets a new one here and
 // counts as revision 1. Refuses a revision that is not later (R1).
-Metadata continued(const Metadata& base, std::int64_t revision);
+Metadata continued(const Study& base, const Study& added, std::int64_t revision);
 
 }  // namespace exchange
 }  // namespace gamut_core

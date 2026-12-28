@@ -92,13 +92,20 @@ void same_axis(const Axis& base, const Axis& batch);
 
 // The same declaration: units, dimensions, element type, input role, relation
 // and the rest, and a constant's one value.
-void same_quantity(const Quantity& base, const Quantity& batch);
+// How the batch's bounds of an input can differ: a revision has bounds that
+// hold both, and results can have narrower ones than the base.
+enum class Bounds { Both, Within };
+void same_quantity(const Quantity& base, const Quantity& batch, Bounds bounds);
+
+// Whether one dictionary is the other or its beginning, so that a code of the
+// shorter names the same category in both.
+bool same_beginning(const std::vector<std::string>& a, const std::vector<std::string>& b);
 
 // The same label but for its codes: the role, the stored width and the
 // dictionary in the same order, so each batch code names the category it
-// names in the base. With `continues`, the batch's dictionary may have more
-// entries at its end. Dictionaries are never realigned.
-void same_label(const RowLabel& base, const RowLabel& batch, bool continues = false);
+// names in the base. Either can have more entries at its end (`longer` says
+// whether the batch can). Dictionaries are never realigned.
+void same_label(const RowLabel& base, const RowLabel& batch, bool longer);
 
 // The same mesh label: its association, support, stored width and
 // dictionary in the same order, or none in both, and at each site or cell

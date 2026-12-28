@@ -72,7 +72,7 @@ classdef Study < handle
 
         function setText(s, key, value)
             %SETTEXT file_id, title, license, source, references, note,
-            %   marking, computed_from_version_id or, on a model's layout,
+            %   marking, computed_from_version_id, derived_from_version_ids or, on a model's layout,
             %   trained_on_version_ids; value [] removes the key.
             gamutexchange_mex('set_text', s.Handle, key, value);
         end
@@ -82,6 +82,15 @@ classdef Study < handle
             %   support, axis, quantity, label or correspondence name;
             %   display [] removes it.
             gamutexchange_mex('set_display_name', s.Handle, name, display);
+        end
+
+        function setDescription(s, name, description)
+            %SETDESCRIPTION What the support, axis, quantity, label or
+            %   correspondence name is, in words of at most 4096 bytes. Say
+            %   what its name and units leave open: a sign convention, gauge or
+            %   absolute pressure, a coordinate frame, what a mean or a
+            %   standard deviation was taken over. [] removes it.
+            gamutexchange_mex('set_description', s.Handle, name, description);
         end
 
         function setNotes(s, notes)
@@ -408,7 +417,10 @@ classdef Study < handle
             %   row ID and category.
             %
             %   added holds values, the number this study did not have,
-            %   repeated, the number it had and was given again, status, the
+            %   repeated, the number it had and was given again, compared,
+            %   the number of inputs and row labels that both hold, which
+            %   agree (with none, only the row IDs say that a result is in its
+            %   row), status, the
             %   category of each row of results now (n x 2, [] without a
             %   status label), and notice. A row that was filled in can
             %   still say that it failed.
@@ -436,7 +448,8 @@ classdef Study < handle
                 [given, k] = ismember(rows, changed);
                 now(given, 2) = own.status(k(given), 2);
             end
-            added = struct('values', added.values, 'repeated', added.repeated, 'status', {now}, ...
+            added = struct('values', added.values, 'repeated', added.repeated, ...
+                'compared', added.compared, 'status', {now}, ...
                 'notice', added.notice);
         end
 
@@ -466,7 +479,7 @@ classdef Study < handle
 
         function [value, present] = text(s, key)
             %TEXT file_id, title, license, source, references, note,
-            %   marking, computed_from_version_id or
+            %   marking, computed_from_version_id, derived_from_version_ids or
             %   trained_on_version_ids; format_version, version_id,
             %   ancestor_version_ids, created and writer; in a prediction
             %   model_version_id and query_version_id. present is false, and
@@ -477,6 +490,11 @@ classdef Study < handle
         function d = displayName(s, name)
             %DISPLAYNAME The name for people of an object, or [] for none.
             d = gamutexchange_mex('display_name', s.Handle, name);
+        end
+
+        function d = description(s, name)
+            %DESCRIPTION What an object is, in the producer's words, or [].
+            d = gamutexchange_mex('description', s.Handle, name);
         end
 
         function validate(s)

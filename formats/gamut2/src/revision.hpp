@@ -27,8 +27,10 @@ namespace exchange {
 // the combined counts are checked against the limits before anything is
 // sized for them. Neither input changes.
 // Held to the limits of `version`, or to the base's where that is later.
+// `told` gets what a person should know of a revision that was made.
 Study compose_revision(const Study& base, const Study& batch, std::int64_t revision,
-                       Version version = Version::V3_0);
+                       Version version = Version::V3_0,
+                       std::vector<std::string>* told = nullptr);
 
 }  // namespace exchange
 }  // namespace gamut_core

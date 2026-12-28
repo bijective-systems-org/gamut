@@ -204,6 +204,9 @@ def _exchange_summary(path: str, opened: Any) -> dict:
         "supports": [], "axes": [], "quantities": [], "row_labels": [], "mesh_labels": [],
         "correspondences": [],
     }
+    derived = layout.text("derived_from_version_ids")
+    if derived is not None:
+        doc["derived_from_version_ids"] = derived.split("/")
     if claim is not None:
         doc["attribution"] = {
             "model": dict(zip(("file_id", "revision"), claim.model)),
@@ -259,6 +262,8 @@ def _exchange_summary(path: str, opened: Any) -> dict:
         for entry in doc[entries]:
             if shown := layout.display_name(entry["name"]):
                 entry["display_name"] = shown
+            if words := layout.description(entry["name"]):
+                entry["description"] = words
     return doc
 
 
@@ -349,6 +354,10 @@ def _exchange_human(doc: dict) -> str:
     for c in doc["correspondences"]:
         line("correspondence", f"{named(c)} from {safe(c['from_support'])} to "
                                f"{safe(c['to_support'])}: {_counted(c['pairs'], 'pair')}")
+    for entries in ("supports", "axes", "quantities", "row_labels", "mesh_labels", "correspondences"):
+        for entry in doc[entries]:
+            if "description" in entry:
+                line("described", f"{safe(entry['name'])}: {safe(entry['description'])}")
     if not doc["validated"]:
         line("checked", "what the file declares; gamut validate checks every value")
     return "\n".join(lines)
@@ -638,7 +647,7 @@ def cmd_info(args: argparse.Namespace) -> int:
     [{name, support, dimension, categories}], "correspondences": [{name,
     from_support, to_support, pairs}], "operations"?: [{name, type, inputs,
     results, repr?}], "attribution"?: {model, query, operations}}. An object
-    with a display name has "display_name". A null
+    with a display name has "display_name", one that is described "description". A null
     stands for something the file does not declare. `value` is a constant's.
     A model contract has "operations", a prediction "attribution". This is a
     summary. It omits notes and an operation's numbers, and gives counts or

@@ -38,6 +38,7 @@ import numpy as np
 FORMAT = "gamut/2"
 NAME_SIZE = 256  # GAMUT_EXCHANGE_NAME_SIZE
 DISPLAY_SIZE = 1025  # GAMUT_EXCHANGE_DISPLAY_SIZE
+DESCRIPTION_SIZE = 4097  # GAMUT_EXCHANGE_DESCRIPTION_SIZE
 TEXT_SIZE = 65536  # GAMUT_EXCHANGE_TEXT_SIZE
 SUPPORTS, QUANTITIES, CORRESPONDENCES, AXES, ROW_LABELS, MESH_LABELS = 1, 2, 3, 4, 5, 6
 # GAMUT_EXCHANGE_PRESENT, _NOT_OBSERVED, _FAILED, _WITHHELD, _UNSPECIFIED
@@ -142,8 +143,8 @@ class Operation(NamedTuple):
     """One operation of a model contract: the inputs it takes, in order, and
     each result it supplies with the application's output key. numbers maps
     keys to arrays only the application interprets. Creating a contract
-    accepts a flat dictionary of arrays. Contract.numbers also reads
-    nested entries and scalars. Use Contract.copy to preserve all entries.
+    takes numpy arrays, texts, lists of texts, bool, int, float, None and
+    dictionaries of these, and Contract.numbers returns them.
     repr is descriptive text. On readback numbers is None. An attribution
     carries neither numbers nor repr."""
 
@@ -151,7 +152,7 @@ class Operation(NamedTuple):
     type: str
     inputs: list[str]
     results: dict[str, str]
-    numbers: dict[str, np.ndarray] | None = None
+    numbers: dict | None = None
     repr: str | None = None
 
 
@@ -177,12 +178,14 @@ class Geometry(NamedTuple):
 
 class Added(NamedTuple):
     """What Study.add_results wrote: how many values the study did not have,
-    how many it had and was given again, the category of its status label for
-    each row of the results (None without such a label), and the library's
-    notice after publication."""
+    how many it had and was given again, how many inputs and row labels both
+    hold, which agree (with none, only the row IDs say that a result is in its
+    row), the category of its status label for each row of the results (None
+    without such a label), and the library's notice after publication."""
 
     values: int
     repeated: int
+    compared: int
     status: dict[int, str] | None
     notice: str
 
@@ -384,7 +387,8 @@ _SIGNATURES = {
     "gamut_exchange_create_with": (C.c_int, [_H, _S, _H, _ERR]),
     "gamut_exchange_open_with": (C.c_int, [_S, _H, _HP, _ERR]),
     "gamut_exchange_add_results": (
-        C.c_int, [_H, _H, _I64, _S, C.c_int, C.c_int, _I64P, _SP, _I64, _H, _I64P, _I64P, _ERR]),
+        C.c_int, [_H, _H, _I64, _S, C.c_int, C.c_int, _I64P, _SP, _I64, _H, _I64P, _I64P,
+                  _I64P, _ERR]),
     "gamut_exchange_begin_moving_support": (
         C.c_int, [_H, _S, _S, _I64, _I64P, _I64, _I64P, _I64, _I64P, _I64, _S, _ERR]),
     "gamut_exchange_begin_changing_support": (
@@ -412,6 +416,8 @@ _SIGNATURES = {
     "gamut_exchange_checked": (C.c_int, [_H, _INTP, _ERR]),
     "gamut_exchange_set_display_name": (C.c_int, [_H, _S, _S, _ERR]),
     "gamut_exchange_display_name": (C.c_int, [_H, _S, _BUF, _SZ, _SZP, _INTP, _ERR]),
+    "gamut_exchange_set_description": (C.c_int, [_H, _S, _S, _ERR]),
+    "gamut_exchange_description": (C.c_int, [_H, _S, _BUF, _SZ, _SZP, _INTP, _ERR]),
     "gamut_exchange_create_revision_with": (C.c_int, [_H, _H, _I64, _S, _H, _I64P, _ERR]),
     "gamut_exchange_count": (C.c_int, [_H, C.c_int, _I64P, _ERR]),
     "gamut_exchange_find": (C.c_int, [_H, C.c_int, _S, _I64P, _ERR]),
@@ -450,6 +456,13 @@ _SIGNATURES = {
     "gamut_tree_new": (C.c_int, [_HP, _ERR]),
     "gamut_tree_free": (None, [_H]),
     "gamut_tree_set_array": (C.c_int, [_H, _S, C.c_int, C.c_void_p, _I64, C.c_int, _I64P, _ERR]),
+    "gamut_tree_set_null": (C.c_int, [_H, _S, _ERR]),
+    "gamut_tree_set_bool": (C.c_int, [_H, _S, C.c_int, _ERR]),
+    "gamut_tree_set_int": (C.c_int, [_H, _S, _I64, _ERR]),
+    "gamut_tree_set_float": (C.c_int, [_H, _S, C.c_double, _ERR]),
+    "gamut_tree_set_string": (C.c_int, [_H, _S, _S, _ERR]),
+    "gamut_tree_set_strings": (C.c_int, [_H, _S, C.POINTER(_S), _I64, _ERR]),
+    "gamut_tree_set_dict": (C.c_int, [_H, _S, _ERR]),
     "gamut_tree_keys": (C.c_int, [_H, _S, _HP, _ERR]),
     "gamut_tree_kind": (C.c_int, [_H, _S, _INTP, _ERR]),
     "gamut_tree_scalar": (C.c_int, [_H, _S, _I64P, _F64P, _ERR]),
@@ -555,6 +568,11 @@ def _not_plain(a, what: str, *dtypes: str) -> TypeError:
         f"a {type(a).__module__}.{type(a).__name__}".replace("a builtins.", "a "))
     if isinstance(a, np.ma.MaskedArray):
         advice = "a mask would be dropped: give missing values by their reason codes, a uint8 array"
+    elif getattr(getattr(a, "dtype", None), "kind", "") == "c" or isinstance(a, complex):
+        advice = ("a complex value is two numbers: store the real and the imaginary part, for example on "
+                  "a label axis with those names")
+    elif getattr(getattr(a, "dtype", None), "kind", "") in ("U", "S", "T"):
+        advice = "text is stored as the categories of a label"
     else:
         whole = getattr(getattr(a, "dtype", None), "kind", "") in ("i", "u", "b")
         to = "int64" if whole and "int64" in dtypes else dtypes[-1]
@@ -746,31 +764,53 @@ class Library:
                                  "code with a library from the same checkout.")
         return out
 
-    def _tree(self, numbers: dict[str, np.ndarray]) -> int | None:
-        """A gamut_tree holding the named arrays, for the caller to free, or
-        None, an empty dictionary, when there are none."""
+    def _tree(self, numbers: dict) -> int | None:
+        """A gamut_tree holding `numbers`, for the caller to free, or None,
+        an empty dictionary, when there are none."""
         if type(numbers) is not dict:
-            raise TypeError("numbers: supply a dictionary of arrays")
+            raise TypeError("numbers: supply a dictionary")
         if not numbers:
             return None
         h = _H()
         self.call("gamut_tree_new", C.byref(h))
         try:
-            for key, a in numbers.items():
-                what = f"numbers {key}"
-                if isinstance(key, str) and "/" in key:   # a path into dictionaries to the core
-                    raise ValueError(f"{what}: a key holds no '/'")
-                if type(a) is not np.ndarray or a.dtype not in _NUMBERS:
-                    raise TypeError(f"{what}: a native uint8, int32, int64 or float64 array "
-                                    "is required")
-                _array(a, a.dtype, a.ndim, what)
-                shape = np.array(a.shape, dtype=np.int64)
-                self.call("gamut_tree_set_array", h, _text(key, "numbers key"), _NUMBERS[a.dtype],
-                          a.ctypes.data, a.size, a.ndim, _i64p(shape))
+            self._fill_tree(h, numbers, "")
         except BaseException:
             self._fn["gamut_tree_free"](h)
             raise
         return h.value
+
+    def _fill_tree(self, h, numbers: dict, prefix: str) -> None:
+        for key, a in numbers.items():
+            what = f"numbers {prefix}{key}"
+            if isinstance(key, str) and "/" in key:   # a path into dictionaries to the core
+                raise ValueError(f"{what}: a key holds no '/'")
+            at = _text(prefix + key if isinstance(key, str) else key, "numbers key")
+            if a is None:
+                self.call("gamut_tree_set_null", h, at)
+            elif type(a) is bool:
+                self.call("gamut_tree_set_bool", h, at, a)
+            elif type(a) is int:
+                self.call("gamut_tree_set_int", h, at, _int64(a, what))
+            elif type(a) is float:
+                self.call("gamut_tree_set_float", h, at, a)
+            elif type(a) is str:
+                self.call("gamut_tree_set_string", h, at, _text(a, what))
+            elif type(a) is list and all(type(x) is str for x in a):
+                items = (_S * max(len(a), 1))(*[_text(x, what) for x in a])
+                self.call("gamut_tree_set_strings", h, at, items, len(a))
+            elif type(a) is dict:
+                self.call("gamut_tree_set_dict", h, at)
+                self._fill_tree(h, a, f"{prefix}{key}/")
+            elif type(a) is np.ndarray and (a.dtype in _NUMBERS or a.dtype == bool):
+                _array(a, a.dtype, a.ndim, what)
+                shape = np.array(a.shape, dtype=np.int64)
+                self.call("gamut_tree_set_array", h, at, _NUMBERS.get(a.dtype, 2),
+                          a.ctypes.data, a.size, a.ndim, _i64p(shape))
+            else:
+                raise TypeError(f"{what}: a native bool, uint8, int32, int64 or float64 array, a "
+                                "text, a list of texts, a bool, int or float, None or a "
+                                "dictionary of these is required")
 
     def new_study(self, path: str | os.PathLike[str] | None = None, *,
                   compression: int | None = None, shuffle: bool | None = None) -> Study:
@@ -950,8 +990,10 @@ class Study(_Handle):
         "file_id", "title", "license", "source", "references", "note" or
         "marking". A study to be saved gets a file_id and revision 1 when it
         has none. A results file names the study it was computed from in
-        "computed_from_version_id", and a model's layout those it was trained
-        on, joined by "/", in "trained_on_version_ids"."""
+        "computed_from_version_id". A study names the files it was made from,
+        such as the family of shapes of a sweep, in "derived_from_version_ids",
+        and a model's layout the studies it was trained on in
+        "trained_on_version_ids", both joined by "/"."""
         self._call("gamut_exchange_set_text", _text(key, "key"),
                    None if value is None else _text(value, key))
 
@@ -964,9 +1006,23 @@ class Study(_Handle):
 
     def display_name(self, name: str) -> str | None:
         """The name for people of `name`, or None."""
-        shown, length, present = C.create_string_buffer(DISPLAY_SIZE), _SZ(), C.c_int()
-        self._call("gamut_exchange_display_name", _text(name, "name"), shown, len(shown),
-                   C.byref(length), C.byref(present))
+        return self._shown("gamut_exchange_display_name", name, DISPLAY_SIZE)
+
+    def set_description(self, name: str, description: str | None) -> None:
+        """What a support, axis, quantity, label or correspondence is, in words
+        of at most 4096 bytes; None removes it. Say what its name and units leave
+        open: a sign convention, gauge or absolute pressure, a coordinate frame,
+        what a mean or a standard deviation was taken over."""
+        self._call("gamut_exchange_set_description", _text(name, "name"),
+                   _optional_text(description, "description"))
+
+    def description(self, name: str) -> str | None:
+        """What `name` is, in the producer's words, or None."""
+        return self._shown("gamut_exchange_description", name, DESCRIPTION_SIZE)
+
+    def _shown(self, call: str, name: str, size: int) -> str | None:
+        shown, length, present = C.create_string_buffer(size), _SZ(), C.c_int()
+        self._call(call, _text(name, "name"), shown, size, C.byref(length), C.byref(present))
         return shown.raw[: length.value].decode("utf-8") if present.value else None
 
     def validate(self) -> None:
@@ -1561,13 +1617,13 @@ class Study(_Handle):
         changed = {} if status is None else status
         rows = np.array([_int64(r, "status row") for r in changed], dtype=np.int64)
         categories = _names(list(changed.values()), "status categories")
-        added, repeated = _I64(), _I64()
+        added, repeated, compared = _I64(), _I64(), _I64()
         with _Options(self._lib, for_reader=for_reader, compression=compression,
                       shuffle=shuffle) as options:
             err = self._call("gamut_exchange_add_results", _study(results, "results"),
                              _int64(revision, "revision"), _path(path), int(belong), reason,
                              _i64p(rows), _strings(categories), rows.size, options,
-                             C.byref(added), C.byref(repeated))
+                             C.byref(added), C.byref(repeated), C.byref(compared))
         shown = None
         for name in self.names(ROW_LABELS):
             role, given, codes = self.row_label(name)
@@ -1575,7 +1631,7 @@ class Study(_Handle):
                 now = dict(zip(self.rows().tolist(), (given[c] for c in codes)))
                 now.update(changed)
                 shown = {r: now[r] for r in results.rows().tolist()}
-        return Added(added.value, repeated.value, shown, err.message.decode("utf-8", "replace"))
+        return Added(added.value, repeated.value, compared.value, shown, err.message.decode("utf-8", "replace"))
 
     def create_contract(self, model_id: str, revision: int,
                         operations: list[Operation] | tuple[Operation, ...],
@@ -1647,8 +1703,9 @@ class Study(_Handle):
         """One text of the file, or None when it has none. key is "file_id",
         "title", "license", "source", "references", "note", "marking" or
         another that set_text takes, or one that the library writes: "format_version",
-        "version_id", "ancestor_version_ids", "created" (when this version was
-        made, in UTC), "writer", and in a prediction "model_version_id" and
+        "version_id", "ancestor_version_ids" and "ancestor_row_counts" (the rows
+        each had), "added_version_ids" (the files whose rows or results went into
+        this one), "created" (when this version was made, in UTC), "writer", and in a prediction "model_version_id" and
         "query_version_id"."""
         buf = C.create_string_buffer(TEXT_SIZE)
         length, present = _SZ(), C.c_int()
@@ -2126,18 +2183,24 @@ class Contract(_Owner):
         return err.message.decode("utf-8", "replace")
 
     def prepare_request(self, query: Study, rows: np.ndarray, result_id: str,
-                        result_revision: int, *, strict: bool = False) -> Request:
+                        result_revision: int, *, model_values: bool = False,
+                        strict: bool = False) -> Request:
         """Checks a request to apply every operation to the rows of query
         whose int64 IDs rows holds, in that order, for a result identified
         as (result_id, result_revision). Nothing is computed. The request
         stays valid after this contract and query are released.
 
-        Request.remarks() says where the query differs from the contract in
-        something the request does not use, such as another reference area;
-        strict=True refuses such a query."""
+        A query that states another value of a constant than the contract, or
+        another support or axis of a result, is refused. model_values=True asks
+        for the contract's.
+
+        Request.remarks() says what else to look at: inputs outside the
+        contract's bounds, a description or a reference shape that differs, and
+        the status of the rows. All but the status is also shown on sys.stderr
+        as the request is made. strict=True refuses it instead."""
         _array(rows, np.int64, 1, "row IDs")
         h = _H()
-        with _Options(self._lib, strict=strict) as options:
+        with _Options(self._lib, strict=strict, model_values=model_values) as options:
             self._lib.call("gamut_exchange_prepare_request_with", self._live(),
                            _study(query, "query"), _i64p(rows), rows.size,
                            _text(result_id, "result_id"),
@@ -2163,10 +2226,11 @@ class Request(_Owner):
         return Study(self._lib, C.c_void_p(self._contents().inputs), self)
 
     def remarks(self) -> list[str]:
-        """What the query says that the request does not use: constants,
-        and supports and axes of results alone, that differ from the
-        contract's; then how many of the requested rows have each category
-        of the query's status label."""
+        """What to look at, a sentence each. First what model_values accepted: a
+        constant, or a support or axis of a result, that is another in the
+        query. Then inputs outside the contract's bounds, and descriptions and
+        reference shapes that differ. Last, how many of the requested rows have
+        each category of the query's status label."""
         out = []
         while (text := self._lib._fn["gamut_exchange_request_remark"](
                 self._live(), len(out))) is not None:

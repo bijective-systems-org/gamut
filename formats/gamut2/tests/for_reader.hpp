@@ -3,6 +3,8 @@
 #ifndef GAMUT_EXCHANGE_TESTS_FOR_READER_HPP
 #define GAMUT_EXCHANGE_TESTS_FOR_READER_HPP
 
+#include <type_traits>
+#include <utility>
 #include <cstdlib>
 #include <string>
 
@@ -34,6 +36,27 @@ class Writing {
   Writing(const Writing&) = delete;
   Writing& operator=(const Writing&) = delete;
 };
+
+// A study or a contract without the places of its objects, which a file states
+// and a study in memory does not.
+template <class Study>
+auto without_places(Study s) -> std::enable_if_t<sizeof(s.quantities) != 0, Study> {
+  const auto clear = [](auto& items) {
+    for (auto& item : items) item.shown.place.reset();
+  };
+  clear(s.supports);
+  clear(s.axes);
+  clear(s.quantities);
+  clear(s.correspondences);
+  clear(s.labels);
+  clear(s.mesh_labels);
+  return s;
+}
+template <class Contract>
+auto without_places(Contract c) -> std::enable_if_t<sizeof(c.layout) != 0, Contract> {
+  c.layout = without_places(std::move(c.layout));
+  return c;
+}
 
 }  // namespace gamut_test
 

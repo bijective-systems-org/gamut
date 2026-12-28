@@ -70,6 +70,7 @@ bool same_metadata(const Metadata& m, const Metadata& n) {
          m.parent_revision == n.parent_revision && m.note == n.note && m.marking == n.marking &&
          m.title == n.title && m.license == n.license && m.references == n.references &&
          m.source == n.source && m.computed_from == n.computed_from &&
+         m.derived_from == n.derived_from && m.trained_on == n.trained_on &&
          same_keyed_notes(m.keyed_notes, n.keyed_notes);
 }
 
@@ -77,7 +78,8 @@ bool same_metadata(const Metadata& m, const Metadata& n) {
 bool same_versions(const Study& a, const Study& b) {
   const Metadata &m = a.metadata, &n = b.metadata;
   return m.version_id == n.version_id && m.created == n.created && m.ancestors == n.ancestors &&
-         m.trained_on == n.trained_on && m.writer == n.writer;
+         m.ancestor_rows == n.ancestor_rows && m.added == n.added &&
+         m.writer == n.writer;
 }
 bool same_versions(const Contract& a, const Contract& b) {
   return same_versions(a.layout, b.layout);
@@ -100,39 +102,39 @@ bool same_support(const Support& a, const Support& b) {
          a.site_ids == b.site_ids && same_bits(a.points, b.points) &&
          a.instance_ids == b.instance_ids && a.geometry == b.geometry &&
          a.selectors == b.selectors && a.row_offsets == b.row_offsets &&
-         same_cells(a.cells, b.cells) && a.group == b.group && a.display == b.display &&
+         same_cells(a.cells, b.cells) && a.group == b.group && a.shown == b.shown &&
          a.position_vector == b.position_vector && a.reference == b.reference;
 }
 
 bool same_axis(const Axis& a, const Axis& b) {
   return a.kind == b.kind && a.units == b.units && same_bits(a.coordinates, b.coordinates) &&
-         a.labels == b.labels && a.size() == b.size() && a.display == b.display;
+         a.labels == b.labels && a.size() == b.size() && a.shown == b.shown;
 }
 
 bool same_values(const Quantity& a, const Quantity& b) {
   return a.units == b.units && a.association == b.association && a.support == b.support &&
          a.axes == b.axes && same_declaration(a, b) && a.relation == b.relation &&
-         a.component == b.component && a.round_bits == b.round_bits && a.display == b.display &&
+         a.component == b.component && a.round_bits == b.round_bits && a.shown == b.shown &&
          a.reasons == b.reasons &&
          same_bits(a.values, b.values);
 }
 
 bool same_pairs(const Correspondence& a, const Correspondence& b) {
-  return a.from == b.from && a.to == b.to && a.display == b.display && a.from_sites == b.from_sites &&
+  return a.from == b.from && a.to == b.to && a.shown == b.shown && a.from_sites == b.from_sites &&
          a.to_sites == b.to_sites;
 }
 
 // The same role, dictionary in the same order, stored width and codes.
 bool same_label(const RowLabel& a, const RowLabel& b) {
   return a.role == b.role && a.categories == b.categories && a.dtype == b.dtype &&
-         a.codes == b.codes && a.display == b.display;
+         a.codes == b.codes && a.shown == b.shown;
 }
 
 // The same association, support, stored width, dictionary in the same order
 // (or none on both) and code at each site or cell position.
 bool same_mesh_label(const MeshLabel& a, const MeshLabel& b) {
   return a.association == b.association && a.support == b.support && a.dtype == b.dtype &&
-         a.categories == b.categories && a.codes == b.codes && a.display == b.display;
+         a.categories == b.categories && a.codes == b.codes && a.shown == b.shown;
 }
 
 // The typed parts of publication, one overload per content.
@@ -396,6 +398,8 @@ void stamp(Study& study, Version version) {
   if (version == Version::V3_0) {
     m.version_id.reset();
     m.ancestors.clear();
+    m.ancestor_rows.clear();
+    m.added.clear();
     if (study.attribution) {
       study.attribution->model_version_id.reset();
       study.attribution->query_version_id.reset();
@@ -405,7 +409,7 @@ void stamp(Study& study, Version version) {
     return;
   }
   // What was read and is written again unchanged is still that version.
-  if (!m.version_id || !(m.file_id || m.computed_from)) {
+  if (!m.version_id) {
     m.version_id = new_version_id();
     m.created = utc_now();
   }
@@ -416,15 +420,35 @@ void stamp(Study& study, Version version) {
 // about later. Results for another study's rows have none of their own.
 // Nor does a file for 3.0 get one, which takes no batch or layout that has.
 void identify_study(Metadata& m, Version version) {
-  if (m.computed_from || version == Version::V3_0) return;
-  if (!m.file_id) {
-    m.file_id = new_version_id();
-    m.version_id.reset();
-  }
-  if (!m.revision) {
-    m.revision = 1;
-    m.version_id.reset();
-  }
+  // One that has a version is a file already. Another writer's can have no
+  // identity beside it, and a copy is the same version.
+  if (m.computed_from || m.version_id || version == Version::V3_0) return;
+  if (!m.file_id) m.file_id = new_version_id();
+  if (!m.revision) m.revision = 1;
+}
+
+}  // namespace
+
+namespace {
+
+// What the producer added first comes first. Only a study that was built here
+// has an order that nobody stated yet.
+// A file for 3.0 has no places.
+void state_places(Study& study, Version version) {
+  const bool none = version == Version::V3_0;
+  if (!study.ordered && !none) return;
+  const auto number = [&](auto& items) {
+    for (std::size_t i = 0; i < items.size(); ++i) {
+      items[i].shown.place.reset();
+      if (!none) items[i].shown.place = static_cast<std::int64_t>(i);
+    }
+  };
+  number(study.supports);
+  number(study.axes);
+  number(study.quantities);
+  number(study.correspondences);
+  number(study.labels);
+  number(study.mesh_labels);
 }
 
 }  // namespace
@@ -433,12 +457,18 @@ Study prepared(Study study, Version version) {
   need(study.metadata.trained_on.empty(), "X2",
        "trained_on_version_ids belongs to a model, and this is a study", "trained_on_version_ids");
   identify_study(study.metadata, version);
+  state_places(study, version);
   stamp(study, version);
   validate(study);
   return study;
 }
 
 Contract prepared(Contract c, Version version) {
+  need(c.layout.metadata.derived_from.empty(), "X2",
+       "derived_from_version_ids belongs to a study, and this is a model, which names the studies "
+       "it was trained on (trained_on_version_ids)",
+       "derived_from_version_ids");
+  state_places(c.layout, version);
   stamp(c.layout, version);
   validate_contract(c);
   return c;

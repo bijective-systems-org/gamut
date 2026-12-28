@@ -44,10 +44,10 @@ classdef Request < handle
         end
 
         function t = remarks(r)
-            %REMARKS What the query says that the request does not use, a cell
-            %   column of sentences: constants, and supports and axes of
-            %   results alone, that differ from the contract's; then how many
-            %   of the requested rows have each status.
+            %REMARKS What to look at, a cell column of sentences: what
+            %   'model_values' accepted, then inputs outside the contract's
+            %   bounds and descriptions and reference shapes that differ. Last,
+            %   how many of the requested rows have each status.
             t = gamutexchange_mex('remarks', r.Handle);
         end
 

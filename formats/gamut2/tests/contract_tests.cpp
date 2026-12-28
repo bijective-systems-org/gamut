@@ -1244,7 +1244,7 @@ void test_fields_storage() {
   conduct(c).outputs["face_flux"] = "qf";
   ex::publish_contract(c, path, nullptr, 0);
   const ex::Contract back = ex::read_contract(path);
-  CHECK(ex::same_contract(c, back));
+  CHECK(ex::same_contract(c, gamut_test::without_places(back)));
 
   const auto* flux = back.layout.find_quantity("face_flux");
   CHECK(flux && flux->association == ex::Association::Cell && flux->support == "outlet_wall" &&
@@ -1288,7 +1288,7 @@ void test_fields_storage() {
           std::string(view->operations[0].inputs[0]) == "wall_temperature");
     const std::string copy = scratch.file("copy.nc");
     CHECK(gamut_exchange_create_contract(view, copy.c_str(), &err) == 0);
-    CHECK(ex::same_contract(c, ex::read_contract(copy)));
+    CHECK(ex::same_contract(c, gamut_test::without_places(ex::read_contract(copy))));
   }
   gamut_exchange_contract_release(handle);
   CHECK(outcome([&] { ex::read_study(path); }) == "M1");

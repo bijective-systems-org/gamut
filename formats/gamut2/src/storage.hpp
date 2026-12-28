@@ -72,6 +72,10 @@ std::string marked_storage_problem(hid_t dcpl, hid_t type, const internal::DsetI
 // type, or NaN, and is written.
 bool shows_unwritten(hid_t dcpl, hid_t type);
 
+// Whether the attribute _FillValue of an array of `type` is netCDF's default
+// for it or NaN, which no value of a study is.
+bool names_no_value(const internal::RawAttr& a, const internal::AttrType& type);
+
 // The same of the header of the object at `path`, whose attributes are
 // `attrs`: its version, and long attributes outside it.
 std::string marked_header_problem(const internal::File& f, const std::string& path,

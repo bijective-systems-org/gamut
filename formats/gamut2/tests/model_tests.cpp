@@ -735,9 +735,10 @@ void test_widths() {
   CHECK(gamut_exchange_support_sites_nd(v->layout, on_right, d, ids, 2, points, 6, &err) == 0);
   CHECK(ids[1] == 5 && points[5] == 6);
 
-  // Only the input comes from the query. Turned around, the same change to
-  // z is a disagreement in the input; so is another width of left.
-  CHECK(prepare(c.get(), make(one, 7, 1).get(), {row}).outcome == "ok");
+  // The query states another support of the result than the model, which is
+  // not passed over (the option model_values does). Turned around, the same
+  // change to z is a disagreement in the input; so is another width of left.
+  CHECK(prepare(c.get(), make(one, 7, 1).get(), {row}).outcome == "P2");
   ContractArgs reverse;
   reverse.op.inputs = {"flux_right"};
   reverse.op.results = {"temp_left"};
@@ -761,8 +762,8 @@ void test_widths() {
   p = prepare(component.get(), make(one, 6, 1).get(), {row});
   CHECK(p.outcome == "P2" && p.where == "quantity/flux_right");
 
-  // Cells are part of a support: the input's gains none in the query; the
-  // result's is not read there.
+  // Cells are part of a support: neither the input's nor the result's gains
+  // any in the query.
   const int64_t cell = 12, offsets[] = {0, 1};
   const uint8_t vertex = 1;
   const auto meshed = [&](const char* support, const int64_t* node) {
@@ -773,7 +774,7 @@ void test_widths() {
   };
   p = prepare(c.get(), meshed("left", &left).get(), {row});
   CHECK(p.outcome == "P2" && p.where == "support/left");
-  CHECK(prepare(c.get(), meshed("right", right).get(), {row}).outcome == "ok");
+  CHECK(prepare(c.get(), meshed("right", right).get(), {row}).outcome == "P2");
 
   // The prediction keeps each support's width, and no builder adds cells.
   p = checked_request(c.get(), make(one, 6, 1).get(), {row});

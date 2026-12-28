@@ -50,6 +50,7 @@ struct gamut_exchange_options {
   std::optional<std::uint64_t> memory;
   std::optional<bool> as_read;
   bool strict = false;
+  bool model_values = false;
 };
 
 // A study handle. `opened` marks one read by gamut_exchange_open: a snapshot
@@ -239,9 +240,11 @@ inline void set_option(gamut_exchange_options& o, const std::string& key,
     o.as_read = value == "as_read";
   } else if (key == "strict") {
     o.strict = option_number(key, value, 0, 1) == 1;
+  } else if (key == "model_values") {
+    o.model_values = option_number(key, value, 0, 1) == 1;
   } else {
     throw Error("", "\"" + key + "\" is not an option; the options are for_reader, compression, "
-                    "shuffle, check, memory and strict");
+                    "shuffle, check, memory, model_values and strict");
   }
 }
 
@@ -369,13 +372,26 @@ inline Study saved_study(const gamut_exchange* s) {
   return study;
 }
 
+// The same for one that another file is made of. The layout of a model is a
+// study of its own there: the model's versions are not its past.
+inline Study own_study(const gamut_exchange* s) {
+  Study study = saved_study(s);
+  if (s->of_contract != nullptr) {
+    Metadata& m = study.metadata;
+    m.version_id.reset();
+    m.created.reset();
+    m.trained_on.clear();
+  }
+  return study;
+}
+
 // The same for a file about to be saved, whose identity and version are made
 // here when there are none, so that every file of one content has the same.
 // The handle has them once done() says that the file was published.
 class Saving {
  public:
-  Saving(const gamut_exchange* s, Version version) : s_(s), study_(saved_study(s)) {
-    if (s->borrowed != nullptr || s->opened) return;
+  Saving(const gamut_exchange* s, Version version) : s_(s), study_(own_study(s)) {
+    if (s->of_contract != nullptr || s->borrowed != nullptr || s->opened) return;
     if (version == Version::V3_0) {
       study_ = s->study;
       return;
@@ -471,7 +487,7 @@ auto text_slot(M& m, const std::string& key) -> decltype(&m.file_id) {
   if (key == "computed_from_version_id") return &m.computed_from;
   throw Error("", "unknown metadata key " + key +
                       "; expected file_id, title, license, source, references, note, marking, "
-                      "computed_from_version_id or trained_on_version_ids");
+                      "computed_from_version_id, derived_from_version_ids or trained_on_version_ids");
 }
 
 // A short buffer leaves the text and both optional outputs untouched.
@@ -479,8 +495,9 @@ auto text_slot(M& m, const std::string& key) -> decltype(&m.file_id) {
 // ids of the file, its ancestors and a prediction's sources, which the
 // library makes.
 // The lists of version ids: the library makes a file's ancestors, and the
-// caller names what a model was trained on.
+// caller names what a model was trained on and what a study was made from.
 const char kTrainedOnKey[] = "trained_on_version_ids";
+const char kDerivedFromKey[] = "derived_from_version_ids";
 
 inline void metadata_out(const Study& study, const char* key, char* value, std::size_t size,
                          std::size_t* length, int* present) {
@@ -491,8 +508,14 @@ inline void metadata_out(const Study& study, const char* key, char* value, std::
     made = study.version == Version::V3_0 ? "3.0" : "3.1";
   } else if (given == "ancestor_version_ids" && !md.ancestors.empty()) {
     made = join_names(md.ancestors);
+  } else if (given == "ancestor_row_counts" && !md.ancestors.empty()) {
+    made = join_counts(md.ancestor_rows);
+  } else if (given == "added_version_ids" && !md.added.empty()) {
+    made = join_names(md.added);
   } else if (given == kTrainedOnKey && !md.trained_on.empty()) {
     made = join_names(md.trained_on);
+  } else if (given == kDerivedFromKey && !md.derived_from.empty()) {
+    made = join_names(md.derived_from);
   } else if (given == "created") {
     made = md.created;
   } else if (given == "writer") {
@@ -504,7 +527,9 @@ inline void metadata_out(const Study& study, const char* key, char* value, std::
                                        : study.attribution->query_version_id;
   }
   const bool computed = made || source || given == "ancestor_version_ids" ||
-                        given == kTrainedOnKey || given == "created" || given == "writer";
+                        given == "ancestor_row_counts" || given == "added_version_ids" ||
+                        given == kTrainedOnKey || given == kDerivedFromKey ||
+                        given == "created" || given == "writer";
   const auto& slot = computed ? made
                      : given == "version_id" ? md.version_id : *text_slot(md, given);
   if (slot) text_out(*slot, value, size, "the value");

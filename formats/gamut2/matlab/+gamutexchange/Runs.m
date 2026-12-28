@@ -6,6 +6,7 @@ classdef Runs < handle
         Results
         Supports
         Rows = {}
+        FirstRow
     end
 
     methods
@@ -14,7 +15,11 @@ classdef Runs < handle
             p.addParameter('inputs', []);
             p.addParameter('results', []);
             p.addParameter('supports', struct());
+            p.addParameter('firstRow', 0);
             p.parse(varargin{:});
+            r.FirstRow = p.Results.firstRow;
+            if ~isscalar(r.FirstRow), refuse('firstRow is one row ID'); end
+            r.FirstRow = int64(whole('firstRow', r.FirstRow));
             for part = {'inputs', 'results', 'supports'}
                 given = p.Results.(part{1});
                 if ~isstruct(given) || ~isscalar(given)
@@ -95,7 +100,7 @@ classdef Runs < handle
         end
 
         function id = addRun(r, values)
-            %ADDRUN Adds one run and returns its row ID, int64, counted from 0.
+            %ADDRUN Adds one run and returns its row ID, int64.
             %   values is a struct with every input and every result by name,
             %   in its units: a number, or for a result on a support a vector
             %   with one number per site or cell in order. For a result that a
@@ -144,7 +149,7 @@ classdef Runs < handle
                 row.(name) = reshape(v, 1, []);
             end
             r.Rows{end + 1} = row;
-            id = int64(numel(r.Rows) - 1);
+            id = r.FirstRow + int64(numel(r.Rows) - 1);
         end
 
         function s = study(r)
@@ -155,7 +160,7 @@ classdef Runs < handle
             s = gamutexchange.newStudy();
             try
                 n = numel(r.Rows);
-                s.setRows(int64((0:n - 1).'));
+                s.setRows(r.FirstRow + int64((0:n - 1).'));
                 for f = fieldnames(r.Supports).'
                     d = r.Supports.(f{1});
                     s.addSupport(f{1}, d.units, int64((0:size(d.points, 1) - 1).'), d.points);

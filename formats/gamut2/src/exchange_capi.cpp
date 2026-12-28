@@ -325,13 +325,13 @@ const ex::Quantity& row_quantity_at(const gamut_exchange* s, int64_t index, cons
   return q;
 }
 
-// The display name of what `name` names in `study`, whatever it is.
+// What the object `name` of `study` tells people, whatever it is.
 template <class S>
-auto display_slot(S& study, const std::string& name) -> decltype(&study.axes.front().display) {
-  decltype(&study.axes.front().display) found = nullptr;
+auto shown_slot(S& study, const std::string& name) -> decltype(&study.axes.front().shown) {
+  decltype(&study.axes.front().shown) found = nullptr;
   const auto look = [&](auto& items) {
     for (auto& item : items) {
-      if (item.name == name) found = &item.display;
+      if (item.name == name) found = &item.shown;
     }
   };
   look(study.supports);
@@ -785,7 +785,9 @@ int gamut_exchange_set_text(gamut_exchange* s, const char* key, const char* valu
     const std::string given = text_in(key, ex::kMaxNameBytes, "the key");
     std::optional<std::string> text;
     if (value != nullptr) text = text_in(value, kMaxInputBytes, "the value");
-    if (given == kTrainedOnKey) {
+    if (given == kDerivedFromKey) {
+      next.derived_from = text ? ex::split_names(*text) : std::vector<std::string>();
+    } else if (given == kTrainedOnKey) {
       next.trained_on = text ? ex::split_names(*text) : std::vector<std::string>();
     } else {
       *text_slot(next, given) = std::move(text);
@@ -798,38 +800,68 @@ int gamut_exchange_set_text(gamut_exchange* s, const char* key, const char* valu
   }
 }
 
-int gamut_exchange_set_display_name(gamut_exchange* s, const char* name, const char* display,
-                                    gamut_error* err) {
+namespace {
+
+int set_shown(gamut_exchange* s, const char* name, const char* value, std::string ex::Shown::*part,
+              const std::string& what, gamut_error* err) {
   try {
     clear(err);
     ex::Study& study = buildable(s);
-    const std::string given = display ? text_in(display, kMaxInputBytes, "the display name") : "";
-    need(display == nullptr || !given.empty(), "the display name is empty; NULL removes it");
-    std::string* slot = display_slot(study, text_in(name, kMaxInputBytes, "the name"));
-    ex::check_display(given, text_in(name, kMaxInputBytes, "the name"));
+    const std::string given = value ? text_in(value, kMaxInputBytes, ("the " + what).c_str()) : "";
+    need(value == nullptr || !given.empty(), "the " + what + " is empty; NULL removes it");
+    const std::string named = text_in(name, kMaxInputBytes, "the name");
+    ex::Shown* slot = shown_slot(study, named);
+    ex::Shown next = *slot;
+    next.*part = given;
+    ex::check_shown(next, named);
     if (!given.empty() && study.version == ex::Version::V3_0) {
-      throw Error("X2", "a file for Gamut 3.0 holds no display names");
+      throw Error("X2", "a file for Gamut 3.0 holds no " + what + "s");
     }
-    *slot = given;
+    *slot = std::move(next);
     return 0;
   } catch (...) {
     return fail(err);
   }
 }
 
-int gamut_exchange_display_name(const gamut_exchange* s, const char* name, char* display,
-                                size_t display_size, size_t* length, int* present,
-                                gamut_error* err) {
+int shown_out(const gamut_exchange* s, const char* name, char* value, size_t size, size_t* length,
+              int* present, std::string ex::Shown::*part, const char* what, gamut_error* err) {
   try {
     clear(err);
-    const std::string& given = *display_slot(study_of(s), text_in(name, kMaxInputBytes, "the name"));
-    if (!given.empty()) text_out(given, display, display_size, "the display name");
+    const std::string& given =
+        shown_slot(study_of(s), text_in(name, kMaxInputBytes, "the name"))->*part;
+    if (!given.empty()) text_out(given, value, size, what);
     put(length, given.size());
     put(present, given.empty() ? 0 : 1);
     return 0;
   } catch (...) {
     return fail(err);
   }
+}
+
+}  // namespace
+
+int gamut_exchange_set_display_name(gamut_exchange* s, const char* name, const char* display,
+                                    gamut_error* err) {
+  return set_shown(s, name, display, &ex::Shown::name, "display name", err);
+}
+
+int gamut_exchange_set_description(gamut_exchange* s, const char* name, const char* description,
+                                   gamut_error* err) {
+  return set_shown(s, name, description, &ex::Shown::description, "description", err);
+}
+
+int gamut_exchange_description(const gamut_exchange* s, const char* name, char* description,
+                               size_t size, size_t* length, int* present, gamut_error* err) {
+  return shown_out(s, name, description, size, length, present, &ex::Shown::description,
+                   "the description", err);
+}
+
+int gamut_exchange_display_name(const gamut_exchange* s, const char* name, char* display,
+                                size_t display_size, size_t* length, int* present,
+                                gamut_error* err) {
+  return shown_out(s, name, display, display_size, length, present, &ex::Shown::name,
+                   "the display name", err);
 }
 
 int gamut_exchange_set_notes(gamut_exchange* s, const gamut_exchange_note* notes,
@@ -1753,7 +1785,7 @@ int gamut_exchange_row_label_category(const gamut_exchange* s, int64_t index, in
   try {
     clear(err);
     const ex::RowLabel& l = at_index(study_of(s).labels, index, "row label");
-    if (study_of(s).stored) study_of(s).stored->decide_rows();
+    if (study_of(s).stored) study_of(s).stored->decide_row_label(l.name);
     label_category_out(l, position, category, category_size, length);
     return 0;
   } catch (...) {
@@ -1963,6 +1995,22 @@ int gamut_exchange_open_with(const char* path, const gamut_exchange_options* opt
   }
 }
 
+namespace {
+
+// What a person should know of the file that was just written, as notices.
+// The file stands, so this never fails.
+void tell_of(const std::string& path, const std::vector<std::string>& told) noexcept {
+  try {
+    if (told.empty()) return;
+    std::string text = "\"" + path + "\" was written";
+    for (const std::string& t : told) text += "\n  " + t;
+    gamut_core::internal::tell(path, text);
+  } catch (...) {
+  }
+}
+
+}  // namespace
+
 int gamut_exchange_create_revision(const gamut_exchange* base, const gamut_exchange* batch,
                                    int64_t revision, const char* path, int64_t* appended,
                                    gamut_error* err) {
@@ -1973,17 +2021,21 @@ int gamut_exchange_create_revision_with(const gamut_exchange* base, const gamut_
                                         int64_t revision, const char* path,
                                         const gamut_exchange_options* options, int64_t* appended,
                                         gamut_error* err) {
+  const gamut_core::internal::DeliverNotices notices;
   try {
     const Lock lock(hdf5_mutex());
     clear(err);
     const std::string target = text_in(path, kMaxPathBytes, "the path");
     need(!target.empty(), "the path is empty");
-    const ex::Study& rows = study_of(batch);
+    const ex::Study& rows = own_study(batch);
     const ex::WriteOptions how = write_options(options);
-    const ex::Study next = ex::compose_revision(saved_study(base), rows, revision, how.version);
+    std::vector<std::string> told;
+    const ex::Study next =
+        ex::compose_revision(own_study(base), rows, revision, how.version, &told);
     // Once published, nothing here throws: what was left untidied goes
     // straight into the cleared message, and the count is set last.
     ex::publish_study(next, target, message_of(err), message_size(err), how);
+    tell_of(target, told);
     put(appended, count_of(rows.rows.size()));
     return 0;
   } catch (...) {
@@ -1996,7 +2048,8 @@ int gamut_exchange_add_results(const gamut_exchange* base, const gamut_exchange*
                                int missing_reason, const int64_t* status_rows,
                                const char* const* status_categories, int64_t n_status,
                                const gamut_exchange_options* options, int64_t* added,
-                               int64_t* repeated, gamut_error* err) {
+                               int64_t* repeated, int64_t* compared, gamut_error* err) {
+  const gamut_core::internal::DeliverNotices notices;
   try {
     const Lock lock(hdf5_mutex());
     clear(err);
@@ -2012,11 +2065,17 @@ int gamut_exchange_add_results(const gamut_exchange* base, const gamut_exchange*
     const std::vector<std::string> categories =
         names_in(status_categories, n_status, kAnyCount, "status categories");
     for (std::size_t k = 0; k < rows.size(); ++k) how.status.emplace_back(rows[k], categories[k]);
+    const ex::WriteOptions how_written = write_options(options);
+    need(how_written.version != ex::Version::V3_0,
+         "a file for Gamut 3.0 cannot say what results were added to; write it for 3.1, and repack "
+         "that file for 3.0 where an older reader needs it");
     const ex::AddedResults out =
-        ex::add_results(saved_study(base), study_of(results), revision, how);
-    ex::publish_study(out.next, target, message_of(err), message_size(err), write_options(options));
+        ex::add_results(own_study(base), own_study(results), revision, how);
+    ex::publish_study(out.next, target, message_of(err), message_size(err), how_written);
+    tell_of(target, out.told);
     put(added, static_cast<int64_t>(out.added));
     put(repeated, static_cast<int64_t>(out.repeated));
+    put(compared, static_cast<int64_t>(out.compared));
     return 0;
   } catch (...) {
     return fail(err);

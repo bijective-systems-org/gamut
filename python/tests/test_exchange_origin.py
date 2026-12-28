@@ -1,0 +1,788 @@
+"""What a file says of itself for good: the producer's order and words, which
+files it was made of, and what a request and added results tell
+(formats/gamut2/SPEC.md 2.1.2, 2.1.3, 2.4.1, 2.5.2, 2.5.4, 6.4, 8.1)."""
+
+import shutil
+
+import h5py
+import numpy as np
+import pytest
+
+from gamut import exchange
+from gamut.exchange import ExchangeError, Operation
+
+I64 = np.int64
+
+
+def ids(*v):
+    return np.array(v, I64)
+
+
+def refused(f, *a, **k):
+    with pytest.raises(ExchangeError) as e:
+        f(*a, **k)
+    return e.value.rule
+
+
+def runs(*rows, **more):
+    s = exchange.new_study()
+    s.set_rows(ids(*rows))
+    s.add_quantity("mach", "1", np.array(rows) / 10)
+    s.declare_input("mach", "condition")
+    s.add_quantity("cl", "1", np.array(rows, float))
+    for name, v in more.items():
+        s.add_quantity(name, "1", np.asarray(v, float))
+    return s
+
+
+def saved(s, path):
+    s.create(path)
+    return exchange.open_study(path)
+
+
+def mixed():
+    s = exchange.new_study()
+    s.set_rows(ids(1, 2))
+    for name in ("mach", "Re", "alpha", "beta"):
+        s.add_quantity(name, "1", np.ones(2))
+    s.add_constant("area", "m2", np.array(2.0))
+    for name in ("wing", "body"):
+        s.add_support(name, "m", ids(1), np.array([[0.0]]))
+        s.add_mesh_label("zone_" + name, name, "sites", np.array([1], np.int32))
+    for name in ("z", "a"):
+        s.add_index_axis(name, 2)
+        s.add_row_label("label_" + name, "categorical", ["u"], np.zeros(2, np.int32))
+    s.add_correspondence("second", "wing", "body", ids(1), ids(1))
+    s.add_correspondence("first", "body", "wing", ids(1), ids(1))
+    return s
+
+
+ALL = [exchange.SUPPORTS, exchange.AXES, exchange.QUANTITIES, exchange.CORRESPONDENCES,
+       exchange.ROW_LABELS, exchange.MESH_LABELS]
+
+
+@pytest.mark.parametrize("check", ["as_read", "all"])
+def test_everything_is_listed_as_the_producer_added_it(tmp_path, check):
+    s = mixed()
+    want = [s.names(k) for k in ALL]
+    assert want[2] == ["mach", "Re", "alpha", "beta", "area"]
+    s.create(tmp_path / "a.gamut")
+    a = exchange.open_study(tmp_path / "a.gamut", check=check)
+    assert [a.names(k) for k in ALL] == want
+    a.create(tmp_path / "b.gamut")
+    b = exchange.open_study(tmp_path / "b.gamut")
+    assert [b.names(k) for k in ALL] == want and b.text("version_id") == a.text("version_id")
+    # Version 3.0 has no place for it.
+    s.create(tmp_path / "old.gamut", for_reader="3.0")
+    assert exchange.open_study(tmp_path / "old.gamut").names(exchange.QUANTITIES) == sorted(want[2])
+
+
+def test_another_writers_order(tmp_path):
+    mixed().create(tmp_path / "a.gamut")
+
+    def listed(change):
+        shutil.copy(tmp_path / "a.gamut", tmp_path / "b.gamut")
+        with h5py.File(tmp_path / "b.gamut", "r+") as f:
+            change(f)
+        return exchange.open_study(tmp_path / "b.gamut").names(exchange.QUANTITIES)
+
+    # A copy states no order that nobody gave, and keeps what is stated.
+    def places(path):
+        with h5py.File(path) as f:
+            return {n: int(d.attrs["gamut_order"]) for n, d in f.items() if "gamut_order" in d.attrs}
+
+    with h5py.File(tmp_path / "a.gamut", "r+") as f:
+        f["mach"].attrs.create("gamut_order", np.int64(40))
+        del f["alpha"].attrs["gamut_order"]
+    want = places(tmp_path / "a.gamut")
+    a = exchange.open_study(tmp_path / "a.gamut")
+    a.create(tmp_path / "copy.gamut")
+    assert places(tmp_path / "copy.gamut") == want
+    assert exchange.open_study(tmp_path / "copy.gamut").text("version_id") == a.text("version_id")
+    mixed().create(tmp_path / "old.gamut", for_reader="3.0")
+    exchange.repack(tmp_path / "old.gamut", tmp_path / "new.gamut", for_reader="3.1")
+    assert places(tmp_path / "new.gamut") == {}
+    (tmp_path / "a.gamut").unlink()
+    mixed().create(tmp_path / "a.gamut")
+    # Without a place an object follows those that have one; equal places go by name.
+    assert listed(lambda f: f["mach"].attrs.__delitem__("gamut_order")) == ["Re", "alpha", "beta", "area", "mach"]
+    assert listed(lambda f: [f[n].attrs.create("gamut_order", 7, dtype="<i8") for n in ("mach", "alpha", "Re")]) == \
+        ["beta", "area", "Re", "alpha", "mach"]
+    last = np.int64(2**63 - 1)
+    assert listed(lambda f: [f["mach"].attrs.create("gamut_order", last), f["alpha"].attrs.__delitem__("gamut_order")]) \
+        == ["Re", "beta", "area", "mach", "alpha"]
+    for bad, rule in ((np.int64(-1), "X7"), (np.int32(1), "X4"), (1.0, "X4"), (np.bytes_("1"), "X4")):
+        with pytest.raises(ExchangeError) as e:
+            listed(lambda f: f["mach"].attrs.create("gamut_order", bad))
+        assert e.value.rule == rule
+
+
+def test_descriptions(tmp_path):
+    s = mixed()
+    words = "Positive nose up, about the quarter chord.\nGauge, not absolute: 0 Pa is the free stream. é"
+    for name in ("mach", "wing", "z", "first", "label_a", "zone_wing", "area"):
+        s.set_description(name, words)
+    s.set_display_name("mach", "M")
+    a = saved(s, tmp_path / "a.gamut")
+    assert all(a.description(n) == words for n in ("mach", "wing", "z", "first", "label_a", "zone_wing", "area"))
+    assert a.description("Re") is None and a.display_name("mach") == "M" and a.display_name("wing") is None
+    s.set_description("mach", None)
+    assert s.description("mach") is None and s.display_name("mach") == "M"
+    s.set_description("mach", "x" * 4096)
+    for bad in ("x" * 4097, "a\0b", ""):
+        with pytest.raises((ExchangeError, ValueError)):
+            s.set_description("mach", bad)
+    assert s.description("mach") == "x" * 4096
+    with pytest.raises(ExchangeError):
+        s.set_description("nothing", "x")
+    with pytest.raises(ExchangeError, match="from version 3.1"):
+        s.create(tmp_path / "old.gamut", for_reader="3.0")
+
+
+def test_a_revision_names_the_files_it_was_made_of(tmp_path):
+    a = saved(runs(1, 2), tmp_path / "a.gamut")
+    b1 = saved(runs(3), tmp_path / "b1.gamut")
+    b1.create_revision(runs(4), 2, tmp_path / "b2.gamut")
+    b2 = exchange.open_study(tmp_path / "b2.gamut")
+    a.create_revision(b2, 2, tmp_path / "m.gamut")
+    m = exchange.open_study(tmp_path / "m.gamut")
+    assert m.text("ancestor_version_ids") == a.text("version_id") and m.text("ancestor_row_counts") == "2"
+    assert m.text("added_version_ids").split("/") == [b2.text("version_id"), b1.text("version_id")]
+    # Results that somebody computed for the joined file fit the whole.
+    r = runs(3, cd=[0.5])
+    r.set_text("computed_from_version_id", b1.text("version_id"))
+    r = saved(r, tmp_path / "r.gamut")
+    told = m.add_results(r, 3, tmp_path / "m3.gamut", missing="not observed")
+    assert (told.values, told.repeated, told.compared) == (1, 1, 1)
+    m3 = exchange.open_study(tmp_path / "m3.gamut")
+    assert m3.text("added_version_ids").split("/") == [r.text("version_id"), b2.text("version_id"), b1.text("version_id")]
+    assert m3.text("ancestor_row_counts") == "4/2"
+    # A builder that was saved and goes in as it is counts as its file.
+    c = runs(9, cd=[0.1])
+    c.create(tmp_path / "c.gamut")
+    m3.create_revision(c, 4, tmp_path / "m4.gamut")
+    m4 = exchange.open_study(tmp_path / "m4.gamut")
+    assert m4.text("added_version_ids").split("/")[0] == exchange.open_study(tmp_path / "c.gamut").text("version_id")
+    # One that was never saved has no name to give.
+    m4.create_revision(runs(10, cd=[0.1]), 5, tmp_path / "m5.gamut")
+    assert exchange.open_study(tmp_path / "m5.gamut").text("added_version_ids") == m4.text("added_version_ids")
+
+
+def test_results_of_an_ancestor_are_for_the_rows_it_had(tmp_path):
+    a = saved(runs(1), tmp_path / "a.gamut")
+    a.create_revision(runs(2), 2, tmp_path / "b.gamut")
+    b = exchange.open_study(tmp_path / "b.gamut")
+
+    def results(*rows):
+        r = runs(*rows, cd=[0.5] * len(rows))
+        r.set_text("computed_from_version_id", a.text("version_id"))
+        return r
+
+    with pytest.raises(ExchangeError, match="has no row ID 2"):
+        b.add_results(results(2), 3, tmp_path / "no.gamut", missing="failed")
+    b.add_results(results(1), 3, tmp_path / "c.gamut", missing="failed")
+
+
+@pytest.mark.parametrize("change, rule", [
+    (lambda f: f.attrs.__delitem__("ancestor_row_counts"), "X10"),
+    (lambda f: f.attrs.create("ancestor_row_counts", np.bytes_("9")), "X10"),
+    (lambda f: f.attrs.create("ancestor_row_counts", np.bytes_("1/1")), "X10"),
+    (lambda f: f.attrs.create("ancestor_row_counts", np.bytes_("01")), "X10"),
+    (lambda f: f.attrs.create("ancestor_row_counts", np.bytes_("-1")), "X10"),
+    (lambda f: f.attrs.create("added_version_ids", np.bytes_("x")), "X10"),
+    (lambda f: f.attrs.create("added_version_ids", f.attrs["version_id"]), "X10"),
+    (lambda f: f.attrs.create("added_version_ids", f.attrs["ancestor_version_ids"]), "X10"),
+])
+def test_origin_is_checked(tmp_path, change, rule):
+    a = saved(runs(1), tmp_path / "a.gamut")
+    a.create_revision(saved(runs(2), tmp_path / "x.gamut"), 2, tmp_path / "b.gamut")
+    with h5py.File(tmp_path / "b.gamut", "r+") as f:
+        change(f)
+    assert refused(exchange.open_study, tmp_path / "b.gamut") == rule
+
+
+def model(path, describe=None):
+    s = exchange.new_study()
+    for name, bounds in (("mach", (4.0, 8.0)), ("alpha", (-5.0, 5.0))):
+        s.add_quantity(name, "1", np.empty(0))
+        s.declare_input(name, "condition", bounds)
+    s.add_quantity("cl", "1", np.empty(0))
+    if describe:
+        s.set_description("alpha", describe)
+    s.create_contract("m", 1, [Operation("o", "t", ["mach", "alpha"], {"cl": "cl"}, {})], path)
+    return exchange.open_contract(path)
+
+
+def query(mach, alpha, describe=None):
+    q = exchange.new_study()
+    q.set_text("file_id", "q")
+    q.set_revision(1)
+    q.set_rows(ids(*range(len(mach))))
+    q.add_quantity("mach", "1", np.array(mach, float))
+    q.add_quantity("alpha", "1", np.array(alpha, float))
+    if describe:
+        q.set_description("alpha", describe)
+    return q
+
+
+def test_a_request_outside_the_bounds_is_told(tmp_path, capsys):
+    m = model(tmp_path / "m.gamut")
+    inside = query([4, 8, 6], [-5, 0, 5])
+    assert m.prepare_request(inside, inside.rows(), "r", 1, strict=True).remarks() == []
+    q = query([4, 9, 12], [0, 0, -6])
+    told = m.prepare_request(q, q.rows(), "r", 1).remarks()
+    shown = capsys.readouterr().err
+    assert all(t in shown for t in told) and "the request \"r\" to the model \"m\"" in shown
+    assert len(told) == 2 and "mach is outside the model's bounds 4 to 8 in 2 of 3 requested rows, at 12" in told[0]
+    assert "alpha" in told[1] and "in 1 of 3" in told[1]
+    assert refused(m.prepare_request, q, q.rows(), "r", 1, strict=True) == "P2"
+    assert m.prepare_request(q, ids(0), "r", 1, strict=True).remarks() == []
+
+
+def test_a_query_made_for_something_else(tmp_path):
+    m = model(tmp_path / "m.gamut")
+    q = query([5, 6], [1, 1])
+    q.declare_input("mach", "condition", (3.0, 9.0))   # its own domain
+    q.add_quantity("beta", "1", np.array([5.0, 5.0]))
+    q.declare_input("beta", "condition")
+    q.add_constant("altitude", "m", np.array(30000.0))
+    q.add_quantity("cp", "1", np.array([1.0, 1.0]))   # a result, of no concern to the model
+    told = m.prepare_request(q, q.rows(), "r", 1).remarks()
+    assert told == ['the query has inputs or constants that the model does not know: "beta", "altitude"']
+    assert refused(m.prepare_request, q, q.rows(), "r", 1, strict=True) == "P2"
+
+
+def test_what_a_revision_says_of_itself(tmp_path, capfd):
+    def study(rows, bounds=None, description=None, cl="cl"):
+        s = runs(*rows)
+        s.declare_input("mach", "condition", bounds)
+        if description:
+            s.set_description(cl, description)
+        return s
+
+    a = saved(study((1,), (0.0, 1.0), "Wind axes."), tmp_path / "a.gamut")
+    # Between 1 and 3 nobody declared anything.
+    assert refused(a.create_revision, study((2,), (3.0, 4.0)), 2, tmp_path / "no.gamut") == "R3"
+    assert capfd.readouterr().err == ""
+    a.create_revision(study((2,), (0.5, 4.0)), 2, tmp_path / "b.gamut")
+    told = capfd.readouterr().err
+    assert 'b.gamut" was written' in told and "quantity/mach now has the limits 0 to 4; the base has 0 to 1" in told
+    assert 'the batch does not describe quantity/cl; the base\'s descriptions now cover its rows too' in told
+    a.create_revision(study((2,), (0.0, 1.0), "Wind axes."), 2, tmp_path / "c.gamut")
+    assert capfd.readouterr().err == ""
+    # Results that describe what the base does not.
+    b = saved(study((1,)), tmp_path / "d.gamut")
+    r = exchange.new_study()
+    r.set_rows(ids(1))
+    r.add_quantity("cl", "1", b.block("cl", ids(1))[0])
+    r.set_description("cl", "Wind axes.")
+    r.add_quantity("cd", "1", np.array([0.1]))
+    r.set_text("computed_from_version_id", b.text("version_id"))
+    b.add_results(r, 2, tmp_path / "e.gamut")
+    assert "quantity/cl is described in the results only" in capfd.readouterr().err
+    with pytest.raises(ExchangeError, match="cannot say what results were added to"):
+        b.add_results(r, 2, tmp_path / "no.gamut", for_reader="3.0")
+
+
+def test_a_study_names_what_it_was_made_from(tmp_path):
+    family = saved(runs(1), tmp_path / "family.gamut").text("version_id")
+    other = saved(runs(1), tmp_path / "other.gamut").text("version_id")
+
+    def sweep(row, *of):
+        s = runs(row)
+        s.set_text("derived_from_version_ids", "/".join(of))
+        return s
+
+    a = saved(sweep(1, family), tmp_path / "a.gamut")
+    assert a.text("derived_from_version_ids") == family
+    a.create_revision(sweep(2, other, family), 2, tmp_path / "b.gamut")
+    b = exchange.open_study(tmp_path / "b.gamut")
+    assert b.text("derived_from_version_ids") == f"{family}/{other}"
+    b.create(tmp_path / "copy.gamut")
+    assert exchange.open_study(tmp_path / "copy.gamut").text("derived_from_version_ids") == f"{family}/{other}"
+    assert refused(sweep(1, family).create, tmp_path / "no.gamut", for_reader="3.0") == "X2"
+    assert refused(sweep(1).set_text, "derived_from_version_ids", "family 3") == "X10"
+    # A results file is for one study's rows; a model names what it was trained on.
+    assert refused(sweep(1, family).set_text, "computed_from_version_id", family) == "X10"
+    s = exchange.new_study()
+    s.add_quantity("mach", "1", np.empty(0))
+    s.declare_input("mach", "condition", (0.0, 1.0))
+    s.add_quantity("cl", "1", np.empty(0))
+    ops = [Operation("o", "t", ["mach"], {"cl": "cl"}, {})]
+    s.set_text("derived_from_version_ids", family)
+    assert refused(s.create_contract, "m", 1, ops, tmp_path / "no.gamut") == "X2"
+    # A layout that was read from a revision leaves its past behind.
+    norows = exchange.new_study()
+    norows.add_quantity("mach", "1", np.empty(0))
+    norows.declare_input("mach", "condition", (0.0, 1.0))
+    norows.add_quantity("cl", "1", np.empty(0))
+    norows.create(tmp_path / "n.gamut")
+    with h5py.File(tmp_path / "n.gamut", "r+") as f:
+        f.attrs["revision"], f.attrs["parent_revision"] = np.int64(2), np.int64(1)
+        for name, value in (("ancestor_version_ids", other), ("ancestor_row_counts", "0"),
+                            ("added_version_ids", family), ("derived_from_version_ids", family)):
+            f.attrs.create(name, value, dtype=h5py.string_dtype("utf-8", len(value)))
+    exchange.open_study(tmp_path / "n.gamut").create_contract("m", 1, ops, tmp_path / "m.gamut")
+    exchange.open_contract(tmp_path / "m.gamut").layout().validate()
+
+
+def test_all_that_a_model_can_keep(tmp_path):
+    kept = {"none": None, "yes": True, "no": False, "n": -3, "x": 0.1, "nan": float("nan"), "text": "a\nb", "empty": "",
+            "words": ["mean", "std"], "nothing": [], "deep": {"flag": np.array([True, False]), "in": {"w": np.eye(2)},
+                                                             "void": {}}, "raw": np.arange(3, dtype=np.uint8),
+            "nine": np.zeros((1,) * 9)}
+    s = exchange.new_study()
+    s.add_quantity("mach", "1", np.empty(0))
+    s.declare_input("mach", "condition", (0.0, 1.0))
+    s.add_quantity("cl", "1", np.empty(0))
+    s.create_contract("m", 1, [Operation("o", "t", ["mach"], {"cl": "cl"}, kept)], tmp_path / "m.gamut")
+    back = exchange.open_contract(tmp_path / "m.gamut").numbers("o")
+
+    def same(a, b):
+        if isinstance(a, dict):
+            return type(b) is dict and a.keys() == b.keys() and all(same(a[k], b[k]) for k in a)
+        if isinstance(a, np.ndarray):
+            return a.dtype == b.dtype and np.array_equal(a, b)
+        return type(a) is type(b) and (a == b or a != a)
+
+    assert same(kept, back)
+    for bad in ((1, 2), [1], ["a", 1], np.float32(1), np.ones(2, np.float32), {1: 2}, 2**63):
+        with pytest.raises((TypeError, ValueError, OverflowError)):
+            s.create_contract("m", 1, [Operation("o", "t", ["mach"], {"cl": "cl"}, {"k": bad})], tmp_path / "no.gamut")
+
+
+def test_half_a_field_from_another_run(tmp_path):
+    def wall(p):
+        s = exchange.new_study()
+        s.add_support("wall", "m", np.arange(4), np.arange(4.0)[:, None])
+        s.set_rows(ids(1))
+        p = np.array([p], float)
+        s.add_typed_quantity("p", "Pa", p, support="wall",
+                             reasons=np.where(np.isnan(p), exchange.FAILED, 0).astype(np.uint8))
+        return s
+
+    nan = np.nan
+    a = saved(wall([1, 2, 3, nan]), tmp_path / "a.gamut")
+
+    def result(*p):
+        r = wall(p)
+        r.set_text("computed_from_version_id", a.text("version_id"))
+        return r
+
+    assert refused(a.add_results, result(nan, nan, nan, 9), 2, tmp_path / "no.gamut") == "R5"
+    assert refused(a.add_results, result(1, 2, nan, 9), 2, tmp_path / "no.gamut") == "R5"
+    assert refused(a.add_results, result(1, 2, 3.5, 9), 2, tmp_path / "no.gamut") == "R6"
+    assert a.add_results(result(1, 2, 3, 9), 2, tmp_path / "b.gamut").values == 1
+
+
+def test_a_velocity_from_two_runs(tmp_path):
+    nan = np.nan
+
+    def flow(**fields):
+        s = exchange.new_study()
+        s.add_support("wall", "m", np.arange(2), np.eye(2))
+        s.set_rows(ids(1, 2))
+        for name, v in fields.items():
+            v = np.array(v, float)
+            s.add_typed_quantity(name, "m/s", v, support="wall",
+                                 reasons=np.where(np.isnan(v), exchange.FAILED, 0).astype(np.uint8))
+            s.set_component(name, "velocity", {"u": "x", "v": "y"}[name])
+        return s
+
+    a = saved(flow(u=[[1, 2], [3, 4]], v=[[5, 6], [nan, nan]]), tmp_path / "a.gamut")
+    b = saved(flow(u=[[1, 2], [nan, nan]], v=[[5, 6], [nan, nan]]), tmp_path / "b.gamut")
+
+    def result(base, **fields):
+        r = flow(**fields)
+        r.set_text("computed_from_version_id", base.text("version_id"))
+        return r
+
+    v = [[5, 6], [7, 8]]
+    assert refused(a.add_results, result(a, v=v), 2, tmp_path / "no.gamut") == "R5"
+    assert refused(a.add_results, result(a, v=v, u=[[1, 2], [3, nan]]), 2, tmp_path / "no.gamut") == "R5"
+    assert refused(a.add_results, result(a, v=v, u=[[1, 2], [3, 9]]), 2, tmp_path / "no.gamut") == "R6"
+    assert a.add_results(result(a, v=v, u=[[1, 2], [3, 4]]), 2, tmp_path / "c.gamut").values == 2
+    # Nothing of the row is there yet.
+    assert b.add_results(result(b, v=v), 2, tmp_path / "d.gamut").values == 2
+    # A component that comes for the first time joins those that are there.
+    c = saved(flow(u=[[1, 2], [3, 4]]), tmp_path / "e.gamut")
+    assert refused(c.add_results, result(c, v=v), 2, tmp_path / "no.gamut") == "R5"
+    assert c.add_results(result(c, v=v, u=[[1, 2], [3, 4]]), 2, tmp_path / "f.gamut").values == 4
+
+
+def test_components_that_belong_to_no_common_vector(tmp_path):
+    def study(support, axis, rows, reasons, sites=1):
+        s = exchange.new_study()
+        for name, n in (("one", 1), ("two", 2)):
+            s.add_support(name, "m", np.arange(n), np.zeros((n, 2)))
+        s.set_rows(ids(*rows))
+        s.add_typed_quantity(axis, "m/s", np.where(reasons, np.nan, np.ones((len(rows), sites))), support=support,
+                             reasons=np.array(reasons, np.uint8))
+        s.set_component(axis, "velocity", axis)
+        return s
+
+    a = saved(study("one", "x", (1,), [[2]]), tmp_path / "a.gamut")
+    r = study("two", "y", (1,), [[0, 0]], 2)
+    assert refused(a.add_results, r, 2, tmp_path / "no.gamut", belong=True) == "X3"
+
+
+def test_an_order_that_has_no_place_left(tmp_path):
+    a = saved(runs(1), tmp_path / "a.gamut")
+    a.release()
+    with h5py.File(tmp_path / "a.gamut", "r+") as f:
+        f["cl"].attrs["gamut_order"] = np.int64(2**63 - 2)
+    a = exchange.open_study(tmp_path / "a.gamut")
+    r = exchange.new_study()
+    r.set_rows(ids(1))
+    for name in ("p", "q", "a"):
+        r.add_quantity(name, "1", np.ones(1))
+    r.set_text("computed_from_version_id", a.text("version_id"))
+    a.add_results(r, 2, tmp_path / "b.gamut")
+    with h5py.File(tmp_path / "b.gamut") as f:
+        assert [f[n].attrs.get("gamut_order") for n in ("p", "q", "a")] == [2**63 - 1, None, None]
+
+
+def test_an_integer_that_no_double_holds_is_outside(tmp_path):
+    big = 2**53
+    s = exchange.new_study()
+    s.add_typed_quantity("n", "1", np.empty(0, np.int64))
+    s.declare_input("n", "design", (0.0, float(big)))
+    s.add_quantity("cl", "1", np.empty(0))
+    s.create_contract("m", 1, [Operation("o", "t", ["n"], {"cl": "cl"}, {})], tmp_path / "m.gamut")
+    m = exchange.open_contract(tmp_path / "m.gamut")
+    for value, inside in ((big, True), (big + 1, False), (0, True), (-1, False), (2**63 - 1, False), (-2**63, False)):
+        q = exchange.new_study()
+        q.set_rows(ids(1))
+        q.add_typed_quantity("n", "1", np.array([value], np.int64))
+        q.create(tmp_path / "q.gamut")
+        told = m.prepare_request(exchange.open_study(tmp_path / "q.gamut"), ids(1), "r", 1).remarks()
+        assert (told == []) == inside and (inside or f"at {value} at the farthest" in told[0])
+        (tmp_path / "q.gamut").unlink()
+
+
+    big = 2**55
+    s.declare_input("n", "design", (0.0, float(big)))
+    s.create_contract("m", 1, [Operation("o", "t", ["n"], {"cl": "cl"}, {})], tmp_path / "big.gamut")
+    m = exchange.open_contract(tmp_path / "big.gamut")
+    q = exchange.new_study()
+    q.set_rows(ids(1, 2))
+    q.add_typed_quantity("n", "1", np.array([big + 1, big + 3], np.int64))
+    q.create(tmp_path / "q.gamut")
+    told = m.prepare_request(exchange.open_study(tmp_path / "q.gamut"), ids(1, 2), "r", 1).remarks()
+    assert f"at {big + 3} at the farthest" in told[0]
+
+
+def test_model_data_from_netcdf(tmp_path):
+    s = exchange.new_study()
+    s.add_quantity("mach", "1", np.empty(0))
+    s.declare_input("mach", "condition", (0.0, 1.0))
+    s.add_quantity("cl", "1", np.empty(0))
+    s.create_contract("m", 1, [Operation("o", "t", ["mach"], {"cl": "cl"}, {"w": np.arange(4.0)})], tmp_path / "w.gamut")
+    fill = 9.969209968386869e36
+    with h5py.File(tmp_path / "w.gamut", "r+") as f:
+        g = f["gamut_operators/o/data"]
+        scales = {k: v for k, v in g["w"].attrs.items()}
+        axis = next(n for n in g if n != "w")
+        del g["w"]
+        del g[axis]
+        d = g.create_dataset("w", data=np.arange(4.0), maxshape=(None,), fillvalue=fill)
+        d.attrs["_FillValue"] = np.array([fill])
+        z = g.create_dataset(axis, (4,), maxshape=(None,), dtype=">f4")
+        z.make_scale("This is a netCDF dimension but not a netCDF variable.         4")
+        d.dims[0].attach_scale(z)
+        assert scales
+    exchange.repack(tmp_path / "w.gamut", tmp_path / "r.gamut", complete=["gamut_operators/o/data/w"])
+    assert exchange.open_contract(tmp_path / "r.gamut").numbers("o")["w"].tolist() == [0, 1, 2, 3]
+
+
+def test_a_damaged_mesh_gives_no_part_of_itself(tmp_path):
+    s = exchange.new_study()
+    s.set_rows(ids(1))
+    s.add_changing_support("mesh", "m", ids(1), np.array([0, 4]), np.arange(4),
+                           np.array([[0, 0], [1, 0], [1, 1], [0, 1.0]]), np.array([0]))
+    s.set_changing_cells("mesh", np.array([0, 1]), np.array([0]), np.array([7], np.uint8), np.array([0, 4]), np.arange(4))
+    s.add_mesh_label("corner", "mesh", "sites", np.arange(4))
+    s.create(tmp_path / "good.gamut", compression=0)
+
+    def damaged(name, at, value):
+        shutil.copy(tmp_path / "good.gamut", tmp_path / "bad.gamut")
+        with h5py.File(tmp_path / "bad.gamut", "r+") as f:
+            f[name][at] = value
+        return exchange.open_study(tmp_path / "bad.gamut")
+
+    s = damaged("gamut_cell_offsets_mesh", 0, 1)
+    assert refused(s.geometry, "mesh", instance=1) == "X14"
+    s.release()
+    s = damaged("gamut_ids_mesh", 1, 0)
+    assert refused(s.mesh_label, "corner") == "X7"
+
+
+def test_another_origin_is_another_version(tmp_path):
+    first, second = (saved(runs(1), tmp_path / f"{n}.gamut").text("version_id") for n in "ab")
+    s = runs(1)
+    ids_ = []
+    for k, of in enumerate((first, first, second)):
+        s.set_text("derived_from_version_ids", of)
+        s.create(tmp_path / f"{k}.gamut")
+        ids_.append(exchange.open_study(tmp_path / f"{k}.gamut").text("version_id"))
+    assert ids_[0] == ids_[1] != ids_[2]
+
+
+def test_a_batch_that_has_versions_for_an_older_reader(tmp_path):
+    for k, (old, new) in enumerate(((True, False), (False, True))):
+        a, b = tmp_path / f"a{k}.gamut", tmp_path / f"b{k}.gamut"
+        runs(1).create(a, for_reader="3.0" if old else "3.1")
+        runs(2).create(b, for_reader="3.0" if new else "3.1")
+        exchange.open_study(a).create_revision(exchange.open_study(b), 2, tmp_path / f"c{k}.gamut", for_reader="3.0")
+        c = exchange.open_study(tmp_path / f"c{k}.gamut")
+        assert c.text("format_version") == "3.0" and c.rows().tolist() == [1, 2]
+
+
+def test_the_layout_of_a_model_is_another_file(tmp_path):
+    study = exchange.new_study()
+    study.add_quantity("mach", "1", np.empty(0))
+    study.declare_input("mach", "condition", (0.0, 1.0))
+    study.add_quantity("cl", "1", np.empty(0))
+    study.set_text("trained_on_version_ids", saved(runs(1), tmp_path / "t.gamut").text("version_id"))
+    study.create_contract("m", 1, [Operation("o", "t", ["mach"], {"cl": "cl"}, {})], tmp_path / "m.gamut")
+    m = exchange.open_contract(tmp_path / "m.gamut")
+    m.layout().create(tmp_path / "s.gamut")
+    s = exchange.open_study(tmp_path / "s.gamut")
+    assert s.text("version_id") not in (None, m.layout().text("version_id")) and s.text("file_id") != "m"
+    batch = exchange.new_study()
+    batch.set_rows(ids(1))
+    batch.add_quantity("mach", "1", np.array([0.5]))
+    batch.declare_input("mach", "condition", (0.0, 1.0))
+    batch.add_quantity("cl", "1", np.array([0.5]))
+    m.layout().create_revision(batch, 2, tmp_path / "grown.gamut")
+    grown = exchange.open_study(tmp_path / "grown.gamut")
+    assert grown.text("ancestor_version_ids") is None and grown.text("trained_on_version_ids") is None
+    # A model grows from no rows.
+    m.copy(tmp_path / "copy.gamut")
+    for name, value in (("added_version_ids", s.text("version_id")), ("ancestor_row_counts", "0")):
+        shutil.copy(tmp_path / "copy.gamut", tmp_path / "bad.gamut")
+        with h5py.File(tmp_path / "bad.gamut", "r+") as f:
+            f.attrs["parent_revision"] = np.int64(1)
+            f.attrs["revision"] = np.int64(2)
+            f.attrs.create(name, value, dtype=h5py.string_dtype("utf-8", len(value)))
+        assert refused(exchange.open_contract, tmp_path / "bad.gamut") == "X2"
+    assert exchange.open_contract(tmp_path / "copy.gamut").layout().text("version_id") == m.layout().text("version_id")
+
+
+def test_dictionaries_that_grew(tmp_path):
+    def solver(rows, words, codes):
+        s = runs(*rows)
+        s.add_row_label("solver", "categorical", words, np.array(codes, np.int32))
+        return s
+
+    a = saved(solver((1,), ["rans"], [0]), tmp_path / "a.gamut")
+    a.create_revision(solver((2,), ["rans", "les"], [1]), 2, tmp_path / "b.gamut")
+    b = exchange.open_study(tmp_path / "b.gamut")
+    # The old template still makes batches, and results of the first version still fit.
+    b.create_revision(solver((3,), ["rans"], [0]), 3, tmp_path / "c.gamut")
+    c = exchange.open_study(tmp_path / "c.gamut")
+    assert c.row_label("solver")[1] == ["rans", "les"] and c.row_label("solver")[2].tolist() == [0, 1, 0]
+    r = solver((1,), ["rans"], [0])
+    r.add_quantity("cd", "1", np.array([0.1]))
+    r.set_text("computed_from_version_id", a.text("version_id"))
+    assert c.add_results(r, 4, tmp_path / "d.gamut", missing="failed").compared == 2
+    assert refused(b.create_revision, solver((3,), ["les"], [0]), 3, tmp_path / "no.gamut") == "R3"
+    # A model that knows one of them answers for its rows.
+    s = exchange.new_study()
+    s.add_row_label("solver", "categorical", ["rans"], np.empty(0, np.int32))
+    s.add_quantity("cl", "1", np.empty(0))
+    s.create_contract("m", 1, [Operation("o", "t", ["solver"], {"cl": "cl"}, {})], tmp_path / "m.gamut")
+    m = exchange.open_contract(tmp_path / "m.gamut")
+    assert m.prepare_request(c, ids(3, 1), "r", 1).inputs().row_label("solver")[1:][0] == ["rans"]
+    with pytest.raises(ExchangeError, match="row ID 2 is \"les\""):
+        m.prepare_request(c, ids(2), "r", 1)
+
+
+def test_a_request_tells_other_descriptions(tmp_path):
+    m = model(tmp_path / "m.gamut", "positive nose up")
+    for words, told in ((None, 0), ("positive nose up", 0), ("positive nose down", 1)):
+        q = query([5], [1], words)
+        remarks = m.prepare_request(q, q.rows(), "r", 1).remarks()
+        assert len(remarks) == told and all("nose down" in r and "nose up" in r for r in remarks)
+    assert refused(m.prepare_request, q, q.rows(), "r", 1, strict=True) == "P2"
+
+
+def test_a_batch_can_widen_the_bounds(tmp_path):
+    def flights(row, mach, bounds):
+        s = exchange.new_study()
+        s.set_rows(ids(row))
+        s.add_quantity("mach", "1", np.array([mach]))
+        s.declare_input("mach", "condition", bounds)
+        s.add_quantity("cl", "1", np.array([0.5]))
+        return s
+
+    a = saved(flights(1, 5.0, (4.0, 8.0)), tmp_path / "a.gamut")
+    assert refused(a.create_revision, flights(2, 5.0, None), 2, tmp_path / "no.gamut") == "R3"
+    for k, (given, want) in enumerate((((4.5, 7.0), (4.0, 8.0)), ((4.5, 9.0), (4.0, 9.0)))):
+        a.create_revision(flights(2, 5.0, given), 2, tmp_path / f"w{k}.gamut")
+        assert exchange.open_study(tmp_path / f"w{k}.gamut").input("mach")[1] == want
+    a.create_revision(flights(2, 9.0, (4.0, 10.0)), 2, tmp_path / "b.gamut")
+    b = exchange.open_study(tmp_path / "b.gamut")
+    assert b.input("mach") == ("condition", (4.0, 10.0))
+    # Results that were computed for the first version still fit.
+    r = flights(1, 5.0, (4.0, 8.0))
+    r.add_quantity("cd", "1", np.array([0.1]))
+    r.set_text("computed_from_version_id", a.text("version_id"))
+    b.add_results(r, 3, tmp_path / "c.gamut", missing="failed")
+    assert exchange.open_study(tmp_path / "c.gamut").input("mach") == ("condition", (4.0, 10.0))
+    r = flights(1, 5.0, (4.0, 11.0))
+    r.set_text("computed_from_version_id", a.text("version_id"))
+    assert refused(b.add_results, r, 3, tmp_path / "no.gamut") == "R3"
+
+
+def test_an_input_can_have_an_uncertainty(tmp_path):
+    s = runs(1, 2, mach_std=[0.03, 0.03])
+    s.set_relation("mach_std", "mach", statistic="std")
+    s.create(tmp_path / "a.gamut")
+    assert exchange.open_study(tmp_path / "a.gamut").relation("mach_std") == {"of": "mach", "statistic": "std"}
+    assert refused(s.create, tmp_path / "old.gamut", for_reader="3.0") == "X3"
+    s = runs(1, 2, a=[1, 1])
+    assert refused(s.set_relation, "a", "mach", with_respect_to="mach") == "X3"
+
+
+def test_two_uncertainties_can_be_told_apart(tmp_path):
+    def study(first, second):
+        s = runs(1, 2, u=[1, 1], v=[2, 2])
+        s.set_relation("u", "cl", **first)
+        s.set_relation("v", "cl", **second)
+        return s
+
+    std, q = {"statistic": "std"}, {"statistic": "quantile", "q": 0.05}
+    for first, second in ((std, std), (q, q), ({**std, "method": "a"}, {**std, "method": "a"})):
+        with pytest.raises(ExchangeError, match="its own method"):
+            study(first, second)
+    # A derivative has no method, so two of them stay possible.
+    for k, (first, second) in enumerate(((std, q), (std, {**std, "method": "U95 / 2"}), (q, {**q, "q": 0.95}),
+                                         ({"with_respect_to": "mach"},) * 2)):
+        study(first, second).create(tmp_path / f"{k}.gamut")
+    # Files that have such a pair, as 3.0 allowed, can be read and written again.
+    with h5py.File(tmp_path / "1.gamut", "r+") as f:
+        del f["v"].attrs["gamut_method"]
+    exchange.repack(tmp_path / "1.gamut", tmp_path / "again.gamut")
+    exchange.open_study(tmp_path / "again.gamut").validate()
+
+
+def test_a_category_can_be_a_result(tmp_path):
+    s = runs(1, 2)
+    s.add_row_label("regime", "result", ["attached", "buffet"], np.array([0, 1], np.int32))
+    with pytest.raises(ExchangeError, match="from version 3.1"):
+        s.create(tmp_path / "old.gamut", for_reader="3.0")
+    a = saved(s, tmp_path / "a.gamut")
+    assert a.row_label("regime")[0] == "result"
+    # One found after the runs arrives like any other result.
+    base = saved(runs(1, 2), tmp_path / "b.gamut")
+
+    def late(rows, role):
+        r = exchange.new_study()
+        r.set_rows(ids(*rows))
+        r.set_text("computed_from_version_id", base.text("version_id"))
+        r.add_row_label("regime", role, ["attached", "buffet"], np.array([1, 0][:len(rows)], np.int32))
+        return r
+
+    told = base.add_results(late((2, 1), "result"), 2, tmp_path / "c.gamut")
+    assert told.compared == 0   # nothing but the row IDs says so
+    assert exchange.open_study(tmp_path / "c.gamut").row_label("regime")[2].tolist() == [0, 1]
+    assert refused(base.add_results, late((2, 1), "categorical"), 2, tmp_path / "no.gamut") == "R3"
+    assert refused(base.add_results, late((2,), "result"), 2, tmp_path / "no.gamut") == "R5"
+
+
+def test_a_shape_is_completed_whole_or_not(tmp_path):
+    sites, nan = ids(1, 2), np.nan
+
+    def shaped(x, y, base=None):
+        s = exchange.new_study()
+        s.set_rows(ids(1))
+        s.add_position_field_support("wing", "m", sites, "position", dimensions=2)
+        for axis, v in (("x", x), ("y", y)):
+            v = np.array([v], float)
+            s.add_typed_quantity(axis, "m", v, support="wing",
+                                 reasons=np.isnan(v).astype(np.uint8) * 2 if np.isnan(v).any() else None)
+            s.set_component(axis, "position", axis)
+        if base:
+            s.set_text("computed_from_version_id", base.text("version_id"))
+        return s
+
+    a = saved(shaped([0, 1], [nan, nan]), tmp_path / "a.gamut")
+    # Another run's heights, without the positions that would show it.
+    assert refused(a.add_results, shaped([nan, nan], [5, 6], a), 2, tmp_path / "no.gamut") == "R5"
+    assert refused(a.add_results, shaped([0, 1], [5, nan], a), 2, tmp_path / "no.gamut") == "R5"
+    assert refused(a.add_results, shaped([0, 2], [5, 6], a), 2, tmp_path / "no.gamut") == "R6"
+    a.add_results(shaped([0, 1], [5, 6], a), 2, tmp_path / "b.gamut")
+    assert exchange.open_study(tmp_path / "b.gamut").geometry("wing", row=1).points.tolist() == [[0, 5], [1, 6]]
+
+
+@pytest.mark.parametrize("name", ["mach", "who"])
+def test_damage_in_one_input_or_label_stops_that_one(tmp_path, name):
+    s = runs(1, 2)
+    s.add_row_label("who", "categorical", ["a", "b"], np.array([0, 1], np.int32))
+    s.create(tmp_path / "a.gamut")
+    with h5py.File(tmp_path / "a.gamut") as f:
+        chunk = f[name].id.get_chunk_info(0)
+    data = bytearray((tmp_path / "a.gamut").read_bytes())
+    data[chunk.byte_offset + 4] ^= 0xFF
+    (tmp_path / "b.gamut").write_bytes(data)
+    with exchange.open_study(tmp_path / "b.gamut") as b:
+        assert b.block("cl", b.rows())[0].tolist() == [1.0, 2.0]
+        read = (lambda: b.block("mach", b.rows())) if name == "mach" else (lambda: b.row_label("who"))
+        assert refused(read) == "V3"
+        assert refused(b.validate) == "V3"
+
+
+def test_another_writers_copy_keeps_its_version(tmp_path):
+    runs(1).create(tmp_path / "a.gamut")
+    with h5py.File(tmp_path / "a.gamut", "r+") as f:
+        del f.attrs["file_id"], f.attrs["revision"]
+        version = f.attrs["version_id"].decode()
+    exchange.repack(tmp_path / "a.gamut", tmp_path / "b.gamut")
+    b = exchange.open_study(tmp_path / "b.gamut")
+    assert (b.text("version_id"), b.text("file_id"), b.revision()) == (version, None, (None, None))
+
+
+def test_a_prediction_names_versions_that_can_be(tmp_path):
+    m, q = model(tmp_path / "m.gamut"), saved(query([5], [1]), tmp_path / "q.gamut")
+    request = m.prepare_request(q, q.rows(), "r", 1)
+    e, = request.expected()
+    request.publish(q.rows(), [exchange.Answer(e.result, e.units, e.dimensions, e.entities, np.array([0.5]))],
+                    tmp_path / "p.gamut")
+    for key, value in (("gamut_model_version_id", b"model"), ("gamut_query_version_id", None)):
+        shutil.copy(tmp_path / "p.gamut", tmp_path / "x.gamut")
+        with h5py.File(tmp_path / "x.gamut", "r+") as f:
+            f.attrs.create(key, np.bytes_(value or f.attrs["version_id"]))
+        assert refused(exchange.open_study, tmp_path / "x.gamut") == "X10"
+
+
+def test_a_second_week_of_runs(tmp_path):
+    def week(first, *angles):
+        r = exchange.new_runs(inputs={"angle": "degree"}, results={"cl": "1"}, first_row=first)
+        return r, [r.add_run({"angle": a, "cl": a / 10}) for a in angles]
+
+    one, rows = week(0, 1, 2)
+    assert rows == [0, 1]
+    one.create(tmp_path / "a.gamut")
+    two, rows = week(2, 3)
+    assert rows == [2]
+    with exchange.open_study(tmp_path / "a.gamut") as a, two.study() as batch:
+        a.create_revision(batch, 2, tmp_path / "b.gamut")
+    assert exchange.open_study(tmp_path / "b.gamut").rows().tolist() == [0, 1, 2]
+
+
+def test_complex_values_and_text_get_a_way_out():
+    s = runs(1)
+    with pytest.raises(TypeError, match="real and the imaginary part"):
+        s.add_typed_quantity("h", "1", np.array([1 + 2j]))
+    with pytest.raises(TypeError, match="categories of a label"):
+        s.add_typed_quantity("h", "1", np.array(["a"]))
+
+
+def test_chunks_leave_no_waste(tmp_path):
+    s = exchange.new_study()
+    s.set_rows(np.arange(10))
+    s.add_index_axis("k", 200_000)
+    s.add_typed_quantity("p", "Pa", np.zeros((10, 200_000), np.float32), ("k",))
+    s.create(tmp_path / "a.gamut", compression=0)
+    assert (tmp_path / "a.gamut").stat().st_size < 1.02 * (10 * 200_000 * 4 + 200_000 * 8)   # the values and the axis

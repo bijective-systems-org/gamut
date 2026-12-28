@@ -208,7 +208,7 @@ void test_capi_basics() {
   const double one = 1.0;
   const int64_t shape[] = {1};
   CHECK(gamut_tree_set_array(tree, "dense/bias", GAMUT_FLOAT64, &one, 1, 0, shape, &e) != 0);
-  CHECK(std::strcmp(e.message, "dense/bias: an array has 1 to 8 axes, and 0 were given") == 0);
+  CHECK(std::strcmp(e.message, "dense/bias: an array has 1 to 32 axes, and 0 were given") == 0);
   gamut_tree_free(tree);
 }
 

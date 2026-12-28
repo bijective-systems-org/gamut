@@ -70,14 +70,23 @@ void check_annotation(const Study& base, const Study& batch) {
        "computed_from_version_id");
 }
 
-// The revision has the base's display names.
-void check_displays(const Study& base, const Study& batch) {
-  const auto look = [](const auto& mine, const auto& theirs, auto path_of) {
+// The revision has the base's display names and descriptions.
+void check_displays(const Study& base, const Study& batch, std::vector<std::string>* told) {
+  std::string silent;
+  const auto look = [&](const auto& mine, const auto& theirs, auto path_of) {
     for (const auto& x : theirs) {
-      need(x.display.empty() || x.display == named(mine, x.name)->display, "R2",
-           path_of(x.name) + " has another display name in the batch than in the base, which the "
-                             "revision would drop",
-           path_of(x.name));
+      const Shown& base_has = named(mine, x.name)->shown;
+      const auto kept = [&](const std::string& given, const std::string& has, const char* what) {
+        need(given.empty() || given == has, "R2",
+             path_of(x.name) + " has another " + what + " in the batch than in the base, which the "
+                               "revision would drop",
+             path_of(x.name));
+      };
+      kept(x.shown.name, base_has.name, "display name");
+      kept(x.shown.description, base_has.description, "description");
+      if (x.shown.description.empty() && !base_has.description.empty()) {
+        silent += (silent.empty() ? "" : ", ") + path_of(x.name);
+      }
     }
   };
   look(base.supports, batch.supports, support_path);
@@ -86,6 +95,10 @@ void check_displays(const Study& base, const Study& batch) {
   look(base.correspondences, batch.correspondences, correspondence_path);
   look(base.labels, batch.labels, label_path);
   look(base.mesh_labels, batch.mesh_labels, mesh_label_path);
+  if (told != nullptr && !silent.empty()) {
+    told->push_back("the batch does not describe " + silent +
+                    "; the base's descriptions now cover its rows too");
+  }
 }
 
 void check_new_rows(const Study& base, const Study& batch) {
@@ -225,14 +238,14 @@ void append_mesh_codes(MeshLabel& out, const Array<std::int64_t>& in, const Supp
 }  // namespace
 
 Study compose_revision(const Study& base, const Study& batch, std::int64_t revision,
-                       Version version) {
+                       Version version, std::vector<std::string>* told) {
   validate(base);
   validate(batch);
   // A prediction's rows are those it was made for (SPEC.md section 8).
   need(!base.attribution && !batch.attribution, "P7",
        "a prediction is not revised; its rows and quantities are fixed by its attribution",
        "attribution");
-  const Metadata metadata = continued(base.metadata, revision);
+  const Metadata metadata = continued(base, batch, revision);
   check_annotation(base, batch);
   check_new_rows(base, batch);
 
@@ -243,7 +256,7 @@ Study compose_revision(const Study& base, const Study& batch, std::int64_t revis
   same_names(base.labels, batch.labels, label_path, "row label");
   same_names(base.mesh_labels, batch.mesh_labels, mesh_label_path, "mesh label");
   for (const RowLabel& l : base.labels) same_label(l, *batch.find_label(l.name), true);
-  check_displays(base, batch);
+  check_displays(base, batch, told);
   need(batch.generalisation_group == base.generalisation_group, "R3",
        "the batch's generalisation group is not the base's; both name the same group label, or "
        "neither names one",
@@ -277,7 +290,7 @@ Study compose_revision(const Study& base, const Study& batch, std::int64_t revis
   std::set<std::string> masked;
   for (const Quantity& q : base.quantities) {
     const Quantity& in = *batch.find_quantity(q.name);
-    same_quantity(q, in);
+    same_quantity(q, in, Bounds::Both);
     if (!q.reasons.empty() || !in.reasons.empty()) masked.insert(q.name);
   }
   // The two share every support, quantity and correspondence now, so the
@@ -287,7 +300,8 @@ Study compose_revision(const Study& base, const Study& batch, std::int64_t revis
   // positions and selections as planned: decided before it is built.
   Study next = base;
   // A base of version 3.0 can grow past its limits into a later version.
-  next.version = std::max(base.version, version);
+  // Its metadata has the version ids of either; writing it for 3.0 drops them.
+  next.version = std::max({base.version, batch.version, version});
   check_row_limits(next, rows, masked, counts);
   next.metadata = metadata;
   // It has other arrays than the base from here on.
@@ -310,7 +324,8 @@ Study compose_revision(const Study& base, const Study& batch, std::int64_t revis
   // share, after the base's; counted with the rows above.
   for (RowLabel& l : next.labels) {
     const std::vector<std::int64_t>& in = batch.find_label(l.name)->codes;
-    l.categories = batch.find_label(l.name)->categories;   // the base's, then any new ones
+    const std::vector<std::string>& theirs = batch.find_label(l.name)->categories;
+    if (theirs.size() > l.categories.size()) l.categories = theirs;   // the base's, then new ones
     l.codes.edit().insert(l.codes.edit().end(), in.begin(), in.end());
   }
   for (Quantity& q : next.quantities) {
@@ -318,6 +333,22 @@ Study compose_revision(const Study& base, const Study& batch, std::int64_t revis
     // which same_quantity found to be the batch's.
     if (q.association == Association::Constant) continue;
     const Quantity& in = *batch.find_quantity(q.name);
+    if (q.lower) {   // the rows of each were declared within its own
+      need(*in.lower <= *q.upper && *q.lower <= *in.upper, "R3",
+           quantity_path(q.name) + " has the limits " + shown(*in.lower) + " to " +
+               shown(*in.upper) + " in the batch and " + shown(*q.lower) + " to " +
+               shown(*q.upper) + " in the base, and neither covers what lies between; to state " +
+               "one range for both, declare the batch with limits that reach the base's",
+           quantity_path(q.name));
+      if (told != nullptr && (*in.lower < *q.lower || *in.upper > *q.upper)) {
+        told->push_back(quantity_path(q.name) + " now has the limits " +
+                        shown(std::min(*in.lower, *q.lower)) + " to " +
+                        shown(std::max(*in.upper, *q.upper)) + "; the base has " +
+                        shown(*q.lower) + " to " + shown(*q.upper));
+      }
+      if (*in.lower < *q.lower) q.lower = in.lower;
+      if (*in.upper > *q.upper) q.upper = in.upper;
+    }
     // The batch's values in the revision's site or cell order, each site or
     // cell with its whole block of fixed-axis values, which the two inputs
     // lay out alike; a row quantity as it is. Sites and cells follow their

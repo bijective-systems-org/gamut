@@ -1297,12 +1297,13 @@ end
 
 # --- model data and models ---------------------------------------------------------------
 
-function to_tree(numbers::AbstractDict)
+# `bytes`: whether UInt8 arrays are raw bytes, which only a gamut/2 contract holds.
+function to_tree(numbers::AbstractDict; bytes=false)
     out = Ref{Ptr{Cvoid}}(C_NULL)
     @mes gamut_tree_new (Ref{Ptr{Cvoid}},) out
     t = out[]
     try
-        fill_tree(t, "", numbers)
+        fill_tree(t, "", numbers, bytes)
     catch
         ccall(sym(:gamut_tree_free), Cvoid, (Ptr{Cvoid},), t)
         rethrow()
@@ -1318,7 +1319,10 @@ function one_key(k)
     return k
 end
 
-function fill_tree(t, prefix, d)
+function fill_tree(t, prefix, d, bytes)
+    # :scale and "scale" are two keys of a Dict and one of a file.
+    allunique(string(k) for k in keys(d)) ||
+        throw(GamutError("E8", "$(isempty(prefix) ? "the model data" : prefix) has a key twice, once as a Symbol"))
     for (k, v) in d
         one_key(k)
         key = isempty(prefix) ? string(k) : "$prefix/$k"
@@ -1334,7 +1338,7 @@ function fill_tree(t, prefix, d)
             @mes gamut_tree_set_string (Ptr{Cvoid}, Cstring, Cstring) t cs(key) cs(v)
         elseif v isa AbstractDict
             @mes gamut_tree_set_dict (Ptr{Cvoid}, Cstring) t cs(key)
-            fill_tree(t, key, v)
+            fill_tree(t, key, v, bytes)
         elseif v isa AbstractArray && eltype(v) <: AbstractString
             ndims(v) == 1 || throw(GamutError("E18", "$key: text is stored as one list of strings, " *
                                                      "not an array of $(ndims(v)) axes"))
@@ -1343,7 +1347,11 @@ function fill_tree(t, prefix, d)
                 @mes gamut_tree_set_strings (Ptr{Cvoid}, Cstring, Ptr{Ptr{UInt8}}, Int64) t cs(key) ptrs length(ptrs)
             end
         elseif v isa AbstractArray
+            bytes && !(eltype(v) <: Union{Bool,UInt8,Int32,Int64,Float64}) &&
+                throw(GamutError("", "$key: an array of Bool, UInt8, Int32, Int64 or Float64 is required, not " *
+                                     "$(typeof(v)); nothing is converted"))
             a = eltype(v) <: Bool ? Int8.(v) : eltype(v) <: Union{Int32,Int64,Float64} ? v :
+                bytes && eltype(v) <: UInt8 ? v :
                 eltype(v) <: Integer ? Int64.(v) :
                 throw(GamutError("E18", "$key: model data holds Bool, Int32, Int64 and Float64 arrays"))
             buf = c_order(a)
@@ -1380,7 +1388,7 @@ function from_tree(t, prefix="")
             out[k] = from_tree(t, key)
         else
             dtype, rank = Ref{Cint}(0), Ref{Cint}(0)
-            shape = zeros(Int64, 8)
+            shape = zeros(Int64, 32)
             @mes gamut_tree_array_info (Ptr{Cvoid}, Cstring, Ref{Cint}, Ref{Cint}, Ptr{Int64}, Cint) t cs(key) dtype rank shape length(shape)
             # uint8 is raw bytes, which only a gamut/2 contract's numbers hold.
             T = Dict(1 => UInt8, 2 => Int8, 3 => Int32, 4 => Int64, 6 => Float64)[dtype[]]

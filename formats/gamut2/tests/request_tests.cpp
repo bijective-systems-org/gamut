@@ -437,8 +437,9 @@ void test_declarations() {
   CHECK(prepared(declare(ex::kDesignRole, 0.0, 1000.0)) == "ok");
   CHECK(prepared(declare(ex::kDesignRole, std::nullopt, std::nullopt)) == "ok");
   CHECK(prepared(declare(ex::kConditionRole, std::nullopt, std::nullopt)) == "P2");
-  CHECK(prepared(declare(ex::kDesignRole, 0.0, 999.0)) == "P2");
-  CHECK(prepared(declare(ex::kDesignRole, -0.0, 1000.0)) == "P2");
+  // Its bounds are those of a study that can have been made for something else.
+  CHECK(prepared(declare(ex::kDesignRole, 0.0, 999.0)) == "ok");
+  CHECK(prepared(declare(ex::kDesignRole, -0.0, 1000.0)) == "ok");
   // Declarations a model's input does not carry are refused, never dropped.
   CHECK(prepared([](ex::Study& q) {
           item(q.quantities, "inflow").component = {"velocity", "x"};
@@ -449,7 +450,7 @@ void test_declarations() {
           r.of = "noise";
           r.statistic = ex::kStdStatistic;
           item(q.quantities, "load").relation = r;
-        }) == "P2");
+        }) == "ok");   // which a remark tells
 }
 
 void test_labels() {
@@ -1168,7 +1169,7 @@ void test_c_prediction() {
   // Read back: what the core makes of the same answers, the identity, and
   // the sources and bindings without the contract's numbers.
   CHECK(outcome([&] {
-          const ex::Study read = ex::read_study(path);
+          const ex::Study read = gamut_test::without_places(ex::read_study(path));
           // The versions of its sources, which their files gave them.
           ex::Study want = duct_prediction(r);
           want.attribution->model_version_id = read.attribution->model_version_id;

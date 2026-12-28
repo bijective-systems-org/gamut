@@ -289,25 +289,17 @@ std::size_t StoredStudy::support_at(const std::string& name) const {
   return i;
 }
 
-namespace {
-
-// An input that every read of its row depends on. A field with a role is as
-// large as a result, and checked like one, when it is read.
-bool row_input(const Quantity& q) {
-  return q.association == Association::Row && !q.role.empty();
-}
-
-}  // namespace
-
 void StoredStudy::use_rows() {
   if (all_) return;
-  rows_.run([&] {
-    check_rows(raw_.rows);
-    for (const RowLabel& l : raw_.labels) check_row_codes(l);
-    for (const Quantity& q : raw_.quantities) {
-      if (row_input(q) && q.axes.empty()) check_values(q, quantity_path(q.name));
-    }
-  });
+  rows_.run([&] { check_rows(raw_.rows); });
+}
+
+void StoredStudy::use_label(const std::string& name) {
+  if (all_) return;
+  use_rows();
+  std::size_t i = 0;
+  while (raw_.labels[i].name != name) ++i;   // decided with the declarations
+  labels_[i].run([&] { check_row_codes(raw_.labels[i]); });
 }
 
 void StoredStudy::use_support(std::size_t i) {
@@ -317,6 +309,7 @@ void StoredStudy::use_support(std::size_t i) {
   supports_[i].index.run([&] {
     const Support& s = raw_.supports[i];
     const std::string path = support_path(s.name);
+    if (s.group) use_label(*s.group);
     check_support_index(s);
     if (s.changing() && s.cells) check_cell_geometry(s);
     check_support_rows(s, raw_.rows.size());
@@ -361,7 +354,7 @@ void StoredStudy::decide_mesh_label(std::size_t i) {
   if (all_) return;
   const MeshLabel& l = raw_.mesh_labels[i];
   mesh_labels_[i].check();
-  use_support(support_at(l.support));
+  use_labeled(support_at(l.support), l.association == Association::Cell);
   mesh_labels_[i].run([&] {
     l.codes.each_block([&](std::size_t first, const std::int64_t* codes, std::size_t n) {
       check_mesh_codes(l, first, codes, n);
@@ -386,6 +379,12 @@ void StoredStudy::use_catalog(std::size_t i) {
   supports_[i].catalog.run([&] {
     for (std::size_t k = 0; k < supports_[i].instances.size(); ++k) use_instance_at(i, k, false);
   });
+}
+
+void StoredStudy::use_labeled(std::size_t i, bool cells) {
+  if (all_) return;
+  use_catalog(i);
+  if (cells) use_cells(i);
 }
 
 void StoredStudy::use_cells(std::size_t i) {
@@ -439,38 +438,6 @@ void StoredStudy::use_dimensions(std::size_t i) {
   });
 }
 
-void StoredStudy::use_row_inputs(const std::vector<std::size_t>& rows) {
-  if (all_) return;
-  for (std::size_t i = 0; i < raw_.quantities.size(); ++i) {
-    const Quantity& q = raw_.quantities[i];
-    if (!row_input(q) || q.axes.empty()) continue;
-    quantities_[i].check();
-    std::vector<bool>& done = row_inputs_[i];
-    if (done.empty()) done.assign(raw_.rows.size(), false);
-    const std::size_t width = raw_.rows.empty() ? 0 : q.values.size() / raw_.rows.size();
-    try {
-      q.values.visit([&](const auto& values) {
-        using T = typename std::decay_t<decltype(values)>::value_type;
-        Window<T> window(values);
-        for (const std::size_t r : rows) {
-          if (done[r]) continue;
-          // An input misses no value, so it has no codes.
-          const std::size_t part = Array<T>::kBlockBytes / sizeof(T);
-          for (std::size_t at = 0; at < width; at += part) {
-            const std::size_t n = std::min(part, width - at);
-            check_value_block(window.at(r * width + at, n), nullptr, r * width + at, n,
-                              quantity_path(q.name));
-          }
-          done[r] = true;
-        }
-      });
-    } catch (...) {
-      quantities_[i].fail(std::current_exception());
-      throw;
-    }
-  }
-}
-
 template <class T>
 void StoredStudy::check_read(std::size_t quantity, const T* values, const std::uint8_t* codes,
                              std::size_t first, std::size_t n) const {
@@ -496,7 +463,6 @@ std::size_t StoredStudy::read_block(const Quantity& q, const Block& b, T* values
         use_instance_at(s, static_cast<std::size_t>(raw_.supports[s].selectors[r]), false);
       }
     }
-    use_row_inputs(b.rows);
   }
   const std::size_t n = static_cast<std::size_t>(b.shape.size.values());
   if (n == 0) {
@@ -692,8 +658,12 @@ Study StoredStudy::study() {
   s.stored = shared_from_this();
   s.rows = guarded<std::int64_t>(raw_.rows, [this] { use_rows(); }, {}, &rows_);
   for (std::size_t i = 0; i < s.labels.size(); ++i) {
-    s.labels[i].codes =
-        guarded<std::int64_t>(raw_.labels[i].codes, [this] { use_rows(); }, {}, &labels_[i]);
+    s.labels[i].codes = guarded<std::int64_t>(
+        raw_.labels[i].codes, [this] { use_rows(); },
+        [this, i](std::size_t first, const std::int64_t* codes, std::size_t n) {
+          check_row_codes(raw_.labels[i], first, codes, n);
+        },
+        &labels_[i]);
   }
   for (std::size_t i = 0; i < s.supports.size(); ++i) {
     Support& out = s.supports[i];
@@ -724,8 +694,9 @@ Study StoredStudy::study() {
   }
   for (std::size_t i = 0; i < s.mesh_labels.size(); ++i) {
     const std::size_t support = support_at(raw_.mesh_labels[i].support);
+    const bool cell = raw_.mesh_labels[i].association == Association::Cell;
     s.mesh_labels[i].codes = guarded<std::int64_t>(
-        raw_.mesh_labels[i].codes, [this, support] { use_support(support); },
+        raw_.mesh_labels[i].codes, [this, support, cell] { use_labeled(support, cell); },
         [this, i](std::size_t first, const std::int64_t* codes, std::size_t n) {
           check_mesh_codes(raw_.mesh_labels[i], first, codes, n);
         },
@@ -743,14 +714,11 @@ Study StoredStudy::study() {
         guarded<std::int64_t>(raw_.correspondences[i].to_sites, before, {}, &pairs_[i]);
   }
   for (std::size_t i = 0; i < s.quantities.size(); ++i) {
-    // Read without a selection: every row, so every instance and input.
+    // Read without a selection: every row, so every instance.
     const auto before = [this, i] {
       use_dimensions(i);
       if (all_ || raw_.quantities[i].association == Association::Constant) return;
       if (!raw_.quantities[i].support.empty()) use_catalog(support_at(raw_.quantities[i].support));
-      std::vector<std::size_t> rows(raw_.rows.size());
-      std::iota(rows.begin(), rows.end(), std::size_t(0));
-      use_row_inputs(rows);
     };
     s.quantities[i].values = raw_.quantities[i].values.visit([&](const auto& values) {
       using T = typename std::decay_t<decltype(values)>::value_type;

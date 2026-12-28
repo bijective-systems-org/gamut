@@ -107,7 +107,7 @@ def test_exchange_guide(tmp_path, monkeypatch, capsys):
     page = (ROOT / "docs/guide/exchange.md").read_text(encoding="utf-8")
     monkeypatch.chdir(tmp_path)
     blocks = re.findall(r"^```python\n(.*?)^```", page, re.M | re.S)
-    short, writer, missing, reader, shapes = blocks
+    short, writer, meaning, missing, reader, shapes = blocks
     for block in (short, writer, reader, shapes):
         exec(block, {})  # The reader needs only the file, not the writer's variables.
     with gamut.exchange.open_study("sweep.gamut") as study:
@@ -117,10 +117,11 @@ def test_exchange_guide(tmp_path, monkeypatch, capsys):
     # The missing value's line, placed where the page says.
     create = '    notice = study.create("tunnel.nc")'
     assert create in writer
-    exec(writer.replace(create, textwrap.indent(missing, "    ") + create.replace("tunnel", "missing")), {})
+    exec(writer.replace(create, textwrap.indent(meaning + missing, "    ") + create.replace("tunnel", "missing")), {})
     with gamut.exchange.open_study("missing.nc") as study:
         values, reasons = study.block("cl", study.rows())
         assert values[0] == 0.44 and values[1] != values[1] and reasons.tolist() == [0, 2]
+        assert "nose" in study.description("wing") and study.input("angle")[1] == (-5.0, 15.0)
 
     from gamut import cli
     first = (ROOT / "docs/first-file.md").read_text(encoding="utf-8")

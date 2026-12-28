@@ -73,11 +73,17 @@ classdef Contract < handle
             %   rows of query (a gamutexchange.Study) whose int64 IDs rows
             %   holds, in that order, for a result identified as resultId,
             %   resultRevision. Nothing is computed. The request stays valid
-            %   after this contract and the query are released. Its remarks say
-            %   where the query differs from the contract in something the
-            %   request does not use; 'strict', true refuses such a query.
+            %   after this contract and the query are released. A query that
+            %   states another value of a constant than the contract, or
+            %   another support or axis of a result, is refused, unless
+            %   'model_values', true asks for the contract's. The remarks of the
+            %   request say what else to look at, such as inputs outside the
+            %   contract's bounds. They are also shown as a warning, and
+            %   'strict', true refuses them instead.
+            gamut_mex('notices');   % what the core tells is shown through this gateway
             r = gamutexchange.Request(gamutexchange_mex('prepare_request', c.Handle, ...
                 query.Handle, rows, resultId, resultRevision, struct(varargin{:})));
+            gamut_mex('notices');
         end
     end
 end

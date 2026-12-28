@@ -960,6 +960,7 @@ void check_instance_cells(const Support& s, std::size_t k) {
   Window<std::int64_t> sites(s.site_ids);
   std::vector<std::int64_t> scratch;
   check_cells_of(s, *s.cells, w, sites, k, support_path(s.name), scratch);
+  check_cell_ends(*s.cells, w, support_path(s.name));   // the first instance starts there
 }
 
 namespace {
@@ -1718,13 +1719,39 @@ void check_metadata(const Metadata& m, Version version) {
          "ancestor_version_ids");
     ids(m.ancestors, kMaxAncestors, "ancestor_version_ids");
   }
+  // A revision adds rows after those it has, so no ancestor had more than a
+  // later one (check_ancestor_rows compares the newest with the file).
+  need(m.ancestor_rows.size() == m.ancestors.size() &&
+           std::is_sorted(m.ancestor_rows.rbegin(), m.ancestor_rows.rend()) &&
+           (m.ancestor_rows.empty() || m.ancestor_rows.back() >= 0),
+       "X10",
+       "ancestor_row_counts gives the rows of each of the ancestor_version_ids, none more than the "
+       "one before it",
+       "ancestor_row_counts");
+  if (!m.added.empty()) {
+    need(m.parent_revision.has_value(), "X10",
+         "added_version_ids belong to a revision with a parent_revision", "added_version_ids");
+    ids(m.added, kMaxAncestors, "added_version_ids");
+    for (const std::string& a : m.added) {
+      need(std::find(m.ancestors.begin(), m.ancestors.end(), a) == m.ancestors.end(), "X10",
+           "added_version_ids names " + quoted(a) + ", one of the ancestor_version_ids",
+           "added_version_ids");
+    }
+  }
   ids(m.trained_on, kMaxTrainedOn, "trained_on_version_ids");
+  ids(m.derived_from, kMaxAncestors, "derived_from_version_ids");
   if (m.computed_from) {
+    need(m.derived_from.empty(), "X10",
+         "a file of results for another study's rows has computed_from_version_id and no "
+         "derived_from_version_ids",
+         "derived_from_version_ids");
     id(*m.computed_from, "computed_from_version_id");
     need(!m.file_id, "X10",
          "computed_from_version_id marks a file of results for another study's rows, which has "
          "no file_id of its own",
          "computed_from_version_id");
+    need(m.computed_from != m.version_id, "X10",
+         "computed_from_version_id names the file itself", "computed_from_version_id");
   }
   check_keyed_notes(m.keyed_notes, version);
 }
@@ -1830,9 +1857,22 @@ void check_attribution(const Study& study) {
   need(a.model_revision >= 1 && a.query_revision >= 1, "P7",
        "the model's and the query's revisions are 1 or more", path);
   check_distinct_sources(a.model_id, a.model_revision, a.query_id, a.query_revision, path);
+  // One version is one file, so the model, the query and the prediction differ.
+  const auto version = [&](const std::optional<std::string>& id, const char* key) {
+    if (!id) return;
+    need(canonical_uuid(*id), "X10",
+         std::string(key) + " is " + quoted(*id) + ", not a UUID in lower case with hyphens", key);
+    need(id != study.metadata.version_id, "X10", std::string(key) + " names the file itself", key);
+  };
+  version(a.model_version_id, "gamut_model_version_id");
+  version(a.query_version_id, "gamut_query_version_id");
+  need(!a.model_version_id || a.model_version_id != a.query_version_id, "X10",
+       "gamut_model_version_id and gamut_query_version_id name one file", "gamut_query_version_id");
   const Metadata& m = study.metadata;
   need(m.file_id && m.revision && !m.parent_revision && !m.note && !m.has_description(), "P7",
        "a prediction has its own file_id and revision, no parent, note or description", path);
+  need(m.derived_from.empty(), "P7",
+       "a prediction names its model and its query and no other files it was made from", path);
   need(m.keyed_notes.empty(), "P7",
        "a prediction carries no keyed notes; its attribution fixes what it holds", path);
   need(!study.rows.empty(), "P7", "a prediction needs at least one requested row", path);
@@ -2036,11 +2076,35 @@ bool plain_text(const std::string& text) {
   return true;
 }
 
-void check_display(const std::string& display, const std::string& path) {
-  need(display.size() <= kMaxDisplayBytes && plain_text(display), "X3",
+void check_shown(const Shown& shown, const std::string& path) {
+  need(shown.name.size() <= kMaxDisplayBytes && plain_text(shown.name), "X3",
        path + ": a display name is 1 to " + std::to_string(kMaxDisplayBytes) +
            " bytes of UTF-8 without control characters",
        path);
+  need(shown.description.size() <= kMaxDescriptionBytes &&
+           internal::valid_utf8(shown.description) &&
+           shown.description.find('\0') == std::string::npos,
+       "X3",
+       path + ": a description is 1 to " + std::to_string(kMaxDescriptionBytes) +
+           " bytes of UTF-8 without NUL",
+       path);
+}
+
+std::optional<std::int64_t> whole_number(const std::string& text) {
+  if (text.empty() || text.size() > 19 || (text[0] == '0' && text.size() > 1)) return std::nullopt;
+  std::uint64_t n = 0;   // 19 digits fit
+  for (const char c : text) {
+    if (c < '0' || c > '9') return std::nullopt;
+    n = 10 * n + static_cast<std::uint64_t>(c - '0');
+  }
+  if (n > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())) return std::nullopt;
+  return static_cast<std::int64_t>(n);
+}
+
+std::string join_counts(const std::vector<std::int64_t>& counts) {
+  std::vector<std::string> given;
+  for (const std::int64_t n : counts) given.push_back(std::to_string(n));
+  return join_names(given);
 }
 
 bool canonical_uuid(const std::string& id) {
@@ -2332,20 +2396,24 @@ void check_row_label(const RowLabel& l, std::size_t rows) {
 }
 
 void check_row_codes(const RowLabel& l) {
-  const std::string path = label_path(l.name);
   l.codes.each_block([&](std::size_t first, const std::int64_t* codes, std::size_t n) {
-    check_codes_in(codes, first, n, l.categories.size(), path, "row");
+    check_row_codes(l, first, codes, n);
   });
+}
+
+void check_row_codes(const RowLabel& l, std::size_t first, const std::int64_t* codes,
+                     std::size_t n) {
+  check_codes_in(codes, first, n, l.categories.size(), label_path(l.name), "row");
 }
 
 void check_row_label_declared(const RowLabel& l, std::size_t rows) {
   const std::string path = label_path(l.name);
   check_name(l.name, path);
   need(l.role == kGroupRole || l.role == kCategoricalRole || l.role == kSplitRole ||
-           l.role == kStatusRole,
+           l.role == kStatusRole || l.role == kResultRole,
        "X2",
        path + ": the role " + named_text(l.role) +
-           " is not \"group\", \"categorical\", \"split\" or \"status\"",
+           " is not \"group\", \"categorical\", \"split\", \"status\" or \"result\"",
        path);
   check_code_dtype(l.dtype, path, "a row label");
   need(!l.categories.empty(), "X7",
@@ -2484,9 +2552,11 @@ void check_relation_declared(const Study& study, const Quantity& q) {
        path + ": of names the constant " + quoted(of->name) +
            "; a relation describes a result, a scalar, array, node or cell quantity",
        path);
-  need(of->role.empty(), "X3",
+  need(of->role.empty() || (!r.statistic.empty() && study.version != Version::V3_0), "X3",
        path + ": of names " + quoted(of->name) +
-           ", which declares an input role; a relation describes a result",
+           (r.statistic.empty() ? ", which declares an input role; a derivative is one of a result"
+                                : ", which declares an input role; from version 3.1 on gamut/2 "
+                                  "describes the uncertainty of an input"),
        path);
   need(of->relation.empty(), "X3",
        path + ": of names " + quoted(of->name) +
@@ -2529,6 +2599,16 @@ void set_relation(Study& study, const std::string& quantity, Relation relation) 
   std::swap(q.relation, relation);
   try {
     check_relations(study);
+    // A file may hold two that say the same of themselves. A study that is
+    // being built should not: nobody could tell which is which.
+    const Relation& r = q.relation;
+    for (const Quantity& o : study.quantities) {
+      need(r.statistic.empty() || o.name == q.name || !(o.relation == r), "",
+           quantity_path(q.name) + " and " + quoted(o.name) + " are both the " +
+               (r.q ? "quantile " + format_f64(*r.q) : std::string("standard deviation")) + " of " +
+               quoted(r.of) + "; give each its own method, which says how it was obtained",
+           quantity_path(q.name));
+    }
   } catch (...) {
     std::swap(q.relation, relation);
     throw;
@@ -3030,37 +3110,39 @@ void check_unused(const Study& study, const std::string& name, const std::string
 
 void check_declarations(const Study& study) {
   check_metadata(study.metadata, study.version);
+  need(study.metadata.ancestor_rows.empty() ||
+           study.metadata.ancestor_rows.front() <= static_cast<std::int64_t>(study.rows.size()),
+       "X10", "ancestor_row_counts names more rows than the file has", "ancestor_row_counts");
   std::set<std::string> names;
-  const auto claim = [&](const std::string& name, const std::string& display,
-                         const std::string& path) {
-    check_display(display, path);
+  const auto claim = [&](const std::string& name, const Shown& shown, const std::string& path) {
+    check_shown(shown, path);
     need(names.insert(name).second, "X3",
          quoted(name) + " names more than one support, axis, quantity, correspondence or label",
          path);
   };
   for (const Support& s : study.supports) {
     check_support_declared(s);
-    claim(s.name, s.display, support_path(s.name));
+    claim(s.name, s.shown, support_path(s.name));
   }
   for (const Axis& a : study.axes) {
     check_axis_declared(a);
-    claim(a.name, a.display, axis_path(a.name));
+    claim(a.name, a.shown, axis_path(a.name));
   }
   for (const Quantity& q : study.quantities) {
     check_quantity_declared(study, q);
-    claim(q.name, q.display, quantity_path(q.name));
+    claim(q.name, q.shown, quantity_path(q.name));
   }
   for (const Correspondence& c : study.correspondences) {
     check_correspondence_declared(study, c);
-    claim(c.name, c.display, correspondence_path(c.name));
+    claim(c.name, c.shown, correspondence_path(c.name));
   }
   for (const RowLabel& l : study.labels) {
     check_row_label_declared(l, study.rows.size());
-    claim(l.name, l.display, label_path(l.name));
+    claim(l.name, l.shown, label_path(l.name));
   }
   for (const MeshLabel& l : study.mesh_labels) {
     check_mesh_label_declared(study, l);
-    claim(l.name, l.display, mesh_label_path(l.name));
+    claim(l.name, l.shown, mesh_label_path(l.name));
   }
   check_links_declared(study);
   // Every quantity is in the study, so each relation is decided against all
@@ -3156,12 +3238,16 @@ void check_unmarked_kind(const Support& s) {
 
 void check_unmarked(const Study& study) {
   const Metadata& m = study.metadata;
-  need(!m.version_id && m.ancestors.empty() && !m.computed_from && m.trained_on.empty(), "X2",
+  need(!m.version_id && m.ancestors.empty() && m.added.empty() && !m.computed_from &&
+           m.trained_on.empty() && m.derived_from.empty(),
+       "X2",
        "an unmarked file has no version ids; gamut/2 has them from version 3.1 on",
        "version_id");
-  const auto display = [](const std::string& given, const std::string& path) {
-    need(given.empty(), "X2",
-         path + " has a display name, which gamut/2 has from version 3.1 on", path);
+  const auto display = [](const Shown& given, const std::string& path) {
+    need(given.name.empty() && given.description.empty(), "X2",
+         path + " has a " + (given.name.empty() ? "description" : "display name") +
+             ", which gamut/2 has from version 3.1 on",
+         path);
   };
   check_count(study.rows.size(), kMaxRows, "rows");
   check_count(study.supports.size(), kMaxSupports, "supports");
@@ -3172,7 +3258,7 @@ void check_unmarked(const Study& study) {
   check_count(study.mesh_labels.size(), kMaxMeshLabels, "mesh labels");
   for (const Support& s : study.supports) {
     const std::string path = support_path(s.name);
-    display(s.display, path);
+    display(s.shown, path);
     check_unmarked_kind(s);
     if (s.changing()) {
       check_unmarked_counts(changing_counts(s), path);
@@ -3188,25 +3274,28 @@ void check_unmarked(const Study& study) {
   }
   for (const Axis& a : study.axes) {
     const std::string path = axis_path(a.name);
-    display(a.display, path);
+    display(a.shown, path);
     check_count(a.size(), a.kind == AxisKind::Labels ? kMaxLabels : kMaxAxisLength,
                 "positions of " + path);
     check_unmarked_labels(a.labels, path);
   }
   for (const RowLabel& l : study.labels) {
-    display(l.display, label_path(l.name));
+    display(l.shown, label_path(l.name));
+    need(l.role != kResultRole, "X2",
+         label_path(l.name) + " has the role \"result\", which gamut/2 has from version 3.1 on",
+         label_path(l.name));
     check_unmarked_labels(l.categories, label_path(l.name));
   }
   for (const MeshLabel& l : study.mesh_labels) {
-    display(l.display, mesh_label_path(l.name));
+    display(l.shown, mesh_label_path(l.name));
     check_unmarked_labels(l.categories, mesh_label_path(l.name));
   }
   for (const Correspondence& c : study.correspondences) {
-    display(c.display, correspondence_path(c.name));
+    display(c.shown, correspondence_path(c.name));
     check_count(c.from_sites.size(), kMaxSites, "pairs of " + correspondence_path(c.name));
   }
   for (const Quantity& q : study.quantities) {
-    display(q.display, quantity_path(q.name));
+    display(q.shown, quantity_path(q.name));
     check_size(shape_of(study, q), quantity_path(q.name), Version::V3_0);
     need(q.role.empty() || q.association == Association::Row, "X2",
          quantity_path(q.name) + " is a field with an input role, which gamut/2 has from version "

@@ -83,6 +83,8 @@ extern "C" {
  * label or label axis, and its NUL.  A file of version 3.0 holds none longer
  * than a name. */
 #define GAMUT_EXCHANGE_DISPLAY_SIZE 1025
+/* Of a description. */
+#define GAMUT_EXCHANGE_DESCRIPTION_SIZE 4097
 #define GAMUT_EXCHANGE_CATEGORY_SIZE 4097
 /* Enough bytes for any metadata string and its NUL. */
 #define GAMUT_EXCHANGE_TEXT_SIZE 65536
@@ -165,9 +167,11 @@ GAMUT_API const char* gamut_exchange_format(void);
  * memory       the bytes that values read from a file may take together,
  *              half of the computer's memory by default.  A file of version
  *              3.0 has limits of its own instead
- * strict       "1": gamut_exchange_prepare_request_with refuses a query that
- *              differs from the contract in something the request does not
- *              use; "0", the default, reports it */
+ * model_values "1": gamut_exchange_prepare_request_with takes the contract's
+ *              constants, and the supports and axes of results, where the query
+ *              states others; "0", the default, refuses such a query (P2)
+ * strict       "1": it also refuses whatever else it would remark on, such as
+ *              an input outside its bounds; "0", the default, tells it */
 typedef struct gamut_exchange_options gamut_exchange_options;
 GAMUT_API int gamut_exchange_options_new(gamut_exchange_options** out, gamut_error* err);
 GAMUT_API int gamut_exchange_options_set(gamut_exchange_options* o, const char* key,
@@ -229,7 +233,9 @@ GAMUT_API void gamut_exchange_release(gamut_exchange* s);
 /* key: "file_id" (1 to 255 bytes), "references" (1 to 65488 bytes),
  * "title", "license", "source", "note" or "marking" (1 to 65496 bytes
  * each), or "computed_from_version_id", which marks a study without file_id
- * as results for the rows of the study of that version id (SPEC.md 6.4), or,
+ * as results for the rows of the study of that version id (SPEC.md 6.4), or
+ * "derived_from_version_ids", the version ids of the files that a study was
+ * made from, such as the family of shapes of a sweep, joined by "/", or,
  * on the layout of a model, "trained_on_version_ids", the version ids of the
  * studies it was trained on, joined by "/"; value NULL removes it.
  *
@@ -247,6 +253,16 @@ GAMUT_API int gamut_exchange_set_display_name(gamut_exchange* s, const char* nam
 GAMUT_API int gamut_exchange_display_name(const gamut_exchange* s, const char* name, char* display,
                                           size_t display_size, size_t* length, int* present,
                                           gamut_error* err);
+/* What the same objects are, in words, 1 to 4096 bytes of UTF-8: a sign
+ * convention, the reference of a pressure, a coordinate frame, what an
+ * average or a standard deviation was taken over.  A request compares those
+ * of the model and the query (gamut_exchange_request_remarks).  NULL removes
+ * one.  Otherwise as for a display name. */
+GAMUT_API int gamut_exchange_set_description(gamut_exchange* s, const char* name,
+                                             const char* description, gamut_error* err);
+GAMUT_API int gamut_exchange_description(const gamut_exchange* s, const char* name,
+                                         char* description, size_t size, size_t* length,
+                                         int* present, gamut_error* err);
 /* A public note has a key and one value. kind selects the member to
  * read. TEXT takes a non-NULL string, which may be empty. The other
  * members are ignored. A key never sets file metadata such as marking. */
@@ -940,15 +956,22 @@ GAMUT_API int gamut_exchange_create_revision_with(const gamut_exchange* base,
  * another category of base's status label; NULL and 0 for none.  Look at the
  * status of the rows filled in: a row can still say it failed.
  *
+ * A new row label has the role "result" and every row of base (R5).  A row
+ * whose shape base has in part, on a support whose positions are fields, is
+ * completed by a results file that gives all of its positions (R5).
+ *
  * *added is the number of values base did not have, *repeated that of the
- * values given again. */
+ * values given again, and *compared that of the inputs and row labels
+ * (other than of the roles status and result) that both hold, which agree. With none compared, only the row IDs say that a
+ * result is in its row. */
 GAMUT_API int gamut_exchange_add_results(const gamut_exchange* base,
                                          const gamut_exchange* results, int64_t revision,
                                          const char* path, int belong, int missing_reason,
                                          const int64_t* status_rows,
                                          const char* const* status_categories, int64_t n_status,
                                          const gamut_exchange_options* options, int64_t* added,
-                                         int64_t* repeated, gamut_error* err);
+                                         int64_t* repeated, int64_t* compared,
+                                         gamut_error* err);
 
 /* --- Repacking (SPEC.md section 3.3) -------------------------------------
  * Reads the study or model at from, checks every value and writes it again
@@ -967,8 +990,9 @@ GAMUT_API int gamut_exchange_repack(const char* from, const char* to,
                                     const gamut_exchange_options* options, gamut_error* err);
 
 /* --- Inspecting -----------------------------------------------------------
- * Collections are indexed from 0; a study read from a file lists each in
- * byte order of the names. */
+ * Collections are indexed from 0, in the order in which the producer added
+ * their members.  A file of version 3.0 does not hold that order, and lists
+ * them in byte order of the names. */
 
 GAMUT_API int gamut_exchange_count(const gamut_exchange* s, int what, int64_t* n,
                                    gamut_error* err);
@@ -978,7 +1002,9 @@ GAMUT_API int gamut_exchange_find(const gamut_exchange* s, int what, const char*
 /* *present is 1 when the key is set; *length is its length in bytes
  * without the NUL (0 when absent).  Beside the keys of
  * gamut_exchange_set_text: "format_version", "3.0" or "3.1"; "version_id",
- * the id the library gave the file (SPEC.md 2.4.1); "ancestor_version_ids",
+ * the id the library gave the file (SPEC.md 2.4.1); "added_version_ids", of
+ * the files whose rows or results went into a revision; "ancestor_row_counts";
+ * "ancestor_version_ids",
  * those of the versions it grew from, the newest first, joined by "/"; and
  * in a prediction "model_version_id" and "query_version_id", of a source
  * that has one. */
@@ -1479,13 +1505,15 @@ GAMUT_API int gamut_exchange_prepare_request_with(const gamut_exchange_contract*
                                                   const char* result_id, int64_t result_revision,
                                                   const gamut_exchange_options* options,
                                                   gamut_exchange_request** out, gamut_error* err);
-/* Remark k of the request, from 0, or NULL after the last: a sentence about
- * something the query says that the request does not use.  First come the
- * differences, which the option strict refuses (P2): a constant with another
- * value in the query, or a support or axis that only results use and that is
- * another in the query.  Then how many of the requested rows have each
- * category of the query's status label, if it has one.  The text belongs to
- * r. */
+/* Remark k of the request, from 0, or NULL after the last, a sentence each.
+ * First what the option model_values accepted: a constant, or a support or axis
+ * that only results use, that is another in the query.  Then what the option
+ * strict refuses (P2): an input outside its bounds, a reference shape or a
+ * description that is another in the query.  Last how many of the requested
+ * rows have each category of the query's status label, if it has one.
+ * All but the last are also given to the function of
+ * gamut_set_marking_notice, by default on standard error, when the request is
+ * made.  The text belongs to r. */
 GAMUT_API const char* gamut_exchange_request_remark(const gamut_exchange_request* r, int64_t k);
 /* On success *out and everything it points to belong to r.  They are
  * read-only and valid until r is released. */

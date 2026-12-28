@@ -128,8 +128,10 @@ inline const char* role_name(int role) {
 // for_reader "3.1" or "3.0" is the version to write; compression 0 to 9 and
 // shuffle how; check "as_read", the default, checks each value before it is
 // returned, and "all" reads and checks a whole file as it opens; memory bounds the bytes
-// that values read may take together; strict refuses a query that differs
-// from its contract in something a request does not use.
+// that values read may take together; model_values takes the contract's
+// constants, and the supports and axes of results, where a query states
+// others, which is refused without it; strict refuses whatever else a request
+// would remark on, such as an input outside its bounds.
 struct Options {
   std::optional<std::string> for_reader{};
   std::optional<int> compression{};
@@ -137,6 +139,7 @@ struct Options {
   std::optional<std::string> check{};
   std::optional<int64_t> memory{};
   bool strict = false;
+  bool model_values = false;
 };
 
 namespace detail {
@@ -153,6 +156,7 @@ class Given {
       if (o.check) set("check", *o.check);
       if (o.memory) set("memory", std::to_string(*o.memory));
       if (o.strict) set("strict", "1");
+      if (o.model_values) set("model_values", "1");
     } catch (...) {
       gamut_exchange_options_release(o_);
       throw;
@@ -322,6 +326,9 @@ struct Geometry {
 // and was given again, and the notice after publication.
 struct Added {
   int64_t values = 0, repeated = 0;
+  // Inputs and row labels that both hold and that agree.  With none, only the
+  // row IDs say that a result is in its row.
+  int64_t compared = 0;
   std::string notice;
 };
 
@@ -434,6 +441,13 @@ class NumbersView {
     detail::check(gamut_tree_strings(t_, key.c_str(), &s.s, &e), e);
     return s.take().at(0);
   }
+  std::vector<std::string> get_strings(const std::string& key) const {
+    need(key, GAMUT_TREE_STRINGS);
+    gamut_error e{};
+    gamut::detail::Strings s;
+    detail::check(gamut_tree_strings(t_, key.c_str(), &s.s, &e), e);
+    return s.take();
+  }
   // An array as stored: T is its element type exactly (double, int64_t,
   // int32_t, int8_t for booleans, uint8_t for raw bytes).
   template <class T>
@@ -513,6 +527,16 @@ class Numbers : public NumbersView {
     detail::check(gamut_tree_set_string(handle(), detail::text(key, "the key"),
                                         detail::text(value, key.c_str()), &e), e);
   }
+  void set_strings(const std::string& key, const std::vector<std::string>& values) {
+    gamut_error e{};
+    const std::vector<const char*> items = detail::texts(values, key.c_str());
+    detail::check(gamut_tree_set_strings(handle(), detail::text(key, "the key"), items.data(),
+                                         detail::count(items.size()), &e), e);
+  }
+  void set_null(const std::string& key) {
+    gamut_error e{};
+    detail::check(gamut_tree_set_null(handle(), detail::text(key, "the key"), &e), e);
+  }
   void set_dict(const std::string& key) {
     gamut_error e{};
     detail::check(gamut_tree_set_dict(handle(), detail::text(key, "the key"), &e), e);
@@ -581,7 +605,8 @@ class StudyView {
   // --- reading ---------------------------------------------------------------
 
   // file_id, title, license, source, references, note, marking,
-  // computed_from_version_id or trained_on_version_ids; format_version,
+  // computed_from_version_id, derived_from_version_ids or
+  // trained_on_version_ids; format_version,
   // version_id, ancestor_version_ids, created and writer; in a prediction
   // model_version_id and query_version_id.
   std::optional<std::string> text(const std::string& key) const {
@@ -602,6 +627,17 @@ class StudyView {
     int present = 0;
     gamut_error e{};
     detail::check(gamut_exchange_display_name(s_, detail::text(name, "the name"), shown, sizeof shown, &length,
+                                              &present, &e), e);
+    return present ? std::optional<std::string>(std::string(shown, length)) : std::nullopt;
+  }
+  // What the object is, in words, if the producer says: a sign convention, a
+  // reference, a coordinate frame.
+  std::optional<std::string> description(const std::string& name) const {
+    char shown[GAMUT_EXCHANGE_DESCRIPTION_SIZE] = "";
+    size_t length = 0;
+    int present = 0;
+    gamut_error e{};
+    detail::check(gamut_exchange_description(s_, detail::text(name, "the name"), shown, sizeof shown, &length,
                                               &present, &e), e);
     return present ? std::optional<std::string>(std::string(shown, length)) : std::nullopt;
   }
@@ -1186,7 +1222,7 @@ class StudyView {
     detail::check(gamut_exchange_add_results(s_, results.s_, revision, detail::text(path, "the path"),
                                              belong ? 1 : 0, missing_reason, rows.data(), categories.data(),
                                              detail::count(rows.size()), given.get(), &out.values, &out.repeated,
-                                             &e), e);
+                                             &out.compared, &e), e);
     out.notice = notice.take(e);
     return out;
   }
@@ -1383,6 +1419,13 @@ class Study : public StudyView {
     gamut_error e{};
     detail::check(gamut_exchange_set_display_name(handle(), detail::text(name, "the name"),
                                                   detail::text_or_null(display, "the display name"), &e), e);
+  }
+  // In words, 1 to 4096 bytes: what a name and units leave open, such as a sign
+  // convention, a reference or a coordinate frame.
+  void set_description(const std::string& name, const std::optional<std::string>& description) {
+    gamut_error e{};
+    detail::check(gamut_exchange_set_description(handle(), detail::text(name, "the name"),
+                                                  detail::text_or_null(description, "the description"), &e), e);
   }
   // Replaces every keyed note; an empty map clears them.  A key never
   // sets the marking or other text().
@@ -2013,9 +2056,11 @@ class Contract {
   }
   // Checks a request to apply every operation to the rows of query named
   // in `rows`, in that order, for a result identified as result_id,
-  // result_revision.  Nothing is computed.  Request::remarks says where the
-  // query differs in something the request does not use; the option strict
-  // refuses that.
+  // result_revision.  Nothing is computed.  A query that states another value
+  // of a constant than the contract is refused, unless the option model_values
+  // asks for the contract's.  Request::remarks says what else to look at, such
+  // as inputs outside their bounds; it is also shown as the request is made,
+  // and the option strict refuses it.
   Request prepare_request(const StudyView& query, const std::vector<int64_t>& rows, const std::string& result_id,
                           int64_t result_revision, const Options& options = {}) const {
     const detail::Given given(options);

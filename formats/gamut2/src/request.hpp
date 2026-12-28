@@ -128,16 +128,27 @@ class Request {
   // `result_revision`. The result's identity is decided first: legal (X10)
   // and neither the model's file_id nor the query's (P5); then the request,
   // as select_inputs decides it, its results' size included (X11). No
-  // result's values are sized here. With `strict`, a difference that
-  // remarks() would report is refused (P2).
+  // result's values are sized here.
+  // What the query and the model both state, and state differently, is
+  // refused (P2) unless the caller asks for `model_values`. With `strict`,
+  // everything else that remarks() would report is refused too.
+  struct Differing {
+    bool model_values = false;
+    bool strict = false;
+  };
   Request(const ContractView& model, const Study& query, const std::vector<std::int64_t>& rows,
-          const std::string& result_id, std::int64_t result_revision, bool strict = false);
+          const std::string& result_id, std::int64_t result_revision, Differing how);
+  Request(const ContractView& model, const Study& query, const std::vector<std::int64_t>& rows,
+          const std::string& result_id, std::int64_t result_revision)
+      : Request(model, query, rows, result_id, result_revision, Differing()) {}
 
   // What the query says that the request does not use, a sentence each: a
   // constant with another value than the model's, or a support or axis that
   // only results use and that is not the model's; then how many of the
   // requested rows its status label gives each category.
   const std::vector<std::string>& remarks() const { return remarks_; }
+  // How many of them, from the first, a caller should see without asking.
+  std::size_t told() const { return told_; }
 
   const Identity& identity() const { return identity_; }
   const Bindings& operations() const { return operations_; }
@@ -178,6 +189,7 @@ class Request {
   // Each result's shape for the request's rows, beside results_.quantities.
   std::vector<QuantityShape> shapes_;
   std::vector<std::string> remarks_;
+  std::size_t told_ = 0;
 };
 
 }  // namespace exchange

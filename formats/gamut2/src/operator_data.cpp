@@ -144,7 +144,7 @@ void check_attribute(const File& f, const std::string& path, const RawAttr& a) {
 void check_scale(const File& f, const std::string& scale, hsize_t length, bool marked,
                  bool foreign) {
   const DsetInfo info = f.dataset_info(scale);
-  const std::string conflict = dimension_conflict(f, scale, info, length == 0);
+  const std::string conflict = dimension_conflict(f, scale, info, length == 0 || foreign);
   need(conflict.empty(), "X6", quoted(scale) + ": " + conflict, scale);
   need(length != 0 || info.maxshape[0] == H5S_UNLIMITED, "X6",
        quoted(scale) + " must be unlimited for a zero extent", scale);
@@ -206,7 +206,11 @@ void check_array(const File& f, const std::string& path, const std::string& name
   const std::string child = path + "/" + name;
   const DsetInfo info = f.dataset_info(child);   // E22 for values kept elsewhere
   for (const RawAttr& a : all_attributes(f, child, budget.stored_as_marked())) {
-    if (budget.foreign() != nullptr && a.name == "_Netcdf4Coordinates") continue;   // netCDF's own
+    if (budget.foreign() != nullptr) {
+      if (a.name == "_Netcdf4Coordinates") continue;   // netCDF's own
+      // A value that is the fill value is looked for below.
+      if (a.name == "_FillValue" && names_no_value(a, info.type)) continue;
+    }
     need(a.name == "DIMENSION_LIST", "X2",
          quoted(child) + " carries the attribute " + quoted(a.name) +
              ", which model data does not hold",
@@ -269,7 +273,8 @@ void check_array(const File& f, const std::string& path, const std::string& name
          "X5", quoted(child) + " must be unfiltered and " +
                    (n ? "contiguous" : "chunked for a zero extent"), child);
   }
-  need((!original && budget.marked() && n > 0) || !info.has_fill_value_set, "X5",
+  need((!original && budget.marked() && n > 0) || budget.foreign() != nullptr ||
+           !info.has_fill_value_set, "X5",
        quoted(child) + " has a fill value of its own, which model data does not carry", child);
   H5D_space_status_t status = H5D_SPACE_STATUS_ERROR;
   need(n == 0 || budget.marked() || (H5Dget_space_status(dset.get(), &status) >= 0 &&
@@ -280,7 +285,7 @@ void check_array(const File& f, const std::string& path, const std::string& name
   for (std::size_t axis = 0; axis < info.shape.size(); ++axis) {
     const std::string where = quoted(child) + ": axis " + count(axis);
     const hsize_t limit = info.shape[axis] == 0 ? H5S_UNLIMITED : info.shape[axis];
-    need(info.maxshape[axis] == limit, "X5",
+    need(info.maxshape[axis] == limit || budget.foreign() != nullptr, "X5",
          where + " must be unlimited at length zero and fixed otherwise", child);
     const std::string own = internal::scale_name(name, axis);
     const auto found = scales.find(own);
@@ -301,7 +306,7 @@ void check_array(const File& f, const std::string& path, const std::string& name
 void check_group(const File& f, const std::string& path, bool top, bool original, int depth,
                  DataBudget& budget) {
   if (depth >= internal::kMaxDictDepth) {
-    throw Error("E26", quoted(path) + " is nested deeper than this reader walks",
+    throw Error(budget.marked() ? "V2" : "E26", quoted(path) + " is nested deeper than this reader walks",
                 path.substr(1));
   }
   count_scalars(f, path, top, budget);

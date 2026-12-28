@@ -65,7 +65,7 @@ def new_study(path: str | os.PathLike[str] | None = None, *, compression: int | 
 
 
 def new_runs(*, inputs: Mapping[str, Any], results: Mapping[str, Any],
-             supports: Mapping[str, Any] | None = None) -> Runs:
+             supports: Mapping[str, Any] | None = None, first_row: int = 0) -> Runs:
     """A short way to a study of a few runs: declare what each run has, add
     the runs one at a time, then write them.
 
@@ -84,11 +84,13 @@ def new_runs(*, inputs: Mapping[str, Any], results: Mapping[str, Any],
       three arrays as `gamut.Study.set_mesh` takes them: a VTK type per cell,
       where each cell starts, and the sites it joins, counted from 0.
 
-    Rows, sites and cells get the IDs 0, 1, 2 and so on. Values are stored as
+    Sites and cells get the IDs 0, 1, 2 and so on, and rows the IDs from
+    `first_row` on. To append the runs to a study with Study.create_revision,
+    start after its last row. Values are stored as
     float64, or float32 where every run gave that. The runs are kept in memory
     until `create`. Runs.study gives the study behind them, for what is not
     covered here."""
-    return Runs(_library, inputs, results, supports or {})
+    return Runs(_library, inputs, results, supports or {}, first_row)
 
 
 def open_study(path: str | os.PathLike[str], *, check: str = "as_read",

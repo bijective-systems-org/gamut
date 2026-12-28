@@ -30,6 +30,9 @@ void marking_opened(const Schema& s, const std::string& path);
 void marking_opened(const std::string& marking, const std::string& file_id,
                     const std::string& path);
 
+// Queues `text` about `path`, which says what the caller should know at once.
+void tell(const std::string& path, const std::string& text);
+
 // Gives the notices queued during one call to the sink.  A C entry point
 // that can open a file holds one, declared before its lock, so delivery
 // comes after the lock is released, on failure too.  (Notices queued by the

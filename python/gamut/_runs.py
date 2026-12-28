@@ -10,7 +10,7 @@ import numpy as np
 
 from . import _lib
 from ._lib import GamutError
-from ._exchange import PRESENT, REASON_NAMES, Library, Study
+from ._exchange import PRESENT, REASON_NAMES, Library, Study, _int64
 
 _GIVE_REASON = ("For a result that this run does not have, give the reason, such as \"failed\". For a field "
                 "that misses some values only, build the study with new_study")
@@ -74,8 +74,9 @@ class Runs:
     (`exchange.new_runs`)."""
 
     def __init__(self, library: Library, inputs: Mapping[str, Any], results: Mapping[str, Any],
-                 supports: Mapping[str, Any]):
+                 supports: Mapping[str, Any], first_row: int = 0):
         self._library = library
+        self._first = _int64(first_row, "first_row")
         self._inputs = {n: _parts(f"input {n}", d, ("units",), ("role", "lower", "upper"))
                         for n, d in inputs.items()}
         self._results = {n: _parts(f"result {n}", d, ("units",), ("support", "at"))
@@ -128,7 +129,7 @@ class Runs:
         self.study().release()    # the core decides the declarations now, before any run
 
     def add_run(self, values: Mapping[str, Any]) -> int:
-        """Adds one run and returns its row ID, counted from 0. `values` gives
+        """Adds one run and returns its row ID. `values` gives
         every input and every result by name, in its units: a number, or for a
         result on a support one number per site or cell in order. The arrays
         are copied. For a result that a run does not have, give the reason
@@ -165,7 +166,7 @@ class Runs:
                 raise ValueError(f"{name} holds NaN or infinity. {_GIVE_REASON}")
             row[name] = a
         self._rows.append(row)
-        return len(self._rows) - 1
+        return self._first + len(self._rows) - 1
 
     def study(self) -> Study:
         """The runs so far as a study that can still be built: add to it what
@@ -173,7 +174,7 @@ class Runs:
         correspondence, then write it with its own `create`."""
         s = self._library.new_study()
         try:
-            s.set_rows(np.arange(len(self._rows), dtype=np.int64))
+            s.set_rows(self._first + np.arange(len(self._rows), dtype=np.int64))
             for name, (units, points, cells) in self._supports.items():
                 s.add_support(name, units, np.arange(len(points), dtype=np.int64), points)
                 if cells is not None:

@@ -1901,7 +1901,7 @@ void test_instance_cells() {
     CHECK(outcome([&] { ex::compose_revision(base, altered, 2); }) == "R3");
   }
   const auto file = published(joined, "rails.nc");
-  CHECK(ex::same_study(joined, ex::read_study(file)));
+  CHECK(ex::same_study(joined, gamut_test::without_places(ex::read_study(file))));
   const auto altered = [&](const char* name, hsize_t at, std::int64_t value) {
     return read_outcome(broken(file, "rail-edit.nc", [&](hid_t f) {
       return poke(f, name, at, value);
@@ -1915,7 +1915,8 @@ void test_instance_cells() {
   ex::set_changing_cells(empty, "rail", {{}, {}, {0}, {}, {0}});
   empty.metadata.file_id = "empty";
   empty.metadata.revision = 1;
-  CHECK(ex::same_study(empty, ex::read_study(published(empty, "empty_cells.nc"))));
+  CHECK(ex::same_study(empty, gamut_test::without_places(
+                                  ex::read_study(published(empty, "empty_cells.nc")))));
 
   // Row 1 selects the instance with no cells. Even the unused instance
   // must keep its labels, though new instances can reuse its cell IDs.

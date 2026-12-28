@@ -43,6 +43,9 @@ const std::int64_t kNetcdfFillInt64 = -9223372036854775806LL;
 // netCDF's default fill value for int (NC_FILL_INT), which no raw int32
 // mesh label code may equal.
 const std::int32_t kNetcdfFillInt32 = -2147483647;
+// netCDF's default fill value for ubyte (NC_FILL_UBYTE), the type of reason
+// codes and cell types.
+const std::uint8_t kNetcdfFillUByte = 255;
 
 static_assert(std::numeric_limits<double>::is_iec559 && sizeof(double) == 8,
               "float64 quantity values are IEEE binary64");
@@ -94,6 +97,8 @@ const std::size_t kMaxLabelBytes = 64;
 // text of a marker (2.1.1, 1.2).
 const std::size_t kMaxEntryBytes = 4096;
 const std::size_t kMaxDisplayBytes = 1024;
+// What an object is, in words (SPEC.md 2.1.2).
+const std::size_t kMaxDescriptionBytes = 4096;
 // The version ids of its ancestors that a revision names (SPEC.md 2.4.1).
 const std::size_t kMaxAncestors = 1024;
 // The studies a model says it was trained on.
@@ -150,14 +155,18 @@ struct Metadata {
   KeyedNotes keyed_notes;
   // Of a marked file alone (SPEC.md 2.4.1): its own version id and when that
   // version was made, which the writer sets and an unchanged copy keeps; the
-  // ids of the versions it grew from, the newest first; that of the study
-  // whose rows a results file holds results for; and those of the studies
-  // that a model was trained on.
+  // ids of the versions it grew from, the newest first, and how many rows each
+  // had; the ids of the files whose rows or results went into it; that of the study
+  // whose rows a results file holds results for; those of the studies
+  // that a model was trained on; and those of the files a study was made from.
   std::optional<std::string> version_id;
   std::optional<std::string> created;
   std::vector<std::string> ancestors;
+  std::vector<std::int64_t> ancestor_rows;
+  std::vector<std::string> added;
   std::optional<std::string> computed_from;
   std::vector<std::string> trained_on;
+  std::vector<std::string> derived_from;
   // The library that wrote the file (SPEC.md 2.4.1), of a marked file.
   std::optional<std::string> writer;
 
@@ -172,6 +181,17 @@ AttrValue note_attribute(const NoteValue& value);
 void count_note_bytes(std::size_t& bytes, const std::string& key, const NoteValue& value);
 // The path a note's refusal carries.
 std::string keyed_note_path(const std::string& key);
+
+// What an object tells people beside its name, each empty without one: a name
+// to show, a description, and its place among the objects of its collection.
+struct Shown {
+  std::string name;
+  std::string description;
+  std::optional<std::int64_t> place = std::nullopt;
+};
+inline bool operator==(const Shown& a, const Shown& b) {
+  return a.name == b.name && a.description == b.description && a.place == b.place;
+}
 
 // What varies by row: nothing (Fixed); the positions of one stable set of
 // sites, chosen from a catalog (Moving) or given by node fields
@@ -273,7 +293,7 @@ struct Support {
   // The group label a moving or changing support's instance IDs code.
   std::optional<std::string> group = std::nullopt;
   // Here and below: the name shown to people (SPEC.md 2.1.1), or empty.
-  std::string display = {};
+  Shown shown = {};
   // Of a position-field support (SPEC.md 2.9.2): the vector whose components
   // are the sites' positions, and whether `points` holds a reference shape.
   std::string position_vector = {};
@@ -306,7 +326,7 @@ struct Axis {
   std::vector<std::string> labels;    // labels only
 
   std::size_t length = 0;             // index only
-  std::string display = {};
+  Shown shown = {};
 
   std::size_t size() const {
     if (kind == AxisKind::Index) return length;
@@ -499,7 +519,7 @@ struct Quantity {
   Relation relation;
   Component component;
   std::optional<std::int64_t> round_bits;
-  std::string display = {};
+  Shown shown = {};
 };
 
 // The roles an input declaration names.
@@ -525,13 +545,15 @@ struct RowLabel {
   std::vector<std::string> categories;
   DType dtype = DType::Int32;
   Array<std::int64_t> codes;
-  std::string display = {};
+  Shown shown = {};
 };
 
 // The roles a row label declares.
 const char kGroupRole[] = "group";
 const char kCategoricalRole[] = "categorical";
 const char kSplitRole[] = "split";
+// A category that was found, not set (3.1).
+const char kResultRole[] = "result";
 const char kStatusRole[] = "status";
 
 // A static label of the sites or cells of one support: one code per site
@@ -556,7 +578,7 @@ struct MeshLabel {
   std::vector<std::string> categories;
   DType dtype = DType::Int32;
   Array<std::int64_t> codes;
-  std::string display = {};
+  Shown shown = {};
 };
 
 // The float64 values of `q`. A quantity of another type is refused, with no
@@ -572,7 +594,7 @@ struct Correspondence {
   std::string to;
   Array<std::int64_t> from_sites;
   Array<std::int64_t> to_sites;
-  std::string display = {};
+  Shown shown = {};
 };
 
 // What one operation of a model computes, as a contract (SPEC.md 7.4) and a
@@ -644,6 +666,10 @@ struct Study {
   // Its values have been decided, so validate looks at its declarations
   // alone: of a study composed from decided ones.
   bool decided = false;
+  // Its collections are in the order in which the producer added to them, and
+  // a file states that. Of a study read from a file, only the places it stated
+  // are known.
+  bool ordered = true;
   // The new file that the study is built into, when it is; its large
   // quantities are there and not in memory.
   std::shared_ptr<Spool> spool = nullptr;
@@ -1032,13 +1058,18 @@ std::string shown(std::int64_t v);
 // validate decides a whole study, before every write and after every read.
 void check_name(const std::string& name, const std::string& path);
 // A display name, when there is one: 1 to kMaxDisplayBytes bytes of UTF-8
-// without control characters (X3).
-void check_display(const std::string& display, const std::string& path);
+// without control characters (X3); a description, 1 to kMaxDescriptionBytes
+// bytes of UTF-8 without NUL (X3).
+void check_shown(const Shown& shown, const std::string& path);
 // Whether `text` is UTF-8 without a control character (U+0000 to U+001F and
 // U+007F to U+009F).
 bool plain_text(const std::string& text);
 // A version id in its canonical form (SPEC.md 2.4.1).
 bool canonical_uuid(const std::string& id);
+// A count as a list attribute spells it: decimal digits without a sign or a
+// leading zero, at most 2^63 - 1; and a list of them joined as names are.
+std::optional<std::int64_t> whole_number(const std::string& text);
+std::string join_counts(const std::vector<std::int64_t>& counts);
 void check_units(const std::string& units, const std::string& path);
 // Every number is finite and not netCDF's default fill value (X8).
 void check_numbers(const Array<double>& values, const std::string& what, const std::string& path);
@@ -1413,6 +1444,9 @@ void check_axis_declared(const Axis& a);
 void check_coordinates(const Axis& a);
 void check_row_label_declared(const RowLabel& l, std::size_t rows);
 void check_row_codes(const RowLabel& l);
+// `n` of them from position `first` on.
+void check_row_codes(const RowLabel& l, std::size_t first, const std::int64_t* codes,
+                     std::size_t n);
 void check_mesh_label_declared(const Study& study, const MeshLabel& l);
 void check_quantity_declared(const Study& study, const Quantity& q);
 void check_reasons_declared(const Quantity& q);

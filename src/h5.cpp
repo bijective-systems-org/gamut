@@ -352,7 +352,10 @@ std::vector<hsize_t> marked_chunk(std::size_t item, const std::vector<hsize_t>& 
       chunk[a] = 1;
       continue;
     }
-    chunk[a] = std::min<hsize_t>(shape[a], std::max<hsize_t>(1, kChunkBytes / below));
+    const hsize_t most = std::max<hsize_t>(1, kChunkBytes / below);
+    // Even parts, since the chunk at the edge is stored whole.
+    const hsize_t parts = (shape[a] + most - 1) / most;
+    chunk[a] = parts <= 1 ? shape[a] : (shape[a] + parts - 1) / parts;
     below = chunk[a] < shape[a] ? hsize_t(kChunkBytes) + 1 : below * shape[a];
   }
   return chunk;

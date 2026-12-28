@@ -98,6 +98,7 @@ with exchange.new_study() as study:
     study.set_text("marking", "Example data for the design team")
     study.set_rows(rows)
     study.add_typed_quantity("angle", "degree", np.array([1., 2.]))
+    study.declare_input("angle", "condition")
 
     # Cell type 5 is a triangle. Connectivity lists site IDs in order.
     study.add_support("wing", "m", np.array([10, 20, 30], dtype=np.int64),
@@ -128,6 +129,41 @@ The second run has one pressure, two temperatures and two spectrum values.
 The temperature and spectrum both have shape `(2, 2)`. Use the declarations
 to tell them apart. An application can convert temperatures after reading
 their units. It also decides how to handle the producer's marking.
+
+### Say what the numbers mean
+
+A name and a unit leave open what two engineers can take to be opposite. Say
+it where the number is, in a description of the quantity or the support.
+
+```python
+study.declare_input("angle", "condition", (-5.0, 15.0))
+study.set_description("wing", "Body axes: x aft, y up, origin at the nose")
+study.set_description("pressure", "Gauge pressure, mean over the cell")
+```
+
+These lines too go before `study.create`. `gamut info` and
+`study.description(name)` show the text. Descriptions are for people. Gamut
+only compares them, when a model is asked and when files are put together.
+
+- **Inputs.** `declare_input` says that a quantity was set and not computed. A
+  quantity without it is one of which nobody said so, and a receiver may take it for a
+  result. The bounds say where the study is meant to be used. A later revision
+  can widen them, and Gamut reports that. Use the role `result` for a category
+  that was found, such as a flow regime.
+- **Uncertainty.** `set_relation(name, of, statistic="std")` says that one
+  quantity is the standard deviation of another, also of an input. Give one
+  standard deviation, not an expanded uncertainty with `k = 2`, and say in `method` or a
+  description what it was taken over. A band without a stated probability is
+  no quantile. Store its ends as two results and describe them.
+- **Origin.** A study made from another file, such as runs at three Mach numbers
+  on the shapes of a family, names it with
+  `study.set_text("derived_from_version_ids", family.text("version_id"))`.
+- **Status.** Give the rows of a run that can be used the status `converged`.
+  Gamut does not filter rows by it, but people and programs then read files alike.
+- **Histories.** Store a transient as one row per time step, with `time` as an
+  input and a row label of role `group` for the run.
+- **Complex numbers.** Store the real and the imaginary part on a label axis
+  with those two labels, and say in the description which sign the phase has.
 
 ### Store a missing value
 
@@ -218,6 +254,17 @@ The prediction names the declared model and query revisions. It cannot
 tell you how the producer trained the model or whether the answers are
 accurate.
 
+What a query says is never passed over in silence.
+
+- If it states another value of a constant than the model, such as another
+  reference area, the request is refused. Pass `model_values=True` if you want
+  the answers for the model's value.
+- If an input lies outside the model's bounds, or a description differs, the
+  request is made and says so on standard error. `request.remarks()` has the same
+  sentences, and `strict=True` refuses such a request.
+
+The prediction itself does not repeat these remarks.
+
 ## Predict a shape and its uncertainty
 
 A model can compute where the points of a mesh are, such as a wing under load.
@@ -251,6 +298,7 @@ with exchange.new_study() as layout:
 with exchange.new_study() as cases:
     cases.set_rows(np.array([1, 2], dtype=np.int64))
     cases.add_typed_quantity("load", "N", np.array([10.0, 20.0]))
+    cases.declare_input("load", "condition")
     cases.create("loads.gamut")
 
 rows = np.array([2], dtype=np.int64)
@@ -282,7 +330,9 @@ with exchange.open_study("shapes.gamut") as shapes:
   that holds the whole surface with that probability.
 - A model can also take the shape. Declare the same kind of support in its
   contract and list the position fields as inputs. A file of predicted shapes
-  is then a query for it, for example for a flow model.
+  is then a query for it, for example for a flow model. Do this also when the
+  model does not use the positions, if the shape differs between the rows: on a
+  fixed support the prediction would say that every row has the same shape.
 - A field that is known before the shape, such as a thickness on the unloaded
   wing, goes on a fixed support of its own.
 - Measured shapes can be stored in the same way in a study. A position can be

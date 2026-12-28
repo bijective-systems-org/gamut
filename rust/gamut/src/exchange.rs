@@ -52,6 +52,7 @@ use crate::{
 const NAME_SIZE: usize = x::GAMUT_EXCHANGE_NAME_SIZE as usize;
 const TEXT_SIZE: usize = x::GAMUT_EXCHANGE_TEXT_SIZE as usize;
 const DISPLAY_SIZE: usize = x::GAMUT_EXCHANGE_DISPLAY_SIZE as usize;
+const DESCRIPTION_SIZE: usize = x::GAMUT_EXCHANGE_DESCRIPTION_SIZE as usize;
 const CATEGORY_SIZE: usize = x::GAMUT_EXCHANGE_CATEGORY_SIZE as usize;
 
 // --- options -----------------------------------------------------------------
@@ -103,8 +104,14 @@ impl Options {
         self.with("memory", bytes.to_string())
     }
 
-    /// Refuses a query that differs from its contract in something a request
-    /// does not use, which [`Request::remarks`] otherwise reports.
+    /// Takes the contract's constants, and the supports and axes of results,
+    /// where a query states others. Without it such a query is refused.
+    pub fn model_values(self) -> Options {
+        self.with("model_values", "1".into())
+    }
+
+    /// Refuses what a request would otherwise only remark on
+    /// ([`Request::remarks`]), such as an input outside its bounds.
     pub fn strict(self) -> Options {
         self.with("strict", "1".into())
     }
@@ -589,6 +596,9 @@ pub struct Adding<'a> {
 pub struct Added {
     pub values: i64,
     pub repeated: i64,
+    /// Inputs and row labels that both hold and that agree. With none, only
+    /// the row IDs say that a result is in its row.
+    pub compared: i64,
     pub notice: String,
 }
 
@@ -779,7 +789,8 @@ impl StudyView {
     // --- reading ---------------------------------------------------------------
 
     /// file_id, title, license, source, references, note, marking,
-    /// computed_from_version_id or trained_on_version_ids, when set;
+    /// computed_from_version_id, derived_from_version_ids or
+    /// trained_on_version_ids, when set;
     /// format_version, version_id, ancestor_version_ids, created and writer;
     /// in a prediction model_version_id and query_version_id.
     pub fn text(&self, key: &str) -> Result<Option<String>> {
@@ -809,6 +820,25 @@ impl StudyView {
         let (mut length, mut present) = (0, 0);
         call(|e| unsafe {
             x::gamut_exchange_display_name(
+                self.handle(),
+                name.as_ptr(),
+                buffer.as_mut_ptr().cast(),
+                buffer.len(),
+                &mut length,
+                &mut present,
+                e,
+            )
+        })?;
+        Ok((present != 0).then(|| string(&buffer)))
+    }
+
+    /// What an object is, in the producer's words.
+    pub fn description(&self, name: &str) -> Result<Option<String>> {
+        let name = c(name)?;
+        let mut buffer = vec![0u8; DESCRIPTION_SIZE];
+        let (mut length, mut present) = (0, 0);
+        call(|e| unsafe {
+            x::gamut_exchange_description(
                 self.handle(),
                 name.as_ptr(),
                 buffer.as_mut_ptr().cast(),
@@ -2108,7 +2138,7 @@ impl StudyView {
         let names: Vec<&str> = how.status.iter().map(|s| s.1).collect();
         let names = c_all(&names)?;
         let categories = pointers(&names);
-        let (mut values, mut repeated) = (0, 0);
+        let (mut values, mut repeated, mut compared) = (0, 0, 0);
         let notice = published(|e| unsafe {
             x::gamut_exchange_add_results(
                 self.handle(),
@@ -2123,12 +2153,14 @@ impl StudyView {
                 given.0,
                 &mut values,
                 &mut repeated,
+                &mut compared,
                 e,
             )
         })?;
         Ok(Added {
             values,
             repeated,
+            compared,
             notice,
         })
     }
@@ -2431,6 +2463,17 @@ impl Study {
         let (name, display) = (c(name)?, display.map(c).transpose()?);
         call(|e| unsafe {
             x::gamut_exchange_set_display_name(self.s, name.as_ptr(), or_null(&display), e)
+        })
+    }
+
+    /// What a support, axis, quantity, label or correspondence is, in words of
+    /// at most 4096 bytes. Say what its name and units leave open: a sign
+    /// convention, gauge or absolute pressure, a coordinate frame, what a mean
+    /// or a standard deviation was taken over.
+    pub fn set_description(&mut self, name: &str, description: Option<&str>) -> Result<()> {
+        let (name, description) = (c(name)?, description.map(c).transpose()?);
+        call(|e| unsafe {
+            x::gamut_exchange_set_description(self.s, name.as_ptr(), or_null(&description), e)
         })
     }
 
@@ -3424,9 +3467,11 @@ impl Request {
         unsafe { StudyView::from_ptr(self.view().inputs) }
     }
 
-    /// What the query says that the request does not use: constants, and
-    /// supports and axes of results alone, that differ from the contract's;
-    /// then how many of the requested rows have each status.
+    /// What to look at, a sentence each: what [`Options::model_values`]
+    /// accepted, then inputs outside the contract's bounds and descriptions
+    /// and reference shapes that differ. These are also shown on standard error
+    /// as the request is made. Last, how many of the requested rows have each
+    /// status.
     pub fn remarks(&self) -> Vec<String> {
         (0..)
             .map(|k| unsafe { x::gamut_exchange_request_remark(self.r, k) })
@@ -3622,6 +3667,18 @@ impl NumbersView {
         Ok(s.take().into_iter().next().unwrap_or_default())
     }
 
+    pub fn get_strings(&self, key: &str) -> Result<Vec<String>> {
+        let key = self.entry(key, sys::GAMUT_TREE_STRINGS)?;
+        let mut s = Strings::new();
+        call(|e| unsafe { sys::gamut_tree_strings(self.handle(), key.as_ptr(), &mut s.0, e) })?;
+        Ok(s.take())
+    }
+
+    /// Whether the entry is null, as `None` in Python is.
+    pub fn is_null(&self, key: &str) -> bool {
+        self.entry(key, sys::GAMUT_TREE_NULL).is_ok()
+    }
+
     /// An array as stored: T is its element type exactly (f64, i64, i32, i8
     /// for booleans, u8 for raw bytes).
     pub fn get_array<T: Element>(&self, key: &str) -> Result<Array<T>> {
@@ -3718,6 +3775,20 @@ impl Numbers {
     pub fn set_string(&mut self, key: &str, value: &str) -> Result<()> {
         let (key, value) = (c(key)?, c(value)?);
         call(|e| unsafe { sys::gamut_tree_set_string(self.t, key.as_ptr(), value.as_ptr(), e) })
+    }
+
+    pub fn set_strings(&mut self, key: &str, values: &[&str]) -> Result<()> {
+        let (key, values) = (c(key)?, c_all(values)?);
+        let items = pointers(&values);
+        let n = count(items.len());
+        call(|e| unsafe {
+            sys::gamut_tree_set_strings(self.t, key.as_ptr(), items.as_ptr(), n, e)
+        })
+    }
+
+    pub fn set_null(&mut self, key: &str) -> Result<()> {
+        let key = c(key)?;
+        call(|e| unsafe { sys::gamut_tree_set_null(self.t, key.as_ptr(), e) })
     }
 
     /// An empty dictionary at `key`, for nested keys ("key/inner").

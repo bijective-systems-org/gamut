@@ -1160,8 +1160,8 @@ int gamut_tree_set_array(gamut_tree* t, const char* key, int dtype_code, const v
   try {
     clear(err);
     const DType d = dtype(dtype_code);
-    need(rank >= 1 && rank <= 8 && shape != nullptr,
-         str(key) + ": an array has 1 to 8 axes, and " + std::to_string(rank) + " were given");
+    need(rank >= 1 && rank <= 32 && shape != nullptr,
+         str(key) + ": an array has 1 to 32 axes, and " + std::to_string(rank) + " were given");
     std::vector<int64_t> s(shape, shape + rank);
     int64_t n = 1;
     for (const auto e : s) {

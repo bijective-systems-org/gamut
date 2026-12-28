@@ -178,7 +178,7 @@ void test_first_study() {
   CHECK(s.rows() == rows && s.row_count() == 3);
   CHECK(!s.attribution());
   CHECK((s.names(GAMUT_EXCHANGE_QUANTITIES) ==
-         std::vector<std::string>{"area", "count", "drag", "flux", "p_probe", "seed", "spectrum", "speed", "wall"}));
+         std::vector<std::string>{"speed", "drag", "count", "wall", "flux", "spectrum", "area", "seed", "p_probe"}));
   CHECK((s.names(GAMUT_EXCHANGE_SUPPORTS) == std::vector<std::string>{"face", "probes"}));
 
   // Exact: the sign of a zero, an int64 above 2^53, a float32.
@@ -739,7 +739,7 @@ void test_mesh_labels() {
 
   const gx::Study opened = gx::open(path);
   const gx::StudyView s = opened;
-  CHECK(s.names(GAMUT_EXCHANGE_MESH_LABELS) == (std::vector<std::string>{"material", "region", "station", "zone"}));
+  CHECK(s.names(GAMUT_EXCHANGE_MESH_LABELS) == (std::vector<std::string>{"zone", "region", "station", "material"}));
   const gx::MeshLabel zone = s.mesh_label("zone");
   CHECK(zone.support == "plate" && zone.dimension == GAMUT_EXCHANGE_CELL_DIMENSION && zone.categories == zones);
   CHECK(zone.codes == Codes(std::vector<int32_t>{1, 0}));
@@ -790,6 +790,11 @@ void write_contract(const std::string& path) {
   numbers.set_float("scale", 0.5);
   numbers.set_bool("damped", false);
   numbers.set_string("method", "table");
+  numbers.set_strings("names", {"mean", "std"});
+  numbers.set_strings("no_names", {});
+  numbers.set_null("nothing");
+  CHECK(numbers.get_strings("names") == (std::vector<std::string>{"mean", "std"}));
+  CHECK(numbers.get_strings("no_names").empty() && numbers.kind("nothing") == GAMUT_TREE_NULL);
   numbers.set_dict("solver");
   numbers.set_float("solver/tolerance", 1e-9);
   numbers.set_array("calibration", {4}, std::vector<uint8_t>{0, 7, 128, 255});
@@ -844,7 +849,7 @@ void test_contract_inspection(const std::string& model_path, const std::string& 
   }
 
   const gx::NumbersView numbers = model.numbers("cooling");
-  CHECK(numbers.keys().size() == 7);
+  CHECK(numbers.keys().size() == 10);
   CHECK(numbers.kind("calibration") == GAMUT_TREE_NUMBERS && numbers.kind("solver") == GAMUT_TREE_DICT);
   CHECK(numbers.get_int("order") == 2 && numbers.get_float("scale") == 0.5 && !numbers.get_bool("damped"));
   CHECK(numbers.get_string("method") == "table" && numbers.get_float("solver/tolerance") == 1e-9);
@@ -1001,6 +1006,7 @@ void test_version_3_1() {
   s.set_display_name("lift_to_drag", "L/D");
   CHECK(s.display_name("lift_to_drag") == std::optional<std::string>("L/D"));
   CHECK(!s.display_name("status"));
+  s.set_description("lift_to_drag", "trimmed\npositive nose up");
   CHECK(refused([&] { s.set_display_name("lift_to_drag", "a\nb"); }) == "X3");
   // Two meshes of their own: a triangle, and two points without cells.
   const auto mesh = [](size_t k) {
@@ -1062,7 +1068,9 @@ void test_version_3_1() {
   const std::string second = dir.file("second.gamut");
   CHECK(refused([&] { read.add_results(late, 2, second); }) == "R5");   // no reason for row 5
   const gx::Added added = read.add_results(late, 2, second, false, GAMUT_EXCHANGE_NOT_OBSERVED, {{9, "converged"}});
-  CHECK(added.values == 2 && added.repeated == 2);
+  CHECK(added.values == 2 && added.repeated == 2 && added.compared == 0);
+  CHECK(read.description("lift_to_drag") == std::optional<std::string>("trimmed\npositive nose up"));
+  CHECK(!read.description("status"));
   const gx::Study whole = gx::open(second);
   CHECK(whole.changing_block<float>("p", "mesh", {9}).values == (std::vector<float>{2.0f, 33.0f, 4.0f}));
   CHECK(std::get<std::vector<int32_t>>(whole.row_label("status").codes) == (std::vector<int32_t>{0, 0}));
@@ -1096,10 +1104,12 @@ void test_version_3_1() {
   query.add_constant<double>("area", "m2", 3.0);
   query.add_typed_quantity<double>("mach", "1", {1}, {0.5});
   const gx::Contract model = gx::open_contract(dir.file("model.gamut"));
-  CHECK(model.prepare_request(query, {1}, "answer", 1).remarks().size() == 1);
-  gx::Options strict;
-  strict.strict = true;
-  CHECK(refused([&] { model.prepare_request(query, {1}, "answer", 1, strict); }) == "P2");
+  CHECK(refused([&] { model.prepare_request(query, {1}, "answer", 1); }) == "P2");
+  gx::Options own;
+  own.model_values = true;
+  CHECK(model.prepare_request(query, {1}, "answer", 1, own).remarks().size() == 1);
+  own.strict = true;   // of what the caller accepted there is nothing left to refuse
+  CHECK(model.prepare_request(query, {1}, "answer", 1, own).remarks().size() == 1);
 }
 
 void test_position_fields() {

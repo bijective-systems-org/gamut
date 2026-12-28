@@ -537,6 +537,8 @@ gx::Options options_in(const mxArray* a) {
       out.memory = whole(v, name);
     } else if (name == "strict") {
       out.strict = yes();
+    } else if (name == "model_values") {
+      out.model_values = yes();
     } else {
       usage("\"" + name + "\" is not an option of this call");
     }
@@ -596,8 +598,18 @@ void array_in(gx::Numbers& t, const std::string& key, const mxArray* v) {
   }
 }
 
+// A string object does not say how many it holds through the C interface.
+bool is_scalar_string(const mxArray* v) {
+  mxArray* in = const_cast<mxArray*>(v);
+  mxArray* n = nullptr;
+  if (mexCallMATLABWithTrap(1, &n, 1, &in, "numel") != nullptr) return false;
+  const bool one = mxGetScalar(n) == 1;
+  mxDestroyArray(n);
+  return one;
+}
+
 // A scalar struct as an operation's data: a struct is a dictionary, text a
-// string, one double, int64 or logical a number of that kind, and any other
+// string, a cell array or a string array a list of strings, missing a null, one double, int64 or logical a number of that kind, and any other
 // array keeps its class, a row or column vector as one axis and any other
 // array, empty or not, in its extents.
 void fill(gx::Numbers& t, const std::string& prefix, const mxArray* s) {
@@ -612,6 +624,10 @@ void fill(gx::Numbers& t, const std::string& prefix, const mxArray* s) {
     if (mxIsStruct(v)) {
       t.set_dict(key);
       fill(t, key, v);
+    } else if (mxIsClass(v, "missing")) {
+      t.set_null(key);
+    } else if (mxIsCell(v) || (mxIsClass(v, "string") && !is_scalar_string(v))) {
+      t.set_strings(key, texts(v, key));
     } else if (mxIsChar(v) || mxIsClass(v, "string")) {
       t.set_string(key, text(v, key));
     } else if (mxIsComplex(v) || mxIsSparse(v)) {
@@ -642,6 +658,12 @@ mxArray* number_out(const gx::NumbersView& t, const std::string& key) {
     case GAMUT_TREE_BOOL: return mxCreateLogicalScalar(t.get_bool(key));
     case GAMUT_TREE_FLOAT: return mxCreateDoubleScalar(t.get_float(key));
     case GAMUT_TREE_STRING: return mxCreateString(t.get_string(key).c_str());
+    case GAMUT_TREE_STRINGS: return cell_column(t.get_strings(key));
+    case GAMUT_TREE_NULL: {   // [] is an array
+      mxArray* none = nullptr;
+      if (mexCallMATLABWithTrap(1, &none, 0, nullptr, "missing") != nullptr) usage(key + ": no value for null");
+      return none;
+    }
     case GAMUT_TREE_DICT: return numbers_out(t, key);
     case GAMUT_TREE_NUMBERS: break;
     default: usage(key + " holds a kind of value this interface does not read");
@@ -850,6 +872,9 @@ void dispatch(int nlhs, mxArray* plhs[], int nrhs, const mxArray* prhs[]) {
   } else if (cmd == "set_text") {
     const std::string key = text(arg(2), "the key");
     builder(arg(1)).set_text(key, text_or_none(arg(3), key));
+  } else if (cmd == "set_description") {
+    // s, name, description ([] removes it)
+    builder(arg(1)).set_description(text(arg(2), "the name"), text_or_none(arg(3), "the description"));
   } else if (cmd == "set_display_name") {
     // s, name, display name ([] removes it)
     builder(arg(1)).set_display_name(text(arg(2), "the name"), text_or_none(arg(3), "the display name"));
@@ -1243,10 +1268,11 @@ void dispatch(int nlhs, mxArray* plhs[], int nrhs, const mxArray* prhs[]) {
     const gx::Added a = base.add_results(results, revision, path, mxIsLogicalScalarTrue(arg(5)),
                                          missing < 0 || missing > 255 ? 255 : static_cast<int>(missing), status,
                                          options_in(arg(9)));
-    const char* fields[] = {"values", "repeated", "notice"};
-    plhs[0] = mxCreateStructMatrix(1, 1, 3, fields);
+    const char* fields[] = {"values", "repeated", "notice", "compared"};
+    plhs[0] = mxCreateStructMatrix(1, 1, 4, fields);
     mxSetField(plhs[0], 0, "values", mxCreateDoubleScalar(static_cast<double>(a.values)));
     mxSetField(plhs[0], 0, "repeated", mxCreateDoubleScalar(static_cast<double>(a.repeated)));
+    mxSetField(plhs[0], 0, "compared", mxCreateDoubleScalar(static_cast<double>(a.compared)));
     mxSetField(plhs[0], 0, "notice", mxCreateString(a.notice.c_str()));
   } else if (cmd == "create_contract") {
     // layout, model_id, revision, operations, path, parent ([] for none),
@@ -1284,6 +1310,8 @@ void dispatch(int nlhs, mxArray* plhs[], int nrhs, const mxArray* prhs[]) {
     const std::optional<std::string> v = study_view(arg(1)).text(text(arg(2), "the key"));
     plhs[0] = mxCreateString(v.value_or("").c_str());
     if (nlhs > 1) plhs[1] = mxCreateLogicalScalar(v.has_value());
+  } else if (cmd == "description") {
+    plhs[0] = text_out(study_view(arg(1)).description(text(arg(2), "the name")));
   } else if (cmd == "display_name") {
     plhs[0] = text_out(study_view(arg(1)).display_name(text(arg(2), "the name")));
   } else if (cmd == "checked") {

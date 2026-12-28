@@ -4,6 +4,8 @@
 // evaluates, converts or realigns.
 #include "request.hpp"
 
+#include "align.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
@@ -39,12 +41,6 @@ struct Input {
   std::size_t width;
 };
 
-// A limit the query declares is the model's, with the same sign; one it
-// leaves undeclared is the model's.
-bool agrees(const std::optional<double>& given, const std::optional<double>& model) {
-  return !given || (model && *given == *model && std::signbit(*given) == std::signbit(*model));
-}
-
 const Quantity& match_quantity(const Quantity& want, const Study& query) {
   const std::string qp = quantity_path(want.name);
   const Quantity* got = query.find_quantity(want.name);
@@ -69,19 +65,15 @@ const Quantity& match_quantity(const Quantity& want, const Study& query) {
        qp + " declares another vector component in the query than in the model, or one in only "
             "one of them",
        qp);
-  // A model's input carries neither, so one in the query is refused, never
+  // A model's input does not carry it, so one in the query is refused, never
   // dropped from what the evaluator is given.
-  need(got->relation.empty(), "P2",
-       qp + " declares a relation in the query, which the model's input does not carry", qp);
   need(!got->round_bits, "P2",
        qp + " declares round_bits in the query, which the model's input does not carry", qp);
-  // Plain values may fill a declared input; a declaration the query gives
-  // is the model's, and the request keeps the model's. A model need not
-  // declare a role for a field, whose operation says that it is an input.
-  need(want.role.empty() || ((got->role.empty() || got->role == want.role) &&
-                             agrees(got->lower, want.lower) && agrees(got->upper, want.upper)),
-       "P2", qp + " declares another input role or other limits in the query than in the model",
-       qp);
+  // Plain values may fill a declared input. The request keeps the model's
+  // role and bounds. A query has bounds of its own, those of a study made for
+  // something else; where its values leave the model's, outside() tells it.
+  need(want.role.empty() || got->role.empty() || got->role == want.role, "P2",
+       qp + " declares another input role in the query than in the model", qp);
   need(!got->run_group, "P2",
        qp + " names a run group in the query, which the model's input does not carry", qp);
   return *got;
@@ -185,7 +177,9 @@ const RowLabel& match_label(const RowLabel& want, const Study& query) {
        lp + " stores " + dtype_name(got->dtype) + " codes in the query and " +
            dtype_name(want.dtype) + " codes in the model",
        lp);
-  need(got->categories == want.categories, "P2",
+  // A study can have grown by categories since the model was made, or the
+  // reverse. A code names the same category in both.
+  need(same_beginning(got->categories, want.categories), "P2",
        lp + " has other categories in the query than in the model, or the same in another order; "
             "gamut/2 does not realign dictionaries",
        lp);
@@ -317,10 +311,11 @@ bool same_numbers(const QuantityValues& a, const QuantityValues& b) {
   });
 }
 
-// What the query says of objects that the model has and the request takes
-// from the model alone (SPEC.md 8.1 ignores it).
-std::vector<std::string> differences(const Study& layout, const Study& query,
-                                     const Study& inputs) {
+// What the query says otherwise of constants, supports and axes that the
+// request takes from the model alone. A reference shape gives no position, so
+// another one goes to `told`.
+std::vector<std::string> differences(const Study& layout, const Study& query, const Study& inputs,
+                                     std::vector<std::string>& told) {
   std::vector<std::string> out;
   for (const Quantity& c : layout.quantities) {
     if (c.association != Association::Constant) continue;
@@ -329,15 +324,17 @@ std::vector<std::string> differences(const Study& layout, const Study& query,
     const std::string qp = quantity_path(c.name);
     if (got->association != Association::Constant || got->axes != c.axes) {
       out.push_back(qp + " is " + quantity_description(*got) + " in the query and " +
-                    quantity_description(c) + " in the model, whose value is used");
+                    quantity_description(c) + " in the model");
     } else if (got->units != c.units || !same_numbers(got->values, c.values)) {
-      const auto value = [](const Quantity& q) {
+      const bool types = got->values.dtype() != c.values.dtype();
+      const auto value = [&](const Quantity& q) {
         return (q.values.size() == 1
                     ? q.values.visit([](const auto& v) { return shown(v[0]); }) + " "
-                    : "another set of values in ") + q.units;
+                    : "another set of values in ") + q.units +
+               (types ? std::string(" as ") + dtype_name(q.values.dtype()) : std::string());
       };
       out.push_back(qp + " is " + value(*got) + " in the query and " + value(c) +
-                    " in the model, whose value is used");
+                    " in the model");
     }
   }
   const auto look = [&](const auto& want, const auto* got, const auto* taken, auto match) {
@@ -346,27 +343,27 @@ std::vector<std::string> differences(const Study& layout, const Study& query,
       match(want, query);
     } catch (const Error& e) {
       if (e.rule() != std::string("P2")) throw;
-      out.push_back(std::string(e.what()) + "; the results are given on the model's");
+      out.push_back(e.what());
     }
   };
   for (const Support& s : layout.supports) {
     const Support* got = query.find_support(s.name);
     const Support* taken = inputs.find_support(s.name);
-    const std::size_t told = out.size();
+    const std::size_t before = out.size();
     look(s, got, taken, match_support);
-    if (got == nullptr || !s.position_fields() || out.size() != told) continue;
+    if (got == nullptr || !s.position_fields() || out.size() != before) continue;
     // Whether the positions are taken or computed, the query's reference
     // shape is not in the prediction.
     const char* kept = "; the prediction has the model's";
     if (got->reference != s.reference) {
-      out.push_back(support_path(s.name) + " has a reference shape in the " +
+      told.push_back(support_path(s.name) + " has a reference shape in the " +
                     (s.reference ? "model and none in the query" : "query and none in the model") + kept);
     } else if (s.reference) {
       try {
         match_points(s, *got);
       } catch (const Error& e) {
         if (e.rule() != std::string("P2")) throw;
-        out.push_back(std::string(e.what()) + ", in the reference shape" + kept);
+        told.push_back(std::string(e.what()) + ", in the reference shape" + kept);
       }
     }
   }
@@ -374,6 +371,98 @@ std::vector<std::string> differences(const Study& layout, const Study& query,
     look(a, query.find_axis(a.name), inputs.find_axis(a.name), match_axis);
   }
   return out;
+}
+
+// How far `v` lies outside `lower` to `upper`, 0 within. An int64 that no
+// double holds is not rounded onto a bound.
+double past(double v, double lower, double upper) { return std::max({lower - v, v - upper, 0.0}); }
+double past(std::int64_t v, double lower, double upper) {
+  const double range = 9223372036854775808.0;   // 2^63
+  const bool below = lower >= range || (lower >= -range && v < static_cast<std::int64_t>(std::ceil(lower)));
+  const bool above = upper < -range || (upper < range && v > static_cast<std::int64_t>(std::floor(upper)));
+  if (!below && !above) return 0;
+  const double by = past(static_cast<double>(v), lower, upper);
+  if (by > range / 512) return by;   // 2^54: beyond what rounding could change
+  // Near a bound this large the distance is taken between integers.
+  const auto distance = [](std::int64_t a, std::int64_t b) {
+    return static_cast<double>(static_cast<std::uint64_t>(a) - static_cast<std::uint64_t>(b));
+  };
+  if (std::abs(static_cast<double>(v)) < 9007199254740992.0) return by;   // 2^53: exact
+  return above ? distance(v, static_cast<std::int64_t>(std::floor(upper)))
+               : distance(static_cast<std::int64_t>(std::ceil(lower)), v);
+}
+
+// The inputs whose values lie outside the model's bounds.
+void outside(const Study& inputs, std::vector<std::string>& out) {
+  for (const Quantity& q : inputs.quantities) {
+    if (!q.lower || q.values.size() == 0) continue;
+    const std::size_t width = q.values.size() / inputs.rows.size();
+    std::set<std::size_t> rows;
+    double by = 0;
+    std::string worst;
+    q.values.visit([&](const auto& values) {
+      typename std::decay_t<decltype(values)>::value_type farthest = 0;
+      values.each_block([&](std::size_t first, const auto* v, std::size_t n) {
+        for (std::size_t k = 0; k < n; ++k) {
+          const double out_by = past(v[k], *q.lower, *q.upper);
+          if (!(out_by > 0)) continue;
+          rows.insert((first + k) / width);
+          if (out_by > by) {
+            by = out_by;
+            farthest = v[k];
+          }
+        }
+      });
+      worst = shown(farthest);
+    });
+    if (rows.empty()) continue;
+    out.push_back(quantity_path(q.name) + " is outside the model's bounds " + shown(*q.lower) +
+                  " to " + shown(*q.upper) + " in " + count(rows.size()) + " of " +
+                  count(inputs.rows.size()) + " requested rows, at " + worst +
+                  " at the farthest");
+  }
+}
+
+// What the query says of its rows that the model knows nothing of: declared
+// inputs and constants by other names than the model's, and an uncertainty that
+// the query gives an input as one of its own.
+void unknown(const Study& layout, const Study& inputs, const Study& query,
+             std::vector<std::string>& out) {
+  std::string names;
+  for (const Quantity& q : query.quantities) {
+    const Quantity* known = layout.find_quantity(q.name);
+    if (known == nullptr && (!q.role.empty() || q.association == Association::Constant)) {
+      names += (names.empty() ? "" : ", ") + quoted(q.name);
+    }
+    if (inputs.find_quantity(q.name) != nullptr && !q.relation.empty()) {
+      out.push_back(quantity_path(q.name) + " is the " +
+                    (q.relation.statistic.empty() ? "derivative" : q.relation.statistic) + " of " +
+                    quoted(q.relation.of) + " in the query, which the prediction does not say");
+    }
+  }
+  if (!names.empty()) {
+    out.push_back("the query has inputs or constants that the model does not know: " + names);
+  }
+}
+
+// What the query describes otherwise than the model, of what the request
+// takes from it and of where the results are. Words are not compared for meaning, so a person reads both.
+void descriptions(const Study& query, const Study& layout, const Study& inputs,
+                  std::vector<std::string>& out) {
+  const auto look = [&](const auto& items, const auto& theirs, auto path_of) {
+    for (const auto& item : items) {
+      const auto* given = named(theirs, item.name);
+      if (given == nullptr) continue;
+      const std::string& here = given->shown.description;
+      if (here.empty() || item.shown.description.empty() || here == item.shown.description) continue;
+      out.push_back(path_of(item.name) + " is described as " + quoted(here) +
+                    " in the query and as " + quoted(item.shown.description) + " in the model");
+    }
+  };
+  look(layout.supports, query.supports, support_path);   // those of the results too
+  look(layout.axes, query.axes, axis_path);
+  look(inputs.quantities, query.quantities, quantity_path);
+  look(inputs.labels, query.labels, label_path);
 }
 
 // How many of the requested rows each status of the query's has, empty
@@ -467,6 +556,7 @@ Study select_inputs(const ContractView& model, const Study& query,
   // What the request holds is no file: the version of the prediction's is
   // chosen when it is published.
   out.version = kLatest;
+  out.ordered = false;   // the places are the contract's
   out.metadata.marking = mm.marking;
   out.rows = rows;
   for (const Support& s : layout.supports) {
@@ -488,7 +578,15 @@ Study select_inputs(const ContractView& model, const Study& query,
   for (const auto& pair : labels) {
     RowLabel l = *pair.first;
     l.codes.edit().reserve(at.size());
-    for (const std::size_t r : at) l.codes.edit().push_back(pair.second->codes[r]);
+    for (const std::size_t r : at) {
+      const std::int64_t code = pair.second->codes[r];
+      need(static_cast<std::size_t>(code) < l.categories.size(), "P2",
+           label_path(l.name) + ": row ID " + format_i64(query.rows[r]) + " is " +
+               quoted(pair.second->categories[static_cast<std::size_t>(code)]) +
+               ", a category that the model does not have",
+           label_path(l.name));
+      l.codes.edit().push_back(code);
+    }
     out.labels.push_back(std::move(l));
   }
   validate(out);
@@ -497,7 +595,7 @@ Study select_inputs(const ContractView& model, const Study& query,
 
 Request::Request(const ContractView& model, const Study& query,
                  const std::vector<std::int64_t>& rows, const std::string& result_id,
-                 std::int64_t result_revision, bool strict) {
+                 std::int64_t result_revision, Differing how) {
   const Study& layout = model.layout;
   const Metadata& qm = query.metadata;
   // The prediction names the whole query, not only what it takes from it.
@@ -514,11 +612,24 @@ Request::Request(const ContractView& model, const Study& query,
   identity_ = {model.model_id,     model.model_revision, *qm.file_id,
                *qm.revision,       result_id,            result_revision,
                layout.metadata.version_id, qm.version_id};
-  remarks_ = differences(layout, query, inputs_);
-  need(!strict || remarks_.empty(), "P2",
+  std::vector<std::string> told;
+  remarks_ = differences(layout, query, inputs_, told);
+  need(how.model_values || remarks_.empty(), "P2",
        (remarks_.empty() ? std::string() : remarks_.front()) +
-           (remarks_.size() > 1 ? ", the first of " + count(remarks_.size()) + " differences" : ""),
+           (remarks_.size() > 1 ? ", the first of " + count(remarks_.size()) + " differences" : "") +
+           ". The answers would be for the model's. Give the query the model's, or ask for "
+           "model_values",
        "");
+  outside(inputs_, told);
+  unknown(layout, inputs_, query, told);
+  descriptions(query, layout, inputs_, told);
+  need(!how.strict || told.empty(), "P2",
+       (told.empty() ? std::string() : told.front()) +
+           (told.size() > 1 ? ", the first of " + count(told.size()) + " remarks" : ""),
+       "");
+  for (std::string& r : remarks_) r += "; the prediction has the model's";
+  remarks_.insert(remarks_.end(), told.begin(), told.end());
+  told_ = remarks_.size();
   const std::string status = statuses(query, rows);
   if (!status.empty()) remarks_.push_back(status);
 

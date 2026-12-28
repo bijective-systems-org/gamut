@@ -48,7 +48,8 @@ void check_array_dtype(const Value& v, const std::string& key, Codec codec) {
 
 Dict read_dict_group(const File& f, const std::string& path, bool top_level, int depth,
                      Codec codec) {
-  std::size_t left = kMaxDatasetBytes;
+  // A gamut/2 file's model data is counted before it is read.
+  std::size_t left = codec == Codec::Original ? kMaxDatasetBytes : std::size_t(-1);
   return read_dict(f, path, top_level, depth, &left, codec);
 }
 
@@ -120,28 +121,33 @@ Dict read_dict(const File& f, const std::string& path, bool top_level, int depth
                          "as the number it holds");
     }
     std::vector<std::int64_t> shape(info.shape.begin(), info.shape.end());
+    const bool capped = codec == Codec::Original;
+    const std::size_t most = capped ? kMaxDatasetElements : std::size_t(-1);
+    const std::size_t most_bytes = capped ? kMaxDatasetBytes : std::size_t(-1);
+    const auto too_many = [&] {
+      return Error("E26", "\"" + child + "\" declares more elements than this reader reads at once");
+    };
     DType t;
     if (!dtype_of(info.type, &t) || !(t == DType::String || array_dtype(t, codec))) {
       throw Error("E18", "\"" + child + "\" has a dtype model data may not hold");
     }
     if (t == DType::String) {
       if (shape.size() != 1) throw Error("E18", "\"" + child + "\": a list of strings is one-dimensional");
-      std::vector<std::string> list = f.read_strings(child, kMaxDatasetElements, *left);
+      std::vector<std::string> list = f.read_strings(child, most, *left);
       *left -= list.size() * info.type.size;
       d[m.name] = Value::strings(shape, std::move(list));
       continue;
     }
     // The shape comes from the file: counted against the eager caps (spec
     // section 9.6) before it sizes anything.
-    std::size_t n = 1;
+    std::size_t n = std::count(shape.begin(), shape.end(), 0) != 0 ? 0 : 1;
     for (const auto e : shape) {
       const std::size_t x = static_cast<std::size_t>(e);
-      if (x != 0 && n > kMaxDatasetElements / x) n = kMaxDatasetElements + 1;
-      else n *= x;
+      if (x != 0 && n > most / x) throw too_many();
+      n *= x;
     }
-    if (n > kMaxDatasetElements || n > kMaxDatasetBytes / dtype_size(t)) {
-      throw Error("E26", "\"" + child + "\" declares more elements than this reader reads "
-                         "at once");
+    if (n > most_bytes / dtype_size(t)) {
+      throw too_many();
     }
     if (n * dtype_size(t) > *left) {
       throw Error("E26", "\"" + child + "\": the model's arrays together declare more bytes "
@@ -177,6 +183,10 @@ void check_dict(const Dict& d, bool top_level, int depth, const std::string& whe
                              "\", which is an attribute of the model");
     }
     check_array_dtype(v, key, codec);
+    if (codec == Codec::Original && v.kind() == Value::Kind::Numbers && v.shape().size() > 8) {
+      throw Error("E18", "the model-data array \"" + key + "\" has " +
+                             std::to_string(v.shape().size()) + " axes; gamut/1 takes up to 8");
+    }
     if (v.kind() == Value::Kind::Str && !clean(v.as_text())) {
       throw Error("E18", "the model-data string \"" + key + "\" is not valid UTF-8 without "
                          "NUL bytes");

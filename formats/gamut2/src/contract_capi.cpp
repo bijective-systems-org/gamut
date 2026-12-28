@@ -135,7 +135,12 @@ ex::Contract contract_in(const gamut_exchange_contract_spec& spec) {
     meta.version_id.reset();
     meta.created.reset();
     meta.ancestors.clear();
-    if (spec.layout->opened) meta.trained_on.clear();
+    meta.ancestor_rows.clear();
+    meta.added.clear();
+    if (spec.layout->opened) {
+      meta.trained_on.clear();
+      meta.derived_from.clear();
+    }
   }
   meta.computed_from.reset();
   if (spec.file_id) meta.file_id = text_in(spec.file_id, kMaxInputBytes, "file_id");
@@ -304,6 +309,7 @@ int gamut_exchange_prepare_request_with(const gamut_exchange_contract* c,
                                         int64_t result_revision,
                                         const gamut_exchange_options* options,
                                         gamut_exchange_request** out, gamut_error* err) {
+  const gamut_core::internal::DeliverNotices notices;
   try {
     const Lock lock(hdf5_mutex());
     clear(err);
@@ -312,9 +318,24 @@ int gamut_exchange_prepare_request_with(const gamut_exchange_contract* c,
     const ex::ContractView model = contract_of(c);
     const ex::Study q = saved_study(query);
     const std::vector<int64_t> ids = rows_in(q, rows, n_rows, "P3");
-    *out = new gamut_exchange_request(
-        ex::Request(model, q, ids, text_in(result_id, kMaxInputBytes, "the result_id"),
-                    result_revision, options != nullptr && options->strict));
+    ex::Request::Differing how;
+    if (options != nullptr) {
+      how.model_values = options->model_values;
+      how.strict = options->strict;
+    }
+    const std::string id = text_in(result_id, kMaxInputBytes, "the result_id");
+    auto made = std::make_unique<gamut_exchange_request>(
+        ex::Request(model, q, ids, id, result_revision, how));
+    // Seen without asking for the remarks, as a marking is.
+    const std::vector<std::string>& remarks = made->request.remarks();
+    const std::size_t told = made->request.told(), most = 8;
+    if (told != 0) {
+      std::string text = "the request \"" + id + "\" to the model \"" + model.model_id + "\"";
+      for (std::size_t k = 0; k < std::min(told, most); ++k) text += "\n  " + remarks[k];
+      if (told > most) text += "\n  and " + std::to_string(told - most) + " more remarks";
+      gamut_core::internal::tell(q.metadata.file_id.value_or(""), text);
+    }
+    *out = made.release();
     return 0;
   } catch (...) {
     return fail(err);

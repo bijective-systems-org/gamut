@@ -254,7 +254,7 @@ def test_a_prediction_records_the_versions_it_was_made_from(tmp_path):
         assert out.text("model_version_id") is None and out.text("query_version_id") is None
 
 
-def test_a_request_says_what_it_does_not_use(tmp_path):
+def test_a_request_says_what_it_does_not_use(tmp_path, capsys):
     with exchange.new_study() as layout:
         layout.add_support("wall", "m", np.array([1, 2]), np.array([[0.0], [1.0]]))
         layout.add_coordinate_axis("freq", "Hz", np.array([1.0, 2.0]))
@@ -281,14 +281,18 @@ def test_a_request_says_what_it_does_not_use(tmp_path):
         same = model.prepare_request(query(), ROWS, "r", 1, strict=True)
         assert same.remarks() == ['label/status of the requested rows is "converged" in 2, "failed" in 1']
         other = query(area=3.0, move=0.5, freq=4.0)
-        remarks = model.prepare_request(other, ROWS[1:2], "r", 1).remarks()
+        capsys.readouterr()
+        remarks = model.prepare_request(other, ROWS[1:2], "r", 1, model_values=True, strict=True).remarks()
         assert len(remarks) == 4
-        assert remarks[0] == "quantity/area is 3 m2 in the query and 2.5 m2 in the model, whose value is used"
+        assert remarks[0] == "quantity/area is 3 m2 in the query and 2.5 m2 in the model; the prediction has the model's"
+        # Shown without being asked, all but the status.
+        shown = capsys.readouterr().err
+        assert all(r in shown for r in remarks[:3]) and "status" not in shown
         assert "site ID 2 is at another point" in remarks[1] and remarks[1].startswith("support/wall")
         assert remarks[2].startswith("axis/freq has other positions")
         assert remarks[3] == 'label/status of the requested rows is "failed" in 1'
         with pytest.raises(exchange.ExchangeError, match="area is 3 m2.*first of 3 differences") as e:
-            model.prepare_request(other, ROWS, "r", 1, strict=True)
+            model.prepare_request(other, ROWS, "r", 1)
         assert e.value.rule == "P2"
 
 

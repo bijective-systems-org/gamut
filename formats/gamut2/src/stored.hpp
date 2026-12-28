@@ -141,9 +141,9 @@ class StoredStudy : public std::enable_shared_from_this<StoredStudy> {
   const Support& instance_source(const std::string& support, std::size_t k);
   // Records that a read of what instance_source gave failed.
   void instance_failed(const std::string& support, std::exception_ptr failure);
-  // Decides the rows with their labels, or the axis at `i`, for what a caller
-  // is told of them without reading an array.
-  void decide_rows() { rows_.check(); use_rows(); }
+  // Decides the codes of a row label, or the axis at `i`, for what a caller is
+  // told of them without reading an array.
+  void decide_row_label(const std::string& name) { use_label(name); }
   void decide_axis(std::size_t i) { axes_[i].check(); use_axis(i); }
   void decide_mesh_label(std::size_t i);
 
@@ -151,8 +151,11 @@ class StoredStudy : public std::enable_shared_from_this<StoredStudy> {
   explicit StoredStudy(Study raw, std::map<std::string, Array<std::int64_t>> positions);
 
   void use_rows();
+  // Every code of a row label.
+  void use_label(const std::string& name);
   void use_support(std::size_t i);
   void use_catalog(std::size_t i);        // the site IDs of every instance
+  void use_labeled(std::size_t i, bool cells);   // the sites or cells that a mesh label is of
   void use_cells(std::size_t i);          // every cell
   void use_instance_at(std::size_t i, std::size_t k, bool cells);
   void use_axis(std::size_t i);
@@ -160,7 +163,6 @@ class StoredStudy : public std::enable_shared_from_this<StoredStudy> {
   // What the quantity at `i` stands on.
   void use_dimensions(std::size_t i);
   // The array inputs at the row positions `rows`.
-  void use_row_inputs(const std::vector<std::size_t>& rows);
   std::size_t support_at(const std::string& name) const;
   template <class T>
   void check_read(std::size_t quantity, const T* values, const std::uint8_t* codes,
@@ -183,7 +185,6 @@ class StoredStudy : public std::enable_shared_from_this<StoredStudy> {
   Once rows_, whole_;
   std::vector<SupportSteps> supports_;
   std::vector<Once> axes_, pairs_, labels_, mesh_labels_, quantities_, dimensions_;
-  std::map<std::size_t, std::vector<bool>> row_inputs_;   // rows decided, by array input
 };
 
 }  // namespace exchange

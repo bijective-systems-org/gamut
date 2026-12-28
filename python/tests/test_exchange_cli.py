@@ -116,8 +116,8 @@ def test_info_describes_a_study(tmp_path, capsys):
         "tunnel.nc: gamut/2 study of version 3.1, 2 rows",
         f"  identity        tunnel revision {LARGE}, parent revision 1",
         f"  marking         {MARKING}",
-        "  support         probes [m] fixed, 2 dimensions, 2 sites",
         "  support         wing [m] fixed, 2 dimensions, 3 sites, 1 cell",
+        "  support         probes [m] fixed, 2 dimensions, 2 sites",
         "  axis            frequency [Hz] coordinates, 2 positions",
         "  quantity        angle [degree] float64: 2 rows; input condition from 0.0 to 10.0",
         f"  quantity        count [1] int64: constant {LARGE}",
@@ -147,7 +147,7 @@ def test_info_describes_a_study(tmp_path, capsys):
         "role": "condition", "lower": 0.0, "upper": 10.0}
     assert quantities["count"]["value"] == LARGE and isinstance(quantities["count"]["value"], int)
     assert quantities["pressure_std"]["relation"] == {"of": "pressure", "statistic": "std"}
-    assert doc["supports"][1] == {"name": "wing", "kind": "fixed", "units": "m", "dimensions": 2,
+    assert doc["supports"][0] == {"name": "wing", "kind": "fixed", "units": "m", "dimensions": 2,
                                   "sites": 3, "cells": 1}
     assert doc["axes"] == [{"name": "frequency", "kind": "coordinates", "units": "Hz", "length": 2}]
     assert doc["row_labels"] == [{"name": "case", "role": "group", "categories": ["A", "B", "C"]}]

@@ -17,7 +17,9 @@ function r = newRuns(varargin)
 %   {types, offsets, connectivity} as setMesh of gamut.Study takes them, counted
 %   from 0. Assign the cell array to the field: wing.cells = {5, [0 3], [0 1 2]}.
 %
-%   Rows, sites and cells get the IDs 0, 1, 2 and so on. Values are stored as
+%   Sites and cells get the IDs 0, 1, 2 and so on, and rows the IDs from
+%   'firstRow' on, 0 unless given. To append the runs to a study with
+%   createRevision, start after its last row. Values are stored as
 %   double, or single where every run gave that. The runs are kept in memory
 %   until create. The method study gives the study behind them, for what is not
 %   covered here.

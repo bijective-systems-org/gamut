@@ -267,6 +267,7 @@ cooling = struct('name', 'cooling', 'type', 'example.mixed/1', ...
     'results', {{'T_out', 'temperature'; 'heat_flux', 'flux'}}, ...
     'numbers', struct('conductance', [2; 1.5], 'order', int64(2), ...
                       'calibration', uint8([0 128 255]), 'fit', struct('note', 'bench fit'), ...
+                      'names', {{'mean', 'std'}}, 'words', ["a", "b"], 'no_names', {{}}, 'offset', missing, ...
                       'mask', logical([1 0 0; 1 1 0]), 'no_flags', false(0, 3), ...
                       'no_bytes', zeros(3, 0, 'uint8'), 'no_row', zeros(1, 0, 'uint8')));
 modelPath = fullfile(tmp, 'model.nc');
@@ -308,6 +309,9 @@ n = model.numbers('cooling');
 ok(isequal(n.conductance, [2; 1.5]) && isa(n.order, 'int64') && n.order == 2 ...
     && isequal(n.calibration, uint8([0; 128; 255])) && strcmp(n.fit.note, 'bench fit'), ...
     'operation data as stored');
+ok(isequal(n.names, {'mean'; 'std'}) && isequal(n.words, {'a'; 'b'}) && iscell(n.no_names) && isempty(n.no_names), ...
+    'lists of text as stored');
+ok(isa(n.offset, 'missing'), 'null is no array');
 ok(islogical(n.mask) && isequal(n.mask, logical([1 0 0; 1 1 0])), 'logical data of 2 x 3 as stored');
 ok(islogical(n.no_flags) && isequal(size(n.no_flags), [0 3]), 'logical data of 0 x 3 keeps its extents');
 ok(isa(n.no_bytes, 'uint8') && isequal(size(n.no_bytes), [3 0]), 'bytes of 3 x 0 keep their extents');
@@ -439,7 +443,7 @@ ok(strcmp(l.role, 'categorical') && isequal(l.categories, solvers) && isa(l.code
     && isequal(l.codes, int64([1; 0; 0])), 'a label: its role, every category in order, int64 codes');
 l = plateRuns.rowLabel('fold');
 ok(isa(l.codes, 'int32') && isequal(l.codes, int32([0; 1; 0])), 'int32 codes keep their width');
-ok(isequal(plateRuns.names('row_labels'), {'fold'; 'solver'}), 'row label names');
+ok(isequal(plateRuns.names('row_labels'), {'solver'; 'fold'}), 'row labels in the order they were added');
 d = plateRuns.describe('load');
 ok(isequal(d.size, [3 2]) && isequal({d.dimensions.role}, {'row', 'cells'}) ...
     && strcmp(d.dimensions(2).name, 'plate'), 'a cell field: rows x cells');
@@ -1014,6 +1018,8 @@ s.addRowLabel('status', 'status', statuses, int32([0; 1]));
 s.addTypedQuantity('lift_to_drag', '1', [10; 12]);
 s.setDisplayName('lift_to_drag', 'L/D');
 ok(strcmp(s.displayName('lift_to_drag'), 'L/D') && isempty(s.displayName('status')), 'a display name');
+s.setDescription('lift_to_drag', 'trimmed, positive nose up');
+ok(strcmp(s.description('lift_to_drag'), 'trimmed, positive nose up') && isempty(s.description('status')), 'a description');
 s.beginChangingSupport('mesh', 'm', 2, int64([20; 30]), int64([3; 2]), int64([1; 0]), ...
     'cellCounts', int64([1; 0]), 'nodeIdCount', 3);
 refused(@() s.writeInstance(int64(30), corners, int64([7; 8; 9]), triangle), 'gamutexchange:X13', ...
@@ -1095,6 +1101,11 @@ g = q.geometry('wing');
 ok(isequal(g.points, flat) && isequal(g.cells.nodeIds, int64([0; 1; 2])), 'the mesh of every run');
 q.release();
 delete(shapesPath);
+more = gamutexchange.newRuns('inputs', struct('angle', 'degree'), 'results', struct('cl', '1'), 'firstRow', 5);
+q = [];
+if more.addRun(struct('angle', 1, 'cl', 2)) == 5, q = more.study(); end
+ok(~isempty(q) && isequal(q.rows(), int64(5)), 'rows that go on from an earlier study');
+q.release();
 wrong = {'cl', [], 'cl', 'broken', 'cl', NaN, 'cl', true, 'cl', [1 2], 'cl', int64(2)^60, 'angle', 'failed', ...
     'heat', [1 2], 'drag', 1};
 for k = 1:2:numel(wrong)
@@ -1175,7 +1186,7 @@ late.addTypedQuantity('drag', 'N', 0.5);
 second = fullfile(tmp, 'second.gamut');
 refused(@() s.addResults(late, 2, second), 'gamutexchange:R5', 'a new quantity needs a reason for other rows');
 added = s.addResults(late, 2, second, 'missing', 1, 'status', {int64(9), 'converged'});
-ok(added.values == 2 && added.repeated == 2 && isequal(added.status, {int64(9), 'converged'}), 'results added');
+ok(added.values == 2 && added.repeated == 2 && added.compared == 0 && isequal(added.status, {int64(9), 'converged'}), 'results added');
 late.release();
 two = gamutexchange.openStudy(second);
 ok(isequal(two.changingBlock('p', 'mesh', int64(9)), single([2; 33; 4])), 'a missing value filled in');
@@ -1217,10 +1228,11 @@ q.setRows(int64(1));
 q.addConstant('area', 'm2', 3);
 q.addTypedQuantity('mach', '1', 0.5);
 c = gamutexchange.openContract(areaPath);
-r = c.prepareRequest(q, int64(1), 'answer', 1);
-ok(numel(r.remarks()) == 1 && contains(r.remarks(), '3 m2'), 'a remark on another reference area');
+refused(@() c.prepareRequest(q, int64(1), 'answer', 1), 'gamutexchange:P2', 'another reference area is refused');
+shown = evalc("r = c.prepareRequest(q, int64(1), 'answer', 1, 'model_values', true);");
+ok(numel(r.remarks()) == 1 && contains(r.remarks(), '3 m2') && contains(shown, '3 m2'), ...
+    'the model''s reference area, asked for and shown');
 r.release();
-refused(@() c.prepareRequest(q, int64(1), 'answer', 1, 'strict', true), 'gamutexchange:P2', 'refused when strict');
 c.release();
 q.release();
 

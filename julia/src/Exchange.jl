@@ -39,6 +39,7 @@ cs(value) = throw(GamutError("", "text is required, not $(typeof(value))"))
 const NAME_SIZE = 256        # GAMUT_EXCHANGE_NAME_SIZE
 const TEXT_SIZE = 65536      # GAMUT_EXCHANGE_TEXT_SIZE
 const DISPLAY_SIZE = 1025    # GAMUT_EXCHANGE_DISPLAY_SIZE
+const DESCRIPTION_SIZE = 4097   # GAMUT_EXCHANGE_DESCRIPTION_SIZE
 const CATEGORY_SIZE = 4097   # GAMUT_EXCHANGE_CATEGORY_SIZE
 # The collections names lists: GAMUT_EXCHANGE_SUPPORTS, _QUANTITIES,
 # _CORRESPONDENCES, _AXES, _ROW_LABELS, _MESH_LABELS
@@ -583,6 +584,17 @@ set_text!(s::Study, key, value) =
 set_display_name!(s::Study, name, display) =
     (@call gamut_exchange_set_display_name (Ptr{Cvoid}, Cstring, Ptr{UInt8}) s cs(name) opt(display); nothing)
 
+"""
+    set_description!(study, name, description)
+
+What a support, axis, quantity, label or correspondence is, in words of at most
+4096 bytes; `nothing` removes it. Say what its name and units leave open: a sign
+convention, gauge or absolute pressure, a coordinate frame, what a mean or a
+standard deviation was taken over.
+"""
+set_description!(s::Study, name, description) =
+    (@call gamut_exchange_set_description (Ptr{Cvoid}, Cstring, Ptr{UInt8}) s cs(name) opt(description); nothing)
+
 """    set_notes!(study, entries)    Replaces all public notes: text, Int64 or Float64 values."""
 function set_notes!(s::Study, entries::AbstractDict)
     keep, notes = String[], CNote[]
@@ -1066,19 +1078,20 @@ without it, `belong=true` is your word for it. `missing`, a reason code such
 as `NOT_OBSERVED`, says why a new quantity misses the rows `results` lacks.
 `status` gives rows of `results` another category of the status label.
 
-Returns `(values, repeated, status, notice)`: how many values `base` did not
-have, how many it had and was given again, and the category of the status
-label for each row of `results`, or `nothing` without such a label. A row
+Returns `(values, repeated, compared, status, notice)`: how many values `base` did
+not have, how many it had and was given again, how many inputs and row labels both
+hold, which agree (with none, only the row IDs say that a result is in its row),
+and the category of the status label for each row of `results`, or `nothing` without such a label. A row
 that was filled in can still say that it failed.
 """
 function add_results(base::Study, results::Study, revision, path::AbstractString; belong=false, missing=nothing,
                      status=Dict{Int64,String}(), for_reader=nothing, compression=nothing, shuffle=nothing)
     changed = collect(Int64, keys(status))
     strs, ptrs = ordered([status[row] for row in changed], "status categories")
-    added, repeated = Ref{Int64}(0), Ref{Int64}(0)
+    added, repeated, compared = Ref{Int64}(0), Ref{Int64}(0), Ref{Int64}(0)
     err = with_options(; for_reader, compression, shuffle) do o
         GC.@preserve strs begin
-            @call gamut_exchange_add_results (Ptr{Cvoid}, Ptr{Cvoid}, Int64, Cstring, Cint, Cint, Ptr{Int64}, Ptr{Ptr{UInt8}}, Int64, Ptr{Cvoid}, Ref{Int64}, Ref{Int64}) base results int64(revision, "revision") cs(path) belong something(missing, 0) changed ptrs length(changed) o added repeated
+            @call gamut_exchange_add_results (Ptr{Cvoid}, Ptr{Cvoid}, Int64, Cstring, Cint, Cint, Ptr{Int64}, Ptr{Ptr{UInt8}}, Int64, Ptr{Cvoid}, Ref{Int64}, Ref{Int64}, Ref{Int64}) base results int64(revision, "revision") cs(path) belong something(missing, 0) changed ptrs length(changed) o added repeated compared
         end
     end
     now = nothing
@@ -1089,32 +1102,11 @@ function add_results(base::Study, results::Study, revision, path::AbstractString
         merge!(category, status)
         now = Dict(row => category[row] for row in rows(results))
     end
-    return (values=added[], repeated=repeated[], status=now, notice=notice(err))
+    return (values=added[], repeated=repeated[], compared=compared[], status=now, notice=notice(err))
 end
 
-# An operation's numbers: named arrays kept in their type and packed in C
-# order with their size. An empty dictionary is C_NULL.
-function tree(numbers::AbstractDict, what)
-    isempty(numbers) && return C_NULL
-    out = Ref{Ptr{Cvoid}}(C_NULL)
-    @call gamut_tree_new (Ref{Ptr{Cvoid}},) out
-    t = out[]
-    try
-        for (key, a) in numbers
-            GamutFile.one_key(key)
-            a isa AbstractArray && ndims(a) >= 1 && eltype(a) in (UInt8, Int32, Int64, Float64) ||
-                throw(GamutError("", "$what numbers $(repr(key)): an array of UInt8, Int32, Int64 or " *
-                                     "Float64 is required, not $(typeof(a)); nothing is converted"))
-            buf = GamutFile.c_order(a)
-            shape = Int64[size(a)...]
-            @call gamut_tree_set_array (Ptr{Cvoid}, Cstring, Cint, Ptr{Cvoid}, Int64, Cint, Ptr{Int64}) t cs(key) DTYPE[eltype(a)] buf length(buf) ndims(a) shape
-        end
-    catch
-        ccall(GamutFile.sym(:gamut_tree_free), Cvoid, (Ptr{Cvoid},), t)
-        rethrow()
-    end
-    return t
-end
+# An operation's numbers, an empty dictionary as C_NULL.
+tree(numbers::AbstractDict) = isempty(numbers) ? C_NULL : GamutFile.to_tree(numbers; bytes=true)
 
 """
     create_contract(layout, model_id, revision, operations, path; parent=nothing, for_reader=nothing, compression=nothing, shuffle=nothing)
@@ -1135,7 +1127,7 @@ function create_contract(layout::Study, model_id, revision, operations, path::Ab
             inputs = ordered(op.inputs, "$(op.name) inputs")
             results = ordered(first.(op.results), "$(op.name) results")
             outputs = ordered(last.(op.results), "$(op.name) outputs")
-            t = tree(something(op.numbers, Dict{String,Any}()), op.name)
+            t = tree(something(op.numbers, Dict{String,Any}()))
             t == C_NULL || push!(trees, t)
             push!(keep, name, type, description, inputs, results, outputs)
             push!(ops, COperation(pointer(name), pointer(type),
@@ -1173,6 +1165,13 @@ end
 function display_name(s::Study, name)
     buf, n, present = zeros(UInt8, DISPLAY_SIZE), Ref{Csize_t}(0), Ref{Cint}(0)
     @call gamut_exchange_display_name (Ptr{Cvoid}, Cstring, Ptr{UInt8}, Csize_t, Ref{Csize_t}, Ref{Cint}) s cs(name) buf DISPLAY_SIZE n present
+    return present[] == 0 ? nothing : String(buf[1:n[]])
+end
+
+"""    description(study, name)    What an object is, in the producer's words, or `nothing`."""
+function description(s::Study, name)
+    buf, n, present = zeros(UInt8, DESCRIPTION_SIZE), Ref{Csize_t}(0), Ref{Cint}(0)
+    @call gamut_exchange_description (Ptr{Cvoid}, Cstring, Ptr{UInt8}, Csize_t, Ref{Csize_t}, Ref{Cint}) s cs(name) buf DESCRIPTION_SIZE n present
     return present[] == 0 ? nothing : String(buf[1:n[]])
 end
 
@@ -1757,25 +1756,27 @@ function copy(c::Contract, path::AbstractString; for_reader=nothing, compression
 end
 
 """
-    prepare_request(contract, query, rows, result_id, result_revision; strict=false)
+    prepare_request(contract, query, rows, result_id, result_revision; model_values=false, strict=false)
 
 Checks a request to apply every operation to the rows of `query` whose
 Int64 IDs `rows` holds, in that order, for a result identified as
 `(result_id, result_revision)`. Nothing is computed. With a function,
-the request is released after it. `remarks` says where the query differs from
-the contract in something the request does not use; `strict=true` refuses
-such a query.
+the request is released after it. A query that states another value of a constant
+than the contract, or another support or axis of a result, is refused;
+`model_values=true` asks for the contract's. `remarks` says what else to look at,
+such as inputs outside the contract's bounds. All but the status of the rows is
+also shown as a warning when the request is made, and `strict=true` refuses it.
 """
-function prepare_request(c::Contract, query::Study, rows, result_id, result_revision; strict=false)
+function prepare_request(c::Contract, query::Study, rows, result_id, result_revision; model_values=false, strict=false)
     r = ids_of(rows, "row IDs")
     out = Ref{Ptr{Cvoid}}(C_NULL)
-    with_options(; strict) do o
+    with_options(; strict, model_values) do o
         @call gamut_exchange_prepare_request_with (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Int64}, Int64, Cstring, Int64, Ptr{Cvoid}, Ref{Ptr{Cvoid}}) c query r length(r) cs(result_id) int64(result_revision, "result_revision") o out
     end
     return Request(out[])
 end
-prepare_request(f::Function, c::Contract, query::Study, rows, result_id, result_revision; strict=false) =
-    with(f, prepare_request(c, query, rows, result_id, result_revision; strict))
+prepare_request(f::Function, c::Contract, query::Study, rows, result_id, result_revision; model_values=false, strict=false) =
+    with(f, prepare_request(c, query, rows, result_id, result_revision; model_values, strict))
 
 # --- requests -----------------------------------------------------------------------------
 
@@ -1791,9 +1792,10 @@ inputs(r::Request) = Study(load(r).inputs, r)
 """
     remarks(request)
 
-What the query says that the request does not use: constants, and supports
-and axes of results alone, that differ from the contract's; then how many of
-the requested rows have each category of the query's status label.
+What to look at, a sentence each. First what `model_values` accepted: a constant,
+or a support or axis of a result, that is another in the query. Then inputs
+outside the contract's bounds, and descriptions and reference shapes that differ.
+Last, how many of the requested rows have each category of the query's status label.
 """
 function remarks(r::Request)
     out = String[]
@@ -1887,6 +1889,7 @@ struct Runs
     results::Vector{Pair{String,Dict{String,Any}}}
     supports::Vector{Pair{String,NamedTuple}}
     rows::Vector{Dict{String,Any}}
+    first_row::Int64
 end
 
 run_refusal(message) = throw(GamutError("", message))
@@ -1937,7 +1940,7 @@ function run_numbers(what, value)
 end
 
 """
-    new_runs(; inputs, results, supports=(;))
+    new_runs(; inputs, results, supports=(;), first_row=0)
 
 A short way to a study of a few runs: declare what each run has, add the runs
 one at a time, then write them.
@@ -1955,13 +1958,14 @@ one at a time, then write them.
   `units`, `points` (sites × dimensions) and optional `cells`, the tuple `(types,
   offsets, connectivity)` that `GamutFile.set_mesh!` takes, counted from 0.
 
-Each is a named tuple or a `Dict`. Rows, sites and cells get the IDs 0, 1, 2 and so
-on. Values are stored as `Float64`, or `Float32` where every run gave that. The runs
+Each is a named tuple or a `Dict`. Sites and cells get the IDs 0, 1, 2 and so on, and
+rows the IDs from `first_row` on. To append the runs to a study with
+`create_revision`, start after its last row. Values are stored as `Float64`, or `Float32` where every run gave that. The runs
 are kept in memory until `create`. `study(runs)` gives the study behind them, for
 what is not covered here.
 """
-function new_runs(; inputs, results, supports=(;))
-    r = Runs([], [], [], [])
+function new_runs(; inputs, results, supports=(;), first_row=0)
+    r = Runs([], [], [], [], int64(first_row, "first_row"))
     foreach(run_names, ("the inputs", "the results", "the supports"), (inputs, results, supports))
     for (name, d) in pairs(supports)
         what = "support $name"
@@ -2015,7 +2019,7 @@ end
 """
     add_run!(runs, values)
 
-Adds one run and returns its row ID, counted from 0. `values`, a named tuple or a
+Adds one run and returns its row ID. `values`, a named tuple or a
 `Dict`, gives every input and every result by name, in its units: a number, or for
 a result on a support one number per site or cell in order. The arrays are copied.
 For a result that a run does not have, give the reason instead: "not observed",
@@ -2053,7 +2057,7 @@ function add_run!(r::Runs, values)
         row[name] = v
     end
     push!(r.rows, row)
-    return length(r.rows) - 1
+    return r.first_row + length(r.rows) - 1
 end
 
 """
@@ -2067,7 +2071,7 @@ not cover, such as notes, constants, axes or a correspondence, then write it wit
 function study(r::Runs)
     s = new_study()
     try
-        set_rows!(s, collect(Int64, 0:length(r.rows)-1))
+        set_rows!(s, collect(Int64, r.first_row .+ (0:length(r.rows)-1)))
         for (name, d) in r.supports
             add_support!(s, name, d.units, collect(Int64, 0:size(d.points, 1)-1), d.points)
             d.cells === nothing ||

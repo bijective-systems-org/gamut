@@ -183,7 +183,7 @@ mktempdir() do tmp
         end
 
         X.open_study(path) do s
-            @test X.names(s, X.ROW_LABELS) == ["fold", "solver"]
+            @test X.names(s, X.ROW_LABELS) == ["solver", "fold"]
             role, categories, codes = X.row_label(s, "solver")
             @test role == "categorical" && categories == ["slow", "fast", "missing"]
             @test codes == Int32[1, 0, 1] && eltype(codes) == Int32
@@ -508,6 +508,17 @@ mktempdir() do tmp
                                                 [cooling(both; numbers=Dict("weights" => Float32.(WEIGHTS)))], model_path))
             @test e isa GamutError && occursin("nothing is converted", e.message)
             @test !isfile(model_path)
+            all_kinds = Dict{String,Any}("none" => nothing, "yes" => true, "n" => -3, "x" => 0.1, "text" => "a\nb",
+                                         "words" => ["mean", "std"], "raw" => UInt8[0, 255], "nine" => zeros(ntuple(_ -> 1, 9)),
+                                         "deep" => Dict{String,Any}("flag" => [true, false], "void" => Dict{String,Any}()))
+            kinds_path = joinpath(dirname(model_path), "kinds.nc")
+            X.create_contract(layout, "duct-model", 2, [cooling(both; numbers=all_kinds)], kinds_path)
+            c = X.open_contract(kinds_path)
+            @test isequal(X.numbers(c, "cooling"), all_kinds)
+            twice = Dict("fit" => Dict{Any,Any}(:scale => 1, "scale" => 2))
+            e = refusal(() -> X.create_contract(layout, "duct-model", 2, [cooling(both; numbers=twice)], model_path))
+            @test e isa GamutError && occursin("fit has a key twice", e.message)
+            X.release(c)
             @test published(X.create_contract(layout, "duct-model", 2, [cooling(both)], model_path))
         end
 
@@ -673,9 +684,9 @@ mktempdir() do tmp
         label = X.row_label(X.layout(model), "coating")
         @test label.role == "categorical" && label.categories == coatings
         @test isempty(label.codes) && eltype(label.codes) == Int32
-        # The query's dictionary is the contract's, in order and width; nothing is realigned.
+        # The query's dictionary begins as the contract's does, in order and width; nothing is realigned.
         for (categories, codes) in ((reverse(coatings), Int32[0, 2, 1]),
-                                    (coatings[1:2], Int32[0, 1, 1]),
+                                    ([coatings; "bare"], Int32[0, 1, 3]),
                                     (coatings, Int64[2, 0, 1]))
             other = runs(categories, codes)
             @test rule(() -> X.prepare_request(model, other, Int64[7, 5], "coated-drag", 1)) == "P2"
@@ -717,6 +728,8 @@ mktempdir() do tmp
         X.add_typed_quantity!(s, "lift_to_drag", "1", [10.0, 12.0])
         X.set_display_name!(s, "lift_to_drag", "L/D")
         @test X.display_name(s, "lift_to_drag") == "L/D" && X.display_name(s, "status") === nothing
+        X.set_description!(s, "lift_to_drag", "trimmed\nα positive nose up")
+        @test X.description(s, "lift_to_drag") == "trimmed\nα positive nose up" && X.description(s, "status") === nothing
         supply(counts) = X.add_changing_support_in_parts!(s, "mesh", "m", Int64[20, 30], counts, meshes, Int64[1, 0];
                                                           dimensions=2, cell_counts=Int64[1, 0], node_id_count=3)
         @test rule(() -> supply(Int64[3, 3])) == "X13" && isempty(X.names(s, X.SUPPORTS))
@@ -764,7 +777,7 @@ mktempdir() do tmp
         second = file("second.gamut")
         @test rule(() -> X.add_results(s, late, 2, second)) == "R5"
         out = X.add_results(s, late, 2, second; missing=X.NOT_OBSERVED, status=Dict(Int64(9) => "converged"))
-        @test (out.values, out.repeated, out.status) == (2, 2, Dict(9 => "converged"))
+        @test (out.values, out.repeated, out.compared, out.status) == (2, 2, 0, Dict(9 => "converged"))
         X.release(late)
         X.open_study(second) do two
             @test X.changing_block(two, "p", "mesh", Int64[9]).values == Float32[2, 33, 4]
@@ -799,10 +812,10 @@ mktempdir() do tmp
             X.add_constant!(query, "area", "m2", 3.0)
             X.add_typed_quantity!(query, "mach", "1", [0.5])
             X.open_contract(file("area.gamut")) do m
-                X.prepare_request(m, query, Int64[1], "answer", 1) do request
+                @test rule(() -> X.prepare_request(m, query, Int64[1], "answer", 1)) == "P2"
+                X.prepare_request(m, query, Int64[1], "answer", 1; model_values=true) do request
                     @test length(X.remarks(request)) == 1 && occursin("3 m2", X.remarks(request)[1])
                 end
-                @test rule(() -> X.prepare_request(m, query, Int64[1], "answer", 1; strict=true)) == "P2"
             end
         end
     end
@@ -876,6 +889,8 @@ end
             @test X.geometry(s, "wing").points == wing.points && X.cells(s, "wing").node_ids == [0, 1, 2]
         end
         @test X.study(X.row_count, runs) == 2
+        more = X.new_runs(inputs=(angle="degree",), results=(cl="1",), first_row=5)
+        @test X.add_run!(more, (angle=1, cl=2)) == 5 && X.study(X.rows, more) == [5]
         for (change, why) in ((:cl => nothing, "numbers are needed"), (:cl => "broken", "one of the reasons"),
                               (:cl => NaN, "NaN or infinity"), (:cl => true, "numbers are needed"),
                               (:cl => [1.0], "one number is needed"), (:cl => 2^60, "may not fit Float64"),

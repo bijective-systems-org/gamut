@@ -223,11 +223,15 @@ void test_roundtrip() {
   if (read == nullptr) return;
   check_fixture(read.get());
 
-  // Read back, the collections come in byte order of their names.
+  // Read back, the collections come in the order they were added.
   char name[GAMUT_EXCHANGE_NAME_SIZE];
   CHECK(gamut_exchange_quantity(read.get(), 0, name, sizeof name, nullptr, 0, nullptr, 0,
                                 nullptr, &err) == 0);
-  CHECK(std::string(name) == "field_a");
+  char first[GAMUT_EXCHANGE_NAME_SIZE];
+  CHECK(gamut_exchange_quantity(s.get(), 0, first, sizeof first, nullptr, 0, nullptr, 0, nullptr,
+                                &err) == 0);
+  // Version 3.0 lists them by name.
+  CHECK(std::string(name) == (gamut_test::g_for_3_0 ? "field_a" : first));
 
   // An existing file is never replaced.
   CHECK(outcome(gamut_exchange_create(s.get(), path.c_str(), &err), err) == "error");
@@ -280,8 +284,8 @@ void test_buffers() {
   CHECK(outcome(gamut_exchange_get_text(s.get(), "author", nullptr, 0, &length, &present, &err),
                 err) == "error");
   CHECK(std::string(err.message) == "unknown metadata key author; expected file_id, title, license, "
-                                    "source, references, note, marking, computed_from_version_id or "
-                                    "trained_on_version_ids");
+                                    "source, references, note, marking, computed_from_version_id, "
+                                    "derived_from_version_ids or trained_on_version_ids");
 
   // Indices, handles and collections are checked.
   CHECK(outcome(gamut_exchange_quantity_values(s.get(), 4, nullptr, 0, &err), err) == "error");
