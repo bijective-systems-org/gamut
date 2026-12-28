@@ -1973,6 +1973,9 @@ void BindingCheck::add(const std::string& name, const Binding& b) {
     // An input quantity, a field or a row label; never a row result or a
     // constant. Whether a field taken here is also given is decided whole.
     if (const Quantity* q = layout_.find_quantity(in)) {
+      need(!q->result, rule_,
+           quantity_path(in) + " is declared a result; an operation takes no result as an input",
+           ip);
       need(q->association != Association::Row || !q->role.empty(), rule_,
            quantity_path(in) + " is a result; a result is never an input, so operations do not "
                                "chain",
@@ -3013,6 +3016,16 @@ void declare_input(Study& study, const std::string& quantity,
     q.upper = upper_before;
     throw;
   }
+  q.result = false;
+}
+
+void declare_result(Study& study, const std::string& quantity, bool result) {
+  Quantity& q = quantity_named(study, quantity);
+  need(!result || q.association != Association::Constant, "X2",
+       quantity_path(q.name) + " is a constant, which is one value for the whole study and no result",
+       quantity_path(q.name));
+  if (result) declare_input(study, quantity, std::nullopt, std::nullopt, std::nullopt);
+  q.result = result;
 }
 
 void set_round_bits(Study& study, const std::string& quantity, std::optional<std::int64_t> bits) {
@@ -3034,7 +3047,7 @@ bool same_limit(const std::optional<double>& a, const std::optional<double>& b) 
 }  // namespace
 
 bool same_declaration(const Quantity& a, const Quantity& b) {
-  return a.role == b.role && same_limit(a.lower, b.lower) && same_limit(a.upper, b.upper) &&
+  return a.role == b.role && a.result == b.result && same_limit(a.lower, b.lower) && same_limit(a.upper, b.upper) &&
          a.run_group == b.run_group;
 }
 

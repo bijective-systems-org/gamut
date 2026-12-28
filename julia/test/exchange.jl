@@ -517,7 +517,7 @@ mktempdir() do tmp
             @test isequal(X.numbers(c, "cooling"), all_kinds)
             twice = Dict("fit" => Dict{Any,Any}(:scale => 1, "scale" => 2))
             e = refusal(() -> X.create_contract(layout, "duct-model", 2, [cooling(both; numbers=twice)], model_path))
-            @test e isa GamutError && occursin("fit has a key twice", e.message)
+            @test e isa GamutError && occursin("fit has the key \"scale\" twice", e.message)
             X.release(c)
             @test published(X.create_contract(layout, "duct-model", 2, [cooling(both)], model_path))
         end
@@ -886,6 +886,7 @@ end
             @test X.block(s, "heat", rows).values == Float32[1 2 3; 2 3 4]
             @test eltype(X.block(s, "heat", rows).values) == Float32
             @test X.input(s, "mach") == ("condition", (0.0, 1.0)) && X.input(s, "angle") == ("design", nothing)
+            @test X.is_result(s, "cl") && X.is_result(s, "heat") && !X.is_result(s, "mach")
             @test X.geometry(s, "wing").points == wing.points && X.cells(s, "wing").node_ids == [0, 1, 2]
         end
         @test X.study(X.row_count, runs) == 2

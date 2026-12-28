@@ -54,9 +54,9 @@ tunnel.nc: gamut/2 study of version 3.1, 2 rows
   support         probes [m] fixed, 2 dimensions, 2 sites
   axis            frequency [Hz] coordinates, 2 positions
   quantity        angle [degree] float64: 2 rows; input condition
-  quantity        pressure [Pa] float64: 2 rows, cells wing 1
-  quantity        temperature [K] float64: 2 rows, sites probes 2
-  quantity        spectrum [Pa] float64: 2 rows, axis frequency 2
+  quantity        pressure [Pa] float64: 2 rows, cells wing 1; result
+  quantity        temperature [K] float64: 2 rows, sites probes 2; result
+  quantity        spectrum [Pa] float64: 2 rows, axis frequency 2; result
   checked         what the file declares; gamut validate checks every value
 $ gamut validate tunnel.nc
 gamut/2: no errors

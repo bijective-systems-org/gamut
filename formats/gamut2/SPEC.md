@@ -136,7 +136,7 @@ release that introduced it. `format` stays `"gamut/2"` in all of them.
 | Version | What it adds |
 |---|---|
 | 3.0 | The format of this document without the parts headed **3.1**. Its files are unmarked. |
-| 3.1 | Compressed and checksummed storage without the size limits of 3.0 (sections 3.2 and 5.1), checking as a file is read (4.1), category tables (2.5.7), display names and descriptions (2.1.1, 2.1.2), the producer's order (2.1.3), version ids and origin (2.4.1), input roles on fields (2.5.1), categories that are results (2.5.2), uncertainties of inputs (2.5.4), supports whose positions are fields (2.9.2) and results files (6.4) |
+| 3.1 | Compressed and checksummed storage without the size limits of 3.0 (sections 3.2 and 5.1), checking as a file is read (4.1), category tables (2.5.7), display names and descriptions (2.1.1, 2.1.2), the producer's order (2.1.3), version ids and origin (2.4.1), input roles on fields and declared results (2.5.1), categories that are results (2.5.2), uncertainties of inputs (2.5.4), supports whose positions are fields (2.9.2) and results files (6.4) |
 
 Every version includes everything of the versions before it. Its meaning
 never changes, and a bug-fix release never adds one.
@@ -493,11 +493,17 @@ neither. For an array the bounds apply to each entry. They describe the
 producer's domain. A reader returns observations outside that domain
 unchanged. **3.1** A revision can widen them (section 6.1).
 
-In a study without prediction attribution, a quantity with a role is
-an input. **A quantity without a role is one whose producer did not say.** It can
+In a study without prediction attribution, a quantity with one of these roles is
+an input. **3.1** The producer can also give a row quantity or field the role
+`result`: it is an outcome of the observation, computed or measured. A condition
+that was measured, such as the Mach number of a wind tunnel, is an input. A declared
+result has no bounds and no run group.
+
+**A quantity without a role is one whose producer did not say.** It can
 be an input all the same, such as an angle of attack that nobody declared, or a
 field of an unmarked file, which has no role to declare. The rules of this
-document treat it as a result. This classification decides only
+document treat it as they treat a declared result, and an operation never takes a
+declared result as an input. This classification decides only
 which declarations a quantity may carry. A result may have a reason plane
 (section 2.6), a relationship (section 2.5.4) and a precision declaration
 (section 2.5.6). An input has none of these. **3.1** Another quantity can state
@@ -1189,7 +1195,7 @@ use `[gamut_cells_S]` for every support kind.
 - Label codes use little-endian signed int32 by default. Use int64
   only with the matching explicit declaration. The optional group
   references in section 2.5.2 are text attributes.
-- Store the role of an input, a field too (section 2.5.1), in `gamut_role` and its optional bounds in
+- Store the role of a quantity, a field too (section 2.5.1), in `gamut_role` and its optional bounds in
   `gamut_lower` and `gamut_upper`. Bounds are little-endian IEEE float64
   attributes, scalar or a one-element vector from a netCDF writer.
 - Store the names and descriptions in section 2.5.4 as text attributes
@@ -1692,6 +1698,10 @@ version ids of section 2.4.1.
   `ancestor_version_ids` where the base has a `version_id` (section 2.4.1).
 - The revision is marked when its content or storage needs it. Either input
   may be marked or not.
+- **3.1** The role `result` of a quantity stays as in the base. The batch can have
+  it or not, and this library reports a difference. When results are added
+  (section 6.4) it stays too, and this library reports a result that only the added
+  file declares.
 - Display names and descriptions stay as in the base. The batch has the same or
   none. Where it lacks a description that the base has, this library reports that the
   base's now covers the batch's rows.
@@ -2167,7 +2177,8 @@ names another rule.
   support name, ordered fixed axis names, element type and units. Its
   vector name and direction are the contract's, or both are absent from
   both. It may omit the role. A role it gives equals the
-  contract's. Its bounds are its own and are not compared. If the contract gives a field input no role, the
+  contract's. The role `result` counts as none here: what one model gives another can take.
+  Its bounds are its own and are not compared. If the contract gives a field input no role, the
   query may give it any role, and the prediction has the
   contract's declaration. `gamut_round_bits` or `gamut_run_group` on the
   query quantity is refused, even where the study rules allow it. A

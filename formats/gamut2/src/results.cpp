@@ -274,6 +274,7 @@ class Adding {
     std::vector<std::size_t> fills, leaves;
   };
   std::map<std::string, Given> components_;
+  std::string only_results_;              // declared results of which the base does not say it
 };
 
 void Adding::check_inputs() const {
@@ -623,6 +624,7 @@ void Adding::add_quantity(const Quantity& q, const Quantity* mine) {
   if (mine != nullptr) {
     // A results file that was handed out before the bounds grew has the old.
     of_results([&] { same_quantity(*mine, q, Bounds::Within); });
+    if (q.result && !mine->result) only_results_ += (only_results_.empty() ? "" : ", ") + quoted(q.name);
   } else {
     need(q.role.empty(), "R5",
          path + " is an input that the base lacks; results add results. Where the same shapes or "
@@ -758,6 +760,10 @@ void Adding::add_quantities() {
     add_quantity(q, shared(base_.quantities, q.name, quantity_path(q.name)));
   }
   check_vectors();
+  if (!only_results_.empty()) {
+    out_.told.push_back("only the file of results says that these are results, so the revision does not: " +
+                        only_results_);
+  }
   need(any_, "R5", "the results hold no result for the base's rows", "the results");
 }
 

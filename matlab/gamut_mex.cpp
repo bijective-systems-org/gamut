@@ -78,7 +78,12 @@ mxArray* issue_notices(bool raise) {
   std::vector<std::string> notices;
   notices.swap(g_notices);
   for (const std::string& text : notices) {
-    mxArray* args[3] = {mxCreateString("gamut:marking"), mxCreateString("%s"),
+    // A marking can be turned off by its identifier; what a call has to say of
+    // its own work has another.
+    const std::string end = "---- end of portion marking ----";
+    const bool marking = text.size() >= end.size() &&
+                         text.compare(text.size() - end.size(), end.size(), end) == 0;
+    mxArray* args[3] = {mxCreateString(marking ? "gamut:marking" : "gamut:remark"), mxCreateString("%s"),
                         mxCreateString(text.c_str())};
     mxArray* e = mexCallMATLABWithTrap(0, nullptr, 3, args, "warning");
     for (mxArray* a : args) mxDestroyArray(a);

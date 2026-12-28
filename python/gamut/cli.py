@@ -240,6 +240,8 @@ def _exchange_summary(path: str, opened: Any) -> dict:
             entry["role"], bounds = declared
             if bounds:
                 entry["lower"], entry["upper"] = bounds
+        elif layout.is_result(name):
+            entry["role"] = "result"
         for key, value in (("run_group", layout.run_group(name)),
                            ("relation", layout.relation(name)),
                            ("component", layout.component(name)),
@@ -276,7 +278,9 @@ def _exchange_quantity(q: dict, contract: bool) -> str:
     dims = [("per row" if contract else _counted(d["extent"], "row")) if d["role"] == "row" else
             f"{d['role'].replace('_', ' ')} {safe(d['name'])} {d['extent']}" for d in q["dimensions"]]
     parts = [", ".join(dims)]
-    if "role" in q:
+    if q.get("role") == "result":
+        parts.append("result")
+    elif "role" in q:
         parts.append(f"input {safe(q['role'])}" +
                      (f" from {q['lower']} to {q['upper']}" if "lower" in q else ""))
     if "run_group" in q:

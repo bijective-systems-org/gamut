@@ -192,7 +192,7 @@ classdef Runs < handle
                     else
                         s.addTypedQuantity(name, d.units, values, more{:});
                     end
-                    if input, s.declareInput(name, d.role, d.bounds); end
+                    if input, s.declareInput(name, d.role, d.bounds); else, s.declareResult(name); end
                 end
             catch e
                 s.release();

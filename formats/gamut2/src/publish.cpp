@@ -433,7 +433,7 @@ namespace {
 
 // What the producer added first comes first. Only a study that was built here
 // has an order that nobody stated yet.
-// A file for 3.0 has no places.
+// A file for 3.0 has no places, and says of no quantity that it is a result.
 void state_places(Study& study, Version version) {
   const bool none = version == Version::V3_0;
   if (!study.ordered && !none) return;
@@ -443,6 +443,9 @@ void state_places(Study& study, Version version) {
       if (!none) items[i].shown.place = static_cast<std::int64_t>(i);
     }
   };
+  if (none) {
+    for (Quantity& q : study.quantities) q.result = false;
+  }
   number(study.supports);
   number(study.axes);
   number(study.quantities);

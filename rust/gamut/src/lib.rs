@@ -1310,8 +1310,10 @@ unsafe extern "C" fn show_notice(path: *const c_char, text: *const c_char, _: *m
 /// and the notice's text, or `None` for the default, stderr. The core
 /// composes the text, the marking whole, once per file per process; setting
 /// a sink shows every file anew. One that does nothing turns the notice off,
-/// and the program then takes on any duty to show the marking. A panic in
-/// it is caught there.
+/// and the program then takes on any duty to show the marking. The sink also
+/// gets what a gamut/2 call has to say of its own work, such as an input
+/// outside a model's bounds; only a marking's text ends with the line
+/// `---- end of portion marking ----`. A panic in it is caught there.
 pub fn set_marking_notice(show: Option<MarkingNotice>) {
     // The function and the core's sink change together under the lock, so
     // two threads setting sinks leave the one set last in both; notices are

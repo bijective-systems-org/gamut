@@ -1060,6 +1060,14 @@ class StudyView {
     if (has_bounds) out.bounds = std::make_pair(lower, upper);
     return out;
   }
+  // Whether the file says that the quantity is a result; false where it does
+  // not say, and for an input or a constant.
+  bool is_result(const std::string& name) const {
+    int result = 0;
+    gamut_error e{};
+    detail::check(gamut_exchange_quantity_is_result(s_, find(GAMUT_EXCHANGE_QUANTITIES, name), &result, &e), e);
+    return result != 0;
+  }
   // The BitRound mantissa count the producer declared for a result, when
   // declared.  No value is rounded or checked against it.
   std::optional<int64_t> round_bits(const std::string& name) const {
@@ -1727,6 +1735,11 @@ class Study : public StudyView {
     gamut_error e{};
     detail::check(gamut_exchange_declare_input(handle(), detail::text(name, "the name"),
                                                detail::text(role, "the role"), 1, lower, upper, &e), e);
+  }
+  // States that a quantity is a result, in place of an input declaration.
+  void declare_result(const std::string& name, bool result = true) {
+    gamut_error e{};
+    detail::check(gamut_exchange_declare_result(handle(), detail::text(name, "the name"), result ? 1 : 0, &e), e);
   }
   // Records a result's BitRound mantissa count; nullopt clears it.  No
   // value is rounded.

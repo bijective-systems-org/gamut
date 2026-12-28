@@ -1526,6 +1526,29 @@ int gamut_exchange_quantity_input(const gamut_exchange* s, int64_t index, int* d
   }
 }
 
+int gamut_exchange_declare_result(gamut_exchange* s, const char* quantity, int result,
+                                  gamut_error* err) {
+  try {
+    clear(err);
+    need(result == 0 || result == 1, "result must be 0 or 1");
+    ex::declare_result(buildable(s), text_in(quantity, kMaxInputBytes, "the quantity"), result != 0);
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_quantity_is_result(const gamut_exchange* s, int64_t index, int* result,
+                                      gamut_error* err) {
+  try {
+    clear(err);
+    put(result, quantity_at(s, index).result ? 1 : 0);
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
 int gamut_exchange_new_at(const char* path, const gamut_exchange_options* options,
                           gamut_exchange** out, gamut_error* err) {
   try {

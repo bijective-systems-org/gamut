@@ -73,6 +73,9 @@ stays ([versions](https://github.com/bijective-systems-org/gamut/blob/main/forma
 - A quantity, support, axis or label can have a description, such as "positive
   nose up" (`Study.set_description`).
 - Everything is listed in the order in which its producer added it.
+- A quantity can be declared a result (`Study.declare_result`), and `new_runs`
+  does it. Before, a quantity without an input role could also be an input that
+  nobody had declared.
 - A field can be declared as an input, such as a heat flux given to a solver, and
   a category as a result, such as a flow regime. An input can have a standard
   deviation or quantiles.

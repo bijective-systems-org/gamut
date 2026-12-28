@@ -199,6 +199,8 @@ class Runs:
                     s.add_typed_quantity(name, d["units"], values, support=d.get("support"), reasons=missing)
                 if name in self._inputs:
                     s.declare_input(name, d["role"], (d["lower"], d["upper"]) if "lower" in d else None)
+                else:
+                    s.declare_result(name)
         except BaseException:
             s.release()
             raise

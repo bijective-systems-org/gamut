@@ -1815,6 +1815,17 @@ impl StudyView {
         }
     }
 
+    /// Whether the file says that the quantity is a result. `false` where it
+    /// does not say, and for an input or a constant.
+    pub fn is_result(&self, name: &str) -> Result<bool> {
+        let index = self.find(Collection::Quantities, name)?;
+        let mut result = 0;
+        call(|e| unsafe {
+            x::gamut_exchange_quantity_is_result(self.handle(), index, &mut result, e)
+        })?;
+        Ok(result != 0)
+    }
+
     /// The input declaration of a quantity, when it has one.
     pub fn input(&self, name: &str) -> Result<Option<Input>> {
         let index = self.find(Collection::Quantities, name)?;
@@ -2819,6 +2830,15 @@ impl Study {
                 upper,
                 e,
             )
+        })
+    }
+
+    /// States that a quantity is a result, in place of an input
+    /// declaration; `false` states nothing.
+    pub fn declare_result(&mut self, name: &str, result: bool) -> Result<()> {
+        let name = c(name)?;
+        call(|e| unsafe {
+            x::gamut_exchange_declare_result(self.s, name.as_ptr(), c_int::from(result), e)
         })
     }
 

@@ -314,6 +314,8 @@ _SIGNATURES = {
     "gamut_exchange_get_generalisation_group": (C.c_int, [_H, _INTP, _BUF, _SZ, _ERR]),
     "gamut_exchange_set_run_group": (C.c_int, [_H, _S, _S, _ERR]),
     "gamut_exchange_quantity_run_group": (C.c_int, [_H, _I64, _INTP, _BUF, _SZ, _ERR]),
+    "gamut_exchange_declare_result": (C.c_int, [_H, _S, C.c_int, _ERR]),
+    "gamut_exchange_quantity_is_result": (C.c_int, [_H, _I64, _INTP, _ERR]),
     "gamut_exchange_declare_input": (C.c_int, [_H, _S, _S, C.c_int, C.c_double, C.c_double, _ERR]),
     "gamut_exchange_quantity_input": (
         C.c_int, [_H, _I64, _INTP, _BUF, _SZ, _INTP, _F64P, _F64P, _ERR]),
@@ -1449,8 +1451,26 @@ class Study(_Handle):
         self._call("gamut_exchange_declare_input", _text(name, "name"),
                    None if role is None else _text(role, "role"), bounds is not None, lo, hi)
 
+    def declare_result(self, name: str, result: bool = True) -> None:
+        """State that an existing row quantity or field is a result, in place
+        of an input declaration. A quantity without either is one of which
+        nobody said what it is. result=False states nothing."""
+        if not isinstance(result, bool):
+            raise TypeError(f"{name}: result is True or False, not {result!r}")
+        self._call("gamut_exchange_declare_result", _text(name, "name"), result)
+
+    def is_result(self, name: str) -> bool:
+        """Whether the file says that this quantity is a result. False where
+        it does not say, and for an input or a constant. In a model or a
+        prediction the operations say it of every quantity."""
+        out = C.c_int()
+        self._call("gamut_exchange_quantity_is_result", self._find(QUANTITIES, name), C.byref(out))
+        return bool(out.value)
+
     def input(self, name: str) -> tuple[str, tuple[float, float] | None] | None:
-        """Declared role and optional limits, or None when no role was given."""
+        """Declared input role and optional limits, or None when no input was
+        declared. `is_result` tells a stated result from one of which nobody
+        said what it is."""
         present, limited = C.c_int(), C.c_int()
         role = C.create_string_buffer(NAME_SIZE)
         lo, hi = C.c_double(), C.c_double()

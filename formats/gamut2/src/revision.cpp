@@ -288,10 +288,22 @@ Study compose_revision(const Study& base, const Study& batch, std::int64_t revis
   // A quantity missing a value in either input has a reason plane in the
   // revision; one complete in both has none.
   std::set<std::string> masked;
+  std::string only_base, only_batch;   // where the one says that a quantity is a result
   for (const Quantity& q : base.quantities) {
     const Quantity& in = *batch.find_quantity(q.name);
     same_quantity(q, in, Bounds::Both);
+    if (q.result != in.result) {
+      std::string& names = q.result ? only_base : only_batch;
+      names += (names.empty() ? "\"" : ", \"") + q.name + "\"";
+    }
     if (!q.reasons.empty() || !in.reasons.empty()) masked.insert(q.name);
+  }
+  if (told != nullptr && !only_base.empty()) {
+    told->push_back("the batch does not say that these are results: " + only_base +
+                    "; the base's statement now covers its rows too");
+  }
+  if (told != nullptr && !only_batch.empty()) {
+    told->push_back("only the batch says that these are results, so the revision does not: " + only_batch);
   }
   // The two share every support, quantity and correspondence now, so the
   // revision is the base's schema with both row counts, each at most

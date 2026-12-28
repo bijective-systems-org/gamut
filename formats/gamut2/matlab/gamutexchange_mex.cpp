@@ -159,6 +159,12 @@ std::vector<std::string> texts(const mxArray* a, const std::string& what) {
   if (mxIsClass(a, "string")) {
     mxArray* in = const_cast<mxArray*>(a);
     mxArray* cells = nullptr;
+    mxArray* none = nullptr;
+    if (mexCallMATLABWithTrap(1, &none, 1, &in, "ismissing") != nullptr) usage(what + " must be text");
+    const mxLogical* gone = mxGetLogicals(none);
+    const bool any = std::any_of(gone, gone + mxGetNumberOfElements(none), [](mxLogical x) { return x; });
+    mxDestroyArray(none);
+    if (any) usage(what + " holds missing, which is no text");
     if (mexCallMATLABWithTrap(1, &cells, 1, &in, "cellstr") != nullptr) usage(what + " must be text");
     for (size_t i = 0, n = mxGetNumberOfElements(cells); i < n; ++i) out.push_back(text(mxGetCell(cells, i), what));
     mxDestroyArray(cells);
@@ -598,7 +604,7 @@ void array_in(gx::Numbers& t, const std::string& key, const mxArray* v) {
   }
 }
 
-// A string object does not say how many it holds through the C interface.
+// A string or missing object does not say how many it holds through the C interface.
 bool is_scalar_string(const mxArray* v) {
   mxArray* in = const_cast<mxArray*>(v);
   mxArray* n = nullptr;
@@ -625,6 +631,7 @@ void fill(gx::Numbers& t, const std::string& prefix, const mxArray* s) {
       t.set_dict(key);
       fill(t, key, v);
     } else if (mxIsClass(v, "missing")) {
+      if (!is_scalar_string(v)) usage(key + " is an array of missing; one missing is a null");
       t.set_null(key);
     } else if (mxIsCell(v) || (mxIsClass(v, "string") && !is_scalar_string(v))) {
       t.set_strings(key, texts(v, key));
@@ -1175,6 +1182,10 @@ void dispatch(int nlhs, mxArray* plhs[], int nrhs, const mxArray* prhs[]) {
       if (bounds.size() != 2) usage(name + ": the bounds are [lower upper]");
       s.declare_input(name, *role, bounds[0], bounds[1]);
     }
+  } else if (cmd == "declare_result") {
+    // s, name, whether it is
+    if (arg(3) == nullptr || !mxIsLogicalScalar(arg(3))) usage("the third argument is true or false");
+    builder(arg(1)).declare_result(text(arg(2), "the name"), mxIsLogicalScalarTrue(arg(3)));
   } else if (cmd == "set_round_bits") {
     // s, name, bits ([] clears)
     builder(arg(1)).set_round_bits(text(arg(2), "the name"), whole_or_none(arg(3), "round_bits"));
@@ -1487,6 +1498,8 @@ void dispatch(int nlhs, mxArray* plhs[], int nrhs, const mxArray* prhs[]) {
     mxSetField(plhs[0], 0, "length", mxCreateDoubleScalar(static_cast<double>(x.length)));
     mxSetField(plhs[0], 0, "coordinates", matlab_array(x.coordinates, {static_cast<int64_t>(x.coordinates.size())}));
     mxSetField(plhs[0], 0, "labels", cell_column(x.labels));
+  } else if (cmd == "is_result") {
+    plhs[0] = mxCreateLogicalScalar(study_view(arg(1)).is_result(text(arg(2), "the name")));
   } else if (cmd == "input") {
     const std::optional<gx::Input> in = study_view(arg(1)).input(text(arg(2), "the name"));
     if (!in) {

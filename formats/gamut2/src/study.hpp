@@ -512,7 +512,8 @@ struct Quantity {
   std::vector<std::string> axes;
   QuantityValues values;
   Array<std::uint8_t> reasons;
-  std::string role;
+  std::string role;               // of an input
+  bool result = false;            // its producer says that it is a result
   std::optional<double> lower;
   std::optional<double> upper;
   std::optional<std::string> run_group;
@@ -1263,6 +1264,9 @@ void declare_input(Quantity& q, const std::optional<std::string>& role,
 void declare_input(Study& study, const std::string& quantity,
                    const std::optional<std::string>& role, std::optional<double> lower,
                    std::optional<double> upper);
+// States that `quantity` of `study` is a result, in place of its input
+// declaration, or states nothing. A constant is neither (X2).
+void declare_result(Study& study, const std::string& quantity, bool result);
 // The same declaration: the same role and the same limits, present on both
 // or neither, each equal with the same sign, so 0 and -0 differ; and the
 // same run group, or none on both.

@@ -332,6 +332,14 @@ classdef Study < handle
             gamutexchange_mex('declare_input', s.Handle, name, role, bounds);
         end
 
+        function declareResult(s, name, result)
+            %DECLARERESULT States that a quantity is a result, in place of an
+            %   input declaration. A quantity without either is one of which
+            %   nobody said what it is. result false states nothing.
+            if nargin < 3, result = true; end
+            gamutexchange_mex('declare_result', s.Handle, name, logical(result));
+        end
+
         function setRoundBits(s, name, bits)
             %SETROUNDBITS Records the BitRound mantissa count the producer
             %   used for a result; bits [] clears it. No value is rounded.
@@ -671,6 +679,12 @@ classdef Study < handle
             %INPUT A quantity's input declaration, role and bounds ([] for
             %   none), or [] when it declares none.
             i = gamutexchange_mex('input', s.Handle, name);
+        end
+
+        function r = isResult(s, name)
+            %ISRESULT Whether the file says that a quantity is a result;
+            %   false where it does not say, and for an input or a constant.
+            r = gamutexchange_mex('is_result', s.Handle, name);
         end
 
         function b = roundBits(s, name)

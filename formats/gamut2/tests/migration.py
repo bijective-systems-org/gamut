@@ -70,7 +70,9 @@ def unescape(field):
 
 
 def run(*args):
-    p = subprocess.run([EXE, "--for-reader", FOR_READER, *map(str, args)], capture_output=True, timeout=30)
+    # Restoring finds the target's version in the target.
+    version = [] if args[0] == "restore" else ["--for-reader", FOR_READER]
+    p = subprocess.run([EXE, *version, *map(str, args)], capture_output=True, timeout=30)
     shown = f"{args[0]} exited {p.returncode}; stderr: {p.stderr.decode(errors='replace')}"
     check(p.stdout == b"" or p.stdout.endswith(b"\n"), f"{shown}; unterminated stdout")
     items, receipt = [], {}

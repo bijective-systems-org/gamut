@@ -367,7 +367,12 @@ int run(std::vector<string> args) {
   if (const auto* c = std::get_if<ex::Contract>(&expected)) ex::validate_contract(*c);
   else ex::validate(std::get<ex::Study>(expected));
   if (restore) {
-    if (!same(actual, expected)) {
+    // A target for 3.0 cannot say which quantities are results.
+    ex::Projection held = expected;
+    if (layout(actual).version == ex::Version::V3_0) {
+      for (ex::Quantity& q : layout(held).quantities) q.result = false;
+    }
+    if (!same(actual, held)) {
       throw runtime_error(std::holds_alternative<ex::Contract>(expected)
                               ? "target differs from source model"
                               : "target differs from source study");

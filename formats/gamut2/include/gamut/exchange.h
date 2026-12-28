@@ -662,6 +662,18 @@ GAMUT_API int gamut_exchange_quantity_input(const gamut_exchange* s, int64_t ind
                                             int* declared, char* role, size_t role_size,
                                             int* has_limits, double* lower, double* upper,
                                             gamut_error* err);
+/* A quantity without a role is one whose producer did not say what it is.
+ * gamut_exchange_declare_result with result 1 states that `quantity`, a row
+ * quantity or field, is a result, in place of any input declaration; 0 states
+ * nothing.  gamut_exchange_declare_input takes the statement back.
+ * *result is 1 where a file says so and 0 where it does not say, or where
+ * the quantity is an input or a constant; in a model or a prediction the
+ * operations say it of every quantity.  A file for Gamut 3.0 cannot hold
+ * the statement and leaves it out. */
+GAMUT_API int gamut_exchange_declare_result(gamut_exchange* s, const char* quantity, int result,
+                                            gamut_error* err);
+GAMUT_API int gamut_exchange_quantity_is_result(const gamut_exchange* s, int64_t index, int* result,
+                                                gamut_error* err);
 /* --- Supplying a quantity in parts (SPEC.md section 2.8) -------------------
  * A quantity may be supplied in consecutive blocks.  The study holds its
  * values in memory exactly as gamut_exchange_add_quantity_with_reasons

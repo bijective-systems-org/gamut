@@ -791,6 +791,7 @@ void write_layout(File& f, const Study& s, Version version) {
     // The declaration as held: each limit a scalar little-endian IEEE
     // float64, every bit kept.
     if (!q.role.empty()) f.write_attr(path, kRoleAttr, text(q.role));
+    if (q.result) f.write_attr(path, kRoleAttr, text(kResultRole));
     if (q.lower) f.write_attr(path, kLowerAttr, AttrValue::real(*q.lower));
     if (q.upper) f.write_attr(path, kUpperAttr, AttrValue::real(*q.upper));
     if (q.run_group) f.write_attr(path, kRunGroupAttr, text(*q.run_group));
@@ -2318,8 +2319,9 @@ Quantity Reader::read_quantity(const std::string& name, const std::string& kind,
     if (at == attrs.end()) return std::nullopt;
     return at->second.as_float();
   };
+  q.result = is_marked() && role != attrs.end() && role->second.as_text() == kResultRole;
   declare_input(q,
-                role == attrs.end() ? std::nullopt
+                role == attrs.end() || q.result ? std::nullopt
                                     : std::optional<std::string>(role->second.as_text()),
                 real(kLowerAttr), real(kUpperAttr));
   // Refuse explicit empty text before it could look like an absent part.

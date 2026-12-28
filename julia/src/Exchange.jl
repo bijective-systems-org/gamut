@@ -940,6 +940,12 @@ function declare_input!(s::Study, name, role; bounds=nothing)
     return nothing
 end
 
+"""    declare_result!(study, name, result=true)    States that a quantity is a result, in place of an input declaration."""
+function declare_result!(s::Study, name, result::Bool=true)
+    @call gamut_exchange_declare_result (Ptr{Cvoid}, Cstring, Cint) s cs(name) (result ? 1 : 0)
+    return nothing
+end
+
 """    set_round_bits!(study, name, bits)    Records a result's BitRound mantissa count; `nothing` clears it. No value is rounded."""
 function set_round_bits!(s::Study, name, bits)
     @call gamut_exchange_set_round_bits (Ptr{Cvoid}, Cstring, Cint, Int64) s cs(name) (bits === nothing ? 0 : 1) (bits === nothing ? 0 : int64(bits, "$name round_bits"))
@@ -1290,6 +1296,13 @@ function input(s::Study, name)
     @call gamut_exchange_quantity_input (Ptr{Cvoid}, Int64, Ref{Cint}, Ptr{UInt8}, Csize_t, Ref{Cint}, Ref{Cdouble}, Ref{Cdouble}) s find(s, QUANTITIES, name) declared role NAME_SIZE limited lower upper
     declared[] == 0 && return nothing
     return (from_buffer(role), limited[] == 0 ? nothing : (lower[], upper[]))
+end
+
+"""    is_result(study, name)    Whether the file says that a quantity is a result; `false` where it does not say."""
+function is_result(s::Study, name)
+    result = Ref{Cint}(0)
+    @call gamut_exchange_quantity_is_result (Ptr{Cvoid}, Int64, Ref{Cint}) s find(s, QUANTITIES, name) result
+    return result[] != 0
 end
 
 """    round_bits(study, name)    The BitRound mantissa count declared for a result, or `nothing`."""
@@ -2092,8 +2105,11 @@ function study(r::Runs)
             else
                 add_typed_quantity!(s, name, d["units"], values; support=get(d, "support", nothing), reasons)
             end
-            k <= length(r.inputs) &&
+            if k <= length(r.inputs)
                 declare_input!(s, name, d["role"]; bounds=haskey(d, "lower") ? (d["lower"], d["upper"]) : nothing)
+            else
+                declare_result!(s, name)
+            end
         end
     catch
         release(s)

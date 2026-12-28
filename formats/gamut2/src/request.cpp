@@ -373,23 +373,14 @@ std::vector<std::string> differences(const Study& layout, const Study& query, co
   return out;
 }
 
-// How far `v` lies outside `lower` to `upper`, 0 within. An int64 that no
-// double holds is not rounded onto a bound.
-double past(double v, double lower, double upper) { return std::max({lower - v, v - upper, 0.0}); }
-double past(std::int64_t v, double lower, double upper) {
+// -1 for a value below `lower`, 1 for one above `upper`, else 0, NaN too. An
+// int64 that no double holds is not rounded onto a bound.
+int side(double v, double lower, double upper) { return v < lower ? -1 : v > upper ? 1 : 0; }
+int side(std::int64_t v, double lower, double upper) {
   const double range = 9223372036854775808.0;   // 2^63
-  const bool below = lower >= range || (lower >= -range && v < static_cast<std::int64_t>(std::ceil(lower)));
-  const bool above = upper < -range || (upper < range && v > static_cast<std::int64_t>(std::floor(upper)));
-  if (!below && !above) return 0;
-  const double by = past(static_cast<double>(v), lower, upper);
-  if (by > range / 512) return by;   // 2^54: beyond what rounding could change
-  // Near a bound this large the distance is taken between integers.
-  const auto distance = [](std::int64_t a, std::int64_t b) {
-    return static_cast<double>(static_cast<std::uint64_t>(a) - static_cast<std::uint64_t>(b));
-  };
-  if (std::abs(static_cast<double>(v)) < 9007199254740992.0) return by;   // 2^53: exact
-  return above ? distance(v, static_cast<std::int64_t>(std::floor(upper)))
-               : distance(static_cast<std::int64_t>(std::ceil(lower)), v);
+  if (lower >= range || (lower >= -range && v < static_cast<std::int64_t>(std::ceil(lower)))) return -1;
+  if (upper < -range || (upper < range && v > static_cast<std::int64_t>(std::floor(upper)))) return 1;
+  return 0;
 }
 
 // The inputs whose values lie outside the model's bounds.
@@ -398,22 +389,23 @@ void outside(const Study& inputs, std::vector<std::string>& out) {
     if (!q.lower || q.values.size() == 0) continue;
     const std::size_t width = q.values.size() / inputs.rows.size();
     std::set<std::size_t> rows;
-    double by = 0;
     std::string worst;
     q.values.visit([&](const auto& values) {
-      typename std::decay_t<decltype(values)>::value_type farthest = 0;
+      // The farthest is the lowest of those below or the highest of those above.
+      std::optional<typename std::decay_t<decltype(values)>::value_type> lowest, highest;
       values.each_block([&](std::size_t first, const auto* v, std::size_t n) {
         for (std::size_t k = 0; k < n; ++k) {
-          const double out_by = past(v[k], *q.lower, *q.upper);
-          if (!(out_by > 0)) continue;
+          const int at = side(v[k], *q.lower, *q.upper);
+          if (at == 0) continue;
           rows.insert((first + k) / width);
-          if (out_by > by) {
-            by = out_by;
-            farthest = v[k];
-          }
+          if (at < 0 && (!lowest || v[k] < *lowest)) lowest = v[k];
+          if (at > 0 && (!highest || v[k] > *highest)) highest = v[k];
         }
       });
-      worst = shown(farthest);
+      const bool below = lowest && (!highest || *q.lower - static_cast<double>(*lowest) >
+                                                    static_cast<double>(*highest) - *q.upper);
+      if (below) worst = shown(*lowest);
+      else if (highest) worst = shown(*highest);
     });
     if (rows.empty()) continue;
     out.push_back(quantity_path(q.name) + " is outside the model's bounds " + shown(*q.lower) +

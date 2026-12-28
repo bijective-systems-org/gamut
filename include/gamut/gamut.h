@@ -241,7 +241,10 @@ GAMUT_API int gamut_open(const char* path, gamut_file** out, gamut_error* err);
  * Gamut; it must not throw or unwind.  Setting a sink, NULL included,
  * forgets which files were shown.  NULL restores the default, text and a
  * line break on stderr; a sink that does nothing turns the notice off, and
- * the program then has any duty to show the marking itself.
+ * the program then has any duty to show the marking itself.  The sink also
+ * gets what a gamut/2 call has to say of its own work, such as an input
+ * outside a model's bounds.  Only a marking's text ends with the line
+ * "---- end of portion marking ----", so a program can drop that alone.
  *
  * The library keeps fn and context until another call replaces them, and
  * calls fn on the thread whose call opened the file.  A call underway on

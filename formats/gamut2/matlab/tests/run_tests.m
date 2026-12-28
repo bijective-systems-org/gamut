@@ -272,6 +272,10 @@ cooling = struct('name', 'cooling', 'type', 'example.mixed/1', ...
                       'no_bytes', zeros(3, 0, 'uint8'), 'no_row', zeros(1, 0, 'uint8')));
 modelPath = fullfile(tmp, 'model.nc');
 wrong = cooling;
+wrong.numbers.weights = [missing missing];
+refused(@() layout.createContract('duct-model', 1, wrong, modelPath), 'gamutexchange:usage', 'an array of missing');
+wrong.numbers.weights = ["a" missing];
+refused(@() layout.createContract('duct-model', 1, wrong, modelPath), 'gamutexchange:usage', 'missing among texts');
 wrong.numbers.weights = single([1 2; 3 4]);
 refused(@() layout.createContract('duct-model', 1, wrong, modelPath), 'gamutexchange:usage', ...
     'single operation data refused, not converted');
@@ -1097,6 +1101,7 @@ heat = q.block('heat', ids);
 ok(isa(heat, 'single') && isequal(heat, single([1 2 3; 2 3 4])), 'a field of single values');
 i = q.input('mach');
 ok(isequal(q.block('angle', ids), [1; 2]) && strcmp(i.role, 'condition') && isequal(i.bounds, [0 1]), 'the inputs');
+ok(q.isResult('cl') && q.isResult('heat') && ~q.isResult('mach'), 'the results are declared');
 g = q.geometry('wing');
 ok(isequal(g.points, flat) && isequal(g.cells.nodeIds, int64([0; 1; 2])), 'the mesh of every run');
 q.release();

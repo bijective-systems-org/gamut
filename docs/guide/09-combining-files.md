@@ -284,7 +284,9 @@ lists the cases.
   `set_marking_notice` too, MATLAB `warning('off', 'gamut:marking')`, and
   the command line `gamut --no-marking-notice` (and `gamut-vtk`'s). A program that turns it
   off takes on any duty to show the marking: Gamut cannot make anything
-  display it, since any HDF5 tool reads the file.
+  display it, since any HDF5 tool reads the file. What a `gamut/2` call says of
+  its own work, such as an input outside a model's bounds, comes the same way
+  and stays on. MATLAB gives it as the warning `gamut:remark`.
 - `validate` checks a file against the rules of the specification. Each
   finding has its rule, the path of what it concerns and a message. Python,
   C++ and Rust return a report with `ok`, `errors` and `warnings`, MATLAB and

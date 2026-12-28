@@ -44,7 +44,8 @@ the first time. Derivatives with respect to node positions need `gamut/1`.
 Gamut 3.0 refuses the `gamut/2` files that Gamut 3.1 writes, and names the
 version they need. For a receiver who still has 3.0, pass
 `for_reader="3.0"` to the call that writes the file. Such a file is
-uncompressed and has the
+uncompressed, lists its objects by name, does not say which quantities are
+results, and has no version ids. It has the
 [limits of version 3.0](https://github.com/bijective-systems-org/gamut/blob/main/formats/gamut2/SPEC.md#5-limits),
 2 GiB of values among them.
 
@@ -116,6 +117,8 @@ with exchange.new_study() as study:
     study.add_coordinate_axis("frequency", "Hz", np.array([10., 20.]))
     study.add_typed_quantity("spectrum", "Pa", np.array([[4., 5.], [6., 7.]]),
                              axes=("frequency",))
+    for name in ("pressure", "temperature", "spectrum"):
+        study.declare_result(name)
     notice = study.create("tunnel.nc")
     if notice:
         print(exchange.safe(notice))
@@ -145,9 +148,11 @@ These lines too go before `study.create`. `gamut info` and
 `study.description(name)` show the text. Descriptions are for people. Gamut
 only compares them, when a model is asked and when files are put together.
 
-- **Inputs.** `declare_input` says that a quantity was set and not computed. A
-  quantity without it is one of which nobody said so, and a receiver may take it for a
-  result. The bounds say where the study is meant to be used. A later revision
+- **Inputs and results.** `declare_input` says that a quantity is a condition
+  or a design variable, also when it was measured, such as the Mach number of a
+  wind tunnel. `declare_result` says that it is an outcome. `new_runs` says both
+  for you. Where neither is said, a receiver cannot tell a forgotten angle of
+  attack from a lift coefficient. The bounds say where the study is meant to be used. A later revision
   can widen them, and Gamut reports that. Use the role `result` for a category
   that was found, such as a flow regime.
 - **Uncertainty.** `set_relation(name, of, statistic="std")` says that one

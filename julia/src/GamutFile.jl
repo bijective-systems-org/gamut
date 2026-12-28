@@ -95,8 +95,10 @@ const NOTICE = Ref{Any}(true)
 function show_notice(path::Cstring, text::Cstring, ::Ptr{Cvoid})::Cvoid
     try
         show = NOTICE[]
-        if show === true
-            @info unsafe_string(text) _group=:marking
+        # Turned off is the marking alone, never what a call has to say of its own work.
+        marking = endswith(unsafe_string(text), "---- end of portion marking ----")
+        if show === true || (show === false && !marking)
+            @info unsafe_string(text) _group=(marking ? :marking : :remark)
         elseif show !== false
             show(unsafe_string(path), unsafe_string(text))
         end
@@ -220,8 +222,9 @@ end
 Where the notice on opening a marked file goes: `true` (the default) logs
 it with `@info` (group `:marking`), `false` turns it off, and a function of
 `(path, text)` receives it. It comes once per file per process; setting it
-again shows every file anew. A program that turns it off takes on any duty
-to show the marking: the file carries it whatever reads it.
+again shows every file anew. What a gamut/2 call says of its own work, such as
+an input outside a model's bounds, goes the same way (group `:remark`) and is
+not turned off. A program that turns the notice off takes on any duty to show the marking: the file carries it whatever reads it.
 """
 function set_marking_notice(show=true)
     show isa Bool || applicable(show, "", "") ||
@@ -1321,11 +1324,13 @@ end
 
 function fill_tree(t, prefix, d, bytes)
     # :scale and "scale" are two keys of a Dict and one of a file.
-    allunique(string(k) for k in keys(d)) ||
-        throw(GamutError("E8", "$(isempty(prefix) ? "the model data" : prefix) has a key twice, once as a Symbol"))
-    for (k, v) in d
-        one_key(k)
-        key = isempty(prefix) ? string(k) : "$prefix/$k"
+    seen = Set{String}()
+    for (given, v) in d
+        one_key(given)
+        k = string(given)
+        k in seen && throw(GamutError("E8", "$(isempty(prefix) ? "the model data" : prefix) has the key $(repr(k)) twice"))
+        push!(seen, k)
+        key = isempty(prefix) ? k : string(prefix, "/", k)
         if v === nothing
             @mes gamut_tree_set_null (Ptr{Cvoid}, Cstring) t cs(key)
         elseif v isa Bool

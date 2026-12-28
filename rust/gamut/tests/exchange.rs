@@ -117,6 +117,7 @@ fn a_study_reads_back_exactly() {
         s.set_text("note", None).unwrap();
         s.set_rows(&rows).unwrap();
         s.quantity("speed", "m/s").add(&[3], &speed).unwrap();
+        s.declare_result("speed", true).unwrap();
         s.declare_input("speed", Some("condition"), Some((0.0, 10.0)))
             .unwrap();
         s.quantity("drag", "N")
@@ -126,6 +127,7 @@ fn a_study_reads_back_exactly() {
                 &[Reason::Present, Reason::Withheld, Reason::Present],
             )
             .unwrap();
+        s.declare_result("drag", true).unwrap();
         s.quantity("count", "1").add(&[3], &counts).unwrap();
         s.add_support("face", "m", 2, &[3, 9, 11], &[0.0, 0.0, 1.0, 0.0, 0.0, 1.0])
             .unwrap();
@@ -187,6 +189,7 @@ fn a_study_reads_back_exactly() {
         ("condition", Some((0.0, 10.0)))
     );
     assert_eq!(s.input("drag").unwrap(), None);
+    assert!(s.is_result("drag").unwrap() && !s.is_result("speed").unwrap());
 
     let d = s.describe("wall").unwrap();
     assert_eq!(

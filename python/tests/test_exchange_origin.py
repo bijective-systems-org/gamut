@@ -102,6 +102,7 @@ def test_another_writers_order(tmp_path):
     mixed().create(tmp_path / "old.gamut", for_reader="3.0")
     exchange.repack(tmp_path / "old.gamut", tmp_path / "new.gamut", for_reader="3.1")
     assert places(tmp_path / "new.gamut") == {}
+    a.release()   # Windows removes no file that is open
     (tmp_path / "a.gamut").unlink()
     mixed().create(tmp_path / "a.gamut")
     # Without a place an object follows those that have one; equal places go by name.
@@ -450,26 +451,29 @@ def test_an_integer_that_no_double_holds_is_outside(tmp_path):
     s.add_quantity("cl", "1", np.empty(0))
     s.create_contract("m", 1, [Operation("o", "t", ["n"], {"cl": "cl"}, {})], tmp_path / "m.gamut")
     m = exchange.open_contract(tmp_path / "m.gamut")
-    for value, inside in ((big, True), (big + 1, False), (0, True), (-1, False), (2**63 - 1, False), (-2**63, False)):
+    for k, (value, inside) in enumerate(((big, True), (big + 1, False), (0, True), (-1, False), (2**63 - 1, False), (-2**63, False))):
         q = exchange.new_study()
         q.set_rows(ids(1))
         q.add_typed_quantity("n", "1", np.array([value], np.int64))
-        q.create(tmp_path / "q.gamut")
-        told = m.prepare_request(exchange.open_study(tmp_path / "q.gamut"), ids(1), "r", 1).remarks()
+        q.create(tmp_path / f"in{k}.gamut")
+        told = m.prepare_request(exchange.open_study(tmp_path / f"in{k}.gamut"), ids(1), "r", 1).remarks()
         assert (told == []) == inside and (inside or f"at {value} at the farthest" in told[0])
-        (tmp_path / "q.gamut").unlink()
 
 
-    big = 2**55
-    s.declare_input("n", "design", (0.0, float(big)))
-    s.create_contract("m", 1, [Operation("o", "t", ["n"], {"cl": "cl"}, {})], tmp_path / "big.gamut")
-    m = exchange.open_contract(tmp_path / "big.gamut")
-    q = exchange.new_study()
-    q.set_rows(ids(1, 2))
-    q.add_typed_quantity("n", "1", np.array([big + 1, big + 3], np.int64))
-    q.create(tmp_path / "q.gamut")
-    told = m.prepare_request(exchange.open_study(tmp_path / "q.gamut"), ids(1, 2), "r", 1).remarks()
-    assert f"at {big + 3} at the farthest" in told[0]
+    top, low = 2.0**63, -2.0**63
+    for k, (bounds, given, worst) in enumerate((
+            ((0.0, 2.0**55), (2**55 + 1, 2**55 + 3), 2**55 + 3), ((-1.0, 0.0), (2**54, 2**54 + 1), 2**54 + 1),
+            ((-1.0, 0.0), (-2**54 - 1, -2**54), -2**54 - 1), ((0.0, 1.5), (-1, 4), 4), ((0.0, 1.5), (-3, 4), -3),
+            ((top, top + 2048), (2**63 - 1, 2**63 - 2), 2**63 - 2), ((low - 4096, low - 2048), (-2**63, -5), -5))):
+        s.declare_input("n", "design", bounds)
+        s.create_contract("m", 1, [Operation("o", "t", ["n"], {"cl": "cl"}, {})], tmp_path / f"m{k}.gamut")
+        q = exchange.new_study()
+        q.set_rows(ids(1, 2))
+        q.add_typed_quantity("n", "1", np.array(given, np.int64))
+        q.create(tmp_path / f"q{k}.gamut")
+        m = exchange.open_contract(tmp_path / f"m{k}.gamut")
+        told = m.prepare_request(exchange.open_study(tmp_path / f"q{k}.gamut"), ids(1, 2), "r", 1).remarks()
+        assert f"in 2 of 2 requested rows, at {worst} at the farthest" in told[0]
 
 
 def test_model_data_from_netcdf(tmp_path):
@@ -567,6 +571,120 @@ def test_the_layout_of_a_model_is_another_file(tmp_path):
             f.attrs.create(name, value, dtype=h5py.string_dtype("utf-8", len(value)))
         assert refused(exchange.open_contract, tmp_path / "bad.gamut") == "X2"
     assert exchange.open_contract(tmp_path / "copy.gamut").layout().text("version_id") == m.layout().text("version_id")
+
+
+def test_a_producer_can_say_what_is_a_result(tmp_path, capfd):
+    s = runs(1, 2, u=[1, 1])
+    assert not s.is_result("cl")
+    s.declare_result("cl")
+    s.declare_result("u")
+    s.set_relation("u", "cl", statistic="std")
+    a = saved(s, tmp_path / "a.gamut")
+    assert [a.is_result(n) for n in ("mach", "cl", "u")] == [False, True, True] and a.input("cl") is None
+    with h5py.File(tmp_path / "a.gamut") as f:
+        assert f["cl"].attrs["gamut_role"] == b"result"
+    # A statement takes the place of the other.
+    s = runs(1)
+    s.declare_result("mach")
+    assert s.input("mach") is None and s.is_result("mach")
+    s.declare_input("mach", "condition")
+    assert s.input("mach") and not s.is_result("mach")
+    s.declare_result("cl")
+    s.declare_result("cl", False)
+    assert not s.is_result("cl")
+    s.add_constant("area", "m2", np.array(2.0))
+    assert refused(s.declare_result, "area") == "X2"
+    assert refused(s.declare_input, "cl", "result") == "X2"
+    # No version 3.0 file can say it, so a copy for one leaves it out.
+    exchange.repack(tmp_path / "a.gamut", tmp_path / "old.gamut", for_reader="3.0")
+    old = exchange.open_study(tmp_path / "old.gamut")
+    assert old.text("format_version") == "3.0" and not old.is_result("cl")
+    # Files that say it and files that do not go together, and the base's word stands.
+    capfd.readouterr()
+
+    def batch(row, said):
+        b = runs(row, u=[1])
+        if said:
+            b.declare_result("cl")
+            b.declare_result("u")
+        b.set_relation("u", "cl", statistic="std")
+        return b
+
+    a.create_revision(batch(3, True), 2, tmp_path / "b.gamut")
+    assert capfd.readouterr().err == ""
+    a.create_revision(batch(3, False), 2, tmp_path / "c.gamut")
+    assert 'the batch does not say that these are results: "cl", "u"' in capfd.readouterr().err
+    assert exchange.open_study(tmp_path / "c.gamut").is_result("cl")
+    old.create_revision(batch(3, True), 2, tmp_path / "d.gamut")
+    assert 'only the batch says that these are results, so the revision does not: "cl", "u"' in capfd.readouterr().err
+    assert not exchange.open_study(tmp_path / "d.gamut").is_result("cl")
+    wrong = batch(3, True)
+    wrong.declare_result("mach")
+    assert refused(a.create_revision, wrong, 2, tmp_path / "no.gamut") == "R3"
+
+
+def test_a_declared_result_and_the_next_model(tmp_path):
+    def layout(stated):
+        s = exchange.new_study()
+        for name in ("load", "lift"):
+            s.add_quantity(name, "1", np.empty(0))
+        s.declare_input("load", "condition", (0.0, 9.0))
+        if stated:
+            s.declare_result("lift")
+        return s
+
+    ops = [Operation("o", "t", ["load"], {"lift": "lift"}, {})]
+    layout(True).create_contract("m", 1, ops, tmp_path / "m.gamut")
+    m = exchange.open_contract(tmp_path / "m.gamut")
+    assert m.layout().is_result("lift")
+    q = exchange.new_study()
+    q.set_rows(ids(1))
+    q.add_quantity("load", "1", np.ones(1))
+    q.declare_result("load")   # what another model computed
+    q = saved(q, tmp_path / "q.gamut")
+    request = m.prepare_request(q, ids(1), "r", 1, strict=True)
+    request.publish(ids(1), [exchange.Answer("lift", "1", [("row", "row", 1)], None, np.ones(1))], tmp_path / "p.gamut")
+    p = exchange.open_study(tmp_path / "p.gamut")
+    assert p.is_result("lift") and p.input("load")[0] == "condition"
+    swapped = [Operation("o", "t", ["lift"], {"load": "load"}, {})]
+    assert refused(layout(True).create_contract, "m", 1, swapped, tmp_path / "no.gamut") == "M6"
+
+
+@pytest.mark.parametrize("attribute, value, rule", (
+    ("gamut_lower", 0.0, "X2"), ("gamut_run_group", "case", "X2"), ("gamut_role", "outcome", "X2")))
+def test_a_declared_result_has_no_bounds(tmp_path, attribute, value, rule):
+    s = runs(1)
+    s.declare_result("cl")
+    s.create(tmp_path / "a.gamut")
+    with h5py.File(tmp_path / "a.gamut", "r+") as f:
+        if isinstance(value, str):
+            f["cl"].attrs.create(attribute, value, dtype=h5py.string_dtype("utf-8", len(value)))
+        else:
+            f["cl"].attrs["gamut_lower"] = f["cl"].attrs["gamut_upper"] = value
+    assert refused(exchange.open_study, tmp_path / "a.gamut") == rule
+
+
+def test_a_remark_stays_when_the_marking_is_turned_off(tmp_path, capsys):
+    import gamut
+    s = exchange.new_study()
+    s.set_text("marking", "CUI")
+    for name, bounds in (("mach", (4.0, 8.0)), ("alpha", (-5.0, 5.0))):
+        s.add_quantity(name, "1", np.empty(0))
+        s.declare_input(name, "condition", bounds)
+    s.add_quantity("cl", "1", np.empty(0))
+    s.create_contract("m", 1, [Operation("o", "t", ["mach", "alpha"], {"cl": "cl"}, {})], tmp_path / "m.gamut")
+    q = query([9, 6], [1, 1])
+    q.set_text("marking", "CUI")
+    q.create(tmp_path / "q.gamut")
+    gamut.set_marking_notice(False)
+    try:
+        q = exchange.open_study(tmp_path / "q.gamut")
+        m = exchange.open_contract(tmp_path / "m.gamut")
+        assert capsys.readouterr().err == ""
+        m.prepare_request(q, q.rows(), "r", 1)
+        assert "outside the model's bounds" in capsys.readouterr().err
+    finally:
+        gamut.set_marking_notice(True)
 
 
 def test_dictionaries_that_grew(tmp_path):
