@@ -730,7 +730,8 @@ void test_prediction_refused() {
           s.metadata.file_id.reset();
           s.metadata.revision.reset();
         }) == "P7");
-  CHECK(predicted([](ex::Study& s) { s.metadata.note = "edited"; }) == "P7");
+  CHECK(predicted([](ex::Study& s) { s.metadata.note = "what computed it"; }) == "ok");
+  CHECK(predicted([](ex::Study& s) { s.metadata.parent_revision = 1; }) != "ok");
   CHECK(predicted([](ex::Study& s) { s.metadata.file_id = "duct-runs"; }) == "P5");
   CHECK(predicted([](ex::Study& s) {
           s.attribution->query_id = "duct-surrogate";

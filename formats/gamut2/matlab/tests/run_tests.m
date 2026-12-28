@@ -379,9 +379,12 @@ refused(@() request.publish(want, [answer(xo, 'K', probeIds, Tout'), good(2)], p
 refused(@() request.publish(want, [good(1), answer(xh, 'W m-2', zeros(0, 3, 'int64'), flux)], predPath), ...
     'gamutexchange:usage', 'entity IDs of 0 x 3 refused');
 ok(~isfile(predPath), 'nothing published after the refusals');
+request.setText('source', 'Duct solver 3');
+request.setNotes({'iterations', int64(12)});
 ok(isempty(request.publish(want, good, predPath)), 'published after the refusals');
 
 pred = gamutexchange.openStudy(predPath);
+ok(strcmp(pred.text('source'), 'Duct solver 3') && isequal(size(pred.notes()), [1 2]) && pred.isResult('T_out'), 'a prediction in words');
 a = pred.attribution();
 ok(strcmp(a.model.fileId, 'duct-model') && a.model.revision == 1 && strcmp(a.query.fileId, 'duct-runs') ...
     && a.query.revision == 1 && isscalar(a.operations) && strcmp(a.operations.type, 'example.mixed/1'), ...

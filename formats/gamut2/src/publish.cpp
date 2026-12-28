@@ -433,7 +433,8 @@ namespace {
 
 // What the producer added first comes first. Only a study that was built here
 // has an order that nobody stated yet.
-// A file for 3.0 has no places, and says of no quantity that it is a result.
+// A file for 3.0 has no places, and says of no quantity that it is a result
+// and of no category whether it was set or found.
 void state_places(Study& study, Version version) {
   const bool none = version == Version::V3_0;
   if (!study.ordered && !none) return;
@@ -445,6 +446,9 @@ void state_places(Study& study, Version version) {
   };
   if (none) {
     for (Quantity& q : study.quantities) q.result = false;
+    for (RowLabel& l : study.labels) {
+      if (names_category(l.role)) l.role = kCategoricalRole;
+    }
   }
   number(study.supports);
   number(study.axes);

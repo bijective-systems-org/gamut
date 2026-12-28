@@ -555,6 +555,18 @@ const char kCategoricalRole[] = "categorical";
 const char kSplitRole[] = "split";
 // A category that was found, not set (3.1).
 const char kResultRole[] = "result";
+// Whether a label of `role` is a category: one of which nobody said more, one
+// that was set (kDesignRole, kConditionRole) or one that was found.
+inline bool names_category(const std::string& role) {
+  return role == kCategoricalRole || role == kDesignRole || role == kConditionRole ||
+         role == kResultRole;
+}
+// Whether two labels can be the same category: neither says what the other
+// denies.
+inline bool agreeing_roles(const std::string& a, const std::string& b) {
+  return a == b || ((a == kCategoricalRole || b == kCategoricalRole) && names_category(a) &&
+                    names_category(b));
+}
 const char kStatusRole[] = "status";
 
 // A static label of the sites or cells of one support: one code per site

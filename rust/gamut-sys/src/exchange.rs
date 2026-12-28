@@ -297,6 +297,8 @@ extern "C" {
     pub fn gamut_exchange_prepare_request_with(c: *const gamut_exchange_contract, query: *const gamut_exchange, rows: *const i64, n_rows: i64, result_id: *const c_char, result_revision: i64, options: *const gamut_exchange_options, out: *mut *mut gamut_exchange_request, err: *mut gamut_error) -> c_int;
     pub fn gamut_exchange_request_remark(r: *const gamut_exchange_request, k: i64) -> *const c_char;
     pub fn gamut_exchange_request_view(r: *const gamut_exchange_request, out: *mut *const gamut_exchange_request_info, err: *mut gamut_error) -> c_int;
+    pub fn gamut_exchange_request_set_text(r: *mut gamut_exchange_request, key: *const c_char, value: *const c_char, err: *mut gamut_error) -> c_int;
+    pub fn gamut_exchange_request_set_notes(r: *mut gamut_exchange_request, notes: *const gamut_exchange_note, count: i64, err: *mut gamut_error) -> c_int;
     pub fn gamut_exchange_publish_prediction(r: *const gamut_exchange_request, rows: *const i64, n_rows: i64, answers: *const gamut_exchange_answer, n_answers: i64, path: *const c_char, err: *mut gamut_error) -> c_int;
     pub fn gamut_exchange_publish_prediction_with(r: *const gamut_exchange_request, rows: *const i64, n_rows: i64, answers: *const gamut_exchange_answer, n_answers: i64, path: *const c_char, options: *const gamut_exchange_options, err: *mut gamut_error) -> c_int;
     pub fn gamut_exchange_request_release(r: *mut gamut_exchange_request);

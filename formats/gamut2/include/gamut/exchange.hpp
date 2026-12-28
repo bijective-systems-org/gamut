@@ -379,6 +379,30 @@ struct Identity {
 // each kept exactly.
 using Note = std::variant<std::string, int64_t, double>;
 
+namespace detail {
+
+// `notes` as C takes them, valid while it lives.
+inline std::vector<gamut_exchange_note> notes_given(const std::map<std::string, Note>& notes) {
+  std::vector<gamut_exchange_note> given;
+  given.reserve(notes.size());
+  for (const auto& [key, value] : notes) {
+    gamut_exchange_note n{text(key, "a note's key"), GAMUT_EXCHANGE_NOTE_TEXT, nullptr, 0, 0.0};
+    if (const auto* s = std::get_if<std::string>(&value)) {
+      n.text = text(*s, "a note's text");
+    } else if (const auto* i = std::get_if<int64_t>(&value)) {
+      n.kind = GAMUT_EXCHANGE_NOTE_INT64;
+      n.integer = *i;
+    } else {
+      n.kind = GAMUT_EXCHANGE_NOTE_FLOAT64;
+      n.real = std::get<double>(value);
+    }
+    given.push_back(n);
+  }
+  return given;
+}
+
+}  // namespace detail
+
 // The result a quantity describes, `of`, and how: a statistic, "std" or
 // "quantile" with q, its probability, and optionally the method that
 // obtained it; or with_respect_to, the scalar input of a derivative.  A
@@ -1438,21 +1462,7 @@ class Study : public StudyView {
   // Replaces every keyed note; an empty map clears them.  A key never
   // sets the marking or other text().
   void set_notes(const std::map<std::string, Note>& notes) {
-    std::vector<gamut_exchange_note> given;
-    given.reserve(notes.size());
-    for (const auto& [key, value] : notes) {
-      gamut_exchange_note n{detail::text(key, "a note's key"), GAMUT_EXCHANGE_NOTE_TEXT, nullptr, 0, 0.0};
-      if (const auto* s = std::get_if<std::string>(&value)) {
-        n.text = detail::text(*s, "a note's text");
-      } else if (const auto* i = std::get_if<int64_t>(&value)) {
-        n.kind = GAMUT_EXCHANGE_NOTE_INT64;
-        n.integer = *i;
-      } else {
-        n.kind = GAMUT_EXCHANGE_NOTE_FLOAT64;
-        n.real = std::get<double>(value);
-      }
-      given.push_back(n);
-    }
+    const std::vector<gamut_exchange_note> given = detail::notes_given(notes);
     gamut_error e{};
     detail::check(gamut_exchange_set_notes(handle(), given.data(), detail::count(given.size()), &e), e);
   }
@@ -1775,7 +1785,8 @@ class Study : public StudyView {
                                                detail::text_or_null(label, "the label"), &e), e);
   }
   // codes: a position in categories per row, int32_t or int64_t, the
-  // width stored.  role "group", "categorical", "split" or "status".
+  // width stored.  role "group", "categorical", "design",
+  // "condition", "result", "split" or "status".
   template <class C>
   void add_row_label(const std::string& name, const std::string& role, const std::vector<std::string>& categories,
                      const std::vector<C>& codes) {
@@ -1925,6 +1936,21 @@ class Request {
   Request(const Request&) = delete;
   Request& operator=(const Request&) = delete;
   ~Request() { gamut_exchange_request_release(r_); }
+
+  // What you say of the prediction in words: key "source" for the program
+  // that computed it, "title", "license", "references" or "note"; nullopt
+  // removes it.  The predictions published from here on have it.
+  void set_text(const std::string& key, const std::optional<std::string>& value) {
+    gamut_error e{};
+    detail::check(gamut_exchange_request_set_text(r_, detail::text(key, "the key"),
+                                                  detail::text_or_null(value, "the value"), &e), e);
+  }
+  // Replaces every keyed note of the prediction, as Study::set_notes does.
+  void set_notes(const std::map<std::string, Note>& notes) {
+    const std::vector<gamut_exchange_note> given = detail::notes_given(notes);
+    gamut_error e{};
+    detail::check(gamut_exchange_request_set_notes(r_, given.data(), detail::count(given.size()), &e), e);
+  }
 
   const gamut_exchange_request* handle() const& { return r_; }
   const gamut_exchange_request* handle() const&& = delete;

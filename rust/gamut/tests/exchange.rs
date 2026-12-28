@@ -635,7 +635,7 @@ fn a_request_outlives_its_sources_and_answers_are_checked() {
     query("m/s").create(&query_path).unwrap();
 
     // Both sources are closed before the request is answered.
-    let (request, outlet) = {
+    let (mut request, outlet) = {
         let model = exchange::open_contract(&model_path).unwrap();
         let query_file = exchange::open(&query_path).unwrap();
         assert_eq!(
@@ -667,6 +667,10 @@ fn a_request_outlives_its_sources_and_answers_are_checked() {
             outlet,
         )
     };
+    request.set_text("source", Some("Duct solver 3")).unwrap();
+    request
+        .set_notes(&BTreeMap::from([("iterations".into(), Note::Int64(12))]))
+        .unwrap();
     assert_eq!(request.rows(), [42, 40]);
     assert_eq!(
         request.model(),
@@ -897,6 +901,9 @@ fn a_request_outlives_its_sources_and_answers_are_checked() {
     // The prediction reads back as answered.
     let mut prediction = exchange::open(&path).unwrap();
     assert_eq!(prediction.rows().unwrap(), [42, 40]);
+    assert_eq!(prediction.text("source").unwrap().unwrap(), "Duct solver 3");
+    assert_eq!(prediction.notes().unwrap()["iterations"], Note::Int64(12));
+    assert!(prediction.is_result("heat_flux").unwrap());
     assert_eq!(
         prediction.text("file_id").unwrap().as_deref(),
         Some("duct-flux")

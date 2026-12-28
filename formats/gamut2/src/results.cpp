@@ -451,6 +451,9 @@ void Adding::check_labels() {
       continue;
     }
     of_results([&] { same_label(*mine, theirs, false); });
+    if (theirs.role != mine->role && theirs.role != kCategoricalRole) {
+      out_.told.push_back(other_role(*mine, theirs.role, "results"));
+    }
     for (RowLabel& l : out_.next.labels) {
       if (l.name == theirs.name) keep_shown(l.shown, theirs.shown, path);
     }

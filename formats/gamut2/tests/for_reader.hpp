@@ -37,25 +37,29 @@ class Writing {
   Writing& operator=(const Writing&) = delete;
 };
 
+template <class T, class = void>
+struct HasLayout : std::false_type {};
+template <class T>
+struct HasLayout<T, std::void_t<decltype(std::declval<T&>().layout)>> : std::true_type {};
+
 // A study or a contract without the places of its objects, which a file states
 // and a study in memory does not.
-template <class Study>
-auto without_places(Study s) -> std::enable_if_t<sizeof(s.quantities) != 0, Study> {
-  const auto clear = [](auto& items) {
-    for (auto& item : items) item.shown.place.reset();
-  };
-  clear(s.supports);
-  clear(s.axes);
-  clear(s.quantities);
-  clear(s.correspondences);
-  clear(s.labels);
-  clear(s.mesh_labels);
-  return s;
-}
-template <class Contract>
-auto without_places(Contract c) -> std::enable_if_t<sizeof(c.layout) != 0, Contract> {
-  c.layout = without_places(std::move(c.layout));
-  return c;
+template <class T>
+T without_places(T x) {
+  if constexpr (HasLayout<T>::value) {
+    x.layout = without_places(std::move(x.layout));
+  } else {
+    const auto clear = [](auto& items) {
+      for (auto& item : items) item.shown.place.reset();
+    };
+    clear(x.supports);
+    clear(x.axes);
+    clear(x.quantities);
+    clear(x.correspondences);
+    clear(x.labels);
+    clear(x.mesh_labels);
+  }
+  return x;
 }
 
 }  // namespace gamut_test

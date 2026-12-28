@@ -153,8 +153,9 @@ only compares them, when a model is asked and when files are put together.
   wind tunnel. `declare_result` says that it is an outcome. `new_runs` says both
   for you. Where neither is said, a receiver cannot tell a forgotten angle of
   attack from a lift coefficient. The bounds say where the study is meant to be used. A later revision
-  can widen them, and Gamut reports that. Use the role `result` for a category
-  that was found, such as a flow regime.
+  can widen them, and Gamut reports that. A row label for a category has the role `design` or `condition`
+  where it was set, such as the turbulence model, and `result` where it was
+  found, such as a flow regime.
 - **Uncertainty.** `set_relation(name, of, statistic="std")` says that one
   quantity is the standard deviation of another, also of an input. Give one
   standard deviation, not an expanded uncertainty with `k = 2`, and say in `method` or a
@@ -162,7 +163,10 @@ only compares them, when a model is asked and when files are put together.
   no quantile. Store its ends as two results and describe them.
 - **Origin.** A study made from another file, such as runs at three Mach numbers
   on the shapes of a family, names it with
-  `study.set_text("derived_from_version_ids", family.text("version_id"))`.
+  `study.set_text("derived_from_version_ids", family.text("version_id"))`. A
+  study that corrects a wrong value is a new study too. Give it the same
+  `file_id`, a later revision with its parent, and name the version that it
+  corrects in the same way.
 - **Status.** Give the rows of a run that can be used the status `converged`.
   Gamut does not filter rows by it, but people and programs then read files alike.
 - **Histories.** Store a transient as one row per time step, with `time` as an
@@ -268,7 +272,9 @@ What a query says is never passed over in silence.
   request is made and says so on standard error. `request.remarks()` has the same
   sentences, and `strict=True` refuses such a request.
 
-The prediction itself does not repeat these remarks.
+The prediction itself does not repeat these remarks. Say in it what a reader
+should know, before you publish: `request.set_text("source", "Panel solver 2.4")`
+names the program that computed it, and `"note"` takes any text.
 
 ## Predict a shape and its uncertainty
 

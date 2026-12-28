@@ -664,6 +664,106 @@ def test_a_declared_result_has_no_bounds(tmp_path, attribute, value, rule):
     assert refused(exchange.open_study, tmp_path / "a.gamut") == rule
 
 
+def test_a_category_that_was_set_or_found(tmp_path, capfd):
+    def study(row, role, code=0):
+        s = runs(row)
+        s.add_row_label("turbulence", role, ["sa", "sst"], np.array([code], np.int32))
+        return s
+
+    def role(name):
+        return exchange.open_study(tmp_path / f"{name}.gamut").row_label("turbulence")[0]
+
+    a = saved(study(1, "condition"), tmp_path / "a.gamut")
+    assert role("a") == "condition"
+    for k, (given, told) in enumerate((("condition", False), ("categorical", True))):
+        a.create_revision(study(2, given), 2, tmp_path / f"b{k}.gamut")
+        assert role(f"b{k}") == "condition" and ("the revision has the base's" in capfd.readouterr().err) == told
+    for other in ("design", "result", "group"):
+        assert refused(a.create_revision, study(2, other), 2, tmp_path / "no.gamut") == "R3"
+    # Version 3.0 has only "categorical".
+    exchange.repack(tmp_path / "a.gamut", tmp_path / "old.gamut", for_reader="3.0")
+    assert role("old") == "categorical"
+    exchange.open_study(tmp_path / "old.gamut").create_revision(study(2, "condition"), 2, tmp_path / "c.gamut")
+    assert role("c") == "categorical" and 'has the role "condition" in the batch' in capfd.readouterr().err
+
+    def contract(role):
+        s = exchange.new_study()
+        s.add_row_label("turbulence", role, ["sa", "sst"], np.empty(0, np.int32))
+        s.add_quantity("cl", "1", np.empty(0))
+        s.create_contract("m", 1, [Operation("o", "t", ["turbulence"], {"cl": "cl"}, {})], tmp_path / f"m-{role}.gamut")
+        return exchange.open_contract(tmp_path / f"m-{role}.gamut")
+
+    for wanted, given, fits in (("categorical", "design", True), ("categorical", "result", True), ("design", "categorical", True),
+                                ("condition", "result", True), ("condition", "condition", True), ("condition", "design", False),
+                                ("categorical", "group", False)):
+        with contract(wanted) as m:
+            q = study(1, given, 1)
+            q.create(tmp_path / f"{wanted}-{given}.gamut")
+            q = exchange.open_study(tmp_path / f"{wanted}-{given}.gamut")
+            if fits:
+                assert m.prepare_request(q, ids(1), "r", 1).inputs().row_label("turbulence")[0] == wanted
+            else:
+                assert refused(m.prepare_request, q, ids(1), "r", 1) == "P2"
+        (tmp_path / f"m-{wanted}.gamut").unlink()
+    assert refused(contract, "result") == "M6"
+
+
+def test_a_prediction_in_words(tmp_path):
+    m = model(tmp_path / "m.gamut")
+    q = saved(query([5, 6], [1, 1]), tmp_path / "q.gamut")
+    request = m.prepare_request(q, q.rows(), "r", 1)
+    request.set_text("source", "Panel solver 2.4")
+    request.set_text("note", "first try")
+    request.set_text("note", None)
+    request.set_notes({"model_values": "yes", "iterations": 12})
+    for key in ("file_id", "marking", "computed_from_version_id"):
+        with pytest.raises(ExchangeError, match="a prediction has the texts"):
+            request.set_text(key, "x")
+
+    def publish(name, **options):
+        request.publish(q.rows(), [exchange.Answer("cl", "1", [("row", "row", 2)], None, np.ones(2))], tmp_path / name, **options)
+        return exchange.open_study(tmp_path / name)
+
+    p = publish("p.gamut")
+    p.validate()
+    assert p.text("source") == "Panel solver 2.4" and p.text("note") is None
+    assert p.notes() == {"model_values": "yes", "iterations": 12}
+    # The operations say what is a result.
+    assert p.is_result("cl") and not p.is_result("mach") and m.layout().is_result("cl")
+    p.create(tmp_path / "copy.gamut")
+    assert exchange.open_study(tmp_path / "copy.gamut").notes() == p.notes()
+    assert refused(publish, "old.gamut", for_reader="3.0") == "P7"
+    request.set_text("source", None)
+    request.set_notes({})
+    assert publish("old.gamut", for_reader="3.0").text("source") is None
+
+
+def test_repack_names_the_version_that_another_program_saved(tmp_path, capfd):
+    s = runs(1)
+    s.set_text("file_id", "cone")
+    s.set_revision(1)
+    a = saved(s, tmp_path / "a.gamut")
+    a.create_revision(runs(2), 2, tmp_path / "b.gamut")
+    was = exchange.open_study(tmp_path / "b.gamut").text("version_id")
+    # As h5py saves an array: another storage.
+    shutil.copy(tmp_path / "b.gamut", tmp_path / "saved.gamut")
+    with h5py.File(tmp_path / "saved.gamut", "r+") as f:
+        values, attrs = f["cl"][()], {k: v for k, v in f["cl"].attrs.items() if k != "DIMENSION_LIST"}
+        del f["cl"]
+        d = f.create_dataset("cl", data=values, chunks=(1,), fillvalue=np.nan)
+        for k, v in attrs.items():
+            d.attrs.create(k, v, dtype=h5py.string_dtype("utf-8", len(v)) if isinstance(v, (bytes, str)) else None)
+        d.dims[0].attach_scale(f["row"])
+    capfd.readouterr()
+    exchange.repack(tmp_path / "saved.gamut", tmp_path / "c.gamut")
+    told = capfd.readouterr().err
+    c = exchange.open_study(tmp_path / "c.gamut")
+    assert c.text("version_id") != was and c.text("derived_from_version_ids") == was
+    assert was in told and "results computed from them no longer fit" in told
+    exchange.repack(tmp_path / "b.gamut", tmp_path / "same.gamut")
+    assert capfd.readouterr().err == "" and exchange.open_study(tmp_path / "same.gamut").text("version_id") == was
+
+
 def test_a_remark_stays_when_the_marking_is_turned_off(tmp_path, capsys):
     import gamut
     s = exchange.new_study()
@@ -788,8 +888,8 @@ def test_two_uncertainties_can_be_told_apart(tmp_path):
 def test_a_category_can_be_a_result(tmp_path):
     s = runs(1, 2)
     s.add_row_label("regime", "result", ["attached", "buffet"], np.array([0, 1], np.int32))
-    with pytest.raises(ExchangeError, match="from version 3.1"):
-        s.create(tmp_path / "old.gamut", for_reader="3.0")
+    s.create(tmp_path / "old.gamut", for_reader="3.0")
+    assert exchange.open_study(tmp_path / "old.gamut").row_label("regime")[0] == "categorical"
     a = saved(s, tmp_path / "a.gamut")
     assert a.row_label("regime")[0] == "result"
     # One found after the runs arrives like any other result.

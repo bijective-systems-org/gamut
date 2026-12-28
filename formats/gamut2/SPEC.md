@@ -136,7 +136,7 @@ release that introduced it. `format` stays `"gamut/2"` in all of them.
 | Version | What it adds |
 |---|---|
 | 3.0 | The format of this document without the parts headed **3.1**. Its files are unmarked. |
-| 3.1 | Compressed and checksummed storage without the size limits of 3.0 (sections 3.2 and 5.1), checking as a file is read (4.1), category tables (2.5.7), display names and descriptions (2.1.1, 2.1.2), the producer's order (2.1.3), version ids and origin (2.4.1), input roles on fields and declared results (2.5.1), categories that are results (2.5.2), uncertainties of inputs (2.5.4), supports whose positions are fields (2.9.2) and results files (6.4) |
+| 3.1 | Compressed and checksummed storage without the size limits of 3.0 (sections 3.2 and 5.1), checking as a file is read (4.1), category tables (2.5.7), display names and descriptions (2.1.1, 2.1.2), the producer's order (2.1.3), version ids and origin (2.4.1), input roles on fields and declared results (2.5.1), categories that were set or found (2.5.2), uncertainties of inputs (2.5.4), supports whose positions are fields (2.9.2) and results files (6.4) |
 
 Every version includes everything of the versions before it. Its meaning
 never changes, and a bug-fix release never adds one.
@@ -413,9 +413,10 @@ and 12 joined by hyphens, not all zero.
   gives them.
 - `derived_from_version_ids` stands only in a study: 1 to 1024 different
   version ids of files that it was made from, joined by `/`. An example is a study of runs
-  at several Mach numbers that took its shapes from a study with one row per shape. It
-  says nothing about rows: those of the two files are not the same, and results for one do not
-  fit the other. The producer gives the ids. A revision has those of its base,
+  at several Mach numbers that took its shapes from a study with one row per shape. Others
+  are a corrected study and one that another program saved. It
+  promises nothing about rows, so results for the one file do not
+  fit the other. A revision has those of its base,
   then those of the batch (section 6.1), and drops what exceeds 1024.
 - `gamut_model_version_id` and `gamut_query_version_id` stand only in a
   prediction (section 8.3), each when that source has a `version_id`.
@@ -426,9 +427,11 @@ taken over, under the same row IDs and with the same values, inputs, constants, 
 and row labels. The objects have the same names and units. Two things may differ: a status
 label can be changed when results are added, and the bounds of an input can be
 wider. An operation that changes, removes or renumbers anything else writes
-neither list. So does `gamut repack` for a file that gets a new id. A corrected
-study can take a later revision of the same `file_id` and name its
-`parent_revision`. Without the lists it promises nothing about what was kept.
+neither list. So does `gamut repack` for a file that gets a new id: it names the
+id that the file had in `derived_from_version_ids`, and reports that. A corrected
+study can take a later revision of the same `file_id`, name its
+`parent_revision`, and name the version that it corrects in `derived_from_version_ids`.
+Without the lists it promises nothing about what was kept.
 
 Only `version_id` is required in a marked file. Which attributes about
 identity and origin a file can have depends on its kind:
@@ -530,12 +533,14 @@ limits on the number and spelling of its entries (section 2.5.7).
 |---|---|
 | `group` | Observations that belong together, such as steps in one run |
 | `categorical` | A category such as the solver or operating mode |
+| `design` (**3.1**) | A category that varies in the design, such as a planform |
+| `condition` (**3.1**) | A category that was set for the run, such as the turbulence model |
 | `split` | Membership in a partition such as a training or test set |
 | `status` | The state of an observation, such as converged or failed |
 | `result` (**3.1**) | A category that was found and not set, such as a flow regime |
 
-The role `categorical` does not say whether the category was known before the
-run. A label with the role `result` was not.
+The role `categorical` does not say whether the category was set or found. The
+roles `design` and `condition` say that it was set, `result` that it was found.
 
 A study may have at most one status label. It may name a group label
 in `generalisation_group` to identify the groups intended to be held out
@@ -1699,7 +1704,9 @@ version ids of section 2.4.1.
 - The revision is marked when its content or storage needs it. Either input
   may be marked or not.
 - **3.1** The role `result` of a quantity stays as in the base. The batch can have
-  it or not, and this library reports a difference. When results are added
+  it or not, and this library reports a difference. In the same way a row label
+  that is `categorical` in one of the two agrees with one that is `design`, `condition` or
+  `result` in the other. When results are added
   (section 6.4) it stays too, and this library reports a result that only the added
   file declares.
 - Display names and descriptions stay as in the base. The batch has the same or
@@ -2022,8 +2029,9 @@ exactly one. No result can feed an operation in the same contract.
 
 - A row input has a role and both bounds (section 2.5.1). A row quantity
   without a role can only be a result, and one with a role only an input,
-  so a result never carries a role or bounds. A label input has role
-  `categorical` and an ordered dictionary. Every such label is taken by an
+  so a result never carries bounds or a role, except **3.1** the role `result`. A
+  label input has the role
+  `categorical` or **3.1** `design` or `condition`, and an ordered dictionary. Every such label is taken by an
   operation. Keep unused categories.
 - A field names its support, its association with sites or cells and any
   ordered axes. Its place in the operation declares whether it is an
@@ -2188,7 +2196,9 @@ names another rule.
 - **Input labels.** The query row label has the contract's role, code
   width and ordered categories, whichever form holds them (section 2.5.7).
   **3.1** One dictionary can also be the beginning of the other. A requested row
-  has a category that the contract has.
+  has a category that the contract has. The role `categorical` in the one agrees with
+  `design` and `condition` in the other, and the role `result` in the query with each of
+  them: what one model finds another can take.
 - **Supports.** Each support of a field input has the contract's kind in the
   query, fixed or **3.1** position-field. Its
   coordinate units, width and ordered site IDs equal the contract's. The
@@ -2266,8 +2276,9 @@ Neither source changes.
 The prediction has the result identity, requested rows, selected inputs,
 constants, results and the supports and axes they use. All quantities
 follow the contract. There are no missing values or reason planes.
-The prediction has no parent revision, note, keyed notes, `title`, `source`,
-`license` or `references`. Its objects have the display names, descriptions and
+The prediction has no parent revision. In an unmarked file it has no note, keyed notes,
+`title`, `source`, `license` or `references` either. **3.1** In a marked one the application
+can give them, for example its own name and version in `source`. Its objects have the display names, descriptions and
 places of the contract. A reader can inspect it and write an unchanged copy. A builder
 cannot edit it or use it as either side of a revision.
 
@@ -2292,8 +2303,9 @@ hold (P7 unless another rule is named):
 - Each source `file_id` is 1 to 255 bytes of UTF-8 without NUL, and each
   source revision is at least 1. The two source pairs differ (P1).
 - The study has its own `file_id` and `revision`, differing from both
-  source IDs (P5), no parent revision, note, keyed notes, `title`,
-  `source`, `license` or `references`, and at least one row.
+  source IDs (P5), no parent revision, and at least one row. In an
+  unmarked file it has no note, keyed notes, `title`, `source`, `license` or
+  `references`.
 - It declares only what a contract may declare (section 7.4): fixed and
   position-field supports, each with a site and a field; every axis used; categorical row
   labels; a role only with both bounds. It has no correspondence, mesh

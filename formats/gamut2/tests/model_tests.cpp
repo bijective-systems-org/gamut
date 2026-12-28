@@ -1099,14 +1099,14 @@ void test_prediction() {
   const Prepared single = checked_request(c.get(), built.get(), {kBig});
   if (single.request != nullptr) CHECK(inputs_of(single.request.get()).rows.size() == 1);
 
-  // A received prediction holds no note and is apart from its sources.
+  // A received prediction can hold words from version 3.1 on, and is apart from its sources.
   const std::string source = file("result.nc");
   CHECK(opened_study(broken(source, "prediction_keyed_note.nc", [](hid_t f) {
           return text_attr(f, "/", "gamut_note_extra", "data");
-        })) == "P7");
+        })) == (gamut_test::g_for_3_0 ? "P7" : "ok"));
   CHECK(opened_study(broken(source, "prediction_note.nc", [](hid_t f) {
           return text_attr(f, "/", "note", "extra");
-        })) == "P7");
+        })) == (gamut_test::g_for_3_0 ? "P7" : "ok"));
   CHECK(opened_study(broken(source, "own_model.nc", [](hid_t f) {
           return text_attr(f, "/", "gamut_model_id", "forecast");
         })) == "P5");

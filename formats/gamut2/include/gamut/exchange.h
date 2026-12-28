@@ -666,9 +666,9 @@ GAMUT_API int gamut_exchange_quantity_input(const gamut_exchange* s, int64_t ind
  * gamut_exchange_declare_result with result 1 states that `quantity`, a row
  * quantity or field, is a result, in place of any input declaration; 0 states
  * nothing.  gamut_exchange_declare_input takes the statement back.
- * *result is 1 where a file says so and 0 where it does not say, or where
- * the quantity is an input or a constant; in a model or a prediction the
- * operations say it of every quantity.  A file for Gamut 3.0 cannot hold
+ * *result is 1 where a file says so, in a model or a prediction by an
+ * operation that gives the quantity, and 0 where it does not say, or where
+ * the quantity is an input or a constant.  A file for Gamut 3.0 cannot hold
  * the statement and leaves it out. */
 GAMUT_API int gamut_exchange_declare_result(gamut_exchange* s, const char* quantity, int result,
                                             gamut_error* err);
@@ -778,7 +778,7 @@ GAMUT_API int gamut_exchange_add_correspondence(gamut_exchange* s, const char* n
  * has a code and none is missing.  The dictionary holds unique entries, at
  * least one, in the caller's order, with the limits of a label axis's labels
  * in a file for 3.0.  role is "group",
- * "categorical", "split" or "status" (X2); a study holds at most one status
+ * "categorical", "design", "condition", "result", "split" or "status" (X2); a study holds at most one status
  * label (X2).  A label's name shares the one namespace of supports, axes,
  * quantities and correspondences.
  * The library gives no category a meaning and selects no row by one.
@@ -1372,7 +1372,7 @@ GAMUT_API int gamut_exchange_correspondence_pairs(const gamut_exchange* s, int64
  * a result is read from the bindings alone, by finding its name in some
  * operation's inputs or results; one that is an input can have a role with
  * limits from version 3.1 on.  A row label is
- * an input, of the role "categorical".
+ * an input, of the role "categorical", "design" or "condition".
  *
  * Input order belongs to the operation.  Results and outputs are paired by
  * position; outputs are the keys the application uses for those results.
@@ -1532,6 +1532,16 @@ GAMUT_API const char* gamut_exchange_request_remark(const gamut_exchange_request
 GAMUT_API int gamut_exchange_request_view(const gamut_exchange_request* r,
                                           const gamut_exchange_request_info** out,
                                           gamut_error* err);
+/* What the application says of the prediction in words, such as the program
+ * that computed it: key "title", "license", "source", "references" or "note";
+ * value NULL removes it.  Notes as gamut_exchange_set_notes takes them.  Each
+ * prediction published from this request has them.  A file for Gamut 3.0
+ * cannot, and is refused (P7). */
+GAMUT_API int gamut_exchange_request_set_text(gamut_exchange_request* r, const char* key,
+                                              const char* value, gamut_error* err);
+GAMUT_API int gamut_exchange_request_set_notes(gamut_exchange_request* r,
+                                               const gamut_exchange_note* notes, int64_t count,
+                                               gamut_error* err);
 /* Writes the application's answers as a new study file at path.  rows are
  * the request's row IDs in its order.  answers holds one answer per result
  * in any order: copy the request's descriptions and point each values at

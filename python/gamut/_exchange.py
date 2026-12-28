@@ -485,6 +485,8 @@ _SIGNATURES = {
         C.c_int, [_H, _H, _I64P, _I64, _S, _I64, _H, _HP, _ERR]),
     "gamut_exchange_request_remark": (C.c_char_p, [_H, _I64]),
     "gamut_exchange_request_view": (C.c_int, [_H, C.POINTER(C.POINTER(_RequestInfo)), _ERR]),
+    "gamut_exchange_request_set_text": (C.c_int, [_H, _S, _S, _ERR]),
+    "gamut_exchange_request_set_notes": (C.c_int, [_H, C.POINTER(_Note), _I64, _ERR]),
     "gamut_exchange_publish_prediction_with": (
         C.c_int, [_H, _I64P, _I64, C.POINTER(_Answer), _I64, _S, _H, _ERR]),
     "gamut_exchange_request_release": (None, [_H]),
@@ -1462,7 +1464,7 @@ class Study(_Handle):
     def is_result(self, name: str) -> bool:
         """Whether the file says that this quantity is a result. False where
         it does not say, and for an input or a constant. In a model or a
-        prediction the operations say it of every quantity."""
+        prediction an operation that gives the quantity says it."""
         out = C.c_int()
         self._call("gamut_exchange_quantity_is_result", self._find(QUANTITIES, name), C.byref(out))
         return bool(out.value)
@@ -1482,8 +1484,9 @@ class Study(_Handle):
 
     def add_row_label(self, name: str, role: str, categories: list[str], codes: np.ndarray) -> None:
         """One code per row, int32 or int64, each indexing the supplied list
-        of categories from 0. role is "group", "categorical", "split" or
-        "status"."""
+        of categories from 0. role is "group", "split", "status", or for
+        a category "categorical". "design" and "condition" say that the
+        category was set, "result" that it was found."""
         dtype = _code_dtype(name, codes)
         entries = _names(categories, "categories")
         self._call("gamut_exchange_add_row_label", _text(name, "name"), _text(role, "role"),
@@ -2256,6 +2259,19 @@ class Request(_Owner):
                 self._live(), len(out))) is not None:
             out.append(text.decode("utf-8"))
         return out
+
+    def set_text(self, key: str, value: str | None) -> None:
+        """What you say of the prediction in words: key "source" for the
+        program that computed it, "title", "license", "references" or "note".
+        None removes it. The predictions published from here on have it."""
+        self._lib.call("gamut_exchange_request_set_text", self._live(), _text(key, "key"),
+                       None if value is None else _text(value, key))
+
+    def set_notes(self, entries: dict[str, str | int | float]) -> None:
+        """Replace all public notes of the prediction, as `Study.set_notes`
+        does."""
+        notes = _notes(entries)
+        self._lib.call("gamut_exchange_request_set_notes", self._live(), notes, len(notes))
 
     def rows(self) -> np.ndarray:
         """The requested row IDs in the requested order."""

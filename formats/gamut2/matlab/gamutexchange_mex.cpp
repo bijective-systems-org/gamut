@@ -1585,6 +1585,12 @@ void dispatch(int nlhs, mxArray* plhs[], int nrhs, const mxArray* prhs[]) {
   // Requests.
   } else if (cmd == "request_rows") {
     plhs[0] = int64_column(owned<gx::Request>(arg(1), "request").rows());
+  } else if (cmd == "request_set_text") {
+    // request, key, value ([] removes it)
+    const std::string key = text(arg(2), "the key");
+    owned<gx::Request>(arg(1), "request").set_text(key, text_or_none(arg(3), key));
+  } else if (cmd == "request_set_notes") {
+    owned<gx::Request>(arg(1), "request").set_notes(notes_in(arg(2)));
   } else if (cmd == "remarks") {
     plhs[0] = cell_column(owned<gx::Request>(arg(1), "request").remarks());
   } else if (cmd == "expected") {

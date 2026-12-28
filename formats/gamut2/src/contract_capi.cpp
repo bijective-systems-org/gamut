@@ -103,6 +103,7 @@ struct gamut_exchange_request {
   const ex::Request request;
   gamut_exchange inputs;
   std::vector<std::vector<gamut_exchange_dimension>> dims;
+  ex::Metadata words;   // what the application says of the prediction
   std::vector<gamut_exchange_answer> answers;
   gamut_exchange_request_info view{};
 };
@@ -361,6 +362,40 @@ const char* gamut_exchange_request_remark(const gamut_exchange_request* r, int64
   return at < remarks.size() ? remarks[at].c_str() : nullptr;
 }
 
+int gamut_exchange_request_set_text(gamut_exchange_request* r, const char* key, const char* value,
+                                    gamut_error* err) {
+  try {
+    clear(err);
+    need(r != nullptr, "the request is NULL");
+    const std::string given = text_in(key, ex::kMaxNameBytes, "the key");
+    need(given == "title" || given == "license" || given == "source" || given == "references" ||
+             given == "note",
+         "a prediction has the texts title, license, source, references and note, and not " + given +
+             "; its identity and marking are the request's");
+    ex::Metadata next = r->words;
+    std::optional<std::string> text;
+    if (value != nullptr) text = text_in(value, kMaxInputBytes, "the value");
+    *ex::capi::text_slot(next, given) = std::move(text);
+    ex::check_metadata(next);
+    r->words = std::move(next);
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_request_set_notes(gamut_exchange_request* r, const gamut_exchange_note* notes,
+                                     int64_t count, gamut_error* err) {
+  try {
+    clear(err);
+    need(r != nullptr, "the request is NULL");
+    r->words.keyed_notes = notes_in(notes, count, ex::kLatest);
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
 int gamut_exchange_publish_prediction(const gamut_exchange_request* r, const int64_t* rows,
                                       int64_t n_rows, const gamut_exchange_answer* answers,
                                       int64_t n_answers, const char* path, gamut_error* err) {
@@ -380,7 +415,14 @@ int gamut_exchange_publish_prediction_with(const gamut_exchange_request* r, cons
     need(!target.empty(), "the path is empty");
     const ex::Request& request = request_of(r);
     const std::size_t nr = count_in(n_rows, limit(request.inputs(), ex::kMaxRows), "row IDs");
-    const ex::Study result = request.answered({rows, nr}, answers_in(answers, n_answers, request.inputs()));
+    ex::Study result = request.answered({rows, nr}, answers_in(answers, n_answers, request.inputs()));
+    ex::Metadata& m = result.metadata;
+    m.title = r->words.title;
+    m.license = r->words.license;
+    m.source = r->words.source;
+    m.references = r->words.references;
+    m.note = r->words.note;
+    m.keyed_notes = r->words.keyed_notes;
     ex::publish_study(result, target, message_of(err), message_size(err), write_options(options));
     return 0;
   } catch (...) {

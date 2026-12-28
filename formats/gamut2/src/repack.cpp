@@ -32,7 +32,8 @@ bool is_model(const std::string& path, const ReadOptions& options) {
 }  // namespace
 
 void repack(const std::string& from, const std::string& to, const std::set<std::string>& complete,
-            const ReadOptions& read, const WriteOptions& write, char* note, std::size_t size) {
+            const ReadOptions& read, const WriteOptions& write, char* note, std::size_t size,
+            std::vector<std::string>& told) {
   if (!complete.empty()) {
     Foreign unknown;
     ReadOptions any;
@@ -64,8 +65,25 @@ void repack(const std::string& from, const std::string& to, const std::set<std::
     if (!of_storage(e.rule())) throw;
     options.foreign = &foreign;
     open();
-    // Another program may have changed what it saved.
+    // Another program may have changed what it saved. The file is a new
+    // version, and a study names the one that it was.
     Metadata& m = model ? model->layout.metadata : study->metadata;
+    if (m.version_id && write.version != Version::V3_0) {
+      std::string text = "another program has saved this file since it had the version id " +
+                         *m.version_id + ", so it has a new one";
+      if (study && !study->attribution && !m.computed_from) {
+        std::vector<std::string>& of = m.derived_from;
+        of.erase(std::remove(of.begin(), of.end(), *m.version_id), of.end());
+        of.insert(of.begin(), *m.version_id);
+        if (of.size() > kMaxAncestors) of.resize(kMaxAncestors);
+        text += " and names the earlier in derived_from_version_ids";
+      }
+      if (!m.ancestors.empty() || !m.added.empty()) {
+        text += ". It does not name the versions before that, so results computed from them no "
+                "longer fit";
+      }
+      told.push_back(std::move(text));
+    }
     m.version_id.reset();
     m.ancestors.clear();
     m.ancestor_rows.clear();

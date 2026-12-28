@@ -1542,7 +1542,20 @@ int gamut_exchange_quantity_is_result(const gamut_exchange* s, int64_t index, in
                                       gamut_error* err) {
   try {
     clear(err);
-    put(result, quantity_at(s, index).result ? 1 : 0);
+    const ex::Quantity& q = quantity_at(s, index);
+    bool is = q.result;
+    const ex::Study& study = study_of(s);
+    if (study.attribution) {
+      for (const auto& op : study.attribution->operations) is = is || op.second.outputs.count(q.name);
+    }
+    if (s->of_contract != nullptr) {
+      const gamut_exchange_contract_spec& c = *s->of_contract;
+      for (int64_t k = 0; k < c.n_operations; ++k) {
+        const gamut_exchange_operation& op = c.operations[k];
+        for (int64_t j = 0; j < op.n_outputs; ++j) is = is || q.name == op.results[j];
+      }
+    }
+    put(result, is ? 1 : 0);
     return 0;
   } catch (...) {
     return fail(err);
@@ -2108,6 +2121,7 @@ int gamut_exchange_add_results(const gamut_exchange* base, const gamut_exchange*
 int gamut_exchange_repack(const char* from, const char* to, const char* const* complete,
                           int64_t n_complete, const gamut_exchange_options* options,
                           gamut_error* err) {
+  const gamut_core::internal::DeliverNotices notices;
   try {
     const Lock lock(hdf5_mutex());
     clear(err);
@@ -2116,8 +2130,10 @@ int gamut_exchange_repack(const char* from, const char* to, const char* const* c
     need(!source.empty() && !target.empty(), "the path is empty");
     const std::vector<std::string> names =
         names_in(complete, n_complete, kAnyCount, "complete arrays");
+    std::vector<std::string> told;
     ex::repack(source, target, {names.begin(), names.end()}, read_options(options),
-               write_options(options), message_of(err), message_size(err));
+               write_options(options), message_of(err), message_size(err), told);
+    tell_of(target, told);
     return 0;
   } catch (...) {
     return fail(err);

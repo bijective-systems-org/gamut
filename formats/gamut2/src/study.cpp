@@ -1869,12 +1869,10 @@ void check_attribution(const Study& study) {
   need(!a.model_version_id || a.model_version_id != a.query_version_id, "X10",
        "gamut_model_version_id and gamut_query_version_id name one file", "gamut_query_version_id");
   const Metadata& m = study.metadata;
-  need(m.file_id && m.revision && !m.parent_revision && !m.note && !m.has_description(), "P7",
-       "a prediction has its own file_id and revision, no parent, note or description", path);
+  need(m.file_id && m.revision && !m.parent_revision, "P7",
+       "a prediction has its own file_id and revision, and no parent", path);
   need(m.derived_from.empty(), "P7",
        "a prediction names its model and its query and no other files it was made from", path);
-  need(m.keyed_notes.empty(), "P7",
-       "a prediction carries no keyed notes; its attribution fixes what it holds", path);
   need(!study.rows.empty(), "P7", "a prediction needs at least one requested row", path);
   need(*m.file_id != a.model_id && *m.file_id != a.query_id, "P5",
        "the prediction's file_id " + quoted(*m.file_id) +
@@ -1934,7 +1932,7 @@ void check_bound_layout(const Study& s, const char* rule) {
          qp);
   }
   for (const RowLabel& l : s.labels) {
-    need(l.role == kCategoricalRole, rule,
+    need(names_category(l.role) && l.role != kResultRole, rule,
          label_path(l.name) + " has the role " + quoted(l.role) +
              "; an operation's row labels are categorical inputs",
          label_path(l.name));
@@ -2412,11 +2410,12 @@ void check_row_codes(const RowLabel& l, std::size_t first, const std::int64_t* c
 void check_row_label_declared(const RowLabel& l, std::size_t rows) {
   const std::string path = label_path(l.name);
   check_name(l.name, path);
-  need(l.role == kGroupRole || l.role == kCategoricalRole || l.role == kSplitRole ||
-           l.role == kStatusRole || l.role == kResultRole,
+  need(names_category(l.role) || l.role == kGroupRole || l.role == kSplitRole ||
+           l.role == kStatusRole,
        "X2",
        path + ": the role " + named_text(l.role) +
-           " is not \"group\", \"categorical\", \"split\", \"status\" or \"result\"",
+           " is not \"group\", \"categorical\", \"design\", \"condition\", \"result\", \"split\" "
+           "or \"status\"",
        path);
   check_code_dtype(l.dtype, path, "a row label");
   need(!l.categories.empty(), "X7",
@@ -3294,8 +3293,9 @@ void check_unmarked(const Study& study) {
   }
   for (const RowLabel& l : study.labels) {
     display(l.shown, label_path(l.name));
-    need(l.role != kResultRole, "X2",
-         label_path(l.name) + " has the role \"result\", which gamut/2 has from version 3.1 on",
+    need(l.role == kCategoricalRole || !names_category(l.role), "X2",
+         label_path(l.name) + " has the role " + quoted(l.role) +
+             ", which gamut/2 has from version 3.1 on",
          label_path(l.name));
     check_unmarked_labels(l.categories, label_path(l.name));
   }
@@ -3321,6 +3321,10 @@ void check_unmarked(const Study& study) {
          quantity_path(q.name));
   }
   if (study.attribution) {
+    need(!study.metadata.note && !study.metadata.has_description() &&
+             study.metadata.keyed_notes.empty(),
+         "P7", "an unmarked prediction has no note, keyed notes or descriptive text; gamut/2 has "
+               "them there from version 3.1 on", "attribution");
     need(!study.attribution->model_version_id && !study.attribution->query_version_id, "X2",
          "an unmarked prediction names no version ids of its sources", "attribution");
   }

@@ -437,9 +437,14 @@ bool same_beginning(const std::vector<std::string>& a, const std::vector<std::st
   return std::equal(brief.begin(), brief.end(), full.begin());
 }
 
+std::string other_role(const RowLabel& base, const std::string& role, const std::string& which) {
+  return label_path(base.name) + " has the role " + quoted(role) + " in the " + which + " and " +
+         quoted(base.role) + " in the base; the revision has the base's";
+}
+
 void same_label(const RowLabel& base, const RowLabel& batch, bool longer) {
   const std::string path = label_path(base.name);
-  need(batch.role == base.role, "R3",
+  need(agreeing_roles(base.role, batch.role), "R3",
        path + " has the role " + quoted(base.role) + " in the base and " + quoted(batch.role) +
            " in the batch",
        path);

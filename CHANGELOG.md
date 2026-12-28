@@ -77,7 +77,7 @@ stays ([versions](https://github.com/bijective-systems-org/gamut/blob/main/forma
   does it. Before, a quantity without an input role could also be an input that
   nobody had declared.
 - A field can be declared as an input, such as a heat flux given to a solver, and
-  a category as a result, such as a flow regime. An input can have a standard
+  a category as one that was set or found, such as a turbulence model or a flow regime. An input can have a standard
   deviation or quantiles.
 - `Study.set_relation` asks for a method where one quantity gets a second
   standard deviation, so that a reader can tell the two apart.
@@ -89,7 +89,8 @@ stays ([versions](https://github.com/bijective-systems-org/gamut/blob/main/forma
   word. `model_values=True` asks for the model's.
 - Inputs outside the model's bounds are reported on standard error when the
   request is made, and by `Request.remarks`. `strict=True` refuses them.
-- A prediction records the version ids of its model and query.
+- A prediction records the version ids of its model and query. It can say in
+  words what computed it (`Request.set_text`, `Request.set_notes`).
 
 ### Predicted shapes
 
@@ -121,7 +122,8 @@ stays ([versions](https://github.com/bijective-systems-org/gamut/blob/main/forma
 
 - `gamut repack` and `exchange.repack` check a file that netCDF, xarray, h5py or
   h5repack saved and write it again as Gamut stores it. They refuse a file in
-  which a value may never have been written.
+  which a value may never have been written. The new file has a version id of its
+  own and names the one that the other program changed.
 - `exchange_migrate` converts labels with any category names. With
   `--for-reader 3.0` it writes a file for Gamut 3.0.
 

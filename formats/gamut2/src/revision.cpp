@@ -255,7 +255,11 @@ Study compose_revision(const Study& base, const Study& batch, std::int64_t revis
   same_names(base.correspondences, batch.correspondences, correspondence_path, "correspondence");
   same_names(base.labels, batch.labels, label_path, "row label");
   same_names(base.mesh_labels, batch.mesh_labels, mesh_label_path, "mesh label");
-  for (const RowLabel& l : base.labels) same_label(l, *batch.find_label(l.name), true);
+  for (const RowLabel& l : base.labels) {
+    const RowLabel& in = *batch.find_label(l.name);
+    same_label(l, in, true);
+    if (told != nullptr && l.role != in.role) told->push_back(other_role(l, in.role, "batch"));
+  }
   check_displays(base, batch, told);
   need(batch.generalisation_group == base.generalisation_group, "R3",
        "the batch's generalisation group is not the base's; both name the same group label, or "

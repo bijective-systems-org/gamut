@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <set>
 #include <string>
+#include <vector>
 
 #include "storage.hpp"
 
@@ -14,9 +15,11 @@ namespace exchange {
 
 // Reads the study or model at `from`, checks every value and publishes it at
 // `to`. The arrays named in `complete` are taken for wholly written; naming
-// one that the file does not have is refused.
+// one that the file does not have is refused. `told` gets what a person should
+// know of the new file.
 void repack(const std::string& from, const std::string& to, const std::set<std::string>& complete,
-            const ReadOptions& read, const WriteOptions& write, char* note, std::size_t size);
+            const ReadOptions& read, const WriteOptions& write, char* note, std::size_t size,
+            std::vector<std::string>& told);
 
 }  // namespace exchange
 }  // namespace gamut_core

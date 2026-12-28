@@ -169,7 +169,8 @@ const RowLabel& match_label(const RowLabel& want, const Study& query) {
   const RowLabel* got = query.find_label(want.name);
   need(got != nullptr, "P2",
        "the query has no row label " + quoted(want.name) + ", an input of the model", lp);
-  need(got->role == want.role, "P2",
+  // What another model found can be what this one takes.
+  need(agreeing_roles(got->role, want.role) || got->role == kResultRole, "P2",
        lp + " has the role " + quoted(got->role) + " in the query and " + quoted(want.role) +
            " in the model",
        lp);

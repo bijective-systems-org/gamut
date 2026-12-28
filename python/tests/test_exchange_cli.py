@@ -256,7 +256,7 @@ def test_info_describes_a_contract_and_a_prediction(tmp_path, capsys):
         f"  marking         {MARKING}",
         operation_line,
         "  quantity        angle [degree] float64: per row; input condition from 0.0 to 10.0",
-        "  quantity        lift [N] float64: per row",
+        "  quantity        lift [N] float64: per row; result",
     ]
     code, out, _ = run(capsys, "info", contract, "--json")
     doc = json.loads(out)

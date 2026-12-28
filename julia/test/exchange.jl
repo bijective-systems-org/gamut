@@ -629,6 +629,8 @@ mktempdir() do tmp
         @test refused(order, [flux_answer(result="heat\0flux"), count_answer]) == ""
         @test refused(Float64.(order), [flux_answer(), count_answer]) == ""
         # Corrected, the same request publishes, once.
+        X.set_text!(request, "source", "Duct solver 3")
+        X.set_notes!(request, Dict("iterations" => 12))
         @test published(X.publish(request, order, [count_answer, flux_answer()], result_path))
         @test rule(() -> X.publish(request, order, [count_answer, flux_answer()], result_path)) !== nothing
         X.release(request)
@@ -638,6 +640,8 @@ mktempdir() do tmp
 
         X.open_study(result_path) do p
             @test X.rows(p) == Int64[BIG, 40]
+            @test X.text(p, "source") == "Duct solver 3" && X.notes(p) == Dict("iterations" => 12)
+            @test X.is_result(p, "heat_flux")
             v, c = X.block(p, "heat_flux", X.rows(p))
             @test v == flux && all(iszero, c)
             v, _ = X.block(p, "heat_flux", Int64[40]; spans=Dict("outlet" => 3:3, "band" => 4:4))

@@ -73,6 +73,20 @@ classdef Request < handle
             id = gamutexchange_mex('request_identity', r.Handle, 'result');
         end
 
+        function setText(r, key, value)
+            %SETTEXT What you say of the prediction in words: 'source' for
+            %   the program that computed it, 'title', 'license',
+            %   'references' or 'note'; value [] removes it. The predictions
+            %   published from here on have it.
+            gamutexchange_mex('request_set_text', r.Handle, key, value);
+        end
+
+        function setNotes(r, notes)
+            %SETNOTES Replaces every keyed note of the prediction, as
+            %   gamutexchange.Study/setNotes does.
+            gamutexchange_mex('request_set_notes', r.Handle, notes);
+        end
+
         function notice = publish(r, rows, answers, path, varargin)
             %PUBLISH Publishes one answer per result, in any order, for the
             %   request's int64 rows in its order, with an attribution naming

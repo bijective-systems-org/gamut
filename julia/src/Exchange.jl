@@ -595,8 +595,8 @@ standard deviation was taken over.
 set_description!(s::Study, name, description) =
     (@call gamut_exchange_set_description (Ptr{Cvoid}, Cstring, Ptr{UInt8}) s cs(name) opt(description); nothing)
 
-"""    set_notes!(study, entries)    Replaces all public notes: text, Int64 or Float64 values."""
-function set_notes!(s::Study, entries::AbstractDict)
+"""    set_notes!(study, entries)    Replaces all public notes of a study, or of the predictions of a request: text, Int64 or Float64 values."""
+function set_notes!(s::Union{Study,Request}, entries::AbstractDict)
     keep, notes = String[], CNote[]
     for (k, v) in entries
         key = cs(k)
@@ -615,10 +615,24 @@ function set_notes!(s::Study, entries::AbstractDict)
         end
     end
     GC.@preserve keep begin
-        @call gamut_exchange_set_notes (Ptr{Cvoid}, Ptr{CNote}, Int64) s notes length(notes)
+        if s isa Study
+            @call gamut_exchange_set_notes (Ptr{Cvoid}, Ptr{CNote}, Int64) s notes length(notes)
+        else
+            @call gamut_exchange_request_set_notes (Ptr{Cvoid}, Ptr{CNote}, Int64) s notes length(notes)
+        end
     end
     return nothing
 end
+
+"""
+    set_text!(request, key, value)
+
+What you say of a request's predictions in words: key "source" for the program
+that computed them, "title", "license", "references" or "note"; `nothing`
+removes it. The predictions published from here on have it.
+"""
+set_text!(r::Request, key, value) =
+    (@call gamut_exchange_request_set_text (Ptr{Cvoid}, Cstring, Ptr{UInt8}) r cs(key) opt(value); nothing)
 
 """    set_revision!(study, revision; parent=nothing)"""
 function set_revision!(s::Study, revision; parent=nothing)
@@ -979,7 +993,8 @@ end
 
 One category per row, after the rows: `codes[r]` is the 0-based position
 of row `r`'s entry in the ordered vector or tuple `categories`. Role
-"group", "categorical", "split" or "status". The codes are an `Int32` or
+"group", "split", "status", or for a category "categorical", "design" or
+"condition" where it was set and "result" where it was found. The codes are an `Int32` or
 `Int64` vector, the width stored. A contract layout gives its dictionary
 and no codes, `Int32[]` or `Int64[]`.
 """

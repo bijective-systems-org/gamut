@@ -95,6 +95,9 @@ void same_axis(const Axis& base, const Axis& batch);
 // How the batch's bounds of an input can differ: a revision has bounds that
 // hold both, and results can have narrower ones than the base.
 enum class Bounds { Both, Within };
+// What to tell where the row label `base` is a category in both files and
+// only one of them says whether it was set or found; `which` is the other.
+std::string other_role(const RowLabel& base, const std::string& role, const std::string& which);
 void same_quantity(const Quantity& base, const Quantity& batch, Bounds bounds);
 
 // Whether one dictionary is the other or its beginning, so that a code of the

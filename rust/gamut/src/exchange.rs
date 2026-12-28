@@ -2362,36 +2362,8 @@ impl Study {
     /// Replaces every keyed note; an empty map clears them. A key never sets
     /// the marking or other [`StudyView::text`].
     pub fn set_notes(&mut self, notes: &BTreeMap<String, Note>) -> Result<()> {
-        let strings = notes
-            .iter()
-            .map(|(key, value)| {
-                let text = match value {
-                    Note::Text(t) => Some(c(t)?),
-                    _ => None,
-                };
-                Ok((c(key)?, text))
-            })
-            .collect::<Result<Vec<_>>>()?;
-        let given: Vec<_> = notes
-            .values()
-            .zip(&strings)
-            .map(|(value, (key, text))| {
-                let (kind, integer, real) = match *value {
-                    Note::Text(_) => (x::GAMUT_EXCHANGE_NOTE_TEXT, 0, 0.0),
-                    Note::Int64(i) => (x::GAMUT_EXCHANGE_NOTE_INT64, i, 0.0),
-                    Note::Float64(r) => (x::GAMUT_EXCHANGE_NOTE_FLOAT64, 0, r),
-                };
-                x::gamut_exchange_note {
-                    key: key.as_ptr(),
-                    kind,
-                    text: or_null(text),
-                    integer,
-                    real,
-                }
-            })
-            .collect();
-        call(|e| unsafe {
-            x::gamut_exchange_set_notes(self.s, given.as_ptr(), count(given.len()), e)
+        with_notes(notes, |given, n, e| unsafe {
+            x::gamut_exchange_set_notes(self.s, given, n, e)
         })
     }
 
@@ -2943,7 +2915,8 @@ impl Study {
         })
     }
 
-    /// A row label, once the rows are set: role "group", "categorical",
+    /// A row label, once the rows are set: role "group", "categorical" (or
+    /// "design", "condition" and "result", which say more of a category),
     /// "split" or "status", an ordered dictionary, and for each row the
     /// position of its category, stored in the width C.
     pub fn add_row_label<C: Code>(
@@ -3468,10 +3441,64 @@ impl Drop for Request {
     }
 }
 
+// Gives `use_notes` the notes as C takes them, valid during that call.
+fn with_notes(
+    notes: &BTreeMap<String, Note>,
+    use_notes: impl FnOnce(*const x::gamut_exchange_note, i64, *mut sys::gamut_error) -> c_int,
+) -> Result<()> {
+    let strings = notes
+        .iter()
+        .map(|(key, value)| {
+            let text = match value {
+                Note::Text(t) => Some(c(t)?),
+                _ => None,
+            };
+            Ok((c(key)?, text))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let given: Vec<_> = notes
+        .values()
+        .zip(&strings)
+        .map(|(value, (key, text))| {
+            let (kind, integer, real) = match *value {
+                Note::Text(_) => (x::GAMUT_EXCHANGE_NOTE_TEXT, 0, 0.0),
+                Note::Int64(i) => (x::GAMUT_EXCHANGE_NOTE_INT64, i, 0.0),
+                Note::Float64(r) => (x::GAMUT_EXCHANGE_NOTE_FLOAT64, 0, r),
+            };
+            x::gamut_exchange_note {
+                key: key.as_ptr(),
+                kind,
+                text: or_null(text),
+                integer,
+                real,
+            }
+        })
+        .collect();
+    let n = count(given.len());
+    call(|e| use_notes(given.as_ptr(), n, e))
+}
+
 impl Request {
     /// The request, for the calls of exchange.h this module does not cover.
     pub fn handle(&self) -> *const x::gamut_exchange_request {
         self.r
+    }
+
+    /// What you say of the prediction in words: key "source" for the program
+    /// that computed it, "title", "license", "references" or "note"; `None`
+    /// removes it. The predictions published from here on have it.
+    pub fn set_text(&mut self, key: &str, value: Option<&str>) -> Result<()> {
+        let (key, value) = (c(key)?, value.map(c).transpose()?);
+        let value = value.as_ref().map_or(ptr::null(), |v| v.as_ptr());
+        call(|e| unsafe { x::gamut_exchange_request_set_text(self.r, key.as_ptr(), value, e) })
+    }
+
+    /// Replaces every keyed note of the prediction, as [`Study::set_notes`]
+    /// does.
+    pub fn set_notes(&mut self, notes: &BTreeMap<String, Note>) -> Result<()> {
+        with_notes(notes, |given, n, e| unsafe {
+            x::gamut_exchange_request_set_notes(self.r, given, n, e)
+        })
     }
 
     /// gamut_exchange_request_view's view.
