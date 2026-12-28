@@ -18,6 +18,7 @@
 #include "publish.hpp"
 #include "study.hpp"
 #include "types.hpp"
+#include "notice.hpp"
 
 namespace gamut_core {
 namespace exchange {
@@ -535,6 +536,28 @@ inline void metadata_out(const Study& study, const char* key, char* value, std::
   if (slot) text_out(*slot, value, size, "the value");
   put(present, slot ? 1 : 0);
   put(length, slot ? slot->size() : std::size_t{0});
+}
+
+// What a person should know of the file that was just written, as notices.
+// The file stands, so this never fails.
+inline void tell_of(const std::string& path, const std::vector<std::string>& told) noexcept {
+  try {
+    if (told.empty()) return;
+    std::string text = "\"" + path + "\" was written";
+    for (const std::string& t : told) text += "\n  " + t;
+    gamut_core::internal::tell(path, text);
+  } catch (...) {
+  }
+}
+
+// The same of what a file for Gamut 3.0 cannot say of `study`.
+inline void tell_left_out(const std::string& path, const Study& study, Version version,
+                          bool model = false) noexcept {
+  try {
+    const std::string text = left_out(study, version, model);
+    if (!text.empty()) tell_of(path, {text});
+  } catch (...) {
+  }
 }
 
 }  // namespace capi

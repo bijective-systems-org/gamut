@@ -759,9 +759,48 @@ def test_repack_names_the_version_that_another_program_saved(tmp_path, capfd):
     told = capfd.readouterr().err
     c = exchange.open_study(tmp_path / "c.gamut")
     assert c.text("version_id") != was and c.text("derived_from_version_ids") == was
-    assert was in told and "results computed from them no longer fit" in told
+    assert was in told and "It does not name the versions before that. Results computed from an earlier" in told
+    # Late results of the file as it was fit where the caller says so.
+    late = exchange.new_study()
+    late.set_rows(ids(1))
+    late.add_quantity("mach", "1", np.array([0.1]))
+    late.declare_input("mach", "condition")
+    late.add_quantity("cd", "1", np.ones(1))
+    late.set_text("computed_from_version_id", was)
+    with pytest.raises(ExchangeError, match="which this base was made from"):
+        c.add_results(late, 3, tmp_path / "no.gamut", missing="failed")
+    assert c.add_results(late, 3, tmp_path / "d.gamut", missing="failed", belong=True).compared == 1
+    late.set_text("computed_from_version_id", "12345678-1234-4234-9234-123456789abc")
+    assert refused(c.add_results, late, 3, tmp_path / "no.gamut", missing="failed", belong=True) == "R5"
     exchange.repack(tmp_path / "b.gamut", tmp_path / "same.gamut")
     assert capfd.readouterr().err == "" and exchange.open_study(tmp_path / "same.gamut").text("version_id") == was
+
+
+def test_what_a_file_for_an_older_reader_leaves_out(tmp_path, capfd):
+    s = runs(1)
+    s.create(tmp_path / "none.gamut", for_reader="3.0")
+    told = capfd.readouterr().err
+    assert "left out: the order of its objects" in told and "results" not in told   # mach comes before cl
+    s.declare_result("cl")
+    s.add_row_label("turbulence", "condition", ["sa"], np.array([0], np.int32))
+    a = saved(s, tmp_path / "a.gamut")
+    assert capfd.readouterr().err == ""
+    want = ('its version id; the order of its objects; which quantities are results: "cl"; '
+            'which categories were set or found: "turbulence"')
+    exchange.repack(tmp_path / "a.gamut", tmp_path / "b.gamut", for_reader="3.0")
+    assert want in capfd.readouterr().err
+    a.create(tmp_path / "c.gamut", for_reader="3.0")
+    assert want in capfd.readouterr().err
+    # A file of 3.0 has nothing to lose, and the operations of a model still say what a result is.
+    exchange.repack(tmp_path / "b.gamut", tmp_path / "d.gamut", for_reader="3.0")
+    assert capfd.readouterr().err == ""
+    m = exchange.new_study()
+    m.add_quantity("a", "1", np.empty(0))
+    m.declare_input("a", "design", (0.0, 1.0))
+    m.add_quantity("b", "1", np.empty(0))
+    m.declare_result("b")
+    m.create_contract("m", 1, [Operation("o", "t", ["a"], {"b": "b"}, {})], tmp_path / "m.gamut", for_reader="3.0")
+    assert capfd.readouterr().err == ""
 
 
 def test_a_remark_stays_when_the_marking_is_turned_off(tmp_path, capsys):

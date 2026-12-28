@@ -1,5 +1,6 @@
 #include "repack.hpp"
 
+#include <algorithm>
 #include <optional>
 #include <utility>
 
@@ -78,9 +79,9 @@ void repack(const std::string& from, const std::string& to, const std::set<std::
         if (of.size() > kMaxAncestors) of.resize(kMaxAncestors);
         text += " and names the earlier in derived_from_version_ids";
       }
-      if (!m.ancestors.empty() || !m.added.empty()) {
-        text += ". It does not name the versions before that, so results computed from them no "
-                "longer fit";
+      if (!m.ancestors.empty() || !m.added.empty()) text += ". It does not name the versions before that";
+      if (study && !study->attribution && !m.computed_from) {
+        text += ". Results computed from an earlier version fit only where you state that they belong";
       }
       told.push_back(std::move(text));
     }
@@ -89,6 +90,8 @@ void repack(const std::string& from, const std::string& to, const std::set<std::
     m.ancestor_rows.clear();
     m.added.clear();
   }
+  std::string gone = left_out(model ? model->layout : *study, write.version, model.has_value());
+  if (!gone.empty()) told.push_back(std::move(gone));
   if (model) {
     publish_contract(std::move(*model), to, note, size, write);
   } else {

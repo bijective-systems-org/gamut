@@ -245,14 +245,17 @@ int gamut_exchange_create_contract(const gamut_exchange_contract_spec* spec, con
 
 int gamut_exchange_create_contract_with(const gamut_exchange_contract_spec* spec, const char* path,
                                         const gamut_exchange_options* options, gamut_error* err) {
+  const gamut_core::internal::DeliverNotices notices;
   try {
     const Lock lock(hdf5_mutex());
     clear(err);
     need(spec != nullptr, "the contract description is NULL");
     const auto target = text_in(path, kMaxPathBytes, "the path");
     need(!target.empty(), "the path is empty");
-    ex::publish_contract(contract_in(*spec), target, message_of(err), message_size(err),
-                         write_options(options));
+    const ex::Contract made = contract_in(*spec);
+    const ex::WriteOptions how = write_options(options);
+    ex::publish_contract(made, target, message_of(err), message_size(err), how);
+    tell_left_out(target, made.layout, how.version, true);
     return 0;
   } catch (...) {
     return fail(err);
@@ -408,6 +411,7 @@ int gamut_exchange_publish_prediction_with(const gamut_exchange_request* r, cons
                                            int64_t n_answers, const char* path,
                                            const gamut_exchange_options* options,
                                            gamut_error* err) {
+  const gamut_core::internal::DeliverNotices notices;
   try {
     const Lock lock(hdf5_mutex());
     clear(err);
@@ -423,7 +427,9 @@ int gamut_exchange_publish_prediction_with(const gamut_exchange_request* r, cons
     m.references = r->words.references;
     m.note = r->words.note;
     m.keyed_notes = r->words.keyed_notes;
-    ex::publish_study(result, target, message_of(err), message_size(err), write_options(options));
+    const ex::WriteOptions how = write_options(options);
+    ex::publish_study(result, target, message_of(err), message_size(err), how);
+    tell_left_out(target, result, how.version);
     return 0;
   } catch (...) {
     return fail(err);

@@ -1978,6 +1978,7 @@ int gamut_exchange_create(const gamut_exchange* s, const char* path, gamut_error
 
 int gamut_exchange_create_with(const gamut_exchange* s, const char* path,
                                const gamut_exchange_options* options, gamut_error* err) {
+  const gamut_core::internal::DeliverNotices notices;
   try {
     const Lock lock(hdf5_mutex());
     clear(err);
@@ -1989,7 +1990,9 @@ int gamut_exchange_create_with(const gamut_exchange* s, const char* path,
       need(options == nullptr,
            "the options of this file were given when it was begun with gamut_exchange_new_at");
       Saving saving(s, ex::kLatest);
+      const ex::Version version = study.spool->options().version;
       ex::publish_spooled(saving.study(), *study.spool, message_of(err), message_size(err));
+      tell_left_out(target, saving.study(), version);
       saving.done();
       return 0;
     }
@@ -1999,6 +2002,7 @@ int gamut_exchange_create_with(const gamut_exchange* s, const char* path,
     const ex::WriteOptions how = begun ? study.spool->options() : write_options(options);
     Saving saving(s, how.version);
     ex::publish_study(saving.study(), target, message_of(err), message_size(err), how);
+    tell_left_out(target, saving.study(), how.version);
     saving.done();
     return 0;
   } catch (...) {
@@ -2031,22 +2035,6 @@ int gamut_exchange_open_with(const char* path, const gamut_exchange_options* opt
   }
 }
 
-namespace {
-
-// What a person should know of the file that was just written, as notices.
-// The file stands, so this never fails.
-void tell_of(const std::string& path, const std::vector<std::string>& told) noexcept {
-  try {
-    if (told.empty()) return;
-    std::string text = "\"" + path + "\" was written";
-    for (const std::string& t : told) text += "\n  " + t;
-    gamut_core::internal::tell(path, text);
-  } catch (...) {
-  }
-}
-
-}  // namespace
-
 int gamut_exchange_create_revision(const gamut_exchange* base, const gamut_exchange* batch,
                                    int64_t revision, const char* path, int64_t* appended,
                                    gamut_error* err) {
@@ -2071,6 +2059,8 @@ int gamut_exchange_create_revision_with(const gamut_exchange* base, const gamut_
     // Once published, nothing here throws: what was left untidied goes
     // straight into the cleared message, and the count is set last.
     ex::publish_study(next, target, message_of(err), message_size(err), how);
+    std::string gone = ex::left_out(next, how.version);
+    if (!gone.empty()) told.push_back(std::move(gone));
     tell_of(target, told);
     put(appended, count_of(rows.rows.size()));
     return 0;

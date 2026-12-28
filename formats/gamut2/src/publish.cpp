@@ -460,6 +460,40 @@ void state_places(Study& study, Version version) {
 
 }  // namespace
 
+std::string left_out(const Study& study, Version version, bool model) {
+  if (version != Version::V3_0) return "";
+  std::vector<std::string> what;
+  if (study.metadata.version_id) what.push_back("its version id");
+  bool by_name = true;
+  const auto look = [&](const auto& items) {
+    by_name = by_name && std::is_sorted(items.begin(), items.end(),
+                                        [](const auto& a, const auto& b) { return a.name < b.name; });
+  };
+  look(study.supports);
+  look(study.axes);
+  look(study.quantities);
+  look(study.correspondences);
+  look(study.labels);
+  look(study.mesh_labels);
+  if (!by_name) what.push_back("the order of its objects");
+  const auto list = [&](const auto& items, const auto& lost, const std::string& of) {
+    std::string names;
+    for (const auto& x : items) {
+      if (lost(x)) names += (names.empty() ? "\"" : ", \"") + x.name + "\"";
+    }
+    if (!names.empty()) what.push_back(of + names);
+  };
+  if (!model && !study.attribution) {
+    list(study.quantities, [](const Quantity& q) { return q.result; }, "which quantities are results: ");
+  }
+  list(study.labels, [](const RowLabel& l) {
+    return names_category(l.role) && l.role != kCategoricalRole;
+  }, "which categories were set or found: ");
+  std::string out;
+  for (const std::string& w : what) out += (out.empty() ? "" : "; ") + w;
+  return out.empty() ? out : "a file for Gamut 3.0 cannot say these, so they are left out: " + out;
+}
+
 Study prepared(Study study, Version version) {
   need(study.metadata.trained_on.empty(), "X2",
        "trained_on_version_ids belongs to a model, and this is a study", "trained_on_version_ids");

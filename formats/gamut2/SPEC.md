@@ -415,8 +415,8 @@ and 12 joined by hyphens, not all zero.
   version ids of files that it was made from, joined by `/`. An example is a study of runs
   at several Mach numbers that took its shapes from a study with one row per shape. Others
   are a corrected study and one that another program saved. It
-  promises nothing about rows, so results for the one file do not
-  fit the other. A revision has those of its base,
+  promises nothing about rows, so results for the one file
+  fit the other only where a caller states it (section 6.4). A revision has those of its base,
   then those of the batch (section 6.1), and drops what exceeds 1024.
 - `gamut_model_version_id` and `gamut_query_version_id` stand only in a
   prediction (section 8.3), each when that source has a `version_id`.
@@ -1884,7 +1884,8 @@ cannot show it: two studies of the same design have them too.
   of the base up to its count in `ancestor_row_counts`. For an added version
   no count is kept, and nothing checks which of the rows it had.
 - Without `computed_from_version_id`, the caller states that the files
-  belong together.
+  belong together. The caller can also state it where the named version stands in the
+  base's `derived_from_version_ids`, for example of a study that was corrected.
 
 **What must agree** (R3). Everything that both files hold is compared as
 section 6.1 compares it, with three differences. The dictionary of a row label is

@@ -63,6 +63,11 @@ bool same_path(const std::string& a, const std::string& b);
 void tidy_published(const char* staged, const char* folder, char* note,
                     std::size_t size) noexcept;
 
+// What a file for Gamut 3.0 leaves out of `study` that it says, one line for
+// a person, or "" when nothing. `model`: it is the layout of one, whose
+// operations say what a result is, as those of a prediction do.
+std::string left_out(const Study& study, Version version, bool model = false);
+
 }  // namespace exchange
 }  // namespace gamut_core
 

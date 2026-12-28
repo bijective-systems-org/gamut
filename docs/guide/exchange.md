@@ -45,7 +45,8 @@ Gamut 3.0 refuses the `gamut/2` files that Gamut 3.1 writes, and names the
 version they need. For a receiver who still has 3.0, pass
 `for_reader="3.0"` to the call that writes the file. Such a file is
 uncompressed, lists its objects by name, does not say which quantities are
-results, and has no version ids. It has the
+results or whether a category was set or found, and has no version ids. The call
+reports what it left out. It has the
 [limits of version 3.0](https://github.com/bijective-systems-org/gamut/blob/main/formats/gamut2/SPEC.md#5-limits),
 2 GiB of values among them.
 
@@ -166,7 +167,8 @@ only compares them, when a model is asked and when files are put together.
   `study.set_text("derived_from_version_ids", family.text("version_id"))`. A
   study that corrects a wrong value is a new study too. Give it the same
   `file_id`, a later revision with its parent, and name the version that it
-  corrects in the same way.
+  corrects in the same way. Results that were computed from the wrong version can
+  still be added with `belong=True`, if you know that they hold.
 - **Status.** Give the rows of a run that can be used the status `converged`.
   Gamut does not filter rows by it, but people and programs then read files alike.
 - **Histories.** Store a transient as one row per time step, with `time` as an

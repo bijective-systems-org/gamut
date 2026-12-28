@@ -669,7 +669,7 @@ GAMUT_API int gamut_exchange_quantity_input(const gamut_exchange* s, int64_t ind
  * *result is 1 where a file says so, in a model or a prediction by an
  * operation that gives the quantity, and 0 where it does not say, or where
  * the quantity is an input or a constant.  A file for Gamut 3.0 cannot hold
- * the statement and leaves it out. */
+ * the statement and leaves it out, which the call that writes it reports. */
 GAMUT_API int gamut_exchange_declare_result(gamut_exchange* s, const char* quantity, int result,
                                             gamut_error* err);
 GAMUT_API int gamut_exchange_quantity_is_result(const gamut_exchange* s, int64_t index, int* result,
@@ -959,7 +959,8 @@ GAMUT_API int gamut_exchange_create_revision_with(const gamut_exchange* base,
  *
  * That the two belong together is shown by computed_from_version_id
  * (gamut_exchange_set_text) in results, the version id of base or of a
- * version it grew from.  Without it, belong nonzero is the caller's word for
+ * version it grew from.  Without it, or where it names one of the base's
+ * derived_from_version_ids, belong nonzero is the caller's word for
  * it; with neither the call is refused (R5).
  *
  * missing_reason, a GAMUT_EXCHANGE_* reason code, says why a new quantity

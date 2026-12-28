@@ -309,9 +309,16 @@ void Adding::check_belong() const {
       std::find(m.added.begin(), m.added.end(), *from) != m.added.end()) {
     return;
   }
+  // One that the base was made from, for instance to correct it: what was kept
+  // of its rows only the caller can say.
+  const bool made_from = std::find(m.derived_from.begin(), m.derived_from.end(), *from) !=
+                         m.derived_from.end();
+  if (known == m.ancestors.end() && made_from && options_.belong) return;
   need(known != m.ancestors.end(), "R5",
        "the results were computed from the version " + *from +
-           ", which is neither this base nor a version it grew from" +
+           (made_from ? ", which this base was made from, and that does not say what was kept of "
+                        "its rows; state that the results belong to this base if they do"
+                      : ", which is neither this base nor a version it grew from") +
            (m.version_id ? "" : "; the base is of version 3.0 and has no version id"),
        "computed_from_version_id");
   // The rows it had stand first, in every version that grew from it.
