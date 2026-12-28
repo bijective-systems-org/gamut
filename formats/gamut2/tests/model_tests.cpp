@@ -561,7 +561,8 @@ void test_public_notes() {
   CHECK(gamut_exchange_set_notes(layout.get(), entries, 2, &err) != 0);
   CHECK(gamut_exchange_set_notes(layout.get(), nullptr, 1, &err) != 0);
   CHECK(gamut_exchange_set_notes(layout.get(), nullptr, -1, &err) != 0);
-  CHECK(gamut_exchange_set_notes(layout.get(), &label, 1025, &err) != 0);
+  // More than any version takes, so the count is refused before a note is read.
+  CHECK(gamut_exchange_set_notes(layout.get(), &label, 65535 - 64 + 1, &err) != 0);
   CHECK(notes_of(layout.get()) == 1);
   int kind = -1;
   char key[16] = "key", text[16] = "text";
