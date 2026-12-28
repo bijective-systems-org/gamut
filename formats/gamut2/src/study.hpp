@@ -1598,6 +1598,19 @@ class QuantitySupply {
   std::uint64_t others_ = 0;
 };
 
+// What a study being built has before something is added to it in several
+// steps, to go back to when one of them is refused.
+class Before {
+ public:
+  explicit Before(const Study& study);
+  void restore(Study& study) const;
+
+ private:
+  std::size_t supports_, axes_, quantities_, correspondences_, labels_, mesh_labels_;
+  std::shared_ptr<Spool> spool_;
+  std::size_t kept_ = 0;
+};
+
 // --- the file (SPEC.md section 3) ------------------------------------
 // Writes a study that publish.cpp has validated and made ready for the
 // version of `options` to a file created exclusively at `path`; a file left

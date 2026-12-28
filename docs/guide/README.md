@@ -2,7 +2,8 @@
 
 Start with [First file](../first-file.md) to write, read and inspect a
 three-run table. Continue with [Run tables](01-run-tables.md), which adds
-a second input and run status. Then pick the example that fits your study.
+a second input and run status, and [One mesh](02-one-mesh.md), which stores a
+field and plots one run. Then pick the example that fits your study.
 [Run the examples](#run-the-examples) covers the complete programs.
 
 | | Example | For a study with | Languages |
@@ -16,11 +17,29 @@ a second input and run status. Then pick the example that fits your study.
 | 7 | [Models](07-models.md) | a fitted model to share and evaluate on new inputs | Python, MATLAB, Julia, C++, Rust |
 | 8 | [Reading parts](08-reading-parts.md) | selected runs, regions and units | Python, MATLAB, Julia, C++, Rust |
 | 9 | [Combining files](09-combining-files.md) | runs from several files, or a subset of one | Python, MATLAB, Julia, C++, Rust |
-| 10 | [VTK](10-vtk.md) | a folder of VTK files to bring in, or to write back out | Python, command line |
+| 10 | [VTK and PyVista](10-vtk.md) | PyVista meshes, or a folder of VTK files, to bring in or write back out | Python, command line |
+| 11 | [Several meshes](11-several-meshes.md) | several meshes in one run, axes such as frequency, or your own run numbers | Python |
+| | [Studies larger than memory](large-studies.md) | fields written and read in parts | Python |
+| | [Models, predictions and revisions](exchange.md) | results that arrive later, and models that take or give fields | Python |
 
-These examples use `gamut/1`, the default format. For several supports per
-run or a model that takes fields as inputs, see
-[coupled studies in `gamut/2`](exchange.md).
+Examples 1 to 10 write `gamut/1`, the default format, and the last three
+`gamut/2`. The calls are the same. [Two formats](../concepts/formats.md) says
+which to choose.
+
+The calls in every example:
+
+| To do this | Call |
+|---|---|
+| Write a study | `gamut.create(path, ...)` with `inputs`, `results` and `meshes`, then `study.add_run(values, mesh=...)` |
+| Open a file of either format | `gamut.open(path)` |
+| See what it holds | `print(study)`, `study.names("results")`, `study.describe(name)` |
+| Read a quantity for all or some runs | `study.values(name, rows=...)` |
+| See why values are missing | `study.reasons(name)` |
+| Get the mesh of one run, with its values | `study.mesh(row=...)` |
+| Plot it | `study.mesh(row=...).to_pyvista().plot(scalars=name)` |
+
+A few pages use an earlier call where only that one does the task, and say so.
+[Earlier calls](../reference/earlier-calls.md) lists them.
 
 ## Run the examples
 
@@ -170,6 +189,7 @@ For another example, replace `01_run_table.py` in Python or every
 | 8 | `08_selecting_parts.py` | `parts` |
 | 9 | `09_combining_files.py` | `combining` |
 | 10 | `10_vtk.py`, with the [`vtk` extra](10-vtk.md) | |
+| 11 | `11_several_meshes.py` | |
 
 The [reference](../reference/command-line.md) has the command line and
 each language's spelling of the same calls. [How it works](../concepts/README.md)

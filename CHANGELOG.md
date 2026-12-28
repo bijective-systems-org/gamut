@@ -2,10 +2,68 @@
 
 ## 3.1.0 (unreleased)
 
-`gamut/2` files are now compressed, carry checksums and have no size limits,
-and a study can be larger than the computer's memory. Results that arrive
-later can be added to a study. `gamut/1` stays the default, and its files and
-calls do not change.
+One set of calls now writes and reads studies of both formats. `gamut/2` files
+are compressed, carry checksums and have no size limits, and a study can be
+larger than the computer's memory. Results that arrive later can be added to a
+study. `gamut/1` stays the default, and its files do not change.
+
+Calls released in 3.0 keep working through 3.x, without a warning.
+
+### One set of calls for both formats
+
+- `gamut.open` opens a study of either format, and `print(study)` says what it
+  holds.
+- `study.values(name)` reads any quantity, label or axis, for all rows or some, and
+  all nodes or cells or some. `study.reasons(name)` says why values are missing.
+- `study.mesh(row=...)` gives the mesh of a run with the values on it, as a
+  `gamut.Mesh` with PyVista's names. `to_pyvista()` makes a PyVista mesh of it.
+- `study.describe(name)` gives entries that also read as fields, such as
+  `study.describe("cl").units`.
+- `gamut.create` takes `inputs`, `results` and `meshes` for both formats, and
+  `format="gamut/2"` for the second. `add_run` takes the values by name and
+  the mesh as a `gamut.Mesh` or a PyVista mesh. For a result that a run does not
+  have, `gamut/1` takes NaN, and `gamut/2` the reason, such as `"failed"`.
+- `study.create_revision` and `study.add_results` are there on a `gamut/2` study from
+  `gamut.open`, and take such studies. `gamut.create` takes the `file_id`, `revision`
+  and origin of a `gamut/2` study.
+- `source` names your program or where the numbers come from, in both formats.
+  `writer`, which the earlier form of `create` needs, is optional.
+- `gamut.open(path, "a")` adds runs to a `gamut/1` study with the same `add_run`, mesh and
+  fields included.
+- A `gamut/1` file has each run on the disk when `add_run` returns, so a program that is
+  killed leaves the runs it had.
+- A call that is refused leaves the study as it was, and a run that `add_run` accepts can
+  be saved: what the file would refuse is refused with the run that brings it.
+- The units of a mesh that came from a study are compared with those declared.
+- `create(n_rows=...)` writes a `gamut/2` study a column at a time, with `add_mesh`,
+  `add_quantity` and `add_label`. Each takes one array or parts of it.
+- MATLAB, Julia, C++, C and Rust have the same calls, in `gamut/study.h`,
+  `gamut/study.hpp` and `gamut::study` for the last three.
+- [Two formats](https://bijective-systems-org.github.io/gamut/concepts/formats.html)
+  says when to choose which.
+
+**When you move code from `gamut.exchange` to these calls, check every use of
+`rows` first.** There, `rows` are the producer's row IDs. In `values`, `reasons` and
+`mesh`, `rows` and `row` are positions counted from 0, and the IDs go in `row_ids`
+and `row_id`. An ID given as a position can return another run without an error.
+[Earlier calls](https://bijective-systems-org.github.io/gamut/reference/earlier-calls.html)
+has a table of each call and what it is now. The calls of `gamut.exchange` that
+3.0 had still take IDs.
+
+What changed for existing programs:
+
+- `gamut.open` opens a `gamut/2` study, where 3.0 refused it. A program that relied
+  on the refusal should look at `study.format`.
+- `gamut.exchange.ExchangeError` is a kind of `GamutError`. An `except GamutError`
+  before `except ExchangeError` now takes both, so put `ExchangeError` first.
+- `gamut info` prints the lines that `print(study)` does. A program that reads
+  its text should use `gamut info --json`.
+- `gamut.create` refuses a word that a declaration does not know, such as `unit` for
+  `units`. In the earlier form, where it had no effect, it still has none, and a warning
+  says so.
+- `gamut.validate` takes files of both formats. For `gamut/2` it stops at the first
+  error.
+- Printing an open `gamut/1` study gives several lines. `repr(study)` stays one line.
 
 ### Gamut 3.0 does not open the new files
 
@@ -31,16 +89,14 @@ stays ([versions](https://github.com/bijective-systems-org/gamut/blob/main/forma
 
 - Values are stored in chunks with gzip and a checksum for each. A chunk whose
   bytes were damaged is refused (V3). `compression` sets the gzip level.
-- `open_study(path)` leaves the values in a file of version 3.1. Each is
-  checked before it is returned, `Study.validate` checks the rest, and the file
-  stays open until the study is released. `check="all"` checks and loads the
+- `gamut.open(path)` and `exchange.open_study(path)` leave the values in a file
+  of version 3.1. Each is checked before it is returned, `gamut.validate` checks
+  them all, and the file stays open until the study is closed. `check="all"` checks and loads the
   whole file first and closes it, as is still done for every file of version
   3.0. A program that changes the file while the study is open, or keeps
   hundreds of studies open, needs it.
-- `new_study(path)` builds a study straight into its file.
-  `add_quantity_in_parts`, `add_moving_support_in_parts` and
-  `add_changing_support_in_parts` take values and meshes a part at a time.
-- `Study.geometry` reads the mesh of one run.
+- A study written by column goes straight into its file, with values and meshes
+  a part at a time. `exchange.new_study(path)` does the same.
 - Revisions and predictions do not load the whole study either.
 - A guide shows [studies larger than memory](https://bijective-systems-org.github.io/gamut/guide/large-studies.html) and
   what they cost.
@@ -51,8 +107,11 @@ stays ([versions](https://github.com/bijective-systems-org/gamut/blob/main/forma
   new quantity, or values that were missing. It joins rows, sites and cells by
   ID and never replaces a value. A row that the study has in part is completed
   only by the whole row, so that two runs are never mixed in one field.
-- A revision can bring new categories, such as a new geometry, after those the
-  study has.
+- A revision can bring new categories, such as a new geometry. Categories are matched by
+  name, whatever their order in the file of new runs, and so are those of a question to a
+  model. New runs of which none has a value of a result join a study of either float type.
+- A question to a model says when it leaves out one of the model's constants, or gives an
+  input's standard deviation, which the model does not take. `strict=True` refuses it.
 - Every version of a study gets an id of its own, `version_id`, and a revision
   names the ids it grew from. Two people who both extend revision 6 can be told
   apart. A copy keeps the id. A program that changes a file in place, such as
@@ -70,12 +129,11 @@ stays ([versions](https://github.com/bijective-systems-org/gamut/blob/main/forma
 
 ### What the numbers mean
 
-- A quantity, support, axis or label can have a description, such as "positive
-  nose up" (`Study.set_description`).
+- A quantity, mesh, axis or label can have a `description`, such as "positive
+  nose up".
 - Everything is listed in the order in which its producer added it.
-- A quantity can be declared a result (`Study.declare_result`), and `new_runs`
-  does it. Before, a quantity without an input role could also be an input that
-  nobody had declared.
+- A file says which quantities are results. Before, a quantity without an input
+  role could also be an input that nobody had declared.
 - A field can be declared as an input, such as a heat flux given to a solver, and
   a category as one that was set or found, such as a turbulence model or a flow regime. An input can have a standard
   deviation or quantiles.
@@ -94,22 +152,18 @@ stays ([versions](https://github.com/bijective-systems-org/gamut/blob/main/forma
 
 ### Predicted shapes
 
-- A model can compute a geometry, or take one as input. The positions of such a
-  support are fields, one for each coordinate, so they can have a standard
-  deviation or quantiles as any other result
-  (`Study.add_position_field_support`). `Study.geometry(name, row=...)` returns
-  the shape of a row. The [guide](https://bijective-systems-org.github.io/gamut/guide/exchange.html#predict-a-shape-and-its-uncertainty)
+- A model can compute a geometry, or take one as input. The points of such a
+  mesh are a vector, one field for each coordinate, so they can have a standard
+  deviation or quantiles as any other result (`add_mesh(..., positions=...)`).
+  `study.mesh(row=...)` returns the shape of a row. The
+  [guide](https://bijective-systems-org.github.io/gamut/guide/exchange.html#ask-a-model-for-a-prediction)
   has an example.
-
-### A short way to a first study
-
-- `exchange.new_runs` declares inputs and results, takes runs one at a time and
-  writes them. It is there in Python, Julia and MATLAB.
 
 ### Names
 
 - Categories can be any text, such as `k-omega SST`, and more than 256.
-- A quantity, support, axis or label can have a long name such as `L/D`.
+- A quantity, mesh, axis or label can have a `long_name` such as `L/D`. xarray
+  labels a plot with it.
 - The method of an uncertainty can have 1024 bytes.
 
 ### Models

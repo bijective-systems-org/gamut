@@ -605,6 +605,7 @@ int gamut_batch_commit(gamut_file* f, int64_t* first_id, gamut_error* err) {
     const int64_t id = w.add_runs(f->batch);
     f->batch = Batch();
     f->batch_open = false;
+    w.keep();
     if (first_id != nullptr) *first_id = id;
     return 0;
   } catch (...) {

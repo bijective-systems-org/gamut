@@ -6,7 +6,7 @@
 //   gamut::Array<double> p = study.values("pressure");          // every row
 //   gamut::Mesh wing = study.mesh("wing", gamut::row(1));       // of the second row
 //
-//   gamut::NewStudy sweep = gamut::create_study("sweep.gamut", "gamut/2");
+//   gamut::NewStudy sweep = gamut::create_study("again.gamut", "gamut/2");
 //   sweep.input("angle", {{"units", "degree"}, {"role", "condition"}});
 //   sweep.result("pressure", {{"units", "Pa"}, {"at", "cell"}});
 //   sweep.mesh("wing", {{"units", "m"}, {"varies", "points"}});
@@ -15,11 +15,13 @@
 //
 // The calls and the words of a declaration are those of the Python package.
 // Rows, points and cells are positions from 0; what is called an id is the
-// producer's own number.  A failure throws gamut::Error.  gamut.hpp and
-// gamut/exchange.hpp have what is particular to each format.
+// producer's own number.  A failure throws gamut::Error.  Several threads may use
+// one study, open or new, and close it.  Moving or destroying it is for one, as for
+// any object.  gamut.hpp and gamut/exchange.hpp have what is particular to each format.
 #ifndef GAMUT_STUDY_HPP
 #define GAMUT_STUDY_HPP
 
+#include <gamut/exchange.hpp>
 #include <gamut/gamut.hpp>
 #include <gamut/study.h>
 
@@ -28,15 +30,33 @@
 #include <cstdio>
 #include <cstring>
 #include <functional>
+#include <initializer_list>
 #include <map>
+#include <memory>
+#include <mutex>
 #include <optional>
 #include <ostream>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <variant>
 #include <vector>
 
 namespace gamut {
+
+// Things by name.  A list in braces that gives a name twice is refused, where a
+// std::map would keep one of the two and say nothing.
+template <class T>
+class Named : public std::map<std::string, T> {
+ public:
+  Named() = default;
+  Named(std::initializer_list<std::pair<const std::string, T>> list) {
+    for (const auto& [name, value] : list) {
+      if (!this->emplace(name, value).second) throw Error("", name + " is given twice");
+    }
+  }
+  Named(std::map<std::string, T> given) : std::map<std::string, T>(std::move(given)) {}
+};
 
 // Which part of a study a call is about: rows, and nodes or cells of a field;
 // or which mesh.  Made by the functions below and put together:
@@ -168,9 +188,10 @@ struct Mesh {
   std::vector<uint8_t> celltypes;              // a VTK type per cell
   std::vector<int64_t> cell_offsets;           // where each cell starts, and last where the last one ends
   std::vector<int64_t> cell_connectivity;      // the points of the cells, as positions
-  std::map<std::string, Data> point_data, cell_data;   // a value per point or cell first
+  Named<Data> point_data, cell_data;           // a value per point or cell first
   std::vector<int64_t> point_ids, cell_ids;    // the producer's numbers; empty to count them
-  // Of a mesh from a study.
+  // Of a mesh from a study.  units are those of the points: a study that declares
+  // others refuses the mesh.
   std::string name, units;
   std::optional<int64_t> shape_id;
 
@@ -178,8 +199,19 @@ struct Mesh {
   int64_t n_cells() const { return static_cast<int64_t>(celltypes.size()); }
 };
 
-// What one name is.  What does not apply is empty or not there.
+// What one name is, or the file itself.  What does not apply is empty or not there.
 struct Info {
+  // What it says of another: the statistic, or the derivative with respect to.
+  struct Relation {
+    std::string of, statistic, method, with_respect_to, axis;
+    std::optional<double> q;
+  };
+  // One version of a file.
+  struct Version {
+    std::string file_id, version_id;
+    std::optional<int64_t> revision;
+  };
+
   std::string name, units;
   std::string at, mesh;                 // "row", "node" or "cell", and of which mesh; none for a constant
   std::string role;                     // of an input or a label, or "result"
@@ -187,16 +219,24 @@ struct Info {
   std::optional<std::pair<double, double>> bounds;
   std::vector<std::string> axes, categories;
   std::optional<int64_t> length;        // of an axis, or the values per row of a gamut/1 array
-  std::string of, statistic, method, with_respect_to, axis;   // what it describes, and how
-  std::optional<double> q;
+  std::optional<Relation> relation;
   std::string vector, component;        // the vector it is a part of, and its direction
   std::vector<std::string> components;  // of a vector
   // A mesh.  varies is empty where every row has the same, or "points" or "mesh".
   std::string varies, positions, group;
   std::optional<int64_t> dimensions, n_shapes, n_points, n_cells;
   bool has_reference = false;
-  std::string kind;                     // of an axis: "coordinates", "labels" or "index"
+  // Of an axis "coordinates", "labels" or "index"; of the file "study",
+  // "prediction" or "model".
+  std::string kind;
   std::string from_mesh, to_mesh;       // of a correspondence
+  // The file.
+  std::string format, title, source, writer, written_with, created, license, references, note;
+  std::string portion_marking, generalisation_group, file_id, version_id;
+  std::optional<int64_t> n_rows, revision, parent_revision;
+  std::vector<std::string> ancestor_version_ids, added_version_ids, derived_from_version_ids;
+  std::string computed_from_version_id;
+  std::optional<Version> model, query;  // what a prediction was computed with and for
 };
 
 // The word for a reason code of OpenStudy::reasons: "" for 0, where the value is there.
@@ -252,48 +292,66 @@ struct Tree {
 template <class T>
 const T* or_null(const std::vector<T>& v) { return v.empty() ? nullptr : v.data(); }
 
+template <class T>
+using if_whole = std::enable_if_t<std::is_integral_v<T> && !std::is_same_v<T, bool>, int>;
+template <class T>
+int64_t whole(T v) {
+  if constexpr (std::is_unsigned_v<T> && sizeof(T) >= sizeof(int64_t)) {
+    if (v > static_cast<T>(INT64_MAX)) throw Error("", std::to_string(v) + " is above the largest int64");
+  }
+  return static_cast<int64_t>(v);
+}
+inline std::string words(const char* text) {
+  if (text == nullptr) throw Error("", "a text is NULL");
+  return text;
+}
+
 }  // namespace detail
 
-// A study open to read, of either format, from open_study.  Several threads may
-// use one study.
+// A study open to read, of either format, from open_study.
 class OpenStudy {
  public:
-  explicit OpenStudy(gamut_study* owned) : s_(owned) {}
+  explicit OpenStudy(gamut_study* owned) : s_(owned, gamut_study_close) {}
   // These calls for a study that gamut/exchange.hpp or gamut.hpp has open, such as
   // the inputs of a request: OpenStudy(request.inputs().handle()).  Its owner keeps
   // it until this is destroyed, and closes it.
   explicit OpenStudy(const gamut_exchange* open) {
-    call([&](gamut_error* e) { return gamut_study_of(nullptr, open, "the study", &s_, e); });
+    view(nullptr, open);
   }
   explicit OpenStudy(const gamut_file* open) {
-    call([&](gamut_error* e) { return gamut_study_of(open, nullptr, "the study", &s_, e); });
+    view(open, nullptr);
   }
-  OpenStudy(OpenStudy&& other) noexcept : s_(std::exchange(other.s_, nullptr)) {}
+  OpenStudy(OpenStudy&& other) noexcept : s_(std::move(other.s_)) {}
   OpenStudy& operator=(OpenStudy&& other) noexcept {
-    if (this != &other) {
-      close();
-      s_ = std::exchange(other.s_, nullptr);
-    }
+    if (this != &other) s_ = std::move(other.s_);
     return *this;
   }
   OpenStudy(const OpenStudy&) = delete;
   OpenStudy& operator=(const OpenStudy&) = delete;
-  ~OpenStudy() { close(); }
 
-  void close() noexcept { gamut_study_close(std::exchange(s_, nullptr)); }
-  gamut_study* handle() const { return s_; }
+  // Later calls are refused.  One that another thread has begun is still answered.
+  void close() noexcept {
+    std::shared_ptr<gamut_study> last;
+    const std::lock_guard<std::mutex> turn(turn_);
+    last.swap(s_);
+  }
+  // For the calls of study.h; NULL once it is closed.
+  gamut_study* handle() const {
+    const std::lock_guard<std::mutex> turn(turn_);
+    return s_.get();
+  }
 
-  std::string format() const { return gamut_study_format(need()); }
+  std::string format() const { return gamut_study_format(need().get()); }
   int64_t n_rows() const {
     int64_t n = 0;
-    call([&](gamut_error* e) { return gamut_study_row_ids(need(), nullptr, 0, &n, e); });
+    call([&](gamut_error* e) { return gamut_study_row_ids(need().get(), nullptr, 0, &n, e); });
     return n;
   }
   std::vector<int64_t> row_ids() const {
     std::vector<int64_t> ids(static_cast<size_t>(n_rows()));
     int64_t n = 0;
     call([&](gamut_error* e) {
-      return gamut_study_row_ids(need(), ids.data(), static_cast<int64_t>(ids.size()), &n, e);
+      return gamut_study_row_ids(need().get(), ids.data(), static_cast<int64_t>(ids.size()), &n, e);
     });
     return ids;
   }
@@ -302,68 +360,58 @@ class OpenStudy {
   // are the components of one) or "correspondences".
   std::vector<std::string> names(const std::string& kind) const {
     return strings([&](gamut_strings** out, gamut_error* e) {
-      return gamut_study_names(need(), detail::text(kind), out, e);
+      return gamut_study_names(need().get(), detail::text(kind), out, e);
     });
   }
-  Info describe(const std::string& name) const {
-    if (name.empty()) throw Error("", "describe needs a name; about() is for the file");
-    const detail::Tree t = tree(name);
+  // What one name is, or without a name the file itself, its title among the rest.
+  Info describe(const std::string& name = "") const {
+    detail::Tree t;
+    call([&](gamut_error* e) { return gamut_study_describe(need().get(), detail::text(name), &t.t, e); });
     Info d;
-    const std::pair<const char*, std::string*> words[] = {
-        {"name", &d.name}, {"units", &d.units}, {"at", &d.at}, {"mesh", &d.mesh}, {"role", &d.role},
-        {"dtype", &d.dtype}, {"run_group", &d.run_group}, {"long_name", &d.long_name},
-        {"description", &d.description}, {"relation/of", &d.of}, {"relation/statistic", &d.statistic},
-        {"relation/method", &d.method}, {"relation/with_respect_to", &d.with_respect_to},
-        {"relation/axis", &d.axis}, {"vector", &d.vector}, {"component", &d.component}, {"varies", &d.varies},
-        {"positions", &d.positions}, {"group", &d.group}, {"kind", &d.kind}, {"from_mesh", &d.from_mesh},
-        {"to_mesh", &d.to_mesh}};
-    const bool related = t.kind("relation") == GAMUT_TREE_DICT;
-    for (const auto& [key, to] : words) {
-      if (related || std::strncmp(key, "relation/", 9) != 0) *to = t.word(key);
-    }
-    if (related) d.q = t.real("relation/q");
+    for (const auto& [key, to] : std::initializer_list<std::pair<const char*, std::string*>>{
+             {"name", &d.name}, {"units", &d.units}, {"at", &d.at}, {"mesh", &d.mesh}, {"role", &d.role},
+             {"dtype", &d.dtype}, {"run_group", &d.run_group}, {"long_name", &d.long_name},
+             {"description", &d.description}, {"vector", &d.vector}, {"component", &d.component}, {"varies", &d.varies},
+             {"positions", &d.positions}, {"group", &d.group}, {"kind", &d.kind}, {"from_mesh", &d.from_mesh},
+             {"to_mesh", &d.to_mesh}, {"format", &d.format}, {"title", &d.title}, {"source", &d.source},
+             {"writer", &d.writer}, {"written_with", &d.written_with}, {"created", &d.created}, {"license", &d.license},
+             {"references", &d.references}, {"note", &d.note}, {"portion_marking", &d.portion_marking},
+             {"generalisation_group", &d.generalisation_group}, {"file_id", &d.file_id}, {"version_id", &d.version_id},
+             {"computed_from_version_id", &d.computed_from_version_id}})
+      *to = t.word(key);
+    for (const auto& [key, to] : std::initializer_list<std::pair<const char*, std::vector<std::string>*>>{
+             {"axes", &d.axes}, {"categories", &d.categories}, {"components", &d.components},
+             {"ancestor_version_ids", &d.ancestor_version_ids}, {"added_version_ids", &d.added_version_ids},
+             {"derived_from_version_ids", &d.derived_from_version_ids}})
+      *to = t.list(key);
+    for (const auto& [key, to] : std::initializer_list<std::pair<const char*, std::optional<int64_t>*>>{
+             {"length", &d.length}, {"dimensions", &d.dimensions}, {"n_shapes", &d.n_shapes}, {"n_points", &d.n_points},
+             {"n_cells", &d.n_cells}, {"n_rows", &d.n_rows}, {"revision", &d.revision},
+             {"parent_revision", &d.parent_revision}})
+      *to = t.whole(key);
+    d.has_reference = t.kind("has_reference") == GAMUT_TREE_BOOL && t.scalar("has_reference").first != 0;
     if (t.kind("bounds") == GAMUT_TREE_NUMBERS) {
       double both[2] = {0, 0};
       call([&](gamut_error* e) { return gamut_tree_array(t.t, "bounds", both, sizeof both, e); });
       d.bounds = {both[0], both[1]};
     }
-    d.axes = t.list("axes");
-    d.categories = t.list("categories");
-    d.components = t.list("components");
-    d.length = t.whole("length");
-    d.dimensions = t.whole("dimensions");
-    d.n_shapes = t.whole("n_shapes");
-    d.n_points = t.whole("n_points");
-    d.n_cells = t.whole("n_cells");
-    d.has_reference = t.kind("has_reference") == GAMUT_TREE_BOOL && t.scalar("has_reference").first != 0;
-    return d;
-  }
-  // What the file says about itself, its title and license among them.
-  std::map<std::string, std::string> about() const {
-    const detail::Tree t = tree("");
-    std::map<std::string, std::string> out;
-    for (const std::string& key : strings([&](gamut_strings** s, gamut_error* e) {
-           return gamut_tree_keys(t.t, "", s, e);
-         })) {
-      const int kind = t.kind(key.c_str());
-      if (kind == GAMUT_TREE_STRING) out[key] = t.word(key.c_str());
-      if (kind == GAMUT_TREE_INT) out[key] = std::to_string(*t.whole(key.c_str()));
-      if (kind == GAMUT_TREE_STRINGS) {
-        for (const std::string& each : t.list(key.c_str())) out[key] += (out[key].empty() ? "" : "/") + each;
-      }
-      if (kind != GAMUT_TREE_DICT) continue;                 // of a prediction, its "model" and "query"
-      for (const char* part : {"file_id", "revision", "version_id"}) {
-        const std::string whole = key + "/" + part;
-        if (t.kind(whole.c_str()) == GAMUT_TREE_STRING) out[whole] = t.word(whole.c_str());
-        if (t.kind(whole.c_str()) == GAMUT_TREE_INT) out[whole] = std::to_string(*t.whole(whole.c_str()));
-      }
+    if (t.kind("relation") == GAMUT_TREE_DICT) {
+      d.relation = Info::Relation{t.word("relation/of"), t.word("relation/statistic"), t.word("relation/method"),
+                                  t.word("relation/with_respect_to"), t.word("relation/axis"), t.real("relation/q")};
     }
-    return out;
+    const auto version = [&](const std::string& of) -> std::optional<Info::Version> {
+      if (t.kind(of.c_str()) != GAMUT_TREE_DICT) return std::nullopt;
+      return Info::Version{t.word((of + "/file_id").c_str()), t.word((of + "/version_id").c_str()),
+                           t.whole((of + "/revision").c_str())};
+    };
+    d.model = version("model");
+    d.query = version("query");
+    return d;
   }
   // The free public notes: a text, a whole number or a number for each key.
   std::map<std::string, std::variant<std::string, int64_t, double>> notes() const {
     detail::Tree t;
-    call([&](gamut_error* e) { return gamut_study_notes(need(), &t.t, e); });
+    call([&](gamut_error* e) { return gamut_study_notes(need().get(), &t.t, e); });
     std::map<std::string, std::variant<std::string, int64_t, double>> out;
     for (const std::string& key : strings([&](gamut_strings** s, gamut_error* e) {
            return gamut_tree_keys(t.t, "", s, e);
@@ -379,7 +427,7 @@ class OpenStudy {
   std::string summary() const {
     std::string out;
     for (const std::string& line : strings([&](gamut_strings** s, gamut_error* e) {
-           return gamut_study_summary(need(), s, e);
+           return gamut_study_summary(need().get(), s, e);
          })) {
       out += (out.empty() ? "" : "\n") + line;
     }
@@ -401,7 +449,7 @@ class OpenStudy {
     const auto [dtype, whole] = a.shape();
     if (dtype == GAMUT_TEXT) {
       return {a.dropped(whole), strings([&](gamut_strings** out, gamut_error* e) {
-                return gamut_study_texts(need(), a.name, a.rows(), a.n_rows, a.where, a.sites(), a.n_sites, out, e);
+                return gamut_study_texts(need().get(), a.name, a.rows(), a.n_rows, a.where, a.sites(), a.n_sites, out, e);
               })};
     }
     if (dtype == GAMUT_FLOAT32) return a.read<float>(dtype, whole);
@@ -415,7 +463,7 @@ class OpenStudy {
     const std::vector<int64_t> whole = a.shape().second;
     Array<uint8_t> out{a.dropped(whole), std::vector<uint8_t>(a.size(whole))};
     call([&](gamut_error* e) {
-      return gamut_study_values(need(), a.name, a.rows(), a.n_rows, a.where, a.sites(), a.n_sites, 0, nullptr,
+      return gamut_study_values(need().get(), a.name, a.rows(), a.n_rows, a.where, a.sites(), a.n_sites, 0, nullptr,
                                 out.values.data(), static_cast<int64_t>(out.values.size()), e);
     });
     return out;
@@ -444,7 +492,7 @@ class OpenStudy {
     int64_t n = 0, n_cells = 0, corners = 0, shape = 0;
     int has_shape = 0;
     call([&](gamut_error* e) {
-      return gamut_study_mesh_size(need(), given, which, of, &n, &m.dimensions, &n_cells, &corners, &has_shape,
+      return gamut_study_mesh_size(need().get(), given, which, of, &n, &m.dimensions, &n_cells, &corners, &has_shape,
                                    &shape, e);
     });
     m.points.resize(static_cast<size_t>(n * m.dimensions));
@@ -454,7 +502,7 @@ class OpenStudy {
     m.cell_offsets.resize(static_cast<size_t>(n_cells) + 1);
     m.cell_connectivity.resize(static_cast<size_t>(corners));
     call([&](gamut_error* e) {
-      return gamut_study_mesh(need(), given, which, of, n, m.dimensions, n_cells, corners, m.points.data(),
+      return gamut_study_mesh(need().get(), given, which, of, n, m.dimensions, n_cells, corners, m.points.data(),
                               m.point_ids.data(), m.celltypes.data(), m.cell_offsets.data(),
                               m.cell_connectivity.data(), m.cell_ids.data(), e);
     });
@@ -464,7 +512,7 @@ class OpenStudy {
     if (which != GAMUT_MESH_OF_ROW || !at.data_) return m;
     for (const char* where : {"node", "cell"}) {
       for (const std::string& field : strings([&](gamut_strings** out, gamut_error* e) {
-             return gamut_study_mesh_data(need(), m.name.c_str(), where, out, e);
+             return gamut_study_mesh_data(need().get(), m.name.c_str(), where, out, e);
            })) {
         (where[0] == 'n' ? m.point_data : m.cell_data)[field] = data(field, gamut::row(of));
       }
@@ -476,17 +524,26 @@ class OpenStudy {
   std::vector<int64_t> find_rows(const std::vector<int64_t>& ids) const {
     std::vector<int64_t> out(ids.size());
     call([&](gamut_error* e) {
-      return gamut_study_find_rows(need(), ids.data(), static_cast<int64_t>(ids.size()), out.data(), e);
+      return gamut_study_find_rows(need().get(), ids.data(), static_cast<int64_t>(ids.size()), out.data(), e);
     });
     return out;
   }
 
  private:
-  gamut_study* s_ = nullptr;
+  // Shared with the calls underway, so that the last of them frees what another
+  // thread closes.
+  std::shared_ptr<gamut_study> s_;
+  mutable std::mutex turn_;
 
-  gamut_study* need() const {
-    if (s_ == nullptr) throw Error("", "the study is closed");
+  std::shared_ptr<gamut_study> need() const {
+    const std::lock_guard<std::mutex> turn(turn_);
+    if (!s_) throw Error("", "the study is closed");
     return s_;
+  }
+  void view(const gamut_file* one, const gamut_exchange* two) {
+    gamut_study* s = nullptr;
+    call([&](gamut_error* e) { return gamut_study_of(one, two, "the study", &s, e); });
+    s_ = {s, gamut_study_close};
   }
   template <class F>
   static void call(F f) {
@@ -498,11 +555,6 @@ class OpenStudy {
     detail::Strings s;
     call([&](gamut_error* e) { return f(&s.s, e); });
     return s.take();
-  }
-  detail::Tree tree(const std::string& name) const {
-    detail::Tree t;
-    call([&](gamut_error* e) { return gamut_study_describe(need(), detail::text(name), &t.t, e); });
-    return t;
   }
 
   // A part of one name, as the C calls take it.
@@ -534,7 +586,7 @@ class OpenStudy {
       int dtype = 0, rank = 0;
       std::vector<int64_t> out(16);
       call([&](gamut_error* e) {
-        return gamut_study_shape(s.need(), name, rows(), n_rows, where, sites(), n_sites, &dtype, &rank, out.data(),
+        return gamut_study_shape(s.need().get(), name, rows(), n_rows, where, sites(), n_sites, &dtype, &rank, out.data(),
                                  static_cast<int>(out.size()), e);
       });
       out.resize(static_cast<size_t>(rank));
@@ -560,7 +612,7 @@ class OpenStudy {
     Data read(int dtype, const std::vector<int64_t>& whole) const {
       std::vector<T> out(size(whole));
       call([&](gamut_error* e) {
-        return gamut_study_values(s.need(), name, rows(), n_rows, where, sites(), n_sites, dtype, out.data(), nullptr,
+        return gamut_study_values(s.need().get(), name, rows(), n_rows, where, sites(), n_sites, dtype, out.data(), nullptr,
                                   static_cast<int64_t>(out.size()), e);
       });
       return {dropped(whole), std::move(out)};
@@ -570,12 +622,14 @@ class OpenStudy {
 
 inline std::ostream& operator<<(std::ostream& out, const OpenStudy& study) { return out << study.summary(); }
 
-// Opens a study of either format.  A model is not one: gamut.h and
+// Opens a study of either format.  Of options, a gamut/2 file takes check and
+// memory, and a gamut/1 file none.  A model is not a study: gamut.h and
 // gamut/exchange.hpp read those.
-inline OpenStudy open_study(const std::string& path) {
+inline OpenStudy open_study(const std::string& path, const exchange::Options& options = {}) {
+  const exchange::detail::Given given(options);
   gamut_study* s = nullptr;
   gamut_error e{};
-  detail::check(gamut_study_open(detail::text(path), nullptr, &s, &e), e);
+  detail::check(gamut_study_open(detail::text(path), given.get(), &s, &e), e);
   return OpenStudy(s);
 }
 
@@ -584,14 +638,19 @@ inline OpenStudy open_study(const std::string& path) {
 // The value of a word in a declaration.
 class Entry {
  public:
-  Entry(const char* v) : v_(std::string(v)) {}
+  Entry(const char* v) : v_(detail::words(v)) {}
   Entry(std::string v) : v_(std::move(v)) {}
   Entry(double v) : v_(v) {}
-  Entry(int v) : v_(int64_t(v)) {}
-  Entry(int64_t v) : v_(v) {}
+  Entry(float v) : v_(v) {}
+  template <class T, detail::if_whole<T> = 0>
+  Entry(T v) : v_(detail::whole(v)) {}
   Entry(bool v) : v_(v) {}
   Entry(std::vector<std::string> v) : v_(std::move(v)) {}
-  Entry(std::initializer_list<const char*> v) : v_(std::vector<std::string>(v.begin(), v.end())) {}
+  Entry(std::initializer_list<const char*> v) {
+    std::vector<std::string> texts;
+    for (const char* each : v) texts.push_back(detail::words(each));
+    v_ = std::move(texts);
+  }
   Entry(std::vector<double> v) : v_(std::move(v)) {}
   bool is(const char* text) const {
     const auto* s = std::get_if<std::string>(&v_);
@@ -600,15 +659,15 @@ class Entry {
 
  private:
   friend class NewStudy;
-  std::variant<std::string, double, int64_t, bool, std::vector<std::string>, std::vector<double>> v_;
+  std::variant<std::string, double, float, int64_t, bool, std::vector<std::string>, std::vector<double>> v_;
 };
 
 // A declaration: its words and their values, as {{"units", "Pa"}, {"at", "cell"}},
 // or the units alone.  study.h has the words of each kind, which are those of the
 // Python package.
-class Entries : public std::map<std::string, Entry> {
+class Entries : public Named<Entry> {
  public:
-  using std::map<std::string, Entry>::map;
+  using Named<Entry>::Named;
   Entries() = default;
   Entries(const char* units) { emplace("units", units); }
   Entries(const std::string& units) { emplace("units", units); }
@@ -620,10 +679,10 @@ class RunValue {
  public:
   RunValue(double v) : data_(std::vector<int64_t>{}, std::vector<double>{v}) {}
   RunValue(float v) : data_(std::vector<int64_t>{}, std::vector<float>{v}) {}
-  RunValue(int v) : data_(std::vector<int64_t>{}, std::vector<int64_t>{v}) {}
-  RunValue(int64_t v) : data_(std::vector<int64_t>{}, std::vector<int64_t>{v}) {}
+  template <class T, detail::if_whole<T> = 0>
+  RunValue(T v) : data_(std::vector<int64_t>{}, std::vector<int64_t>{detail::whole(v)}) {}
   RunValue(bool v) : RunValue(std::string(v ? "true" : "false")) {}
-  RunValue(const char* text) : RunValue(std::string(text)) {}
+  RunValue(const char* text) : RunValue(detail::words(text)) {}
   RunValue(std::string text) : data_(std::vector<int64_t>{}, std::vector<std::string>{std::move(text)}) {}
   template <class T>
   RunValue(std::vector<T> v) : data_(std::move(v)) {}
@@ -636,14 +695,14 @@ class RunValue {
   Data data_;
 };
 
-using Run = std::map<std::string, RunValue>;
+using Run = Named<RunValue>;
 
 // How the numbers of a run and its shapes are given (gamut/2).
 struct RunIds {
   std::optional<int64_t> row_id;
   // The shape a mesh of the run has, by mesh name, or by "" where it has one; runs
   // that share a shape store it once.
-  std::map<std::string, int64_t> shape_ids;
+  Named<int64_t> shape_ids;
 };
 
 // The shapes of a mesh that varies, for add_mesh.
@@ -661,25 +720,25 @@ struct Counts {
 
 // A new study: declared, then given its runs one at a time, or its rows and then
 // its columns.  What is given is stored exactly or refused.  Destroyed before
-// close, gamut/1 keeps the runs that were added, and gamut/2 writes no file.
+// close, gamut/1 keeps the runs that were added; gamut/2 writes no file, and says so
+// on stderr.
 class NewStudy {
  public:
-  NewStudy(const std::string& path, const std::string& format) {
+  explicit NewStudy(const std::string& path, const std::string& format = "gamut/1")
+      : path_(path), at_close_(format == "gamut/2") {
     call([&](gamut_error* e) { return gamut_writer_new(detail::text(path), detail::text(format), &w_, e); });
   }
   // Adds columns to a study that is being built with gamut/exchange.hpp, whose rows
   // are set: the layout of a model, or results that arrive later.  Its owner
   // finishes it, and keeps it until this is destroyed.
-  explicit NewStudy(gamut_exchange* building) {
+  explicit NewStudy(gamut_exchange* building) : path_("the study") {
     call([&](gamut_error* e) { return gamut_writer_of(building, &w_, e); });
   }
-  NewStudy(NewStudy&& other) noexcept
-      : w_(std::exchange(other.w_, nullptr)), remarks_(std::move(other.remarks_)) {}
+  NewStudy(NewStudy&& other) noexcept { take(other); }
   NewStudy& operator=(NewStudy&& other) noexcept {
     if (this != &other) {
       give_up();
-      w_ = std::exchange(other.w_, nullptr);
-      remarks_ = std::move(other.remarks_);
+      take(other);
     }
     return *this;
   }
@@ -687,16 +746,20 @@ class NewStudy {
   NewStudy& operator=(const NewStudy&) = delete;
   ~NewStudy() { give_up(); }
 
+  // For the calls of study.h; NULL once it is closed.
   gamut_writer* handle() const { return w_; }
 
   // --- declarations ------------------------------------------------------------
 
-  // A text about the file, or how to store it: "writer", "title", "compression"
+  // A text about the file, or how to store it: "source", "title", "compression"
   // and the others of gamut_writer_set.
   void set(const std::string& key, const std::string& value) {
+    const Turn turn(turn_);
     call([&](gamut_error* e) { return gamut_writer_set(need(), detail::text(key), detail::text(value), e); });
   }
+  // A free public note: a text, a whole number or a number.
   void note(const std::string& key, const Entry& value) {
+    const Turn turn(turn_);
     const detail::Tree t = tree({{key, value}});
     call([&](gamut_error* e) { return gamut_writer_note(need(), t.t, e); });
   }
@@ -706,8 +769,18 @@ class NewStudy {
   void label(const std::string& name, const Entries& entries = {}) { declare("label", name, entries); }
   void mesh_label(const std::string& name, const Entries& entries) { declare("mesh_label", name, entries); }
   void axis(const std::string& name, const Entries& entries) { declare("axis", name, entries); }
-  void constant(const std::string& name, const Entry& value, const std::string& units) {
-    declare("constant", name, {{"value", value}, {"units", units}});
+  // One number for the whole study, of which entries say the units, or more.  A
+  // float is stored as float32 unless they give a dtype.
+  void constant(const std::string& name, const Entry& value, Entries entries) {
+    if (!entries.emplace("value", value).second) throw Error("", name + ": its value is given twice");
+    if (std::holds_alternative<float>(value.v_)) entries.emplace("dtype", "float32");
+    declare("constant", name, entries);
+  }
+  // Ends the declarations and checks them together, so that a wrong one is refused
+  // before the first simulation and not after it.  Otherwise the first run does so.
+  void start() {
+    const Turn turn(turn_);
+    call([&](gamut_error* e) { return gamut_writer_start(need(), e); });
   }
 
   // --- runs --------------------------------------------------------------------
@@ -716,29 +789,29 @@ class NewStudy {
   // array on the mesh is taken from there; others are left out, and remarks()
   // names them.  A mesh that is the same in every run is needed once.  Returns the
   // ID of its row.  A run that is refused leaves nothing behind.
-  int64_t add_run(const Run& values, const RunIds& ids = {}) { return add_run(values, std::map<std::string, Mesh>{}, ids); }
+  int64_t add_run(const Run& values, const RunIds& ids = {}) { return add(values, {}, ids); }
   int64_t add_run(const Run& values, const Mesh& mesh, const RunIds& ids = {}) {
     return add(values, {{std::string(), &mesh}}, ids);
   }
-  int64_t add_run(const Run& values, const std::map<std::string, Mesh>& meshes, const RunIds& ids = {}) {
+  int64_t add_run(const Run& values, const Named<Mesh>& meshes, const RunIds& ids = {}) {
     std::vector<std::pair<std::string, const Mesh*>> given;
     for (const auto& [name, m] : meshes) given.emplace_back(name, &m);
     return add(values, given, ids);
   }
   // What the calls so far remarked on, which is on stderr too.
-  const std::vector<std::string>& remarks() const { return remarks_; }
+  std::vector<std::string> remarks() const {
+    const Turn turn(turn_);
+    return remarks_;
+  }
 
   // --- a column at a time (gamut/2) ----------------------------------------------
 
   // The rows, by how many or by their IDs.  Inputs, results and meshes are then
   // not declared, but added with their values.
-  void rows(int64_t n) {
-    call([&](gamut_error* e) { return gamut_writer_rows(need(), nullptr, n, e); });
-  }
+  void n_rows(int64_t n) { rows(nullptr, n); }
   void row_ids(const std::vector<int64_t>& ids) {
-    call([&](gamut_error* e) {
-      return gamut_writer_rows(need(), ids.data(), static_cast<int64_t>(ids.size()), e);
-    });
+    static const int64_t none = 0;                     // NULL would count the rows
+    rows(ids.empty() ? &none : ids.data(), static_cast<int64_t>(ids.size()));
   }
   // The one mesh of every row.
   void add_mesh(const std::string& name, const Mesh& mesh, const Entries& entries) {
@@ -758,7 +831,8 @@ class NewStudy {
     add_shapes(name, static_cast<int64_t>(shapes.size()),
                [&](int64_t k) -> const Mesh& { return shapes[static_cast<size_t>(k)]; }, entries, which, counts);
   }
-  // The same with n shapes, each made by next(k) when it is written.
+  // The same with n shapes, each made by next(k) when it is written, for one larger
+  // than memory.
   void add_mesh(const std::string& name, int64_t n, const std::function<Mesh(int64_t)>& next, const Entries& entries,
                 const Shapes& which = {}, const Counts& counts = {}) {
     Mesh held;
@@ -796,6 +870,7 @@ class NewStudy {
   // A category for each row; or with "mesh" and "at" in entries, for each node or
   // cell, where whole numbers do without categories.
   void add_label(const std::string& name, const std::vector<std::string>& texts, const Entries& entries = {}) {
+    const Turn turn(turn_);
     const detail::Tree t = tree(entries);
     const std::vector<const char*> p = detail::pointers(texts);
     call([&](gamut_error* e) {
@@ -803,6 +878,7 @@ class NewStudy {
     });
   }
   void add_label(const std::string& name, const std::vector<int64_t>& numbers, const Entries& entries) {
+    const Turn turn(turn_);
     const detail::Tree t = tree(entries);
     call([&](gamut_error* e) {
       return gamut_writer_label(need(), detail::text(name), t.t, nullptr, numbers.data(),
@@ -813,23 +889,56 @@ class NewStudy {
   // Another path for a gamut/2 study that is not finished, as when its own was taken
   // meanwhile.
   void move_to(const std::string& path) {
+    const Turn turn(turn_);
     call([&](gamut_error* e) { return gamut_writer_move(need(), detail::text(path), e); });
+    path_ = path;
   }
   // Finishes the file.  A refusal keeps what was added, so that it can be called
   // again.
   void close() {
+    const Turn turn(turn_);
     if (w_ == nullptr) return;
+    told_ = true;                                      // a refusal says why there is no file
     remember(call([&](gamut_error* e) { return gamut_writer_finish(w_, e); }));
     gamut_writer_free(std::exchange(w_, nullptr));
   }
 
  private:
-  gamut_writer* w_ = nullptr;
-  std::vector<std::string> remarks_;
+  // Threads take turns, one call at a time, so that no run gets values of another.
+  // What fills a part is called in a turn, and can call this study itself.
+  using Turn = std::lock_guard<std::recursive_mutex>;
 
+  gamut_writer* w_ = nullptr;
+  std::string path_;
+  bool at_close_ = false;          // whether its file is written by close alone
+  bool holds_ = false;             // whether it was given runs or rows
+  bool told_ = false;
+  std::vector<std::string> remarks_;
+  mutable std::recursive_mutex turn_;
+
+  friend NewStudy add_to_study(const std::string& path);
+  struct Existing {};
+  NewStudy(Existing, const std::string& path) : path_(path) {
+    call([&](gamut_error* e) { return gamut_writer_add_to(nullptr, detail::text(path), &w_, e); });
+  }
+
+  void take(NewStudy& other) noexcept {
+    w_ = std::exchange(other.w_, nullptr);
+    path_ = std::move(other.path_);
+    at_close_ = other.at_close_;
+    holds_ = other.holds_;
+    told_ = other.told_;
+    remarks_ = std::move(other.remarks_);
+  }
   void give_up() noexcept {
     if (w_ == nullptr) return;
-    gamut_writer_stop(w_, 1, nullptr);
+    gamut_error e{};
+    if (gamut_writer_stop(w_, 1, &e) != 0) {
+      std::fprintf(stderr, "gamut: %s: %s\n", path_.c_str(), e.message);
+    } else if (at_close_ && holds_ && !told_) {
+      std::fprintf(stderr, "gamut: %s was not written: its study was never closed. close() writes the file\n",
+                   path_.c_str());
+    }
     gamut_writer_free(std::exchange(w_, nullptr));
   }
   gamut_writer* need() const {
@@ -864,6 +973,7 @@ class NewStudy {
           const std::vector<const char*> p = detail::pointers(*l);
           return gamut_tree_set_strings(t.t, key, p.data(), static_cast<int64_t>(p.size()), e);
         }
+        if (const auto* f = std::get_if<float>(&v)) return gamut_tree_set_float(t.t, key, *f, e);
         const auto& n = std::get<std::vector<double>>(v);
         const auto size = static_cast<int64_t>(n.size());
         return gamut_tree_set_array(t.t, key, GAMUT_FLOAT64, n.data(), size, 1, &size, e);
@@ -872,12 +982,27 @@ class NewStudy {
     return t;
   }
   void declare(const char* kind, const std::string& name, const Entries& entries) {
+    const Turn turn(turn_);
     const detail::Tree t = tree(entries);
     call([&](gamut_error* e) { return gamut_writer_declare(need(), kind, detail::text(name), t.t, e); });
   }
 
+  void rows(const int64_t* ids, int64_t n) {
+    const Turn turn(turn_);
+    call([&](gamut_error* e) { return gamut_writer_rows(need(), ids, n, e); });
+    holds_ = true;
+  }
   int64_t add(const Run& values, const std::vector<std::pair<std::string, const Mesh*>>& meshes, const RunIds& ids) {
+    const Turn turn(turn_);
     call([&](gamut_error* e) { return gamut_writer_run(need(), e); });
+    try {
+      return add_begun(values, meshes, ids);
+    } catch (...) {
+      gamut_writer_drop(w_, nullptr);
+      throw;
+    }
+  }
+  int64_t add_begun(const Run& values, const std::vector<std::pair<std::string, const Mesh*>>& meshes, const RunIds& ids) {
     for (const auto& [name, value] : values) {
       const char* n = detail::text(name);
       if (value.data_.is_text()) {
@@ -894,9 +1019,10 @@ class NewStudy {
       const auto id = ids.shape_ids.find(name);
       const std::vector<int64_t> offsets = checked(name, *m);
       call([&, &called = name, &g = *m](gamut_error* e) {
-        return gamut_writer_mesh(w_, detail::text(called), g.n_points(), g.dimensions, GAMUT_FLOAT64, g.points.data(),
-                                 detail::or_null(g.point_ids), g.n_cells(), detail::or_null(g.celltypes),
-                                 detail::or_null(offsets), static_cast<int64_t>(g.cell_connectivity.size()),
+        return gamut_writer_mesh(w_, detail::text(called), detail::text(g.units), g.n_points(), g.dimensions,
+                                 GAMUT_FLOAT64, g.points.data(), detail::or_null(g.point_ids), g.n_cells(),
+                                 detail::or_null(g.celltypes), offsets.data(),
+                                 static_cast<int64_t>(g.cell_connectivity.size()),
                                  detail::or_null(g.cell_connectivity), detail::or_null(g.cell_ids),
                                  id != ids.shape_ids.end() ? 1 : 0, id != ids.shape_ids.end() ? id->second : 0, e);
       });
@@ -908,13 +1034,18 @@ class NewStudy {
         throw Error("", "shape_ids names \"" + name + "\", which is not among the meshes of the run");
     }
     int64_t got = 0;
-    remember(call([&](gamut_error* e) { return gamut_writer_add(w_, ids.row_id ? 1 : 0, ids.row_id.value_or(0), &got, e); }));
+    const std::string remark = call([&](gamut_error* e) {
+      return gamut_writer_add(w_, ids.row_id ? 1 : 0, ids.row_id.value_or(0), &got, e);
+    });
+    holds_ = true;
+    remember(remark);
     return got;
   }
-  void on(const std::string& mesh, const char* where, const std::map<std::string, Data>& data) {
+  void on(const std::string& mesh, const char* where, const Named<Data>& data) {
     for (const auto& [name, d] : data) {
       const char* n = detail::text(name);
       if (d.is_text()) {
+        need_shape(name, d.shape, d.size());
         const std::vector<const char*> p = detail::pointers(std::get<3>(d.values));
         call([&](gamut_error* e) {
           return gamut_writer_mesh_texts(w_, detail::text(mesh), where, n, p.data(), static_cast<int64_t>(p.size()), e);
@@ -961,6 +1092,7 @@ class NewStudy {
   template <class Next>
   void add_shapes(const std::string& name, int64_t n, Next next, const Entries& entries, const Shapes& which,
                   const Counts& counts) {
+    const Turn turn(turn_);
     const detail::Tree t = tree(entries);
     const Mesh* first = n > 0 ? &next(0) : nullptr;
     const auto size = [](const std::vector<int64_t>& v) { return static_cast<int64_t>(v.size()); };
@@ -978,8 +1110,8 @@ class NewStudy {
         const Mesh& g = k == 0 ? *first : next(k);
         const std::vector<int64_t> offsets = checked(name, g);
         call([&](gamut_error* e) {
-          return gamut_writer_shape(w_, g.n_points(), g.dimensions, GAMUT_FLOAT64, g.points.data(),
-                                    detail::or_null(g.point_ids), g.n_cells(), detail::or_null(g.celltypes),
+          return gamut_writer_shape(w_, detail::text(g.units), g.n_points(), g.dimensions, GAMUT_FLOAT64,
+                                    g.points.data(), detail::or_null(g.point_ids), g.n_cells(), detail::or_null(g.celltypes),
                                     offsets.data(), static_cast<int64_t>(g.cell_connectivity.size()),
                                     detail::or_null(g.cell_connectivity), detail::or_null(g.cell_ids), e);
         });
@@ -988,6 +1120,7 @@ class NewStudy {
   }
   template <class Parts>
   void column(const std::string& name, const Entries& entries, int dtype, Parts parts) {
+    const Turn turn(turn_);
     const detail::Tree t = tree(entries);
     call([&](gamut_error* e) { return gamut_writer_begin_quantity(need(), detail::text(name), t.t, dtype, e); });
     or_drop(parts);
@@ -1015,10 +1148,15 @@ class NewStudy {
   }
 };
 
-// A new study at a path that is free, in "gamut/1" or "gamut/2".  gamut/1 needs
-// set("writer", the name of your program) and has each run on the disk at once;
-// gamut/2 writes its file when the study is closed.
-inline NewStudy create_study(const std::string& path, const std::string& format) { return NewStudy(path, format); }
+// A new study at a path that is free, in "gamut/1" or "gamut/2".  gamut/1 has each
+// run on the disk at once; gamut/2 writes its file when the study is closed.
+inline NewStudy create_study(const std::string& path, const std::string& format = "gamut/1") {
+  return NewStudy(path, format);
+}
+// The gamut/1 study at path, to add runs to it with add_run.  What it declares stands,
+// and a mesh that is the same in every run is not needed again.  gamut/2 never
+// changes a file: gamut/exchange.hpp writes a new one with create_revision.
+inline NewStudy add_to_study(const std::string& path) { return NewStudy(NewStudy::Existing{}, path); }
 
 }  // namespace gamut
 

@@ -55,6 +55,15 @@ void Spool::open_again(const std::string& path) {
   open_->settle(open_->file->state());
 }
 
+void Spool::take_back(std::size_t n) {
+  if (finished_) return;
+  internal::Lock lock(internal::hdf5_mutex());
+  while (kept_.size() > n) {
+    open_->file->remove_link(kept_.back());
+    kept_.pop_back();
+  }
+}
+
 void Spool::unpublished() noexcept {
 #if defined(_WIN32)
   try {

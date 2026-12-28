@@ -46,6 +46,24 @@ class Info(dict):
         return [*super().__dir__(), *self._entries]
 
 
+# What people look for on a study that is read, and where it is.
+_NOT_HERE = {
+    "add_run": "a gamut/2 file is never changed; write the new runs as a study of their own, and create_revision puts both "
+               "in a new file",
+    "add_runs": "a gamut/2 file is never changed; write the new runs as a study of their own, and create_revision puts both "
+                "in a new file",
+    "select": "it is for gamut/1; here compare values, as study.values(\"cl\", rows=study.values(\"alpha\") > 1)",
+    "row_count": "it is n_rows here", "get_scalar": "it is values here", "get_parameter": "it is values here",
+    "get_field": "it is values here", "get_label": "it is values here", "get_constant": "it is values here",
+    "get_points": "it is mesh(row=...).points here", "get_cells": "it is on mesh(row=...) here",
+}
+
+
+def _elsewhere(study: Any, name: str, known: dict[str, str]) -> str:
+    what = f"{type(study).__name__!r} object has no attribute {name!r}"
+    return f"{what}: {known[name]}" if name in known else what
+
+
 def _alone(method: Callable[..., Any]) -> Callable[..., Any]:
     """Threads take turns on one study."""
     @functools.wraps(method)
@@ -102,6 +120,10 @@ class OpenStudy:
     path: str
 
     def __init__(self, study: Any, path: Any = "", *, _owned: bool = False) -> None:
+        if isinstance(study, (str, os.PathLike)):
+            raise TypeError("OpenStudy takes a study of gamut.exchange that is open; gamut.open opens a file")
+        if isinstance(study, OpenStudy):
+            raise TypeError("this study has the calls of OpenStudy already")
         study.handle                              # a study of gamut.exchange that is open
         self._exchange, self.path, self._owned = study, os.fspath(path), _owned
         self._turn = threading.RLock()
@@ -149,6 +171,10 @@ class OpenStudy:
 
     def __reduce__(self) -> Any:
         raise TypeError("a study cannot be pickled; open the file where it is needed")
+
+    def __getattr__(self, name: str) -> Any:
+        """Says where a call is that people look for here."""
+        raise AttributeError(_elsewhere(self, name, _NOT_HERE), name=name, obj=self)
 
     def __repr__(self) -> str:
         if self._exchange is None:

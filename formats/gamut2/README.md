@@ -1,22 +1,32 @@
-# Exchanging studies and models
+# The gamut/2 format
 
-`gamut/2` is Gamut's format for exchanging studies, model
+`gamut/2` is Gamut's format for studies with several meshes in one run,
+values over named axes and reasons for missing values, and for model
 contracts and the predictions an application computes from them.
-`gamut.open` and `gamut.create` still read and write `gamut/1` files
-unchanged. To write `gamut/2`, call the exchange interface of your
-language.
+[Two formats](../../docs/concepts/formats.md) says when to choose it over
+`gamut/1`.
 
-| Language | Exchange interface |
-|---|---|
-| Python | `from gamut import exchange` ([python/gamut/exchange.py](../../python/gamut/exchange.py)) |
-| C | `#include <gamut/exchange.h>` ([exchange.h](include/gamut/exchange.h)) |
-| C++ | `#include <gamut/exchange.hpp>`, namespace `gamut::exchange` ([exchange.hpp](include/gamut/exchange.hpp)) |
-| Rust | `gamut::exchange` in the crate in `rust/gamut` ([exchange.rs](../../rust/gamut/src/exchange.rs)) |
-| Julia | `GamutFile.Exchange` ([Exchange.jl](../../julia/src/Exchange.jl)) |
-| MATLAB | the `gamutexchange` package in [matlab/](matlab/) beside this guide |
+Studies are written and read with the calls that serve both formats,
+`gamut.create(path, format="gamut/2", ...)` and `gamut.open(path)` in Python.
+What only `gamut/2` has, models, predictions, revisions, late results and
+correspondences, is in the exchange interface of each language.
 
-The languages cover different parts of the interface. The file linked
-for each lists what it offers.
+| Language | Studies | Exchange interface |
+|---|---|---|
+| Python | `gamut` ([reference](../../docs/reference/python.md)) | `from gamut import exchange` ([python/gamut/exchange.py](../../python/gamut/exchange.py)) |
+| C | `#include <gamut/study.h>` ([study.h](../../include/gamut/study.h)) | `#include <gamut/exchange.h>` ([exchange.h](include/gamut/exchange.h)) |
+| C++ | `#include <gamut/study.hpp>` ([study.hpp](../../include/gamut/study.hpp)) | `#include <gamut/exchange.hpp>`, namespace `gamut::exchange` ([exchange.hpp](include/gamut/exchange.hpp)) |
+| Rust | `gamut::study` ([study.rs](../../rust/gamut/src/study.rs)) | `gamut::exchange` ([exchange.rs](../../rust/gamut/src/exchange.rs)) |
+| Julia | `GamutFile` ([Shared.jl](../../julia/src/Shared.jl)) | `GamutFile.Exchange` ([Exchange.jl](../../julia/src/Exchange.jl)) |
+| MATLAB | `gamut` | the `gamutexchange` package in [matlab/](matlab/) beside this guide |
+
+The exchange interfaces cover different parts of the format. The file linked
+for each lists what it offers. In them, `rows` are row IDs. In the calls for
+studies, `rows` are positions, and `row_ids` the IDs.
+
+The specification and the exchange interfaces say *support* for a mesh, *site*
+for a node and *instance* for a stored shape. This page uses those words where
+it describes the file or the exchange interface.
 
 Gamut 3.0.0 is the first release that reads `gamut/2`. Every later 3.x release
 reads the files of all versions before it, and later major releases do so for
@@ -37,17 +47,18 @@ for one design.
 |---|---|
 | One value per run | A scalar quantity with units |
 | A spectrum or an ordered list of components | An array with a frequency or label axis |
-| Values on points or cells | A field that names its support |
-| Two fields on different grids | Two supports on the same row |
+| Values on points or cells | A field that names its mesh |
+| Two fields on different grids | Two meshes in the same row |
 | A shared reference area | A study constant |
 
-A **support** identifies sites and their positions. Cells connect sites.
-Choose a **fixed** support when positions stay put, a **moving** one
-when the same sites move, and a **changing** one when the sites can
+A **mesh** has points and their positions, and cells that connect them.
+Leave out how it varies when it is the same in every row. Declare
+`"varies": "points"` when the same points move, and `"mesh"` when the points can
 change too. When a model computes the positions, or they were measured with
-an uncertainty, choose a support whose
-[positions are fields](../../docs/guide/exchange.md#predict-a-shape-and-its-uncertainty). Matching array lengths alone say nothing about which sites
-correspond. An explicit correspondence pairs site IDs on two supports.
+an uncertainty, make the points of the mesh
+[a quantity](../../docs/guide/exchange.md#ask-a-model-for-a-prediction).
+Matching array lengths alone say nothing about which points
+correspond. An explicit correspondence pairs point IDs on two meshes.
 
 A **result** can name the quantity it describes. For a quantile, record
 the probability. For a derivative, name the input that varies. If a
@@ -56,7 +67,7 @@ floating-point result is missing, store a NaN and a
 
 A **model contract** describes the inputs, results and application data.
 You can inspect it without running the model. A model contract can take
-fields on fixed supports, and compute a shape or take one as fields. The [duct example](examples/README.md#run-the-duct-receiver-in-five-languages)
+fields on meshes that do not vary, and compute a shape or take one as fields. The [duct example](examples/README.md#run-the-duct-receiver-in-five-languages)
 follows two rows through a request. Here is one of them.
 
 ![For row 12, Gamut checks the study against the model contract. The application computes heat flux of 249 W per square meter. A new prediction records both source revisions.](duct.png)
@@ -83,21 +94,20 @@ build it from the checkout instead, see the
 [installation guide](../../docs/install.md) and the
 [build requirements](../../CONTRIBUTING.md).
 
-Then, at the repository root, run the quickstart with the core the
-package installed.
+Then, at the repository root, run the quickstart.
 
 ```bash
-lib=$(python -c "import gamut; print(gamut.library_path())")
-python formats/gamut2/examples/quickstart.py "$lib"
+python formats/gamut2/examples/quickstart.py
 ```
 
 The [quickstart](examples/quickstart.py) writes three scalar observations
-without any support, reopens the file and reads the IDs, values and units
+without a mesh, reopens the file and reads the IDs, values and units
 back unchanged.
 
 ```text
-wrote observations.nc (gamut/2)
-study quickstart revision 1, 3 rows
+Study 'observations.nc' (gamut/2)
+  rows      3, IDs 7, 9007199254740993, 12
+  results   inlet_pressure  kPa  one per row
   row 7: inlet_pressure 101.3 kPa
   row 9007199254740993: inlet_pressure 99.8 kPa
   row 12: inlet_pressure 100.4 kPa
@@ -106,8 +116,9 @@ read back exactly
 
 The file goes to a temporary directory that is removed afterwards. With
 `--out DIR` it is kept in `DIR`, a new directory the example creates. An
-existing directory is refused. The Python commands on this page run in
-the same shell and use `lib`.
+existing directory is refused. The short examples on this page all work like
+this, and need Gamut 3.1. To run them with a core that you built from the
+checkout, give its path as the first argument.
 
 ### Use the library from C or C++
 
@@ -178,7 +189,7 @@ reader to call. Try the study from the quickstart and a model that takes
 three wall temperatures per run. Choose a new directory for the files.
 
 ```bash
-python formats/gamut2/examples/quickstart.py "$lib" --out incoming
+python formats/gamut2/examples/quickstart.py --out incoming
 build/exchange_model_inputs incoming/duct.nc
 build/exchange_identify incoming/observations.nc
 build/exchange_identify incoming/duct.nc
@@ -205,7 +216,8 @@ which evaluators are installed.
 
 ## Where is the distribution statement?
 
-Read `study.text("marking")` for the producer's whole-file statement.
+In Python, read `study.describe().portion_marking` for the producer's
+whole-file statement.
 An absent statement tells you nothing about permission to share a file.
 Gamut records the text. Your application decides how to handle the file.
 
@@ -213,21 +225,18 @@ Gamut records the text. Your application decides how to handle the file.
 on a probe, alongside its serial number and gain.
 
 ```bash
-python formats/gamut2/examples/notes.py "$lib"
+python formats/gamut2/examples/notes.py
 ```
 
 ```text
 Distribution: Example data for the design team
-Probe replaced before the run.
 Probe 9007199254740993 (blue stripe), gain 0.125
 ```
 
-`study.text("note")` gives the sentence about the replacement.
-`study.notes()["marking"]` gives the stripe. These public notes hold
+`study.notes["marking"]` gives the stripe. These public notes hold
 text, int64 or float64. Keep measurements with units in quantities.
-Use `set_notes` to replace the entire collection on a new study.
 Opening a marked file of either format gives a notice, once per file and
-process. To use the text, open the file and read the `marking` key.
+process. In C, read the text under the key `marking`.
 
 | `gamut/2` file | Where to read the distribution statement in C |
 |---|---|
@@ -243,7 +252,7 @@ In [precision.py](examples/precision.py), two solvers report identical
 pressures. Only the inlet solver reports rounding its results.
 
 ```bash
-python formats/gamut2/examples/precision.py "$lib"
+python formats/gamut2/examples/precision.py
 ```
 
 ```text
@@ -251,9 +260,10 @@ inlet (kPa), float64, 2 fraction bits declared
 outlet (kPa), float64, no declaration
 ```
 
-Read the storage type from `values.dtype` and the producer's BitRound
-declaration from `study.round_bits(name)`. A missing declaration says
-nothing about the precision of the measurements. On a new study,
+Read the storage type from `study.describe(name).dtype` and, on a study of
+`gamut.exchange`, the producer's BitRound declaration from
+`study.round_bits(name)`. A missing declaration says
+nothing about the precision of the measurements. On a new study of `gamut.exchange`,
 `study.set_round_bits("inlet", 2)` records the solver's statement.
 It leaves every value unchanged. Pass `None` to clear the statement.
 
@@ -261,12 +271,11 @@ It leaves every value unchanged. Pass `None` to clear the statement.
 
 The last row in a file need not be the last observation. In
 [runs.py](examples/runs.py), two runs are interleaved and the times
-arrive out of order. The split dictionary puts `test` first. Read the
-category names, check that each run is wholly in one partition, then
+arrive out of order. Read the split by the names of its categories, check that each run is wholly in one partition, then
 select the latest time in the held-out run.
 
 ```bash
-python formats/gamut2/examples/runs.py "$lib"
+python formats/gamut2/examples/runs.py
 ```
 
 ```text
@@ -289,7 +298,7 @@ probability. It requires one match, checks the units and reads the
 limit once for the whole study. A value equal to the limit passes.
 
 ```bash
-python formats/gamut2/examples/limits.py "$lib"
+python formats/gamut2/examples/limits.py
 ```
 
 ```text
@@ -302,10 +311,10 @@ comparison and checks that every row has a value.
 ## Fixed axes and missing values
 
 ```bash
-python formats/gamut2/examples/vibration.py "$lib"
+python formats/gamut2/examples/vibration.py
 ```
 
-[vibration.py](examples/vibration.py) writes a synthetic bench study
+[vibration.py](examples/vibration.py) writes a made-up bench study
 without a mesh. Each row holds a drive force in N along two directions
 and the displacement in mm at three frequencies.
 
@@ -315,23 +324,22 @@ and the displacement in mm at three frequencies.
 | `response` | row, frequency, direction | 2 × 3 × 2 |
 
 **What was the lateral displacement at 20 Hz for rows 42 and 11?**
-Find 20 in the frequency coordinates and `lateral` in the direction
-labels. The example uses those positions to request one value per row.
+Find 20 among the values of the axis `frequency` and `lateral` among those of
+`direction`. The example uses those positions in the array of the two rows.
 
 ![At 20 Hz, the lateral displacement is withheld for row 11 and zero for row 42. The result shows row 42 first.](selection.png)
 
 ```text
-  ok: block shape (2, 1, 1), rows in the requested order
-  row 42: 0.00 mm, present
-  row 11: no value, withheld (code 3)
+row 42: 0.00 mm
+row 11: no value, withheld
 ```
 
-The result keeps all three dimensions. Check the reason code before
-using a number. Code 0 means present, 1 means not observed, 2 means
-failed, 3 means withheld and 4 means missing for an unspecified reason.
-A present value can come from a measurement,
+Look at `study.reasons(name)` before using a number that is NaN. The reason
+is empty where a value is there. The exchange interface gives a code: 0 means
+present, 1 not observed, 2 failed, 3 withheld and 4 missing for an unspecified
+reason. A present value can come from a measurement,
 a simulation or another source. The example also tries a response with one
-frequency missing from its shape. The Python interface rejects that array.
+frequency missing from its shape, which is refused.
 
 Add `--out vibration-out` to keep `vibration-out/vibration.nc`.
 The file contains the coordinates, labels, units and missing reasons
@@ -342,11 +350,11 @@ needed to repeat the query.
 In [probes.py](examples/probes.py), one row holds two fields. Pressure
 taps have a distance along a duct. Temperature probes have positions in
 space. Both sets use IDs 4 and 8. To locate the highest temperature, read
-the support named by `temperature` and look up the site at the same
+the mesh named by `describe("temperature")` and take the point at the same
 position in its array.
 
 ```bash
-python formats/gamut2/examples/probes.py "$lib"
+python formats/gamut2/examples/probes.py
 ```
 
 ```text
@@ -360,11 +368,11 @@ The file gives no correspondence between probe 8 and tap 8.
 ## What pressure did each corner measure?
 
 In [cells.py](examples/cells.py), a triangle and a quadrilateral share
-an edge. Pressure is measured at five sites. The two shared corners
+an edge. Pressure is measured at five points. The two shared corners
 each have one reading.
 
 ```bash
-python formats/gamut2/examples/cells.py "$lib"
+python formats/gamut2/examples/cells.py
 ```
 
 ```text
@@ -372,10 +380,10 @@ Cell 10, nodes [20, 50, 30] measured [92.0, 95.0, 93.0] Pa
 Cell 11, nodes [10, 20, 30, 40] measured [91.0, 92.0, 93.0, 94.0] Pa
 ```
 
-Read the sites in storage order to pair each ID with its pressure.
-Then look up those IDs in the order the cell gives them. Site 20 comes
-second in the array and first in the triangle. Cell 10 and site 10 have
-separate IDs and the triangle does not use site 10.
+The cells of a mesh name their corners by position, so
+`mesh.cell_connectivity` picks both the pressures and the `point_ids`. Point 20
+comes second in the array and first in the triangle. Cell 10 and point 10 have
+separate IDs and the triangle does not use point 10.
 
 ## Does ID 10 refer to a corner or a face?
 
@@ -384,27 +392,26 @@ and heat flux on four triangular faces. Both arrays have shape `(1, 4)`.
 Both lists of IDs include 10.
 
 ```bash
-python formats/gamut2/examples/face_flux.py "$lib"
+python formats/gamut2/examples/face_flux.py
 ```
 
 ```text
-pressure on sites, ID 10 measured 42.0 Pa
-heat_flux on cells, ID 10 measured 21.0 W/m2
+pressure at a node, ID 10 measured 42.0 Pa
+heat_flux at a cell, ID 10 measured 21.0 W/m2
 ```
 
-Read the second dimension with `describe()`. For `sites`, pair the values
-from `block()` with the site IDs from `support()`. For `cells`, pair the
-values from `cell_block()` with `cells().ids`. Site 10 is third in its
-list. Face 10 is first in its own.
+Read `study.describe(name).at`. For `node`, pair the values with
+`mesh.point_ids`. For `cell`, pair them with `mesh.cell_ids`. Point 10 is third
+in its list. Face 10 is first in its own.
 
 ## Which edge is the inlet?
 
 [regions.py](examples/regions.py) starts with an empty study. Its
-rectangular boundary has four sites and four line cells. The producer
-labels the cells by patch and the sites by vertex ID.
+rectangular boundary has four points and four line cells. The producer
+labels the cells by patch and the points by vertex ID.
 
 ```bash
-python formats/gamut2/examples/regions.py "$lib"
+python formats/gamut2/examples/regions.py
 ```
 
 ```text
@@ -412,30 +419,31 @@ python formats/gamut2/examples/regions.py "$lib"
 Inlet edge 70 joins vertices 302 and 301
 ```
 
-Read `mesh_label("patch")`. Its dictionary lists `wall`, `outlet` and
-`inlet`, so the inlet has code 2. That code occurs at cell 70. Follow
-its site IDs to `mesh_label("vertex")`. This label has no dictionary,
-so its codes are the vertex IDs themselves.
+`study.values("patch")` gives the name of the patch of each cell, and the inlet
+is cell 70. Follow its corners into `study.values("vertex")`. This label has
+no categories, so its values are the vertex IDs themselves.
 
 ## Which field gives the y component of velocity?
 
-The probe calls it `channel7`. The solver calls it `v`. Both declare
-`("velocity", "y")`. [components.py](examples/components.py) looks up
-that pair in each study.
+The solver gives both components of `velocity`, and the probe only the one
+along y. [components.py](examples/components.py) looks up the field for y in
+each study.
 
 ```bash
-python formats/gamut2/examples/components.py "$lib"
+python formats/gamut2/examples/components.py
 ```
 
 ```text
-probe: channel7 = [-1.0, 3.0] m/s
+probe: velocity_y = [-1.0, 3.0] m/s
 The probe did not report the x component.
-solver: v = [-1.0, 3.0] m/s
+solver: velocity_y = [-1.0, 3.0] m/s
+speed: [4.12, 5.83]
 ```
 
-The probe gives too little information to calculate speed. Its missing
-direction has no implied value. In the solver file, both components are
-available. The application can use them to calculate speed.
+`study.describe("velocity").components` lists the fields of a vector, and
+`describe(field).component` says which direction each has, also where another
+producer chose other names. The probe gives too little information to calculate
+speed. Its missing direction has no implied value.
 
 ## What inputs does the model expect?
 
@@ -534,6 +542,7 @@ temperatures in K from a manufactured formula, so every answer has an
 exact reference for the exchange test.
 
 ```bash
+lib=$(python -c "import gamut; print(gamut.library_path())")
 python formats/gamut2/examples/coupled.py "$lib" build/exchange_evaluate_model
 ```
 
@@ -594,30 +603,33 @@ back or lacks its attribution. With exit 3 it prints no result.
 **Which cases used the bent beam, and how hot was its tip?**
 
 ```bash
-python formats/gamut2/examples/moving_grid.py "$lib"
+python formats/gamut2/examples/moving_grid.py
 ```
 
 [moving_grid.py](examples/moving_grid.py) records three cases on
 the same two line cells. Site 20 is always the tip. The beam has
 two shapes, so only two sets of positions are stored.
 
+```text
+Case 31, bent beam, tip at y = 0.3 m, 312 K
+Case 52, straight beam, tip at y = 0.0 m, 308 K
+Case 84, bent beam, tip at y = 0.3 m, 315 K
+```
+
 ![The same tip, site 20, reads 312 K and 315 K in bent cases 31 and 84, and 308 K in straight case 52.](beam.png)
 
-To find the tip in row position `r`, read `grid = study.moving_support("beam")`.
-Find site ID 20 in `grid.site_ids` and call its position `tip`.
-The row selects `k = grid.selectors[r]`. Read the height at
-`grid.points[k, tip, 1]` and the temperature at `values[r, tip]`.
+To find the tip in a row, read `mesh = study.mesh("beam", row=row)` and the
+position of 20 in `mesh.point_ids`. That position gives the height in
+`mesh.points` and the temperature in `mesh.point_data["temperature"]`.
 Cases 31 and 84 share a tip height of 0.3 m and have different temperatures.
 
-The catalog lists the bent beam first. The shape dictionary lists
-it second. The group link guarantees that `grid.instance_ids[k]`
-equals the case's shape code. Other supports can have their own
-catalogs and selectors. Without an explicit group link, an instance
-ID has meaning only within its support.
+`group="shape"` says that the beam has one shape for each category of the label
+`shape`. Without a group, `shape_of_row` says which shape each row has. A shape
+ID has meaning only within its mesh.
 
-Use a moving support when a site keeps its identity. If a solver
-remeshes and the same local number can name a different site, use
-a changing support for the new point sets.
+Declare `"varies": "points"` when a point keeps its identity. If a solver
+remeshes and the same local number can name another point, declare
+`"varies": "mesh"`.
 
 ## Changing supports
 
@@ -627,7 +639,8 @@ a changing support for the new point sets.
 python formats/gamut2/examples/moving.py "$lib"
 ```
 
-[moving.py](examples/moving.py) writes a synthetic study, `moving-r1.nc`,
+`lib` is the path of the core, as above. [moving.py](examples/moving.py) uses the
+exchange interface, since it adds a row to a study. It writes a made-up study, `moving-r1.nc`,
 with rows 11, 42 and 85. Each row selects one set of wall sites for
 temperature in K and one set of probes for pressure in kPa. Each set is
 an **instance**. The example asks for rows 42 and 11, in that order.
@@ -693,7 +706,7 @@ dimension takes no span.
 **What pressure did each case report in the cell next to the outlet?**
 
 ```bash
-python formats/gamut2/examples/remeshing.py "$lib"
+python formats/gamut2/examples/remeshing.py
 ```
 
 [remeshing.py](examples/remeshing.py) divides a two-meter pipe into one
@@ -701,19 +714,20 @@ or two cells. Node 2 lies at the outlet on the coarse grid and halfway
 along the fine grid. To find the outlet cell, look up the `end` label
 within the grid selected by the case.
 
+```text
+Case 84, fine grid, cell 9, 106 kPa
+Case 52, coarse grid, cell 4, 101 kPa
+Case 31, fine grid, cell 9, 103 kPa
+```
+
 ![The fine grid has cells 4 and 9. Case 31 reports 108 and 103 kPa, case 84 reports 114 and 106 kPa. Case 52 has a single coarse cell 4 at 101 kPa. Blue marks the outlet cell, 9 on the fine grid and 4 on the coarse grid.](pipe.png)
 
-The catalog stores three cells. Its boundaries `[0, 1, 3]` put the
-coarse grid first. The results contain five measurements. Read them
-with `study.changing_cell_block("pressure", "pipe", rows)`. For
-`rows` in the order 84, 52, 31, the block returns offsets
-`[0, 2, 3, 5]`. Slice the measurements with those offsets. Cases
-84 and 31 reuse the same cells and report 106 and 103 kPa at the outlet.
+The file stores two grids for three cases, since the cases name their shape
+with `shape_id`. `study.mesh("pipe", row_id=84)` gives the grid of a case with
+its pressures and labels in `cell_data`, in the order of its cells. Cases
+84 and 31 have the same grid and report 106 and 103 kPa at the outlet.
 
-Use `study.changing_cells("pipe")` to read the cells in catalog order.
-Each instance has its own cell IDs. Its cells refer to node IDs in that
-instance alone. Use the instance ID returned with the field to find
-the correct segment in the catalog. A cell number alone cannot tell
+Each grid has its own cell IDs. A cell number alone cannot tell
 you which part of the pipe a reading describes.
 
 ## Exchanging a study with netCDF
@@ -742,7 +756,8 @@ See [the encodings](SPEC.md#31-reading-a-netcdf-writers-file).
 
 ## Running the examples as tests
 
-The Python examples and a test of the glue ([glue_test.py](examples/glue_test.py))
+The Python examples and a test of the exchange interface
+([glue_test.py](examples/glue_test.py))
 run as tests when CMake finds Python 3.11 or later with NumPy.
 `vibration.py` and `moving.py` also run under `python -O`, since their
 checks do not use `assert`. With h5py, CMake runs separate
@@ -761,11 +776,10 @@ If you use a launcher for this, pass its absolute path to CMake as
 
 ## Concepts
 
-**Versions.** `gamut/2` and `gamut/1` are separate formats. Neither
-reader opens the other's files. To carry a `gamut/1` file forward, use
+**Versions.** `gamut/2` and `gamut/1` are separate formats. `gamut.open`
+reads both. To carry a `gamut/1` file forward, use
 the [migration tool](#check-a-legacy-study-or-model). Files that earlier
-development builds marked `gamut-draft/2` are refused. Use the example
-glue and the library from the same checkout. A file's `revision` numbers
+development builds marked `gamut-draft/2` are refused. A file's `revision` numbers
 its own lineage. Each application versions its own operator types and
 data.
 
@@ -781,7 +795,7 @@ IDs are unique within a fixed or moving support, or within one
 instance of a changing support. Only an explicit correspondence relates
 sites across supports. Both ends must have stable site IDs.
 
-**Positions.** Pass points as `[sites, dimensions]`, including `[sites, 1]`
+**Positions.** In the exchange interface, pass points as `[sites, dimensions]`, including `[sites, 1]`
 for a line and `[0, 3]` for an empty set in space. For moving sites
 pass `[instances, sites, dimensions]`. Every instance of one support
 has the same coordinate width. In C, query
@@ -790,7 +804,7 @@ and use `gamut_exchange_moving_support` for a moving grid or the
 `_nd` calls for other kinds. The original calls take two
 coordinates per site and refuse other counts.
 
-**Axes.** Start with `[row]` for a scalar or array, `[row, site]` for
+**Dimensions.** Start with `[row]` for a scalar or array, `[row, site]` for
 a node field on stable sites or `[row, cell]` for a field on shared cells.
 Changing supports start with `[sample]` for a node field and
 `[cell_sample]` for a cell field. Append any fixed axes in declared order. A
@@ -798,19 +812,22 @@ constant has no dimensions.
 
 | Values | Write | Read |
 |---|---|---|
-| Per row | `add_typed_quantity` | `block` |
-| At fixed or moving sites | `add_typed_quantity` with a support | `block` |
-| At changing sites | `add_typed_quantity` with a support | `changing_block` |
-| On shared cells | `add_cell_quantity` | `cell_block` |
-| On changing cells | `add_cell_quantity` | `changing_cell_block` |
+| Per row | `add_quantity(name, units, values)` | `values(name)` |
+| At the points of a mesh | the same with `mesh=` | `values(name)`, or `mesh(row=...).point_data` |
+| In its cells | the same with `mesh=` and `at="cell"` | `values(name)`, or `mesh(row=...).cell_data` |
+| Where each row has its own mesh | one part per row | one row at a time |
 
-These calls keep float32, float64 and int64 values in their stored type.
-The `quantity` shortcut reads float64 scalars and dense node fields
+The exchange interface has a call for each kind of support beside these:
+`block`, `cell_block`, `changing_block` and `changing_cell_block`, which take
+row IDs.
+
+All of them return float32, float64 and int64 values in their stored type.
+In the exchange interface, the `quantity` shortcut reads float64 scalars and dense node fields
 without trailing axes. Reason codes use uint8 and have the same shape
 as the values. Supply plain native `numpy.ndarray` arrays.
 Each must be C-contiguous and of exactly the shape
-the core reports. The glue never converts, flattens or broadcasts them.
-It rejects array subclasses because reading a masked array's raw buffer
+the core reports. Those calls never convert, flatten or broadcast them.
+They reject array subclasses because reading a masked array's raw buffer
 would silently discard its mask. Reason codes go in their own array
 instead. Shape cannot catch everything. Both supports in `coupled.py`
 have 117 sites, so transposed weights would have the right shape. Two
@@ -826,18 +843,20 @@ neither array is silently dropped. The code describes that one value.
 Gamut does not fill, interpolate or skip missing values.
 A model is evaluated only for rows whose inputs are all present.
 
-**Blocks.** A block read selects rows by exact ID in the caller's order.
+**Blocks.** In the exchange interface, a block read selects rows by exact ID in the caller's order.
 Each named span restricts one other dimension by position. Omitted
 dimensions are read in full. On a changing support a block takes whole
 rows in the requested order. The same read returns the field values,
 missing reasons, instance IDs and row offsets. From a file of version 3.1
 the core reads only what the block needs.
 
-**Writing in blocks.** A C producer can supply a quantity a few values
-at a time. Begin with its shape, write consecutive blocks and finish
+**Writing in parts.** In Python, `add_quantity` takes a generator of parts
+([large studies](../../docs/guide/large-studies.md)). A C producer can supply a
+quantity a few values at a time. Begin with its shape, write consecutive blocks and finish
 after the last value. If a block fails, correct it and retry at the same
 position. The study cannot be published with a quantity pending.
-The core still holds the complete array in memory.
+The core holds the complete array in memory, unless the study is written by
+column or was begun at a path.
 [Supplying a quantity in parts](SPEC.md#28-supplying-a-quantity-in-parts)
 gives the calls and the coverage checks.
 
@@ -1130,7 +1149,8 @@ redirection can overwrite an existing file.
 
 ## Not available
 
-Packages before 3.0 do not include `gamut/2`. It has no VTK conversion.
+Packages before 3.0 do not include `gamut/2`. `gamut-vtk` does not take its
+files. In Python, `study.mesh(row=...).to_pyvista()` gives the mesh of a run.
 It writes new files. In-place updates and automatic transfer of `gamut/1`
 files are unavailable. A file from an
 earlier development build is refused. Ask the producer for a model contract
@@ -1158,7 +1178,8 @@ For what version 1 offers, see the
 - [examples/model_inputs.c](examples/model_inputs.c), a model contract
 - [examples/boundary_model.c](examples/boundary_model.c), fields and a profile
 - [examples/evaluate_model.c](examples/evaluate_model.c), the C program
-- [examples/exchange_ctypes.py](examples/exchange_ctypes.py), the glue, and
+- [examples/exchange_ctypes.py](examples/exchange_ctypes.py), which loads the
+  exchange interface of this checkout, and
   [examples/glue_test.py](examples/glue_test.py), its test
 - [examples/quickstart.py](examples/quickstart.py),
   [examples/vibration.py](examples/vibration.py),

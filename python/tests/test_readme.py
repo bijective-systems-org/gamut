@@ -1,4 +1,5 @@
-"""The project README quotes the first Python example and its output."""
+"""The project README quotes the first Python example and its output, then the
+example with one mesh and the plot of one of its runs."""
 
 from __future__ import annotations
 
@@ -20,7 +21,10 @@ SCRIPT = EXAMPLES / "00_readme.py"
 def test_readme_matches_the_first_example(tmp_path):
     text = README.read_text(encoding="utf-8")
     shown = blocks(text, "python")
-    assert shown and all(contiguous(block, SCRIPT.read_text(encoding="utf-8")) for block in shown)
+    scripts = [SCRIPT, EXAMPLES / "02_one_mesh.py", EXAMPLES / "plot_one_run.py"]
+    assert len(shown) == len(scripts)
+    for block, script in zip(shown, scripts):
+        assert contiguous(block, script.read_text(encoding="utf-8")), f"the README quotes code not in {script.name}"
 
     env = dict(os.environ)
     package = pathlib.Path(__file__).resolve().parents[1]

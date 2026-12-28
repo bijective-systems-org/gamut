@@ -13,8 +13,9 @@
 //! let mut sweep = study::create("again.gamut", "gamut/2")?;
 //! sweep.input("angle", &[("units", "degree".into()), ("role", "condition".into())])?;
 //! sweep.result("pressure", &[("units", "Pa".into()), ("at", "cell".into())])?;
+//! sweep.result("lift", "N")?;                                // its units alone
 //! sweep.mesh("wing", &[("units", "m".into()), ("varies", "points".into())])?;
-//! sweep.add_run(&[("angle", 2.0.into())], &[("", &wing)])?;
+//! sweep.add_run(&[("angle", 2.0.into()), ("lift", 31.0.into())], &[("", &wing)])?;
 //! sweep.close()?;
 //! # Ok::<(), gamut::Error>(())
 //! ```
@@ -24,10 +25,13 @@
 //! producer's own number. The crate's root and [`crate::exchange`] have what is
 //! particular to each format.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::ffi::{CStr, CString};
 use std::fmt;
+use std::io::Write;
 use std::marker::PhantomData;
+use std::mem;
 use std::ops::RangeFull;
 use std::os::raw::c_int;
 use std::ptr;
@@ -38,7 +42,7 @@ use sys::study as y;
 
 use crate::exchange::{buffer, published, size, NumbersView, StudyView, Value};
 
-pub use crate::exchange::Reason;
+pub use crate::exchange::{Options, Reason};
 use crate::{c, c_all, call, count, int, pointers, Array, Error, Result, Strings};
 
 fn refuse<T>(message: impl Into<String>) -> Result<T> {
@@ -371,7 +375,8 @@ pub struct Mesh {
     pub cell_ids: Vec<i64>,
     /// Of a mesh from a study: its name there.
     pub name: String,
-    /// Of a mesh from a study: the units of its points.
+    /// Of a mesh from a study: the units of its points. A study that declares others
+    /// refuses the mesh. Empty where they are not known.
     pub units: String,
     /// Of a mesh from a study: the stored shape it is.
     pub shape_id: Option<i64>,
@@ -438,9 +443,10 @@ fn or_null<T>(v: &[T]) -> *const T {
 
 // --- what a name is ----------------------------------------------------------------------
 
-/// What one name is, from [`OpenStudy::describe`]. What does not apply is `None` or
-/// empty.
+/// What one name is, or the file itself, from [`OpenStudy::describe`]. What does
+/// not apply is `None` or empty.
 #[derive(Debug, Clone, Default, PartialEq)]
+#[non_exhaustive]
 pub struct Info {
     pub name: String,
     pub units: Option<String>,
@@ -475,15 +481,41 @@ pub struct Info {
     pub n_points: Option<i64>,
     pub n_cells: Option<i64>,
     pub has_reference: bool,
-    /// Of an axis: "coordinates", "labels" or "index".
+    /// Of an axis: "coordinates", "labels" or "index". Of the file: "study",
+    /// "prediction" or "model".
     pub kind: Option<String>,
     /// Of a correspondence.
     pub from_mesh: Option<String>,
     pub to_mesh: Option<String>,
+    /// Of the file, as all that follow: "gamut/1" or "gamut/2".
+    pub format: Option<String>,
+    pub n_rows: Option<i64>,
+    pub title: Option<String>,
+    pub source: Option<String>,
+    pub writer: Option<String>,
+    pub written_with: Option<String>,
+    pub created: Option<String>,
+    pub license: Option<String>,
+    pub references: Option<String>,
+    pub note: Option<String>,
+    pub portion_marking: Option<String>,
+    pub generalisation_group: Option<String>,
+    pub file_id: Option<String>,
+    pub version_id: Option<String>,
+    pub revision: Option<i64>,
+    pub parent_revision: Option<i64>,
+    pub ancestor_version_ids: Vec<String>,
+    pub added_version_ids: Vec<String>,
+    pub computed_from_version_id: Option<String>,
+    pub derived_from_version_ids: Vec<String>,
+    /// Of a prediction: what it was computed with, and for.
+    pub model: Option<Version>,
+    pub query: Option<Version>,
 }
 
 /// What a quantity says of another.
 #[derive(Debug, Clone, Default, PartialEq)]
+#[non_exhaustive]
 pub struct Relation {
     pub of: String,
     pub statistic: Option<String>,
@@ -491,6 +523,15 @@ pub struct Relation {
     pub method: Option<String>,
     pub with_respect_to: Option<String>,
     pub axis: Option<String>,
+}
+
+/// One version of a file.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Version {
+    pub file_id: Option<String>,
+    pub revision: Option<i64>,
+    pub version_id: Option<String>,
 }
 
 // A dictionary of the core, freed when it is dropped.
@@ -506,7 +547,11 @@ impl Tree {
     fn new(entries: &[(&str, Entry)]) -> Result<Tree> {
         let mut t = Tree(ptr::null_mut());
         call(|e| unsafe { sys::gamut_tree_new(&mut t.0, e) })?;
-        for (key, entry) in entries {
+        for (k, (key, entry)) in entries.iter().enumerate() {
+            // The core would keep the last of the two.
+            if entries[..k].iter().any(|(before, _)| before == key) {
+                return refuse(format!("{key} is given twice"));
+            }
             let k = c(key)?;
             let k = k.as_ptr();
             match entry {
@@ -515,6 +560,7 @@ impl Tree {
                     call(|e| unsafe { sys::gamut_tree_set_string(t.0, k, s.as_ptr(), e) })?;
                 }
                 Entry::Float(v) => call(|e| unsafe { sys::gamut_tree_set_float(t.0, k, *v, e) })?,
+                Entry::Float32(v) => call(|e| unsafe { sys::gamut_tree_set_float(t.0, k, f64::from(*v), e) })?,
                 Entry::Int(v) => call(|e| unsafe { sys::gamut_tree_set_int(t.0, k, *v, e) })?,
                 Entry::Bool(v) => call(|e| unsafe { sys::gamut_tree_set_bool(t.0, k, c_int::from(*v), e) })?,
                 Entry::Texts(v) => {
@@ -585,9 +631,15 @@ impl Drop for OpenStudy<'_> {
 /// Opens the study at `path`, of either format. A model is not one:
 /// [`crate::open`] and [`crate::exchange::open_contract`] read those.
 pub fn open(path: &str) -> Result<OpenStudy<'static>> {
-    let path = c(path)?;
+    open_with(path, &Options::new())
+}
+
+/// The same with [`Options::check_all`] and [`Options::memory`], which are for a
+/// gamut/2 file. An option that the file's format does not have is refused.
+pub fn open_with(path: &str, options: &Options) -> Result<OpenStudy<'static>> {
+    let (path, options) = (c(path)?, options.given()?);
     let mut s = OpenStudy { s: ptr::null_mut(), of: PhantomData };
-    call(|e| unsafe { y::gamut_study_open(path.as_ptr(), ptr::null(), &mut s.s, e) })?;
+    call(|e| unsafe { y::gamut_study_open(path.as_ptr(), options.0, &mut s.s, e) })?;
     Ok(s)
 }
 
@@ -652,11 +704,8 @@ impl<'a> OpenStudy<'a> {
         self.strings(|s, out, e| unsafe { y::gamut_study_names(s, kind.as_ptr(), out, e) })
     }
 
-    /// What one name is.
+    /// What one name is, or with "" the file itself, its title among the rest.
     pub fn describe(&self, name: &str) -> Result<Info> {
-        if name.is_empty() {
-            return refuse("describe needs a name; about is for the file");
-        }
         let t = self.tree(name)?;
         let bounds = match t.kind("bounds")? {
             sys::GAMUT_TREE_NUMBERS => {
@@ -678,6 +727,16 @@ impl<'a> OpenStudy<'a> {
                 axis: t.word("relation/axis")?,
             }),
             _ => None,
+        };
+        let version = |of: &str| -> Result<Option<Version>> {
+            if t.kind(of)? != sys::GAMUT_TREE_DICT {
+                return Ok(None);
+            }
+            Ok(Some(Version {
+                file_id: t.word(&format!("{of}/file_id"))?,
+                revision: t.whole(&format!("{of}/revision"))?,
+                version_id: t.word(&format!("{of}/version_id"))?,
+            }))
         };
         Ok(Info {
             name: t.word("name")?.unwrap_or_default(),
@@ -708,29 +767,29 @@ impl<'a> OpenStudy<'a> {
             kind: t.word("kind")?,
             from_mesh: t.word("from_mesh")?,
             to_mesh: t.word("to_mesh")?,
+            format: t.word("format")?,
+            n_rows: t.whole("n_rows")?,
+            title: t.word("title")?,
+            source: t.word("source")?,
+            writer: t.word("writer")?,
+            written_with: t.word("written_with")?,
+            created: t.word("created")?,
+            license: t.word("license")?,
+            references: t.word("references")?,
+            note: t.word("note")?,
+            portion_marking: t.word("portion_marking")?,
+            generalisation_group: t.word("generalisation_group")?,
+            file_id: t.word("file_id")?,
+            version_id: t.word("version_id")?,
+            revision: t.whole("revision")?,
+            parent_revision: t.whole("parent_revision")?,
+            ancestor_version_ids: t.words("ancestor_version_ids")?,
+            added_version_ids: t.words("added_version_ids")?,
+            computed_from_version_id: t.word("computed_from_version_id")?,
+            derived_from_version_ids: t.words("derived_from_version_ids")?,
+            model: version("model")?,
+            query: version("query")?,
         })
-    }
-
-    /// What the file says about itself, its title and license among them.
-    pub fn about(&self) -> Result<BTreeMap<String, String>> {
-        let t = self.tree("")?;
-        let mut out = BTreeMap::new();
-        for key in t.view().keys("")? {
-            if let Some(text) = t.word(&key)?.or(t.whole(&key)?.map(|v| v.to_string())) {
-                out.insert(key, text);
-            } else if t.kind(&key)? == sys::GAMUT_TREE_STRINGS {
-                out.insert(key.clone(), t.words(&key)?.join("/"));
-            } else if t.kind(&key)? == sys::GAMUT_TREE_DICT {
-                // Of a prediction, its "model" and "query".
-                for part in t.view().keys(&key)? {
-                    let whole = format!("{key}/{part}");
-                    if let Some(text) = t.word(&whole)?.or(t.whole(&whole)?.map(|v| v.to_string())) {
-                        out.insert(whole, text);
-                    }
-                }
-            }
-        }
-        Ok(out)
     }
 
     /// The free public notes: a text, a whole number or a number for each key.
@@ -952,11 +1011,14 @@ impl<'s> Asked<'s> {
 
 // --- writing ------------------------------------------------------------------------------
 
-/// The value of a word in a declaration.
+/// The value of a word in a declaration, or of a note.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub enum Entry {
     Text(String),
     Float(f64),
+    /// A constant that is one is stored as float32, unless its entries give a dtype.
+    Float32(f32),
     Int(i64),
     Bool(bool),
     Texts(Vec<String>),
@@ -976,6 +1038,11 @@ impl From<String> for Entry {
 impl From<f64> for Entry {
     fn from(v: f64) -> Entry {
         Entry::Float(v)
+    }
+}
+impl From<f32> for Entry {
+    fn from(v: f32) -> Entry {
+        Entry::Float32(v)
     }
 }
 impl From<i64> for Entry {
@@ -1004,9 +1071,33 @@ impl From<Vec<f64>> for Entry {
     }
 }
 
-/// The words of a declaration and their values, as `&[("units", "Pa".into())]`.
-/// study.h has those of each kind, which are the ones of the Python package.
-pub type Entries<'a> = &'a [(&'a str, Entry)];
+/// The words of a declaration and their values, as
+/// `&[("units", "Pa".into()), ("at", "cell".into())]`, or its units alone, as
+/// `"Pa"`. study.h has the words of each kind, which are those of the Python
+/// package.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Entries<'a>(Cow<'a, [(&'a str, Entry)]>);
+
+impl<'a> From<&str> for Entries<'a> {
+    fn from(units: &str) -> Entries<'a> {
+        Entries(Cow::Owned(vec![("units", units.into())]))
+    }
+}
+impl<'a> From<&'a [(&'a str, Entry)]> for Entries<'a> {
+    fn from(all: &'a [(&'a str, Entry)]) -> Entries<'a> {
+        Entries(Cow::Borrowed(all))
+    }
+}
+impl<'a, const N: usize> From<&'a [(&'a str, Entry); N]> for Entries<'a> {
+    fn from(all: &'a [(&'a str, Entry); N]) -> Entries<'a> {
+        Entries(Cow::Borrowed(all))
+    }
+}
+impl<'a> From<&'a Vec<(&'a str, Entry)>> for Entries<'a> {
+    fn from(all: &'a Vec<(&'a str, Entry)>) -> Entries<'a> {
+        Entries(Cow::Borrowed(all))
+    }
+}
 
 /// How a run and its shapes are numbered (gamut/2).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -1038,11 +1129,17 @@ pub struct Counts {
 
 /// A new study, from [`create`]: declared, then given its runs one at a time, or
 /// its rows and then its columns. What is given is stored exactly or refused.
-/// Dropped before [`NewStudy::close`], gamut/1 keeps the runs that were added, and
-/// gamut/2 writes no file.
+/// Dropped before [`NewStudy::close`], gamut/1 keeps the runs that were added;
+/// gamut/2 writes no file, and says so on stderr.
 #[derive(Debug)]
 pub struct NewStudy<'a> {
     w: *mut y::gamut_writer,
+    path: String,
+    // Whether its file is written by close alone, whether it was given runs or
+    // rows, and whether a close that was refused has told why there is no file.
+    at_close: bool,
+    holds: bool,
+    told: bool,
     remarks: Vec<String>,
     of: PhantomData<&'a mut ()>,
 }
@@ -1052,36 +1149,90 @@ unsafe impl Send for NewStudy<'static> {}
 
 impl Drop for NewStudy<'_> {
     fn drop(&mut self) {
-        if !self.w.is_null() {
-            unsafe {
-                y::gamut_writer_stop(self.w, 1, ptr::null_mut());
-                y::gamut_writer_free(self.w);
-            }
+        if self.w.is_null() {
+            return;
         }
+        let stopped = call(|e| unsafe { y::gamut_writer_stop(self.w, 1, e) });
+        if let Err(why) = stopped {
+            say(&format!("{}: {why}", self.path));
+        } else if self.at_close && self.holds && !self.told {
+            say(&format!("{} was not written: its study was never closed. close() writes the file", self.path));
+        }
+        unsafe { y::gamut_writer_free(self.w) };
     }
 }
 
-/// A new study at a path that is free, in "gamut/1" or "gamut/2". gamut/1 needs
-/// `set("writer", ...)`, the name of your program, and has each run on the disk
-/// at once; gamut/2 writes its file when the study is closed.
+// On stderr, where the marking notice is too. eprintln would panic where that is closed.
+fn say(what: &str) {
+    let _ = writeln!(std::io::stderr(), "gamut: {what}");
+}
+
+// What was begun on a writer and is not whole yet. Dropped before `done`, by a refusal
+// or by a panic of the caller's own code, it is taken back, so that the study does not
+// wait for the rest.
+struct Begun(*mut y::gamut_writer);
+
+impl Drop for Begun {
+    fn drop(&mut self) {
+        unsafe { y::gamut_writer_drop(self.0, ptr::null_mut()) };
+    }
+}
+
+impl Begun {
+    fn done(self) {
+        mem::forget(self);
+    }
+    // Ends the mesh or quantity that was begun.
+    fn end(self) -> Result<()> {
+        call(|e| unsafe { y::gamut_writer_end(self.0, e) })?;
+        self.done();
+        Ok(())
+    }
+}
+
+/// A new study at a path that is free, in "gamut/1" or "gamut/2". gamut/1 has each
+/// run on the disk at once; gamut/2 writes its file when the study is closed.
 pub fn create(path: &str, format: &str) -> Result<NewStudy<'static>> {
+    let mut s = NewStudy::made(path, format == "gamut/2");
     let (path, format) = (c(path)?, c(format)?);
-    let mut w = NewStudy { w: ptr::null_mut(), remarks: Vec::new(), of: PhantomData };
-    call(|e| unsafe { y::gamut_writer_new(path.as_ptr(), format.as_ptr(), &mut w.w, e) })?;
-    Ok(w)
+    call(|e| unsafe { y::gamut_writer_new(path.as_ptr(), format.as_ptr(), &mut s.w, e) })?;
+    Ok(s)
+}
+
+/// The gamut/1 study at `path`, to add runs to it with [`NewStudy::add_run`]. What it
+/// declares stands, and a mesh that is the same in every run is not needed again.
+/// gamut/2 never changes a file: `create_revision` of [`crate::exchange`] writes a new
+/// one.
+pub fn add_to(path: &str) -> Result<NewStudy<'static>> {
+    let mut s = NewStudy::made(path, false);
+    let path = c(path)?;
+    call(|e| unsafe { y::gamut_writer_add_to(ptr::null_mut(), path.as_ptr(), &mut s.w, e) })?;
+    Ok(s)
 }
 
 impl<'a> NewStudy<'a> {
+    fn made(path: &str, at_close: bool) -> NewStudy<'a> {
+        NewStudy {
+            w: ptr::null_mut(),
+            path: path.into(),
+            at_close,
+            holds: false,
+            told: false,
+            remarks: Vec::new(),
+            of: PhantomData,
+        }
+    }
+
     /// Adds columns to a study that is being built with [`crate::exchange`], whose
     /// rows are set: the layout of a model, or results that arrive later. That
     /// study is finished by its own calls once this is dropped.
     pub fn of(building: &'a mut crate::exchange::Study) -> Result<NewStudy<'a>> {
-        let mut w = NewStudy { w: ptr::null_mut(), remarks: Vec::new(), of: PhantomData };
-        call(|e| unsafe { y::gamut_writer_of(building.handle_mut(), &mut w.w, e) })?;
-        Ok(w)
+        let mut s = NewStudy::made("the study", false);
+        call(|e| unsafe { y::gamut_writer_of(building.handle_mut(), &mut s.w, e) })?;
+        Ok(s)
     }
 
-    /// The writer, for the calls of study.h.
+    /// The writer, for the calls of study.h; null once the study is closed.
     pub fn handle(&mut self) -> *mut y::gamut_writer {
         self.w
     }
@@ -1094,7 +1245,7 @@ impl<'a> NewStudy<'a> {
 
     // --- declarations --------------------------------------------------------
 
-    /// A text about the file, or how to store it: "writer", "title",
+    /// A text about the file, or how to store it: "source", "title",
     /// "compression" and the others of `gamut_writer_set`.
     pub fn set(&mut self, key: &str, value: &str) -> Result<()> {
         let (w, key, value) = (self.open()?, c(key)?, c(value)?);
@@ -1105,30 +1256,47 @@ impl<'a> NewStudy<'a> {
         let (w, t) = (self.open()?, Tree::new(&[(key, value.into())])?);
         call(|e| unsafe { y::gamut_writer_note(w, t.0, e) })
     }
-    pub fn input(&mut self, name: &str, entries: Entries) -> Result<()> {
-        self.declare("input", name, entries)
+    pub fn input<'e>(&mut self, name: &str, entries: impl Into<Entries<'e>>) -> Result<()> {
+        self.declare("input", name, &entries.into().0)
     }
-    pub fn result(&mut self, name: &str, entries: Entries) -> Result<()> {
-        self.declare("result", name, entries)
+    pub fn result<'e>(&mut self, name: &str, entries: impl Into<Entries<'e>>) -> Result<()> {
+        self.declare("result", name, &entries.into().0)
     }
-    pub fn mesh(&mut self, name: &str, entries: Entries) -> Result<()> {
-        self.declare("mesh", name, entries)
+    pub fn mesh<'e>(&mut self, name: &str, entries: impl Into<Entries<'e>>) -> Result<()> {
+        self.declare("mesh", name, &entries.into().0)
     }
-    pub fn label(&mut self, name: &str, entries: Entries) -> Result<()> {
-        self.declare("label", name, entries)
+    pub fn label<'e>(&mut self, name: &str, entries: impl Into<Entries<'e>>) -> Result<()> {
+        self.declare("label", name, &entries.into().0)
     }
-    pub fn mesh_label(&mut self, name: &str, entries: Entries) -> Result<()> {
-        self.declare("mesh_label", name, entries)
+    pub fn mesh_label<'e>(&mut self, name: &str, entries: impl Into<Entries<'e>>) -> Result<()> {
+        self.declare("mesh_label", name, &entries.into().0)
     }
     /// An axis of quantities (gamut/2).
-    pub fn axis(&mut self, name: &str, entries: Entries) -> Result<()> {
-        self.declare("axis", name, entries)
+    pub fn axis<'e>(&mut self, name: &str, entries: impl Into<Entries<'e>>) -> Result<()> {
+        self.declare("axis", name, &entries.into().0)
     }
-    /// One number for the whole study.
-    pub fn constant(&mut self, name: &str, value: impl Into<Entry>, units: &str) -> Result<()> {
-        self.declare("constant", name, &[("value", value.into()), ("units", units.into())])
+    /// One number for the whole study, of which `entries` say the units, or more. An
+    /// `f32` is stored as float32 unless they give a dtype.
+    pub fn constant<'e>(
+        &mut self,
+        name: &str,
+        value: impl Into<Entry>,
+        entries: impl Into<Entries<'e>>,
+    ) -> Result<()> {
+        let (value, mut entries) = (value.into(), entries.into().0.into_owned());
+        if matches!(value, Entry::Float32(_)) && !entries.iter().any(|(word, _)| *word == "dtype") {
+            entries.push(("dtype", "float32".into()));
+        }
+        entries.push(("value", value));
+        self.declare("constant", name, &entries)
     }
-    fn declare(&mut self, kind: &str, name: &str, entries: Entries) -> Result<()> {
+    /// Ends the declarations and checks them together, so that a wrong one is refused
+    /// before the first simulation and not after it. Otherwise the first run does so.
+    pub fn start(&mut self) -> Result<()> {
+        let w = self.open()?;
+        call(|e| unsafe { y::gamut_writer_start(w, e) })
+    }
+    fn declare(&mut self, kind: &str, name: &str, entries: &[(&str, Entry)]) -> Result<()> {
         let (w, kind, name, t) = (self.open()?, c(kind)?, c(name)?, Tree::new(entries)?);
         call(|e| unsafe { y::gamut_writer_declare(w, kind.as_ptr(), name.as_ptr(), t.0, e) })
     }
@@ -1151,6 +1319,7 @@ impl<'a> NewStudy<'a> {
     pub fn add_run_as(&mut self, values: &[(&str, Data)], meshes: &[(&str, &Mesh)], ids: &RunIds) -> Result<i64> {
         let w = self.open()?;
         call(|e| unsafe { y::gamut_writer_run(w, e) })?;
+        let begun = Begun(w);
         for (name, value) in values {
             let shape = value.checked(name)?;
             let (n, rank) = (c(name)?, int(shape.len(), "the rank")?);
@@ -1171,15 +1340,21 @@ impl<'a> NewStudy<'a> {
         if let Some((name, _)) = ids.shape_ids.iter().find(|(name, _)| !meshes.iter().any(|(m, _)| m == name)) {
             return refuse(format!("shape_ids names {name:?}, which is not among the meshes of the run"));
         }
+        for (k, (name, _)) in ids.shape_ids.iter().enumerate() {
+            if ids.shape_ids[..k].iter().any(|(before, _)| before == name) {
+                return refuse(format!("the shape_id of {name:?} is given twice"));
+            }
+        }
         for (name, m) in meshes {
             let offsets = m.checked(name)?;
-            let n = c(name)?;
+            let (n, units) = (c(name)?, c(&m.units)?);
             let shape = ids.shape_ids.iter().find(|(of, _)| of == name).map(|(_, id)| *id);
             let width = int(m.dimensions, "the coordinates per point")?;
             call(|e| unsafe {
-                y::gamut_writer_mesh(w, n.as_ptr(), count(m.n_points()), width, sys::GAMUT_FLOAT64, m.points.as_ptr().cast(),
-                                     or_null(&m.point_ids), count(m.n_cells()), or_null(&m.celltypes), offsets.as_ptr(),
-                                     count(m.cell_connectivity.len()), or_null(&m.cell_connectivity), or_null(&m.cell_ids),
+                y::gamut_writer_mesh(w, n.as_ptr(), units.as_ptr(), count(m.n_points()), width, sys::GAMUT_FLOAT64,
+                                     m.points.as_ptr().cast(), or_null(&m.point_ids), count(m.n_cells()),
+                                     or_null(&m.celltypes), offsets.as_ptr(), count(m.cell_connectivity.len()),
+                                     or_null(&m.cell_connectivity), or_null(&m.cell_ids),
                                      c_int::from(shape.is_some()), shape.unwrap_or(0), e)
             })?;
             for (place, data) in [(NODE, &m.point_data), (CELL, &m.cell_data)] {
@@ -1208,6 +1383,8 @@ impl<'a> NewStudy<'a> {
         let remark = published(|e| unsafe {
             y::gamut_writer_add(w, c_int::from(ids.row_id.is_some()), ids.row_id.unwrap_or(0), &mut id, e)
         })?;
+        begun.done();
+        self.holds = true;
         self.remember(remark);
         Ok(id)
     }
@@ -1216,10 +1393,10 @@ impl<'a> NewStudy<'a> {
     pub fn remarks(&self) -> &[String] {
         &self.remarks
     }
-    // On stderr too, as the marking notice is, so that nobody has to ask.
+    // On stderr too, so that nobody has to ask.
     fn remember(&mut self, remark: String) {
         if !remark.is_empty() {
-            eprintln!("gamut: {remark}");
+            say(&remark);
             self.remarks.push(remark);
         }
     }
@@ -1228,23 +1405,34 @@ impl<'a> NewStudy<'a> {
 
     /// The rows, by how many. Inputs, results and meshes are then not declared,
     /// but added with their values.
-    pub fn rows(&mut self, n: usize) -> Result<()> {
+    pub fn n_rows(&mut self, n: usize) -> Result<()> {
         let w = self.open()?;
-        call(|e| unsafe { y::gamut_writer_rows(w, ptr::null(), count(n), e) })
+        call(|e| unsafe { y::gamut_writer_rows(w, ptr::null(), count(n), e) })?;
+        self.holds = true;
+        Ok(())
     }
     /// The rows, by their IDs.
     pub fn row_ids(&mut self, ids: &[i64]) -> Result<()> {
         let w = self.open()?;
-        call(|e| unsafe { y::gamut_writer_rows(w, ids.as_ptr(), count(ids.len()), e) })
+        call(|e| unsafe { y::gamut_writer_rows(w, ids.as_ptr(), count(ids.len()), e) })?;
+        self.holds = true;
+        Ok(())
     }
 
     /// The one mesh of every row.
-    pub fn add_mesh(&mut self, name: &str, mesh: &Mesh, entries: Entries) -> Result<()> {
-        self.shapes(name, 1, |_, give| give(mesh), entries, &Shapes::default(), &Counts::default())
+    pub fn add_mesh<'e>(&mut self, name: &str, mesh: &Mesh, entries: impl Into<Entries<'e>>) -> Result<()> {
+        self.shapes(name, 1, |_, give| give(mesh), &entries.into(), &Shapes::default(), &Counts::default())
     }
     /// A mesh that varies from row to row, by its shapes.
-    pub fn add_meshes(&mut self, name: &str, shapes: &[Mesh], entries: Entries, which: &Shapes) -> Result<()> {
-        let counts = match entries.iter().any(|(word, v)| *word == "varies" && *v == Entry::from("mesh")) {
+    pub fn add_meshes<'e>(
+        &mut self,
+        name: &str,
+        shapes: &[Mesh],
+        entries: impl Into<Entries<'e>>,
+        which: &Shapes,
+    ) -> Result<()> {
+        let entries = entries.into();
+        let counts = match entries.0.iter().any(|(word, v)| *word == "varies" && *v == Entry::from("mesh")) {
             true => Counts {
                 n_points: shapes.iter().map(|m| count(m.n_points())).collect(),
                 n_cells: shapes.iter().map(|m| count(m.n_cells())).collect(),
@@ -1252,19 +1440,20 @@ impl<'a> NewStudy<'a> {
             },
             false => Counts::default(),
         };
-        self.shapes(name, shapes.len(), |k, give| give(&shapes[k]), entries, which, &counts)
+        self.shapes(name, shapes.len(), |k, give| give(&shapes[k]), &entries, which, &counts)
     }
-    /// The same with `n` shapes, each made by `next(k)` when it is written.
-    pub fn add_meshes_from(
+    /// The same with `n` shapes, each made by `next(k)` when it is written, for one
+    /// larger than memory.
+    pub fn add_meshes_from<'e>(
         &mut self,
         name: &str,
         n: usize,
         mut next: impl FnMut(usize) -> Mesh,
-        entries: Entries,
+        entries: impl Into<Entries<'e>>,
         which: &Shapes,
         counts: &Counts,
     ) -> Result<()> {
-        self.shapes(name, n, |k, give| give(&next(k)), entries, which, counts)
+        self.shapes(name, n, |k, give| give(&next(k)), &entries.into(), which, counts)
     }
 
     fn shapes(
@@ -1272,84 +1461,80 @@ impl<'a> NewStudy<'a> {
         name: &str,
         n: usize,
         mut each: impl FnMut(usize, &mut dyn FnMut(&Mesh) -> Result<()>) -> Result<()>,
-        entries: Entries,
+        entries: &Entries,
         which: &Shapes,
         counts: &Counts,
     ) -> Result<()> {
-        let (w, called, t) = (self.open()?, c(name)?, Tree::new(entries)?);
+        let (w, called, t) = (self.open()?, c(name)?, Tree::new(&entries.0)?);
         let fits = |v: &[i64]| v.is_empty() || v.len() == n;
         if !fits(&which.shape_ids) || !fits(&counts.n_points) || counts.n_cells.len() != counts.n_points.len() {
             return refuse(format!("{name}: give a shape ID and the counts for each of the {n} shapes"));
         }
-        let begin = |dimensions: usize| -> Result<()> {
+        let begin = |dimensions: usize| -> Result<Begun> {
             let width = int(dimensions, "the coordinates per point")?;
             call(|e| unsafe {
                 y::gamut_writer_begin_mesh(w, called.as_ptr(), t.0, width, count(n), or_null(&which.shape_ids),
                                            or_null(&which.shape_of_row), count(which.shape_of_row.len()),
                                            or_null(&counts.n_points), or_null(&counts.n_cells), counts.n_corners, e)
-            })
+            })?;
+            Ok(Begun(w))
         };
-        let mut begun = false;
-        if n == 0 {
-            begin(3)?;
-            begun = true;
-        }
-        let mut given = Ok(());
+        // The first shape says how many coordinates a point has.
+        let mut begun = None;
         for k in 0..n {
-            given = each(k, &mut |m: &Mesh| {
-                let offsets = m.checked(name)?;
-                if !begun {
-                    begin(m.dimensions)?;                 // the first says how many coordinates
-                    begun = true;
+            each(k, &mut |m: &Mesh| {
+                let (offsets, units) = (m.checked(name)?, c(&m.units)?);
+                if begun.is_none() {
+                    begun = Some(begin(m.dimensions)?);
                 }
                 let width = int(m.dimensions, "the coordinates per point")?;
                 call(|e| unsafe {
-                    y::gamut_writer_shape(w, count(m.n_points()), width, sys::GAMUT_FLOAT64, m.points.as_ptr().cast(),
-                                          or_null(&m.point_ids), count(m.n_cells()), or_null(&m.celltypes),
-                                          offsets.as_ptr(), count(m.cell_connectivity.len()),
+                    y::gamut_writer_shape(w, units.as_ptr(), count(m.n_points()), width, sys::GAMUT_FLOAT64,
+                                          m.points.as_ptr().cast(), or_null(&m.point_ids), count(m.n_cells()),
+                                          or_null(&m.celltypes), offsets.as_ptr(), count(m.cell_connectivity.len()),
                                           or_null(&m.cell_connectivity), or_null(&m.cell_ids), e)
                 })
-            });
-            if given.is_err() {
-                break;
-            }
+            })?;
         }
-        if !begun {
-            return given;
+        match begun {
+            Some(begun) => begun.end(),
+            None => begin(3)?.end(),
         }
-        self.end_or_drop(given)
     }
 
     /// A quantity for all rows: a value per row, or per row and node or cell; then
     /// its axes; and for a vector one per direction. `entries` are as for a result,
     /// with "role" "result" or that of an input. `reasons` holds one for each
     /// value, [`Reason::Present`] where it is there, or is empty.
-    pub fn add_quantity<T: Value>(
+    pub fn add_quantity<'e, T: Value>(
         &mut self,
         name: &str,
-        entries: Entries,
+        entries: impl Into<Entries<'e>>,
         values: &Array<T>,
         reasons: &[Reason],
     ) -> Result<()> {
-        self.begin::<T>(name, entries)?;
-        let given = self.part(name, values, reasons);
-        self.end_or_drop(given)
+        let begun = self.begin::<T>(name, &entries.into())?;
+        self.part(name, values, reasons)?;
+        begun.end()
     }
     /// One larger than memory, by its parts and the reasons of each: some whole rows
     /// or one row at a time.
-    pub fn add_quantity_from<T: Value>(
+    pub fn add_quantity_from<'e, T: Value>(
         &mut self,
         name: &str,
-        entries: Entries,
+        entries: impl Into<Entries<'e>>,
         parts: impl IntoIterator<Item = (Array<T>, Vec<Reason>)>,
     ) -> Result<()> {
-        self.begin::<T>(name, entries)?;
-        let given = parts.into_iter().try_for_each(|(values, reasons)| self.part(name, &values, &reasons));
-        self.end_or_drop(given)
+        let begun = self.begin::<T>(name, &entries.into())?;
+        for (values, reasons) in parts {
+            self.part(name, &values, &reasons)?;
+        }
+        begun.end()
     }
-    fn begin<T: Value>(&mut self, name: &str, entries: Entries) -> Result<()> {
-        let (w, name, t) = (self.open()?, c(name)?, Tree::new(entries)?);
-        call(|e| unsafe { y::gamut_writer_begin_quantity(w, name.as_ptr(), t.0, T::DTYPE, e) })
+    fn begin<T: Value>(&mut self, name: &str, entries: &Entries) -> Result<Begun> {
+        let (w, name, t) = (self.open()?, c(name)?, Tree::new(&entries.0)?);
+        call(|e| unsafe { y::gamut_writer_begin_quantity(w, name.as_ptr(), t.0, T::DTYPE, e) })?;
+        Ok(Begun(w))
     }
     fn part<T: Value>(&mut self, name: &str, a: &Array<T>, reasons: &[Reason]) -> Result<()> {
         let n = a.shape.iter().try_fold(1usize, |n, &d| n.checked_mul(d));
@@ -1366,26 +1551,28 @@ impl<'a> NewStudy<'a> {
             y::gamut_writer_part(self.w, T::DTYPE, rank, shape.as_ptr(), a.values.as_ptr().cast(), or_null(&codes), e)
         })
     }
-    // Ends what was begun, or drops it where it is refused.
-    fn end_or_drop(&mut self, given: Result<()>) -> Result<()> {
-        let done = given.and_then(|()| call(|e| unsafe { y::gamut_writer_end(self.w, e) }));
-        if done.is_err() {
-            unsafe { y::gamut_writer_drop(self.w, ptr::null_mut()) };
-        }
-        done
-    }
 
     /// A category for each row; or with "mesh" and "at" in `entries`, for each node or
     /// cell.
-    pub fn add_label(&mut self, name: &str, categories: &[&str], entries: Entries) -> Result<()> {
+    pub fn add_label<'e>(
+        &mut self,
+        name: &str,
+        categories: &[impl AsRef<str>],
+        entries: impl Into<Entries<'e>>,
+    ) -> Result<()> {
         let texts = c_all(categories)?;
         let p = pointers(&texts);
-        let (w, name, t) = (self.open()?, c(name)?, Tree::new(entries)?);
+        let (w, name, t) = (self.open()?, c(name)?, Tree::new(&entries.into().0)?);
         call(|e| unsafe { y::gamut_writer_label(w, name.as_ptr(), t.0, p.as_ptr(), ptr::null(), count(p.len()), e) })
     }
     /// A whole number for each node or cell of a mesh.
-    pub fn add_label_numbers(&mut self, name: &str, numbers: &[i64], entries: Entries) -> Result<()> {
-        let (w, name, t) = (self.open()?, c(name)?, Tree::new(entries)?);
+    pub fn add_label_numbers<'e>(
+        &mut self,
+        name: &str,
+        numbers: &[i64],
+        entries: impl Into<Entries<'e>>,
+    ) -> Result<()> {
+        let (w, name, t) = (self.open()?, c(name)?, Tree::new(&entries.into().0)?);
         call(|e| unsafe {
             y::gamut_writer_label(w, name.as_ptr(), t.0, ptr::null(), numbers.as_ptr(), count(numbers.len()), e)
         })
@@ -1394,8 +1581,10 @@ impl<'a> NewStudy<'a> {
     /// Another path for a gamut/2 study that is not finished, as when its own was taken
     /// meanwhile.
     pub fn move_to(&mut self, path: &str) -> Result<()> {
-        let (w, path) = (self.open()?, c(path)?);
-        call(|e| unsafe { y::gamut_writer_move(w, path.as_ptr(), e) })
+        let (w, to) = (self.open()?, c(path)?);
+        call(|e| unsafe { y::gamut_writer_move(w, to.as_ptr(), e) })?;
+        self.path = path.into();
+        Ok(())
     }
 
     /// Finishes the file. A refusal keeps what was added, so that it can be called
@@ -1404,6 +1593,7 @@ impl<'a> NewStudy<'a> {
         if self.w.is_null() {
             return Ok(());
         }
+        self.told = true;                          // a refusal says why there is no file
         let remark = published(|e| unsafe { y::gamut_writer_finish(self.w, e) })?;
         self.remember(remark);
         unsafe { y::gamut_writer_free(self.w) };

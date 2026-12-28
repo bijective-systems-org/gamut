@@ -241,6 +241,16 @@ pub struct Array<T> {
     pub values: Vec<T>,
 }
 
+impl<T> Array<T> {
+    /// How many values there are in all.
+    pub fn len(&self) -> usize {
+        self.values.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.values.is_empty()
+    }
+}
+
 /// One axis.
 impl<T> From<Vec<T>> for Array<T> {
     fn from(values: Vec<T>) -> Array<T> {

@@ -3,7 +3,8 @@
 // and the core's C order, numbers the files it opens and never uses a number
 // twice, so a handle left from a closed file is refused and never means
 // another, and turns every core error into a MATLAB error with identifier
-// gamut:<rule>.
+// gamut:<rule>.  The calls for a study of either format are those of
+// study_calls.hpp.
 #include <climits>
 #include <cmath>
 #include <cstdint>
@@ -18,6 +19,7 @@
 
 #include "mex.h"
 #include "gamut/gamut.h"
+#include "study_calls.hpp"
 
 namespace {
 
@@ -41,13 +43,12 @@ void free_evaluations_of(gamut_file* model) {
 // An error for MATLAB, thrown so the stack unwinds and every guard below
 // frees what it holds; mexFunction reports it once nothing is left to free
 // (mexErrMsgIdAndTxt itself leaves without running destructors).
-struct Refusal {
-  std::string id, message;
-};
+using study_calls::Refusal;
 
 [[noreturn]] void raise(const gamut_error& e) {
   std::string msg = e.message;
   if (e.path[0]) msg = std::string(e.path) + ": " + msg;
+  if (std::strcmp(e.rule, "E1") == 0) msg = study_calls::message_out(msg);   // the calls that gamut/2 has instead
   throw Refusal{std::string("gamut:") + (e.rule[0] ? e.rule : "error"), msg};
 }
 
@@ -98,9 +99,12 @@ mxArray* issue_notices(bool raise) {
   return raised;
 }
 
+study_calls::Calls& study_commands();
+
 void finish_open_files() {
   // The core outlives this gateway when another user loaded it.
   gamut_set_marking_notice(nullptr, nullptr);
+  study_commands().close_all();
   for (const auto& kv : g_evaluations) gamut_evaluation_free(kv.second.first);
   g_evaluations.clear();
   for (const auto& kv : g_files) {
@@ -283,6 +287,20 @@ std::uint64_t file_id(const mxArray* a) {
 }
 
 gamut_file* file(const mxArray* a) { return g_files.at(file_id(a)); }
+
+// A file of gamut/1 that is open here, for the calls that read a study of either
+// format, which read it for as long as one call lasts.
+gamut::OpenStudy study_of(const mxArray* a, const std::string& path) {
+  gamut_study* s = nullptr;
+  gamut_error e{};
+  check(gamut_study_of(file(a), nullptr, path.c_str(), &s, &e), e);
+  return gamut::OpenStudy(s);
+}
+
+study_calls::Calls& study_commands() {
+  static study_calls::Calls calls(g_last, study_of, file);
+  return calls;
+}
 
 std::uint64_t evaluation_id(const mxArray* a) {
   if (a == nullptr || !mxIsUint64(a) || mxGetNumberOfElements(a) != 1) usage("not a Gamut evaluation");
@@ -725,7 +743,6 @@ mxArray* struct_from(const gamut_tree* t, const std::string& prefix) {
 }  // namespace
 
 static void dispatch(int nlhs, mxArray* plhs[], int nrhs, const mxArray* prhs[]) {
-  (void)nlhs;
   if (nrhs < 1) usage("gamut_mex(command, ...)");
   const std::string cmd = text(prhs[0], "command");
   auto arg = [&](int i) -> const mxArray* { return i < nrhs ? prhs[i] : nullptr; };
@@ -734,6 +751,7 @@ static void dispatch(int nlhs, mxArray* plhs[], int nrhs, const mxArray* prhs[])
     if (mxIsSparse(prhs[i])) usage("a sparse array is not taken; give full(...)");
   }
 
+  if (study_commands().run(cmd, nlhs, plhs, nrhs, prhs)) return;
   if (cmd == "version") {
     plhs[0] = mxCreateString(gamut_version());
   } else if (cmd == "open" || cmd == "open_append") {
@@ -755,6 +773,7 @@ static void dispatch(int nlhs, mxArray* plhs[], int nrhs, const mxArray* prhs[])
     const std::uint64_t id = file_id(arg(1));
     gamut_file* f = g_files.at(id);
     free_evaluations_of(f);
+    study_commands().release_writers_of(id);   // the runs they added are the file's
     const int status = gamut_close(f, &e);
     // A refused close keeps the handle open (fix and close again, or abandon).
     if (status == 0) forget(id);
@@ -763,6 +782,7 @@ static void dispatch(int nlhs, mxArray* plhs[], int nrhs, const mxArray* prhs[])
     const std::uint64_t id = file_id(arg(1));
     gamut_file* f = g_files.at(id);
     free_evaluations_of(f);
+    study_commands().release_writers_of(id);
     forget(id);
     gamut_abandon(f, nrhs > 2 && mxIsLogicalScalarTrue(prhs[2]) ? 1 : 0);
   } else if (cmd == "info" || cmd == "names" || cmd == "table") {

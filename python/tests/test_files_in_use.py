@@ -521,11 +521,33 @@ def stopped(path, kind="table", runs=1):
 
 
 @pytest.mark.parametrize("kind", ["table", "mesh"])
-@pytest.mark.parametrize("runs", [0, 1, 300, 5000])
-def test_a_file_whose_program_was_stopped_says_so(tmp_path, kind, runs):
-    """It was "not an HDF5 file" or named a rule of the other format; a job that ran out of time
-    leaves one, and whoever finds it needs to know that it can go."""
-    p, q = stopped(str(tmp_path / "s.gamut"), kind, runs), table(tmp_path / "q.gamut")
+@pytest.mark.parametrize("runs", [1, 300, 5000])
+def test_a_file_whose_program_was_stopped_has_its_runs(tmp_path, capfd, kind, runs):
+    """A job that ran out of time leaves the runs it had. Whoever opens the file is told, since runs
+    can be missing, until it is finished by adding more."""
+    p = stopped(str(tmp_path / "s.gamut"), kind, runs)
+    with gamut.open(p) as s:
+        assert runs - 1000 < s.n_rows <= runs and s.values("a").tolist() == list(range(s.n_rows))
+        assert "unfinished" in str(s) and "is not finished: the program" in capfd.readouterr().err
+        n = s.n_rows
+        more = {"p": np.ones(500)} if kind == "mesh" else {}
+        if more:
+            assert s.values("p").shape == (n, 500)
+    report = gamut.validate(p)
+    assert report.ok and [x.rule for x in report.findings] == ["W12"]
+    with gamut.open(p, "a") as s:
+        s.add_run({"a": -1.0, **more})
+    capfd.readouterr()
+    with gamut.open(p) as s:
+        assert s.n_rows == n + 1 and "unfinished" not in str(s) and capfd.readouterr().err == ""
+    assert gamut.validate(p).findings == ()
+
+
+@pytest.mark.parametrize("kind", ["table", "mesh"])
+def test_a_file_whose_program_was_stopped_before_its_first_run_says_so(tmp_path, kind):
+    """It was "not an HDF5 file" or named a rule of the other format; whoever finds it needs to
+    know that it can go."""
+    p, q = stopped(str(tmp_path / "s.gamut"), kind, 0), table(tmp_path / "q.gamut")
     says = "is not finished: .*delete the file and run the job again"
     for use in (gamut.open, lambda path: gamut.open(path, "a"), lambda path: gamut.append(q, path),
                 lambda path: gamut.append(path, q)):
@@ -540,7 +562,7 @@ def test_a_file_whose_program_was_stopped_says_so(tmp_path, kind, runs):
 
 
 def test_a_reader_of_an_unfinished_file_is_not_taken_for_its_writer(tmp_path):
-    p = stopped(str(tmp_path / "s.gamut"))
+    p = stopped(str(tmp_path / "s.gamut"), runs=0)
     with open(p, "rb") as f:             # the lock that a program reading the file takes
         if os.name == "nt":
             import ctypes
@@ -576,14 +598,15 @@ def test_a_file_still_being_written_without_file_locks_is_not_called_damaged(tmp
 import gamut, subprocess, sys
 s = gamut.create(sys.argv[1], writer="t", parameters={"a": "1"})
 s.add_run({"a": 1.0})
-read = "import gamut, sys\\ntry: gamut.open(sys.argv[1])\\nexcept gamut.GamutError as e: print(e)"
-print(subprocess.run([sys.executable, "-c", read, sys.argv[1]], capture_output=True, text=True).stdout)
+read = "import gamut, sys; print(gamut.open(sys.argv[1]).row_count, 'run')"
+done = subprocess.run([sys.executable, "-c", read, sys.argv[1]], capture_output=True, text=True)
+print(done.stdout, done.stderr)
 s.close()
 print(gamut.open(sys.argv[1]).row_count)
 """
     says = subprocess.run([sys.executable, "-c", script, p], capture_output=True, text=True,
                           env={**os.environ, "HDF5_USE_FILE_LOCKING": "FALSE"}).stdout
-    assert "is still writing it" in says and says.strip().endswith("1"), says
+    assert "1 run" in says and "still running" in says and says.strip().endswith("1"), says
 
 
 @pytest.mark.skipif(os.name == "nt" or os.geteuid() != 0, reason="needs to become another user")

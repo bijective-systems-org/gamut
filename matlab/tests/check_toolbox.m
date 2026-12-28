@@ -75,6 +75,16 @@ if ~isequal(r.rows(), rows) || ~isequal(r.values('speed'), [2.5; 4]) ...
     error('gamut:tests', '%s did not read back as written', written);
 end
 r.release();
+% And by the calls for either format.
+written = fullfile(folder, 'toolbox.gamut');
+s = gamut.create(written, 'format', 'gamut/2', 'results', struct('cl', '1'));
+s.addRun(struct('cl', 0.5));
+s.close();
+r = gamut.open(written);
+if r.values('cl') ~= 0.5 || ~strcmp(r.format, marker)
+    error('gamut:tests', '%s did not read back as written', written);
+end
+r.close();
 fprintf('%s reads back as written\n', written);
 end
 

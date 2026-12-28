@@ -1,50 +1,28 @@
 """Find the hottest probe in space and the pressure along a duct in one run."""
 
-import argparse
-from pathlib import Path
+from example import expect, folder, gamut, safe
 
-import numpy as np
+# Each tap has one distance along the duct, each probe an (x, y, z). Both sets
+# are numbered 4 and 8.
+taps = gamut.Mesh([[0.15], [0.50]], point_ids=[4, 8])
+probes = gamut.Mesh([[0.0, 0.0, 0.0], [0.0, 0.0, 1.0]], point_ids=[4, 8])
 
-from exchange_ctypes import Library, safe
-from quickstart import output_dir
+with folder() as here:
+    path = here / "duct.nc"
+    with gamut.create(path, format="gamut/2", meshes={"taps": "m", "probes": "m"},
+                      results={"pressure": {"units": "Pa", "mesh": "taps"},
+                               "temperature": {"units": "K", "mesh": "probes"}}) as study:
+        study.add_run({"pressure": [105.0, 90.0], "temperature": [310.0, 324.0]},
+                      meshes={"taps": taps, "probes": probes}, row_id=17)
 
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("library")
-    parser.add_argument("--out", help="a new directory to keep the study in")
-    args = parser.parse_args()
-    lib = Library(args.library)
-
-    with output_dir(args.out) as folder:
-        path = Path(folder) / "duct.nc"
-        with lib.new_study() as study:
-            study.set_rows(np.array([17], dtype=np.int64))
-            # Each tap has one distance along the duct, each probe an (x, y, z).
-            ids = np.array([4, 8], dtype=np.int64)
-            study.add_support("taps", "m", ids, np.array([[0.15], [0.50]]))
-            study.add_support("probes", "m", ids, np.array([[0., 0., 0.], [0., 0., 1.]]))
-            study.add_quantity("pressure", "Pa", np.array([[105., 90.]]), "taps")
-            study.add_quantity("temperature", "K", np.array([[310., 324.]]), "probes")
-            notice = study.create(path)
-            if notice:
-                print(safe(notice))
-
-        with lib.open_study(path) as study:
-            unit, support, temperature = study.quantity("temperature")
-            length, probes, xyz = study.support(support)
-            hot = int(temperature[0].argmax())
-            print(f"Probe {probes[hot]} at {xyz[hot].tolist()} {safe(length)}"
-                  f" measured {temperature[0, hot]:g} {safe(unit)}")
-            unit, support, pressure = study.quantity("pressure")
-            length, taps, distance = study.support(support)
-            for site, x, value in zip(taps, distance[:, 0], pressure[0], strict=True):
-                print(f"Tap {site} at {x:g} {safe(length)} measured {value:g} {safe(unit)}")
-
-            np.testing.assert_equal(xyz[hot], [0., 0., 1.])
-            np.testing.assert_equal(distance, [[0.15], [0.50]])
-            np.testing.assert_equal(pressure, [[105., 90.]])
-
-
-if __name__ == "__main__":
-    main()
+    with gamut.open(path) as study:
+        probes = study.mesh(study.describe("temperature").mesh, row_id=17)
+        temperature = probes.point_data["temperature"]
+        hot = temperature.argmax()
+        print(f"Probe {probes.point_ids[hot]} at {probes.points[hot].tolist()} {safe(probes.units)}"
+              f" measured {temperature[hot]:g} {safe(study.describe('temperature').units)}")
+        taps = study.mesh(study.describe("pressure").mesh, row_id=17)
+        for tap, (x,), value in zip(taps.point_ids, taps.points, taps.point_data["pressure"]):
+            print(f"Tap {tap} at {x:g} {safe(taps.units)} measured {value:g} {safe(study.describe('pressure').units)}")
+        expect(probes.points[hot].tolist() == [0, 0, 1] and taps.points.tolist() == [[0.15], [0.5]],
+               "the points are as written")

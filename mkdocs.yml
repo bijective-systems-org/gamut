@@ -91,6 +91,7 @@ nav:
   - Installing: install.md
   - How it works:
       - concepts/README.md
+      - concepts/formats.md
       - concepts/meshes.md
       - concepts/models.md
       - concepts/the-file.md
@@ -101,8 +102,6 @@ nav:
       - guide/README.md
       - guide/01-run-tables.md
       - guide/02-one-mesh.md
-      - guide/exchange.md
-      - guide/large-studies.md
       - guide/03-geometry-families.md
       - guide/04-changing-meshes.md
       - guide/05-time-series.md
@@ -111,8 +110,12 @@ nav:
       - guide/08-reading-parts.md
       - guide/09-combining-files.md
       - guide/10-vtk.md
+      - guide/11-several-meshes.md
+      - guide/large-studies.md
+      - guide/exchange.md
   - Reference:
       - reference/python.md
+      - reference/earlier-calls.md
       - reference/command-line.md
       - reference/matlab.md
       - reference/julia.md

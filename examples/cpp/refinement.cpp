@@ -10,41 +10,40 @@
 #include <cstdio>
 #include <vector>
 
-#include <gamut/gamut.hpp>
+#include <gamut/study.hpp>
 
 #include "cylinder.hpp"
 
 int main() {
-  auto study = gamut::create("refinement.gamut", "example refinement", "changing", "run");
-  study.declare_coordinates("m", 2);
-  study.declare_parameter("cells_round", "design", "1");
-  study.declare_scalar("cp_min", "1");
-  study.declare_field("cp", "cell", "1");
+  auto refinement = gamut::create_study("refinement.gamut");
+  refinement.set("source", "example refinement");
+  refinement.input("cells_round", {{"units", "1"}, {"role", "design"}});
+  refinement.result("cp_min", "1");
+  refinement.result("cp", {{"units", "1"}, {"at", "cell"}});
+  refinement.mesh("mesh", {{"units", "m"}, {"varies", "mesh"}});
   for (const int n : {24, 48, 96}) {
-    const Ring g = ring(n, n / 4);
-    std::vector<double> t, r;                       // each cell's centre, in polar coordinates
-    for (size_t c = 0; c + 1 < g.cells.offsets.size(); ++c) {
+    const gamut::Mesh mesh = ring(n, n / 4).mesh;
+    std::vector<double> t, r;                       // each cell's center, in polar coordinates
+    for (int64_t c = 0; c < mesh.n_cells(); ++c) {
       double x = 0, y = 0;
-      for (int64_t k = g.cells.offsets[c]; k < g.cells.offsets[c + 1]; ++k) {
-        x += g.points[2 * g.cells.connectivity[k]];
-        y += g.points[2 * g.cells.connectivity[k] + 1];
+      for (int64_t k = 4 * c; k < 4 * c + 4; ++k) {  // four nodes per quad
+        x += mesh.points[2 * mesh.cell_connectivity[k]] / 4;
+        y += mesh.points[2 * mesh.cell_connectivity[k] + 1] / 4;
       }
-      t.push_back(std::atan2(y / 4, x / 4));
-      r.push_back(std::hypot(x / 4, y / 4));
+      t.push_back(std::atan2(y, x));
+      r.push_back(std::hypot(x, y));
     }
     const std::vector<double> cp = pressure(t, r);
-    study.add_run({{"cells_round", double(n)}, {"cp_min", *std::min_element(cp.begin(), cp.end())}},
-                  {{"cp", cp}}, gamut::Geometry{g.points, g.cells, {}});
+    refinement.add_run({{"cells_round", n}, {"cp_min", *std::min_element(cp.begin(), cp.end())}, {"cp", cp}}, mesh);
   }
-  study.close();
+  refinement.close();
 
-  study = gamut::open("refinement.gamut");
-  const std::vector<double> rounds = study.get_parameter<double>("cells_round");
-  for (int64_t row = 0; row < study.row_count(); ++row) {
-    const gamut::Cells cells = study.get_cells(row);
-    const std::vector<double> cp = study.get_field("cp", {row}).values;
-    std::printf("%g cells round: %lld nodes, %zu cells, lowest cell cp %.3f\n", rounds[size_t(row)],
-                (long long)study.get_points(row).shape[0], cells.types.size(),
-                *std::min_element(cp.begin(), cp.end()));
+  const auto study = gamut::open_study("refinement.gamut");
+  const auto rounds = study.values("cells_round");
+  for (int64_t row = 0; row < study.n_rows(); ++row) {
+    const gamut::Mesh mesh = study.mesh("", gamut::row(row));
+    const auto cp = mesh.cell_data.at("cp").as<double>();
+    std::printf("%g cells round: %lld nodes, %lld cells, lowest cell cp %.3f\n", rounds[row],
+                (long long)mesh.n_points(), (long long)mesh.n_cells(), *std::min_element(cp.begin(), cp.end()));
   }
 }

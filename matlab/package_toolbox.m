@@ -2,8 +2,8 @@ function package_toolbox(output)
 %PACKAGE_TOOLBOX Packages the gateways built here as the Gamut toolbox.
 %   package_toolbox('Gamut.mltbx')
 %
-%   The toolbox holds the gamut package (gamut/1) and the gamutexchange
-%   package (gamut/2), and for each platform built in this folder both
+%   The toolbox holds the gamut package, for studies, and the gamutexchange
+%   package, for models, predictions and the rest of gamut/2, and for each platform built in this folder both
 %   gateways (gamut_mex and gamutexchange_mex, .mexa64, .mexmaca64, .mexw64)
 %   with the one core library they share beside them, so installing it
 %   needs no compiler; and the licenses of HDF5 and zlib, which the core
@@ -66,8 +66,9 @@ opts.Description = ['Gamut is a file format for parametric simulation studies: t
     'results and status, and, when the runs have a mesh, the mesh and every field on ' ...
     'it, all with units. MATLAB, Python, Julia and C++ read and write it with the same ' ...
     'calls. The toolbox carries the compiled library, so it needs no compiler. Start ' ...
-    'with gamut.create and gamut.open; help gamut.Study lists what a study can do. ' ...
-    'gamutexchange.newStudy and gamutexchange.openStudy write and read gamut/2 studies.'];
+    'with gamut.create and gamut.open, which write and read studies of gamut/1 and ' ...
+    'gamut/2; help gamut.OpenStudy and gamut.NewStudy list what a study can do. The ' ...
+    'gamutexchange package has models, predictions and revisions of gamut/2.'];
 opts.ToolboxMatlabPath = stage;
 opts.ToolboxGettingStartedGuide = fullfile(stage, 'doc', 'GettingStarted.m');
 opts.MinimumMatlabRelease = ['R' version('-release')];

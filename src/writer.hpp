@@ -3,6 +3,7 @@
 #ifndef GAMUT_CORE_WRITER_HPP
 #define GAMUT_CORE_WRITER_HPP
 
+#include <chrono>
 #include <cstdint>
 #include <map>
 #include <memory>
@@ -163,6 +164,10 @@ class Writer {
   // the copy an append was writing, and the error says which.  Every later
   // call but abandon repeats that error.
   void flush();
+  // Puts the runs of a new file on the disk, so that a program that is stopped leaves those
+  // it had.  Where that takes long, as with a thousand results, runs that follow each other
+  // at once share it: it takes a tenth of the time at most.
+  void keep();
   void close();
   // A fingerprint of a geometry as it would be stored: points at the
   // coordinates' dtype, cells, mesh labels.
@@ -245,6 +250,9 @@ class Writer {
   std::unique_ptr<File> file_;
   std::string path_;
   std::unique_ptr<AppendSession> session_;   // appending: the copy written
+  std::chrono::steady_clock::time_point kept_;       // when keep last put the runs on the disk
+  std::chrono::steady_clock::duration keeping_{0};   // and how long that took
+  bool unfinished_ = false;   // the file says so (spec section 11.6)
   bool added_ = false;   // appending: whether anything was, so that the copy is worth keeping
   bool finished_ = false;                    // appending: the copy is complete
   Schema schema_;

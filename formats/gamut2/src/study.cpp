@@ -3537,6 +3537,24 @@ void check_catalog_bytes_with(const Study& study, const CatalogCounts& c, const 
                        catalog_bytes(c.instances, c.sites, c.selectors, c.dimensions), path);
 }
 
+Before::Before(const Study& study)
+    : supports_(study.supports.size()), axes_(study.axes.size()), quantities_(study.quantities.size()),
+      correspondences_(study.correspondences.size()), labels_(study.labels.size()),
+      mesh_labels_(study.mesh_labels.size()), spool_(study.spool), kept_(spool_ ? spool_->kept() : 0) {}
+
+void Before::restore(Study& study) const {
+  const auto back = [](auto& items, std::size_t n) {
+    if (items.size() > n) items.erase(items.begin() + static_cast<std::ptrdiff_t>(n), items.end());
+  };
+  back(study.supports, supports_);
+  back(study.axes, axes_);
+  back(study.quantities, quantities_);
+  back(study.correspondences, correspondences_);
+  back(study.labels, labels_);
+  back(study.mesh_labels, mesh_labels_);
+  if (spool_ != nullptr) spool_->take_back(kept_);
+}
+
 // The values of a quantity on their way into the study's file.
 struct QuantitySupply::Spooled {
   std::shared_ptr<Spool> spool;

@@ -78,8 +78,9 @@ void check_displays(const Study& base, const Study& batch, std::vector<std::stri
       const Shown& base_has = named(mine, x.name)->shown;
       const auto kept = [&](const std::string& given, const std::string& has, const char* what) {
         need(given.empty() || given == has, "R2",
-             path_of(x.name) + " has another " + what + " in the batch than in the base, which the "
-                               "revision would drop",
+             path_of(x.name) + (has.empty() ? std::string(" has a ") + what + " in the batch and none in the base"
+                                            : std::string(" has another ") + what + " in the batch than in the base") +
+                 ", which the revision would drop",
              path_of(x.name));
       };
       kept(x.shown.name, base_has.name, "long name");
@@ -237,10 +238,12 @@ void append_mesh_codes(MeshLabel& out, const Array<std::int64_t>& in, const Supp
 
 }  // namespace
 
-Study compose_revision(const Study& base, const Study& batch, std::int64_t revision,
+Study compose_revision(const Study& of, const Study& added, std::int64_t revision,
                        Version version, std::vector<std::string>* told) {
-  validate(base);
-  validate(batch);
+  validate(of);
+  validate(added);
+  Study base = of, batch = added;
+  reconcile(base, batch);
   // A prediction's rows are those it was made for (SPEC.md section 8).
   need(!base.attribution && !batch.attribution, "P7",
        "a prediction is not revised; its rows and quantities are fixed by its attribution",
@@ -337,6 +340,7 @@ Study compose_revision(const Study& base, const Study& batch, std::int64_t revis
     const Support& in = *batch.find_support(l.support);
     if (!in.changing()) continue;
     append_mesh_codes(l, batch.find_mesh_label(l.name)->codes, in, plans.at(l.support));
+    l.categories = batch.find_mesh_label(l.name)->categories;   // the base's, then new ones
   }
   // The batch's codes, each already a position in the one dictionary both
   // share, after the base's; counted with the rows above.

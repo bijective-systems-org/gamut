@@ -7,12 +7,14 @@
 // and C++ examples are the same program and print the same lines.
 //
 //   cargo run --example combining      (in rust/, with GAMUT_LIB_DIR set)
+use gamut::study;
 
 fn sweep(path: &str, machs: &[f64]) -> Result<(), gamut::Error> {
-    let mut study = gamut::create(path, "example sweep", "", "")?;
-    study.declare_parameter("mach", "condition", "1")?;
-    study.declare_label("status", "status", &["converged", "failed"])?;
-    study.declare_scalar("cd", "1")?;
+    let mut study = study::create(path, "gamut/1")?;
+    study.set("source", "example sweep")?;
+    study.input("mach", &[("units", "1".into()), ("role", "condition".into())])?;
+    study.label("status", &[("role", "status".into()), ("categories", ["converged", "failed"].into())])?;
+    study.result("cd", "1")?;
     for &mach in machs {
         let excess = (mach - 0.7).max(0.0);
         let status = if mach > 0.85 { "failed" } else { "converged" };
@@ -31,12 +33,11 @@ fn main() -> Result<(), gamut::Error> {
     gamut::extract("monday.gamut", "converged.gamut", good)?;
     gamut::write_copy("converged.gamut", "converged_copy.gamut")?;
 
-    let (study, copy) = (gamut::open("converged.gamut")?, gamut::open("converged_copy.gamut")?);
-    let ids = study.get_row_ids(..)?;
-    let machs: Vec<f64> = study.get_parameter("mach", ..)?;
+    let (study, copy) = (study::open("converged.gamut")?, study::open("converged_copy.gamut")?);
+    let (ids, machs) = (study.row_ids()?, study.values::<f64>("mach", ..)?.values);
     println!("kept ids:{} at mach{}", ids.iter().map(|id| format!(" {id}")).collect::<String>(),
              machs.iter().map(|m| format!(" {m}")).collect::<String>());
-    let same = study.describe("")?["file_id"] == copy.describe("")?["file_id"];
+    let same = study.describe("")?.file_id == copy.describe("")?.file_id;
     println!("same file id after the rewrite: {}", if same { "yes" } else { "no" });
     println!("valid: {}", if gamut::validate("converged.gamut")?.ok { "yes" } else { "no" });
     Ok(())

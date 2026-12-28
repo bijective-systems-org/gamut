@@ -2,32 +2,33 @@
 // as examples/_cylinder.py.
 use std::f64::consts::PI;
 
+use gamut::study::Mesh;
+
 pub struct Ring {
-    pub points: Vec<f64>,   // nodes x 2, around each ring first
-    pub cells: gamut::Cells, // VTK quadrilaterals
-    pub t: Vec<f64>,        // each node's polar coordinates
+    pub mesh: Mesh,  // VTK quadrilaterals, their nodes around each ring first
+    pub t: Vec<f64>, // each node's polar coordinates
     pub r: Vec<f64>,
 }
 
 pub fn ring(n_theta: usize, n_r: usize, radius: f64) -> Ring {
     let outer: f64 = 6.0;
-    let mut g = Ring { points: Vec::new(), cells: gamut::Cells { offsets: vec![0], ..Default::default() },
-                       t: Vec::new(), r: Vec::new() };
+    let mesh = Mesh { dimensions: 2, cell_offsets: vec![0], ..Default::default() };
+    let mut g = Ring { mesh, t: Vec::new(), r: Vec::new() };
     for j in 0..n_r {
         for i in 0..n_theta {
             let (t, r) = (2.0 * PI * i as f64 / n_theta as f64, radius * outer.powf(j as f64 / (n_r - 1) as f64));
             g.t.push(t);
             g.r.push(r);
-            g.points.extend([r * t.cos(), r * t.sin()]);
+            g.mesh.points.extend([r * t.cos(), r * t.sin()]);
         }
     }
     for j in 0..n_r as i64 - 1 {
         for i in 0..n_theta as i64 {
             let n = n_theta as i64;
             let (a, b) = (j * n + i, j * n + (i + 1) % n);
-            g.cells.types.push(9);
-            g.cells.connectivity.extend([a, b, b + n, a + n]);
-            g.cells.offsets.push(g.cells.connectivity.len() as i64);
+            g.mesh.celltypes.push(9);
+            g.mesh.cell_connectivity.extend([a, b, b + n, a + n]);
+            g.mesh.cell_offsets.push(g.mesh.cell_connectivity.len() as i64);
         }
     }
     g

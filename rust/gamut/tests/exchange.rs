@@ -52,15 +52,6 @@ fn refused<T>(result: gamut::Result<T>) -> String {
     }
 }
 
-// Says of a quantity that is there already that it is a result.
-fn declare_result(s: &mut Study, name: &str) {
-    let name = std::ffi::CString::new(name).unwrap();
-    let status = unsafe {
-        gamut_sys::exchange::gamut_exchange_declare_result(s.handle_mut(), name.as_ptr(), 1, std::ptr::null_mut())
-    };
-    assert_eq!(status, 0);
-}
-
 fn is_result(s: &StudyView, name: &str) -> bool {
     OpenStudy::of(s).unwrap().describe(name).unwrap().role.as_deref() == Some("result")
 }
@@ -131,17 +122,17 @@ fn a_study_reads_back_exactly() {
         s.set_text("note", None).unwrap();
         s.set_rows(&rows).unwrap();
         s.quantity("speed", "m/s").add(&[3], &speed).unwrap();
-        declare_result(&mut s, "speed");
         s.declare_input("speed", Some("condition"), Some((0.0, 10.0)))
             .unwrap();
-        s.quantity("drag", "N")
-            .add_with_reasons(
-                &[3],
-                &[1.25, f64::NAN, 1.5],
+        NewStudy::of(&mut s)
+            .unwrap()
+            .add_quantity(
+                "drag",
+                &[("units", "N".into()), ("role", "result".into())],
+                &vec![1.25, f64::NAN, 1.5].into(),
                 &[Reason::Present, Reason::Withheld, Reason::Present],
             )
             .unwrap();
-        declare_result(&mut s, "drag");
         s.quantity("count", "1").add(&[3], &counts).unwrap();
         s.add_support("face", "m", 2, &[3, 9, 11], &[0.0, 0.0, 1.0, 0.0, 0.0, 1.0])
             .unwrap();
@@ -1209,17 +1200,11 @@ fn a_request_carries_cells_and_categories() {
     );
     assert_eq!(model.operations()[0].inputs, ["solver", "load"]);
 
-    // Matched exactly, never by counts: the same codes in another width, or
-    // as many cells with other IDs.
-    assert_eq!(
-        refused(model.prepare_request(
-            &plate_query(&plate_cells(), &[1i32, 0, 0]),
-            &[7],
-            "plate-stress",
-            1
-        )),
-        "P2"
-    );
+    // Categories are matched by name, whatever the width of their codes; cells
+    // exactly, never by their count.
+    model
+        .prepare_request(&plate_query(&plate_cells(), &[1i32, 0, 0]), &[7], "plate-stress", 1)
+        .unwrap();
     let renumbered = Cells {
         ids: vec![7, 4],
         ..plate_cells()
@@ -2345,11 +2330,6 @@ fn version_3_1() {
             .add(&[2], &[10.0, 12.0])
             .unwrap();
         s.set_long_name("lift_to_drag", Some("L/D")).unwrap();
-        assert_eq!(
-            s.long_name("lift_to_drag").unwrap().as_deref(),
-            Some("L/D")
-        );
-        assert_eq!(s.long_name("status").unwrap(), None);
         s.set_description("lift_to_drag", Some("trimmed, \u{3b1} positive nose up\n"))
             .unwrap();
         let part = |k: usize| [&triangle, &pair][k].clone();
@@ -2384,7 +2364,6 @@ fn version_3_1() {
     let mut s = exchange::open(&path).unwrap();
     assert!(!s.checked().unwrap());
     assert_eq!(s.text("format_version").unwrap().as_deref(), Some("3.1"));
-    assert_eq!(s.row_instances("mesh", &[9, 5]).unwrap(), [20, 30]);
     {
         let view = OpenStudy::of(&s).unwrap();
         assert_eq!(view.mesh("mesh", study::shape_id(20)).unwrap(), triangle);
@@ -2439,11 +2418,14 @@ fn version_3_1() {
         ..
     } = s.add_results(&late, 2, &second, &how, &plain).unwrap();
     assert_eq!((values, repeated, compared), (2, 2, 0));
-    assert_eq!(
-        s.description("lift_to_drag").unwrap().as_deref(),
-        Some("trimmed, \u{3b1} positive nose up\n")
-    );
-    assert_eq!(s.description("status").unwrap(), None);
+    {
+        let view = OpenStudy::of(&s).unwrap();
+        let ratio = view.describe("lift_to_drag").unwrap();
+        assert_eq!(ratio.long_name.as_deref(), Some("L/D"));
+        assert_eq!(ratio.description.as_deref(), Some("trimmed, \u{3b1} positive nose up\n"));
+        let status = view.describe("status").unwrap();
+        assert_eq!((status.long_name, status.description), (None, None));
+    }
     let two = exchange::open(&second).unwrap();
     let p = two.changing_block::<f32>("p", "mesh", &[9], &[]).unwrap();
     assert_eq!(p.block.values, [2.0, 33.0, 4.0]);

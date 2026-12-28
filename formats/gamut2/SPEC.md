@@ -765,14 +765,14 @@ Use `gamut_exchange_add_typed_quantity` for a whole row or node quantity.
 A support name always declares a node field in this call. Supply a
 cell field whole with `gamut_exchange_add_cell_quantity` (section 2.10).
 
-Row, node and cell quantities of any element type can be supplied in
-consecutive blocks (`gamut_exchange_begin_typed_quantity`). The core holds
+A row or node quantity of float64 values can be supplied in consecutive
+blocks as below. The core holds
 the result in memory and publishes the same file layout as a single array
 write. A study begun with `gamut_exchange_new_at` puts the blocks into its
-file instead and can be larger than memory. The instances of a moving or
-changing support can be supplied one at a time in the same way
-(`gamut_exchange_begin_moving_support` and
-`gamut_exchange_begin_changing_support`).
+file instead and can be larger than memory. A quantity of any element type
+or association, and the instances of a moving or changing support, are supplied
+in parts with the calls of `gamut/study.h` (`gamut_writer_begin_quantity` and
+`gamut_writer_begin_mesh`), which take such a study too (`gamut_writer_of`).
 
 1. `gamut_exchange_begin_quantity` checks the name, units, support, axes
    and shape, then returns the number of values required. The limits of
@@ -995,9 +995,9 @@ between two shapes.
 A moving support remains the choice for geometries that are given exactly,
 above all when several rows share one.
 
-In C, add the support with `gamut_exchange_add_position_field_support` and
-its fields with their components in any order. They are needed when the study
-is written. `gamut_exchange_row_positions` gives the positions of a row and
+In C, add the support with `gamut_writer_begin_mesh` of `gamut/study.h`, whose
+entry `positions` names the vector, and its fields after it. They are needed when the study
+is written. `gamut_study_mesh` gives the positions of a row and
 refuses a row with a missing one. The calls for fixed, moving and changing
 geometry refuse this kind.
 
@@ -1752,20 +1752,20 @@ version ids of section 2.4.1.
 - For either catalog keep each base selector and resolve each batch
   selector by instance ID in the combined catalog. On a changing support
   recompute row offsets in the combined row order.
-- Row labels keep their roles, except as said above, code widths and ordered dictionaries. Append
-  each batch code in the same order as the corresponding row ID. **3.1** One
-  dictionary may also be the beginning of the other, so that every code means
-  the same in both. Both inputs can
-  be unmarked. The revision then has the longer dictionary, and is marked
-  when the unmarked rules do not allow it. Codes of the base keep their
-  meaning. This holds for group labels too.
+- Row labels keep their roles, except as said above. Their categories are matched by
+  name, and never by their codes. The revision has the base's dictionary and then the categories that only the batch
+  has, in the batch's order, so every code of the base keeps its meaning. Append each batch
+  row's category as its code there, in the order of the row IDs, stored as wide as the
+  base's codes. The revision is marked when the unmarked rules do not allow its
+  dictionary. This holds for group labels too.
 - **3.1** Long names and descriptions are the base's. A batch gives none for
   an object, or the same one. So is the producer's order. Both studies must declare the same group references,
   including absence.
-- Mesh labels must match in name, association, support, code width and
-  ordered dictionary, including absence. Require the same code at each
-  site or cell ID within a shared geometry. Keep the base order and
-  append codes only for new instances of changing supports.
+- Mesh labels must match in name, association and support, and have a dictionary in both or in
+  neither. Match categories as those of row labels. Require the same category, or without a dictionary the same
+  code, at each site or cell ID within a shared geometry. Keep the base order and
+  append codes only for new instances of changing supports. Codes without a
+  dictionary are int64 in the revision where either input has them so.
 - Each constant retains one value. Require identical units, type and
   value bits, including the sign of zero. For every quantity, require the
   same input role, and bounds in both or in neither. **3.1** The bounds can
@@ -1775,6 +1775,8 @@ version ids of section 2.4.1.
   (R3), since nobody declared the gap. Require identical result relationships, including optional attributes. Keep the same vector
   name and direction on each component in the base and batch. Both
   sides must agree on the presence and value of `gamut_round_bits` (R3).
+- A quantity has one element type in both. Where one of the two has no value at all, only reasons
+  why, and both types are floating-point, the revision has the type of the other.
 - Row-dependent quantities retain the base's values followed by the
   batch's values for its rows. For each row, align node quantities
   by site ID and cell quantities by cell ID independently. Move the
@@ -1806,7 +1808,7 @@ Each input is first a valid study (section 2), and so is the result.
 |---|---|
 | R1 | `r` not greater than the base's revision; a base with `computed_from_version_id` (section 6.4) |
 | R2 | a batch whose marking is not the base's (both absent, or byte for byte equal); a batch with a note, keyed notes or description, or with a long name or description other than the base's, which the revision would drop; a batch with `computed_from_version_id` (section 6.4) |
-| R3 | conflicting label declarations, except row label categories that one of the two has after all those of the other, mesh codes at the same ID or group references (including group links that differ or appear on only one side for a moving or changing support), a support, axis, quantity, row label, mesh label or correspondence in one input and not the other; a support of another kind, coordinate count or units, different site IDs on a fixed or moving support or within a shared instance, different positions on a fixed support or within a shared instance, different cell IDs, types or ordered sequences of site IDs on a fixed or moving support or in a shared instance, disagreement on cell presence; an axis of the other kind, with other units, or with other coordinates or labels, or the same in another order; a quantity with another input declaration (except bounds that differ as section 6.1 allows), precision declaration, element type, units, another association, on another support, or with other fixed axes or the same in another order; a correspondence between other supports, in the other direction, or with another set of pairs of site IDs |
+| R3 | conflicting label declarations, another category or mesh code at the same ID, or group references (including group links that differ or appear on only one side for a moving or changing support), a support, axis, quantity, row label, mesh label or correspondence in one input and not the other; a support of another kind, coordinate count or units, different site IDs on a fixed or moving support or within a shared instance, different positions on a fixed support or within a shared instance, different cell IDs, types or ordered sequences of site IDs on a fixed or moving support or in a shared instance, disagreement on cell presence; an axis of the other kind, with other units, or with other coordinates or labels, or the same in another order; a quantity with another input declaration (except bounds that differ as section 6.1 allows), precision declaration, element type (except as section 6.1 allows), units, another association, on another support, or with other fixed axes or the same in another order; a correspondence between other supports, in the other direction, or with another set of pairs of site IDs |
 | R4 | a batch with no rows; a batch row ID that is a row of the base |
 
 The batch may list a support's sites, and a correspondence's pairs, in any
@@ -1896,8 +1898,8 @@ cannot show it: two studies of the same design have them too.
   3.0, which has no version ids. This library reports an id that the base does not have at all.
 
 **What must agree** (R3). Everything that both files hold is compared as
-section 6.1 compares it, with three differences. The dictionary of a row label is
-that of the base or its beginning. Every instance of a shared support is one of the base. The
+section 6.1 compares it, with three differences. A row of the results file has no category that
+the base's row label lacks, except of the role `status`. Every instance of a shared support is one of the base. The
 bounds of an input are the base's or narrower ones, since the base's can have
 grown. Either file can hold objects that the other lacks.
 Values of row inputs, constants and row labels, except a label of role
@@ -1945,8 +1947,7 @@ are all 0 in the end is left out. The caller can also change, by category,
 the status label of rows of the results file. Nothing else changes.
 
 Where only one of the two describes an object that both hold, its description covers
-the values of both afterwards. This library reports a description that only the
-results have.
+the values of both afterwards. This library reports that.
 
 The operation reports how many declared inputs, and row labels of other roles than
 `status` and `result`, both files hold. With none, no declared input shows that a result is in its row. It also reports the category that the base's status label gives each
@@ -2203,10 +2204,9 @@ names another rule.
   relationship on it is not carried into the prediction, and this library reports that. Every
   value on the requested rows is present (P8). Missing values on other
   rows are ignored.
-- **Input labels.** The query row label has the contract's role, code
-  width and ordered categories, whichever form holds them (section 2.5.7).
-  **3.1** One dictionary can also be the beginning of the other. A requested row
-  has a category that the contract has. The role `categorical` in the one agrees with
+- **Input labels.** The query row label has the contract's role. Its categories are matched by name,
+  whatever their order, code width or form (section 2.5.7). A requested row
+  has a category that the contract has, and the request has the contract's code for it. The role `categorical` in the one agrees with
   `design` and `condition` in the other, and the role `result` in the query with each of
   them: what one model finds another can take.
 - **Supports.** Each support of a field input has the contract's kind in the
@@ -2224,7 +2224,7 @@ names another rule.
 - **Axes.** Each fixed axis of an input has the contract's kind, units and
   number of positions. Coordinates compare by numeric equality, with
   positive and negative zero equal. Labels compare byte for byte, in order.
-- **Nothing is realigned.** Sites, cells, axis positions and categories
+- **Nothing else is realigned.** Sites, cells and axis positions
   are matched in stored order, never by value or extent.
 
 The query as a whole is a valid study (section 4.1). The request ignores
@@ -2240,8 +2240,10 @@ or another support or axis of a result, the answers would be for something else
 than the query says. This library refuses the request (P2), and the caller can ask
 for the contract's. It reports, and on request refuses, what a person
 should look at: inputs outside the contract's bounds, declared inputs and
-constants of the query that the contract does not know, reference shapes and
-descriptions that differ, those of the results' supports and axes included, and what the caller asked to pass over. It also reports the status of the requested rows.
+constants of the query that the contract does not know, constants of the contract that the query
+does not state, a standard deviation, quantile or derivative that the query gives of an input, reference shapes and
+descriptions that differ, those of the results' supports and axes included, and what the caller asked to pass over. It also reports, and never refuses, the status of the requested rows and inputs
+that are results in the query, since what one model computes another can take.
 
 Each selected input has the contract's declaration, including a row input's
 role and bounds, and the query's values for the requested rows, with

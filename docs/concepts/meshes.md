@@ -1,8 +1,8 @@
 # Meshes and fields
 
-A study's results are scalars, one number per run, and fields, one number
-per node or per cell of a mesh in every run. A file has one of three
-types, read from what it holds and never declared:
+A result has one value per run, or it is a field, with one value per node
+or per cell of a mesh in every run. A `gamut/1` file has one of three types,
+read from what it holds:
 
 | Type | The file has | What it allows |
 |---|---|---|
@@ -21,17 +21,29 @@ it asks for.
 
 ```console
 $ gamut info cylinder.gamut
-cylinder.gamut: shared mesh, 9 runs
-  mesh        576 nodes, 528 cells, fixed
-  parameters  gamma [m2 s-1] 0 to 4
-  fields      cp [1] at nodes
-  zones       surface: field, wall
-  file        ... kB
+Study 'cylinder.gamut' (gamut/1)
+  rows         9, IDs 0, 1, 2, 3, ...
+  inputs       gamma    m2 s-1  one per row, design; values 0 to 4
+  results      cp       1       at the nodes of the mesh
+  meshes       mesh     m       the same in every row, 576 points, 528 cells
+  mesh labels  surface          at the nodes of the mesh: field and wall
+  source       example sweep
+  file         ... kB
 ```
 
-The connectivity and the mesh labels never change in a shared mesh. The
-coordinates may, stored as often as they change, which the mesh declares
-as `per`:
+The cells and the mesh labels never change in a shared mesh. The points may
+move. A mesh is declared with the way it varies:
+
+| `varies` | Each run has | For |
+|---|---|---|
+| left out | the same points and cells | a sweep of conditions on one mesh |
+| `"points"` | the same cells, its own points | a family of shapes meshed with one topology, or a mesh that deforms |
+| `"mesh"` | a mesh of its own | shapes meshed separately, a refinement study |
+
+Several runs can have the same moved shape. `gamut/2` stores such a shape
+once when the runs name it by `shape_id`. In a `gamut/1` file the attribute
+`per` says how often the points are stored, and the
+[earlier form of `create`](../guide/03-geometry-families.md) sets it:
 
 | `per` | The coordinates | For |
 |---|---|---|
@@ -52,16 +64,16 @@ studies combined, can be checked to share a mesh.
 A mesh label is an integer per node or per cell that describes the mesh:
 a zone, a boundary patch, a material, a CAD face. Like a run label it can
 name a table of names, `field` and `wall` for the cylinder above, and
-reads take those names. A boundary condition is a cell label on boundary
-faces, with its values as parameters or as fields on those faces.
+`values` gives those names. A boundary condition is a cell label on boundary
+faces, with its values as inputs or as fields on those faces.
 
 ## Fields
 
-A field lives at the nodes or at the cells, as it was declared, and has
-one component. A vector is one field per component, and the components
-say they belong together: `u`, `v` with `vector = velocity` and `axis`
-`x`, `y`. Tools use that to draw arrows and compute magnitudes. A field
-stores its values at the precision it was given, float32 or float64.
+A field lives at the nodes or at the cells, as it was declared. A vector is
+stored as one field per component: `velocity_x`, `velocity_y`, `velocity_z`.
+Declared with `"vector": ["x", "y", "z"]`, it is given and read as one array
+with a column per direction. A field stores its values at the precision it
+was given, float32 or float64.
 
 ## The changing mesh
 
@@ -77,7 +89,7 @@ produces.
 
 ## Time
 
-A transient run is several rows, one per saved time. Time is a parameter
+A transient run is several rows, one per saved time. Time is an input
 with the role `time`, and a group label names the run each row belongs
 to, so a viewer can animate one run and a trainer can hold out whole
 runs. Runs may differ in length and in when they save.
@@ -86,7 +98,7 @@ runs. Runs may differ in length and in when they save.
 
 A result may describe another result, named in its `of`: a standard
 deviation, a quantile at a stated probability, or a derivative with
-respect to a parameter or to node position (an adjoint sensitivity).
+respect to an input or, in `gamut/1`, to node position (an adjoint sensitivity).
 Tools find these by the declaration rather than by name: a viewer draws
 error bars from a standard deviation, and a surrogate takes derivatives
 as extra training data.
@@ -96,6 +108,11 @@ examples [3](../guide/03-geometry-families.md) to
 [6](../guide/06-uncertainty-and-gradients.md) cover families, changing
 meshes, time and uncertainty.
 
-In `gamut/2` a support takes the place of a mesh. It can be fixed, moving
-or changing, and a study is read whole
-([exchanging studies](../guide/exchange.md)).
+## Meshes in gamut/2
+
+A `gamut/2` study can have several meshes in one run, each with its name.
+The points and cells can have numbers of their own, `point_ids` and
+`cell_ids`. A mesh without cells is a set of points, such as probes. The
+points themselves can be a result, with an uncertainty, when a model computes
+them. Its specification and `gamut.exchange` say *support* for a mesh and
+*site* for a node.

@@ -55,7 +55,6 @@ except ImportError:                               # loaded by path, for an examp
 FORMAT = "gamut/2"
 NAME_SIZE = 256  # GAMUT_EXCHANGE_NAME_SIZE
 LONG_NAME_SIZE = 1025  # GAMUT_EXCHANGE_LONG_NAME_SIZE
-DESCRIPTION_SIZE = 4097  # GAMUT_EXCHANGE_DESCRIPTION_SIZE
 TEXT_SIZE = 65536  # GAMUT_EXCHANGE_TEXT_SIZE
 SUPPORTS, QUANTITIES, CORRESPONDENCES, AXES, ROW_LABELS, MESH_LABELS = 1, 2, 3, 4, 5, 6
 # GAMUT_EXCHANGE_PRESENT, _NOT_OBSERVED, _FAILED, _WITHHELD, _UNSPECIFIED
@@ -309,8 +308,6 @@ _SIGNATURES = {
     "gamut_exchange_get_generalisation_group": (C.c_int, [_H, _INTP, _BUF, _SZ, _ERR]),
     "gamut_exchange_set_run_group": (C.c_int, [_H, _S, _S, _ERR]),
     "gamut_exchange_quantity_run_group": (C.c_int, [_H, _I64, _INTP, _BUF, _SZ, _ERR]),
-    "gamut_exchange_declare_result": (C.c_int, [_H, _S, C.c_int, _ERR]),
-    "gamut_exchange_quantity_is_result": (C.c_int, [_H, _I64, _INTP, _ERR]),
     "gamut_exchange_declare_input": (C.c_int, [_H, _S, _S, C.c_int, C.c_double, C.c_double, _ERR]),
     "gamut_exchange_quantity_input": (
         C.c_int, [_H, _I64, _INTP, _BUF, _SZ, _INTP, _F64P, _F64P, _ERR]),
@@ -363,11 +360,6 @@ _SIGNATURES = {
         C.c_int, [_H, _S, _I64P, _I64, _I64P, _I64, _U8P, _I64, _I64P, _I64, _I64P, _I64, _ERR]),
     "gamut_exchange_set_cells": (
         C.c_int, [_H, _S, _I64P, _I64, _U8P, _I64, _I64P, _I64, _I64P, _I64, _ERR]),
-    "gamut_exchange_add_position_field_support": (
-        C.c_int, [_H, _S, _S, _I64, _I64P, _I64, _F64P, _I64, _S, _ERR]),
-    "gamut_exchange_position_field_support": (
-        C.c_int, [_H, _I64, _I64, _BUF, _SZ, _I64P, _I64, _INTP, _F64P, _I64, _ERR]),
-    "gamut_exchange_row_positions": (C.c_int, [_H, _I64, _I64, _I64, _F64P, _I64, _ERR]),
     "gamut_exchange_add_moving_support": (
         C.c_int, [_H, _S, _S, _I64, _I64P, _I64, _I64P, _I64, _F64P, _I64, _I64P, _I64,
                   _S, _ERR]),
@@ -385,35 +377,14 @@ _SIGNATURES = {
     "gamut_exchange_add_results": (
         C.c_int, [_H, _H, _I64, _S, C.c_int, C.c_int, _I64P, _SP, _I64, _H, _I64P, _I64P,
                   _I64P, _ERR]),
-    "gamut_exchange_begin_moving_support": (
-        C.c_int, [_H, _S, _S, _I64, _I64P, _I64, _I64P, _I64, _I64P, _I64, _S, _ERR]),
-    "gamut_exchange_begin_changing_support": (
-        C.c_int, [_H, _S, _S, _I64, _I64P, _I64, _I64P, _I64, _I64P, _I64, _I64, _I64P, _I64, _S,
-                  _ERR]),
-    "gamut_exchange_write_instance": (
-        C.c_int, [_H, _I64, _I64P, _I64, _F64P, _I64, _I64P, _U8P, _I64, _I64P, _I64, _I64P, _I64,
-                  _ERR]),
-    "gamut_exchange_finish_support": (C.c_int, [_H, _ERR]),
-    "gamut_exchange_discard_support": (C.c_int, [_H, _ERR]),
-    "gamut_exchange_instance_info": (C.c_int, [_H, _I64, _I64, _I64P, _I64P, _I64P, _ERR]),
-    "gamut_exchange_instance": (
-        C.c_int, [_H, _I64, _I64, _I64, _I64P, _I64, _F64P, _I64, _I64P, _U8P, _I64, _I64P, _I64,
-                  _I64P, _I64, _ERR]),
-    "gamut_exchange_row_instances": (C.c_int, [_H, _I64, _I64P, _I64, _I64P, _I64, _ERR]),
     "gamut_exchange_repack": (C.c_int, [_S, _S, _SP, _I64, _H, _ERR]),
     "gamut_exchange_new_at": (C.c_int, [_S, _H, _HP, _ERR]),
-    "gamut_exchange_begin_typed_quantity": (
-        C.c_int, [_H, _S, _S, _S, _SP, _I64, C.c_int, C.c_int, _I64P, _ERR]),
-    "gamut_exchange_write_typed_values": (
-        C.c_int, [_H, _I64, C.c_int, C.c_void_p, _I64, _U8P, _I64, _ERR]),
     "gamut_exchange_finish_quantity": (C.c_int, [_H, _ERR]),
     "gamut_exchange_discard_quantity": (C.c_int, [_H, _ERR]),
     "gamut_exchange_validate": (C.c_int, [_H, _ERR]),
     "gamut_exchange_checked": (C.c_int, [_H, _INTP, _ERR]),
     "gamut_exchange_set_long_name": (C.c_int, [_H, _S, _S, _ERR]),
-    "gamut_exchange_long_name": (C.c_int, [_H, _S, _BUF, _SZ, _SZP, _INTP, _ERR]),
     "gamut_exchange_set_description": (C.c_int, [_H, _S, _S, _ERR]),
-    "gamut_exchange_description": (C.c_int, [_H, _S, _BUF, _SZ, _SZP, _INTP, _ERR]),
     "gamut_exchange_create_revision_with": (C.c_int, [_H, _H, _I64, _S, _H, _I64P, _ERR]),
     "gamut_exchange_count": (C.c_int, [_H, C.c_int, _I64P, _ERR]),
     "gamut_exchange_find": (C.c_int, [_H, C.c_int, _S, _I64P, _ERR]),
@@ -1037,10 +1008,6 @@ class Study(_Handle):
         self._call("gamut_exchange_set_long_name", _text(name, "name"),
                    _optional_text(long_name, "long name"))
 
-    def long_name(self, name: str) -> str | None:
-        """The name for people of `name`, or None."""
-        return self._shown("gamut_exchange_long_name", name, LONG_NAME_SIZE)
-
     def set_description(self, name: str, description: str | None) -> None:
         """What a support, axis, quantity, label or correspondence is, in words
         of at most 4096 bytes; None removes it. Say what its name and units leave
@@ -1048,15 +1015,6 @@ class Study(_Handle):
         what a mean or a standard deviation was taken over."""
         self._call("gamut_exchange_set_description", _text(name, "name"),
                    _optional_text(description, "description"))
-
-    def description(self, name: str) -> str | None:
-        """What `name` is, in the producer's words, or None."""
-        return self._shown("gamut_exchange_description", name, DESCRIPTION_SIZE)
-
-    def _shown(self, call: str, name: str, size: int) -> str | None:
-        shown, length, present = C.create_string_buffer(size), _SZ(), C.c_int()
-        self._call(call, _text(name, "name"), shown, size, C.byref(length), C.byref(present))
-        return shown.raw[: length.value].decode("utf-8") if present.value else None
 
     def validate(self) -> None:
         """Checks every rule for every value, also of a study larger than
@@ -1171,6 +1129,12 @@ class Study(_Handle):
         description. The rows are set first. Use `positions` for a shape that a model
         computes or takes, or one measured with an uncertainty."""
         self._columns().add_mesh(name, mesh, **words)
+
+    def add_label(self, name: str, values, **words) -> None:
+        """A label: a category for each row, as text, or with mesh and at one for each
+        node or cell, as `gamut.NewStudy.add_label` takes it, with the words role,
+        categories, mesh, at, long_name and description. The rows are set first."""
+        self._columns().add_label(name, values, **words)
 
     def _columns(self):
         from ._new import Added

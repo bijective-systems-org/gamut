@@ -49,7 +49,7 @@ const AttrSpec kRootAttrs = {
     {"format", Kind::S}, {"kind", Kind::S}, {"writer", Kind::S}, {"created", Kind::S},
     {"file_id", Kind::S}, {"title", Kind::S}, {"license", Kind::S}, {"references", Kind::S},
     {"source", Kind::S}, {"portion_marking", Kind::S}, {"generalisation_group", Kind::S},
-    {"trained_on", Kind::S}, {"evaluated_from", Kind::S}};
+    {"trained_on", Kind::S}, {"evaluated_from", Kind::S}, {kUnfinished, Kind::S}};
 const AttrSpec kParameterAttrs = {{"role", Kind::S}, {"units", Kind::S}, {"lower", Kind::F},
                                   {"upper", Kind::F}, {"run_group", Kind::S}};
 const AttrSpec kArrayAttrs = {{"role", Kind::S}, {"units", Kind::S}, {"lower", Kind::F},
@@ -571,6 +571,10 @@ void Validator::root_attrs() {
   kind_ = root.text("kind");
   if (kind_ != "data" && kind_ != "model") {
     add("E1", "", "kind must be data or model, and is \"" + kind_ + "\"");
+  }
+  if (!root.text(kUnfinished).empty()) {
+    add("W12", "", "the program that writes the file has not closed it. If it stopped, the file has the runs added until "
+                   "then, and the last ones can be missing");
   }
   for (const char* req : {"writer", "created", "file_id"}) {
     if (!root.has(req)) add("E2", "", std::string("the file needs the attribute ") + req);

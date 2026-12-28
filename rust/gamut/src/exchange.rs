@@ -52,7 +52,6 @@ use crate::{
 const NAME_SIZE: usize = x::GAMUT_EXCHANGE_NAME_SIZE as usize;
 const TEXT_SIZE: usize = x::GAMUT_EXCHANGE_TEXT_SIZE as usize;
 const LONG_NAME_SIZE: usize = x::GAMUT_EXCHANGE_LONG_NAME_SIZE as usize;
-const DESCRIPTION_SIZE: usize = x::GAMUT_EXCHANGE_DESCRIPTION_SIZE as usize;
 const CATEGORY_SIZE: usize = x::GAMUT_EXCHANGE_CATEGORY_SIZE as usize;
 
 // --- options -----------------------------------------------------------------
@@ -122,7 +121,7 @@ impl Options {
     }
 
     // As C takes them: NULL when none is set.
-    fn given(&self) -> Result<Given> {
+    pub(crate) fn given(&self) -> Result<Given> {
         let mut given = Given(ptr::null_mut());
         if !self.set.is_empty() {
             call(|e| unsafe { x::gamut_exchange_options_new(&mut given.0, e) })?;
@@ -137,7 +136,7 @@ impl Options {
     }
 }
 
-struct Given(*mut x::gamut_exchange_options);
+pub(crate) struct Given(pub(crate) *mut x::gamut_exchange_options);
 
 impl Drop for Given {
     fn drop(&mut self) {
@@ -457,6 +456,7 @@ pub struct Support {
 /// What varies between the rows of a support: nothing, the positions of
 /// its sites, or the sites themselves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum SupportKind {
     /// Read with [`StudyView::support`].
     Fixed,
@@ -464,7 +464,7 @@ pub enum SupportKind {
     Moving,
     /// Read with [`StudyView::catalog`].
     Changing,
-    /// The positions are fields. Read with [`StudyView::position_field_support`].
+    /// The positions are fields. Read with [`crate::study::OpenStudy::mesh`].
     PositionFields,
 }
 
@@ -790,45 +790,6 @@ impl StudyView {
         })?;
         buffer.truncate(length);
         Ok((present != 0).then(|| String::from_utf8_lossy(&buffer).into_owned()))
-    }
-
-    /// The name for people of a support, axis, quantity, label or
-    /// correspondence, when it has one.
-    pub fn long_name(&self, name: &str) -> Result<Option<String>> {
-        let name = c(name)?;
-        let mut buffer = vec![0u8; LONG_NAME_SIZE];
-        let (mut length, mut present) = (0, 0);
-        call(|e| unsafe {
-            x::gamut_exchange_long_name(
-                self.handle(),
-                name.as_ptr(),
-                buffer.as_mut_ptr().cast(),
-                buffer.len(),
-                &mut length,
-                &mut present,
-                e,
-            )
-        })?;
-        Ok((present != 0).then(|| string(&buffer)))
-    }
-
-    /// What an object is, in the producer's words.
-    pub fn description(&self, name: &str) -> Result<Option<String>> {
-        let name = c(name)?;
-        let mut buffer = vec![0u8; DESCRIPTION_SIZE];
-        let (mut length, mut present) = (0, 0);
-        call(|e| unsafe {
-            x::gamut_exchange_description(
-                self.handle(),
-                name.as_ptr(),
-                buffer.as_mut_ptr().cast(),
-                buffer.len(),
-                &mut length,
-                &mut present,
-                e,
-            )
-        })?;
-        Ok((present != 0).then(|| string(&buffer)))
     }
 
     /// Whether every value of the study has been checked.
@@ -1528,25 +1489,6 @@ impl StudyView {
             )
         })?;
         Ok(picked)
-    }
-
-    /// The instance ID that each of the rows has on a moving or changing
-    /// support.
-    pub fn row_instances(&self, support: &str, rows: &[i64]) -> Result<Vec<i64>> {
-        let index = self.find(Collection::Supports, support)?;
-        let mut instances = vec![0; rows.len()];
-        call(|e| unsafe {
-            x::gamut_exchange_row_instances(
-                self.handle(),
-                index,
-                rows.as_ptr(),
-                count(rows.len()),
-                out(&mut instances),
-                count(rows.len()),
-                e,
-            )
-        })?;
-        Ok(instances)
     }
 
     /// The cells of a changing support; none when it declares none.

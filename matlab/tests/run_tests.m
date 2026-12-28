@@ -2,7 +2,7 @@ function run_tests()
 % MATLAB tests of the Gamut wrapper over the shared core.  Run with
 %   matlab -batch "addpath('<abs>/matlab/tests'); run_tests"
 here = fileparts(mfilename('fullpath'));
-addpath(fileparts(here));
+addpath(fileparts(here), fullfile(fileparts(fileparts(here)), 'formats', 'gamut2', 'matlab'));   % both packages
 tmp = tempname; mkdir(tmp);
 cleanup = onCleanup(@() rmdir(tmp, 's'));
 failures = 0; checks = 0;
@@ -918,7 +918,8 @@ refuses(@() w.addRuns(struct('a', [1; 2], 'g', ["A"; missing])), 'gamut:E5', 'a 
 refuses(@() w.addRun(struct('a', 1, 'g', string(missing))), 'gamut:E5', 'one missing string label');
 w.addRun(struct('a', 1, 'g', "A"));
 w.abandon(true);
-for check = {@check_strings, @check_unset, @check_unicode, @check_tables, @check_saved}
+shared = @(tmp, ok, ~) check_shared_calls(tmp, ok);
+for check = {@check_strings, @check_unset, @check_unicode, @check_tables, @check_saved, shared}
     try
         check{1}(tmp, @ok, @refuses);
     catch err
@@ -1648,11 +1649,16 @@ old = cd(folder);
 restore = onCleanup(@() cd(old));
 copyfile(example, folder);
 [~, name] = fileparts(example);
-out = evalc(name);
+out = evalc('alone(name)');
 keep = getenv('EXAMPLE_OUTPUT');
 if ~isempty(keep)
     fid = fopen(fullfile(keep, [name '.txt']), 'w');
     fwrite(fid, out);
     fclose(fid);
 end
+end
+
+function alone(varargin)
+% The script's variables are its own, whatever it calls them.
+eval(varargin{1});
 end

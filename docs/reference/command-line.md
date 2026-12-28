@@ -13,18 +13,23 @@ examples (`polar.gamut`, `cylinder.gamut`) and the documents in
 
 ```console
 $ gamut info cylinder.gamut
-cylinder.gamut: shared mesh, 9 runs
-  mesh        576 nodes, 528 cells, fixed
-  parameters  gamma [m2 s-1] 0 to 4
-  fields      cp [1] at nodes
-  zones       surface: field, wall
-  file        ... kB
+Study 'cylinder.gamut' (gamut/1)
+  rows         9, IDs 0, 1, 2, 3, ...
+  inputs       gamma    m2 s-1  one per row, design; values 0 to 4
+  results      cp       1       at the nodes of the mesh
+  meshes       mesh     m       the same in every row, 576 points, 528 cells
+  mesh labels  surface          at the nodes of the mesh: field and wall
+  source       example sweep
+  file         ... kB
 $ gamut validate polar.gamut
 no errors, 3 warnings
   W2 status: 1 row is not converged (1 failed), the first row 17 (counting from 0); tools that train on the file may leave such rows out or refuse the file
   W3 cd: 1 value is missing or not finite, the first at row 17 (counting from 0)
   W3 cl: 1 value is missing or not finite, the first at row 17 (counting from 0)
 ```
+
+`info` prints what `print(study)` prints in Python, and more about the values and
+the file. For a program, use `--json`. The text can change between releases.
 
 For `gamut/1`, `validate` reports errors and warnings within the
 [limits](../security.md#the-limits) of what it reads. Warnings can
@@ -94,7 +99,8 @@ $ gamut append sweep.gamut second_entry.json
 appended 2 runs to sweep.gamut
 ```
 
-The declarations are those of `gamut.create` ([run tables](../guide/01-run-tables.md)).
+The document has the words of the [earlier form](earlier-calls.md) of
+`gamut.create`: inputs are `parameters`, and results `scalars` or `fields`.
 The document and the CSV are UTF-8, or UTF-16 with a byte order mark, as
 Windows PowerShell can write them. Each column is named once. A blank
 scalar is a missing value. A parameter declared `"dtype": "int64"`
@@ -142,7 +148,7 @@ version 3.1, and stops at the first error. `info` checks what such a study
 declares and other `gamut/2` files whole. Neither command evaluates a model.
 
 - `gamut info FILE --json` reports the file's `format`, `kind`,
-  identity, revision, metadata, supports, axes and quantities. Inspect
+  identity, revision, metadata, meshes (as `supports`), axes and quantities. Inspect
   `metadata.marking` if present. A model contract lists `operations`.
   A prediction names its model and query under `attribution`.
   `format_version` is `3.0` or `3.1`, and `validated` is false when only the
@@ -162,8 +168,9 @@ declares and other `gamut/2` files whole. Neither command evaluates a model.
   one you know to be complete. With `--json` it returns `file`, `output` and
   `bytes`.
 
-Use the [exchange interface](../guide/exchange.md) to read individual
-values or create a study, model contract or prediction.
+To read values or create a study, use [`gamut.open` and
+`gamut.create`](python.md). Model contracts and predictions have
+[calls of their own](../guide/exchange.md).
 
 ### Move an existing file
 

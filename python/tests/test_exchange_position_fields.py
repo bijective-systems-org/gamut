@@ -128,7 +128,9 @@ def flow_model(path, reference=FLAT):
 def test_a_predicted_shape_is_the_input_of_the_next_model(tmp_path):
     shapes, y = predicted(tmp_path)
     request = flow_model(tmp_path / "flow.gamut").prepare_request(shapes, ROWS[:1], "flow-1", 1)
-    assert request.remarks() == ['the query has inputs or constants that the model does not know: "load"']
+    assert request.remarks() == [
+        'the query says more of the inputs than the model takes, how certain they are or their derivatives: "y_std", "y_high"',
+        'the query has inputs or constants that the model does not know: "load"']
     given = request.inputs()
     assert shape(given, "wing", row=5).points[:, 1].tolist() == y[0].tolist()
     request.publish(ROWS[:1], [Answer("pressure", "Pa", [("row", "row", 1), ("cells", "wing", 1)],

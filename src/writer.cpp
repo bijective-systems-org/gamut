@@ -467,6 +467,7 @@ std::unique_ptr<Writer> Writer::open_append(const std::string& path,
     check_root_text(f, "portion_marking");
     // A model's answers take rows only from the same model file's answers,
     // and other files take none of them.
+    w->unfinished_ = w->schema_.unfinished;
     const std::string& has = w->schema_.evaluated_from;
     if (has != evaluated_from) {
       throw Error("", evaluated_from.empty()
@@ -1796,6 +1797,22 @@ std::int64_t Writer::add_runs(const Batch& batch, bool check_only) {
   return result;
 }
 
+void Writer::keep() {
+  using Clock = std::chrono::steady_clock;
+  const Clock::time_point now = Clock::now();
+  if (session_ != nullptr) return;
+  // What is in the file in part is put there whole.  Runs that are only in memory can wait.
+  if (!file_->changed() && keeping_ > std::chrono::milliseconds(2) && now - kept_ < 10 * keeping_) return;
+  if (!unfinished_) {
+    unfinished_ = true;
+    file_->write_attr("/", kUnfinished, AttrValue::text("the program that writes this file has not closed it"));
+  }
+  flush();
+  file_->whole();
+  kept_ = Clock::now();
+  keeping_ = kept_ - now;
+}
+
 void Writer::flush() {
   need_own_process();
   const bool before = added_;
@@ -2545,6 +2562,8 @@ void Writer::finish() {
   flush();
   halfway_ = true;
   write_cf_coordinates();
+  if (unfinished_) file_->remove_attr("/", kUnfinished);
+  if (session_ == nullptr) file_->whole();
   file_->flush();
   file_->close();
   file_.reset();

@@ -12,13 +12,14 @@
 #include <string>
 #include <vector>
 
-#include <gamut/gamut.hpp>
+#include <gamut/study.hpp>
 
 void sweep(const std::string& path, const std::vector<double>& machs) {
-  auto study = gamut::create(path, "example sweep");
-  study.declare_parameter("mach", "condition", "1");
-  study.declare_label("status", "status", {"converged", "failed"});
-  study.declare_scalar("cd", "1");
+  auto study = gamut::create_study(path);
+  study.set("source", "example sweep");
+  study.input("mach", {{"units", "1"}, {"role", "condition"}});
+  study.label("status", {{"role", "status"}, {"categories", {"converged", "failed"}}});
+  study.result("cd", "1");
   for (const double mach : machs) {
     const double excess = std::max(0.0, mach - 0.7);
     study.add_run({{"mach", mach}, {"status", mach > 0.85 ? "failed" : "converged"}, {"cd", 0.01 + 0.05 * excess * excess}});
@@ -35,13 +36,13 @@ int main() {
   gamut::extract("monday.gamut", "converged.gamut", good);
   gamut::write_copy("converged.gamut", "converged_copy.gamut");
 
-  const auto study = gamut::open("converged.gamut"), copy = gamut::open("converged_copy.gamut");
+  const auto study = gamut::open_study("converged.gamut"), copy = gamut::open_study("converged_copy.gamut");
   std::printf("kept ids:");
-  for (const int64_t id : study.get_row_ids()) std::printf(" %lld", (long long)id);
+  for (const int64_t id : study.row_ids()) std::printf(" %lld", (long long)id);
   std::printf(" at mach");
-  for (const double mach : study.get_parameter<double>("mach")) std::printf(" %g", mach);
+  for (const double mach : study.values("mach")) std::printf(" %g", mach);
   std::printf("\n");
-  const bool same = study.describe()["file_id"] == copy.describe()["file_id"];
+  const bool same = study.describe().file_id == copy.describe().file_id;
   std::printf("same file id after the rewrite: %s\n", same ? "yes" : "no");
   std::printf("valid: %s\n", gamut::validate("converged.gamut").ok ? "yes" : "no");
 }

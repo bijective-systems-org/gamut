@@ -1,12 +1,9 @@
-This page defines `gamut/1`, the format every Gamut release reads and
-writes by default. Gamut 3.0.0 adds `gamut/2` for studies, model
-contracts on fixed supports and predictions that name their model and query.
-[Its specification](https://github.com/bijective-systems-org/gamut/blob/main/formats/gamut2/SPEC.md)
-defines it. A `gamut/1` reader does not open `gamut/2` files, and a
-`gamut/2` reader does not open `gamut/1` files. Files marked
-`gamut-draft/2` require a fresh export. For at least two years from
-release, new `gamut/2` files must stay readable with the first 3.0
-reader.
+This page defines `gamut/1`, the format that `gamut.create` writes by default.
+[Its companion](https://github.com/bijective-systems-org/gamut/blob/main/formats/gamut2/SPEC.md)
+defines `gamut/2`, for studies with several meshes, model contracts and
+predictions that name their model and query.
+[Two formats](../concepts/formats.md) says when to choose which. Files marked
+`gamut-draft/2` require a fresh export.
 
 The specification of `gamut/1` is the file
 [`SPEC.md`](https://github.com/bijective-systems-org/gamut/blob/main/SPEC.md)

@@ -4,6 +4,76 @@
 # cells are positions from 1, as Julia counts, and so are they in messages; what
 # is called an id is the producer's own number.
 
+# --- what is given, as the core takes it ----------------------------------------------------
+
+# Names and what belongs to them. "a" and :a are two keys of a Dict and one name. A Dict
+# has no order, so its names go by the alphabet and a program writes the same file each time.
+function named(what, d)
+    d === nothing && return Pair{String,Any}[]
+    d isa Union{AbstractDict,NamedTuple} ||
+        throw(GamutError("", "$what gives each by its name, as (alpha=..., cl=...) or Dict(\"alpha\" => ...), not $(typeof(d)). " *
+                             "A named tuple of one name ends in a comma, (alpha=...,)"))
+    out = Pair{String,Any}[cs(k) => v for (k, v) in pairs(d)]
+    d isa Dict && sort!(out; by=first)
+    seen = Set{String}()
+    for (name, _) in out
+        name in seen && throw(GamutError("", "$what: $name is given twice", name))
+        push!(seen, name)
+    end
+    return out
+end
+
+is_word(x) = x isa Union{AbstractString,Symbol}
+
+# One number as a Float64, or refused where that would be another number.
+function as_float64(x, name)
+    y = try
+        Float64(x)
+    catch
+        nothing                                   # a number that has no such conversion
+    end
+    y !== nothing && (y == x || isnan(y) && isnan(x)) && return y
+    throw(GamutError("", x isa Integer ? "$name: $x is not exact as a float64, which holds every whole number only to 2^53" :
+                         "$name: $x is not exact as a float64. If the nearest one is meant, give Float64 of it"))
+end
+
+function as_int64(x, name)
+    x isa Real && !(x isa Bool) && isinteger(x) || throw(GamutError("", "$name takes whole numbers, not $(repr(x))"))
+    typemin(Int64) <= x <= typemax(Int64) && x != 2.0^63 || throw(GamutError("", "$name: $x is outside int64's range"))
+    return Int64(x)
+end
+
+# Numbers as Float64, Float32 or Int64, each the number that was given.
+function exactly(a::AbstractArray, name)
+    T = eltype(a)
+    T in (Float64, Float32, Int64) && return a
+    for x in a
+        x isa Real && !(x isa Bool) && continue
+        x isa Bool && throw(GamutError("", "$name takes numbers, not true or false; those are the categories of a label"))
+        x isa AbstractArray && throw(GamutError("", "$name takes one array of numbers, not an array of arrays"))
+        throw(GamutError("", "$name takes numbers, not $(repr(x))"))
+    end
+    T <: Union{Float16,Float32} && return Float32.(a)
+    isempty(a) && return zeros(size(a))
+    all(x -> x isa Integer, a) && return map(x -> as_int64(x, name), a)
+    all(x -> x isa Union{Float16,Float32}, a) && return Float32.(a)
+    return map(x -> as_float64(x, name), a)
+end
+floats(a, name) = eltype(a) === Float64 ? a : map(x -> as_float64(x, name), exactly(a, name))
+
+# One list, never a table read as one, nor a text read as its letters.
+function one_axis(v, what)
+    v isa AbstractArray && ndims(v) != 1 && throw(GamutError("", "$what is one list, not an array of size $(size(v))"))
+    v isa Union{AbstractString,Symbol,Number,Nothing,Missing,AbstractDict,NamedTuple} &&
+        throw(GamutError("", "$what is one list, not $(repr(v))"))
+    return collect(v)
+end
+one_list(v, what) = Int64[as_int64(x, what) for x in one_axis(v, what)]
+
+# In C order. An array that does not count from 1 is copied to one that does.
+c_order_of(a::AbstractArray{<:Any,0}) = [a[]]
+c_order_of(a::AbstractArray) = c_order(all(r -> first(r) == 1, axes(a)) ? a : collect(a))
+
 # --- the mesh -----------------------------------------------------------------------------
 
 """
@@ -18,7 +88,8 @@ triangles are `([5, 5], [1, 4, 7], [1, 2, 3, 2, 4, 3])`.
 `point_data` and `cell_data` hold arrays by name, a value per point or cell first.
 `point_ids` and `cell_ids` are your own numbers for them, counted from 0 unless
 given. A mesh from a study also has the `units` of its points, its `name` there,
-and the `shape_id` of the stored shape it is, where the study gives one.
+and the `shape_id` of the stored shape it is, where the study gives one. A study
+whose mesh is declared in other units refuses it. `copy(mesh)` is a mesh of its own.
 """
 mutable struct Mesh
     points::Matrix{<:Union{Float32,Float64}}
@@ -27,36 +98,67 @@ mutable struct Mesh
     cell_connectivity::Vector{Int64}
     point_data::Dict{String,Any}
     cell_data::Dict{String,Any}
-    point_ids::Vector{Int64}
-    cell_ids::Vector{Int64}
+    point_ids::Union{Nothing,Vector{Int64}}      # nothing where they are counted from 0
+    cell_ids::Union{Nothing,Vector{Int64}}
     units::Union{Nothing,String}
     name::Union{Nothing,String}
     shape_id::Union{Nothing,Int64}
     function Mesh(points, cells=nothing; point_data=nothing, cell_data=nothing, point_ids=nothing, cell_ids=nothing)
-        points isa AbstractMatrix && 1 <= size(points, 2) <= 3 ||
-            throw(GamutError("", "points are a matrix, points × 1 to 3 coordinates"))
-        p = eltype(points) === Float32 ? Matrix(points) : float64_exactly(Matrix(points), "points")
+        m = new()
+        m.points = points
         cells = something(cells, (UInt8[], [1], Int64[]))
-        (cells isa AbstractArray{<:Number} || length(cells) != 3) &&
+        (cells isa Union{Tuple,AbstractVector} && length(cells) == 3 && !(cells isa AbstractArray{<:Number})) ||
             throw(GamutError("", "cells are (celltypes, cell_offsets, cell_connectivity): a VTK type per cell; where " *
                                  "each cell starts, with the end of the last; and the points of the cells, from 1"))
-        types = int64_exactly(cells[1], "cell types")
-        all(t -> 0 <= t <= 255, types) || throw(GamutError("", "a cell type is a VTK type from 0 to 255"))
-        ids(given, n, what) = given === nothing ? collect(Int64, 0:n-1) :
-            length(given) == n ? int64_exactly(given, what) : throw(GamutError("", "$what: $(length(given)) given for $n"))
-        data(d) = Dict{String,Any}(pairs_of(d))
-        return new(p, UInt8.(types), int64_exactly(cells[2], "cell offsets"), int64_exactly(cells[3], "cell connectivity"),
-                   data(point_data), data(cell_data), ids(point_ids, size(p, 1), "point_ids"),
-                   ids(cell_ids, length(types), "cell_ids"), nothing, nothing, nothing)
+        m.celltypes, m.cell_offsets, m.cell_connectivity = cells
+        m.point_data, m.cell_data = point_data, cell_data
+        m.point_ids, m.cell_ids = point_ids, cell_ids
+        m.units = m.name = m.shape_id = nothing
+        return m
     end
+end
+
+function mesh_points(p)
+    p isa AbstractMatrix && 1 <= size(p, 2) <= 3 ||
+        throw(GamutError("", "points are a matrix, points × 1 to 3 coordinates, not " *
+                             (p isa AbstractArray ? "an array of size $(size(p))" : "$(typeof(p))")))
+    a = exactly(collect(p), "points")             # its own, whatever becomes of p
+    return eltype(a) === Float32 ? a : floats(a, "points")
+end
+
+function mesh_ids(given, n, what)
+    given === nothing && return nothing
+    ids = one_list(given, what)
+    length(ids) == n || throw(GamutError("", "$what: $(length(ids)) given for $n"))
+    return ids
+end
+
+# What is set later is checked as what is given to make one.
+function Base.setproperty!(m::Mesh, name::Symbol, v)
+    set(x) = setfield!(m, name, x)
+    name === :points && return set(mesh_points(v))
+    name === :cell_offsets && return set(one_list(v, "cell_offsets"))
+    name === :cell_connectivity && return set(one_list(v, "cell_connectivity"))
+    name === :point_ids && return set(mesh_ids(v, m.n_points, "point_ids"))
+    name === :cell_ids && return set(mesh_ids(v, m.n_cells, "cell_ids"))
+    name in (:point_data, :cell_data) && return set(Dict{String,Any}(named(name, v)))
+    name in (:units, :name) && return set(v === nothing ? nothing : cs(v))
+    name === :shape_id && return set(v === nothing ? nothing : as_int64(v, "shape_id"))
+    name === :celltypes || throw(GamutError("", "a mesh has no $name to set; it has $(join(fieldnames(Mesh), ", "))"))
+    types = one_list(v, "celltypes")
+    all(t -> 0 <= t <= 255, types) || throw(GamutError("", "a cell type is a VTK type from 0 to 255"))
+    return set(UInt8.(types))
 end
 
 function Base.getproperty(m::Mesh, name::Symbol)
     name === :n_points && return size(getfield(m, :points), 1)
     name === :n_cells && return length(getfield(m, :celltypes))
+    name === :point_ids && return something(getfield(m, name), 0:m.n_points-1)
+    name === :cell_ids && return something(getfield(m, name), 0:m.n_cells-1)
     return getfield(m, name)
 end
 Base.propertynames(::Mesh) = (fieldnames(Mesh)..., :n_points, :n_cells)
+Base.copy(m::Mesh) = deepcopy(m)
 
 function Base.show(io::IO, m::Mesh)
     list(d) = isempty(d) ? "none" : join(sort!(collect(keys(d))), ", ")
@@ -94,7 +196,7 @@ end
 const Readable = Union{Study,OpenStudy,Exchange.Study}
 
 function Base.close(s::OpenStudy)
-    @lock s.turn begin
+    @lock Exchange.TURN @lock s.turn begin        # views of it are read in the turn of Exchange
         h, s.handle = s.handle, C_NULL
         h == C_NULL || ccall(sym(:gamut_study_close), Cvoid, (Ptr{Cvoid},), h)
         s.source = nothing
@@ -104,6 +206,7 @@ end
 Base.isopen(s::OpenStudy) = s.handle != C_NULL
 Base.deepcopy_internal(s::OpenStudy, ::IdDict) =
     throw(GamutError("", "an open study cannot be copied, nor what holds it; open $(s.path) again"))
+Base.copy(s::OpenStudy) = throw(GamutError("", "an open study cannot be copied; open $(s.path) again"))
 
 function with_study(f, s::OpenStudy)
     try
@@ -121,12 +224,14 @@ end
 
 # Runs f with that handle.
 function core(f, s::OpenStudy)
-    @lock s.turn begin
-        s.handle == C_NULL && throw(GamutError("", "$(s.path) is closed"))
-        s.source === nothing || Exchange.handle(s.source)          # refused once that study is released
-        return GC.@preserve s f(s.handle)
+    from = s.source
+    from === nothing && return @lock s.turn GC.@preserve s f(live(s))
+    return @lock Exchange.TURN @lock s.turn GC.@preserve s begin
+        Exchange.handle(from)                     # refused once that study is released
+        f(live(s))
     end
 end
+live(s::OpenStudy) = s.handle == C_NULL ? throw(GamutError("", "$(s.path) is closed")) : s.handle
 function core(f, s::Study)
     need_reader(s)
     out = Ref{Ptr{Cvoid}}(C_NULL)
@@ -189,7 +294,7 @@ neither), "labels", "constants", "meshes", "mesh_labels", "axes", "vectors"
 (fields that are the components of one) or "correspondences". A `gamut/1` study also
 takes "parameters", "arrays", "scalars", "node_fields" and its other groups.
 """
-names(s::OpenStudy, kind) = core(h -> core_names(h, kind), s)
+names(s::Union{OpenStudy,Exchange.Study}, kind) = core(h -> core_names(h, kind), s)
 
 """
 What `describe` gives: a Dict of what applies to the name, whose entries also read
@@ -232,7 +337,7 @@ in every row, "points" or "mesh"), `n_shapes`, `n_points`, `n_cells`, and `posit
 vector whose components are its points, if any. A property that does not apply is
 `nothing`, and is no entry. The entries that `gamut/1` stores as text stay text.
 """
-describe(s::OpenStudy, name=nothing) = core(h -> Info(facts(h, name === nothing ? "" : string(name))), s)
+describe(s::Union{OpenStudy,Exchange.Study}, name=nothing) = core(h -> Info(facts(h, name === nothing ? "" : string(name))), s)
 
 summary_text(s) = core(h -> join(core_strings(out -> @mes gamut_study_summary (Ptr{Cvoid}, Ref{Ptr{Cvoid}}) h out), "\n"), s)
 Base.show(io::IO, s::OpenStudy) = print(io, isopen(s) ? summary_text(s) : "GamutFile.OpenStudy($(repr(s.path)), closed)")
@@ -240,28 +345,31 @@ Base.show(io::IO, s::OpenStudy) = print(io, isopen(s) ? summary_text(s) : "Gamut
 # Positions that a caller chose of n, as the core takes them: a pointer's array, or
 # nothing for all of them; and whether it was a single one.
 chosen(::Union{Nothing,Colon}, n, what) = nothing, false
-function chosen(x::Integer, n, what)
-    x isa Bool && throw(GamutError("", "$what: a position, a list of them, a range, or one true or false for each"))
-    return Int64[x], true
-end
-function chosen(v::AbstractVector, n, what)
-    if eltype(v) <: Bool && !isempty(v)
-        length(v) == n() || throw(GamutError("", "$what: $(length(v)) true or false given for $(n())"))
-        return collect(Int64, findall(v)), false
+function chosen(x, n, what)
+    choice(why) = throw(GamutError("", "$what: a position, a list of them, a range, or one true or false for each; got $why"))
+    x isa Integer && !(x isa Bool) && return [as_int64(x, what)], true
+    x isa AbstractVector || choice(repr(x))
+    if eltype(x) <: Bool
+        length(x) == n() || throw(GamutError("", "$what: $(length(x)) true or false given for $(n())"))
+        return findall(collect(x)), false
     end
-    eltype(v) <: Integer || isempty(v) ||
-        throw(GamutError("", "$what: a position, a list of them, a range, or one true or false for each; got $(eltype(v)) values"))
-    return Int64[i for i in v], false
+    # Of a range that goes past the end, one position is enough for the core to name.
+    x isa AbstractRange{<:Integer} && !isempty(x) &&
+        for end_ in (first(x), last(x))
+            1 <= end_ <= n() || return [as_int64(end_, what)], false
+        end
+    all(i -> i isa Integer && !(i isa Bool), x) || choice("$(eltype(x)) values")
+    return Int64[as_int64(i, what) for i in collect(x)], false
 end
-chosen(x, n, what) = throw(GamutError("", "$what: a position, a list of them, a range, or one true or false for each; got $(typeof(x))"))
 
 function chosen_rows(h, rows, row_ids)
     row_ids === nothing && return chosen(rows, () -> row_total(h), "rows")
     rows === nothing || throw(GamutError("", "give rows, which are positions, or row_ids, not both"))
-    ids = row_ids isa AbstractArray ? one_list(row_ids, "row_ids") : int64_exactly([row_ids], "row_ids")
+    single = row_ids isa Number
+    ids = single ? [as_int64(row_ids, "row_ids")] : one_list(row_ids, "row_ids")
     out = similar(ids)
     @mes gamut_study_find_rows (Ptr{Cvoid}, Ptr{Int64}, Int64, Ptr{Int64}) h ids length(ids) out
-    return out, !(row_ids isa AbstractArray)
+    return out, single
 end
 
 # A part of one name, as the C calls take it.
@@ -376,7 +484,7 @@ function mesh(s::Readable, name=nothing; row=nothing, row_id=nothing, shape_id=n
         throw(GamutError("", "a mesh is that of one row; give one position or one ID"))
     which = reference ? 3 : shape_id !== nothing ? 2 : row === nothing && row_id === nothing ? 0 : 1
     m, on = core(s) do h
-        of = which == 1 ? chosen_rows(h, row, row_id)[1][1] : which == 2 ? int64_exactly([shape_id], "shape_id")[1] : 0
+        of = which == 1 ? chosen_rows(h, row, row_id)[1][1] : which == 2 ? as_int64(shape_id, "shape_id") : 0
         given = name === nothing ? "" : string(name)
         n, cells, corners, id = (Ref{Int64}(0) for _ in 1:4)
         width, has = Ref{Cint}(0), Ref{Cint}(0)
@@ -404,7 +512,7 @@ The reading calls of `GamutFile` for a study of `GamutFile.Exchange`, which stay
 """
 function OpenStudy(study::Exchange.Study)
     out = Ref{Ptr{Cvoid}}(C_NULL)
-    @mes gamut_study_of (Ptr{Cvoid}, Ptr{Cvoid}, Cstring, Ref{Ptr{Cvoid}}) C_NULL study "the study" out
+    @lock Exchange.TURN @mes gamut_study_of (Ptr{Cvoid}, Ptr{Cvoid}, Cstring, Ref{Ptr{Cvoid}}) C_NULL study "the study" out
     s = OpenStudy(out[], "the study", study)
     counted(out[])
     return s
@@ -431,7 +539,7 @@ Base.show(io::IO, s::Exchange.Study) = print(io, getfield(s, :handle) == C_NULL 
 A study being written, of either format, from `GamutFile.create`. Use the do-block
 form, or call `close`, which finishes the file.
 
-`gamut/1` has each run in its file at once, and keeps those it has when an error ends
+`gamut/1` has each run on the disk at once, and keeps those it has when an error ends
 the block. `gamut/2` holds the runs in memory until the study is closed, and an error
 in the block writes no file.
 """
@@ -443,15 +551,18 @@ mutable struct NewStudy
     rows::Int                    # of a study written by column
     building::Any                # the study of Exchange that columns are added to
     runs::Int                    # added and not in a file yet
+    refused::Bool                # its caller was told why there is no file
+    declared::Dict{String,String}      # what each name was declared as
     turn::ReentrantLock
     function NewStudy(handle::Ptr{Cvoid}, path, format, building=nothing)
         s = new(handle, path, format, building !== nothing, building === nothing ? 0 : Exchange.row_count(building),
-                building, 0, ReentrantLock())
+                building, 0, false, Dict{String,String}(), ReentrantLock())
         stop, free = sym(:gamut_writer_stop), sym(:gamut_writer_free)
         return finalizer(s) do x
             h = getfield(x, :handle)
             h == C_NULL && return
-            getfield(x, :runs) > 0 && print_at_once("Warning: $(lost(x)) It was never closed.\n")
+            getfield(x, :building) === nothing && !getfield(x, :refused) && (getfield(x, :runs) > 0 || getfield(x, :columns)) &&
+                print_at_once("Warning: $(lost(x)) It was never closed: use the do-block form of create, or call close.\n")
             ccall(stop, Cint, (Ptr{Cvoid}, Cint, Ptr{Cvoid}), h, 1, C_NULL)
             ccall(free, Cvoid, (Ptr{Cvoid},), h)
             setfield!(x, :handle, C_NULL)
@@ -459,23 +570,70 @@ mutable struct NewStudy
     end
 end
 
-lost(s) = "$(getfield(s, :path)) was not written, and the $(getfield(s, :runs)) runs added so far are lost. gamut/2 writes them " *
-          "when the study is closed; gamut/1 has each on the disk at once."
+function lost(s)
+    n = getfield(s, :runs)
+    n == 0 && return "$(getfield(s, :path)) was not written, and the columns added so far are lost."
+    return "$(getfield(s, :path)) was not written, and the $n run$(n == 1 ? "" : "s") added so far $(n == 1 ? "is" : "are") " *
+           "lost. gamut/2 writes them when the study is closed; gamut/1 has each on the disk at once."
+end
 
 Base.isopen(s::NewStudy) = s.handle != C_NULL
 Base.show(io::IO, s::NewStudy) = print(io, "GamutFile.NewStudy(", repr(s.path), ", ", s.format, isopen(s) ? "" : ", closed", ")")
 Base.deepcopy_internal(s::NewStudy, ::IdDict) = throw(GamutError("", "a study being written cannot be copied"))
+Base.copy(::NewStudy) = throw(GamutError("", "a study being written cannot be copied"))
 
+# The runs of a gamut/1 study that open(path; mode="a") opened, given with the same call.
+struct More
+    study::Study
+end
+
+# The core's handle for what writes. It is asked for in each call, so that a study that is
+# closed or released in the middle of a column refuses the rest.
 function writer(s::NewStudy)
+    s.building === nothing || Exchange.handle(s.building)
     s.handle == C_NULL && throw(GamutError("", "$(s.path) is closed"))
     return s.handle
 end
+function writer(m::More)
+    s = m.study
+    need_writer(s)
+    f = handle(s)
+    if s.more == C_NULL
+        out = Ref{Ptr{Cvoid}}(C_NULL)
+        @mes gamut_writer_add_to (Ptr{Cvoid}, Cstring, Ref{Ptr{Cvoid}}) f cs(s.path) out
+        s.more = out[]
+        @mes gamut_writer_count_from (Ptr{Cvoid}, Cint) s.more 1
+    end
+    return s.more
+end
+const Writer = Union{NewStudy,More}
+Base.unsafe_convert(::Type{Ptr{Cvoid}}, w::Writer) = writer(w)
+turn_of(s::NewStudy) = s.building === nothing ? s.turn : Exchange.TURN
+turn_of(m::More) = m.study.turn
+
+# A status-returning call on what writes: @put w name (types of the rest...) the rest...
+macro put(w, name, types, args...)
+    return esc(:(@lock turn_of($w) @mes $name (Ptr{Cvoid}, $(types.args...)) $w $(args...)))
+end
+
+# Takes back the run or column that was begun, unless its study is gone.
+function drop(w::Writer)
+    @lock turn_of(w) begin
+        h = try
+            writer(w)
+        catch
+            return nothing
+        end
+        ccall(sym(:gamut_writer_drop), Cint, (Ptr{Cvoid}, Ptr{Cvoid}), h, C_NULL)
+    end
+    return nothing
+end
 
 # What a call remarks on although it succeeds, such as arrays that are left out.
-function remarked(s, status, err)
+function remarked(path, status, err)
     check(status, err)
     remark = text(err[].message)
-    isempty(remark) || @warn "$(s.path): $remark"
+    isempty(remark) || @warn "$path: $remark"
     return nothing
 end
 
@@ -489,12 +647,13 @@ function Base.close(s::NewStudy, path=nothing)
     @lock s.turn begin
         s.handle == C_NULL && return nothing
         if path !== nothing
-            @mes gamut_writer_move (Ptr{Cvoid}, Cstring) s.handle cs(path)
+            @put s gamut_writer_move (Cstring,) cs(path)
             s.path = String(path)
         end
         err = Ref{CError}()
-        remarked(s, ccall(sym(:gamut_writer_finish), Cint, (Ptr{Cvoid}, Ref{CError}), s.handle, err), err)
-        release(s)
+        status = ccall(sym(:gamut_writer_finish), Cint, (Ptr{Cvoid}, Ref{CError}), s, err)
+        status == 0 ? release(s) : (s.refused = true)
+        remarked(s.path, status, err)
     end
     return nothing
 end
@@ -540,40 +699,75 @@ function with_tree(f, entries)
     end
 end
 
-type_name(v) = v isa Type ? lowercase(string(v)) : string(v)
+# --- declarations ---
+
+# One entry of a declaration as the core takes it, the same value or refused.
+function plain(name, key, x)
+    x isa Type && return lowercase(string(x))                 # a dtype
+    is_word(x) && return cs(x)
+    x isa Bool && return x
+    x isa Integer && return as_int64(x, "$name: $key")
+    x isa Real && return as_float64(x, "$name: $key")
+    x isa Union{AbstractArray,Tuple} ||
+        throw(GamutError("", "$name: $key is text, a number or a list of them, not $(repr(x))"))
+    list = one_axis(x, "$name: $key")
+    all(is_word, list) && return String[cs(i) for i in list]
+    key in ("categories", "labels", "axes", "vector") &&
+        throw(GamutError("", "$name: $key are texts, not $(repr(list[findfirst(!is_word, list)]))"))
+    return floats(list, "$name: $key")
+end
+plain_entries(name, d) = Dict{String,Any}(k => plain(name, k, v) for (k, v) in d if v !== nothing)
 
 # A declaration by its entries: units alone, or a Dict or NamedTuple.
-function entries_of(name, v)
-    d = v isa AbstractString ? Dict{String,Any}("units" => v) :
-        v isa Union{AbstractDict,NamedTuple} ? spec(v, "units") :
-        throw(GamutError("", "$name: give its units, or a Dict or NamedTuple with units"))
-    haskey(d, "dtype") && (d["dtype"] = type_name(d["dtype"]))
-    return Dict{String,Any}(k => x isa Tuple ? collect(x) : x isa Symbol ? String(x) : x for (k, x) in d)
-end
-label_entries(name, v) = v === Bool ? Dict{String,Any}("role" => "categorical", "categories" => ["false", "true"]) :
-    v isa AbstractString ? Dict{String,Any}("role" => v) : entries_of(name, v)
+entries_of(name, v) =
+    is_word(v) ? Dict{String,Any}("units" => cs(v)) :
+    v isa Union{AbstractDict,NamedTuple} ? plain_entries(name, named(name, v)) :
+    throw(GamutError("", "$name: give its units, or a named tuple or Dict with units, as (units=\"Pa\", at=\"node\")"))
+
+label_entries(name, v) =
+    v === Bool ? Dict{String,Any}("role" => "categorical", "categories" => ["false", "true"]) :
+    is_word(v) ? Dict{String,Any}("role" => cs(v)) :
+    v isa Union{AbstractDict,NamedTuple} ? entries_of(name, v) :
+    throw(GamutError("", "$name: give the role of the label, or a named tuple or Dict, as (categories=[\"a\", \"b\"],)"))
+
+mesh_label_entries(name, v) = v isa Union{AbstractDict,NamedTuple} ? entries_of(name, v) :
+    throw(GamutError("", "$name: give a named tuple or Dict, as (at=\"cell\", categories=[\"wall\", \"inlet\"])"))
+
 function constant_entries(name, v)
-    d = v isa Tuple && length(v) == 2 ? Dict{String,Any}("value" => v[1], "units" => v[2]) :
-        v isa Union{AbstractDict,NamedTuple} ? entries_of(name, v) :
+    d = v isa Tuple && length(v) == 2 ? ["value" => v[1], "units" => v[2]] :
+        v isa Union{AbstractDict,NamedTuple} ? named(name, v) :
         throw(GamutError("", "$name: a constant is its value and its units, as (12.5, \"m2\")"))
-    get(d, "value", 0) isa Float32 && get!(d, "dtype", "float32")
-    get(d, "units", "") == 1 && (d["units"] = "1")          # a number without units
-    return d
+    given = Dict{String,Any}(d)
+    out = plain_entries(name, d)
+    get(given, "value", 0) isa Union{Float16,Float32} && get!(out, "dtype", "float32")
+    get(given, "units", "") === 1 && (out["units"] = "1")          # a number without units
+    return out
 end
+
 function axis_entries(name, v)
-    v isa Integer && !(v isa Bool) && return Dict{String,Any}("length" => v)
-    v isa Tuple && length(v) == 2 && v[2] isa AbstractString && !(v[1] isa AbstractString) &&
-        return Dict{String,Any}("coordinates" => float64_exactly(one_axis(v[1], name), name), "units" => v[2])
-    v isa Union{AbstractDict,NamedTuple} || return Dict{String,Any}("labels" => String[cs(x) for x in v])
-    d = entries_of(name, v)
-    haskey(d, "coordinates") && (d["coordinates"] = float64_exactly(one_axis(d["coordinates"], name), name))
-    return d
+    v isa Integer && !(v isa Bool) && return Dict{String,Any}("length" => as_int64(v, name))
+    if v isa Tuple && length(v) == 2 && is_word(v[2]) && !is_word(v[1])
+        v = (coordinates=v[1], units=v[2])
+    elseif v isa Union{AbstractArray,Tuple}
+        all(is_word, v) || throw(GamutError("", "$name: an axis of numbers has units, as ([10.0, 20.0], \"Hz\")", string(name)))
+        v = (labels=v,)
+    elseif !(v isa Union{AbstractDict,NamedTuple})
+        throw(GamutError("", "$name: an axis is its values and units, as ([10.0, 20.0], \"Hz\"), its labels, as " *
+                             "[\"real\", \"imaginary\"], or a length, not $(repr(v))"))
+    end
+    d = named(name, v)
+    at = findfirst(p -> p[1] == "coordinates" && p[2] !== nothing, d)
+    at === nothing && return plain_entries(name, d)
+    out = plain_entries(name, deleteat!(copy(d), at))
+    out["coordinates"] = floats(one_axis(d[at][2], "$name: coordinates"), "$name: coordinates")
+    return out
 end
 
 const ORIGIN = (:file_id, :revision, :parent_revision, :computed_from_version_id, :derived_from_version_ids)
 const NEW_TEXTS = (ORIGIN..., :writer, :title, :license, :references, :source, :portion_marking, :generalisation_group, :for_reader)
+# Axes and meshes first: quantities name them.
 const NEW_KINDS = (:axes => ("axis", axis_entries), :meshes => ("mesh", entries_of), :labels => ("label", label_entries),
-                   :mesh_labels => ("mesh_label", entries_of), :inputs => ("input", entries_of),
+                   :mesh_labels => ("mesh_label", mesh_label_entries), :inputs => ("input", entries_of),
                    :results => ("result", entries_of), :constants => ("constant", constant_entries))
 # What only the older form of create takes, and what only this one does.
 const OLDER_WORDS = (:parameters, :arrays, :scalars, :fields, :mesh, :per, :coordinates, :precision, :round_bits)
@@ -590,33 +784,35 @@ function new_study(path, format, kw)
     @mes gamut_writer_new (Cstring, Cstring, Ref{Ptr{Cvoid}}) cs(path) cs(format) out
     s = NewStudy(out[], String(path), String(format))
     try
-        h = s.handle
-        @mes gamut_writer_count_from (Ptr{Cvoid}, Cint) h 1
-        set(key, value) = @mes gamut_writer_set (Ptr{Cvoid}, Cstring, Cstring) h key cs(value)
+        @put s gamut_writer_count_from (Cint,) 1
+        set(key, value) = @put s gamut_writer_set (Cstring, Cstring) key cs(value)
         for key in NEW_TEXTS
             v = get(kw, key, nothing)
-            v === nothing || set(String(key), v isa AbstractVector ? join(cs.(v), "/") : v isa Integer ? string(v) : v)
+            v === nothing && continue
+            if key in (:revision, :parent_revision)
+                v = as_int64(v, key)
+            elseif key === :derived_from_version_ids && !is_word(v)
+                v = join((cs(x) for x in one_axis(v, key)), "/")
+            end
+            set(String(key), v)
         end
         level = get(kw, :compression, true)
-        level === true || set("compression", string(level === false ? 0 : level))
-        for (key, (kind, entries)) in NEW_KINDS, (name, v) in pairs_of(get(kw, key, nothing))
-            with_tree(entries(name, v)) do t
-                @mes gamut_writer_declare (Ptr{Cvoid}, Cstring, Cstring, Ptr{Cvoid}) h kind cs(name) t
-            end
+        level === true || set("compression", level === false ? 0 : as_int64(level, "compression"))
+        for (key, (kind, entries)) in NEW_KINDS, (name, v) in named(key, get(kw, key, nothing))
+            with_tree(t -> (@put s gamut_writer_declare (Cstring, Cstring, Ptr{Cvoid}) kind cs(name) t), entries(name, v))
+            s.declared[name] = kind
         end
-        for (key, v) in pairs_of(get(kw, :notes, nothing))
-            set_note!(s, key, v)
-        end
+        notes = named("notes", get(kw, :notes, nothing))
+        isempty(notes) || add_notes!(s, notes)
         n, ids = get(kw, :n_rows, nothing), get(kw, :row_ids, nothing)
         if n !== nothing || ids !== nothing
             given = ids === nothing ? nothing : one_list(ids, "row_ids")
-            n === nothing || given === nothing || n == length(given) ||
-                throw(GamutError("", "n_rows is $n and row_ids has $(length(given))"))
-            n = given === nothing ? int64_exactly([n], "n_rows")[1] : length(given)
-            @mes gamut_writer_rows (Ptr{Cvoid}, Ptr{Int64}, Int64) h orn(given) n
+            n = n === nothing ? length(given) : as_int64(n, "n_rows")
+            given === nothing || n == length(given) || throw(GamutError("", "n_rows is $n and row_ids has $(length(given))"))
+            @put s gamut_writer_rows (Ptr{Int64}, Int64) orn(given) n
             s.columns, s.rows = true, n
         end
-        @mes gamut_writer_start (Ptr{Cvoid},) h
+        @put s gamut_writer_start ()
     catch
         release(s)
         rethrow()
@@ -624,27 +820,44 @@ function new_study(path, format, kw)
     return s
 end
 
-function set_note!(s::NewStudy, key, value)
-    value isa Union{Nothing,Missing} &&
-        throw(GamutError("", "$key: a note is text, an integer or a float, not $(repr(value))"))
-    @lock s.turn with_tree(t -> (@mes gamut_writer_note (Ptr{Cvoid}, Ptr{Cvoid}) writer(s) t), Dict{String,Any}(string(key) => value))
+function add_notes!(s::NewStudy, notes)
+    for (key, value) in notes
+        value isa Union{Nothing,Missing} &&
+            throw(GamutError("", "$key: a note is text, an integer or a float, not $(repr(value))"))
+    end
+    with_tree(t -> (@put s gamut_writer_note (Ptr{Cvoid},) t), plain_entries("notes", notes))
     return nothing
 end
+set_note!(s::NewStudy, key, value) = add_notes!(s, [cs(key) => value])
+
+# --- run by run ---
 
 # The points of a mesh in C order, and the IDs of its points and cells where they
 # are not counted from 0.
 function mesh_arrays(m::Mesh)
-    n = size(m.points, 1)
-    own(ids, n) = length(ids) == n && all(i -> ids[i] == i - 1, 1:n) ? C_NULL :
-        length(ids) == n ? ids : throw(GamutError("", "a mesh has an ID for every point and every cell"))
+    function own(what, n)
+        ids = getfield(m, what)
+        ids === nothing && return C_NULL
+        length(ids) == n || throw(GamutError("", "the mesh has $(length(ids)) $what for $n; give those of the new ones"))
+        return all(i -> ids[i] == i - 1, 1:n) ? C_NULL : ids
+    end
     length(m.cell_offsets) == m.n_cells + 1 ||
-        throw(GamutError("", "cell_offsets has one more entry than there are cells"))
-    return (points=c_order(m.points), point_ids=own(m.point_ids, n), cell_ids=own(m.cell_ids, m.n_cells))
+        throw(GamutError("", "the mesh has $(m.n_cells) celltypes and $(length(m.cell_offsets)) cell_offsets; there is one more of these"))
+    return (units=m.units === nothing ? C_NULL : m.units, points=c_order(m.points), point_ids=own(:point_ids, m.n_points),
+            cell_ids=own(:cell_ids, m.n_cells))
 end
 as_mesh(m::Mesh, what) = m
 as_mesh(m, what) = throw(GamutError("", "$what: a mesh is a GamutFile.Mesh, not $(typeof(m))"))
 
-is_text(v) = v isa Union{AbstractString,Symbol,Bool} || v isa AbstractArray && holds_names(v) && !isempty(v)
+# One text per value: a category, "true" or "false" for a Bool.
+is_category(x) = is_word(x) || x isa Bool
+function categories_of(v, name)
+    for x in v
+        is_category(x) || throw(GamutError("", x isa Union{Nothing,Missing} ?
+            "$name: a label is never missing; name it, or leave the run out" : "$name: a category is text, not $(repr(x))"))
+    end
+    return String[cs(x) for x in vec(c_order_of(v))]
+end
 
 """
     add_run!(study, values=nothing; mesh=nothing, meshes=nothing, row_id=nothing, shape_id=nothing)
@@ -663,100 +876,146 @@ arrays are left out, with a warning the first time. A mesh that is the same in e
 run is needed once. In `gamut/2`, `row_id` numbers the run, 0, 1, 2 and so on unless given,
 and `shape_id` names the shape that several runs have, so that it is stored once: a
 number, or one by mesh name. A run that is refused leaves nothing behind.
+
+A `gamut/1` study that `GamutFile.open(path; mode="a")` opened takes `values` and `mesh` in the
+same way.
 """
 function add_run!(s::NewStudy, values=nothing; mesh=nothing, meshes=nothing, row_id=nothing, shape_id=nothing)
     s.columns && throw(GamutError("", "this study is written by column; use add_quantity!, or create it without n_rows"))
     mesh === nothing || meshes === nothing || throw(GamutError("", "give mesh, or meshes by name, not both"))
-    given = mesh !== nothing ? ["" => mesh] : pairs_of(meshes)
-    ids = shape_id isa Union{AbstractDict,NamedTuple} ? Dict{String,Any}(pairs_of(shape_id)) :
-          shape_id === nothing ? Dict{String,Any}() : Dict{String,Any}("" => shape_id)
+    meshes isa Mesh && throw(GamutError("", "meshes gives each by its name; give one as mesh"))
+    given = mesh !== nothing ? ["" => mesh] : named("meshes", meshes)
+    ids = shape_id === nothing ? Dict{String,Any}() :
+          shape_id isa Union{AbstractDict,NamedTuple} ? Dict{String,Any}(named("shape_id", shape_id)) : Dict{String,Any}("" => shape_id)
     for name in keys(ids)
         name in first.(given) || isempty(name) && length(given) == 1 ||
             throw(GamutError("", isempty(name) ? "a shape_id goes with a mesh of the run" :
                                  "shape_id names $name, which is not among the meshes of the run"))
     end
     @lock s.turn begin
-        h = writer(s)
-        @mes gamut_writer_run (Ptr{Cvoid},) h
-        for (name, v) in pairs_of(values)
-            if is_text(v) && !(v isa AbstractArray)
-                @mes gamut_writer_text (Ptr{Cvoid}, Cstring, Cstring) h cs(name) cs(v)
-                continue
-            end
-            a = v isa AbstractArray ? v : fill(v)
-            buf = present_numbers(s, a, name)
-            @mes gamut_writer_value (Ptr{Cvoid}, Cstring, Cint, Cint, Ptr{Int64}, Ptr{Cvoid}) h cs(name) DTYPE[eltype(buf)] ndims(a) Int64[size(a)..., 0] buf
-        end
-        for (name, m) in given
-            g = mesh_arrays(as_mesh(m, isempty(name) ? "mesh" : name))
-            id = get(ids, name, get(ids, "", nothing))
-            @mes gamut_writer_mesh (Ptr{Cvoid}, Cstring, Int64, Cint, Cint, Ptr{Cvoid}, Ptr{Int64}, Int64, Ptr{UInt8}, Ptr{Int64}, Int64, Ptr{Int64}, Ptr{Int64}, Cint, Int64) h cs(name) m.n_points size(m.points, 2) DTYPE[eltype(g.points)] g.points g.point_ids m.n_cells m.celltypes m.cell_offsets length(m.cell_connectivity) m.cell_connectivity g.cell_ids (id === nothing ? 0 : 1) (id === nothing ? 0 : int64_exactly([id], "shape_id")[1])
-            for (place, data) in (("node", m.point_data), ("cell", m.cell_data)), (field, v) in data
-                v isa AbstractArray || throw(GamutError("", "$field: an array on a mesh has a value per point or cell"))
-                if is_text(v)
-                    strs, ptrs = cstrings(label_names(v, field))
-                    GC.@preserve strs begin
-                        @mes gamut_writer_mesh_texts (Ptr{Cvoid}, Cstring, Cstring, Cstring, Ptr{Ptr{UInt8}}, Int64) h cs(name) place cs(field) ptrs length(ptrs)
-                    end
-                    continue
-                end
-                buf = present_numbers(s, v, field)
-                @mes gamut_writer_mesh_data (Ptr{Cvoid}, Cstring, Cstring, Cstring, Cint, Cint, Ptr{Int64}, Ptr{Cvoid}) h cs(name) place cs(field) DTYPE[eltype(buf)] ndims(v) Int64[size(v)...] buf
-            end
-        end
-        got, err = Ref{Int64}(0), Ref{CError}()
-        status = ccall(sym(:gamut_writer_add), Cint, (Ptr{Cvoid}, Cint, Int64, Ref{Int64}, Ref{CError}), h, row_id === nothing ? 0 : 1,
-                       row_id === nothing ? 0 : int64_exactly([row_id], "row_id")[1], got, err)
-        s.format == "gamut/2" && status == 0 && (s.runs += 1)
-        remarked(s, status, err)
-        return got[]
+        id = give_run(s, s.format, s.declared, named("values", values), given, ids, row_id)
+        s.format == "gamut/2" && (s.runs += 1)
+        return id
     end
 end
 
-# One list, never a table read as one.
-one_axis(v, what) = v isa AbstractArray && ndims(v) != 1 ?
-    throw(GamutError("", "$what is one list, not an array of size $(size(v))")) : collect(v)
-one_list(v, what) = int64_exactly(one_axis(v, what), what)
-
-function present_numbers(s::NewStudy, v, name)
-    any(ismissing, v) && throw(GamutError("", "$name holds a missing value. For a result that a run does not have, give " *
-        (s.format == "gamut/1" ? "NaN" : "the reason, such as \"failed\"; for a field that misses some values, add it as a " *
-                                         "column, with a reason for each")))
-    return numbers(vec(c_order_of(v)), name)
+# Whatever is refused on the way, here or by the core, takes the run back.
+function give_run(w::Writer, format, declared, values, meshes, shape_ids, row_id)
+    @put w gamut_writer_run ()
+    got, err = Ref{Int64}(0), Ref{CError}()
+    try
+        for (name, v) in values
+            give_value(w, format, declared, name, v)
+        end
+        for (name, m) in meshes
+            give_mesh(w, format, declared, name, as_mesh(m, isempty(name) ? "mesh" : name), get(shape_ids, name, get(shape_ids, "", nothing)))
+        end
+        id = row_id === nothing ? 0 : as_int64(row_id, "row_id")
+        status = ccall(sym(:gamut_writer_add), Cint, (Ptr{Cvoid}, Cint, Int64, Ref{Int64}, Ref{CError}), w, row_id === nothing ? 0 : 1, id, got, err)
+        check(status, err)
+    catch
+        drop(w)
+        rethrow()
+    end
+    remarked(w isa More ? w.study.path : w.path, 0, err)
+    return got[]
 end
 
-c_order_of(a::AbstractArray{<:Any,0}) = [a[]]
-c_order_of(a::AbstractArray) = c_order(a)
+function give_value(w::Writer, format, declared, name, v)
+    is_category(v) && return @put w gamut_writer_text (Cstring, Cstring) cs(name) cs(v)
+    # The core refuses a name that no number is given for.
+    get(declared, name, "") in ("input", "result", "field", "vector") || (v = 0.0)
+    a = v isa AbstractArray ? v : fill(v)
+    buf = present_numbers(format, a, name)
+    @put w gamut_writer_value (Cstring, Cint, Cint, Ptr{Int64}, Ptr{Cvoid}) cs(name) DTYPE[eltype(buf)] ndims(a) Int64[size(a)..., 0] buf
+end
+
+function give_mesh(w::Writer, format, declared, name, m, shape_id)
+    g = mesh_arrays(m)
+    @put w gamut_writer_mesh (Cstring, Ptr{UInt8}, Int64, Cint, Cint, Ptr{Cvoid}, Ptr{Int64}, Int64, Ptr{UInt8}, Ptr{Int64}, Int64, Ptr{Int64}, Ptr{Int64}, Cint, Int64) cs(name) g.units m.n_points size(m.points, 2) DTYPE[eltype(g.points)] g.points g.point_ids m.n_cells m.celltypes m.cell_offsets length(m.cell_connectivity) m.cell_connectivity g.cell_ids (shape_id === nothing ? 0 : 1) (shape_id === nothing ? 0 : as_int64(shape_id, "shape_id"))
+    for (place, data) in (("node", m.point_data), ("cell", m.cell_data)), (field, v) in data
+        haskey(declared, field) || (v = [0.0])            # named, for the core to say that it is left out
+        v isa AbstractArray && ndims(v) > 0 || throw(GamutError("", "$field: an array on a mesh has a value per point or cell, not $(repr(v))"))
+        if !isempty(v) && all(is_category, v)
+            strs, ptrs = cstrings(categories_of(v, field))
+            GC.@preserve strs @put w gamut_writer_mesh_texts (Cstring, Cstring, Cstring, Ptr{Ptr{UInt8}}, Int64) cs(name) place cs(field) ptrs length(ptrs)
+            continue
+        end
+        buf = present_numbers(format, v, field)
+        @put w gamut_writer_mesh_data (Cstring, Cstring, Cstring, Cint, Cint, Ptr{Int64}, Ptr{Cvoid}) cs(name) place cs(field) DTYPE[eltype(buf)] ndims(v) Int64[size(v)...] buf
+    end
+end
+
+function present_numbers(format, v, name)
+    any(ismissing, v) && throw(GamutError("", "$name holds a missing value. For a result that a run does not have, give " *
+        (format == "gamut/1" ? "NaN" : "the reason, such as \"failed\"; for a field that misses some values, add it as a " *
+                                       "column, with a reason for each")))
+    return exactly(c_order_of(v), name)
+end
+
+# What each name of a gamut/1 study is, for the runs that are added to it.
+function declared_in(s::Study)
+    s.kind == "data" || return nothing
+    out = Dict{String,String}(name => what for (kind, what) in (("inputs", "input"), ("labels", "label"), ("mesh_labels", "mesh_label"),
+                                                                ("results", "result"), ("vectors", "vector")) for name in names(s, kind))
+    for (name, what) in out
+        what == "result" && describe(s, name).at != "row" && (out[name] = "field")
+    end
+    return out
+end
+
+# Whether a run has a field, a vector or a reason among its values, which the earlier call
+# has no place for.
+as_new(s::Study, values) = s.declared !== nothing && values isa Union{AbstractDict,NamedTuple} &&
+    any(((name, v),) -> (what = get(s.declared, string(name), ""); what in ("field", "vector") || what == "result" && is_word(v)), pairs(values))
+
+function add_more!(s::Study, values, mesh)
+    need_writer(s)
+    s.declared === nothing && throw(GamutError("", "this study was declared by its parts, so give fields, points and cells; one " *
+                                                   "declared with inputs, results and meshes takes a mesh"))
+    given = mesh === nothing ? Pair{String,Any}[] : ["" => mesh]
+    return @alone s give_run(More(s), "gamut/1", s.declared, named("values", values), given, Dict{String,Any}(), nothing)
+end
+
+# --- by column ---
 
 # What adds columns: a study whose rows were given to create, and one being built with
 # GamutFile.Exchange.
 function columns(f, s::NewStudy)
     s.columns || throw(GamutError("", "this study is written run by run; to add columns, tell create the rows with " *
                                       "n_rows or row_ids (gamut/2)"))
-    return @lock s.turn f(writer(s), s)
+    return @lock s.turn f(s)
 end
 function columns(f, study::Exchange.Study)
-    out = Ref{Ptr{Cvoid}}(C_NULL)
-    @mes gamut_writer_of (Ptr{Cvoid}, Ref{Ptr{Cvoid}}) study out
-    s = NewStudy(out[], "the study", "gamut/2", study)
-    try
-        @mes gamut_writer_count_from (Ptr{Cvoid}, Cint) s.handle 1
-        return GC.@preserve study f(s.handle, s)
-    finally
-        release(s)
+    @lock study.turn begin                        # another task waits for the whole column
+        study.writer === nothing || throw(GamutError("", "a column is being added to this study; end it first"))
+        s = @lock Exchange.TURN begin
+            out = Ref{Ptr{Cvoid}}(C_NULL)
+            @mes gamut_writer_of (Ptr{Cvoid}, Ref{Ptr{Cvoid}}) study out
+            study.writer = NewStudy(out[], "the study", "gamut/2", study)
+        end
+        try
+            @put s gamut_writer_count_from (Cint,) 1
+            return f(s)
+        finally
+            @lock Exchange.TURN begin
+                study.writer = nothing
+                release(s)
+            end
+        end
     end
 end
 const Columned = Union{NewStudy,Exchange.Study}
 
-given_words(; kw...) = Dict{String,Any}(string(k) => v isa Tuple ? collect(v) : v for (k, v) in kw if v !== nothing)
+given_words(name; kw...) = plain_entries(name, (string(k) => v for (k, v) in kw))
 
-# Ends what f was given in parts, or drops it where that is refused.
-function end_or_drop(f, h)
+# Ends what f gives in parts, or drops it where that is refused.
+function end_or_drop(f, s::NewStudy)
     try
         f()
-        @mes gamut_writer_end (Ptr{Cvoid},) h
+        @put s gamut_writer_end ()
     catch
-        ccall(sym(:gamut_writer_drop), Cint, (Ptr{Cvoid}, Ptr{Cvoid}), h, C_NULL)
+        drop(s)
         rethrow()
     end
     return nothing
@@ -787,42 +1046,44 @@ to compare with, unless `reference` is false.
 """
 function add_mesh!(s::Columned, name, mesh; units, varies=nothing, shape_ids=nothing, shape_of_row=nothing, group=nothing,
                    positions=nothing, reference::Bool=true, counts=nothing, long_name=nothing, description=nothing)
-    entries = given_words(; units, varies, positions, group, long_name, description, reference=reference ? nothing : false)
+    entries = given_words(name; units, varies, positions, group, long_name, description, reference=reference ? nothing : false)
+    each_own = varies !== nothing && string(varies) == "mesh"
+    counts === nothing || each_own || throw(GamutError("", "$name: counts are for a mesh that varies as \"mesh\"; leave them out"))
+    counts === nothing || counts isa Union{Tuple,AbstractVector} && length(counts) == 3 ||
+        throw(GamutError("", "$name: counts has three parts, the numbers of points, the numbers of cells and the length of all " *
+                             "their connectivity together"))
     if varies === nothing
+        mesh isa Union{AbstractVector,Tuple} && throw(GamutError("", "$name: one mesh is the same in every row. To give several, say what varies, \"points\" or \"mesh\""))
         shapes = [as_mesh(mesh, name)]
-        n = 1
     else
         mesh isa Mesh && throw(GamutError("", "$name: it varies, so give a mesh for each row, as a vector or an iterator"))
         shapes = mesh
-        if string(varies) == "mesh" && counts === nothing
+        if each_own && counts === nothing
             shapes = Mesh[as_mesh(m, name) for m in mesh]
             counts = ([m.n_points for m in shapes], [m.n_cells for m in shapes], sum(m -> length(m.cell_connectivity), shapes; init=0))
         end
-        n = nothing
     end
-    counts === nothing || string(something(varies, "")) == "mesh" ||
-        throw(GamutError("", "$name: counts are for a mesh that varies as \"mesh\"; leave them out"))
     rows = shape_of_row === nothing ? nothing : one_list(shape_of_row, "shape_of_row")
     ids = shape_ids === nothing ? nothing : one_list(shape_ids, "shape_ids")
-    sizes = string(something(varies, "")) == "mesh" ? (one_list(counts[1], "counts"), one_list(counts[2], "counts"), Int64(counts[3])) : (nothing, nothing, 0)
-    return columns(s) do h, w
-        if n === nothing
-            n = shapes isa AbstractVector && group === nothing ? length(shapes) : group !== nothing ? (sizes[1] === nothing ? -1 : length(sizes[1])) : ids !== nothing ? length(ids) :
-                rows !== nothing ? maximum(rows; init=0) : sizes[1] !== nothing ? length(sizes[1]) : w.rows
-        end
-        sizes[1] === nothing || length(sizes[1]) == length(sizes[2]) == (n < 0 ? length(sizes[1]) : n) ||
-            throw(GamutError("", "$name: counts has $(length(sizes[1])) numbers of points and $(length(sizes[2])) of cells for $n shapes"))
-        first = iterate(shapes)
-        width = first === nothing ? 3 : size(as_mesh(first[1], name).points, 2)
+    points, cells, corners = each_own ? (one_list(counts[1], "counts"), one_list(counts[2], "counts"), as_int64(counts[3], "counts")) :
+                             (nothing, nothing, 0)
+    return columns(s) do w
+        n = varies === nothing ? 1 : group !== nothing ? (points === nothing ? -1 : length(points)) :
+            shapes isa Union{AbstractVector,Tuple} ? length(shapes) : ids !== nothing ? length(ids) :
+            rows !== nothing ? maximum(rows; init=0) : w.rows
+        points === nothing || length(points) == length(cells) == n ||
+            throw(GamutError("", "$name: counts has $(length(points)) numbers of points and $(length(cells)) of cells for $n shapes"))
+        next = iterate(shapes)
+        width = next === nothing ? 3 : size(as_mesh(next[1], name).points, 2)
         with_tree(entries) do t
-            @mes gamut_writer_begin_mesh (Ptr{Cvoid}, Cstring, Ptr{Cvoid}, Cint, Int64, Ptr{Int64}, Ptr{Int64}, Int64, Ptr{Int64}, Ptr{Int64}, Int64) h cs(name) t width n orn(ids) orn(rows) len(rows) orn(sizes[1]) orn(sizes[2]) sizes[3]
+            @put w gamut_writer_begin_mesh (Cstring, Ptr{Cvoid}, Cint, Int64, Ptr{Int64}, Ptr{Int64}, Int64, Ptr{Int64}, Ptr{Int64}, Int64) cs(name) t width n orn(ids) orn(rows) len(rows) orn(points) orn(cells) corners
         end
-        end_or_drop(h) do
-            while first !== nothing
-                m = as_mesh(first[1], name)
+        end_or_drop(w) do
+            while next !== nothing
+                m = as_mesh(next[1], name)
                 g = mesh_arrays(m)
-                @mes gamut_writer_shape (Ptr{Cvoid}, Int64, Cint, Cint, Ptr{Cvoid}, Ptr{Int64}, Int64, Ptr{UInt8}, Ptr{Int64}, Int64, Ptr{Int64}, Ptr{Int64}) h m.n_points size(m.points, 2) DTYPE[eltype(g.points)] g.points g.point_ids m.n_cells m.celltypes m.cell_offsets length(m.cell_connectivity) m.cell_connectivity g.cell_ids
-                first = iterate(shapes, first[2])
+                @put w gamut_writer_shape (Ptr{UInt8}, Int64, Cint, Cint, Ptr{Cvoid}, Ptr{Int64}, Int64, Ptr{UInt8}, Ptr{Int64}, Int64, Ptr{Int64}, Ptr{Int64}) g.units m.n_points size(m.points, 2) DTYPE[eltype(g.points)] g.points g.point_ids m.n_cells m.celltypes m.cell_offsets length(m.cell_connectivity) m.cell_connectivity g.cell_ids
+                next = iterate(shapes, next[2])
             end
         end
     end
@@ -852,24 +1113,26 @@ function add_quantity!(s::Columned, name, units, values; role=nothing, mesh=noth
                        reasons=nothing, lower=nothing, upper=nothing, vector=nothing, of=nothing, statistic=nothing,
                        q=nothing, method=nothing, with_respect_to=nothing, run_group=nothing, long_name=nothing,
                        description=nothing)
-    entries = given_words(; units, role, mesh, at, axes, dtype=dtype === nothing ? nothing : type_name(dtype), lower, upper,
-                          vector, of, statistic, q, method, with_respect_to, run_group, long_name, description)
-    whole = values isa AbstractArray && (eltype(values) <: Number || !any(v -> v isa Union{AbstractArray,Tuple}, values))
-    whole || reasons === nothing ||
-        throw(GamutError("", "$name: give the reasons of parts with each part, as (values, reasons)"))
+    entries = given_words(name; units, role, mesh, at, axes, dtype, lower, upper, vector, of, statistic, q, method,
+                          with_respect_to, run_group, long_name, description)
     values isa AbstractVector{<:Tuple{Number,Vararg{Number}}} &&
         throw(GamutError("", "$name: give a table as a matrix, a row for each row"))
+    values isa Union{AbstractString,Symbol,Nothing,Missing,AbstractDict} &&
+        throw(GamutError("", "$name takes an array of numbers, or an iterator of arrays, not $(repr(values))"))
+    whole = values isa Number || values isa AbstractArray && (eltype(values) <: Number || !any(v -> v isa Union{AbstractArray,Tuple}, values))
+    whole || reasons === nothing ||
+        throw(GamutError("", "$name: give the reasons of parts with each part, as (values, reasons)"))
     each = whole ? [(values, reasons)] : (p isa Tuple{Any,Any} ? p : (p, nothing) for p in values)
     laid((v, why)) = quantity_part(name, v, why)
-    return columns(s) do h, w
+    return columns(s) do w
         next = dtype === nothing ? iterate(each) : nothing        # its type is that of the quantity
         ready = next === nothing ? nothing : laid(next[1])
-        code = ready === nothing ? 6 : DTYPE[eltype(ready[1])]
+        code = ready === nothing ? DTYPE[Float64] : DTYPE[eltype(ready[1])]
         with_tree(entries) do t
-            @mes gamut_writer_begin_quantity (Ptr{Cvoid}, Cstring, Ptr{Cvoid}, Cint) h cs(name) t code
+            @put w gamut_writer_begin_quantity (Cstring, Ptr{Cvoid}, Cint) cs(name) t code
         end
-        give((buf, dims, codes)) = @mes gamut_writer_part (Ptr{Cvoid}, Cint, Cint, Ptr{Int64}, Ptr{Cvoid}, Ptr{UInt8}) h DTYPE[eltype(buf)] length(dims) Int64[dims..., 0] buf (codes === nothing ? C_NULL : codes)
-        end_or_drop(h) do
+        give((buf, dims, codes)) = @put w gamut_writer_part (Cint, Cint, Ptr{Int64}, Ptr{Cvoid}, Ptr{UInt8}) DTYPE[eltype(buf)] length(dims) Int64[dims..., 0] buf codes
+        end_or_drop(w) do
             if dtype === nothing
                 while next !== nothing
                     give(ready)
@@ -887,19 +1150,19 @@ end
 function quantity_part(name, v, why)
     a = v isa AbstractArray ? v : fill(v)
     any(ismissing, a) && throw(GamutError("", "$name holds a missing value; give NaN there, and its reason in reasons"))
-    buf = numbers(vec(c_order_of(a)), name)
-    why = why isa AbstractString ? fill(why) : why
-    why === nothing && return buf, size(a), nothing
+    buf = exactly(c_order_of(a), name)
+    why === nothing && return buf, size(a), C_NULL
+    why = why isa AbstractArray ? why : fill(why)
     size(why) == size(a) || throw(GamutError("", "$name: reasons have the size $(size(why)) and the values $(size(a))"))
-    codes = map(vec(c_order_of(why))) do w
+    codes = map(c_order_of(why)) do w
         if w isa Integer && !(w isa Bool)                  # a code of Exchange
             0 <= w < length(REASON_WORDS) || throw(GamutError("", "$name: a reason code is 0 to $(length(REASON_WORDS) - 1), not $w"))
             return UInt8(w)
         end
-        k = findfirst(==(string(w)), REASON_WORDS)
+        k = is_word(w) ? findfirst(==(string(w)), REASON_WORDS) : nothing
         k === nothing && throw(GamutError("", "$name: the reason $(repr(w)) is none of \"\", " *
                                               join(repr.(REASON_WORDS[2:end]), ", ")))
-        UInt8(k - 1)
+        return UInt8(k - 1)
     end
     return buf, size(a), collect(UInt8, codes)
 end
@@ -918,15 +1181,14 @@ only its values.
 """
 function add_label!(s::Columned, name, values; role=nothing, categories=nothing, mesh=nothing, at=nothing, long_name=nothing,
                     description=nothing)
-    entries = given_words(; role, categories=categories === nothing ? nothing : categories isa AbstractString ? [cs(categories)] : String[cs(c) for c in categories], mesh, at,
-                          long_name, description)
+    entries = given_words(name; role, categories, mesh, at, long_name, description)
     v = one_axis(values, name)
-    whole = eltype(v) <: Integer && !(eltype(v) <: Bool)
-    strs, ptrs = whole ? (String[], C_NULL) : cstrings(label_names(v, name))
-    codes = whole ? int64_exactly(v, name) : C_NULL
-    return columns(s) do h, w
+    whole = eltype(v) <: Integer && !(eltype(v) <: Bool) || !isempty(v) && all(x -> x isa Integer && !(x isa Bool), v)
+    strs, ptrs = whole ? (String[], C_NULL) : cstrings(categories_of(v, name))
+    codes = whole ? one_list(v, name) : C_NULL
+    return columns(s) do w
         GC.@preserve strs with_tree(entries) do t
-            @mes gamut_writer_label (Ptr{Cvoid}, Cstring, Ptr{Cvoid}, Ptr{Ptr{UInt8}}, Ptr{Int64}, Int64) h cs(name) t ptrs codes length(v)
+            @put w gamut_writer_label (Cstring, Ptr{Cvoid}, Ptr{Ptr{UInt8}}, Ptr{Int64}, Int64) cs(name) t ptrs codes length(v)
         end
         nothing
     end

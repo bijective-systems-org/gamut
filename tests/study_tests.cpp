@@ -1,18 +1,34 @@
 // Tests of gamut/study.hpp and of the C interface under it (gamut/study.h), linked
 // to the shared library as a program using them is.  What is written is read back
 // in both formats, and what cannot be stored or answered is refused.
+#include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
+#include <fstream>
+#include <functional>
+#include <initializer_list>
+#include <iterator>
 #include <limits>
+#include <locale>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <optional>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <thread>
+#include <type_traits>
 #include <utility>
+#include <variant>
 #include <vector>
 
-// As <windows.h> defines them unless told not to.
+// As <windows.h> defines them unless told not to, after the headers of the standard library,
+// which do without them.
 #define min(a, b) (((a) < (b)) ? (a) : (b))
 #define max(a, b) (((a) > (b)) ? (a) : (b))
 #include <gamut/study.hpp>
@@ -68,8 +84,8 @@ std::string fresh(const std::string& name) {
   return name;
 }
 
-void declare(gamut::NewStudy& s, const std::string& format, const std::string& mesh, const char* varies) {
-  if (format == "gamut/1") s.set("writer", "study tests");
+void declare(gamut::NewStudy& s, const std::string& mesh, const char* varies) {
+  s.set("source", "study tests");
   s.set("title", "Wing");
   s.input("angle", {{"units", "degree"}, {"role", "condition"}, {"lower", 0.0}, {"upper", 9.0}});
   s.input("count", {{"units", "1"}, {"dtype", "int64"}});
@@ -87,7 +103,7 @@ void test_runs(const std::string& format) {
   const std::string mesh = format == "gamut/1" ? "mesh" : "wing", path = fresh("runs.gamut");
   {
     gamut::NewStudy s = gamut::create_study(path, format);
-    declare(s, format, mesh, "points");
+    declare(s, mesh, "points");
     for (int k = 0; k < 3; ++k) {
       gamut::Run run{{"angle", 1.0 + k}, {"count", k}, {"cl", 0.1 * k}, {"cl_high", 0.2 * k}, {"status", "converged"}};
       if (k == 1) run.insert_or_assign("cl", format == "gamut/1" ? "unspecified" : "failed");
@@ -142,11 +158,27 @@ void test_runs(const std::string& format) {
 
   const gamut::Info angle = s.describe("angle"), high = s.describe("cl_high"), p = s.describe("pressure"), g = s.describe(mesh);
   CHECK(angle.role == "condition" && angle.bounds && angle.bounds->second == 9 && angle.at == "row" && angle.units == "degree");
-  CHECK(high.of == "cl" && high.statistic == "quantile" && high.q == 0.95 && high.method == "m" && high.role == "result");
-  CHECK(p.at == "cell" && p.mesh == mesh && p.of.empty() && !p.q && !p.length);
+  CHECK(high.relation && high.relation->of == "cl" && high.relation->statistic == "quantile" && high.relation->q == 0.95 &&
+        high.relation->method == "m" && high.role == "result");
+  CHECK(p.at == "cell" && p.mesh == mesh && !p.relation && !p.length);
   CHECK(g.varies == "points" && g.n_points == 4 && g.n_cells == 2 && g.dimensions == 3 && !g.has_reference);
   CHECK(s.describe("velocity").components == (Texts{"velocity_x", "velocity_y"}) && s.describe("velocity_y").component == "y");
-  CHECK(s.describe("status").categories == Texts{"converged"} && s.about().at("title") == "Wing");
+  CHECK(s.describe("status").categories == Texts{"converged"} && s.describe().title == "Wing");
+  const gamut::Info file = s.describe();
+  CHECK(file.kind == "study" && file.format == format && file.n_rows == 4 && file.source == "study tests" && file.name.empty());
+  CHECK((file.revision == 1) == (format == "gamut/2") && !file.parent_revision && !file.model && !file.file_id.empty());
+  CHECK(std::get<std::string>(s.notes().at("solver")) == "a" && s.notes().size() == 1);
+  for (const char* kind : {"results", "other", "labels", "constants", "mesh_labels", "axes", "vectors", "correspondences"}) {
+    const Texts names = kind == std::string("results") ? Texts{"cl", "cl_high", "pressure", "velocity_x", "velocity_y"}
+                       : kind == std::string("labels")    ? Texts{"status"}
+                       : kind == std::string("constants") ? Texts{"area"}
+                       : kind == std::string("vectors")   ? Texts{"velocity"}
+                                                          : Texts{};
+    Texts held = s.names(kind);
+    std::sort(held.begin(), held.end());
+    CHECK(held == names);
+  }
+  CHECK(refused("quantities", [&] { s.names("quantities"); }));
   std::ostringstream shown;
   shown << s;
   CHECK(shown.str() == s.summary() && shown.str().find("cl_high") != std::string::npos);
@@ -177,7 +209,6 @@ void test_given_up(const std::string& format) {
   const std::string path = fresh("given_up.gamut");
   {
     gamut::NewStudy s(path, format);
-    if (format == "gamut/1") s.set("writer", "study tests");
     s.input("a", "1");
     s.add_run({{"a", 1.0}});
   }
@@ -329,7 +360,7 @@ void test_c() {
   const uint8_t type = 5;
   const int64_t starts[] = {1, 4}, joined[] = {1, 2, 3};
   CHECK(gamut_writer_begin_mesh(w, "wing", t, 2, 1, nullptr, nullptr, 0, nullptr, nullptr, 0, &e) == 0);
-  CHECK(gamut_writer_shape(w, 3, 2, GAMUT_FLOAT64, points, nullptr, 1, &type, starts, 3, joined, nullptr, &e) == 0);
+  CHECK(gamut_writer_shape(w, "m", 3, 2, GAMUT_FLOAT64, points, nullptr, 1, &type, starts, 3, joined, nullptr, &e) == 0);
   CHECK(gamut_writer_end(w, &e) == 0);
   CHECK(gamut_writer_finish(w, &e) != 0);                                                    // its owner does
   gamut_writer_free(w);
@@ -339,6 +370,414 @@ void test_c() {
         corners[0] == 0 && corners[2] == 2);
   gamut_study_close(s);
   gamut_exchange_release(built);
+}
+
+// Every other name of a list in braces, which a std::map would drop.
+void test_given_twice(const std::string& format) {
+  gamut::NewStudy s = gamut::create_study(fresh("twice.gamut"), format);
+  const std::string mesh = format == "gamut/1" ? "mesh" : "wing";
+  CHECK(refused("units is given twice", [&] { s.input("a", {{"units", "1"}, {"units", "m"}}); }));
+  s.input("a", "1");
+  s.mesh(mesh, {{"units", "m"}, {"varies", "points"}});
+  CHECK(refused("a is given twice", [&] { s.add_run({{"a", 1.0}, {"a", 2.0}}, wing(0, 0)); }));
+  CHECK(refused("is given twice", [&] { s.add_run({{"a", 1.0}}, {{mesh, wing(0, 0)}, {mesh, wing(1, 0)}}); }));
+  CHECK(refused("is given twice", [&] { s.add_run({{"a", 1.0}}, {{mesh, wing(0, 0)}, {"", wing(1, 0)}}); }));
+  CHECK(refused("is given twice", [&] { s.add_run({{"a", 1.0}}, wing(0, 0), {{}, {{"", 7}, {"", 8}}}); }));
+  CHECK(refused("p is given twice", [&] {
+    gamut::Mesh m = wing(0, 0);
+    m.point_data = {{"p", Reals(4)}, {"p", Reals(4)}};
+  }));
+  // A map of the caller's own is taken as it is.
+  const std::map<std::string, gamut::Mesh> own{{mesh, wing(0, 0)}};
+  CHECK(s.add_run({{"a", 1.0}}, own) == 0);
+  s.close();
+}
+
+void test_declarations(const std::string& format) {
+  // What the declarations say together is checked before the first run.
+  gamut::NewStudy wrong = gamut::create_study("x.gamut", format);
+  wrong.result("cl_std", {{"units", "1"}, {"of", "cl"}, {"statistic", "std"}});
+  CHECK(refused("cl", [&] { wrong.start(); }));
+
+  const std::string path = fresh("constants.gamut");
+  gamut::NewStudy s = gamut::create_study(path, format);
+  s.input("a", "1");
+  const gamut::Entries words{{"units", "m"}, {"long_name", "Chord"}, {"description", "at the root"}};
+  const bool named = format == "gamut/2";
+  if (!named) CHECK(refused("no place for a long_name", [&] { s.constant("chord", 0.1f, words); }));
+  s.constant("chord", 0.1f, named ? words : "m");
+  s.constant("span", 0.1f, {{"units", "m"}, {"dtype", "float64"}});
+  s.constant("area", 0.1, "m2");
+  s.constant("blades", 3, "1");            // a number as any other: float64 unless asked
+  s.constant("seed", 7, {{"units", "1"}, {"dtype", "int64"}});
+  CHECK(refused("given twice", [&] { s.constant("x", 1.0, {{"units", "1"}, {"value", 2.0}}); }));
+  CHECK(refused("above", [&] { s.constant("x", std::numeric_limits<uint64_t>::max(), "1"); }));
+  s.note("solver", "a");
+  s.note("cells", 4000000000u);
+  s.note("cfl", 0.5);
+  s.start();
+  s.start();
+  CHECK(refused("b", [&] { s.input("b", "1"); }));
+  s.add_run({{"a", static_cast<short>(1)}});
+  CHECK(refused("NULL", [&] { s.add_run({{"a", static_cast<const char*>(nullptr)}}); }));
+  CHECK(refused("NULL", [&] { gamut::Entry(static_cast<const char*>(nullptr)); }));
+  s.close();
+  const gamut::OpenStudy r = gamut::open_study(path);
+  CHECK(r.data("chord").values.index() == 1 && r.values<float>("chord")[0] == 0.1f && r.describe("chord").dtype == "float32");
+  if (named) CHECK(r.describe("chord").long_name == "Chord" && r.describe("chord").description == "at the root");
+  CHECK(r.values("span")[0] == double(0.1f) && r.describe("span").dtype == "float64" && r.values("area")[0] == 0.1);
+  CHECK(r.values("blades")[0] == 3 && r.values<int64_t>("seed")[0] == 7);
+  const auto notes = r.notes();
+  CHECK(std::get<std::string>(notes.at("solver")) == "a" && std::get<int64_t>(notes.at("cells")) == 4000000000 &&
+        std::get<double>(notes.at("cfl")) == 0.5);
+}
+
+void test_opening() {
+  gamut::exchange::Options all;
+  all.check = "all";
+  all.memory = int64_t(1) << 28;
+  for (const std::string format : {"gamut/1", "gamut/2"}) {
+    const std::string path = fresh("opening.gamut");
+    gamut::NewStudy s = gamut::create_study(path, format);
+    if (format == "gamut/2") {
+      s.set("file_id", "cone");
+      s.set("revision", "2");
+      s.set("parent_revision", "1");
+    }
+    s.input("a", "1");
+    s.add_run({{"a", 1.0}});
+    s.close();
+    if (format == "gamut/1") {
+      CHECK(refused("gamut/2", [&] { gamut::open_study(path, all); }));
+      continue;
+    }
+    CHECK(gamut::open_study(path, all).values("a").values == Reals{1});
+    gamut::exchange::Options some;
+    some.check = "some";
+    CHECK(refused("check", [&] { gamut::open_study(path, some); }));
+    const gamut::OpenStudy r = gamut::open_study(path);
+    CHECK(r.describe().file_id == "cone" && r.describe().revision == 2 && r.describe().parent_revision == 1);
+    CHECK(r.summary().find("cone revision 2") != std::string::npos);
+    // A damaged file is refused as what it is, not as no gamut/1.
+    std::ifstream in(path, std::ios::binary);
+    const std::string bytes((std::istreambuf_iterator<char>(in)), {});
+    std::ofstream("cut.gamut", std::ios::binary) << bytes.substr(0, bytes.size() / 2);
+    CHECK(refused("cut.gamut", [&] { gamut::open_study("cut.gamut"); }));
+    CHECK(refused("create_revision", [&] { gamut::add_to_study(path); }));
+  }
+  CHECK(refused("nowhere.gamut", [&] { gamut::open_study("nowhere.gamut"); }));
+  CHECK(refused("nowhere.gamut", [&] { gamut::add_to_study("nowhere.gamut"); }));
+}
+
+// The units of a mesh from a study go with it.
+void test_units() {
+  const std::string path = fresh("mm.gamut");
+  gamut::NewStudy s = gamut::create_study(path, "gamut/2");
+  s.result("cl", "1");
+  s.mesh("wing", "mm");
+  s.add_run({{"cl", 1.0}}, wing(0, 0));
+  s.close();
+  const gamut::Mesh in_mm = gamut::open_study(path).mesh("wing");
+  for (const std::string format : {"gamut/1", "gamut/2"}) {
+    gamut::NewStudy in_m = gamut::create_study(fresh("m.gamut"), format);
+    in_m.result("cl", "1");
+    in_m.mesh("mesh", "m");
+    CHECK(refused("its points are in mm, and it is declared in m", [&] { in_m.add_run({{"cl", 1.0}}, in_mm); }));
+    in_m.add_run({{"cl", 1.0}}, wing(0, 0));
+    in_m.close();
+  }
+  gamut::NewStudy columns = gamut::create_study("x.gamut", "gamut/2");
+  columns.n_rows(1);
+  CHECK(refused("in mm", [&] { columns.add_mesh("wing", in_mm, "m"); }));
+  CHECK(refused("in mm", [&] { columns.add_mesh("wing", std::vector<gamut::Mesh>{in_mm}, {{"units", "m"}, {"varies", "mesh"}}); }));
+  columns.add_mesh("wing", in_mm, "mm");
+  columns.close();
+  std::filesystem::remove("x.gamut");
+}
+
+// A run that is refused here, before the core sees it whole, does not hold up the
+// study, whose file can be finished after it.
+void test_refused_runs(const std::string& format) {
+  const std::string path = fresh("refused.gamut");
+  gamut::NewStudy s = gamut::create_study(path, format);
+  s.result("cl", "1");
+  s.result("pressure", {{"units", "Pa"}, {"at", "cell"}});
+  s.mesh("mesh", "m");
+  s.mesh_label("zone", {{"at", "cell"}, {"categories", {"in", "out"}}});
+  const auto good = [] {
+    gamut::Mesh m = wing(0, 3);
+    m.point_data.clear();
+    m.cell_data["zone"] = Texts{"in", "out"};
+    return m;
+  };
+  const auto bad = [&](const std::string& words, const std::function<void(gamut::Mesh&)>& change) {
+    gamut::Mesh m = good();
+    change(m);
+    CHECK(refused(words, [&] { s.add_run({{"cl", 1.0}}, m); }));
+  };
+  for (int k = 0; k < 2; ++k) {
+    bad("cell_offsets", [](gamut::Mesh& m) { m.cell_offsets.pop_back(); });
+    bad("ID for every point", [](gamut::Mesh& m) { m.point_ids = {1}; });
+    bad("ID for every cell", [](gamut::Mesh& m) { m.cell_ids = {1}; });
+    bad("n_points x dimensions", [](gamut::Mesh& m) { m.points.pop_back(); });
+    bad("n_points x dimensions", [](gamut::Mesh& m) { m.dimensions = 0; });
+    bad("mesh", [](gamut::Mesh& m) { m.cell_connectivity.back() = 4; });
+    bad("mesh", [](gamut::Mesh& m) { m.cell_offsets.back() = 60; });
+    bad("shape", [](gamut::Mesh& m) { m.cell_data["pressure"] = gamut::Array<double>{{2}, {1}}; });
+    bad("shape", [](gamut::Mesh& m) { m.cell_data["pressure"] = gamut::Array<double>{{-1, -2}, {1, 2}}; });
+    bad("shape", [](gamut::Mesh& m) { m.cell_data["zone"] = gamut::Data{Ints{3}, Texts{"in", "out"}}; });
+    bad(k == 0 ? "sky" : "zone", [](gamut::Mesh& m) { m.cell_data["zone"] = Texts{"in", "sky"}; });
+    CHECK(refused("shape", [&] { s.add_run({{"cl", gamut::Data{Ints{2}, Reals{1}}}}, good()); }));
+    CHECK(refused("NUL", [&] { s.add_run({{std::string("cl\0x", 4), 1.0}}, good()); }));
+    CHECK(refused("one category", [&] { s.add_run({{"cl", Texts{"failed", "failed"}}}, good()); }));
+    CHECK(refused("tail", [&] { s.add_run({{"cl", 1.0}}, good(), {{}, {{"tail", 1}}}); }));
+    s.add_run({{"cl", 1.0 + k}}, good());
+  }
+  s.close();
+  const gamut::OpenStudy r = gamut::open_study(path);
+  CHECK(r.values("cl").values == (Reals{1, 2}) && r.values("pressure").values == (Reals{3, 4, 3, 4}));
+  CHECK(r.values<std::string>("zone").values == (Texts{"in", "out"}) && r.names("mesh_labels") == Texts{"zone"});
+}
+
+// The runs of `which`, on a mesh that varies as said.
+void add_runs(gamut::NewStudy& s, const char* varies, const std::vector<int>& which) {
+  for (const int k : which) {
+    gamut::Mesh m = wing(varies == nullptr ? 0 : k, k);
+    m.point_data["velocity"] = gamut::Array<double>{{4, 2}, Reals(8, k)};
+    if (varies != nullptr && varies == std::string("mesh") && k % 2 == 1) {
+      m.celltypes.pop_back();
+      m.cell_offsets.pop_back();
+      m.cell_connectivity.resize(3);
+      m.cell_data["pressure"] = Reals{double(k)};
+    }
+    s.add_run({{"angle", double(k)}, {"count", k}, {"cl", k == 3 ? gamut::RunValue("unspecified") : gamut::RunValue(0.5 * k)},
+               {"cl_high", 1.0}, {"status", k < 2 ? "converged" : "stalled"}}, m);
+  }
+}
+
+void test_adding_runs() {
+  for (const char* varies : {static_cast<const char*>(nullptr), "points", "mesh"}) {
+    const std::string path = fresh("grown.gamut"), whole = fresh("whole.gamut");
+    {
+      gamut::NewStudy s = gamut::create_study(path);
+      declare(s, "mesh", varies);
+      add_runs(s, varies, {0, 1});
+      s.close();
+    }
+    gamut::NewStudy more = gamut::add_to_study(path);
+    CHECK(refused("", [&] { more.input("late", "1"); }));
+    add_runs(more, varies, {2});
+    CHECK(refused("run 3", [&] { more.add_run({{"angle", 1.0}}); }));
+    if (varies == nullptr) {
+      CHECK(refused("moved", [&] { more.add_run({{"angle", 1.0}, {"count", 1}, {"cl", 1.0}, {"cl_high", 1.0}, {"status", "converged"}}, wing(1, 0)); }));
+      // The mesh is there.
+      more.add_run({{"angle", 3.0}, {"count", 3}, {"cl", "unspecified"}, {"cl_high", 1.0}, {"status", "stalled"},
+                    {"pressure", Reals{3, 4}}, {"velocity", gamut::Array<double>{{4, 2}, Reals(8, 3)}}});
+    } else {
+      add_runs(more, varies, {3});
+    }
+    more.close();
+    CHECK(refused("closed", [&] { more.add_run({}); }));
+    {
+      gamut::NewStudy s = gamut::create_study(whole);
+      declare(s, "mesh", varies);
+      add_runs(s, varies, {0, 1, 2, 3});
+    }                                                  // not closed, and keeps its runs
+    const gamut::OpenStudy a = gamut::open_study(path), b = gamut::open_study(whole);
+    CHECK(a.n_rows() == 4 && b.n_rows() == 4 && a.values("angle").values == b.values("angle").values);
+    CHECK(a.values<std::string>("status").values == (Texts{"converged", "converged", "stalled", "stalled"}));
+    CHECK(std::isnan(a.values("cl")[3]) && a.describe("status").categories == b.describe("status").categories);
+    for (int64_t k = 0; k < 4; ++k) {
+      const gamut::Mesh x = a.mesh("", gamut::row(k)), y = b.mesh("", gamut::row(k));
+      CHECK(x.points == y.points && x.celltypes == y.celltypes && x.cell_connectivity == y.cell_connectivity);
+      CHECK(x.cell_data.at("pressure").as<double>().values == y.cell_data.at("pressure").as<double>().values);
+      CHECK(x.point_data.at("velocity").as<double>().values == Reals(8, double(k)));
+    }
+    CHECK(gamut::validate(path).ok);
+  }
+}
+
+void test_vectors_in_parts() {
+  const std::string path = fresh("vectors.gamut");
+  gamut::Mesh small = wing(1, 0);
+  small.points.resize(9);
+  small.celltypes.pop_back();
+  small.cell_offsets.pop_back();
+  small.cell_connectivity.resize(3);
+  gamut::NewStudy s = gamut::create_study(path, "gamut/2");
+  s.n_rows(2);
+  s.add_mesh("own", {wing(0, 0), small}, {{"units", "m"}, {"varies", "mesh"}});
+  s.add_mesh("same", wing(0, 0), "m");
+  const auto parts = [](std::vector<gamut::Array<double>> all, uint8_t last) {
+    return [all = std::move(all), last, k = size_t(0)](gamut::Array<double>& part, std::vector<uint8_t>& reasons) mutable {
+      if (k == all.size()) return false;
+      part = all[k++];
+      if (k == all.size() && last != 0) {
+        reasons.assign(part.size(), 0);
+        reasons.back() = last;
+        part.values.back() = std::numeric_limits<double>::quiet_NaN();
+      }
+      return true;
+    };
+  };
+  const gamut::Array<double> four{{4, 2}, {0, 1, 2, 3, 4, 5, 6, 7}}, three{{3, 2}, {10, 11, 12, 13, 14, 15}};
+  const gamut::Entries on_own{{"units", "m s-1"}, {"mesh", "own"}, {"vector", {"x", "y"}}, {"role", "result"}};
+  CHECK(refused("4 x 2", [&] { s.add_quantity<double>("u", on_own, parts({three, four}, 0)); }));
+  // What the caller's own function throws comes through, and the name is free again.
+  bool thrown = false;
+  try {
+    s.add_quantity<double>("u", on_own, [&](gamut::Array<double>& part, std::vector<uint8_t>&) -> bool {
+      if (part.size() == 0) throw std::range_error("no more");
+      return true;
+    });
+  } catch (const std::range_error&) {
+    thrown = true;
+  }
+  CHECK(thrown);
+  // As does one from inside a mesh, or a call of the study in the middle of a part.
+  CHECK(refused("mine", [&] {
+    s.add_mesh("late", 2, [](int64_t k) { return k == 0 ? wing(0, 0) : throw gamut::Error("", "mine"); },
+               {{"units", "m"}, {"varies", "points"}});
+  }));
+  CHECK(refused("u", [&] {
+    s.add_quantity<double>("u", on_own, [&](gamut::Array<double>&, std::vector<uint8_t>&) -> bool {
+      s.close();
+      return true;
+    });
+  }));
+  s.add_quantity<double>("u", on_own, parts({four, three}, GAMUT_EXCHANGE_FAILED));
+  s.add_quantity<double>("v", {{"units", "m s-1"}, {"mesh", "same"}, {"vector", {"x", "y"}}},
+                         parts({gamut::Array<double>{{1, 4, 2}, four.values}, four}, 0));
+  s.close();
+  gamut::exchange::Options all;
+  all.check = "all";
+  const gamut::OpenStudy r = gamut::open_study(path, all);
+  CHECK(r.names("vectors") == (Texts{"u", "v"}) && r.names("meshes") == (Texts{"own", "same"}));
+  CHECK(r.values("u", gamut::row(0)).values == four.values && r.values("u", gamut::row(1)).shape == (Ints{3, 2}));
+  CHECK(r.values("u", gamut::row(1))[4] == 14 && r.reasons("u", gamut::row(1)).values.back() == GAMUT_EXCHANGE_FAILED);
+  CHECK(r.values("v", gamut::row(1)).values == four.values);
+}
+
+void test_types_of_a_mesh() {
+  const double tenth = 0.1;
+  for (const char* dtype : {"float32", "float64"}) {
+    const std::string path = fresh("points.gamut");
+    gamut::NewStudy s = gamut::create_study(path);
+    s.result("cl", "1");
+    s.mesh("mesh", {{"units", "m"}, {"varies", "points"}, {"dtype", dtype}});
+    s.add_run({{"cl", 1.0}}, wing(tenth, 0));
+    s.close();
+    const double want = dtype == std::string("float32") ? double(float(tenth)) : tenth;
+    CHECK(gamut::open_study(path).mesh("", gamut::row(0)).points[2] == want);
+  }
+  CHECK(refused("float64", [&] {
+    gamut::create_study("x.gamut", "gamut/2").mesh("wing", {{"units", "m"}, {"dtype", "float32"}});
+  }));
+}
+
+// Threads that use one study while another closes it, and that add runs to one.
+void test_threads() {
+  for (const std::string format : {"gamut/1", "gamut/2"}) {
+    const std::string path = fresh("threads.gamut");
+    gamut::NewStudy s = gamut::create_study(path, format);
+    s.input("a", "1");
+    s.input("b", "1");
+    std::vector<std::thread> threads;
+    for (int t = 0; t < 4; ++t) {
+      threads.emplace_back([&, t] {
+        for (int k = 0; k < 25; ++k) s.add_run({{"a", 100.0 * t + k}, {"b", 200.0 * t + 2 * k}});
+      });
+    }
+    for (std::thread& t : threads) t.join();
+    s.close();
+    gamut::OpenStudy r = gamut::open_study(path);
+    const Reals a = r.values("a").values, b = r.values("b").values;
+    CHECK(a.size() == 100);
+    for (size_t k = 0; k < a.size(); ++k) CHECK(b[k] == 2 * a[k]);
+
+    std::atomic<int> reads{0}, ended{0};
+    threads.clear();
+    for (int t = 0; t < 4; ++t) {
+      threads.emplace_back([&] {
+        try {
+          for (;;) {
+            if (r.values("a").size() == 100) ++reads;
+          }
+        } catch (const gamut::Error& e) {
+          if (std::string(e.what()).find("closed") != std::string::npos) ++ended;
+        }
+      });
+    }
+    while (reads < 20) std::this_thread::yield();
+    r.close();
+    for (std::thread& t : threads) t.join();
+    CHECK(ended == 4 && r.handle() == nullptr);
+    r.close();
+  }
+}
+
+void test_moved() {
+  static_assert(!std::is_copy_constructible_v<gamut::OpenStudy> && !std::is_copy_constructible_v<gamut::NewStudy>);
+  static_assert(std::is_nothrow_move_constructible_v<gamut::OpenStudy> && std::is_nothrow_move_assignable_v<gamut::NewStudy>);
+  const std::string path = fresh("moved.gamut"), other = fresh("other.gamut");
+  gamut::NewStudy a = gamut::create_study(path, "gamut/2"), c = gamut::create_study(other);
+  a.input("a", "1");
+  gamut::NewStudy b = std::move(a);
+  CHECK(refused("closed", [&] { a.add_run({{"a", 1.0}}); }));        // NOLINT: what was moved from is refused
+  a.close();
+  b.add_run({{"a", 1.0}});
+  c.input("a", "1");
+  c.add_run({{"a", 2.0}});
+  b.close();
+  b = std::move(c);
+  b.add_run({{"a", 3.0}});
+  b.close();
+  gamut::OpenStudy r = gamut::open_study(path), q = gamut::open_study(other);
+  r = std::move(q);
+  CHECK(r.values("a").values == (Reals{2, 3}) && refused("closed", [&] { q.values("a"); }) && refused("closed", [&] { q.describe(); }));
+  gamut::OpenStudy& self = r;
+  r = std::move(self);
+  CHECK(r.n_rows() == 2);
+}
+
+// What is said on stderr where nobody would hear of it otherwise.  This takes
+// stderr away, so it comes last.
+void test_said() {
+  if (std::freopen("said.txt", "w", stderr) == nullptr) return;
+  const auto add = [](const std::string& path, const std::string& format) {
+    gamut::NewStudy s = gamut::create_study(fresh(path), format);
+    s.input("a", "1");
+    s.add_run({{"a", 1.0}});
+    return s;
+  };
+  { const gamut::NewStudy s = add("lost.gamut", "gamut/2"); }
+  { const gamut::NewStudy s = add("kept.gamut", "gamut/1"); }
+  add("closed.gamut", "gamut/2").close();
+  { gamut::NewStudy declared = gamut::create_study("empty.gamut", "gamut/2"); }
+  {
+    gamut::NewStudy s = add("moved_to.gamut", "gamut/2");
+    s.move_to("lost_too.gamut");
+    s = add("closed_too.gamut", "gamut/2");
+    s.close();
+  }
+  {
+    gamut::NewStudy s = gamut::create_study("lost_columns.gamut", "gamut/2");
+    s.n_rows(1);
+  }
+  {
+    // Its caller was told by close.
+    gamut::NewStudy s = add("taken.gamut", "gamut/2");
+    std::ofstream("taken.gamut") << "x";
+    CHECK(refused("taken.gamut", [&] { s.close(); }));
+  }
+  std::fflush(stderr);
+  std::ifstream in("said.txt");
+  const std::string said((std::istreambuf_iterator<char>(in)), {});
+  const auto lines = std::count(said.begin(), said.end(), '\n');
+  CHECK(lines == 3 && said.find("lost.gamut was not written") != std::string::npos);
+  CHECK(said.find("lost_too.gamut was not written") != std::string::npos);
+  CHECK(said.find("lost_columns.gamut was not written") != std::string::npos);
+  if (g_failures != 0) std::printf("on stderr:\n%s", said.c_str());
 }
 
 }  // namespace
@@ -351,10 +790,21 @@ int main() {
   for (const char* format : {"gamut/1", "gamut/2"}) {
     test_runs(format);
     test_given_up(format);
+    test_given_twice(format);
+    test_declarations(format);
+    test_refused_runs(format);
   }
   test_ids_and_shapes();
   test_columns();
   test_c();
+  test_opening();
+  test_units();
+  test_adding_runs();
+  test_vectors_in_parts();
+  test_types_of_a_mesh();
+  test_threads();
+  test_moved();
+  test_said();
   std::filesystem::current_path(folder.parent_path());
   std::filesystem::remove_all(folder);
   std::printf("%d checks, %d failures\n", g_checks, g_failures);

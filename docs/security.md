@@ -13,7 +13,7 @@ values or model data. Values are read when asked for. Opening a `gamut/2`
 file reads it whole, model data included, and checks it against its
 [specification](https://github.com/bijective-systems-org/gamut/blob/main/formats/gamut2/SPEC.md).
 The open stops at the first refusal. A study of version 3.1 is opened
-[without reading its values](guide/large-studies.md#read-without-loading)
+[without reading its values](guide/large-studies.md#read-a-part)
 unless the program asks for `check="all"`. Each value is then checked before it
 is returned, and `validate` checks the rest.
 
@@ -64,7 +64,7 @@ call states the result's (E27).
 
 The exchange interface for `gamut/2` returns the `marking` of a study or of a
 contract's layout as it is stored, so escape it before printing it to a
-terminal. In Python, `exchange.safe` does this.
+terminal. In Python, `gamut.exchange.safe` does this.
 
 `gamut validate` reports the rules a `gamut/1` file breaks, with where and
 why, within the limits below. For a `gamut/2` file it reports the first

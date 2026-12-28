@@ -1,4 +1,4 @@
-classdef Study < handle
+classdef Study < gamut.internal.Reads & gamut.internal.Columns
     %STUDY A gamut/2 study: a new one to build (gamutexchange.newStudy),
     %   one read from a file (gamutexchange.openStudy), which the builders
     %   refuse, or a read-only view of a contract's layout or a request's
@@ -14,6 +14,14 @@ classdef Study < handle
     %   and offsets, which keep the stored zero-based convention.
     %   A refusal is the error gamutexchange:<rule>, or gamutexchange:usage
     %   for what this interface refuses before the core sees it.
+    %
+    %   It also has calls of the gamut package, in which rows, nodes and cells
+    %   are positions from 1: values, reasons and mesh read any part of a study,
+    %   and addMesh, addQuantity and addLabel add a column to one being built whose
+    %   rows are set, also in parts for one larger than memory. They are the way to
+    %   say that a quantity is a result, with role="result", or that the points of a
+    %   mesh are, with positions. What they refuse is gamut:<rule>, but for values.
+    %   Without a semicolon a study shows what it holds.
 
     % Gateway handles are numbers the gateway may give again once it is
     % reloaded, so none is saved with the object or readable outside this
@@ -21,12 +29,10 @@ classdef Study < handle
     properties (Access = private, Transient)
         Own = []     % the handle of a study this object owns; [] for a view
         Owner = []   % the contract or request a view reads
-        Written = 0  % values of the quantity being written in parts
-        RowSize = []  % and the size of one row of it
     end
 
-    properties (Dependent, Hidden, GetAccess = {?gamutexchange.Study, ?gamutexchange.Contract}, ...
-            SetAccess = private)
+    properties (Dependent, Hidden, GetAccess = {?gamutexchange.Study, ?gamutexchange.Contract, ...
+            ?gamut.OpenStudy}, SetAccess = private)
         Handle   % the owned handle, or the owner's while it holds one
     end
 
@@ -78,9 +84,9 @@ classdef Study < handle
         end
 
         function setLongName(s, name, longName)
-            %SETDISPLAYNAME A name for people, such as 'L/D', for the
-            %   support, axis, quantity, label or correspondence name;
-            %   display [] removes it.
+            %SETLONGNAME A name for people, such as 'L/D', for the support,
+            %   axis, quantity, label or correspondence name; longName []
+            %   removes it.
             gamutexchange_mex('set_long_name', s.Handle, name, longName);
         end
 
@@ -116,21 +122,6 @@ classdef Study < handle
             %ADDSUPPORT A fixed support: int64 site IDs and their points,
             %   sites x dimensions, of 1, 2 or 3 columns.
             gamutexchange_mex('add_support', s.Handle, name, units, siteIds, points);
-        end
-
-        function addPositionFieldSupport(s, name, units, dimensions, siteIds, vector, reference)
-            %ADDPOSITIONFIELDSUPPORT A support whose positions differ from
-            %   row to row and are fields: for a shape that a model computes
-            %   or takes, or one measured with an uncertainty. Then add one
-            %   field per direction, rows x sites in units, and name each with
-            %   setComponent(field, vector, 'x'). A standard deviation or
-            %   quantile of such a field says how certain the position is.
-            %   reference, sites x dimensions, is a shape to compare with,
-            %   such as the design. No row has it as its geometry. With one,
-            %   dimensions can be [].
-            if nargin < 7, reference = []; end
-            gamutexchange_mex('add_position_field_support', s.Handle, name, units, dimensions, ...
-                siteIds, vector, reference);
         end
 
         function addMovingSupport(s, name, units, instanceIds, siteIds, points, selectors, group)
@@ -221,103 +212,6 @@ classdef Study < handle
                 p.Results.axes, support, p.Results.reasons);
         end
 
-        function n = beginQuantity(s, name, units, class, varargin)
-            %BEGINQUANTITY A quantity written a part at a time, for one
-            %   larger than memory: class is 'double', 'single' or 'int64',
-            %   and 'axes' and 'support' are as for addTypedQuantity, with
-            %   'cells', true for a cell field. n is the number of values it
-            %   has. Give them in order with writeValues, the rows first,
-            %   then finishQuantity. Until then the study takes no other call.
-            p = inputParser;
-            p.addParameter('axes', {});
-            p.addParameter('support', '');
-            p.addParameter('cells', false);
-            p.parse(varargin{:});
-            [n, s.RowSize] = gamutexchange_mex('begin_quantity', s.Handle, name, units, class, ...
-                p.Results.axes, p.Results.support, p.Results.cells);
-            s.Written = 0;
-        end
-
-        function writeValues(s, values, reasons)
-            %WRITEVALUES The next values of the quantity begun: some whole
-            %   rows in the arrangement of addTypedQuantity, such as k x
-            %   sites x axes, or one row, sites x axes (on a changing
-            %   support samples in place of rows and sites), or any number
-            %   of values as a vector, the last axis fastest. reasons is a
-            %   uint8 code for each when any is missing.
-            if nargin < 3, reasons = []; end
-            if ~isvector(values) && ~isempty(values)
-                given = size(values);
-                row = s.RowSize(1:max([0, find(s.RowSize ~= 1, 1, 'last')]));
-                one = given(1:find(given ~= 1, 1, 'last'));
-                if ~isequal(one, row) && ~isequal(one(2:end), row)
-                    error('gamutexchange:usage', ['a part of size %s given; it is whole rows, ' ...
-                        'k x %s, or one row of that size, or a vector; nothing is reshaped'], ...
-                        strjoin(string(given), ' x '), strjoin(string(s.RowSize), ' x '));
-                end
-                if mod(s.Written, prod(s.RowSize)) ~= 0
-                    error('gamutexchange:usage', ['rows are given where %d values of a row ' ...
-                        'are written; finish it with a vector first'], mod(s.Written, prod(s.RowSize)));
-                end
-            end
-            s.Written = s.Written + gamutexchange_mex('write_values', s.Handle, s.Written, values, reasons);
-        end
-
-        function finishQuantity(s)
-            %FINISHQUANTITY Adds the quantity once all its values are given.
-            gamutexchange_mex('finish_quantity', s.Handle);
-        end
-
-        function discardQuantity(s)
-            %DISCARDQUANTITY Drops the quantity begun.
-            gamutexchange_mex('discard_quantity', s.Handle);
-        end
-
-        function beginMovingSupport(s, name, units, dimensions, instanceIds, siteIds, selectors, group)
-            %BEGINMOVINGSUPPORT A moving support whose positions are given an
-            %   instance at a time with writeInstance, for geometry larger
-            %   than memory; the rest is as for addMovingSupport.
-            if nargin < 8, group = []; end
-            gamutexchange_mex('begin_moving_support', s.Handle, name, units, dimensions, ...
-                instanceIds, siteIds, selectors, group);
-        end
-
-        function beginChangingSupport(s, name, units, dimensions, instanceIds, siteCounts, selectors, varargin)
-            %BEGINCHANGINGSUPPORT A changing support given an instance at a
-            %   time with writeInstance: siteCounts holds the sites of each
-            %   instance (int64). For a support with cells give 'cellCounts',
-            %   the cells of each, and 'nodeIdCount', the node IDs of all
-            %   cells together. 'group' as for addMovingSupport.
-            p = inputParser;
-            p.addParameter('cellCounts', []);
-            p.addParameter('nodeIdCount', 0);
-            p.addParameter('group', []);
-            p.parse(varargin{:});
-            gamutexchange_mex('begin_changing_support', s.Handle, name, units, dimensions, ...
-                instanceIds, siteCounts, p.Results.cellCounts, p.Results.nodeIdCount, selectors, ...
-                p.Results.group);
-        end
-
-        function writeInstance(s, instanceId, points, siteIds, cells)
-            %WRITEINSTANCE The next instance of the support begun, in the
-            %   order of its instance IDs: points, sites x dimensions, and on
-            %   a changing support the siteIds and the cells, a struct of
-            %   ids, types, offsets from 0 and nodeIds, or [] for none.
-            if nargin < 4, siteIds = []; end
-            if nargin < 5, cells = []; end
-            gamutexchange_mex('write_instance', s.Handle, instanceId, siteIds, points, cells);
-        end
-
-        function finishSupport(s)
-            %FINISHSUPPORT Adds the support once every instance is given.
-            gamutexchange_mex('finish_support', s.Handle);
-        end
-
-        function discardSupport(s)
-            %DISCARDSUPPORT Drops the support begun.
-            gamutexchange_mex('discard_support', s.Handle);
-        end
-
         function addConstant(s, name, units, value)
             %ADDCONSTANT One value for the whole study, double, single or
             %   int64, kept bit for bit.
@@ -330,14 +224,6 @@ classdef Study < handle
             %   clears the declaration. No value is checked against them.
             if nargin < 4, bounds = []; end
             gamutexchange_mex('declare_input', s.Handle, name, role, bounds);
-        end
-
-        function declareResult(s, name, result)
-            %DECLARERESULT States that a quantity is a result, in place of an
-            %   input declaration. A quantity without either is one of which
-            %   nobody said what it is. result false states nothing.
-            if nargin < 3, result = true; end
-            gamutexchange_mex('declare_result', s.Handle, name, logical(result));
         end
 
         function setRoundBits(s, name, bits)
@@ -414,7 +300,7 @@ classdef Study < handle
 
         function added = addResults(s, results, revision, path, varargin)
             %ADDRESULTS Revision revision of this study with what results, a
-            %   gamutexchange.Study, holds for some of its
+            %   gamutexchange.Study or gamut.OpenStudy, holds for some of its
             %   rows: quantities this study lacks, and values it is missing.
             %   Nothing it holds changes. results names the study it was
             %   computed from in the text computed_from_version_id; without
@@ -432,6 +318,7 @@ classdef Study < handle
             %   category of each row of results now (n x 2, [] without a
             %   status label), and notice. A row that was filled in can
             %   still say that it failed.
+            results = gamutexchange.internal.coupled(results);
             [own, options] = gamutexchange.internal.split(varargin, {'assumeSameStudy', 'missing', 'status'});
             if ~isfield(own, 'assumeSameStudy'), own.assumeSameStudy = false; end
             if ~isfield(own, 'missing') || isempty(own.missing), own.missing = 0; end
@@ -464,9 +351,10 @@ classdef Study < handle
         function [appended, notice] = createRevision(s, batch, revision, path, varargin)
             %CREATEREVISION Revision revision of this study, which has a
             %   file_id and a lower revision, with the new rows of batch, a
-            %   gamutexchange.Study of the same declarations and no
-            %   identity: this study's rows, then batch's. appended is the
+            %   gamutexchange.Study or gamut.OpenStudy of the same declarations
+            %   and no identity: this study's rows, then batch's. appended is the
             %   number of rows batch added.
+            batch = gamutexchange.internal.coupled(batch);
             [appended, notice] = gamutexchange.internal.publish('create_revision', s.Handle, batch.Handle, ...
                 revision, path, struct(varargin{:}));
         end
@@ -495,16 +383,6 @@ classdef Study < handle
             [value, present] = gamutexchange_mex('text', s.Handle, key);
         end
 
-        function d = longName(s, name)
-            %DISPLAYNAME The name for people of an object, or [] for none.
-            d = gamutexchange_mex('long_name', s.Handle, name);
-        end
-
-        function d = description(s, name)
-            %DESCRIPTION What an object is, in the producer's words, or [].
-            d = gamutexchange_mex('description', s.Handle, name);
-        end
-
         function validate(s)
             %VALIDATE Checks every value of the study.
             gamutexchange_mex('validate', s.Handle);
@@ -513,19 +391,6 @@ classdef Study < handle
         function tf = checked(s)
             %CHECKED Whether every value of the study has been checked.
             tf = gamutexchange_mex('checked', s.Handle);
-        end
-
-        function g = geometry(s, support, varargin)
-            %GEOMETRY The geometry that one row has, geometry(name, 'row',
-            %   id), or one instance of the catalog, geometry(name,
-            %   'instance', id), read alone; a fixed support takes neither. g
-            %   holds instance ([] on a fixed support), siteIds, points,
-            %   sites x dimensions, and cells with offsets from 0, or [].
-            p = inputParser;
-            p.addParameter('row', []);
-            p.addParameter('instance', []);
-            p.parse(varargin{:});
-            g = gamutexchange_mex('geometry', s.Handle, support, p.Results.instance, p.Results.row);
         end
 
         function n = notes(s)
@@ -560,10 +425,18 @@ classdef Study < handle
             d = gamutexchange_mex('describe', s.Handle, name);
         end
 
-        function [v, reasons] = values(s, name)
-            %VALUES Every value of a constant, row quantity or node field on a
-            %   fixed or moving support, as stored, with its reason codes.
-            [v, reasons] = gamutexchange_mex('values', s.Handle, name);
+        function [v, codes] = values(s, name, varargin)
+            %VALUES The values of a constant, quantity, label, axis or mesh label,
+            %   as stored, with their uint8 reason codes: values(name) all of
+            %   them, or with rows, rowIds, nodes and cells, a part, as values of
+            %   gamut.OpenStudy describes. A single row, node or cell that is
+            %   chosen has no dimension.
+            try
+                v = values@gamut.internal.Reads(s, name, varargin{:});
+                if nargout > 1, [~, codes] = s.reasons(name, varargin{:}); end
+            catch err
+                throw(gamut.internal.ours(err, 'gamutexchange'));
+            end
         end
 
         function [values, reasons] = block(s, name, rows, spans)
@@ -612,7 +485,7 @@ classdef Study < handle
         function p = support(s, name)
             %SUPPORT A fixed support: units, dimensions, siteIds (int64, in
             %   stored order) and points, sites x dimensions. It leaves out the
-            %   cells of a mesh: geometry gives sites, points and cells.
+            %   cells of a mesh: mesh gives both.
             p = gamutexchange_mex('support', s.Handle, name);
         end
 
@@ -622,14 +495,6 @@ classdef Study < handle
             %   or changing support alone), sites (the site IDs stored) and samples (the sites
             %   its rows select, on a changing support alone).
             i = gamutexchange_mex('support_info', s.Handle, name);
-        end
-
-        function p = positionFieldSupport(s, name)
-            %POSITIONFIELDSUPPORT The vector whose components are the
-            %   positions, with units, dimensions, siteIds and reference, a
-            %   shape to compare with ([] for none). geometry gives the shape
-            %   of a row.
-            p = gamutexchange_mex('position_field_support', s.Handle, name);
         end
 
         function m = movingSupport(s, name)
@@ -680,12 +545,6 @@ classdef Study < handle
             %INPUT A quantity's input declaration, role and bounds ([] for
             %   none), or [] when it declares none.
             i = gamutexchange_mex('input', s.Handle, name);
-        end
-
-        function r = isResult(s, name)
-            %ISRESULT Whether the file says that a quantity is a result;
-            %   false where it does not say, and for an input or a constant.
-            r = gamutexchange_mex('is_result', s.Handle, name);
         end
 
         function b = roundBits(s, name)
@@ -747,6 +606,27 @@ classdef Study < handle
             %   revision) and each operation's binding; [] for any other
             %   study.
             a = gamutexchange_mex('attribution', s.Handle);
+        end
+    end
+
+    methods (Access = protected)
+        function varargout = ask(s, command, varargin)
+            [varargout{1:nargout}] = gamutexchange_mex(command, s.Handle, '', varargin{:});
+        end
+
+        function t = shown(s)
+            if isempty(s.Handle)
+                t = 'gamutexchange.Study, released';
+            else
+                t = shown@gamut.internal.Reads(s);
+            end
+        end
+
+        function [run, rows, held] = columns(s)
+            w = gamutexchange_mex('column_writer', s.Handle);
+            held = onCleanup(@() gamutexchange_mex('writer_stop', w));
+            run = @(command, varargin) gamutexchange_mex(command, w, varargin{:});
+            rows = numel(s.rows());
         end
     end
 end

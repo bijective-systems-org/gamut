@@ -164,7 +164,7 @@ void match_axis(const Axis& want, const Study& query) {
        ap);
 }
 
-const RowLabel& match_label(const RowLabel& want, const Study& query) {
+RowLabel match_label(const RowLabel& want, const Study& query) {
   const std::string lp = label_path(want.name);
   const RowLabel* got = query.find_label(want.name);
   need(got != nullptr, "P2",
@@ -174,17 +174,8 @@ const RowLabel& match_label(const RowLabel& want, const Study& query) {
        lp + " has the role " + quoted(got->role) + " in the query and " + quoted(want.role) +
            " in the model",
        lp);
-  need(got->dtype == want.dtype, "P2",
-       lp + " stores " + dtype_name(got->dtype) + " codes in the query and " +
-           dtype_name(want.dtype) + " codes in the model",
-       lp);
-  // A study can have grown by categories since the model was made, or the
-  // reverse. A code names the same category in both.
-  need(same_beginning(got->categories, want.categories), "P2",
-       lp + " has other categories in the query than in the model, or the same in another order; "
-            "gamut/2 does not realign dictionaries",
-       lp);
-  return *got;
+  // The query's codes as the model's, by the names of the categories.
+  return in_terms_of(want, *got);
 }
 
 // Every value of the requested rows is present: a row missing one is
@@ -318,11 +309,15 @@ bool same_numbers(const QuantityValues& a, const QuantityValues& b) {
 std::vector<std::string> differences(const Study& layout, const Study& query, const Study& inputs,
                                      std::vector<std::string>& told) {
   std::vector<std::string> out;
+  std::string unsaid;
   for (const Quantity& c : layout.quantities) {
     if (c.association != Association::Constant) continue;
     const Quantity* got = query.find_quantity(c.name);
-    if (got == nullptr) continue;
     const std::string qp = quantity_path(c.name);
+    if (got == nullptr) {
+      unsaid += (unsaid.empty() ? "" : ", ") + quoted(c.name);
+      continue;
+    }
     if (got->association != Association::Constant || got->axes != c.axes) {
       out.push_back(qp + " is " + quantity_description(*got) + " in the query and " +
                     quantity_description(c) + " in the model");
@@ -337,6 +332,9 @@ std::vector<std::string> differences(const Study& layout, const Study& query, co
       out.push_back(qp + " is " + value(*got) + " in the query and " + value(c) +
                     " in the model");
     }
+  }
+  if (!unsaid.empty()) {
+    told.push_back("the query does not give the model's constants " + unsaid + "; the prediction has the model's");
   }
   const auto look = [&](const auto& want, const auto* got, const auto* taken, auto match) {
     if (got == nullptr || taken != nullptr) return;
@@ -419,11 +417,14 @@ void outside(const Study& inputs, std::vector<std::string>& out) {
 // the query gives an input as one of its own.
 void unknown(const Study& layout, const Study& inputs, const Study& query,
              std::vector<std::string>& out) {
-  std::string names;
+  std::string names, beside;
   for (const Quantity& q : query.quantities) {
     const Quantity* known = layout.find_quantity(q.name);
     if (known == nullptr && (!q.role.empty() || q.association == Association::Constant)) {
       names += (names.empty() ? "" : ", ") + quoted(q.name);
+    }
+    if (known == nullptr && !q.relation.empty() && inputs.find_quantity(q.relation.of) != nullptr) {
+      beside += (beside.empty() ? "" : ", ") + quoted(q.name);
     }
     if (inputs.find_quantity(q.name) != nullptr && !q.relation.empty()) {
       out.push_back(quantity_path(q.name) + " is the " +
@@ -435,6 +436,10 @@ void unknown(const Study& layout, const Study& inputs, const Study& query,
     if ((l.role == kDesignRole || l.role == kConditionRole) && layout.find_label(l.name) == nullptr) {
       names += (names.empty() ? "" : ", ") + quoted(l.name);
     }
+  }
+  if (!beside.empty()) {
+    out.push_back("the query says more of the inputs than the model takes, how certain they are or their derivatives: " +
+                  beside);
   }
   if (!names.empty()) {
     out.push_back("the query has inputs or constants that the model does not know: " + names);
@@ -536,9 +541,9 @@ Study select_inputs(const ContractView& model, const Study& query,
   for (const Axis& a : layout.axes) {
     if (axes.count(a.name) != 0) match_axis(a, query);
   }
-  std::vector<std::pair<const RowLabel*, const RowLabel*>> labels;
+  std::vector<std::pair<const RowLabel*, RowLabel>> labels;
   for (const RowLabel& l : layout.labels) {
-    if (taken.count(l.name) != 0) labels.emplace_back(&l, &match_label(l, query));
+    if (taken.count(l.name) != 0) labels.emplace_back(&l, match_label(l, query));
   }
 
   need(!rows.empty(), "P3", "no rows are requested; a prediction is made for one or more", "row");
@@ -575,10 +580,10 @@ Study select_inputs(const ContractView& model, const Study& query,
     RowLabel l = *pair.first;
     l.codes.edit().reserve(at.size());
     for (const std::size_t r : at) {
-      const std::int64_t code = pair.second->codes[r];
+      const std::int64_t code = pair.second.codes[r];
       need(static_cast<std::size_t>(code) < l.categories.size(), "P2",
            label_path(l.name) + ": row ID " + format_i64(query.rows[r]) + " is " +
-               quoted(pair.second->categories[static_cast<std::size_t>(code)]) +
+               quoted(pair.second.categories[static_cast<std::size_t>(code)]) +
                ", a category that the model does not have",
            label_path(l.name));
       l.codes.edit().push_back(code);
@@ -626,6 +631,14 @@ Request::Request(const ContractView& model, const Study& query,
   for (std::string& r : remarks_) r += "; the prediction has the model's";
   remarks_.insert(remarks_.end(), told.begin(), told.end());
   told_ = remarks_.size();
+  std::string computed;
+  for (const Quantity& q : inputs_.quantities) {
+    if (q.association == Association::Constant || !query.find_quantity(q.name)->result) continue;
+    computed += (computed.empty() ? "" : ", ") + quoted(q.name);
+  }
+  if (!computed.empty()) {
+    remarks_.push_back("the query says that these are results, which the model takes as inputs: " + computed);
+  }
   const std::string status = statuses(query, rows);
   if (!status.empty()) remarks_.push_back(status);
 

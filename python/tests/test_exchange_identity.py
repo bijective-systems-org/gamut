@@ -298,7 +298,7 @@ def test_results_change_no_declaration(tmp_path):
     r.set_long_name("status", "State of the run")
     base.add_results(r, 2, tmp_path / "s2.gamut")
     two = exchange.open_study(tmp_path / "s2.gamut")
-    assert two.long_name("status") == "State of the run"
+    assert gamut.OpenStudy(two).describe("status").long_name == "State of the run"
     r = exchange.new_study()
     r.set_text("computed_from_version_id", two.text("version_id"))
     r.set_rows(np.array([1, 2], I64))

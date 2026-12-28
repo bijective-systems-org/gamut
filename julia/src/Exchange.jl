@@ -39,7 +39,6 @@ cs(value) = throw(GamutError("", "text is required, not $(typeof(value))"))
 const NAME_SIZE = 256        # GAMUT_EXCHANGE_NAME_SIZE
 const TEXT_SIZE = 65536      # GAMUT_EXCHANGE_TEXT_SIZE
 const LONG_NAME_SIZE = 1025    # GAMUT_EXCHANGE_LONG_NAME_SIZE
-const DESCRIPTION_SIZE = 4097   # GAMUT_EXCHANGE_DESCRIPTION_SIZE
 const CATEGORY_SIZE = 4097   # GAMUT_EXCHANGE_CATEGORY_SIZE
 # The collections names lists: GAMUT_EXCHANGE_SUPPORTS, _QUANTITIES,
 # _CORRESPONDENCES, _AXES, _ROW_LABELS, _MESH_LABELS
@@ -62,16 +61,25 @@ const NOTE_TEXT, NOTE_INT64, NOTE_FLOAT64 = 1, 2, 3
 
 # --- the core -----------------------------------------------------------------------------
 
+# Held for each call and each release, so that no task releases what another is in the
+# middle of reading. The core takes one call at a time in any case.
+const TURN = ReentrantLock()
+
 # A status-returning exchange call: @call name (argument types...) arguments...
 # Returns the error structure, whose message may carry a notice on success.
 macro call(name, types, args...)
     quote
         local err = Ref{CError}()
-        local status = ccall(GamutFile.sym($(QuoteNode(name))), Cint, ($(types.args...), Ref{CError}),
-                             $(map(esc, args)...), err)
+        local status = @lock TURN ccall(GamutFile.sym($(QuoteNode(name))), Cint, ($(types.args...), Ref{CError}),
+                                        $(map(esc, args)...), err)
         GamutFile.check(status, err)
         err
     end
+end
+
+# Runs `body`, which reads through pointers into what x holds.
+macro held(x, body)
+    return esc(:(GC.@preserve $x @lock TURN $body))
 end
 
 notice(err) = GamutFile.text(err[].message)
@@ -298,8 +306,10 @@ view releases nothing.
 mutable struct Study
     handle::Ptr{Cvoid}
     owner::Any                  # a contract, a request or an open study that it is a view of, or nothing
+    writer::Any                 # what adds a column to it, while one is being added
+    turn::ReentrantLock         # held for a whole column
     function Study(h::Ptr{Cvoid}, owner=nothing)
-        s = new(h, owner)
+        s = new(h, owner, nothing, ReentrantLock())
         return owner === nothing ? owns!(s) : s
     end
 end
@@ -325,9 +335,12 @@ end
 
 """    release(x)    Releases a study, contract or request once; later calls do nothing."""
 function release(x::Union{Study,Contract,Request})
-    h, x.handle = x.handle, C_NULL
-    view = x isa Study && x.owner !== nothing
-    h == C_NULL || view || ccall(GamutFile.sym(free_symbol(x)), Cvoid, (Ptr{Cvoid},), h)
+    @lock TURN begin
+        h, x.handle = x.handle, C_NULL
+        view = x isa Study && x.owner !== nothing
+        x isa Study && x.writer !== nothing && GamutFile.release(x.writer)      # it refers to this one
+        h == C_NULL || view || ccall(GamutFile.sym(free_symbol(x)), Cvoid, (Ptr{Cvoid},), h)
+    end
     return nothing
 end
 
@@ -1012,10 +1025,10 @@ function create_contract(layout::Study, model_id, revision, operations, path::Ab
                                   pointer(outputs[2]), length(results[2]), t))
         end
         id = cs(model_id)
-        spec = Ref(CContractSpec(handle(layout), pointer(id), int64(revision, "revision"),
-                                 parent === nothing ? 0 : 1, parent === nothing ? 0 : int64(parent, "parent"),
-                                 pointer(ops), length(ops)))
-        err = GC.@preserve layout keep ops id begin
+        err = @held layout GC.@preserve keep ops id begin
+            spec = Ref(CContractSpec(handle(layout), pointer(id), int64(revision, "revision"),
+                                     parent === nothing ? 0 : 1, parent === nothing ? 0 : int64(parent, "parent"),
+                                     pointer(ops), length(ops)))
             with_options(; for_reader, compression, shuffle) do o
                 @call gamut_exchange_create_contract_with (Ref{CContractSpec}, Cstring, Ptr{Cvoid}) spec cs(path) o
             end
@@ -1034,20 +1047,6 @@ end
 function text(s::Study, key)
     buf, n, present = zeros(UInt8, TEXT_SIZE), Ref{Csize_t}(0), Ref{Cint}(0)
     @call gamut_exchange_get_text (Ptr{Cvoid}, Cstring, Ptr{UInt8}, Csize_t, Ref{Csize_t}, Ref{Cint}) s cs(key) buf TEXT_SIZE n present
-    return present[] == 0 ? nothing : String(buf[1:n[]])
-end
-
-"""    long_name(study, name)    The name for people of an object, or `nothing`."""
-function long_name(s::Study, name)
-    buf, n, present = zeros(UInt8, LONG_NAME_SIZE), Ref{Csize_t}(0), Ref{Cint}(0)
-    @call gamut_exchange_long_name (Ptr{Cvoid}, Cstring, Ptr{UInt8}, Csize_t, Ref{Csize_t}, Ref{Cint}) s cs(name) buf LONG_NAME_SIZE n present
-    return present[] == 0 ? nothing : String(buf[1:n[]])
-end
-
-"""    description(study, name)    What an object is, in the producer's words, or `nothing`."""
-function description(s::Study, name)
-    buf, n, present = zeros(UInt8, DESCRIPTION_SIZE), Ref{Csize_t}(0), Ref{Cint}(0)
-    @call gamut_exchange_description (Ptr{Cvoid}, Cstring, Ptr{UInt8}, Csize_t, Ref{Csize_t}, Ref{Cint}) s cs(name) buf DESCRIPTION_SIZE n present
     return present[] == 0 ? nothing : String(buf[1:n[]])
 end
 
@@ -1508,7 +1507,7 @@ end
 """    attribution(study)    What a prediction claims made it, an `Attribution`, or `nothing` for any other study."""
 function attribution(s::Study)
     out = Ref{Ptr{CAttribution}}(C_NULL)
-    claim = GC.@preserve s begin
+    claim = @held s begin
         @call gamut_exchange_attribution_view (Ptr{Cvoid}, Ref{Ptr{CAttribution}}) s out
         if out[] == C_NULL
             nothing
@@ -1525,21 +1524,21 @@ end
 # --- contracts ----------------------------------------------------------------------------
 
 """    identity(contract)    The model's `(file_id, revision)`."""
-identity(c::Contract) = GC.@preserve c (v = load(c); (unsafe_string(v.file_id), v.revision))
+identity(c::Contract) = @held c (v = load(c); (unsafe_string(v.file_id), v.revision))
 
-parent_revision(c::Contract) = GC.@preserve c (v = load(c); v.has_parent == 0 ? nothing : v.parent_revision)
+parent_revision(c::Contract) = @held c (v = load(c); v.has_parent == 0 ? nothing : v.parent_revision)
 
 """    layout(contract)    A view of the declarations, with the model's marking and notes."""
-layout(c::Contract) = Study(load(c).layout, c)
+layout(c::Contract) = @held c Study(load(c).layout, c)
 
 """    operations(contract)    Each operation's binding in name order, numbers `nothing`."""
 operations(c::Contract) =
-    GC.@preserve c (v = load(c); Operation[operation(unsafe_load(v.operations, k)) for k in 1:v.n_operations])
+    @held c (v = load(c); Operation[operation(unsafe_load(v.operations, k)) for k in 1:v.n_operations])
 
 """    numbers(contract, operation)    A copy of the operation's data, which only the application interprets."""
 function numbers(c::Contract, operation_name)
     want = cs(operation_name)
-    found = GC.@preserve c begin
+    found = @held c begin
         v = load(c)
         k = findfirst(j -> unsafe_string(unsafe_load(v.operations, j).name) == want, 1:v.n_operations)
         if k === nothing
@@ -1555,9 +1554,9 @@ end
 
 """    copy(contract, path; for_reader=nothing, compression=nothing, shuffle=nothing)    Publishes the whole contract unchanged at a new path; returns the core's notice."""
 function copy(c::Contract, path::AbstractString; for_reader=nothing, compression=nothing, shuffle=nothing)
-    live(c)
     err = with_options(; for_reader, compression, shuffle) do o
-        GC.@preserve c begin
+        @held c begin
+            live(c)
             @call gamut_exchange_create_contract_with (Ptr{CContractSpec}, Cstring, Ptr{Cvoid}) c.view cs(path) o
         end
     end
@@ -1596,7 +1595,7 @@ A view of the selected study: the requested rows in order, each input with
 the contract's declaration and the query's values, the supports, axes and
 labels they use, and the contract's constants. Read-only, without identity.
 """
-inputs(r::Request) = Study(load(r).inputs, r)
+inputs(r::Request) = @held r Study(load(r).inputs, r)
 
 """
     remarks(request)
@@ -1609,24 +1608,27 @@ Last, how many of the requested rows have each category of the query's status la
 function remarks(r::Request)
     out = String[]
     while true
-        p = GC.@preserve r ccall(GamutFile.sym(:gamut_exchange_request_remark), Ptr{UInt8}, (Ptr{Cvoid}, Int64), live(r), length(out))
-        p == C_NULL && return out
-        push!(out, unsafe_string(p))
+        remark = @held r begin
+            p = ccall(GamutFile.sym(:gamut_exchange_request_remark), Ptr{UInt8}, (Ptr{Cvoid}, Int64), live(r), length(out))
+            p == C_NULL ? nothing : unsafe_string(p)
+        end
+        remark === nothing && return out
+        push!(out, remark)
     end
 end
 
 """    rows(request)    The requested row IDs in the requested order."""
-rows(r::Request) = GC.@preserve r (v = load(r); copied(v.rows, v.n_rows))
+rows(r::Request) = @held r (v = load(r); copied(v.rows, v.n_rows))
 
-model(r::Request) = GC.@preserve r (v = load(r); (unsafe_string(v.model_id), v.model_revision))
-query(r::Request) = GC.@preserve r (v = load(r); (unsafe_string(v.query_id), v.query_revision))
-result(r::Request) = GC.@preserve r (v = load(r); (unsafe_string(v.result_id), v.result_revision))
+model(r::Request) = @held r (v = load(r); (unsafe_string(v.model_id), v.model_revision))
+query(r::Request) = @held r (v = load(r); (unsafe_string(v.query_id), v.query_revision))
+result(r::Request) = @held r (v = load(r); (unsafe_string(v.result_id), v.result_revision))
 
 """    expected(request)    Each result in the contract layout's order, as an answer declares it."""
 function expected(r::Request)
-    GC.@preserve r begin
+    out = @held r begin
         v = load(r)
-        out = map(1:v.n_answers) do k
+        map(1:v.n_answers) do k
             a = unsafe_load(v.answers, k)
             dims = Tuple{String,String,Int64}[(ROLES[Int(d.role)], unsafe_string(d.name), d.extent)
                                               for d in (unsafe_load(a.dimensions, j) for j in 1:a.rank)]

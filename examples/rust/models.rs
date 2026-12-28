@@ -1,5 +1,6 @@
 // Run examples/07_models.py in this folder first. This application
 // evaluates the stored quadratic. Gamut writes the answers as studies.
+use gamut::study::OpenStudy;
 
 fn polynomial(request: &gamut::ModelRequest<'_>) -> gamut::Result<gamut::Answer> {
     if request.model_type != "example.polynomial" || request.kind != "values" || request.output != "cl" {
@@ -17,7 +18,7 @@ fn polynomial(request: &gamut::ModelRequest<'_>) -> gamut::Result<gamut::Answer>
 fn main() -> Result<(), gamut::Error> {
     let (answer, _) =
         gamut::evaluate("lift_model.gamut", &[("alpha", vec![2.2, 7.9].into())], "rust_answer.gamut", polynomial)?;
-    let lift = answer.get_scalar("cl", ..)?;
+    let lift = OpenStudy::of_file(&answer)?.values::<f64>("cl", ..)?.values;
     println!("the model's lift at 2.2 and 7.9 degrees:{}",
              lift.iter().map(|v| format!(" {v:.2}")).collect::<String>());
 

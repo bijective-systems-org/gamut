@@ -1,0 +1,225 @@
+classdef (Abstract) Columns < handle
+    %COLUMNS The calls that write a study a column at a time: what
+    %   gamut.NewStudy and gamutexchange.Study share.
+
+    methods (Abstract, Access = protected)
+        % A function that runs a command on what writes the columns, the number
+        % of rows, and what is to be kept until the column is written.
+        [run, rows, held] = columns(s)
+    end
+
+    methods
+        function addMesh(s, name, mesh, varargin)
+            %ADDMESH Adds a mesh to a study written by column.
+            %
+            %       study.addMesh("wing", wing, units="m")
+            %       study.addMesh("wing", {first, second, third}, units="m", varies="points")
+            %
+            %   mesh is one gamut.Mesh, the same in every row. With varies,
+            %   "points" or "mesh", it is one for each row in order, as an array
+            %   or a cell array, or a function that gives the mesh of row k when
+            %   it is called with k, for meshes larger than memory. With
+            %   shapeOfRow, which says which shape each row has as a position from
+            %   1, it is one for each shape. shapeIds are your numbers for the
+            %   shapes. Or group names a label of the rows, of the role "group",
+            %   and there is one shape for each of its categories, in their order.
+            %
+            %   Meshes that differ in their cells are stored one after the
+            %   other, and their sizes must be known first: counts is
+            %   {nPoints, nCells, nCorners}, the numbers of points, the numbers of
+            %   cells and the length of all their connectivity together. Without
+            %   it they are all held in memory to be counted.
+            %
+            %   positions is for a shape that a model predicts or that was
+            %   measured with an uncertainty: it names the vector that holds the
+            %   points of each row, which is then added as a quantity on this
+            %   mesh. mesh gives the cells, and its own points are a shape to
+            %   compare with, unless reference=false.
+            %
+            %   longName and description say what it is, for people.
+            [run, rows, held] = s.columns(); %#ok<ASGLU>
+            what = char(name);
+            o = gamut.internal.options(varargin, {'units', 'varies', 'shapeIds', 'shapeOfRow', 'group', ...
+                'positions', 'reference', 'counts', 'longName', 'description'}, 'addMesh');
+            [ids, o] = taken(o, 'shapeIds');
+            [ofRow, o] = taken(o, 'shapeOfRow');
+            [counts, o] = taken(o, 'counts');
+            varies = char(gamut.internal.field(o, 'varies', ''));
+            if ~isempty(counts) && ~(strcmp(varies, 'mesh') && iscell(counts) && numel(counts) == 3)
+                error('gamut:usage', ['%s: counts is {nPoints, nCells, nCorners}, and goes with varies="mesh", ' ...
+                    'whose shapes have sizes of their own'], what);
+            end
+            if isempty(varies)
+                if ~isscalar(mesh) || ~isa(mesh, 'gamut.Mesh')
+                    error('gamut:usage', '%s: give one gamut.Mesh, or say with varies what differs from row to row', what);
+                end
+            elseif isa(mesh, 'function_handle')
+                n = howMany(what, rows, ids, ofRow, counts, o);
+                if strcmp(varies, 'mesh') && isempty(counts), mesh = arrayfun(mesh, 1:n, 'UniformOutput', false); end
+            end
+            if isa(mesh, 'gamut.Mesh'), mesh = num2cell(mesh); end
+            if iscell(mesh)
+                n = numel(mesh);
+                shapes = mesh;
+                if strcmp(varies, 'mesh') && isempty(counts)
+                    cellfun(@(m) gamut.internal.asMesh(m, what), shapes, 'UniformOutput', false);   % each is one
+                    counts = {cellfun(@(m) m.nPoints, shapes), cellfun(@(m) m.nCells, shapes), ...
+                        sum(cellfun(@(m) numel(m.cellConnectivity), shapes))};
+                end
+                mesh = @(k) shapes{k};
+            elseif ~isa(mesh, 'function_handle')
+                error('gamut:usage', ['%s: it varies, so give a gamut.Mesh for each row, as an array, a cell array or a ' ...
+                    'function of the row'], what);
+            end
+            if isempty(counts), counts = {[], [], 0}; end
+            width = 3;
+            if n > 0
+                first = gamut.internal.asMesh(mesh(1), what);
+                width = size(first.points, 2);
+            end
+            run('writer_begin_mesh', name, o, width, n, ids, ofRow, counts{:});
+            undo = onCleanup(@() run('writer_drop'));    % nothing, once it is ended
+            for k = 1:n
+                if k > 1, first = gamut.internal.asMesh(mesh(k), what); end
+                run('writer_shape', first);
+            end
+            run('writer_end');
+        end
+
+        function addQuantity(s, name, units, values, varargin)
+            %ADDQUANTITY Adds a quantity for all rows to a study written by
+            %   column.
+            %
+            %       study.addQuantity("angle", "degree", [1 2 3], role="condition")
+            %       study.addQuantity("pressure", "Pa", p, mesh="wing", at="cell", role="result")
+            %       study.addQuantity("pressure", "Pa", @(k) solve(k), mesh="wing", at="cell")
+            %
+            %   values is one array: a value per row; or rows x nodes, or rows x
+            %   cells with at="cell", of mesh; then its axes, which gamut.create
+            %   declares; and for a vector, such as vector=["x" "y" "z"], one column
+            %   per direction. Or it is in parts, for one larger than memory: a
+            %   function that gives the values of row k when it is called with k,
+            %   or a cell array of one array per row. A part is the array of one
+            %   row, without the dimension of the rows, and in a cell array it can
+            %   also be several whole rows. Where each row has a mesh of its own,
+            %   give the values in parts.
+            %
+            %   role is "result", or for an input "design", "condition" or "time";
+            %   without it the study does not say which it is. dtype is "double"
+            %   (or "float64"), "single" ("float32") or "int64"; without it numbers
+            %   are stored as double, whole ones too, or as single where all of
+            %   them are given so.
+            %
+            %   A missing value is NaN with its reason beside it in reasons, a
+            %   string array of the same size: "" where there is one, "not
+            %   observed", "failed", "withheld" or "unspecified"; or the uint8 codes
+            %   of gamutexchange. A part with missing values is then the cell
+            %   {values, reasons}.
+            %
+            %   lower and upper are the bounds of an input, and runGroup the group
+            %   label of a time. of says what it describes, with statistic "std" or
+            %   "quantile", q and method, or withRespectTo an input. longName and
+            %   description say what it is, for people.
+            [run, rows, held] = s.columns(); %#ok<ASGLU>
+            what = char(name);
+            o = gamut.internal.options(varargin, {'role', 'mesh', 'at', 'axes', 'dtype', 'reasons', 'lower', 'upper', ...
+                'vector', 'of', 'statistic', 'q', 'method', 'withRespectTo', 'runGroup', 'longName', 'description'}, ...
+                'addQuantity');
+            [reasons, o] = taken(o, 'reasons');
+            o.units = units;
+            whole = ~iscell(values) && ~isa(values, 'function_handle');
+            if whole
+                n = 1;
+                next = @(k) {values, reasons};
+            elseif ~isempty(reasons)
+                error('gamut:usage', '%s: give the reasons of parts with each part, as {values, reasons}', what);
+            elseif iscell(values)
+                n = numel(values);
+                next = @(k) values{k};
+            else
+                n = rows;
+                next = values;
+            end
+            % The type is that of the values, so the first are asked for before the
+            % declaration is checked, but not where dtype says it.
+            part = {[], []};
+            asked = ~isempty(gamut.internal.field(o, 'dtype', []));
+            if n > 0 && ~asked, part = pair(next(1), what); end
+            run('writer_begin_quantity', name, o, part{1}(1:0));
+            undo = onCleanup(@() run('writer_drop'));    % nothing, once it is ended
+            for k = 1:n
+                if k > 1 || asked, part = pair(next(k), what); end
+                run('writer_part', name, part{:}, whole);
+            end
+            run('writer_end');
+        end
+
+        function addLabel(s, name, values, varargin)
+            %ADDLABEL Adds a label to a study written by column: a category for
+            %   each row, as text (a string array, a cell array of text,
+            %   categorical or logical); or with mesh and at, "node" or "cell",
+            %   one for each node or cell of a mesh, as text or as whole numbers.
+            %
+            %       study.addLabel("case", ["a" "a" "b"], role="group")
+            %       study.addLabel("patch", [4 5], mesh="wing", at="cell")
+            %
+            %   role of a label of the rows is "categorical" unless given, or
+            %   "group", "split" or "status"; categories lists those that come
+            %   first, and others follow as they appear. One that gamut.create
+            %   declared in labels needs only its values. longName and description
+            %   say what it is, for people.
+            [run, ~, held] = s.columns(); %#ok<ASGLU>
+            o = gamut.internal.options(varargin, {'role', 'categories', 'mesh', 'at', 'longName', 'description'}, 'addLabel');
+            run('writer_label', name, o, values);
+        end
+    end
+end
+
+function [v, o] = taken(o, name)
+% A setting that is no word of the declaration, [] where it is not given.
+v = gamut.internal.field(o, name, []);
+if isfield(o, name), o = rmfield(o, name); end
+end
+
+function n = howMany(what, rows, ids, ofRow, counts, o)
+% The shapes that a function is asked for.
+if ~isempty(counts)
+    n = numel(counts{1});
+elseif ~isempty(gamut.internal.field(o, 'group', []))
+    error('gamut:usage', '%s: give the meshes of a group as a cell array, one for each category', what);
+elseif ~isempty(ids)
+    n = numel(ids);
+elseif ~isempty(ofRow)
+    n = double(max(ofRow(:)));
+else
+    n = rows;
+end
+end
+
+function part = pair(given, what)
+% Values and the codes of their reasons, [] for none.
+part = {given, []};
+if ~iscell(given), return; end
+if numel(given) ~= 2, error('gamut:usage', '%s: a part is an array, or {values, reasons}', what); end
+part = reshape(given, 1, 2);
+if isnumeric(part{2})
+    if ~isempty(part{2}) || isa(part{2}, 'uint8'), return; end
+    part{2} = [];
+    return
+end
+words = string(part{2});
+if ~isequal(size(words), size(part{1}))
+    error('gamut:usage', '%s: reasons are %s and the values %s; give one for each value', what, ...
+        join(string(size(words)), ' x '), join(string(size(part{1})), ' x '));
+end
+if any(ismissing(words(:)))
+    error('gamut:usage', '%s: a reason is a missing string; give "" where there is a value', what);
+end
+known = ["", "not observed", "failed", "withheld", "unspecified"];   % in the order of their codes, from 0
+[found, code] = ismember(words, known);
+if ~all(found(:))
+    bad = words(~found);
+    error('gamut:usage', '%s: the reason "%s" is none of "", "%s"', what, bad(1), join(known(2:end), '", "'));
+end
+part{2} = uint8(code - 1);
+end

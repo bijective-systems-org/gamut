@@ -47,6 +47,7 @@ extern "C" {
     pub fn gamut_study_mesh_data(s: *const gamut_study, mesh: *const c_char, where_: *const c_char, out: *mut *mut gamut_strings, err: *mut gamut_error) -> c_int;
     pub fn gamut_writer_new(path: *const c_char, format: *const c_char, out: *mut *mut gamut_writer, err: *mut gamut_error) -> c_int;
     pub fn gamut_writer_of(s: *mut gamut_exchange, out: *mut *mut gamut_writer, err: *mut gamut_error) -> c_int;
+    pub fn gamut_writer_add_to(f: *mut gamut_file, path: *const c_char, out: *mut *mut gamut_writer, err: *mut gamut_error) -> c_int;
     pub fn gamut_writer_count_from(w: *mut gamut_writer, first: c_int, err: *mut gamut_error) -> c_int;
     pub fn gamut_writer_set(w: *mut gamut_writer, key: *const c_char, value: *const c_char, err: *mut gamut_error) -> c_int;
     pub fn gamut_writer_note(w: *mut gamut_writer, notes: *const gamut_tree, err: *mut gamut_error) -> c_int;
@@ -55,13 +56,13 @@ extern "C" {
     pub fn gamut_writer_run(w: *mut gamut_writer, err: *mut gamut_error) -> c_int;
     pub fn gamut_writer_value(w: *mut gamut_writer, name: *const c_char, dtype: c_int, rank: c_int, shape: *const i64, values: *const c_void, err: *mut gamut_error) -> c_int;
     pub fn gamut_writer_text(w: *mut gamut_writer, name: *const c_char, text: *const c_char, err: *mut gamut_error) -> c_int;
-    pub fn gamut_writer_mesh(w: *mut gamut_writer, mesh: *const c_char, n_points: i64, dimensions: c_int, dtype: c_int, points: *const c_void, point_ids: *const i64, n_cells: i64, cell_types: *const u8, cell_offsets: *const i64, n_corners: i64, cell_connectivity: *const i64, cell_ids: *const i64, has_shape_id: c_int, shape_id: i64, err: *mut gamut_error) -> c_int;
+    pub fn gamut_writer_mesh(w: *mut gamut_writer, mesh: *const c_char, units: *const c_char, n_points: i64, dimensions: c_int, dtype: c_int, points: *const c_void, point_ids: *const i64, n_cells: i64, cell_types: *const u8, cell_offsets: *const i64, n_corners: i64, cell_connectivity: *const i64, cell_ids: *const i64, has_shape_id: c_int, shape_id: i64, err: *mut gamut_error) -> c_int;
     pub fn gamut_writer_mesh_data(w: *mut gamut_writer, mesh: *const c_char, where_: *const c_char, name: *const c_char, dtype: c_int, rank: c_int, shape: *const i64, values: *const c_void, err: *mut gamut_error) -> c_int;
     pub fn gamut_writer_mesh_texts(w: *mut gamut_writer, mesh: *const c_char, where_: *const c_char, name: *const c_char, texts: *const *const c_char, n: i64, err: *mut gamut_error) -> c_int;
     pub fn gamut_writer_add(w: *mut gamut_writer, has_row_id: c_int, row_id: i64, id: *mut i64, err: *mut gamut_error) -> c_int;
     pub fn gamut_writer_rows(w: *mut gamut_writer, ids: *const i64, n: i64, err: *mut gamut_error) -> c_int;
     pub fn gamut_writer_begin_mesh(w: *mut gamut_writer, name: *const c_char, entries: *const gamut_tree, dimensions: c_int, n_shapes: i64, shape_ids: *const i64, shape_of_row: *const i64, n_rows: i64, n_points: *const i64, n_cells: *const i64, n_corners: i64, err: *mut gamut_error) -> c_int;
-    pub fn gamut_writer_shape(w: *mut gamut_writer, n_points: i64, dimensions: c_int, dtype: c_int, points: *const c_void, point_ids: *const i64, n_cells: i64, cell_types: *const u8, cell_offsets: *const i64, n_corners: i64, cell_connectivity: *const i64, cell_ids: *const i64, err: *mut gamut_error) -> c_int;
+    pub fn gamut_writer_shape(w: *mut gamut_writer, units: *const c_char, n_points: i64, dimensions: c_int, dtype: c_int, points: *const c_void, point_ids: *const i64, n_cells: i64, cell_types: *const u8, cell_offsets: *const i64, n_corners: i64, cell_connectivity: *const i64, cell_ids: *const i64, err: *mut gamut_error) -> c_int;
     pub fn gamut_writer_begin_quantity(w: *mut gamut_writer, name: *const c_char, entries: *const gamut_tree, dtype: c_int, err: *mut gamut_error) -> c_int;
     pub fn gamut_writer_part(w: *mut gamut_writer, dtype: c_int, rank: c_int, shape: *const i64, values: *const c_void, reasons: *const u8, err: *mut gamut_error) -> c_int;
     pub fn gamut_writer_label(w: *mut gamut_writer, name: *const c_char, entries: *const gamut_tree, texts: *const *const c_char, codes: *const i64, n: i64, err: *mut gamut_error) -> c_int;

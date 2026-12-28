@@ -4,8 +4,8 @@ Rust reads and writes the same files with the same calls, in Rust's
 spelling: a `Study` that owns the open file and closes it when dropped,
 methods that return a `Result` whose error names the rule when one
 applies, slices for values, and positions counted from 0. The `bijective-gamut` crate, `gamut`
-in code, is a thin layer over `bijective-gamut-sys`, the declarations of
-`gamut.h`, and links the core
+in code, is a thin layer over `bijective-gamut-sys`, the declarations of the C
+headers, and links the core
 library ([installing](../install.md)). An example written in Rust has a
 Rust tab, quoted from a program in `examples/rust`; the
 [examples](../guide/README.md) say which are. Run one from `rust/` in a
@@ -13,22 +13,69 @@ checkout with `cargo run --example run_table`.
 
 ## The same calls
 
+The module `gamut::study` reads and writes studies of both formats.
+
+| Python | Rust, in `gamut::study` |
+|---|---|
+| `gamut.create(path, format=f, inputs=..., results=..., meshes=...)` | `create(path, f)?`, then `study.input(name, entries)?`, `result`, `mesh`, `label`, `mesh_label`, `axis`, and `study.start()?` to check them together |
+| `constants={"area": (12.5, "m2")}` | `study.constant("area", 12.5, "m2")?` |
+| `notes={"solver": "OpenFOAM"}` | `study.note("solver", "OpenFOAM")?` |
+| `source="my sweep"`, `title="Polar"` | `study.set("source", "my sweep")?`, `study.set("title", "Polar")?` |
+| `study.add_run(values, mesh=m)` | `study.add_run(&[("gamma", 0.5.into()), ("cp", cp.into())], &[("", &m)])?` |
+| `study.add_run(values, row_id=7)` | `study.add_run_as(&values, &meshes, &RunIds { row_id: Some(7), ..Default::default() })?` |
+| `create(..., n_rows=n)`, then `add_mesh`, `add_quantity`, `add_label` | `study.n_rows(n)?`, or `study.row_ids(&ids)?`, then `add_mesh`, `add_meshes`, `add_quantity`, `add_label`; `add_quantity_from` takes parts |
+| `gamut.open(path, "a")`, then `add_run` | `add_to(path)?`, then `study.add_run` |
+| `gamut.open(path)` | `open(path)?` |
+| `gamut.open(path, check="all")` | `open_with(path, &Options::new().check_all())?` |
+| `print(study)` | `println!("{study}")` |
+| `study.names("results")`, `study.describe("cl").units` | `study.names("results")?`, `study.describe("cl")?.units`, an `Option` |
+| `study.describe().title`, `study.notes` | `study.describe("")?.title`, `study.notes()?` |
+| `study.values("cl")` | `study.values::<f64>("cl", ..)?`: a `gamut::Array` with its `shape` |
+| `study.values("p", rows=1, nodes=[0, 4])` | `study.values::<f64>("p", row(1).nodes(&[0, 4]))?` |
+| `study.values("status")` | `study.values::<String>("status", ..)?` |
+| `study.reasons("cl")` | `study.reasons("cl", ..)?` |
+| `study.mesh("wing", row=1)` | `study.mesh("wing", row(1))?`, or `""` for the one mesh of a study |
+| `gamut.Mesh(points, cells)` | `Mesh { points, dimensions, celltypes, cell_offsets, cell_connectivity, ..Default::default() }` |
+
+`entries` are the words of a Python declaration, as
+`&[("units", "Pa".into()), ("at", "cell".into())]`, or the units alone, as
+`"Pa"`. `start` ends the declarations, so that a wrong one is refused before the
+first simulation. Without it the first `add_run` does so. `values::<f64>` reads any
+number that `f64` holds exactly. Another type is read as it is stored, `i64` or
+`f32`. `study.data(name, at)` gives the values in their stored type. A run's
+values are numbers, a `Vec`, a `gamut::Array`, or a text for a category or the
+reason of a missing result. `study.remarks()` lists what a call remarked on, such
+as arrays that were left out, which stderr shows too.
+
+Numbers are stored as float64, or as float32 or int64 where the declaration says
+`("dtype", "float32".into())` or `("dtype", "int64".into())`, and a result also as
+float32 where its values are all given as `f32`. A constant has the type of the value
+given. The points of a `Mesh` are `f64`. The same `dtype` on a `gamut/1` mesh
+stores them as float32.
+
+`close` finishes the file. A study dropped before `close` keeps its runs in
+`gamut/1`. In `gamut/2` it writes no file, and stderr says so. When the path of a
+`gamut/2` study was taken meanwhile, `study.move_to(path)?` names another before
+`close`.
+
+These are for `gamut/1`, at the root of the crate.
+
 | Python | Rust |
 |---|---|
-| `gamut.create(path, writer=w, mesh="shared", per="fixed", ...)` | `gamut::create(path, w, "shared", "fixed")?`, then `declare_...` calls; `"", ""` for a table of runs |
-| `study.add_run(values, fields=...)` | `study.add_run(&[("gamma", 0.5.into())], &[("cp", &cp)])?` |
+| `gamut.open(path, "a")`, `study.add_run(values, fields=...)` | `gamut::open_append(path)?`, `study.add_run(&[("gamma", 0.5.into())], &[("cp", &cp)])?` |
+| `study.select("mach > 0.7")` | `gamut::open(path)?.select("mach > 0.7")?` |
 | `study.add_runs(columns)` | `study.add_runs(&[("alpha", alpha.into()), ...], &[])?` |
-| `gamut.open(path)`, `gamut.open(path, mode="a")` | `gamut::open(path)?`, `gamut::open_append(path)?` |
-| `study.get_field("p", rows=r, nodes=n)` | `study.get_field("p", r, n)?`: `..` for every one, `2..5`, a `Vec` of positions, or one position |
-| `study.get_parameter("alpha")` | `study.get_parameter::<f64>("alpha", ..)?`: `i64` for one declared int64 |
-| `study.get_array("wall")` | `study.get_array::<f64>("wall", .., ..)?`: a `gamut::Array`, runs × length |
-| `study.row_count`, `study.type` | `study.row_count()?`, `study.type_()?` |
+| `study.outside("alpha")` | `study.outside("alpha", ..)?` |
 | `study.related("cl")` | `study.related("cl")?`: a `gamut::Related` |
 | `gamut.evaluate(path, inputs, path=out)` | `gamut::evaluate(path, &inputs, out, evaluator)?`: the answer and the W4 findings |
 | `gamut.append`, `extract`, `write_copy`, `validate` | `gamut::append`, `extract`, [`write_copy`](../guide/09-combining-files.md#write-copy), `validate` |
 | `gamut.set_marking_notice(show)` | `gamut::set_marking_notice(Some(Box::new(...)))`, `None` for stderr |
 
-## Conventions
+## Conventions of the gamut/1 calls
+
+`gamut::create(path, writer, mesh, per)` and `gamut::open` are the
+[earlier calls](earlier-calls.md) of `gamut/1`. `gamut::study::OpenStudy::of_file`
+gives an open `gamut/1` study the calls above.
 
 A run's values are pairs of a name and a `gamut::Value`, made with
 `.into()` from an `f64`, an `i64`, a label's name or an array's `Vec`; many
@@ -48,10 +95,10 @@ length divided by the axes you declared. With 2 axes, leave z out:
 `x, y, z` triples would be stored as other points, and nothing reports it
 unless a node field shows the wrong length.
 
-Fields and scalars are stored as float64. To store one as float32, declare
-it with `gamut_sys::gamut_declare_result(study.handle(), ...)` and
+These calls store fields and scalars as float64. For float32, four bytes a
+value, declare one with `gamut_sys::gamut_declare_result(study.handle(), ...)` and
 `GAMUT_FLOAT32`, in place of `declare_field` or `declare_scalar`. `add_run`
-then takes `f64` values as before and stores float32, four bytes a value.
+takes `f64` values either way.
 `gamut_sys` is a crate of its own, `bijective-gamut-sys`. Add it to your
 `Cargo.toml` beside `bijective-gamut`, from the same tag:
 
@@ -119,9 +166,10 @@ bounds or on one, negative below them, positive above.
 
 ## gamut/2 exchange
 
-`gamut::exchange` reads and writes `gamut/2` studies, model contracts and
-predictions, in the same crate
-([installing](../install.md)). The calls above keep `gamut/1`.
+`gamut::exchange` has what only `gamut/2` needs: model contracts,
+predictions, revisions, late results and correspondences, in the same crate
+([installing](../install.md)). Its rows are IDs, not positions. To write and
+read a study, use `gamut::study`.
 
 | Python | Rust, in `gamut::exchange` |
 |---|---|
@@ -134,10 +182,9 @@ predictions, in the same crate
 | `study.create_revision(batch, revision, path)` | `study.create_revision(&batch, revision, path)?`: the rows added and the notice |
 | `study.block(name, rows)`, `study.attribution()` | `study.block::<f64>(name, &rows, &[])?`, `study.attribution()?` |
 | `study.add_results(results, revision, path)` | `study.add_results(&results, revision, path, &Adding::default(), &Options::new())?` |
-| `exchange.new_study(path)`, `study.add_quantity_in_parts(...)` | `Study::at(path, &Options::new())?`, `study.quantity(name, units).add_in_parts(parts)?` |
 | `exchange.open_study(path, check="all")` | `open_with(path, &Options::new().check_all())?` |
-| `study.geometry(name, row=7)` | `study.row_geometry(name, 7)?` |
-| `study.add_position_field_support(name, units, site_ids, vector, reference=points)` | `study.add_position_field_support(name, &PositionFieldSupport { .. })?` |
+| `study.add_mesh(...)`, `study.add_quantity(...)` with the words of `create` | `gamut::study::NewStudy::of(&mut study)?`, then its `add_mesh` and `add_quantity` |
+| `study.values(name)`, `reasons` and `mesh`, by position | `gamut::study::OpenStudy::of(&study)?` |
 | `study.create(path, for_reader="3.0")` | `study.create_with(path, &Options::new().for_reader("3.0"))?` |
 | `exchange.repack(source, path)` | `repack(source, path, &[], &Options::new())?` |
 
@@ -153,11 +200,12 @@ writes a study and a contract, computes a prediction and reads it back.
 Run it from `rust/` with `cargo run --example receiver -- duct-out`, giving
 a new folder ([build and run](https://github.com/bijective-systems-org/gamut/blob/main/formats/gamut2/examples/README.md#run-each-receiver)).
 The guide describes
-[model contracts and predictions](../guide/exchange.md#exchange-a-model-or-a-prediction).
+[model contracts and predictions](../guide/exchange.md#ask-a-model-for-a-prediction).
 
 ## Notes
 
-- Read a quantity's units with `study.describe(name)?["units"]`.
+- Read a quantity's units with `study.describe(name)?`: its field `units` in
+  `gamut::study`, its entry `["units"]` at the root of the crate.
   Values arrive in those units. Convert them in your application if needed.
 - Read stored numeric arrays with `study.model_array` and text with
   `study.model_strings`. In a legacy table, `study.model_strings("fit", "columns")?`
@@ -168,8 +216,8 @@ The guide describes
 - `related` gives one standard deviation, and one result for each
   derivative. If the file has two, it gives the last by name. To find them
   all, look for the result's name under `"of"` in `describe` of each result.
-- For `gamut/1`, the crate writes data files. Use the C interface to
-  create `gamut/1` model files or access other kinds of model data.
+- The crate writes no `gamut/1` model files. Use the C interface to
+  create one or access other kinds of model data.
 - `study.handle()` gives the open file to the calls of `gamut.h` the
   crate does not cover, notes and private records among them, through `bijective-gamut-sys` (`gamut_sys`).
 - The crates carry the version of the core they are made for, and are

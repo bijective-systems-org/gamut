@@ -243,9 +243,6 @@ GAMUT_API int gamut_exchange_set_text(gamut_exchange* s, const char* key, const 
  * the NUL, 0 when there is none. */
 GAMUT_API int gamut_exchange_set_long_name(gamut_exchange* s, const char* name,
                                               const char* long_name, gamut_error* err);
-GAMUT_API int gamut_exchange_long_name(const gamut_exchange* s, const char* name, char* long_name,
-                                          size_t long_name_size, size_t* length, int* present,
-                                          gamut_error* err);
 /* What the same objects are, in words, 1 to 4096 bytes of UTF-8: a sign
  * convention, the reference of a pressure, a coordinate frame, what an
  * average or a standard deviation was taken over.  A request compares those
@@ -253,9 +250,6 @@ GAMUT_API int gamut_exchange_long_name(const gamut_exchange* s, const char* name
  * one.  Otherwise as for a long name. */
 GAMUT_API int gamut_exchange_set_description(gamut_exchange* s, const char* name,
                                              const char* description, gamut_error* err);
-GAMUT_API int gamut_exchange_description(const gamut_exchange* s, const char* name,
-                                         char* description, size_t size, size_t* length,
-                                         int* present, gamut_error* err);
 /* A public note has a key and one value. kind selects the member to
  * read. TEXT takes a non-NULL string, which may be empty. The other
  * members are ignored. A key never sets file metadata such as marking. */
@@ -324,23 +318,6 @@ GAMUT_API int gamut_exchange_add_moving_support(
     const int64_t* instance_ids, int64_t n_instances, const int64_t* site_ids, int64_t n_sites,
     const double* points, int64_t n_point_values, const int64_t* selectors, int64_t n_selectors,
     const char* group, gamut_error* err);
-/* Add a position-field support: one set of sites whose positions differ from
- * row to row and are fields of the study. Use it for a shape that a model
- * computes or takes, or one that was measured with an uncertainty. `vector`
- * names the vector (gamut_exchange_set_component) whose components are the
- * absolute positions: a node field on this support, without other axes, for
- * each of the `dimensions` directions, float32 or float64 and in `units`.
- * They may be added in any order and are needed when the study is written.
- * A relation to one, such as a standard deviation, says how certain the
- * position is along that direction.
- * reference_points, [n_sites, dimensions], is an optional shape to compare
- * with, such as the design or the mean of a family. It is never the
- * geometry of a row. Pass NULL and 0 for none. A file for Gamut 3.0 has no
- * such support (X2). */
-GAMUT_API int gamut_exchange_add_position_field_support(
-    gamut_exchange* s, const char* name, const char* units, int64_t dimensions,
-    const int64_t* site_ids, int64_t n_sites, const double* reference_points,
-    int64_t n_point_values, const char* vector, gamut_error* err);
 /* Add cells once to an existing support that is not changing. Each cell has a local ID
  * and a VTK type. Its ordered site IDs are node_ids[offsets[i]..offsets[i+1])
  * in this support, regardless of their positions in site_ids. Supply
@@ -655,18 +632,6 @@ GAMUT_API int gamut_exchange_quantity_input(const gamut_exchange* s, int64_t ind
                                             int* declared, char* role, size_t role_size,
                                             int* has_limits, double* lower, double* upper,
                                             gamut_error* err);
-/* A quantity without a role is one whose producer did not say what it is.
- * gamut_exchange_declare_result with result 1 states that `quantity`, a row
- * quantity or field, is a result, in place of any input declaration; 0 states
- * nothing.  gamut_exchange_declare_input takes the statement back.
- * *result is 1 where a file says so, in a model or a prediction by an
- * operation that gives the quantity, and 0 where it does not say, or where
- * the quantity is an input or a constant.  A file for Gamut 3.0 cannot hold
- * the statement and leaves it out, which the call that writes it reports. */
-GAMUT_API int gamut_exchange_declare_result(gamut_exchange* s, const char* quantity, int result,
-                                            gamut_error* err);
-GAMUT_API int gamut_exchange_quantity_is_result(const gamut_exchange* s, int64_t index, int* result,
-                                                gamut_error* err);
 /* --- Supplying a quantity in parts (SPEC.md section 2.8) -------------------
  * A quantity may be supplied in consecutive blocks.  The study holds its
  * values in memory exactly as gamut_exchange_add_quantity_with_reasons
@@ -704,59 +669,10 @@ GAMUT_API int gamut_exchange_begin_quantity(gamut_exchange* s, const char* name,
 GAMUT_API int gamut_exchange_write_values(gamut_exchange* s, int64_t first, const double* values,
                                           int64_t n_values, const uint8_t* reasons,
                                           int64_t n_reasons, gamut_error* err);
-/* The same for a quantity of any kind and element type: dtype is
- * GAMUT_FLOAT64, GAMUT_FLOAT32 or GAMUT_INT64, given again with each block,
- * and association is GAMUT_EXCHANGE_ROW_VALUES, _SITE_VALUES or
- * _CELL_VALUES. */
-GAMUT_API int gamut_exchange_begin_typed_quantity(gamut_exchange* s, const char* name,
-                                                  const char* units, const char* support,
-                                                  const char* const* axes, int64_t n_axes,
-                                                  int dtype, int association, int64_t* n_values,
-                                                  gamut_error* err);
-GAMUT_API int gamut_exchange_write_typed_values(gamut_exchange* s, int64_t first, int dtype,
-                                                const void* values, int64_t n_values,
-                                                const uint8_t* reasons, int64_t n_reasons,
-                                                gamut_error* err);
 GAMUT_API int gamut_exchange_finish_quantity(gamut_exchange* s, gamut_error* err);
 /* Drops the pending quantity; the study is as it was before
  * gamut_exchange_begin_quantity.  Fails when none is pending. */
 GAMUT_API int gamut_exchange_discard_quantity(gamut_exchange* s, gamut_error* err);
-
-/* --- Supplying a support by instance (SPEC.md section 2.8) ------------------
- * A moving or changing support given one instance at a time, for geometry
- * larger than memory in a study made with gamut_exchange_new_at.  The first
- * call declares everything but what the instances bring.  A moving support
- * then takes the points of each; its cells, shared by all instances, follow
- * with gamut_exchange_set_cells.  A changing support takes the site IDs,
- * points and cells of each: site_offsets and cell_offsets, n_instances + 1
- * each, count the sites and cells before each instance, and n_node_ids is
- * the number of node IDs of all cells.  cell_offsets NULL with 0 declares no
- * cells.
- *
- * gamut_exchange_write_instance gives the next instance, in the order of
- * instance_ids.  The cell offsets of an instance start at 0.  What does not
- * apply is NULL with 0.  A refused instance changes nothing.
- * gamut_exchange_finish_support checks the support as the call that takes it
- * whole does, and adds it.  Until then, or until
- * gamut_exchange_discard_support drops it, every other call on the study
- * fails, as for a pending quantity. */
-GAMUT_API int gamut_exchange_begin_moving_support(
-    gamut_exchange* s, const char* name, const char* units, int64_t dimensions,
-    const int64_t* instance_ids, int64_t n_instances, const int64_t* site_ids, int64_t n_sites,
-    const int64_t* selectors, int64_t n_selectors, const char* group, gamut_error* err);
-GAMUT_API int gamut_exchange_begin_changing_support(
-    gamut_exchange* s, const char* name, const char* units, int64_t dimensions,
-    const int64_t* instance_ids, int64_t n_instances, const int64_t* site_offsets,
-    int64_t n_site_offsets, const int64_t* cell_offsets, int64_t n_cell_offsets,
-    int64_t n_node_ids, const int64_t* selectors, int64_t n_selectors, const char* group,
-    gamut_error* err);
-GAMUT_API int gamut_exchange_write_instance(
-    gamut_exchange* s, int64_t instance_id, const int64_t* site_ids, int64_t n_sites,
-    const double* points, int64_t n_point_values, const int64_t* cell_ids, const uint8_t* types,
-    int64_t n_cells, const int64_t* offsets, int64_t n_offsets, const int64_t* node_ids,
-    int64_t n_node_ids, gamut_error* err);
-GAMUT_API int gamut_exchange_finish_support(gamut_exchange* s, gamut_error* err);
-GAMUT_API int gamut_exchange_discard_support(gamut_exchange* s, gamut_error* err);
 
 /* Pair k claims that site from_sites[k] of from_support is site to_sites[k]
  * of to_support. */
@@ -912,10 +828,9 @@ GAMUT_API int gamut_exchange_checked(const gamut_exchange* s, int* all, gamut_er
  * same marking as base (R2). Supply new row IDs and the same supports,
  * axes, quantities (including input declarations, run groups, relationships,
  * vector components and declared precision), correspondences, row
- * labels (role, dtype and dictionary in the same order, which may go on with
- * new categories at its end) and
- * generalisation group (rules R1 to R4).  Each row label takes base's
- * codes, then batch's.  Match stable sites and cells by local ID in
+ * labels (role) and generalisation group (rules R1 to R4).  Categories are matched
+ * by name: the revision has base's and then those that only batch has, and the codes
+ * of batch are written as theirs.  Match stable sites and cells by local ID in
  * any order, keeping the base order.  Each cell must have the same type
  * and ordered site IDs (R3).  Repeat each mesh label with the same
  * declaration and the same code at each site or cell ID (R3).
@@ -1083,21 +998,6 @@ GAMUT_API int gamut_exchange_support_info(const gamut_exchange* s, int64_t index
                                           size_t name_size, char* units, size_t units_size,
                                           int* kind, int64_t* n_instances, int64_t* n_sites,
                                           int64_t* n_samples, gamut_error* err);
-/* A position-field support only: the vector whose components are its
- * positions, its site IDs and, when it has one (*has_reference = 1), its
- * reference shape, [sites, dimensions]. The reference shape is no row's
- * geometry. Any output may be NULL. */
-GAMUT_API int gamut_exchange_position_field_support(
-    const gamut_exchange* s, int64_t index, int64_t dimensions, char* vector, size_t vector_size,
-    int64_t* site_ids, int64_t sites_capacity, int* has_reference, double* reference_points,
-    int64_t points_capacity, gamut_error* err);
-/* The positions of the sites of a position-field support in one row,
- * [sites, dimensions], from its position fields. A float32 position is
- * widened. If any is missing the row has no shape: the call fails, and
- * points then holds no value. The fields can still be read as any other. */
-GAMUT_API int gamut_exchange_row_positions(const gamut_exchange* s, int64_t index, int64_t row_id,
-                                           int64_t dimensions, double* points,
-                                           int64_t points_capacity, gamut_error* err);
 /* A moving support only. Use the counts above, the coordinate width
  * from gamut_exchange_support_dimensions and one selector per row.
  * Capacities count individual elements. Either omit an output (NULL)
@@ -1122,31 +1022,6 @@ GAMUT_API int gamut_exchange_support_catalog_nd(
     const gamut_exchange* s, int64_t index, int64_t dimensions, int64_t* instance_ids,
     int64_t instances_capacity, int64_t* geometry, int64_t geometry_capacity, int64_t* site_ids,
     int64_t sites_capacity, double* points, int64_t points_capacity, gamut_error* err);
-/* One instance of a support alone: its sites, points and cells, with cell
- * offsets from 0.  For a fixed support, which is one instance, instance_id
- * has no effect.  This reads no other instance of a study opened with check
- * "as_read" beyond what checking the IDs needs.  *n_cells and *n_node_ids
- * are 0 without cells.  site_ids needs *n_sites, points dimensions x
- * *n_sites, cell_ids and types *n_cells each, offsets *n_cells + 1 and
- * node_ids *n_node_ids; NULL omits one.  gamut_exchange_row_instances gives
- * the instance of a row. */
-GAMUT_API int gamut_exchange_instance_info(const gamut_exchange* s, int64_t index,
-                                           int64_t instance_id, int64_t* n_sites,
-                                           int64_t* n_cells, int64_t* n_node_ids,
-                                           gamut_error* err);
-GAMUT_API int gamut_exchange_instance(const gamut_exchange* s, int64_t index,
-                                      int64_t instance_id, int64_t dimensions,
-                                      int64_t* site_ids, int64_t sites_capacity, double* points,
-                                      int64_t points_capacity, int64_t* cell_ids, uint8_t* types,
-                                      int64_t cells_capacity, int64_t* offsets,
-                                      int64_t offsets_capacity, int64_t* node_ids,
-                                      int64_t node_ids_capacity, gamut_error* err);
-/* The instance ID that each of the n_rows rows row_ids selects in a moving
- * or changing support.  instance_ids needs n_rows. */
-GAMUT_API int gamut_exchange_row_instances(const gamut_exchange* s, int64_t index,
-                                           const int64_t* row_ids, int64_t n_rows,
-                                           int64_t* instance_ids, int64_t capacity,
-                                           gamut_error* err);
 /* The rows of a changing support whose IDs row_ids holds, in that order,
  * each once; n_rows 0 selects none.  instance_ids (capacity >= n_rows)
  * receives the ID of the instance each row selects, whose sites are that

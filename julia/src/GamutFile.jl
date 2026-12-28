@@ -4,8 +4,8 @@
 Julia over the Gamut core library: the same calls as Python and MATLAB,
 in Julia's spelling. Positions (rows, nodes, cells)
 are 1-based; arrays come back with the logical axes in order, `p[run, node]`.
-Cell connectivity holds the stored 0-based node numbers, as in every
-language (VTK's convention).
+The cells of a `GamutFile.Mesh` name its points from 1 too. Those of the earlier
+calls, `get_cells` and `set_mesh!`, hold the stored 0-based node numbers.
 
 The core is found at `ENV["GAMUT_LIBRARY"]`, else beside this package in
 `build/` at the top of a checkout, and is used only when its version is
@@ -319,18 +319,24 @@ mutable struct Study
     remove_on_close::Bool
     # Open to append, and no error of close has reached the caller.
     warns::Bool
+    # Of a file open to add runs: what each name was declared as, and what adds a
+    # run with its mesh (Shared.jl), which goes before the file does.
+    declared::Union{Nothing,Dict{String,String}}
+    more::Ptr{Cvoid}
     function Study(h, path, writing, mesh_kind="", per="")
         turn = ReentrantLock()
         s = new(h, path, writing, mesh_kind, per,
                 startswith(per, "group:") ? per[7:end] : "", 3,
-                Dict{String,Dict{String,String}}(), turn, 0, false, false, false)
-        close_ptr, abandon_ptr = sym(:gamut_close), sym(:gamut_abandon)
+                Dict{String,Dict{String,String}}(), turn, 0, false, false, false, nothing, C_NULL)
+        close_ptr, abandon_ptr, free_ptr = sym(:gamut_close), sym(:gamut_abandon), sym(:gamut_writer_free)
         finalizer(s) do x
             # A study left open is finished as close would, its temporary file
             # removed as close removes it. An error has no one to go to here:
             # that of an append is printed, as it can name the copy to look at.
             h = getfield(x, :handle)
             h == C_NULL && return
+            more = getfield(x, :more)
+            more == C_NULL || ccall(free_ptr, Cvoid, (Ptr{Cvoid},), more)
             err = Ref{CError}()
             if ccall(close_ptr, Cint, (Ptr{Cvoid}, Ref{CError}), h, err) != 0
                 getfield(x, :warns) && print_at_once("Warning: " * text(err[].message) * "\n")
@@ -402,12 +408,19 @@ function wait_for_reads(s::Study)
     end
 end
 
+function end_more(s::Study)
+    more, s.more = s.more, C_NULL
+    more == C_NULL || ccall(sym(:gamut_writer_free), Cvoid, (Ptr{Cvoid},), more)
+    return nothing
+end
+
 # A refused close (a shared mesh never set, a model file without a model)
 # keeps the study open to fix and close again.
 function Base.close(s::Study)
     @lock s.turn begin                  # after the runs another task is adding
         s.handle == C_NULL && return nothing
         wait_for_reads(s)
+        end_more(s)
         try
             disable_sigint() do         # an interrupt after the call would free the handle again
                 @mes gamut_close (Ptr{Cvoid},) s.handle
@@ -429,6 +442,7 @@ function abandon(s::Study, remove::Bool)
     @lock s.turn begin
         s.handle == C_NULL && return nothing
         wait_for_reads(s)
+        end_more(s)
         h, s.handle = s.handle, C_NULL
         ccall(sym(:gamut_abandon), Cvoid, (Ptr{Cvoid}, Cint), h, remove ? 1 : 0)
     end
@@ -501,13 +515,14 @@ const WORDS = Dict("parameter" => ("units", "role", "lower", "upper", "dtype", "
                                "model", "output", "at", "vector"),
                    "coordinates" => ("units", "axes", "precision", "model", "output"))
 
-# A word that a declaration does not know would have no effect, so it is refused.
+# Says which words of a declaration have no effect. Gamut 3.0 left them out without a word,
+# so a program that has one goes on.
 function known(d, name, kind)
     for word in sort!(collect(keys(d)))
         word in WORDS[kind] && continue
         other = Dict("dtype" => "precision", "precision" => "dtype")
         meant = get(other, word, "") in WORDS[kind] ? "; its type is its $(repr(other[word]))" : "; it has $(join(WORDS[kind], ", "))"
-        throw(GamutError("", "$name: a $kind has no $(repr(word))$meant", string(name)))
+        @warn "$name: a $kind has no $(repr(word)), so it has no effect$meant"
     end
     return d
 end
@@ -517,7 +532,7 @@ function known_names(kw, what, groups...)
     all = [k for g in groups for (k, _) in pairs_of(get(kw, g, nothing))]
     for (name, _) in pairs_of(get(kw, what, nothing))
         name in all || name == "coordinates" && what === :precision && get(kw, :coordinates, nothing) !== nothing ||
-            throw(GamutError("", "$what names $(repr(name)), which is not declared", name))
+            @warn "$what names $(repr(name)), which is not declared, so it has no effect"
     end
 end
 
@@ -622,15 +637,60 @@ function axes_of(kw)
 end
 
 """
-    GamutFile.create(path; writer, parameters, arrays, labels, scalars, fields,
-                  mesh_labels, constants, mesh, per, coordinates, precision, round_bits,
-                  title, license, references, source, portion_marking,
-                  generalisation_group, compression)
+    GamutFile.create(path; inputs, results, labels, meshes, mesh_labels, constants, axes, notes,
+                     format="gamut/1", n_rows, row_ids, source, writer, title, license, references,
+                     portion_marking, generalisation_group, compression, ...)
 
-Creates a data file and returns it open to add runs.
-Declarations are Dicts (or NamedTuples) from a name to its units text or
-to its specification, as in Python: `parameters = Dict("mach" => "1")`,
-`arrays = Dict("wall" => (units = "K", length = 200))`,
+Creates a study to write, a `GamutFile.NewStudy`. Give its runs one at a time with
+`add_run!`, and close it, or use the do-block form:
+
+    GamutFile.create("polar.gamut"; source="my solver", inputs=(alpha=(units="degree", role="condition"),),
+                     results=(cl="1", cd="1")) do study
+        GamutFile.add_run!(study, (alpha=2.0, cl=0.22, cd=0.01))
+    end
+
+`format` is "gamut/1" or "gamut/2". `gamut/1` has each run on the disk at once, and keeps
+those it has when an error ends the block. `gamut/2` holds the runs in memory and writes
+its file when the study is closed, so an error in the block leaves no file.
+
+Declarations are named tuples or Dicts from a name to its units alone, or to its words, as
+`(units="Pa", at="node")`. A named tuple keeps the order of its names; those of a Dict are
+stored by the alphabet. A word that a declaration does not know is refused.
+
+- `inputs`: `units`; `role`, "design" (the default), "condition" or "time"; `lower` and
+  `upper`. A time can name in `run_group` the label that says which run each row belongs to.
+- `results`: `units`; `at`, "node" or "cell", for values on a mesh, and `mesh` where there are
+  several. One that describes another names it in `of`, with `statistic`, "std" or
+  "quantile" with `q`, and a `method`; or `with_respect_to` an input.
+- Of both: `dtype`, "float32", "float64" or "int64". Without it numbers are stored as Float64,
+  whole ones too, or as Float32 where all are given so; one that would be rounded is
+  refused. `vector`, as `("x", "y", "z")`, for one column per direction; `axes`, the names
+  of others in `axes`; `long_name` and `description`. `gamut/1` has no axes, long names or
+  descriptions, has whole numbers in inputs alone, and gives an input with several values
+  a `length`.
+- `meshes`: `units` of the points; `varies`, "points" where only they move from run to run,
+  "mesh" where each run has a mesh of its own, left out where every run has the same.
+  `gamut/1` has one, called "mesh", which takes a `dtype` of its points.
+- `labels`: names rather than numbers, by their role or as `(role="status",
+  categories=["converged", "failed"])`; `Bool` declares a false/true label.
+- `mesh_labels`: zones or patches, by `mesh` and `at`, with `categories` as text or without
+  for whole numbers. They come with the arrays on the mesh.
+- `constants`: one number for the whole study and its units, as `(area=(12.5, "m2"),)`.
+- `axes` (`gamut/2`): `(frequency=(values, "Hz"), part=["real", "imaginary"], mode=3)`.
+- `n_rows` or `row_ids` (`gamut/2`): the rows, to write the study a column at a time with
+  `add_mesh!`, `add_quantity!` and `add_label!` in place of `add_run!`. Inputs, results and
+  meshes are then not declared here.
+- `source` is where the numbers come from, such as your program. `notes`, `title`, `license`,
+  `references` and `portion_marking` are about the file. `file_id`, `revision`,
+  `parent_revision`, `computed_from_version_id` and `derived_from_version_ids` (`gamut/2`) say
+  where the study comes from. `compression` is true, false or a level from 0 to 9, and
+  `for_reader="3.0"` writes a `gamut/2` file that Gamut 3.0 opens.
+
+**The earlier form.** A `gamut/1` file can also be declared by its parts, with `writer`,
+`parameters`, `arrays`, `labels`, `scalars`, `fields`, `mesh_labels`, `constants`, `mesh`, `per`,
+`coordinates`, `precision` and `round_bits`, and `create` then returns a `GamutFile.Study`,
+whose `add_run!` and `add_runs!` take `fields`, `points` and `cells`:
+`parameters = Dict("mach" => "1")`, `arrays = Dict("wall" => (units = "K", length = 200))`,
 `fields = Dict("p" => (units = "Pa", at = "node"))`.
 """
 function create(path::AbstractString; writer=nothing, mesh=nothing, per=nothing, kw...)
@@ -698,7 +758,7 @@ function is_exchange(path)
 end
 
 """
-    GamutFile.open(path; mode="r", threads=1)
+    GamutFile.open(path; mode="r", threads=1, check=nothing, memory=nothing)
 
 Opens a study of either format to read. A `gamut/1` file gives a `GamutFile.Study`, and a
 `gamut/2` file a `GamutFile.OpenStudy`; both have `names`, `describe`, `values`, `reasons`,
@@ -706,22 +766,35 @@ Opens a study of either format to read. A `gamut/1` file gives a `GamutFile.Stud
 of `gamut/2`, predictions, revisions and links between meshes are read with
 `GamutFile.Exchange`.
 
-`mode="a"` adds runs in place to a `gamut/1` file, and `threads` decompresses its field reads
-in that many threads.
+For `gamut/1`, `threads` decompresses field reads in that many threads. For `gamut/2`,
+`check="all"` checks every value of the file first, where otherwise each is checked before
+it is returned, and `memory` bounds the bytes that values may take together, half of the
+computer's memory unless given. An option that the file's format does not have is refused.
+
+`mode="a"` adds runs in place to a `gamut/1` file, with `add_run!`.
 """
-function open(path::AbstractString; mode::AbstractString="r", threads::Integer=1)
+function open(path::AbstractString; mode::AbstractString="r", threads::Integer=1, check=nothing, memory=nothing)
+    mode in ("r", "a") || throw(GamutError("", "mode is \"r\" or \"a\", not $(repr(mode))"))
     out = Ref{Ptr{Cvoid}}(C_NULL)
-    if mode == "r"
-        if is_exchange(path)
-            threads == 1 || throw(GamutError("", "threads is for gamut/1; $path is a gamut/2 file"))
-            @mes gamut_study_open (Cstring, Ptr{Cvoid}, Ref{Ptr{Cvoid}}) cs(path) C_NULL out
-            s = OpenStudy(out[], String(path), nothing)
-            counted(out[])
-            return s
+    if is_exchange(path)
+        mode == "a" && throw(GamutError("E1", "$path is a gamut/2 file, which is never changed in place; " *
+                                              "GamutFile.Exchange.create_revision writes a new file with the added runs"))
+        Exchange.identify(path) == Exchange.CONTRACT &&
+            throw(GamutError("E1", "$path is a model of gamut/2, not a study; open it with GamutFile.Exchange.open_contract"))
+        threads == 1 || throw(GamutError("", "$path is a gamut/2 file, which is read in one thread; leave threads out"))
+        Exchange.with_options(; check, memory) do o
+            @mes gamut_study_open (Cstring, Ptr{Cvoid}, Ref{Ptr{Cvoid}}) cs(path) o out
         end
+        s = OpenStudy(out[], String(path), nothing)
+        counted(out[])
+        return s
+    end
+    if mode == "r"
         @mes gamut_open (Cstring, Ref{Ptr{Cvoid}}) cs(path) out
         s = Study(out[], String(path), false)   # owns the handle, so a refusal closes it
         try
+            check === nothing && memory === nothing ||
+                throw(GamutError("", "$path is a gamut/1 file; check and memory are for gamut/2 files"))
             s.mesh_kind = info(s, "mesh_kind")
             s.per = info(s, "per")
             s.group = startswith(s.per, "group:") ? s.per[7:end] : ""
@@ -731,20 +804,17 @@ function open(path::AbstractString; mode::AbstractString="r", threads::Integer=1
             rethrow()
         end
         return s
-    elseif mode == "a"
-        threads == 1 || throw(GamutError("", "threads is for reading; leave it out with mode \"a\""))
-        is_exchange(path) && throw(GamutError("", "$path is a gamut/2 file, which is not changed in place; " *
-                                                  "GamutFile.Exchange writes a new revision of it"))
-        kind, per, axes = open(path) do r
-            r.mesh_kind, r.per, isempty(r.mesh_kind) ? 3 : parse(Int, get(attributes(r, "coordinates"), "axes", "3"))
-        end
-        @mes gamut_open_append (Cstring, Ref{Ptr{Cvoid}}) cs(path) out
-        s = Study(out[], String(path), true, kind, per)
-        s.axes = axes
-        s.warns = true
-        return s
     end
-    throw(GamutError("", "mode is \"r\" or \"a\""))
+    threads == 1 || throw(GamutError("", "threads is for reading; leave it out with mode \"a\""))
+    kind, per, axes, declared = open(path; check, memory) do r
+        r.mesh_kind, r.per, isempty(r.mesh_kind) ? 3 : parse(Int, get(attributes(r, "coordinates"), "axes", "3")), declared_in(r)
+    end
+    @mes gamut_open_append (Cstring, Ref{Ptr{Cvoid}}) cs(path) out
+    s = Study(out[], String(path), true, kind, per)
+    s.axes = axes
+    s.declared = declared
+    s.warns = true
+    return s
 end
 open(f::Function, path::AbstractString; kw...) = with_study(f, open(path; kw...))
 
@@ -824,8 +894,18 @@ end
 Adds one run and returns its id. `values` maps each parameter, label (by
 name, or a Bool for a yes/no label) and scalar to this run's value, and
 each array to its values; `fields` each field to one value per node or cell.
+
+    add_run!(study, values=nothing; mesh)
+
+In a study that `GamutFile.open(path; mode="a")` opened, a run can be given as to a new
+study: its fields among the values or as arrays on `mesh`, a `GamutFile.Mesh`.
 """
-function add_run!(s::Study, values; fields=nothing, points=nothing, cells=nothing, mesh_labels=nothing)
+function add_run!(s::Study, values=nothing; fields=nothing, points=nothing, cells=nothing, mesh_labels=nothing, mesh=nothing)
+    earlier = any(!isnothing, (fields, points, cells, mesh_labels))
+    if mesh !== nothing || !earlier && as_new(s, values)
+        earlier && throw(GamutError("", "give the mesh of the run as mesh, or its fields, points and cells, not both"))
+        return add_more!(s, values, mesh)
+    end
     # An array's values are one run of them: a 1 × length row.
     one_run(v) = v isa AbstractVector ? reshape(collect(v), 1, :) : [v]
     cols = Dict{String,Any}(k => one_run(v) for (k, v) in pairs_of(values))

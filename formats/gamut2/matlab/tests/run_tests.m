@@ -384,7 +384,8 @@ request.setNotes({'iterations', int64(12)});
 ok(isempty(request.publish(want, good, predPath)), 'published after the refusals');
 
 pred = gamutexchange.openStudy(predPath);
-ok(strcmp(pred.text('source'), 'Duct solver 3') && isequal(size(pred.notes()), [1 2]) && pred.isResult('T_out'), 'a prediction in words');
+ok(strcmp(pred.text('source'), 'Duct solver 3') && isequal(size(pred.notes()), [1 2]) && strcmp(gamut.OpenStudy(pred).describe('T_out').role, 'result'), ...
+    'a prediction in words');
 a = pred.attribution();
 ok(strcmp(a.model.fileId, 'duct-model') && a.model.revision == 1 && strcmp(a.query.fileId, 'duct-runs') ...
     && a.query.revision == 1 && isscalar(a.operations) && strcmp(a.operations.type, 'example.mixed/1'), ...
@@ -469,11 +470,12 @@ ok(isa(l.codes, 'int64') && isequal(size(l.codes), [0 1]) && isequal(l.categorie
 d = plateLayout.describe('stress');
 ok(strcmp(d.dtype, 'single') && isequal(d.size, [0 2]) && isequal({d.dimensions.role}, {'row', 'cells'}), ...
     'layout: a cell field of no rows');
-% Matched exactly, never by counts: the same codes in another width, or as
-% many cells with other IDs.
+% Categories are matched by name, whatever the width of their codes; cells exactly,
+% never by their count.
 other = plateQuery(plate, int32([1; 0; 0]));
-refused(@() plateModel.prepareRequest(other, int64(7), 'plate-stress', 1), 'gamutexchange:P2', ...
-    'the codes in another width refused');
+request = plateModel.prepareRequest(other, int64(7), 'plate-stress', 1);
+ok(isequal(request.inputs().rowLabel('solver').codes, int64(0)), 'codes of another width');
+request.release();
 other.release();
 renumbered = plate;
 renumbered.ids = [int64(7); int64(4)];
@@ -1016,6 +1018,8 @@ end
 partsPath = fullfile(tmp, 'parts.gamut');
 triangle = struct('ids', int64(4), 'types', uint8(5), 'offsets', int64([0; 3]), 'nodeIds', int64([7; 8; 9]));
 corners = [0 0; 1 0; 0 1];
+shapes = {gamut.Mesh(corners, {5, [1 4], [1 2 3]}, 'pointIds', [7 8 9], 'cellIds', 4), ...
+    gamut.Mesh([5 5; 6 6], [], 'pointIds', [7 1])};
 s = gamutexchange.newStudy(partsPath, 'compression', 1);
 s.setText('file_id', 'parts');
 s.setRevision(1);
@@ -1024,149 +1028,63 @@ statuses = {'converged'; ['stopped, limit (k-' char(969) ' SST)']};
 s.addRowLabel('status', 'status', statuses, int32([0; 1]));
 s.addTypedQuantity('lift_to_drag', '1', [10; 12]);
 s.setLongName('lift_to_drag', 'L/D');
-ok(strcmp(s.longName('lift_to_drag'), 'L/D') && isempty(s.longName('status')), 'a long name');
 s.setDescription('lift_to_drag', 'trimmed, positive nose up');
-ok(strcmp(s.description('lift_to_drag'), 'trimmed, positive nose up') && isempty(s.description('status')), 'a description');
-s.beginChangingSupport('mesh', 'm', 2, int64([20; 30]), int64([3; 2]), int64([1; 0]), ...
-    'cellCounts', int64([1; 0]), 'nodeIdCount', 3);
-refused(@() s.writeInstance(int64(30), corners, int64([7; 8; 9]), triangle), 'gamutexchange:X13', ...
-    'instances come in order');
-refused(@() s.rows(), 'gamutexchange:error', 'a study with a support begun takes no other call');
-s.writeInstance(int64(20), corners, int64([7; 8; 9]), triangle);
-s.writeInstance(int64(30), [5 5; 6 6], int64([7; 1]));
-s.finishSupport();
-s.beginMovingSupport('wing', 'm', 1, int64([0; 1]), int64([3; 4]), int64([0; 1]));
-for k = 0:1, s.writeInstance(int64(k), [0.5; 1.5 + k]); end
-s.finishSupport();
-ok(s.beginQuantity('p', 'Pa', 'single', 'support', 'mesh') == 5, 'the values of a quantity begun');
-s.writeValues(single([0; 1]));
-s.writeValues(single([2; NaN; 4]), uint8([0; 2; 0]));
-s.finishQuantity();
-s.beginQuantity('dropped', '1', 'double');
-s.discardQuantity();
-s.beginQuantity('w', 'm', 'double', 'support', 'wing');
-s.writeValues([1 2]);
-s.writeValues([3 4]);
-s.finishQuantity();
+shown = gamut.OpenStudy(s);
+d = shown.describe('lift_to_drag');
+ok(strcmp(d.longName, 'L/D') && strcmp(d.description, 'trimmed, positive nose up') && ...
+    isempty(shown.describe('status').longName) && isempty(shown.describe('status').description), 'what a name is, for people');
 s.addIndexAxis('part', 3);
+sized = {'units', 'm', 'varies', 'mesh', 'shapeIds', [20 30], 'shapeOfRow', [2 1], 'counts', {[3 2], [1 0], 3}};
+refused(@() s.addMesh('mesh', @(k) shapes{3 - k}, sized{:}), 'gamut:error', 'shapes in another order than their sizes');
+refused(@() s.addMesh('mesh', @(k) shapes{max(k, (k > 1) * numel(s.rows()))}, sized{:}), 'gamutexchange:error', ...
+    'a study with a mesh begun takes no other call');
+s.addMesh('mesh', @(k) shapes{k}, sized{:});
+s.addMesh('wing', @(k) gamut.Mesh([0.5; 0.5 + k], [], 'pointIds', [3 4]), 'units', 'm', 'varies', 'points');
+s.addQuantity('p', 'Pa', {single([0; 1]), {single([2; NaN; 4]), uint8([0; 2; 0])}}, 'mesh', 'mesh');
+refused(@() s.addQuantity('dropped', '1', @(k) corners(k + 2, 2)), 'MATLAB:', 'values that are not there');
+refused(@() s.addQuantity('dropped', '1', {1, 'x'}), 'gamut:usage', 'values that are no numbers');
+parts = [1 2; 3 4];
+s.addQuantity('w', 'm', @(k) parts(k, :), 'mesh', 'wing');
+blocks = permute(reshape(1:12, 3, 2, 2), [3 2 1]);                 % rows x nodes x parts
+refused(@() s.addQuantity('blocks', 'm', permute(blocks, [1 3 2]), 'mesh', 'wing', 'axes', 'part'), 'gamut:error', ...
+    'transposed values');
+refused(@() s.addQuantity('blocks', 'm', @(k) blocks, 'mesh', 'wing', 'axes', 'part'), 'gamut:error', 'more rows than there are');
+s.addQuantity('blocks', 'm', @(k) reshape(blocks(k, :, :), 2, 3), 'mesh', 'wing', 'axes', {'part'});
+ok(isequal(s.block('blocks', s.rows()), blocks) && isequal(gamut.OpenStudy(s).values('blocks'), blocks), 'parts of several axes');
 s.addSupport('floor', 'm', int64([1; 2]), [0 0; 1 0]);
+ok(isequal(s.names('quantities'), {'lift_to_drag'; 'p'; 'w'; 'blocks'}), 'a refused quantity leaves nothing behind');
 flat = [0 0; 1 0; 0 1];
 q = gamutexchange.newStudy();
 q.setRows(int64([5; 9]));
-q.addPositionFieldSupport('wing', 'm', [], int64([7; 8; 9]), 'position', flat);
-q.addTypedQuantity('x_wing', 'm', [0 1 0; 0 2 0], 'support', 'wing');
-q.addTypedQuantity('y_wing', 'm', [0 0.5 1; 0 0.25 1], 'support', 'wing');
-q.setComponent('x_wing', 'position', 'x');
-q.setComponent('y_wing', 'position', 'y');
-q.addTypedQuantity('y_std', 'm', [0 0.1 0; 0 0.2 0], 'support', 'wing');
-q.setRelation('y_std', 'y_wing', 'statistic', 'std');
+q.addMesh('wing', gamut.Mesh(flat, [], 'pointIds', [7 8 9]), 'units', 'm', 'positions', 'position');
+q.addQuantity('position', 'm', cat(3, [0 1 0; 0 2 0], [0 0.5 1; 0 0.25 1]), 'mesh', 'wing', 'vector', {'x', 'y'}, 'role', 'result');
+q.addQuantity('y_std', 'm', [0 0.1 0; 0 0.2 0], 'mesh', 'wing', 'of', 'position_y', 'statistic', 'std');
+q.addMesh('bare', shapes{1}, 'units', 'm', 'positions', 'other', 'reference', false);
+q.addTypedQuantity('other_x', 'm', [0 1 0; 0 2 0], 'support', 'bare');
+q.addTypedQuantity('other_y', 'm', [0 0 1; 0 0 1], 'support', 'bare');
+q.setComponent('other_x', 'other', 'x');
+q.setComponent('other_y', 'other', 'y');
 shapesPath = [tempname '.gamut'];
 q.create(shapesPath);
 q.release();
 q = gamutexchange.openStudy(shapesPath);
-i = q.supportInfo('wing');
-p = q.positionFieldSupport('wing');
-ok(strcmp(i.kind, 'position_fields') && p.dimensions == 2 && strcmp(p.vector, 'position') && ...
-    isequal(p.siteIds, int64([7; 8; 9])) && isequal(p.reference, flat), 'a support whose positions are fields');
-g = q.geometry('wing', 'row', int64(9));
-ok(isempty(g.instance) && isequal(g.points, [0 0; 2 0.25; 0 1]) && isempty(g.cells), 'the shape of a row');
-refused(@() q.geometry('wing'), 'gamutexchange:usage', 'a shape without a row');
+ok(strcmp(q.supportInfo('wing').kind, 'position_fields') && isequal(q.block('position_y', int64(9)), [0 0.25 1]), ...
+    'a support whose positions are fields');
+view = gamut.OpenStudy(q);
+g = view.mesh('wing', 'rowId', 9);
+ok(isempty(g.shapeId) && isequal(g.points, [0 0; 2 0.25; 0 1]) && g.nCells == 0 && isequal(g.pointIds, int64([7; 8; 9])) ...
+    && isequal(g.pointData.y_std, [0; 0.2; 0]), 'the shape of a row');
+ok(isequal(view.mesh('wing', 'reference', true).points, flat), 'the shape to compare with');
+refused(@() view.mesh('wing'), 'gamut:error', 'a shape without a row');
+refused(@() view.mesh('bare', 'reference', true), 'gamut:error', 'no reference shape');
 refused(@() q.support('wing'), 'gamutexchange:', 'a reference shape read as a fixed support');
+view.close();
+ok(isequal(q.rows(), int64([5; 9])), 'a study outlives the view of it');
+view = gamut.OpenStudy(q);
 q.release();
+refused(@() view.nRows, 'gamutexchange:usage', 'a view of a study that was released');
 delete(shapesPath);
-q = gamutexchange.newStudy();
-refused(@() q.addPositionFieldSupport('wing', 'm', [], int64(7), 'position'), 'gamutexchange:usage', ...
-    'neither dimensions nor a reference shape');
-q.addPositionFieldSupport('wing', 'm', 3, int64(7), 'position');
-ok(isempty(q.positionFieldSupport('wing').reference), 'no reference shape');
-q.release();
 
-% The short way to a first study.
-wing = struct('units', 'm', 'points', flat);
-wing.cells = {5, [0 3], [0 1 2]};
-given = {'inputs', struct('angle', 'degree', 'mach', struct('units', '1', 'role', 'condition', 'lower', 0, 'upper', 1)), ...
-    'results', struct('cl', '1', 'pressure', struct('units', 'Pa', 'support', 'wing', 'at', 'cell'), ...
-    'heat', struct('units', 'W m-2', 'support', 'wing')), 'supports', struct('wing', wing)};
-runs = gamutexchange.newRuns(given{:});
-one = struct('angle', int32(1), 'mach', 0.5, 'cl', 0.11, 'pressure', 4, 'heat', single([1 2 3]));
-two = struct('angle', 2, 'mach', 0.6, 'cl', 'failed', 'pressure', "not observed", 'heat', single([2; 3; 4]));
-ok(runs.addRun(one) == 0 && runs.addRun(two) == 1, 'runs are counted from 0');
-shapesPath = [tempname '.gamut'];
-runs.create(shapesPath);
-q = gamutexchange.openStudy(shapesPath);
-q.validate();
-ids = q.rows();
-[cl, why] = q.block('cl', ids);
-ok(isequal(ids, int64([0; 1])) && cl(1) == 0.11 && isnan(cl(2)) && isequal(why, uint8([0; 2])), 'a failed result');
-[pressure, why] = q.cellBlock('pressure', 'wing', ids);
-ok(pressure(1) == 4 && isequal(why, uint8([0; 1])), 'a result not observed on cells');
-heat = q.block('heat', ids);
-ok(isa(heat, 'single') && isequal(heat, single([1 2 3; 2 3 4])), 'a field of single values');
-i = q.input('mach');
-ok(isequal(q.block('angle', ids), [1; 2]) && strcmp(i.role, 'condition') && isequal(i.bounds, [0 1]), 'the inputs');
-ok(q.isResult('cl') && q.isResult('heat') && ~q.isResult('mach'), 'the results are declared');
-g = q.geometry('wing');
-ok(isequal(g.points, flat) && isequal(g.cells.nodeIds, int64([0; 1; 2])), 'the mesh of every run');
-q.release();
-delete(shapesPath);
-more = gamutexchange.newRuns('inputs', struct('angle', 'degree'), 'results', struct('cl', '1'), 'firstRow', 5);
-q = [];
-if more.addRun(struct('angle', 1, 'cl', 2)) == 5, q = more.study(); end
-ok(~isempty(q) && isequal(q.rows(), int64(5)), 'rows that go on from an earlier study');
-q.release();
-kind = @(dtype) struct('cl', struct('units', '1', 'dtype', dtype));
-typed = gamutexchange.newRuns('inputs', struct('angle', 'degree'), 'results', kind('single'));
-typed.addRun(struct('angle', 1, 'cl', 'failed'));
-q = typed.study();
-ok(isa(q.block('cl', int64(0)), 'single'), 'a failed run of a single result');
-q.release();
-typed.addRun(struct('angle', 2, 'cl', 0.1));
-q = typed.study();
-ok(isequal(q.block('cl', int64(1)), single(0.1)), 'a value rounded to the type asked for');
-q.release();
-refused(@() typed.addRun(struct('angle', 1, 'cl', 1e39)), 'gamutexchange:usage', 'a number too large for single');
-refused(@() gamutexchange.newRuns('inputs', struct('a', '1'), 'results', kind('int64')), 'gamutexchange:usage', ...
-    'a type that newRuns does not store');
-wrong = {'cl', [], 'cl', 'broken', 'cl', NaN, 'cl', true, 'cl', [1 2], 'cl', int64(2)^60, 'angle', 'failed', ...
-    'heat', [1 2], 'drag', 1};
-for k = 1:2:numel(wrong)
-    bad = one;
-    bad.(wrong{k}) = wrong{k + 1};
-    refused(@() runs.addRun(bad), 'gamutexchange:usage', ['a wrong ' wrong{k}]);
-end
-for f = fieldnames(one).'
-    refused(@() runs.addRun(rmfield(one, f{1})), 'gamutexchange:usage', ['a run without ' f{1}]);
-end
-q = runs.study();
-ok(numel(q.rows()) == 2, 'a refused run is not added');
-q.release();
-bad = {struct('cl', struct('unit', '1')), struct('angle', '1'), struct('p', struct('units', 'Pa', 'support', 'tail')), ...
-    struct('p', struct('units', 'Pa', 'at', 'cell'))};
-for k = 1:numel(bad)
-    refused(@() gamutexchange.newRuns(given{1:2}, 'results', bad{k}, given{5:6}), 'gamutexchange:usage', 'a wrong result');
-end
-table = wing;
-table.cells = {5, [0 3], [0 1; 2 0]};
-refused(@() gamutexchange.newRuns(given{1:4}, 'supports', struct('wing', table)), 'gamutexchange:usage', ...
-    'cells as a table');
-for role = {[], 'speed'}
-    refused(@() gamutexchange.newRuns('inputs', struct('a', struct('units', '1', 'role', role)), given{3:6}), ...
-        'gamutexchange:', 'a wrong role');
-end
-
-s.beginQuantity('blocks', 'm', 'double', 'support', 'wing', 'axes', {'part'});
-refused(@() s.writeValues(zeros(3, 2)), 'gamutexchange:usage', 'a transposed part');
-refused(@() s.writeValues(zeros(2, 2, 2)), 'gamutexchange:usage', 'a part of other rows');
-s.writeValues([1 2 3; 4 5 6]);                       % one row
-s.writeValues(7);                                    % a value of the next row
-refused(@() s.writeValues([7 8 9; 10 11 12]), 'gamutexchange:usage', 'a row that begins inside one');
-s.writeValues([8 9 10 11 12]);
-s.finishQuantity();
-b = s.block('blocks', s.rows());
-ok(isequal(squeeze(b(1, :, :)), [1 2 3; 4 5 6]) && isequal(squeeze(b(2, :, :)), [7 8 9; 10 11 12]), ...
-    'parts of several axes');
-refused(@() s.beginQuantity('c', '1', 'double', 'support', 'wing', 'cells', 1), 'gamutexchange:usage', ...
-    'a flag that is not logical');
 s.create(partsPath);
 s.release();
 
@@ -1175,18 +1093,32 @@ ok(s.checked(), 'a study checked whole');
 s.release();
 s = gamutexchange.openStudy(partsPath);
 ok(~s.checked() && strcmp(s.text('format_version'), '3.1'), 'a study left in its file');
-g = s.geometry('mesh', 'row', int64(9));
-ok(g.instance == 20 && isequal(g.siteIds, int64([7; 8; 9])) && isequal(g.points, corners) && ...
-    isequal(g.cells, triangle), 'one mesh of a row');
-g = s.geometry('mesh', 'instance', int64(30));
-ok(isequal(g.points, [5 5; 6 6]) && isempty(g.cells.ids), 'one mesh of the catalog');
-g = s.geometry('floor');
-ok(isempty(g.instance) && isequal(g.points, [0 0; 1 0]), 'a fixed support has one geometry');
-refused(@() s.geometry('floor', 'row', int64(9)), 'gamutexchange:usage', 'a row of a fixed support');
-g = s.geometry('wing', 'instance', 1);
-ok(isequal(g.points, [0.5; 2.5]) && isempty(g.cells), 'one instance of a moving support');
-refused(@() s.geometry('mesh'), 'gamutexchange:usage', 'a row or an instance');
-refused(@() s.geometry('mesh', 'instance', 1), 'gamutexchange:X13', 'an unknown instance');
+view = gamut.OpenStudy(s);
+g = view.mesh('mesh', 'row', 2);
+ok(g.shapeId == 20 && isequal(g.pointIds, int64([7; 8; 9])) && isequal(g.points, corners) && isequal(g.cellIds, int64(4)) ...
+    && isequal(g.cellConnectivity, int64([1; 2; 3])) && isequaln(g.pointData.p, single([2; NaN; 4])), 'one mesh of a row');
+g = view.mesh('mesh', 'shapeId', 30);
+ok(isequal(g.points, [5 5; 6 6]) && g.nCells == 0, 'one stored shape');
+g = view.mesh('floor');
+ok(isempty(g.shapeId) && isequal(g.points, [0 0; 1 0]), 'a fixed support has one shape');
+g = view.mesh('wing', 'shapeId', 1);
+ok(isequal(g.points, [0.5; 2.5]) && g.nCells == 0, 'one shape of a moving support');
+refused(@() view.mesh('mesh'), 'gamut:error', 'a row or a shape');
+refused(@() view.mesh('mesh', 'shapeId', 1), 'gamut:', 'an unknown shape');
+view.close();
+% The same calls on the study itself, whose rows are then positions, and not IDs.
+ok(isequal(s.values('w', 'rows', 2), [3; 4]) && isequal(s.values('w', 'rowIds', 9, 'nodes', 2), 4) && ...
+    isequal(s.block('w', int64(9)), [3 4]), 'a part of a quantity by position');
+[v, codes] = s.values('p', 'rows', 2);
+ok(isequaln(v, single([2; NaN; 4])) && isa(v, 'single') && isequal(codes, uint8([0; 2; 0])) && ...
+    isequal(s.reasons('p', 'rows', 2), [""; "failed"; ""]), 'values that only a row has, and why one is missing');
+[v, codes] = s.values('w');
+ok(isequal(v, [1 2; 3 4]) && isequal(codes, zeros(2, 'uint8')) && isequal(s.values('status'), string(statuses)), 'all values');
+refused(@() s.values('w', 'rows', 3), 'gamutexchange:', 'a row that is not there');
+refused(@() s.reasons('w', 'rows', 3), 'gamut:', 'a reason that is not there');
+ok(isequal(s.mesh('mesh', 'row', 2).points, corners) && s.mesh('mesh', 'rowId', 9).shapeId == 20, 'the mesh of a row, from the study');
+ok(startsWith(evalc('disp(s)'), sprintf('Study (gamut/2)\n  rows')) && contains(evalc('disp(gamutexchange.newStudy())'), 'Study'), ...
+    'a study shows what it holds');
 ok(isequal(s.block('w', int64([9; 5]), {'wing', 2}), [4; 2]), 'one site over all rows');
 ok(isequal(size(s.block('w', int64([9; 5]), {'wing', []})), [2 0]), 'no site');
 refused(@() s.block('w', int64(9), {'wing', [1 3]}), 'gamutexchange:usage', 'a span with a gap');
@@ -1224,6 +1156,7 @@ oldPath = fullfile(tmp, 'old.gamut');
 s.create(oldPath, 'forReader', '3.0');
 refused(@() s.create(fullfile(tmp, 'x.gamut'), 'compression', 10), 'gamutexchange:', 'a compression level');
 refused(@() s.create(fullfile(tmp, 'x.gamut'), 'level', 1), 'gamutexchange:usage', 'an unknown option');
+refused(@() gamutexchange.newStudy([], 'compression', 1), 'gamutexchange:usage', 'an option that would do nothing');
 s.release();
 newPath = fullfile(tmp, 'new.gamut');
 gamutexchange.repack(oldPath, newPath);
@@ -1250,7 +1183,7 @@ q.addConstant('area', 'm2', 3);
 q.addTypedQuantity('mach', '1', 0.5);
 c = gamutexchange.openContract(areaPath);
 refused(@() c.prepareRequest(q, int64(1), 'answer', 1), 'gamutexchange:P2', 'another reference area is refused');
-shown = evalc("r = c.prepareRequest(q, int64(1), 'answer', 1, 'use_model_constants', true);");
+shown = evalc("r = c.prepareRequest(gamut.OpenStudy(q), int64(1), 'answer', 1, 'useModelConstants', true);");
 ok(numel(r.remarks()) == 1 && contains(r.remarks(), '3 m2') && contains(shown, '3 m2'), ...
     'the model''s reference area, asked for and shown');
 r.release();
@@ -1261,8 +1194,7 @@ q.release();
 % when the warning is an error.
 q = gamutexchange.newStudy();
 q.setRows(int64(1));
-q.addTypedQuantity('cl', '1', 0.5);
-q.declareResult('cl');
+q.addQuantity('cl', '1', 0.5, 'role', 'result');
 shown = evalc("q.create(fullfile(tmp, 'said.gamut'), 'forReader', '3.0');");
 ok(contains(regexprep(shown, '\s+', ' '), 'which quantities are results'), 'a file for 3.0 says at once what it leaves out');
 was = warning('error', 'gamut:remark');

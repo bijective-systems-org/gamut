@@ -750,6 +750,10 @@ std::string removed(const std::string& path, const FileState& made, const FileSt
 
 namespace {
 
+// The root's format while a run is being written: as long as "gamut/1", so that it is
+// changed in place, and no format that any reader takes.
+const char kHalfWritten[] = "gamut/~";
+
 // An object with more than eight attributes otherwise stores them elsewhere,
 // the long ones without a checksum.
 void keep_attributes_in_header(hid_t creation) {
@@ -784,6 +788,14 @@ File File::open_read(const std::string& path) {
   // One that a program did not finish opens and has no root group.
   if (!Id(H5Oopen(f.id_.get(), "/", H5P_DEFAULT)).valid()) {
     throw Error("E1", cannot_open(path, "as an HDF5 file: its root group cannot be read"));
+  }
+  if (H5Aexists(f.id_.get(), "format") > 0) {
+    for (const RawAttr& a : f.attributes("/", "format")) {
+      if (a.value.kind() == AttrValue::Kind::Str && a.value.as_text() == kHalfWritten) {
+        throw Error("E1", "\"" + path + "\" is not finished: the program that was writing it stopped in the middle of a "
+                          "run, or is still writing it. If it stopped, delete the file and run the job again");
+      }
+    }
   }
   return f;
 }
@@ -927,10 +939,37 @@ void File::need_not_failed() const {
   need(!failed_, "an earlier write to the file failed");
 }
 
+void File::set_format(const char* format) {
+  Id object = open_object(id_.get(), "/", &failed_);
+  Id attr(H5Aopen(object.get(), "format", H5P_DEFAULT));
+  Id type(H5Aget_type(attr.get()));
+  need(type.valid() && H5Tget_size(type.get()) == std::strlen(kHalfWritten) &&
+           H5Awrite(attr.get(), type.get(), format) >= 0,
+       "cannot write the attribute \"format\"");
+}
+
+void File::change() {
+  if (changed_) return;
+  changed_ = true;
+  if (!guarded_) return;
+  set_format(kHalfWritten);
+  failed_ = H5Fflush(id_.get(), H5F_SCOPE_GLOBAL) < 0;
+  need(!failed_, "cannot flush the file");
+}
+
+void File::whole() {
+  if (!guarded_) set_format(kHalfWritten);
+  flush();
+  set_format("gamut/1");
+  flush();
+  guarded_ = true;
+}
+
 void File::flush() {
   need_not_failed();
   failed_ = H5Fflush(id_.get(), H5F_SCOPE_GLOBAL) < 0;
   need(!failed_, "cannot flush the file");
+  changed_ = false;
 }
 
 void File::close() {
@@ -1786,6 +1825,12 @@ void File::write_attr(const std::string& path, const std::string& name,
        "cannot write the attribute \"" + name + "\"");
 }
 
+void File::remove_attr(const std::string& path, const std::string& name) {
+  Id object = open_object(id_.get(), path, &failed_);
+  need(H5Aexists(object.get(), name.c_str()) <= 0 || H5Adelete(object.get(), name.c_str()) >= 0,
+       "cannot remove the attribute \"" + name + "\"");
+}
+
 void File::write_int32_attr(const std::string& path, const std::string& name,
                             std::int32_t value) {
   Id object = open_object(id_.get(), path, &failed_);
@@ -2004,6 +2049,7 @@ void File::write(const std::string& path, DType mem,
                  const std::vector<hsize_t>& start,
                  const std::vector<hsize_t>& count, const void* data) {
   need(mem != DType::String, "strings are written with write_strings");
+  change();
   Id dset(open_dataset(path));
   Id space(H5Dget_space(dset.get()));
   need_standard(type_of(Id(H5Dget_type(dset.get())).get(), space.get()), path);
@@ -2105,6 +2151,7 @@ void File::write_chunks(const std::string& path, DType mem, const std::vector<hs
 void File::write_strings(const std::string& path, hsize_t start,
                          const std::vector<std::string>& values) {
   if (values.empty()) return;
+  change();
   Id dset;
   const DsetInfo info = opened(path, &dset, false);
   need(info.is_dataset && info.type.klass == H5T_STRING &&
@@ -2136,6 +2183,7 @@ void File::write_strings(const std::string& path, hsize_t start,
 
 void File::set_extent(const std::string& path,
                       const std::vector<hsize_t>& shape) {
+  change();
   Id dset(open_dataset(path));
   Id space(H5Dget_space(dset.get()));
   need(H5Sget_simple_extent_ndims(space.get()) == static_cast<int>(shape.size()),

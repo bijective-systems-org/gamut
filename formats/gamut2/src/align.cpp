@@ -1,6 +1,7 @@
 #include "align.hpp"
 
 #include <algorithm>
+#include <limits>
 #include <map>
 #include <numeric>
 
@@ -431,6 +432,93 @@ void same_quantity(const Quantity& base, const Quantity& batch, Bounds bounds) {
        path);
 }
 
+namespace {
+
+// Gives `l` the categories of `base` and then its own that those lack, and its codes with them.
+template <class Label>
+void rename(const Label& base, Label& l) {
+  if (l.categories == base.categories || l.categories.empty() || base.categories.empty()) return;
+  std::map<std::string, std::int64_t> at;
+  std::vector<std::string> all = base.categories;
+  for (std::size_t i = 0; i < all.size(); ++i) at.emplace(all[i], static_cast<std::int64_t>(i));
+  std::vector<std::int64_t> to;
+  bool same = true;
+  for (const std::string& c : l.categories) {
+    const auto put = at.emplace(c, static_cast<std::int64_t>(all.size()));
+    if (put.second) all.push_back(c);
+    same = same && put.first->second == static_cast<std::int64_t>(to.size());
+    to.push_back(put.first->second);
+  }
+  if (!same) {
+    std::vector<std::int64_t> codes(l.codes.size());
+    l.codes.read(0, codes.size(), codes.data());
+    for (std::int64_t& c : codes) c = to[static_cast<std::size_t>(c)];
+    l.codes = Array<std::int64_t>(std::move(codes));
+  }
+  l.categories = std::move(all);
+}
+
+// Whether no value is there, only reasons why.
+bool without_values(const Quantity& q) {
+  if (q.values.size() == 0) return true;
+  if (q.reasons.empty()) return false;
+  bool none = true;
+  q.reasons.each_block([&](std::size_t, const std::uint8_t* codes, std::size_t n) {
+    none = none && std::find(codes, codes + n, kPresent) == codes + n;
+  });
+  return none;
+}
+
+template <class T>
+QuantityValues no_values(std::size_t n) {
+  return QuantityValues(std::vector<T>(n, std::numeric_limits<T>::quiet_NaN()));
+}
+
+// Gives `q`, which has no value, the type `t`.
+void retype(Quantity& q, DType t) {
+  q.values = t == DType::Float32 ? no_values<float>(q.values.size()) : no_values<double>(q.values.size());
+}
+
+template <class T>
+T* named_in(std::vector<T>& items, const std::string& name) {
+  for (T& item : items) {
+    if (item.name == name) return &item;
+  }
+  return nullptr;
+}
+
+}  // namespace
+
+RowLabel in_terms_of(const RowLabel& base, RowLabel other) {
+  rename(base, other);
+  other.dtype = base.dtype;
+  return other;
+}
+
+void reconcile(Study& base, Study& batch) {
+  for (RowLabel& l : batch.labels) {
+    if (const RowLabel* mine = named(base.labels, l.name)) l = in_terms_of(*mine, std::move(l));
+  }
+  for (MeshLabel& l : batch.mesh_labels) {
+    MeshLabel* mine = named_in(base.mesh_labels, l.name);
+    if (mine == nullptr) continue;
+    rename(*mine, l);
+    if (l.dtype == mine->dtype) continue;
+    // A category's code is stored as in the base; a number of its own can need the wider type.
+    if (mine->categories.empty()) mine->dtype = DType::Int64;
+    l.dtype = mine->dtype;
+  }
+  for (Quantity& q : batch.quantities) {
+    Quantity* mine = named_in(base.quantities, q.name);
+    if (mine == nullptr || q.values.dtype() == mine->values.dtype() || q.values.dtype() == DType::Int64 ||
+        mine->values.dtype() == DType::Int64 || q.association == Association::Constant) {
+      continue;
+    }
+    if (without_values(q)) retype(q, mine->values.dtype());
+    else if (without_values(*mine)) retype(*mine, q.values.dtype());
+  }
+}
+
 bool same_beginning(const std::vector<std::string>& a, const std::vector<std::string>& b) {
   const std::vector<std::string>& brief = a.size() < b.size() ? a : b;
   const std::vector<std::string>& full = a.size() < b.size() ? b : a;
@@ -455,10 +543,9 @@ void same_label(const RowLabel& base, const RowLabel& batch, bool longer) {
   need(same_beginning(base.categories, batch.categories) &&
            (longer || batch.categories.size() <= base.categories.size()),
        "R3",
-       path + " has other categories in the batch than in the base, or the same in another "
-              "order" +
-           (longer ? "; a batch can add categories only after all of the base's, in their order"
-                   : "; gamut/2 does not realign dictionaries"),
+       path + " has the category " +
+           quoted(batch.categories.size() > base.categories.size() ? batch.categories[base.categories.size()] : "") +
+           " in the batch, which the base does not have",
        path);
 }
 
@@ -476,10 +563,8 @@ void same_mesh_label(const MeshLabel& base, const MeshLabel& batch, const Suppor
        path + " stores " + dtype_name(base.dtype) + " codes in the base and " +
            dtype_name(batch.dtype) + " codes in the batch",
        path);
-  need(batch.categories == base.categories, "R3",
-       path + " has other categories in the batch than in the base, the same in another order, "
-              "or a dictionary in only one of them; gamut/2 does not realign dictionaries",
-       path);
+  need(batch.categories.empty() == base.categories.empty(), "R3",
+       path + " has categories in only one of the batch and the base", path);
   // Both inputs are valid and their sites or cells matched, so each label
   // holds one code per stored position and the map is a permutation of
   // them, of the whole support or of each shared instance.

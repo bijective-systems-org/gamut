@@ -265,10 +265,8 @@ def _exchange_summary(path: str, opened: Any) -> dict:
                                        "pairs": pairs})
     for entries in ("supports", "axes", "quantities", "row_labels", "mesh_labels", "correspondences"):
         for entry in doc[entries]:
-            if shown := layout.long_name(entry["name"]):
-                entry["long_name"] = shown
-            if words := layout.description(entry["name"]):
-                entry["description"] = words
+            shown = OpenStudy(layout).describe(entry["name"])
+            entry.update({key: shown[key] for key in ("long_name", "description") if key in shown})
     return doc
 
 
@@ -314,7 +312,8 @@ def _exchange_human(doc: dict, opened: Any) -> str:
             else ", no revision declared"
     if doc["parent_revision"] is not None:
         identity += f", parent revision {doc['parent_revision']}"
-    more.append(("identity", identity))
+    if not any(line.startswith("  identity ") for line in lines):
+        more.append(("identity", identity))
     more += [(key, safe(metadata[key])) for key in ("source", "license", "references", "note") if key in metadata]
     if doc["created"] is not None:
         more.append(("made", safe(doc["created"]) + (f" with {safe(doc['written_with'])}" if doc["written_with"] else "")))

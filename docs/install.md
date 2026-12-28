@@ -40,10 +40,13 @@ changed in every language, and Python no longer converts units. The
 [changelog](reference/changelog.md) lists each breaking change and
 how to update your code.
 
-For `gamut/2` studies, model contracts, requests and predictions, use
-the exchange interface in Python, MATLAB, Julia, C, C++ or Rust.
-Each tab below names the interface for that language.
-[Exchanging studies and models](guide/exchange.md) shows it in use.
+The same calls read and write studies of `gamut/1` and
+[`gamut/2`](concepts/formats.md) in every language. Those that this
+documentation teaches, such as `inputs=`, `results=` and `study.values` in
+Python, are new in Gamut 3.1. A script that stops at one of them with 3.0 needs
+the newer package, or the [earlier calls](reference/earlier-calls.md).
+Models and predictions of `gamut/2` have an interface of their own, which each
+tab below names ([models, predictions and revisions](guide/exchange.md)).
 With the Python package, [inspect and validate](inspect.md) either
 format from the command line. `build`, `append` and `get` use `gamut/1`.
 
@@ -110,9 +113,8 @@ python -I -c "import importlib.metadata as m, gamut; from gamut import exchange;
 ```
 
 Expect `3.0.2 3.0.2 gamut/1 gamut/2`. The first two values identify the
-Python package and its core. The last two identify the default and
-exchange formats. `exchange.open_study`, `exchange.open_contract` and
-`exchange.new_study` are the entry points ([Python reference](reference/python.md#gamut2-exchange)).
+Python package and its core. The last two are the default format and the
+other one ([Python reference](reference/python.md)).
 
 ///
 
@@ -157,8 +159,8 @@ addpath(pwd)                       % savepath keeps it for later sessions
 macOS, Xcode). It copies the core beside the compiled gateways.
 
 **Both formats.** `build_mex` builds two gateways in `matlab`, one for
-`gamut` and one for the `gamutexchange` package, which reads and writes
-`gamut/2`. The toolbox includes both packages. When building from
+`gamut` and one for the `gamutexchange` package, which has the models,
+predictions and revisions of `gamut/2`. The toolbox includes both packages. When building from
 source, add the second package to your MATLAB path as well.
 
 ```matlab
@@ -193,14 +195,12 @@ From a checkout, `julia --project=julia` uses the
 package in place, and without `GAMUT_LIBRARY` it looks in `build/` at the
 top of the checkout, for `libgamut3` or `gamut3.dll`.
 
-**Both formats.** The `GamutFile` functions read and write `gamut/1`
-and `GamutFile.Exchange` reads and writes `gamut/2`. Gamut 3
+**Both formats.** `GamutFile.create` and `GamutFile.open` take both formats, and
+`GamutFile.Exchange` has the models, predictions and revisions of `gamut/2`
+([Julia reference](reference/julia.md)). Gamut 3
 removes `Nearest`. To evaluate a model, register its implementation
 with `GamutFile.register_model_type`
 ([changelog](reference/changelog.md)).
-`GamutFile.Exchange.open_study`, `open_contract` and
-`new_study` are the entry points
-([Julia reference](reference/julia.md#gamut2-exchange)).
 
 ///
 
@@ -243,10 +243,11 @@ program may load one, link HDF5 into the library with
 `-DGAMUT_STATIC_HDF5=ON -DHDF5_ROOT=$PWD/deps -DZLIB_ROOT=$PWD/deps`; the
 Python wheels are built that way.
 
-**Both formats.** The build also installs the `gamut/2` headers, `include/gamut/exchange.h` for C and `include/gamut/exchange.hpp`
-for C++17, and `bin/exchange_migrate`, which checks and converts
-`gamut/1` files. Link to the same `gamut::gamut`
-([C++ and C reference](reference/c-and-cpp.md#gamut2-exchange)).
+**Both formats.** `gamut/study.hpp` for C++17 and `gamut/study.h` for C read and
+write both formats. `gamut/exchange.hpp` and `gamut/exchange.h` have the models,
+predictions and revisions of `gamut/2`. The build also installs
+`bin/exchange_migrate`, which checks and converts `gamut/1` files. Link to the
+same `gamut::gamut` ([C++ and C reference](reference/c-and-cpp.md)).
 
 ///
 
@@ -276,11 +277,10 @@ the directory set by `GAMUT_LIB_DIR`. On Windows keep the directory
 containing `gamut3.dll` on `PATH` when running them.
 
 **Both formats.** The crates link `gamut3` (`libgamut3.so`,
-`libgamut3.dylib`, `gamut3.dll`). The `gamut` calls read
-and write `gamut/1`, and `gamut::exchange` reads and writes `gamut/2`.
+`libgamut3.dylib`, `gamut3.dll`). `gamut::study` reads
+and writes both formats, and `gamut::exchange` has the models, predictions and
+revisions of `gamut/2` ([Rust reference](reference/rust.md)).
 `gamut::evaluate` takes the evaluator as a fourth argument
 ([changelog](reference/changelog.md)).
-`gamut::exchange::open`, `open_contract` and `Study::new` are the entry
-points ([Rust reference](reference/rust.md#gamut2-exchange)).
 
 ///

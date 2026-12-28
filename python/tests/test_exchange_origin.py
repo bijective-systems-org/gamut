@@ -8,7 +8,7 @@ import h5py
 import numpy as np
 import pytest
 
-from calls import add_position_mesh, declare_result, is_result, shape
+from calls import add_position_mesh, is_result, shape, shown
 import gamut
 from gamut import exchange
 from gamut.exchange import ExchangeError, Operation
@@ -26,14 +26,14 @@ def refused(f, *a, **k):
     return e.value.rule
 
 
-def runs(*rows, **more):
+def runs(*rows, said=(), **more):
+    """A study with these rows, which says of the quantities `said` that they are results."""
     s = exchange.new_study()
     s.set_rows(ids(*rows))
     s.add_quantity("mach", "1", np.array(rows) / 10)
     s.declare_input("mach", "condition")
-    s.add_quantity("cl", "1", np.array(rows, float))
-    for name, v in more.items():
-        s.add_quantity(name, "1", np.asarray(v, float))
+    for name, v in {"cl": rows, **more}.items():
+        s.add_quantity(name, "1", np.asarray(v, float), **({"role": "result"} if name in said else {}))
     return s
 
 
@@ -127,22 +127,22 @@ def test_descriptions(tmp_path, capfd):
         s.set_description(name, words)
     s.set_long_name("mach", "M")
     a = saved(s, tmp_path / "a.gamut")
-    assert all(a.description(n) == words for n in ("mach", "wing", "z", "first", "label_a", "zone_wing", "area"))
-    assert a.description("Re") is None and a.long_name("mach") == "M" and a.long_name("wing") is None
+    assert all(shown(a, n).description == words for n in ("mach", "wing", "z", "first", "label_a", "zone_wing", "area"))
+    assert shown(a, "Re").description is None and shown(a, "mach").long_name == "M" and shown(a, "wing").long_name is None
     s.set_description("mach", None)
-    assert s.description("mach") is None and s.long_name("mach") == "M"
+    assert shown(s, "mach").description is None and shown(s, "mach").long_name == "M"
     s.set_description("mach", "x" * 4096)
     for bad in ("x" * 4097, "a\0b", ""):
         with pytest.raises((ExchangeError, ValueError)):
             s.set_description("mach", bad)
-    assert s.description("mach") == "x" * 4096
+    assert shown(s, "mach").description == "x" * 4096
     with pytest.raises(ExchangeError):
         s.set_description("nothing", "x")
     capfd.readouterr()
     s.create(tmp_path / "old.gamut", for_reader="3.0")
     assert 'the long names and descriptions of "wing", "z", "mach"' in capfd.readouterr().err
     old = exchange.open_study(tmp_path / "old.gamut")
-    assert old.text("format_version") == "3.0" and old.description("mach") is None
+    assert old.text("format_version") == "3.0" and shown(old, "mach").description is None
 
 
 def test_a_revision_names_the_files_it_was_made_of(tmp_path):
@@ -582,26 +582,17 @@ def test_the_layout_of_a_model_is_another_file(tmp_path):
 
 
 def test_a_producer_can_say_what_is_a_result(tmp_path, capfd):
-    s = runs(1, 2, u=[1, 1])
-    assert not is_result(s, "cl")
-    declare_result(s, "cl")
-    declare_result(s, "u")
+    assert not is_result(runs(1), "cl")
+    s = runs(1, 2, u=[1, 1], said=("cl", "u"))
     s.set_relation("u", "cl", statistic="std")
     a = saved(s, tmp_path / "a.gamut")
     assert [is_result(a, n) for n in ("mach", "cl", "u")] == [False, True, True] and a.input("cl") is None
     with h5py.File(tmp_path / "a.gamut") as f:
         assert f["cl"].attrs["gamut_role"] == b"result"
     # A statement takes the place of the other.
-    s = runs(1)
-    declare_result(s, "mach")
-    assert s.input("mach") is None and is_result(s, "mach")
-    s.declare_input("mach", "condition")
-    assert s.input("mach") and not is_result(s, "mach")
-    declare_result(s, "cl")
-    declare_result(s, "cl", False)
-    assert not is_result(s, "cl")
-    s.add_constant("area", "m2", np.array(2.0))
-    assert refused(declare_result, s, "area") == "X2"
+    s = runs(1, said=("cl",))
+    s.declare_input("cl", "condition")
+    assert s.input("cl") and not is_result(s, "cl")
     assert refused(s.declare_input, "cl", "result") == "X2"
     # No version 3.0 file can say it, so a copy for one leaves it out.
     exchange.repack(tmp_path / "a.gamut", tmp_path / "old.gamut", for_reader="3.0")
@@ -611,10 +602,7 @@ def test_a_producer_can_say_what_is_a_result(tmp_path, capfd):
     capfd.readouterr()
 
     def batch(row, said):
-        b = runs(row, u=[1])
-        if said:
-            declare_result(b, "cl")
-            declare_result(b, "u")
+        b = runs(row, u=[1], said=("cl", "u") if said else ())
         b.set_relation("u", "cl", statistic="std")
         return b
 
@@ -626,19 +614,20 @@ def test_a_producer_can_say_what_is_a_result(tmp_path, capfd):
     old.create_revision(batch(3, True), 2, tmp_path / "d.gamut")
     assert 'only the batch says that these are results, so the revision does not: "cl", "u"' in capfd.readouterr().err
     assert not is_result(exchange.open_study(tmp_path / "d.gamut"), "cl")
-    wrong = batch(3, True)
-    declare_result(wrong, "mach")
+    wrong = exchange.new_study()
+    wrong.set_rows(ids(3))
+    for name in ("mach", "cl", "u"):
+        wrong.add_quantity(name, "1", np.ones(1), role="result")
+    wrong.set_relation("u", "cl", statistic="std")
     assert refused(a.create_revision, wrong, 2, tmp_path / "no.gamut") == "R3"
 
 
 def test_a_declared_result_and_the_next_model(tmp_path):
     def layout(stated):
         s = exchange.new_study()
-        for name in ("load", "lift"):
-            s.add_quantity(name, "1", np.empty(0))
+        s.add_quantity("load", "1", np.empty(0))
+        s.add_quantity("lift", "1", np.empty(0), **({"role": "result"} if stated else {}))
         s.declare_input("load", "condition", (0.0, 9.0))
-        if stated:
-            declare_result(s, "lift")
         return s
 
     ops = [Operation("o", "t", ["load"], {"lift": "lift"}, {})]
@@ -647,8 +636,7 @@ def test_a_declared_result_and_the_next_model(tmp_path):
     assert is_result(m.layout(), "lift")
     q = exchange.new_study()
     q.set_rows(ids(1))
-    q.add_quantity("load", "1", np.ones(1))
-    declare_result(q, "load")   # what another model computed
+    q.add_quantity("load", "1", np.ones(1), role="result")   # what another model computed
     q = saved(q, tmp_path / "q.gamut")
     request = m.prepare_request(q, ids(1), "r", 1, strict=True)
     request.publish(ids(1), [exchange.Answer("lift", "1", [("row", "row", 1)], None, np.ones(1))], tmp_path / "p.gamut")
@@ -661,8 +649,7 @@ def test_a_declared_result_and_the_next_model(tmp_path):
 @pytest.mark.parametrize("attribute, value, rule", (
     ("gamut_lower", 0.0, "X2"), ("gamut_run_group", "case", "X2"), ("gamut_role", "outcome", "X2")))
 def test_a_declared_result_has_no_bounds(tmp_path, attribute, value, rule):
-    s = runs(1)
-    declare_result(s, "cl")
+    s = runs(1, said=("cl",))
     s.create(tmp_path / "a.gamut")
     with h5py.File(tmp_path / "a.gamut", "r+") as f:
         if isinstance(value, str):
@@ -842,11 +829,10 @@ def test_what_a_file_for_an_older_reader_leaves_out(tmp_path, capfd):
     s.create(tmp_path / "none.gamut", for_reader="3.0")
     told = capfd.readouterr().err
     assert "left out: the order of its objects" in told and "results" not in told   # mach comes before cl
-    declare_result(s, "cl")
+    s = runs(1, said=("cl",))
     s.add_row_label("turbulence", "condition", ["sa"], np.array([0], np.int32))
     a = saved(s, tmp_path / "a.gamut")
-    again = runs(2)
-    declare_result(again, "cl")
+    again = runs(2, said=("cl",))
     again.add_row_label("turbulence", "condition", ["sa"], np.array([0], np.int32))
     assert capfd.readouterr().err == ""
     want = ('its version id; when and with what it was written; the order of its objects; which quantities are results: "cl"; '
@@ -864,15 +850,13 @@ def test_what_a_file_for_an_older_reader_leaves_out(tmp_path, capfd):
     m = exchange.new_study()
     m.add_quantity("a", "1", np.empty(0))
     m.declare_input("a", "design", (0.0, 1.0))
-    m.add_quantity("b", "1", np.empty(0))
-    declare_result(m, "b")
+    m.add_quantity("b", "1", np.empty(0), role="result")
     m.create_contract("m", 1, [Operation("o", "t", ["a"], {"b": "b"}, {})], tmp_path / "m.gamut", for_reader="3.0")
     assert capfd.readouterr().err == ""
     # What the statement refuses in 3.1 is refused here too, although the file could not hold it.
     f = exchange.new_study()
     f.add_support("s", "m", ids(1), np.zeros((1, 2)))
-    f.add_quantity("u", "1", np.empty((0, 1)), "s")
-    declare_result(f, "u")
+    f.add_quantity("u", "1", np.empty((0, 1)), mesh="s", role="result")
     f.add_quantity("b", "1", np.empty(0))
     for reader in (None, "3.0"):
         assert refused(f.create_contract, "m", 1, [Operation("o", "t", ["u"], {"b": "b"}, {})], tmp_path / "no.gamut",
@@ -944,7 +928,10 @@ def test_dictionaries_that_grew(tmp_path):
     r.add_quantity("cd", "1", np.array([0.1]))
     r.set_text("computed_from_version_id", a.text("version_id"))
     assert c.add_results(r, 4, tmp_path / "d.gamut", missing="failed").compared == 2
-    assert refused(b.create_revision, solver((3,), ["les"], [0]), 3, tmp_path / "no.gamut") == "R3"
+    # A batch that has only the second, or a new one first, means them by name.
+    b.create_revision(solver((3, 4), ["les", "dns"], [1, 0]), 3, tmp_path / "e.gamut")
+    e = exchange.open_study(tmp_path / "e.gamut")
+    assert e.values("solver").tolist() == ["rans", "les", "dns", "les"] and e.row_label("solver")[1] == ["rans", "les", "dns"]
     # A model that knows one of them answers for its rows.
     s = exchange.new_study()
     s.add_row_label("solver", "categorical", ["rans"], np.empty(0, np.int32))
@@ -1158,7 +1145,7 @@ def test_a_receiver_with_3_0_gets_late_results_and_described_quantities(tmp_path
         s.add_run({"p": 5.0})
     assert 'the long names and descriptions of "p"' in capfd.readouterr().err
     old = exchange.open_study(tmp_path / "p.gamut")
-    assert old.text("format_version") == "3.0" and old.description("p") is None
+    assert old.text("format_version") == "3.0" and shown(old, "p").description is None
 
 
 def test_an_index_axis_is_checked_before_its_positions_are_given(tmp_path):

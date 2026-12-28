@@ -3,8 +3,10 @@
 #ifndef GAMUT_CORE_STUDY_COMMON_HPP
 #define GAMUT_CORE_STUDY_COMMON_HPP
 
+#include <algorithm>
 #include <cctype>
 #include <cstdint>
+#include <cstring>
 #include <initializer_list>
 #include <string>
 #include <utility>
@@ -27,12 +29,13 @@ inline std::string plain(std::string s) {
   for (const auto& [from, to] : words) {
     const std::size_t n = std::string(from).size();
     for (std::size_t at = s.find(from); at != std::string::npos; at = s.find(from, at)) {
-      // Whole words, so that no name of the study is changed.
+      // Whole words outside quotes and paths, so that nothing a user named is changed.
       const auto letter = [&](std::size_t i) {
-        return i < s.size() && (std::isalnum(static_cast<unsigned char>(s[i])) || s[i] == '_' || s[i] == '"');
+        return i < s.size() && (std::isalnum(static_cast<unsigned char>(s[i])) || std::strchr("_\"/\\-.", s[i]) != nullptr);
       };
       const bool path = from[n - 1] == '/';
-      if ((at > 0 && letter(at - 1) && !(path && s[at - 1] == '"')) || (!path && letter(at + n))) {
+      const bool quoted = std::count(s.begin(), s.begin() + static_cast<std::ptrdiff_t>(at), '"') % 2 == 1;
+      if (quoted || (at > 0 && letter(at - 1)) || (!path && letter(at + n))) {
         at += n;
         continue;
       }

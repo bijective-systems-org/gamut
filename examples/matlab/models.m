@@ -7,23 +7,23 @@
 %   and prints the same lines.
 
 % Training sweep with six converged runs and one failed run.
-study = gamut.create('training_sweep.gamut', 'writer', 'example sweep', ...
-    'parameters', struct('alpha', struct('units', 'degree', 'role', 'condition')), ...
-    'labels', struct('status', struct('role', 'status', 'categories', {{'converged', 'failed'}})), ...
-    'scalars', struct('cl', '1'));
+study = gamut.create('training_sweep.gamut', source="example sweep", ...
+    inputs=struct('alpha', struct('units', 'degree', 'role', 'condition')), ...
+    labels=struct('status', struct('role', 'status', 'categories', ["converged" "failed"])), ...
+    results=struct('cl', '1'));
 for alpha = 0:2:10
     study.addRun(struct('alpha', alpha, 'status', 'converged', 'cl', 0.11 * alpha));
 end
-study.addRun(struct('alpha', 12, 'status', 'failed'));
+study.addRun(struct('alpha', 12, 'status', 'failed', 'cl', NaN));
 study.close();
 
 gamut.registerModelType('Polynomial');
 
 study = gamut.open('training_sweep.gamut');
-rows = study.select('status == converged');
-alpha = study.getParameter('alpha', 'rows', rows);
-cl = study.getScalar('cl', 'rows', rows);
-sweepId = study.describe().file_id;
+good = study.values('status') == "converged";
+alpha = study.values('alpha', rows=good);
+cl = study.values('cl', rows=good);
+sweepId = study.describe().fileId;
 study.close();
 
 model = gamut.createModel('lift_model.gamut', 'writer', 'example fit', 'trainedOn', {sweepId}, ...
@@ -33,7 +33,7 @@ model.addModel('fit', Polynomial(polyfit(alpha, cl, 2)), {'alpha'});
 model.close();
 
 answer = gamut.evaluate('lift_model.gamut', struct('alpha', [2.2; 7.9]), 'path', 'lift_answer.gamut');
-lift = answer.getScalar('cl');
+lift = answer.values('cl');
 answer.close();
 fprintf('the model''s lift at 2.2 and 7.9 degrees: %s\n', strjoin(compose('%.2f', lift), ' '));
 found = gamut.validate('lift_answer.gamut');
@@ -44,7 +44,7 @@ fprintf('the answer is a valid study file: %s\n', answers{valid + 1});
 % Inputs outside the range the model was fitted on are evaluated, with a
 % warning (W4), and the answer says for each row how far outside it lies.
 answer = gamut.evaluate('lift_model.gamut', struct('alpha', [5; 12]));
-lift = answer.getScalar('cl');
+lift = answer.values('cl');
 outside = answer.outside('alpha');
 answer.close();
 fprintf('the model''s lift at 5 and 12 degrees: %s\n', strjoin(compose('%.2f', lift), ' '));
@@ -60,7 +60,7 @@ model.close();
 
 profiles = [320 350 390 430; 480 530 600 640];
 answer = gamut.evaluate('heating_model.gamut', struct('wall_t', profiles));
-q = answer.getScalar('q');
+q = answer.values('q');
 outside = answer.outside('wall_t');
 answer.close();
 fprintf('heat flux for two walls: %s kW m-2\n', strjoin(compose('%g', q), ' '));

@@ -456,8 +456,11 @@ void test_declarations() {
 void test_labels() {
   CHECK(prepared([](ex::Study& q) {
           item(q.labels, "material").categories = {"aluminium", "steel"};
-        }) == "P2");
-  CHECK(prepared([](ex::Study& q) { item(q.labels, "material").dtype = DType::Int64; }) == "P2");
+        }) == "ok");   // the same names in another order
+  CHECK(prepared([](ex::Study& q) {
+          item(q.labels, "material").categories = {"aluminium", "copper"};
+        }) == "P2");   // a requested row has one that the model does not know
+  CHECK(prepared([](ex::Study& q) { item(q.labels, "material").dtype = DType::Int64; }) == "ok");
   CHECK(prepared([](ex::Study& q) { item(q.labels, "material").role = ex::kSplitRole; }) ==
         "P2");
   CHECK(prepared([](ex::Study& q) { drop(q.labels, "material"); }) == "P2");

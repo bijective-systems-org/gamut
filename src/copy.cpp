@@ -26,11 +26,24 @@ void need(bool ok, const std::string& rule, const std::string& message,
   if (!ok) throw Error(rule, message, path);
 }
 
+// Refuses a file of gamut/2, which these calls do not read.
+void need_one(const std::string& path) {
+  // One that cannot be opened says so itself.
+  bool two = false;
+  for (const auto& a : File::open_read(path).attributes("/")) {
+    two = two || (a.name == "format" && a.value.kind() == AttrValue::Kind::Str && a.value.as_text() == "gamut/2");
+  }
+  if (two) {
+    throw Error("E1", "\"" + path + "\" is gamut/2, and this call is for gamut/1. In gamut/2, create_revision adds rows, "
+                      "and repack writes a file again");
+  }
+}
+
 // A copy reads every row of its source; a source that breaks a rule could
 // be refused halfway, so it is refused before the first row.  Returns the
 // source's findings.
 Report need_valid(const std::string& path) {
-  (void)File::open_read(path);   // one that cannot be opened says so itself
+  need_one(path);
   Report r = validate_file(path);
   for (const auto& f : r.findings) {
     if (f.severity != "error") continue;
@@ -818,6 +831,7 @@ std::int64_t append_files(const std::string& dst, const std::vector<std::string>
     check_marking(d.schema().portion_marking, s.schema().portion_marking, marking);
     return maps;
   };
+  need_one(dst);
   // Every source is checked before the destination is opened to write, so
   // a refusal costs no copy and leaves its bytes as they were.
   for (std::size_t k = 0; k < srcs.size(); ++k) {

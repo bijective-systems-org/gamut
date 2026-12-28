@@ -9,6 +9,7 @@ import functools
 import math
 import numbers
 import os
+import sys
 import threading
 import warnings
 from typing import Any, Callable, Mapping, Sequence
@@ -17,7 +18,7 @@ import numpy as np
 
 from . import _lib
 from ._lib import GamutError, Selection, b, call, file_path
-from ._new import new_study
+from ._new import More, new_study
 from ._open import Info, OpenStudy, _view
 
 
@@ -41,13 +42,13 @@ _MEANT = {("scalar", "dtype"): "precision", ("field", "dtype"): "precision", ("c
 
 
 def _known(name: str, spec: Mapping[str, Any], kind: str) -> None:
-    """Refuses a word that a declaration does not know, which would otherwise
-    have no effect."""
+    """Says which words of a declaration have no effect. Gamut 3.0 left them out without a
+    word, so a program that has one goes on."""
     for word in spec:
         if word not in _WORDS[kind]:
             meant = _MEANT.get((kind, word))
-            raise GamutError("", f"{name}: a {kind} has no {word!r}" + (f"; its type is its {meant!r}" if meant else
-                                 f"; it has {', '.join(_WORDS[kind])}"), name)
+            _no_effect(f"{name}: a {kind} has no {word!r}, so it has no effect" +
+                       (f"; its type is its {meant!r}" if meant else f"; it has {', '.join(_WORDS[kind])}"))
 
 
 def _spec(name: str, value: Any, kind: str) -> dict:
@@ -60,7 +61,15 @@ def _spec(name: str, value: Any, kind: str) -> dict:
 def _known_names(given: Mapping[str, Any], what: str, *declared: Any) -> None:
     for name in given:
         if not any(name in (group or {}) for group in declared):
-            raise GamutError("", f"{what} names {name!r}, which is not declared", str(name))
+            _no_effect(f"{what} names {name!r}, which is not declared, so it has no effect")
+
+
+def _no_effect(message: str) -> None:
+    # At the line that called create, however deep this is.
+    depth, frame = 1, sys._getframe()
+    while frame is not None and frame.f_globals.get("__name__") == __name__:
+        depth, frame = depth + 1, frame.f_back
+    warnings.warn(message, stacklevel=depth)
 
 
 def _label_spec(name: str, value: Any) -> dict:
@@ -255,6 +264,8 @@ class Study(OpenStudy):
         self._rows: int | None = None
         self._turn = threading.RLock()            # see _one_at_a_time
         self._closing: Any = None                 # the core's error record of the last close
+        self._declared: dict[str, str] | None = None   # open to add runs: what each name is
+        self._more: Any = None                    # what adds them with a mesh
         if not writing:
             self._mesh_kind = self._info("mesh_kind")
             self._per = self._info("per")
@@ -300,6 +311,7 @@ class Study(OpenStudy):
         a signal handler can close the study in the middle of an add_run, whose
         next call the core then refuses instead of using freed memory."""
         h, self._h = self._h, None
+        self._more = None
         self._forget()
         h.value = None
 
@@ -443,14 +455,23 @@ class Study(OpenStudy):
 
     def add_run(self, values: Mapping[str, Any], *, fields: Mapping[str, Any] | None = None,
                 points: Any = None, cells: Any = None,
-                mesh_labels: Mapping[str, Any] | None = None) -> int:
+                mesh_labels: Mapping[str, Any] | None = None, mesh: Any = None) -> int:
         """Adds one run and returns its id. Give each parameter, scalar
         and array in its declared units and each label by name. An integer
         given for a label is a code, the name's place in the label's table
         counted from 0: with the categories "converged" and "failed", 0 is
         converged and 1 is failed. A boolean given for a label is the name
         "true" or "false", or "True" or "False" where the label has those.
-        `fields` gives one value per node or cell."""
+        `fields` gives one value per node or cell.
+
+        In a study that `gamut.open(path, "a")` opened, give the run as to
+        `gamut.NewStudy.add_run` instead: the fields among the values or as arrays on `mesh`, a
+        `gamut.Mesh` or a PyVista mesh."""
+        earlier = not (fields is None and points is None and cells is None and mesh_labels is None)
+        if mesh is not None or not earlier and self._as_new(values):
+            if earlier:
+                raise GamutError("", "give the mesh of the run as mesh, or its fields, points and cells, not both")
+            return self._add_more(values, mesh)
         columns = {}
         for name, value in _columns(values, one_run=True).items():
             # Recognize the old (value, units) syntax before NumPy coerces it.
@@ -468,6 +489,27 @@ class Study(OpenStudy):
         return self._commit(1, columns, flds, [points] if points is not None else None,
                             [cells] if cells is not None else None,
                             [mesh_labels] if mesh_labels is not None else None)[0]
+
+    def _as_new(self, values: Any) -> bool:
+        """Whether a run has a field, a vector or a reason among its values."""
+        if self._declared is None or not isinstance(values, Mapping):
+            return False
+        return any(self._declared.get(name) in ("field", "vector") or
+                   self._declared.get(name) == "result" and isinstance(value, str) for name, value in values.items())
+
+    @_one_at_a_time
+    def _add_more(self, values: Any, mesh: Any) -> int:
+        self._need_writer()
+        if self._declared is None:
+            raise GamutError("", "this study was declared by its parts, so give fields, points and cells; one declared with "
+                                 "inputs, results and meshes takes a mesh")
+        if self._more is None:
+            self._more = More(self._handle(), self.path, self._declared)
+        row = self._more.add_run(values, mesh=mesh)
+        for name, value in (values or {}).items():
+            if self._declared.get(name) == "label":
+                self._note_names(name, [str(value).lower() if isinstance(value, (bool, np.bool_)) else value])
+        return row
 
     def add_runs(self, columns: Mapping[str, Any], *, fields: Mapping[str, Any] | None = None,
                  points: Sequence[Any] | None = None, cells: Sequence[Any] | None = None,
@@ -1017,7 +1059,7 @@ def create(path: str, *, writer: str | None = None, format: str | None = None,
             study.add_run({"angle": 2.0, "cl": 0.23}, mesh=grid)
 
     `format` is "gamut/1", the default, or "gamut/2". gamut/1 has each run on the disk at
-    once, and keeps those it has when an error ends the block. gamut/2 holds the runs in
+    once, and keeps those it has when an error ends the block or the program is killed. gamut/2 holds the runs in
     memory and writes its file when the study is closed, so an error in the block, or a
     program that ends before, leaves no file.
 
@@ -1039,7 +1081,8 @@ def create(path: str, *, writer: str | None = None, format: str | None = None,
       several values a "length".
     - `meshes`: "units" of the points; "varies", "points" where only they move from run to
       run, "mesh" where each run has a mesh of its own, left out where every run
-      has the same. gamut/1 has one, called "mesh".
+      has the same. gamut/1 has one, called "mesh", and takes a "dtype" for its points,
+      "float32" or "float64", which are otherwise stored as the first ones are given.
     - `labels`: names rather than numbers, by their role or as `{"status": {"role": "status",
       "categories": ["converged", "failed"]}}`. Role "categorical", "group", "status",
       "split", and in gamut/2 "design", "condition" and "result". A name not
@@ -1255,7 +1298,7 @@ def _open_two(path: str, threads: int, check: str | None, memory: int | None) ->
             return None
         raise
     if kind == exchange.CONTRACT:
-        raise GamutError("", f"{path} is a model of gamut/2, not a study; open it with gamut.exchange.open_contract")
+        raise GamutError("E1", f"{path} is a model of gamut/2, not a study; open it with gamut.exchange.open_contract")
     if threads != 1:
         raise GamutError("", f"{path} is a gamut/2 file, which is read in one thread; leave threads out")
     return OpenStudy(exchange.open_study(path, check=check or "as_read", memory=memory), path, _owned=True)
@@ -1298,13 +1341,20 @@ def open(path: str, mode: str = "r", threads: int = 1, *, check: str | None = No
         reader = open(path, "r", check=check, memory=memory)
         if not isinstance(reader, Study):
             reader.close()
-            raise GamutError("", f"{path} is a gamut/2 file, which is never changed in place; "
+            raise GamutError("E1", f"{path} is a gamut/2 file, which is never changed in place; "
                                  "gamut.exchange.open_study(path).create_revision writes a new file with the added runs")
         kind, per = reader._mesh_kind, reader._per
-        tables = {}
+        tables, declared = {}, None
         try:
             if reader.kind == "data":
                 tables = {name: reader.categories(name) for name in reader.names("labels")}
+                declared = {name: what for kind_of, what in (("inputs", "input"), ("labels", "label"),
+                                                             ("mesh_labels", "mesh_label"), ("results", "result"),
+                                                             ("vectors", "vector"))
+                            for name in OpenStudy.names(reader, kind_of)}
+                for name in [name for name, what in declared.items() if what == "result"]:
+                    if OpenStudy.describe(reader, name).at != "row":
+                        declared[name] = "field"
         finally:
             reader.close()
         study = Study(handle, path, writing=True)
@@ -1316,7 +1366,7 @@ def open(path: str, mode: str = "r", threads: int = 1, *, check: str | None = No
             study._abandon(remove=False)
             raise
         study._appender = os.getpid()
-        study._mesh_kind, study._per = kind, per
+        study._mesh_kind, study._per, study._declared = kind, per, declared
         study._group = per[6:] if per.startswith("group:") else None
         for name, names in tables.items():
             study._note_names(name, names)

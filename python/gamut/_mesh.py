@@ -3,6 +3,7 @@ names PyVista uses, and the way to a PyVista mesh and back."""
 
 from __future__ import annotations
 
+import copy
 import warnings
 from collections.abc import Iterator, Mapping, MutableMapping
 from typing import Any, Callable
@@ -18,27 +19,34 @@ REORDER = {11: (12, (0, 1, 3, 2, 4, 5, 7, 6)),   # voxel -> hexahedron
            8: (9, (0, 1, 3, 2))}                  # pixel -> quadrilateral
 
 
-def _unmasked(what: str, value: Any) -> None:
+def _unmasked(what: str, value: Any, format: str = "") -> None:
     if isinstance(value, np.ma.MaskedArray) and np.ma.count_masked(value):
+        if format == "gamut/1":
+            raise GamutError("", f"{what} holds masked values. gamut/1 has a missing value as NaN; give "
+                                 "values.filled(np.nan)", what)
         raise GamutError("", f"{what} holds masked values. For a result that a run does not have, give the reason, "
                              "such as \"failed\"; for a field that misses some values, add it as a column, with a "
                              "reason for each", what)
 
 
-def _numbers(what: str, value: Any) -> np.ndarray:
+def _numbers(what: str, value: Any, format: str = "") -> np.ndarray:
     """`value` as float64, float32 or int64, exactly as given. Anything but real
     numbers is refused."""
     if isinstance(value, (list, tuple)):
         # Each on its own: in one array a boolean or a large whole number beside a
         # fraction would become another number before it could be seen.
         whole = [a for a in (_numbers(what, part) for part in value if not isinstance(part, float)) if a.dtype == np.int64]
-        if np.asarray(value).dtype.kind == "f" and \
+        try:
+            kind = np.asarray(value).dtype.kind
+        except ValueError:
+            raise GamutError("", f"{what}: its lists differ in length, so they are no array", what) from None
+        if kind == "f" and \
                 any(np.any(a.astype(np.float64).astype(object) != a.astype(object)) for a in whole):
             raise GamutError("", f"{what}: a whole number too large for float64 stands beside a fraction", what)
     elif not isinstance(value, (int, float)) and not (hasattr(value, "dtype") and hasattr(value, "__array__")):
         raise TypeError(f"{what}: numbers are needed, as a number, a list or a NumPy array, not "
                         f"{type(value).__name__}")
-    _unmasked(what, value)
+    _unmasked(what, value, format)
     a = np.asarray(value)
     if a.dtype.kind not in "fiu":
         raise TypeError(f"{what}: numbers are needed, not {a.dtype}")
@@ -81,6 +89,11 @@ class _Data(MutableMapping):
         del self._held[name]
 
     def __getitem__(self, name: str) -> np.ndarray:
+        if name not in self._held:
+            other = self._mesh._cell_data if self._what == "point" else self._mesh._point_data
+            raise KeyError(f"no {name!r} on the {self._what}s of the mesh; " +
+                           (f"it is in {'cell' if self._what == 'point' else 'point'}_data" if name in other._held else
+                            f"there are {', '.join(self._held)}" if self._held else "there is no array on them"))
         if self._held[name] is None and self._read is not None:
             self._held[name] = self._read(name)
         return self._held[name]
@@ -155,6 +168,8 @@ class Mesh:
             if cells is not None:
                 raise GamutError("", "a PyVista mesh brings its own cells; leave cells out")
             points, cells, points_in, cells_in = _from_pyvista(points)
+            point_ids = _taken("point_ids", points_in) if point_ids is None else point_ids
+            cell_ids = _taken("cell_ids", cells_in) if cell_ids is None else cell_ids
             point_data, cell_data = {**points_in, **(point_data or {})}, {**cells_in, **(cell_data or {})}
         self.points = points
         if cells is None:
@@ -211,6 +226,10 @@ class Mesh:
     def cell_data(self, given: Mapping[str, Any]) -> None:
         self._cell_data = given if isinstance(given, _Data) else _Data(given, mesh=self, what="cell")
 
+    def copy(self) -> Mesh:
+        """A mesh of its own with the same points, cells and values."""
+        return copy.deepcopy(self)
+
     @property
     def n_points(self) -> int:
         return len(self.points)
@@ -233,8 +252,9 @@ class Mesh:
         "bijective-gamut[vtk]"` brings.
 
         The arrays of `point_data` and `cell_data` come with it, a vector as one
-        array. `point_ids` and `cell_ids` are arrays too; a filter that makes new
-        points, such as a slice, gives them IDs that mean nothing. The units are
+        array. `point_ids` and `cell_ids` are arrays too, and `gamut.Mesh` takes them
+        back as the IDs. A filter that makes new points, such as a slice, gives them IDs that
+        mean nothing. The units are
         text in `field_data["units"]`. A missing value is NaN there, and `study.reasons` says why. A field with two or more axes of its own is
         left out with a warning, since VTK has no place for it."""
         try:
@@ -275,6 +295,18 @@ class Mesh:
         return out
 
 
+def _taken(what: str, data: dict[str, Any]) -> Any:
+    """The IDs that to_pyvista put among the arrays, unless a filter has made something
+    else of them."""
+    ids = data.get(what)
+    if ids is None or ids.ndim != 1 or ids.dtype.kind not in "iu" or ids.size == 0:
+        return None
+    if ids.min() < 0 or np.unique(ids).size != ids.size:
+        return None
+    del data[what]
+    return None if np.array_equal(ids, np.arange(ids.size)) else ids
+
+
 def _from_pyvista(mesh: Any) -> tuple[np.ndarray, tuple[np.ndarray, ...], dict[str, Any], dict[str, Any]]:
     """The points, cells and data of a PyVista mesh, its voxels and pixels as
     hexahedra and quadrilaterals."""
@@ -290,7 +322,10 @@ def _from_pyvista(mesh: Any) -> tuple[np.ndarray, tuple[np.ndarray, ...], dict[s
             connectivity[at] = connectivity[at][:, list(order)]
             types[found] = ours
     data = {k: np.array(grid.cell_data[k]) for k in grid.cell_data.keys()}
-    if mesh.n_cells == 0:                         # the cast makes a vertex of each point
+    # PyVista makes a vertex of each point where none was given a cell.
+    points_alone = isinstance(mesh, pv.PolyData) and mesh.n_cells == mesh.n_points == mesh.n_verts and \
+        np.array_equal(connectivity, np.arange(mesh.n_points)) and not data
+    if mesh.n_cells == 0 or points_alone:
         types, offsets, connectivity, data = types[:0], np.zeros(1, np.int64), connectivity[:0], {}
     return (np.array(grid.points), (types, offsets, connectivity),
             {k: np.array(grid.point_data[k]) for k in grid.point_data.keys()}, data)

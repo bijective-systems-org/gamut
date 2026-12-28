@@ -1,0 +1,79 @@
+# Two formats
+
+A Gamut study is stored in one of two formats, `gamut/1` or `gamut/2`.
+The same calls write, print and read both, so a program that reads one
+reads the other. The format is chosen when a study is created:
+`gamut.create` writes `gamut/1` unless it is given `format="gamut/2"`.
+`gamut.open` opens either.
+
+## Which one to choose
+
+Start with `gamut/1`, unless a study needs something in the `gamut/2` column.
+
+| | `gamut/1` | `gamut/2` |
+|---|---|---|
+| Meshes in one run | one, or none | several, such as a wing and a set of probes |
+| Inputs and results over named axes, such as frequency | an input with a fixed number of values | any quantity, over one or more axes |
+| Why a value is missing | not recorded; say it in a label | recorded: not observed, failed, withheld or unspecified |
+| Your own numbers for runs, points and cells | runs are numbered 0, 1, 2 and so on | recorded |
+| Long names and descriptions | no | yes |
+| One shape shared by several runs | per member of a group, with [the earlier calls](../guide/03-geometry-families.md) | any runs, with `shape_id` or `group` |
+| Runs given while the study is written | each is in the file at once | held in memory until the study is closed ([what that means](#a-long-sweep)) |
+| Studies larger than memory | written run by run | written [a column at a time](../guide/large-studies.md) |
+| More runs later | added [in place](../guide/02-one-mesh.md#adding-runs), or from [another file](../guide/09-combining-files.md) | a [new file](../guide/exchange.md#add-runs) with the next revision |
+| Results that arrive later | no | [added by run and node](../guide/exchange.md#add-results-that-arrive-later) in a new file |
+| Choose runs by a condition written as text | [`select`](../reference/selecting.md) | no; use a NumPy condition |
+| Models | [evaluated by one call](../guide/07-models.md) | take and give [fields and shapes](../guide/exchange.md#ask-a-model-for-a-prediction), through a request |
+| Derivatives with respect to node positions | yes | no |
+| Command line beyond `info` and `validate` | `get`, `build`, `append`, VTK import and export | `repack` |
+| Opens in | every version of Gamut | Gamut 3.1 and later, or 3.0 with `for_reader="3.0"` |
+
+Changing the format later means writing the study again. Reading it run by
+run and giving each run to a new study is one way
+([an example by column](../guide/03-geometry-families.md#adding-a-field-to-an-existing-family)).
+[`exchange_migrate`](../reference/command-line.md#move-an-existing-file)
+moves a whole `gamut/1` file and reports what it cannot move.
+
+## What a stopped program leaves behind {#a-long-sweep}
+
+- **`gamut/1`** has each run on the disk when `add_run` returns. If an error
+  ends the `with` block, the file is finished with the runs it has. If the
+  program is killed, the file opens with the runs added so far. Of runs that
+  follow one another within moments, the last can be missing then. Memory
+  use does not grow with the number of runs.
+- **`gamut/2`** keeps every run in memory and writes the file when the study
+  is closed. An error inside the block leaves no file. Every run given so
+  far is lost, and a warning says how many. If another program has put a file at
+  the path meanwhile, `study.close()` is refused, and `study.close(path=...)`
+  writes the study to another one.
+
+For a sweep that runs for hours, use `gamut/1`, or save
+every solver result first and write the `gamut/2` study from them at the
+end. [Adding runs](../guide/02-one-mesh.md#adding-runs) to a finished `gamut/1` file works on a copy that
+takes the file's place when it is closed, so a program that is killed while it adds
+leaves the file as it was.
+
+A `gamut/2` study whose rows are known in advance can be written a column at a
+time. The values then go to the disk as they are given, and only the part in
+hand is in memory ([studies larger than memory](../guide/large-studies.md)).
+
+## Small differences in the calls
+
+| | `gamut/1` | `gamut/2` |
+|---|---|---|
+| The name of the mesh | always `mesh` | yours |
+| A missing result in `add_run` | NaN; a reason such as `"failed"` is refused, since it could not be kept | its reason; NaN is refused |
+| `reasons` of a missing value | always `"unspecified"` | the reason given |
+| Order of the names in `print` | alphabetical | the order they were declared in |
+
+A study of `gamut/1` also has [the calls of earlier versions](../reference/earlier-calls.md).
+
+## Files for Gamut 3.0
+
+Gamut 3.0 does not open the `gamut/2` files that Gamut 3.1 writes by default,
+and its error names the version they need. Pass `for_reader="3.0"` to
+`create` for a file that it opens. That file is not compressed, has no long
+names or descriptions, does not say which quantities are results, and has the
+[limits of version 3.0](https://github.com/bijective-systems-org/gamut/blob/main/formats/gamut2/SPEC.md#5-limits),
+2 GiB of values among them. Gamut says what it left out.
+Every 3.x release reads all `gamut/2` files of the versions before it.

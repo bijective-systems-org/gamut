@@ -7,7 +7,9 @@
 #include <cstring>
 #include <memory>
 #include <numeric>
+#include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -65,37 +67,45 @@ struct Vector {
   Names directions;
 };
 
-void add_component(std::vector<Vector>& out, const std::string& vector, const std::string& axis,
-                   const std::string& field) {
-  auto at = std::find_if(out.begin(), out.end(), [&](const Vector& v) { return v.name == vector; });
-  if (at == out.end()) at = out.insert(out.end(), Vector{vector, {}, {}});
-  const auto before = std::upper_bound(at->directions.begin(), at->directions.end(), axis);
-  at->components.insert(at->components.begin() + (before - at->directions.begin()), field);
-  at->directions.insert(before, axis);
-}
+struct Vectors {
+  std::vector<Vector> all;
+  std::map<std::string, std::size_t> at;
 
-bool holds(const ex::Study& s, const std::string& name) {
-  return s.find_support(name) || s.find_axis(name) || s.find_quantity(name) || s.find_label(name) ||
-         s.find_mesh_label(name) || s.find_correspondence(name);
-}
+  void add(const std::string& vector, const std::string& axis, const std::string& field) {
+    const auto put = at.emplace(vector, all.size());
+    if (put.second) all.push_back({vector, {}, {}});
+    Vector& v = all[put.first->second];
+    const auto before = std::upper_bound(v.directions.begin(), v.directions.end(), axis);
+    v.components.insert(v.components.begin() + (before - v.directions.begin()), field);
+    v.directions.insert(before, axis);
+  }
+  template <class Taken>
+  std::vector<Vector> without(Taken taken) {
+    all.erase(std::remove_if(all.begin(), all.end(), [&](const Vector& v) { return taken(v.name); }), all.end());
+    return std::move(all);
+  }
+};
 
 std::vector<Vector> vectors_of(const gamut_study& s) {
-  std::vector<Vector> out;
+  Vectors out;
   if (s.one != nullptr) {
     for (const Result& r : s.schema().results) {
-      if (!r.vector.empty()) add_component(out, r.vector, r.axis, r.name);
+      if (!r.vector.empty()) out.add(r.vector, r.axis, r.name);
     }
-    out.erase(std::remove_if(out.begin(), out.end(),
-                             [&](const Vector& v) { return s.schema().name_taken(v.name) || v.name == kOneMesh; }),
-              out.end());
-    return out;
+    return out.without([&](const std::string& name) { return s.schema().name_taken(name) || name == kOneMesh; });
   }
-  for (const ex::Quantity& q : s.study().quantities) {
-    if (!q.component.empty()) add_component(out, q.component.vector, q.component.axis, q.name);
+  const ex::Study& m = s.study();
+  for (const ex::Quantity& q : m.quantities) {
+    if (!q.component.empty()) out.add(q.component.vector, q.component.axis, q.name);
   }
-  out.erase(std::remove_if(out.begin(), out.end(), [&](const Vector& v) { return holds(s.study(), v.name); }),
-            out.end());
-  return out;
+  std::set<std::string> held;
+  if (!out.all.empty()) {
+    for (const ex::Quantity& q : m.quantities) held.insert(q.name);
+  }
+  return out.without([&](const std::string& name) {
+    return held.count(name) != 0 || m.find_support(name) || m.find_axis(name) || m.find_label(name) ||
+           m.find_mesh_label(name) || m.find_correspondence(name);
+  });
 }
 
 const char* const kKinds[] = {"inputs", "results",     "other", "labels",  "constants",
@@ -573,13 +583,16 @@ Chosen chosen(const std::int64_t* given, std::int64_t n, std::size_t length, std
   return c;
 }
 
-// The runs of consecutive positions, those that nearly touch as one.
+// The runs of consecutive positions.  Those with less than this between them are one: a
+// file is read in chunks of about as much, and each run is a read of its own.
+const std::size_t kNearby = std::size_t{1} << 15;
+
 std::vector<std::pair<std::size_t, std::size_t>> segments(const Chosen& c, std::size_t length) {
   if (c.all) return {{0, length}};
   std::vector<std::pair<std::size_t, std::size_t>> out;   // first, one past the last
   for (const std::int64_t p : c.at) {
     const auto at = static_cast<std::size_t>(p);
-    if (!out.empty() && at <= out.back().second + 256) out.back().second = at + 1;
+    if (!out.empty() && at <= out.back().second + kNearby) out.back().second = at + 1;
     else out.push_back({at, at + 1});
   }
   return out;
@@ -1464,6 +1477,23 @@ Names summary(const gamut_study& s) {
     const Dict& d = at->second.as_dict();
     origin.push_back({key, "", "", or_empty(d.at("file_id")) + " revision " + std::to_string(d.at("revision").as_int())});
   }
+  // Which version of the study it is, where its producer named it or it has another before it.
+  const auto revision = file.find("revision");
+  if (revision != file.end() && revision->second.kind() == Value::Kind::Int) {
+    const std::string id = or_empty(file.at("file_id"));
+    const std::size_t before = file.at("ancestor_version_ids").items().size();
+    if (!id.empty() && (!ex::canonical_uuid(id) || revision->second.as_int() > 1)) {
+      const Value& parent = file.at("parent_revision");
+      origin.push_back({"identity", "", "", id + " revision " + std::to_string(revision->second.as_int()) +
+                                                (parent.kind() == Value::Kind::Int
+                                                     ? ", parent revision " + std::to_string(parent.as_int()) : "") +
+                                                (before == 0 ? "" : ", grew from " + std::to_string(before) +
+                                                                        " earlier version" + (before == 1 ? "" : "s"))});
+    }
+  }
+  if (one && s.schema().unfinished) {
+    origin.push_back({"unfinished", "", "", "the program that writes it has not closed it; the last runs can be missing"});
+  }
   for (const char* key : {"title", "portion_marking"}) {
     if (or_empty(file.at(key)).empty()) continue;
     origin.push_back({key == std::string("title") ? key : "marking", "", "", or_empty(file.at(key))});
@@ -1592,7 +1622,7 @@ int gamut_study_open(const char* path, const gamut_exchange_options* options, ga
     auto s = std::make_unique<gamut_study>();
     s->path = given(path);
     if (reader == GAMUT_EXCHANGE_CONTRACT) {
-      throw Error("", "\"" + s->path + "\" is a model of gamut/2, not a study; gamut_exchange_open_contract reads it");
+      throw Error("", "\"" + s->path + "\" is a model of gamut/2, not a study; open_contract opens it");
     }
     if (reader == GAMUT_EXCHANGE_STUDY) {
       call([&](gamut_error* e) { return gamut_exchange_open_with(path, options, &s->own_two, e); });
@@ -1813,6 +1843,7 @@ int gamut_study_mesh_data(const gamut_study* s, const char* mesh, const char* wh
                           gamut_error* err) {
   return guarded(err, [&] {
     require(out != nullptr, "out is NULL");
-    *out = strings(mesh_data(of(s), mesh_name(*s, mesh), place_in(given(where))));
+    of(s);
+    *out = strings(mesh_data(*s, mesh_name(*s, mesh), place_in(given(where))));
   });
 }

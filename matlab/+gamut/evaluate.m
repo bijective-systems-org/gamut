@@ -25,6 +25,9 @@ gamut.internal.oneStruct(inputs, 'inputs', ...
     'Give one struct per row as struct2table(r). ');
 m = gamut.open(modelPath);
 closeModel = onCleanup(@() m.close());
+if ~isa(m, 'gamut.Study')
+    error('gamut:E1', '%s is a study of gamut/2, not a model file of gamut/1', modelPath);
+end
 labels = m.names('labels');
 params = m.names('parameters');
 arrays = m.names('arrays');
@@ -55,14 +58,14 @@ for k = 1:numel(given)
     if any(strcmp(labels, name))
         gamut_mex('evaluation_names', ev, name, gamut.internal.labelNames(inputs.(name), name));
     elseif any(strcmp(arrays, name))      % n x length, rows first
-        if strcmp(gamut.internal.field(m.describe(name), 'dtype', ''), 'int64')
+        if strcmp(gamut.internal.field(m.attributes(name), 'dtype', ''), 'int64')
             gamut_mex('evaluation_array', ev, name, int64Exactly(inputs.(name), name));
         else
             gamut_mex('evaluation_array', ev, name, exactDouble(inputs.(name), name));
         end
     elseif ~any(strcmp(params, name))   % the core refuses the name (E2) before its values
         gamut_mex('evaluation_values', ev, name, []);
-    elseif strcmp(gamut.internal.field(m.describe(name), 'dtype', ''), 'int64')
+    elseif strcmp(gamut.internal.field(m.attributes(name), 'dtype', ''), 'int64')
         gamut_mex('evaluation_values', ev, name, int64Exactly(inputs.(name)(:), name));
     else
         gamut_mex('evaluation_values', ev, name, exactDouble(inputs.(name)(:), name));
@@ -90,7 +93,7 @@ out.RemoveOnClose = temporary;
 end
 
 function [cls, reads] = registered(m, id)
-dm = m.describe(['models/' id]);
+dm = m.attributes(['models/' id]);
 cls = gamut.internal.registry(dm.type);
 if isempty(cls)
     error('gamut:error', ['the model %s is of type ''%s'', whose software is not ' ...

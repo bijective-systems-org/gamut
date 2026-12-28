@@ -838,19 +838,6 @@ int gamut_exchange_set_description(gamut_exchange* s, const char* name, const ch
   return set_shown(s, name, description, &ex::Shown::description, "description", err);
 }
 
-int gamut_exchange_description(const gamut_exchange* s, const char* name, char* description,
-                               size_t size, size_t* length, int* present, gamut_error* err) {
-  return shown_out(s, name, description, size, length, present, &ex::Shown::description,
-                   "the description", err);
-}
-
-int gamut_exchange_long_name(const gamut_exchange* s, const char* name, char* long_name,
-                                size_t long_name_size, size_t* length, int* present,
-                                gamut_error* err) {
-  return shown_out(s, name, long_name, long_name_size, length, present, &ex::Shown::name,
-                   "the long name", err);
-}
-
 int gamut_exchange_set_notes(gamut_exchange* s, const gamut_exchange_note* notes,
                              int64_t count, gamut_error* err) {
   try {
@@ -1519,18 +1506,6 @@ int gamut_exchange_declare_result(gamut_exchange* s, const char* quantity, int r
     clear(err);
     need(result == 0 || result == 1, "result must be 0 or 1");
     ex::declare_result(buildable(s), text_in(quantity, kMaxInputBytes, "the quantity"), result != 0);
-    return 0;
-  } catch (...) {
-    return fail(err);
-  }
-}
-
-int gamut_exchange_quantity_is_result(const gamut_exchange* s, int64_t index, int* result,
-                                      gamut_error* err) {
-  try {
-    clear(err);
-    const ex::Quantity& q = quantity_at(s, index);
-    put(result, stated_result(s, q) ? 1 : 0);
     return 0;
   } catch (...) {
     return fail(err);
@@ -2351,27 +2326,6 @@ int gamut_exchange_support_info(const gamut_exchange* s, int64_t index, char* na
   }
 }
 
-int gamut_exchange_position_field_support(
-    const gamut_exchange* s, int64_t index, int64_t dimensions, char* vector, size_t vector_size,
-    int64_t* site_ids, int64_t sites_capacity, int* has_reference, double* reference_points,
-    int64_t points_capacity, gamut_error* err) {
-  try {
-    clear(err);
-    const ex::Support& sup = position_support_at(s, index, "gamut_exchange_position_field_support");
-    expect_dimensions(sup, dimensions);
-    text_fits(sup.position_vector, vector, vector_size, "the vector");
-    fits(site_ids, sites_capacity, sup.site_ids.size(), "the site IDs");
-    fits(reference_points, points_capacity, sup.points.size(), "the coordinates");
-    text_out(sup.position_vector, vector, vector_size, "the vector");
-    put(has_reference, sup.reference ? 1 : 0);
-    array_out(sup.site_ids, site_ids, sites_capacity, "the site IDs");
-    array_out(sup.points, reference_points, points_capacity, "the coordinates");
-    return 0;
-  } catch (...) {
-    return fail(err);
-  }
-}
-
 int gamut_exchange_row_positions(const gamut_exchange* s, int64_t index, int64_t row_id,
                                  int64_t dimensions, double* points, int64_t points_capacity,
                                  gamut_error* err) {
@@ -2553,30 +2507,6 @@ int gamut_exchange_instance(const gamut_exchange* s, int64_t index, int64_t inst
       const ex::Study& study = study_of(s);
       if (study.stored) study.stored->instance_failed(sup.name, std::current_exception());
       throw;
-    }
-    return 0;
-  } catch (...) {
-    return fail(err);
-  }
-}
-
-int gamut_exchange_row_instances(const gamut_exchange* s, int64_t index, const int64_t* row_ids,
-                                 int64_t n_rows, int64_t* instance_ids, int64_t capacity,
-                                 gamut_error* err) {
-  try {
-    clear(err);
-    const ex::Study& study = study_of(s);
-    const ex::Support& sup = at_index(study_of(s).supports, index, "support");
-    need(!sup.fixed(), ex::support_path(sup.name) + " is a fixed support, the same for every row");
-    need(!sup.position_fields(),
-         ex::support_path(sup.name) + " has no instances; its positions are fields. "
-                                      "gamut_exchange_row_positions gives those of a row");
-    const std::size_t n = count_in(n_rows, limit(study, ex::kMaxRows), "row IDs");
-    fits(instance_ids, capacity, n, "the instance IDs");
-    const std::vector<std::size_t> rows =
-        ex::row_positions(study, rows_in(study, row_ids, n_rows), "", "the study");
-    for (std::size_t k = 0; instance_ids != nullptr && k < rows.size(); ++k) {
-      instance_ids[k] = sup.instance_ids[static_cast<std::size_t>(sup.selectors[rows[k]])];
     }
     return 0;
   } catch (...) {

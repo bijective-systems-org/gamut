@@ -8,43 +8,49 @@
 //   cargo run --example family      (in rust/, with GAMUT_LIB_DIR set)
 use std::collections::BTreeSet;
 
+use gamut::study::{self, node, row};
+
 mod cylinder;
 use cylinder::{pressure, ring};
 
 fn main() -> Result<(), gamut::Error> {
     let members = [("slim", 0.8), ("base", 1.0), ("wide", 1.2)];
-    let base = ring(48, 12, 1.0);
+    let base = ring(48, 12, 1.0).mesh;
+    let cells = gamut::Cells { types: base.celltypes, offsets: base.cell_offsets, connectivity: base.cell_connectivity };
 
-    let mut study = gamut::create("family.gamut", "example family", "shared", "group:member")?;
-    study.declare_coordinates("m", 2)?;
-    study.declare_label("member", "group", &["slim", "base", "wide"])?;
-    study.declare_label("split", "split", &["train", "test"])?;
-    study.set_generalisation_group("member")?;
-    study.declare_parameter("gamma", "condition", "m2 s-1")?;
-    study.declare_field("cp", "node", "1")?;
-    study.set_mesh_nodes(base.t.len(), &base.cells, &[])?;
+    let mut family = gamut::create("family.gamut", "example family", "shared", "group:member")?;
+    family.declare_coordinates("m", 2)?;
+    family.declare_label("member", "group", &["slim", "base", "wide"])?;
+    family.declare_label("split", "split", &["train", "test"])?;
+    family.set_generalisation_group("member")?;
+    family.declare_parameter("gamma", "condition", "m2 s-1")?;
+    family.declare_field("cp", "node", "1")?;
+    family.set_mesh_nodes(base.points.len() / 2, &cells, &[])?;
     for (name, radius) in members {
         let member = ring(48, 12, radius);
         for gamma in [0.0, 2.0, 4.0] {
             let split = if name == "wide" { "test" } else { "train" };
-            study.add_run_with_geometry(&[("member", name.into()), ("gamma", gamma.into()), ("split", split.into())],
-                                        &[("cp", &pressure(&member.t, &member.r, radius, gamma))],
-                                        &gamut::Geometry { points: &member.points, ..Default::default() })?;
+            family.add_run_with_geometry(&[("member", name.into()), ("gamma", gamma.into()), ("split", split.into())],
+                                         &[("cp", &pressure(&member.t, &member.r, radius, gamma))],
+                                         &gamut::Geometry { points: &member.mesh.points, ..Default::default() })?;
         }
     }
-    study.close()?;
+    family.close()?;
 
-    let study = gamut::open("family.gamut")?;
-    println!("{} runs on {} members of one topology", study.row_count()?, members.len());
-    for (name, _) in members {
-        let first = study.select(&format!("member == {name}"))?[0];
-        println!("  {name}: first node at x = {:.2} m", study.get_points(Some(first))?[[0, 0]]);
+    let study = study::open("family.gamut")?;
+    let member = study.values::<String>("member", ..)?.values;
+    println!("{} runs on {} members of one topology", member.len(), BTreeSet::from_iter(&member).len());
+    for name in study.describe("member")?.categories {
+        if let Some(first) = member.iter().position(|m| *m == name) {
+            println!("  {name}: first node at x = {:.2} m", study.mesh("", row(first))?.points[0]);
+        }
     }
-    let first_node = study.get_field("cp", .., 0)?;
+    let first_node = study.values::<f64>("cp", node(0))?;
     println!("cp at the first node, run by run:{}",
              first_node.values.iter().map(|v| format!(" {v:.2}")).collect::<String>());
-    let test = study.select("split == test")?;
-    let held: BTreeSet<String> = study.get_label("member", &test)?.into_iter().collect();
-    println!("held out for testing: {} runs of {}", test.len(), held.into_iter().collect::<Vec<_>>().join(", "));
+    let split = study.values::<String>("split", ..)?;
+    let test: Vec<&str> = (0..split.len()).filter(|&row| split[row] == "test").map(|row| member[row].as_str()).collect();
+    let held: BTreeSet<&str> = test.iter().copied().collect();
+    println!("held out for testing: {} runs of {}", test.len(), Vec::from_iter(held).join(", "));
     Ok(())
 }

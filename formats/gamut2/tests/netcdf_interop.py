@@ -818,7 +818,7 @@ def check_cell_fields(lib, folder):
         with np.testing.assert_raises(ExchangeError) as err:
             base.add_row_label("zone", "group", ["a"], np.array([0], dtype="i4"))
         np.testing.assert_equal(err.exception.rule, "X3")
-        for conflict in ("field", "absent", "code", "dictionary", "domain", "width",
+        for conflict in ("field", "absent", "code", "dictionary", "domain",
                          "axis", "ungrouped", "bits", "undeclared", None):
             with lib.new_study() as batch:
                 fill(batch, 1, [2, 3, 0, 1], [1, 3, 2, 0], conflict)
@@ -998,11 +998,11 @@ def check_revision(lib, dst):
         with np.testing.assert_raises(ExchangeError):
             base.declare_input("time", None)
         base.set_run_group("time", "run")
-        for conflict in ("dictionary", "width", "holdout", "run", "bounds", "sign",
+        for conflict in ("holdout", "run", "bounds", "sign",
                          "probability", "none"):
             with lib.new_study() as batch:
-                fill(batch, 2, "i8" if conflict == "width" else "i4",
-                     ["A", "B"] if conflict == "dictionary" else ["B", "A"], conflict)
+                # The categories in another order and codes of another width are the same label.
+                fill(batch, 2, "i8", ["A", "B"], conflict)
                 if conflict == "holdout":
                     batch.set_generalisation_group(None)
                 if conflict == "run":
@@ -1026,7 +1026,8 @@ def check_revision(lib, dst):
         np.testing.assert_equal(study.relation("rate")["with_respect_to"], "time")
         role, names, codes = study.row_label("run")
         np.testing.assert_equal((role, names), ("group", ["B", "A"]))
-        np.testing.assert_equal(codes, [0, 1])
+        np.testing.assert_equal(codes, [0, 0])
+        np.testing.assert_equal(codes.dtype, np.dtype("i4"))
 
 
 def check_fixed_bytes(lib, src, dst):

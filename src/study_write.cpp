@@ -20,6 +20,7 @@
 #include <vector>
 
 #include "file_state.hpp"
+#include "handles.hpp"
 #include "names.hpp"
 #include "notice.hpp"
 #include "study_common.hpp"
@@ -303,6 +304,7 @@ struct Quantity {
 
 struct DeclaredMesh {
   std::string name, units, varies;
+  std::optional<DType> dtype;         // of its points, in gamut/1
   Words shown;
 };
 
@@ -388,11 +390,15 @@ struct Run {
   std::optional<std::int64_t> id;
 };
 
-ShapedPtr shaped(std::int64_t first, const std::string& mesh, std::int64_t n_points, int dimensions, int dtype,
+ShapedPtr shaped(std::int64_t first, const DeclaredMesh& declared, const char* units, std::int64_t n_points, int dimensions, int dtype,
                  const void* points, const std::int64_t* point_ids, std::int64_t n_cells, const std::uint8_t* types,
                  const std::int64_t* offsets, std::int64_t n_corners, const std::int64_t* connectivity,
                  const std::int64_t* cell_ids) {
+  const std::string& mesh = declared.name;
   const auto need = [&](bool ok, const std::string& what) { require(ok, mesh + ": " + what, mesh); };
+  need(given(units).empty() || given(units) == declared.units,
+       "its points are in " + given(units) + ", and it is declared in " + declared.units + ". Convert the points, or "
+       "declare the mesh in " + given(units));
   need(n_points >= 0 && n_cells >= 0 && n_corners >= 0, "a negative count");
   need(dimensions >= 1 && dimensions <= 3, "a point has 1, 2 or 3 coordinates, not " + std::to_string(dimensions));
   auto out = std::make_shared<Shaped>();
@@ -490,7 +496,14 @@ struct gamut_writer {
   std::set<std::string> told;         // what was remarked on, once each
   std::map<std::string, DType> types;  // gamut/1: that of a result's first values
   gamut_file* file = nullptr;         // gamut/1
+  bool added_to = false;              // `file` had a study before this writer
+  bool lent = false;                  // `file` is the caller's
   bool mesh_stored = false;
+  struct Held {
+    std::uint64_t values = 0;
+    bool masked = false, wide = false;
+  };
+  std::map<std::string, Held> held;   // by quantity, for Gamut 3.0
 
   // By column.
   std::optional<std::vector<std::int64_t>> rows;
@@ -510,6 +523,8 @@ struct gamut_writer {
     DType dtype = DType::Float64;
     std::vector<std::int64_t> row;    // the shape of one row, without the rows
     std::int64_t values = 0, rows = 0;
+    std::vector<ex::QuantitySupply> others;   // the components after the first, which is the pending one
+    std::optional<ex::Before> before;
   };
   std::optional<Column> column;
   std::set<std::string> labeled;
@@ -519,9 +534,19 @@ struct gamut_writer {
   gamut_writer& operator=(const gamut_writer&) = delete;
   ~gamut_writer() {
     release_columns();
-    if (file != nullptr) gamut_abandon(file, 1);
+    if (file != nullptr && !lent) gamut_abandon(file, 1);
+  }
+  // Takes back the mesh or quantity that was begun, with all that it has added.
+  void drop() {
+    if (!column) return;
+    if (column->open && column->what == Column::What::Mesh) columns->geometry.reset();
+    if (column->open && column->what == Column::What::Quantity) columns->pending.reset();
+    column->others.clear();
+    column->before->restore(columns->study);
+    column.reset();
   }
   void release_columns() {
+    if (columns != nullptr) drop();
     if (!borrowed) gamut_exchange_release(columns);
     columns = nullptr;
   }
@@ -672,6 +697,9 @@ DeclaredMesh mesh_declared(const gamut_writer& w, const std::string& name, Entri
   require(m.varies.empty() || m.varies == "points" || m.varies == "mesh",
           name + ": varies is \"points\" or \"mesh\", or left out where every row has the same, not \"" + m.varies + "\"",
           name);
+  m.dtype = e.dtype();
+  require(m.dtype != DType::Int64 && (w.gamut1 || m.dtype != DType::Float32),
+          name + (w.gamut1 ? ": the dtype of points is \"float32\" or \"float64\"" : ": gamut/2 stores points as float64"), name);
   m.shown = words(e, w.gamut1, name);
   return m;
 }
@@ -708,7 +736,7 @@ ConstantGiven constant_in(const gamut_writer& w, const std::string& name, const 
   require(v != nullptr, name + ": value is missing", name);
   const bool whole = v->kind() == Value::Kind::Int;
   require(whole || v->kind() == Value::Kind::Float, name + ": value is a number", name);
-  c.dtype = e.dtype().value_or(whole ? DType::Int64 : DType::Float64);
+  c.dtype = e.dtype().value_or(DType::Float64);
   Numbers n;
   n.dtype = whole ? DType::Int64 : DType::Float64;
   n.bytes.resize(8);
@@ -1167,12 +1195,28 @@ std::vector<std::int64_t> mesh_label_codes(const LabelGiven& l, const Shaped& m,
   return out;
 }
 
+// How many values one row of a component of `q` has in this run.
+std::size_t values_in(const gamut_writer& w, const Quantity& q, const Run& r,
+                      const std::map<std::string, ShapedPtr>& known) {
+  std::size_t n = 1;
+  for (const std::string& a : q.axes) {
+    for (const AxisGiven& x : w.axes) {
+      if (x.name == a) n *= static_cast<std::size_t>(x.size());
+    }
+  }
+  if (q.mesh.empty()) return n;
+  const auto own = r.meshes.find(q.mesh);
+  const Shaped& m = own != r.meshes.end() ? *own->second : *known.at(q.mesh);
+  return n * static_cast<std::size_t>(m.sites(q.place));
+}
+
 // The runs of a gamut/2 study as columns. Without runs it only checks the
 // declarations, each mesh being one point.
-void assemble(const gamut_writer& w, gamut_exchange* x, bool declarations_only) {
+void assemble(const gamut_writer& w, gamut_exchange* x, const std::vector<Run>& runs,
+              const std::map<std::string, ShapedPtr>& all_known, bool declarations_only) {
   add_texts(w, x);
   std::vector<std::int64_t> ids;
-  for (std::size_t i = 0; i < w.runs.size(); ++i) ids.push_back(w.runs[i].id.value_or(n64(i)));
+  for (std::size_t i = 0; i < runs.size(); ++i) ids.push_back(runs[i].id.value_or(n64(i)));
   with(x, [&](auto* s, auto* e) { return gamut_exchange_set_rows(s, ids.data(), n64(ids.size()), e); });
   add_axes(w, x);
   Shaped point;
@@ -1191,9 +1235,9 @@ void assemble(const gamut_writer& w, gamut_exchange* x, bool declarations_only) 
       show(x, m.name, m.shown);
       continue;
     }
-    const auto known = w.known.find(m.name);
-    require(known != w.known.end(),
-            m.name + " is declared and was never given" + (w.runs.empty() ? "; the study has no runs" : ""), m.name);
+    const auto known = all_known.find(m.name);
+    require(known != all_known.end(),
+            m.name + " is declared and was never given" + (runs.empty() ? "; the study has no runs" : ""), m.name);
     const Shaped& first = *known->second;
     if (m.varies.empty()) {
       add_fixed(x, m, first);
@@ -1204,8 +1248,8 @@ void assemble(const gamut_writer& w, gamut_exchange* x, bool declarations_only) 
     std::vector<std::int64_t> shape_ids, of_row;
     std::vector<const Shaped*>& all = stored[m.name];
     std::map<const Shaped*, std::int64_t> place;
-    for (std::size_t i = 0; i < w.runs.size(); ++i) {
-      const Shaped* s = w.runs[i].meshes.at(m.name).get();
+    for (std::size_t i = 0; i < runs.size(); ++i) {
+      const Shaped* s = runs[i].meshes.at(m.name).get();
       const auto put = place.emplace(s, n64(all.size()));
       if (put.second) {
         all.push_back(s);
@@ -1246,7 +1290,7 @@ void assemble(const gamut_writer& w, gamut_exchange* x, bool declarations_only) 
     if (!q.dtype) {
       // As it was given, where every run gave float32.
       bool any = false, narrow = true;
-      for (const Run& r : w.runs) {
+      for (const Run& r : runs) {
         const Given& v = *r.values.at(q.name);
         if (v.reason != ex::kPresent) continue;
         any = true;
@@ -1254,26 +1298,15 @@ void assemble(const gamut_writer& w, gamut_exchange* x, bool declarations_only) 
       }
       if (any && narrow) t = DType::Float32;
     }
-    std::size_t rest = 1;
-    for (const std::string& a : q.axes) {
-      for (const AxisGiven& x1 : w.axes) {
-        if (x1.name == a) rest *= static_cast<std::size_t>(x1.size());
-      }
-    }
     for (std::size_t c = 0; c < q.columns(); ++c) {
       begin_values(x, q, c, t);
       std::int64_t at = 0;
-      for (const Run& r : w.runs) {
+      for (const Run& r : runs) {
         const Given& v = *r.values.at(q.name);
         std::vector<unsigned char> bytes;
         std::vector<std::uint8_t> reasons;
         if (v.reason != ex::kPresent) {
-          std::size_t n = rest;
-          if (!q.mesh.empty()) {
-            const auto own = r.meshes.find(q.mesh);
-            const Shaped& m = own != r.meshes.end() ? *own->second : *w.known.at(q.mesh);
-            n *= static_cast<std::size_t>(m.sites(q.place));
-          }
+          const std::size_t n = values_in(w, q, r, all_known);
           bytes = missing(t, n);
           reasons.assign(n, v.reason);
         } else {
@@ -1293,7 +1326,7 @@ void assemble(const gamut_writer& w, gamut_exchange* x, bool declarations_only) 
       if (l.on_mesh()) {
         add_mesh_codes(x, l, categories, {0});
       } else {
-        if (categories.empty()) categories = {"-"};
+        if (categories.empty()) categories = {"x"};
         add_row_label(x, l, categories, {});
       }
       continue;
@@ -1305,7 +1338,7 @@ void assemble(const gamut_writer& w, gamut_exchange* x, bool declarations_only) 
       for (const Shaped* m : stored.at(l.mesh)) {
         // Points that move keep the labels of the first.
         if (w.mesh(l.mesh)->varies == "points" && m != stored.at(l.mesh).front()) break;
-        const Shaped& from = w.mesh(l.mesh)->varies == "mesh" ? *m : *w.known.at(l.mesh);
+        const Shaped& from = w.mesh(l.mesh)->varies == "mesh" ? *m : *all_known.at(l.mesh);
         const auto more = mesh_label_codes(l, from, categories, at);
         codes.insert(codes.end(), more.begin(), more.end());
       }
@@ -1313,7 +1346,7 @@ void assemble(const gamut_writer& w, gamut_exchange* x, bool declarations_only) 
       continue;
     }
     std::vector<std::int32_t> codes;
-    for (const Run& r : w.runs) codes.push_back(static_cast<std::int32_t>(code_of(categories, at, r.labels.at(l.name))));
+    for (const Run& r : runs) codes.push_back(static_cast<std::int32_t>(code_of(categories, at, r.labels.at(l.name))));
     require(!categories.empty(), l.name + ": a label without runs needs its categories", l.name);
     add_row_label(x, l, categories, codes);
   }
@@ -1322,6 +1355,15 @@ void assemble(const gamut_writer& w, gamut_exchange* x, bool declarations_only) 
   const std::string group = text_of(w, "generalisation_group");
   if (!group.empty()) {
     with(x, [&](auto* s, auto* e) { return gamut_exchange_set_generalisation_group(s, group.c_str(), e); });
+  }
+}
+
+// Whether the study could be written now, by all the rules of its file.
+void check_ready(const gamut_writer& w, const gamut_exchange* x) {
+  try {
+    ex::prepared(x->study, for_older(w) ? ex::Version::V3_0 : ex::kLatest);
+  } catch (const Error& e) {
+    throw Error(e.rule(), plain(e.what()), e.path());
   }
 }
 
@@ -1422,11 +1464,19 @@ void add_notes_one(gamut_writer& w, const Dict& notes) {
 }
 
 void stage(gamut_writer& w, const Shaped& m, bool points, bool cells, bool labels) {
+  const DeclaredMesh& d = w.meshes.front();
+  const DType t = w.types.at(d.name);
+  require(!points || d.dtype || t != DType::Float32 || m.points.dtype == DType::Float32,
+          "the points of " + d.name + " are stored as float32" + (w.added_to ? "" : ", the type of the first ones,") +
+              " and this run gives float64. " +
+              (w.added_to ? "Give them as float32, rounded if that is what you want"
+                          : "Declare the dtype of the mesh, \"float64\" to keep them or \"float32\" to round"), d.name);
+  if (points) need_fits(m.points, t, d.name);
+  const auto bytes = points ? as(m.points, t) : std::vector<unsigned char>();
   into(w, [](auto* f, auto* e) { return gamut_geometry_begin(f, e); });
   into(w, [&](auto* f, auto* e) {
-    return gamut_geometry_points(f, points ? static_cast<int>(m.points.dtype) : static_cast<int>(GAMUT_FLOAT64),
-                                 points ? m.points.bytes.data() : nullptr, points ? n64(m.points.size()) : 0, m.n_points,
-                                 m.dimensions, e);
+    return gamut_geometry_points(f, static_cast<int>(t), points ? bytes.data() : nullptr,
+                                 points ? n64(m.points.size()) : 0, m.n_points, m.dimensions, e);
   });
   if (cells && m.n_cells > 0) {
     into(w, [&](auto* f, auto* e) {
@@ -1457,8 +1507,9 @@ std::int64_t add_one(gamut_writer& w, const Run& r) {
     m = own != r.meshes.end() ? own->second.get() : w.known.count(d->name) != 0 ? w.known.at(d->name).get() : nullptr;
     require(m != nullptr, d->name + " is missing; a gamut/1 file needs it with the first run", d->name);
     if (!w.mesh_stored) {
+      w.types[d->name] = d->dtype.value_or(m->points.dtype);
       into(w, [&](auto* f, auto* e) {
-        return gamut_declare_coordinates(f, d->units.c_str(), GAMUT_AS_GIVEN, m->dimensions, "", "", e);
+        return gamut_declare_coordinates(f, d->units.c_str(), static_cast<int>(w.types.at(d->name)), m->dimensions, "", "", e);
       });
       if (d->varies != "mesh") {
         stage(w, *m, d->varies.empty(), true, true);
@@ -1482,8 +1533,10 @@ std::int64_t add_one(gamut_writer& w, const Run& r) {
         bytes = missing(t, q.place == "row" ? 1 : static_cast<std::size_t>(m->sites(q.place)));
       } else {
         require(q.dtype || t != DType::Float32 || v.values.dtype == DType::Float32,
-                q.name + " is stored as float32, the type of its first values, and this run gives " +
-                    dtype_name(v.values.dtype) + ". Declare its dtype, \"float64\" to keep them or \"float32\" to round", q.name);
+                q.name + " is stored as float32" + (w.added_to ? "" : ", the type of its first values,") + " and this run gives " +
+                    dtype_name(v.values.dtype) + (w.added_to ? ". Give it as float32, rounded if that is what you want"
+                                                             : ". Declare its dtype, \"float64\" to keep them or "
+                                                               "\"float32\" to round"), q.name);
         bytes = as(v.values, t, c, q.columns());
       }
       const std::int64_t n = n64(bytes.size() / dtype_size(t));
@@ -1507,6 +1560,143 @@ std::int64_t add_one(gamut_writer& w, const Run& r) {
   return id;
 }
 
+// The mesh a gamut/1 study has, as a run gave it: that of the first row where its points vary.
+ShapedPtr mesh_of(const gamut_writer& w, const std::string& path) {
+  struct Study {
+    gamut_study* s = nullptr;
+    ~Study() { gamut_study_close(s); }
+  } from;
+  call([&](gamut_error* e) { return gamut_study_open(path.c_str(), nullptr, &from.s, e); });
+  const DeclaredMesh& d = w.meshes.front();
+  const int which = d.varies.empty() ? static_cast<int>(GAMUT_MESH_OF_ALL) : static_cast<int>(GAMUT_MESH_OF_ROW);
+  auto m = std::make_shared<Shaped>();
+  std::int64_t corners = 0;
+  call([&](gamut_error* e) {
+    return gamut_study_mesh_size(from.s, nullptr, which, 0, &m->n_points, &m->dimensions, &m->n_cells, &corners, nullptr,
+                                 nullptr, e);
+  });
+  std::vector<double> points(static_cast<std::size_t>(m->n_points * m->dimensions));
+  m->point_ids.resize(static_cast<std::size_t>(m->n_points));
+  m->cell_ids.resize(static_cast<std::size_t>(m->n_cells));
+  m->types.resize(static_cast<std::size_t>(m->n_cells));
+  m->offsets.resize(static_cast<std::size_t>(m->n_cells) + 1);
+  m->connectivity.resize(static_cast<std::size_t>(corners));
+  call([&](gamut_error* e) {
+    return gamut_study_mesh(from.s, nullptr, which, 0, m->n_points, m->dimensions, m->n_cells, corners, points.data(),
+                            m->point_ids.data(), m->types.data(), m->offsets.data(), m->connectivity.data(),
+                            m->cell_ids.data(), e);
+  });
+  m->points = numbers(GAMUT_FLOAT64, {m->n_points, m->dimensions}, points.data(), d.name);
+  for (const LabelGiven& l : w.labels) {
+    if (!l.on_mesh()) continue;
+    OnMesh o{l.place, l.name, {}, std::nullopt};
+    const std::int64_t row = 0;
+    const std::int64_t* rows = d.varies.empty() ? nullptr : &row;
+    if (l.categories.empty()) {
+      std::vector<std::int64_t> codes(static_cast<std::size_t>(m->sites(l.place)));
+      call([&](gamut_error* e) {
+        return gamut_study_values(from.s, l.name.c_str(), rows, rows == nullptr ? 0 : 1, nullptr, nullptr, 0, GAMUT_INT64,
+                                  codes.data(), nullptr, n64(codes.size()), e);
+      });
+      o.values = numbers(GAMUT_INT64, {n64(codes.size())}, codes.data(), l.name);
+    } else {
+      gamut_strings* texts = nullptr;
+      call([&](gamut_error* e) {
+        return gamut_study_texts(from.s, l.name.c_str(), rows, rows == nullptr ? 0 : 1, nullptr, nullptr, 0, &texts, e);
+      });
+      o.texts = texts->items;
+      gamut_strings_free(texts);
+    }
+    m->data.push_back(std::move(o));
+  }
+  return m;
+}
+
+// Takes the declarations of the gamut/1 study that `file` adds runs to.
+void take_declared(gamut_writer& w, const std::string& path) {
+  const Schema& s = w.file->writer->schema();
+  require(s.mesh.per_group().empty(),
+          "\"" + w.path + "\" has a mesh for each " + s.mesh.per_group() + ", which only the calls of gamut/1 add runs to");
+  for (const Parameter& p : s.parameters) {
+    Quantity q;
+    q.name = p.name;
+    q.units = p.units;
+    q.role = p.role;
+    q.dtype = p.dtype;
+    w.quantities.push_back(std::move(q));
+  }
+  for (const Array& a : s.arrays) {
+    Quantity q;
+    q.name = a.name;
+    q.units = a.units;
+    q.role = a.role;
+    q.dtype = a.dtype;
+    q.length = a.length;
+    w.quantities.push_back(std::move(q));
+  }
+  const std::string mesh = s.mesh.kind.empty() ? "" : kOneMesh;
+  // A vector is one where its fields have the names that it gives them.
+  std::map<std::string, std::map<std::string, const Result*>> vectors;
+  for (const Result& r : s.results) {
+    if (!r.vector.empty() && r.name == r.vector + "_" + r.axis && !s.name_taken(r.vector)) vectors[r.vector][r.axis] = &r;
+  }
+  for (const Result& r : s.results) {
+    const auto v = vectors.find(r.vector);
+    const bool part = v != vectors.end() && v->second.count(r.axis) != 0 && v->second.at(r.axis) == &r &&
+                      std::all_of(v->second.begin(), v->second.end(), [&](const auto& x) {
+                        return x.second->where == r.where && x.second->dtype == r.dtype;
+                      });
+    if (part && v->second.begin()->second != &r) continue;
+    Quantity q;
+    q.name = part ? r.vector : r.name;
+    q.units = r.units;
+    q.role = "result";
+    q.place = r.where == "scalar" ? "row" : r.where;
+    q.mesh = r.where == "scalar" ? "" : mesh;
+    q.statistic = r.relation.statistic;
+    if (part) {
+      for (const auto& [direction, field] : v->second) q.directions.push_back(direction);
+    }
+    if (!r.auto_dtype) w.types[q.name] = r.dtype;
+    w.quantities.push_back(std::move(q));
+  }
+  const auto categories = [&](const std::string& table) {
+    const auto at = s.tables.find(table);
+    return at == s.tables.end() ? Names() : at->second;
+  };
+  for (const Label& l : s.labels) {
+    LabelGiven x;
+    x.name = l.name;
+    x.role = l.role;
+    x.categories = categories(l.category);
+    w.labels.push_back(std::move(x));
+  }
+  if (mesh.empty()) return;
+  DeclaredMesh d;
+  d.name = mesh;
+  d.units = s.mesh.coordinate_units;
+  d.varies = s.mesh.kind == "changing" ? "mesh" : s.mesh.per == "run" ? "points" : "";
+  w.meshes.push_back(d);
+  for (const MeshLabel& l : s.mesh.labels) {
+    LabelGiven x;
+    x.name = l.name;
+    x.categories = l.category.empty() ? Names() : categories(l.category);
+    x.mesh = mesh;
+    x.place = l.where;
+    w.labels.push_back(std::move(x));
+  }
+  if (!s.mesh.set_done && s.rows == 0) return;
+  w.mesh_stored = true;
+  w.types[mesh] = s.mesh.coordinate_dtype;
+  if (d.varies == "mesh" || s.rows == 0) {
+    auto m = std::make_shared<Shaped>();
+    m->dimensions = s.mesh.axes;
+    if (d.varies == "mesh") w.known[mesh] = std::move(m);
+  } else {
+    w.known[mesh] = mesh_of(w, path);
+  }
+}
+
 // --- Runs --------------------------------------------------------------------------------
 
 void start(gamut_writer& w) {
@@ -1517,12 +1707,11 @@ void start(gamut_writer& w) {
     const std::string problem = state_of(w.target, there);
     require(problem.empty(), problem);
     require(!there.exists, "\"" + w.path + "\" is there already; a new study never replaces a file");
-    if (for_older(w)) {
-      require(w.texts.count("compression") == 0, "a file for Gamut 3.0 has no compression; leave out compression, or for_reader");
-      std::error_code failed;
-      require(std::filesystem::is_directory(std::filesystem::u8path(w.target).parent_path(), failed),
-              "there is no folder for \"" + w.path + "\"");
-    }
+    std::error_code failed;
+    const auto folder = std::filesystem::u8path(w.target).parent_path();
+    require(std::filesystem::is_directory(folder, failed), "there is no folder \"" + folder.u8string() + "\" for the file");
+    require(!for_older(w) || w.texts.count("compression") == 0,
+            "a file for Gamut 3.0 has no compression; leave out compression, or for_reader");
   }
   if (w.rows) {
     require(w.quantities.empty() && w.meshes.empty(),
@@ -1574,7 +1763,8 @@ void start(gamut_writer& w) {
   } else {
     Builder b;
     begin(w, b, false);
-    assemble(w, b.x, true);
+    assemble(w, b.x, {}, {}, true);
+    check_ready(w, b.x);
     // The file is written once the study is finished; that it can be is known now.
     Builder there_is_room;
     if (!for_older(w)) begin(w, there_is_room, true);
@@ -1586,6 +1776,19 @@ Run& run_of(gamut_writer& w) {
   need_open(w);
   require(w.run.has_value(), "no run was begun; gamut_writer_run begins one");
   return *w.run;
+}
+
+// Adds something to the run that was begun.  What is refused ends the run, so that none is
+// stored without what its caller gave.
+template <class F>
+void piece(gamut_writer* w, F f) {
+  Run& r = run_of(of(w));
+  try {
+    f(r);
+  } catch (...) {
+    w->run.reset();
+    throw;
+  }
 }
 
 std::string known_names(const gamut_writer& w) {
@@ -1627,9 +1830,8 @@ std::string elsewhere(const gamut_writer& w, const Run& r, const Quantity& q) {
 }
 
 // Checks a run whole, and gives it the values that came on its meshes.
-void check_run(gamut_writer& w, Run& r, std::string& remark) {
-  Names remarks;
-  std::set<std::string> left;
+// left: what lies on them and was not declared.
+void check_run(gamut_writer& w, Run& r, std::set<std::string>& left) {
   for (auto& [name, given_mesh] : r.meshes) {
     const DeclaredMesh& d = *w.mesh(name);
     Shaped& m = *given_mesh;
@@ -1640,6 +1842,8 @@ void check_run(gamut_writer& w, Run& r, std::string& remark) {
                                       "declare varies as \"mesh\"", name);
       require(!d.varies.empty() || m.same_points(f), "the points of " + name + " moved. Declare varies as \"points\"", name);
     }
+    require(w.gamut1 || m.n_points > 0, name + " has no points. Every run of this study has a mesh, so one without cannot be "
+                                        "added; name it in a note, or keep such runs in a study without meshes", name);
     if (known != w.known.end()) {
       require(m.dimensions == known->second->dimensions,
               name + " has " + std::to_string(m.dimensions) + " coordinates per point, and had " +
@@ -1808,17 +2012,72 @@ void check_run(gamut_writer& w, Run& r, std::string& remark) {
     require(r.labels.count(l.name) != 0, l.name + " is missing; every run has its labels", l.name);
     if (!w.gamut1) ex::check_category(r.labels.at(l.name), l.name);
   }
-  if (!left.empty()) {
-    Names shown;
-    for (const std::string& what : left) {
-      if (shown.size() < 12) shown.push_back(what);
-    }
-    const std::size_t rest = left.size() - shown.size();
-    remarks.push_back("not declared, so not stored: " + (rest == 0 ? listed(shown) : listed(shown, ",") + " and " +
-                                                                                         std::to_string(rest) + " more"));
-    w.told.insert(left.begin(), left.end());
+}
+
+std::string not_stored(const std::set<std::string>& left) {
+  Names shown;
+  for (const std::string& what : left) {
+    if (shown.size() < 12) shown.push_back(what);
   }
-  for (const std::string& each : remarks) remark += (remark.empty() ? "" : ". ") + each;
+  const std::size_t rest = left.size() - shown.size();
+  return "not declared, so not stored: " +
+         (rest == 0 ? listed(shown) : listed(shown, ",") + " and " + std::to_string(rest) + " more");
+}
+
+// Whether something is declared in the cells of this mesh.
+bool in_cells(const gamut_writer& w, const std::string& mesh) {
+  return std::any_of(w.quantities.begin(), w.quantities.end(),
+                     [&](const Quantity& q) { return q.mesh == mesh && q.place == "cell"; }) ||
+         std::any_of(w.labels.begin(), w.labels.end(), [&](const LabelGiven& l) { return l.mesh == mesh && l.place == "cell"; });
+}
+
+// Writes a study of this run in memory, by all the rules of its file: what is accepted
+// now is not refused once every run is there.  The first run is tried so, and each that brings
+// a mesh of its own; of the others only the values are new, and those were checked.
+void rehearse(const gamut_writer& w, const Run& r) {
+  auto known = w.known;
+  std::set<std::size_t> earlier;      // that this run needs beside it
+  bool other = false;
+  for (const auto& [name, m] : r.meshes) {
+    known[name] = m;
+    const auto shapes = w.shapes.find(name);
+    other = other || (w.mesh(name)->varies == "mesh" &&
+                      !(m->shape_id && shapes != w.shapes.end() && shapes->second.count(*m->shape_id) != 0));
+    if (w.mesh(name)->varies != "mesh" || m->n_cells > 0 || !in_cells(w, name)) continue;
+    // Some run has cells, or there is nothing that what is in them could be stored on.
+    const auto with = std::find_if(w.runs.begin(), w.runs.end(), [&, &n = name](const Run& x) { return x.meshes.at(n)->n_cells > 0; });
+    require(with != w.runs.end(), name + " has no cells, nor had that of an earlier run, and values are declared in them. "
+                                         "Add a run whose mesh has cells first", name);
+    earlier.insert(static_cast<std::size_t>(with - w.runs.begin()));
+  }
+  if (w.added > 0 && !other) return;
+  std::vector<Run> runs{r};
+  for (const std::size_t i : earlier) runs.push_back(w.runs[i]);
+  for (Run& x : runs) x.id.reset();   // the IDs were checked against all others
+  Builder b;
+  begin(w, b, false);
+  assemble(w, b.x, runs, known, false);
+  check_ready(w, b.x);
+}
+
+// A file for Gamut 3.0 holds so many bytes of values.  The run that goes past it is refused,
+// and not the study with all its runs.
+void need_room(gamut_writer& w, const Run& r) {
+  if (!for_older(w)) return;
+  auto held = w.held;
+  std::uint64_t bytes = 0;
+  for (const Quantity& q : w.quantities) {
+    const Given& v = *r.values.at(q.name);
+    auto& h = held[q.name];
+    h.values += values_in(w, q, r, w.known) * q.columns();
+    h.masked = h.masked || v.reason != ex::kPresent;
+    h.wide = h.wide || (q.dtype ? *q.dtype != DType::Float32 : v.reason == ex::kPresent && v.values.dtype != DType::Float32);
+    bytes += h.values * ((h.wide ? 8 : 4) + (h.masked ? 1 : 0));
+  }
+  require(bytes <= ex::kMaxTotalBytes, "a file for Gamut 3.0 holds at most " + std::to_string(ex::kMaxTotalBytes) +
+                                           " bytes of values, and with this run the study has " + std::to_string(bytes) +
+                                           ". Finish it without this run, or begin one without for_reader");
+  w.held = std::move(held);
 }
 
 std::int64_t add_run(gamut_writer& w, std::optional<std::int64_t> id, std::string& remark) {
@@ -1826,6 +2085,7 @@ std::int64_t add_run(gamut_writer& w, std::optional<std::int64_t> id, std::strin
   const std::string which = "run " + std::to_string(w.added + w.first) + ": ";
   const auto types = w.types;
   std::int64_t out = 0;
+  std::set<std::string> left;
   try {
     r.id = id;
     if (id) {
@@ -1834,10 +2094,14 @@ std::int64_t add_run(gamut_writer& w, std::optional<std::int64_t> id, std::strin
       require(w.ids.count(*id) == 0, "the row_id " + std::to_string(*id) + " is used already");
     }
     require(w.gamut1 || w.added == 0 || id.has_value() == !w.ids.empty(), "give row_id for every run or for none");
-    check_run(w, r, remark);
+    check_run(w, r, left);
+    if (!w.gamut1) {
+      rehearse(w, r);
+      need_room(w, r);
+    }
     out = w.gamut1 ? add_one(w, r) : id.value_or(w.added);
   } catch (const Error& e) {
-    if (w.gamut1 && w.added == 0 && w.mesh_stored) {
+    if (w.gamut1 && w.added == 0 && w.mesh_stored && !w.added_to) {
       // The file has the mesh of the run that was refused, so it is begun again.
       gamut_abandon(w.file, 1);
       w.file = nullptr;
@@ -1846,8 +2110,15 @@ std::int64_t add_run(gamut_writer& w, std::optional<std::int64_t> id, std::strin
       add_notes_one(w, w.notes);
     }
     w.types = types;
+    if (w.gamut1 && w.added_to && w.mesh_stored && w.known.empty() && !r.meshes.empty()) {
+      w.known.insert(*r.meshes.begin());   // the file has it now
+    }
     w.run.reset();
     throw Error(e.rule(), which + e.what(), e.path());
+  }
+  if (!left.empty()) {
+    remark = not_stored(left);
+    w.told.insert(left.begin(), left.end());
   }
   // What stays of its meshes: the first whole, and of others what differs.
   for (auto& [name, m] : r.meshes) {
@@ -1910,23 +2181,15 @@ void need_none(const gamut_writer& w) {
                       " was begun and not ended");
 }
 
-void drop(gamut_writer& w) {
-  if (!w.column) return;
-  if (w.column->open) {
-    const bool mesh = w.column->what == gamut_writer::Column::What::Mesh;
-    with(w.columns, [&](auto* s, auto* e) {
-      return mesh ? gamut_exchange_discard_support(s, e) : gamut_exchange_discard_quantity(s, e);
-    });
-  }
-  w.column.reset();
-}
-
 // Declares `q` as it will be once its values are there, and takes it back: what the
 // study refuses of it is refused before its values are given.
 void rehearse(gamut_exchange* x, const Quantity& q, DType t) {
   std::vector<ex::Quantity>& all = x->study.quantities;
-  const std::size_t before = all.size();
-  const auto back = [&] { all.erase(all.begin() + n64(before), all.end()); };
+  const ex::Before before(x->study);
+  const auto back = [&] {
+    x->pending.reset();
+    before.restore(x->study);
+  };
   try {
     for (std::size_t c = 0; c < q.columns(); ++c) {
       begin_values(x, q, c, t);
@@ -1981,7 +2244,22 @@ void add_shape(gamut_writer& w, ShapedPtr m) {
   ++c.given;
 }
 
-void add_part(gamut_writer& w, Numbers v, const std::uint8_t* reasons) {
+void append(ex::QuantitySupply& to, std::int64_t at, DType t, const std::vector<unsigned char>& bytes,
+            const std::vector<std::uint8_t>& codes) {
+  const std::size_t n = bytes.size() / dtype_size(t);
+  if (n == 0) return;
+  try {
+    to.check_block(at, n, codes.size());
+    const std::uint8_t* why = codes.empty() ? nullptr : codes.data();
+    if (t == DType::Float32) to.append(reinterpret_cast<const float*>(bytes.data()), n, why);
+    else if (t == DType::Int64) to.append(reinterpret_cast<const std::int64_t*>(bytes.data()), n, why);
+    else to.append(reinterpret_cast<const double*>(bytes.data()), n, why);
+  } catch (const Error& e) {
+    throw Error(e.rule(), plain(e.what()), e.path());
+  }
+}
+
+void add_part(gamut_writer& w, const Numbers& v, const std::uint8_t* reasons) {
   auto& c = column_of(w, gamut_writer::Column::What::Quantity, "gamut_writer_begin_quantity");
   const Quantity& q = c.quantity;
   const std::int64_t all = w.n_rows();
@@ -2032,63 +2310,57 @@ void add_part(gamut_writer& w, Numbers v, const std::uint8_t* reasons) {
   });
   check_stored(v, codes, c.dtype, q.name, where);
   check_deviations(v, q);
-  if (q.directions.empty()) {
-    if (v.dtype != c.dtype) v.bytes = as(v, c.dtype);
-    write_values(w.columns, c.values, c.dtype, v.bytes, codes);
-    c.values += n64(v.bytes.size() / dtype_size(c.dtype));
-    c.rows += rows;
-    return;
-  }
-  // One pending quantity at a time, so a vector is written a component after the other.
-  require(rows == all && c.rows == 0, q.name + ": give a vector in one part, all rows of it, or each of its components "
-                                                "as a quantity of its own", q.name);
   const std::size_t k = q.columns(), n = v.size() / k;
   for (std::size_t i = 0; i < k; ++i) {
-    std::vector<std::uint8_t> own(codes.empty() ? 0 : n);
+    std::vector<std::uint8_t> own(k == 1 || codes.empty() ? 0 : n);
     for (std::size_t j = 0; j < own.size(); ++j) own[j] = codes[j * k + i];
-    begin_values(w.columns, q, i, c.dtype);
-    c.open = true;
-    write_values(w.columns, 0, c.dtype, as(v, c.dtype, i, k), own);
-    finish_values(w.columns);
-    c.open = false;
-    state(w.columns, q, i);
+    append(i == 0 ? *w.columns->pending : c.others[i - 1], c.values, c.dtype, as(v, c.dtype, i, k), k == 1 ? codes : own);
   }
-  c.rows = rows;
+  c.values += n64(n);
+  c.rows += rows;
 }
 
+// Ends what was begun.  What it still lacks is said first, and can then be given; any other
+// refusal takes it back whole.
 void end_column(gamut_writer& w) {
   columns_of(w);
   require(w.column.has_value(), "nothing was begun");
   auto& c = *w.column;
-  if (c.what == gamut_writer::Column::What::Mesh) {
-    const std::string& name = c.mesh.name;
-    const auto want = n64(c.shape_ids.size());
-    require(c.given == want, name + " has " + std::to_string(want) + (want == 1 ? " shape, and " : " shapes, and ") +
-                                 std::to_string(c.given) + " were given", name);
-    // The first shape says which points and cells they all have.
-    require(c.one != nullptr || c.mesh.varies == "mesh", name + " has no shape; give at least one, also without rows", name);
-    if (c.mesh.varies.empty()) {
-      add_fixed(w.columns, c.mesh, *c.one, c.positions, c.reference);
-    } else {
-      if (c.open) {
+  const bool mesh = c.what == gamut_writer::Column::What::Mesh;
+  const std::string name = mesh ? c.mesh.name : c.quantity.name;
+  const std::int64_t want = mesh ? n64(c.shape_ids.size()) : w.n_rows(), got = mesh ? c.given : c.rows;
+  require(got == want, name + " has " + std::to_string(want) + (mesh ? " shape" : " row") + (want == 1 ? "" : "s") + ", and " +
+                           std::to_string(got) + " were given", name);
+  // The first shape says which points and cells they all have.
+  require(!mesh || c.one != nullptr || c.mesh.varies == "mesh", name + " has no shape; give at least one, also without rows",
+          name);
+  try {
+    if (mesh) {
+      if (c.mesh.varies.empty()) {
+        add_fixed(w.columns, c.mesh, *c.one, c.positions, c.reference);
+      } else {
         with(w.columns, [](auto* s, auto* e) { return gamut_exchange_finish_support(s, e); });
-        c.open = false;
+        if (c.mesh.varies == "points") set_cells(w.columns, name, *c.one);
       }
-      if (c.mesh.varies == "points") set_cells(w.columns, name, *c.one);
-    }
-    show(w.columns, name, c.mesh.shown);
-  } else {
-    const Quantity& q = c.quantity;
-    const std::int64_t all = w.n_rows();
-    require(c.rows == all, q.name + " has " + std::to_string(all) + " rows, and " + std::to_string(c.rows) + " were given",
-            q.name);
-    if (q.directions.empty()) {
+      show(w.columns, name, c.mesh.shown);
+    } else {
+      const Quantity& q = c.quantity;
       finish_values(w.columns);
-      c.open = false;
       state(w.columns, q, 0);
+      for (std::size_t i = 0; i < c.others.size(); ++i) {
+        try {
+          c.others[i].add_to(w.columns->study);
+        } catch (const Error& e) {
+          throw Error(e.rule(), plain(e.what()), e.path());
+        }
+        state(w.columns, q, i + 1);
+      }
+      relate(w.columns, q, targets(w.columns->study, q));
+      group_runs(w.columns, q);
     }
-    relate(w.columns, q, targets(w.columns->study, q));
-    group_runs(w.columns, q);
+  } catch (...) {
+    w.drop();
+    throw;
   }
   w.column.reset();
 }
@@ -2130,6 +2402,34 @@ int gamut_writer_of(gamut_exchange* s, gamut_writer** out, gamut_error* err) {
     w->columns = s;
     w->borrowed = true;
     w->state = State::Columns;
+    *out = w.release();
+  });
+}
+
+int gamut_writer_add_to(gamut_file* f, const char* path, gamut_writer** out, gamut_error* err) {
+  const DeliverNotices notices;
+  return guarded(err, [&] {
+    require(out != nullptr, "out is NULL");
+    *out = nullptr;
+    auto w = std::make_unique<gamut_writer>();
+    w->path = given(path);
+    w->target = absolute(w->path);
+    w->gamut1 = w->added_to = true;
+    if (f != nullptr) {
+      require(f->writer != nullptr, "the file is open to read; open it with gamut_open_append to add runs");
+      w->file = f;
+      w->lent = true;
+    } else {
+      int reader = 0;
+      call([&](gamut_error* e) { return gamut_exchange_identify(path, &reader, e); });
+      require(reader != GAMUT_EXCHANGE_STUDY && reader != GAMUT_EXCHANGE_CONTRACT,
+              "\"" + w->path + "\" is gamut/2, which never changes a file. Write the new runs as a study of their own, and "
+              "create_revision puts both in a new file");
+      call([&](gamut_error* e) { return gamut_open_append(w->target.c_str(), &w->file, e); });
+    }
+    take_declared(*w, w->target);
+    w->added = w->file->writer->schema().rows;
+    w->state = State::Runs;
     *out = w.release();
   });
 }
@@ -2182,7 +2482,20 @@ int gamut_writer_note(gamut_writer* w, const gamut_tree* notes, gamut_error* err
       Builder checked;                    // a note that the study refuses is refused now, and not kept
       call([&](gamut_error* e) { return gamut_exchange_new(&checked.x, e); });
       add_notes(all, checked.x);
-      if (w->columns != nullptr) add_notes(all, w->columns);
+      if (w->columns != nullptr) {
+        // Those that a caller's study has already stay.
+        ex::Study& study = ex::capi::buildable(w->columns);
+        const ex::KeyedNotes before = study.metadata.keyed_notes;
+        add_notes(all, w->columns);
+        ex::KeyedNotes& now = study.metadata.keyed_notes;
+        now.insert(before.begin(), before.end());
+        try {
+          ex::check_keyed_notes(now, study.version);
+        } catch (...) {
+          now = before;
+          throw;
+        }
+      }
     }
     w->notes = std::move(all);
   });
@@ -2234,8 +2547,7 @@ int gamut_writer_run(gamut_writer* w, gamut_error* err) {
 
 int gamut_writer_value(gamut_writer* w, const char* name, int dtype, int rank, const std::int64_t* shape,
                        const void* values, gamut_error* err) {
-  return guarded(err, [&] {
-    Run& r = run_of(of(w));
+  return guarded(err, [&] { piece(w, [&](Run& r) {
     const std::string n = given(name);
     if (quantity_named(*w, n) == nullptr) {
       const LabelGiven* l = label_named(*w, n);
@@ -2246,18 +2558,19 @@ int gamut_writer_value(gamut_writer* w, const char* name, int dtype, int rank, c
       throw Error("", which + n + " is not declared; " + known_names(*w), n);
     }
     require(rank >= 0 && rank <= 16 && (rank == 0 || shape != nullptr), n + ": its shape is NULL or has no such rank", n);
+    require(r.values.count(n) == 0, "run " + std::to_string(w->added + w->first) + ": " + n + " is given twice", n);
     auto v = std::make_shared<Given>();
     v->values = numbers(dtype, Shape(shape, shape + rank), values, n);
     r.values[n] = std::move(v);
-  });
+  }); });
 }
 
 int gamut_writer_text(gamut_writer* w, const char* name, const char* text, gamut_error* err) {
-  return guarded(err, [&] {
-    Run& r = run_of(of(w));
+  return guarded(err, [&] { piece(w, [&](Run& r) {
     const std::string n = given(name), t = given(text);
     const std::string which = "run " + std::to_string(w->added + w->first) + ": ";
     const LabelGiven* l = label_named(*w, n);
+    require(r.labels.count(n) == 0 && r.values.count(n) == 0, which + n + " is given twice", n);
     if (l != nullptr && !l->on_mesh()) {
       r.labels[n] = t;
       return;
@@ -2273,21 +2586,20 @@ int gamut_writer_text(gamut_writer* w, const char* name, const char* text, gamut
             which + n + " is a number, or why there is none: \"not observed\", \"failed\", \"withheld\" or "
                         "\"unspecified\", not \"" + t + "\"", n);
     r.values[n] = std::move(v);
-  });
+  }); });
 }
 
-int gamut_writer_mesh(gamut_writer* w, const char* mesh, std::int64_t n_points, int dimensions, int dtype,
+int gamut_writer_mesh(gamut_writer* w, const char* mesh, const char* units, std::int64_t n_points, int dimensions, int dtype,
                       const void* points, const std::int64_t* point_ids, std::int64_t n_cells,
                       const std::uint8_t* cell_types, const std::int64_t* cell_offsets, std::int64_t n_corners,
                       const std::int64_t* cell_connectivity, const std::int64_t* cell_ids, int has_shape_id,
                       std::int64_t shape_id, gamut_error* err) {
-  return guarded(err, [&] {
-    Run& r = run_of(of(w));
+  return guarded(err, [&] { piece(w, [&](Run& r) {
     const std::string which = "run " + std::to_string(w->added + w->first) + ": ";
     try {
       const std::string name = mesh_in(*w, given(mesh), "a mesh of the run");
       require(r.meshes.count(name) == 0, name + " is given twice", name);
-      ShapedPtr m = shaped(w->first, name, n_points, dimensions, dtype, points, point_ids, n_cells, cell_types,
+      ShapedPtr m = shaped(w->first, *w->mesh(name), units, n_points, dimensions, dtype, points, point_ids, n_cells, cell_types,
                            cell_offsets, n_corners, cell_connectivity, cell_ids);
       require(!w->gamut1 || (point_ids == nullptr && cell_ids == nullptr) ||
                   (std::is_sorted(m->point_ids.begin(), m->point_ids.end()) &&
@@ -2300,7 +2612,7 @@ int gamut_writer_mesh(gamut_writer* w, const char* mesh, std::int64_t n_points, 
     } catch (const Error& e) {
       throw Error(e.rule(), which + e.what(), e.path());
     }
-  });
+  }); });
 }
 
 namespace {
@@ -2320,24 +2632,23 @@ OnMesh& new_data(gamut_writer& w, const char* mesh, const char* where, const cha
 
 int gamut_writer_mesh_data(gamut_writer* w, const char* mesh, const char* where, const char* name, int dtype, int rank,
                            const std::int64_t* shape, const void* values, gamut_error* err) {
-  return guarded(err, [&] {
+  return guarded(err, [&] { piece(w, [&](Run&) {
     const std::string n = given(name);
     require(rank >= 1 && rank <= 16 && shape != nullptr, n + ": an array on a mesh has a value per node or cell", n);
     // One that is not declared is only named.
-    of(w);
     const bool wanted = quantity_named(*w, n) != nullptr || label_named(*w, n) != nullptr;
     Numbers v;
     if (wanted) v = numbers(dtype, Shape(shape, shape + rank), values, n);
     new_data(*w, mesh, where, name).values = std::move(v);
-  });
+  }); });
 }
 
 int gamut_writer_mesh_texts(gamut_writer* w, const char* mesh, const char* where, const char* name,
                             const char* const* texts, std::int64_t n, gamut_error* err) {
-  return guarded(err, [&] {
-    require(n >= 0 && (n == 0 || texts != nullptr), "the texts are NULL");
-    new_data(of(w), mesh, where, name).texts = Names(texts, texts + n);
-  });
+  return guarded(err, [&] { piece(w, [&](Run&) {
+    require(n >= 0 && (n == 0 || (texts != nullptr && std::find(texts, texts + n, nullptr) == texts + n)), "a text is NULL");
+    new_data(*w, mesh, where, name).texts = Names(texts, texts + n);
+  }); });
 }
 
 int gamut_writer_add(gamut_writer* w, int has_row_id, std::int64_t row_id, std::int64_t* id, gamut_error* err) {
@@ -2383,6 +2694,7 @@ int gamut_writer_begin_mesh(gamut_writer* w, const char* name, const gamut_tree*
     }
     c.group = e.text("group");
     e.done();
+    c.before.emplace(w->columns->study);
     c.dimensions = dimensions;
     require(dimensions >= 1 && dimensions <= 3, n + ": a point has 1, 2 or 3 coordinates", n);
     const std::int64_t rows = w->n_rows();
@@ -2453,13 +2765,13 @@ int gamut_writer_begin_mesh(gamut_writer* w, const char* name, const gamut_tree*
   });
 }
 
-int gamut_writer_shape(gamut_writer* w, std::int64_t n_points, int dimensions, int dtype, const void* points,
+int gamut_writer_shape(gamut_writer* w, const char* units, std::int64_t n_points, int dimensions, int dtype, const void* points,
                        const std::int64_t* point_ids, std::int64_t n_cells, const std::uint8_t* cell_types,
                        const std::int64_t* cell_offsets, std::int64_t n_corners, const std::int64_t* cell_connectivity,
                        const std::int64_t* cell_ids, gamut_error* err) {
   return guarded(err, [&] {
     const auto& c = column_of(of(w), gamut_writer::Column::What::Mesh, "gamut_writer_begin_mesh");
-    add_shape(*w, shaped(w->first, c.mesh.name, n_points, dimensions, dtype, points, point_ids, n_cells, cell_types,
+    add_shape(*w, shaped(w->first, c.mesh, units, n_points, dimensions, dtype, points, point_ids, n_cells, cell_types,
                          cell_offsets, n_corners, cell_connectivity, cell_ids));
   });
 }
@@ -2497,12 +2809,16 @@ int gamut_writer_begin_quantity(gamut_writer* w, const char* name, const gamut_t
               "\"" + n + "\" is there already; every name is of one thing", n);
     }
     rehearse(w->columns, q, c.dtype);
-    if (!q.directions.empty()) {
-      c.row.push_back(n64(q.directions.size()));
-    } else {
-      begin_values(w->columns, q, 0, c.dtype);
-      c.open = true;
+    c.before.emplace(w->columns->study);
+    // The study has one quantity on its way; the other components wait here.
+    for (std::size_t i = 1; i < q.columns(); ++i) {
+      begin_values(w->columns, q, i, c.dtype);
+      c.others.push_back(std::move(*w->columns->pending));
+      w->columns->pending.reset();
     }
+    begin_values(w->columns, q, 0, c.dtype);
+    c.open = true;
+    if (!q.directions.empty()) c.row.push_back(n64(q.directions.size()));
     w->column = std::move(c);
   });
 }
@@ -2538,6 +2854,8 @@ int gamut_writer_label(gamut_writer* w, const char* name, const gamut_tree* entr
     std::vector<std::int64_t> own;
     if (l.on_mesh() && !categories.empty() && texts != nullptr) need_listed(l, Names(texts, texts + n));
     for (std::int64_t i = 0; i < n; ++i) own.push_back(texts != nullptr ? code_of(categories, at, given(texts[i])) : codes[i]);
+    const ex::Before before(w->columns->study);
+    try {
     if (l.on_mesh()) {
       require(codes == nullptr || categories.empty(), called + " has categories, so give each " + l.place +
                                                           " its category as text and not a number", called);
@@ -2549,6 +2867,10 @@ int gamut_writer_label(gamut_writer* w, const char* name, const gamut_tree* entr
       require(!categories.empty(), called + ": a label without rows needs its categories", called);
       add_row_label(w->columns, l, categories, std::vector<std::int32_t>(own.begin(), own.end()));
     }
+    } catch (...) {
+      before.restore(w->columns->study);
+      throw;
+    }
     w->labeled.insert(called);
   });
 }
@@ -2558,7 +2880,10 @@ int gamut_writer_end(gamut_writer* w, gamut_error* err) {
 }
 
 int gamut_writer_drop(gamut_writer* w, gamut_error* err) {
-  return guarded(err, [&] { drop(of(w)); });
+  return guarded(err, [&] {
+    of(w).drop();
+    w->run.reset();
+  });
 }
 
 int gamut_writer_move(gamut_writer* w, const char* path, gamut_error* err) {
@@ -2578,7 +2903,8 @@ int gamut_writer_finish(gamut_writer* w, gamut_error* err) {
   std::string remark;
   const int status = guarded(err, [&] {
     start(of(w));
-    require(!w->borrowed, "the study is the caller's, who writes it");
+    require(!w->borrowed && !w->lent, "the study is the caller's, who finishes it");
+    require(!w->run, "a run was begun and not added; add it, or drop it with gamut_writer_drop");
     if (w->gamut1) {
       require(w->meshes.empty() || w->mesh_stored,
               w->path + " has the mesh declared and no runs, which bring it", kOneMesh);
@@ -2598,7 +2924,7 @@ int gamut_writer_finish(gamut_writer* w, gamut_error* err) {
     } else {
       Builder b;
       begin(*w, b, true);
-      assemble(*w, b.x, false);
+      assemble(*w, b.x, w->runs, w->known, false);
       remark = publish(*w, b.x);
       w->runs.clear();
     }
@@ -2612,10 +2938,10 @@ int gamut_writer_finish(gamut_writer* w, gamut_error* err) {
 int gamut_writer_stop(gamut_writer* w, int keep_runs, gamut_error* err) {
   return guarded(err, [&] {
     if (of(w).state == State::Finished || w->state == State::Stopped) return;
-    if (w->file != nullptr && keep_runs != 0 && w->added > 0) {
+    if (w->file != nullptr && !w->lent && keep_runs != 0 && w->added > 0) {
       call([&](gamut_error* e) { return gamut_close(w->file, e); });
       w->file = nullptr;
-    } else if (w->file != nullptr) {
+    } else if (w->file != nullptr && !w->lent) {
       gamut_abandon(w->file, 1);
       w->file = nullptr;
     }

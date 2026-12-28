@@ -13,46 +13,92 @@ folder with `julia --project=<checkout>/julia <checkout>/examples/julia/run_tabl
 
 ## The same calls
 
+These read and write studies of both formats.
+
 | Python | Julia |
 |---|---|
-| `with gamut.create(path, writer=w, ...) as study:` | `GamutFile.create(path; writer=w, ...) do study` |
-| `study.add_run(values, fields=...)` | `GamutFile.add_run!(study, values; fields=...)` |
-| `study.get_field("p", rows=r, nodes=n)` | `GamutFile.get_field(study, "p"; rows=r, nodes=n)` |
+| `with gamut.create(path, inputs=..., results=..., meshes=...) as study:` | `GamutFile.create(path; inputs=..., results=..., meshes=...) do study` |
+| `study.add_run(values, mesh=m)` | `GamutFile.add_run!(study, values; mesh=m)` |
+| `with gamut.open(path, "a") as study:`, for `gamut/1` | `GamutFile.open(path; mode="a") do study`, then the same `add_run!` |
+| `study.add_mesh`, `add_quantity`, `add_label`, for a study written by column | `GamutFile.add_mesh!`, `add_quantity!`, `add_label!` |
+| `gamut.Mesh(points, cells, point_data=...)` | `GamutFile.Mesh(points, cells; point_data=...)` |
+| `with gamut.open(path) as study:` | `GamutFile.open(path) do study` |
+| `gamut.open(path, check="all", memory=n)`, for `gamut/2` | `GamutFile.open(path; check="all", memory=n)` |
+| `print(study)` | `println(study)` |
+| `study.names("results")`, `study.describe("cl").units` | `GamutFile.names(study, "results")`, `GamutFile.describe(study, "cl").units` |
+| `study.values("p", rows=r, nodes=n)` | `GamutFile.values(study, "p"; rows=r, nodes=n)` |
+| `study.reasons("cl")` | `GamutFile.reasons(study, "cl")` |
+| `study.mesh(row=0)` | `GamutFile.mesh(study; row=1)`: positions count from 1 |
+| `study.n_rows`, `study.row_ids`, `study.notes` | the same |
+| `gamut.validate(path)` | `GamutFile.validate(path)`, the findings |
+
+These are for `gamut/1`.
+
+| Python | Julia |
+|---|---|
 | `study.select("mach > 0.7")` | `GamutFile.select(study, "mach > 0.7")`, positions from 1 |
-| `study.get_array("wall", rows=r)` | `GamutFile.get_array(study, "wall"; rows=r)`: runs × length |
 | `study.outside("alpha", rows=r)` | `GamutFile.outside(study, "alpha"; rows=r)` |
-| `study.row_count`, `study.type` | `study.row_count`, `study.type` |
 | `study.related("cl")` | `GamutFile.related(study, "cl")` |
 | `study.model_numbers("fit")` | `GamutFile.model_numbers(study, "fit")` |
 | `gamut.create_model(path, writer=w, ...)`, `model.add_model("fit", m, inputs=[...])` | `GamutFile.create_model(path; writer=w, ...) do model`, `GamutFile.add_model!(model, "fit", m, [...])`: [an example](#writing-a-model-file) |
-| `gamut.append`, `extract`, `write_copy`, `validate` | `GamutFile.append!`, `extract`, [`write_copy`](../guide/09-combining-files.md#write-copy), `validate` |
+| `gamut.append`, `extract`, `write_copy` | `GamutFile.append!`, `extract`, [`write_copy`](../guide/09-combining-files.md#write-copy) |
 | `gamut.set_marking_notice(show)` | `GamutFile.set_marking_notice(show)`: `true` logs with `@info` |
+
+The [earlier calls](earlier-calls.md) of `gamut/1`, such as `get_field` and
+`add_runs!`, have the names of the Python ones.
 
 ## Conventions
 
-Declarations are `Dict`s whose values are named tuples, `(units="degree",
-role="condition")`, or a units string alone for a result. `select` returns
-positions counted from 1, and every read takes them as `rows`; arrays come
-back with their axes in logical order, `cp[run, node]`. `add_runs!` and
-`evaluate` take them so too, each run's values in one row. Values kept on a
+A declaration is a units string alone or its words, `(units="degree",
+role="condition")`. Give declarations by name as a named tuple or a `Dict`. A
+named tuple of one name ends in a comma, `results=(cl="1",)`. It keeps the order
+of its names, while those of a `Dict` are stored alphabetically. Names and
+categories can be symbols, and a name given twice, as `:cl` and `"cl"`, is
+refused.
+
+Rows, nodes and cells are positions from 1. `rows`, `nodes` and `cells` each take
+one, a vector, a range, or true or false for each, so
+`rows=GamutFile.values(study, "status") .== "converged"` chooses the converged
+runs. IDs, `row_ids` and `row_id`, are the producer's numbers and are not
+shifted. Arrays go in and come back with their axes in logical order,
+`cp[run, node]`. Any array type is taken in the order it is indexed, a view or a
+transpose too. The file has the same values in C order.
+
+A number is stored as given or refused. `Float32` and `Float16` are stored as
+float32 where all values are given so, and other numbers as float64. Whole
+numbers are int64 where the declaration has `dtype=Int64`. `1//2` and `big"0.25"`
+are exact and are stored. `1//3`, `big"0.1"` and `pi` are refused. If the nearest
+value is meant, give `Float64(1//3)`. A `missing` value is refused too: give the
+reason, such as `"failed"`, or `NaN` in `gamut/1`.
+
+A `GamutFile.Mesh` counts from 1 as well: `cell_connectivity` indexes `points`
+directly, and `cell_offsets` starts at 1. Two triangles are
+`([5, 5], [1, 4, 7], [1, 2, 3, 2, 4, 3])`. The mesh of a run is read whole, with
+every array on it. `mesh(study; row=1, data=false)` reads the points and cells
+alone. A mesh from a study has the `units` of its points, and a study whose mesh
+is declared in other units refuses it. `copy(mesh)` gives one to change. There is
+no conversion to PyVista.
+
+A `do` block finishes the file when it ends. If the block throws, a `gamut/1`
+file keeps the runs it has, and no `gamut/2` file is written. Without a block,
+call `close`. A `gamut/2` study with runs that is never closed is not written,
+and a warning says so. A refusal throws a `GamutError`, with the rule when one
+applies. A refused `add_run!` leaves the study as it was.
+
+Tasks can share a study, and take turns. Closing it waits for the call that is
+running, and later calls are refused.
+
+The earlier calls differ in two places. `get_cells` and the cells of
+`set_mesh!` count nodes from 0, as the file does, and so do the codes of
+`get_label_codes` and `get_mesh_label`. `add_runs!` and `evaluate` take each
+run's values in one row. Values kept on a
 grid, runs × nx × ny, are refused, because the order of a grid's values and
 that of the points must agree. If nx varies fastest along your points, give
 `reshape(p, size(p, 1), :)`. If ny does, give
-`reshape(permutedims(p, (1, 3, 2)), size(p, 1), :)`. On a shared mesh
-`add_run!` takes one run's nx × ny values as `vec` lists them, nx fastest. Cells are a tuple
-`(types, offsets, connectivity)` in VTK's convention, as in every
-language, so the node numbers inside `connectivity` count from 0, and the
-stored codes of a label or mesh label count from 0 too: a zone's code is
-its place in `categories` minus one. A `do` block finishes the file when
-it ends, and removes it if the block throws and the file cannot be
-finished. A refusal throws a `GamutError`, with the rule when one applies.
+`reshape(permutedims(p, (1, 3, 2)), size(p, 1), :)`.
 
-The table lists the most used calls. Among the others are `add_runs!`,
-`set_mesh!`, `get_points`, `get_cells`, `table`, `names` and
-`categories`. Julia's help describes them: type
-`?GamutFile.add_runs!` at the prompt, for example.
-`get_label_codes(study, name)` returns a label's stored codes, counted
-from 0.
+Julia's help describes every call: type `?GamutFile.create` at the prompt,
+for example.
 
 ## Inputs outside a model's range
 
@@ -120,7 +166,7 @@ GamutFile.create_model("julia_model.gamut"; writer="example fit",
 end
 
 answer = GamutFile.evaluate("julia_model.gamut", Dict("alpha" => [5.0]))
-println("the Julia model's drag at 5 degrees: ", @sprintf("%.4f", GamutFile.get_scalar(answer, "cd")[1]))
+println("the Julia model's drag at 5 degrees: ", @sprintf("%.4f", GamutFile.values(answer, "cd")[1]))
 close(answer)
 ```
 
@@ -138,27 +184,26 @@ name.
 
 ## gamut/2 exchange
 
-`GamutFile.Exchange` reads and writes `gamut/2` studies, model contracts
-and predictions, with the package and a core from the same release
-([installing](../install.md)). The functions above keep
-`gamut/1`.
+`GamutFile.Exchange` has what only `gamut/2` needs: model contracts,
+predictions, revisions, late results and correspondences. Its rows are
+IDs, not positions. It comes with the package and a core from the same release
+([installing](../install.md)). To write and read a study, use the functions
+above.
 
 | Python | Julia, in `GamutFile.Exchange` |
 |---|---|
 | `exchange.open_study(path)` | `open_study(path) do study` |
 | `exchange.open_contract(path)` | `open_contract(path) do model` |
 | `exchange.new_study()` | `new_study() do study` |
-| `exchange.new_runs(inputs=..., results=...)`, `runs.add_run(values)`, `runs.create(path)` | `new_runs(; inputs, results)`, `add_run!(runs, values)`, `create(runs, path)` |
 | `exchange.identify(path)` | `identify(path)` |
 | `model.prepare_request(query, rows, result_id, result_revision)` | `prepare_request(model, query, rows, result_id, result_revision)` |
 | `request.publish(rows, answers, path)` | `publish(request, rows, answers, path)` |
 | `study.create_revision(batch, revision, path)` | `create_revision(study, batch, revision, path)` |
 | `study.block(name, rows)`, `study.attribution()` | `block(study, name, rows)`, `attribution(study)` |
 | `study.add_results(results, revision, path)` | `add_results(study, results, revision, path)` |
-| `exchange.new_study(path)`, `study.add_quantity_in_parts(...)` | `new_study(path)`, `add_quantity_in_parts!(study, ...)` |
 | `exchange.open_study(path, check="all")` | `open_study(path; check="all")` |
-| `study.geometry(name, row=7)` | `geometry(study, name; row=7)` |
-| `study.add_position_field_support(name, units, site_ids, vector, reference=points)` | `add_position_field_support!(study, name, units, site_ids, vector; reference=points)` |
+| `study.add_mesh(...)`, `study.add_quantity(...)` with the words of `create` | `GamutFile.add_mesh!(study, ...)`, `GamutFile.add_quantity!(study, ...)` |
+| `study.values(name)`, `reasons` and `mesh`, by position | `GamutFile.values(study, name)`, `reasons` and `mesh`, also `names` and `describe` |
 | `study.create(path, for_reader="3.0")` | `create(study, path; for_reader="3.0")` |
 | `exchange.repack(source, path)` | `repack(source, path)` |
 
@@ -173,15 +218,15 @@ when one applies.
 writes a study and a contract, computes a prediction and reads it back
 ([build and run](https://github.com/bijective-systems-org/gamut/blob/main/formats/gamut2/examples/README.md#run-each-receiver)).
 The guide describes
-[model contracts and predictions](../guide/exchange.md#exchange-a-model-or-a-prediction).
+[model contracts and predictions](../guide/exchange.md#ask-a-model-for-a-prediction).
 
 ## Notes
 
-- `GamutFile.set_note!(study, key, value)` writes a public note, but the
-  Julia package does not read notes, and it neither writes nor reads
-  private records. `gamut info` lists both, and Python reads them, with
-  `study.notes` and `study.get_private(name)`.
-- Read a quantity's units with `GamutFile.describe(study, name)["units"]`.
+- `GamutFile.set_note!(study, key, value)` writes a public note and
+  `study.notes` reads them. The package neither writes nor reads the private
+  records of `gamut/1`. `gamut info` lists them, and Python reads them with
+  `study.get_private(name)`.
+- Read a quantity's units with `GamutFile.describe(study, name).units`.
   Values arrive in those units. Convert them in your application if needed.
 - Register a loader with `GamutFile.register_model_type(name, loader)`.
   Gamut calls it with the stored numbers when you ask for predictions.

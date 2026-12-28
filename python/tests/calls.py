@@ -1,5 +1,5 @@
 """The present calls under the arguments that the older tests of gamut.exchange
-give, and what those tests state directly in C."""
+give."""
 
 import types
 
@@ -16,13 +16,13 @@ def shape(study, name, *, row=None, instance=None):
     return types.SimpleNamespace(instance=m.shape_id, site_ids=m.point_ids, points=m.points, cells=cells)
 
 
+def shown(study, name):
+    """The long_name and description of a name."""
+    return gamut.OpenStudy(study).describe(name)
+
+
 def is_result(study, name):
     return gamut.OpenStudy(study).describe(name).role == "result"
-
-
-def declare_result(study, name, result=True):
-    """For a quantity that is there already."""
-    study._call("gamut_exchange_declare_result", name.encode(), int(result))
 
 
 def add_position_mesh(study, name, units, ids, vector, *, dimensions=None, reference=None):

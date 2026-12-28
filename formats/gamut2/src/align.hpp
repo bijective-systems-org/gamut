@@ -100,14 +100,22 @@ enum class Bounds { Both, Within };
 std::string other_role(const RowLabel& base, const std::string& role, const std::string& which);
 void same_quantity(const Quantity& base, const Quantity& batch, Bounds bounds);
 
+// The batch in the terms of the base, before the two are compared: the codes of a label with
+// categories mean the base's, by the names of the categories, with those that only the batch
+// has after them; codes are stored as the base stores them; and floating-point values of
+// which one side has none are of the type of the other's.  Nothing that either says is changed.
+void reconcile(Study& base, Study& batch);
+// The same for one label, `other`, in the terms of `base`.
+RowLabel in_terms_of(const RowLabel& base, RowLabel other);
+
 // Whether one dictionary is the other or its beginning, so that a code of the
 // shorter names the same category in both.
 bool same_beginning(const std::vector<std::string>& a, const std::vector<std::string>& b);
 
-// The same label but for its codes: the role, the stored width and the
-// dictionary in the same order, so each batch code names the category it
+// The same label but for its codes, once reconciled: the role, the stored width and the
+// dictionary, so each batch code names the category it
 // names in the base. Either can have more entries at its end (`longer` says
-// whether the batch can). Dictionaries are never realigned.
+// whether the batch can).
 void same_label(const RowLabel& base, const RowLabel& batch, bool longer);
 
 // The same mesh label: its association, support, stored width and

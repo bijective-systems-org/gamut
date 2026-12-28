@@ -579,7 +579,8 @@ model data.
                                title?, license?, references?, source?,
                                portion_marking?,
                                generalisation_group? (data), trained_on? (model),
-                               evaluated_from? (data)
+                               evaluated_from? (data),
+                               unfinished? (while runs are added, §11.6)
     /row                       (row) int64, unlimited: the row ids
     /category_<t>              dimension scales, unlimited
     /<parameter>               (row) float64 | int64
@@ -841,6 +842,15 @@ the same rule. When a name needs a wider category table,
 the writer fills a replacement beside the old table and attaches the
 scale before removing the old table and renaming the replacement.
 
+### 11.6 A file that is being written
+
+A writer that adds runs to a new file can put them on the disk as they come,
+so that a program that is killed leaves the runs it had. While it does, the root has
+the text attribute `unfinished`, whatever its text, and closing the file removes it. A finished file never has
+it. A reader reads a file that has it as any other, says that runs can be
+missing, and a validator reports W12. Opening such a file to add runs and closing it
+finishes it. A reader that does not know the attribute ignores it (§17).
+
 ## 12. Model data codec
 
 A model's numbers are a nested dictionary whose leaves are numbers,
@@ -1001,6 +1011,7 @@ Errors make a file invalid; warnings are reported and the file is accepted.
 | W9 | two rows of one run at the same time (decidable with `run_group`) |
 | W10 | a negative `std` |
 | W11 | an array whose values were not checked because it holds more than 2²⁶ (67108864) values, the reference validator's limit |
+| W12 | an `unfinished` file, whose writer stopped before it closed it (§11.6) |
 
 ## 17. Versions and additions
 

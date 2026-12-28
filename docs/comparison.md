@@ -11,12 +11,9 @@ its storage foundations. The comparison with another simulation format is
 about the data model and the operations it offers; a custom HDF5 layout
 is a storage baseline, not another simulation standard.
 
-This page describes `gamut/1`, the format each language reads and writes
-by default. Gamut 3 adds `gamut/2` for exchanging studies, model
-contracts and predictions between applications. From Gamut 3.1 on its files
-are compressed, carry checksums and are read a part at a time. Adding rows
-or results makes a new file. See
-[exchanging studies](guide/exchange.md) to choose between them.
+This page describes `gamut/1`, the default format. `gamut/2` adds several
+meshes in one run, axes such as frequency, and model contracts and
+predictions. [Two formats](concepts/formats.md) compares them.
 
 ## Beside each format
 

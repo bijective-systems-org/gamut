@@ -3,11 +3,10 @@ function build_mex(library)
 %   build_mex                 % uses the core built in <checkout>/build
 %   build_mex(library)        % a libgamut3.dylib, libgamut3.so or gamut3.dll
 %
-%   Builds gamut_mex, for gamut/1 files (the gamut package), and
-%   gamutexchange_mex, for gamut/2 files (the gamutexchange package, in
-%   formats/gamut2/matlab), both in this folder. The core library is
-%   copied beside them, so both load the same copy, and this folder with
-%   formats/gamut2/matlab is all MATLAB needs on its path. The
+%   Builds gamut_mex, for the gamut package, and gamutexchange_mex, for the
+%   gamutexchange package in formats/gamut2/matlab, both in this folder. The
+%   core library is copied beside them, so both load the same copy, and this
+%   folder with formats/gamut2/matlab is all MATLAB needs on its path. The
 %   gateways look for a library named for Gamut 3. A core built with
 %   GAMUT_STATIC_HDF5 (as the Python wheels are) carries its own HDF5 and
 %   never meets MATLAB's. Needs a C++ compiler that `mex -setup C++` accepts.
@@ -51,7 +50,8 @@ else
         error('gamut:usage', 'no import library %s.lib beside %s or in ..\\lib', base, library);
     end
 end
-includes = {['-I' fullfile(root, 'include')], ...
+% This folder has study_calls.hpp, which both include.
+includes = {['-I' here], ['-I' fullfile(root, 'include')], ...
             ['-I' fullfile(root, 'formats', 'gamut2', 'include')]};
 if ismac
     link = {['-L' here], ['-l' linkname], ...

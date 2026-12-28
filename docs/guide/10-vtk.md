@@ -1,21 +1,69 @@
-# 10. VTK
+# 10. VTK and PyVista
 
-`gamut-vtk` imports a folder of VTK files into a `gamut/1` study.
-Install it with `python -m pip install "bijective-gamut[vtk]"`.
+In Python, a [PyVista](https://docs.pyvista.org) mesh goes into a study as it
+is, and comes back as one. For a folder of VTK files, `gamut-vtk` makes one
+`gamut/1` study of it, and writes a study back out as VTK files.
+Both need the `vtk` extra: `python -m pip install "bijective-gamut[vtk]"`.
+
+## From PyVista and back
+
+PyVista reads the files that a solver wrote. Give each mesh to `add_run`.
+A declared result is taken from the arrays on the mesh by its name.
+
+```python
+with gamut.create("from_pyvista.gamut", source="example import",
+                  inputs={"gamma": {"units": "m2 s-1", "role": "design"}},
+                  results={"cp": {"units": "1", "at": "node"}},
+                  meshes={"mesh": "m"}) as study:
+    for k, gamma in enumerate(gammas):
+        study.add_run({"gamma": gamma}, mesh=pv.read(f"{folder}/run_{k:03d}.vtu"))
+```
+
+`mesh(row=...)` gives the mesh of one run, and `to_pyvista()` the PyVista mesh
+with every array on it.
+
+```python
+with gamut.open("from_pyvista.gamut") as study:
+    grid = study.mesh(row=1).to_pyvista()
+print(type(grid).__name__, "with", grid.n_cells, "cells and the arrays", ", ".join(grid.point_data.keys()))
+```
+
+```text
+UnstructuredGrid with 528 cells and the arrays cp, point_ids
+```
+
+- A result with one value per run, such as a drag coefficient, is given
+  with the inputs of the run.
+- An array that was not declared is left out, and a warning names it the
+  first time. Solver files often carry arrays that a study does not need.
+- PyVista meshes always have three coordinates, and so has the study. A mesh
+  of one or two coordinates gets zeros for the others in `to_pyvista()`.
+- `to_pyvista()` adds `point_ids`, `cell_ids` and, as text in
+  `field_data["units"]`, the units. A filter that makes new points, such as a
+  slice, gives them IDs that mean nothing. Read IDs from the study.
+- A vector is one array with a column per direction.
+- Voxels and pixels are stored as hexahedra and quadrilaterals.
+- For a mesh that moves or changes from run to run, declare how it `varies`
+  ([one mesh](02-one-mesh.md)).
+
+## A folder of VTK files
+
+`gamut-vtk import` makes a study of a folder without a program, and checks
+all the files before it writes.
 
 Export writes one `.vtu` file per run with geometry, fields and mesh
-labels. Two tables describe the parameters, run labels and units.
+labels. Two tables describe the inputs, run labels and units.
 Use a new output folder. Export can replace files with matching names.
 On Windows, `_` takes the place of a character that no file name there
 can hold, such as the colon in `M0.8:a2`.
 
-Keep the original study. Scalar results, input arrays, constants, the
-names of a mesh label's codes (its zones), relations between results,
-bounds, run ids, prediction attribution and distribution markings do not
-travel with the export, which reports the main ones. Integer parameters
-come back as float64. Check the marking before sharing the VTK files.
+Keep the original study. Results of one value per run, inputs with several
+values, constants, the names of a mesh label's codes (its zones), relations
+between results, bounds, run IDs, prediction attribution and distribution
+markings do not travel with the export, which reports the main ones. Integer
+inputs come back as float64. Check the marking before sharing the VTK files.
 
-## From the command line
+### From the command line
 
 ```bash
 gamut-vtk import runs/ -o study.gamut      # .vtu, .vtp, legacy .vtk or .pvtu, one per run
@@ -27,7 +75,7 @@ arrays are in. The first `import` writes two small tables beside the runs
 for you to fill in, and stops:
 
 - `parameters.csv`: one line per run, the file name and then each
-  parameter or label, with a line of units under the header;
+  input or label, with a line of units under the header;
 - `fields.csv`: the units of each array, and of the coordinates.
 
 Once they are filled in, the same command writes the study. Every problem
@@ -36,17 +84,16 @@ UTF-8. `--parameters` and `--fields` name tables kept elsewhere.
 `parameters.csv` names each file by its path from the folder imported or,
 for a file inside that folder, from the table.
 
-## From Python
+### From Python
 
-Run the example in an empty directory. It creates `runs/` with three
-PyVista grids, imports them into `from_vtk.gamut` and exports to `back/`.
+The same import and export from Python. `folder` holds the three files that
+the program above read:
 
 ```python
 first = vtk.import_folder(folder, "from_vtk.gamut")         # writes two tables, then stops
 print("to fill in:", ", ".join(os.path.basename(t) for t in first["templates"]))
 with open(f"{folder}/parameters.csv", "w") as table:
-    table.write("file,gamma\nunits,m2 s-1\n" +
-                "".join(f"run_{k:03d}.vtu,{g}\n" for k, g in enumerate((0.0, 2.0, 4.0))))
+    table.write("file,gamma\nunits,m2 s-1\n" + "".join(f"run_{k:03d}.vtu,{g}\n" for k, g in enumerate(gammas)))
 with open(f"{folder}/fields.csv", "w") as table:
     table.write("name,units\ncoordinates,m\ncp,1\n")
 report = vtk.import_folder(folder, "from_vtk.gamut")
@@ -60,16 +107,16 @@ to fill in: parameters.csv, fields.csv
 written back: ['run_000.vtu', 'run_001.vtu', 'run_002.vtu']
 ```
 
-## What the import decides
+### What the import decides
 
-- A number column of `parameters.csv` is a parameter with the role
+- A number column of `parameters.csv` is an input with the role
   `design`, a text column a label with the role `categorical`. An optional
   `role` line under the units says otherwise: `design`, `condition` or
-  `time` for a parameter, `group`, `categorical`, `status` or `split` for a
+  `time` for an input, `group`, `categorical`, `status` or `split` for a
   label.
 - The study gets one more label, `file`, with the name of the VTK file
   each run came from.
-- A parameter with the role `time` and one `group` label make a set of
+- An input with the role `time` and one `group` label make a set of
   transient runs ([time series](05-time-series.md)). Without a group label
   the files are the steps of one run, each at a time of its own.
 - An array of three components becomes a vector of three fields (`U_x`,
@@ -104,9 +151,7 @@ written back: ['run_000.vtu', 'run_001.vtu', 'run_002.vtu']
 - Results with one value per run, such as a drag coefficient, and VTK's
   field data are not imported: leave such columns out of
   `parameters.csv`. They cannot be added to the study later. To keep them,
-  write the study in Python instead: declare them as `scalars` in
-  `gamut.create`, and give `add_run` the arrays of
-  `from_pyvista(pyvista.read(file))` for each file.
+  write the study [from PyVista](#from-pyvista-and-back).
 - Runs with the same cells share [one mesh](02-one-mesh.md), its geometry
   stored once if it never moves and once per run if it does.
 - Runs with different cells, each meshed on its own, keep a mesh each: a
@@ -115,7 +160,7 @@ written back: ['run_000.vtu', 'run_001.vtu', 'run_002.vtu']
 - Files that all hold the same mesh make a one-mesh study, and a folder
   of one run always does. `gamut append` refuses to add such a study to a
   study of changing meshes: import its runs together with others, or add
-  them with `from_pyvista` in Python.
+  them [from PyVista](#from-pyvista-and-back).
 
 ## Notes
 
@@ -125,11 +170,11 @@ written back: ['run_000.vtu', 'run_001.vtu', 'run_002.vtu']
 - `--json` prints the report as JSON, for scripts. The exit status is 0
   when done, 1 when refused, and 2 when the tables are waiting to be
   filled in.
-- `to_pyvista(study, row)` and `from_pyvista(mesh)` in `gamut.vtk` are
-  the bridge, and a worked example for a converter from another format.
+- `gamut.vtk.to_pyvista(study, row)` and `gamut.vtk.from_pyvista(mesh)` are
+  earlier forms of `study.mesh(row=...).to_pyvista()` and `gamut.Mesh(mesh)`.
 
 Source: [Python](https://github.com/bijective-systems-org/gamut/blob/main/examples/10_vtk.py).
 [Run the examples](README.md#run-the-examples) with `examples/10_vtk.py`
-after installing the `vtk` extra. It creates `runs/` and `back/` in the current folder.
+after installing the `vtk` extra. It creates `runs/`, `back/` and two studies in the current folder.
 
-Next: [the command line](../reference/command-line.md).
+Next: [several meshes](11-several-meshes.md).

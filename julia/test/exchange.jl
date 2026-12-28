@@ -689,12 +689,19 @@ mktempdir() do tmp
         label = X.row_label(X.layout(model), "coating")
         @test label.role == "categorical" && label.categories == coatings
         @test isempty(label.codes) && eltype(label.codes) == Int32
-        # The query's dictionary begins as the contract's does, in order and width; nothing is realigned.
-        for (categories, codes) in ((reverse(coatings), Int32[0, 2, 1]),
-                                    ([coatings; "bare"], Int32[0, 1, 3]),
-                                    (coatings, Int64[2, 0, 1]))
+        # Categories are matched by name, whatever their order and the width of their codes.
+        for (categories, codes, want) in ((reverse(coatings), Int32[0, 2, 1], Int32[1, 2]),
+                                          (coatings, Int64[2, 0, 1], Int32[1, 2]),
+                                          ([coatings; "bare"], Int32[0, 1, 3], "P2"))
             other = runs(categories, codes)
-            @test rule(() -> X.prepare_request(model, other, Int64[7, 5], "coated-drag", 1)) == "P2"
+            ask() = X.prepare_request(model, other, Int64[7, 5], "coated-drag", 1)
+            if want == "P2"
+                @test rule(ask) == want           # a row asked for has one that the model does not know
+            else
+                request = ask()
+                @test X.row_label(X.inputs(request), "coating").codes == want
+                X.release(request)
+            end
             X.release(other)
         end
         request = X.open_study(query -> X.prepare_request(model, query, Int64[7, 5], "coated-drag", 1), coated_runs)
@@ -733,9 +740,9 @@ mktempdir() do tmp
         X.add_row_label!(s, "status", "status", ["converged", "gestoppt, k-ω SST"], Int32[0, 1])
         X.add_typed_quantity!(s, "lift_to_drag", "1", [10.0, 12.0])
         X.set_long_name!(s, "lift_to_drag", "L/D")
-        @test X.long_name(s, "lift_to_drag") == "L/D" && X.long_name(s, "status") === nothing
+        @test GamutFile.describe(s, "lift_to_drag").long_name == "L/D" && GamutFile.describe(s, "status").long_name === nothing
         X.set_description!(s, "lift_to_drag", "trimmed\nα positive nose up")
-        @test X.description(s, "lift_to_drag") == "trimmed\nα positive nose up" && X.description(s, "status") === nothing
+        @test GamutFile.describe(s, "lift_to_drag").description == "trimmed\nα positive nose up" && GamutFile.describe(s, "status").description === nothing
         supply(points) = GamutFile.add_mesh!(s, "mesh", (m for m in meshes); units="m", varies="mesh", shape_ids=[20, 30],
                                              shape_of_row=[2, 1], counts=(points, [1, 0], 3))
         @test rule(() -> supply([3, 3])) == "" && isempty(X.names(s, X.SUPPORTS))

@@ -1,55 +1,65 @@
 # How it works
 
-A `gamut/1` data file records one study. Each row describes a run at
-one set of inputs. A model file describes one or more models and the
-inputs they accept. The [specification](../reference/specification.md)
-defines both kinds of file.
+A study is one file with many runs. Each row describes a run at one set of
+inputs. A model file describes one or more models and the inputs they
+accept. The [specification](../reference/specification.md) defines both.
 
-These pages describe `gamut/1`, the default format. Gamut 3 also reads and writes `gamut/2`, through separate
-interfaces, to exchange studies, model contracts and predictions between
-applications. A `gamut/2` file holds a study or a model contract, and a
-prediction is a study.
-[Exchanging studies](../guide/exchange.md) describes the format.
+There are two formats, `gamut/1` and `gamut/2`.
+[Two formats](formats.md) says how they differ and which to choose. These
+pages describe `gamut/1`, the default, and say where `gamut/2` differs.
 
 ## The run table
 
-A study is a table with a row per run. A run is located by its
-**parameters**, numbers with units and a role: `design` for the shape of
-the thing, `condition` for how it is operated, `time` for a saved step.
-An input with a fixed number of values per run, such as a wall
-temperature at 200 stations, is an **array**: one unit and one role for
-all its values. **Labels** name rather than measure: a status, a solver, the member of a
-family; they are stored as a code per row with a table of names.
-**Scalars** are results with one value per run, and **constants** hold
-one value for the whole study, such as a reference area.
+A study is a table with a row per run. Its **inputs** place a run in the
+study. Each has units and a role: `design` for the shape of the thing,
+`condition` for how it is operated, `time` for a saved step. An input can
+have a fixed number of values per run, such as a wall temperature at 200
+stations. **Labels** name rather than measure: a status, a solver, the
+member of a family. They are stored as a code per row with a table of names.
+**Results** have one value per run or, on a mesh, one per node or cell.
+**Constants** hold one value for the whole study, such as a reference area.
 
 ```console
 $ gamut info polar.gamut
-polar.gamut: table, 18 runs
-  parameters  alpha [degree] -2 to 8, mach [1] 0.6 to 0.8
-  labels      status (status): 17 converged, 1 failed
-  results     cd [1], cl [1]
-  constants   reference_area = 12.5 m2
-  file        ... kB
+Study 'polar.gamut' (gamut/1)
+  rows       18, IDs 0, 1, 2, 3, ...
+  inputs     alpha           degree  one per row, condition; values -2 to 8
+             mach            1       one per row, condition; values 0.6 to 0.8
+  results    cd              1       one per row
+             cl              1       one per row
+  labels     status                  one per row, status: 17 converged, 1 failed
+  constants  reference_area  m2      12.5
+  title      Wing A polar
+  source     example sweep
+  file       ... kB
 ```
 
 That is the file of [the first example](../guide/01-run-tables.md). Every
-row gets an id when it is written, unique in the file and never reused,
-so a run can be traced after it is copied to another file. Units are
-required on every parameter, array, result and constant. A result a run does not have, as for the
-failed run here, is NaN; parameters, arrays and labels are never missing.
+row has an ID, unique in the file and never reused, so a run can be traced
+after it is copied to another file. In `gamut/1` the IDs count from 0. In
+`gamut/2` they can be your own run numbers. An ID is a name. A position says
+where a row stands, counted from 0 in Python. `rows=` takes positions and
+`row_ids=` takes IDs.
+
+Units are required on every input, result and constant. A result that a run
+does not have, as for the failed run here, is NaN. Inputs and labels are
+never missing.
 
 | Word | Means |
 |---|---|
 | run | one simulation; a row of the run table (a transient run has a row per saved step) |
-| parameter | an input that places a run in the study: a design variable, an operating condition, a time |
-| array | an input with a fixed number of values per run, such as a profile, with no mesh |
+| input | what places a run in the study: a design variable, an operating condition, a time |
+| result | what a run gave: one number, or one per node or cell of a mesh |
+| field | a result on a mesh |
 | label | a value that names rather than measures: a status, a geometry's name, a solver |
-| scalar | a result with one number per run, such as a lift coefficient |
 | constant | one number for the whole study, such as a reference area |
-| mesh | nodes, and optionally cells, that fields live on |
-| field | a result with one number per node, or per cell, in every run |
-| mesh label | an integer per node or cell that describes the mesh: a zone, a boundary patch |
+| mesh | points, and optionally cells, that fields live on |
+| node | a point of a mesh, where a field has a value |
+| mesh label | a name or whole number per node or cell that describes the mesh: a zone, a boundary patch |
+
+The `gamut/1` specification and the [earlier calls](../reference/earlier-calls.md)
+say *parameter* for an input with one value, *array* for an input with
+several, and *scalar* for a result with one value per run.
 
 ## Beyond the table
 
@@ -59,6 +69,8 @@ is stored as one block of
 runs × nodes ([meshes and fields](meshes.md)). A **model file** holds no
 runs: it holds models fitted to a study and the inputs and results they
 serve, and evaluating it gives an ordinary study ([models](models.md)).
+A `gamut/2` study can have several meshes, and quantities over named axes
+such as frequency ([several meshes](../guide/11-several-meshes.md)).
 
 ## Why it is shaped this way
 

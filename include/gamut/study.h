@@ -172,6 +172,14 @@ GAMUT_API int gamut_writer_new(const char* path, const char* format, gamut_write
  * Its rows are set already.  s stays the caller's, who finishes it, and is
  * released after this writer. */
 GAMUT_API int gamut_writer_of(gamut_exchange* s, gamut_writer** out, gamut_error* err);
+/* A gamut/1 study that is there, to add runs with the same calls: what it declares
+ * is as if it had been declared here, and a mesh that is the same in every row is
+ * not needed again.  f NULL opens the file at path; gamut_writer_finish then puts
+ * the study with its new runs in its place, and gamut_writer_stop without
+ * keep_runs leaves it as it was.  Otherwise f is that file, open with
+ * gamut_open_append; it stays the caller's, who closes it after this writer. */
+GAMUT_API int gamut_writer_add_to(gamut_file* f, const char* path, gamut_writer** out,
+                                  gamut_error* err);
 /* As gamut_study_count_from. */
 GAMUT_API int gamut_writer_count_from(gamut_writer* w, int first, gamut_error* err);
 /* A text about the file: "writer", the name of your program, for gamut/1
@@ -228,12 +236,13 @@ GAMUT_API int gamut_writer_value(gamut_writer* w, const char* name, int dtype, i
  * it takes the last alone, or NaN. */
 GAMUT_API int gamut_writer_text(gamut_writer* w, const char* name, const char* text,
                                 gamut_error* err);
-/* A mesh of the run; mesh NULL or "" is the one declared.  points is GAMUT_FLOAT64
- * or GAMUT_FLOAT32.  point_ids and cell_ids NULL count them.  A mesh that is the
+/* A mesh of the run; mesh NULL or "" is the one declared.  units are those of its
+ * points where the caller knows them, and must be the declared ones; otherwise
+ * NULL.  points is GAMUT_FLOAT64 or GAMUT_FLOAT32.  point_ids and cell_ids NULL count them.  A mesh that is the
  * same in every row is needed once.  shape_id, with has_shape_id nonzero, names a
  * shape that several runs share; it is stored once (gamut/2). */
-GAMUT_API int gamut_writer_mesh(gamut_writer* w, const char* mesh, int64_t n_points, int dimensions,
-                                int dtype, const void* points, const int64_t* point_ids,
+GAMUT_API int gamut_writer_mesh(gamut_writer* w, const char* mesh, const char* units,
+                                int64_t n_points, int dimensions, int dtype, const void* points, const int64_t* point_ids,
                                 int64_t n_cells, const uint8_t* cell_types,
                                 const int64_t* cell_offsets, int64_t n_corners,
                                 const int64_t* cell_connectivity, const int64_t* cell_ids,
@@ -248,7 +257,9 @@ GAMUT_API int gamut_writer_mesh_texts(gamut_writer* w, const char* mesh, const c
                                       gamut_error* err);
 /* row_id, with has_row_id nonzero, numbers the row (gamut/2); give it for every
  * run or for none.  *id is the ID the run got.  gamut/1 has the run in its file
- * after this; gamut/2 keeps the runs in memory until gamut_writer_finish. */
+ * after this, on the disk, so that a program that is stopped leaves the runs it had;
+ * of runs that follow each other at once the last can be missing then.  gamut/2 keeps
+ * the runs in memory until gamut_writer_finish. */
 GAMUT_API int gamut_writer_add(gamut_writer* w, int has_row_id, int64_t row_id, int64_t* id,
                                gamut_error* err);
 
@@ -274,7 +285,8 @@ GAMUT_API int gamut_writer_begin_mesh(gamut_writer* w, const char* name, const g
                                       const int64_t* shape_of_row, int64_t n_rows,
                                       const int64_t* n_points, const int64_t* n_cells,
                                       int64_t n_corners, gamut_error* err);
-GAMUT_API int gamut_writer_shape(gamut_writer* w, int64_t n_points, int dimensions, int dtype,
+GAMUT_API int gamut_writer_shape(gamut_writer* w, const char* units, int64_t n_points,
+                                 int dimensions, int dtype,
                                  const void* points, const int64_t* point_ids, int64_t n_cells,
                                  const uint8_t* cell_types, const int64_t* cell_offsets,
                                  int64_t n_corners, const int64_t* cell_connectivity,
@@ -283,9 +295,9 @@ GAMUT_API int gamut_writer_shape(gamut_writer* w, int64_t n_points, int dimensio
  * which is "result" for a result; without it the study does not say which it is.
  * dtype is the type of the values given, and what is stored unless entries say.
  *
- * Each part is some whole rows, [k, nodes or cells, axes...], or one row without
- * its first dimension.  Where the mesh is another in each row, a part is one row.
- * A vector is given in one part. */
+ * Each part is some whole rows, [k, nodes or cells, axes..., components], or one
+ * row without its first dimension.  Where the mesh is another in each row, a
+ * part is one row.  A part that is refused leaves those before it. */
 GAMUT_API int gamut_writer_begin_quantity(gamut_writer* w, const char* name,
                                           const gamut_tree* entries, int dtype, gamut_error* err);
 GAMUT_API int gamut_writer_part(gamut_writer* w, int dtype, int rank, const int64_t* shape,
@@ -296,8 +308,10 @@ GAMUT_API int gamut_writer_part(gamut_writer* w, int dtype, int rank, const int6
 GAMUT_API int gamut_writer_label(gamut_writer* w, const char* name, const gamut_tree* entries,
                                  const char* const* texts, const int64_t* codes, int64_t n,
                                  gamut_error* err);
-/* Ends the mesh or quantity that was begun, checked whole; or drops it, after
- * which the study is as it was before. */
+/* Ends the mesh or quantity that was begun, checked whole.  It is refused while
+ * shapes or rows are missing, which can then be given.  Any other refusal takes
+ * it back, as gamut_writer_drop does, which also drops a run that was begun: the
+ * study is then as it was before. */
 GAMUT_API int gamut_writer_end(gamut_writer* w, gamut_error* err);
 GAMUT_API int gamut_writer_drop(gamut_writer* w, gamut_error* err);
 

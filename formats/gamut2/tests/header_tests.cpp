@@ -814,6 +814,12 @@ void write_contract(const std::string& path) {
   CHECK(!std::filesystem::exists(path));
   cooling.numbers = &held;
   CHECK(published_notice(layout.create_contract("duct-model", 2, {cooling}, path)));
+  try {
+    gamut::open_study(path);
+    CHECK(false);
+  } catch (const gamut::Error& error) {
+    CHECK(std::string(error.what()).find("is a model of gamut/2") != std::string::npos);
+  }
 }
 
 void write_query(const std::string& path) {
@@ -1004,8 +1010,6 @@ void test_version_3_1() {
   s.add_row_label<int32_t>("status", "status", {"converged", "stopped, limit (k-omega SST)"}, {0, 1});
   s.add_typed_quantity<double>("lift_to_drag", "1", {2}, {10.0, 12.0});
   s.set_long_name("lift_to_drag", "L/D");
-  CHECK(s.long_name("lift_to_drag") == std::optional<std::string>("L/D"));
-  CHECK(!s.long_name("status"));
   s.set_description("lift_to_drag", "trimmed\npositive nose up");
   CHECK(refused([&] { s.set_long_name("lift_to_drag", "a\nb"); }) == "X3");
   // Two meshes of their own: a triangle, and two points without cells.
@@ -1056,7 +1060,6 @@ void test_version_3_1() {
   CHECK(gx::open(path, all).checked());
   gx::Study read = gx::open(path);
   CHECK(!read.checked() && read.text("format_version") == std::optional<std::string>("3.1"));
-  CHECK(read.row_instances("mesh", {9, 5}) == (std::vector<int64_t>{20, 30}));
   {
     const gamut::OpenStudy view(read.handle());
     const gamut::Mesh g = view.mesh("mesh", gamut::shape_id(20));
@@ -1084,8 +1087,12 @@ void test_version_3_1() {
   CHECK(refused([&] { read.add_results(late, 2, second); }) == "R5");   // no reason for row 5
   const gx::Added added = read.add_results(late, 2, second, false, GAMUT_EXCHANGE_NOT_OBSERVED, {{9, "converged"}});
   CHECK(added.values == 2 && added.repeated == 2 && added.compared == 0);
-  CHECK(read.description("lift_to_drag") == std::optional<std::string>("trimmed\npositive nose up"));
-  CHECK(!read.description("status"));
+  {
+    const gamut::OpenStudy view(read.handle());
+    CHECK(view.describe("lift_to_drag").long_name == "L/D");
+    CHECK(view.describe("lift_to_drag").description == "trimmed\npositive nose up");
+    CHECK(view.describe("status").description.empty());
+  }
   const gx::Study whole = gx::open(second);
   CHECK(whole.changing_block<float>("p", "mesh", {9}).values == (std::vector<float>{2.0f, 33.0f, 4.0f}));
   CHECK(std::get<std::vector<int32_t>>(whole.row_label("status").codes) == (std::vector<int32_t>{0, 0}));
@@ -1191,7 +1198,6 @@ void test_position_fields() {
     CHECK(refused([&] { view.mesh("wing", gamut::shape_id(0)); }) == "error");
   }
   CHECK(refused([&] { read.support("wing"); }) == "error");
-  CHECK(refused([&] { read.row_instances("wing", {2}); }) == "error");
   CHECK(refused([&] { read.catalog("wing"); }) == "error");
   CHECK(read.relation("y_std")->of == "y_wing");
 

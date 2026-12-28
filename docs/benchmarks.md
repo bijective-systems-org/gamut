@@ -25,7 +25,7 @@ changed to Gamut without repeating the measurements.
 These results do not apply to `gamut/2` files. The guide to
 [studies larger than memory](guide/large-studies.md#what-it-costs) has
 measurements of one large `gamut/2` study. To choose between the formats,
-see [exchanging studies](guide/exchange.md).
+see [two formats](concepts/formats.md).
 
 ## Native simulation formats — 20 October 2026
 

@@ -1,35 +1,37 @@
 # A study with no mesh: a table of runs, each with its inputs and results.
-# A sweep of a wing over Mach number and angle of attack.
-# examples/01_run_table.py and the MATLAB and C++ examples are the same
-# program and print the same lines. Positions count from 1.
+#
+# A sweep of a wing over Mach number and angle of attack. Each run records
+# its inputs, whether the solver converged (a label), and its force
+# coefficients, every one with its units. examples/01_run_table.py is the
+# same program in Python and prints the same lines.
 using GamutFile
 using Printf
 
-GamutFile.create("polar.gamut"; writer="example sweep",
-              parameters=Dict("mach" => (units="1", role="condition"),
-                              "alpha" => (units="degree", role="condition")),
-              labels=Dict("status" => (role="status", categories=["converged", "failed"])),
-              scalars=Dict("cl" => "1", "cd" => "1"),
-              constants=Dict("reference_area" => (12.5, "m2")),
-              title="Wing A polar") do study
-    for mach in (0.6, 0.7, 0.8), alpha in -2.0:2.0:8.0
+GamutFile.create("polar.gamut"; source="example sweep",
+                 inputs=(mach=(units="1", role="condition"),
+                         alpha=(units="degree", role="condition")),
+                 labels=(status=(role="status", categories=["converged", "failed"]),),
+                 results=(cl="1", cd="1"),
+                 constants=(reference_area=(12.5, "m2"),),
+                 title="Wing A polar") do study
+    for mach in (0.6, 0.7, 0.8), alpha in -2:2:8
         cl = 0.11 * alpha / sqrt(1 - mach^2)          # stand-in for a solver
         cd = 0.008 + 0.04 * cl^2
-        failed = mach == 0.8 && alpha == 8
-        GamutFile.add_run!(study, Dict("mach" => mach, "alpha" => alpha,
-                                   "status" => failed ? "failed" : "converged",
-                                   "cl" => failed ? NaN : cl, "cd" => failed ? NaN : cd))
+        if mach == 0.8 && alpha == 8
+            GamutFile.add_run!(study, (; mach, alpha, status="failed", cl=NaN, cd=NaN))
+        else
+            GamutFile.add_run!(study, (; mach, alpha, status="converged", cl, cd))
+        end
     end
 end
 
 GamutFile.open("polar.gamut") do study
-    println(study.row_count, " runs; ", GamutFile.describe(study)["title"])
-    cl = GamutFile.get_scalar(study, "cl"; rows=GamutFile.select(study, "mach == 0.7"))
+    println(study.n_rows, " runs; ", GamutFile.describe(study).title)
+    mach, alpha = GamutFile.values(study, "mach"), GamutFile.values(study, "alpha")
+    cl = GamutFile.values(study, "cl"; rows=mach .== 0.7)
     println("lift at Mach 0.7: ", join((@sprintf("%.3f", v) for v in cl), " "))
-    failed = GamutFile.select(study, "status == failed")
-    mach = GamutFile.get_parameter(study, "mach"; rows=failed)
-    alpha = GamutFile.get_parameter(study, "alpha"; rows=failed)
-    @printf("failed: Mach %.1f, alpha %g degree\n", mach[1], alpha[1])
-    @printf("reference area: %g %s\n", GamutFile.get_constant(study, "reference_area"),
-            GamutFile.describe(study, "reference_area")["units"])
+    failed = GamutFile.values(study, "status") .== "failed"
+    @printf("failed: Mach %.1f, alpha %g degree\n", mach[failed][1], alpha[failed][1])
+    area = GamutFile.values(study, "reference_area")
+    @printf("reference area: %g %s\n", area, GamutFile.describe(study, "reference_area").units)
 end

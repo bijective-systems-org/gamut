@@ -40,6 +40,11 @@ class Spool {
   // it has its name, and so remains this file whatever happens at the path.
   void finish();
   bool finished() const { return finished_; }
+  // How many datasets it keeps for its study, and taking back those after the first `n`.
+  std::size_t kept() const { return kept_.size(); }
+  void keep(const std::string& dataset) { kept_.push_back(dataset); }
+  void take_back(std::size_t n);
+
   // Ends the writing without closing the file, after a failure.
   void retire() { finished_ = true; }
   // That the staged file is the one at path() now, or that it is not.
@@ -54,6 +59,7 @@ class Spool {
   std::string path_, staged_;
   WriteOptions options_;
   std::shared_ptr<OpenFile> open_;
+  std::vector<std::string> kept_;
   bool finished_ = false;
 };
 
@@ -81,7 +87,10 @@ class SpoolWriter {
   // The values as an array of the study, once all are written; and that a
   // study holds it now.
   Array<T> array() const;
-  void keep() { kept_ = true; }
+  void keep() {
+    spool_->keep(path_);
+    kept_ = true;
+  }
 
  private:
   void put(const T* values, std::size_t n);

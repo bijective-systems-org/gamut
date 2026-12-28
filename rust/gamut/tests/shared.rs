@@ -1,9 +1,10 @@
 //! The calls that studies of both formats share, `gamut::study`: what is written is
 //! read back as given, and what cannot be stored or answered is refused.
 
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
 
-use gamut::study::{self, cells, node, row, row_id, rows, shape_id, Mesh, Reason, RunIds, Shapes, Values};
+use gamut::study::{self, cells, node, row, row_id, rows, shape_id, Data, Entry, Mesh, Options, Reason, RunIds, Shapes, Values};
 use gamut::Array;
 
 struct Folder(std::path::PathBuf);
@@ -53,14 +54,12 @@ fn runs_in_both_formats() {
         let (path, mesh) = (folder.path(&format.replace('/', "")), if one { "mesh" } else { "wing" });
         {
             let mut s = study::create(&path, format).unwrap();
-            if one {
-                s.set("writer", "tests").unwrap();
-            }
+            s.set("source", "tests").unwrap();
             s.set("title", "Wing").unwrap();
             let bounds = [("units", "degree".into()), ("role", "condition".into()), ("lower", 0.0.into()), ("upper", 9.0.into())];
             s.input("angle", &bounds).unwrap();
             s.input("count", &[("units", "1".into()), ("dtype", "int64".into())]).unwrap();
-            s.result("cl", &[("units", "1".into())]).unwrap();
+            s.result("cl", "1").unwrap();
             s.result("cl_std", &[("units", "1".into()), ("of", "cl".into()), ("statistic", "std".into())]).unwrap();
             s.result("pressure", &[("units", "Pa".into()), ("at", "cell".into())]).unwrap();
             s.result("velocity", &[("units", "m s-1".into()), ("at", "node".into()), ("vector", ["x", "y"].into())]).unwrap();
@@ -125,7 +124,27 @@ fn runs_in_both_formats() {
         assert_eq!((relation.of.as_str(), relation.statistic.as_deref(), relation.q), ("cl", Some("std"), None));
         assert_eq!((held.varies.as_deref(), held.n_points, held.n_cells), (Some("points"), Some(4), Some(2)));
         assert_eq!(s.describe("velocity").unwrap().components, ["velocity_x", "velocity_y"]);
-        assert_eq!(s.about().unwrap()["title"], "Wing");
+        let file = s.describe("").unwrap();
+        assert_eq!((file.title.as_deref(), file.source.as_deref()), (Some("Wing"), Some("tests")));
+        assert_eq!((file.kind.as_deref(), file.format.as_deref(), file.n_rows), (Some("study"), Some(format), Some(4)));
+        assert_eq!((file.revision, file.parent_revision, file.model), (if one { None } else { Some(1) }, None, None));
+        assert_eq!(s.notes().unwrap().into_iter().collect::<Vec<_>>(), [("solver".to_string(), Entry::from("a"))]);
+        for (kind, want) in [
+            ("results", &["cl", "cl_std", "pressure", "velocity_x", "velocity_y"][..]),
+            ("other", &[]),
+            ("labels", &["status"]),
+            ("constants", &["area"]),
+            ("meshes", &[mesh]),
+            ("mesh_labels", &[]),
+            ("axes", &[]),
+            ("vectors", &["velocity"]),
+            ("correspondences", &[]),
+        ] {
+            let mut names = s.names(kind).unwrap();
+            names.sort();
+            assert_eq!(names, want, "{kind}");
+        }
+        assert!(refused(s.names("quantities")).contains("quantities"));
         assert_eq!(s.to_string(), s.summary().unwrap());
 
         for (what, result) in [
@@ -158,10 +177,7 @@ fn ids_shapes_and_studies_given_up() {
         let path = folder.path("given-up");
         {
             let mut s = study::create(&path, format).unwrap();
-            if format == "gamut/1" {
-                s.set("writer", "tests").unwrap();
-            }
-            s.input("a", &[("units", "1".into())]).unwrap();
+            s.input("a", "1").unwrap();
             s.add_run(&[("a", 1.0.into())], &[]).unwrap();
         }
         assert_eq!(Path::new(&path).exists(), format == "gamut/1");
@@ -247,4 +263,358 @@ fn columns() {
     assert_eq!(r.mesh("tail", row(2)).unwrap().points[2], 2.0);
     assert_eq!(r.values::<i64>("patch", ..).unwrap().values, [4, 5]);
     assert_eq!(r.names("other").unwrap(), ["n", "p", "spectrum", "x"]);
+}
+
+#[test]
+fn what_is_given_twice_is_refused() {
+    let folder = Folder::new("twice");
+    for format in ["gamut/1", "gamut/2"] {
+        let mut s = study::create(&folder.path(&format.replace('/', "")), format).unwrap();
+        let mesh = if format == "gamut/1" { "mesh" } else { "wing" };
+        assert!(refused(s.input("a", &[("units", "1".into()), ("units", "m".into())])).contains("units is given twice"));
+        s.input("a", "1").unwrap();
+        s.mesh(mesh, &[("units", "m".into()), ("varies", "points".into())]).unwrap();
+        let (a, m) = ([("a", 1.0.into())], wing(0.0, 0.0));
+        assert!(refused(s.add_run(&[("a", 1.0.into()), ("a", 2.0.into())], &[("", &m)])).contains("a is given twice"));
+        assert!(refused(s.add_run(&a, &[(mesh, &m), (mesh, &m)])).contains("is given twice"));
+        assert!(refused(s.add_run(&a, &[(mesh, &m), ("", &m)])).contains("is given twice"));
+        let ids = RunIds { row_id: None, shape_ids: &[("", 7), ("", 8)] };
+        assert!(refused(s.add_run_as(&a, &[("", &m)], &ids)).contains("is given twice"));
+        assert_eq!(s.add_run(&a, &[("", &m)]).unwrap(), 0);
+        s.close().unwrap();
+    }
+}
+
+#[test]
+fn declarations_end_with_start_and_constants_keep_their_type() {
+    let folder = Folder::new("declared");
+    for format in ["gamut/1", "gamut/2"] {
+        let mut wrong = study::create(&folder.path("wrong"), format).unwrap();
+        let of = [("units", "1".into()), ("of", "cl".into()), ("statistic", "std".into())];
+        wrong.result("cl_std", &of).unwrap();
+        assert!(refused(wrong.start()).contains("cl"));
+
+        let path = folder.path(&format.replace('/', ""));
+        let mut s = study::create(&path, format).unwrap();
+        s.input("a", "1").unwrap();
+        let words = vec![("units", "m".into()), ("long_name", "Chord".into()), ("description", "at the root".into())];
+        if format == "gamut/2" {
+            s.constant("chord", 0.1f32, &words).unwrap();
+        } else {
+            assert!(refused(s.constant("chord", 0.1f32, &words)).contains("no place for a long_name"));
+            s.constant("chord", 0.1f32, "m").unwrap();
+        }
+        s.constant("span", 0.1f32, &[("units", "m".into()), ("dtype", "float64".into())]).unwrap();
+        s.constant("blades", 3, "1").unwrap();          // a number as any other: float64 unless asked
+        s.constant("seed", 7, &[("units", "1".into()), ("dtype", "int64".into())]).unwrap();
+        assert!(refused(s.constant("x", 1.0, &[("units", "1".into()), ("value", 2.0.into())])).contains("given twice"));
+        s.note("solver", "a").unwrap();
+        s.note("cells", 4_000_000_000).unwrap();
+        s.note("cfl", 0.5).unwrap();
+        s.start().unwrap();
+        s.start().unwrap();
+        assert!(refused(s.input("b", "1")).contains('b'));
+        s.add_run(&[("a", 1.0.into())], &[]).unwrap();
+        s.close().unwrap();
+
+        let r = study::open(&path).unwrap();
+        assert_eq!(r.data("chord", ..).unwrap().values, Values::Float32(vec![0.1]));
+        assert_eq!(r.data("span", ..).unwrap().values, Values::Float64(vec![f64::from(0.1f32)]));
+        assert_eq!(r.data("blades", ..).unwrap().values, Values::Float64(vec![3.0]));
+        assert_eq!(r.data("seed", ..).unwrap().values, Values::Int64(vec![7]));
+        if format == "gamut/2" {
+            let chord = r.describe("chord").unwrap();
+            assert_eq!((chord.long_name.as_deref(), chord.description.as_deref()), (Some("Chord"), Some("at the root")));
+        }
+        let notes = r.notes().unwrap();
+        assert_eq!((&notes["solver"], &notes["cells"]), (&Entry::from("a"), &Entry::Int(4_000_000_000)));
+        assert_eq!(notes["cfl"], Entry::Float(0.5));
+    }
+}
+
+#[test]
+fn options_revisions_and_files_that_do_not_open() {
+    let folder = Folder::new("opening");
+    let all = Options::new().check_all().memory(1 << 28);
+    let (one, two) = (folder.path("one"), folder.path("two"));
+    for (path, format) in [(&one, "gamut/1"), (&two, "gamut/2")] {
+        let mut s = study::create(path, format).unwrap();
+        if format == "gamut/2" {
+            for (key, value) in [("file_id", "cone"), ("revision", "2"), ("parent_revision", "1")] {
+                s.set(key, value).unwrap();
+            }
+        }
+        s.input("a", "1").unwrap();
+        s.add_run(&[("a", 1.0.into())], &[]).unwrap();
+        s.close().unwrap();
+    }
+    assert!(refused(study::open_with(&one, &all)).contains("gamut/2"));
+    assert_eq!(study::open_with(&two, &all).unwrap().values::<f64>("a", ..).unwrap().values, [1.0]);
+    let r = study::open(&two).unwrap();
+    let file = r.describe("").unwrap();
+    assert_eq!((file.file_id.as_deref(), file.revision, file.parent_revision), (Some("cone"), Some(2), Some(1)));
+    assert!(r.to_string().contains("cone revision 2"), "{r}");
+    // A damaged file is refused as what it is, not as no gamut/1.
+    let bytes = std::fs::read(&two).unwrap();
+    std::fs::write(folder.path("cut"), &bytes[..bytes.len() / 2]).unwrap();
+    assert!(refused(study::open(&folder.path("cut"))).contains("cut"));
+    assert!(refused(study::open(&folder.path("nowhere"))).contains("nowhere"));
+    assert!(refused(study::add_to(&folder.path("nowhere"))).contains("nowhere"));
+    assert!(refused(study::add_to(&two)).contains("create_revision"));
+}
+
+#[test]
+fn a_mesh_keeps_its_units() {
+    let folder = Folder::new("units");
+    let mut s = study::create(&folder.path("mm"), "gamut/2").unwrap();
+    s.result("cl", "1").unwrap();
+    s.mesh("wing", "mm").unwrap();
+    s.add_run(&[("cl", 1.0.into())], &[("", &wing(0.0, 0.0))]).unwrap();
+    s.close().unwrap();
+    let in_mm = study::open(&folder.path("mm")).unwrap().mesh("wing", ..).unwrap();
+    for format in ["gamut/1", "gamut/2"] {
+        let mut s = study::create(&folder.path(&format.replace('/', "")), format).unwrap();
+        s.result("cl", "1").unwrap();
+        s.mesh("mesh", "m").unwrap();
+        let said = refused(s.add_run(&[("cl", 1.0.into())], &[("", &in_mm)]));
+        assert!(said.contains("its points are in mm, and it is declared in m"), "{said}");
+        s.add_run(&[("cl", 1.0.into())], &[("", &wing(0.0, 0.0))]).unwrap();
+        s.close().unwrap();
+    }
+    let mut s = study::create(&folder.path("columns"), "gamut/2").unwrap();
+    s.n_rows(1).unwrap();
+    assert!(refused(s.add_mesh("wing", &in_mm, "m")).contains("in mm"));
+    let varies = [("units", "m".into()), ("varies", "mesh".into())];
+    assert!(refused(s.add_meshes("wing", std::slice::from_ref(&in_mm), &varies, &Shapes::default())).contains("in mm"));
+    s.add_mesh("wing", &in_mm, "mm").unwrap();
+    s.close().unwrap();
+}
+
+// A run that is refused here, before the core sees it whole, does not hold up the
+// study, whose file can be finished after it.
+#[test]
+fn a_refused_run_leaves_the_study_to_be_finished() {
+    let folder = Folder::new("refused");
+    for format in ["gamut/1", "gamut/2"] {
+        let path = folder.path(&format.replace('/', ""));
+        let mut s = study::create(&path, format).unwrap();
+        s.result("cl", "1").unwrap();
+        s.result("pressure", &[("units", "Pa".into()), ("at", "cell".into())]).unwrap();
+        s.mesh("mesh", "m").unwrap();
+        s.mesh_label("zone", &[("at", "cell".into()), ("categories", ["in", "out"].into())]).unwrap();
+        let good = || {
+            let mut m = wing(0.0, 3.0);
+            m.point_data.clear();
+            m.cell_data.insert("zone".into(), vec!["in", "out"].into());
+            m
+        };
+        let cl = |v: f64| [("cl", Data::from(v))];
+        type Change = fn(&mut Mesh);
+        let bad: [(&str, Change); 10] = [
+            ("cell_offsets", |m| m.cell_offsets.truncate(2)),
+            ("ID for every point", |m| m.point_ids = vec![1]),
+            ("ID for every cell", |m| m.cell_ids = vec![1]),
+            ("points x dimensions", |m| m.points.truncate(11)),
+            ("points x dimensions", |m| m.dimensions = 0),
+            ("mesh", |m| m.cell_connectivity[5] = 4),
+            ("mesh", |m| m.cell_offsets[2] = 60),
+            ("shape", |m| {
+                m.cell_data.insert("pressure".into(), Data { shape: vec![2], values: Values::Float64(vec![1.0]) });
+            }),
+            ("shape", |m| {
+                let zone = Data { shape: vec![usize::MAX, 2], values: Values::Text(vec!["in".into()]) };
+                m.cell_data.insert("zone".into(), zone);
+            }),
+            ("NUL", |m| m.units = "m\0m".into()),
+        ];
+        for k in 0..2 {
+            for (words, change) in &bad {
+                let mut m = good();
+                change(&mut m);
+                let said = refused(s.add_run(&cl(1.0), &[("", &m)]));
+                assert!(said.contains(words), "{said}");
+            }
+            let two = Data { shape: vec![2], values: Values::Float64(vec![1.0]) };
+            assert!(refused(s.add_run(&[("cl", two)], &[("", &good())])).contains("shape"));
+            assert!(refused(s.add_run(&[("c\0l", 1.0.into())], &[("", &good())])).contains("NUL"));
+            assert!(refused(s.add_run(&[("cl", vec!["failed", "failed"].into())], &[("", &good())])).contains("one category"));
+            let ids = RunIds { row_id: None, shape_ids: &[("tail", 1)] };
+            assert!(refused(s.add_run_as(&cl(1.0), &[("", &good())], &ids)).contains("tail"));
+            s.add_run(&cl(1.0 + f64::from(k)), &[("", &good())]).unwrap();
+        }
+        // One that is the last thing before the file is finished.
+        assert!(refused(s.add_run(&[("c\0l", 1.0.into())], &[])).contains("NUL"));
+        s.close().unwrap();
+        let r = study::open(&path).unwrap();
+        assert_eq!(r.values::<f64>("cl", ..).unwrap().values, [1.0, 2.0]);
+        assert_eq!(r.values::<f64>("pressure", ..).unwrap().values, [3.0, 4.0, 3.0, 4.0]);
+        assert_eq!(r.values::<String>("zone", ..).unwrap().values, ["in", "out"]);
+    }
+}
+
+// Runs on a mesh that varies as said, each on another one where it does.
+fn grow(s: &mut study::NewStudy, varies: Option<&str>, which: std::ops::Range<usize>) {
+    for k in which {
+        let x = k as f64;
+        let mut m = wing(if varies.is_some() { x } else { 0.0 }, x);
+        m.point_data.insert("velocity".into(), Array { shape: vec![4, 2], values: vec![x; 8] }.into());
+        if varies == Some("mesh") && k % 2 == 1 {
+            m.celltypes.truncate(1);
+            m.cell_offsets.truncate(2);
+            m.cell_connectivity.truncate(3);
+            m.cell_data.insert("pressure".into(), vec![x].into());
+        }
+        let cl = if k == 3 { "unspecified".into() } else { x.into() };
+        s.add_run(&[("a", x.into()), ("cl", cl), ("status", format!("s{k}").into())], &[("", &m)]).unwrap();
+    }
+}
+
+#[test]
+fn runs_are_added_to_a_study_that_is_there() {
+    let folder = Folder::new("adding");
+    for varies in [None, Some("points"), Some("mesh")] {
+        let (grown, whole) = (folder.path("grown"), folder.path("whole"));
+        let declared = |path: &str| {
+            let _ = std::fs::remove_file(path);
+            let mut s = study::create(path, "gamut/1").unwrap();
+            s.input("a", "1").unwrap();
+            s.result("cl", "1").unwrap();
+            s.result("pressure", &[("units", "Pa".into()), ("at", "cell".into())]).unwrap();
+            s.result("velocity", &[("units", "m s-1".into()), ("vector", ["x", "y"].into()), ("at", "node".into())]).unwrap();
+            s.label("status", &[("role", "status".into())]).unwrap();
+            let mut mesh = vec![("units", "m".into()), ("dtype", "float64".into())];
+            mesh.extend(varies.map(|v| ("varies", v.into())));
+            s.mesh("mesh", &mesh).unwrap();
+            s
+        };
+        let mut s = declared(&grown);
+        grow(&mut s, varies, 0..2);
+        s.close().unwrap();
+        let mut more = study::add_to(&grown).unwrap();
+        assert_ne!(refused(more.input("late", "1")), "");
+        grow(&mut more, varies, 2..3);
+        assert!(refused(more.add_run(&[("a", 1.0.into())], &[])).contains("run 3"));
+        if varies.is_none() {
+            let run = [("a", 3.0.into()), ("cl", "unspecified".into()), ("status", "s3".into())];
+            assert!(refused(more.add_run(&run, &[("", &wing(1.0, 0.0))])).contains("moved"));
+            // The mesh is there.
+            let velocity = Array { shape: vec![4, 2], values: vec![3.0; 8] };
+            let mut run = run.to_vec();
+            run.extend([("pressure", vec![3.0, 4.0].into()), ("velocity", velocity.into())]);
+            assert_eq!(more.add_run(&run, &[]).unwrap(), 3);
+        } else {
+            grow(&mut more, varies, 3..4);
+        }
+        more.close().unwrap();
+        grow(&mut declared(&whole), varies, 0..4);                 // not closed, and keeps its runs
+        let (a, b) = (study::open(&grown).unwrap(), study::open(&whole).unwrap());
+        assert_eq!(a.to_string().replace("grown", "whole"), b.to_string());
+        assert_eq!(a.values::<f64>("a", ..).unwrap(), b.values::<f64>("a", ..).unwrap());
+        assert_eq!(a.values::<String>("status", ..).unwrap().values, ["s0", "s1", "s2", "s3"]);
+        assert!(a.values::<f64>("cl", row(3)).unwrap()[0].is_nan());
+        for k in 0..4 {
+            let (x, y) = (a.mesh("", row(k)).unwrap(), b.mesh("", row(k)).unwrap());
+            assert_eq!(x, y);
+            assert_eq!(x.point_data["velocity"].values, Values::Float64(vec![k as f64; 8]));
+        }
+        assert!(gamut::validate(&grown).unwrap().ok);
+    }
+}
+
+#[test]
+fn vectors_in_parts_and_a_panic_between_them() {
+    let folder = Folder::new("vectors");
+    let mut small = wing(1.0, 0.0);
+    small.points.truncate(9);
+    small.celltypes.truncate(1);
+    small.cell_offsets.truncate(2);
+    small.cell_connectivity.truncate(3);
+    let mut s = study::create(&folder.path("v"), "gamut/2").unwrap();
+    s.n_rows(2).unwrap();
+    s.add_meshes("own", &[wing(0.0, 0.0), small], &[("units", "m".into()), ("varies", "mesh".into())], &Shapes::default()).unwrap();
+    s.add_mesh("same", &wing(0.0, 0.0), "m").unwrap();
+    let on = |mesh: &'static str| [("units", "m s-1".into()), ("mesh", mesh.into()), ("vector", ["x", "y"].into())];
+    let part = |shape: &[usize], from: u8| {
+        let n: usize = shape.iter().product();
+        Array { shape: shape.to_vec(), values: (0..n).map(|k| f64::from(from) + k as f64).collect() }
+    };
+    let (four, three) = (part(&[4, 2], 0), part(&[3, 2], 10));
+    let wrong = [(three.clone(), vec![]), (four.clone(), vec![])];
+    assert!(refused(s.add_quantity_from("u", &on("own"), wrong)).contains("4 x 2"));
+    // A panic of the caller's code goes on, and leaves the study as it was.
+    let parts = (0..2).map(|k| if k == 0 { (part(&[4, 2], 0), vec![]) } else { panic!("the solver's") });
+    assert!(catch_unwind(AssertUnwindSafe(|| s.add_quantity_from("u", &on("own"), parts))).is_err());
+    let varies = [("units", "m".into()), ("varies", "points".into())];
+    let shape = |k| if k == 0 { wing(0.0, 0.0) } else { panic!("the mesher's") };
+    let (each, none) = (Shapes::default(), study::Counts::default());
+    assert!(catch_unwind(AssertUnwindSafe(|| s.add_meshes_from("late", 2, shape, &varies, &each, &none))).is_err());
+
+    let mut last = three.clone();
+    last.values[5] = f64::NAN;
+    let mut why = vec![Reason::Present; 6];
+    why[5] = Reason::Failed;
+    s.add_quantity_from("u", &on("own"), [(four.clone(), vec![]), (last, why.clone())]).unwrap();
+    let one = Array { shape: vec![1, 4, 2], values: four.values.clone() };
+    s.add_quantity_from("v", &on("same"), [(one, vec![]), (four.clone(), vec![])]).unwrap();
+    s.close().unwrap();
+    let r = study::open_with(&folder.path("v"), &Options::new().check_all()).unwrap();
+    assert_eq!((r.names("vectors").unwrap(), r.names("meshes").unwrap()), (vec!["u".into(), "v".into()], vec!["own".to_string(), "same".into()]));
+    assert_eq!(r.values::<f64>("u", row(0)).unwrap(), four);
+    assert_eq!(r.values::<f64>("u", row(1)).unwrap().values[..5], three.values[..5]);
+    assert_eq!(r.reasons("u", row(1)).unwrap().values, why);
+    assert_eq!(r.values::<f64>("v", row(1)).unwrap(), four);
+}
+
+#[test]
+fn points_have_the_type_declared() {
+    let folder = Folder::new("points");
+    for (dtype, want) in [("float32", f64::from(0.1f32)), ("float64", 0.1)] {
+        let mut s = study::create(&folder.path(dtype), "gamut/1").unwrap();
+        s.result("cl", "1").unwrap();
+        s.mesh("mesh", &[("units", "m".into()), ("dtype", dtype.into()), ("varies", "points".into())]).unwrap();
+        s.add_run(&[("cl", 1.0.into())], &[("", &wing(0.1, 0.0))]).unwrap();
+        s.close().unwrap();
+        assert_eq!(study::open(&folder.path(dtype)).unwrap().mesh("", row(0)).unwrap().points[2], want);
+    }
+    let mut s = study::create(&folder.path("x"), "gamut/2").unwrap();
+    assert!(refused(s.mesh("wing", &[("units", "m".into()), ("dtype", "float32".into())])).contains("float64"));
+}
+
+// What is said on stderr where nobody would hear of it otherwise: this test runs
+// itself in a process of its own, whose stderr it reads.
+#[test]
+fn a_study_that_is_never_closed_says_so() {
+    let add = |path: String, format: &str| {
+        let mut s = study::create(&path, format).unwrap();
+        s.input("a", "1").unwrap();
+        s.add_run(&[("a", 1.0.into())], &[]).unwrap();
+        s
+    };
+    if let Ok(folder) = std::env::var("GAMUT_TEST_NEVER_CLOSED") {
+        let path = |name: &str| format!("{folder}/{name}");
+        drop(add(path("lost"), "gamut/2"));
+        drop(add(path("kept"), "gamut/1"));
+        add(path("closed"), "gamut/2").close().unwrap();
+        study::create(&path("empty"), "gamut/2").unwrap();
+        add(path("moved"), "gamut/2").move_to(&path("elsewhere")).unwrap();
+        study::create(&path("columns"), "gamut/2").unwrap().n_rows(1).unwrap();
+        // Its caller was told by close.
+        let mut taken = add(path("taken"), "gamut/2");
+        std::fs::write(path("taken"), "x").unwrap();
+        refused(taken.close());
+        return;
+    }
+    let folder = Folder::new("said");
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "a_study_that_is_never_closed_says_so", "--nocapture"])
+        .env("GAMUT_TEST_NEVER_CLOSED", folder.path(""))
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let said = String::from_utf8(out.stderr).unwrap();
+    let lines: Vec<_> = said.lines().filter(|l| l.starts_with("gamut: ")).collect();
+    assert_eq!(lines.len(), 3, "{said}");
+    for (line, name) in lines.iter().zip(["lost", "elsewhere", "columns"]) {
+        assert!(line.contains(&format!("{name} was not written")), "{said}");
+    }
 }

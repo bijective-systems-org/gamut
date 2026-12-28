@@ -5,6 +5,7 @@ import h5py
 import numpy as np
 import pytest
 
+from calls import shown
 from gamut import exchange
 from gamut.exchange import ExchangeError
 
@@ -120,7 +121,7 @@ def everything(s):
     yield tuple(s.changing_cells("mesh"))
     yield tuple(s.correspondence("on_wall"))
     yield s.constant("area")
-    yield s.long_name("spectrum")
+    yield shown(s, "spectrum").long_name
 
 
 @pytest.fixture(params=["3.1", "3.0"])

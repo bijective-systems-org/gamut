@@ -7,33 +7,43 @@
 // examples are the same program and print the same lines.
 //
 //   cargo run --example uncertain      (in rust/, with GAMUT_LIB_DIR set)
-use gamut::{derivative_of, quantile_of, std_of};
+use gamut::study::{self, row};
 
 fn main() -> Result<(), gamut::Error> {
-    let alpha: Vec<f64> = (0..=8).map(f64::from).collect();
-    let cl: Vec<f64> = alpha.iter().map(|a| 0.11 * a).collect();
-    let spread: Vec<f64> = alpha.iter().map(|a| 0.01 + 0.002 * a).collect();
-    let p05: Vec<f64> = cl.iter().zip(&spread).map(|(c, s)| c - 1.645 * s).collect();
-    let p95: Vec<f64> = cl.iter().zip(&spread).map(|(c, s)| c + 1.645 * s).collect();
+    let mut ensemble = study::create("uncertain.gamut", "gamut/1")?;
+    ensemble.set("source", "example ensemble")?;
+    ensemble.input("alpha", &[("units", "degree".into()), ("role", "condition".into())])?;
+    ensemble.result("cl", "1")?;
+    ensemble.result("cl_std", &[("units", "1".into()), ("of", "cl".into()), ("statistic", "std".into())])?;
+    for (name, q) in [("cl_p05", 0.05), ("cl_p95", 0.95)] {
+        ensemble.result(name, &[("units", "1".into()), ("of", "cl".into()), ("statistic", "quantile".into()),
+                                ("q", q.into())])?;
+    }
+    ensemble.result("dcl_dalpha", &[("units", "degree-1".into()), ("of", "cl".into()),
+                                    ("with_respect_to", "alpha".into())])?;
+    for alpha in (0..=8).map(f64::from) {
+        let (cl, spread) = (0.11 * alpha, 0.01 + 0.002 * alpha);
+        ensemble.add_run(&[("alpha", alpha.into()), ("cl", cl.into()), ("cl_std", spread.into()),
+                           ("cl_p05", (cl - 1.645 * spread).into()), ("cl_p95", (cl + 1.645 * spread).into()),
+                           ("dcl_dalpha", 0.11.into())], &[])?;
+    }
+    ensemble.close()?;
 
-    let mut study = gamut::create("uncertain.gamut", "example ensemble", "", "")?;
-    study.declare_parameter("alpha", "condition", "degree")?;
-    study.declare_scalar("cl", "1")?;
-    study.declare_scalar_of("cl_std", "1", std_of("cl"))?;
-    study.declare_scalar_of("cl_p05", "1", quantile_of("cl", 0.05))?;
-    study.declare_scalar_of("cl_p95", "1", quantile_of("cl", 0.95))?;
-    study.declare_scalar_of("dcl_dalpha", "degree-1", derivative_of("cl", "alpha"))?;
-    study.add_runs(&[("alpha", alpha.into()), ("cl", cl.into()), ("cl_std", spread.into()), ("cl_p05", p05.into()),
-                     ("cl_p95", p95.into()), ("dcl_dalpha", vec![0.11; 9].into())], &[])?;
-    study.close()?;
-
-    let study = gamut::open("uncertain.gamut")?;
-    let related = study.related("cl")?;
-    let (q05, q95) = (related.quantile(0.05).unwrap(), related.quantile(0.95).unwrap());
-    println!("the std of cl: {}", related.std.as_deref().unwrap_or(""));
-    println!("its 0.05 and 0.95 quantiles: {q05} {q95}");
-    println!("its derivative with respect to alpha: {}", related.derivatives["alpha"]);
-    let (low, high) = (study.get_scalar(q05, ..)?, study.get_scalar(q95, ..)?);
-    println!("90% band at 8 degrees: {:.3} to {:.3}", low[low.len() - 1], high[high.len() - 1]);
+    let study = study::open("uncertain.gamut")?;
+    let (mut p05, mut p95, mut derivative) = (String::new(), String::new(), String::new());
+    for name in study.names("results")? {
+        let Some(relation) = study.describe(&name)?.relation.filter(|r| r.of == "cl") else { continue };
+        match (relation.statistic.as_deref(), relation.q) {
+            (Some("std"), _) => println!("the std of cl: {name}"),
+            (Some("quantile"), Some(0.05)) => p05 = name,
+            (Some("quantile"), Some(0.95)) => p95 = name,
+            _ => derivative = name,
+        }
+    }
+    println!("its 0.05 and 0.95 quantiles: {p05} {p95}");
+    println!("its derivative with respect to alpha: {derivative}");
+    let last = row(study.n_rows()? - 1);
+    let (low, high) = (study.values::<f64>(&p05, last.clone())?, study.values::<f64>(&p95, last)?);
+    println!("90% band at 8 degrees: {:.3} to {:.3}", low[0], high[0]);
     Ok(())
 }

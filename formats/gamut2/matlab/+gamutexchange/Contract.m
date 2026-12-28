@@ -70,16 +70,17 @@ classdef Contract < handle
 
         function r = prepareRequest(c, query, rows, resultId, resultRevision, varargin)
             %PREPAREREQUEST Checks a request to apply every operation to the
-            %   rows of query (a gamutexchange.Study) whose int64 IDs rows
-            %   holds, in that order, for a result identified as resultId,
-            %   resultRevision. Nothing is computed. The request stays valid
-            %   after this contract and the query are released. A query that
-            %   states another value of a constant than the contract, or
+            %   rows of query, a gamutexchange.Study or gamut.OpenStudy, whose
+            %   int64 IDs rows holds, in that order, for a result identified as
+            %   resultId, resultRevision. Nothing is computed. The request stays
+            %   valid after this contract and the query are released. A query
+            %   that states another value of a constant than the contract, or
             %   another support or axis of a result, is refused, unless
-            %   'use_model_constants', true asks for the contract's. The remarks of the
-            %   request say what else to look at, such as inputs outside the
+            %   'useModelConstants', true asks for the contract's. The remarks of
+            %   the request say what else to look at, such as inputs outside the
             %   contract's bounds. They are also shown as a warning, and
             %   'strict', true refuses them instead.
+            query = gamutexchange.internal.coupled(query);
             gamut_mex('notices');   % what the core tells is shown through this gateway
             r = gamutexchange.Request(gamutexchange_mex('prepare_request', c.Handle, ...
                 query.Handle, rows, resultId, resultRevision, struct(varargin{:})));

@@ -132,11 +132,15 @@ struct Model {
   std::string repr;
 };
 
+// The root attribute of a file while runs are added to it (spec section 11.6).
+const char kUnfinished[] = "unfinished";
+
 struct Schema {
   std::string kind = "data";      // data | model
   std::string writer, created, file_id;
   std::string title, license, references, source, portion_marking;
   std::string generalisation_group, trained_on, evaluated_from;
+  bool unfinished = false;        // its writer never closed it
   std::int64_t rows = 0;
   std::vector<Parameter> parameters;
   std::vector<Array> arrays;

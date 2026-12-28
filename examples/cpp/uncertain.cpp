@@ -8,37 +8,42 @@
 //
 //   c++ -std=c++17 uncertain.cpp -I<prefix>/include -L<prefix>/lib -lgamut3 -o uncertain
 #include <cstdio>
-#include <vector>
+#include <map>
+#include <string>
 
-#include <gamut/gamut.hpp>
+#include <gamut/study.hpp>
 
 int main() {
-  std::vector<double> alpha, cl, spread, p05, p95;
-  for (int k = 0; k <= 8; ++k) {
-    alpha.push_back(k);
-    cl.push_back(0.11 * k);
-    spread.push_back(0.01 + 0.002 * k);
-    p05.push_back(cl.back() - 1.645 * spread.back());
-    p95.push_back(cl.back() + 1.645 * spread.back());
+  auto ensemble = gamut::create_study("uncertain.gamut");
+  ensemble.set("source", "example ensemble");
+  ensemble.input("alpha", {{"units", "degree"}, {"role", "condition"}});
+  ensemble.result("cl", "1");
+  ensemble.result("cl_std", {{"units", "1"}, {"of", "cl"}, {"statistic", "std"}});
+  ensemble.result("cl_p05", {{"units", "1"}, {"of", "cl"}, {"statistic", "quantile"}, {"q", 0.05}});
+  ensemble.result("cl_p95", {{"units", "1"}, {"of", "cl"}, {"statistic", "quantile"}, {"q", 0.95}});
+  ensemble.result("dcl_dalpha", {{"units", "degree-1"}, {"of", "cl"}, {"with_respect_to", "alpha"}});
+  for (int alpha = 0; alpha <= 8; ++alpha) {
+    const double cl = 0.11 * alpha, spread = 0.01 + 0.002 * alpha;
+    ensemble.add_run({{"alpha", alpha}, {"cl", cl}, {"cl_std", spread}, {"cl_p05", cl - 1.645 * spread},
+                      {"cl_p95", cl + 1.645 * spread}, {"dcl_dalpha", 0.11}});
   }
-  auto study = gamut::create("uncertain.gamut", "example ensemble");
-  study.declare_parameter("alpha", "condition", "degree");
-  study.declare_scalar("cl", "1");
-  study.declare_scalar("cl_std", "1", gamut::std_of("cl"));
-  study.declare_scalar("cl_p05", "1", gamut::quantile_of("cl", 0.05));
-  study.declare_scalar("cl_p95", "1", gamut::quantile_of("cl", 0.95));
-  study.declare_scalar("dcl_dalpha", "degree-1", gamut::derivative_of("cl", "alpha"));
-  study.add_runs({{"alpha", alpha}, {"cl", cl}, {"cl_std", spread}, {"cl_p05", p05}, {"cl_p95", p95},
-                  {"dcl_dalpha", std::vector<double>(9, 0.11)}});
-  study.close();
+  ensemble.close();
 
-  study = gamut::open("uncertain.gamut");
-  const gamut::Related related = study.related("cl");
-  std::printf("the std of cl: %s\n", related.std_dev.c_str());
-  std::printf("its 0.05 and 0.95 quantiles: %s %s\n", related.quantiles.at(0.05).c_str(),
-              related.quantiles.at(0.95).c_str());
-  std::printf("its derivative with respect to alpha: %s\n", related.derivatives.at("alpha").c_str());
-  const std::vector<double> low = study.get_scalar(related.quantiles.at(0.05));
-  const std::vector<double> high = study.get_scalar(related.quantiles.at(0.95));
-  std::printf("90%% band at 8 degrees: %.3f to %.3f\n", low.back(), high.back());
+  const auto study = gamut::open_study("uncertain.gamut");
+  std::map<double, std::string> quantiles;
+  std::string deviation, derivative;
+  for (const std::string& name : study.names("results")) {
+    const auto relation = study.describe(name).relation;
+    if (!relation || relation->of != "cl") continue;
+    if (relation->statistic == "std") deviation = name;
+    else if (relation->statistic == "quantile") quantiles[*relation->q] = name;
+    else derivative = name;
+  }
+  const std::string p05 = quantiles.at(0.05), p95 = quantiles.at(0.95);
+  std::printf("the std of cl: %s\n", deviation.c_str());
+  std::printf("its 0.05 and 0.95 quantiles: %s %s\n", p05.c_str(), p95.c_str());
+  std::printf("its derivative with respect to alpha: %s\n", derivative.c_str());
+  const int64_t last = study.n_rows() - 1;
+  std::printf("90%% band at 8 degrees: %.3f to %.3f\n", study.values(p05, gamut::row(last))[0],
+              study.values(p95, gamut::row(last))[0]);
 }

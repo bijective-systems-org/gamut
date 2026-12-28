@@ -166,8 +166,9 @@ Schema load_root(const File& f, const std::string& path) {
        format.empty() ? "\"" + path + "\" has no format attribute; it is not a "
                                       "file of this format"
                       : "\"" + path + "\" is " + format +
-                            ", but this reader expects gamut/1" +
-                            (format == "gamut/2" ? ". Use the exchange interface" : ""));
+                            (format == "gamut/2" ? ", and this call reads gamut/1. Open it as a study of either format, or "
+                                                   "with the exchange interface"
+                                                 : ", but this reader expects gamut/1 or gamut/2"));
   s.kind = root.text("kind");
   s.writer = root.text("writer");
   s.created = root.text("created");
@@ -183,6 +184,12 @@ Schema load_root(const File& f, const std::string& path) {
   // The notice is queued as soon as the root is read, so a file refused
   // below for its structure (E22, say) still shows its marking.
   marking_opened(s, path);
+  s.unfinished = !root.text(kUnfinished).empty();
+  if (s.unfinished) {
+    tell(path, "\"" + path + "\" is not finished: the program that writes it has not closed it. If that program is still "
+               "running, read the file when it is done. If it stopped, the file has the runs added until then, and the last "
+               "ones can be missing");
+  }
   return s;
 }
 

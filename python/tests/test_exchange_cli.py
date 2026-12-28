@@ -127,9 +127,9 @@ def test_info_describes_a_study(tmp_path, capsys):
         "                   probes        m       the same in every row, 2 points",
         "  mesh labels      zone                  in the cells of wing: wall",
         "  correspondences  seam                  points of probes to points of wing",
+        f"  identity         tunnel revision {LARGE}, parent revision 1",
         f"  marking          {MARKING}",
         "  held out         by case, its generalisation group",
-        f"  identity         tunnel revision {LARGE}, parent revision 1",
         "  checked          what the file declares; gamut validate checks every value",
     ]
 
@@ -271,9 +271,9 @@ def test_info_describes_a_contract_and_a_prediction(tmp_path, capsys):
         *held,
         "  model      lift-model revision 3",
         f"  query      tunnel revision {LARGE}",
+        "  identity   lift-answers revision 1",
         f"  marking    {MARKING}",
         operation_line,
-        "  identity   lift-answers revision 1",
         "  checked    what the file declares; gamut validate checks every value",
     ]
     doc = json.loads(run(capsys, "info", prediction, "--json")[1])

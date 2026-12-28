@@ -277,6 +277,7 @@ class Adding {
   // Of a support whose positions are fields: the rows in which the results give
   // a value of a field there that the base lacks.
   std::map<std::string, std::set<std::size_t>> on_shape_;
+  std::string undescribed_;               // what the base describes and the results do not
   std::string only_results_;              // declared results of which the base does not say it
 };
 
@@ -366,6 +367,9 @@ void Adding::keep_shown(Shown& mine, const Shown& theirs, const std::string& pat
   if (mine.description.empty() && !theirs.description.empty()) {
     out_.told.push_back(path + " is described in the results only; the description now covers "
                                "what the base holds too");
+  }
+  if (!mine.description.empty() && theirs.description.empty()) {
+    undescribed_ += (undescribed_.empty() ? "" : ", ") + path;
   }
   keep(mine.description, theirs.description, "description");
 }
@@ -465,7 +469,8 @@ void Adding::check_labels() {
       any_ = true;
       continue;
     }
-    of_results([&] { same_label(*mine, theirs, false); });
+    // The base's status of a run stands, whatever its results say of it.
+    of_results([&] { same_label(*mine, theirs, mine->role == kStatusRole); });
     if (theirs.role != mine->role && theirs.role != kCategoricalRole) {
       out_.told.push_back(other_role(*mine, theirs.role, "results"));
     }
@@ -525,7 +530,9 @@ void Adding::add_mesh_labels() {
                         *results_.find_support(theirs.support), plans_.at(mine->support));
       });
       for (MeshLabel& l : out_.next.mesh_labels) {
-        if (l.name == theirs.name) keep_shown(l.shown, theirs.shown, path);
+        if (l.name != theirs.name) continue;
+        keep_shown(l.shown, theirs.shown, path);
+        l.categories = theirs.categories;   // the base's, then new ones
       }
       continue;
     }
@@ -792,6 +799,10 @@ void Adding::add_quantities() {
     out_.told.push_back("only the file of results says that these are results, so the revision does not: " +
                         only_results_);
   }
+  if (!undescribed_.empty()) {
+    out_.told.push_back("the results do not describe " + undescribed_ +
+                        "; the base's descriptions now cover them too");
+  }
   need(any_, "R5", "the results hold no result for the base's rows: no value that is present, no new "
                    "quantity or row label, and no status is changed", "the results");
 }
@@ -895,7 +906,18 @@ AddedResults add_results(const Study& base, const Study& results, std::int64_t r
        "the reason for missing rows is a reason code of 1 to 4", "missing");
   validate(base);
   validate(results);
-  return Adding(base, results, options).add(revision);
+  Study mine = base, theirs = results;
+  reconcile(mine, theirs);
+  // A category that no row of the results has is none that they would add.
+  for (RowLabel& l : theirs.labels) {
+    const RowLabel* has = mine.find_label(l.name);
+    if (has == nullptr || l.categories.size() <= has->categories.size()) continue;
+    const auto n = static_cast<std::int64_t>(has->categories.size());
+    if (std::none_of(l.codes.begin(), l.codes.end(), [&](std::int64_t c) { return c >= n; })) {
+      l.categories = has->categories;
+    }
+  }
+  return Adding(mine, theirs, options).add(revision);
 }
 
 }  // namespace exchange

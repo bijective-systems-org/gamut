@@ -1,5 +1,8 @@
 # 9. Combining files
 
+These calls are for `gamut/1` files. A `gamut/2` file is never changed in place;
+[adding runs or results](exchange.md) to one writes a new file.
+
 Studies grow: a second batch of runs on another day, a few failed runs
 repeated. Three calls move runs between files, and each checks everything
 before it writes the first row, so a refused call adds no
@@ -32,8 +35,8 @@ gamut.extract("monday.gamut", "converged.gamut", good)
 gamut.write_copy("converged.gamut", "converged_copy.gamut")
 
 with gamut.open("converged.gamut") as study, gamut.open("converged_copy.gamut") as copy:
-    print("kept ids:", *study.get_row_ids(), "at mach", *(f"{m:g}" for m in study.get_parameter("mach")))
-    same = study.describe()["file_id"] == copy.describe()["file_id"]
+    print("kept ids:", *study.row_ids, "at mach", *(f"{m:g}" for m in study.values("mach")))
+    same = study.describe().file_id == copy.describe().file_id
     print("same file id after the rewrite:", "yes" if same else "no")
 print("valid:", "yes" if gamut.validate("converged.gamut").ok else "no")
 ```
@@ -55,9 +58,9 @@ gamut.writeCopy('converged.gamut', 'converged_copy.gamut');
 
 study = gamut.open('converged.gamut');
 copy = gamut.open('converged_copy.gamut');
-fprintf('kept ids:%s at mach%s\n', sprintf(' %d', study.getRowIds()), sprintf(' %g', study.getParameter('mach')));
+fprintf('kept ids:%s at mach%s\n', sprintf(' %d', study.rowIds), sprintf(' %g', study.values('mach')));
 answers = {'no', 'yes'};
-fprintf('same file id after the rewrite: %s\n', answers{strcmp(study.describe().file_id, copy.describe().file_id) + 1});
+fprintf('same file id after the rewrite: %s\n', answers{strcmp(study.describe().fileId, copy.describe().fileId) + 1});
 study.close();
 copy.close();
 found = gamut.validate('converged.gamut');
@@ -79,9 +82,9 @@ GamutFile.write_copy("converged.gamut", "converged_copy.gamut")
 
 GamutFile.open("converged.gamut") do study
     GamutFile.open("converged_copy.gamut") do copy
-        println("kept ids: ", join(GamutFile.get_row_ids(study), " "), " at mach ",
-                join((@sprintf("%g", m) for m in GamutFile.get_parameter(study, "mach")), " "))
-        same = GamutFile.describe(study)["file_id"] == GamutFile.describe(copy)["file_id"]
+        println("kept ids: ", join(study.row_ids, " "), " at mach ",
+                join((@sprintf("%g", m) for m in GamutFile.values(study, "mach")), " "))
+        same = GamutFile.describe(study).file_id == GamutFile.describe(copy).file_id
         println("same file id after the rewrite: ", same ? "yes" : "no")
     end
 end
@@ -101,13 +104,13 @@ const auto good = gamut::open("monday.gamut").select("status == converged");
 gamut::extract("monday.gamut", "converged.gamut", good);
 gamut::write_copy("converged.gamut", "converged_copy.gamut");
 
-const auto study = gamut::open("converged.gamut"), copy = gamut::open("converged_copy.gamut");
+const auto study = gamut::open_study("converged.gamut"), copy = gamut::open_study("converged_copy.gamut");
 std::printf("kept ids:");
-for (const int64_t id : study.get_row_ids()) std::printf(" %lld", (long long)id);
+for (const int64_t id : study.row_ids()) std::printf(" %lld", (long long)id);
 std::printf(" at mach");
-for (const double mach : study.get_parameter<double>("mach")) std::printf(" %g", mach);
+for (const double mach : study.values("mach")) std::printf(" %g", mach);
 std::printf("\n");
-const bool same = study.describe()["file_id"] == copy.describe()["file_id"];
+const bool same = study.describe().file_id == copy.describe().file_id;
 std::printf("same file id after the rewrite: %s\n", same ? "yes" : "no");
 std::printf("valid: %s\n", gamut::validate("converged.gamut").ok ? "yes" : "no");
 ```
@@ -125,12 +128,11 @@ let good = gamut::open("monday.gamut")?.select("status == converged")?;
 gamut::extract("monday.gamut", "converged.gamut", good)?;
 gamut::write_copy("converged.gamut", "converged_copy.gamut")?;
 
-let (study, copy) = (gamut::open("converged.gamut")?, gamut::open("converged_copy.gamut")?);
-let ids = study.get_row_ids(..)?;
-let machs: Vec<f64> = study.get_parameter("mach", ..)?;
+let (study, copy) = (study::open("converged.gamut")?, study::open("converged_copy.gamut")?);
+let (ids, machs) = (study.row_ids()?, study.values::<f64>("mach", ..)?.values);
 println!("kept ids:{} at mach{}", ids.iter().map(|id| format!(" {id}")).collect::<String>(),
          machs.iter().map(|m| format!(" {m}")).collect::<String>());
-let same = study.describe("")?["file_id"] == copy.describe("")?["file_id"];
+let same = study.describe("")?.file_id == copy.describe("")?.file_id;
 println!("same file id after the rewrite: {}", if same { "yes" } else { "no" });
 println!("valid: {}", if gamut::validate("converged.gamut")?.ok { "yes" } else { "no" });
 ```
@@ -228,7 +230,8 @@ lists the cases.
 
 - To add runs as they finish, open the file to append instead
   ([run tables](01-run-tables.md#notes) gives each language's spelling):
-  it takes `add_run` and `add_runs` as a new file does. A batch refused
+  it takes `add_run` as a new study does, and `add_runs` for many at once in the
+  [earlier form](../reference/earlier-calls.md). A batch refused
   for its data (a missing value, a wrong shape) adds nothing and changes
   no run. The runs go to a copy beside the file, which replaces it when
   the file closes, with its permissions, and its owner and group where the
@@ -246,7 +249,7 @@ lists the cases.
   seconds for readers to let go of the file, then says it is in use:
   calling `close` again retries, while a `with` or `do` block gives the
   session up and leaves the file as it was. A process killed while it
-  creates a new file leaves an incomplete one; delete it. One killed while
+  creates a new file leaves that file with the runs it had. One killed while
   it appends can leave its copy beside the file, named after it with
   `.appending-` and eight more characters, and a lock file named after
   it with `.appending`; the next append removes both.
@@ -262,13 +265,13 @@ lists the cases.
   miss a change that another computer makes just before the append closes.
   **Gamut 2.3.0 to 3.0.1 do not check this:** closing the append puts the
   earlier file, with your added runs, over the newer one without a message.
-- A job with a time limit can lose only its last batch. Create the file,
-  set its mesh if all runs share one, and close it before the first run.
+- A job with a time limit can lose only its last batch. Create the file
+  with its first run, which brings the mesh if there is one, and close it.
   Then open it to append for each batch of runs, and close it after the
-  batch. Declare a float32 result with `"precision": "float32"` when you
+  batch. Declare a float32 result with `"dtype": "float32"` when you
   create the file: one closed without runs stores a result as float64
   unless told. When the job starts again, first open the file to read,
-  take `row_count` (`rowCount` in MATLAB) to see how many runs it has, and
+  take `n_rows` (`nRows` in MATLAB) to see how many runs it has, and
   close it. A file open to append does not give its row count, names or
   declarations.
 - In Python and Julia, threads may add runs to one open study; each run goes

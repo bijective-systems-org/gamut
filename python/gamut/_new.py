@@ -16,8 +16,14 @@ import numpy as np
 from . import _lib
 from ._lib import GamutError, b, call, file_path
 from ._mesh import Mesh, _numbers, _unmasked
-from ._open import REASONS, _alone, _pointer
+from ._open import REASONS, _alone, _elsewhere, _pointer
 
+# What a name can be declared as whose value is numbers.
+_NUMBERS = ("input", "result", "field", "vector")
+_READ = "it is being written; close it, and gamut.open reads it"
+_NOT_YET = {**dict.fromkeys(("values", "reasons", "mesh", "names", "describe", "n_rows", "row_ids"), _READ),
+            "add_runs": "give the runs one at a time with add_run; many at once are columns, of a gamut/2 study with n_rows, "
+                        "or of gamut/1 in the earlier form of create"}
 _CODES = {word: code for code, word in enumerate(REASONS.tolist())}
 
 
@@ -77,6 +83,8 @@ def _label(what: str, given: Any) -> dict[str, Any]:
         return {"role": "categorical", "categories": ["false", "true"]}
     if isinstance(given, str):
         return {"role": given}
+    if not isinstance(given, Mapping):
+        raise TypeError(f"{what}: give the role of the label, or a mapping, as {{\"categories\": [\"a\", \"b\"]}}")
     return _entries(what, given)
 
 
@@ -101,6 +109,12 @@ def _constant(what: str, given: Any) -> dict[str, Any]:
     return out
 
 
+def _mesh_label(what: str, given: Any) -> dict[str, Any]:
+    if not isinstance(given, Mapping):
+        raise TypeError(f"{what}: give a mapping, as {{\"at\": \"cell\", \"categories\": [\"wall\", \"inlet\"]}}")
+    return _entries(what, given)
+
+
 def _axis(what: str, given: Any) -> dict[str, Any]:
     if isinstance(given, int) and not isinstance(given, bool):
         return {"length": given}
@@ -115,7 +129,7 @@ def _axis(what: str, given: Any) -> dict[str, Any]:
             raise GamutError("", f"{what}: coordinates are one list of numbers, not an array of shape "
                                  f"{out['coordinates'].shape}", what)
     elif "labels" in out and not isinstance(out["labels"], str) and \
-            any(isinstance(x, (int, float, np.number)) for x in np.asarray(out["labels"], dtype=object).flat):
+            any(isinstance(x, (int, float, np.number, list, tuple, np.ndarray)) for x in out["labels"]):
         raise GamutError("", f"{what}: an axis of numbers has units, as ([10.0, 20.0], \"Hz\")", what)
     return out
 
@@ -213,6 +227,9 @@ class Columns:
                 n_shapes = len(mesh) if isinstance(mesh, (list, tuple)) else ids.size if ids is not None else \
                     self._row_count() if rows is None else int(rows.max(initial=-1)) + 1
         sizes = [None, None, 0]
+        if varies == "mesh" and len(counts) != 3:
+            raise GamutError("", f"{name}: counts has three parts, the numbers of points, the numbers of cells and the length "
+                                 "of all their connectivity together")
         if varies == "mesh":
             sizes = [*(_whole("counts", c) for c in counts[:2]), int(counts[2])]
             if sizes[0].size != n_shapes or sizes[1].size != n_shapes:
@@ -225,7 +242,7 @@ class Columns:
         try:
             while first is not None:
                 points, own = _points(first)
-                self._call("gamut_writer_shape", first.n_points, points.shape[1], _lib.dtype_code(points),
+                self._call("gamut_writer_shape", b(first.units), first.n_points, points.shape[1], _lib.dtype_code(points),
                            _pointer(points), own[0], *_cells(first), own[1])
                 following = next(rest, None)
                 first = None if following is None else _mesh(following, name)
@@ -342,7 +359,106 @@ class Columns:
                        _pointer(codes), n)
 
 
-class NewStudy(Columns):
+class Runs:
+    """What adds a run at a time: a study of `gamut.create`, and a gamut/1 one open to add
+    runs."""
+
+    path: str
+    format: str
+    _turn: Any
+    _columns = False
+    _runs = 0
+    _declared: dict[str, str]                     # what each name was declared as
+
+    def _call(self, name: str, *args: Any) -> str:
+        raise NotImplementedError
+
+    @_alone
+    def add_run(self, values: Mapping[str, Any] | None = None, *, mesh: Any = None,
+                meshes: Mapping[str, Any] | None = None, row_id: int | None = None, shape_id: Any = None) -> int:
+        """Adds one run and returns its row ID.
+
+        `values` gives every input, result and label by name, in the units declared: a
+        number, an array for a result on a mesh or with axes, and text for a label.
+        For a result that the run does not have, give the reason: "not observed",
+        "failed", "withheld" or "unspecified".
+
+        `mesh` is the mesh of the run, a `gamut.Mesh` or a PyVista mesh, or `meshes` gives
+        each by name where the study has several. A declared result that is an
+        array on it is taken from there; other arrays are left out, with a
+        warning the first time. A mesh that is the same in every run is needed once.
+
+        In gamut/2, `row_id` numbers the run, 0, 1, 2 and so on unless given, and
+        `shape_id` names the shape that several runs have, so that it is stored once:
+        a number, or one by mesh name.
+
+        A run that is refused leaves nothing behind. gamut/1 has each run in its
+        file at once; gamut/2 keeps them in memory until `close`."""
+        if self._columns:
+            raise GamutError("", "this study is written by column; use add_quantity, or create it without n_rows")
+        if values is not None and not isinstance(values, Mapping):
+            raise TypeError(f"values gives each by its name, as {{\"angle\": 2.0}}, not {type(values).__name__}")
+        if meshes is not None and not isinstance(meshes, Mapping):
+            raise TypeError(f"meshes gives each by its name; give one mesh as mesh=, not meshes={type(meshes).__name__}")
+        if mesh is not None and meshes is not None:
+            raise GamutError("", "give mesh, or meshes by name, not both")
+        given = {None: mesh} if mesh is not None else dict(meshes or {})
+        ids = shape_id if isinstance(shape_id, Mapping) else {None: shape_id} if shape_id is not None else {}
+        for name in ids:
+            if name not in given and not (name is None and len(given) == 1):
+                raise GamutError("", "a shape_id goes with a mesh of the run" if name is None else
+                                     f"shape_id names {name}, which is not among the meshes of the run")
+        got = ctypes.c_int64()
+        self._call("gamut_writer_run")
+        try:
+            for name, value in (values or {}).items():
+                self._value(name, value)
+            for name, m in given.items():
+                self._mesh(name, _mesh(m, name or "mesh"), ids.get(name, ids.get(None)))
+            remark = self._call("gamut_writer_add", row_id is not None,
+                                0 if row_id is None else _lib.int64_value(row_id, "row_id"), ctypes.byref(got))
+        except BaseException:
+            self._call("gamut_writer_drop")
+            raise
+        self._runs += 1
+        if remark:
+            warnings.warn(f"{self.path}: {remark}", stacklevel=3)
+        return got.value
+
+    def _value(self, name: str, value: Any) -> None:
+        if isinstance(value, (bool, np.bool_)):
+            value = "true" if value else "false"
+        if isinstance(value, np.ndarray) and value.ndim == 0 and value.dtype.kind in "US":
+            value = value.item()
+        if isinstance(value, str):
+            self._call("gamut_writer_text", b(name), b(value))
+            return
+        # The core refuses a name that no number is given for.
+        a = _numbers(name, value, self.format) if self._declared.get(name) in _NUMBERS else np.zeros(1)
+        self._call("gamut_writer_value", b(name), _lib.dtype_code(a), a.ndim, _extents(a), _pointer(a))
+
+    def _mesh(self, name: str | None, m: Mesh, shape_id: Any) -> None:
+        points, ids = _points(m)
+        self._call("gamut_writer_mesh", b(name), b(m.units), m.n_points, points.shape[1], _lib.dtype_code(points),
+                   _pointer(points), ids[0], *_cells(m), ids[1], shape_id is not None,
+                   0 if shape_id is None else _lib.int64_value(shape_id, "shape_id"))
+        for where, data in (("node", m.point_data), ("cell", m.cell_data)):
+            for field in data:
+                args = [b(name), b(where), b(field)]
+                if field not in self._declared:
+                    a = np.zeros(1)               # named, for the core to say that it is left out
+                    self._call("gamut_writer_mesh_data", *args, _lib.dtype_code(a), 1, _extents(a), _pointer(a))
+                    continue
+                values = np.asarray(data[field])
+                if _is_text(values) or values.dtype == np.bool_:
+                    texts = _texts(field, values)
+                    self._call("gamut_writer_mesh_texts", *args, _lib.string_array(texts), len(texts))
+                    continue
+                a = _numbers(field, values, self.format)
+                self._call("gamut_writer_mesh_data", *args, _lib.dtype_code(a), a.ndim, _extents(a), _pointer(a))
+
+
+class NewStudy(Runs, Columns):
     """A study being written, of either format, from `gamut.create`. Use it in
     a `with` block, or call `close()`, which finishes the file.
 
@@ -354,9 +470,10 @@ class NewStudy(Columns):
         self.format = format
         self._turn = threading.RLock()
         self._runs = 0
+        self._refused = False
         self._columns = False
         self._varying: set[str] = set()           # meshes added with one for each row
-        self._declared: set[str] = set()
+        self._declared: dict[str, str] = {}       # what each name was declared as
         self._h: ctypes.c_void_p | None = None
         handle = ctypes.c_void_p()
         call("gamut_writer_new", file_path(path), b(format), ctypes.byref(handle))
@@ -388,7 +505,11 @@ class NewStudy(Columns):
         if path is not None:
             self._call("gamut_writer_move", file_path(path))
             self.path = os.fspath(path)
-        remark = self._call("gamut_writer_finish")
+        try:
+            remark = self._call("gamut_writer_finish")
+        except BaseException:
+            self._refused = True                  # its caller was told why there is no file
+            raise
         self._free()
         if remark:
             warnings.warn(remark, stacklevel=3)
@@ -426,9 +547,12 @@ class NewStudy(Columns):
             return
         runs, columns = self._runs, self._columns
         self._give_up()
-        if self.format == "gamut/2" and (runs or columns):
+        if self.format == "gamut/2" and (runs or columns) and not self._refused:
             warnings.warn(f"{self.path} was not written: its study was never closed. Use it in a with block, or call "
                           "close()", stacklevel=2)
+
+    def __getattr__(self, name: str) -> Any:
+        raise AttributeError(_elsewhere(self, name, _NOT_YET), name=name, obj=self)
 
     def __copy__(self) -> Any:
         raise TypeError("a study being written cannot be copied")
@@ -456,7 +580,7 @@ class NewStudy(Columns):
     def _declare(self, kind: str, name: str, entries: Mapping[str, Any]) -> None:
         with _Tree(entries) as tree:
             self._call("gamut_writer_declare", b(kind), b(name), tree)
-        self._declared.add(name)
+        self._declared[name] = kind
 
     def _set(self, key: str, value: Any) -> None:
         self._call("gamut_writer_set", b(key), b(value))
@@ -472,82 +596,28 @@ class NewStudy(Columns):
         with _Tree(entries) as tree:
             self._call("gamut_writer_note", tree)
 
-    # --- runs ------------------------------------------------------------------------
 
-    @_alone
-    def add_run(self, values: Mapping[str, Any] | None = None, *, mesh: Any = None,
-                meshes: Mapping[str, Any] | None = None, row_id: int | None = None, shape_id: Any = None) -> int:
-        """Adds one run and returns its row ID.
+class More(Runs):
+    """The runs of a gamut/1 study that `gamut.open` opened to add them, whose file is
+    `handle`."""
 
-        `values` gives every input, result and label by name, in the units declared: a
-        number, an array for a result on a mesh or with axes, and text for a label.
-        For a result that the run does not have, give the reason: "not observed",
-        "failed", "withheld" or "unspecified".
+    format = "gamut/1"
 
-        `mesh` is the mesh of the run, a `gamut.Mesh` or a PyVista mesh, or `meshes` gives
-        each by name where the study has several. A declared result that is an
-        array on it is taken from there; other arrays are left out, with a
-        warning the first time. A mesh that is the same in every run is needed once.
+    def __init__(self, handle: Any, path: Any, declared: dict[str, str]) -> None:
+        self.path, self._declared = os.fspath(path), declared
+        self._turn = threading.RLock()
+        self._h = ctypes.c_void_p()
+        call("gamut_writer_add_to", handle, file_path(path), ctypes.byref(self._h))
 
-        In gamut/2, `row_id` numbers the run, 0, 1, 2 and so on unless given, and
-        `shape_id` names the shape that several runs have, so that it is stored once:
-        a number, or one by mesh name.
+    def _call(self, name: str, *args: Any) -> str:
+        err = _lib._Error()
+        call(name, self._h, *args, err=err)
+        return err.message.decode("utf-8", "replace")
 
-        A run that is refused leaves nothing behind. gamut/1 has each run in its
-        file at once; gamut/2 keeps them in memory until `close`."""
-        if self._columns:
-            raise GamutError("", "this study is written by column; use add_quantity, or create it without n_rows")
-        if mesh is not None and meshes is not None:
-            raise GamutError("", "give mesh, or meshes by name, not both")
-        given = {None: mesh} if mesh is not None else dict(meshes or {})
-        ids = shape_id if isinstance(shape_id, Mapping) else {None: shape_id} if shape_id is not None else {}
-        for name in ids:
-            if name not in given and not (name is None and len(given) == 1):
-                raise GamutError("", "a shape_id goes with a mesh of the run" if name is None else
-                                     f"shape_id names {name}, which is not among the meshes of the run")
-        self._call("gamut_writer_run")
-        for name, value in (values or {}).items():
-            self._value(name, value)
-        for name, m in given.items():
-            self._mesh(name, _mesh(m, name or "mesh"), ids.get(name, ids.get(None)))
-        got = ctypes.c_int64()
-        remark = self._call("gamut_writer_add", row_id is not None,
-                            0 if row_id is None else _lib.int64_value(row_id, "row_id"), ctypes.byref(got))
-        self._runs += 1
-        if remark:
-            warnings.warn(f"{self.path}: {remark}", stacklevel=3)
-        return got.value
-
-    def _value(self, name: str, value: Any) -> None:
-        if isinstance(value, (bool, np.bool_)):
-            value = "true" if value else "false"
-        if isinstance(value, np.ndarray) and value.ndim == 0 and value.dtype.kind in "US":
-            value = value.item()
-        if isinstance(value, str):
-            self._call("gamut_writer_text", b(name), b(value))
-            return
-        a = _numbers(name, value) if name in self._declared else np.zeros(1)     # the core refuses its name
-        self._call("gamut_writer_value", b(name), _lib.dtype_code(a), a.ndim, _extents(a), _pointer(a))
-
-    def _mesh(self, name: str | None, m: Mesh, shape_id: Any) -> None:
-        points, ids = _points(m)
-        self._call("gamut_writer_mesh", b(name), m.n_points, points.shape[1], _lib.dtype_code(points), _pointer(points),
-                   ids[0], *_cells(m), ids[1], shape_id is not None,
-                   0 if shape_id is None else _lib.int64_value(shape_id, "shape_id"))
-        for where, data in (("node", m.point_data), ("cell", m.cell_data)):
-            for field in data:
-                args = [b(name), b(where), b(field)]
-                if field not in self._declared:
-                    a = np.zeros(1)               # named, for the core to say that it is left out
-                    self._call("gamut_writer_mesh_data", *args, _lib.dtype_code(a), 1, _extents(a), _pointer(a))
-                    continue
-                values = np.asarray(data[field])
-                if _is_text(values) or values.dtype == np.bool_:
-                    texts = _texts(field, values)
-                    self._call("gamut_writer_mesh_texts", *args, _lib.string_array(texts), len(texts))
-                    continue
-                a = _numbers(field, values)
-                self._call("gamut_writer_mesh_data", *args, _lib.dtype_code(a), a.ndim, _extents(a), _pointer(a))
+    def __del__(self) -> None:
+        h, self._h = getattr(self, "_h", None), None
+        if h:
+            _lib._lib.gamut_writer_free(h)
 
 
 class Added(Columns):
@@ -613,13 +683,15 @@ def new_study(path: Any, format: str, *, inputs: Any, results: Any, meshes: Any,
             study._set("compression", str(level))
         # Axes and meshes first: quantities name them.
         for kind, given, entries in (("axis", axes, _axis), ("mesh", meshes, _entries), ("label", labels, _label),
-                                     ("mesh_label", mesh_labels, _entries), ("input", inputs, _entries),
+                                     ("mesh_label", mesh_labels, _mesh_label), ("input", inputs, _entries),
                                      ("result", results, _entries), ("constant", constants, _constant)):
             if given is not None and not isinstance(given, Mapping):
                 raise TypeError(f"{kind}: give a mapping of names to declarations, not {type(given).__name__}")
             for name, value in (given or {}).items():
                 study._declare(kind, name, entries(name, value))
-        if notes:
+        if notes is not None:
+            if not isinstance(notes, Mapping):
+                raise TypeError(f"notes gives each by its key, as {{\"solver\": \"OpenFOAM\"}}, not {type(notes).__name__}")
             study._note(notes)
         if n_rows is not None or row_ids is not None:
             ids = None if row_ids is None else _whole("row_ids", row_ids)

@@ -621,28 +621,6 @@ class StudyView {
     if (!present) return std::nullopt;
     return std::string(buffer.data(), length);
   }
-  // The name for people of a support, axis, quantity, label or
-  // correspondence, when it has one.
-  std::optional<std::string> long_name(const std::string& name) const {
-    char shown[GAMUT_EXCHANGE_LONG_NAME_SIZE] = "";
-    size_t length = 0;
-    int present = 0;
-    gamut_error e{};
-    detail::check(gamut_exchange_long_name(s_, detail::text(name, "the name"), shown, sizeof shown, &length,
-                                              &present, &e), e);
-    return present ? std::optional<std::string>(std::string(shown, length)) : std::nullopt;
-  }
-  // What the object is, in words, if the producer says: a sign convention, a
-  // reference, a coordinate frame.
-  std::optional<std::string> description(const std::string& name) const {
-    char shown[GAMUT_EXCHANGE_DESCRIPTION_SIZE] = "";
-    size_t length = 0;
-    int present = 0;
-    gamut_error e{};
-    detail::check(gamut_exchange_description(s_, detail::text(name, "the name"), shown, sizeof shown, &length,
-                                              &present, &e), e);
-    return present ? std::optional<std::string>(std::string(shown, length)) : std::nullopt;
-  }
   // Whether every value has been checked.
   bool checked() const {
     int out = 0;
@@ -834,8 +812,8 @@ class StudyView {
                                                   out.points.data(), detail::count(out.points.size()), &e), e);
     return out;
   }
-  // Any support, to choose its reader: support, moving_support, catalog or
-  // position_field_support.
+  // Any support, to choose its reader: support, moving_support, catalog or, of one
+  // whose positions are fields, OpenStudy::mesh of gamut/study.hpp.
   SupportInfo support_info(const std::string& name) const {
     return support_at(find(GAMUT_EXCHANGE_SUPPORTS, name));
   }
@@ -886,16 +864,6 @@ class StudyView {
                                                     detail::count(out.points.size()), &e), e);
     detail::check(gamut_exchange_support_group(s_, index, &has_group, group, sizeof group, &e), e);
     if (has_group) out.group = group;
-    return out;
-  }
-  // The instance ID that each row named in `rows` has on a moving or
-  // changing support.
-  std::vector<int64_t> row_instances(const std::string& support, const std::vector<int64_t>& rows) const {
-    std::vector<int64_t> out(rows.size());
-    gamut_error e{};
-    detail::check(gamut_exchange_row_instances(s_, find(GAMUT_EXCHANGE_SUPPORTS, support), rows.data(),
-                                               detail::count(rows.size()), out.data(), detail::count(out.size()),
-                                               &e), e);
     return out;
   }
   // The instance each row named in `rows`, in that order, selects on a
