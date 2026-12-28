@@ -136,7 +136,8 @@ predictions, in the same crate
 | `study.add_results(results, revision, path)` | `study.add_results(&results, revision, path, &Adding::default(), &Options::new())?` |
 | `exchange.new_study(path)`, `study.add_quantity_in_parts(...)` | `Study::at(path, &Options::new())?`, `study.quantity(name, units).add_in_parts(parts)?` |
 | `exchange.open_study(path, check="all")` | `open_with(path, &Options::new().check_all())?` |
-| `study.geometry(name, row=7)` | `study.geometry(name, study.row_instances(name, &[7])?[0])?` |
+| `study.geometry(name, row=7)` | `study.row_geometry(name, 7)?` |
+| `study.add_position_field_support(name, units, site_ids, vector, reference=points)` | `study.add_position_field_support(name, &PositionFieldSupport { .. })?` |
 | `study.create(path, for_reader="3.0")` | `study.create_with(path, &Options::new().for_reader("3.0"))?` |
 | `exchange.repack(source, path)` | `repack(source, path, &[], &Options::new())?` |
 

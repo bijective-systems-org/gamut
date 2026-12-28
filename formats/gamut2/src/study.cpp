@@ -1087,7 +1087,7 @@ void check_second_status(const Study& study, const RowLabel& l) {
 // takes is allowed, and the catalog's order is its own. One rule for both
 // kinds; a fixed support has no catalog and names no group (check_support).
 void check_selecting_group(const Study& study, const Support& s) {
-  if (s.fixed() || !s.group) return;
+  if (!s.selecting() || !s.group) return;
   const std::string path = support_path(s.name);
   check_group(study, *s.group, path + ": the group", path);
   const RowLabel& l = *study.find_label(*s.group);
@@ -1251,7 +1251,12 @@ ExtentProduct QuantityShape::trailing(std::size_t from) const {
 }
 
 const char* support_kind_name(const Support& s) {
-  return s.changing() ? "changing" : s.moving() ? "moving" : "fixed";
+  switch (s.kind) {
+    case SupportKind::Changing: return "changing";
+    case SupportKind::Moving: return "moving";
+    case SupportKind::PositionFields: return "position-field";
+    default: return "fixed";
+  }
 }
 
 ChangingCounts changing_counts(const Support& s) {
@@ -1361,6 +1366,10 @@ void check_fixed(const Support& s, const std::string& what) {
   need(!s.moving(), "",
        quoted(s.name) + " is a moving support, each row selecting its sites' positions; " +
            what + " describes a fixed support only",
+       "");
+  need(!s.position_fields(), "",
+       quoted(s.name) + " is a position-field support, whose sites have other positions in each "
+           "row; " + what + " describes a fixed support only",
        "");
 }
 
@@ -1853,9 +1862,10 @@ void check_bound_layout(const Study& s, const char* rule) {
   }
   for (const Support& p : s.supports) {
     const std::string sp = support_path(p.name);
-    need(p.fixed(), rule,
+    need(!p.selecting(), rule,
          sp + " is a " + support_kind_name(p) +
-             " support; an operation has no rule selecting its geometry, so its supports are fixed",
+             " support; an operation has no rule selecting its geometry. Its supports are fixed, or "
+             "take their positions from fields that the operations take or give",
          sp);
     need(!p.site_ids.empty(), rule, sp + " has no site; an operation's support holds sites", sp);
     need(carried.count(p.name) != 0, rule,
@@ -1979,6 +1989,29 @@ void BindingCheck::finish() const {
            qp + " and the quantity it describes must both be results", qp);
     }
   }
+  // A shape is known before the operations run or it is not: its position
+  // fields are all inputs or all results, and no field is taken on a shape
+  // that is still to be computed.
+  for (const Support& s : layout_.supports) {
+    if (!s.position_fields()) continue;
+    const std::string sp = support_path(s.name);
+    const auto positions = position_components(layout_, s);
+    const std::size_t given = static_cast<std::size_t>(
+        std::count_if(positions.begin(), positions.begin() + static_cast<std::ptrdiff_t>(s.dimensions),
+                      [&](const Quantity* q) { return taken_.count(q->name) != 0; }));
+    need(given == 0 || given == s.dimensions, rule_,
+         sp + ": some of its position fields are inputs and some are results; they are all one or "
+              "the other",
+         sp);
+    if (given != 0) continue;
+    for (const Quantity& q : layout_.quantities) {
+      need(q.support != s.name || taken_.count(q.name) == 0, rule_,
+           quantity_path(q.name) + " is an input on " + quoted(s.name) +
+               ", whose positions are results. Give an input that is known before the shape on a "
+               "fixed support of its own",
+           quantity_path(q.name));
+    }
+  }
   for (const RowLabel& l : layout_.labels) {
     need(taken_.count(l.name) != 0, rule_, label_path(l.name) + " is an input no operation takes",
          label_path(l.name));
@@ -2068,13 +2101,27 @@ void check_support_declared(const Support& s) {
   check_name(s.name, path);
   check_units(s.units, path);
   if (s.group) {
-    need(!s.fixed(), "X2",
+    need(s.selecting(), "X2",
          path + " names a group but only a moving or changing support, whose rows select "
                 "instances, can do so",
          path);
     check_name(*s.group, path);
   }
-  if (s.moving()) {
+  need(s.position_fields() || (s.position_vector.empty() && !s.reference), "X2",
+       path + " is a " + support_kind_name(s) + " support and names no position fields", path);
+  if (s.position_fields()) {
+    check_dimensions(s.dimensions, path);
+    check_name(s.position_vector, path);
+    need(s.instance_ids.empty() && s.geometry.empty() && s.selectors.empty() &&
+             s.row_offsets.empty(),
+         "X2", path + " takes its positions from fields; it has no instances, selectors or offsets",
+         path);
+    if (s.reference) {
+      check_site_counts(s.site_ids.size(), s.points.size(), path, s.dimensions);
+    } else {
+      need(s.points.empty(), "X5", path + " holds points and declares no reference shape", path);
+    }
+  } else if (s.moving()) {
     need(s.geometry.empty() && s.row_offsets.empty(), "X2",
          path + " has stable sites and cannot have geometry or row offsets", path);
     check_moving_counts(moving_counts(s), path);
@@ -2097,7 +2144,7 @@ void check_support_declared(const Support& s) {
 void check_support_index(const Support& s) {
   const std::string path = support_path(s.name);
   if (s.changing()) check_geometry(s, path);
-  if (!s.fixed()) {
+  if (s.selecting()) {
     check_nonnegative(s.instance_ids, path + ": instance ID", path);
     check_unique(s.instance_ids, "instance ID", path);
   }
@@ -2545,6 +2592,38 @@ void check_components(const Study& study, const Quantity* pending) {
   if (pending) check(*pending);
 }
 
+std::array<const Quantity*, kMaxDimensions> position_components(const Study& study,
+                                                                const Support& s) {
+  const std::string path = support_path(s.name);
+  std::array<const Quantity*, kMaxDimensions> found = {};
+  for (const Quantity& q : study.quantities) {
+    if (q.component.vector != s.position_vector) continue;
+    const std::string qp = quantity_path(q.name);
+    need(q.association == Association::Node && q.support == s.name && q.axes.empty(), "X3",
+         qp + " is a component of " + quoted(s.position_vector) + ", the positions of " +
+             quoted(s.name) + "; it needs one value per row and site of that support",
+         qp);
+    need(q.values.dtype() != DType::Int64, "X4",
+         qp + " holds int64 values; positions are float32 or float64", qp);
+    need(q.relation.empty(), "X2",
+         qp + " describes another result, so it is no position of " + quoted(s.name), qp);
+    need(q.units == s.units, "X9",
+         qp + " is in " + quoted(q.units) + " and " + path + " in " + quoted(s.units) +
+             "; positions have the support's units",
+         qp);
+    // check_components decided that the direction is one of the support's.
+    found[component_position(study, q)] = &q;
+  }
+  for (std::size_t k = 0; k < s.dimensions; ++k) {
+    need(found[k] != nullptr, "X3",
+         path + " takes its positions from the vector " + quoted(s.position_vector) +
+             ", which has no component along " + quoted(kComponentAxes[k]) +
+             "; a direction that never changes is given too",
+         path);
+  }
+  return found;
+}
+
 void set_component(Study& study, const std::string& quantity, Component component) {
   need(!study.attribution, "P7",
        "a prediction holds the quantities its attribution fixes; they declare no vector "
@@ -2989,6 +3068,9 @@ void check_declarations(const Study& study) {
   for (const Quantity& q : study.quantities) check_relation_declared(study, q);
   // Likewise each vector's components, in one pass over the quantities.
   check_components(study);
+  for (const Support& s : study.supports) {
+    if (s.position_fields()) position_components(study, s);
+  }
   check_attribution(study);
 }
 
@@ -3065,6 +3147,13 @@ void check_unmarked_counts(const MovingCounts& c, const std::string& path) {
        path);
 }
 
+void check_unmarked_kind(const Support& s) {
+  need(!s.position_fields(), "X2",
+       support_path(s.name) + " takes its positions from fields, which gamut/2 has from version 3.1 "
+                              "on",
+       support_path(s.name));
+}
+
 void check_unmarked(const Study& study) {
   const Metadata& m = study.metadata;
   need(!m.version_id && m.ancestors.empty() && !m.computed_from && m.trained_on.empty(), "X2",
@@ -3084,6 +3173,7 @@ void check_unmarked(const Study& study) {
   for (const Support& s : study.supports) {
     const std::string path = support_path(s.name);
     display(s.display, path);
+    check_unmarked_kind(s);
     if (s.changing()) {
       check_unmarked_counts(changing_counts(s), path);
       continue;
@@ -3145,7 +3235,7 @@ void check_replacement_rows(const Study& study, std::uint64_t rows) {
   need(study.labels.empty(), "",
        "set the rows before adding any row labels, which give a code for each row", "row");
   for (const Support& s : study.supports) {
-    if (!s.fixed()) {
+    if (s.selecting()) {
       throw Error("", "set the rows before adding " + quoted(s.name) +
                           ", which selects an instance for each row",
                   "row");

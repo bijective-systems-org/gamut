@@ -174,6 +174,9 @@ class StoredStudy : public std::enable_shared_from_this<StoredStudy> {
     std::vector<bool> instances, instance_cells;
   };
 
+  // Records the failure being handled at the object `path` names.
+  void fail_named(const std::string& path);
+
   Study raw_;
   std::map<std::string, Array<std::int64_t>> positions_;
   bool all_ = false;

@@ -259,7 +259,7 @@ Study compose_revision(const Study& base, const Study& batch, std::int64_t revis
   for (const Support& s : base.supports) {
     const Support& in = *batch.find_support(s.name);
     const SupportPlan& plan = plans[s.name] = plan_support(s, in, batch.rows.size(), index);
-    if (!s.fixed()) counts[s.name] = planned_counts(s, in, plan, rows);
+    if (s.selecting()) counts[s.name] = planned_counts(s, in, plan, rows);
   }
   // Each mesh label is on a support planned above, its codes compared
   // through that plan's maps; the planned counts above already price the

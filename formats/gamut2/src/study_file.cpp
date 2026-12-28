@@ -98,6 +98,10 @@ const char kWithRespectToAttr[] = "gamut_with_respect_to";
 const char kVectorAttr[] = "gamut_vector";
 const char kComponentAttr[] = "gamut_component";
 const char kRoundBitsAttr[] = "gamut_round_bits";
+// A position-field support: the vector whose components are its positions,
+// and the directions they have, joined by kNameSeparator.
+const char kPositionVectorAttr[] = "gamut_position_vector";
+const char kDirectionsAttr[] = "gamut_directions";
 // The study's generalisation group, at the root: the name of a group label.
 const char kGeneralisationGroupAttr[] = "generalisation_group";
 const char kFromAttr[] = "gamut_from";
@@ -131,6 +135,8 @@ const char kRow[] = "row";
 const char* const kCoordinateDims[kMaxDimensions] = {"gamut_x", "gamut_xy", "gamut_xyz"};
 const char kEndDim[] = "gamut_end";
 const char kPointsPrefix[] = "gamut_points_";
+// The reference shape of a position-field support, stored as points are.
+const char kReferencePrefix[] = "gamut_reference_";
 const char kPairsPrefix[] = "gamut_pairs_";
 // A quantity's reason plane, present only when a value is missing.
 const char kReasonPrefix[] = "gamut_reason_";
@@ -176,6 +182,7 @@ const char kSupportKind[] = "support";
 const char kPointsKind[] = "points";
 const char kChangingKind[] = "changing";
 const char kMovingKind[] = "moving";
+const char kPositionFieldsKind[] = "position_fields";
 const char kInstancesKind[] = "instances";
 const char kIdsKind[] = "ids";
 const char kGeometryKind[] = "geometry";
@@ -255,6 +262,7 @@ void check_text(const RawAttr& a, const std::string& subject, const std::string&
 
 std::string at_root(const std::string& name) { return "/" + name; }
 std::string points_of(const std::string& support) { return kPointsPrefix + support; }
+std::string reference_of(const std::string& support) { return kReferencePrefix + support; }
 std::string pairs_of(const std::string& correspondence) { return kPairsPrefix + correspondence; }
 std::string reasons_of(const std::string& quantity) { return kReasonPrefix + quantity; }
 std::string ids_of(const std::string& support) { return kIdsPrefix + support; }
@@ -291,6 +299,10 @@ std::string scale_of(const Dimension& d) {
     case DimensionRole::Cells: return cells_of(d.name);
     default: return d.name;
   }
+}
+// "x", "x/y" or "x/y/z".
+std::string directions_of(std::size_t dimensions) {
+  return join_names({kComponentAxes, kComponentAxes + dimensions});
 }
 bool any_changing(const std::vector<Support>& supports) {
   return std::any_of(supports.begin(), supports.end(),
@@ -582,9 +594,18 @@ void write_support(File& f, const Support& s) {
     return;
   }
   write_coordinate(f, s.name, s.site_ids);
-  f.write_attr(at_root(s.name), kKindAttr, text(kSupportKind));
+  f.write_attr(at_root(s.name), kKindAttr,
+               text(s.position_fields() ? kPositionFieldsKind : kSupportKind));
+  if (s.position_fields()) {
+    f.write_attr(at_root(s.name), kPositionVectorAttr, text(s.position_vector));
+    f.write_attr(at_root(s.name), kDirectionsAttr, text(directions_of(s.dimensions)));
+    if (!s.reference) {
+      if (s.cells) write_cells(f, s);
+      return;
+    }
+  }
   // The units belong to the coordinates, not to the site IDs.
-  const std::string points = points_of(s.name);
+  const std::string points = s.position_fields() ? reference_of(s.name) : points_of(s.name);
   write_array(f, points, DType::Float64, {extent(s.site_ids.size()), extent(s.dimensions)},
               s.points, {s.name, coordinates_of(s)});
   f.write_attr(at_root(points), kKindAttr, text(kPointsKind));
@@ -597,7 +618,9 @@ void write_supports(File& f, const std::vector<Support>& supports) {
   // without sites, and none for another width; a two-coordinate support
   // keeps gamut_xy exactly as before.
   bool used[kMaxDimensions] = {};
-  for (const Support& sup : supports) used[sup.dimensions - 1] = true;
+  for (const Support& sup : supports) {
+    if (!sup.position_fields() || sup.reference) used[sup.dimensions - 1] = true;
+  }
   for (std::size_t w = 0; w < kMaxDimensions; ++w) {
     if (used[w]) f.make_scale(at_root(kCoordinateDims[w]), extent(w + 1), false);
   }
@@ -1066,6 +1089,8 @@ class Reader {
   Metadata read_metadata(const Attrs& root) const;
   Array<std::int64_t> read_rows();
   Support read_support(const std::string& name, const std::vector<RawAttr>& raw);
+  // A position-field support. Its units are those of its fields, read later.
+  Support read_position_fields(const std::string& name, const std::vector<RawAttr>& raw);
   // The cells of the fixed or moving support `s`, whose cell IDs the file holds: all
   // six parts claimed (X2), each decided by its marking, type, rank,
   // storage, extents and scales, and their lengths by the core (X11, X14),
@@ -1863,6 +1888,49 @@ Support Reader::read_support(const std::string& name, const std::vector<RawAttr>
   s.points = array<double>(points, point_info, DType::Float64, subject);
   // The cell IDs mark a collection; any other part without them stays
   // unclaimed and is refused as unknown (X2).
+  if (unclaimed_.count(cells_of(name)) == 1) read_cells(s, subject);
+  return s;
+}
+
+Support Reader::read_position_fields(const std::string& name, const std::vector<RawAttr>& raw) {
+  const std::string subject = support_path(name);
+  need(is_marked(), "X2",
+       subject + " takes its positions from fields, which an unmarked gamut/2 file does not", subject);
+  const Attrs attrs = checked(name, raw,
+                              {{kKindAttr, AttrKind::Text}, {kPositionVectorAttr, AttrKind::Text},
+                               {kDirectionsAttr, AttrKind::Text}},
+                              subject);
+  Support s;
+  s.name = name;
+  s.kind = SupportKind::PositionFields;
+  s.display = display_of(attrs);
+  const auto vector = attrs.find(kPositionVectorAttr), directions = attrs.find(kDirectionsAttr);
+  need(vector != attrs.end() && directions != attrs.end(), "X2",
+       subject + " needs both " + kPositionVectorAttr + " and " + kDirectionsAttr, subject);
+  s.position_vector = vector->second.as_text();
+  s.dimensions = 1;
+  while (s.dimensions < kMaxDimensions && directions_of(s.dimensions) != directions->second.as_text()) {
+    ++s.dimensions;
+  }
+  need(directions_of(s.dimensions) == directions->second.as_text(), "X2",
+       subject + ": " + kDirectionsAttr + " is " + quoted(directions->second.as_text()) +
+           "; it is \"x\", \"x/y\" or \"x/y/z\"",
+       subject);
+  const DsetInfo info = values(name, H5T_STD_I64LE, 1, subject);
+  check_coordinate(name, info, attrs, subject);
+  s.site_ids = array<std::int64_t>(name, info, DType::Int64, subject);
+  const std::string points = reference_of(name);
+  if (unclaimed_.count(points) == 1) {
+    std::size_t width = 0;
+    const DsetInfo point_info =
+        points_part(points, {name}, {info.shape[0]}, "sites", subject, s.units, width);
+    need(width == s.dimensions, "X5",
+         subject + " has the directions " + directions->second.as_text() +
+             " and a reference shape with " + std::to_string(width) + " coordinates per site",
+         subject);
+    s.points = array<double>(points, point_info, DType::Float64, subject);
+    s.reference = true;
+  }
   if (unclaimed_.count(cells_of(name)) == 1) read_cells(s, subject);
   return s;
 }
@@ -2773,7 +2841,10 @@ std::vector<Support> Reader::read_supports(const std::vector<Named>& supports, s
          "the supports");
     coordinate_scales_[key] = w;
   }
-  need(!coordinate_scales_.empty(), "X2",
+  const bool shapes = std::any_of(supports.begin(), supports.end(), [&](const Named& s) {
+    return s.kind != kPositionFieldsKind || unclaimed_.count(reference_of(s.name)) == 1;
+  });
+  need(!shapes || !coordinate_scales_.empty(), "X2",
        "the supports need the coordinate dimension of their width, " + coordinate_dims_text() +
            ", which the file does not hold",
        "the supports");
@@ -2788,6 +2859,7 @@ std::vector<Support> Reader::read_supports(const std::vector<Named>& supports, s
   for (const Named& s : supports) {
     out.push_back(s.kind == kChangingKind ? read_changing_support(s.name, s.raw, rows)
                   : s.kind == kMovingKind ? read_moving_support(s.name, s.raw, rows)
+                  : s.kind == kPositionFieldsKind ? read_position_fields(s.name, s.raw)
                                           : read_support(s.name, s.raw));
   }
   // One coordinate dimension per width in use, and none for a width no
@@ -2856,7 +2928,8 @@ Study Reader::read_layout(const Attrs& root) {
 
   std::vector<Named> supports, axes, quantities, correspondences, labels, mesh_labels;
   for (Named& n : named_objects()) {
-    if (n.kind == kSupportKind || n.kind == kChangingKind || n.kind == kMovingKind) {
+    if (n.kind == kSupportKind || n.kind == kChangingKind || n.kind == kMovingKind ||
+        n.kind == kPositionFieldsKind) {
       supports.push_back(std::move(n));
     } else if (n.kind == kCoordinatesKind || n.kind == kLabelsKind ||
                n.kind == kIndexKind) {
@@ -2892,6 +2965,18 @@ Study Reader::read_layout(const Attrs& root) {
   for (const Named& a : axes) study.axes.push_back(read_axis(a.name, a.kind, a.raw));
   for (const Named& q : quantities) {
     study.quantities.push_back(read_quantity(q.name, q.kind, q.raw, study));
+  }
+  // Without a reference shape, a position-field support is in the units of
+  // its fields. Validation finds a missing one, and units that differ.
+  for (Support& s : study.supports) {
+    if (!s.position_fields() || s.reference) continue;
+    for (const Quantity& q : study.quantities) {
+      if (q.component.vector == s.position_vector && q.support == s.name) s.units = q.units;
+    }
+    need(!s.units.empty(), "X3",
+         support_path(s.name) + " takes its positions from the vector " + quoted(s.position_vector) +
+             ", and no field on it is a component of that vector",
+         support_path(s.name));
   }
   if (!correspondences.empty()) {
     claim(kEndDim, "the correspondences");
@@ -3088,6 +3173,17 @@ void write_fresh(const Study& study, const std::string& path, const WriteOptions
 }
 
 void finish_spooled(const Study& study, File& f) { write_layout(f, study, kLatest); }
+
+bool holds_part_of(const std::string& dataset, const std::string& name) {
+  if (dataset == name) return true;
+  for (const char* part :
+       {kPointsPrefix, kReferencePrefix, kPairsPrefix, kReasonPrefix, kIdsPrefix, kGeometryPrefix,
+        kSelectorPrefix, kOffsetsPrefix, kInstancesPrefix, kCellsPrefix, kCellTypesPrefix,
+        kCellOffsetsPrefix, kCellNodesPrefix, kCellGeometryPrefix, kCellStartsPrefix, kTablePrefix}) {
+    if (dataset == part + name) return true;
+  }
+  return false;
+}
 
 Study read_study(const std::string& path, const ReadOptions& options) {
   return exchange_rules([&] { return Reader(path, options).read(); });

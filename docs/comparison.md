@@ -94,7 +94,7 @@ Version 1 leaves out polyhedral cells (export them decomposed), declared
 tensors (store their components) and fields as model inputs. The
 [specification](reference/specification.md#18-additions-planned-within-version-1) lists
 what is planned within version 1. A `gamut/2` model contract can take
-fields on a fixed support as inputs. All bindings return values in the
+fields as inputs, and can take or compute the shape of a mesh. All bindings return values in the
 stored units. Applications handle conversions.
 
 ## Moving between them

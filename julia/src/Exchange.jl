@@ -7,7 +7,7 @@ predictions, over the core the rest of the package uses for `gamut/1`.
 
 It converts types and positions, nothing more: every rule is the core's.
 Values keep the element type they are given, `Float64`, `Float32` or
-`Int64`; nothing is converted. Arrays have the logical axes in order, as
+`Int64`; nothing is converted, except by `new_runs`, which says how. Arrays have the logical axes in order, as
 `describe` reports them: rows, then sites or cells, then fixed
 axes, so `values[row, site, k]`. On a changing support one packed sample
 dimension replaces the rows and the sites or cells, so `values[sample, k]`.
@@ -53,7 +53,7 @@ const ROLES = Dict(1 => "row", 2 => "sites", 3 => "axis", 4 => "samples", 5 => "
                    6 => "cell_samples")
 const ROLE_CODES = Dict(v => k for (k, v) in ROLES)
 const AXIS_KINDS = Dict(1 => "coordinates", 2 => "labels", 3 => "index")
-const SUPPORT_KINDS = Dict(1 => "fixed", 2 => "changing", 3 => "moving")
+const SUPPORT_KINDS = Dict(1 => "fixed", 2 => "changing", 3 => "moving", 4 => "position_fields")
 const TYPES = Dict(4 => Int64, 5 => Float32, 6 => Float64)
 const CODE_TYPES = Dict(3 => Int32, 4 => Int64)      # a label's code width: GAMUT_INT32, GAMUT_INT64
 const ROW_VALUES, SITE_VALUES, CELL_VALUES = 1, 2, 3
@@ -635,6 +635,30 @@ function add_support!(s::Study, name, units, site_ids, points)
     ids = ids_of(site_ids, "$name site IDs")
     p = site_points(name, ids, points)
     @call gamut_exchange_add_support_nd (Ptr{Cvoid}, Cstring, Cstring, Int64, Ptr{Int64}, Int64, Ptr{Float64}, Int64) s cs(name) cs(units) size(points, 2) ids length(ids) p length(p)
+    return nothing
+end
+
+"""
+    add_position_field_support!(study, name, units, site_ids, vector; dimensions=nothing, reference=nothing)
+
+A support whose positions differ from row to row and are fields: for a shape
+that a model computes or takes, or one measured with an uncertainty. Then add
+one field per direction, `rows × sites` in `units`, and name each with
+`set_component!(study, field, vector, "x")`. A standard deviation or quantile of
+such a field (`set_relation!`) says how certain the position is. `reference`,
+sites × dimensions, is a shape to compare with, such as the design. No row has
+it as its geometry. Without one, give `dimensions`.
+"""
+function add_position_field_support!(s::Study, name, units, site_ids, vector; dimensions=nothing, reference=nothing)
+    ids = ids_of(site_ids, "$name site IDs")
+    p = reference === nothing ? nothing : site_points(name, ids, reference)
+    if reference === nothing
+        dimensions === nothing && throw(GamutError("", "$name: give dimensions, 1, 2 or 3, or a reference shape"))
+    elseif !(dimensions in (nothing, size(reference, 2)))
+        throw(GamutError("", "$name: dimensions is $dimensions and the reference has $(size(reference, 2)) coordinates per site"))
+    end
+    width = int64(reference === nothing ? dimensions : size(reference, 2), "dimensions")
+    @call gamut_exchange_add_position_field_support (Ptr{Cvoid}, Cstring, Cstring, Int64, Ptr{Int64}, Int64, Ptr{Float64}, Int64, Cstring) s cs(name) cs(units) width ids length(ids) something(p, C_NULL) (p === nothing ? 0 : length(p)) cs(vector)
     return nothing
 end
 
@@ -1345,7 +1369,8 @@ end
 
 `(units, site_ids, points)` of a fixed support, points sites × dimensions.
 `support_info` names the kind of any support: read a moving one with
-`moving_support`, a changing one with `catalog`.
+`moving_support`, a changing one with `catalog`, and one whose positions are
+fields with `position_field_support`.
 """
 function support(s::Study, name)
     i = find(s, SUPPORTS, name)
@@ -1372,8 +1397,8 @@ end
     support_info(study, name)
 
 `(kind, units, instances, sites, samples, dimensions)` of any support:
-kind "fixed", "moving" or "changing", its stored instances (none on a
-fixed support) and site IDs, the sites its rows select in all (on a
+kind "fixed", "moving", "changing" or "position_fields", its stored instances
+(on a moving or changing support alone) and site IDs, the sites its rows select in all (on a
 changing support alone), and the coordinates per site.
 """
 support_info(s::Study, name) = support_at(s, find(s, SUPPORTS, name))
@@ -1410,17 +1435,48 @@ function moving_support(s::Study, name)
 end
 
 """
+    position_field_support(study, name)
+
+`(units, dimensions, vector, site_ids, reference)` of a support whose positions
+are the components of `vector`. `reference`, sites × dimensions, is a shape to
+compare with and no row's geometry, or `nothing`. `geometry(study, name;
+row=...)` gives the shape of a row.
+"""
+function position_field_support(s::Study, name)
+    i = find(s, SUPPORTS, name)
+    about = support_at(s, i)
+    has, vector = Ref{Cint}(0), zeros(UInt8, NAME_SIZE)
+    # The core refuses any other kind before buffers are sized for it.
+    @call gamut_exchange_position_field_support (Ptr{Cvoid}, Int64, Int64, Ptr{UInt8}, Csize_t, Ptr{Int64}, Int64, Ref{Cint}, Ptr{Float64}, Int64) s i about.dimensions vector NAME_SIZE C_NULL 0 has C_NULL 0
+    sites, points = Vector{Int64}(undef, about.sites), Vector{Float64}(undef, has[] == 0 ? 0 : about.sites * about.dimensions)
+    @call gamut_exchange_position_field_support (Ptr{Cvoid}, Int64, Int64, Ptr{UInt8}, Csize_t, Ptr{Int64}, Int64, Ref{Cint}, Ptr{Float64}, Int64) s i about.dimensions C_NULL 0 sites length(sites) has (has[] == 0 ? C_NULL : points) length(points)
+    return (units=about.units, dimensions=about.dimensions, vector=from_buffer(vector), site_ids=sites,
+            reference=has[] == 0 ? nothing : GamutFile.from_c_order(points, [about.sites, about.dimensions]))
+end
+
+"""
     geometry(study, name; row=nothing, instance=nothing)
 
 `(instance, site_ids, points, cells)`: the sites, points (sites × dimensions)
 and cells of a support that one row has, or of one instance of its catalog,
-read alone. A fixed support takes neither and has instance `nothing`. `cells`
+read alone. A fixed support takes neither and has instance `nothing`. Where the
+positions are fields, give the row; one with a missing position is refused. `cells`
 is `(ids, types, offsets, node_ids)` with offsets from 0, or `nothing`.
 """
 function geometry(s::Study, name; row=nothing, instance=nothing)
     i = find(s, SUPPORTS, name)
     about = support_at(s, i)
     at = Ref{Int64}(0)
+    if about.kind == "position_fields"
+        row !== nothing && instance === nothing ||
+            throw(GamutError("", "$name takes its positions from fields and has no instances: give a row"))
+        ids, points = Vector{Int64}(undef, about.sites), Vector{Float64}(undef, about.sites * about.dimensions)
+        # The site IDs alone: a damaged reference shape is none of the row's.
+        @call gamut_exchange_position_field_support (Ptr{Cvoid}, Int64, Int64, Ptr{UInt8}, Csize_t, Ptr{Int64}, Int64, Ptr{Cint}, Ptr{Float64}, Int64) s i about.dimensions C_NULL 0 ids length(ids) C_NULL C_NULL 0
+        @call gamut_exchange_row_positions (Ptr{Cvoid}, Int64, Int64, Int64, Ptr{Float64}, Int64) s i int64(row, "row") about.dimensions points length(points)
+        return (instance=nothing, site_ids=ids, points=GamutFile.from_c_order(points, [about.sites, about.dimensions]),
+                cells=cells(s, name))
+    end
     if about.kind == "fixed"
         instance === row === nothing ||
             throw(GamutError("", "$name is a fixed support, the same for every row: give neither a row nor an instance"))
@@ -1438,12 +1494,12 @@ function geometry(s::Study, name; row=nothing, instance=nothing)
         @call gamut_exchange_changing_cell_info (Ptr{Cvoid}, Int64, Ref{Cint}, Ptr{Int64}, Ptr{Int64}, Ptr{Int64}) s i has C_NULL C_NULL C_NULL
     end
     ids, points = Vector{Int64}(undef, sites[]), Vector{Float64}(undef, sites[] * about.dimensions)
-    cells = (ids=Vector{Int64}(undef, n[]), types=Vector{UInt8}(undef, n[]), offsets=zeros(Int64, n[] + 1),
-             node_ids=Vector{Int64}(undef, refs[]))
-    @call gamut_exchange_instance (Ptr{Cvoid}, Int64, Int64, Int64, Ptr{Int64}, Int64, Ptr{Float64}, Int64, Ptr{Int64}, Ptr{UInt8}, Int64, Ptr{Int64}, Int64, Ptr{Int64}, Int64) s i at[] about.dimensions ids length(ids) points length(points) cells.ids cells.types n[] cells.offsets n[]+1 cells.node_ids refs[]
+    own = (ids=Vector{Int64}(undef, n[]), types=Vector{UInt8}(undef, n[]), offsets=zeros(Int64, n[] + 1),
+           node_ids=Vector{Int64}(undef, refs[]))
+    @call gamut_exchange_instance (Ptr{Cvoid}, Int64, Int64, Int64, Ptr{Int64}, Int64, Ptr{Float64}, Int64, Ptr{Int64}, Ptr{UInt8}, Int64, Ptr{Int64}, Int64, Ptr{Int64}, Int64) s i at[] about.dimensions ids length(ids) points length(points) own.ids own.types n[] own.offsets n[]+1 own.node_ids refs[]
     return (instance=about.kind == "fixed" ? nothing : at[], site_ids=ids,
             points=GamutFile.from_c_order(points, [sites[], about.dimensions]),
-            cells=has[] == 0 ? nothing : cells)
+            cells=has[] == 0 ? nothing : own)
 end
 
 """
@@ -1480,7 +1536,7 @@ function selection(s::Study, support, rows)
     return (instance_ids=ids, row_offsets=offsets)
 end
 
-"""    cells(study, support)    `(ids, types, offsets, node_ids)` of a fixed or moving support's cells, or `nothing`."""
+"""    cells(study, support)    `(ids, types, offsets, node_ids)` of the cells of a support that is not changing, or `nothing`."""
 function cells(s::Study, name)
     i = find(s, SUPPORTS, name)
     n, refs = Ref{Int64}(0), Ref{Int64}(0)
@@ -1817,5 +1873,245 @@ function publish(r::Request, rows, answers, path::AbstractString; for_reader=not
     end
     return notice(err)
 end
+
+# --- a short way to a first study -----------------------------------------------
+
+const REASON_TEXTS = Dict("not observed" => NOT_OBSERVED, "failed" => FAILED, "withheld" => WITHHELD,
+                          "unspecified" => UNSPECIFIED)
+const GIVE_REASON = "For a result that this run does not have, give the reason, such as \"failed\". For a field " *
+                    "that misses some values only, build the study with new_study"
+
+"""Runs collected in memory and written as one gamut/2 study (`new_runs`)."""
+struct Runs
+    inputs::Vector{Pair{String,Dict{String,Any}}}
+    results::Vector{Pair{String,Dict{String,Any}}}
+    supports::Vector{Pair{String,NamedTuple}}
+    rows::Vector{Dict{String,Any}}
+end
+
+run_refusal(message) = throw(GamutError("", message))
+
+# The values of `given`, a named tuple or a Dict, by name.
+function run_names(what, given)
+    given isa Union{NamedTuple,AbstractDict} || run_refusal("$what: a named tuple or a Dict is needed")
+    named = Dict{String,Any}()
+    for (k, v) in pairs(given)
+        haskey(named, String(k)) && run_refusal("$what: $k is given twice")   # :cl and "cl"
+        named[String(k)] = v
+    end
+    return named
+end
+
+# Whole numbers as Int64.
+function run_whole(what, value)
+    value isa AbstractVector && all(x -> x isa Real && !(x isa Bool) && isinteger(x), value) ||
+        run_refusal("$what: a vector of whole numbers is needed")
+    return Vector{Int64}(value)
+end
+
+# The declaration of `what`: its units alone, or named values with no name unknown.
+function run_parts(what, given, required, optional)
+    given isa AbstractString && (given = (units=given,))
+    given isa Union{NamedTuple,AbstractDict} || run_refusal("$what: give its units, or named values with units")
+    parts = run_names(what, given)
+    for k in sort!(collect(keys(parts)))
+        k in required || k in optional || run_refusal("$what: $k is none of $(join((required..., optional...), ", "))")
+    end
+    for k in required
+        haskey(parts, k) || run_refusal("$what: $k is missing")
+    end
+    return parts
+end
+
+# A copy of `value` as Float32 if it is that, or as Float64 without loss.
+function run_numbers(what, value)
+    each = value isa AbstractArray ? value : (value,)
+    for x in each
+        ismissing(x) && run_refusal("$what holds a missing value. $GIVE_REASON")
+        x isa Real && !(x isa Bool) || run_refusal("$what: numbers are needed, not $(typeof(x))")
+        x isa Union{Float64,Float32,Float16} || (abs(big(x)) <= big(2)^53 && Float64(x) == x) ||
+            run_refusal("$what: $x may not fit Float64. add_typed_quantity! stores Int64")
+    end
+    T = eltype(each) <: Union{Float32,Float16} || value isa Union{Float32,Float16} ? Float32 : Float64
+    return value isa AbstractArray ? Array{T}(value) : T(value)
+end
+
+"""
+    new_runs(; inputs, results, supports=(;))
+
+A short way to a study of a few runs: declare what each run has, add the runs
+one at a time, then write them.
+
+    runs = new_runs(inputs=(angle="degree",), results=(cl="1",))
+    add_run!(runs, (angle=2.0, cl=0.22))
+    create(runs, "sweep.gamut")
+
+- `inputs`: what sets a run apart, by its units, or as named values `units`,
+  `role` ("design" unless given, "condition" or "time") and both or neither of
+  `lower` and `upper`.
+- `results`: one number per run, by its units. For one number per point of a mesh,
+  `units`, `support` and `at`, "site" (the default) or "cell".
+- `supports`: point sets and meshes that are the same in every run, each with
+  `units`, `points` (sites × dimensions) and optional `cells`, the tuple `(types,
+  offsets, connectivity)` that `GamutFile.set_mesh!` takes, counted from 0.
+
+Each is a named tuple or a `Dict`. Rows, sites and cells get the IDs 0, 1, 2 and so
+on. Values are stored as `Float64`, or `Float32` where every run gave that. The runs
+are kept in memory until `create`. `study(runs)` gives the study behind them, for
+what is not covered here.
+"""
+function new_runs(; inputs, results, supports=(;))
+    r = Runs([], [], [], [])
+    foreach(run_names, ("the inputs", "the results", "the supports"), (inputs, results, supports))
+    for (name, d) in pairs(supports)
+        what = "support $name"
+        d = run_parts(what, d, ("units", "points"), ("cells",))
+        d["points"] isa AbstractMatrix || run_refusal("$what: points are sites × dimensions")
+        points = Matrix{Float64}(run_numbers("$what points", d["points"]))
+        cells = get(d, "cells", nothing)
+        if cells !== nothing
+            cells isa Tuple && length(cells) == 3 ||
+                run_refusal("$what: cells are the tuple (types, offsets, connectivity)")
+            types, offsets, connectivity = run_whole.("$what cells", cells)
+            all(x -> 0 <= x <= 255, types) || run_refusal("$what: a cell type is a VTK type from 0 to 255")
+            cells = (Vector{UInt8}(types), offsets, connectivity)
+        end
+        push!(r.supports, String(name) => (units=d["units"], points=points, cells=cells))
+    end
+    for (name, d) in pairs(inputs)
+        d = run_parts("input $name", d, ("units",), ("role", "lower", "upper"))
+        get!(d, "role", "design") isa AbstractString ||
+            run_refusal("input $name: the role is \"design\", \"condition\" or \"time\", not $(repr(d["role"]))")
+        haskey(d, "lower") == haskey(d, "upper") || run_refusal("input $name: give both lower and upper, or neither")
+        for bound in ("lower", "upper")
+            haskey(d, bound) || continue
+            d[bound] isa AbstractArray && run_refusal("input $name: $bound is one number")
+            d[bound] = Float64(run_numbers("input $name $bound", d[bound]))
+        end
+        d["length"] = nothing
+        push!(r.inputs, String(name) => d)
+    end
+    for (name, d) in pairs(results)
+        String(name) in first.(r.inputs) && run_refusal("$name is both an input and a result")
+        d = run_parts("result $name", d, ("units",), ("support", "at"))
+        support = get(d, "support", nothing)
+        support === nothing && haskey(d, "at") && run_refusal("result $name: at needs a support")
+        d["length"] = nothing
+        if support !== nothing
+            k = findfirst(==(String(support)), first.(r.supports))
+            k === nothing && run_refusal("result $name: $(repr(support)) is none of the supports")
+            get!(d, "at", "site") in ("site", "cell") ||
+                run_refusal("result $name: at is \"site\" or \"cell\", not $(repr(d["at"]))")
+            on = last(r.supports[k])
+            d["at"] == "cell" && on.cells === nothing && run_refusal("result $name: $support has no cells")
+            d["length"] = d["at"] == "site" ? size(on.points, 1) : length(on.cells[1])
+        end
+        push!(r.results, String(name) => d)
+    end
+    release(study(r))   # the core decides the declarations now, before any run
+    return r
+end
+
+"""
+    add_run!(runs, values)
+
+Adds one run and returns its row ID, counted from 0. `values`, a named tuple or a
+`Dict`, gives every input and every result by name, in its units: a number, or for
+a result on a support one number per site or cell in order. The arrays are copied.
+For a result that a run does not have, give the reason instead: "not observed",
+"failed", "withheld" or "unspecified".
+"""
+function add_run!(r::Runs, values)
+    given = run_names("the run", values)
+    declared = vcat(r.inputs, r.results)
+    for name in sort!(collect(keys(given)))
+        name in first.(declared) || run_refusal("$name is not declared as an input or a result")
+    end
+    row = Dict{String,Any}()
+    for (k, (name, d)) in enumerate(declared)
+        input = k <= length(r.inputs)
+        haskey(given, name) || run_refusal("$name is missing. " * (input ? "Every run has its inputs" :
+            "For a result that this run does not have, give the reason, such as \"failed\""))
+        value = given[name]
+        if value isa AbstractString
+            input && run_refusal("$name is an input, which is never missing; $(repr(value)) is no number")
+            haskey(REASON_TEXTS, value) || run_refusal("$name: a missing result has one of the reasons " *
+                "not observed, failed, withheld, unspecified, not $(repr(value))")
+            d["length"] == 0 && run_refusal("$name has no $(d["at"]) on $(d["support"]), so no reason can be stored")
+            row[name] = REASON_TEXTS[value]
+            continue
+        end
+        n = d["length"]
+        if n === nothing
+            value isa AbstractArray && run_refusal("$name: one number is needed, not an array of size $(size(value))")
+        else
+            value isa AbstractVector && length(value) == n ||
+                run_refusal("$name: a vector of $n numbers is needed, one per $(d["at"]) of $(d["support"])")
+        end
+        v = run_numbers(name, value)
+        all(isfinite, v) || run_refusal("$name holds NaN or infinity. $GIVE_REASON")
+        row[name] = v
+    end
+    push!(r.rows, row)
+    return length(r.rows) - 1
+end
+
+"""
+    study(runs)
+    study(f, runs)
+
+The runs so far as a study that can still be built: add to it what `new_runs` does
+not cover, such as notes, constants, axes or a correspondence, then write it with
+`create`. With a function, or a `do` block, it is released after it.
+"""
+function study(r::Runs)
+    s = new_study()
+    try
+        set_rows!(s, collect(Int64, 0:length(r.rows)-1))
+        for (name, d) in r.supports
+            add_support!(s, name, d.units, collect(Int64, 0:size(d.points, 1)-1), d.points)
+            d.cells === nothing ||
+                set_cells!(s, name, collect(Int64, 0:length(d.cells[1])-1), d.cells...)
+        end
+        for (k, (name, d)) in enumerate(vcat(r.inputs, r.results))
+            all_given = [row[name] for row in r.rows]
+            there = [v for v in all_given if !(v isa UInt8)]
+            T = !isempty(there) && all(v -> eltype(v) == Float32, there) ? Float32 : Float64
+            shape = d["length"] === nothing ? (length(all_given),) : (length(all_given), d["length"])
+            values, codes = fill(T(NaN), shape), zeros(UInt8, shape)
+            for (i, v) in enumerate(all_given)
+                v isa UInt8 ? (selectdim(codes, 1, i) .= v) : (selectdim(values, 1, i) .= v)
+            end
+            reasons = any(!=(0), codes) ? codes : nothing
+            if get(d, "at", "site") == "cell"
+                add_cell_quantity!(s, name, d["units"], values, String(d["support"]); reasons)
+            else
+                add_typed_quantity!(s, name, d["units"], values; support=get(d, "support", nothing), reasons)
+            end
+            k <= length(r.inputs) &&
+                declare_input!(s, name, d["role"]; bounds=haskey(d, "lower") ? (d["lower"], d["upper"]) : nothing)
+        end
+    catch
+        release(s)
+        rethrow()
+    end
+    return s
+end
+function study(f::Function, r::Runs)
+    s = study(r)
+    try
+        return f(s)
+    finally
+        release(s)
+    end
+end
+
+"""
+    create(runs, path; options...)
+
+Writes every run so far to a new file, with the options of `create` for a study,
+and returns its notice. Nothing is on the disk before this call.
+"""
+create(r::Runs, path; options...) = study(s -> create(s, path; options...), r)
 
 end # module

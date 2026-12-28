@@ -1037,6 +1037,91 @@ s.writeValues([3 4]);
 s.finishQuantity();
 s.addIndexAxis('part', 3);
 s.addSupport('floor', 'm', int64([1; 2]), [0 0; 1 0]);
+flat = [0 0; 1 0; 0 1];
+q = gamutexchange.newStudy();
+q.setRows(int64([5; 9]));
+q.addPositionFieldSupport('wing', 'm', [], int64([7; 8; 9]), 'position', flat);
+q.addTypedQuantity('x_wing', 'm', [0 1 0; 0 2 0], 'support', 'wing');
+q.addTypedQuantity('y_wing', 'm', [0 0.5 1; 0 0.25 1], 'support', 'wing');
+q.setComponent('x_wing', 'position', 'x');
+q.setComponent('y_wing', 'position', 'y');
+q.addTypedQuantity('y_std', 'm', [0 0.1 0; 0 0.2 0], 'support', 'wing');
+q.setRelation('y_std', 'y_wing', 'statistic', 'std');
+shapesPath = [tempname '.gamut'];
+q.create(shapesPath);
+q.release();
+q = gamutexchange.openStudy(shapesPath);
+i = q.supportInfo('wing');
+p = q.positionFieldSupport('wing');
+ok(strcmp(i.kind, 'position_fields') && p.dimensions == 2 && strcmp(p.vector, 'position') && ...
+    isequal(p.siteIds, int64([7; 8; 9])) && isequal(p.reference, flat), 'a support whose positions are fields');
+g = q.geometry('wing', 'row', int64(9));
+ok(isempty(g.instance) && isequal(g.points, [0 0; 2 0.25; 0 1]) && isempty(g.cells), 'the shape of a row');
+refused(@() q.geometry('wing'), 'gamutexchange:usage', 'a shape without a row');
+refused(@() q.support('wing'), 'gamutexchange:', 'a reference shape read as a fixed support');
+q.release();
+delete(shapesPath);
+q = gamutexchange.newStudy();
+refused(@() q.addPositionFieldSupport('wing', 'm', [], int64(7), 'position'), 'gamutexchange:usage', ...
+    'neither dimensions nor a reference shape');
+q.addPositionFieldSupport('wing', 'm', 3, int64(7), 'position');
+ok(isempty(q.positionFieldSupport('wing').reference), 'no reference shape');
+q.release();
+
+% The short way to a first study.
+wing = struct('units', 'm', 'points', flat);
+wing.cells = {5, [0 3], [0 1 2]};
+given = {'inputs', struct('angle', 'degree', 'mach', struct('units', '1', 'role', 'condition', 'lower', 0, 'upper', 1)), ...
+    'results', struct('cl', '1', 'pressure', struct('units', 'Pa', 'support', 'wing', 'at', 'cell'), ...
+    'heat', struct('units', 'W m-2', 'support', 'wing')), 'supports', struct('wing', wing)};
+runs = gamutexchange.newRuns(given{:});
+one = struct('angle', int32(1), 'mach', 0.5, 'cl', 0.11, 'pressure', 4, 'heat', single([1 2 3]));
+two = struct('angle', 2, 'mach', 0.6, 'cl', 'failed', 'pressure', "not observed", 'heat', single([2; 3; 4]));
+ok(runs.addRun(one) == 0 && runs.addRun(two) == 1, 'runs are counted from 0');
+shapesPath = [tempname '.gamut'];
+runs.create(shapesPath);
+q = gamutexchange.openStudy(shapesPath);
+q.validate();
+ids = q.rows();
+[cl, why] = q.block('cl', ids);
+ok(isequal(ids, int64([0; 1])) && cl(1) == 0.11 && isnan(cl(2)) && isequal(why, uint8([0; 2])), 'a failed result');
+[pressure, why] = q.cellBlock('pressure', 'wing', ids);
+ok(pressure(1) == 4 && isequal(why, uint8([0; 1])), 'a result not observed on cells');
+heat = q.block('heat', ids);
+ok(isa(heat, 'single') && isequal(heat, single([1 2 3; 2 3 4])), 'a field of single values');
+i = q.input('mach');
+ok(isequal(q.block('angle', ids), [1; 2]) && strcmp(i.role, 'condition') && isequal(i.bounds, [0 1]), 'the inputs');
+g = q.geometry('wing');
+ok(isequal(g.points, flat) && isequal(g.cells.nodeIds, int64([0; 1; 2])), 'the mesh of every run');
+q.release();
+delete(shapesPath);
+wrong = {'cl', [], 'cl', 'broken', 'cl', NaN, 'cl', true, 'cl', [1 2], 'cl', int64(2)^60, 'angle', 'failed', ...
+    'heat', [1 2], 'drag', 1};
+for k = 1:2:numel(wrong)
+    bad = one;
+    bad.(wrong{k}) = wrong{k + 1};
+    refused(@() runs.addRun(bad), 'gamutexchange:usage', ['a wrong ' wrong{k}]);
+end
+for f = fieldnames(one).'
+    refused(@() runs.addRun(rmfield(one, f{1})), 'gamutexchange:usage', ['a run without ' f{1}]);
+end
+q = runs.study();
+ok(numel(q.rows()) == 2, 'a refused run is not added');
+q.release();
+bad = {struct('cl', struct('unit', '1')), struct('angle', '1'), struct('p', struct('units', 'Pa', 'support', 'tail')), ...
+    struct('p', struct('units', 'Pa', 'at', 'cell'))};
+for k = 1:numel(bad)
+    refused(@() gamutexchange.newRuns(given{1:2}, 'results', bad{k}, given{5:6}), 'gamutexchange:usage', 'a wrong result');
+end
+table = wing;
+table.cells = {5, [0 3], [0 1; 2 0]};
+refused(@() gamutexchange.newRuns(given{1:4}, 'supports', struct('wing', table)), 'gamutexchange:usage', ...
+    'cells as a table');
+for role = {[], 'speed'}
+    refused(@() gamutexchange.newRuns('inputs', struct('a', struct('units', '1', 'role', role)), given{3:6}), ...
+        'gamutexchange:', 'a wrong role');
+end
+
 s.beginQuantity('blocks', 'm', 'double', 'support', 'wing', 'axes', {'part'});
 refused(@() s.writeValues(zeros(3, 2)), 'gamutexchange:usage', 'a transposed part');
 refused(@() s.writeValues(zeros(2, 2, 2)), 'gamutexchange:usage', 'a part of other rows');

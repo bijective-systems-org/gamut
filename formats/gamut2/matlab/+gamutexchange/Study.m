@@ -109,6 +109,21 @@ classdef Study < handle
             gamutexchange_mex('add_support', s.Handle, name, units, siteIds, points);
         end
 
+        function addPositionFieldSupport(s, name, units, dimensions, siteIds, vector, reference)
+            %ADDPOSITIONFIELDSUPPORT A support whose positions differ from
+            %   row to row and are fields: for a shape that a model computes
+            %   or takes, or one measured with an uncertainty. Then add one
+            %   field per direction, rows x sites in units, and name each with
+            %   setComponent(field, vector, 'x'). A standard deviation or
+            %   quantile of such a field says how certain the position is.
+            %   reference, sites x dimensions, is a shape to compare with,
+            %   such as the design. No row has it as its geometry. With one,
+            %   dimensions can be [].
+            if nargin < 7, reference = []; end
+            gamutexchange_mex('add_position_field_support', s.Handle, name, units, dimensions, ...
+                siteIds, vector, reference);
+        end
+
         function addMovingSupport(s, name, units, instanceIds, siteIds, points, selectors, group)
             %ADDMOVINGSUPPORT A moving support, once the rows are set: site
             %   IDs and, per instance, a position for each, points instances
@@ -132,7 +147,7 @@ classdef Study < handle
         end
 
         function setCells(s, support, ids, types, offsets, nodeIds)
-            %SETCELLS Cells on a fixed or moving support: cell k, of VTK
+            %SETCELLS Cells on a support that is not changing: cell k, of VTK
             %   type types(k), joins the site IDs
             %   nodeIds(offsets(k)+1:offsets(k+1)) in order. types is uint8;
             %   ids, offsets and nodeIds are int64.
@@ -575,11 +590,19 @@ classdef Study < handle
         end
 
         function i = supportInfo(s, name)
-            %SUPPORTINFO Any support: kind ('fixed', 'moving' or
-            %   'changing'), units, dimensions, instances (0 on a fixed
-            %   support), sites (the site IDs stored) and samples (the sites
+            %SUPPORTINFO Any support: kind ('fixed', 'moving', 'changing' or
+            %   'position_fields'), units, dimensions, instances (on a moving
+            %   or changing support alone), sites (the site IDs stored) and samples (the sites
             %   its rows select, on a changing support alone).
             i = gamutexchange_mex('support_info', s.Handle, name);
+        end
+
+        function p = positionFieldSupport(s, name)
+            %POSITIONFIELDSUPPORT The vector whose components are the
+            %   positions, with units, dimensions, siteIds and reference, a
+            %   shape to compare with ([] for none). geometry gives the shape
+            %   of a row.
+            p = gamutexchange_mex('position_field_support', s.Handle, name);
         end
 
         function m = movingSupport(s, name)
@@ -606,7 +629,7 @@ classdef Study < handle
         end
 
         function c = cells(s, support)
-            %CELLS The cells of a fixed or moving support as setCells takes
+            %CELLS The cells of a support that is not changing as setCells takes
             %   them, ids, types, offsets and nodeIds, each a column in
             %   stored order; [] for a point set.
             c = gamutexchange_mex('cells', s.Handle, support);

@@ -249,6 +249,9 @@ Instance instance_of(const ex::Study& study, const ex::Support& s, int64_t id) {
   out.from = &s;
   out.sites.count = s.site_ids.size();
   if (s.cells) out.cells.count = s.cells->ids.size();
+  need(!s.position_fields(),
+       ex::support_path(s.name) + " has no instances; its positions are fields. "
+                                  "gamut_exchange_row_positions gives those of a row");
   if (!s.fixed()) {
     const auto at = std::find(s.instance_ids.begin(), s.instance_ids.end(), id);
     if (at == s.instance_ids.end()) {
@@ -278,9 +281,19 @@ Instance instance_of(const ex::Study& study, const ex::Support& s, int64_t id) {
 const ex::Support& changing_support_at(const gamut_exchange* s, int64_t index, const char* call) {
   const ex::Support& sup = at_index(study_of(s).supports, index, "support");
   need(!sup.moving(), "\"" + sup.name + "\" has moving sites; use gamut_exchange_moving_support");
+  need(!sup.position_fields(), "\"" + sup.name + "\" takes its positions from fields; use "
+                                   "gamut_exchange_row_positions");
   need(sup.changing(), "\"" + sup.name + "\" is a fixed support; " + call +
                            " describes a changing support only, and "
                            "gamut_exchange_support_sites reads a fixed one");
+  return sup;
+}
+
+// A support whose positions are fields.
+const ex::Support& position_support_at(const gamut_exchange* s, int64_t index, const char* call) {
+  const ex::Support& sup = at_index(study_of(s).supports, index, "support");
+  need(sup.position_fields(), ex::support_path(sup.name) + " is a " + ex::support_kind_name(sup) +
+                                  " support; " + call + " describes one whose positions are fields");
   return sup;
 }
 
@@ -910,6 +923,37 @@ int gamut_exchange_add_support_nd(
     ex::check_bytes_with(study, ex::Piece::Support, count, sup.dimensions);
     sup.site_ids = array_in(site_ids, n_sites, limit(study, ex::kMaxSites), "site IDs");
     sup.points = array_in(points, n_point_values, limit(study, ex::kMaxDimensions * ex::kMaxSites), "coordinates");
+    ex::check_unused(study, sup.name, ex::support_path(sup.name));
+    ex::check_support(sup);
+    study.supports.push_back(std::move(sup));
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_add_position_field_support(
+    gamut_exchange* s, const char* name, const char* units, int64_t dimensions,
+    const int64_t* site_ids, int64_t n_sites, const double* reference_points,
+    int64_t n_point_values, const char* vector, gamut_error* err) {
+  try {
+    clear(err);
+    ex::Study& study = buildable(s);
+    ex::Support sup;
+    sup.kind = ex::SupportKind::PositionFields;
+    sup.name = text_in(name, kMaxInputBytes, "the name");
+    if (study.version == ex::Version::V3_0) ex::check_unmarked_kind(sup);
+    sup.units = text_in(units, kMaxInputBytes, "the units");
+    sup.position_vector = text_in(vector, kMaxInputBytes, "the vector");
+    sup.dimensions = count_in(dimensions, SIZE_MAX, "dimensions");
+    sup.reference = reference_points != nullptr;
+    need(sup.reference || n_point_values == 0,
+         "the reference points are NULL and counted; pass NULL and 0 for no reference shape");
+    sup.site_ids = array_in(site_ids, n_sites, limit(study, ex::kMaxSites), "site IDs");
+    if (sup.reference) {
+      sup.points = array_in(reference_points, n_point_values,
+                            limit(study, ex::kMaxDimensions * ex::kMaxSites), "coordinates");
+    }
     ex::check_unused(study, sup.name, ex::support_path(sup.name));
     ex::check_support(sup);
     study.supports.push_back(std::move(sup));
@@ -2231,11 +2275,91 @@ int gamut_exchange_support_info(const gamut_exchange* s, int64_t index, char* na
     text_out(sup.units, units, units_size, "the units");
     const int code = sup.changing() ? GAMUT_EXCHANGE_CHANGING_SUPPORT
                      : sup.moving() ? GAMUT_EXCHANGE_MOVING_SUPPORT
-                                    : GAMUT_EXCHANGE_FIXED_SUPPORT;
+                     : sup.position_fields() ? GAMUT_EXCHANGE_POSITION_FIELD_SUPPORT
+                                             : GAMUT_EXCHANGE_FIXED_SUPPORT;
     put(kind, code);
     put(n_instances, count_of(sup.instance_ids.size()));
     put(n_sites, count_of(sup.site_ids.size()));
     put(n_samples, static_cast<int64_t>(c.samples));
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_position_field_support(
+    const gamut_exchange* s, int64_t index, int64_t dimensions, char* vector, size_t vector_size,
+    int64_t* site_ids, int64_t sites_capacity, int* has_reference, double* reference_points,
+    int64_t points_capacity, gamut_error* err) {
+  try {
+    clear(err);
+    const ex::Support& sup = position_support_at(s, index, "gamut_exchange_position_field_support");
+    expect_dimensions(sup, dimensions);
+    text_fits(sup.position_vector, vector, vector_size, "the vector");
+    fits(site_ids, sites_capacity, sup.site_ids.size(), "the site IDs");
+    fits(reference_points, points_capacity, sup.points.size(), "the coordinates");
+    text_out(sup.position_vector, vector, vector_size, "the vector");
+    put(has_reference, sup.reference ? 1 : 0);
+    array_out(sup.site_ids, site_ids, sites_capacity, "the site IDs");
+    array_out(sup.points, reference_points, points_capacity, "the coordinates");
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_row_positions(const gamut_exchange* s, int64_t index, int64_t row_id,
+                                 int64_t dimensions, double* points, int64_t points_capacity,
+                                 gamut_error* err) {
+  try {
+    clear(err);
+    const ex::Study& study = study_of(s);
+    const ex::Support& sup = position_support_at(s, index, "gamut_exchange_row_positions");
+    expect_dimensions(sup, dimensions);
+    const std::size_t d = sup.dimensions, sites = sup.site_ids.size();
+    need(points != nullptr, "the points are NULL");
+    fits(points, points_capacity, d * sites, "the coordinates");
+    // Decided before any value is read: a study being built may not have
+    // all of its position fields yet.
+    const auto fields = ex::position_components(study, sup);
+    // The row too: an unknown one leaves the buffer as it is.
+    ex::row_positions(study, {row_id}, "", "the study");
+    // A part of the sites at a time, so that the caller's buffer is all that
+    // grows with the mesh.
+    const std::size_t part = std::min(sites, std::size_t(1) << 16);
+    std::vector<double> given(part);
+    std::vector<float> narrow(part);
+    std::vector<uint8_t> reasons(part);
+    try {
+      for (std::size_t c = 0; c < d; ++c) {
+        const ex::Quantity& q = *fields[c];
+        const DType type = q.values.dtype();
+        for (std::size_t at = 0; at < sites; at += part) {
+          const std::size_t n = std::min(part, sites - at);
+          const ex::Block here =
+              ex::select_block(study, q, {row_id}, {{sup.name, count_of(at), count_of(n)}});
+          void* into = type == DType::Float32 ? static_cast<void*>(narrow.data()) : given.data();
+          const BlockOut o{nullptr, 0, into, count_of(n), reasons.data(), count_of(n),
+                           nullptr, nullptr};
+          block_out(study, q, here, o, type);
+          for (std::size_t i = 0; i < n; ++i) {
+            if (reasons[i] != ex::kPresent) {
+              throw Error("", ex::support_path(sup.name) + " has no shape in row ID " +
+                                  std::to_string(row_id) + ": " + ex::quantity_path(q.name) +
+                                  " has no value for site ID " +
+                                  std::to_string(sup.site_ids[at + i]) +
+                                  ". The fields on it can still be read",
+                          ex::support_path(sup.name));
+            }
+            points[(at + i) * d + c] = type == DType::Float32 ? double(narrow[i]) : given[i];
+          }
+        }
+      }
+    } catch (...) {
+      // Never part of a shape.
+      std::fill(points, points + d * sites, ex::no_value<double>());
+      throw;
+    }
     return 0;
   } catch (...) {
     return fail(err);
@@ -2380,6 +2504,9 @@ int gamut_exchange_row_instances(const gamut_exchange* s, int64_t index, const i
     const ex::Study& study = study_of(s);
     const ex::Support& sup = at_index(study_of(s).supports, index, "support");
     need(!sup.fixed(), ex::support_path(sup.name) + " is a fixed support, the same for every row");
+    need(!sup.position_fields(),
+         ex::support_path(sup.name) + " has no instances; its positions are fields. "
+                                      "gamut_exchange_row_positions gives those of a row");
     const std::size_t n = count_in(n_rows, limit(study, ex::kMaxRows), "row IDs");
     fits(instance_ids, capacity, n, "the instance IDs");
     const std::vector<std::size_t> rows =

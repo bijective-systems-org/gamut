@@ -30,6 +30,7 @@ pub const GAMUT_EXCHANGE_CELL_SAMPLE_DIMENSION: c_int = 6;
 pub const GAMUT_EXCHANGE_FIXED_SUPPORT: c_int = 1;
 pub const GAMUT_EXCHANGE_CHANGING_SUPPORT: c_int = 2;
 pub const GAMUT_EXCHANGE_MOVING_SUPPORT: c_int = 3;
+pub const GAMUT_EXCHANGE_POSITION_FIELD_SUPPORT: c_int = 4;
 pub const GAMUT_EXCHANGE_PRESENT: c_int = 0;
 pub const GAMUT_EXCHANGE_NOT_OBSERVED: c_int = 1;
 pub const GAMUT_EXCHANGE_FAILED: c_int = 2;
@@ -182,6 +183,7 @@ extern "C" {
     pub fn gamut_exchange_add_support(s: *mut gamut_exchange, name: *const c_char, units: *const c_char, site_ids: *const i64, n_sites: i64, points: *const f64, n_point_values: i64, err: *mut gamut_error) -> c_int;
     pub fn gamut_exchange_add_support_nd(s: *mut gamut_exchange, name: *const c_char, units: *const c_char, dimensions: i64, site_ids: *const i64, n_sites: i64, points: *const f64, n_point_values: i64, err: *mut gamut_error) -> c_int;
     pub fn gamut_exchange_add_moving_support(s: *mut gamut_exchange, name: *const c_char, units: *const c_char, dimensions: i64, instance_ids: *const i64, n_instances: i64, site_ids: *const i64, n_sites: i64, points: *const f64, n_point_values: i64, selectors: *const i64, n_selectors: i64, group: *const c_char, err: *mut gamut_error) -> c_int;
+    pub fn gamut_exchange_add_position_field_support(s: *mut gamut_exchange, name: *const c_char, units: *const c_char, dimensions: i64, site_ids: *const i64, n_sites: i64, reference_points: *const f64, n_point_values: i64, vector: *const c_char, err: *mut gamut_error) -> c_int;
     pub fn gamut_exchange_set_cells(s: *mut gamut_exchange, support: *const c_char, cell_ids: *const i64, n_cells: i64, types: *const u8, n_types: i64, offsets: *const i64, n_offsets: i64, node_ids: *const i64, n_node_ids: i64, err: *mut gamut_error) -> c_int;
     pub fn gamut_exchange_add_changing_support(s: *mut gamut_exchange, name: *const c_char, units: *const c_char, instance_ids: *const i64, n_instances: i64, geometry: *const i64, n_geometry: i64, site_ids: *const i64, n_sites: i64, points: *const f64, n_point_values: i64, selectors: *const i64, n_selectors: i64, err: *mut gamut_error) -> c_int;
     pub fn gamut_exchange_add_changing_support_nd(s: *mut gamut_exchange, name: *const c_char, units: *const c_char, dimensions: i64, instance_ids: *const i64, n_instances: i64, geometry: *const i64, n_geometry: i64, site_ids: *const i64, n_sites: i64, points: *const f64, n_point_values: i64, selectors: *const i64, n_selectors: i64, err: *mut gamut_error) -> c_int;
@@ -254,6 +256,8 @@ extern "C" {
     pub fn gamut_exchange_changing_cell_info(s: *const gamut_exchange, index: i64, has_cells: *mut c_int, n_cells: *mut i64, n_node_ids: *mut i64, n_samples: *mut i64, err: *mut gamut_error) -> c_int;
     pub fn gamut_exchange_changing_cells(s: *const gamut_exchange, index: i64, instance_offsets: *mut i64, boundaries_capacity: i64, cell_ids: *mut i64, ids_capacity: i64, types: *mut u8, types_capacity: i64, offsets: *mut i64, offsets_capacity: i64, node_ids: *mut i64, nodes_capacity: i64, err: *mut gamut_error) -> c_int;
     pub fn gamut_exchange_support_info(s: *const gamut_exchange, index: i64, name: *mut c_char, name_size: usize, units: *mut c_char, units_size: usize, kind: *mut c_int, n_instances: *mut i64, n_sites: *mut i64, n_samples: *mut i64, err: *mut gamut_error) -> c_int;
+    pub fn gamut_exchange_position_field_support(s: *const gamut_exchange, index: i64, dimensions: i64, vector: *mut c_char, vector_size: usize, site_ids: *mut i64, sites_capacity: i64, has_reference: *mut c_int, reference_points: *mut f64, points_capacity: i64, err: *mut gamut_error) -> c_int;
+    pub fn gamut_exchange_row_positions(s: *const gamut_exchange, index: i64, row_id: i64, dimensions: i64, points: *mut f64, points_capacity: i64, err: *mut gamut_error) -> c_int;
     pub fn gamut_exchange_moving_support(s: *const gamut_exchange, index: i64, dimensions: i64, instance_ids: *mut i64, instances_capacity: i64, site_ids: *mut i64, sites_capacity: i64, points: *mut f64, points_capacity: i64, selectors: *mut i64, selectors_capacity: i64, has_group: *mut c_int, group: *mut c_char, group_size: usize, err: *mut gamut_error) -> c_int;
     pub fn gamut_exchange_support_catalog(s: *const gamut_exchange, index: i64, instance_ids: *mut i64, instances_capacity: i64, geometry: *mut i64, geometry_capacity: i64, site_ids: *mut i64, sites_capacity: i64, points: *mut f64, points_capacity: i64, err: *mut gamut_error) -> c_int;
     pub fn gamut_exchange_support_catalog_nd(s: *const gamut_exchange, index: i64, dimensions: i64, instance_ids: *mut i64, instances_capacity: i64, geometry: *mut i64, geometry_capacity: i64, site_ids: *mut i64, sites_capacity: i64, points: *mut f64, points_capacity: i64, err: *mut gamut_error) -> c_int;

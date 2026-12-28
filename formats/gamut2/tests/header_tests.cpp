@@ -1102,6 +1102,74 @@ void test_version_3_1() {
   CHECK(refused([&] { model.prepare_request(query, {1}, "answer", 1, strict); }) == "P2");
 }
 
+void test_position_fields() {
+  const gamut_test::ScratchDir dir("exchange_header_position_fields");
+  const std::vector<double> flat = {0, 0, 1, 0, 0, 1};
+  // A model that computes a shape with a standard deviation.
+  gx::Study layout;
+  layout.add_typed_quantity<double>("load", "N", {0}, {});
+  layout.declare_input("load", "condition", 0.0, 1.0);
+  layout.add_position_field_support("wing", "m", 2, {7, 8, 9}, "position", flat);
+  layout.set_cells("wing", {4}, {5}, {0, 3}, {7, 8, 9});
+  std::map<std::string, std::string> results;
+  for (const char* axis : {"x", "y"}) {
+    const std::string name = std::string(axis) + "_wing";
+    layout.add_typed_quantity<double>(name, "m", {0, 3}, {}, {}, "wing");
+    layout.set_component(name, gx::Component{"position", axis});
+    results[name] = axis;
+  }
+  layout.add_typed_quantity<double>("y_std", "m", {0, 3}, {}, {}, "wing");
+  gx::Relation std_of;
+  std_of.of = "y_wing";
+  std_of.statistic = "std";
+  layout.set_relation("y_std", std_of);
+  results["y_std"] = "std";
+  gx::Operation op;
+  op.name = "shape";
+  op.type = "example/1";
+  op.inputs = {"load"};
+  for (const auto& r : results) op.results.emplace_back(r.first, r.second);
+  layout.create_contract("shape", 1, {op}, dir.file("model.gamut"));
+
+  gx::Study query;
+  query.set_text("file_id", "loads");
+  query.set_revision(1);
+  query.set_rows({1, 2});
+  query.add_typed_quantity<double>("load", "N", {2}, {0.25, 0.5});
+  const gx::Contract model = gx::open_contract(dir.file("model.gamut"));
+  const gx::Request request = model.prepare_request(query, {2}, "shapes", 1);
+  const auto on = [](const std::string& name, const std::vector<double>& v) {
+    return gx::Answer{name, "m",
+                      {{GAMUT_EXCHANGE_ROW_DIMENSION, "row", 1}, {GAMUT_EXCHANGE_SITE_DIMENSION, "wing", 3}},
+                      {7, 8, 9}, v};
+  };
+  request.publish({2}, {on("x_wing", {0, 1, 0}), on("y_wing", {0, 0.5, 1}), on("y_std", {0, 0.1, 0})},
+                  dir.file("out.gamut"));
+
+  const gx::Study read = gx::open(dir.file("out.gamut"));
+  CHECK(read.support_info("wing").kind == GAMUT_EXCHANGE_POSITION_FIELD_SUPPORT);
+  const gx::PositionFieldSupport p = read.position_field_support("wing");
+  CHECK(p.units == "m" && p.dimensions == 2 && p.vector == "position" && p.reference == flat);
+  const gx::Geometry g = read.row_geometry("wing", 2);
+  CHECK(!g.instance && g.site_ids == (std::vector<int64_t>{7, 8, 9}) && g.dimensions == 2);
+  CHECK(g.points == (std::vector<double>{0, 0, 1, 0.5, 0, 1}) && g.cells && g.cells->ids.at(0) == 4);
+  CHECK(refused([&] { read.support("wing"); }) == "error");
+  CHECK(refused([&] { read.geometry("wing"); }) == "error");
+  CHECK(refused([&] { read.geometry("wing", 0); }) == "error");
+  CHECK(refused([&] { read.row_instances("wing", {2}); }) == "error");
+  CHECK(refused([&] { read.catalog("wing"); }) == "error");
+  CHECK(read.relation("y_std")->of == "y_wing");
+
+  gx::Study plain;
+  plain.set_rows({1});
+  plain.add_position_field_support("wing", "m", 3, {7}, "position");
+  CHECK(!plain.position_field_support("wing").reference);
+  CHECK(refused([&] { plain.row_geometry("wing", 1); }) == "X3");
+  CHECK(refused([&] { plain.create(dir.file("no.gamut")); }) == "X3");
+  plain.add_support("floor", "m", 1, {1}, {2.5});
+  CHECK(plain.row_geometry("floor", 1).points == (std::vector<double>{2.5}));
+}
+
 }  // namespace
 
 int main() {
@@ -1114,6 +1182,7 @@ int main() {
     test_mesh_labels();
     test_contract_request();
     test_version_3_1();
+    test_position_fields();
   } catch (const std::exception& e) {
     ++g_failures;
     std::fprintf(stderr, "unexpected exception: %s\n", e.what());

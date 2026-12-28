@@ -807,3 +807,103 @@ mktempdir() do tmp
         end
     end
 end
+
+@testset "a support whose positions are fields" begin
+    mktempdir() do folder
+        flat = [0.0 0.0; 1.0 0.0; 0.0 1.0]
+        y = [0.0 0.5 1.0; 0.0 0.25 1.0]
+        path = joinpath(folder, "shapes.gamut")
+        X.new_study() do s
+            X.set_rows!(s, Int64[5, 9])
+            X.add_position_field_support!(s, "wing", "m", Int64[7, 8, 9], "position"; reference=flat)
+            X.set_cells!(s, "wing", Int64[4], UInt8[5], Int64[0, 3], Int64[7, 8, 9])
+            for (name, axis, values) in (("x_wing", "x", [0.0 1.0 0.0; 0.0 2.0 0.0]), ("y_wing", "y", y))
+                X.add_typed_quantity!(s, name, "m", values; support="wing")
+                X.set_component!(s, name, "position", axis)
+            end
+            X.add_typed_quantity!(s, "y_std", "m", y ./ 10; support="wing")
+            X.set_relation!(s, "y_std", "y_wing"; statistic="std")
+            X.create(s, path)
+        end
+        X.open_study(path) do s
+            @test X.support_info(s, "wing").kind == "position_fields"
+            p = X.position_field_support(s, "wing")
+            @test (p.units, p.dimensions, p.vector, p.site_ids, p.reference) == ("m", 2, "position", [7, 8, 9], flat)
+            g = X.geometry(s, "wing"; row=9)
+            @test g.instance === nothing && g.site_ids == [7, 8, 9] && g.points == [0.0 0.0; 2.0 0.25; 0.0 1.0]
+            @test g.cells.node_ids == [7, 8, 9]
+            @test refusal(() -> X.support(s, "wing")) isa GamutError
+            @test refusal(() -> X.geometry(s, "wing")) isa GamutError
+            @test refusal(() -> X.geometry(s, "wing"; instance=0)) isa GamutError
+        end
+        X.new_study() do s
+            X.set_rows!(s, Int64[1])
+            @test refusal(() -> X.add_position_field_support!(s, "wing", "m", Int64[7], "position")) isa GamutError
+            X.add_position_field_support!(s, "wing", "m", Int64[7], "position"; dimensions=3)
+            @test X.position_field_support(s, "wing").reference === nothing
+            @test rule(() -> X.geometry(s, "wing"; row=1)) == "X3"
+            @test rule(() -> X.create(s, joinpath(folder, "no.gamut"))) == "X3"
+        end
+    end
+end
+
+@testset "a short way to a first study" begin
+    mktempdir() do folder
+        wing = (units="m", points=[0.0 0.0; 1.0 0.0; 0.0 1.0], cells=([5], [0, 3], [0, 1, 2]))
+        declared(; inputs=(angle="degree", mach=(units="1", role="condition", lower=0, upper=1)),
+                 results=(cl="1", pressure=(units="Pa", support="wing", at="cell"), heat=(units="W m-2", support="wing")),
+                 supports=(wing=wing,)) = X.new_runs(; inputs, results, supports)
+        runs = declared()
+        heat = Float32[1, 2, 3]
+        good = (angle=1, mach=0.5, cl=0.11, pressure=[4.0], heat=heat)
+        @test X.add_run!(runs, good) == 0
+        heat .+= 1   # the run keeps what it was given
+        @test X.add_run!(runs, Dict("angle" => 2.0, "mach" => 0.6, "cl" => "failed",
+                                    "pressure" => "not observed", "heat" => heat)) == 1
+        path = joinpath(folder, "a.gamut")
+        X.create(runs, path)
+        X.open_study(path) do s
+            X.validate(s)
+            rows = X.rows(s)
+            @test rows == [0, 1] && X.block(s, "angle", rows).values == [1.0, 2.0]
+            cl = X.block(s, "cl", rows)
+            @test cl.values[1] == 0.11 && cl.reasons == [0, X.FAILED]
+            pressure = X.cell_block(s, "pressure", "wing", rows)
+            @test pressure.values[1, 1] == 4.0 && pressure.reasons == [0; X.NOT_OBSERVED;;]
+            @test X.block(s, "heat", rows).values == Float32[1 2 3; 2 3 4]
+            @test eltype(X.block(s, "heat", rows).values) == Float32
+            @test X.input(s, "mach") == ("condition", (0.0, 1.0)) && X.input(s, "angle") == ("design", nothing)
+            @test X.geometry(s, "wing").points == wing.points && X.cells(s, "wing").node_ids == [0, 1, 2]
+        end
+        @test X.study(X.row_count, runs) == 2
+        for (change, why) in ((:cl => nothing, "numbers are needed"), (:cl => "broken", "one of the reasons"),
+                              (:cl => NaN, "NaN or infinity"), (:cl => true, "numbers are needed"),
+                              (:cl => [1.0], "one number is needed"), (:cl => 2^60, "may not fit Float64"),
+                              (:angle => "failed", "never missing"), (:heat => [1.0, 2.0], "a vector of 3 numbers"),
+                              (:heat => [2^53 + 1, 0, 0], "may not fit Float64"), (:heat => Any[true, 0.5, 1], "Bool"),
+                              (:heat => [1.0, missing, 2.0], "missing value"), (:drag => 1.0, "not declared"))
+            e = refusal(() -> X.add_run!(runs, merge(good, NamedTuple((change,)))))
+            @test e isa GamutError && occursin(why, e.message)
+        end
+        for name in keys(good)
+            e = refusal(() -> X.add_run!(runs, Base.structdiff(good, NamedTuple{(name,)}((0,)))))
+            @test e isa GamutError && occursin("$name is missing", e.message)
+        end
+        e = refusal(() -> X.add_run!(runs, merge(Dict{Any,Any}(pairs(good)), Dict("cl" => "failed"))))
+        @test e isa GamutError && occursin("given twice", e.message)
+        @test X.study(X.row_count, runs) == 2
+        for (given, why) in (((supports=(wing=merge(wing, (cells=([5], [0, 3], Bool[0, 1, 1]),)),),), "whole numbers"),
+                             ((results=Dict("cl" => "1", :cl => "m"),), "given twice"),
+                             ((results=(cl=(unit="1",),),), "unit is none of"), ((results=(angle="1",),), "both an input"),
+                             ((results=(p=(units="Pa", support="tail"),),), "none of the supports"),
+                             ((results=(p=(units="Pa", at="cell"),),), "needs a support"),
+                             ((inputs=(a=(units="1", role=nothing),),), "the role is"),
+                             ((inputs=(a=(units="1", lower=0),),), "both lower and upper"),
+                             ((inputs=(a=(units="1", role="speed"),),), "role"),
+                             ((supports=(wing=(units="m", points=[0.0, 1.0]),),), "sites × dimensions"),
+                             ((supports=(wing=merge(wing, (cells=([5], [0, 3], [1, 2, 3]),)),),), "3"))
+            e = refusal(() -> declared(; given...))
+            @test e isa GamutError && occursin(why, e.message)
+        end
+    end
+end

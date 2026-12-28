@@ -178,6 +178,14 @@ void same_support(const Support& base, const Support& batch) {
        path + " is in " + quoted(base.units) + " in the base and " + quoted(batch.units) +
            " in the batch",
        path);
+  need(batch.position_vector == base.position_vector, "R3",
+       path + " takes its positions from " + quoted(base.position_vector) + " in the base and from " +
+           quoted(batch.position_vector) + " in the batch",
+       path);
+  need(batch.reference == base.reference, "R3",
+       path + " has a reference shape in " + (base.reference ? "the base" : "the batch") +
+           " and none in " + (base.reference ? "the batch" : "the base"),
+       path);
   // Decided by the declaration, even when neither input holds a site.
   need(batch.dimensions == base.dimensions, "R3",
        path + " has points of " + std::to_string(base.dimensions) + " coordinates in the base and " +
@@ -292,7 +300,7 @@ SupportPlan plan_support(const Support& base, const Support& batch, std::size_t 
     }
     const std::size_t n = base.site_ids.size();
     std::vector<std::size_t> take(n);
-    match_sites(base, a, {0, n}, b, {0, batch.site_ids.size()}, base.fixed(), "", index,
+    match_sites(base, a, {0, n}, b, {0, batch.site_ids.size()}, base.one_shape(), "", index,
                 take.data());
     plan.sites.set(std::move(take), {{0, n}});
     plan.sites.rows = dense(n);

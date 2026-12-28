@@ -39,8 +39,7 @@ has no `gamut.exchange`.
 
 `gamut/2` does not replace `gamut/1`. Adding runs or results to a `gamut/2`
 study writes the whole study to a new file, which takes as long as writing it
-the first time. Models whose geometry is computed, and derivatives with respect
-to node positions, need `gamut/1`.
+the first time. Derivatives with respect to node positions need `gamut/1`.
 
 Gamut 3.0 refuses the `gamut/2` files that Gamut 3.1 writes, and names the
 version they need. For a receiver who still has 3.0, pass
@@ -48,6 +47,39 @@ version they need. For a receiver who still has 3.0, pass
 uncompressed and has the
 [limits of version 3.0](https://github.com/bijective-systems-org/gamut/blob/main/formats/gamut2/SPEC.md#5-limits),
 2 GiB of values among them.
+
+## Write a first study
+
+Declare the inputs and results of a run, add the runs, and write the
+file. Run this in an empty directory with the Python package from Gamut 3.
+[Julia](../reference/julia.md#gamut2-exchange) and
+[MATLAB](../reference/matlab.md#gamut2-exchange) have the same calls.
+
+```python
+from gamut import exchange
+
+runs = exchange.new_runs(
+    inputs={"angle": "degree"},
+    results={"cl": "1",
+             "pressure": {"units": "Pa", "support": "wing", "at": "cell"}},
+    supports={"wing": {"units": "m",
+                       "points": [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
+                       "cells": ([5], [0, 3], [0, 1, 2])}})  # one triangle
+
+runs.add_run({"angle": 1.0, "cl": 0.11, "pressure": [101200.0]})
+runs.add_run({"angle": 2.0, "cl": "failed", "pressure": [101300.0]})
+runs.create("sweep.gamut")
+```
+
+Each run gives every input and result by name, in the declared units. A
+number that a run does not have is replaced by the reason, here `"failed"`.
+A forgotten one is an error. Rows, points and cells are numbered from 0. The
+runs are kept in memory until `create`, so nothing is on the disk before it.
+
+This covers inputs and results that are one number per run or one per point or
+cell of a mesh that is the same in every run. `runs.study()` returns
+the same runs as a study to which you can add the rest. The next section builds
+a study step by step, with its own IDs, a second support and a named axis.
 
 ## Write two runs
 
@@ -173,9 +205,10 @@ contents. The filename alone cannot tell you the format.
 ## Exchange a model or a prediction
 
 A model contract lists each operation's inputs and results. A field
-can be an input even though it has no row parameter role. Contracts
-use fixed supports. A study can also describe moving points or a
-changing set of sites.
+can be an input even though it has no row parameter role. The
+supports of a contract are fixed, or their positions are fields, as the next
+section describes. A study can also describe moving points or a changing set of
+sites.
 
 The [duct example](https://github.com/bijective-systems-org/gamut/blob/main/formats/gamut2/examples/README.md#run-the-duct-receiver-in-five-languages)
 in `formats/gamut2/examples` shows how to inspect a contract, request
@@ -184,6 +217,80 @@ publish the application's answers. Gamut checks shapes, units and IDs.
 The prediction names the declared model and query revisions. It cannot
 tell you how the producer trained the model or whether the answers are
 accurate.
+
+## Predict a shape and its uncertainty
+
+A model can compute where the points of a mesh are, such as a wing under load.
+Declare a support whose positions are fields. Each coordinate is then a field
+like any other, so it can have a standard deviation or quantiles.
+
+This contract takes a load and gives the shape of a wing with three points. The
+reference shape is the unloaded wing.
+
+```python
+import numpy as np
+from gamut import exchange
+
+sites = np.array([0, 1, 2], dtype=np.int64)
+unloaded = np.array([[0.0, 0.0], [1.0, 0.0], [2.0, 0.0]])
+
+with exchange.new_study() as layout:
+    layout.add_typed_quantity("load", "N", np.empty(0))
+    layout.declare_input("load", "condition", (0.0, 100.0))
+    layout.add_position_field_support("wing", "m", sites, "position",
+                                      reference=unloaded)
+    for name, axis in (("x", "x"), ("height", "y")):
+        layout.add_typed_quantity(name, "m", np.empty((0, 3)), support="wing")
+        layout.set_component(name, "position", axis)
+    layout.add_typed_quantity("height_std", "m", np.empty((0, 3)), support="wing")
+    layout.set_relation("height_std", "height", statistic="std")
+    layout.create_contract("wing-shape", 1, [exchange.Operation(
+        "bend", "example/bend", ["load"],
+        {"x": "x", "height": "mean", "height_std": "std"}, {})], "shape_model.gamut")
+
+with exchange.new_study() as cases:
+    cases.set_rows(np.array([1, 2], dtype=np.int64))
+    cases.add_typed_quantity("load", "N", np.array([10.0, 20.0]))
+    cases.create("loads.gamut")
+
+rows = np.array([2], dtype=np.int64)
+with (exchange.open_contract("shape_model.gamut") as model,
+      exchange.open_study("loads.gamut") as cases,
+      model.prepare_request(cases, rows, "wing-shapes", 1) as request):
+    load = request.inputs().block("load", rows)[0]
+    height = 0.01 * load[:, None] * unloaded[:, 0]        # your model runs here
+    values = {"x": np.tile(unloaded[:, 0], (1, 1)), "height": height, "height_std": 0.25 * height}
+    request.publish(rows, [
+        exchange.Answer(name, "m", [("row", "row", 1), ("sites", "wing", 3)], sites, v)
+        for name, v in values.items()], "shapes.gamut")
+
+with exchange.open_study("shapes.gamut") as shapes:
+    print(shapes.geometry("wing", row=2).points.tolist())
+    print(shapes.block("height_std", rows)[0].tolist())
+```
+
+```text
+[[0.0, 0.0], [1.0, 0.2], [2.0, 0.4]]
+[[0.0, 0.05, 0.1]]
+```
+
+- Give every coordinate, also one that never changes, as absolute positions.
+- `geometry(name, row=...)` returns the shape of a row. The reference shape is
+  only there to compare with. `position_field_support` returns it.
+- A standard deviation or quantile describes one coordinate of one point. It
+  does not say how the points move together, so two quantile shapes are no band
+  that holds the whole surface with that probability.
+- A model can also take the shape. Declare the same kind of support in its
+  contract and list the position fields as inputs. A file of predicted shapes
+  is then a query for it, for example for a flow model.
+- A field that is known before the shape, such as a thickness on the unloaded
+  wing, goes on a fixed support of its own.
+- Measured shapes can be stored in the same way in a study. A position can be
+  missing with a reason. The row then has no shape, and its other values can
+  still be read.
+
+For geometries that are given exactly and shared by several runs, use a
+[moving support](https://github.com/bijective-systems-org/gamut/blob/main/formats/gamut2/README.md#moving-supports).
 
 ## Move an existing study
 

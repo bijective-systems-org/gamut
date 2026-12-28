@@ -116,6 +116,10 @@ and describes
 
 ::: gamut.exchange.open_contract
 
+::: gamut.exchange.new_runs
+
+::: gamut.exchange.Runs
+
 ::: gamut.exchange.new_study
 
 ::: gamut.exchange.repack
@@ -147,6 +151,8 @@ and describes
 ::: gamut.exchange.Cells
 
 ::: gamut.exchange.MovingSupport
+
+::: gamut.exchange.PositionFieldSupport
 
 ::: gamut.exchange.ChangingBlock
 

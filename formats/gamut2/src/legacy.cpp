@@ -1612,7 +1612,8 @@ class Mapper {
              "writer stores them";
     }
     if (!m.coordinate_model.empty() || !m.coordinate_output.empty()) {
-      return "coordinates a model computes, which gamut/2 does not declare";
+      return "coordinates a model computes, which this tool does not convert; a contract written "
+             "anew can give them as position fields";
     }
     if (model_file_ && !holds_fields(*field_kind(Association::Node)) && !holds_fields(cell)) {
       return "a mesh that locates no field result in this model";

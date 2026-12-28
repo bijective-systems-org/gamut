@@ -288,7 +288,9 @@ namespace `gamut::exchange`, for C++17. They use the same library and
 | Add results that arrived later | `gamut_exchange_add_results` | `study.add_results` |
 | Build a study [larger than memory](../guide/large-studies.md) | `gamut_exchange_new_at`, then `gamut_exchange_begin_typed_quantity` | `gamut::exchange::Study::at`, then `add_quantity_in_parts` |
 | Check and load a whole study as it opens | `gamut_exchange_open_with` and the option `check` | `gamut::exchange::open(path, options)` |
-| Read the mesh of one run | `gamut_exchange_row_instances`, then `gamut_exchange_instance` | `study.row_instances`, then `study.geometry` |
+| Read the mesh of one run | `gamut_exchange_row_instances`, then `gamut_exchange_instance` | `study.row_geometry` |
+| Declare a support whose positions are fields | `gamut_exchange_add_position_field_support` | `study.add_position_field_support` |
+| Read the predicted shape of one run | `gamut_exchange_row_positions` | `study.row_geometry` |
 | Write a file for Gamut 3.0 | the option `for_reader` of the calls ending in `_with` | `Options::for_reader` |
 | Restore a file that another program saved | `gamut_exchange_repack` | `gamut::exchange::repack` |
 | Write a model contract | `gamut_exchange_create_contract` | `study.create_contract` |

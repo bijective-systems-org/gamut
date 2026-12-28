@@ -117,7 +117,8 @@ enum {
 enum {
   GAMUT_EXCHANGE_FIXED_SUPPORT = 1,
   GAMUT_EXCHANGE_CHANGING_SUPPORT = 2,
-  GAMUT_EXCHANGE_MOVING_SUPPORT = 3
+  GAMUT_EXCHANGE_MOVING_SUPPORT = 3,
+  GAMUT_EXCHANGE_POSITION_FIELD_SUPPORT = 4
 };
 
 /* Why a quantity's value is missing, one uint8 code per value
@@ -314,7 +315,24 @@ GAMUT_API int gamut_exchange_add_moving_support(
     const int64_t* instance_ids, int64_t n_instances, const int64_t* site_ids, int64_t n_sites,
     const double* points, int64_t n_point_values, const int64_t* selectors, int64_t n_selectors,
     const char* group, gamut_error* err);
-/* Add cells once to an existing fixed or moving support. Each cell has a local ID
+/* Add a position-field support: one set of sites whose positions differ from
+ * row to row and are fields of the study. Use it for a shape that a model
+ * computes or takes, or one that was measured with an uncertainty. `vector`
+ * names the vector (gamut_exchange_set_component) whose components are the
+ * absolute positions: a node field on this support, without other axes, for
+ * each of the `dimensions` directions, float32 or float64 and in `units`.
+ * They may be added in any order and are needed when the study is written.
+ * A relation to one, such as a standard deviation, says how certain the
+ * position is along that direction.
+ * reference_points, [n_sites, dimensions], is an optional shape to compare
+ * with, such as the design or the mean of a family. It is never the
+ * geometry of a row. Pass NULL and 0 for none. A file for Gamut 3.0 has no
+ * such support (X2). */
+GAMUT_API int gamut_exchange_add_position_field_support(
+    gamut_exchange* s, const char* name, const char* units, int64_t dimensions,
+    const int64_t* site_ids, int64_t n_sites, const double* reference_points,
+    int64_t n_point_values, const char* vector, gamut_error* err);
+/* Add cells once to an existing support that is not changing. Each cell has a local ID
  * and a VTK type. Its ordered site IDs are node_ids[offsets[i]..offsets[i+1])
  * in this support, regardless of their positions in site_ids. Supply
  * n_cells > 0, n_types = n_cells and n_offsets = n_cells + 1. */
@@ -1019,17 +1037,32 @@ GAMUT_API int gamut_exchange_changing_cells(
     int64_t* cell_ids, int64_t ids_capacity, uint8_t* types, int64_t types_capacity,
     int64_t* offsets, int64_t offsets_capacity, int64_t* node_ids, int64_t nodes_capacity,
     gamut_error* err);
-/* Any support: *kind is GAMUT_EXCHANGE_FIXED_SUPPORT, _MOVING_SUPPORT
- * or _CHANGING_SUPPORT. *n_sites counts site IDs. Moving supports have
- * *n_instances sets of positions on these sites and zero packed samples.
+/* Any support: *kind is GAMUT_EXCHANGE_FIXED_SUPPORT, _MOVING_SUPPORT,
+ * _CHANGING_SUPPORT or _POSITION_FIELD_SUPPORT. *n_sites counts site IDs.
+ * Moving supports have *n_instances sets of positions on these sites and zero packed samples.
  * For a changing support *n_instances is the catalog's
  * length and *n_samples the sites its rows select in total, the first
  * extent of each of its node fields. Use gamut_exchange_changing_cell_info
- * for cell samples. Both counts are zero for a fixed support. */
+ * for cell samples. Both counts are zero for the other two kinds. */
 GAMUT_API int gamut_exchange_support_info(const gamut_exchange* s, int64_t index, char* name,
                                           size_t name_size, char* units, size_t units_size,
                                           int* kind, int64_t* n_instances, int64_t* n_sites,
                                           int64_t* n_samples, gamut_error* err);
+/* A position-field support only: the vector whose components are its
+ * positions, its site IDs and, when it has one (*has_reference = 1), its
+ * reference shape, [sites, dimensions]. The reference shape is no row's
+ * geometry. Any output may be NULL. */
+GAMUT_API int gamut_exchange_position_field_support(
+    const gamut_exchange* s, int64_t index, int64_t dimensions, char* vector, size_t vector_size,
+    int64_t* site_ids, int64_t sites_capacity, int* has_reference, double* reference_points,
+    int64_t points_capacity, gamut_error* err);
+/* The positions of the sites of a position-field support in one row,
+ * [sites, dimensions], from its position fields. A float32 position is
+ * widened. If any is missing the row has no shape: the call fails, and
+ * points then holds no value. The fields can still be read as any other. */
+GAMUT_API int gamut_exchange_row_positions(const gamut_exchange* s, int64_t index, int64_t row_id,
+                                           int64_t dimensions, double* points,
+                                           int64_t points_capacity, gamut_error* err);
 /* A moving support only. Use the counts above, the coordinate width
  * from gamut_exchange_support_dimensions and one selector per row.
  * Capacities count individual elements. Either omit an output (NULL)
@@ -1151,10 +1184,10 @@ GAMUT_API int gamut_exchange_quantity_info(const gamut_exchange* s, int64_t inde
  * support and identifies the reader. Each role has prefix GAMUT_EXCHANGE_.
  *
  * Support         Field   d  Role                   Block reader
- * fixed or moving node    1  SITE_DIMENSION         gamut_exchange_typed_block
- * fixed or moving cell    1  CELL_DIMENSION         gamut_exchange_cell_block
  * changing        node    0  SAMPLE_DIMENSION       gamut_exchange_typed_block
  * changing        cell    0  CELL_SAMPLE_DIMENSION  gamut_exchange_changing_cell_block
+ * any other       node    1  SITE_DIMENSION         gamut_exchange_typed_block
+ * any other       cell    1  CELL_DIMENSION         gamut_exchange_cell_block
  *
  * For changing fields, the extent counts the selected sites or cells
  * across all rows. Pass the support name when reading their blocks. */
@@ -1367,11 +1400,11 @@ GAMUT_API void gamut_exchange_contract_release(gamut_exchange_contract* c);
  * *out (NULL on failure).  Each input an operation takes is found in query
  * by name (P2). A row input may omit its role and limits. Those supplied
  * must agree. Each quantity has the same element type and units, on the
- * same fixed support when present, with the same site IDs in
- * order, points and cells; on the same axes, with the same positions in
+ * same support when present, with the same site IDs in order and the same
+ * cells, and the same points on a fixed one; on the same axes, with the same positions in
  * order.  A row label has the same categories in order.  Nothing is
- * realigned or converted, and nothing else of query is read, results and
- * their namesakes included.  query has a file_id and revision, and the
+ * realigned or converted, and nothing else of query is used, results and
+ * their namesakes included.  The whole of query is checked first.  It has a file_id and revision, and the
  * pair is not the contract's (P1); its marking is the contract's (P4).
  * Each row is a row of query, requested once, at least one (P3), with every
  * input value present (P8).  result_id is neither source's file_id (P5).

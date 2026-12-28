@@ -219,7 +219,9 @@ def _exchange_summary(path: str, opened: Any) -> dict:
         cells = layout._changing_counts(name)[1] if kind == "changing" else layout._cell_counts(i)[0]
         entry = {"name": name, "kind": kind, "units": units,
                  "dimensions": layout._site_dimensions(i), "sites": sites, "cells": cells}
-        if kind != "fixed":
+        if kind == "position_fields":
+            entry["position_vector"], entry["reference"] = layout._position_vector(i)
+        elif kind != "fixed":
             entry.update(instances=instances, group=layout.support_group(name))
         doc["supports"].append(entry)
     for i, name in enumerate(layout.names(exchange.AXES)):
@@ -318,13 +320,17 @@ def _exchange_human(doc: dict) -> str:
     for s in doc["supports"]:
         # A changing support's sites and cells are counted over its instances.
         stored = "stored " if s["kind"] == "changing" else ""
-        parts = [s["kind"], _counted(s["dimensions"], "dimension"), _counted(s["sites"], stored + "site")]
+        parts = [s["kind"].replace("_", " "), _counted(s["dimensions"], "dimension"), _counted(s["sites"], stored + "site")]
         if s["cells"]:
             parts.append(_counted(s["cells"], stored + "cell"))
         if "instances" in s:
             parts.append(_counted(s["instances"], "instance"))
         if s.get("group") is not None:
             parts.append(f"group {safe(s['group'])}")
+        if "position_vector" in s:
+            parts.append(f"positions from the vector {safe(s['position_vector'])}")
+            if s["reference"]:
+                parts.append("with a reference shape")
         line("support", f"{named(s)} [{safe(s['units'])}] {', '.join(parts)}")
     for a in doc["axes"]:
         units = f" [{safe(a['units'])}]" if a["units"] else ""

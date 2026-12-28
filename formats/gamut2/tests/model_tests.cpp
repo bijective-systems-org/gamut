@@ -1209,8 +1209,8 @@ void test_answer_refusals() {
   CHECK(direct(ids, -1, sites, 2, values, 4) == "error");
   CHECK(direct(ids, 2, sites, -1, values, 4) == "error");
   CHECK(direct(ids, 2, sites, 2, values, -1) == "error");
-  // Past the limits of 3.0, and otherwise simply not what was asked for.
-  const char* over = gamut_test::g_for_3_0 ? "X11" : "P9";
+  // Not what was asked for, whatever version the file will have.
+  const char* over = "P9";
   CHECK(direct(ids, kTooManyRows, sites, 2, values, 4) == over);
   CHECK(direct(ids, 2, sites, kTooManyRows, values, 4) == over);
   CHECK(direct(ids, 2, sites, 2, nullptr, kTooManyValues) == over);

@@ -454,6 +454,8 @@ pub enum SupportKind {
     Moving,
     /// Read with [`StudyView::catalog`].
     Changing,
+    /// The positions are fields. Read with [`StudyView::position_field_support`].
+    PositionFields,
 }
 
 impl SupportKind {
@@ -462,14 +464,15 @@ impl SupportKind {
             x::GAMUT_EXCHANGE_FIXED_SUPPORT => Ok(SupportKind::Fixed),
             x::GAMUT_EXCHANGE_MOVING_SUPPORT => Ok(SupportKind::Moving),
             x::GAMUT_EXCHANGE_CHANGING_SUPPORT => Ok(SupportKind::Changing),
+            x::GAMUT_EXCHANGE_POSITION_FIELD_SUPPORT => Ok(SupportKind::PositionFields),
             _ => Err(unknown("support kind", code)),
         }
     }
 }
 
 /// Any support, to choose its reader: its kind, units and coordinates per
-/// site. A moving or changing support has `n_instances` instances, a fixed
-/// one none; `n_sites` counts the site IDs stored; `n_samples`, on a
+/// site. Only a moving or changing support has `n_instances` instances;
+/// `n_sites` counts the site IDs stored; `n_samples`, on a
 /// changing support alone, the sites its rows select in all.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SupportInfo {
@@ -496,6 +499,18 @@ pub struct MovingSupport {
     pub group: Option<String>,
 }
 
+/// A support whose sites have other positions in each row, which are the
+/// components of `vector`, fields of the study. `reference`, sites x
+/// dimensions in C order, is a shape to compare with and no row's.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PositionFieldSupport {
+    pub units: String,
+    pub dimensions: usize,
+    pub vector: String,
+    pub site_ids: Vec<i64>,
+    pub reference: Option<Vec<f64>>,
+}
+
 /// A changing support's catalog: instance k, with the ID `instance_ids[k]`,
 /// holds the sites `site_ids[geometry[k]..geometry[k + 1]]`, points as
 /// sites x dimensions in C order. A site ID has meaning within its instance
@@ -512,7 +527,7 @@ pub struct Catalog {
     pub group: Option<String>,
 }
 
-/// The cells of a fixed or moving support in stored order: cell k, with the
+/// The cells of a support that is not changing, in stored order: cell k, with the
 /// ID `ids[k]` and the VTK type `types[k]`, joins the site IDs
 /// `node_ids[offsets[k]..offsets[k + 1]]` in order.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -525,13 +540,13 @@ pub struct Cells {
 
 impl Cells {
     // Buffers for n cells joining refs site IDs.
-    fn sized(n: usize, refs: usize) -> Cells {
-        Cells {
-            ids: vec![0; n],
-            types: vec![0; n],
-            offsets: vec![0; n + 1],
-            node_ids: vec![0; refs],
-        }
+    fn sized(n: usize, refs: usize) -> Result<Cells> {
+        Ok(Cells {
+            ids: buffer(&[n])?,
+            types: buffer(&[n])?,
+            offsets: buffer(&[n + 1])?,
+            node_ids: buffer(&[refs])?,
+        })
     }
 }
 
@@ -544,7 +559,7 @@ pub struct ChangingCells {
     pub instance_offsets: Vec<i64>,
 }
 
-/// One instance of a support alone: its ID (none for a fixed support), its
+/// One instance of a support alone: its ID (none without instances), its
 /// sites, their points [sites, dimensions] in C order and its cells with
 /// offsets from 0, none for a point set.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -876,7 +891,7 @@ impl StudyView {
 
     /// The row IDs in order.
     pub fn rows(&self) -> Result<Vec<i64>> {
-        let mut ids = vec![0; self.row_count()?];
+        let mut ids = buffer(&[self.row_count()?])?;
         let mut n = 0;
         call(|e| unsafe {
             x::gamut_exchange_rows(self.handle(), out(&mut ids), count(ids.len()), &mut n, e)
@@ -1049,8 +1064,8 @@ impl StudyView {
                 e,
             )
         })?;
-        let mut values = vec![T::default(); size(n)?];
-        let mut reasons = vec![0u8; values.len()];
+        let mut values = buffer::<T>(&[size(n)?])?;
+        let mut reasons = buffer::<u8>(&[values.len()])?;
         let capacity = n;
         call(|e| unsafe {
             x::gamut_exchange_quantity_typed_values(
@@ -1248,8 +1263,8 @@ impl StudyView {
             .map(|()| (extents, n, missing))
         };
         let (_, n, _) = read(&mut [], &mut [], &mut [], &mut [])?;
-        let mut values = vec![T::default(); size(n)?];
-        let mut reasons = vec![0u8; values.len()];
+        let mut values = buffer::<T>(&[size(n)?])?;
+        let mut reasons = buffer::<u8>(&[values.len()])?;
         // Zero rows still take the one offset; values of no extent still
         // take the selection.
         let mut selection = Selection::default();
@@ -1288,8 +1303,8 @@ impl StudyView {
             )
         })?;
         call(|e| unsafe { x::gamut_exchange_support_dimensions(s, index, &mut dimensions, e) })?;
-        let mut site_ids = vec![0; size(n)?];
-        let mut points = vec![0.0; site_ids.len() * size(dimensions)?];
+        let mut site_ids = buffer(&[size(n)?])?;
+        let mut points = buffer(&[site_ids.len(), size(dimensions)?])?;
         call(|e| unsafe {
             x::gamut_exchange_support_sites_nd(
                 s,
@@ -1318,7 +1333,7 @@ impl StudyView {
         if n == 0 {
             return Ok(None);
         }
-        let mut cells = Cells::sized(size(n)?, size(refs)?);
+        let mut cells = Cells::sized(size(n)?, size(refs)?)?;
         call(|e| unsafe {
             x::gamut_exchange_cells(
                 s,
@@ -1400,10 +1415,10 @@ impl StudyView {
         })?;
         let mut m = MovingSupport {
             shape: vec![about.n_instances, about.n_sites, about.dimensions],
-            instance_ids: vec![0; about.n_instances],
-            site_ids: vec![0; about.n_sites],
-            points: vec![0.0; about.n_instances * about.n_sites * about.dimensions],
-            selectors: vec![0; self.row_count()?],
+            instance_ids: buffer(&[about.n_instances])?,
+            site_ids: buffer(&[about.n_sites])?,
+            points: buffer(&[about.n_instances, about.n_sites, about.dimensions])?,
+            selectors: buffer(&[self.row_count()?])?,
             units: about.units,
             group: None,
         };
@@ -1432,6 +1447,103 @@ impl StudyView {
         Ok(m)
     }
 
+    /// The vector and reference shape of a support whose positions are fields.
+    /// [`StudyView::row_geometry`] gives the shape of a row.
+    pub fn position_field_support(&self, name: &str) -> Result<PositionFieldSupport> {
+        let (s, index) = (self.handle(), self.find(Collection::Supports, name)?);
+        let about = self.support_at(index)?;
+        let dimensions = extent(about.dimensions)?;
+        let mut vector = [0u8; NAME_SIZE];
+        let mut has_reference = 0;
+        // The core refuses any other kind before buffers are sized for it.
+        call(|e| unsafe {
+            x::gamut_exchange_position_field_support(
+                s,
+                index,
+                dimensions,
+                vector.as_mut_ptr().cast(),
+                NAME_SIZE,
+                ptr::null_mut(),
+                0,
+                &mut has_reference,
+                ptr::null_mut(),
+                0,
+                e,
+            )
+        })?;
+        let mut site_ids = buffer(&[about.n_sites])?;
+        let referenced = usize::from(has_reference != 0);
+        let mut points = buffer(&[about.n_sites, about.dimensions, referenced])?;
+        call(|e| unsafe {
+            x::gamut_exchange_position_field_support(
+                s,
+                index,
+                dimensions,
+                ptr::null_mut(),
+                0,
+                out(&mut site_ids),
+                count(site_ids.len()),
+                ptr::null_mut(),
+                out(&mut points),
+                count(points.len()),
+                e,
+            )
+        })?;
+        Ok(PositionFieldSupport {
+            units: about.units,
+            dimensions: about.dimensions,
+            vector: string(&vector),
+            site_ids,
+            reference: (has_reference != 0).then_some(points),
+        })
+    }
+
+    /// The sites, points and cells that a row has on any support. Where the
+    /// positions are fields, a row with a missing one is refused.
+    pub fn row_geometry(&self, name: &str, row: i64) -> Result<Geometry> {
+        let index = self.find(Collection::Supports, name)?;
+        let about = self.support_at(index)?;
+        match about.kind {
+            SupportKind::Fixed => self.geometry(name, 0),
+            SupportKind::Moving | SupportKind::Changing => {
+                self.geometry(name, self.row_instances(name, &[row])?[0])
+            }
+            SupportKind::PositionFields => {
+                let mut site_ids = buffer(&[about.n_sites])?;
+                let mut points = buffer::<f64>(&[about.n_sites, about.dimensions])?;
+                let dimensions = extent(about.dimensions)?;
+                // The site IDs alone: a damaged reference shape is none of the row's.
+                call(|e| unsafe {
+                    x::gamut_exchange_position_field_support(
+                        self.handle(),
+                        index,
+                        dimensions,
+                        ptr::null_mut(),
+                        0,
+                        out(&mut site_ids),
+                        count(site_ids.len()),
+                        ptr::null_mut(),
+                        ptr::null_mut(),
+                        0,
+                        e,
+                    )
+                })?;
+                call(|e| unsafe {
+                    x::gamut_exchange_row_positions(
+                        self.handle(),
+                        index,
+                        row,
+                        dimensions,
+                        points.as_mut_ptr(),
+                        count(points.len()),
+                        e,
+                    )
+                })?;
+                Ok(Geometry { instance: None, site_ids, points, cells: self.cells(name)? })
+            }
+        }
+    }
+
     /// A changing support's catalog.
     pub fn catalog(&self, name: &str) -> Result<Catalog> {
         let (s, index) = (self.handle(), self.find(Collection::Supports, name)?);
@@ -1439,10 +1551,10 @@ impl StudyView {
         let dimensions = extent(about.dimensions)?;
         let mut k = Catalog {
             dimensions: about.dimensions,
-            instance_ids: vec![0; about.n_instances],
-            geometry: vec![0; about.n_instances + 1],
-            site_ids: vec![0; about.n_sites],
-            points: vec![0.0; about.n_sites * about.dimensions],
+            instance_ids: buffer(&[about.n_instances])?,
+            geometry: buffer(&[about.n_instances + 1])?,
+            site_ids: buffer(&[about.n_sites])?,
+            points: buffer(&[about.n_sites, about.dimensions])?,
             units: about.units,
             group: None,
         };
@@ -1548,11 +1660,11 @@ impl StudyView {
             })?;
         }
         let dimensions = extent(about.dimensions)?;
-        let mut cells = Cells::sized(size(n)?, size(refs)?);
+        let mut cells = Cells::sized(size(n)?, size(refs)?)?;
         let mut geometry = Geometry {
             instance: (about.kind != SupportKind::Fixed).then_some(instance),
-            site_ids: vec![0; size(sites)?],
-            points: vec![0.0; size(sites)? * about.dimensions],
+            site_ids: buffer(&[size(sites)?])?,
+            points: buffer(&[size(sites)?, about.dimensions])?,
             cells: None,
         };
         call(|e| unsafe {
@@ -1598,8 +1710,8 @@ impl StudyView {
             return Ok(None);
         }
         let mut changing = ChangingCells {
-            cells: Cells::sized(size(n)?, size(refs)?),
-            instance_offsets: vec![0; self.support_at(index)?.n_instances + 1],
+            cells: Cells::sized(size(n)?, size(refs)?)?,
+            instance_offsets: buffer(&[self.support_at(index)?.n_instances + 1])?,
         };
         let (bounds, cells) = (&mut changing.instance_offsets, &mut changing.cells);
         call(|e| unsafe {
@@ -1641,7 +1753,7 @@ impl StudyView {
         })?;
         match kind {
             x::GAMUT_EXCHANGE_COORDINATES => {
-                let mut coordinates = vec![0.0; size(length)?];
+                let mut coordinates = buffer(&[size(length)?])?;
                 call(|e| unsafe {
                     x::gamut_exchange_axis_coordinates(s, index, out(&mut coordinates), length, e)
                 })?;
@@ -1824,8 +1936,8 @@ impl StudyView {
         let mut pairs = Correspondence {
             from_support: string(&from),
             to_support: string(&to),
-            from_sites: vec![0; size(n)?],
-            to_sites: vec![0; size(n)?],
+            from_sites: buffer(&[size(n)?])?,
+            to_sites: buffer(&[size(n)?])?,
         };
         call(|e| unsafe {
             x::gamut_exchange_correspondence_pairs(
@@ -2451,6 +2563,34 @@ impl Study {
             unsafe { x::gamut_exchange_discard_support(s, ptr::null_mut()) };
         }
         done
+    }
+
+    /// A support whose positions differ from row to row and are fields: for a
+    /// shape that a model computes or takes, or one measured with an
+    /// uncertainty. Then add one field per direction in the support's units and
+    /// name each with [`Study::set_component`].
+    pub fn add_position_field_support(
+        &mut self,
+        name: &str,
+        support: &PositionFieldSupport,
+    ) -> Result<()> {
+        let p = support;
+        let (name, units, vector) = (c(name)?, c(&p.units)?, c(&p.vector)?);
+        let dimensions = extent(p.dimensions)?;
+        call(|e| unsafe {
+            x::gamut_exchange_add_position_field_support(
+                self.s,
+                name.as_ptr(),
+                units.as_ptr(),
+                dimensions,
+                p.site_ids.as_ptr(),
+                count(p.site_ids.len()),
+                p.reference.as_ref().map_or(ptr::null(), |r| r.as_ptr()),
+                p.reference.as_ref().map_or(0, |r| count(r.len())),
+                vector.as_ptr(),
+                e,
+            )
+        })
     }
 
     /// A moving support, once the rows are set, as [`StudyView::moving_support`]
@@ -3696,6 +3836,20 @@ fn size(n: i64) -> Result<usize> {
     usize::try_from(n).map_err(|_| Error::new("", format!("the core gave the count {n}")))
 }
 
+// Zeros of an array of these extents. The counts come from a file, so memory
+// that is not there is an error and never ends the program.
+fn buffer<T: Clone + Default>(extents: &[usize]) -> Result<Vec<T>> {
+    let n = extents.iter().try_fold(1usize, |n, &e| n.checked_mul(e));
+    let mut v = Vec::new();
+    match n {
+        Some(n) if v.try_reserve_exact(n).is_ok() => {
+            v.resize(n, T::default());
+            Ok(v)
+        }
+        _ => Err(Error::new("", format!("an array of extents {extents:?} does not fit in memory"))),
+    }
+}
+
 // A count or extent as C takes it.
 fn extent(n: usize) -> Result<i64> {
     i64::try_from(n).map_err(|_| Error::new("", format!("{n} is more than an int64 holds")))
@@ -3745,7 +3899,7 @@ type CodeReader<'a> =
 // A label's n codes in the width dtype names, as `read` copies them.
 fn label_codes(dtype: c_int, n: i64, read: &CodeReader<'_>) -> Result<Codes> {
     fn fill<C: Code>(n: i64, read: &CodeReader<'_>) -> Result<Vec<C>> {
-        let mut codes = vec![C::default(); size(n)?];
+        let mut codes = buffer::<C>(&[size(n)?])?;
         let capacity = count(codes.len());
         let buffer = out(&mut codes).cast::<c_void>();
         let mut written = 0i64;

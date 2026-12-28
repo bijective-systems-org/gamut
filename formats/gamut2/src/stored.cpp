@@ -5,6 +5,7 @@
 #include <limits>
 #include <numeric>
 #include <type_traits>
+#include <tuple>
 #include <utility>
 
 #include "capi_common.hpp"
@@ -646,9 +647,35 @@ void StoredStudy::check_all() {
   whole_.run([&] {
     for (std::size_t i = 0; i < axes_.size(); ++i) use_axis(i);
     for (std::size_t i = 0; i < supports_.size(); ++i) use_support(i);
-    validate(raw_);
+    try {
+      validate(raw_);
+    } catch (const Error& e) {
+      fail_named(e.path());
+      throw;
+    }
   });
   all_ = true;
+}
+
+// Some rules are decided only when everything is checked, such as a reason
+// plane of zeros. What they refuse is refused to later reads too. `path` is
+// an object's own ("quantity/y"), or for a damaged chunk its dataset's.
+void StoredStudy::fail_named(const std::string& path) {
+  std::vector<std::tuple<std::string, std::string, Once*>> objects;   // name, path, its step
+  const auto list = [&](const auto& items, auto path_of, auto step) {
+    for (std::size_t i = 0; i < items.size(); ++i) {
+      objects.emplace_back(items[i].name, path_of(items[i].name), step(i));
+    }
+  };
+  list(raw_.quantities, quantity_path, [&](std::size_t i) { return &quantities_[i]; });
+  list(raw_.supports, support_path, [&](std::size_t i) { return &supports_[i].own; });
+  list(raw_.axes, axis_path, [&](std::size_t i) { return &axes_[i]; });
+  list(raw_.correspondences, correspondence_path, [&](std::size_t i) { return &pairs_[i]; });
+  list(raw_.labels, label_path, [&](std::size_t i) { return &labels_[i]; });
+  list(raw_.mesh_labels, mesh_label_path, [&](std::size_t i) { return &mesh_labels_[i]; });
+  for (const auto& [name, own, step] : objects) {
+    if (own == path || holds_part_of(path, name)) step->fail(std::current_exception());
+  }
 }
 
 template <class T>

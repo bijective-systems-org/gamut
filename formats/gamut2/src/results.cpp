@@ -347,7 +347,7 @@ void Adding::add_supports() {
     const std::string path = support_path(theirs.name);
     const Support* mine = shared(base_.supports, theirs.name, path);
     if (mine == nullptr) {
-      out_.next.supports.push_back(theirs.fixed() ? theirs : reordered(theirs));
+      out_.next.supports.push_back(theirs.selecting() ? reordered(theirs) : theirs);
       continue;
     }
     of_results([&] {
@@ -360,7 +360,7 @@ void Adding::add_supports() {
                                     " of the batch is not in the base",
            path);
     });
-    if (!mine->fixed()) check_instances(*mine, theirs);
+    if (mine->selecting()) check_instances(*mine, theirs);
     for (Support& s : out_.next.supports) {
       if (s.name == theirs.name) keep_display(s.display, theirs.display, path);
     }

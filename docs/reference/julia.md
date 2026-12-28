@@ -148,6 +148,7 @@ and predictions, with the package and a core from the same release
 | `exchange.open_study(path)` | `open_study(path) do study` |
 | `exchange.open_contract(path)` | `open_contract(path) do model` |
 | `exchange.new_study()` | `new_study() do study` |
+| `exchange.new_runs(inputs=..., results=...)`, `runs.add_run(values)`, `runs.create(path)` | `new_runs(; inputs, results)`, `add_run!(runs, values)`, `create(runs, path)` |
 | `exchange.identify(path)` | `identify(path)` |
 | `model.prepare_request(query, rows, result_id, result_revision)` | `prepare_request(model, query, rows, result_id, result_revision)` |
 | `request.publish(rows, answers, path)` | `publish(request, rows, answers, path)` |
@@ -157,6 +158,7 @@ and predictions, with the package and a core from the same release
 | `exchange.new_study(path)`, `study.add_quantity_in_parts(...)` | `new_study(path)`, `add_quantity_in_parts!(study, ...)` |
 | `exchange.open_study(path, check="all")` | `open_study(path; check="all")` |
 | `study.geometry(name, row=7)` | `geometry(study, name; row=7)` |
+| `study.add_position_field_support(name, units, site_ids, vector, reference=points)` | `add_position_field_support!(study, name, units, site_ids, vector; reference=points)` |
 | `study.create(path, for_reader="3.0")` | `create(study, path; for_reader="3.0")` |
 | `exchange.repack(source, path)` | `repack(source, path)` |
 

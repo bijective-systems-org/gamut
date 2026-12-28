@@ -2373,6 +2373,10 @@ fn version_3_1() {
     s.validate().unwrap();
     assert!(s.checked().unwrap());
 
+    assert_eq!(s.row_geometry("mesh", 9).unwrap(), triangle);
+    assert_eq!(s.row_geometry("wing", 9).unwrap().points, [0.5, 2.5]);
+    assert_eq!(refused(s.position_field_support("wing")), "error");
+
     // The value that failed arrives later, with a new quantity.
     let mut late = Study::new().unwrap();
     let version = s.text("version_id").unwrap();
@@ -2486,4 +2490,57 @@ fn version_3_1() {
         refused(contract.prepare_request_with(&query, &[1], "answer", 1, &strict)),
         "P2"
     );
+}
+
+#[test]
+fn a_support_whose_positions_are_fields() {
+    let folder = Folder::new("position_fields");
+    let path = folder.path("shapes.gamut");
+    let wing = exchange::PositionFieldSupport {
+        units: "m".into(),
+        dimensions: 2,
+        vector: "position".into(),
+        site_ids: vec![7, 8, 9],
+        reference: Some(vec![0.0, 0.0, 1.0, 0.0, 0.0, 1.0]),
+    };
+    let mut s = Study::new().unwrap();
+    s.set_rows(&[5, 9]).unwrap();
+    s.add_position_field_support("wing", &wing).unwrap();
+    s.set_cells("wing", &[4], &[5], &[0, 3], &[7, 8, 9]).unwrap();
+    for (name, axis, values) in [
+        ("x_wing", "x", [0.0, 1.0, 0.0, 0.0, 2.0, 0.0]),
+        ("y_wing", "y", [0.0, 0.5, 1.0, 0.0, 0.25, 1.0]),
+    ] {
+        s.quantity(name, "m").on("wing").add(&[2, 3], &values).unwrap();
+        let component = exchange::Component { vector: "position".into(), axis: axis.into() };
+        s.set_component(name, Some(&component)).unwrap();
+    }
+    s.quantity("y_std", "m").on("wing").add(&[2, 3], &[0.0, 0.1, 0.0, 0.0, 0.2, 0.0]).unwrap();
+    let relation = exchange::Relation {
+        of: "y_wing".into(),
+        statistic: Some("std".into()),
+        ..Default::default()
+    };
+    s.set_relation("y_std", Some(&relation)).unwrap();
+    s.create(&path).unwrap();
+
+    let read = exchange::open(&path).unwrap();
+    assert_eq!(read.support_info("wing").unwrap().kind, exchange::SupportKind::PositionFields);
+    assert_eq!(read.position_field_support("wing").unwrap(), wing);
+    let g = read.row_geometry("wing", 9).unwrap();
+    assert_eq!((g.instance, g.site_ids.as_slice()), (None, &[7, 8, 9][..]));
+    assert_eq!(g.points, [0.0, 0.0, 2.0, 0.25, 0.0, 1.0]);
+    assert_eq!(g.cells.unwrap().node_ids, [7, 8, 9]);
+    assert_eq!(refused(read.support("wing")), "error");
+    assert_eq!(refused(read.geometry("wing", 0)), "error");
+    assert_eq!(read.relation("y_std").unwrap(), Some(relation));
+
+    // Without a reference shape, and before its fields are there.
+    let mut s = Study::new().unwrap();
+    s.set_rows(&[1]).unwrap();
+    let plain = exchange::PositionFieldSupport { reference: None, ..wing };
+    s.add_position_field_support("wing", &plain).unwrap();
+    assert_eq!(s.position_field_support("wing").unwrap(), plain);
+    assert_eq!(refused(s.row_geometry("wing", 1)), "X3");
+    assert_eq!(refused(s.create(&folder.path("no.gamut"))), "X3");
 }

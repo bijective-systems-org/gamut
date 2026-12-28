@@ -1020,6 +1020,30 @@ void dispatch(int nlhs, mxArray* plhs[], int nrhs, const mxArray* prhs[]) {
     const std::vector<int64_t> sites = ids(arg(4), name + " site IDs");
     const std::vector<int64_t> shape = point_shape(arg(5), {static_cast<int64_t>(sites.size())}, name);
     s.add_support(name, text(arg(3), "the units"), shape[1], sites, c_order<double>(arg(5), shape));
+  } else if (cmd == "add_position_field_support") {
+    // s, name, units, dimensions, site IDs, vector, reference points (sites x
+    // dimensions, [] for none)
+    gx::Study& s = builder(arg(1));
+    const std::string name = text(arg(2), "the name");
+    const std::vector<int64_t> sites = ids(arg(5), name + " site IDs");
+    std::optional<std::vector<double>> reference;
+    int64_t dimensions = 0;
+    if (is_none(arg(7))) {
+      const std::optional<int64_t> given = whole_or_none(arg(4), "the dimensions");
+      if (!given) usage(name + ": give the dimensions, 1, 2 or 3, or a reference shape");
+      dimensions = *given;
+    } else {
+      const std::vector<int64_t> shape = point_shape(arg(7), {static_cast<int64_t>(sites.size())}, name);
+      reference = c_order<double>(arg(7), shape);
+      dimensions = shape[1];
+      const std::optional<int64_t> given = whole_or_none(arg(4), "the dimensions");
+      if (given && *given != dimensions) {
+        usage(name + ": dimensions is " + std::to_string(*given) + " and the reference has " +
+              std::to_string(dimensions) + " coordinates per site");
+      }
+    }
+    s.add_position_field_support(name, text(arg(3), "the units"), dimensions, sites,
+                                 text(arg(6), "the vector"), reference);
   } else if (cmd == "add_moving_support") {
     // s, name, units, instance IDs, site IDs, points (instances x sites x
     // dimensions), selectors, group ([] for none)
@@ -1266,18 +1290,22 @@ void dispatch(int nlhs, mxArray* plhs[], int nrhs, const mxArray* prhs[]) {
     plhs[0] = mxCreateLogicalScalar(study_view(arg(1)).checked());
   } else if (cmd == "geometry") {
     // s, support, instance ID, or [] and a row ID; a fixed support takes
-    // neither
+    // neither, one whose positions are fields takes a row
     const gx::StudyView s = study_view(arg(1));
     const std::string name = text(arg(2), "the support");
     const std::optional<int64_t> instance = whole_or_none(arg(3), "the instance ID");
     const std::optional<int64_t> row = whole_or_none(arg(4), "the row ID");
-    const bool fixed = s.support_info(name).kind == GAMUT_EXCHANGE_FIXED_SUPPORT;
+    const int kind = s.support_info(name).kind;
+    const bool fixed = kind == GAMUT_EXCHANGE_FIXED_SUPPORT;
+    if (kind == GAMUT_EXCHANGE_POSITION_FIELD_SUPPORT && (instance || !row)) {
+      usage(name + " takes its positions from fields and has no instances: give a row");
+    }
     if (fixed && (instance || row)) {
       usage(name + " is a fixed support, the same for every row: give neither a row nor an instance");
     }
     if (!fixed && instance.has_value() == row.has_value()) usage(name + ": give either a row or an instance");
     const gx::Geometry g =
-        s.geometry(name, fixed || instance ? instance : s.row_instances(name, {*row}).at(0));
+        row ? s.row_geometry(name, *row) : s.geometry(name, instance);
     const char* fields[] = {"instance", "siteIds", "points", "cells"};
     plhs[0] = mxCreateStructMatrix(1, 1, 4, fields);
     mxSetField(plhs[0], 0, "instance", g.instance ? int64_scalar(*g.instance) : none());
@@ -1328,7 +1356,8 @@ void dispatch(int nlhs, mxArray* plhs[], int nrhs, const mxArray* prhs[]) {
     const char* kind = p.kind == GAMUT_EXCHANGE_FIXED_SUPPORT      ? "fixed"
                        : p.kind == GAMUT_EXCHANGE_MOVING_SUPPORT   ? "moving"
                        : p.kind == GAMUT_EXCHANGE_CHANGING_SUPPORT ? "changing"
-                                                                   : "unknown";
+                       : p.kind == GAMUT_EXCHANGE_POSITION_FIELD_SUPPORT ? "position_fields"
+                                                                         : "unknown";
     const char* fields[] = {"kind", "units", "dimensions", "instances", "sites", "samples"};
     plhs[0] = mxCreateStructMatrix(1, 1, 6, fields);
     mxSetField(plhs[0], 0, "kind", mxCreateString(kind));
@@ -1337,6 +1366,17 @@ void dispatch(int nlhs, mxArray* plhs[], int nrhs, const mxArray* prhs[]) {
     mxSetField(plhs[0], 0, "instances", mxCreateDoubleScalar(static_cast<double>(p.n_instances)));
     mxSetField(plhs[0], 0, "sites", mxCreateDoubleScalar(static_cast<double>(p.n_sites)));
     mxSetField(plhs[0], 0, "samples", mxCreateDoubleScalar(static_cast<double>(p.n_samples)));
+  } else if (cmd == "position_field_support") {
+    const gx::PositionFieldSupport p = study_view(arg(1)).position_field_support(text(arg(2), "the name"));
+    const char* fields[] = {"units", "dimensions", "vector", "siteIds", "reference"};
+    plhs[0] = mxCreateStructMatrix(1, 1, 5, fields);
+    mxSetField(plhs[0], 0, "units", mxCreateString(p.units.c_str()));
+    mxSetField(plhs[0], 0, "dimensions", mxCreateDoubleScalar(static_cast<double>(p.dimensions)));
+    mxSetField(plhs[0], 0, "vector", mxCreateString(p.vector.c_str()));
+    mxSetField(plhs[0], 0, "siteIds", int64_column(p.site_ids));
+    mxSetField(plhs[0], 0, "reference",
+               p.reference ? matlab_array(*p.reference, {static_cast<int64_t>(p.site_ids.size()), p.dimensions})
+                           : none());
   } else if (cmd == "moving_support") {
     const gx::MovingSupport m = study_view(arg(1)).moving_support(text(arg(2), "the name"));
     const char* fields[] = {"units", "instanceIds", "siteIds", "points", "selectors", "group"};

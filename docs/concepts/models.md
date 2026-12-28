@@ -64,8 +64,10 @@ calculation.
 ## Model contracts in gamut/2
 
 A `gamut/2` model contract also holds a model's type, inputs and numbers,
-never code. Its inputs can be scalars, arrays, categories and fields on a
-fixed support. An application prepares a request for chosen rows of a
+never code. Its inputs can be scalars, arrays, categories and fields. A model
+can also take or
+[compute a shape](../guide/exchange.md#predict-a-shape-and-its-uncertainty).
+An application prepares a request for chosen rows of a
 study, computes the answers, and the core checks them against the
 contract and publishes a prediction. The prediction records the model and
 study the application declares it came from. See

@@ -240,9 +240,9 @@ struct Support {
   std::vector<double> points;
 };
 
-// What any support is: GAMUT_EXCHANGE_FIXED_SUPPORT, _MOVING_SUPPORT or
-// _CHANGING_SUPPORT, with its units and coordinates per site.  A moving or
-// changing support has n_instances instances, a fixed one none; n_sites
+// What any support is: GAMUT_EXCHANGE_FIXED_SUPPORT, _MOVING_SUPPORT,
+// _CHANGING_SUPPORT or _POSITION_FIELD_SUPPORT, with its units and coordinates
+// per site.  Only a moving or changing support has n_instances instances; n_sites
 // counts the site IDs stored; n_samples, on a changing support alone, the
 // sites its rows select in all.
 struct SupportInfo {
@@ -261,6 +261,17 @@ struct MovingSupport {
   std::vector<double> points;
   std::vector<int64_t> selectors;
   std::optional<std::string> group;
+};
+
+// A position-field support: one set of site IDs, whose positions are the
+// components of `vector`, fields of the study.  `reference`, points [sites,
+// dimensions] or empty for none, is a shape to compare with and no row's.
+struct PositionFieldSupport {
+  std::string units;
+  int64_t dimensions = 0;
+  std::string vector;
+  std::vector<int64_t> site_ids;
+  std::optional<std::vector<double>> reference;
 };
 
 // A changing support's catalog: instance k holds the sites
@@ -784,7 +795,8 @@ class StudyView {
                                                   out.points.data(), detail::count(out.points.size()), &e), e);
     return out;
   }
-  // Any support, to choose its reader: support, moving_support or catalog.
+  // Any support, to choose its reader: support, moving_support, catalog or
+  // position_field_support.
   SupportInfo support_info(const std::string& name) const {
     return support_at(find(GAMUT_EXCHANGE_SUPPORTS, name));
   }
@@ -812,6 +824,53 @@ class StudyView {
                                                 detail::count(out.selectors.size()), &has_group, group,
                                                 sizeof group, &e), e);
     if (has_group) out.group = group;
+    return out;
+  }
+  // The vector and reference shape of a position-field support.
+  // row_geometry gives the shape of a row.
+  PositionFieldSupport position_field_support(const std::string& name) const {
+    const int64_t index = find(GAMUT_EXCHANGE_SUPPORTS, name);
+    const SupportInfo about = support_at(index);
+    char vector[GAMUT_EXCHANGE_NAME_SIZE] = "";
+    int has_reference = 0;
+    gamut_error e{};
+    // Any other kind is refused before buffers are sized for it.
+    detail::check(gamut_exchange_position_field_support(s_, index, about.dimensions, vector, sizeof vector,
+                                                        nullptr, 0, &has_reference, nullptr, 0, &e), e);
+    PositionFieldSupport out;
+    out.units = about.units;
+    out.dimensions = about.dimensions;
+    out.vector = vector;
+    out.site_ids.resize(static_cast<size_t>(about.n_sites));
+    std::vector<double> points(has_reference ? static_cast<size_t>(about.n_sites * about.dimensions) : 0);
+    detail::check(gamut_exchange_position_field_support(
+                      s_, index, about.dimensions, nullptr, 0, out.site_ids.data(), about.n_sites, nullptr,
+                      has_reference ? points.data() : nullptr, detail::count(points.size()), &e), e);
+    if (has_reference) out.reference = std::move(points);
+    return out;
+  }
+  // The sites, points and cells that a row has on any support.  Where the
+  // positions are fields, a row with a missing one is refused.
+  Geometry row_geometry(const std::string& name, int64_t row) const {
+    const int64_t index = find(GAMUT_EXCHANGE_SUPPORTS, name);
+    const SupportInfo about = support_at(index);
+    if (about.kind == GAMUT_EXCHANGE_FIXED_SUPPORT) return geometry(name);
+    if (about.kind != GAMUT_EXCHANGE_POSITION_FIELD_SUPPORT) return geometry(name, row_instances(name, {row}).at(0));
+    Geometry out;
+    out.dimensions = about.dimensions;
+    out.site_ids.resize(static_cast<size_t>(about.n_sites));
+    out.points.resize(static_cast<size_t>(about.n_sites * about.dimensions));
+    // An empty vector may have no buffer, which the core takes for none given.
+    double none = 0;
+    gamut_error e{};
+    // The site IDs alone: a damaged reference shape is none of the row's.
+    detail::check(gamut_exchange_position_field_support(s_, index, about.dimensions, nullptr, 0,
+                                                        out.site_ids.data(), about.n_sites, nullptr, nullptr, 0,
+                                                        &e), e);
+    detail::check(gamut_exchange_row_positions(s_, index, row, about.dimensions,
+                                               out.points.empty() ? &none : out.points.data(),
+                                               detail::count(out.points.size()), &e), e);
+    out.cells = cells(name);
     return out;
   }
   // A changing support's catalog.
@@ -842,6 +901,9 @@ class StudyView {
   Geometry geometry(const std::string& name, std::optional<int64_t> chosen = {}) const {
     const int64_t index = find(GAMUT_EXCHANGE_SUPPORTS, name);
     const SupportInfo about = support_at(index);
+    if (about.kind == GAMUT_EXCHANGE_POSITION_FIELD_SUPPORT) {
+      throw Error("", name + " has no instances; its positions are fields. row_geometry gives those of a row");
+    }
     if (chosen.has_value() == (about.kind == GAMUT_EXCHANGE_FIXED_SUPPORT)) {
       throw Error("", name + (chosen ? " is a fixed support, without instances"
                                      : " has instances; name one, such as row_instances gives"));
@@ -1360,7 +1422,24 @@ class Study : public StudyView {
                                                 detail::count(site_ids.size()), points.data(),
                                                 detail::count(points.size()), &e), e);
   }
-  // Cells on a fixed or moving support: cell i joins the site IDs
+  // A support whose positions differ from row to row and are fields: for a
+  // shape that a model computes or takes, or one measured with an
+  // uncertainty.  Then add one field per direction and name each with
+  // set_component(field, vector, "x").  `reference`, points [sites,
+  // dimensions], is a shape to compare with, such as the design.
+  void add_position_field_support(const std::string& name, const std::string& units, int64_t dimensions,
+                                  const std::vector<int64_t>& site_ids, const std::string& vector,
+                                  const std::optional<std::vector<double>>& reference = std::nullopt) {
+    gamut_error e{};
+    // An empty reference is one of no sites, not none.
+    const double none = 0;
+    const double* points = !reference ? nullptr : reference->empty() ? &none : reference->data();
+    detail::check(gamut_exchange_add_position_field_support(
+                      handle(), detail::text(name, "the name"), detail::text(units, "the units"), dimensions,
+                      site_ids.data(), detail::count(site_ids.size()), points,
+                      reference ? detail::count(reference->size()) : 0, detail::text(vector, "the vector"), &e), e);
+  }
+  // Cells on any support that is not changing: cell i joins the site IDs
   // node_ids[offsets[i]..offsets[i + 1]) in order.
   void set_cells(const std::string& support, const std::vector<int64_t>& cell_ids,
                  const std::vector<uint8_t>& types, const std::vector<int64_t>& offsets,

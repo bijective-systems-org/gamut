@@ -87,8 +87,27 @@ const Quantity& match_quantity(const Quantity& want, const Study& query) {
   return *got;
 }
 
-// Fixed supports are matched as a prediction's are: never realigned and
-// never matched by size. Points compare by numeric equality.
+// The points of the two supports, given in the same order of sites, by
+// numeric equality.
+void match_points(const Support& want, const Support& got) {
+  const std::string sp = support_path(want.name);
+  Window<double> theirs(want.points);
+  got.points.each_block([&](std::size_t first, const double* points, std::size_t n) {
+    const double* model = theirs.at(first, n);
+    for (std::size_t k = 0; k < n; ++k) {
+      if (points[k] == model[k]) continue;
+      throw Error("P2",
+                  sp + ": site ID " +
+                      format_i64(Window<std::int64_t>(want.site_ids).at((first + k) / want.dimensions)) +
+                      " is at another point in the query than in the model",
+                  sp);
+    }
+  });
+}
+
+// Supports are matched as a prediction's are: never realigned and
+// never matched by size. A reference shape gives no position, so it is not
+// compared here (differences reports another one).
 void match_support(const Support& want, const Study& query) {
   const std::string sp = support_path(want.name);
   const Support* got = query.find_support(want.name);
@@ -96,8 +115,16 @@ void match_support(const Support& want, const Study& query) {
        "the query has no support " + quoted(want.name) +
            ", which the model's inputs use; supports are matched by name",
        sp);
-  need(got->fixed(), "P2",
-       sp + " is a " + support_kind_name(*got) + " support in the query; the model's is fixed",
+  need(got->kind == want.kind, "P2",
+       sp + " is a " + support_kind_name(*got) + " support in the query and a " +
+           support_kind_name(want) + " one in the model" +
+           (want.position_fields() ? ", which takes the positions as the fields of the vector " +
+                                         quoted(want.position_vector)
+                                   : std::string()),
+       sp);
+  need(got->position_vector == want.position_vector, "P2",
+       sp + " takes its positions from the vector " + quoted(got->position_vector) +
+           " in the query and from " + quoted(want.position_vector) + " in the model",
        sp);
   need(got->units == want.units, "P2",
        sp + " is in " + quoted(got->units) + " in the query and " + quoted(want.units) +
@@ -109,18 +136,7 @@ void match_support(const Support& want, const Study& query) {
        sp);
   need(got->site_ids == want.site_ids, "P2",
        sp + " needs the model's site IDs in the same order", sp);
-  Window<double> theirs(want.points);
-  got->points.each_block([&](std::size_t first, const double* points, std::size_t n) {
-    const double* model = theirs.at(first, n);
-    for (std::size_t k = 0; k < n; ++k) {
-      if (points[k] == model[k]) continue;
-      throw Error("P2",
-                  sp + ": site ID " +
-                      format_i64(Window<std::int64_t>(want.site_ids).at((first + k) / want.dimensions)) +
-                      " is at another point in the query than in the model",
-                  sp);
-    }
-  });
+  if (want.fixed()) match_points(want, *got);
   // Topology is part of the support: never dropped or added to match.
   need(got->cells.has_value() == want.cells.has_value(), "P2",
        sp + (want.cells ? " has no cells in the query and has cells in the model"
@@ -334,7 +350,25 @@ std::vector<std::string> differences(const Study& layout, const Study& query,
     }
   };
   for (const Support& s : layout.supports) {
-    look(s, query.find_support(s.name), inputs.find_support(s.name), match_support);
+    const Support* got = query.find_support(s.name);
+    const Support* taken = inputs.find_support(s.name);
+    const std::size_t told = out.size();
+    look(s, got, taken, match_support);
+    if (got == nullptr || !s.position_fields() || out.size() != told) continue;
+    // Whether the positions are taken or computed, the query's reference
+    // shape is not in the prediction.
+    const char* kept = "; the prediction has the model's";
+    if (got->reference != s.reference) {
+      out.push_back(support_path(s.name) + " has a reference shape in the " +
+                    (s.reference ? "model and none in the query" : "query and none in the model") + kept);
+    } else if (s.reference) {
+      try {
+        match_points(s, *got);
+      } catch (const Error& e) {
+        if (e.rule() != std::string("P2")) throw;
+        out.push_back(std::string(e.what()) + ", in the reference shape" + kept);
+      }
+    }
   }
   for (const Axis& a : layout.axes) {
     look(a, query.find_axis(a.name), inputs.find_axis(a.name), match_axis);
@@ -430,6 +464,9 @@ Study select_inputs(const ContractView& model, const Study& query,
   check_row_limits(layout, rows.size());
 
   Study out;
+  // What the request holds is no file: the version of the prediction's is
+  // chosen when it is published.
+  out.version = kLatest;
   out.metadata.marking = mm.marking;
   out.rows = rows;
   for (const Support& s : layout.supports) {
@@ -464,7 +501,7 @@ Request::Request(const ContractView& model, const Study& query,
   const Study& layout = model.layout;
   const Metadata& qm = query.metadata;
   // The prediction names the whole query, not only what it takes from it.
-  if (query.stored) query.stored->check_all();
+  validate(query);
   Metadata result;
   result.file_id = result_id;
   result.revision = result_revision;

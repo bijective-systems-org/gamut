@@ -67,6 +67,20 @@ stays ([versions](https://github.com/bijective-systems-org/gamut/blob/main/forma
   the request does not use, such as another reference area, and how many of
   the requested runs have each status. `strict=True` refuses such a query.
 
+### Predicted shapes
+
+- A model can compute a geometry, or take one as input. The positions of such a
+  support are fields, one for each coordinate, so they can have a standard
+  deviation or quantiles as any other result
+  (`Study.add_position_field_support`). `Study.geometry(name, row=...)` returns
+  the shape of a row. The [guide](https://bijective-systems-org.github.io/gamut/guide/exchange.html#predict-a-shape-and-its-uncertainty)
+  has an example.
+
+### A short way to a first study
+
+- `exchange.new_runs` declares inputs and results, takes runs one at a time and
+  writes them. It is there in Python, Julia and MATLAB.
+
 ### Names
 
 - Categories can be any text, such as `k-omega SST`, and more than 256.

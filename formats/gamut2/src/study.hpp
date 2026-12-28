@@ -174,8 +174,9 @@ void count_note_bytes(std::size_t& bytes, const std::string& key, const NoteValu
 std::string keyed_note_path(const std::string& key);
 
 // What varies by row: nothing (Fixed); the positions of one stable set of
-// sites (Moving); or the set of sites itself (Changing).
-enum class SupportKind { Fixed, Changing, Moving };
+// sites, chosen from a catalog (Moving) or given by node fields
+// (PositionFields); or the set of sites itself (Changing).
+enum class SupportKind { Fixed, Changing, Moving, PositionFields };
 
 // The cells of a fixed or moving support, in the producer's order. Cell k has the ID
 // ids[k], nonnegative and unique among the support's cells, in a namespace
@@ -273,13 +274,22 @@ struct Support {
   std::optional<std::string> group = std::nullopt;
   // Here and below: the name shown to people (SPEC.md 2.1.1), or empty.
   std::string display = {};
+  // Of a position-field support (SPEC.md 2.9.2): the vector whose components
+  // are the sites' positions, and whether `points` holds a reference shape.
+  std::string position_vector = {};
+  bool reference = false;
 
+  bool position_fields() const { return kind == SupportKind::PositionFields; }
+  // Its rows select instances of a catalog.
+  bool selecting() const { return changing() || moving(); }
+  // `points` holds one position per site, the same for every row.
+  bool one_shape() const { return fixed() || (position_fields() && reference); }
   bool changing() const { return kind == SupportKind::Changing; }
   bool moving() const { return kind == SupportKind::Moving; }
   bool fixed() const { return kind == SupportKind::Fixed; }
 };
 
-// "fixed", "changing" or "moving", for messages.
+// "fixed", "changing", "moving" or "position-field", for messages.
 const char* support_kind_name(const Support& s);
 
 enum class AxisKind { Coordinates, Labels, Index };
@@ -1277,6 +1287,11 @@ void set_relation(Study& study, const std::string& quantity, Relation relation);
 // Match vector fields by support, location, axes and units. Include a
 // pending field when checking a block writer before it commits a quantity.
 void check_components(const Study& study, const Quantity* pending = nullptr);
+// The position fields of the position-field support `s`, by direction: every
+// direction it has, each a plain node field on `s` in its units (X2, X3, X4,
+// X9). Any beyond its width are null.
+std::array<const Quantity*, kMaxDimensions> position_components(const Study& study,
+                                                                const Support& s);
 // An empty pair clears the component. Validate the whole group and
 // leave the old declaration intact on failure.
 void set_component(Study& study, const std::string& quantity, Component component);
@@ -1437,6 +1452,8 @@ void check_deviations(const std::int64_t* values, std::size_t n, const std::stri
 // refuses a study that no unmarked file can hold, naming the first thing that
 // does not fit. The counts are read first, so nothing overflows.
 void check_unmarked(const Study& study);
+// Version 3.0 has no position-field supports (X2).
+void check_unmarked_kind(const Support& s);
 // The same for one label's or label axis's categories, and for the counts of
 // one changing or moving support, for a study held to version 3.0 as it is
 // built.
@@ -1537,6 +1554,8 @@ void finish_spooled(const Study& study, internal::File& file);
 // study.
 Study read_study(const std::string& path, const ReadOptions& options);
 Study read_study(const std::string& path);
+// Whether the dataset `dataset` holds the object `name` or a part of it.
+bool holds_part_of(const std::string& dataset, const std::string& name);
 
 }  // namespace exchange
 }  // namespace gamut_core

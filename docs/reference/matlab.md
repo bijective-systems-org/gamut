@@ -128,6 +128,7 @@ source, [build both gateways and set the MATLAB path](../install.md).
 | `exchange.open_study(path)` | `gamutexchange.openStudy(path)` |
 | `exchange.open_contract(path)` | `gamutexchange.openContract(path)` |
 | `exchange.new_study()` | `gamutexchange.newStudy()` |
+| `exchange.new_runs(inputs=..., results=...)`, `runs.add_run(values)`, `runs.create(path)` | `gamutexchange.newRuns('inputs', ..., 'results', ...)`, `runs.addRun(values)`, `runs.create(path)` |
 | `exchange.identify(path)` | `gamutexchange.identify(path)`: `'study'`, `'contract'`, `'v1_data'` or `'v1_model'` |
 | `model.prepare_request(query, rows, result_id, result_revision)` | `model.prepareRequest(query, rows, resultId, resultRevision)` |
 | `request.publish(rows, answers, path)` | `request.publish(rows, answers, path)` |
@@ -138,6 +139,7 @@ source, [build both gateways and set the MATLAB path](../install.md).
 | `exchange.new_study(path)`, `study.add_quantity_in_parts(...)` | `gamutexchange.newStudy(path)`, then `beginQuantity`, `writeValues` for each part and `finishQuantity` |
 | `exchange.open_study(path, check="all")` | `gamutexchange.openStudy(path, 'check', 'all')` |
 | `study.geometry(name, row=7)` | `study.geometry(name, 'row', int64(7))` |
+| `study.add_position_field_support(name, units, site_ids, vector, reference=points)` | `study.addPositionFieldSupport(name, units, [], siteIds, vector, points)` |
 | `study.create(path, for_reader="3.0")` | `study.create(path, 'forReader', '3.0')` |
 | `exchange.repack(source, path)` | `gamutexchange.repack(source, path)` |
 

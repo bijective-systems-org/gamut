@@ -44,7 +44,9 @@ for one design.
 A **support** identifies sites and their positions. Cells connect sites.
 Choose a **fixed** support when positions stay put, a **moving** one
 when the same sites move, and a **changing** one when the sites can
-change too. Matching array lengths alone say nothing about which sites
+change too. When a model computes the positions, or they were measured with
+an uncertainty, choose a support whose
+[positions are fields](../../docs/guide/exchange.md#predict-a-shape-and-its-uncertainty). Matching array lengths alone say nothing about which sites
 correspond. An explicit correspondence pairs site IDs on two supports.
 
 A **result** can name the quantity it describes. For a quantile, record
@@ -54,7 +56,7 @@ floating-point result is missing, store a NaN and a
 
 A **model contract** describes the inputs, results and application data.
 You can inspect it without running the model. A model contract can take
-fields on fixed supports. The [duct example](examples/README.md#run-the-duct-receiver-in-five-languages)
+fields on fixed supports, and compute a shape or take one as fields. The [duct example](examples/README.md#run-the-duct-receiver-in-five-languages)
 follows two rows through a request. Here is one of them.
 
 ![For row 12, Gamut checks the study against the model contract. The application computes heat flux of 249 W per square meter. A new prediction records both source revisions.](duct.png)
@@ -512,7 +514,7 @@ Their meaning belongs to the application. All byte values from 0 to
 
 The same [request interface](SPEC.md#8-predictions) accepts one field
 or a mixture of fields, arrays, scalars and categorical inputs. A field
-can use sites or cells on a fixed support. To prepare a prediction,
+can use the sites or cells of a support. To prepare a prediction,
 select row IDs with `gamut_exchange_prepare_request`. Read the selected
 inputs and expected answers through `gamut_exchange_request_view`.
 After computing each result, pass its actual units, ordered dimensions,
@@ -859,8 +861,8 @@ the same positions by site ID, even if the site order differs.
 For changing supports, compare cells and mesh labels within each shared
 instance and append the cells and labels of new instances. Both kinds of
 catalog keep their group link, if present. A model request requires
-the input site's fixed support to match the model, including site
-order, positions and any cells (rule P2).
+the support of an input field to match the model, including site
+order, the positions of a fixed support and any cells (rule P2).
 
 **Units.** The core checks the syntax and compares unit strings exactly.
 The application owns any conversion, including the new values and units.
@@ -1136,7 +1138,8 @@ and a new prediction.
 
 Fields and mesh labels attach to sites or cells. Correspondences
 require stable sites on fixed or moving supports. Model contracts can combine
-scalars, arrays, categorical inputs and fields on fixed supports.
+scalars, arrays, categorical inputs and fields. Their supports are fixed or have
+positions that are fields.
 Applications supply the model implementation, site alignment, unit
 conversions and any estimates for missing values.
 

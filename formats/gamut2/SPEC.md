@@ -42,8 +42,10 @@ The following declarations describe the rows and their observations.
 - **supports** give the sites for a field. A fixed support has the same
   sites and positions in every row. A moving support keeps the sites
   and selects their positions per row (section 2.9.1). A changing
-  support selects the sites themselves (section 2.9). Each site has an int64 ID and a point of
-  one, two or three float64 coordinates. The coordinate count and unit
+  support selects the sites themselves (section 2.9). **3.1** A position-field
+  support takes the positions of its sites from fields of the study (section
+  2.9.2). Each site has an int64 ID and a point of
+  one, two or three coordinates. The coordinate count and unit
   belong to the support and apply to every instance, even in an empty
   catalog. Other supports can have different counts and units.
   Each kind can also declare cells (sections 2.9 and 2.10).
@@ -128,7 +130,7 @@ release that introduced it. `format` stays `"gamut/2"` in all of them.
 | Version | What it adds |
 |---|---|
 | 3.0 | The format of this document without the parts headed **3.1**. Its files are unmarked. |
-| 3.1 | Compressed and checksummed storage without the size limits of 3.0 (sections 3.2 and 5.1), checking as a file is read (4.1), category tables (2.5.7), display names (2.1.1), version ids and origin (2.4.1), input roles on fields (2.5.1) and results files (6.4) |
+| 3.1 | Compressed and checksummed storage without the size limits of 3.0 (sections 3.2 and 5.1), checking as a file is read (4.1), category tables (2.5.7), display names (2.1.1), version ids and origin (2.4.1), input roles on fields (2.5.1), supports whose positions are fields (2.9.2) and results files (6.4) |
 
 Every version includes everything of the versions before it. Its meaning
 never changes, and a bug-fix release never adds one.
@@ -238,7 +240,8 @@ its `repr` instead (section 7.4).
   floating point; IDs above 2⁵³ round-trip exactly.
 - Site IDs are nonnegative int64, unique within a fixed or moving support or within
   one instance of a changing support. A fixed support may have no sites.
-- Points and axis coordinates use float64. A quantity uses float64,
+- Points and axis coordinates use float64. A position field (section 2.9.2) is a
+  quantity. A quantity uses float64,
   float32 or int64, even when empty. Every present floating-point value
   must be finite. Preserve the sign of zero and every bit of an integer.
 - Reserve the netCDF default fill value in each type. This keeps ordinary
@@ -804,6 +807,57 @@ offsets. In C, add a group label before calling
 catalog with `gamut_exchange_moving_support`. The fixed and changing
 geometry calls both refuse this kind.
 
+### 2.9.2 Position-field supports (3.1)
+
+A model can compute a shape, and a measured shape has an uncertainty. A
+position-field support has one ordered set of sites whose positions differ
+from row to row and are fields of the study. A standard deviation or a
+quantile of a position is then declared like that of any other field
+(section 2.5.4).
+
+The support names one vector of section 2.5.5, its **position vector**, and
+has 1, 2 or 3 directions: `x`, `x` and `y`, or `x`, `y` and `z`. The
+component of that vector along each direction is a **position field**. Its
+value at row r and site s is the absolute coordinate of s in row r.
+
+- The vector has exactly one component for each direction of the support and
+  no other. A coordinate that never changes is given too (X3).
+- Each position field is a node quantity `[row, S]` on this support without
+  fixed axes, of type float32 or float64 (X4). It describes no other result
+  (X2) and is in the units of the support (X9).
+- The positions apply to every field and cell on the support in the same
+  row. A float32 position means the number it stores, and a reader that returns
+  float64 widens it exactly.
+- A position can be missing with a reason, as section 2.6 allows. The row
+  then has no geometry. Its other values keep their meaning. Adding the
+  position later (section 6.4) gives the row a geometry and changes none, so the
+  revision keeps its ancestors.
+- There are no instances, selectors or group.
+
+The support may have a **reference shape**, one point per site in the same
+units, for example the design or the mean of a family. It is for
+comparison. It is never the geometry of a row and never stands in for a
+missing position. Without a reference shape the units of the support are
+those of its position fields.
+
+Where this document speaks of the sites, cells, mesh labels, correspondences
+or field shapes of a fixed or moving support, a position-field support is
+included. Points, instances and selectors are described for each kind alone.
+
+A statistic of a position field describes one coordinate of one site. The
+format declares no covariance between directions or between sites. Quantiles
+of the coordinates therefore give no probability that the whole surface lies
+between two shapes.
+
+A moving support remains the choice for geometries that are given exactly,
+above all when several rows share one.
+
+In C, add the support with `gamut_exchange_add_position_field_support` and
+its fields with their components in any order. They are needed when the study
+is written. `gamut_exchange_row_positions` gives the positions of a row and
+refuses a row with a missing one. The calls for fixed, moving and changing
+geometry refuse this kind.
+
 ### 2.10 Cells on stable sites
 
 A fixed or moving support can hold one collection of cells. Omit the collection
@@ -938,6 +992,17 @@ when its length equals the row count.
 | `gamut_instances_S` | int64 `[gamut_instances_S]`, instance IDs | `gamut_kind` = `"instances"` |
 | `gamut_points_S` | float64 `[gamut_instances_S, S, D]` | `gamut_kind` = `"points"`, `units` |
 | `gamut_selector_S` | int64 `[row]` | `gamut_kind` = `"selector"` |
+
+**3.1** For a position-field support `S`, replace the fixed support and
+points with the entries below. The position fields are node quantities as
+above. The dimension `D` exists only where a reference shape or another
+support uses it. The number of directions equals the width of the reference
+shape (X5).
+
+| Name | Type and dimensions | Attributes |
+|---|---|---|
+| `S` | int64 `[S]`, site IDs | `gamut_kind` = `"position_fields"`, `gamut_position_vector` = the vector's name, `gamut_directions` = `"x"`, `"x/y"` or `"x/y/z"` |
+| `gamut_reference_S` (only with a reference shape) | float64 `[S, D]` | `gamut_kind` = `"points"`, `units` |
 
 For any support `S` with cells, include all six entries below.
 Substitute the support name for the final `S` in each name. Omit them
@@ -1288,6 +1353,9 @@ old for it. V2 says that reading takes more than the reader's budget
   2.1.1, 2.4.1 or 2.5.7 on an object or in a kind of file that does not have
   it, a missing `version_id`, a table without its declaration or the reverse,
   and `REFERENCE_LIST`.
+- X2, X3, X4, X5 and X9 also cover a position-field support without its
+  position vector or directions, or whose position fields are not as section
+  2.9.2 says.
 - X3 also covers a display name with control characters or too many bytes,
   and a table entry with control characters or that is not UTF-8. A display
   name that is not UTF-8 is X4, as for every text attribute.
@@ -1483,6 +1551,10 @@ nothing more.
   may be marked or not.
 - Rows: the base's row IDs in their order, then the batch's in theirs.
   IDs are never renumbered, so a row keeps its ID through the lineage.
+- **3.1** Position-field supports stay as in the base, with the same position
+  vector and the same reference shape, or none in both. The reference shapes
+  are compared as fixed points are. The position fields are quantities and
+  grow as such.
 - Fixed supports, axes and correspondences stay as in the base. Compare
   point and axis coordinates by numeric equality without tolerance.
   Positive and negative zero locate the same point or position. Keep the
@@ -1658,8 +1730,9 @@ new quantities as for present ones. Values move together with their reasons.
 - Values for places where the base has a reason code. The code becomes 0. A
   place that the results file lacks as well keeps the base's code, and every
   other quantity keeps its codes.
-- Axes, correspondences and fixed supports with their mesh labels that the
-  base lacks. A changing or moving support that the base lacks needs every
+- Axes, correspondences and fixed and position-field supports with their mesh
+  labels that the base lacks. The position fields of a new support are results,
+  so they can lack rows as any new quantity can. A changing or moving support that the base lacks needs every
   row.
 - Display names for objects that have none.
 
@@ -1741,13 +1814,14 @@ empty arrays inside `data` are different (below).
 
 A contract can declare
 quantities, fixed axes, fixed supports with or without cells, constants
-and categorical row labels. Each support has at least one site and
+and categorical row labels. **3.1** It can also declare position-field
+supports (section 2.9.2). Each support has at least one site and
 carries a field. A node field suffices: cells need no cell field. Every
 axis is used by a quantity. There are no correspondences,
 mesh labels, precision declarations, generalization group or prediction
 attribution. Contracts and predictions have no moving or changing
-supports. Models over such supports, such as point-cloud surrogates, need
-a new marker (section 1.2).
+supports. Models that choose the number of sites or cells need a later
+version (section 1.2).
 
 An operation names the inputs it takes, in order, and the results it
 supplies. The bindings are the only authority on which quantities are
@@ -1768,6 +1842,11 @@ exactly one. No result can feed an operation in the same contract.
 - Only a result can describe another result (section 2.5.4). An
   operation supplying a derivative must take the input named by
   `gamut_with_respect_to`.
+- **3.1** The position fields of a support are either all results, in a model
+  that computes the shape, or all inputs, in a model that takes it. Different
+  operations can supply different ones. When they are results, no operation
+  takes a field on that support, because its geometry is not known yet. Put
+  a field that is known on the undeformed shape on a fixed support of its own.
 - A constant is available with the declarations. It appears in neither
   the input list nor the result bindings.
 
@@ -1916,10 +1995,15 @@ names another rule.
   rows are ignored.
 - **Input labels.** The query row label has the contract's role, code
   width and ordered categories, whichever form holds them (section 2.5.7).
-- **Supports.** Each support of a field input is fixed in the query. Its
-  coordinate units, width and ordered site IDs equal the contract's. Its
-  points equal the contract's by numeric equality, without tolerance;
-  positive and negative zero are equal, as in section 6.1. It has cells
+- **Supports.** Each support of a field input has the contract's kind in the
+  query, fixed or **3.1** position-field. Its
+  coordinate units, width and ordered site IDs equal the contract's. The
+  points of a fixed support equal the contract's by numeric equality, without tolerance;
+  positive and negative zero are equal, as in section 6.1. A position-field
+  support has the contract's position vector, and its position fields are
+  inputs. Another reference shape is no disagreement, since it gives no
+  position. The library reports it, and the prediction has the contract's.
+  The support has cells
   exactly when the contract's support has them, with the same cell IDs,
   types, offsets and site IDs in order. This applies even for a field on
   sites.
@@ -1936,8 +2020,8 @@ and correspondences, supports and axes that no input uses, the
 generalization group, metadata other than `file_id`, `revision` and
 `marking`, and any prediction attribution. Constants, and the supports and
 axes used only by results, come from the contract. **3.1** This library
-reports constants, supports and axes of the query that differ from those of
-the contract, and the status labels of the requested rows. The caller can ask
+reports constants, supports, reference shapes and axes of the query that differ
+from those of the contract, and the status labels of the requested rows. The caller can ask
 it to refuse such a difference (P2).
 
 Each selected input has the contract's declaration, including a row input's
@@ -2009,8 +2093,8 @@ hold (P7 unless another rule is named):
 - The study has its own `file_id` and `revision`, differing from both
   source IDs (P5), no parent revision, note, keyed notes or descriptive
   metadata, and at least one row.
-- It declares only what a contract may declare (section 7.4): fixed
-  supports, each with a site and a field; every axis used; categorical row
+- It declares only what a contract may declare (section 7.4): fixed and
+  position-field supports, each with a site and a field; every axis used; categorical row
   labels; a role only with both bounds. It has no correspondence, mesh
   label, generalization group, precision declaration or reason plane.
 - Its bindings meet the binding rules of section 7.4 against the study's

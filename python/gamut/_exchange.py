@@ -49,7 +49,7 @@ _ROW_VALUES, _SITE_VALUES, _CELL_VALUES = 1, 2, 3
 _ROLES = {1: "row", 2: "sites", 3: "axis", 4: "samples", 5: "cells", 6: "cell_samples"}
 _ROLE_CODES = {name: code for code, name in _ROLES.items()}
 # GAMUT_EXCHANGE_FIXED_SUPPORT, _CHANGING_SUPPORT, _MOVING_SUPPORT
-_SUPPORT_KINDS = {1: "fixed", 2: "changing", 3: "moving"}
+_SUPPORT_KINDS = {1: "fixed", 2: "changing", 3: "moving", 4: "position_fields"}
 # The readers identify() names: GAMUT_EXCHANGE_V1_DATA, _V1_MODEL, _STUDY, _CONTRACT
 V1_DATA, V1_MODEL, STUDY, CONTRACT = 1, 2, 3, 5
 
@@ -76,6 +76,18 @@ class MovingSupport(NamedTuple):
     points: np.ndarray
     selectors: np.ndarray
     group: str | None
+
+
+class PositionFieldSupport(NamedTuple):
+    """Sites whose positions are the components of `vector`, fields of the
+    study. `reference`, [sites, dimensions], is a shape to compare with and no
+    row's geometry, or None."""
+
+    units: str
+    site_ids: np.ndarray
+    dimensions: int
+    vector: str
+    reference: np.ndarray | None
 
 
 class Correspondence(NamedTuple):
@@ -153,8 +165,8 @@ class Attribution(NamedTuple):
 
 
 class Geometry(NamedTuple):
-    """One instance of a support: its ID (None for a fixed support), its site
-    IDs, points [sites, dimensions] and cells, or None for a point set. Cell
+    """One instance of a support: its ID (None where the support has no
+    instances), its site IDs, points [sites, dimensions] and cells, or None for a point set. Cell
     offsets start at 0."""
 
     instance: int | None
@@ -351,6 +363,11 @@ _SIGNATURES = {
         C.c_int, [_H, _S, _I64P, _I64, _I64P, _I64, _U8P, _I64, _I64P, _I64, _I64P, _I64, _ERR]),
     "gamut_exchange_set_cells": (
         C.c_int, [_H, _S, _I64P, _I64, _U8P, _I64, _I64P, _I64, _I64P, _I64, _ERR]),
+    "gamut_exchange_add_position_field_support": (
+        C.c_int, [_H, _S, _S, _I64, _I64P, _I64, _F64P, _I64, _S, _ERR]),
+    "gamut_exchange_position_field_support": (
+        C.c_int, [_H, _I64, _I64, _BUF, _SZ, _I64P, _I64, _INTP, _F64P, _I64, _ERR]),
+    "gamut_exchange_row_positions": (C.c_int, [_H, _I64, _I64, _I64, _F64P, _I64, _ERR]),
     "gamut_exchange_add_moving_support": (
         C.c_int, [_H, _S, _S, _I64, _I64P, _I64, _I64P, _I64, _F64P, _I64, _I64P, _I64,
                   _S, _ERR]),
@@ -1002,9 +1019,35 @@ class Study(_Handle):
                    _i64p(site_ids), site_ids.size, _f64p(points), points.size,
                    _i64p(selectors), selectors.size, None if group is None else _text(group, "group"))
 
+    def add_position_field_support(self, name: str, units: str, site_ids: np.ndarray, vector: str,
+                                   *, dimensions: int | None = None,
+                                   reference: np.ndarray | None = None) -> None:
+        """A support whose positions differ from row to row and are fields: for a
+        shape that a model computes or takes, or one measured with an
+        uncertainty. Then add one field per direction, [rows, sites] in
+        `units`, and name each with `set_component(field, vector, "x")`. A
+        standard deviation or quantile of such a field (`set_relation`) says how
+        certain the position is.
+        `reference`, float64 [sites, dimensions], is a shape to compare with,
+        such as the design. No row has it as its geometry. Without one, give
+        `dimensions`."""
+        _array(site_ids, np.int64, 1, f"{name} site IDs")
+        if reference is not None:
+            _points(name, site_ids, reference)
+            if dimensions not in (None, reference.shape[1]):
+                raise ValueError(f"{name}: dimensions is {dimensions} and the reference has "
+                                 f"{reference.shape[1]} coordinates per site")
+            dimensions = reference.shape[1]
+        elif dimensions is None:
+            raise ValueError(f"{name}: give dimensions, 1, 2 or 3, or a reference shape")
+        self._call("gamut_exchange_add_position_field_support", _text(name, "name"),
+                   _text(units, "units"), _int64(dimensions, "dimensions"), _i64p(site_ids),
+                   site_ids.size, None if reference is None else _f64p(reference),
+                   0 if reference is None else reference.size, _text(vector, "vector"))
+
     def set_cells(self, support: str, ids: np.ndarray, types: np.ndarray,
                   offsets: np.ndarray, node_ids: np.ndarray) -> None:
-        """Add ordered cells to a fixed or moving support. Each node ID refers to a site."""
+        """Add ordered cells to a support that is not changing. Each node ID refers to a site."""
         self._set_cells(support, ids, types, offsets, node_ids, None)
 
     def set_changing_cells(self, support: str, instance_offsets: np.ndarray, ids: np.ndarray,
@@ -1045,8 +1088,7 @@ class Study(_Handle):
     def add_quantity(self, name: str, units: str, values: np.ndarray,
                      support: str | None = None) -> None:
         """A scalar quantity (values [rows]) or, on a support, a node quantity:
-        values [rows, sites] on a fixed or moving support, [samples] on a changing
-        one."""
+        values [rows, sites], or [samples] on a changing support."""
         self._add_values(name, units, values, (), support, None, 6)
 
     def add_coordinate_axis(self, name: str, units: str, coordinates: np.ndarray) -> None:
@@ -1671,8 +1713,9 @@ class Study(_Handle):
 
     def support_info(self, name: str) -> tuple[str, str, int, int, int]:
         """(kind, units, instances, stored sites, samples) of any support:
-        kind "fixed", "moving" or "changing". Only changing supports count
-        packed samples. Fixed supports have zero instances."""
+        kind "fixed", "moving", "changing" or "position_fields". Only changing
+        supports count packed samples. Only moving and changing supports have
+        instances."""
         kind, units = C.c_int(), C.create_string_buffer(NAME_SIZE)
         n_instances, n_sites, n_samples = _I64(), _I64(), _I64()
         self._call("gamut_exchange_support_info", self._find(SUPPORTS, name), None, 0, units,
@@ -1704,7 +1747,7 @@ class Study(_Handle):
         return self._cells(i, n, refs, None) if n else None
 
     def _cell_counts(self, i: int) -> tuple[int, int]:
-        """(cells, node references) of fixed or moving support i."""
+        """(cells, node references) of support i, not a changing one."""
         n, refs = _I64(), _I64()
         self._call("gamut_exchange_cell_counts", i, C.byref(n), C.byref(refs))
         return n.value, refs.value
@@ -1749,12 +1792,47 @@ class Study(_Handle):
         return MovingSupport(units, instances, sites, points, selectors,
                              group.value.decode("utf-8") if present.value else None)
 
+    def position_field_support(self, name: str) -> PositionFieldSupport:
+        """The vector whose components are the positions, and the reference shape.
+        `geometry(name, row=...)` gives the shape of a row."""
+        i = self._find(SUPPORTS, name)
+        kind, units, _, n_sites, _ = self.support_info(name)
+        if kind != "position_fields":
+            raise ValueError(f"{name} is a {kind} support")
+        sites = np.empty(n_sites, dtype=np.int64)
+        vector, referenced = self._position_vector(i)
+        points = np.empty((n_sites, self._site_dimensions(i)), dtype=np.float64)
+        self._call("gamut_exchange_position_field_support", i, points.shape[1], None, 0,
+                   _i64p(sites), sites.size, None, _f64p(points) if referenced else None, points.size)
+        return PositionFieldSupport(units, sites, points.shape[1], vector, points if referenced else None)
+
+    def _position_vector(self, i: int) -> tuple[str, bool]:
+        """(position vector, whether there is a reference shape) of support i,
+        from its declaration alone."""
+        present, vector = C.c_int(), C.create_string_buffer(NAME_SIZE)
+        self._call("gamut_exchange_position_field_support", i, self._site_dimensions(i), vector,
+                   NAME_SIZE, None, 0, C.byref(present), None, 0)
+        return vector.value.decode("utf-8"), bool(present.value)
+
     def geometry(self, name: str, *, row: int | None = None,
                  instance: int | None = None) -> Geometry:
         """The sites, points and cells of a support that one row has, or one
-        instance of its catalog, read alone. A fixed support takes neither."""
+        instance of its catalog, read alone. A fixed support takes neither.
+        Where the positions are fields, a row with a missing one is refused."""
         i = self._find(SUPPORTS, name)
         kind = self.support_info(name)[0]
+        if kind == "position_fields":
+            if row is None or instance is not None:
+                raise ValueError(f"{name} takes its positions from fields and has no instances: "
+                                 "give a row")
+            sites = np.empty(self.support_info(name)[3], dtype=np.int64)
+            points = np.empty((sites.size, self._site_dimensions(i)), dtype=np.float64)
+            # The site IDs alone: a damaged reference shape is none of the row's.
+            self._call("gamut_exchange_position_field_support", i, points.shape[1], None, 0,
+                       _i64p(sites), sites.size, None, None, 0)
+            self._call("gamut_exchange_row_positions", i, _int64(row, "row"), points.shape[1],
+                       _f64p(points), points.size)
+            return Geometry(None, sites, points, self.cells(name))
         if kind == "fixed":
             if instance is not None or row is not None:
                 raise ValueError(f"{name} is a fixed support, the same for every row: give neither a "
