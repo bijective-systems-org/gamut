@@ -82,7 +82,9 @@ should stop at the first fault anywhere in a small file, open it with
 
 The file stays open until the study is released, at the end of the `with`
 block here. Leave the file as it is until then. If another program changes it,
-the next read is refused. On Windows it can't be changed, replaced or deleted. To keep hundreds of studies open at
+the next read is refused, unless that program also sets the file's old
+modification time again, which can hide the change. On Windows an open file
+can't be changed, replaced or deleted. To keep hundreds of studies open at
 once, use `check="all"`, which closes the file.
 
 ## Add results that arrive later

@@ -38,8 +38,8 @@
  *
  * A handle is an in-memory study.  One made by gamut_exchange_new is built
  * with the builders.  One read by gamut_exchange_open is its file as it was
- * then: once the file is changed, every read of values is refused.  It is
- * read-only: the builders refuse it, so it cannot be edited and
+ * then: once the file's size or times show a change, every read of values is
+ * refused.  It is read-only: the builders refuse it, so it cannot be edited and
  * written again under the file_id and revision it was read with.  It may be
  * inspected, written to a new file unchanged, and used as a base, batch,
  * query or model layout; new rows make a new revision
@@ -1255,9 +1255,10 @@ GAMUT_API int gamut_exchange_changing_cell_block(
  * rows by ID. A span naming support selects cells by position. The
  * remaining spans select fixed axes as in gamut_exchange_typed_block.
  * Values and missing reasons have the same shape. Pass NULL for values
- * and reasons to query extents. No output changes on failure, except that a
- * failed read from a file leaves no value in the buffers for values and
- * reasons, as gamut_exchange_changing_block says. */
+ * and reasons to query extents. No output changes on failure, except when
+ * reading a file fails: extents and counts may then be set, and the values
+ * hold no value, as gamut_exchange_changing_block says. Do not use the
+ * reasons of a failed call. */
 GAMUT_API int gamut_exchange_cell_block(
     const gamut_exchange* s, int64_t index, const char* support, const int64_t* row_ids,
     int64_t n_rows, const gamut_exchange_span* spans, int64_t n_spans, int64_t* extents,
