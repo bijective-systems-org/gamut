@@ -81,14 +81,19 @@ def new_runs(*, inputs: Mapping[str, Any], results: Mapping[str, Any],
       "cell".
     - `supports`: point sets and meshes that are the same in every run, each a
       mapping with "units", "points" (sites x dimensions) and optional "cells",
-      three arrays as `gamut.Study.set_mesh` takes them: a VTK type per cell,
-      where each cell starts, and the sites it joins, counted from 0.
+      three arrays as `gamut.Study.set_mesh` takes them: a VTK type per cell;
+      where each cell starts in the third array, and last that array's length;
+      and the sites that each cell joins, counted from 0. For two triangles,
+      `([5, 5], [0, 3, 6], [0, 1, 2, 1, 3, 2])`.
 
     Sites and cells get the IDs 0, 1, 2 and so on, and rows the IDs from
     `first_row` on. To append the runs to a study with Study.create_revision,
-    start after its last row. Values are stored as
-    float64, or float32 where every run gave that. The runs are kept in memory
-    until `create`. Runs.study gives the study behind them, for what is not
+    start after its last row. Values are stored as float64, or float32 where
+    every run gave that. An input or a result with "dtype", "float32" or
+    "float64", is stored as that, and numbers given in another type are rounded
+    to it. Give it when the runs go into a study of float32 fields: a run whose
+    field failed has no type of its own. The runs are kept in memory until
+    `create`. Runs.study gives the study behind them, for what is not
     covered here."""
     return Runs(_library, inputs, results, supports or {}, first_row)
 

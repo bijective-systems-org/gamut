@@ -1315,7 +1315,8 @@ impl StudyView {
         })
     }
 
-    /// A fixed support.
+    /// A fixed support without the cells of a mesh. [`Self::geometry`] and
+    /// [`Self::row_geometry`] give sites, points and cells together.
     pub fn support(&self, name: &str) -> Result<Support> {
         let (s, index) = (self.handle(), self.find(Collection::Supports, name)?);
         let mut units = [0u8; NAME_SIZE];

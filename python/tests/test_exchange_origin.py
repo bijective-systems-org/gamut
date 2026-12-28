@@ -1145,3 +1145,47 @@ def test_chunks_leave_no_waste(tmp_path):
     s.add_typed_quantity("p", "Pa", np.zeros((10, 200_000), np.float32), ("k",))
     s.create(tmp_path / "a.gamut", compression=0)
     assert (tmp_path / "a.gamut").stat().st_size < 1.02 * (10 * 200_000 * 4 + 200_000 * 8)   # the values and the axis
+
+
+def test_a_receiver_with_3_0_gets_late_results_and_described_quantities(tmp_path, capfd):
+    a = saved(runs(1, 2), tmp_path / "a.gamut")
+    late = runs(1)
+    late.set_text("computed_from_version_id", a.text("version_id"))
+    capfd.readouterr()
+    late.create(tmp_path / "late.gamut", for_reader="3.0")
+    assert "the version id of the study its results were computed from" in capfd.readouterr().err
+    assert late.text("computed_from_version_id") == a.text("version_id")
+    old = exchange.open_study(tmp_path / "late.gamut")
+    assert old.text("computed_from_version_id") is None and old.rows().tolist() == [1]
+
+    exchange.set_for_reader("3.0")
+    try:
+        s = exchange.new_study()
+        s.set_rows(np.array([1], np.int64))
+        s.add_typed_quantity("p", "Pa", np.array([5.0]))
+        s.set_description("p", "gauge")
+        s.set_display_name("p", "Pressure")
+        capfd.readouterr()
+        s.create(tmp_path / "p.gamut")
+        assert 'the display names and descriptions of "p"' in capfd.readouterr().err
+    finally:
+        exchange.set_for_reader("3.1")
+    old = exchange.open_study(tmp_path / "p.gamut")
+    assert old.text("format_version") == "3.0" and old.description("p") is None
+
+
+def test_an_index_axis_is_checked_before_its_positions_are_given(tmp_path):
+    s = exchange.new_study()
+    s.set_rows(np.array([1], np.int64))
+    s.add_index_axis("mode", 2)
+    s.add_typed_quantity("f", "Hz", np.array([[5.0, 6.0]]), axes=("mode",))
+    s.add_typed_quantity("p", "Pa", np.array([5.0]))
+    s.create(tmp_path / "a.gamut")
+    with h5py.File(tmp_path / "a.gamut", "r+", libver=("v110", "v110")) as f:
+        f["mode"][...] = [0, 0]
+    a = exchange.open_study(tmp_path / "a.gamut")
+    assert a.names(exchange.AXES) == ["mode"] and a.block("p", a.rows())[0].tolist() == [5.0]
+    for _ in range(2):
+        with pytest.raises(ExchangeError) as e:
+            a.axis("mode")
+        assert e.value.rule == "X7"

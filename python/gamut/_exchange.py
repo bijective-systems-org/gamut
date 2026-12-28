@@ -2094,8 +2094,10 @@ class Study(_Handle):
         return ChangingBlock(values, reasons, ids, offsets)
 
     def support(self, name: str) -> tuple[str, np.ndarray, np.ndarray]:
-        """(units, site IDs, points [sites, dimensions]) of a fixed support. A
-        catalog needs moving_support() or catalog(), depending on its kind."""
+        """(units, site IDs, points [sites, dimensions]) of a fixed support,
+        the same for every row. It leaves out the cells of a mesh:
+        geometry() gives sites, points and cells together, for a support of any
+        kind."""
         i = self._find(SUPPORTS, name)
         units, n = C.create_string_buffer(NAME_SIZE), _I64()
         self._call("gamut_exchange_support", i, None, 0, units, NAME_SIZE, C.byref(n))

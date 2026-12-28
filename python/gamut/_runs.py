@@ -77,9 +77,9 @@ class Runs:
                  supports: Mapping[str, Any], first_row: int = 0):
         self._library = library
         self._first = _int64(first_row, "first_row")
-        self._inputs = {n: _parts(f"input {n}", d, ("units",), ("role", "lower", "upper"))
+        self._inputs = {n: _parts(f"input {n}", d, ("units",), ("role", "lower", "upper", "dtype"))
                         for n, d in inputs.items()}
-        self._results = {n: _parts(f"result {n}", d, ("units",), ("support", "at"))
+        self._results = {n: _parts(f"result {n}", d, ("units",), ("support", "at", "dtype"))
                          for n, d in results.items()}
         self._supports = {}
         for name, d in supports.items():
@@ -107,6 +107,12 @@ class Runs:
                     if a.shape != ():
                         raise ValueError(f"input {name}: \"{end}\" is one number")
                     d[end] = float(a)
+        for name, d in (*self._inputs.items(), *self._results.items()):
+            if "dtype" in d:
+                if d["dtype"] not in ("float32", "float64", np.float32, np.float64):
+                    raise ValueError(f"{name}: \"dtype\" is \"float32\" or \"float64\". "
+                                     "Study.add_typed_quantity stores int64")
+                d["dtype"] = np.dtype(d["dtype"])
         for name in self._inputs.keys() & self._results.keys():
             raise ValueError(f"{name} is both an input and a result")
         self._shapes = {name: () for name in self._inputs}
@@ -164,7 +170,11 @@ class Runs:
                     f"{support}, not an array of shape {a.shape}"))
             if not np.isfinite(a).all():
                 raise ValueError(f"{name} holds NaN or infinity. {_GIVE_REASON}")
-            row[name] = a
+            dtype = (self._inputs.get(name) or self._results[name]).get("dtype", a.dtype)
+            with np.errstate(over="ignore"):
+                row[name] = a.astype(dtype)
+            if not np.isfinite(row[name]).all():
+                raise ValueError(f"{name} holds a number too large for float32")
         self._rows.append(row)
         return self._first + len(self._rows) - 1
 
@@ -184,14 +194,15 @@ class Runs:
             for name, shape in self._shapes.items():
                 given = [row[name] for row in self._rows]
                 arrays = [a for a in given if not isinstance(a, int)]
-                values = np.full((len(given), *shape), np.nan, np.result_type(*arrays) if arrays else np.float64)
+                d = self._inputs.get(name) or self._results[name]
+                dtype = d.get("dtype") or (np.result_type(*arrays) if arrays else np.float64)
+                values = np.full((len(given), *shape), np.nan, dtype)
                 reasons = np.zeros(values.shape, np.uint8)
                 for k, a in enumerate(given):
                     if isinstance(a, int):
                         reasons[k] = a
                     else:
                         values[k] = a
-                d = self._inputs.get(name) or self._results[name]
                 missing = reasons if reasons.any() else None
                 if d.get("at") == "cell":
                     s.add_cell_quantity(name, d["units"], values, d["support"], reasons=missing)

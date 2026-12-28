@@ -1114,6 +1114,19 @@ q = [];
 if more.addRun(struct('angle', 1, 'cl', 2)) == 5, q = more.study(); end
 ok(~isempty(q) && isequal(q.rows(), int64(5)), 'rows that go on from an earlier study');
 q.release();
+kind = @(dtype) struct('cl', struct('units', '1', 'dtype', dtype));
+typed = gamutexchange.newRuns('inputs', struct('angle', 'degree'), 'results', kind('single'));
+typed.addRun(struct('angle', 1, 'cl', 'failed'));
+q = typed.study();
+ok(isa(q.block('cl', int64(0)), 'single'), 'a failed run of a single result');
+q.release();
+typed.addRun(struct('angle', 2, 'cl', 0.1));
+q = typed.study();
+ok(isequal(q.block('cl', int64(1)), single(0.1)), 'a value rounded to the type asked for');
+q.release();
+refused(@() typed.addRun(struct('angle', 1, 'cl', 1e39)), 'gamutexchange:usage', 'a number too large for single');
+refused(@() gamutexchange.newRuns('inputs', struct('a', '1'), 'results', kind('int64')), 'gamutexchange:usage', ...
+    'a type that newRuns does not store');
 wrong = {'cl', [], 'cl', 'broken', 'cl', NaN, 'cl', true, 'cl', [1 2], 'cl', int64(2)^60, 'angle', 'failed', ...
     'heat', [1 2], 'drag', 1};
 for k = 1:2:numel(wrong)

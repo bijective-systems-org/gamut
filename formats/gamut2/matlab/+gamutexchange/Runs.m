@@ -50,7 +50,8 @@ classdef Runs < handle
             r.Inputs = p.Results.inputs;
             for f = fieldnames(r.Inputs).'
                 what = ['input ' f{1}];
-                d = parts(what, r.Inputs.(f{1}), {'units'}, {'role', 'lower', 'upper'});
+                d = parts(what, r.Inputs.(f{1}), {'units'}, {'role', 'lower', 'upper', 'dtype'});
+                checkType(what, d);
                 if ~isfield(d, 'role'), d.role = 'design'; end
                 if ~istext(d.role), refuse('%s: the role is ''design'', ''condition'' or ''time''', what); end
                 if isfield(d, 'lower') ~= isfield(d, 'upper')
@@ -71,7 +72,8 @@ classdef Runs < handle
             for f = fieldnames(r.Results).'
                 what = ['result ' f{1}];
                 if isfield(r.Inputs, f{1}), refuse('%s is both an input and a result', f{1}); end
-                d = parts(what, r.Results.(f{1}), {'units'}, {'support', 'at'});
+                d = parts(what, r.Results.(f{1}), {'units'}, {'support', 'at', 'dtype'});
+                checkType(what, d);
                 d.length = [];
                 if ~isfield(d, 'support')
                     if isfield(d, 'at'), refuse('%s: at needs a support', what); end
@@ -146,6 +148,8 @@ classdef Runs < handle
                 end
                 v = numbers(name, v);
                 if ~all(isfinite(v)), refuse('%s holds NaN or Inf. %s', name, giveReason()); end
+                if isfield(d, 'dtype'), v = cast(v, char(d.dtype)); end
+                if ~all(isfinite(v)), refuse('%s holds a number too large for single', name); end
                 row.(name) = reshape(v, 1, []);
             end
             r.Rows{end + 1} = row;
@@ -178,7 +182,11 @@ classdef Runs < handle
                     width = 1;
                     if ~isempty(d.length), width = d.length; end
                     values = nan(n, width);
-                    if ~all(gone) && all(cellfun(@(v) isa(v, 'single'), given(~gone))), values = single(values); end
+                    if isfield(d, 'dtype')
+                        values = cast(values, char(d.dtype));
+                    elseif ~all(gone) && all(cellfun(@(v) isa(v, 'single'), given(~gone)))
+                        values = single(values);
+                    end
                     codes = zeros(n, width, 'uint8');
                     for k = 1:n
                         if gone(k), codes(k, :) = given{k}.reason; else, values(k, :) = given{k}; end
@@ -213,6 +221,12 @@ end
 
 function refuse(message, varargin)
 throwAsCaller(MException('gamutexchange:usage', message, varargin{:}));
+end
+
+function checkType(what, d)
+if isfield(d, 'dtype') && ~(istext(d.dtype) && any(strcmp(d.dtype, {'single', 'double'})))
+    refuse('%s: dtype is ''single'' or ''double''. addTypedQuantity stores int64', what);
+end
 end
 
 function r = reasons()

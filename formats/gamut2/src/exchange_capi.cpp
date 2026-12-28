@@ -814,9 +814,6 @@ int set_shown(gamut_exchange* s, const char* name, const char* value, std::strin
     ex::Shown next = *slot;
     next.*part = given;
     ex::check_shown(next, named);
-    if (!given.empty() && study.version == ex::Version::V3_0) {
-      throw Error("X2", "a file for Gamut 3.0 holds no " + what + "s");
-    }
     *slot = std::move(next);
     return 0;
   } catch (...) {
@@ -2790,6 +2787,10 @@ int gamut_exchange_axis(const gamut_exchange* s, int64_t index, char* name, size
     text_fits(a.name, name, name_size, "the name");
     text_fits(a.units, units, units_size, "the units");
     text_out(a.name, name, name_size, "the name");
+    // An index axis has no call for its positions: its length stands for them.
+    if (length != nullptr && a.kind == ex::AxisKind::Index && study_of(s).stored) {
+      study_of(s).stored->decide_axis(static_cast<std::size_t>(index));
+    }
     text_out(a.units, units, units_size, "the units");
     put(kind, a.kind == ex::AxisKind::Coordinates ? int(GAMUT_EXCHANGE_COORDINATES)
               : a.kind == ex::AxisKind::Index ? int(GAMUT_EXCHANGE_INDEX)

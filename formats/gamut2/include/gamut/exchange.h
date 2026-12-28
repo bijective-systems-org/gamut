@@ -1032,7 +1032,8 @@ GAMUT_API int gamut_exchange_get_revision(const gamut_exchange* s, int* has_revi
 /* *n is the number of rows; ids, when not NULL, needs capacity >= *n. */
 GAMUT_API int gamut_exchange_rows(const gamut_exchange* s, int64_t* ids, int64_t capacity,
                                   int64_t* n, gamut_error* err);
-/* A fixed support only. For a catalog of positions or changing
+/* A fixed support only, without the cells that it may have:
+ * gamut_exchange_cells gives those. For a catalog of positions or changing
  * sites, use gamut_exchange_support_info to choose the reader. */
 GAMUT_API int gamut_exchange_support(const gamut_exchange* s, int64_t index, char* name,
                                      size_t name_size, char* units, size_t units_size,
@@ -1339,7 +1340,9 @@ GAMUT_API int gamut_exchange_cell_block(
     int64_t extents_capacity, int dtype, void* values, int64_t values_capacity, uint8_t* reasons,
     int64_t reasons_capacity, int64_t* n_values, int64_t* n_missing, gamut_error* err);
 /* A fixed axis: GAMUT_EXCHANGE_COORDINATES, _LABELS or _INDEX. Only
- * coordinates have units. *length gives the number of positions. */
+ * coordinates have units. *length gives the number of positions. The positions
+ * of an index axis are 0 to *length - 1: asking for its length checks that the
+ * file has them. */
 GAMUT_API int gamut_exchange_axis(const gamut_exchange* s, int64_t index, char* name,
                                   size_t name_size, int* kind, char* units, size_t units_size,
                                   int64_t* length, gamut_error* err);

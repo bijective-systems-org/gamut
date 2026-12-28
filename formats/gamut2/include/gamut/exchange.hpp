@@ -839,7 +839,8 @@ class StudyView {
     return read_block<T>(Reader::changing_cells, name, &support, rows, spans);
   }
 
-  // A fixed support.
+  // A fixed support without the cells of a mesh.  geometry gives sites, points
+  // and cells together.
   Support support(const std::string& name) const {
     const int64_t index = find(GAMUT_EXCHANGE_SUPPORTS, name);
     char units[GAMUT_EXCHANGE_NAME_SIZE] = "";

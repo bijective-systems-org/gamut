@@ -611,7 +611,8 @@ classdef Study < handle
 
         function p = support(s, name)
             %SUPPORT A fixed support: units, dimensions, siteIds (int64, in
-            %   stored order) and points, sites x dimensions.
+            %   stored order) and points, sites x dimensions. It leaves out the
+            %   cells of a mesh: geometry gives sites, points and cells.
             p = gamutexchange_mex('support', s.Handle, name);
         end
 

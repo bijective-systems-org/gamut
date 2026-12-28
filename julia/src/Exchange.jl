@@ -1395,6 +1395,8 @@ end
     support(study, name)
 
 `(units, site_ids, points)` of a fixed support, points sites × dimensions.
+It leaves out the cells of a mesh: `geometry` gives sites, points and cells
+together, for a support of any kind.
 `support_info` names the kind of any support: read a moving one with
 `moving_support`, a changing one with `catalog`, and one whose positions are
 fields with `position_field_support`.
@@ -1954,6 +1956,9 @@ function run_parts(what, given, required, optional)
     return parts
 end
 
+run_type(what, d) = get(d, "dtype", Float64) in (Float32, Float64) ||
+    run_refusal("$what: dtype is Float32 or Float64. add_typed_quantity! stores Int64")
+
 # A copy of `value` as Float32 if it is that, or as Float64 without loss.
 function run_numbers(what, value)
     each = value isa AbstractArray ? value : (value,)
@@ -1984,13 +1989,18 @@ one at a time, then write them.
   `units`, `support` and `at`, "site" (the default) or "cell".
 - `supports`: point sets and meshes that are the same in every run, each with
   `units`, `points` (sites × dimensions) and optional `cells`, the tuple `(types,
-  offsets, connectivity)` that `GamutFile.set_mesh!` takes, counted from 0.
+  offsets, connectivity)` that `GamutFile.set_mesh!` takes, counted from 0. The
+  offsets say where each cell starts in the connectivity, and last its length: for
+  two triangles, `([5, 5], [0, 3, 6], [0, 1, 2, 1, 3, 2])`.
 
 Each is a named tuple or a `Dict`. Sites and cells get the IDs 0, 1, 2 and so on, and
 rows the IDs from `first_row` on. To append the runs to a study with
-`create_revision`, start after its last row. Values are stored as `Float64`, or `Float32` where every run gave that. The runs
-are kept in memory until `create`. `study(runs)` gives the study behind them, for
-what is not covered here.
+`create_revision`, start after its last row. Values are stored as `Float64`, or
+`Float32` where every run gave that. An input or a result with `dtype`, `Float32` or
+`Float64`, is stored as that, and numbers given in another type are rounded to it.
+Give it when the runs go into a study of `Float32` fields: a run whose field failed
+has no type of its own. The runs are kept in memory until `create`. `study(runs)`
+gives the study behind them, for what is not covered here.
 """
 function new_runs(; inputs, results, supports=(;), first_row=0)
     r = Runs([], [], [], [], int64(first_row, "first_row"))
@@ -2011,7 +2021,8 @@ function new_runs(; inputs, results, supports=(;), first_row=0)
         push!(r.supports, String(name) => (units=d["units"], points=points, cells=cells))
     end
     for (name, d) in pairs(inputs)
-        d = run_parts("input $name", d, ("units",), ("role", "lower", "upper"))
+        d = run_parts("input $name", d, ("units",), ("role", "lower", "upper", "dtype"))
+        run_type("input $name", d)
         get!(d, "role", "design") isa AbstractString ||
             run_refusal("input $name: the role is \"design\", \"condition\" or \"time\", not $(repr(d["role"]))")
         haskey(d, "lower") == haskey(d, "upper") || run_refusal("input $name: give both lower and upper, or neither")
@@ -2025,7 +2036,8 @@ function new_runs(; inputs, results, supports=(;), first_row=0)
     end
     for (name, d) in pairs(results)
         String(name) in first.(r.inputs) && run_refusal("$name is both an input and a result")
-        d = run_parts("result $name", d, ("units",), ("support", "at"))
+        d = run_parts("result $name", d, ("units",), ("support", "at", "dtype"))
+        run_type("result $name", d)
         support = get(d, "support", nothing)
         support === nothing && haskey(d, "at") && run_refusal("result $name: at needs a support")
         d["length"] = nothing
@@ -2082,6 +2094,9 @@ function add_run!(r::Runs, values)
         end
         v = run_numbers(name, value)
         all(isfinite, v) || run_refusal("$name holds NaN or infinity. $GIVE_REASON")
+        T = get(d, "dtype", eltype(v))
+        v = v isa AbstractArray ? Array{T}(v) : T(v)
+        all(isfinite, v) || run_refusal("$name holds a number too large for Float32")
         row[name] = v
     end
     push!(r.rows, row)
@@ -2108,7 +2123,7 @@ function study(r::Runs)
         for (k, (name, d)) in enumerate(vcat(r.inputs, r.results))
             all_given = [row[name] for row in r.rows]
             there = [v for v in all_given if !(v isa UInt8)]
-            T = !isempty(there) && all(v -> eltype(v) == Float32, there) ? Float32 : Float64
+            T = haskey(d, "dtype") ? d["dtype"] : !isempty(there) && all(v -> eltype(v) == Float32, there) ? Float32 : Float64
             shape = d["length"] === nothing ? (length(all_given),) : (length(all_given), d["length"])
             values, codes = fill(T(NaN), shape), zeros(UInt8, shape)
             for (i, v) in enumerate(all_given)

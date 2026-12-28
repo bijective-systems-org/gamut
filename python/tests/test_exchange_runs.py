@@ -156,3 +156,29 @@ def test_a_wrong_declaration_is_refused_before_any_run(given, message):
              "supports": {"wing": WING, "dots": {"units": "m", "points": POINTS}}}
     with pytest.raises((ValueError, TypeError, ExchangeError), match=message):
         exchange.new_runs(**{**whole, **given})
+
+
+def test_a_failed_run_goes_into_a_study_of_float32_fields(tmp_path):
+    def heated(first_row, value, **more):
+        runs = exchange.new_runs(inputs={"angle": "degree"}, first_row=first_row, supports={"wing": WING},
+                                 results={"heat": {"units": "W m-2", "support": "wing", **more}})
+        runs.add_run({"angle": float(first_row), "heat": value})
+        return runs
+
+    heated(0, np.ones(3, np.float32)).create(tmp_path / "a.gamut")
+    with exchange.open_study(tmp_path / "a.gamut") as a:
+        with heated(1, "failed").study() as untyped, pytest.raises(ExchangeError) as e:
+            a.create_revision(untyped, 2, tmp_path / "b.gamut")
+        assert e.value.rule == "R3"
+        with heated(1, "failed", dtype="float32").study() as batch:
+            a.create_revision(batch, 2, tmp_path / "b.gamut")
+    with exchange.open_study(tmp_path / "b.gamut") as b:
+        assert b.dtype("heat") == np.float32 and b.block("heat", b.rows())[1][1].tolist() == [exchange.FAILED] * 3
+
+    with heated(0, [0.1, 1, 2], dtype=np.float32).study() as s:
+        assert s.block("heat", s.rows())[0][0, 0] == np.float32(0.1)
+    with pytest.raises(ValueError, match="too large for float32"):
+        heated(0, [1e39, 1, 2], dtype="float32")
+    for bad in ("int64", None, 3, "nothing"):
+        with pytest.raises(ValueError, match="dtype"):
+            heated(0, [1, 1, 2], dtype=bad)

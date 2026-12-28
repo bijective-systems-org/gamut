@@ -400,6 +400,7 @@ void stamp(Study& study, Version version) {
     m.ancestors.clear();
     m.ancestor_rows.clear();
     m.added.clear();
+    m.computed_from.reset();
     if (study.attribution) {
       study.attribution->model_version_id.reset();
       study.attribution->query_version_id.reset();
@@ -477,6 +478,7 @@ std::string left_out(const Study& study, Version version, bool model) {
   if (study.attribution && (study.attribution->model_version_id || study.attribution->query_version_id)) {
     what.push_back("the version ids of the model and the query");
   }
+  if (m.computed_from) what.push_back("the version id of the study its results were computed from");
   if (!m.derived_from.empty()) what.push_back("the version ids of the files it was made from");
   if (!m.trained_on.empty()) what.push_back("the version ids of the studies it was trained on");
   if (m.created || m.writer) what.push_back("when and with what it was written");

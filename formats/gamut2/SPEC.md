@@ -589,7 +589,8 @@ of a study, such as a measured Mach number.
   one with 95 % coverage, by its coverage factor first. It is a difference
   of two values: a conversion of its units applies the absolute value of the factor and
   never the offset, so 0.5 `degC` is 0.5 K. A conversion with a negative factor turns
-  a quantile of probability q into one of 1 − q.
+  a quantile of probability q into one of 1 − q. A method that takes the lower of two
+  neighboring values then becomes one that takes the higher, and its text has to say so.
 - For a partial derivative, set `gamut_with_respect_to` to the name
   of an input with shape `[row]`. The producer supplies the derivative's
   units. No statistic, probability or method accompanies it.
@@ -1683,7 +1684,9 @@ allows.
 ### 5.2 Library behavior
 
 This library writes a new file for every change, with no append
-in place, through a C interface. Every call that reaches HDF5 holds the
+in place, through a C interface. Of the budgets of section 5.1, a caller can
+set the memory. The nesting that it reads is fixed at the 64 levels of
+section 7.4. Every call that reaches HDF5 holds the
 library's one HDF5 lock, shared with the `gamut_*` calls of `gamut.h`.
 HDF5 itself can hang on a damaged file; as for `gamut/1`, the defense is a
 process boundary.

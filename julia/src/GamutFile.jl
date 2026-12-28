@@ -714,7 +714,7 @@ function stage_geometry(s::Study, points, cells, labels)
     if cells !== nothing
         (cells isa AbstractArray{<:Number} || length(cells) != 3) &&
             throw(GamutError("", "cells are (types, offsets, connectivity) as VTK gives them: a type per " *
-                                 "cell, where each cell starts, and node numbers from 0"))
+                                 "cell, where each cell starts with the total last, and node numbers from 0"))
         types = Vector{UInt8}(cells[1])
         offsets = Vector{Int64}(cells[2])
         conn = Vector{Int64}(cells[3])

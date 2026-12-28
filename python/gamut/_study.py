@@ -365,7 +365,8 @@ class Study:
         if cells is not None:
             if len(cells) != 3:
                 raise GamutError("", "cells are three arrays, (types, offsets, connectivity): a VTK type per "
-                                      "cell, where each cell starts, and the node numbers")
+                                      "cell, where each cell starts with the total last, "
+                                      "and the node numbers")
             types, offsets, conn = cells
             t = _lib.int64_exactly(types, "cell types")
             if t.size and (t.min() < 0 or t.max() > 255):

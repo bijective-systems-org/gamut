@@ -505,7 +505,7 @@ classdef Study < handle
             if ~isempty(cells)
                 if ~iscell(cells) || numel(cells) ~= 3
                     error('gamut:usage', ['cells are {types, offsets, connectivity} as VTK gives them: a ' ...
-                        'type per cell, where each cell starts, and node numbers from 0']);
+                        'type per cell, where each cell starts with the total last, and node numbers from 0']);
                 end
                 gamut_mex('geometry_cells', s.Handle, cells{1}, cells{2}, cells{3});
             end

@@ -896,6 +896,13 @@ end
         @test X.study(X.row_count, runs) == 2
         more = X.new_runs(inputs=(angle="degree",), results=(cl="1",), first_row=5)
         @test X.add_run!(more, (angle=1, cl=2)) == 5 && X.study(X.rows, more) == [5]
+        typed = X.new_runs(inputs=(angle="degree",), results=(cl=(units="1", dtype=Float32),))
+        X.add_run!(typed, (angle=1, cl="failed"))
+        @test X.study(s -> X.dtype(s, "cl"), typed) == Float32
+        X.add_run!(typed, (angle=2, cl=0.1))
+        @test X.study(s -> X.block(s, "cl", [1]).values, typed) == [0.1f0]
+        @test occursin("too large", refusal(() -> X.add_run!(typed, (angle=1, cl=1e39))).message)
+        @test refusal(() -> X.new_runs(inputs=(a="1",), results=(cl=(units="1", dtype=Int64),))) isa GamutError
         for (change, why) in ((:cl => nothing, "numbers are needed"), (:cl => "broken", "one of the reasons"),
                               (:cl => NaN, "NaN or infinity"), (:cl => true, "numbers are needed"),
                               (:cl => [1.0], "one number is needed"), (:cl => 2^60, "may not fit Float64"),

@@ -308,7 +308,9 @@ void check_array(const File& f, const std::string& path, const std::string& name
 void check_group(const File& f, const std::string& path, bool top, bool original, int depth,
                  DataBudget& budget) {
   if (depth >= internal::kMaxDictDepth) {
-    throw Error(budget.marked() ? "V2" : "E26", quoted(path) + " is nested deeper than this reader walks",
+    throw Error(budget.marked() ? "V2" : "E26",
+                quoted(path) + " is at level " + std::to_string(depth + 1) + " of the model data, and this version of "
+                    "Gamut reads " + count(internal::kMaxDictDepth) + " levels",
                 path.substr(1));
   }
   count_scalars(f, path, top, budget);
